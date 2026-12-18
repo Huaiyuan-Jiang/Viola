@@ -1,0 +1,7 @@
+{
+  "name": "usage",
+  "line": "派活前查额度，停机后查会话用量和停止原因。",
+  "usage": "python {kit}/tool.py usage status|session|advise 参数",
+  "evidence": "各家账号的额度和套餐状态看不见：撞了额度时只显示任务结束，不知道是额度用完了，也不知道什么时候恢复。",
+  "needs": ["python:compression", "python:zstandard"]
+}

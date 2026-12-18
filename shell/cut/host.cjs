@@ -1,0 +1,108 @@
+// 时间线页的主进程入口：main.cjs 只调一次 register()。页面经 window.creator.cut(操作, 参数) 调到这里。
+// 每个操作都带页面当时的项目文件夹，和现在打开的不一样就不做（不会存到别的项目里去）。存盘一次只做一件，不会两次写撞在一起。
+const store=require('./store.cjs');const media=require('./media.cjs');const inside=require('./../inside.cjs');
+// 导出（export.cjs）和读后期成品（post.cjs）用到才加载；文件不在当没装，文件在但写坏了照实报错
+const load=name=>{try{return require(name);}catch(e){if(e&&e.code==='MODULE_NOT_FOUND'&&String(e.message).includes(name.slice(2)))return null;throw e;}};
+let exporter=null;
+const guard=require('../files/guard.cjs');
+// 成片写入和旧版归档都可以不改时间线。平时只看这几个目录，变了才重列项目素材。
+function outputStamp(folder){
+  return JSON.stringify(['导出','导出/旧版','成片','成片/旧版'].map(rel=>{
+    const st=guard.resolve(folder,rel)?.st;
+    return st?.isDirectory()?[st.ino,st.mtimeMs,st.ctimeMs]:null;
+  }));
+}
+// 设置里「预览用小份副本」开没开（prefs.cjs 的 cutProxy）。不在 Electron 里跑（测试）时当关着
+function proxyOn(){try{const {app}=require('electron');return !!(app&&app.getPath)&&require('../prefs.cjs').get(app.getPath('userData'),'cutProxy')===true;}catch{return false;}}
+function register({onProject,protocol,showing,checking,preset,handoff,review,cutStatus,writeTimeline,fullScreen}){
+  protocol.handle('creator-cut',req=>media.serve(showing(),req));
+  // 小图条、波形存盘放用户目录的 cut-cache，小份副本放 cut-proxy（media.cjs）；不在 Electron 里跑（测试）时没有这个目录，就只放内存、不转副本
+  try{const {app}=require('electron');if(app&&app.getPath)media.setCacheDir(app.getPath('userData'));}catch{}
+  let chain=Promise.resolve();
+  const backups=new Map();
+  const serial=fn=>{const job=chain.then(fn);chain=job.catch(()=>{});return job;};
+  const lsAny=(f,rel)=>rel?inside.list(f,rel):require('node:fs').readdirSync(require('node:fs').realpathSync.native(f),{withFileTypes:true}).map(d=>({name:d.name,dir:d.isDirectory(),file:d.isFile()}));
+  onProject(async(f,op,o,e)=>{
+    o=o&&typeof o==='object'?o:{};
+    if(o.folder!==f)throw Error('项目已经换了，回到那个项目再看时间线。');
+    if(checking&&process.env.CREATOR_CUT_NO_FFMPEG==='1'){
+      if(op==='export-probe')return {ffmpeg:false,encoders:[],encoder:null,cpuOnly:false,cpu:false};
+      if(op==='reverse'||op.startsWith('export'))throw Error('这次自查不调用 ffmpeg。');
+    }
+    if(op==='cut-status'){
+      if(showing()!==f)throw Error('项目已切换。');
+      const text=await cutStatus(f);
+      if(showing()!==f)throw Error('项目已切换。');
+      return text;
+    }
+    if(op==='handoff')return serial(()=>{
+      if(showing()!==f)throw Error('项目或集已变化，请重新选择。');
+      const {file,hash,only}=o;
+      if(typeof file!=='string'||!/^时间线\/[^\\/:*?"<>|\x00-\x1f]+\.json$/i.test(file)||
+         typeof hash!=='string'||!/^[a-f0-9]{40}$/.test(hash)||![null,'otio','fcpxml'].includes(only))
+        throw Error('请选好已保存的一集和支持的工程格式。');
+      return handoff(f,file,hash,only);
+    });
+    if(op==='preset'&&['wordPreview','wordList','newFromTable','keepVersion','seamCheck','mixWindows','cutStill','draftPoints','replaceRows'].includes(o.edit?.style))return serial(async()=>{
+      if(showing()!==f)throw Error('项目已经换了，请重新预览。');
+      const result=await preset(f,o.edit);
+      if(showing()!==f)throw Error('项目已经换了，请重新预览。');
+      return result;
+    });
+    if(op==='preset')return preset(f,o.edit);
+    if(op==='episodes')return store.episodes(f);
+    if(op==='open')return store.open(f,String(o.id||''));
+    if(op==='save')return serial(()=>store.save(f,{file:o.file,doc:o.doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline));
+    if(op==='backup')return serial(()=>{
+      const key=typeof o.key==='string'&&o.key.length<=100?f+'\0'+o.key:null;
+      const saved=store.backup(f,o.doc,typeof o.why==='string'?o.why.slice(0,20):'',(key&&backups.get(key))||(typeof o.same==='string'?o.same:null));
+      if(key){if(backups.size>=1000&&!backups.has(key))backups.delete(backups.keys().next().value);backups.set(key,saved.file);}
+      return saved;});
+    if(op==='drop-backup')return serial(()=>store.dropBackup(f,String(o.file||'')));
+    if(op==='peek')return store.peek(f,o);
+    // 实时剪辑：现场记录和谁在剪（live.js）；顺带记下页面看到的各位成员手上的活，存盘时拿来判断有没有人在剪
+    if(op==='live')return store.live(f,o);
+    // 剪辑页预览：页面交来现在的样子、取回 AI 留的请求（preview-state.cjs）；全屏时让主进程把窗口也设成全屏
+    if(op==='preview')return require('./preview-state.cjs').exchange(f,o.state);
+    if(op==='preview-full')return {window:!!(fullScreen&&fullScreen(o.on===true))};
+    // 成员在干什么（activity.cjs 合成）：页面交来各位手上的活和这一集的名字；没装好时当没有
+    if(op==='activity'){const A=load('./activity.cjs');if(!A)return {seats:{},items:[]};return A.read(f,{jobs:Array.isArray(o.jobs)?o.jobs.slice(0,32):[],episode:typeof o.episode==='string'?o.episode.slice(0,200):'',limit:Math.min(300,Number(o.limit)||120)});}
+    // 成员抽出来正在看的图：只给项目里的图片（.creator 下的也行，按真实路径判断在项目里），最大 4 MB，回成 data 地址
+    if(op==='image')return store.image(f,String(o.rel||''));
+    if(op==='proof'){
+      const P=load('./proof.cjs');
+      const data=P&&review&&await review(f,{action:'card',film:o.film});
+      return data?P.clean(data):null;
+    }
+    if(op==='delivery-review')return serial(()=>{
+      if(showing()!==f||!['list','read','save','watch'].includes(o.action))throw Error('请重新选择项目和成片。');
+      const {action,file,hash,job,film,token,verdict,must,suggest,confirm,replace}=o;
+      return review(f,{action,file,hash,job,film,token,verdict,must,suggest,confirm,replace});
+    });
+    if(op==='reimport')return store.importDraft(f,String(o.draft||''));
+    if(op==='media'){
+      if(o.watchOutputs!==true)return media.list(f,lsAny);
+      const stamp=outputStamp(f);
+      return {stamp,items:o.stamp===stamp?null:media.list(f,lsAny)};
+    }
+    // 导入字幕：只读项目里的 .srt 或 .vtt 文件，最多 4 MB
+    if(op==='srt')return media.readSubtitle(f,o.rel);
+    if(op==='preview-playing'){
+      if(showing()!==f||typeof o.playing!=='boolean')return false;
+      media.preview(o.playing);return true;
+    }
+    if(op==='strip')return media.strip(f,String(o.rel||''),o);
+    // 预览用的小份副本（设置里的 cutProxy，默认关）：剪辑页打开时先问开没开，关着就一直放原片，不再来要；开着时第一次用到某份视频来要
+    if(op==='proxy-on')return proxyOn();
+    if(op==='proxy')return proxyOn()?media.proxy(f,String(o.rel||'')):null;
+    if(op==='wave'){const w=await media.wave(f,String(o.rel||''));return w?{rate:w.rate,peaks:w.peaks}:null;}
+    // 视频后期修好的段（post.cjs，只读 后期/ 下的东西）。没装好时当没有
+    // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份
+    if(op==='reverse'){const r=load('./reverse.cjs');if(!r)throw Error('倒放还没装好。');return r.make(f,{media:String(o.media||''),from:o.from,len:o.len});}
+    if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
+    if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}
+    throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
+  });
+  return {close(){media.killAll();if(exporter&&exporter.stopAll)exporter.stopAll();const r=load('./reverse.cjs');if(r)r.stopAll();return chain;}};
+}
+module.exports={register,SCHEME:{scheme:'creator-cut',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}};

@@ -1,0 +1,776 @@
+"""一条命令的后期：防抖、抠像、打码、去水印、降噪。
+
+每条命令都是同一套走法：照命令建一件后期活（声明意图）、写好 做.py 并跑它、再跑软件检查（post check 同一套）、
+回话给量出来的数和能照抄的 cut 命令。做.py 留在草稿区里，是一份读得懂、改得了的普通后期脚本：参数想调就改它再跑，
+再用 post check 编号。和 post new 一样，软件只照意图查成片，不看这里的代码。
+
+这个文件只被 main.py 的 run 调用，需要 main 里的 Bad、Parser、cmd_new 等，由 run 把 main 模块传进来（host），不自己再 import 一遍。
+"""
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from . import layout
+from .checker import Unable, check as run_check
+
+HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+NAMES = {'stabilize': '防抖', 'chromakey': '抠像', 'mosaic': '打码', 'delogo': '去水印', 'denoise': '降噪'}
+IMAGES = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
+COLORS = {'黑': '000000', '白': 'ffffff', '灰': '808080', '红': 'e02020', '绿': '20b040', '蓝': '2040e0', '黄': 'f0d020',
+          'black': '000000', 'white': 'ffffff', 'gray': '808080', 'red': 'e02020', 'green': '20b040', 'blue': '2040e0', 'yellow': 'f0d020'}
+SAMPLES = (0.2, 0.5, 0.8)   # 量画面时看这一段的 20%、50%、80% 处各一帧
+MIN_SHAKE = 0.5             # 抖动（像素，按 1280 宽算）低于它，这一段本来就稳，防抖没有意义
+LOST = 0.6                  # 跟踪的相似度低于它，这一帧当跟丢了（和 job.track 说明里一样）
+BOX_RE = re.compile(r'\s*(\d+)\s*[,，]\s*(\d+)\s*[,，]\s*(\d+)\s*[,，]\s*(\d+)\s*')
+
+HELPS = {
+    '防抖': '''post 防抖 素材 [--from 秒] [--to 秒] [--level 1-10] [--edge 放大|黑边] [--name 短名]
+画面抖得厉害时稳住（只纠上下左右的平移，不纠转动）。--level 越大越稳（默认 5，相当于把前后半秒内的晃动抹平），--edge 放大（默认）是放大一点盖住边上的黑边，黑边是不放大、出画的地方留黑。
+这一段本来就稳时会直接说不用做。不写 --from --to 就整条素材。做完自动跑 post check，回话给抖动前后的像素数。''',
+    '抠像': '''post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--from 秒] [--to 秒] [--name 短名]
+绿幕、蓝幕抠掉，换上 --bg（#223344、黑、素材/背景.png 或一段视频）。成片是普通 mp4，带不了透明，所以一定要写 --bg。
+--color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3），--spill 是去掉边缘上的幕布色反光（默认开）。''',
+    '打码': '''post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
+把框里（左上角和宽高，按视频原尺寸的像素）打上马赛克或模糊。--follow 让码跟着框里的东西走：框要在第一帧上框住那个东西，
+--range 是它最多能走多远（默认 48 像素，开大了会慢）。跟丢的帧（相似度低于 0.6）码停在最后一个跟到的位置，回话把这些帧列出来。
+软件检查保证框外一个像素都没变，并出前后对比图。''',
+    '去水印': '''post 去水印 素材 --box x,y,w,h [--box ...] [--how 补|糊] [--size 像素] [--from 秒] [--to 秒] [--follow [--range 像素]] [--name 短名]
+角标水印用 --how 补（默认，按四周的颜色补上，框不能贴着画面边缘）；原片烧进去的字幕、复杂的水印用 --how 糊（把框里糊到看不清，--size 是糊的半径，默认 8）。
+这不是 AI 消除：补和糊只能处理小块、背景不复杂的东西。回话给框里细节剩下的比例，软件检查保证框外没变。--follow 只能和 --how 糊一起用。''',
+    '降噪': '''post 降噪 素材 [--from 秒] [--to 秒] [--level 1-10] [--how 快|细] [--name 短名]
+压掉画面噪点（夜景、高感光的颗粒）。--level 越大压得越狠（默认 4），--how 快（默认）几倍实时，细 更干净但很慢。
+回话给降噪前后的噪点量，没压下去会直说。''',
+}
+
+
+def kit_module():
+    """软件自带的那份工具包，按文件载入（不动 sys.modules 里别人的 postkit）。只用来跟踪和读事实。"""
+    import importlib.util
+    if 'creator_post_easy_kit' not in sys.modules:
+        top = Path(__file__).resolve().parent / 'kit' / 'postkit'
+        spec = importlib.util.spec_from_file_location('creator_post_easy_kit', top / '__init__.py', submodule_search_locations=[str(top)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return sys.modules['creator_post_easy_kit']
+
+
+def numpy_or_say(host):
+    try:
+        import numpy
+        return numpy
+    except ImportError:
+        raise host.Bad('这台电脑的 Python 没装 numpy，这条命令要用它量画面。装好 numpy 再运行，或者换成 post new 自己写 做.py。')
+
+
+# ---- 命令行 ----
+def parse(host, action, argv, add):
+    p = host.Parser(prog=f'post {action}', add_help=False)
+    p.add_argument('source')
+    p.add_argument('--from', dest='start', default='')
+    p.add_argument('--to', dest='end', default='')
+    p.add_argument('--name', default='')
+    add(p)
+    a = p.parse_args(argv)
+    return a
+
+
+def level_of(host, text, what='--level', low=1, high=10, more='越大越强'):
+    try:
+        value = int(str(text).strip())
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:
+        raise host.Bad(f'{what} 写 {low} 到 {high} 的整数（{more}），你写的是「{text}」。比如 {what} {(low + high) // 2}。')
+    return value
+
+
+def boxes_of(host, texts, info, what='--box'):
+    if not texts:
+        raise host.Bad(f'要写 {what} x,y,w,h：框哪一块（左上角的横纵坐标、宽、高，按视频原尺寸 {info["width"]}x{info["height"]} 的像素）。比如 {what} 100,80,200,120。')
+    out = []
+    for text in texts:
+        m = BOX_RE.fullmatch(text)
+        if not m:
+            raise host.Bad(f'{what} 「{text}」看不懂：写 x,y,w,h 四个整数，比如 {what} 100,80,200,120。')
+        x, y, w, h = map(int, m.groups())
+        if w < 2 or h < 2:
+            raise host.Bad(f'框「{text}」太小：宽和高至少 2 像素。')
+        if x >= info['width'] or y >= info['height'] or x + w > info['width'] or y + h > info['height']:
+            raise host.Bad(f'框「{text}」超出了画面（画面是 {info["width"]}x{info["height"]}，框的右下角到了 {x + w},{y + h}）。'
+                           f'改成不出画的：比如宽最多 {max(0, info["width"] - x)}、高最多 {max(0, info["height"] - y)}。')
+        out.append([x, y, w, h])
+    return out
+
+
+def snap(box, info):
+    """和 post new 一样按 2 像素对齐（4:2:0 的颜色两个像素一组），不出画。"""
+    x, y, w, h = box
+    x0, y0 = x // 2 * 2, y // 2 * 2
+    x1, y1 = min(info['width'], -(-(x + w) // 2) * 2), min(info['height'], -(-(y + h) // 2) * 2)
+    return [x0, y0, x1 - x0, y1 - y0]
+
+
+def sample_times(start, dur):
+    return [start + dur * k for k in SAMPLES]
+
+
+# ---- 量画面（只读原片和成片，不写） ----
+def ff(host, args, timeout=300, cwd=None):
+    m = host.media()
+    try:
+        done = subprocess.run([m.tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *map(str, args)], capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, creationflags=HIDE, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        raise host.Bad(f'量画面跑了 {timeout} 秒还没完，停掉了。把这一段切短再做。')
+    return done.returncode, done.stdout, done.stderr.decode('utf-8', 'replace')
+
+
+def grab(host, path, at, w, h, fmt='rgb24', scale=None):
+    """一帧原始像素：(宽, 高, 字节)。at 是这个文件自己的时间。scale=(w, h) 时缩小再取。"""
+    vf = f'scale={scale[0]}:{scale[1]}:flags=area,' if scale else ''
+    ow, oh = scale or (w, h)
+    code, raw, err = ff(host, ['-ss', f'{max(at, 0):.4f}', '-i', path, '-frames:v', '1', '-vf', f'{vf}format={fmt}', '-f', 'rawvideo', '-'])
+    size = ow * oh * (3 if fmt == 'rgb24' else 1)
+    if code or len(raw) != size:
+        raise host.Bad(f'量画面时读不出 {Path(path).name} 在 {at:.2f} 秒的一帧：{err.strip()[:160]}')
+    return ow, oh, raw
+
+
+# ---- 建活、跑、查、回话 ----
+def project_file(host, work, rel, what):
+    return host.inside(work, rel, what)
+
+
+def start_job(host, work, a, info, source, where, what, name, note, time_mode='不变', sound='不变'):
+    """建一件活：回 cmd_new 填好的 out。where 是框的列表或 '全画面'。"""
+    start = a.start if a.start != '' else f'{info["start"]:.6f}'
+    end = a.end if a.end != '' else f'{info["start"] + info["duration"]:.6f}'
+    argv = [Path(source).relative_to(Path(work).resolve()).as_posix(), '--from', start, '--to', end, '--what', what, '--name', name, '--note', note,
+            '--time', time_mode, '--sound', sound]
+    if where == '全画面':
+        argv += ['--where', '全画面']
+    else:
+        for b in where:
+            argv += ['--where', ','.join(map(str, b))]
+    out = {}
+    host.cmd_new(work, argv, out)
+    return out
+
+
+def header(work, out):
+    top = Path(work).resolve()
+    script, kit = Path(out['script']), Path(out['kit'])
+    up, kit_path = len(script.relative_to(top).parts) - 1, kit.relative_to(top).as_posix()
+    return f'''import json
+import os
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[{up}] / {kit_path!r}))
+import postkit
+
+job = postkit.Job(__file__)
+job.scratch.mkdir(parents=True, exist_ok=True)
+os.chdir(job.scratch)   # 中间文件按相对名字写在这里：中文路径不进 ffmpeg 滤镜参数
+'''
+
+
+def write_script(work, out, intro, body):
+    text = f'# {intro}\n# 想调参数就改这里再运行一次，然后用小工具运行 post check {out["number"]}。\n{header(work, out)}\n{body}\n' \
+           f'(job.scratch / "结果.json").write_text(json.dumps(dict(report=report, extra=extra), ensure_ascii=False), encoding="utf-8")\n' \
+           'print(report)\n'
+    Path(out['script']).write_text(text, encoding='utf-8')
+
+
+def run_script(host, work, out, timeout=3600):
+    import os
+    script = Path(out['script'])
+    try:
+        done = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(script)], cwd=work, capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, creationflags=HIDE, env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+    except subprocess.TimeoutExpired:
+        raise host.Bad(f'做.py 跑了 {timeout} 秒还没完，停掉了。把这一段切短再做。')
+    if done.returncode:
+        tail = (done.stderr.decode('utf-8', 'replace').strip().splitlines() or ['（没有错误输出）'])[-3:]
+        raise host.Bad('做的时候出错了：' + ' / '.join(tail)[-400:] + f'。活留在 {layout.HOME}/{out["job"]}/，脚本是 {layout.rel(work, script)}。')
+    got = script.with_name('结果.json')
+    return json.loads(got.read_text(encoding='utf-8')) if got.is_file() else {}
+
+
+def finish(host, work, out, label, lines, extra=()):
+    """跑软件检查，拼回话：做了什么、量到的数、检查结论、对比图、放进时间线的命令。返回 (文字, 退出码)。"""
+    number, job, spec = out['number'], out['job'], out['spec']
+    rng = spec['range']
+    try:
+        result = run_check(work, number)
+    except Unable as error:
+        return '\n'.join([f'{label}做好了：{layout.HOME}/{job}/成片.mp4。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
+    seconds = rng['duration']
+    head = f'{label}做好了：{layout.HOME}/{job}/成片.mp4（原片 {spec["source"]["file"]} 从 {rng["first"]:.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'
+    kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
+    if result['passed']:
+        verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
+    else:
+        verdict = f'软件检查（post check {number}）没过，{len(result["problems"])} 处要改：\n' + '\n'.join(f'{i}. {p}' for i, p in enumerate(result['problems'], 1))
+    pics = [f'对比图：{layout.HOME}/{job}/{e["image"]}（用读文件工具打开看）' for e in result['evidence']]
+    put = (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
+           f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。')
+    return '\n'.join([head, *lines, verdict, *pics, *extra, put]), 0 if result['passed'] else 1
+
+
+def probe_source(host, work, a):
+    source = host.inside(work, a.source, '原片')
+    m = host.media()
+    try:
+        info = m.probe(source)
+    except m.PostError as error:
+        raise host.Bad(str(error))
+    if not info['fps']:
+        raise host.Bad('读不出原片的帧率。')
+    return source, info
+
+
+def span(host, a, info):
+    """(起点秒, 长度秒)：不写 --from --to 就是整条。写错的由 post new 那一步拒绝（说得很清楚）。"""
+    start = host.seconds(a.start, '--from') if a.start != '' else info['start']
+    end = host.seconds(a.end, '--to') if a.end != '' else info['start'] + info['duration']
+    if end <= start:
+        raise host.Bad(f'--to（{end}）要晚于 --from（{start}）。写成 --from 2 --to 6 这样的秒数。')
+    return start, end - start
+
+
+def clean(name, default):
+    return re.sub(r'[\\/:*?"<>|\s.]+', '', name or default)[:12] or default
+
+
+# ---- 防抖 ----
+def motion(numpy, raw, w, h):
+    """相邻两帧之间画面整体平移了多少（相位相关，到小数像素）：raw 是 w×h 的灰度帧一帧接一帧，回 [(dx, dy)]，第 k 项是第 k 帧相对第 k-1 帧。"""
+    count = len(raw) // (w * h)
+    frames = numpy.frombuffer(raw[:count * w * h], dtype='uint8').reshape(count, h, w).astype('float32')
+    win = numpy.outer(numpy.hanning(h), numpy.hanning(w)).astype('float32')
+    spec = [numpy.fft.rfft2((f - f.mean()) * win) for f in frames]
+    out = []
+    for k in range(1, count):
+        cross = spec[k] * numpy.conj(spec[k - 1])
+        corr = numpy.fft.irfft2(cross / (numpy.abs(cross) + 1e-6), s=(h, w))
+        y, x = numpy.unravel_index(int(corr.argmax()), corr.shape)
+
+        def vertex(l, c, r):
+            den = l - 2 * c + r
+            return 0.5 * (l - r) / den if den < 0 else 0.0
+
+        sub_x = vertex(corr[y, (x - 1) % w], corr[y, x], corr[y, (x + 1) % w])
+        sub_y = vertex(corr[(y - 1) % h, x], corr[y, x], corr[(y + 1) % h, x])
+        dx, dy = x + sub_x, y + sub_y
+        out.append((dx - w if dx > w / 2 else dx, dy - h if dy > h / 2 else dy))
+    return out
+
+
+def jitter(moves, fps, width):
+    """抖动（像素，折成 1280 宽）、最大偏离平稳路径多少（横、纵像素）。
+    路径是每帧位移的累加；平稳路径是它前后各 0.5 秒的平均；抖动是两者之差的均方根。"""
+    if len(moves) < 3:
+        return 0.0, (0.0, 0.0)
+    xs, ys, sx, sy = [0.0], [0.0], 0.0, 0.0
+    for dx, dy in moves:
+        sx, sy = sx + dx, sy + dy
+        xs.append(sx)
+        ys.append(sy)
+    reach = max(2, int(fps / 2))
+    dev = []
+    for path in (xs, ys):
+        n = len(path)
+        if n > 2 * reach + 2:   # 够长：只看前后都有整整半秒可平均的那些帧（两头的窗口被截断，会把平移当成抖动）
+            run = [0.0]
+            for v in path:
+                run.append(run[-1] + v)
+            d = [path[i] - (run[i + reach + 1] - run[i - reach]) / (2 * reach + 1) for i in range(reach, n - reach)]
+        else:   # 太短：扣掉一条直线（匀速平移不算抖）
+            mx, my = (n - 1) / 2, sum(path) / n
+            slope = sum((i - mx) * (v - my) for i, v in enumerate(path)) / sum((i - mx) ** 2 for i in range(n))
+            d = [v - (my + slope * (i - mx)) for i, v in enumerate(path)]
+        dev.append(d)
+    n = len(dev[0])
+    rms = (sum(a * a + b * b for a, b in zip(*dev)) / n) ** 0.5
+    scale = 1280 / width
+    return rms * scale, (max(abs(v) for v in dev[0]), max(abs(v) for v in dev[1]))
+
+
+def detect_shake(host, numpy, path, start, dur, fps, width, height):
+    """这一段画面的抖动：回 (抖动像素, 最大偏离, 量了几帧)。缩成 320 宽的灰度图，最多量前 600 帧（防抖前后量的是同样的帧）。"""
+    sw = min(320, width) // 2 * 2
+    sh = max(2, round(height * sw / width / 2) * 2)
+    code, raw, err = ff(host, ['-ss', f'{max(start - 0.0005, 0):.4f}', '-t', f'{dur:.4f}', '-i', str(path), '-an', '-frames:v', '600',
+                               '-vf', f'scale={sw}:{sh}:flags=area,format=gray', '-f', 'rawvideo', '-'], timeout=900)
+    if code or len(raw) < sw * sh * 4:
+        raise host.Bad(f'量抖动时读不出 {Path(path).name} 的画面：{err.strip()[:160]}')
+    scale = width / sw
+    moves = [(dx * scale, dy * scale) for dx, dy in motion(numpy, raw, sw, sh)]
+    shake, worst = jitter(moves, fps, width)
+    return shake, worst, len(moves)
+
+
+def scratch_dir(host, work, name):
+    folder = host.own(work, f'{layout.WORK}/{name}')
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+WARP = '''import numpy as np
+
+
+def warp(a, dx, dy, zoom, black):
+    """把这一帧里的东西往右挪 dx、往下挪 dy（到小数像素，双线性），再以画面中心放大 zoom 倍。black 时出了画的地方填黑，否则取最边上的像素。"""
+    h, w = a.shape[:2]
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    sx, sy = (xs - w / 2) / zoom + w / 2 - dx, (ys - h / 2) / zoom + h / 2 - dy
+    x0, y0 = np.clip(np.floor(sx), 0, w - 2).astype(np.intp), np.clip(np.floor(sy), 0, h - 2).astype(np.intp)
+    fx, fy = np.clip(sx - x0, 0, 1)[..., None], np.clip(sy - y0, 0, 1)[..., None]
+    f = a.astype(np.float32)
+    out = (f[y0, x0] * (1 - fx) * (1 - fy) + f[y0, x0 + 1] * fx * (1 - fy) + f[y0 + 1, x0] * (1 - fx) * fy + f[y0 + 1, x0 + 1] * fx * fy)
+    if black:
+        out[(sx < 0) | (sx > w - 1) | (sy < 0) | (sy > h - 1)] = 0
+    return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+'''
+
+
+def exact_moves(host, numpy, out, info):
+    """这件活每一帧相对前一帧整体平移了多少（用工具包按帧读这一段，和做.py 读到的帧一模一样），折回原片像素。"""
+    job = kit_module().Job(out['folder'])
+    step = max(1, -(-info['width'] // 320))
+    grays = []
+    for f in job.read(area='full'):
+        grays.append(numpy.ascontiguousarray(f.array()[::step, ::step].mean(axis=2).astype('uint8')))
+    h, w = grays[0].shape
+    raw = b''.join(g.tobytes() for g in grays)
+    return [(dx * step, dy * step) for dx, dy in motion(numpy, raw, w, h)]
+
+
+def plan_shifts(numpy, moves, fps, level, width, height, edge):
+    """每一帧要挪多少、放大多少：把累加出来的路径用前后各 level×0.1 秒的平均抹平，每帧挪的就是「平稳路径减实际路径」。"""
+    reach = max(2, round(fps * 0.1 * level))
+    path = numpy.concatenate([[[0.0, 0.0]], numpy.cumsum(numpy.array(moves, dtype='float64'), axis=0)])
+    pad = numpy.pad(path, ((reach, reach), (0, 0)), mode='reflect', reflect_type='odd')
+    kernel = numpy.ones(2 * reach + 1) / (2 * reach + 1)
+    smooth = numpy.stack([numpy.convolve(pad[:, k], kernel, mode='valid') for k in (0, 1)], axis=1)
+    shift = smooth - path
+    need = 1 + 2 * max(abs(shift[:, 0]).max() / width, abs(shift[:, 1]).max() / height) + 0.01
+    return shift, (round(float(need), 4) if edge == '放大' else 1.0)
+
+
+def do_stabilize(host, work, argv):
+    def add(p):
+        p.add_argument('--level', default='5')
+        p.add_argument('--edge', default='放大')
+    a = parse(host, '防抖', argv, add)
+    numpy = numpy_or_say(host)
+    level = level_of(host, a.level)
+    if a.edge not in ('放大', '黑边'):
+        raise host.Bad('--edge 写 放大（放大一点盖住边上的黑边）或 黑边（不放大，出画的地方是黑的）。')
+    source, info = probe_source(host, work, a)
+    start, dur = span(host, a, info)
+    fps = float(host.media().fraction(info['fps']))
+    before, worst, frames = detect_shake(host, numpy, source, start, dur, fps, info['width'], info['height'])
+    if before < MIN_SHAKE:
+        raise host.Bad(f'这一段本来就很稳（抖动只有 {before:.2f} 像素，低于 {MIN_SHAKE} 像素），防抖没有可做的。'
+                       '要是觉得还在晃，挑一段更抖的时间（--from --to）。')
+    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '防抖'), f'防抖 强度{level} {a.edge}')
+    moves = exact_moves(host, numpy, out, info)
+    shift, zoom = plan_shifts(numpy, moves, fps, level, info['width'], info['height'], a.edge)
+    rows = [[round(float(x), 3), round(float(y), 3)] for x, y in shift]
+    body = f'''{WARP}
+
+LEVEL, ZOOM, BLACK = {level}, {zoom}, {a.edge == '黑边'}   # 越大越稳；放大倍数（盖住边上的黑边）；是否留黑边
+# 每一帧要把画面往右、往下挪多少像素：软件量出整体平移，路径抹平以后，平稳路径减实际路径
+SHIFTS = json.loads({json.dumps(rows)!r})
+
+
+def fix(f):
+    dx, dy = SHIFTS[min(f.i, len(SHIFTS) - 1)]
+    f.set_array(warp(f.array(), dx, dy, ZOOM, BLACK))
+
+
+report = job.each(fix, area='full')
+extra = dict(level=LEVEL, zoom=ZOOM)'''
+    write_script(work, out, f'防抖：量整体平移、抹平路径、反向挪回，强度 {level}，边上{a.edge}。', body)
+    run_script(host, work, out)
+    after, _, _ = detect_shake(host, numpy, Path(out['folder']) / '成片.mp4', 0, out['spec']['range']['duration'], fps, info['width'], info['height'])
+    gain = (1 - after / before) * 100 if before else 0
+    lines = [f'软件量到的抖动（画面整体位移偏离平稳路径的均方根，折成 1280 宽）：防抖前 {before:.2f} 像素，防抖后 {after:.2f} 像素，' +
+             (f'降了 {gain:.0f}%。' if after < before else '没降下来，这一段可能晃得不是整体平移（比如转动、变焦），调大 --level 或换一段试。'),
+             (f'为了盖住边上的黑边，画面放大了 {round((zoom - 1) * 100)}%（按最大的纠正量算的）。' if a.edge == '放大' else '没放大，出画的地方是黑的。'),
+             '只纠正整体的上下左右平移，不纠转动和镜头前后的晃。']
+    return finish(host, work, out, '防抖', lines)
+
+
+# ---- 抠像 ----
+def hue_of(numpy, rgb):
+    """rgb（N,3 的 0-255）的色相（0-360）、饱和度、亮度。"""
+    c = rgb.astype('float32') / 255
+    mx, mn = c.max(axis=1), c.min(axis=1)
+    d = mx - mn + 1e-6
+    r, g, b = c[:, 0], c[:, 1], c[:, 2]
+    h = numpy.where(mx == r, ((g - b) / d) % 6, numpy.where(mx == g, (b - r) / d + 2, (r - g) / d + 4)) * 60
+    return h, d / (mx + 1e-6), mx
+
+
+def key_like(numpy, rgb, hue):
+    h, s, v = hue_of(numpy, rgb)
+    gap = numpy.abs((h - hue + 180) % 360 - 180)
+    return (gap < 25) & (s > 0.35) & (v > 0.15)
+
+
+def find_screen(host, numpy, source, times, info):
+    """在几帧里找最大的一块纯色幕布：回 (rgb 十六进制, 色相, 幕布占画面的比例)。找不到回 None。"""
+    pixels = []
+    for t in times:
+        _, _, raw = grab(host, str(source), t, info['width'], info['height'], scale=(96, 54))
+        pixels.append(numpy.frombuffer(raw, dtype='uint8').reshape(-1, 3))
+    rgb = numpy.concatenate(pixels)
+    h, s, v = hue_of(numpy, rgb)
+    # 自动只认绿到蓝的幕布（色相 70 到 260）：棕色的桌面、肤色的墙也饱和，但它们不是幕布，当成幕布会把画面抠坏；别的颜色的幕布用 --color 自己写
+    ok = (s > 0.35) & (v > 0.15) & (h >= 70) & (h <= 260)
+    if not ok.any():
+        return None
+    bins = (h[ok] // 20).astype(int)
+    best = numpy.bincount(bins, minlength=18).argmax()
+    near = ok & (numpy.abs((h - (best * 20 + 10) + 180) % 360 - 180) < 25)
+    share = near.mean()
+    if share < 0.08:
+        return None
+    mean = rgb[near].mean(axis=0)
+    hue = float(numpy.median(h[near]))
+    return '%02x%02x%02x' % tuple(int(round(c)) for c in mean), hue, float(share)
+
+
+def do_chromakey(host, work, argv):
+    def add(p):
+        p.add_argument('--bg', default='')
+        p.add_argument('--color', default='自动')
+        p.add_argument('--level', default='5')
+        p.add_argument('--soft', default='3')
+        p.add_argument('--spill', default='开')
+    a = parse(host, '抠像', argv, add)
+    numpy = numpy_or_say(host)
+    if not a.bg.strip():
+        raise host.Bad('抠完以后成片还是一个普通的 mp4（带不了透明），所以要说背景换成什么：--bg 颜色（#223344、黑）、图片或视频，比如 --bg 素材/背景.png。'
+                       '要保留透明做叠加，这条命令做不到。')
+    level, soft = level_of(host, a.level), level_of(host, a.soft, '--soft', 0, 10)
+    if a.spill not in ('开', '关'):
+        raise host.Bad('--spill 写 开 或 关。')
+    source, info = probe_source(host, work, a)
+    start, dur = span(host, a, info)
+    top = Path(work).resolve()
+    bg = a.bg.strip()
+    hexa = re.fullmatch(r'#?([0-9a-fA-F]{6})', bg)
+    if hexa or bg in COLORS:
+        kind, rel, color = 'color', None, (hexa.group(1) if hexa else COLORS[bg])
+    else:
+        path = host.inside(work, bg, '背景')
+        kind, rel, color = ('image' if path.suffix.lower() in IMAGES else 'video'), path.relative_to(top).as_posix(), None
+    times = sample_times(start, dur)
+    if a.color.strip() in ('自动', 'auto'):
+        found = find_screen(host, numpy, source, times, info)
+        if not found:
+            raise host.Bad('在画面里没找到一大块纯色幕布（占画面不到 8%，或颜色不够纯）。要是有幕布，用 --color #00ff00 直接写它的颜色；没有幕布，这条命令抠不了。')
+        key, hue, share = found
+        how = f'自动找到幕布色 #{key}，占画面 {share * 100:.0f}%'
+    else:
+        m = re.fullmatch(r'#?([0-9a-fA-F]{6})', a.color.strip())
+        if not m:
+            raise host.Bad('--color 写 自动，或 #00ff00 这样的十六进制颜色。')
+        key = m.group(1).lower()
+        rgb = numpy.array([[int(key[i:i + 2], 16) for i in (0, 2, 4)]], dtype='uint8')
+        hue, share = float(hue_of(numpy, rgb)[0][0]), None
+        how = f'用你写的幕布色 #{key}'
+    r, g, b = (int(key[i:i + 2], 16) for i in (0, 2, 4))
+    spill = 'green' if g >= b and g >= r else 'blue' if b >= g and b >= r else None
+    similarity, blend = 0.06 + 0.03 * level, soft * 0.015
+    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '抠像'), f'抠像 幕布#{key} 背景{bg}')
+    W, H = info['width'], info['height']
+    despill = f',format=gbrap,despill=type={spill}:mix=0.6:expand=0.2' if (a.spill == '开' and spill) else ''
+    if kind == 'color':
+        bgchain = f"color=c=0x{color}:s={W}x{H}:r={{fps}}:d={{dur}},setsar=1[bgv]"
+        inputs = '[]'
+    else:
+        fit = f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1'
+        pre = 'loop=loop=-1:size=1,' if kind == 'image' else ''
+        post = '' if kind == 'image' else ',tpad=stop_mode=clone:stop_duration={dur}'
+        bgchain = f"[1:v]{pre}{fit},fps={{fps}}{post},trim=duration={{dur}},setpts=PTS-STARTPTS[bgv]"
+        inputs = f'[{rel!r}]'
+    body = f'''FPS, DUR = f'{{job.fps.numerator}}/{{job.fps.denominator}}', float(job.duration)
+KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
+graph = ('{bgchain};'.format(fps=FPS, dur=DUR)
+         + f'[seg]chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}{despill}[fg];[bgv][fg]overlay=shortest=1:format=auto,format=yuv420p[v]')
+report = job.filter(complex=graph, inputs={inputs})
+extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND)'''
+    write_script(work, out, f'抠像：{how}，抠掉后换上 {bg}。', body)
+    run_script(host, work, out)
+    before, after, area = [], [], []
+    rel_t = [dur * k for k in SAMPLES]
+    for ts, tr in zip(times, rel_t):
+        _, _, s_raw = grab(host, str(source), ts, W, H, scale=(192, 108))
+        _, _, o_raw = grab(host, str(Path(out['folder']) / '成片.mp4'), tr, W, H, scale=(192, 108))
+        before.append(key_like(numpy, numpy.frombuffer(s_raw, dtype='uint8').reshape(-1, 3), hue).mean())
+        after.append(key_like(numpy, numpy.frombuffer(o_raw, dtype='uint8').reshape(-1, 3), hue).mean())
+    lines = [f'幕布色：{how}。抽了第 20%、50%、80% 处三帧量：原片里幕布色的像素占 {sum(before) / 3 * 100:.1f}%，成片里还剩 {sum(after) / 3 * 100:.2f}%'
+             + ('（残留很少）。' if sum(after) / 3 < 0.01 else '，还有残留：调大 --level，或打开 --spill。')]
+    return finish(host, work, out, '抠像', lines)
+
+
+# ---- 打码、去水印 ----
+EFFECTS = '''import numpy as np
+
+
+def pixelate(sub, size):
+    """马赛克：每 size×size 的小块换成它的平均色（格子从框的左上角起算，码跟着框走时格子也跟着走）。"""
+    for y in range(0, sub.shape[0], size):
+        for x in range(0, sub.shape[1], size):
+            block = sub[y:y + size, x:x + size]
+            block[...] = np.round(block.reshape(-1, 3).mean(axis=0)).astype(np.uint8)
+
+
+def _line(a, r, axis):
+    n = a.shape[axis]
+    pad = [(0, 0)] * a.ndim
+    pad[axis] = (r + 1, r)
+    c = np.cumsum(np.pad(a, pad, mode='edge'), axis=axis, dtype=np.float64)
+    hi = np.take(c, np.arange(2 * r + 1, 2 * r + 1 + n), axis=axis)
+    lo = np.take(c, np.arange(0, n), axis=axis)
+    return (hi - lo) / (2 * r + 1)
+
+
+def blur(sub, r):
+    """模糊：半径 r 的方框模糊做三遍（很接近高斯）。"""
+    out = sub.astype(np.float64)
+    for _ in range(3):
+        out = _line(_line(out, r, 0), r, 1)
+    sub[...] = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+'''
+
+
+def track_boxes(host, work, out, boxes, rng, info):
+    """每个框在每一帧上的位置：回 (每个框一串 [x, y, w, h]（每帧一项）, 跟丢的帧号列表, 跟踪花的秒数)。
+    参考区域取框中间的一块（最大 120 像素）：框边上多半是背景，会让跟踪被背景带跑。相似度低于 LOST 的帧，码停在最后一个跟到的位置。"""
+    kit = kit_module()
+    job = kit.Job(out['folder'])
+    W, H = info['width'], info['height']
+    rects, lost, started = [], set(), time.time()
+    for x, y, w, h in boxes:
+        rw, rh = min(120, max(8, int(w * 0.6))), min(120, max(8, int(h * 0.6)))
+        rw, rh = min(rw, w), min(rh, h)
+        ref = [x + (w - rw) // 2, y + (h - rh) // 2, rw, rh]
+        moves = job.track(ref, at=0, search=rng)
+        good, per = (0.0, 0.0), []
+        for k, mv in enumerate(moves):
+            if mv['score'] >= LOST or k == 0:
+                good = (mv['dx'], mv['dy'])
+            else:
+                lost.add(k)
+            nx = min(max(0, round(x + good[0])), W - w)
+            ny = min(max(0, round(y + good[1])), H - h)
+            per.append([nx, ny, w, h])
+        rects.append(per)
+    return rects, sorted(lost), time.time() - started
+
+
+def frames_text(lost, fps):
+    if not lost:
+        return ''
+    runs, start = [], lost[0]
+    for i, k in enumerate(lost):
+        if i + 1 == len(lost) or lost[i + 1] != k + 1:
+            runs.append((start, k))
+            if i + 1 < len(lost):
+                start = lost[i + 1]
+    show = '、'.join(f'{x}' if x == y else f'{x} 到 {y}' for x, y in runs[:12]) + (f' 等 {len(runs)} 段' if len(runs) > 12 else '')
+    return f'第 {show} 帧（约 {lost[0] / fps:.2f} 秒起）'
+
+
+def detail(numpy, raw, w, h):
+    """一块画面（灰度字节）里的细节量：相邻像素差的平均。糊掉、补平了就会降下来。"""
+    a = numpy.frombuffer(raw, dtype='uint8').reshape(h, w).astype('float32')
+    return float((numpy.abs(numpy.diff(a, axis=0)).mean() + numpy.abs(numpy.diff(a, axis=1)).mean()) / 2)
+
+
+def measure_detail(host, numpy, source, folder_out, times, rel_t, rects, info):
+    """框里的细节量：(原片, 成片)，抽 SAMPLES 那三帧，每一帧在 rects 里对应的那个框（码跟着走时框在动）里取灰度。"""
+    before, after = [], []
+    for ts, tr, (x, y, w, h) in zip(times, rel_t, rects):
+        for path, at, into in ((str(source), ts, before), (str(Path(folder_out) / '成片.mp4'), tr, after)):
+            code, raw, err = ff(host, ['-ss', f'{max(at, 0):.4f}', '-i', path, '-frames:v', '1', '-vf', f'crop={w}:{h}:{x}:{y},format=gray', '-f', 'rawvideo', '-'])
+            if code or len(raw) != w * h:
+                raise host.Bad(f'量框里的细节时读不出一帧：{err.strip()[:160]}')
+            into.append(detail(numpy, raw, w, h))
+    return sum(before) / len(before), sum(after) / len(after)
+
+
+def do_cover(host, work, argv, action):
+    """打码和去水印共用：框里换成码（马赛克、模糊）或用 delogo 补。"""
+    mosaic = action == '打码'
+
+    def add(p):
+        p.add_argument('--box', action='append', default=[])
+        p.add_argument('--follow', action='store_true')
+        p.add_argument('--range', default='48')
+        p.add_argument('--size', default='')
+        p.add_argument('--style' if mosaic else '--how', default='马赛克' if mosaic else '补')
+    a = parse(host, action, argv, add)
+    numpy = numpy_or_say(host)
+    style = a.style if mosaic else a.how
+    allowed = ('马赛克', '模糊') if mosaic else ('补', '糊')
+    if style not in allowed:
+        raise host.Bad(f'{"--style" if mosaic else "--how"} 写 {" 或 ".join(allowed)}，你写的是「{style}」。')
+    method = 'delogo' if style == '补' else '模糊' if style in ('糊', '模糊') else '马赛克'
+    source, info = probe_source(host, work, a)
+    start, dur = span(host, a, info)
+    boxes = boxes_of(host, a.box, info)
+    fps = float(host.media().fraction(info['fps']))
+    if a.follow and method == 'delogo':
+        raise host.Bad('--how 补 是按四周补上固定的一块，没法跟着走。要跟着动的东西用 --how 糊。')
+    if method == 'delogo':
+        bad = [b for b in boxes if b[0] < 1 or b[1] < 1 or b[0] + b[2] > info['width'] - 1 or b[1] + b[3] > info['height'] - 1]
+        if bad:
+            raise host.Bad(f'--how 补 要框离画面边缘至少 1 像素（补的时候要看四周）：框 {",".join(map(str, bad[0]))} 贴着边了。'
+                           '把框往里缩一点，或者改用 --how 糊。')
+    rng = level_of(host, a.range, '--range', 4, 400, '最多能走多远，像素') if a.follow else 0
+    size = level_of(host, a.size, '--size', 2, 200, '块或半径的像素数') if a.size else (8 if method == '模糊' else None)
+    if method == '马赛克' and not size:
+        size = max(6, min(40, round(min(min(b[2], b[3]) for b in boxes) / 6)))
+    where = [snap(b, info) for b in boxes]
+    label = '打码' if mosaic else '去水印'
+    what = '去掉' if method == 'delogo' else '任意'
+    out = start_job(host, work, a, info, source, where, what, clean(a.name, label), f'{label} {method}')
+    top = Path(work).resolve()
+    lost, took, track_text = [], 0.0, ''
+    if method == 'delogo':
+        chain = ','.join(f'delogo=x={b[0]}:y={b[1]}:w={b[2]}:h={b[3]}' for b in boxes)
+        body = f'''report = job.filter(vf={chain!r})   # 按四周的颜色把框里补上
+extra = dict(how='补', boxes={boxes})'''
+    else:
+        if a.follow:
+            rects, lost, took = track_boxes(host, work, out, boxes, rng, info)
+            allr = [r for per in rects for r in per]
+            x0, y0 = min(r[0] for r in allr), min(r[1] for r in allr)
+            x1, y1 = max(r[0] + r[2] for r in allr), max(r[1] + r[3] for r in allr)
+            tight = snap([x0, y0, x1 - x0, y1 - y0], info)
+            spec_path = Path(out['folder']) / '活.json'
+            spec = json.loads(spec_path.read_text(encoding='utf-8'))
+            spec['intent']['boxes'] = [tight]
+            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
+            out['spec'] = spec
+            where = [tight]
+            track_text = f'跟踪了 {len(boxes)} 个框，{took:.1f} 秒；码走过的范围收成一个框 {tight}（软件检查按它查框外）。'
+        else:
+            rects = [[b] * int(out['spec']['range']['frames']) for b in boxes]
+        call = f'pixelate(sub, SIZE)' if method == '马赛克' else 'blur(sub, SIZE)'
+        body = f'''{EFFECTS}
+
+SIZE = {size}   # {'马赛克块的边长（像素）' if method == '马赛克' else '模糊半径（像素）'}
+RECTS = json.loads({json.dumps(rects)!r})   # 每个框每一帧的位置 [x, y, w, h]；跟丢的帧停在最后一个跟到的位置
+
+
+def fix(f):
+    a = f.array()
+    for rects in RECTS:
+        x, y, w, h = rects[f.i]
+        sub = a[y - f.y0:y - f.y0 + h, x - f.x0:x - f.x0 + w]
+        {call}
+
+
+report = job.each(fix)
+extra = dict(style={method!r}, size=SIZE, lost={lost})'''
+    write_script(work, out, f'{label}：{method}，{len(boxes)} 个框' + ('，码跟着走' if a.follow else '') + '。', body)
+    run_script(host, work, out)
+    times = sample_times(out['first'], out['spec']['range']['duration'])
+    rel_t = [out['spec']['range']['duration'] * k for k in SAMPLES]
+    frames = int(out['spec']['range']['frames'])
+    at = [min(frames - 1, int(t * fps)) for t in rel_t]
+    shown = [rects[0][k] for k in at] if method != 'delogo' else [boxes[0]] * 3
+    d0, d1 = measure_detail(host, numpy, source, out['folder'], times, rel_t, shown, info)
+    lines = []
+    if method == '模糊' or method == '马赛克':
+        lines.append(f'{label}用的是{method}（{"块" if method == "马赛克" else "半径"} {size} 像素），共 {len(boxes)} 个框。')
+    else:
+        lines.append(f'用 delogo 补了 {len(boxes)} 个框（按四周颜色补，不是 AI 消除；背景复杂时会留痕迹）。')
+    ratio = d1 / d0 if d0 else 0
+    lines.append(f'软件量到的框里细节（相邻像素差，抽 3 帧取平均，第一个框{"在这三帧上的位置" if a.follow else " " + ",".join(map(str, boxes[0]))}）：原片 {d0:.2f}，成片 {d1:.2f}，剩 {ratio * 100:.0f}%'
+                 + ('（看不清了）。' if ratio < 0.5 else '（还剩不少，字或脸可能还认得出：调大 --size 或 --level）。'))
+    if track_text:
+        lines.append(track_text)
+    if a.follow:
+        lines.append(f'跟丢的帧：' + (f'{frames_text(lost, fps)}，共 {len(lost)} 帧，这几帧码停在最后一个跟到的位置，要不要换位置你看对比图再定。' if lost
+                                      else '没有，每一帧都跟到了（相似度都不低于 0.6）。'))
+    return finish(host, work, out, label, lines)
+
+
+# ---- 降噪 ----
+def sigma(numpy, raw, w, h):
+    a = numpy.frombuffer(raw, dtype='uint8').reshape(h, w).astype('float32')
+    c = (a[:-2, :-2] - 2 * a[:-2, 1:-1] + a[:-2, 2:] - 2 * a[1:-1, :-2] + 4 * a[1:-1, 1:-1] - 2 * a[1:-1, 2:] + a[2:, :-2] - 2 * a[2:, 1:-1] + a[2:, 2:])
+    return float(numpy.sqrt(numpy.pi / 2) * numpy.abs(c).sum() / (6 * (w - 2) * (h - 2)))
+
+
+def do_denoise(host, work, argv):
+    def add(p):
+        p.add_argument('--level', default='4')
+        p.add_argument('--how', default='快')
+    a = parse(host, '降噪', argv, add)
+    numpy = numpy_or_say(host)
+    level = level_of(host, a.level)
+    if a.how not in ('快', '细'):
+        raise host.Bad('--how 写 快（hqdn3d，几倍实时）或 细（nlmeans，更干净但很慢）。')
+    source, info = probe_source(host, work, a)
+    start, dur = span(host, a, info)
+    W, H = info['width'], info['height']
+    if a.how == '细' and W * H * dur * float(host.media().fraction(info['fps'])) > 8e8:
+        raise host.Bad('--how 细 用的 nlmeans 很慢，这一段太长或画面太大（超过 8 亿像素）。先用 --how 快，或者切短一段再做。')
+    times = sample_times(start, dur)
+    seen = []
+    for t in times:
+        _, _, raw = grab(host, str(source), t, W, H, fmt='gray')
+        seen.append(sigma(numpy, raw, W, H))
+    before = sum(seen) / len(seen)
+    if before < 0.8:
+        raise host.Bad(f'这一段本来就很干净（噪点只有 {before:.2f} 级，低于 0.8），降噪只会把细节抹掉。要是觉得有噪点，挑一段暗的、颗粒重的（--from --to）。')
+    out = start_job(host, work, a, info, source, '全画面', '颜色', clean(a.name, '降噪'), f'降噪 强度{level} {a.how}')
+    if a.how == '快':
+        vf = f'hqdn3d={level * 1.2:.1f}:{level * 0.9:.1f}:{level * 1.8:.1f}:{level * 1.35:.1f}'
+    else:
+        vf = f'nlmeans=s={level * 0.8:.1f}:p=5:r=9'
+    body = f'''report = job.filter(vf={vf!r})   # {'hqdn3d：时间上和空间上一起平滑，参数依次是亮度空间、色度空间、亮度时间、色度时间' if a.how == '快' else 'nlmeans：找相似的小块平均，慢但细'}
+extra = dict(level={level}, how={a.how!r})'''
+    write_script(work, out, f'降噪：{a.how}，强度 {level}。', body)
+    run_script(host, work, out, timeout=7200)
+    rel_t = [out['spec']['range']['duration'] * k for k in SAMPLES]
+    got = []
+    for t in rel_t:
+        _, _, raw = grab(host, str(Path(out['folder']) / '成片.mp4'), t, W, H, fmt='gray')
+        got.append(sigma(numpy, raw, W, H))
+    after = sum(got) / len(got)
+    drop = (1 - after / before) * 100
+    lines = [f'软件量到的噪点（亮度的噪声标准差，抽 3 帧取平均）：降噪前 {before:.2f} 级，降噪后 {after:.2f} 级，' +
+             (f'降了 {drop:.0f}%。' if drop >= 10 else f'只降了 {drop:.0f}%，几乎没压下去：调大 --level 再做一次。')]
+    return finish(host, work, out, '降噪', lines)
+
+
+# ---- 入口 ----
+def run(action, work, argv, host):
+    """main.run 转来：action 是中文或英文命令名，返回 (回话, 退出码)。"""
+    action = NAMES.get(action, action)
+    if argv[:1] in (['help'], ['-h'], ['--help']) or not argv:
+        return HELPS[action], 0
+    work = Path(work).resolve()
+    if action == '防抖':
+        return do_stabilize(host, work, argv)
+    if action == '抠像':
+        return do_chromakey(host, work, argv)
+    if action in ('打码', '去水印'):
+        return do_cover(host, work, argv, action)
+    return do_denoise(host, work, argv)

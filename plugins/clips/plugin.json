@@ -1,0 +1,8 @@
+{
+  "name": "clips",
+  "line": "照单子从片源切出一段段对照片段并抽关键帧，不用自己写切片脚本",
+  "usage": "python {kit}/tool.py clips 单子.tsv --to 交付/预切片段；只切一段：clips 片源 --range 起..止",
+  "evidence": "录音前备料要从长片里预切几段 720p 对照片段加关键帧：模型每一遍都自己写切片脚本，写、改、只为换几张关键帧又把 4K 原片整批重编，一遍要 4 到 12 分钟；切完还要再写脚本抽头中尾帧拼图、量规格。",
+  "needs": ["ffmpeg", "ffprobe"],
+  "later": "later.py"
+}

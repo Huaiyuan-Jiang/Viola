@@ -1,0 +1,19 @@
+{
+  "name": "material",
+  "line": "录音、视频、Word、PDF、表格、网页、长文先转成分段文字再读；也可以给网址",
+  "usage": "python {kit}/tool.py material 文件",
+  "later": "later.py",
+  "evidence": "做视频的 AI 没有耳朵：先把音视频转成带时间的文字和口播原料，才能核对说了什么、找准剪辑点，判断音质也不只靠数削顶的采样点。",
+  "hands": [
+    {
+      "as": "put_voice",
+      "to": "cut",
+      "argv": ["add", "{name}", "--rows", "{file}", "--packed", "--why", "按口播表放置保留段"],
+      "under": ".creator/scratch/material",
+      "types": [".tsv"]
+    }
+  ],
+  "needs": [
+    "python:pypdf"
+  ]
+}

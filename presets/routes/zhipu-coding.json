@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "id": "zhipu-coding",
+  "title": "智谱 GLM Coding Plan",
+  "billing": "plan",
+  "key_page": "https://bigmodel.cn/apikey/coding-plan-per",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://open.bigmodel.cn/api/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://docs.bigmodel.cn/cn/coding-plan/tool/claude"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "auth": "bearer",
+      "env": {
+        "api_key": "ZHIPU_API_KEY"
+      },
+      "source": "https://docs.bigmodel.cn/cn/coding-plan/tool/opencode",
+      "provider": "zhipuai-coding-plan"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "glm-5.4",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "glm-5.3",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "glm-5.3-flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://docs.bigmodel.cn/cn/coding-plan/tool/claude",
+    "https://docs.bigmodel.cn/cn/coding-plan/tool/opencode",
+    "https://docs.bigmodel.cn/cn/coding-plan/tool/others",
+    "https://bigmodel.cn/apikey/coding-plan-per"
+  ],
+  "notes": "套餐专用。智谱只许在它名单里的程序用套餐，所以这里只接 OpenCode 和 Claude Code。",
+  "quota": "",
+  "errors": {
+    "1210": "bad_request",
+    "1211": "bad_request",
+    "1113": "quota",
+    "1308": "quota",
+    "1309": "quota",
+    "1310": "quota",
+    "1311": "quota",
+    "1316": "quota",
+    "1317": "quota"
+  },
+  "key_prefixes": []
+}

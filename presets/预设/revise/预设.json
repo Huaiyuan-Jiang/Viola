@@ -1,0 +1,24 @@
+{
+ "version": 1,
+ "id": "revise",
+ "number": 6,
+ "name": "按反馈改版",
+ "en": "Revise from feedback",
+ "line": "照修改意见，在上一版上只改点到的地方，其余不动",
+ "input": "上一版的工程和成片；反馈原话（文字、语音转写、批注、截图）；之前的反馈记录",
+ "output": "新一版成片、改动说明、改动处的前后对比、反馈记录更新",
+ "deliver": [{"key": "film", "label": "成片", "kind": "film", "how": "放进 导出/，文件名带版本号"}, {"key": "notes", "label": "改动说明", "kind": "notes", "how": "写一页改动说明放进 导出/ 或 交付/，文件名里带「说明」"}, {"key": "compare", "label": "改动处前后对比", "kind": "compare", "how": "图或短视频都行，文件名里带「对比」"}, {"key": "feedback", "label": "反馈记录更新", "kind": "feedback", "how": "文件名里带「反馈记录」"}, {"key": "small", "label": "480p 低清预览（单个不超过 30 MB）", "kind": "small", "how": "cut export 集名 --name 成片名_v1_480p --height 480，响度和成片一样"}],
+ "not": "不重剪，不顺手优化没被点到的地方",
+ "skills": [],
+ "pause_check": false,
+ "state": "只交规矩",
+ "params": [
+  {"key": "scope", "label": "改动范围", "value": "只动这一轮点到的地方，其余一帧不动", "kind": "底线", "note": "用户说推广到全片才推广"},
+  {"key": "start_from", "label": "起点", "value": "在上一版的工程上改；用户认可的是哪一版就从哪一版出发", "kind": "底线"},
+  {"key": "unclear", "label": "意见有两种以上理解", "value": "先问；不方便问就拼两三个候选帧给用户挑", "kind": "底线"},
+  {"key": "asr_typos", "label": "语音转写的错字", "value": "当错字读，逐条核对后落实", "kind": "默认"},
+  {"key": "proof", "label": "对比证据", "value": "改动处前后各 30 秒拼成合集；没改的区段抽帧并排", "kind": "默认"},
+  {"key": "review", "label": "审片", "value": "只查改动处、它前后的切点、全局改动波及的部分", "kind": "默认"},
+  {"key": "versions", "label": "版本", "value": "每一版另存新文件，版本号放最后；480p 每版留一份", "kind": "默认"}
+ ]
+}

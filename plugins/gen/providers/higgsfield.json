@@ -1,0 +1,135 @@
+{
+ "name": "higgsfield",
+ "title": "Higgsfield",
+ "protocol": "cli-json",
+ "unit": "积分",
+ "kinds": [
+  "image",
+  "video",
+  "audio",
+  "3d"
+ ],
+ "detect": {
+  "command": [
+   "higgsfield",
+   "higgs"
+  ],
+  "path_has": "node_modules/@higgsfield/cli"
+ },
+ "how_to_get": "装 Higgsfield 官方命令行（npm i -g @higgsfield/cli），再运行 higgsfield auth login 登录。",
+ "cli": {
+  "models": [
+   "model",
+   "list",
+   "--json"
+  ],
+  "model": [
+   "model",
+   "get",
+   "{model}",
+   "--json"
+  ],
+  "cost": [
+   "generate",
+   "cost",
+   "{model}",
+   "{params}",
+   "--json"
+  ],
+  "submit": [
+   "generate",
+   "create",
+   "{model}",
+   "{params}",
+   "{refs}",
+   "--json"
+  ],
+  "status": [
+   "generate",
+   "get",
+   "{job}",
+   "--json"
+  ],
+  "ref_flag": "--image",
+  "cost_field": "credits",
+  "job_field": "id",
+  "status_field": "status",
+  "result_fields": [
+   "result_url"
+  ],
+  "done": [
+   "completed"
+  ],
+  "failed": [
+   "failed",
+   "error",
+   "nsfw",
+   "canceled",
+   "cancelled",
+   "rejected"
+  ],
+  "not_charged": [
+   "failed",
+   "nsfw"
+  ]
+ },
+ "quote": "service",
+ "cancel": false,
+ "charged": [
+  {
+   "cli": "generate create"
+  },
+  {
+   "cli": "generate workflow"
+  },
+  {
+   "cli": "soul-id create"
+  },
+  {
+   "cli": "product-photoshoot create"
+  },
+  {
+   "cli": "marketplace-cards create"
+  },
+  {
+   "cli": "marketing-studio dtc-ads"
+  },
+  {
+   "cli": "website"
+  }
+ ],
+ "errors": [
+  {
+   "match": "Unknown params?: (?P<x>.+)",
+   "say": "这家不认识参数 {x}，用 gen models higgsfield 模型名 看它认哪些。",
+   "safe": true,
+   "basis": "这句报错写在命令行程序自己里面（在它的程序文件里找到原文），是它在本机按参数表检查后给的，没发出生成请求；实际只在 generate cost 上见过"
+  },
+  {
+   "match": "Invalid values?: (?P<x>.+)",
+   "say": "参数取值不对：{x}。",
+   "safe": true,
+   "basis": "这句报错写在命令行程序自己里面（在它的程序文件里找到原文），是它在本机按参数表检查后给的，没发出生成请求；实际只在 generate cost 上见过"
+  },
+  {
+   "match": "(?i)insufficient|not enough credits",
+   "say": "Higgsfield 的积分不够了，要用户去充值或换一家。"
+  },
+  {
+   "match": "(?i)nsfw",
+   "say": "被 Higgsfield 的内容审核拦了。改提示词或参考图再报价。"
+  },
+  {
+   "match": "(?i)unauthori|not logged|login",
+   "say": "Higgsfield 没登录或登录过期，要用户运行 higgsfield auth login。"
+  }
+ ],
+ "facts": [
+  "命令行没有取消命令（接口文档说只能在开始处理前取消，取消成功会退款）。",
+  "generate cost 只估价不建任务；官方文档说按账号算出的估价是权威金额。",
+  "结果文件在任务结束后保留七天，之后删除；插件拿到就下载。",
+  "以 failed 或 nsfw 结束的不扣费，预留的金额自动退回（官方计费文档）；cli.not_charged 照这一条写，别的结束状态扣没扣按不知道处理。",
+  "Hugging Face 的命令行也叫 hf，所以不认 hf；认出 Higgsfield 还要命令真正指向的文件在 @higgsfield/cli 包里。"
+ ],
+ "source": "higgsfield 命令行 1.1.24 自带的 --help；官方帮助 https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent；计费和保留 https://docs.higgsfield.ai/docs/concepts/billing-and-retention.md"
+}

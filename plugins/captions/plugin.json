@@ -1,0 +1,12 @@
+{
+  "name": "captions",
+  "line": "出字幕：逐字跳动、双语、固定样式、点睛文字，透明底",
+  "usage": "python {kit}/tool.py captions words 逐词时间.tsv --from 秒 --to 秒",
+  "evidence": "片子里的字幕常常不只是底部一行白字：逐字跳动、上中下英的双语、烧进画面的固定样式、点睛的一个词弹出划线放大，软件的文字轨只有描边底块阴影，AI 每次临场自己写画字脚本，字出画面、浅色背景看不清、字和声音对不上。",
+  "needs": [
+    "ffmpeg",
+    "python:PIL",
+    "python:numpy",
+    "python:cv2"
+  ]
+}

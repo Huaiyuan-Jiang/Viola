@@ -1,0 +1,72 @@
+/* 剪辑页面板排布（dock.js）：面板区、一整栏、叠着的几块、浮着的小窗、拖动时的落点、收起后的竖签 */
+.cut-body{position:relative;flex:1;display:flex;min-height:0;min-width:0}
+.cut-main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.cut-main>.cut-upper{max-height:calc(100% - 157px)}
+.cut-lowrow{flex:1;display:flex;min-height:150px;margin:0 6px 6px}
+.cut-lowrow>.cut-lower{margin:0;min-width:0}
+.cut-lowrow>.cut-dk-col{min-width:0}
+.cut-dk-shelf{display:none!important}
+/* 栏和栏之间的缝：拖动改宽度 */
+.cut-dk-vs{cursor:col-resize;position:relative}
+.cut-dk-vs::after{content:"";position:absolute;top:50%;left:2px;width:2px;height:36px;margin-top:-18px;border-radius:1px;background:var(--g8);opacity:0;transition:opacity .15s}
+.cut-dk-vs:hover::after,.cut-dk-hs:hover::after{opacity:1}
+.cut-dk-hs{height:6px;flex:none;cursor:row-resize;position:relative}
+.cut-dk-hs::after{content:"";position:absolute;left:50%;top:2px;width:36px;height:2px;margin-left:-18px;border-radius:1px;background:var(--g8);opacity:0;transition:opacity .15s}
+/* 竖着叠的几块（一栏里放两块以上） */
+.cut-stack{display:flex;flex-direction:column;min-width:200px;min-height:0}
+.cut-stack>:not(.cut-dk-hs){min-height:80px}
+/* 从顶到底的一整栏 */
+.cut-rail{display:flex;min-height:0;padding:6px 6px 6px 0;min-width:240px}
+.cut-rail.left{padding:6px 0 6px 6px}
+.cut-rail>.cut-gap{width:6px;flex:none}
+.cut-rail>.cut-dk-col{min-width:0}
+.cut-rail>.cut-dk-col:not(.cut-stack){display:flex;flex-direction:column}
+/* 调整面板单独一块时 */
+.cut-props{background:var(--c-panel);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;min-width:250px;min-height:0}
+.cut-props-hd{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px 0 6px;border-bottom:1px solid var(--c-line);flex:none;color:var(--c-dim)}
+.cut-props-hd b{color:var(--c-text);font-weight:600}
+.cut-props>.cut-side-low{flex:1 1 auto;border-top:0}
+.cut-props-empty{flex:1;padding:16px 14px;color:var(--c-faint);line-height:1.7}
+.cut-ro .cut-props>.cut-side-low:has(.ci){opacity:.62}
+.cut-ro .cut-props:has(.cut-live)>.cut-side-low{opacity:1}
+/* 分开排时，右栏（.cut-side）里只有 AI 对话 */
+.cut-dk-split .cut-side>.cut-chat{flex:1}
+/* 面板标题左边的把手 */
+.cut .cut-dk-grip{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:24px;margin-right:2px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--c-faint);cursor:grab;touch-action:none}
+.cut .cut-dk-grip:hover,.cut .cut-dk-grip:focus-visible{background:var(--c-hover);color:var(--c-text)}
+.cut .cut-dk-grip svg{width:14px;height:14px}
+.cut-ph>.cut-dk-grip{margin-left:-6px}
+.cut-lib-tabs>.cut-dk-grip{align-self:center}
+.cut-chat-hd:has(>.cut-dk-grip){justify-content:flex-start;gap:4px;padding-left:6px}
+.cut-chat-hd>.cut-dk-grip+b{margin-right:auto}
+.cut-dk-dragging,.cut-dk-dragging *{cursor:grabbing!important;user-select:none}
+.cut-dk-dragging .cut-float{pointer-events:none}
+/* 拖动时的落点（吸附到哪一边先亮出来）和跟着指针的名字 */
+.cut-dk-hint{position:absolute;z-index:40;box-sizing:border-box;border:2px solid var(--c-accent-text);border-radius:10px;background:color-mix(in srgb,var(--c-accent) 22%,transparent);pointer-events:none;display:flex;align-items:center;justify-content:center;color:var(--c-accent-text);font-weight:600;transition:left .08s,top .08s,width .08s,height .08s}
+.cut-dk-hint.float{border-style:dashed;background:color-mix(in srgb,var(--c-accent) 10%,transparent)}
+.cut-dk-ghost{position:absolute;z-index:41;padding:5px 10px;border-radius:7px;background:var(--c-panel2);border:1px solid var(--c-line);box-shadow:0 8px 24px rgba(0,0,0,.35);pointer-events:none;font-weight:600;white-space:nowrap}
+/* 浮着的小窗：标题栏拖动，右下角拉大小 */
+.cut-float{position:absolute;z-index:16;display:flex;flex-direction:column;min-width:240px;min-height:160px;background:var(--c-panel);border:1px solid var(--c-line);border-radius:12px;box-shadow:0 18px 48px rgba(0,0,0,.45);overflow:hidden;resize:both}
+.cut-float:has(.cut-full){z-index:45}
+.cut-float-hd{display:flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 12px;background:var(--c-panel2);border-bottom:1px solid var(--c-line);cursor:grab;flex:none;touch-action:none}
+.cut-float-hd b{font-weight:600}
+.cut .cut-float-btn{height:22px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--c-dim);cursor:pointer;font-size:12px}
+.cut .cut-float-btn:hover{background:var(--c-hover);color:var(--c-text)}
+.cut-float>.cut-dk-col,.cut-float>section,.cut-float>.cut-lib,.cut-float>.cut-props{border-radius:0;min-width:0}
+/* 收起的面板：右边一条竖签，点一下打开 */
+.cut-dk-tabs{flex:none;display:flex;flex-direction:column;gap:6px;padding:6px 6px 6px 0}
+.cut .cut-dk-tab{position:relative;writing-mode:vertical-rl;padding:10px 4px;border:1px solid var(--c-line);border-radius:8px;background:var(--c-panel);color:var(--c-dim);cursor:pointer;letter-spacing:1px}
+.cut .cut-dk-tab:hover{color:var(--c-text);border-color:var(--g8)}
+.cut-dk-dot{position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;background:var(--c-bad)}
+/* 「排布」菜单和把手菜单 */
+.cut-dk-menu{position:absolute;z-index:60;min-width:220px;max-width:340px;max-height:70vh;overflow:auto;padding:6px;background:var(--c-panel2);border:1px solid var(--c-line);border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.5)}
+.cut .cut-dk-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:7px 10px;border:0;border-radius:8px;background:transparent;text-align:left;cursor:pointer;color:var(--c-text)}
+.cut .cut-dk-item:hover,.cut .cut-dk-item:focus-visible{background:var(--c-hover);outline:none}
+.cut .cut-dk-item.on{background:var(--c-accent-soft)}.cut .cut-dk-item.on .cut-menu-name{color:var(--c-accent-text)}
+.cut-dk-sep{height:1px;margin:5px 4px;background:var(--c-line)}
+.cut-dk-menu .cut-menu-h:last-child{line-height:1.6}
+/* 素材栏窄的时候（分开排、一整栏里）标签不一个字一行，放不下就横着滚 */
+.cut-dk-col .cut-lib-tabs,.cut-float .cut-lib-tabs{overflow-x:auto;scrollbar-width:none}
+.cut-dk-col .cut-lib-tab,.cut-float .cut-lib-tab{flex:none;white-space:nowrap}
+/* 对话落在窗口右下角时（最右一栏、时间线旁边、浮窗），发送按钮让开右下角那颗反馈圆钮（.fb-fab，右 16px、宽 40px） */
+.cut-rail.right .cut-chat-row,.cut-lowrow>.cut-dk-col:last-child .cut-chat-row,.cut-float .cut-chat-row{padding-right:52px}

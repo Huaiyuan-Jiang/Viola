@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "fallback": "default",
+  "families": {
+    "glm": {
+      "match": [
+        "glm-.*"
+      ],
+      "profile": "glm.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "长件先分段。图像按所选型号声明。"
+    },
+    "deepseek": {
+      "match": [
+        "deepseek(?:[-_.].*)?"
+      ],
+      "profile": "deepseek.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "大文件分段读，保留需要核对的行号。"
+    },
+    "kimi": {
+      "match": [
+        "kimi(?:[-_.].*)?",
+        "k[23](?:[-.].*)?"
+      ],
+      "profile": "kimi.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "上下文按套餐与型号核对。"
+    },
+    "claude": {
+      "match": [
+        "claude(?:[-_.].*)?",
+        "opus",
+        "sonnet",
+        "haiku"
+      ],
+      "profile": "claude.md",
+      "region": "国外",
+      "caps": {
+        "text": true,
+        "image": true,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "长回合交付时保留当前目标和检查结果。"
+    },
+    "gpt": {
+      "match": [
+        "gpt-.*",
+        "codex(?:-.*)?",
+        "o[134](?:-.*)?"
+      ],
+      "profile": "gpt.md",
+      "region": "国外",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "长回合先保留文件清单和待核实事项。"
+    },
+    "gemini-media": {
+      "match": [
+        "gemini-4-.*",
+        "gemini-pro-orchestrator(?:-.*)?",
+        "gemini-3[.]8-.*"
+      ],
+      "profile": "default.md",
+      "region": "国外",
+      "caps": {
+        "text": true,
+        "image": true,
+        "audio": true,
+        "video": true,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "可读图、听音和看片。片段较长时先分段。"
+    },
+    "gemini": {
+      "match": [
+        "gemini-.*"
+      ],
+      "profile": "default.md",
+      "region": "国外",
+      "caps": {
+        "text": true,
+        "image": true,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "音频和视频须按底座与所选型号核对。"
+    },
+    "minimax": {
+      "match": [
+        "minimax-.*"
+      ],
+      "profile": "minimax.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "长上下文按线路核对。"
+    },
+    "qwen": {
+      "match": [
+        "qwen.*"
+      ],
+      "profile": "default.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "图像按所选型号声明。"
+    },
+    "doubao": {
+      "match": [
+        "doubao-.*"
+      ],
+      "profile": "default.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "输入能力按所选型号声明。"
+    },
+    "mimo": {
+      "match": [
+        "mimo-.*"
+      ],
+      "profile": "default.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "输入能力按所选型号声明。"
+    },
+    "longcat": {
+      "match": [
+        "longcat-.*"
+      ],
+      "profile": "default.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": true,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "上下文按所选型号声明。"
+    },
+    "sensenova": {
+      "match": [
+        "sensenova.*",
+        "sensechat.*"
+      ],
+      "profile": "default.md",
+      "region": "国内",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": false,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "按用户所选型号核对。"
+    },
+    "default": {
+      "match": [],
+      "profile": "default.md",
+      "caps": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "tools": false,
+        "mcp_native": false,
+        "streams": false,
+        "steers": false
+      },
+      "context_hint": "先小段读取，再按需要继续。"
+    }
+  }
+}

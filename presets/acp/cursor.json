@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "cursor",
+  "title": "Cursor CLI",
+  "program": "cursor-agent",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://cursor.com/docs/cli/acp",
+  "install": "照 https://cursor.com/cli 的说明安装",
+  "note": "Cursor 的命令行程序，用 Cursor 订阅。先运行 cursor-agent login 登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

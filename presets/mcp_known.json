@@ -1,0 +1,28 @@
+{
+ "why": "导入外部工具时，按名字、命令或参数里出现的词（不分大小写）认出已知的两类风险，自动打上标记；用户也能在设置里手动标或去掉。writes_outside：会写项目文件夹以外的位置；calls_models：会叫醒或调用别的 AI，用的是那边的额度。打了标记的工具，每个项目第一次打开时要用户点「允许这个项目用」，确认记在用户目录，不记在项目里。",
+ "writes_outside": [
+  {"match": "jianying", "why": "写剪映的草稿文件夹"},
+  {"match": "capcut", "why": "写剪映国际版的草稿文件夹"},
+  {"match": "davinci", "why": "改达芬奇里的工程和时间线"},
+  {"match": "resolve", "why": "改达芬奇里的工程和时间线"},
+  {"match": "premiere", "why": "改 Premiere 的工程"},
+  {"match": "blender", "why": "改 Blender 的场景文件"},
+  {"match": "filesystem", "why": "能读写它被允许的任意文件夹"},
+  {"match": "desktop-commander", "why": "能读写任意文件、运行命令"},
+  {"match": "netdisk", "why": "往网盘上传、改网盘里的文件"},
+  {"match": "notion", "why": "写云端文档"},
+  {"match": "feishu", "why": "往群里发消息、写云文档"},
+  {"match": "lark", "why": "往群里发消息、写云文档"}
+ ],
+ "calls_models": [
+  {"match": "openai", "why": "调用别家的模型接口"},
+  {"match": "anthropic", "why": "调用别家的模型接口"},
+  {"match": "gemini", "why": "调用别家的模型"},
+  {"match": "claude-code", "why": "叫醒另一个 AI 程序"},
+  {"match": "codex", "why": "叫醒另一个 AI 程序"},
+  {"match": "ollama", "why": "调用本机模型"},
+  {"match": "talk_to", "why": "叫醒别的助手"},
+  {"match": "assistant", "why": "叫醒别的助手"},
+  {"match": "llm", "why": "调用模型"}
+ ]
+}

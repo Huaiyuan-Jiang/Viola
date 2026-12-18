@@ -1,0 +1,8 @@
+{
+  "name": "widget",
+  "line": "用户要在软件首页放一张小卡片（进度、待办、计数）时用，先看 widget 标准",
+  "usage": "python {kit}/tool.py widget 标准；widget new 编号；widget put 小组件/编号",
+  "evidence": "首页上看不到各个项目和成员现在到哪一步，要一个个点进项目才知道；想往首页加这类小卡片时，成员没有统一的做法和边界，写出来的东西能联网、能读别的项目的文件。",
+  "needs": [],
+  "always": true
+}

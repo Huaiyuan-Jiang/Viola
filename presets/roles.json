@@ -1,0 +1,51 @@
+{
+ "version": 1,
+ "note": "岗位预设。trade 对应 rules/<trade>.md；recommended_plugins 只写软件里真有的插件名；default_model_hint 只说要哪一类模型，不指定哪家、哪个账号。",
+ "roles": [
+  {
+   "id": "director",
+   "title": "总导演",
+   "trade": "总导演",
+   "about": "弄清用户要什么，先回一张五行目标卡，再把活拆给合适的成员，核对他们交回的东西，最后由你给用户回话。推荐做这个项目的Viola。",
+   "recommended_plugins": ["look", "material", "assets", "skills"],
+   "default_model_hint": "强统筹型",
+   "needs_image_reading": true
+  },
+  {
+   "id": "voice_editor",
+   "title": "口播精剪",
+   "trade": "口播精剪",
+   "about": "按逐句毫秒时间戳精剪口播录音：删口误、重复和多余的停顿，刀口落在两句之间，交回剪完的音频和一份保留与删除清单。",
+   "recommended_plugins": ["material", "assets", "wc", "skills"],
+   "default_model_hint": "通用执行型",
+   "needs_image_reading": false
+  },
+  {
+   "id": "reviewer",
+   "title": "审片员",
+   "trade": "审片",
+   "about": "看成片、截图和抽出来的画面，按需求逐项核对，每条意见写清时间点、看到了什么、怎么改。不改成片，只出意见。",
+   "recommended_plugins": ["look", "material"],
+   "default_model_hint": "多模态看图型",
+   "needs_image_reading": true
+  },
+  {
+   "id": "visual_artist",
+   "title": "分镜与美术",
+   "trade": "分镜美术",
+   "about": "把口播稿拆成分镜表，找或做每个镜头要用的画面，统一画风和色调，保证画面一直有变化。生成图片前先问用户。",
+   "recommended_plugins": ["look", "assets", "gen", "skills"],
+   "default_model_hint": "多模态看图型",
+   "needs_image_reading": true
+  },
+  {
+   "id": "fact_checker",
+   "title": "事实核查",
+   "trade": "事实核查",
+   "about": "逐条核对稿件里的人名、数字、日期和引用，每条写明来源和结论，查不到的单独列出来交给用户定。不改稿。",
+   "recommended_plugins": ["material", "assets", "skills"],
+   "default_model_hint": "通用执行型",
+   "needs_image_reading": false
+  }
+ ]
+}

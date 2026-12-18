@@ -1,0 +1,349 @@
+// 两套界面并存的主进程这一半：决定开哪一页、切换、新界面坏了退回旧界面、「没有项目也能直接开口」。
+// 两套界面用同一个窗口、同一个预载入（preload.cjs 的 creator）、同一个桥接和核心，所以切换只是换页，成员在干的活不受影响（活在主进程和核心里，不在页面里）。
+// 旧界面的页面、样式、脚本一个字没改；旧界面里那个「新界面」小按钮是这里在旧页面加载完以后插进去的（injectSwitch），不在旧文件里。
+'use strict';
+const fs = require('node:fs'), path = require('node:path');
+const mode = require('./ui-mode.cjs'), names = require('./project-name.cjs'), workKind = require('./work-kind.cjs');
+const bringWords = require('../bring.cjs'), {thumbable} = require('../thumbs.cjs');
+
+const PAGES = {classic: 'index.html', lite: 'lite/index.html', choose: 'lite/choose.html'};
+const READY_MS = 15000;   // 新界面这么久还没说「画好了」，当它坏了
+// 小按钮的样式和新界面标题栏里小房子、「换回旧界面」是同一份文件（lite/top-switch.css），两边长得一样、在同一个位置；注释去掉再插
+const CHIP_CSS = (() => { try { return fs.readFileSync(path.join(__dirname, 'top-switch.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').trim(); } catch { return ''; } })();
+// 从新界面跳进剪辑页、白模页时，旧界面外面那圈收成新界面的样子（只在这时插，旧界面自己点进去的不插）：左栏（首页、项目总览、额度、浏览器、设置）和标题栏右边的
+// 成员动态、待你处理收起来，它们点了都会留在旧界面里；首页、项目对话页、额度页、设置页一律不露（返回时旧界面会先切回项目对话页，接着就换回新界面，不闪一下）。
+// 只动旧界面的外框（.app 的列、.rail、.su-live、那四页的容器），不碰剪辑页、白模页里面的任何东西
+const FRAME_CSS = '.app{grid-template-columns:0 1fr!important}.app>.rail{display:none!important}.titlebar .su-live{display:none!important}'
+  + '#home-page,#project-page,#usage-page,#settings-page{visibility:hidden!important}';
+// 新界面的字（lite/界面文字.js，原型那边生成的唯一一份）：标题栏按钮和它旁边的状态也从这里取
+const TEXT = (() => { try { const s = fs.readFileSync(path.join(__dirname, '界面文字.js'), 'utf8'); return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); } catch { return {}; } })();
+const word = (k, d) => typeof TEXT[k] === 'string' && TEXT[k] ? TEXT[k] : d;
+// 插进旧界面标题栏的小按钮：找不到标题栏就什么都不做。点它换到新界面。从新界面跳进剪辑页、白模页来的，字写「回到对话」，
+// 旁边再放一句 Viola 现在怎样（在干活、等你回一句；停着不写），每 3 秒读一次 creator.state()（只读状态，不读对话），页面看不见时不读。
+// 从新界面跳进来的（stat 有值）：「回到对话」前面再放一颗和新界面同样的小房子，点了回新界面的首页
+const HOUSE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg>';
+const chipJs = (text, stat) => `(()=>{if(document.querySelector('.lite-switch'))return;const host=document.querySelector('.tb-left')||document.querySelector('.titlebar');if(!host||!window.creator||!window.creator.lite)return;
+${stat ? `const h=document.createElement('button');h.type='button';h.className='lite-house';h.innerHTML=${JSON.stringify(HOUSE_SVG)};h.title=${JSON.stringify(word('top.homeTip', '回到首页'))};h.setAttribute('aria-label',h.title);h.onclick=()=>window.creator.lite.setUi('lite','home');host.appendChild(h);` : ''}
+const b=document.createElement('button');b.type='button';b.className='lite-switch';b.textContent=${JSON.stringify(text)};b.title=${JSON.stringify(stat ? word('work.backTip', '回到这条片子的对话页，进度不会丢') : word('lite.chipTip', '换成更简单的新界面，正在干的活不会停'))};b.onclick=()=>window.creator.lite.setUi('lite');host.appendChild(b);
+${stat ? `const s=document.createElement('span');s.className='lite-stat';host.appendChild(s);const W=${JSON.stringify(stat)};
+const look=()=>{if(document.hidden||!s.isConnected)return;Promise.resolve(window.creator.state&&window.creator.state()).then(r=>{const p=r&&(r.project||(r.state&&r.state.project))||{};
+s.className='lite-stat'+(p.code==='needs_you'?' wait':'');s.textContent=p.code==='working'?W.work:p.code==='needs_you'?W.wait:'';},()=>{});};look();setInterval(look,3000);` : ''}})()`;
+const CHIP_JS = chipJs(word('lite.chipNew', '新界面'));
+const BACK_JS = () => chipJs(word('work.back', '回到对话'), {work: word('peek.work', '正在剪'), wait: word('peek.wait', '等你回一句')});
+// 在旧界面里进剪辑页（cut-btn → #cut-page）、白模页（previs-btn → #previs-page）：等旧页面画好、打开那个项目、点它自己的入口按钮，和用户手点一样。
+// 回 ok 以前核实两件事：旧界面开着的确实是这个项目（openRecent 打不开时只在旧页面里提示、不抛错，不核实会点进别的项目的剪辑页），点完那一页真的显示出来了
+const PAGE_BUTTON = {cut: 'cut-btn', previs: 'previs-btn'}, PAGE_ID = {cut: 'cut-page', previs: 'previs-page'};
+// 旧界面第一次进某一页会弹那一页的功能说明框（shell/ui/feature-help.js，已读记在页面本地存储 'creator.featureHelp.v1.<功能>'）。从新界面点「剪辑」「白模」进来的新用户不弹：
+// 点入口之前把这一页记成已读（只这一页，只写这一个键，不改旧界面的页面文件）。旧界面自己点进去的行为不变；设置里的功能目录仍能再看。
+// 点了这一页没出来（回 ok:false）时把这次写的已读撤掉，原来就记过的不动，用户以后在旧界面第一次进去照样看得到说明框。
+// 键名前缀和功能说明框那边是同一个字符串，tests/lite-host.test.cjs 对着 feature-help.js 的源码核
+const HELP_SEEN_PREFIX = 'creator.featureHelp.v1.';
+const gotoJs = (page, folder) => `(async()=>{const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+for(let i=0;i<200&&!(window.pageReady===true&&window.creatorPage);i++)await sleep(100);
+if(!window.creatorPage)return {ok:false,why:'旧界面没画出来'};
+const f=${JSON.stringify(folder)},at=()=>{const s=creatorPage.getSnapshot();return !!s&&s.folder===f;};
+if(!at())await creatorPage.openRecent(f);
+for(let i=0;i<50&&!at();i++)await sleep(100);
+if(!at())return {ok:false,why:'这个项目没能在旧界面里打开'};
+creatorPage.page('project');
+const id=${JSON.stringify(PAGE_BUTTON[page])},pg=${JSON.stringify(PAGE_ID[page])};let b=null,ready=false;
+for(let i=0;i<80&&!ready;i++){b=document.getElementById(id);ready=!!b&&!b.classList.contains('hidden')&&!b.hidden&&!b.disabled&&b.offsetParent!==null;if(!ready)await sleep(150);}
+if(!ready)return {ok:false,why:!b?'旧界面里没有这一页的入口':b.classList.contains('hidden')||b.hidden?'这一页在旧界面里关着：打开旧界面「设置」里的时间线开关再点':'这一页的入口现在点不了'};
+const hk=${JSON.stringify(HELP_SEEN_PREFIX + page)};let had=null;try{had=localStorage.getItem(hk);localStorage.setItem(hk,'1');}catch(e){}
+b.click();
+const seen=()=>{const e=document.getElementById(pg);return !!e&&!e.classList.contains('hidden')&&e.offsetParent!==null;};
+for(let i=0;i<60&&!seen();i++)await sleep(100);
+if(seen()&&at())return {ok:true};
+if(had===null)try{localStorage.removeItem(hk);}catch(e){}
+return {ok:false,why:'点了入口，这一页没有出来'};})()`;
+// 进旧界面的主页（新界面标题栏的「主页」）：旧主页原样，只是叫它显示主页
+const HOME_JS = `(async()=>{const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+for(let i=0;i<100&&!(window.creatorPage&&window.pageReady);i++)await sleep(100);
+if(!window.creatorPage)return {ok:false,why:'旧界面没有起来'};
+creatorPage.page('home');
+const seen=()=>{const e=document.getElementById('home-page');return !!e&&!e.classList.contains('hidden')&&e.offsetParent!==null;};
+for(let i=0;i<60&&!seen();i++)await sleep(100);
+return seen()?{ok:true}:{ok:false,why:'主页没有出来'};})()`;
+// 离开旧界面前让剪辑页、白模页把防抖里还没存的改动落盘（它们自己的 leave 会 flush），再等一下存完
+const LEAVE_JS = `(async()=>{try{if(window.CutPage&&CutPage.leave)CutPage.leave();if(window.PrevisPage&&PrevisPage.leave)PrevisPage.leave();}catch(e){}await new Promise(r=>setTimeout(r,400));return true;})()`;
+// 从新界面跳进剪辑页、白模页以后：旧界面一切回首页、项目对话页、额度页、设置页（剪辑页、白模页的「返回」走的是切回项目对话页，
+// 剪辑页里点开的审片、出片记录、定时这几页返回也是），就换回新界面、回到刚才那个项目。只看这四页的容器显没显示，不碰剪辑页、白模页的文件。
+// 进页面那一步（gotoJs）自己也会先切到项目对话页，所以等 gotoJs 回 ok 以后才挂上
+const OUT_PAGES = ['home-page', 'project-page', 'usage-page', 'settings-page'];
+const ARM_JS = `(()=>{if(window.__liteBack)return true;const ids=${JSON.stringify(OUT_PAGES)};
+const out=()=>ids.some(id=>{const e=document.getElementById(id);return !!e&&!e.classList.contains('hidden');});
+let gone=false;const go=()=>{if(gone||!out())return;gone=true;Promise.resolve(window.creator.lite.setUi('lite')).catch(()=>{gone=false;});};
+const mo=new MutationObserver(go);ids.forEach(id=>{const e=document.getElementById(id);if(e)mo.observe(e,{attributes:true,attributeFilter:['class']});});
+window.__liteBack=mo;go();return true;})()`;
+const COPY_CONFIRM_BYTES =500 * 1024 * 1024;   // 项目外的文件加起来超过这么多，先问用户再复制
+
+function clean(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']*': /, '').replace(/^(\w*Error: )+/, ''); }
+
+// deps：ipcMain、win()、userData、checking、isTrusted、dir（shell 文件夹）、bridge、open、projectSteps、projectsDir、madeFolders、bring、createProject、log
+function install(deps) {
+  const {ipcMain, userData, isTrusted, dir, bridge, bring, createProject, madeFolders, projectSteps} = deps;
+  const win = deps.win, log = deps.log || (() => {});
+  const fsx = deps.fs || fs;
+  let current = null, token = 0, readyTimer = null, readyAt = 0, queue = Promise.resolve(), jump = false, copying = null, jumpError = null;
+  let liteLoads = 0;   // 这次启动新界面加载过几次：第 1 次是「打开软件」，页面照设置决定先到首页还是最近的项目；以后（从旧界面、剪辑页切回来）回到原来的项目
+  // 从新界面跳进旧界面那两页时记下回哪：armed 是进页面成功了、返回会换回新界面；back 是换回新界面时页面要回到的地方（那个项目，或点小房子时的首页）
+  let armed = false, back = null;
+  // switching：正在换页（离开旧页面前先等剪辑页、白模页存盘，再加载）。这时再来的换页请求（双击小房子、点了「返回」又点小房子）不再换一次，
+  // 只有点了小房子时把要回的地方改成首页。jumpSeq：每次跳进剪辑页、白模页领一个号，用户换页、再跳一次都会把号往前推；跳页等旧页面回话回来时号对不上，这次就作废
+  let switching = null, jumpSeq = 0;
+  // 自查要看的：每一次换页的记录
+  const history = [];
+
+  const alive = () => { const w = win(); return w && !w.isDestroyed() ? w : null; };
+  // 告诉核心用户此刻在哪套界面（ui-mode.cjs 的 tellCore）：跳进旧界面的剪辑页、白模页还算新界面。没给 coreDir（单元测试）不写
+  const face = () => { if (deps.coreDir) mode.tellCore(deps.coreDir(), current === 'lite' || current === 'classic' && jump ? 'lite' : 'classic'); };
+  function clearTimer() { if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; } }
+
+  async function load(ui) {
+    const w = alive(); if (!w) return;
+    const mine = ++token; clearTimer();
+    current = ui; history.push({ui, at: Date.now()}); face(); if (ui === 'lite') liteLoads++;
+    // 自查窗口里给新界面带 ?check=1：页面只在这时挂自查用的 window.liteDebug
+    try { await w.loadFile(path.join(dir, PAGES[ui]), ui === 'lite' && deps.checking ? {query: {check: '1'}} : undefined); }
+    catch (e) {
+      if (mine !== token) return;   // 加载被别的事打断了（比如 did-fail-load 已经退回旧界面），这次的拒绝不再往外抛
+      if (ui !== 'classic') return fallback('页面没能打开：' + clean(e));
+      jump = false;
+      throw e;
+    }
+    if (mine !== token) return;
+    // 页面在 loadFile 还没回来时就说了「画好了」（脚本一跑就报）：这一次不再起 15 秒的表
+    if (ui === 'lite' && readyAt !== mine) readyTimer = setTimeout(() => { if (current === 'lite' && mine === token) fallback('新界面 ' + (READY_MS / 1000) + ' 秒内没画好'); }, READY_MS);
+    if (readyTimer && readyTimer.unref) readyTimer.unref();
+  }
+  function injectSwitch(w) {
+    if (w.isDestroyed() || w.webContents.getURL().indexOf('/lite/') >= 0) return;
+    w.webContents.insertCSS(jump ? CHIP_CSS + FRAME_CSS : CHIP_CSS).then(() => w.webContents.executeJavaScript(jump ? BACK_JS() : CHIP_JS))
+      .then(() => { if (jump && armed) return w.webContents.executeJavaScript(ARM_JS); }).catch(() => {});   // 跳进来以后旧页面又整页重载了：照样一离开那两页就回新界面
+  }
+  // 新界面坏了：记一笔，这一次回旧界面。连续坏两次以后启动时直接开旧界面（ui-mode.cjs）。
+  async function fallback(why) {
+    if (current === 'classic') return;
+    mode.recordFallback(userData(), why); log('lite fallback', why); jump = false; armed = false; back = null;
+    const w = alive(); if (!w) return;
+    const mine = ++token; clearTimer(); current = 'classic'; history.push({ui: 'classic', at: Date.now(), fallback: String(why).slice(0, 200)}); face();
+    try { await w.loadFile(path.join(dir, PAGES.classic)); }
+    catch (e) { log('fallback load failed', clean(e)); }
+  }
+  async function start() {
+    const ui = mode.decide({ud: userData(), env: process.env, checking: !!deps.checking});
+    const w = alive();
+    if (w) {
+      // 旧页面每次加载完（含用户在旧界面里按刷新）都插一次「新界面」小按钮
+      w.webContents.on('did-finish-load', () => { if (current === 'classic' && deps.injectSwitch !== false) injectSwitch(w); });
+      w.webContents.on('render-process-gone', (_e, d) => { if (current && current !== 'classic') fallback('页面进程退出了：' + (d && d.reason)); });
+      w.webContents.on('did-fail-load', (_e, code, desc, _url, main) => { if (main && code !== -3 && current && current !== 'classic') fallback('页面没加载成：' + desc); });
+      // Ctrl+Shift+U：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
+      w.webContents.on('before-input-event', (e, input) => {
+        if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); switchTo(current === 'lite' ? 'classic' : 'lite'); }
+      });
+    }
+    await load(ui);
+    return ui;
+  }
+  // to：从新界面跳进来的人回新界面时去哪：'home' 是点了旧界面标题栏里的小房子，别的（「回到对话」、剪辑页白模页的返回）回刚才那个项目
+  function switchTo(ui, to) {
+    if (!mode.UIS.includes(ui)) throw Error('没有这套界面。');
+    if (switching) { if (switching === 'lite' && ui === 'lite' && to === 'home' && back) back.to = 'home'; return {ok: true, ui: switching}; }
+    if (ui === 'lite' && jump && back) back.to = to === 'home' ? 'home' : 'chat'; else back = null;
+    mode.write(userData(), ui, 'user'); jump = false; armed = false; jumpSeq++; switching = ui;
+    // 先回话再换页：发话的那个页面马上就没了，回话要在它没了之前发出去
+    setImmediate(async () => {
+      try { const w = alive(); if (current === 'classic' && ui === 'lite' && w) await w.webContents.executeJavaScript(LEAVE_JS).catch(() => {}); await load(ui); }
+      catch (e) { log('switch failed', clean(e)); }
+      finally { switching = null; }
+    });
+    return {ok: true, ui};
+  }
+
+  // 从新界面跳进现有的剪辑页、白模页（旧界面里那两页）。选哪套界面的记录不改：下次打开软件还是新界面。回来点标题栏里的「回到对话」，项目和对话都还在。
+  function knownFolder(folder) {
+    if (typeof folder !== 'string' || !folder) throw Error('先选项目。');
+    const e = bridge.pool.entry(folder);
+    if (e) return e.folder;
+    if (deps.recentHas && deps.recentHas(folder)) return folder;
+    throw Error('这个项目不在最近的项目里了，先选一个项目。');
+  }
+  function openClassic(o) {
+    o = o && typeof o === 'object' ? o : {};
+    if (o.page !== 'home' && !Object.hasOwn(PAGE_BUTTON, o.page)) throw Error('只能进主页（home）、剪辑页（cut）或白模页（previs）。');
+    const folder = o.page === 'home' ? null : knownFolder(o.folder);
+    const mine = ++jumpSeq, gone = () => mine !== jumpSeq;
+    setImmediate(async () => {
+      try {
+        if (gone()) return;
+        jump = true; armed = false; back = folder ? {folder, to: 'chat'} : null; await load('classic');
+        const w = alive(); if (gone() || !w || current !== 'classic') return;
+        const r = await w.webContents.executeJavaScript(o.page === 'home' ? HOME_JS : gotoJs(o.page, folder));
+        if (gone()) return;   // 等旧页面的这一两秒里用户点了小房子、「回到对话」，或又跳了一次：这次作废，不报错、不再换页
+        if (!r || r.ok !== true) { jumpError = (r && r.why) || '没能进去'; jump = false; await load('lite'); return; }   // 进不去：回到新界面，页面从 creator.lite.ui() 里拿到原因（back 留着，回那个项目）
+        if (folder && jump && current === 'classic') { armed = true; await w.webContents.executeJavaScript(ARM_JS); }
+      } catch (e) { if (gone()) return; log('open classic failed', clean(e)); jumpError = '没能进去：' + clean(e); jump = false; try { await load('lite'); } catch {} }
+    });
+    return {ok: true, page: o.page};
+  }
+  function kindOf(o) { try { return workKind.kind(knownFolder(o && o.folder)); } catch { return null; } }
+  // 左栏项目的小图：「加进来的素材」里最早放进去的那张图、那段视频的画面（只看这个文件夹和它下面一层）；素材里没有带画面的（比如只有一段口播），
+  // 用「导出」里最新的那条片子；都没有就给 null，页面照旧留空白。小图走文件面板同一个取图进程（thumbs.cjs），只放内存
+  async function cover(o) {
+    if (!deps.thumbs) return null;
+    let folder; try { folder = knownFolder(o && o.folder); } catch { return null; }
+    const files = sub => { const out = [], dirs = [[sub, 0]];
+      while (dirs.length) { const [rel, depth] = dirs.shift(); let list = []; try { list = fsx.readdirSync(path.join(folder, rel), {withFileTypes: true}); } catch { continue; }
+        for (const d of list) { if (d.name.startsWith('.')) continue; const r = rel + '/' + d.name;
+          if (d.isDirectory()) { if (depth < 1) dirs.push([r, depth + 1]); }
+          else if (thumbable(d.name)) { try { const s = fsx.statSync(path.join(folder, r)); out.push({rel: r, born: s.birthtimeMs || s.mtimeMs, at: s.mtimeMs}); } catch {} } } }
+      return out; };
+    const first = [bringWords.FOLDER, bringWords.OLD_FOLDER].flatMap(files).sort((a, b) => a.born - b.born || (a.rel < b.rel ? -1 : 1))[0]
+      || files('导出').sort((a, b) => b.at - a.at)[0];
+    if (!first) return null;
+    try { return await deps.thumbs.get(folder, first.rel, 96); } catch { return null; }
+  }
+
+  // 选好的 AI 在这个项目里生效：onboard 的 apply 只改新项目的默认一组，这里把当前项目的 Viola 也换成默认那一组里的 Viola。
+  // 不带 stop：成员正在干活时核心不让换就照实回错，不悄悄把活停掉
+  async function aiUse(o) {
+    o = o && typeof o === 'object' ? o : {};
+    const d = await bridge.call('defaults').catch(() => null), v = d && d.viola;
+    if (!v || !v.base || !v.model) return {ok: true, applied: false, why: 'no-defaults'};
+    if (!o.folder) return {ok: true, applied: false, base: v.base, model: v.model, why: 'no-project'};
+    const folder = knownFolder(o.folder);
+    try { await bridge.call('seat', {op: 'set', seat: 'viola', base: v.base, model: v.model, title: null, trade: null, about: null, read_only: null, stop: false, folder}); }
+    catch (e) { return {ok: false, applied: false, base: v.base, model: v.model, error: clean(e)}; }
+    return {ok: true, applied: true, base: v.base, model: v.model};
+  }
+  async function aiCurrent(o) {
+    const d = await bridge.call('defaults').catch(() => null);
+    let viola = null;
+    try {
+      const folder = o && o.folder ? knownFolder(o.folder) : null;
+      const st = folder ? await bridge.call('state', {folder}) : null;
+      const s = st && (st.seats || []).find(x => x.viola || x.seat === 'viola');
+      if (s) viola = {base: s.base, model: s.model, name: s.name};
+    } catch { viola = null; }
+    return {defaults: d && d.viola ? {base: d.viola.base, model: d.viola.model} : null, viola};
+  }
+
+  // 「没有项目也能直接开口」：用户说第一句话、或拖进第一个文件，没有项目就自己建一个，把话交给 Viola。有项目就直接交给那个项目。
+  // 拖进来的路径先整理：只收绝对路径、按真实路径、最多 bring.MAX_ITEMS 个、只要文件；别的算「没放进来」
+  function normalize(paths) {
+    const files = []; let skipped = Math.max(0, paths.length - bring.MAX_ITEMS);
+    const real = fsx.realpathSync && (fsx.realpathSync.native || fsx.realpathSync);
+    for (const raw of paths.slice(0, bring.MAX_ITEMS)) {
+      try {
+        if (!path.isAbsolute(raw)) { skipped++; continue; }
+        const p = real ? real(raw) : raw;
+        if (fsx.statSync(p).isFile()) files.push(p); else skipped++;
+      } catch { skipped++; }
+    }
+    return {files, skipped};
+  }
+  async function newProject(text, paths) {
+    const root = deps.projectsDir();
+    const name = names.nameFor({text, paths, root, exists: n => fsx.existsSync(path.join(root, n))});
+    const r = await createProject({name, root, made: madeFolders, ...projectSteps});
+    if (!r.value) throw Error(r.failed || '项目没建成。');
+    return r.value.folder;
+  }
+  async function doSay(o) {
+    let {text, paths, folder} = o;
+    text = typeof text === 'string' ? text.trim() : '';
+    paths = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && p);
+    if (!text && !paths.length) throw Error('先说点什么，或者拖一个文件进来。');
+    if (text.length > 16000) throw Error('一次最多说 16000 个字。');
+    // 没有可以放进来的文件、也没有话：不建空项目
+    const pre = normalize(paths), usable = pre.files;
+    if (!text && !usable.length) throw Error('文件夹和找不到的文件放不进来，拖单个文件，或者说一句话。');
+    let f = null, created = false;
+    if (typeof folder === 'string' && folder) {
+      // 只认已经开着的、或者在最近项目里的（和 creator:open-recent 一样）；给了却打不开就报错，不悄悄另建一个把话岔过去
+      const entry = bridge.pool.entry(folder);
+      if (entry) f = entry.folder;
+      else if (deps.recentHas && deps.recentHas(folder)) {
+        if (!fsx.existsSync(folder)) throw Error('这个项目的文件夹找不到了，可能被改名、挪走或删掉了。');
+        f = (await deps.open(folder)).folder;
+      } else throw Error('这个项目不在最近的项目里了，先选一个项目，或者不指定项目让软件新建一个。');
+    }
+    // 文件：项目里的直接引用，项目外的复制进项目（原文件不动）。项目外的加起来很大时先问用户（回 needConfirm，页面带 copy:'yes' 再说一遍），复制有进度（lite:copy-progress）、能取消（lite:cancel-copy）
+    const rels = []; let skipped = pre.skipped, copyError = null, cancelled = false;
+    if (paths.length) {
+      const items = f ? bring.classify(f, usable) : usable.map(p => ({path: p, inside: false}));
+      const outside = [];
+      for (const i of items) {
+        if (i.missing || i.dir) skipped++;
+        else if (i.inside) rels.push(i.rel);
+        else outside.push(i.path);
+      }
+      const total = outside.reduce((n, p) => { try { return n + fsx.statSync(p).size; } catch { return n; } }, 0), free = f ? bring.free(f) : bring.free(deps.projectsDir());
+      if (total > COPY_CONFIRM_BYTES && o.copy !== 'yes') return {ok: false, folder: f, name: f ? path.basename(f) : null, created: false, copied: [], skipped, copyError: null, asked: false, error: null, needConfirm: {count: outside.length, bytes: total, free}};
+      if (!f) { f = await newProject(text, paths); created = true; }
+      if (outside.length && free != null && total >= free) copyError = '盘上空间不够了，没有复制这些文件。';
+      else if (outside.length) {
+        const ctl = new AbortController(); ctl.folder = f; copying = ctl;
+        const tell = p => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', {folder: f, ...p}); };
+        try { for (const c of await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})) rels.push(c.rel); }
+        catch (e) {
+          if (e && e.name === 'AbortError') { cancelled = true; for (const r of e.done || []) if (r && typeof r.rel === 'string') rels.push(r.rel); } else copyError = clean(bring.told ? bring.told(e) : e);
+        }
+        finally { copying = null; }
+      }
+    }
+    if (!f) { f = await newProject(text, paths); created = true; }
+    const refs = rels.map(r => '@「' + r + '」').join(' ');
+    const body = text ? (refs ? text + '\n' + refs : text) : refs ? '这是我放进来的素材：' + refs : '';
+    const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null};
+    if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
+    if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
+    // 有问题等用户回答时，输入框里的话就是回答（和旧界面一样）：交 answer，核心把问题拿掉，选项卡跟着收起。
+    // 问题在这期间已经被答掉（点了选项、另一处答了）：核心说没有这号问题，改成一句新话交给 Viola，话不丢。
+    // 核心回了没递到（blocked、cancelled）：照实说，话留在框里，页面把卡放回去（和旧界面 NOT_SENT 一样）
+    const q = Number(o.answer);
+    if (text && !created && Number.isInteger(q) && q > 0) {
+      const gone = e => /没有等你回答|没有这个问题编号|这不是发给你回答的问题|没有发给你的 \d+ 号问题/.test(String(e && (e.why || e.message) || e || ''));
+      try {
+        const r = await bridge.call('answer', {question: q, text: body, folder: f, to: typeof o.to === 'string' && o.to ? o.to : null});
+        if (!(r && (r.status === 'blocked' || r.status === 'cancelled'))) { out.asked = true; out.answered = q; return out; }
+        if (!gone(r)) { out.ok = false; out.error = clean(r.why || '没递到。'); return out; }
+      } catch (e) { if (!gone(e)) { out.ok = false; out.error = clean(e); return out; } }
+    }
+    // queue：同时在剪的项目到了上限时这句排进队，前面做完一个就自己交出去（parallel.cjs）；页面从快照的 queued 画「排队中」
+    // 后台明说没交出去（status blocked，比如项目刚换了）：原来当成交出去了、清了说话框，现在照实说、话留在框里
+    try {
+      const r = await bridge.call('ask', {text: body, to: 'viola', folder: f, queue: true});
+      if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }
+      else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; }
+    }
+    catch (e) { out.ok = false; out.error = clean(e); }   // 项目已经建好了，话没交出去：把项目告诉页面，话由页面留着
+    return out;
+  }
+  function say(o) { const run = () => doSay(o || {}); const p = queue.then(run, run); queue = p.catch(() => {}); return p; }   // 连着说两句不会建两个项目
+
+  const guard = (fn) => (e, ...a) => { if (!isTrusted(e)) throw Error('不认识的来路。'); return fn(...a); };
+  // back：从剪辑页、白模页回来时页面要回到哪（{folder, to:'chat'|'home'}），只给一次；launch：这次是不是打开软件后头一次加载新界面
+  ipcMain.handle('lite:ui', guard(() => { const e = jumpError, b = current === 'lite' ? back : null; jumpError = null; if (b) back = null; return {ui: current, saved: mode.read(userData()).ui, jumpError: e, back: b, launch: liteLoads <= 1}; }));
+  ipcMain.handle('lite:set-ui', guard((ui, to) => switchTo(ui, to)));
+  ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); } return true; }));
+  ipcMain.handle('lite:fail', guard(why => { if (current === 'lite') fallback('页面自己报错：' + String(why || '').slice(0, 300)); return true; }));
+  ipcMain.handle('lite:say', guard(o => say(o)));
+  ipcMain.handle('lite:cancel-copy', guard(() => { if (copying) copying.abort(); return !!copying; }));
+  ipcMain.handle('lite:open-classic', guard(o => openClassic(o)));
+  ipcMain.handle('lite:work-kind', guard(o => kindOf(o)));
+  ipcMain.handle('lite:cover', guard(o => cover(o)));
+  ipcMain.handle('lite:ai-use', guard(o => aiUse(o)));
+  ipcMain.handle('lite:ai-current', guard(o => aiCurrent(o)));
+  // 项目收进归档、在归档里删（archive-host.cjs）：成员在干活、正在往这个项目里复制文件时不收不删；收和删都先关掉这个项目的桥接
+  const busyIn = async f => { if (copying && copying.folder === f) return true; const e = bridge.pool.entry(f); if (!e || !e.transport || e.transport.dead) return false; try { const r = await e.transport.call('busy'); return !!(r && r.busy); } catch { return true; } };
+  // 自查（CREATOR_SMOKE + CREATOR_CHECK_DIR）才有：归档的钟能往后拨（CREATOR_ARCHIVE_CLOCK 指的文件里写毫秒数），页面能叫一次 sweep，验「到 90 天自动删」不用真等
+  const checking = process.env.CREATOR_SMOKE === '1' && !!process.env.CREATOR_CHECK_DIR, clockFile = checking ? process.env.CREATOR_ARCHIVE_CLOCK || '' : '';
+  const archiveNow = clockFile ? () => { let add = 0; try { add = Number(fs.readFileSync(clockFile, 'utf8').trim()) || 0; } catch {} return Date.now() + add; } : undefined;
+  const shelf = deps.recentsHook ? require('./archive-host.cjs').install({ipcMain, isTrusted, userData, recents: deps.recentsHook, madeFolders, log, busy: busyIn, release: f => bridge.pool.drop ? bridge.pool.drop(f) : false,
+    forget: f => bridge.pool.gate ? bridge.pool.gate.drop(f) : null,   // 删掉的项目：排队里记着没交成的话一起清掉
+    now: archiveNow, checkOps: checking}) : null;
+  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; }};
+}
+module.exports = {install, PAGES, CHIP_JS, CHIP_CSS, FRAME_CSS, ARM_JS, CHIP_CSS, READY_MS, gotoJs, chipJs, LEAVE_JS, COPY_CONFIRM_BYTES};

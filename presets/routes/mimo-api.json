@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "id": "mimo-api",
+  "title": "小米 MiMo 按量",
+  "billing": "metered",
+  "key_page": "https://mimo.mi.com/docs/en-US/quick-start/faq/api-integration",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.xiaomimimo.com/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://mimo.mi.com/docs/en-US/quick-start/faq/api-integration"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://mimo.mi.com/docs/en-US/quick-start/faq/api-integration"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "mimo-v2.6-pro",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode",
+    "https://mimo.mi.com/docs/en-US/quick-start/faq/api-integration"
+  ],
+  "notes": "请使用开放平台按量 Key。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

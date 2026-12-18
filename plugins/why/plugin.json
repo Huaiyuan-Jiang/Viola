@@ -1,0 +1,7 @@
+{
+  "name": "why",
+  "line": "装了守门程序的机器上用：重活开跑前问会不会被拦，查排队和失败原因。",
+  "usage": "python {kit}/tool.py why check --command \"命令\"` 或 `python {kit}/tool.py why state` 或 `python {kit}/tool.py why diagnose --text \"报错文字\"",
+  "evidence": "渲染和重活被拦下或排队时，看不出是谁拦的、为什么、要等多久。",
+  "needs": []
+}

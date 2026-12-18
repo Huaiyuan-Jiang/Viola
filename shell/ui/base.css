@@ -1,0 +1,368 @@
+/* MiSans VF uses its own weight scale (Regular=330, Semibold=520). Pin CSS 400 to wght 330 and 600 to wght 600 so CJK sits at the same grey as Segoe UI Variable */
+@font-face { font-family: "UI CJK"; src: local("MiSans-VF-Regular"), local("Microsoft YaHei UI"); font-weight: 330; }
+@font-face { font-family: "UI CJK"; src: local("MiSans-VF-Regular"), local("Microsoft YaHei UI"); font-weight: 400; } @font-face { font-family: "UI CJK"; src: local("MiSans-VF-Demibold"), local("MiSans VF Demibold"), local("Microsoft YaHei UI"); font-weight: 500; }  /* 新样子：中文要有 500 这一档（MiSans 的 Demibold，wght 450），层次靠大小和深浅，不靠 600 粗体；400 也写明，不然 400 会被就近配到 500 那档 */
+@font-face { font-family: "UI CJK"; src: local("MiSans-VF-Semibold"), local("Microsoft YaHei UI Bold"); font-weight: 600; }
+/* 浅色：结构是 Fluent 2（两层底板、4 和 8 的圆角、Segoe UI Variable），颜色换成 Radix Colors 的现成色阶
+   （github.com/radix-ui/colors，MIT，许可原文和版权行见同目录的 Radix-colors-LICENSE.txt）：灰用 sand，品牌色用 cyan，等你用 amber，停了用 red，做完用 green。
+   取「青橙」：青色是品牌色，琥珀色只表示轮到你。Radix 第 11 级的字放在第 3 级的底上按 WCAG 只有 4.2 到 4.5，
+   所以字色都比第 11 级再深一点，保证 4.5:1。深色这一轮重调，见 dark.css。 */
+:root {
+  color-scheme: light;
+  /* 底色、面、字和主色（--g1 到 --g12、--ink、--layer、--card、--t2、--t3、--accent 那几级、--bubble-mine、--busy、--quota 等）在 ui/palettes.css，
+     跟着设置里选的配色换；这里只放所有配色共用的：状态色、阴影、圆角、字体、身份色，和用上面那些变量拼出来的。 */
+  --layer-stroke: rgba(var(--ink),.08);
+  --layer-hi: rgba(255,255,255,0);
+  --card-stroke: rgba(var(--ink),.09);
+  --card-hi: rgba(255,255,255,0);
+  --ctl-stroke: rgba(var(--ink),.10);
+  --ctl-stroke-b: rgba(var(--ink),.20);
+  --ctl-strong: var(--g9);
+  --subtle-hover: rgba(var(--ink),.05);
+  --subtle-press: rgba(var(--ink),.035);
+  --subtle-sel: rgba(var(--ink),.065);
+  --t1: var(--g12);
+  --t4: var(--g10);
+  --divider: rgba(var(--ink),.09);
+  /* 状态色（红：等你回复、出错；琥珀：没做成、注意；绿：做完了）所有配色共用；「在干活」「额度用完」两个跟着配色挑颜色，在 palettes.css */
+  --on-crit: #ffffff; --on-ok: #ffffff; --on-caution: #1f1500;
+  --crit: #c62a2f;
+  --crit-bg: #feebec;
+  --crit-stroke: #fdbdbe;
+  --caution: #b56f04;
+  --caution-text: #8f5300;
+  --caution-bg: #fff7c2;
+  --caution-stroke: #f3d673;
+  --caution-solid: #ffc53d;
+  /* 做完：Radix grass（比 green 偏黄，和品牌青拉开） */
+  --ok: #2a7e3b;
+  --ok-bg: #e9f6e9;
+  --ok-stroke: #b2ddb5;
+  --flyout-stroke: rgba(var(--ink),.10);
+  --flyout-hi: rgba(255,255,255,0);
+  /* 阴影：暖色调，多层叠 */
+  --sh-card: 0 1px 1px rgba(var(--ink),.04), 0 2px 4px rgba(var(--ink),.04);
+  --sh-raise: 0 1px 2px rgba(var(--ink),.06), 0 4px 10px rgba(var(--ink),.08);
+  --sh-flyout: 0 2px 4px rgba(var(--ink),.06), 0 8px 18px rgba(var(--ink),.12), 0 0 1px rgba(var(--ink),.2);
+  --sh-dialog: 0 32px 64px rgba(var(--ink),.2), 0 2px 21px rgba(var(--ink),.16);
+  --monitor: #141310;
+  --track: rgba(var(--ink),.04);
+  --sub-c: var(--g9);
+  --img-dim: none;
+
+  /* 从原稿的写死值抽出来的 */
+  --sh-mc-thumb-hover: 0 0 0 2px var(--accent);
+  --sh-slider-b: 0 0 0 1px var(--ctl-stroke-b), 0 1px 2px rgba(0,0,0,.2);
+  --sh-zoom-b: 0 0 0 1px var(--ctl-stroke-b), 0 1px 2px rgba(0,0,0,.2);
+  --sh-seg: inset 0 0 0 1px rgba(0,0,0,.3);
+  --fg-seg-ln: #fff;
+  --sh-seg-sel: inset 0 0 0 2px #fff, 0 0 0 1px var(--accent);
+  --sh-aud: inset 0 0 0 1px color-mix(in srgb, var(--p-blue) 45%, transparent);
+  --sh-rdot: 0 0 0 2px var(--mica);
+  --sh-content-layer-content: inset 0 1px 0 var(--layer-hi);
+  --sh-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 2px 4px rgba(var(--ink),.05), 0 10px 28px rgba(var(--ink),.10);
+  --sh-dock-slim-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 2px 6px rgba(var(--ink),.06);
+  --sh-ask-open-askbox: 0 0 0 2px var(--accent), 0 10px 28px rgba(var(--ink),.12);
+  --sh-dock-big-askbox: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent), 0 4px 8px rgba(var(--ink),.06), 0 16px 40px rgba(var(--ink),.14);
+  --sh-pr-on: inset 2px 0 0 var(--accent);
+  --bd-btn-accent: rgba(255,255,255,.10);
+  --bdb-btn-accent: rgba(0,0,0,.32);
+  --bdb-btn-accent-active: rgba(255,255,255,.08);
+  --sh-btn-accent: 0 1px 2px rgba(var(--ink),.14), 0 3px 8px color-mix(in srgb, var(--accent) 22%, transparent);
+  --sh-chip-caution: inset 0 0 0 1px var(--caution-stroke);
+  --sh-chip-outline: inset 0 0 0 1px var(--ctl-stroke-b);
+  --sh-infobar-infobar: inset 3px 0 0 var(--crit);
+  --sh-thumb-after: inset 0 0 0 1px rgba(0,0,0,.08);
+  --bg-tcbadge: rgba(0,0,0,.66); --fg-tcbadge: #fff;
+  --bg-cap-close-hover: #c62a2f; --fg-cap-close-hover: #fff;
+  --r-hair: 2px;
+  --r-tag: 3px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  /* 右下角常驻的反馈按钮（style.css .fb-fab）让出来的宽：离边 16 + 按钮 40 + 间隔 8。伸到右下角的要紧按钮右边留这么宽 */
+  --fab-safe: 64px;
+  --r-ask: 16px;
+  --r-ask-big: 20px;
+  --r-pill: 999px;
+  --badge-bg: rgba(0,0,0,.6);
+  --badge-fg: #fff;
+  --ring-outline: inset 0 0 0 1px var(--ctl-stroke-b);
+  --ring-node: inset 0 0 0 2px var(--t3);
+  --ring-node-fut: inset 0 0 0 2px var(--ctl-strong);
+  --r-ctl: 8px;
+  --r-ovl: 10px;
+  --r-xl: 16px;
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-small: "Segoe UI Variable Small", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 每位 AI 和小工具的身份色：同一亮度（OKLCH 0.55）、相近彩度，白字都过 4.5:1；避开红、琥珀、绿三个状态色的色相 */
+  --p-teal: #047176; --p-blue: #1f74bf; --p-grape: #8c54b2; --p-pumpkin: #a9623a;
+  --p-forest: #6b7939; --p-cranberry: #af4387; --p-gold: #6363c6; --p-steel: #506775; --p-plum: #8c54b2;
+}
+/* 深色只有下面这一份。页面第一次画之前由 theme-boot.js 定下 data-theme：存过的用存的，没存过跟系统；
+   以前跟系统时另有一份一模一样的 @media 深色块，改颜色只改到一份就会两种入口颜色不一样。 */
+:root[data-theme="dark"] {   color-scheme: dark;
+  /* 重调过深色。原来的毛病：底色是偏棕的暖炭灰，看着发脏；
+     品牌青用的是荧光青配黑字，按钮、发送、进度条一亮一大片；琥珀和红也太艳。
+     这一版：灰换成几乎不带色的中性深灰，只分四层（窗口、内容、卡片、控件）；
+     品牌青降饱和、压亮度，还是配深色字；状态色都往灰里收一点。浅色不动。 */
+  --layer-stroke: rgba(var(--ink),.06);
+  --layer-hi: rgba(var(--ink),0);
+  --card-stroke: rgba(var(--ink),.07);
+  --card-hi: rgba(var(--ink),0);
+  --ctl-stroke: rgba(var(--ink),.09);
+  --ctl-stroke-b: rgba(var(--ink),.07);
+  --ctl-strong: var(--g9);
+  --subtle-hover: rgba(var(--ink),.055);
+  --subtle-press: rgba(var(--ink),.04);
+  --subtle-sel: rgba(var(--ink),.08);
+  --t1: var(--g12);
+  --t4: var(--g10);
+  --divider: rgba(var(--ink),.08);
+  --on-crit: #1e0806; --on-ok: #0a1d0e; --on-caution: #1e1606;
+  --crit: #ec8a82;
+  --crit-bg: #2c1716;
+  --crit-stroke: #5a2a27;
+  --caution: #dcae52;
+  --caution-text: #e2b862;
+  --caution-bg: #2a2214;
+  --caution-stroke: #574420;
+  --caution-solid: #dcae52;
+  --ok: #86c28f;
+  --ok-bg: #18241a;
+  --ok-stroke: #2e4a33;
+  --flyout-stroke: rgba(var(--ink),.09);
+  --flyout-hi: rgba(var(--ink),0);
+  --sh-card: none;
+  --sh-raise: 0 2px 6px rgba(0,0,0,.35);
+  --sh-flyout: 0 4px 10px rgba(0,0,0,.35), 0 14px 32px rgba(0,0,0,.45);
+  --sh-dialog: 0 32px 64px rgba(0,0,0,.56), 0 2px 21px rgba(0,0,0,.55);
+  --monitor: #070707;
+  --track: rgba(var(--ink),.04);
+  --sub-c: var(--g10);
+  --img-dim: brightness(.94);
+  --p-teal: #2f7f84; --p-blue: #3a76b0; --p-grape: #8762a8; --p-pumpkin: #a06a4b;
+  --p-forest: #6d7a48; --p-cranberry: #a45686; --p-gold: #6a6bbf; --p-steel: #5a6e7a; --p-plum: #8762a8;
+  --sh-rdot: 0 0 0 2px var(--mica);
+  --sh-thumb-after: inset 0 0 0 1px rgba(var(--ink),.06);
+  --sh-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 10px 28px rgba(0,0,0,.35);
+  --sh-dock-slim-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  --sh-ask-open-askbox: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent), 0 10px 28px rgba(0,0,0,.4);
+  --sh-dock-big-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 16px 40px rgba(0,0,0,.4);
+  --sh-btn-accent: none;
+  --bd-btn-accent: transparent; --bdb-btn-accent: rgba(0,0,0,.25); --bdb-btn-accent-active: transparent;
+ }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: var(--font); font-size: 14px; line-height: 20px; color: var(--t1);
+  background: var(--mica); background-image: var(--mica-tint);
+  -webkit-font-smoothing: antialiased; font-feature-settings: "kern";
+  user-select: none;
+}
+button, input, textarea { font: inherit; color: inherit; }
+.num { font-variant-numeric: tabular-nums; }
+.tc { font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+svg.i { width: 16px; height: 16px; fill: currentColor; flex: none; display: block; }
+svg.i.s20 { width: 20px; height: 20px; }
+svg.i.s12 { width: 12px; height: 12px; }
+svg.i.s24 { width: 24px; height: 24px; }
+
+/* type ramp (Windows) */
+.caption { font-size: 12px; line-height: 16px; }
+.body { font-size: 14px; line-height: 20px; }
+.strong { font-weight: 600; }
+.body-l { font-size: 18px; line-height: 24px; }
+.subtitle { font-family: var(--font-display); font-size: 20px; line-height: 28px; font-weight: 600; }
+.title { font-family: var(--font-display); font-size: 28px; line-height: 36px; font-weight: 600; }
+.title-l { font-family: var(--font-display); font-size: 40px; line-height: 52px; font-weight: 600; }
+.t2 { color: var(--t2); } .t3 { color: var(--t3); }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* ---------- window shell ---------- */
+/* 第二行用 minmax(0, 1fr)：只写 1fr 时这一行至少和左栏内容一样高，左栏项目多了会把整页撑出窗口，项目页的输入框、左下角的设置被挤出去 */
+.app { position: fixed; inset: 0; display: grid; grid-template-columns: 68px 1fr; grid-template-rows: 40px minmax(0, 1fr); }
+.titlebar { grid-column: 1 / 3; display: flex; align-items: center; height: 40px; position: relative; z-index: 5; }
+.tb-left { display: flex; align-items: center; padding-left: 14px; }
+.tb-grow { flex: 1; }
+.appmark { width: 18px; height: 18px; margin: 0 10px 0 4px; flex: none; }
+.appname { font-size: 12px; line-height: 16px; color: var(--t2); white-space: nowrap; }
+.caps { display: flex; height: 100%; }
+.cap { width: 46px; height: 100%; display: grid; place-items: center; color: var(--t1); }
+.cap svg { width: 16px; height: 16px; fill: currentColor; opacity: .9; }
+.cap:hover { background: var(--subtle-hover); } .cap.close:hover { background: var(--bg-cap-close-hover); color: var(--fg-cap-close-hover); }
+
+/* 左边窄栏：图标加字，Fluent 2 里 Teams、新版 Outlook 的那种 */
+.rail { grid-row: 2; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0 10px; min-height: 0; }
+.rail > .rail-item { flex: none; }   /* 地方不够时只让项目列表变短、自己滚（projects-nav.css），首页、额度、反馈、设置照原样大 */
+.rail-item { width: 56px; height: 54px; border-radius: var(--r-ovl); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--t2); text-decoration: none; position: relative; cursor: default; }
+.rail-item:hover { background: var(--subtle-hover); color: var(--t1); }
+.rail-item:active { background: var(--subtle-press); }
+.rail-item .ri-ic { position: relative; display: grid; place-items: center; }
+.rail-item .ri-lb { font-size: 11px; line-height: 14px; }
+.rail-item.sel { color: var(--accent-text); }
+.rail-item.sel .ri-lb { font-weight: 600; }
+.rail-item.sel::before { content: ""; position: absolute; left: -6px; top: 17px; width: 3px; height: 20px; border-radius: var(--r-hair); background: var(--accent); }
+:root[data-theme="dark"] .rail-item.sel { color: var(--accent); }
+.rail-item.set { height: 44px; }
+.rdot { position: absolute; top: -2px; right: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--crit); box-shadow: var(--sh-rdot); }
+.rail-grow { flex: 1; }
+
+/* content layer */
+.content { grid-row: 2; grid-column: 2; position: relative; min-width: 0; min-height: 0; background: var(--layer);
+  border-top: 1px solid var(--layer-stroke); border-left: 1px solid var(--layer-stroke); border-top-left-radius: 8px;
+  box-shadow: var(--sh-content-layer-content); overflow: hidden; display: flex; flex-direction: column; }
+.stage { flex: 1; min-height: 0; position: relative; }
+.scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
+.scroll::-webkit-scrollbar { width: 12px; } .scroll::-webkit-scrollbar-thumb { background: transparent; border: 4px solid transparent; border-radius: var(--r-sm); background-clip: padding-box; }
+.scroll:hover::-webkit-scrollbar-thumb { background-color: var(--ctl-strong); }
+
+/* ---------- 底部输入框（四屏同一个） ---------- */
+.dock { flex: none; padding: 8px 32px 20px; position: relative; z-index: 20; }
+.dock.slim { padding: 6px 16px 10px; border-top: 1px solid var(--divider); }
+.ask { position: relative; max-width: 820px; margin: 0 auto; }
+.askbox { height: 56px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 8px; border-radius: var(--r-ask); background: var(--card-solid);
+  border: 1px solid var(--ctl-stroke); box-shadow: var(--sh-askbox); cursor: text; transition: box-shadow .15s; }
+:root[data-theme="dark"] .askbox { background: var(--g4); box-shadow: var(--sh-askbox); }
+.dock.slim .askbox { height: 44px; border-radius: var(--r-xl); box-shadow: var(--sh-dock-slim-askbox); }
+.ask.open .askbox, .askbox:focus-within { box-shadow: var(--sh-ask-open-askbox); }
+.askbox input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; font-size: 15px; color: var(--t1); padding: 0 6px; }
+.askbox input::placeholder { color: var(--t3); }
+.dock.slim .askbox input { font-size: 14px; }
+.dock.big { padding-bottom: 32px; }
+/* 窗口窄时首页说话框会伸到右下角，发送按钮被反馈按钮压着：右边让出 --fab-safe */
+@media (max-width: 1100px) { .dock.big { padding-right: var(--fab-safe); } }
+.dock.big .ask { max-width: 880px; }
+.dock.big .askbox { height: 64px; border-radius: var(--r-ask-big); padding: 0 10px; box-shadow: var(--sh-dock-big-askbox); }
+.dock.big .askbox input { font-size: 16px; }
+/* 说话框多行（ui/composer.js）：一行时和原来单行框一样高；字多了框跟着长高，按钮贴底 */
+.askbox textarea { flex: 1; min-width: 0; height: 22px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 15px; line-height: 22px;
+  color: var(--t1); padding: 0 6px; resize: none; overflow-y: hidden; scrollbar-width: thin; }
+.askbox textarea::placeholder { color: var(--t3); }
+.dock.slim .askbox textarea { font-size: 14px; }
+.dock.big .askbox textarea { font-size: 16px; line-height: 24px; height: 24px; }
+.askbox:has(textarea.multi) { height: auto; min-height: 56px; align-items: flex-end; padding-top: 9px; padding-bottom: 9px; }
+.dock.big .askbox:has(textarea.multi) { min-height: 64px; }
+.askbox:has(textarea.multi) .reply-chip { align-self: flex-start; }
+.dock.big .ab-send { width: 44px; height: 44px; border-radius: var(--r-xl); }
+.ab-ic { width: 36px; height: 36px; border: 0; border-radius: var(--r-md); background: transparent; color: var(--t2); display: grid; place-items: center; flex: none; }
+.ab-ic:hover { background: var(--subtle-hover); color: var(--t1); }
+.ab-key { font-size: 12px; color: var(--t3); white-space: nowrap; padding: 0 6px; }
+.ask.all .ab-key, .ask.typing .ab-key { display: none; }
+.ab-key { border: 0; background: transparent; height: 28px; border-radius: var(--r-sm); font: inherit; font-size: 12px; }
+.ab-key:hover { background: var(--subtle-hover); color: var(--t1); }
+.pal-all, .pal-foot { display: none !important; }
+.ask.all .pal-all, .ask.typing .pal-all { display: flex !important; }
+.ask.all .pal-foot, .ask.typing .pal-foot { display: flex !important; }
+.ask.all .pg.sugs, .ask.typing .pg.sugs { display: none; }
+.ask.all .pal-all { padding-top: 4px; }
+.ask:not(.all):not(.typing) .pg.sugs { border-bottom: 0; }
+.pr.more { color: var(--t2); }
+.ab-model { height: 32px; border: 0; background: transparent; border-radius: var(--r-ovl); display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 13px; color: var(--t2); flex: none; white-space: nowrap; }
+.ab-model:hover { background: var(--subtle-hover); color: var(--t1); }
+.mdot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.mdot.near { background: var(--caution); }
+.ab-send { width: 40px; height: 40px; border: 0; border-radius: var(--r-md); background: var(--spark); color: var(--on-spark); display: grid; place-items: center; flex: none; margin-left: 2px; }
+.ab-send:hover { background: var(--spark-hover); }
+.dock.slim .ab-send { width: 32px; height: 32px; border-radius: var(--r-ovl); }
+.dock.slim .ab-ic { width: 30px; height: 30px; }
+
+/* 展开后的面板：接着做 + 全部功能 */
+.pal { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(520px, calc(100vh - 170px)); display: none; flex-direction: column;
+  background: var(--flyout); -webkit-backdrop-filter: blur(30px) saturate(150%); backdrop-filter: blur(30px) saturate(150%);
+  border: 1px solid var(--flyout-stroke); border-radius: var(--r-xl); box-shadow: var(--sh-flyout); overflow: hidden; animation: fly .18s cubic-bezier(0,0,0,1); }
+.ask.open .pal { display: flex; }
+.pal-all { overflow-y: auto; min-height: 0; padding: 0 6px 6px; flex-wrap: wrap; gap: 0 8px; align-items: flex-start; }
+.pcol { flex: 1; min-width: 0; }
+.pal-all .pg { break-inside: avoid; }
+.ask.typing .pal-all { flex-direction: column; align-items: stretch; }
+.pg { padding: 4px 0; }
+.pg.sugs { padding: 6px 6px 6px; border-bottom: 1px solid var(--divider); }
+.pg-h { font-size: 12px; line-height: 16px; color: var(--t3); padding: 8px 10px 4px; }
+.pr { display: grid; grid-template-columns: 20px auto minmax(0,1fr); align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: var(--r-ctl); font-size: 13px; color: var(--t1); cursor: default; }
+.pr:hover, .pr.on { background: var(--subtle-hover); }
+.pr.on { box-shadow: var(--sh-pr-on); }
+.pr-ic { color: var(--t2); display: grid; place-items: center; }
+.pr-h { font-size: 12px; color: var(--t3); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pr.sug .pr-ic { color: var(--accent-text); }
+:root[data-theme="dark"] .pr.sug .pr-ic { color: var(--accent); }
+.pal-none { flex-basis: 100%; padding: 16px 10px; font-size: 13px; color: var(--t2); }
+.pal-foot { flex: none; display: flex; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--divider); font-size: 12px; color: var(--t3); }
+.pal-foot b { font-weight: 600; color: var(--t2); margin-right: 2px; }
+.plusfly { left: 0; bottom: calc(100% + 8px); width: 220px; }
+.modelfly { right: 40px; bottom: calc(100% + 8px); width: 320px; }
+.modelfly .mh { padding: 8px 10px 6px; font-size: 12px; color: var(--t3); }
+.modelfly .mi { align-items: flex-start; }
+.modelfly .mt { flex: 1; min-width: 0; font-size: 13px; }
+.modelfly .mt .caption { color: var(--t3); }
+.modelfly .mi.bad .mt .caption { color: var(--crit); }
+.modelfly .chk { color: var(--accent-text); }
+.flyout.plusfly, .flyout.modelfly { animation: flyup .18s cubic-bezier(0,0,0,1); transform-origin: bottom; }
+@keyframes flyup { from { opacity: 0; transform: translateY(8px); } }
+
+/* ---------- controls ---------- */
+.card { background: var(--card); border: 1px solid var(--card-stroke); border-radius: var(--r-ovl); box-shadow: var(--sh-card), inset 0 1px 0 var(--card-hi); }
+.btn { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: var(--r-ctl); white-space: nowrap;
+  background: var(--ctl); border: 1px solid var(--ctl-stroke); border-bottom-color: var(--ctl-stroke-b); color: var(--t1); font-size: 14px; cursor: default; flex: none; }
+.btn:hover { background: var(--ctl-hover); }
+.btn:active { background: var(--ctl-press); color: var(--t2); border-bottom-color: var(--ctl-stroke); }
+.btn.accent { background: var(--accent); color: var(--on-accent); border-color: var(--bd-btn-accent); border-bottom-color: var(--bdb-btn-accent); box-shadow: var(--sh-btn-accent); }
+.btn.accent:hover { background: var(--accent-hover); }
+.btn.accent:active { background: var(--accent-press); color: color-mix(in srgb, var(--on-accent) 82%, transparent); border-bottom-color: var(--bdb-btn-accent-active); }
+.btn.subtle { background: transparent; border-color: transparent; }
+.btn.subtle:hover { background: var(--subtle-hover); } .btn.subtle:active { background: var(--subtle-press); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 13px; gap: 6px; }
+.btn.icon { width: 32px; padding: 0; } .btn.icon.sm { width: 28px; }
+.btn.link { background: transparent; border-color: transparent; color: var(--accent-text); padding: 0 6px; }
+:root[data-theme="dark"] .btn.link { color: var(--accent); }
+.btn.link:hover { background: var(--subtle-hover); text-decoration: underline; }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: var(--r-md); font-size: 12px; line-height: 16px; white-space: nowrap;
+  background: var(--subtle-sel); color: var(--t2); flex: none; }
+.chip.accent { background: var(--accent-soft); color: var(--accent-text); }
+.chip.crit { background: var(--crit-bg); color: var(--crit); }
+.chip.ok { background: var(--ok-bg); color: var(--ok); }
+.chip.caution { background: var(--caution-bg); color: var(--caution-text); box-shadow: var(--sh-chip-caution); }
+.chip.outline { background: transparent; box-shadow: var(--sh-chip-outline); }
+:root[data-theme="dark"] .chip.accent { color: var(--accent); }
+.chip svg.i { width: 12px; height: 12px; }
+.divider { height: 1px; background: var(--divider); }
+
+/* InfoBar */
+.infobar { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 8px 8px 16px; border-radius: var(--r-ctl);
+  background: var(--crit-bg); border: 1px solid var(--crit-stroke); box-shadow: var(--sh-infobar-infobar); }
+.infobar > svg.i { color: var(--crit); width: 20px; height: 20px; }
+.infobar .msg { flex: 1; min-width: 0; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; row-gap: 2px; }
+.infobar .msg b { font-weight: 600; white-space: nowrap; }
+.infobar .acts { display: flex; gap: 8px; align-items: center; flex: none; }
+
+/* progress */
+.prog { height: 4px; border-radius: var(--r-hair); position: relative; overflow: hidden; }
+.prog::before { content: ""; position: absolute; left: 0; right: 0; top: 1.5px; height: 1px; background: var(--ctl-strong); opacity: .9; }
+.prog i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--r-hair); background: var(--accent); }
+.prog.ok i { background: var(--ok); } .prog.crit i { background: var(--crit); }
+
+/* flyout / menu (acrylic) */
+.flyout { position: absolute; z-index: 50; background: var(--flyout); -webkit-backdrop-filter: blur(30px) saturate(150%); backdrop-filter: blur(30px) saturate(150%);
+  border: 1px solid var(--flyout-stroke); border-radius: var(--r-ovl); box-shadow: var(--sh-flyout), inset 0 1px 0 var(--flyout-hi); padding: 4px;
+  transform-origin: top; animation: fly .18s cubic-bezier(0,0,0,1); }
+@keyframes fly { from { opacity: 0; transform: translateY(-8px); } }
+.menu-item { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 6px 10px; border-radius: var(--r-ctl); position: relative; }
+.menu-item:hover { background: var(--subtle-hover); } .menu-item:active { background: var(--subtle-press); }
+.menu-item.sel::before { content: ""; position: absolute; left: 0; top: 50%; margin-top: -8px; width: 3px; height: 16px; border-radius: var(--r-hair); background: var(--accent); }
+.menu-sep { height: 1px; background: var(--divider); margin: 4px -4px; }
+.hidden { display: none !important; }
+
+/* thumbnails */
+.thumb { position: relative; overflow: hidden; border-radius: var(--r-ctl); background: var(--monitor); flex: none; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; filter: var(--img-dim); }
+.thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--sh-thumb-after); pointer-events: none; }
+.tcbadge { position: absolute; right: 4px; bottom: 4px; height: 18px; padding: 0 5px; border-radius: var(--r-tag); background: var(--bg-tcbadge); color: var(--fg-tcbadge); font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums; }
+
+/* tooltip */
+[data-tip] { position: relative; }
+[data-tip]:hover::after { content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%); white-space: nowrap; z-index: 60;
+  background: var(--flyout); color: var(--t1); border: 1px solid var(--flyout-stroke); box-shadow: var(--sh-flyout); border-radius: var(--r-ctl); padding: 5px 8px; font-size: 12px; line-height: 16px; pointer-events: none; }
+.rail [data-tip]:hover::after { left: calc(100% + 8px); top: 50%; transform: translateY(-50%); }
+.dock [data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }

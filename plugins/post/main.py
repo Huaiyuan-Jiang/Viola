@@ -1,0 +1,471 @@
+"""post：做视频后期和特效。软件管每次都一样的那部分（准帧、合回、编码、配声音、跟踪、放大对比），也管查成片；这一处怎么改由干活的 AI 自己写。
+
+命令：kit（这个项目的工具包在哪、原样还是改过）、reset（换回软件自带的工具包）、new（建一件后期活并声明意图）、check（软件查成片）、list。
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from . import layout
+from .checker import Unable, check as run_check, digest
+
+KIT = Path(__file__).resolve().parent / 'kit'   # 软件自带的那份；只复制出去，从不改它，也不把它的位置告诉别人
+HOME, KIT_DIR, STAMP = layout.HOME, layout.KIT_DIR, '版本.json'
+WHERE = {'全画面': 'full', 'full': 'full', '不动': 'none', 'none': 'none'}
+WHAT = ('去掉', '换成', '加上', '颜色', '任意')
+MOST_FRAMES = 9000
+EASY = ('防抖', '抠像', '打码', '去水印', '降噪', 'stabilize', 'chromakey', 'mosaic', 'delogo', 'denoise')   # 一条命令做完整件活，见 easy.py
+HELP = '''post：做视频后期和特效（局部修补、调色、合成、跟踪贴东西、文字、转场、变速、稳定都行）。
+软件管：按帧读原片、只把改动合回去、配声音、编码、跟踪、查成片；这一处怎么改你自己写。
+- post kit：看这个项目的后期工具包（它放在哪、先读哪份说明，命令会告诉你）。能直接用，也能改，改了只影响这个项目。
+- post new 原片 --from 秒 --to 秒 --where 意图 [--what 去掉|换成|加上|颜色|任意] [--sound 不变|静音|任意|换成:文件@秒] [--time 不变|变速:倍数|任意] [--name 短名]
+  --where 写 x,y,w,h（只动这个框，可以写几次）、全画面 或 不动。软件按你声明的意图查成片，说多大就查多大。
+- post check 编号：软件查成片（原片没被改、时长和声音照意图、画面只在说的地方变、去掉的东西没留残），出放大对比图。
+- post list：这个项目的后期活和各自的状态。post reset：工具包换回软件自带的那份（改过的那份挪到旁边留着）。
+一条命令做完整件活（建活、做、软件检查、回话给放进时间线的命令，不用自己写 做.py；每条加 -h 看写法）：
+- post 防抖 素材 [--from 秒 --to 秒] [--level 1-10]：画面抖得厉害时稳住，回话给抖动前后的像素数。
+- post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00]：绿幕蓝幕抠掉，换上 --bg。
+- post 打码 素材 --box x,y,w,h [--follow]：框里打马赛克或模糊，--follow 让码跟着框里的东西走，跟丢的帧会列出来。
+- post 去水印 素材 --box x,y,w,h [--how 补|糊]：补掉角标水印，或把烧录的字幕糊到看不清。
+- post 降噪 素材 [--level 1-10]：压掉画面噪点，回话给噪点前后的量。'''
+
+
+class Bad(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Bad(f'命令写得不对：{message}。只敲 post 看用法。')
+
+
+def files(top):
+    return sorted(p for p in Path(top).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.name != STAMP)
+
+
+def fingerprint(top):
+    return {p.relative_to(top).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in files(top)}
+
+
+def builtin():
+    prints = fingerprint(KIT)
+    return prints, hashlib.sha256(json.dumps(prints, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def own(work, rel):
+    """项目里的一个位置（按真实路径）：后期/、工具包/、草稿区是链接或目录联接、指到项目外面时不认，软件不往那里复制、挪、删。"""
+    path = layout.inside(work, rel)
+    if not path:
+        raise Bad(f'{Path(rel).as_posix()} 指到了项目文件夹外面（链接或目录联接），软件不往那里写。把它换成项目里真的文件夹。')
+    return path
+
+
+def kit_dir(work):
+    """这个项目的工具包文件夹：旧项目里已经有 后期/工具包 就接着用，其余在隐藏的草稿区（用户的项目文件夹最外层不多出东西）。"""
+    return own(work, layout.kit_rel(work))
+
+
+def kit_state(work):
+    """('没有'|'原样'|'改过', 改过的文件, 自带的是不是更新了)。"""
+    mine = kit_dir(work)
+    if not (mine / STAMP).is_file():
+        return ('没有' if not mine.exists() else '改过'), [], False
+    try:
+        stamp = json.loads((mine / STAMP).read_text(encoding='utf-8'))
+        was = stamp['文件']
+        if not isinstance(was, dict):   # 版本.json 被改坏（不是字典、套了几千层）就当改过，不崩
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return '改过', [STAMP], False
+    now = fingerprint(mine)
+    changed = sorted(k for k in set(was) | set(now) if was.get(k) != now.get(k))
+    return ('改过' if changed else '原样'), changed, stamp.get('自带') != builtin()[1]
+
+
+def place_kit(work):
+    """把软件自带的工具包原样复制进项目，记下每个文件的指纹。先装进旁边的「装到一半」，装齐了才换上去：
+    中途断了，项目里要么是原来那份，要么还没有，不会留下半份被当成「改过」。"""
+    mine = kit_dir(work)
+    temp, old = mine.with_name(f'{KIT_DIR}.装到一半'), mine.with_name(f'{KIT_DIR}.换下来的')
+    prints, version = builtin()
+    for leftover in (temp, old):
+        if leftover.exists():
+            shutil.rmtree(leftover)
+    for rel in prints:
+        target = temp / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(KIT / rel, target)
+    (temp / STAMP).write_text(json.dumps({'自带': version, '文件': prints}, ensure_ascii=False, indent=1), encoding='utf-8')
+    if mine.exists():
+        mine.rename(old)
+    temp.rename(mine)
+    if old.exists():
+        shutil.rmtree(old)
+
+
+def ensure_kit(work):
+    """项目里还没有就放一份；原样的那份跟着软件自带的更新；改过的不动。返回一句给 AI 的话（没什么要说时为空）。"""
+    state, changed, newer = kit_state(work)
+    if state == '没有':
+        place_kit(work)
+        return f'这个项目的后期工具包放在 {where(work)}/（先读 说明.md）。'
+    if state == '原样' and newer:
+        place_kit(work)
+        return '后期工具包换成了软件自带的新版（这个项目没改过它）。'
+    if state == '改过' and newer:
+        return '软件自带的后期工具包有新版；这个项目用的是改过的那份，没动它。要换回自带的：post reset。'
+    return ''
+
+
+def where(work):
+    return layout.rel(work, kit_dir(work))
+
+
+def cmd_kit(work):
+    said = ensure_kit(work)
+    state, changed, _ = kit_state(work)
+    lines = [said] if said else []
+    lines.append(f'工具包在 {where(work)}/：' + ('和软件自带的一样。' if state == '原样' else '这个项目改过：' + '、'.join(changed[:8]) + ('等' if len(changed) > 8 else '') + '。'))
+    lines.append(f'说明在 {where(work)}/说明.md，先读它：一件活怎么走（post new 声明意图、在 做.py 里写怎么改、post check 让软件查）、代码里有什么、常见的几种活怎么写。'
+                 '代码就在 postkit/ 里，能照原样用，也能照这个项目的需要改；改了只影响这个项目，post reset 换回自带的。只敲 post 看全部命令。')
+    return '\n'.join(lines)
+
+
+def cmd_reset(work):
+    mine = kit_dir(work)
+    state, changed, _ = kit_state(work)
+    if state == '改过':
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        aside, k = mine.with_name(f'{KIT_DIR}_改过的_{stamp}'), 2
+        while aside.exists():   # 同一秒里换回两次：第二份另起名字，不撞上第一份
+            aside, k = mine.with_name(f'{KIT_DIR}_改过的_{stamp}_{k}'), k + 1
+        mine.rename(aside)
+        place_kit(work)
+        return f'工具包换回了软件自带的那份。改过的那份挪到了 {layout.rel(work, aside)}/，要找回里面的改动就去那里看。'
+    if state == '没有':
+        place_kit(work)
+        return f'放了一份软件自带的工具包在 {where(work)}/。'
+    return '工具包本来就和软件自带的一样，没动。'
+
+
+def inside(work, rel, what):
+    work = Path(work).resolve()
+    path = (work / rel).resolve()
+    if path != work and work not in path.parents:
+        raise Bad(f'{what} {rel} 在项目文件夹外面。只用项目里的文件，写相对项目文件夹的路径。')
+    inner = path.relative_to(work).parts
+    if inner and inner[0].lower() == '.creator' and not (len(inner) > 1 and inner[1].lower() == 'scratch'):
+        raise Bad(f'{what} {rel} 在 .creator 里，是软件自己的内部文件，不读（.creator/scratch 除外）。')
+    if not path.is_file():
+        raise Bad(f'找不到{what} {rel}。路径相对项目文件夹写。')
+    return path
+
+
+def seconds(text, what):
+    m = re.fullmatch(r'(?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?)', str(text).strip())
+    if not m:
+        raise Bad(f'{what}「{text}」看不懂：写秒数（12.5），或 分:秒（1:02.5）。')
+    total = 0.0
+    for part in [g for g in m.groups() if g is not None]:
+        total = total * 60 + float(part)
+    return total
+
+
+def intent_of(a, work, info):
+    boxes, where = [], None
+    for item in a.where:
+        item = item.strip()
+        if item in WHERE:
+            where = WHERE[item] if where in (None, WHERE[item]) else 'clash'
+            continue
+        nums = re.split(r'[,，\s]+', item)
+        if len(nums) != 4 or not all(re.fullmatch(r'\d+', n) for n in nums):
+            raise Bad(f'--where 的「{item}」看不懂：框写 x,y,w,h（左上角和宽高，按视频原尺寸的像素），或写 全画面、不动。')
+        x, y, w, h = map(int, nums)
+        x0, y0 = x // 2 * 2, y // 2 * 2
+        x1, y1 = min(info['width'], -(-(x + w) // 2) * 2), min(info['height'], -(-(y + h) // 2) * 2)
+        if w < 2 or h < 2 or x1 <= x0 or y1 <= y0 or x >= info['width'] or y >= info['height']:
+            raise Bad(f'框 {item} 不在画面里（画面是 {info["width"]}x{info["height"]}）。')
+        boxes.append([x0, y0, x1 - x0, y1 - y0])
+    if where == 'clash' or (boxes and where):
+        raise Bad('--where 只能是一种：几个框，或者 全画面，或者 不动。')
+    where = 'box' if boxes else where
+    if not where:
+        raise Bad('要写 --where：这件活画面动哪里（框 x,y,w,h、全画面 或 不动）。软件照它查。')
+    what = a.what
+    if what not in WHAT:
+        raise Bad(f'--what 写 {"、".join(WHAT)} 之一。')
+    if where == 'full' and what not in ('颜色', '任意'):
+        raise Bad('全画面的活 --what 写 颜色（只变颜色，东西的位置不动）或 任意。去掉、换成、加上东西请框出那一块。')
+    if where == 'none' and what != '任意':
+        raise Bad('--where 不动 时画面一点都不变，不用写 --what。')
+    sound = parse_sound(a.sound, work)
+    time_ = parse_time(a.time)
+    if time_['mode'] != '不变' and sound['mode'] == '不变':
+        raise Bad('时长变了，声音就不可能和原片一样：--sound 写 任意（比如跟着变速）、静音 或 换成。')
+    if time_['mode'] != '不变' and where in ('box', 'none'):
+        raise Bad('时长变了，画面就没法一帧对一帧只动一块：--where 写 全画面。')
+    if what == '颜色' and time_['mode'] == '任意':
+        raise Bad('只调颜色时 --time 写 不变 或 变速:倍数：软件要按帧对着查东西的位置没动，时长随意就对不上帧。')
+    return dict(where=where, boxes=boxes, what=what, sound=sound, time=time_)
+
+
+def parse_sound(text, work):
+    text = text.strip()
+    if text in ('不变', '静音', '任意'):
+        return dict(mode=text)
+    m = re.fullmatch(r'换成[:：](.+?)(?:@([\d.:]+))?', text)
+    if not m:
+        raise Bad(f'--sound「{text}」看不懂：写 不变、静音、任意，或 换成:文件@从第几秒（比如 换成:音频/旁白.mp3@0.92）。')
+    path = inside(work, m.group(1), '声音文件')
+    return dict(mode='换成', file=path.relative_to(Path(work).resolve()).as_posix(), at=seconds(m.group(2) or 0, '声音从第几秒'),
+                sha256=digest(path))
+
+
+def parse_time(text):
+    text = text.strip()
+    if text in ('不变', '任意'):
+        return dict(mode=text)
+    m = re.fullmatch(r'变速[:：](\d+(?:\.\d+)?|\.\d+)', text)
+    if not m or float(m.group(1)) <= 0:
+        raise Bad(f'--time「{text}」看不懂：写 不变、任意，或 变速:倍数（2 是快一倍，0.5 是慢一倍）。')
+    return dict(mode='变速', x=float(m.group(1)))
+
+
+def media():
+    """工具包里读原片的那几个函数（只读事实，不编码）。用自带的那份，不用项目里可能被改过的。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('creator_post_media', KIT / 'postkit' / 'media.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def cmd_new(work, argv, out=None):
+    """out 给一条命令做完整件活用（easy.py）：传一个 dict，建好的活的编号、文件夹、活.json 的内容、做.py 的位置放进去。"""
+    p = Parser(prog='post new', add_help=False)
+    p.add_argument('source')
+    p.add_argument('--from', dest='start', required=True)
+    p.add_argument('--to', dest='end', required=True)
+    p.add_argument('--where', action='append', default=[])
+    p.add_argument('--what', default='任意')
+    p.add_argument('--sound', default='不变')
+    p.add_argument('--time', default='不变')
+    p.add_argument('--name', default='')
+    p.add_argument('--note', default='')
+    a = p.parse_args(argv)
+    work = Path(work).resolve()
+    source = inside(work, a.source, '原片')
+    rel_parts = source.relative_to(work).parts
+    if (HOME in rel_parts[:1] or Path(layout.WORK).parts == rel_parts[:3]) and source.name != '成片.mp4':
+        raise Bad('原片不能是后期的中间文件（后期/ 或草稿区里的）；要在前一件活的成品上接着做，就用它的 成片.mp4。')
+    m = media()
+    try:
+        info = m.probe(source)
+    except m.PostError as error:
+        raise Bad(str(error))
+    if not info['fps']:
+        raise Bad('读不出原片的帧率。')
+    if info['width'] % 2 or info['height'] % 2:
+        raise Bad(f'原片是 {info["width"]}x{info["height"]}，有一边是奇数：成片要和原片一样大，常用的 4:2:0 编码做不出奇数尺寸。'
+                  '先把原片转成偶数尺寸（比如裁掉一行或一列）再建活。')
+    start, end = seconds(a.start, '--from'), seconds(a.end, '--to')
+    if end < start:
+        raise Bad(f'--to（{end}）要不早于 --from（{start}）。')
+    times = m.frame_times(source, start - 1, end + 1)
+    lo = max([t for t in times if t <= start + 0.0005] or times[:1] or [None]) if times else None
+    hi = max([t for t in times if t <= end + 0.0005] or [None]) if times else None
+    if lo is None or hi is None:
+        raise Bad(f'原片在 {start} 到 {end} 秒这一段读不到画面（原片长 {info["duration"]:.2f} 秒）。')
+    picked = [t for t in times if lo - 1e-6 <= t <= hi + 1e-6]
+    fps = info['fps']
+    step = float(m.fraction(fps) ** -1)
+    # 每一帧离「第一帧加 k 个帧长」不能差太多。时间戳按毫秒存的 60 帧每秒片子帧距是 16、17 毫秒交替，每帧偏不到半毫秒，不算可变帧率
+    if any(abs(t - picked[0] - k * step) > max(step * 0.02, 0.0011) for k, t in enumerate(picked)):
+        raise Bad('这一段是可变帧率（帧和帧之间隔的时间不一样），没法一帧对一帧做后期。先把原片转成固定帧率，再建活。')
+    if len(picked) > MOST_FRAMES:
+        raise Bad(f'这一段有 {len(picked)} 帧，一件后期活最多 {MOST_FRAMES} 帧。切成几段分别做。')
+    intent = intent_of(a, work, info)
+    name = re.sub(r'[\\/:*?"<>|\s.]+', '', a.name)[:12]
+    number, job, folder = claim(work, name)
+    rel = source.relative_to(work).as_posix()
+    spec = dict(kind='creator.post', version=1, id=job, name=a.name, note=a.note, created=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                source=dict(file=rel, sha256=digest(source), size=source.stat().st_size,
+                            width=info['width'], height=info['height'], fps=fps, pix_fmt=info['pix_fmt'], matrix=info['matrix'],
+                            range=info['range'], tags=info['tags'], start=info['start'], duration=info['duration'], audio=bool(info['audio']),
+                            audio_streams=info.get('audio_streams', 1 if info['audio'] else 0), rotation=info.get('rotation', 0)),
+                range=dict(asked=[start, end], first=round(picked[0], 6), frames=len(picked), frame_dur=round(step, 9), duration=round(len(picked) * step, 6)),
+                intent=intent, output=f'{HOME}/{job}/成片.mp4')
+    (folder / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
+    said = ensure_kit(work)
+    script = own(work, layout.script_rel(work, job))
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(starter(intent, work, script, kit_dir(work)), encoding='utf-8')
+    if out is not None:
+        out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=picked[0])
+    return '\n'.join(x for x in [
+        f'建好了 {HOME}/{job}/：原片 {rel} 从 {picked[0]:.3f} 秒起 {len(picked)} 帧（{len(picked) * step:.2f} 秒）。',
+        f'意图：{words(intent)}软件按这个查成片。',
+        f'下一步：在 {layout.rel(work, script)} 里写这一处怎么改（开头写好了），运行它做出 成片.mp4；再用小工具运行 post check {number}，看检查结果和 检查/对比.jpg。',
+        said] if x)
+
+
+def claim(work, name):
+    """给新活占一个编号，回 (编号, 活的文件夹名, 文件夹)。先建只有编号的 后期/编号（建得成才算占到），再看有没有别人刚建好的同编号的活，
+    有就让出来换下一个，最后才换名成 编号_短名：两位成员同时 post new 也不会拿到同一个编号（原来两边各建 001_a、001_b，post check 001 只认第一个）。"""
+    for _ in range(50):
+        taken = [int(d.name.split('_')[0]) for home in (work / HOME, work / layout.WORK) if home.is_dir() for d in home.glob('*')
+                 if d.is_dir() and re.match(r'\d{3}(_|$)', d.name)]
+        number = f'{max(taken, default=0) + 1:03d}'
+        held = own(work, f'{HOME}/{number}')   # 后期/ 是指到项目外的链接或目录联接时不往那里写
+        held.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            held.mkdir()
+        except FileExistsError:
+            continue
+        if any(d != held and d.is_dir() for d in held.parent.glob(f'{number}_*')):
+            held.rmdir()
+            continue
+        if not name:
+            return number, number, held
+        folder = own(work, f'{HOME}/{number}_{name}')
+        os.rename(held, folder)
+        return number, f'{number}_{name}', folder
+    raise Bad('一直有别的活在同时建，没占到编号。过一会儿再建一次。')
+
+
+def words(intent):
+    where = {'box': f'画面只动框 {intent["boxes"]} 里，{intent["what"]}', 'full': f'整张画面，{"只变颜色" if intent["what"] == "颜色" else "怎么动都行"}', 'none': '画面不动'}[intent['where']]
+    sound = intent['sound']
+    sound = {'不变': '声音不变', '静音': '静音', '任意': '声音随意'}.get(sound['mode']) or f'声音换成 {sound["file"]} 从第 {sound["at"]} 秒起'
+    time_ = intent['time']
+    time_ = {'不变': '时长不变', '任意': '时长随意'}.get(time_['mode']) or f'变速 {time_["x"]} 倍'
+    return f'{where}；{sound}；{time_}。'
+
+
+def starter(intent, work, script, kit):
+    top = Path(work).resolve()
+    up, kit_path = len(script.relative_to(top).parts) - 1, kit.relative_to(top).as_posix()
+    kit_say = kit_path + '/说明.md'
+    if intent['where'] == 'box':
+        body = '''def fix(f):
+    """f 是框外多留了一圈边的那一块（Frame），坐标按整张画面。原地改它，或返回改好的一块。只有框里的改动会合回原片。
+    f.get(x, y) / f.put(x, y, (r, g, b)) / f.mix(x, y, 颜色, 不透明度)；装了 numpy 用 a = f.array() 直接改数组。f.i 是第几帧，f.t 是原片时间。"""
+    pass
+
+
+report = job.each(fix)'''
+    elif intent['where'] == 'full' and intent['what'] == '颜色':
+        body = '''# 整张画面只调颜色：一条 ffmpeg 滤镜最省事（eq、curves、colorbalance、lut3d……）；要逐帧自己算就用 job.each(fix, area='full')
+report = job.filter(vf='eq=saturation=1.1')'''
+    else:
+        body = '''# 两种做法挑一种：
+# 1）ffmpeg 滤镜：report = job.filter(vf='…') 或 job.filter(complex='[seg]…[v]', inputs=['别的素材.png'])
+# 2）逐帧改像素：report = job.each(fix, area='full')
+report = job.filter(vf='null')'''
+    return f'''# 这件活怎么做由你写。软件已经管好的：按帧读原片、只把改动合回去、照意图配声音、编码成 成片.mp4。
+# 工具包说明：{kit_say}。工具包能直接用也能改，改了只影响这个项目。
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[{up}] / {kit_path!r}))
+import postkit
+
+job = postkit.Job(__file__)
+
+{body}
+print(report)
+'''
+
+
+def cmd_check(work, argv):
+    if len(argv) != 1:
+        raise Bad('写 post check 编号，比如 post check 001。')
+    try:
+        result = run_check(work, argv[0].strip())
+    except Unable as error:
+        return f'查不了：{scrub(error, work)}', 2
+    lines = [f'{result["job"]}：' + ('过了。' if result['passed'] else f'没过，{len(result["problems"])} 处要改：')]
+    lines += [f'{i}. {p}' for i, p in enumerate(result['problems'], 1)]
+    lines += [f'- {e["label"]}：{Path(HOME, result["job"], e["image"]).as_posix()}（用读文件工具打开看）' for e in result['evidence']]
+    return '\n'.join(lines), 0 if result['passed'] else 1
+
+
+def status(work, folder):
+    if not (folder / '成片.mp4').is_file():
+        return '还没有成片'
+    try:
+        got = json.loads((Path(work) / layout.report_rel(work, folder.name)).read_text(encoding='utf-8'))
+        decided = json.loads((folder / '你的决定.json').read_text(encoding='utf-8')) if (folder / '你的决定.json').is_file() else {}
+    except (OSError, ValueError, RecursionError):   # 套了几千层的 JSON
+        return '成片还没查'
+    if not isinstance(got, dict) or not isinstance(decided, dict):   # 检查结果或决定被改成列表这类
+        return '成片还没查'
+    try:
+        now = digest(folder / '成片.mp4')
+    except OSError:   # 播放器这类程序锁着它：这一件说一句，别的活照样列
+        return '成片正被别的程序占着，读不了，看不出查过没有'
+    if got.get('output_sha256') != now:
+        return '成片查过以后又改了，要重查'
+    if decided.get('output_sha256') == now and decided.get('state') in ('用', '退回'):
+        return '用户要用这一版' if decided['state'] == '用' else '用户退回了，照原片用'
+    return '检查过了，等用户看' if got.get('passed') else f'检查没过（{len(got.get("problems", []))} 处）'
+
+
+def cmd_list(work):
+    jobs = sorted(d for d in (Path(work) / HOME).glob('*') if d.is_dir() and (d / '活.json').is_file()) if (Path(work) / HOME).is_dir() else []
+    state, changed, _ = kit_state(work)
+    lines = [f'工具包：{"还没放" if state == "没有" else "和软件自带的一样" if state == "原样" else "这个项目改过"}。']
+    lines += [f'- {d.name}：{status(work, d)}' for d in jobs] or ['还没有后期活。']
+    return '\n'.join(lines)
+
+
+def run(args, ctx):
+    work = ctx['work']
+    if not args or args[0] in ('help', '-h', '--help'):
+        return HELP
+    if args[0] in ('kit', 'reset', 'new', 'check', 'list') and args[1:2] in (['help'], ['-h'], ['--help']):   # 「post new --help」是在看写法
+        return HELP, 0
+    try:
+        action, rest = args[0], args[1:]
+        if action == 'kit':
+            return cmd_kit(work)
+        if action == 'reset':
+            return cmd_reset(work)
+        if action == 'new':
+            return cmd_new(work, rest)
+        if action == 'check':
+            return cmd_check(work, rest)
+        if action == 'list':
+            return cmd_list(work)
+        if action in EASY:   # 一条命令的后期（防抖、抠像、打码、去水印、降噪）：在 easy.py
+            from . import easy
+            return easy.run(action, work, rest, sys.modules[__name__])
+        return f'没有 post {action} 这个命令。\n{HELP}', 1
+    except Bad as error:
+        return scrub(error, work), 1
+    except OSError as error:   # 文件只读、被别的程序占着、没有权限：说项目里的哪个位置，不带本机路径
+        where = ''
+        if getattr(error, 'filename', None):
+            path, top = Path(os.path.abspath(error.filename)), Path(os.path.abspath(work))
+            where = path.relative_to(top).as_posix() if path.is_relative_to(top) else path.name
+        why = '没有权限，或者被别的程序（比如播放器）占着' if isinstance(error, PermissionError) else '读写出错'
+        return f'{where or "要用的文件"} 打不开（{why}），这次没有做成。请用户关掉占着它的程序、看一下权限后再试。', 1
+
+
+def scrub(text, work):
+    """回给 AI 和用户的话里不带本机的完整路径：项目文件夹的前缀去掉、只留项目里的位置，用户目录名也抹掉。"""
+    out = str(text)
+    if work:
+        root = Path(work)
+        for base in {str(root), str(root.resolve()), os.path.abspath(root)}:
+            for form in {base, base.replace('\\', '/'), base.replace('/', '\\'), base.replace('\\', '\\\\')}:   # 最后一种是报错文字里把路径写成 repr 的样子
+                if form:
+                    out = re.sub(re.escape(form) + r'[\\/]?', '', out, flags=re.I)
+    return re.sub(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:*?"<>|]+', '~', out)

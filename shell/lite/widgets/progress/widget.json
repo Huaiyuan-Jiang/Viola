@@ -1,0 +1,1 @@
+{"standard": 1, "id": "progress", "name": "进度", "size": "l", "data": ["projects"], "actions": ["open-project"], "about": "最近几个项目和每位成员现在在干什么，点一个就打开它的对话。"}

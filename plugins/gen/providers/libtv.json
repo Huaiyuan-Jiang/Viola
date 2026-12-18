@@ -1,0 +1,113 @@
+{
+ "name": "libtv",
+ "title": "LibTV",
+ "protocol": "mcp",
+ "unit": "积分",
+ "kinds": [
+  "image",
+  "video",
+  "audio"
+ ],
+ "detect": {
+  "mcp": "LibTV"
+ },
+ "how_to_get": "在你用的 AI 工具里接上 LibTV 的远程 MCP 服务（https://mcp.liblib.tv/mcp），按提示登录 LibTV 账号。",
+ "mcp": {
+  "models": "search_models / get_model",
+  "submit": {
+   "image": "generation_submit",
+   "audio": "generation_submit",
+   "video": "generate_video"
+  },
+  "key_arg": {
+   "generation_submit": "idempotency_key",
+   "generate_video": "idempotencyKey"
+  },
+  "status": "task_status",
+  "cancel": "task_cancel"
+ },
+ "quote": "none",
+ "cancel": true,
+ "charged": [
+  {
+   "tool": "generation_submit"
+  },
+  {
+   "tool": "generate_video",
+   "when": {
+    "run": true
+   }
+  },
+  {
+   "tool": "create_node",
+   "when": {
+    "run": true
+   }
+  },
+  {
+   "tool": "update_node",
+   "when": {
+    "run": true
+   }
+  },
+  {
+   "tool": "manage_group",
+   "when": {
+    "run": true
+   }
+  },
+  {
+   "tool": "promote_draft_video",
+   "when": {
+    "run": true
+   }
+  },
+  {
+   "tool": "synthesize_speech"
+  },
+  {
+   "tool": "design_voice"
+  },
+  {
+   "tool": "generate_character_style"
+  },
+  {
+   "tool": "run_agent",
+   "when": {
+    "autoGenerate": true
+   }
+  },
+  {
+   "tool": "edit_video_selection",
+   "maybe": true
+  },
+  {
+   "tool": "edit_audio",
+   "maybe": true
+  },
+  {
+   "tool": "export_video",
+   "maybe": true
+  }
+ ],
+ "errors": [
+  {
+   "match": "IDEMPOTENCY_CONFLICT",
+   "say": "同一个防重复键被不同的参数用过了。不要换键重交，先用 task_status 查原来的任务。"
+  },
+  {
+   "match": "(?i)insufficient|余额不足|积分不足",
+   "say": "LibTV 的积分不够了，要用户去充值或换一家。"
+  },
+  {
+   "match": "INVALID_(PARAMS|ARGUMENT)|generation_rejected",
+   "say": "LibTV 拒绝了这次生成，原因没有写明。常见是参考素材的尺寸、比例或时长不合这个模型的要求。"
+  }
+ ],
+ "facts": [
+  "接口不报价，也查不到余额和扣费记录（get_model 没有价格字段）。只有样片升 1080P 有报价（get_draft_video）。",
+  "有取消（task_cancel），有防重复键：同一个键再交只会找回原来的任务。",
+  "标了 maybe 的工具说明里没写清扣不扣积分，按扣钱对待。"
+ ],
+ "source": "LibTV MCP 工具自带说明和 get_capabilities"
+}

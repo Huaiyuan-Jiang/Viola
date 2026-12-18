@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "qoder",
+  "title": "Qoder CLI",
+  "program": "qodercli",
+  "args": [
+    "--acp"
+  ],
+  "homepage": "https://docs.qoder.com/en/cli/acp",
+  "install": "npm install -g @qoder-ai/qodercli",
+  "note": "阿里 Qoder 的命令行程序。先在它自己的命令行里登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "shotpack",
+  "line": "成片出好后按句切出每一镜的干净片段，分文件夹并写来源时间码清单",
+  "usage": "python {kit}/tool.py shotpack 集名 --film 导出/成片.mp4 --text 文案.txt；要按画面单子分镜就再加 --rows 单子.tsv",
+  "evidence": "做按句分好的无声参考素材包时，从原素材重新手写推拉和裁切脚本容易出错；直接按时间线从成片切，推拉和裁切都和成片一样。",
+  "needs": ["ffmpeg", "ffprobe"]
+}

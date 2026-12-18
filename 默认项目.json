@@ -1,0 +1,41 @@
+{
+ "viola": {
+  "base": "opencode",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "trade": "剪辑"
+ },
+ "team": {
+  "reviewer": {
+   "base": "opencode",
+   "model": "opencode/deepseek-v4.1-flash-free",
+   "title": "审片员",
+   "trade": "审片",
+   "about": "看成片、截图和抽出来的画面，也独立核对别人的结论"
+  }
+ },
+ "plugins": [
+  "look",
+  "material",
+  "assets",
+  "post",
+  "sfx",
+  "fetch",
+  "draftcheck",
+  "skills",
+  "gfx",
+  "cover",
+  "captions",
+  "draftout",
+  "deliver",
+  "audiofix",
+  "panels",
+  "metrics",
+  "timer",
+  "previs",
+  "beatcut",
+  "shotpack",
+  "clips",
+  "reel",
+  "footage"
+ ]
+}

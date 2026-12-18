@@ -1,0 +1,54 @@
+/* 左栏的项目列表（projects-nav.js）。像 Slack、飞书左边那一列：每个项目一个圆角图块，正开着的那个有底色，右上角的标说它现在怎么样。
+   颜色全用 ui/base.css 的变量，深浅色都跟着变。 */
+.rail.with-projects #nav-project { display: none; }   /* 有了项目列表，「项目」那一格由列表代替（元素留着，别处的代码还认它） */
+.rail-projects { display: flex; flex-direction: column; align-items: center; min-height: 0; flex: 0 1 auto; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--divider); width: 52px; }
+.rail-projects.hidden { display: none; }
+.rp-h { font-size: 11px; line-height: 14px; color: var(--t3); margin-bottom: 4px; }
+.rp-list { display: flex; flex-direction: column; align-items: center; gap: 2px; overflow-y: auto; overflow-x: hidden; min-height: 0; scrollbar-width: none; padding: 2px 0 4px; }
+.rp-list::-webkit-scrollbar { display: none; }
+/* 放不下时（projects-nav.js 的 edges）：还有没露出来的那一头淡出去，看得出能滚。scroll-padding：正开着的那个滚进来时停在淡出的那一截外面，不被淡掉 */
+.rp-list { scroll-padding: 24px 0; }
+.rp-list.more-down { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); }
+.rp-list.more-up { -webkit-mask-image: linear-gradient(to top, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to top, #000 calc(100% - 22px), transparent); }
+.rp-list.more-up.more-down { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 22px, #000 calc(100% - 22px), transparent); }
+.rp-item { width: 52px; padding: 4px 0 3px; border: 0; border-radius: 12px; background: transparent; color: var(--t2); display: flex; flex-direction: column; align-items: center; gap: 3px;
+  font: inherit; cursor: default; transition: background-color .15s var(--skin-ease, ease); }
+.rp-item:hover { background: var(--subtle-hover); color: var(--t1); }
+.rp-item:active { background: var(--subtle-press); }
+.rp-item.sel { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-theme="dark"] .rp-item.sel { color: var(--accent); }
+.rp-tile { position: relative; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; font-weight: 600; line-height: 1;
+  color: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); }
+.rp-item.here .rp-tile { box-shadow: 0 0 0 2px var(--layer), 0 0 0 3.5px var(--accent); }
+.rp-tile.h0 { background: var(--p-blue); } .rp-tile.h1 { background: var(--p-teal); } .rp-tile.h2 { background: var(--p-grape); }
+.rp-tile.h3 { background: var(--p-pumpkin); } .rp-tile.h4 { background: var(--p-forest); } .rp-tile.h5 { background: var(--p-plum); }
+.rp-lb { max-width: 48px; font-size: 11px; line-height: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rp-item.sel .rp-lb { font-weight: 500; }
+
+/* 右上角的标：等你回复是黄底数字，在干活是转着的小圈，做完了是绿勾，没做成是红底感叹号，额度用完是另一种颜色的感叹号。
+   和软件里别处同一个意思同一个颜色（首页、计划、头像：等你是黄，出问题是红）。
+   在干活、额度用完的颜色跟着配色挑（--busy、--quota，palettes.css），每套都和主色、红黄绿分得开（tests/palette.test.cjs） */
+.rp-badge { position: absolute; top: -5px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; display: grid; place-items: center;
+  font-size: 10.5px; font-weight: 700; line-height: 1; color: #fff; box-shadow: 0 0 0 2px var(--layer); }
+.rp-badge.ask { background: var(--caution-solid); color: var(--on-caution); }
+.rp-badge.done { background: var(--ok); color: var(--on-ok); }
+.rp-badge.failed { background: var(--crit); color: var(--on-crit); }
+.rp-badge.quota { background: var(--quota); color: var(--on-quota); }
+.rp-badge.unknown, .rp-badge.down, .rp-badge.missing { background: var(--t3); }
+/* 在干活是转着的小圈（和「加载中」一个样子），不用实心圆点：圆点容易被看成「有新消息」 */
+.rp-badge.working { min-width: 14px; width: 14px; height: 14px; top: -4px; right: -5px; padding: 0; border-radius: 50%; background: var(--layer);
+  border: 2.5px solid var(--busy); border-right-color: transparent; box-shadow: 0 0 0 1.5px var(--layer); animation: rp-spin .9s linear infinite; }
+@keyframes rp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .rp-badge.working { animation: none; } }
+
+.rp-add { width: 36px; height: 30px; margin-top: 2px; border: 1px dashed var(--ctl-stroke); border-radius: 10px; background: transparent; color: var(--t2); display: grid; place-items: center; cursor: default; flex: none; }
+.rp-add:hover { background: var(--subtle-hover); color: var(--t1); border-style: solid; }
+.rp-menu { position: fixed; z-index: 70; min-width: 180px; padding: 4px; }
+
+/* 设置入口：和首页、额度、反馈一样有字（原来那个只有齿轮的不好找） */
+.rail-item.set { height: 52px; }
+
+/* 「+」的小菜单：和别处的菜单同一个样子，不是系统默认的灰框按钮 */
+.rp-menu .menu-item { width: 100%; border: 0; background: transparent; font: inherit; color: var(--t1); text-align: left; cursor: pointer; }
+.rp-menu .menu-item svg { width: 16px; height: 16px; fill: currentColor; color: var(--t2); flex: none; }
+.rp-menu .menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

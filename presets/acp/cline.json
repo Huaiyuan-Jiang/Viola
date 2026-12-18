@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "cline",
+  "title": "Cline CLI",
+  "program": "cline",
+  "args": [
+    "--acp"
+  ],
+  "homepage": "https://github.com/cline/cline",
+  "install": "npm install -g cline",
+  "note": "开源的 AI 程序，模型和 Key 在它自己的设置里配。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

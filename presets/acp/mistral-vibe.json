@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "mistral-vibe",
+  "title": "Mistral Vibe",
+  "program": "vibe-acp",
+  "args": [],
+  "homepage": "https://github.com/mistralai/mistral-vibe",
+  "install": "照 https://github.com/mistralai/mistral-vibe 的说明安装",
+  "note": "Mistral 的命令行 AI 程序，用 Mistral 的 API Key。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

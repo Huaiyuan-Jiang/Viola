@@ -1,0 +1,26 @@
+{
+  "name": "cut",
+  "reply_check": true,
+  "line": "用 cut list 查集名，用 cut show 集名 看片段。导出成片",
+  "usage": "python {kit}/tool.py cut export 集名 --name 成片名",
+  "evidence": "AI 每次剪片都自己拼 ffmpeg 直接出 mp4，剪法藏在草稿区，用户点「剪辑」看到的是「还没开始剪」，想挪半秒只能再等 AI 整片重渲。",
+  "hands": [
+    {
+      "as": "cut_draft_points",
+      "to": "draftcheck",
+      "argv": ["--ep", "{file}"],
+      "under": "时间线",
+      "types": [".json"]
+    }
+  ],
+  "needs": [
+    "ffmpeg",
+    "ffprobe",
+    "python:cv2",
+    "python:numpy",
+    "python:PIL",
+    "python:psutil"
+  ],
+  "later": "later.py",
+  "always": true
+}

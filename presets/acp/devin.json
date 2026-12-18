@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "devin",
+  "title": "Devin CLI",
+  "program": "devin",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://github.com/CognitionAI/devin-cli",
+  "install": "照 Devin 官网的说明安装",
+  "note": "Cognition 的命令行 AI 程序。先在它自己的命令行里登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

@@ -1,0 +1,15 @@
+/* 标题栏左上那几颗：新界面的小房子、「换回旧界面」，和从新界面跳进剪辑页、白模页时旧界面标题栏里的小房子、「回到对话」用同一份样式，
+   两边长得一样、放在同一个位置：logo、软件名后面。新界面 lite/index.html 直接引用本文件；lite-host.cjs 读本文件插进旧页面。
+   只写 .lite-house、.lite-switch、.lite-stat（往旧页面插的样式不许碰别的东西）；颜色只用 ui/palettes.css 的变量，两个页面都有。 */
+.lite-house{-webkit-app-region:no-drag;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:24px;margin:0 0 0 14px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--t2);cursor:pointer}
+.lite-house svg{display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.lite-house:hover{background:rgba(var(--ink),.07);color:rgb(var(--ink))}
+.lite-house.on{background:var(--accent-soft);color:var(--accent-text)}
+.lite-house:focus-visible,.lite-switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lite-switch{-webkit-app-region:no-drag;box-sizing:border-box;display:inline-flex;align-items:center;height:24px;margin:0 0 0 14px;padding:0 10px;border:1px solid rgba(var(--ink),.24);border-radius:12px;background:transparent;color:var(--t2);font:400 12px/16px "UI CJK","Microsoft YaHei UI","Segoe UI",sans-serif;white-space:nowrap;cursor:pointer}
+.lite-house+.lite-switch{margin-left:6px}
+.lite-switch:hover{background:rgba(var(--ink),.07);color:rgb(var(--ink))}
+.lite-stat{margin-left:10px;font-size:12px;opacity:.75;display:inline-flex;align-items:center;gap:6px}
+.lite-stat:empty{display:none}
+.lite-stat::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--spark,#D7F23A)}
+.lite-stat.wait::before{background:#FF7AA5}

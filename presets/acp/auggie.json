@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "auggie",
+  "title": "Auggie CLI",
+  "program": "auggie",
+  "args": [
+    "--acp"
+  ],
+  "env": {
+    "AUGMENT_DISABLE_AUTO_UPDATE": "1"
+  },
+  "homepage": "https://github.com/augmentcode/auggie",
+  "install": "npm install -g @augmentcode/auggie",
+  "note": "Augment Code 的命令行程序。先运行 auggie login 登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

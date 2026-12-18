@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "id": "aliyun-api",
+  "title": "阿里云百炼按量",
+  "billing": "metered",
+  "key_page": "https://help.aliyun.com/zh/model-studio/base-url",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://dashscope.aliyuncs.com/apps/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://help.aliyun.com/zh/model-studio/claude-code"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://help.aliyun.com/zh/model-studio/base-url"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://help.aliyun.com/zh/model-studio/base-url"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "qwen3.7-max",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "qwen3.5-plus",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://help.aliyun.com/zh/model-studio/claude-code",
+    "https://help.aliyun.com/zh/model-studio/base-url"
+  ],
+  "notes": "中国内地公共端点。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

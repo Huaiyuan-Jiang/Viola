@@ -1,0 +1,173 @@
+/* 新样子（界面样子）：盖在 style.css 后面的一层，只管样子，不改结构、不改字。
+   颜色全来自 ui/base.css 的变量（那里两份颜色是从核心颜色「鲸蓝」#4a5d9d 按规则算出来的），
+   这里不写任何色值，深浅色共用这一份；只在深浅色真要不一样时写 :root[data-theme=…] 开头的规则（不是第二份颜色变量）。
+   做法照 unslop-ui（作者 Damir Sokolovsky，CC BY 4.0）：间距落在 4 的格子上，圆角按大小分档、里外相减，
+   层次靠字号和深浅不靠 600 粗体，选中和强调只用一个颜色，安静的外框把颜色留给头像和你说的话。 */
+
+:root { --skin-ease: cubic-bezier(.22, 1, .36, 1); }
+
+/* ---------- 字：层次靠大小和深浅，重的只留给真要强调的 ---------- */
+.talk-hd h1 { font-size: 18px; line-height: 28px; font-weight: 500; }
+.mh b { font-size: 13px; font-weight: 500; color: var(--t2); }
+.log-hd .mn, .fa-hd .mn { font-weight: 500; }
+.rail-item.sel .ri-lb { font-weight: 500; }
+.ep .nm { font-weight: 500; }
+.hi { font-weight: 500; letter-spacing: -.01em; }
+.st-h { font-weight: 500; }
+.reply-chip b { font-weight: 500; }
+.btn { font-weight: 500; }
+.mp-title, .np-title, .mp-ctitle { font-weight: 500; }
+.mp-name, .mp-gname, .mp-cur, .mp-yes { font-weight: 500; }
+.me-av, .sys-av { font-weight: 500; }
+.ep.pair .pair-new { font-weight: 500; }
+.um-sh, .um-name { font-weight: 500; }
+.rv-name, .rv-send-btn { font-weight: 500; }
+
+/* ---------- 窗口：标题栏和左栏是最深的一层，内容区浮在上面一层 ---------- */
+.content { border-top-left-radius: 12px; }
+:root[data-theme="dark"] .content { border-color: rgba(var(--ink), .07); }
+
+/* 左栏：选中是一块带颜色的底，不是一根竖条 */
+.rail { gap: 4px; padding-top: 8px; }
+.rail-item { width: 52px; height: 52px; border-radius: 12px; transition: background-color .15s var(--skin-ease), color .15s var(--skin-ease); }
+.rail-item.set { height: 44px; }
+.rail-item.sel { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-theme="dark"] .rail-item.sel { color: var(--accent); }
+.rail-item.sel::before { display: none; }
+.rail-item.sel:hover { background: var(--accent-soft-2); }
+
+/* ---------- 项目页 ---------- */
+.talk-hd { padding: 12px 32px; min-height: 56px; }
+.ai-toggle { height: 28px; border-radius: 8px; border-color: rgba(var(--ink), .1); transition: background-color .15s var(--skin-ease), color .15s var(--skin-ease); }
+.chat-inner { padding: 20px 32px 12px; }
+
+/* 一条消息：头像 32 不变，头像和气泡之间 12，上下 8 */
+.msg { gap: 12px; padding: 8px 0; }
+.mh { gap: 8px; }
+.bubble { margin-top: 4px; padding: 8px 14px; background: var(--card); border: 1px solid transparent; border-radius: 4px 16px 16px 16px; }
+:root[data-theme="light"] .bubble { border-color: rgba(var(--ink), .07); box-shadow: 0 1px 2px rgba(var(--ink), .04); }
+.msg.mine .bubble { background: var(--bubble-mine); border-color: transparent; box-shadow: none; border-radius: 16px 4px 16px 16px; }
+.msg.pending .bubble { border-color: var(--caution-stroke); box-shadow: 0 0 0 1px var(--caution-stroke); }
+.msg.side .bubble { background: transparent; border: 1px dashed rgba(var(--ink), .14); box-shadow: none; }
+.msg.sending.failed .bubble { border-color: var(--caution-stroke); }
+/* 边说边出说到一半停了：气泡虚线，和后面那句「没说完就停了」一起看得出这段没说完（skin 的 .bubble 把边框设成透明，这里要盖回来） */
+.live-row.cut .live-bubble { border: 1px dashed rgba(var(--ink), .28); box-shadow: none; }
+.mt .md-pre, .mt .md-c { background: rgba(var(--ink), .06); }
+.mt .md-t th, .mt .md-t td { border-color: rgba(var(--ink), .1); }
+.mt .md-t th { background: rgba(var(--ink), .05); font-weight: 500; }
+.mfiles .mf { border-radius: 6px; }
+
+/* 软件说的那一行（加了成员这类）：居中一行小灰字，像群通知 */
+.sysline { padding: 4px 12px; border-radius: 8px; background: rgba(var(--ink), .05); color: var(--t3); }
+.sys-row { padding: 8px 0; }
+
+/* 等回话的三个点：和别人的气泡同一个形状 */
+.typing-bubble { padding: 12px 16px; }
+.typing-dot { width: 6px; height: 6px; background: var(--t3); }
+
+/* 你自己的头像：用你说的话那种蓝 */
+.me-av { background: var(--bubble-mine); color: var(--t1); }
+:root[data-theme="dark"] .me-av { color: var(--t1); }
+
+/* 说话框：一块圆角 16 的面，发送是一个圆 */
+.talk .dock { padding: 8px 32px 24px; }
+.askbox { border: 1px solid rgba(var(--ink), .08); transition: box-shadow .18s var(--skin-ease), border-color .18s var(--skin-ease); }
+:root[data-theme="dark"] .askbox { background: var(--g3); box-shadow: 0 8px 24px rgba(0, 0, 0, .28); }
+:root[data-theme="light"] .askbox { background: var(--card); box-shadow: 0 1px 2px rgba(var(--ink), .05), 0 8px 24px rgba(var(--ink), .06); }
+/* 焦点外圈：选择器要比上面两条深浅色的阴影更具体，不然被压掉；用整色的强调色，键盘用户一眼看得到 */
+:root[data-theme] .askbox:focus-within, :root[data-theme] .ask.open .askbox { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.ab-send { width: 40px; height: 40px; border-radius: 50%; transition: background-color .15s var(--skin-ease), transform .12s var(--skin-ease); }
+.ab-send:active:not(:disabled) { transform: scale(.96); }
+.ab-send:disabled { background: rgba(var(--ink), .1); color: var(--t3); opacity: 1; }
+.dock.big .ab-send { width: 44px; height: 44px; border-radius: 50%; }
+.dock.slim .ab-send { border-radius: 50%; }
+.ab-at { border-radius: 50%; }
+.reply-chip { border-radius: 8px; }
+.stops .stop { border-radius: 8px; }
+
+/* ---------- 右边栏：成员和文件 ---------- */
+.members { padding: 16px 12px; }
+:root[data-theme="dark"] .members { background: rgba(0, 0, 0, .12); }
+:root[data-theme="light"] .members { background: rgba(var(--ink), .015); }
+.side-h { margin: 8px 8px 8px; color: var(--t3); }
+.side-h.files-title { margin-top: 24px; }
+.member, .member.me { min-height: 56px; padding: 4px 8px; gap: 12px; border-radius: 10px; transition: background-color .15s var(--skin-ease); }
+.member .mn { font-weight: 500; }
+.mstate { color: var(--t3); }
+/* 模型：名字下面一行安静的小字，点了能换，不是描边胶囊 */
+.m-model { margin: -8px 0 8px 68px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--t3); font-size: 12px; line-height: 20px; transition: background-color .15s var(--skin-ease), color .15s var(--skin-ease); }
+.m-model:hover { background: rgba(var(--ink), .06); color: var(--t1); }
+/* 加一位：一个淡的实线圆圈，悬停时用核心颜色 */
+.add-member .am-ic { width: 40px; height: 40px; border: 1px solid rgba(var(--ink), .16); color: var(--t3); margin: 0 4px; transition: border-color .15s var(--skin-ease), color .15s var(--skin-ease), background-color .15s var(--skin-ease); }
+.add-member:hover .am-ic { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
+:root[data-theme="dark"] .add-member:hover .am-ic { color: var(--accent); }
+/* 头像外圈和右上角小泡里的记号：「在干活」「额度用完」跟着配色走（头像包自带的蓝和鲸蓝主色太像；额度用完它用的是出问题那个红），别的状态用头像包自己的。
+   小泡不论深浅色都是白底，里面的记号用 -deep 那一级（白底上看得清） */
+:root .av { --c-work: var(--busy); }
+:root .av.st-quota { --cc: var(--quota); }
+:root .av.c-work .bub { color: var(--busy-deep); } :root .av.st-quota .bub { color: var(--quota-deep); }
+/* 加号跟着字色走（深色下 svg 没带类名时是浏览器默认的纯黑） */
+.add-member .am-ic svg { width: 20px; height: 20px; fill: currentColor; }
+.side-note { margin: 8px 8px 0; }
+#open-folder { margin: 12px 8px 0; border-radius: 10px; }
+.log-hd { border-bottom-color: rgba(var(--ink), .08); }
+
+/* ---------- 首页 ---------- */
+.eps { gap: 16px; }
+.ep { padding: 8px 8px 16px; border-radius: 16px; transition: background-color .15s var(--skin-ease), border-color .15s var(--skin-ease); }
+.ep .cv { border-radius: 8px; }
+/* 封面还没有图时：一块很淡的同色渐变，不是一块死灰 */
+/* 同一种蓝里的一点深浅变化，文件夹图标用核心颜色 */
+:root[data-theme="dark"] .ep .cv { background: linear-gradient(160deg, var(--accent-soft-2), var(--g2) 78%); color: var(--accent); }
+:root[data-theme="light"] .ep .cv { background: linear-gradient(160deg, var(--accent-soft-2), var(--g2) 78%); color: var(--accent-text); }
+.ep .cv .i, .ep .cv svg { opacity: .85; }
+.ep .nm { margin: 12px 8px 4px; }
+.ep .st { margin: 0 8px; color: var(--t3); }
+.ep:hover { border-color: rgba(var(--ink), .14); }
+.other { border: 1px dashed rgba(var(--ink), .16); }
+.other:hover { border-color: var(--accent-line); }
+.other .oi, .ep.pair .oi { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-theme="dark"] .other .oi, :root[data-theme="dark"] .ep.pair .oi { color: var(--accent); }
+.ep.pair .pair-open { border-top: 1px solid rgba(var(--ink), .08); }
+
+/* ---------- 弹出来的面板（加一位、换模型、确认、反馈） ---------- */
+.mp-sheet { border-radius: 16px; }
+.mp-item, .mp-row { border-radius: 10px; }
+.mp-yes, .mp-no { border-radius: 8px; }
+
+/* ---------- 设置 ---------- */
+.st-sec { margin: 0 0 16px; padding: 20px 20px; border-radius: 16px; }
+.st-h { font-size: 15px; line-height: 22px; }
+.st-seg { padding: 4px; border-radius: 10px; }
+.st-opt { padding: 4px 14px; border-radius: 6px; transition: background-color .15s var(--skin-ease), color .15s var(--skin-ease); }
+/* 选中的那一格：底色之外再描一圈强调色，扫一眼就认得出 */
+.st-opt.sel { background: var(--bubble-mine); color: var(--t1); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.st-row { padding: 8px 12px; border-radius: 10px; }
+.st-note { font-size: 12px; }
+
+/* ---------- 按钮：圆角 8，悬停只换底色 ---------- */
+.btn { border-radius: 8px; transition: background-color .15s var(--skin-ease), color .15s var(--skin-ease); }
+
+/* ---------- 效果（ui/motion.js 加的类）：只叠在上面，不改东西本身看不看得见、点不点得到；静止样子就是做完的样子 ---------- */
+/* print：AI 的新回话。一道淡光在气泡底色里从上往下扫过（画在背景层，字、链接、附件按钮都在它上面），刚印的字带一点鲸蓝，0.9 秒内收住 */
+.fx-print .bubble { background-image: linear-gradient(180deg, transparent 33.3%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, transparent 66.7%);
+  background-size: 100% 300%; background-repeat: no-repeat; animation: fx-sweep .6s cubic-bezier(.33, .8, .4, 1) var(--fx-delay, 0ms) both; }
+.fx-print .mt { animation: fx-ink .9s ease-out var(--fx-delay, 0ms) both; }
+@keyframes fx-sweep { from { background-position: 0 100%; } to { background-position: 0 0; } }
+@keyframes fx-ink { from { color: var(--accent-text); } to { color: var(--t1); } }
+:root[data-theme="dark"] .fx-print .mt { animation-name: fx-ink-dark; }
+@keyframes fx-ink-dark { from { color: var(--accent); } to { color: var(--t1); } }
+/* gather：新加的那一位轻轻落定（只动大小，不改透明度） */
+.fx-gather { animation: fx-gather .5s var(--skin-ease) both; }
+@keyframes fx-gather { from { transform: scale(.97); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  /* 系统要少动时 style.css 第 94 行把所有动画关掉；四个效果另听 local.json 的 dissolveEffects：
+     设成 "on"（html 上 data-fx="on"）时只给效果的两个类放回动画，别的动画和过渡照旧跟着系统 */
+  :root[data-fx="on"] .fx-print .bubble { animation: fx-sweep .6s cubic-bezier(.33, .8, .4, 1) var(--fx-delay, 0ms) both !important; }
+  :root[data-fx="on"] .fx-print .mt { animation: fx-ink .9s ease-out var(--fx-delay, 0ms) both !important; }
+  :root[data-fx="on"][data-theme="dark"] .fx-print .mt { animation-name: fx-ink-dark !important; }
+  :root[data-fx="on"] .fx-gather { animation: fx-gather .5s var(--skin-ease) both !important; }
+  .rail-item, .ai-toggle, .askbox, .ab-send, .member, .m-model, .add-member .am-ic, .ep, .st-opt, .btn { transition: none; }
+}
+.ab-send.empty:not(:disabled) { background: rgba(var(--ink), .1); color: var(--t3); }   /* 框里没字时发送键淡下去 */
+.msg.mine.sending:not(.failed) .bubble { background: var(--bubble-mine); border: 1px solid transparent; box-shadow: none; opacity: 1; }   /* 刚发出去那一下和记下以后同一个样子，不再先暗字虚线框再变蓝；超过一秒没记下才在下面写「发送中」 */

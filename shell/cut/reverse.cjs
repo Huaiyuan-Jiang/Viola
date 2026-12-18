@@ -1,0 +1,61 @@
+// 倒放（主进程）：浏览器里没法流畅地倒着放视频，所以给要倒放的那一段素材做一份倒着放的副本，预览和导出都正着放这份副本（同剪映「倒放」时先处理一下）。
+// 副本放在项目里 时间线/倒放/，管素材里 from 起 len 秒这一段；时间线文件的 media[素材].reversed 记着它，AI 也看得到。
+// 做法：从这一段的结尾往前一小截一小截（约 2 秒）倒过来编码再接起来，内存不会因为段长而涨；声音整段倒过来（最长 20 分钟）。
+// 编码先用显卡（NVENC、QSV、AMF，先探哪个能用）；都用不了时自动改用处理器编码 libx264（不再要页面问用户、带 allowCpu），回的结果带 cpu:true；连 libx264 也没有才做不了。进程都经 media.cjs 的 run（工作线程里起、不弹窗口），关窗口时按进程号结束。
+const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
+const inside=require('./../inside.cjs');const media=require('./media.cjs');
+const DIR='时间线/倒放',MAX_LEN=1200;
+let encoders=null;
+const ffprobe=()=>media.ffprobe();   // 和导出同一个找法（media.cjs）；找不到回 null，info 里说缺 ffprobe
+// 用哪种编码：和导出同一套（export.cjs 的 pick）。几份 ffmpeg 挨个试（用户的，再软件自带的），这份 ffmpeg 报的显卡编码都试
+// 包括 Windows 自带的 Media Foundation；哪份能用就换成哪份（media.useFfmpeg），都不能用时有 libx264 就用处理器。回 [显卡编码]，cpu 记 libx264 在不在
+let cpu=false;
+async function probe(){if(encoders)return encoders;const p=await require('./export.cjs').pick(()=>false);cpu=!!(p&&p.ffmpeg&&p.cpu);encoders=p&&p.ffmpeg?p.encoders.slice():[];return encoders;}
+// 连处理器编码也没有、做不了倒放时给用户看的原因（页面拼成「倒放没做成：原因」）
+const NOENC='这台电脑现在做不了倒放。可以请Viola换成完整版 ffmpeg 后退出软件重开再试，或先取消这段倒放。';
+function quality(enc){if(enc==='h264_mf')return ['-hw_encoding','1','-b:v','20M'];if(enc!=='libx264'&&!/nvenc|qsv|amf/.test(enc))return ['-b:v','20M'];if(/nvenc/.test(enc))return ['-rc','vbr','-cq','18','-b:v','0','-preset','p5'];if(/qsv/.test(enc))return ['-global_quality','18','-preset','slow'];if(/amf/.test(enc))return ['-rc','cqp','-qp_i','18','-qp_p','20'];return ['-crf','17','-preset','medium'];}
+async function info(abs){if(!ffprobe())throw Error(require('./export.cjs').NO_FFPROBE.split('【称呼】').join('Viola'));const r=await media.run(['-v','error','-show_entries','stream=codec_type,avg_frame_rate,r_frame_rate:format=duration','-of','json',abs],{exe:ffprobe()}).promise;
+  let j={};try{j=JSON.parse(r.out.toString('utf8'));}catch{}const ss=j.streams||[];const v=ss.find(s=>s.codec_type==='video');const rate=s=>{const m=/^(\d+)\/(\d+)$/.exec(s||'');return m&&+m[2]?+m[1]/+m[2]:0;};
+  return {fps:v?(rate(v.avg_frame_rate)||rate(v.r_frame_rate)||30):0,audio:ss.some(s=>s.codec_type==='audio'),duration:Number(j.format&&j.format.duration)||0};}
+// 没做成时给用户看的原因（页面拼成「倒放没做成：原因」）：ffmpeg 的英文原话常带本机的完整路径，不给用户看，按原话和系统错误代号认出是哪一种，换成白话
+const WHY={src:'【素材】读不完整，可能坏了或格式不支持。换一份，或用别的软件转一遍再放进来。',ro:'项目文件夹是只读的，或者没有写入权限。取消只读，或把项目挪到能写的文件夹。',
+  busy:'别的软件占着文件，常见是网盘同步或杀毒软件。等一下或退出它，把「倒放」关了再开。',full:'磁盘满了，倒放需要和这段素材差不多的空间。腾出空间后，把「倒放」关了再开。',
+  gpu:'显卡处理画面出错了。退出游戏、录屏等占显卡的软件再试，不行就重启电脑。',other:'没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。'};
+function explain(e,rel){if(!e||typeof e!=='object')return e;let k=null;
+  if(e.ff!=null){const t=String(e.ff);k=/No space left|ENOSPC/i.test(t)?'full':/Permission denied|Read-only file system|Access is denied/i.test(t)?'ro':/nvenc|_qsv|_amf|OpenEncodeSession|No capable devices|CUDA|hwaccel|hardware|encoder/i.test(t)?'gpu'
+    :/Invalid data|moov atom|corrupt|decod|Invalid NAL|End of file|could not find|Header missing|Error opening input|non-existing PPS|missing picture/i.test(t)?'src':'other';}
+  else if(e.code==='ENOSPC')k='full';else if(e.code==='EBUSY')k='busy';else if(e.code==='EACCES'||e.code==='EROFS')k='ro';else if(e.code==='EPERM')k=e.step==='rename'?'busy':'ro';
+  else if(e.code&&e.code!=='NOENC'&&/^E[A-Z]+$/.test(String(e.code)))k='other';
+  if(!k)return e;return Object.assign(Error(WHY[k].split('【素材】').join(rel)),{code:'REVERSE_'+k.toUpperCase(),why:k});}
+let chain=Promise.resolve();const jobs=new Set();
+// 做一份副本：回 {file, from, len}（file 是项目里的相对路径）。同一段已经做过（文件在）直接回
+function make(folder,o){const job=chain.then(()=>run(folder,o));chain=job.catch(()=>{});return job;}
+async function run(folder,o){try{return await run0(folder,o);}catch(e){throw explain(e,String(o&&o.media||''));}}
+async function run0(folder,o){
+  const rel=String(o&&o.media||'');const hit=inside.stat(folder,rel);if(!hit||!hit.st.isFile()||media.kindOf(rel)!=='video')throw Error('要倒放的素材不在项目里，或者不是视频：'+rel);
+  const meta=await info(hit.abs);if(!meta.fps)throw Error('读不出这个视频：'+rel);
+  let from=Math.max(0,Number(o.from)||0),len=Math.max(0.04,Number(o.len)||0);if(meta.duration)len=Math.min(len,Math.max(0.04,meta.duration-from));
+  if(len>MAX_LEN)throw Error('倒放的一段最长 20 分钟。');
+  const key=crypto.createHash('sha1').update([hit.rel,hit.st.size,Math.round(hit.st.mtimeMs),from.toFixed(3),len.toFixed(3)].join('|')).digest('hex').slice(0,10);
+  const name=path.basename(rel).replace(/\.[^.]+$/,'').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').slice(0,40)||'素材';
+  const outRel=DIR+'/'+name+'_倒放_'+key+'.mp4';if(inside.stat(folder,outRel))return {file:outRel,from,len};
+  const encs=await probe();const enc=encs[0]||(cpu?'libx264':null);
+  if(!enc)throw Object.assign(Error(NOENC),{code:'NOENC'});
+  const tmpRel=DIR+'/_做倒放_'+crypto.randomBytes(4).toString('hex');const tmp=inside.target(folder,tmpRel);try{fs.mkdirSync(tmp,{recursive:true});}catch(e){e.step='mkdir';throw e;}
+  const state={kill:null,stopped:false};jobs.add(state);
+  const go=async args=>{const j=media.run(args);state.kill=j.kill;const r=await j.promise;state.kill=null;if(state.stopped)throw Error('停了');if(r.code!==0)throw Object.assign(Error('ffmpeg 没做成'),{ff:String(r.last||'')});return r;};
+  try{
+    // 一小截的长度取整帧，截与截之间不重帧、不掉帧
+    const step=Math.max(1,Math.round(2*meta.fps))/meta.fps,n=Math.ceil(len/step-1e-6),list=[];
+    for(let i=0;i<n;i++){const e=from+len-i*step,s=Math.max(from,e-step);const f=path.join(tmp,'v'+String(i).padStart(5,'0')+'.mp4');
+      await go(['-hide_banner','-nostdin','-loglevel','error','-y','-ss',s.toFixed(6),'-t',(e-s).toFixed(6),'-i',hit.abs,'-an','-vf','reverse,format=yuv420p','-r',String(meta.fps),'-c:v',enc,...quality(enc),'-g','15','-bf','0',f]);
+      list.push("file '"+f.replace(/\\/g,'/').replace(/'/g,"'\\''")+"'");}
+    fs.writeFileSync(path.join(tmp,'list.txt'),list.join('\n'));
+    const args=['-hide_banner','-nostdin','-loglevel','error','-y','-f','concat','-safe','0','-i',path.join(tmp,'list.txt')];
+    if(meta.audio){const wav=path.join(tmp,'a.wav');await go(['-hide_banner','-nostdin','-loglevel','error','-y','-ss',from.toFixed(6),'-t',len.toFixed(6),'-i',hit.abs,'-vn','-af','areverse','-ac','2','-ar','48000','-c:a','pcm_s16le',wav]);args.push('-i',wav,'-map','0:v:0','-map','1:a:0','-c:a','aac','-b:a','192k');}
+    const out=inside.target(folder,outRel);args.push('-c:v','copy','-movflags','+faststart','-t',len.toFixed(6),out+'.part.mp4');await go(args);
+    try{fs.renameSync(out+'.part.mp4',out);}catch(e){e.step='rename';throw e;}return {file:outRel,from,len,...(enc==='libx264'?{cpu:true}:{})};}
+  finally{jobs.delete(state);try{fs.rmSync(tmp,{recursive:true,force:true});}catch{}try{const out=inside.target(folder,outRel)+'.part.mp4';if(fs.existsSync(out))fs.rmSync(out);}catch{}}}
+function stopAll(){for(const j of jobs){j.stopped=true;if(j.kill)j.kill();}}
+function _reset(){encoders=null;cpu=false;require('./export.cjs')._reset();}   // 测试用：忘掉探过的编码器
+module.exports={make,probe,stopAll,DIR,explain,WHY,NOENC,_reset};

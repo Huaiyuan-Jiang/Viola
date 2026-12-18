@@ -1,0 +1,102 @@
+/* 在软件里看文件（preview-ui.js）：预览层、文件的右键菜单、对话里的文件链接。颜色、圆角、阴影都用 ui/base.css 的变量，深浅两套跟着走。 */
+
+/* 对话里认出来的文件：和正文同色，下面一条细实线，鼠标放上去变品牌色、底色淡一点，看得出能点 */
+.flink{color:var(--accent-text);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--accent-line);cursor:pointer;border-radius:4px;word-break:break-all}
+.flink:hover{background:var(--accent-soft);text-decoration-color:currentColor}
+.flink:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.mt code.md-c .flink,.pv-doc code.md-c .flink{color:var(--accent-text)}
+/* Markdown 链接整条能点时，括号里那段路径也是链接的颜色，看得出是一体的 */
+.md-a.flink .md-u{color:inherit;opacity:.8}
+/* 右键菜单开着时，它是哪一个文件的：那一行、那个链接一直亮着 */
+.ctx-for{background:var(--accent-soft)!important;box-shadow:inset 0 0 0 1px var(--accent-line);border-radius:var(--r-sm)}
+/* @「…」小块和「改动了几个文件」里的文件：本来就是能点的小块。和上面的文件链接一样用链接色、细下划线，不放鼠标也看得出能点
+    */
+.fref:not(.bad){cursor:pointer;color:var(--accent-text);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--accent-line)}
+.fref:not(.bad):hover{text-decoration-color:currentColor}
+.fref:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* 预览层：盖在标题栏下面整片地方，底下压暗加一点模糊；中间一张圆角大卡片 */
+.pv{position:fixed;left:0;right:0;bottom:0;top:0;z-index:60;background:rgba(var(--ink),.34);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:pv-in .16s ease-out}
+:root[data-theme="dark"] .pv{background:color-mix(in srgb,var(--g1) 65%,transparent)}
+.pv-card{position:absolute;inset:18px 24px 22px;display:flex;flex-direction:column;min-width:0;background:var(--card-solid);border:1px solid var(--card-stroke);border-radius:var(--r-xl);box-shadow:var(--sh-dialog);overflow:hidden;container-type:inline-size}
+/* 点在图上、字上时焦点放回卡片（Esc 照样能关），卡片本身不画焦点框 */
+.pv-card:focus{outline:none}
+@keyframes pv-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.pv{animation:none}}
+
+.pv-hd{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px;border-bottom:1px solid var(--divider);flex:0 0 auto}
+.pv-ic{flex:0 0 auto;width:34px;height:34px;display:grid;place-items:center;border-radius:var(--r-md);background:var(--accent-soft);color:var(--accent-text)}
+.pv-ic svg{width:20px;height:20px;fill:currentColor}.pv-ic svg.line{fill:none;stroke:currentColor;stroke-width:1.3;stroke-linejoin:round;stroke-linecap:round}
+.pv-title{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.pv-name{font-weight:600;font-size:14px;line-height:20px;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-meta{font-size:12px;line-height:16px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-acts,.pv-sys{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.pv-acts>.pv-sys{padding-left:6px;margin-left:2px;border-left:1px solid var(--divider)}
+.pv-bi{display:inline-grid;place-items:center;width:16px;height:16px}
+.pv-bi svg{width:16px;height:16px}.pv-bi svg.line{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
+.pv-x .pv-bl{display:none}
+/* 窗口窄的时候，资源管理器、默认应用这两个只留图标（鼠标放上去看字），名字留得下 */
+@container (max-width:980px){.pv-sys .pv-bl{display:none}.pv-sys .btn.sm{width:28px;padding:0}}
+
+.pv-body{flex:1 1 auto;min-height:0;position:relative;display:flex}
+.pv-wait{margin:auto;color:var(--t3);font-size:13px}
+
+/* 图：放在一块浅底上看全，透明的地方是棋盘格；点一下看原大小 */
+.pv-k-image{background:var(--layer)}
+.pv-stage{flex:1;min-width:0;min-height:0;display:flex;padding:20px;overflow:hidden}
+.pv-img{margin:auto;max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--r-sm);box-shadow:var(--sh-card);background:repeating-conic-gradient(var(--g3) 0 25%,var(--g1) 0 50%) 0 0/16px 16px;cursor:zoom-in}
+.pv-stage.full{overflow:auto;padding:0}.pv-stage.full .pv-img{max-width:none;max-height:none;border-radius:0;box-shadow:none;cursor:zoom-out}
+
+/* 视频两侧沿用当前配色的深色，画面按比例放满 */
+.pv-k-video{background:var(--t1)}
+:root[data-theme="dark"] .pv-k-video{background:var(--g1)}
+.pv-video{flex:1;min-width:0;width:100%;height:100%;object-fit:contain;background:inherit;outline:none}
+
+/* 音频：一张小卡片，大图标、名字、播放条 */
+.pv-k-audio{background:var(--layer)}
+.pv-audio-card{margin:auto;width:min(520px,calc(100% - 48px));display:flex;flex-direction:column;align-items:center;gap:14px;padding:32px 28px 26px;background:var(--card-solid);border:1px solid var(--card-stroke);border-radius:var(--r-xl);box-shadow:var(--sh-card)}
+.pv-audio-ic{width:72px;height:72px;display:grid;place-items:center;border-radius:50%;background:var(--accent-soft);color:var(--accent-text)}
+.pv-audio-ic svg{width:34px;height:34px;fill:currentColor}
+.pv-audio-name{font-weight:600;font-size:15px;color:var(--t1);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv-audio{width:100%}
+
+/* 文字：可以滚的一整块；Markdown 是排好版的文稿，别的等宽原样 */
+.pv-k-text{background:var(--card-solid)}
+.pv-scroll{flex:1;min-width:0;overflow:auto}
+.pv-cut{position:sticky;top:0;z-index:1;margin:0;padding:8px 20px;font-size:12px;color:var(--caution-text);background:var(--caution-bg);border-bottom:1px solid var(--caution-stroke)}
+.pv-pre{margin:0;padding:18px 24px 40px;font:13px/1.65 var(--mono);color:var(--t1);white-space:pre-wrap;word-break:break-word;tab-size:4}
+.pv-doc{max-width:780px;margin:0 auto;padding:28px 36px 56px;font-size:15px;line-height:1.75;color:var(--t1);white-space:pre-wrap;word-break:break-word}
+.pv-doc .md-p{margin:0 0 12px}
+.pv-doc .md-h{font-weight:600;line-height:1.4;margin:22px 0 10px;color:var(--t1)}.pv-doc .md-h:first-child{margin-top:0}
+.pv-doc .md-h1{font-size:24px;padding-bottom:8px;border-bottom:1px solid var(--divider)}.pv-doc .md-h2{font-size:20px}.pv-doc .md-h3{font-size:17px}.pv-doc .md-h4,.pv-doc .md-h5,.pv-doc .md-h6{font-size:15px}
+.pv-doc .md-li{position:relative;margin:2px 0}.pv-doc .md-dot{position:absolute;margin-left:-1em;color:var(--t3)}
+.pv-doc .md-q{margin:8px 0;padding:2px 14px;border-left:3px solid var(--accent-line);color:var(--t2)}
+.pv-doc .md-hr{border:0;border-top:1px solid var(--divider);margin:20px 0}
+.pv-doc code{font-family:var(--mono);font-size:13px}.pv-doc .md-c{padding:1px 5px;border-radius:5px;background:var(--subtle-hover)}
+.pv-doc .md-pre{margin:10px 0 14px;padding:12px 14px;border-radius:var(--r-md);background:var(--card-2);border:1px solid var(--divider);white-space:pre;overflow-x:auto;line-height:1.55}
+.pv-doc .md-u{color:var(--t3);font-size:13px}
+.pv-doc .md-tw{max-width:100%;overflow-x:auto;margin:10px 0 14px}.pv-doc .md-t{border-collapse:collapse;font-size:14px;line-height:1.5;white-space:normal}
+.pv-doc .md-t th,.pv-doc .md-t td{border:1px solid var(--divider);padding:6px 10px;text-align:left;vertical-align:top}.pv-doc .md-t th{font-weight:600;background:var(--subtle-hover)}
+.pv-md-img{display:block;max-width:100%;max-height:60vh;margin:10px 0;border-radius:var(--r-md);border:1px solid var(--divider);cursor:pointer}
+.pv-md-img:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 看不了、放不了、不在了：居中一张说明，下面是能走的路 */
+.pv-k-note{background:var(--layer)}
+.pv-note{margin:auto;max-width:440px;padding:24px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px}
+.pv-note-ic{width:64px;height:64px;display:grid;place-items:center;border-radius:var(--r-xl);background:var(--card-solid);border:1px solid var(--card-stroke);box-shadow:var(--sh-card);color:var(--t3);margin-bottom:6px}
+.pv-note-ic svg{width:30px;height:30px;fill:currentColor}.pv-note-ic svg.line{fill:none;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round;stroke-linecap:round}
+.pv-note-t{font-size:16px;font-weight:600;color:var(--t1)}
+.pv-note-w{font-size:13px;line-height:20px;color:var(--t3)}
+.pv-note-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;justify-content:center}
+
+/* 右键菜单：浮在最上面的一小块，圆角、毛玻璃，和软件里别的弹出菜单一个样子 */
+.ctx{position:fixed;z-index:80;min-width:212px;padding:4px;background:var(--flyout);-webkit-backdrop-filter:blur(30px) saturate(150%);backdrop-filter:blur(30px) saturate(150%);border:1px solid var(--card-stroke);border-radius:var(--r-md);box-shadow:var(--sh-flyout);animation:pv-in .1s ease-out}
+.ctx-i{display:flex;align-items:center;gap:10px;width:100%;height:32px;padding:0 12px 0 10px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--t1);font:inherit;font-size:13px;text-align:left;white-space:nowrap}
+.ctx-i:hover,.ctx-i:focus-visible{background:var(--subtle-hover);outline:none}
+.ctx-i:active{background:var(--subtle-press)}
+.ctx-ic{width:16px;height:16px;display:grid;place-items:center;color:var(--t3)}
+.ctx-ic svg{width:16px;height:16px}.ctx-ic svg.line{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
+.ctx-sep{height:1px;margin:4px 6px;background:var(--divider)}
+
+/* 没做成时的一句话：窗口底部正中，几秒后自己收起 */
+.pv-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:90;max-width:min(560px,80vw);padding:10px 16px;border-radius:var(--r-md);background:var(--card-solid);border:1px solid var(--crit-stroke);color:var(--t1);box-shadow:var(--sh-flyout);font-size:13px}

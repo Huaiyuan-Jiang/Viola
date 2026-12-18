@@ -1,0 +1,7 @@
+{
+  "name": "nleout",
+  "line": "时间线出成 Premiere、达芬奇、FCP 能导入的 OTIO、FCPXML",
+  "usage": "python {kit}/tool.py nleout 集名 --to 放哪",
+  "evidence": "用户要把剪好的片子交给用 Final Cut Pro 的剪辑师接着改时，软件只出得了剪映草稿和 FCP7 XML，Final Cut Pro 两样都读不了，只能在那边从头再剪；Premiere 新版和达芬奇也都改认 OTIO 了。",
+  "needs": []
+}

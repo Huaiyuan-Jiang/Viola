@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "note": "第一次打开软件时的接入引导：列出来让用户选的几家，按这个顺序摆。每种付费方式对应 presets/routes 里的一份预设；programs 是电脑上已经装了就用的程序（按先后），download 是一个都没有时代下载的程序，fallback 是代下载失败、电脑上又有时才退过去用的。程序编号：kimi、mcode、dsh、opencode、codebuddy，claude 指用这把 Key 跑 Claude Code。智谱套餐按它的条款只能用名单里的程序（OpenCode、Claude Code），不放 dsh。",
+  "providers": [
+    {
+      "id": "kimi",
+      "title": "Kimi",
+      "billing": [
+        {"kind": "plan", "name": "Kimi 会员", "preset": "kimi-code", "login": "app", "programs": ["kimi"], "download": "kimi", "fallback": ["opencode", "dsh"]},
+        {"kind": "metered", "name": "按量付费", "preset": "kimi-api", "programs": ["kimi"], "download": "kimi", "fallback": ["opencode", "dsh"]}
+      ]
+    },
+    {
+      "id": "minimax",
+      "title": "MiniMax",
+      "billing": [
+        {"kind": "plan", "name": "M Plan 套餐", "preset": "minimax-plan", "programs": ["mcode"], "download": "mcode", "fallback": ["opencode", "dsh"]},
+        {"kind": "metered", "name": "按量付费", "preset": "minimax-api", "programs": ["mcode"], "download": "mcode", "fallback": ["opencode", "dsh"]}
+      ]
+    },
+    {
+      "id": "zhipu",
+      "title": "智谱 GLM",
+      "billing": [
+        {"kind": "plan", "name": "GLM Coding Plan", "preset": "zhipu-coding", "programs": ["opencode", "claude"], "download": "opencode", "fallback": [], "only": "terms"},
+        {"kind": "metered", "name": "按量付费", "preset": "zhipu-api", "programs": ["dsh", "opencode"], "download": "dsh", "fallback": []}
+      ]
+    },
+    {
+      "id": "deepseek",
+      "title": "DeepSeek",
+      "billing": [
+        {"kind": "metered", "name": "按量付费", "preset": "deepseek-api", "programs": ["dsh", "opencode"], "download": "dsh", "fallback": []}
+      ]
+    },
+    {
+      "id": "workbuddy",
+      "title": "WorkBuddy",
+      "billing": [
+        {"kind": "plan", "name": "CodeBuddy 账号", "preset": "codebuddy", "programs": ["codebuddy"], "download": "codebuddy", "fallback": []}
+      ]
+    }
+  ]
+}

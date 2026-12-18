@@ -1,0 +1,236 @@
+/* 新界面的反馈按钮和面板：样式从旧界面原样拷来（style.css 的 .fb-* 那几段，变量是 ui/base.css 的两段 :root），旧界面那边改了这里跟着重拷 */
+:root {
+  color-scheme: light;
+  /* 底色、面、字和主色（--g1 到 --g12、--ink、--layer、--card、--t2、--t3、--accent 那几级、--bubble-mine、--busy、--quota 等）在 ui/palettes.css，
+     跟着设置里选的配色换；这里只放所有配色共用的：状态色、阴影、圆角、字体、身份色，和用上面那些变量拼出来的。 */
+  --layer-stroke: rgba(var(--ink),.08);
+  --layer-hi: rgba(255,255,255,0);
+  --card-stroke: rgba(var(--ink),.09);
+  --card-hi: rgba(255,255,255,0);
+  --ctl-stroke: rgba(var(--ink),.10);
+  --ctl-stroke-b: rgba(var(--ink),.20);
+  --ctl-strong: var(--g9);
+  --subtle-hover: rgba(var(--ink),.05);
+  --subtle-press: rgba(var(--ink),.035);
+  --subtle-sel: rgba(var(--ink),.065);
+  --t1: var(--g12);
+  --t4: var(--g10);
+  --divider: rgba(var(--ink),.09);
+  /* 状态色（红：等你回复、出错；琥珀：没做成、注意；绿：做完了）所有配色共用；「在干活」「额度用完」两个跟着配色挑颜色，在 palettes.css */
+  --on-crit: #ffffff; --on-ok: #ffffff; --on-caution: #1f1500;
+  --crit: #c62a2f;
+  --crit-bg: #feebec;
+  --crit-stroke: #fdbdbe;
+  --caution: #b56f04;
+  --caution-text: #8f5300;
+  --caution-bg: #fff7c2;
+  --caution-stroke: #f3d673;
+  --caution-solid: #ffc53d;
+  /* 做完：Radix grass（比 green 偏黄，和品牌青拉开） */
+  --ok: #2a7e3b;
+  --ok-bg: #e9f6e9;
+  --ok-stroke: #b2ddb5;
+  --flyout-stroke: rgba(var(--ink),.10);
+  --flyout-hi: rgba(255,255,255,0);
+  /* 阴影：暖色调，多层叠 */
+  --sh-card: 0 1px 1px rgba(var(--ink),.04), 0 2px 4px rgba(var(--ink),.04);
+  --sh-raise: 0 1px 2px rgba(var(--ink),.06), 0 4px 10px rgba(var(--ink),.08);
+  --sh-flyout: 0 2px 4px rgba(var(--ink),.06), 0 8px 18px rgba(var(--ink),.12), 0 0 1px rgba(var(--ink),.2);
+  --sh-dialog: 0 32px 64px rgba(var(--ink),.2), 0 2px 21px rgba(var(--ink),.16);
+  --monitor: #141310;
+  --track: rgba(var(--ink),.04);
+  --sub-c: var(--g9);
+  --img-dim: none;
+
+  /* 从设计稿的写死值抽出来的（数值照设计稿） */
+  --sh-mc-thumb-hover: 0 0 0 2px var(--accent);
+  --sh-slider-b: 0 0 0 1px var(--ctl-stroke-b), 0 1px 2px rgba(0,0,0,.2);
+  --sh-zoom-b: 0 0 0 1px var(--ctl-stroke-b), 0 1px 2px rgba(0,0,0,.2);
+  --sh-seg: inset 0 0 0 1px rgba(0,0,0,.3);
+  --fg-seg-ln: #fff;
+  --sh-seg-sel: inset 0 0 0 2px #fff, 0 0 0 1px var(--accent);
+  --sh-aud: inset 0 0 0 1px color-mix(in srgb, var(--p-blue) 45%, transparent);
+  --sh-rdot: 0 0 0 2px var(--mica);
+  --sh-content-layer-content: inset 0 1px 0 var(--layer-hi);
+  --sh-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 2px 4px rgba(var(--ink),.05), 0 10px 28px rgba(var(--ink),.10);
+  --sh-dock-slim-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 2px 6px rgba(var(--ink),.06);
+  --sh-ask-open-askbox: 0 0 0 2px var(--accent), 0 10px 28px rgba(var(--ink),.12);
+  --sh-dock-big-askbox: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent), 0 4px 8px rgba(var(--ink),.06), 0 16px 40px rgba(var(--ink),.14);
+  --sh-pr-on: inset 2px 0 0 var(--accent);
+  --bd-btn-accent: rgba(255,255,255,.10);
+  --bdb-btn-accent: rgba(0,0,0,.32);
+  --bdb-btn-accent-active: rgba(255,255,255,.08);
+  --sh-btn-accent: 0 1px 2px rgba(var(--ink),.14), 0 3px 8px color-mix(in srgb, var(--accent) 22%, transparent);
+  --sh-chip-caution: inset 0 0 0 1px var(--caution-stroke);
+  --sh-chip-outline: inset 0 0 0 1px var(--ctl-stroke-b);
+  --sh-infobar-infobar: inset 3px 0 0 var(--crit);
+  --sh-thumb-after: inset 0 0 0 1px rgba(0,0,0,.08);
+  --bg-tcbadge: rgba(0,0,0,.66); --fg-tcbadge: #fff;
+  --bg-cap-close-hover: #c62a2f; --fg-cap-close-hover: #fff;
+  --r-hair: 2px;
+  --r-tag: 3px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  /* 右下角常驻的反馈按钮（style.css .fb-fab）让出来的宽：离边 16 + 按钮 40 + 间隔 8。伸到右下角的要紧按钮右边留这么宽 */
+  --fab-safe: 64px;
+  --r-ask: 16px;
+  --r-ask-big: 20px;
+  --r-pill: 999px;
+  --badge-bg: rgba(0,0,0,.6);
+  --badge-fg: #fff;
+  --ring-outline: inset 0 0 0 1px var(--ctl-stroke-b);
+  --ring-node: inset 0 0 0 2px var(--t3);
+  --ring-node-fut: inset 0 0 0 2px var(--ctl-strong);
+  --r-ctl: 8px;
+  --r-ovl: 10px;
+  --r-xl: 16px;
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-small: "Segoe UI Variable Small", "Segoe UI Variable", "UI CJK", "Microsoft YaHei UI", sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 每位 AI 和小工具的身份色：同一亮度（OKLCH 0.55）、相近彩度，白字都过 4.5:1；避开红、琥珀、绿三个状态色的色相 */
+  --p-teal: #047176; --p-blue: #1f74bf; --p-grape: #8c54b2; --p-pumpkin: #a9623a;
+  --p-forest: #6b7939; --p-cranberry: #af4387; --p-gold: #6363c6; --p-steel: #506775; --p-plum: #8c54b2;
+}
+:root[data-theme="dark"] {   color-scheme: dark;
+  /* 重调过的深色。原来的毛病：底色是偏棕的暖炭灰，看着发脏；
+     品牌青用的是荧光青配黑字，按钮、发送、进度条一亮一大片；琥珀和红也太艳。
+     这一版：灰换成几乎不带色的中性深灰，只分四层（窗口、内容、卡片、控件）；
+     品牌青降饱和、压亮度，还是配深色字；状态色都往灰里收一点。浅色不动。 */
+  --layer-stroke: rgba(var(--ink),.06);
+  --layer-hi: rgba(var(--ink),0);
+  --card-stroke: rgba(var(--ink),.07);
+  --card-hi: rgba(var(--ink),0);
+  --ctl-stroke: rgba(var(--ink),.09);
+  --ctl-stroke-b: rgba(var(--ink),.07);
+  --ctl-strong: var(--g9);
+  --subtle-hover: rgba(var(--ink),.055);
+  --subtle-press: rgba(var(--ink),.04);
+  --subtle-sel: rgba(var(--ink),.08);
+  --t1: var(--g12);
+  --t4: var(--g10);
+  --divider: rgba(var(--ink),.08);
+  --on-crit: #1e0806; --on-ok: #0a1d0e; --on-caution: #1e1606;
+  --crit: #ec8a82;
+  --crit-bg: #2c1716;
+  --crit-stroke: #5a2a27;
+  --caution: #dcae52;
+  --caution-text: #e2b862;
+  --caution-bg: #2a2214;
+  --caution-stroke: #574420;
+  --caution-solid: #dcae52;
+  --ok: #86c28f;
+  --ok-bg: #18241a;
+  --ok-stroke: #2e4a33;
+  --flyout-stroke: rgba(var(--ink),.09);
+  --flyout-hi: rgba(var(--ink),0);
+  --sh-card: none;
+  --sh-raise: 0 2px 6px rgba(0,0,0,.35);
+  --sh-flyout: 0 4px 10px rgba(0,0,0,.35), 0 14px 32px rgba(0,0,0,.45);
+  --sh-dialog: 0 32px 64px rgba(0,0,0,.56), 0 2px 21px rgba(0,0,0,.55);
+  --monitor: #070707;
+  --track: rgba(var(--ink),.04);
+  --sub-c: var(--g10);
+  --img-dim: brightness(.94);
+  --p-teal: #2f7f84; --p-blue: #3a76b0; --p-grape: #8762a8; --p-pumpkin: #a06a4b;
+  --p-forest: #6d7a48; --p-cranberry: #a45686; --p-gold: #6a6bbf; --p-steel: #5a6e7a; --p-plum: #8762a8;
+  --sh-rdot: 0 0 0 2px var(--mica);
+  --sh-thumb-after: inset 0 0 0 1px rgba(var(--ink),.06);
+  --sh-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 10px 28px rgba(0,0,0,.35);
+  --sh-dock-slim-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  --sh-ask-open-askbox: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent), 0 10px 28px rgba(0,0,0,.4);
+  --sh-dock-big-askbox: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 16px 40px rgba(0,0,0,.4);
+  --sh-btn-accent: none;
+  --bd-btn-accent: transparent; --bdb-btn-accent: rgba(0,0,0,.25); --bdb-btn-accent-active: transparent;
+ }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: var(--font); font-size: 14px; line-height: 20px; color: var(--t1);
+  background: var(--mica); background-image: var(--mica-tint);
+  -webkit-font-smoothing: antialiased; font-feature-settings: "kern";
+  user-select: none;
+}
+.fb-transcript{padding:8px 10px;border:1px solid var(--divider);border-radius:var(--r-ctl);background:var(--card)}
+.fb-transcript .fb-attnote{flex-basis:100%;margin:4px 0 0}
+.fb-transcript .fb-full{max-height:180px}
+.fb-fab{position:fixed;right:16px;bottom:16px;z-index:1000;width:40px;height:40px;padding:0;box-sizing:border-box;border-radius:50%;display:grid;place-items:center;border:1px solid var(--ctl-stroke-b);background:var(--ctl);color:var(--t1);box-shadow:var(--sh-flyout);cursor:pointer}
+.fb-fab:hover{background:var(--ctl-hover)}.fb-fab:active{background:var(--ctl-press)}
+.fb-fab[aria-expanded="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.fb-fab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fb-fab svg{width:20px;height:20px;display:block}
+/* 结果回来时面板收着：按钮右上角一个 8px 小点，发到了 --ok（几秒后自己消失），没发到 --caution（一直挂着，打开面板才拿掉） */
+.fb-fab::after{content:"";position:absolute;top:0;right:0;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px var(--card-solid);display:none}
+.fb-fab.dot-ok::after{display:block;background:var(--ok)}.fb-fab.dot-caution::after{display:block;background:var(--caution)}
+.fb-panel{position:fixed;right:16px;bottom:64px;z-index:1000;width:360px;max-width:calc(100vw - 32px);max-height:min(560px,calc(100vh - 112px));box-sizing:border-box;display:flex;flex-direction:column;border-radius:var(--r-xl);background:var(--card-solid);color:var(--t1);border:1px solid var(--card-stroke);box-shadow:var(--sh-flyout);overflow:hidden}
+.fb-panel:focus{outline:none}
+:root[data-theme="dark"] .fb-panel{border-color:var(--ctl-stroke-b)}
+.fb-hd{flex:none;display:flex;align-items:center;gap:6px;padding:8px 8px 4px 16px}
+.fb-title{font-size:15px;font-weight:600;color:var(--t1);margin-right:auto}
+.fb-hpend{flex:none;border:0;background:none;padding:2px 6px;border-radius:var(--r-ctl);font:inherit;font-size:12px;line-height:16px;color:var(--t2);cursor:pointer}
+.fb-hpend:hover{background:var(--subtle-hover);color:var(--t1)}.fb-hpend:disabled{opacity:.5;cursor:default}
+.fb-x{flex:none;width:28px;height:28px;padding:0;border-radius:50%;border:0;background:none;color:var(--t2);font-size:18px;line-height:1;display:grid;place-items:center}
+.fb-x:hover{background:var(--subtle-hover);color:var(--t1)}
+.fb-body{flex:1 1 auto;min-height:0;overflow:auto;padding:0 16px 10px;display:flex;flex-direction:column;gap:8px}.fb-body>*{flex:none}
+.fb-body[hidden]{display:none}
+.fb-intro{margin:0;padding:6px 10px;border-radius:var(--r-md);background:var(--accent-soft);color:var(--t1);font-size:13px;line-height:20px}
+.fb-wbox{position:relative}
+.fb-words{display:block;width:100%;box-sizing:border-box;resize:vertical;padding:6px 10px;border-radius:var(--r-ctl);border:1px solid var(--ctl-strong);background:var(--card);color:var(--t1);font:inherit;font-size:14px;line-height:1.5}
+.fb-words:focus{outline:2px solid var(--accent);outline-offset:1px}
+.fb-count{position:absolute;right:8px;bottom:4px;font-size:11px;line-height:14px;color:var(--t3);pointer-events:none;font-variant-numeric:tabular-nums}
+.fb-count:empty{display:none}
+/* 截图紧凑的一行：左边 128×80 缩略图，右边文字按钮「去掉截图」；去掉以后一句加「恢复截图」 */
+.fb-shotrow{display:flex;align-items:center;gap:12px;min-height:32px}
+.fb-shot{display:block;flex:none;width:128px;height:80px;object-fit:cover;box-sizing:border-box;border-radius:var(--r-md);border:1px solid var(--ctl-strong)}
+.fb-shot-off{padding:6px 10px;border-radius:var(--r-md);border:1px dashed var(--ctl-strong);font-size:13px;line-height:20px;color:var(--t2)}
+.fb-shot-none{margin:0;font-size:13px;line-height:20px;color:var(--t3)}
+.fb-link{flex:none;border:0;background:none;padding:2px 4px;margin:0 -4px;border-radius:var(--r-ctl);font:inherit;font-size:13px;line-height:20px;color:var(--accent-text);cursor:pointer}
+.fb-link:hover{text-decoration:underline}
+/* 附带内容：16px 的 chevron，展开转 90°；带不上的、本来没有的只是一行灰字，没有勾选框 */
+.fb-att{border-radius:var(--r-md);border:1px solid var(--divider)}
+.fb-att>summary{display:flex;align-items:flex-start;gap:6px;padding:6px 10px;cursor:pointer;list-style:none;font-size:13px;line-height:20px;color:var(--t1);border-radius:var(--r-md)}
+.fb-att>summary::-webkit-details-marker{display:none}
+.fb-att>summary:hover{background:var(--subtle-hover)}
+.fb-chev{flex:none;width:16px;height:16px;margin-top:2px;display:grid;place-items:center;color:var(--t2);transition:transform .15s}
+.fb-chev svg{width:16px;height:16px;display:block}
+.fb-att[open] .fb-chev{transform:rotate(90deg)}
+.fb-att-t{min-width:0;overflow-wrap:anywhere}
+.fb-att .fb-list{padding:0 10px 8px}
+.fb-list{display:flex;flex-direction:column;gap:4px}
+.fb-item{display:flex;align-items:center;gap:8px;font-size:13px;line-height:20px;color:var(--t1)}
+.fb-item input{flex:none;margin:0;width:16px;height:16px}
+.fb-item.fixed{padding-left:24px;color:var(--t2)}
+.fb-item.missing{padding-left:24px;color:var(--t3)}
+/* 发送前看一遍：每样附带内容后面一个「查看」，点开是真会发出去的全文（等宽、限高、能滚）；顶上一行说路径和密钥已经处理过；确认那一步多一个勾选框和「返回修改」 */
+.fb-attnote{margin:0 0 6px;font-size:12px;line-height:16px;color:var(--t2)}
+.fb-itemwrap{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+.fb-itemwrap>.fb-item{flex:1;min-width:0}
+.fb-view{margin:0}
+.fb-full{flex-basis:100%;box-sizing:border-box;max-height:140px;overflow:auto;margin:2px 0 4px;padding:6px 8px;border-radius:var(--r-ctl);border:1px solid var(--divider);background:var(--card);color:var(--t1);font:12px/16px ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.fb-full[hidden]{display:none}
+.fb-shot-on{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--t2)}
+.fb-direct{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;line-height:20px;color:var(--t1);cursor:pointer}
+.fb-direct input{flex:none;margin:0;width:16px;height:16px}
+/* 底栏：上面一个始终不动的 role=status（状态行、发送中的小转圈、回执都写在这里），下面一排去向和按钮；发完以后按钮换成回执那一排小按钮 */
+.fb-foot{flex:none;padding:8px 16px 10px;border-top:1px solid var(--card-stroke)}
+.fb-panel.done .fb-foot{border-top:0;padding-top:4px}
+.fb-said p{margin:0 0 8px;font-size:13px;line-height:20px;color:var(--t2);overflow-wrap:anywhere}
+.fb-said .fb-r1{display:flex;align-items:flex-start;gap:8px;color:var(--t1);font-weight:500}
+.fb-said .fb-pend{padding-left:24px}
+.fb-ic{flex:none;width:16px;height:16px;margin-top:2px;display:grid;place-items:center}.fb-ic svg{width:16px;height:16px;display:block}
+.fb-ic.ok{color:var(--ok)}.fb-ic.warn{color:var(--caution)}
+.fb-busy{display:flex;align-items:center;gap:8px}
+.fb-spin{flex:none;width:12px;height:12px;box-sizing:border-box;border-radius:50%;border:2px solid var(--ctl-strong);border-top-color:var(--accent);animation:fb-spin .8s linear infinite}
+@keyframes fb-spin{to{transform:rotate(360deg)}}
+.fb-act{display:flex;align-items:center;gap:8px}
+.fb-act .btn{flex:none}
+.fb-where{flex:1;min-width:0;margin:0;font-size:12px;line-height:16px;color:var(--t2)}
+.fb-tail{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:13px}
+.fb-tail .fb-pend{margin:0;flex-basis:100%}
+.fb-panel .fb-tail{gap:8px}.fb-panel .fb-tail .fb-done{margin-left:auto}
+:root[data-theme="dark"] .fb-panel .btn:not(.accent){border-color:rgba(var(--ink),.16)}
+/* 面板里能按的（×、文字按钮、勾选框、底栏按钮、折叠标题）焦点环统一 */
+.fb-panel button:focus-visible,.fb-panel input:focus-visible,.fb-panel summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fb-panel .btn.accent{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}

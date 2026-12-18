@@ -1,0 +1,60 @@
+{
+ "name": "gemini",
+ "title": "Gemini 出图",
+ "protocol": "gemini",
+ "unit": "美元",
+ "kinds": [
+  "image"
+ ],
+ "detect": {
+  "env": [
+   "GEMINI_API_KEY",
+   "GOOGLE_API_KEY"
+  ]
+ },
+ "how_to_get": "在环境变量 GEMINI_API_KEY 里放你的 Gemini 接口密钥。",
+ "http": {
+  "base": "https://generativelanguage.googleapis.com/v1beta",
+  "key_env": [
+   "GEMINI_API_KEY",
+   "GOOGLE_API_KEY"
+  ],
+  "revision": "2026-05-20"
+ },
+ "quote": "none",
+ "cancel": false,
+ "charged": [
+  {
+   "http": "/interactions"
+  }
+ ],
+ "errors": [
+  {
+   "match": "(?i)RESOURCE_EXHAUSTED",
+   "say": "Gemini 的额度用完或请求太多，要用户看一下 Google 账户的额度。"
+  },
+  {
+   "match": "(?i)API key not valid|UNAUTHENTICATED|^HTTP 401\\b",
+   "say": "Gemini 的接口密钥不对或没开通，要用户检查环境变量 GEMINI_API_KEY。"
+  },
+  {
+   "match": "(?i)PERMISSION_DENIED",
+   "say": "Gemini 说这个密钥没有权限用这个模型，要用户检查 Google 账户。"
+  },
+  {
+   "match": "(?i)SAFETY|blocked",
+   "say": "被 Gemini 的安全审核拦了，改提示词或参考图再报价。"
+  },
+  {
+   "match": "(?i)INVALID_ARGUMENT|^HTTP 400\\b",
+   "say": "Gemini 说这次的写法不对（模型名或参数）。"
+  }
+ ],
+ "facts": [
+  "没有报价和余额接口，价钱一律写查不到，每次都要问用户。",
+  "走 Interactions 接口，一次请求直接返回图片；参考图内嵌在请求里，最多 14 张（官方页面）。",
+  "--set 的设置放进 response_format，比如 aspect_ratio=16:9、image_size=2K（K 要大写）。"
+ ],
+ "source": "Google AI Studio 图片生成页 https://aistudio.google.com/docs/image-generation（未对真服务跑过）",
+ "settings_doc": "https://aistudio.google.com/docs/image-generation"
+}

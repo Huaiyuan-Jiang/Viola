@@ -1,0 +1,14 @@
+{
+ "why": "外部工具（MCP）的中央禁表：函数名里带这些词（不分大小写）的，启动器转发函数列表时去掉，调用时直接回错误；桥接插件同样不列不调，外部工具绕不过软件自己的派活和定时控制。用户在 外部工具.json 的 deny_tools 里只能再加（可以写 *publish* 这样的通配），减不掉这里的。",
+ "words": [
+  "delegate",
+  "spawn",
+  "subagent",
+  "schedule",
+  "cron",
+  "send_message",
+  "thread",
+  "workflow",
+  "remote_trigger"
+ ]
+}

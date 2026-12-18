@@ -1,0 +1,26 @@
+{
+  "name": "creator-ui4a-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && node build-assets.mjs",
+    "skill": "node generate-skill.mjs"
+  },
+  "dependencies": {
+    "@esm.sh/tsx": "1.5.3",
+    "@headlessui/react": "2.2.10",
+    "@unocss/core": "66.7.0",
+    "@unocss/preset-wind4": "66.7.0",
+    "katex": "0.16.28",
+    "lucide-react": "0.577.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "react-is": "19.2.4",
+    "recharts": "3.8.0",
+    "scheduler": "0.27.0"
+  },
+  "devDependencies": {
+    "vite": "7.3.1"
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "id": "zhipu-api",
+  "title": "智谱 GLM 按量",
+  "billing": "metered",
+  "key_page": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://open.bigmodel.cn/api/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://docs.bigmodel.cn/cn/guide/develop/claude/introduction"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://docs.bigmodel.cn/cn/guide/develop/http/introduction",
+      "extra": {
+        "compat": {
+          "thinkingFormat": "zai"
+        }
+      }
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth": "bearer",
+      "env": {
+        "api_key": "ZHIPU_API_KEY"
+      },
+      "source": "https://docs.bigmodel.cn/cn/guide/develop/http/introduction",
+      "provider": "zhipuai"
+    }
+  ],
+  "prefer": "dsh",
+  "models": [
+    {
+      "id": "glm-5.4",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "glm-5.3",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "glm-5.3-flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://docs.bigmodel.cn/cn/guide/develop/claude/introduction",
+    "https://docs.bigmodel.cn/cn/guide/develop/http/introduction",
+    "https://docs.bigmodel.cn/cn/guide/start/pricing",
+    "https://bigmodel.cn/usercenter/proj-mgmt/apikeys"
+  ],
+  "notes": "用开放平台的普通 API Key，按用量从余额里扣。订阅过 GLM 套餐的账号（含已过期）暂时只能走 OpenAI 协议，Claude Code 那条用不了。",
+  "quota": "",
+  "errors": {
+    "1210": "bad_request",
+    "1211": "bad_request",
+    "1113": "quota",
+    "1308": "quota",
+    "1309": "quota",
+    "1310": "quota",
+    "1311": "quota",
+    "1316": "quota",
+    "1317": "quota"
+  },
+  "key_prefixes": []
+}

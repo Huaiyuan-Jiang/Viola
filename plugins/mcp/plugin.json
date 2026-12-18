@@ -1,0 +1,8 @@
+{
+  "name": "mcp",
+  "line": "用用户在软件里接好的外部工具（MCP），先 list 看有哪些函数",
+  "usage": "python {kit}/tool.py mcp list",
+  "evidence": "有的底座带不上用户自己配的外部工具（MCP），同一个项目里换个底座就少了一半本事。",
+  "needs": [],
+  "for_bases_without": "mcp"
+}

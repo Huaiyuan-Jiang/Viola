@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f3f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#181818" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="小薇远控">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="referrer" content="same-origin">
+  <title>小薇远控</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="boot" class="boot" aria-hidden="true">
+    <img src="/icons/icon.svg" alt="" width="56" height="56">
+  </div>
+
+  <section id="login" class="login" hidden aria-labelledby="login-title">
+    <div class="login-card">
+      <img class="login-logo" src="/icons/icon.svg" alt="" width="64" height="64">
+      <h1 id="login-title">小薇远控</h1>
+      <p class="login-sub" id="login-node">在手机上照看电脑上的项目</p>
+      <form id="login-form" class="login-form" autocomplete="on" novalidate>
+        <label class="field">
+          <span class="field-label">口令</span>
+          <input id="login-pass" class="input" name="password" type="password" autocomplete="current-password" inputmode="text"
+                 autocapitalize="off" autocorrect="off" spellcheck="false" required placeholder="在电脑版「设置 → 手机与远控」里查看">
+        </label>
+        <p id="login-error" class="login-error" role="alert" aria-live="polite"></p>
+        <button id="login-btn" class="btn btn-primary btn-block" type="submit">登录</button>
+      </form>
+      <p class="login-tip">也可以用手机相机扫电脑上的配对二维码直接登录。</p>
+    </div>
+  </section>
+
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="top-row">
+        <div class="top-title">
+          <span class="top-kicker" id="top-kicker">项目</span>
+          <h1 id="top-name">小薇远控</h1>
+        </div>
+        <span id="top-state" class="state-pill" hidden></span>
+      </div>
+      <nav id="nodebar" class="nodebar" aria-label="切换电脑"></nav>
+    </header>
+
+    <main id="views" class="views">
+      <section id="view-projects" class="view" data-view="projects" aria-label="项目"></section>
+      <section id="view-chat" class="view view-chat" data-view="chat" aria-label="对话"></section>
+      <section id="view-badges" class="view" data-view="badges" aria-label="工牌"></section>
+      <section id="view-files" class="view" data-view="files" aria-label="文件"></section>
+      <section id="view-status" class="view" data-view="status" aria-label="状态"></section>
+    </main>
+
+    <nav id="tabs" class="tabs" aria-label="主页签"></nav>
+  </div>
+
+  <div id="sheet-root" class="sheet-root" hidden></div>
+  <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-label="文件预览"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <noscript><p class="noscript">这个页面需要打开 JavaScript 才能使用。</p></noscript>
+</body>
+</html>

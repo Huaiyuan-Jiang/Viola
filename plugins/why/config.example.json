@@ -1,0 +1,8 @@
+{
+  "adapter": "local_guard",
+  "home": "/path/to/local/guard",
+  "ffmpeg": "/path/to/guarded/ffmpeg",
+  "shim_sha256": "fill_after_reviewing_supported_shim_control_flow",
+  "evidence": ["/path/to/incident-report.md"],
+  "background_limit": {"status": "unknown", "reason": "没有读取到当前执行器时限配置。"}
+}

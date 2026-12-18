@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 沙盒框没有来处（只开 allow-scripts），CSP 的 'self' 认不出本文件夹的脚本文件，所以运行时写在这一页里、按哈希放行。改了下面那段脚本要重算哈希（tests/lite-widgets.test.cjs 会说该是多少）。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tZa04m6FoIRnfjPdrG43pueIxsz99xtsBvZ/78Y9Yng=' blob:; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'">
+<title></title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent;color:var(--text);font:13px/1.45 system-ui,"Microsoft YaHei UI","PingFang SC",sans-serif;-webkit-user-select:none;user-select:none}*{box-sizing:border-box}</style>
+</head>
+<body>
+<script>
+// 首页小组件的沙盒框（lite/widget-frame.html，每个小组件一个）。规矩在 plugins/widget/标准.md。
+// 这一框只开 allow-scripts：是个没有来处的页面，够不到外面的页面和 window.creator，读不到软件存的任何东西；
+// 框里的 CSP 不许任何网络请求、不许再嵌页面；主进程拦这个框的导航（lite/widgets-host.cjs）。下面再把联网、开窗、起别的执行环境的口子拿掉一遍。
+// 小组件的代码由首页（lite/widgets.js）送进来：view.html 放进 body，view.css 放进一个 style，view.js 包成一段脚本跑。
+// 小组件能用的只有 window.widget：on('data'|'size', 回调)、act(动作, 参数)、esc(字)。
+(function () {
+  'use strict';
+  var up = window.parent, key = '', booted = false, fns = {data: [], size: []}, last = {data: null, size: null}, asks = {}, seq = 0;
+  ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate',
+    'Worker', 'SharedWorker', 'BroadcastChannel', 'open', 'indexedDB', 'caches', 'localStorage', 'sessionStorage', 'Notification', 'requestFileSystem', 'webkitRequestFileSystem', 'showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']
+    .forEach(function (k) { try { Object.defineProperty(window, k, {value: undefined, writable: false, configurable: false}); } catch (e) { try { window[k] = undefined; } catch (x) {} } });
+  ['sendBeacon', 'serviceWorker', 'credentials', 'clipboard', 'geolocation', 'mediaDevices', 'usb', 'hid', 'serial', 'bluetooth', 'storage', 'locks'].forEach(function (k) {
+    try { Object.defineProperty(navigator, k, {value: undefined, writable: false, configurable: false}); } catch (e) {}
+  });
+
+  function send(m) { m.key = key; up.postMessage(m, '*'); }
+  function call(list, v) { list.forEach(function (fn) { try { fn(v); } catch (e) { send({t: 'error', text: String(e && e.message || e).slice(0, 300)}); } }); }
+  var api = {
+    on: function (kind, fn) {
+      if (!fns[kind] || typeof fn !== 'function') throw Error('widget.on: data | size');
+      fns[kind].push(fn); if (last[kind] !== null) call([fn], last[kind]);
+    },
+    act: function (name, args) {
+      var id = ++seq;
+      return new Promise(function (resolve) { asks[id] = resolve; send({t: 'act', id: id, name: String(name || ''), args: args && typeof args === 'object' ? JSON.parse(JSON.stringify(args)) : {}}); });
+    },
+    esc: function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
+  };
+  Object.freeze(api);
+  Object.defineProperty(window, 'widget', {value: api, writable: false, configurable: false});
+
+  function theme(vars) {
+    var s = document.getElementById('theme') || document.head.appendChild(document.createElement('style'));
+    s.id = 'theme';
+    // 只收「--名字: 值」，值里不许有分号、花括号、尖括号这些能跳出这一段样式的字
+    s.textContent = ':root{' + Object.keys(vars || {}).filter(function (k) { return /^--[a-z0-9-]+$/i.test(k) && /^[#(),.%\w\s"'\/+-]*$/.test(String(vars[k])); }).map(function (k) { return k + ':' + vars[k]; }).join(';') + '}';
+    // 和外面的深浅色一致，不然框会被铺上一块不透明的底
+    document.documentElement.style.colorScheme = vars && vars['--dark'] === '1' ? 'dark' : 'light';
+  }
+  function boot(m) {
+    booted = true; key = String(m.key || '');
+    theme(m.theme); last.size = m.size || null;
+    var css = document.createElement('style'); css.textContent = String(m.css || ''); document.head.appendChild(css);
+    document.body.innerHTML = String(m.html || '');
+    if (!m.js) { send({t: 'ok'}); return; }
+    var url = URL.createObjectURL(new Blob(['"use strict";\n' + String(m.js) + '\n'], {type: 'text/javascript'}));
+    var sc = document.createElement('script'); sc.src = url;
+    sc.onload = function () { URL.revokeObjectURL(url); send({t: 'ok'}); };
+    sc.onerror = function () { URL.revokeObjectURL(url); send({t: 'error', text: 'view.js'}); };
+    window.addEventListener('error', function (e) { send({t: 'error', text: String(e.message || '').slice(0, 300)}); });
+    document.body.appendChild(sc);
+  }
+  window.addEventListener('message', function (e) {
+    if (e.source !== up) return;
+    var m = e.data; if (!m || typeof m !== 'object') return;
+    if (m.t === 'boot' && !booted) return boot(m);
+    if (!booted || m.key !== key) return;
+    if (m.t === 'data') { last.data = m.data; call(fns.data, m.data); }
+    else if (m.t === 'size') { last.size = m.size; call(fns.size, m.size); }
+    else if (m.t === 'theme') theme(m.vars);
+    else if (m.t === 'done' && asks[m.id]) { var r = asks[m.id]; delete asks[m.id]; r({ok: m.ok === true, error: m.error || ''}); }
+  });
+  up.postMessage({t: 'hello'}, '*');
+})();
+</script>
+</body>
+</html>

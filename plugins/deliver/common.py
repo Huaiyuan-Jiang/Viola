@@ -1,0 +1,165 @@
+"""deliver 共用：错误类型、路径检查、字体查找、外部命令、时间格式。"""
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+WAIT = int(os.environ.get('DELIVER_WAIT') or 110)
+IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
+VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.ts', '.m4v', '.flv', '.wmv', '.mpg', '.mpeg'}
+FONT_EXTS = {'.ttf', '.otf', '.ttc'}
+
+
+class Bad(Exception):
+    """照实告诉 AI 哪里不对、下一步怎么办。"""
+
+
+def missing_lib(name, what):
+    return Bad(f'这台电脑没装 Python 库 {name}，{what}做不了。装上 {name} 再试；没有它之前别的 deliver 命令照常能用。')
+
+
+def call(cmd, timeout=None):
+    """跑一条外部命令（不弹窗口），把找不到程序和超时翻成中文说明。"""
+    timeout = timeout or WAIT
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=HIDE, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise Bad(f'这台电脑找不到 {cmd[0]}。装好 ffmpeg（含 ffprobe）并放进 PATH 再试。')
+    except subprocess.TimeoutExpired:
+        raise Bad(f'{cmd[0]} 超过 {timeout} 秒没做完，停下了。换小一点的文件，或确认文件没有损坏再试。')
+
+
+def tail(raw):
+    text = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw or '')
+    lines = [x.strip() for x in text.strip().splitlines() if x.strip()]
+    return lines[-1][:300] if lines else '（没有输出）'
+
+
+def _is_link(path):
+    try:
+        info = Path(path).lstat()
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+
+
+def _split(rel, what, example):
+    raw = str(rel).replace(chr(92), '/').strip()
+    parts = [p for p in raw.split('/') if p not in ('', '.')]
+    if not parts or raw.startswith('/') or re.match(r'^[A-Za-z]:', raw) or '..' in parts:
+        raise Bad(f'{what}要写项目文件夹里的相对路径，比如 {example}。你写的是 {rel!r}。项目外面的文件请先复制进项目。')
+    return '/'.join(parts)
+
+
+def plain_files(top):
+    """文件夹里的普通文件（排序）：不进符号链接和目录联接，也不收链接文件，免得把项目外的东西静默打进包里。"""
+    top = Path(top)
+    found = []
+    for folder, dirs, files in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if not _is_link(Path(folder) / d))
+        found += [Path(folder) / n for n in sorted(files) if not _is_link(Path(folder) / n)]
+    return found
+
+
+def timeline_rel(work, rel):
+    """成员常只写集名（第1集），这里补成 时间线/第1集.json；写了路径或后缀的原样用。"""
+    text = str(rel or '').strip()
+    if text and '/' not in text and chr(92) not in text and not text.lower().endswith('.json') and (Path(work) / '时间线' / f'{text}.json').is_file():
+        return f'时间线/{text}.json'
+    return rel
+
+
+def _internal(parts):
+    """落在 .creator 里（.creator/scratch 除外）：软件自己的内部文件，成员给的路径不读不写。"""
+    return bool(parts) and parts[0].lower() == '.creator' and not (len(parts) > 1 and parts[1].lower() == 'scratch')
+
+
+def inside(work, rel, must=True, what='文件', example='素材/图.jpg', folder=False):
+    """项目文件夹里的相对路径（不跟出文件夹的链接）。返回 (规整相对路径, 绝对路径)。"""
+    norm = _split(rel, what, example)
+    root = Path(work).resolve()
+    raw_path = root / norm
+    if any(_is_link(p) for p in (raw_path, *raw_path.parents) if p == root or root in p.parents):
+        raise Bad(f'{norm} 经过符号链接或目录联接，请放真实文件或普通目录。')
+    path = raw_path.resolve()
+    if path != root and root not in path.parents:
+        raise Bad(f'{norm} 指到了项目文件夹外面，不读也不写。')
+    if path != root and _internal(path.relative_to(root).parts):
+        raise Bad(f'{norm} 在 .creator 里，是软件自己的内部文件，不读也不写（.creator/scratch 除外）。')
+    if must and not (path.is_dir() if folder else path.is_file()):
+        raise Bad(f'项目里找不到{"文件夹" if folder else "文件"} {norm}。确认路径是相对项目文件夹写的，名字没有写错。')
+    return norm, path
+
+
+def out_path(work, out, default_rel):
+    """没指定输出就用 default_rel；指定了就必须是项目里的相对路径。"""
+    return inside(work, out or default_rel, must=False, what='输出位置', example='交付/文稿.docx')
+
+
+def find_font(work, wanted='', bold=False):
+    """项目的 字体/ 或 素材/字体/ 先找，再找系统字体目录。找不到返回 None，由调用方照实说。"""
+    names = (('msyhbd.ttc', 'simhei.ttf', 'Dengb.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC Bold (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc')
+             if bold else ('msyh.ttc', 'simsun.ttc', 'simhei.ttf', 'Deng.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc'))
+    dirs = [Path(work) / 'fonts', Path(work) / '字体', Path(work) / '素材' / '字体']
+    for var in ('WINDIR', 'SystemRoot'):
+        if os.environ.get(var):
+            dirs.append(Path(os.environ[var]) / 'Fonts')
+    dirs += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path('/usr/share/fonts')]
+    if wanted:   # 只认一个文件名，在上面这几个字体文件夹里找：写路径的（绝对路径、..、斜杠）不去读，免得借它读项目外面和 .creator 里的文件
+        if wanted != Path(wanted).name or '\\' in wanted or '/' in wanted or wanted in ('.', '..') or ':' in wanted:
+            return None
+        for d in dirs:
+            p = d / wanted
+            if p.is_file() and not _is_link(p):
+                return p
+        return None
+    for n in names:
+        for d in dirs:
+            if d.is_dir() and (d / n).is_file():
+                return d / n
+    return None
+
+
+def stamp(sec):
+    """秒 -> 0:02.56 这样的写法。"""
+    sec = max(0.0, float(sec))
+    m, s = divmod(round(sec * 100) / 100, 60)
+    return f'{int(m)}:{s:05.2f}'
+
+
+def probe_video(path):
+    """用 ffprobe 读宽、高、帧率（数）、时长（秒）。读不出就抛 Bad。"""
+    import json
+    done = call(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration:format=duration', '-of', 'json', str(path)], timeout=30)
+    if done.returncode:
+        raise Bad(f'ffprobe 读不出「{Path(path).name}」：{tail(done.stderr)}')
+    try:
+        info = json.loads(done.stdout.decode('utf-8', 'replace'))
+    except ValueError:
+        info = {}
+    st = (info.get('streams') or [{}])[0]
+    if not st.get('width'):
+        raise Bad(f'「{Path(path).name}」里没有可读的视频画面。')
+    a, _, b = str(st.get('r_frame_rate') or '0/1').partition('/')
+    fps = float(a) / float(b or 1) if float(b or 1) else 0.0
+    dur = float(st.get('duration') or (info.get('format') or {}).get('duration') or 0)
+    return {'width': int(st['width']), 'height': int(st['height']), 'fps': fps, 'duration': dur}
+
+
+def grab_frame(video, sec, dest):
+    """取视频里 sec 秒处的一帧存成图（只解一帧，不编码视频）。"""
+    done = call(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, sec):.3f}', '-i', str(video), '-frames:v', '1', '-q:v', '2', str(dest)], timeout=60)
+    if done.returncode or not Path(dest).is_file():
+        raise Bad(f'从「{Path(video).name}」取 {sec:.2f} 秒处的画面失败：{tail(done.stderr)}。时间可能超过了视频长度。')
+
+
+def scratch_dir(ctx):
+    root = Path(ctx['work']).resolve()
+    rel = str(ctx.get('scratch') or '.creator/scratch').replace(chr(92), '/').strip('/')
+    folder = (root / rel / 'deliver').resolve()
+    if root not in folder.parents:
+        folder = root / '.creator' / 'scratch' / 'deliver'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder

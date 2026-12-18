@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- 隐藏窗口出片（headless.cjs）画字用的空页面：和剪辑页导出同一个画法（text.js 的 image），每条字画成透明 PNG，以 base64 交回主进程 -->
+<html><head><meta charset="utf-8">
+<!-- 这一页只画字，什么都不连、不嵌、不提交；脚本只认同目录的 model.js、text.js 和下面这一段 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+</head><body>
+<script src="model.js"></script>
+<script src="text.js"></script>
+<script>
+window.cutTexts=async function(flat,OW,OH){const out=[];
+  for(const t of flat.tracks)if(t.kind==='text'&&!t.hidden)for(const c of t.clips)if(c.text&&!c.hidden){
+    const r=CutText.image(c,OW,OH,flat);out.push({id:c.id,png:r.canvas.toDataURL('image/png').split(',')[1]||'',scale:r.scale});}
+  return out;};
+</script>
+</body></html>

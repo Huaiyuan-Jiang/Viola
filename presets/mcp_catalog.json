@@ -1,0 +1,123 @@
+[
+  {
+    "id": "libtv",
+    "title": "LibTV 官方 MCP",
+    "type": "http",
+    "url": "https://mcp.liblib.tv/mcp",
+    "auth": "oauth",
+    "timeout_s": 1200,
+    "summary": "在 LibTV 画布生成图片、视频、分镜与导出成片，按次扣你 LibTV 账号的积分",
+    "writes_outside": false,
+    "calls_models": true
+  },
+  {
+    "id": "figma",
+    "title": "Figma 官方 MCP",
+    "type": "http",
+    "url": "https://mcp.figma.com/mcp",
+    "auth": "oauth",
+    "timeout_s": 120,
+    "summary": "读取 Figma 设计稿、图层结构、色板与切图",
+    "writes_outside": false,
+    "calls_models": false
+  },
+  {
+    "id": "elevenlabs",
+    "title": "ElevenLabs 官方 MCP",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "elevenlabs-mcp"
+    ],
+    "env_fields": [
+      {
+        "key": "ELEVENLABS_API_KEY",
+        "label": "ElevenLabs API Key",
+        "secret": true,
+        "required": true
+      }
+    ],
+    "timeout_s": 180,
+    "summary": "配音、音效、配乐、声音克隆与多语种配音，按用量扣你 ElevenLabs 账号的额度",
+    "needs": "装好 uv（一个装 Python 工具的小程序），再准备一个 ElevenLabs 的 API Key",
+    "writes_outside": false,
+    "calls_models": true,
+    "requires": {
+      "uv": "0.4.23"
+    },
+    "mirrors": {
+      "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "UV_PYTHON_INSTALL_MIRROR": "https://registry.npmmirror.com/-/binary/python-build-standalone/"
+    }
+  },
+  {
+    "id": "blender",
+    "title": "Blender 3D MCP",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "blender-mcp"
+    ],
+    "timeout_s": 180,
+    "summary": "操控你电脑上的 Blender，搭出简单的三维场景、摆好镜头怎么动",
+    "writes_outside": true,
+    "needs": "装好 Blender，在 Blender 里打开 BlenderMCP 插件，再装好 uv（一个装 Python 工具的小程序）",
+    "calls_models": false,
+    "requires": {
+      "uv": "0.4.23"
+    },
+    "mirrors": {
+      "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "UV_PYTHON_INSTALL_MIRROR": "https://registry.npmmirror.com/-/binary/python-build-standalone/"
+    }
+  },
+  {
+    "id": "playwright",
+    "title": "Playwright 浏览器 MCP",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "@playwright/mcp@latest"
+    ],
+    "timeout_s": 120,
+    "summary": "驱动浏览器打开网页、操作页面与截图核对",
+    "needs": "装好 Node.js",
+    "writes_outside": false,
+    "calls_models": false,
+    "requires": {
+      "node": "20"
+    },
+    "mirrors": {
+      "npm_config_registry": "https://registry.npmmirror.com"
+    }
+  },
+  {
+    "id": "comfyui",
+    "title": "ComfyUI 本机工作流 MCP",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "comfyui-mcp"
+    ],
+    "env_fields": [
+      {
+        "key": "COMFYUI_URL",
+        "label": "ComfyUI 地址",
+        "secret": false,
+        "default": "http://127.0.0.1:8188"
+      }
+    ],
+    "timeout_s": 600,
+    "summary": "连上你电脑上的 ComfyUI，用你在里面搭好的出图流程出图或出视频",
+    "needs": "打开电脑上的 ComfyUI，再装好 uv（一个装 Python 工具的小程序）",
+    "writes_outside": false,
+    "calls_models": false,
+    "requires": {
+      "uv": "0.4.23"
+    },
+    "mirrors": {
+      "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "UV_PYTHON_INSTALL_MIRROR": "https://registry.npmmirror.com/-/binary/python-build-standalone/"
+    }
+  }
+]

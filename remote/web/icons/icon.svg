@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>小薇 Viola 应用图标</title>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9a6ad6"/><stop offset="1" stop-color="#6a3aa4"/></linearGradient>
+<clipPath id="tile"><rect width="256" height="256" rx="56"/></clipPath></defs>
+<g clip-path="url(#tile)"><rect width="256" height="256" fill="url(#bg)"/>
+<g transform="translate(128 138) scale(1.0) translate(-128 -124)"><path id="long-hair" fill="#8062AC" d="M68 104C65 177 54 203 8 230Q59 242 101 221Q88 236 69 244C133 245 172 215 232 232Q206 207 215 126Z"/>
+<path id="hair" fill="#ADAAB9" d="M130 42Q107 17 166 6Q138 21 141 41C211 41 244 103 230 175L220 158Q218 190 192 212L76 200Q52 196 45 164L35 181C19 103 60 43 130 42Z"/>
+<path id="face" fill="#FFE5D9" d="M83 148C56 138 60 178 91 178Q115 210 162 213Q201 210 211 170Q218 130 184 103Q178 136 144 151Q147 120 129 92Q121 133 90 165Z"/>
+<path id="side-lock" fill="#ADAAB9" d="M74 166Q103 180 104 237Q74 210 74 166Z"/>
+<path id="forelock" fill="#DBFD5C" d="M134 46Q75 79 92 174Q103 105 134 46Z"/>
+<path id="eyes" fill="#493460" d="M97 145Q109 148 116 144C132 139 138 146 137 157Q136 172 124 172Q111 172 111 154Q102 154 97 145ZM175 153Q175 139 191 141L204 138Q202 145 197 148Q199 167 187 168Q176 169 175 153Z"/>
+<path fill="#9262CD" d="M114 160Q124 165 134 159Q133 170 124 170Q116 170 114 160ZM178 158Q187 161 195 155Q194 166 187 166Q180 166 178 158Z"/>
+<path fill="#FFF" d="M115 151a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0-7.2 0M178 148a3.3 3.3 0 1 0 6.6 0a3.3 3.3 0 1 0-6.6 0"/>
+<path id="play-eyes" fill="#FF6580" d="M124 151L133 157L124 163ZM186 148L194 153L186 159Z"/>
+<path id="mouth" d="M151 184Q159 190 166 182" fill="none" stroke="#694250" stroke-width="3.6" stroke-linecap="round"/></g></g></svg>

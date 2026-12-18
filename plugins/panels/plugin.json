@@ -1,0 +1,11 @@
+{
+  "name": "panels",
+  "line": "漫画页处理：自动分格裁图、跨页拼接、长条切页、页图质量与水印检查",
+  "usage": "python {kit}/tool.py panels split 页或文件夹 --direction rtl",
+  "evidence": "漫画解说项目每次都要临时写脚本处理分格裁切、跨页拼接、长条切页和异常页检查，缺少统一工具且参数容易写错。",
+  "needs": [
+    "python:cv2",
+    "python:PIL",
+    "python:numpy"
+  ]
+}

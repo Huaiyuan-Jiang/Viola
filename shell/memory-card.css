@@ -1,0 +1,41 @@
+/* 知识沉淀确认卡（memory-card.js）：对话最底下一张卡，样子跟目标卡顶条一家 */
+.mem-host{flex:none;width:100%;max-width:884px;box-sizing:border-box;margin:0 auto;padding:4px 32px 8px}
+.mem-host[hidden]{display:none}
+.mem-card{background:var(--card);border:1px solid var(--card-stroke);border-radius:10px;box-shadow:var(--sh-card);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.mem-title{margin:0;font-size:14px;font-weight:600;color:var(--t1)}
+.mem-sum,.mem-foot{margin:0;font-size:13px;color:var(--t2)}
+.mem-foot{color:var(--t3);font-size:12px}
+.mem-list{display:flex;flex-direction:column;gap:2px;max-height:28vh;overflow:auto}   /* 条目多、窗口矮时只滚条目，按钮一直看得见 */
+.mem-row{display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:6px;font-size:13px;color:var(--t1);min-width:0}
+.mem-row:hover{background:var(--subtle-hover)}
+.mem-row input[type=checkbox]{flex:none;margin:0;accent-color:var(--accent)}
+.mem-topic{flex:none;font-size:12px;color:var(--t2);background:var(--subtle-sel);border-radius:4px;padding:1px 6px}
+.mem-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.mem-tags{flex:none;display:flex;gap:4px}
+.mem-tag{font-size:12px;color:var(--t3);border:1px solid var(--divider);border-radius:4px;padding:0 5px;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.mem-tag.said{color:var(--ok);border-color:var(--ok-stroke);background:var(--ok-bg)}
+.mem-edit{flex:none}
+.mem-editing{flex:1;display:flex;gap:6px;min-width:0}
+.mem-input{flex:1;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--ctl-stroke-b);border-radius:5px;background:transparent;color:var(--t1)}
+.mem-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.mem-say{margin-right:auto;font-size:12px;color:var(--crit)}
+.mem-note{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t2);padding:4px 2px}
+.mem-link{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}
+.mem-badge{display:inline-block;min-width:16px;height:16px;line-height:16px;padding:0 4px;margin-left:4px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:11px;text-align:center;vertical-align:middle}
+@media (max-width:600px){.mem-host{padding:4px 12px 8px}.mem-row{flex-wrap:wrap}}
+.mem-wait{display:flex;flex-direction:column;gap:8px}
+.mem-group{font-size:12px;color:var(--t3);margin:8px 6px 2px}
+.mem-select{font:inherit;font-size:13px;padding:2px 4px;border:1px solid var(--ctl-stroke-b);border-radius:5px;background:transparent;color:var(--t1)}
+/* 不在对话页时（出片后自动跳到剪辑页等），卡浮在当前页右下角，在反馈按钮上面。默认收成贴着底边的一行（标题加「展开」），不盖播放器和时间线；点「展开」才摊开全部内容 */
+.mem-float{position:fixed;right:16px;bottom:68px;z-index:900;width:min(440px,calc(100vw - 32px));max-height:60vh;overflow:auto;box-sizing:border-box}
+.mem-hd{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.mem-hd .mem-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mem-hd .btn{flex:none}
+.mem-float.folded{right:64px;bottom:14px;width:auto;max-width:min(360px,calc(100vw - 96px));max-height:none;overflow:visible}
+.mem-float.folded .mem-card{padding:4px 6px 4px 12px;gap:0;border-radius:18px}
+.mem-float.folded .mem-card>:not(.mem-hd){display:none}
+.mem-float[hidden]{display:none}
+/* 剪辑页全屏预览时（.cut-view.cut-full，z-index 45）不浮在上面：卡是 900，收起那一行正好压在全屏底下那排按钮上（画幅、预览画质、退出全屏）。退出全屏照原样回来，卡的内容和勾选都不动 */
+body:has(.cut-view.cut-full) .mem-float{display:none}
+.mem-clash{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 4px 28px;padding:4px 8px;border-radius:6px;font-size:12px;color:var(--t1);background:var(--subtle-sel)}
+.mem-clash>span{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}

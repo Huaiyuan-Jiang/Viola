@@ -1,0 +1,9 @@
+{
+  "title": "DeepSeek",
+  "endpoint": "https://api.deepseek.com/v1/tools/asr",
+  "timeout_seconds": 120,
+  "workers": 3,
+  "retries": 2,
+  "busy_retries": 6,
+  "retry_wait_seconds": 3
+}

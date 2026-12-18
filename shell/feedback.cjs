@@ -1,0 +1,358 @@
+// 反馈（默认发出去）：窗口里按「反馈」写一两句，软件把修的人要的东西一起存成一个文件夹，先存在本机，再交出去。
+// 交给谁看用户目录里的 反馈设置.json：没写就交给随包的上传脚本（tools/send_feedback.py，发给做软件的人，收件地址在 tools/feedback.json）；
+// 写了 {"mode":"local"} 只存本机；写了 command 就交给那条命令。测试模式下收件地址不是本机就不起脚本（blocked）。
+// 回执只回状态和代码，不回给用户看的句子（那些在页面上按 state、code 取字）：存下了（写完读回来对得上）、发到了（退出码 0）、
+// 没发出去（退出码不是 0）、不知道发没发出去（等满了时限还没完，结束它）、太大留本机（kept）。没发出去、不知道、拦下的都留着，以后「补发」。
+// 脚本和命令自己说的话（why）只记进 本机记录.json 给修的人看。
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const cp = require('node:child_process');
+
+const DIR = '反馈';
+const SETTINGS = '反馈设置.json';
+const RECORD = '本机记录.json';      // 软件自己写：建的时间、每次交出去的结果；有 sent 就是发到了，有 kept 就是太大不发了
+const WORDS = '说明.txt';             // 用户的原话，只放原话
+const SHOT = '截图.png';
+const MAX_WORDS = 4000;
+const TIMEOUT = {min: 10, max: 600, def: 150};
+const PKG = path.join(__dirname, '..');                       // 包目录：shell 的上一层，随包脚本在它的 tools/ 里
+const SENDER = ['tools', 'send_feedback.py'], SENDER_CONFIG = ['tools', 'feedback.json'];
+const AUTO_TIMEOUT = 90;                                       // 脚本自己等服务器 60 秒，这边多等一点
+const CHECK_ENV = ['CREATOR_FAKE_ONLY', 'CREATOR_SMOKE', 'CREATOR_HIDDEN', 'CREATOR_CHECK_DIR'];
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+function root(userData) { return path.join(userData, DIR); }
+function settingsPath(userData) { return path.join(userData, SETTINGS); }
+
+// 测试模式：这几个环境变量有一个在（main.cjs 另外把启动器自查的单独用户目录也算上）
+function checking(env = process.env) { return CHECK_ENV.some(k => !!env[k]); }
+// 收件地址：和随包脚本同样的先后，环境变量 CREATOR_FEEDBACK_ENDPOINT，再 tools/feedback.json；都没有是空的
+function endpointOf({pkg = PKG, env = process.env, f = fs} = {}) {
+  const e = typeof env.CREATOR_FEEDBACK_ENDPOINT === 'string' ? env.CREATOR_FEEDBACK_ENDPOINT.trim() : '';
+  if (e) return e;
+  try {
+    const v = JSON.parse(f.readFileSync(path.join(pkg, ...SENDER_CONFIG), 'utf8').replace(/^﻿/, ''));
+    if (v && typeof v.endpoint === 'string' && v.endpoint.trim()) return v.endpoint.trim();
+    // 线上域名只写在 tools/service.json 的 base 里（统计和反馈共用，换域名只改那一个地方），这里接上 feedback.json 里的 path
+    if (v && typeof v.path === 'string' && v.path) {
+      const s = JSON.parse(f.readFileSync(path.join(pkg, 'tools', 'service.json'), 'utf8').replace(/^﻿/, ''));
+      if (s && typeof s.base === 'string' && s.base.trim()) return s.base.trim().replace(/\/+$/, '') + v.path;
+    }
+  } catch (err) { /* 读不到就是没有地址 */ }
+  return '';
+}
+function isLocal(url) {
+  let u; try { u = new URL(String(url || '')); } catch (e) { return false; }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && LOCAL_HOSTS.includes(u.hostname);
+}
+// 没写设置时的投法：随包脚本，{folder} 换成这条反馈的文件夹
+function auto(file, {pkg = PKG, env = process.env, f = fs, checking: chk} = {}) {
+  const endpoint = endpointOf({pkg, env, f});
+  const inCheck = chk === undefined ? checking(env) : !!chk;
+  const command = [env.CREATOR_PYTHON || 'python', '-B', path.join(pkg, ...SENDER), '{folder}'];
+  if (endpoint) command.push('--endpoint', endpoint);   // 脚本用的就是这里查过本机不本机的那个地址
+  return {mode: 'auto', file, name: '', command, timeout: AUTO_TIMEOUT, blocked: inCheck && !isLocal(endpoint)};
+}
+
+// 读设置：{mode:'auto', command, timeout, blocked} 没写；{mode:'local'} 写了只存本机；{mode:'command', name, command, timeout} 自己写了命令；
+// {mode:'bad', why} 写坏了（照样只存在本机）。o 给测试用：pkg 包目录、env 环境变量、checking 是不是测试模式
+function readSettings(userData, f = fs, o = {}) {
+  let raw;
+  const file = settingsPath(userData);
+  try { raw = f.readFileSync(file, 'utf8'); } catch (e) { return auto(file, Object.assign({f}, o)); }
+  let v; try { v = JSON.parse(raw.replace(/^﻿/, '')); } catch (e) { return {mode: 'bad', file, why: '反馈设置.json 不是能读的格式。'}; }
+  if (v && typeof v === 'object' && v.mode === 'local') return {mode: 'local', file};
+  const cmd = v && v.command;
+  if (!Array.isArray(cmd) || !cmd.length || !cmd.every(x => typeof x === 'string' && x.length && x.length < 1000))
+    return {mode: 'bad', file, why: '反馈设置.json 里的 command 要写成一串字符串，例如 ["python", "投反馈.py", "{folder}"]。'};
+  if (!cmd.includes('{folder}')) return {mode: 'bad', file, why: '反馈设置.json 里的 command 要有一项是 {folder}，软件在那里填反馈文件夹的路径。'};
+  const name = typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, 40) : '设置里写的那条命令';
+  const t = Number(v.timeout); const timeout = Number.isFinite(t) ? Math.min(TIMEOUT.max, Math.max(TIMEOUT.min, t)) : TIMEOUT.def;
+  // meaning：给退出码配一句给用户看的话，例如 {"3": "还没人收：接手的人还没登记。"}；投法自己说的原话照样记进 本机记录.json 给修的人看
+  const meaning = {};
+  if (v.meaning && typeof v.meaning === 'object') for (const [k, t] of Object.entries(v.meaning)) if (/^\d{1,3}$/.test(k) && typeof t === 'string' && t.trim()) meaning[k] = t.trim().slice(0, 200);
+  return {mode: 'command', file, name, command: cmd, timeout, meaning};
+}
+// 给页面的那几样：不带命令和收件地址
+function view(s) { s = s || {}; return {mode: s.mode, name: s.name || '', why: s.why || '', file: s.file, blocked: s.blocked === true}; }
+
+function stamp(d) {
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+function readJson(file, f = fs) { try { return JSON.parse(f.readFileSync(file, 'utf8')); } catch (e) { return null; } }
+function writeJson(file, v, f = fs) { const tmp = file + '.tmp'; f.writeFileSync(tmp, JSON.stringify(v, null, 2)); f.renameSync(tmp, file); }
+
+// 存：parts 里每一样是一个附件（名字 → 字符串或 Buffer）。返回 {folder, id, files}；写完逐个读回来比，对不上就抛（不说「存下了」）
+// 存下的反馈里「没带上的.json」的内容：带不上的写原因（页面给的 why），用户自己去掉的写「你去掉了」；都带上了回 null，不写这个文件
+function notIncluded(include, why) {
+  const out = {}, inc = include && typeof include === 'object' ? include : {}, w = why && typeof why === 'object' ? why : {};
+  for (const k of Object.keys(w)) if (typeof w[k] === 'string' && w[k]) out[k] = w[k];
+  for (const k of ['project', 'members', 'events', 'errors', 'shot']) if (inc[k] === false && !out[k]) out[k] = '你去掉了';
+  return Object.keys(out).length ? out : null;
+}
+
+// 装附件：截图以外的每一份文字附件都先脱敏再存。逐个字符串过 redact（本机用户目录换成 ~、别处的 Users\某人 换成 <用户>、
+// 常见密钥格式抹掉），再抹掉邮箱；在转成 JSON 之前做：转完反斜杠成了两个，用户目录就对不上了。
+// 用户去掉了「项目」时，「没带上的.json」里读不到的原因只写「这会儿读不到。」，不带程序报错原文：原文常带着项目文件夹的路径和名字。
+const EMAIL = /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/g;
+function scrub(v, redact) {
+  if (typeof v === 'string') return redact(v).replace(EMAIL, '<邮箱>');
+  if (Array.isArray(v)) return v.map(x => scrub(x, redact));
+  if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) o[k] = scrub(x, redact); return o; }
+  return v;
+}
+// 发出去之前再过一遍：transport.cjs 的 redact 只认用户目录、Users\某人 和几种常见密钥，这里补上
+// 1. 路径：这一次的项目文件夹换成 <项目文件夹>（项目里面的相对路径留着）；别的绝对路径（盘符加文件夹、用户目录、~ 开头、网络共享、/home 和 /Users）只留最后一级的名字，前面换成 <路径>；操作系统的用户名换成 <用户>
+// 2. 密钥：JWT、私钥块、飞书的 cli_ oc_ ou_ 编号、HuggingFace hf_、Tavily tvly-、xAI xai-、ElevenLabs sk_、请求头 Cookie 和 Authorization、网址里的 key token sig 参数
+// 页面「附带内容」里点开看到的全文就是过完这一遍的样子（preview 和 pack 走同一条路）。
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SECRETS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '<密钥已抹掉>'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, '<密钥已抹掉>'],
+  [/\b(?:cli|oc|ou|on|om|cc)_[A-Za-z0-9]{10,}/g, '<编号已抹掉>'],
+  [/\b(?:hf_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9]{20,}|sk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,})/g, '<密钥已抹掉>'],
+  [/\b((?:Set-)?Cookie|Authorization|Proxy-Authorization|X-Api-Key)(\s*:\s*)[^\r\n]+/gi, '$1$2<已抹掉>'],
+  [/([?&](?:api[_-]?key|key|token|access_token|secret|sig|signature|auth|password)=)[^&\s"'<>]+/gi, '$1<已抹掉>']
+];
+const lastName = p => { const s = String(p).split(/[\\/]+/).filter(Boolean); return s.length ? s[s.length - 1] : ''; };
+function pathOf(m) {
+  const tail = (m.match(/[.,;:)\]}、，。！？]+$/) || [''])[0], body = tail ? m.slice(0, -tail.length) : m, name = lastName(body);
+  return '<路径>' + (name && !/^<[^>]*>$/.test(name) ? '/' + name : '') + tail;
+}
+// 路径里有空格（X:\文件夹 A\文件 B\a.mp4）：先整体认引号里的路径；没引号时，空格后面这一行里还有斜杠（这一段是文件夹名），
+// 或者后面几个词里有带扩展名的（这一段是文件名），就当路径的一部分，不然遇空格就断，后半截原样留下
+const SP = String.raw`(?:[^"'<>|*?\r\n\\/]{0,200}[\\/]|(?:[^\s"'<>|*?\\/]+ ){0,3}[^\s"'<>|*?\\/]*\.[A-Za-z0-9]{2,5}(?![A-Za-z0-9]))`;
+const BODY = String.raw`(?:<用户>|[^\s"'<>|*?\r\n]|[ ](?=${SP}))*`;
+const QUOTED = [/(["'])((?:[A-Za-z]:[\\/]|\\\\[^\s"'<>|*?\\/]+\\)[^"'\r\n]*)\1/g, /([「“])((?:[A-Za-z]:[\\/]|\\\\[^\s"'<>|*?\\/]+\\)[^」”\r\n]*)([」”])/g];
+const PATHS = [new RegExp(String.raw`\b[A-Za-z]:[\\/]` + BODY, 'g'), new RegExp(String.raw`\\\\[^\s"'<>|*?\\/]+\\` + BODY, 'g'), /~[\\/](?:<用户>|[^\s"'<>|*?\r\n])*/g, /\/(?:Users|home)\/(?:<用户>|[^\s"'<>|*?\r\n])*/g];
+function makeRedact(base, {folder = '', user = ''} = {}) {
+  const dirs = [];
+  if (typeof folder === 'string' && folder.trim().length > 3) {
+    const f = folder.trim().replace(/[\\/]+$/, ''), back = f.replace(/\//g, '\\');
+    for (const v of new Set([f, back, f.replace(/\\/g, '/'), back.replace(/\\/g, '\\\\')])) dirs.push(new RegExp(reEsc(v), 'gi'));
+  }
+  const who = typeof user === 'string' && user.length >= 4 ? new RegExp('(?<![A-Za-z0-9])' + reEsc(user) + '(?![A-Za-z0-9])', 'gi') : null;
+  return function (text) {
+    let s = String(text == null ? '' : text);
+    for (const d of dirs) s = s.replace(d, '<项目文件夹>');
+    s = base(s);
+    for (const [re, to] of SECRETS) s = s.replace(re, to);
+    s = s.replace(QUOTED[0], (m, q, body) => q + pathOf(body) + q).replace(QUOTED[1], (m, q, body, e) => q + pathOf(body) + e);
+    for (const re of PATHS) s = s.replace(re, pathOf);
+    if (who) s = s.replace(who, '<用户>');
+    return s;
+  };
+}
+function systemUser() { try { return os.userInfo().username || ''; } catch (e) { return ''; } }
+const TRANSCRIPT = "项目完整对话.txt";
+const ASR_PROBE = '本地转写试转记录.txt';
+const FINDER = '找程序记录.json';   // shell/program_finder.py 认程序时找到什么、在哪找过：用户说「我明明装了」时能看出为什么没认到
+// 找程序记录（主进程读，交给 pack；记录在核心的用户目录）：回 {text, why}。没有记录 text 是空的；超过 max（和 tools/send_feedback.py 的上限一样）时
+// 不截半截（JSON 会坏），先去掉缩进，还超就只留没找到或起不来的那几个程序（trimmed 写明），再超就不带，why 写一句为什么，进「没带上的」
+const FINDER_TOO_BIG = '找程序记录超过 64 KB，没带上。';
+function finderLog(folder, f = fs, max = 64 * 1024) {
+  let s = '';
+  try { s = f.readFileSync(path.join(folder, FINDER), 'utf8'); } catch (e) { return {text: '', why: ''}; }
+  if (s.length <= max) return {text: s, why: ''};
+  let data = null;
+  try { data = JSON.parse(s.replace(/^\uFEFF/, '')); } catch (e) { return {text: '', why: FINDER_TOO_BIG}; }
+  const flat = JSON.stringify(data);
+  if (flat.length <= max) return {text: flat, why: ''};
+  const rows = data && data.programs && typeof data.programs === 'object' ? data.programs : {}, keep = {};
+  for (const [k, v] of Object.entries(rows)) if (v && typeof v === 'object' && (!v.path || (Array.isArray(v.failed) && v.failed.length))) keep[k] = v;
+  const small = JSON.stringify({programs: keep, dirs: Array.isArray(data.dirs) ? data.dirs : [], trimmed: '太长，只留了没找到或起不来的程序'});
+  return small.length <= max ? {text: small, why: ''} : {text: '', why: FINDER_TOO_BIG};
+}
+// 试转记录的最后一截（主进程读，交给 pack）：没有就是空字符串
+function asrProbeLog(programsDir, f = fs, max = 16 * 1024) {
+  try { const s = f.readFileSync(path.join(programsDir, 'logs', 'asr-probe.log'), 'utf8'); return s.length > max ? s.slice(s.indexOf('\n', s.length - max) + 1) : s; } catch (e) { return ''; }
+}
+function pack({include, context, version, shot, redact: base}) {
+  const inc = include && typeof include === 'object' ? include : {}, c = context && typeof context === 'object' ? context : {};
+  const folder = (c.project && c.project.folder) || c.folder || '';
+  const redact = makeRedact(base || (x => String(x)), {folder, user: systemUser()});
+  const j = v => JSON.stringify(scrub(v, redact), null, 2), parts = {'版本.json': JSON.stringify(scrub(version, redact), null, 2)};
+  if (inc.project && c.project) parts['项目.json'] = j(c.project);
+  if (inc.members && c.members) parts['成员当时的状态.json'] = j(c.members);
+  if (inc.events && c.events && c.events.length) parts['最近发生的事.json'] = j({一共: c.eventsTotal, 最后几条: c.events});
+  // 找程序记录：主进程给的是 finderLog 的 {text, why}（老的写法是一串字）；太长没带上时原因进「没带上的」
+  const fin = typeof c.finder === 'string' ? {text: c.finder, why: ''} : (c.finder && typeof c.finder === 'object' ? c.finder : {text: '', why: ''});
+  // 完整对话单独征得同意，先按原字符串脱敏，再写纯文本，既不截 400 字也不附带原始事件。
+  if (inc.transcript === true && typeof c.transcript === 'string' && c.transcript.trim()) {
+    parts[TRANSCRIPT] = scrub(c.transcript, redact);
+  }
+  const no = notIncluded(inc, Object.assign({}, c.why && typeof c.why === 'object' ? c.why : {}, inc.errors && fin.why ? {找程序记录: fin.why} : {}));
+  if (no && inc.project === false) for (const k of Object.keys(no)) if (no[k] !== '你去掉了') no[k] = '这会儿读不到。';
+  if (no) parts['没带上的.json'] = j(no);
+  if (inc.errors && c.errors) parts['最近的报错.json'] = j(c.errors);
+  // 本地转写工具的试转记录（shell/onboard_install.py 的 probe_log）：只有程序输出和转出来的字，跟着「最近的报错」走，同样先脱敏
+  if (inc.errors && typeof c.asrProbe === 'string' && c.asrProbe.trim()) parts[ASR_PROBE] = redact(c.asrProbe);
+  // 找程序记录：跟着「最近的报错」走，路径和用户名先脱敏（和别的附件同一个 redact）
+  if (inc.errors && typeof fin.text === 'string' && fin.text.trim()) parts[FINDER] = redact(fin.text);
+  if (inc.shot && shot) parts[SHOT] = shot;
+  return parts;
+}
+
+// 点开「附带内容」看的全文：和 pack 同一条路，每一样都给（用户去不去掉都能先看），截图不在里面。回 {文件名: 文字}
+function preview({context, version, redact}) {
+  const c = context && typeof context === 'object' ? context : {};
+  const parts = pack({include: {project: true, members: true, events: true, errors: true, transcript: true, shot: false}, context: c, version, shot: null, redact});
+  const out = {};
+  for (const [name, body] of Object.entries(parts)) if (typeof body === 'string') out[name] = body;
+  return out;
+}
+
+function save({userData, words, parts = {}, now = new Date(), f = fs, rand = () => Math.random().toString(16).slice(2, 6)}) {
+  const text = typeof words === 'string' ? words.trim() : '';
+  if (!text) throw Error('写一两句哪里不对再发。');
+  if (text.length > MAX_WORDS) throw Error('写得太长了，' + MAX_WORDS + ' 个字以内。');
+  const id = stamp(now) + '-' + rand();
+  const folder = path.join(root(userData), id);
+  f.mkdirSync(folder, {recursive: true});
+  const files = Object.assign({[WORDS]: text + '\n'}, parts);
+  for (const [name, body] of Object.entries(files)) {
+    if (body === undefined || body === null) continue;
+    if (path.basename(name) !== name || name === RECORD) throw Error('附件名字不对：' + name);
+    f.writeFileSync(path.join(folder, name), body);
+  }
+  for (const [name, body] of Object.entries(files)) {
+    if (body === undefined || body === null) continue;
+    const back = f.readFileSync(path.join(folder, name));
+    if (!back.equals(Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'))) throw Error('反馈没存好：' + name + ' 写进去和读出来不一样。');
+  }
+  writeJson(path.join(folder, RECORD), {id, at: now.toISOString(), sent: null, tries: []}, f);
+  return {folder, id, files: Object.keys(files).filter(n => files[n] !== undefined && files[n] !== null)};
+}
+
+// 命令打出来的话里挑一句记进 本机记录.json 给修的人看：最后一行 JSON 的 message，没有就第一行字
+function said(out) {
+  const lines = String(out || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i][0] !== '{') continue;
+    try { const j = JSON.parse(lines[i]); if (j && typeof j.message === 'string' && j.message.trim()) return j.message.trim().slice(0, 300); } catch (e) { /* 不是 JSON */ }
+  }
+  return lines.length ? lines[0].slice(0, 300) : '';
+}
+
+// 投法最后一行 JSON 里给机器读的几样（随包脚本的约定）：id 服务端回的编号、shot_dropped 自动去掉了截图、reason 为什么。
+// 用户自己写的命令多半没有这几样，就都是空的
+function reply(out) {
+  const lines = String(out || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i][0] !== '{') continue;
+    let j; try { j = JSON.parse(lines[i]); } catch (e) { continue; }
+    if (!j || typeof j !== 'object' || Array.isArray(j)) continue;
+    return {id: typeof j.id === 'string' && /^[\w-]{1,64}$/.test(j.id) ? j.id : null, shotDropped: j.shot_dropped === true,
+      reason: typeof j.reason === 'string' ? j.reason.slice(0, 40) : ''};
+  }
+  return {id: null, shotDropped: false, reason: ''};
+}
+
+// 结束这条命令和它起的子进程（都是软件自己起的；Windows 上只 kill 父进程，它起的子命令行还会留着）
+function killTree(child) {
+  if (process.platform === 'win32' && child.pid) { try { cp.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true}); return; } catch (e) { /* 退回 kill */ } }
+  try { child.kill(); } catch (e) { /* 已经结束 */ }
+}
+// 交出去一次（随包脚本或设置里的命令）。回 {to, state, code, id, shotDropped, tooBig, why}，state 是
+// 'local' 只存本机 | 'blocked' 测试模式不许发 | 'sent' 退出码 0 | 'kept' 去掉截图还超 5 MB | 'failed' 别的退出码或起不来 | 'unknown' 等满时限结束了它。
+// 除了 local 每次都记进 本机记录.json；why 是脚本或命令自己说的话，只给修的人看
+function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Date(), kill = killTree} = {}) {
+  const mode = settings && settings.mode, to = settings ? settings.name || '' : '';
+  const shape = r => Object.assign({to, state: r.state, code: r.code === undefined ? null : r.code, id: r.id || null, shotDropped: r.shotDropped === true,
+    tooBig: r.state === 'kept', why: r.why || ''}, r.meaning ? {meaning: r.meaning} : {}, r.reason ? {reason: r.reason} : {});
+  const what = mode === 'auto' ? '随包的上传脚本' : '设置里的那条命令';
+  // 记进 本机记录.json：每次的结果；发到了记编号。不再进补发清单的记 kept：太大不发了（too-big）、只存本机时存下的（local，
+  // 以后设置改回默认也不补发：当初说了不发）、随包脚本说服务器不收（退出码 4，rejected：补多少次都一样）
+  const note = r => {
+    const rec = readJson(path.join(folder, RECORD), f) || {tries: []}, at = now().toISOString();
+    const t = {at, state: r.state, code: r.code === undefined ? null : r.code, why: r.why || ''};
+    if (r.id) t.id = r.id;
+    if (r.shotDropped) t.shotDropped = true;
+    rec.tries = (rec.tries || []).concat([t]).slice(-20);
+    if (r.state === 'sent') rec.sent = Object.assign({at, to: to || mode, id: r.id || null}, r.shotDropped ? {shotDropped: true} : {});
+    if (r.state === 'kept') rec.kept = 'too-big';
+    if (r.state === 'local') rec.kept = 'local';
+    // 单独超限时用户可在当前面板修改后再发。保留被拒原包，不让批量补发夹带已撤下的对话。
+    if (r.reason === 'conversation_too_large') rec.needsEdit = r.reason;
+    else if (r.state === 'failed' && mode === 'auto' && r.code === 4) rec.kept = 'rejected';
+    try { writeJson(path.join(folder, RECORD), rec, f); } catch (e) { /* 记不下不改结果 */ }
+  };
+  if (mode !== 'command' && mode !== 'auto') { const r = {state: 'local', why: mode === 'bad' ? settings.why : ''}; note(r); return Promise.resolve(shape(r)); }
+  if (mode === 'auto' && settings.blocked) {
+    const r = {state: 'blocked', why: '测试模式下收件地址不是本机，没有起上传脚本。'};
+    note(r); return Promise.resolve(shape(r));
+  }
+  const args = settings.command.map(x => x === '{folder}' ? folder : x);
+  return new Promise(resolve => {
+    const bufs = [], outs = []; let size = 0, outSize = 0, done = false, child, timer;   // timer 先声明：起不来时 finish 要清它
+    const decode = b => { const u = b.toString('utf8'); if (!u.includes('�')) return u; try { return new TextDecoder('gbk').decode(b); } catch (e) { return u; } };
+    const finish = r => {
+      if (done) return; done = true; clearTimeout(timer);
+      note(r);
+      const plain = mode === 'command' && r.state === 'failed' && r.code !== undefined && r.code !== null && settings.meaning ? settings.meaning[String(r.code)] : '';
+      resolve(shape(Object.assign({}, r, plain ? {meaning: plain} : {})));
+    };
+    // 退出了：0 是发到了；脚本说测试模式拦下的当 blocked；退出码 4 而且说太大的留本机不再发；别的都是没发出去
+    const closed = code => {
+      const why = said(decode(Buffer.concat(bufs))), r = reply(decode(Buffer.concat(outs)));
+      if (code === 0) return finish({state: 'sent', code, id: r.id, shotDropped: r.shotDropped, why});
+      if (r.reason === 'checking') return finish({state: 'blocked', code, why});
+      if (mode === 'auto' && code === 4 && r.reason === 'conversation_too_large') return finish({state: 'failed', code, why, reason: r.reason});
+      if (code === 4 && r.reason === 'too_big') return finish({state: 'kept', code, why});
+      finish({state: 'failed', code, shotDropped: r.shotDropped, why: why || (what + '说没成（退出码 ' + code + '）。')});
+    };
+    try {
+      // 命令是 Python 写的也让它按 UTF-8 打字（中文的原因才读得对）；读的时候 UTF-8 读不通再按 GBK 读
+      child = spawn(args[0], args.slice(1), {cwd: os.homedir(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, {PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1'})});
+    } catch (e) { return finish({state: 'failed', why: '起不了' + what + '：' + e.message}); }
+    timer = setTimeout(() => {
+      kill(child);
+      finish({state: 'unknown', why: '等了 ' + settings.timeout + ' 秒，' + what + '还没说发没发出去，软件把它结束了。'});
+    }, settings.timeout * 1000);
+    const keep = d => { if (size < 64000) { bufs.push(d); size += d.length; } };
+    child.stdout && child.stdout.on('data', d => { keep(d); if (outSize < 64000) { outs.push(d); outSize += d.length; } });
+    child.stderr && child.stderr.on('data', keep);
+    child.on('error', e => finish({state: 'failed', why: '起不了' + what + '：' + e.message}));
+    child.on('close', closed);
+  });
+}
+
+// 还没发到的：有 本机记录.json、没有 sent、也没有 kept（太大不发了、只存本机时存下的、服务器说不收的）的文件夹，新的在前
+function pending(userData, f = fs) {
+  let names; try { names = f.readdirSync(root(userData)); } catch (e) { return []; }
+  return names.sort().reverse().map(n => path.join(root(userData), n))
+    .filter(d => {
+      const r = readJson(path.join(d, RECORD), f);
+      if (r && r.needsEdit) return false;
+      return r && !r.sent && !r.kept;
+    });
+}
+
+// 补发：auto 和 command 都能补发；local、bad 不试（tried 0）；测试模式不许发时一条都不起，算 blocked。
+// 回 {mode, tried, sent, failed, unknown, blocked, kept, why, pending, codes}，codes 是没发成的各退出码各几条（起不来的记在 "null"）。
+// 随包脚本连不上、今天发太多、等满时限、被拦下时后面的不再试（一样会失败，每条还要等）。同一个用户目录同时只补发一轮，再按一次等这一轮的结果
+const resending = new Map();
+function resend(userData, settings, opts = {}) {
+  if (resending.has(userData)) return resending.get(userData);
+  const run = (async () => {
+    const s = settings || {}, f = opts.f || fs, list = pending(userData, f);
+    const out = {mode: s.mode, tried: 0, sent: 0, failed: 0, unknown: 0, blocked: 0, kept: 0, why: '', codes: {}};
+    if (s.mode === 'auto' && s.blocked) out.blocked = list.length;
+    else if (s.mode === 'auto' || s.mode === 'command') for (const d of list) {
+      const r = await deliver(d, s, opts); out.tried++;
+      if (r.state === 'failed') { const k = r.code === null ? 'null' : String(r.code); out.codes[k] = (out.codes[k] || 0) + 1; out.failed++; }
+      else if (r.state in out) out[r.state]++;
+      if (r.state !== 'sent' && !out.why) out.why = r.why;
+      if (s.mode === 'auto' && (r.state === 'unknown' || r.state === 'blocked' || (r.state === 'failed' && (r.code === 2 || r.code === 3)))) break;
+    }
+    out.pending = pending(userData, f).length;
+    return out;
+  })().finally(() => resending.delete(userData));
+  resending.set(userData, run);
+  return run;
+}
+
+module.exports = {TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, pending, said, reply, notIncluded, pack, preview, makeRedact,
+  RECORD, WORDS, SHOT, MAX_WORDS, AUTO_TIMEOUT};

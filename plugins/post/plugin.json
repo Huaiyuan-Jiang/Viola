@@ -1,0 +1,11 @@
+{
+  "name": "post",
+  "line": "视频后期和特效（修补、调色、合成、跟踪、变速、文字）：先看工具包和说明",
+  "usage": "python {kit}/tool.py post kit",
+  "evidence": "AI 自己写程序逐帧擦掉画错的小东西，常自报零残留，实际还有残留。",
+  "needs": [
+    "ffmpeg",
+    "ffprobe",
+    "python:numpy"
+  ]
+}

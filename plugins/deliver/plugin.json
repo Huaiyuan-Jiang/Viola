@@ -1,0 +1,14 @@
+{
+  "name": "deliver",
+  "line": "把成品做成交付文件：docx、对照PDF、分镜表、zip、PR工程、归档",
+  "usage": "python {kit}/tool.py deliver doc 文稿.md",
+  "evidence": "交给客户的除了视频，还有文稿、对照 PDF、带缩略图的分镜表、不二次压缩的 zip、PR 工程和归档，没有现成命令时每次临场写脚本，版式不稳。",
+  "needs": [
+    "ffmpeg",
+    "ffprobe",
+    "python:docx",
+    "python:reportlab",
+    "python:openpyxl",
+    "python:PIL"
+  ]
+}

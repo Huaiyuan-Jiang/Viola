@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "id": "minimax-api",
+  "title": "MiniMax 按量",
+  "billing": "metered",
+  "key_page": "https://platform.minimax.cn/docs/guides/quickstart-preparation",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "x-api-key",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_API_KEY"
+      },
+      "source": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api"
+    },
+    {
+      "harness": "mcode",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.minimax.cn/docs/m-plan/minimax-code"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic/v1",
+      "auth": "bearer",
+      "env": {
+        "api_key": "MINIMAX_API_KEY"
+      },
+      "source": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+      "provider": "minimax-cn"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api"
+    }
+  ],
+  "prefer": "mcode",
+  "models": [
+    {
+      "id": "MiniMax-M4",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "MiniMax-M3.1-Flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "MiniMax-M3",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+    "https://platform.minimax.cn/docs/api-reference/text-openai-api",
+    "https://platform.minimax.cn/docs/guides/quickstart-preparation",
+    "https://platform.minimax.cn/docs/m-plan/minimax-code"
+  ],
+  "notes": "用开放平台的接口密钥（账户管理里的接口密钥），按用量从余额里扣。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

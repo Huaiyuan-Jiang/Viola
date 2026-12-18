@@ -1,0 +1,10 @@
+{
+  "title": "MiniMax",
+  "endpoint": "https://api.minimaxi.com/v1/speech_to_text",
+  "model": "asr-1.0",
+  "chunk_seconds": 480,
+  "timeout_seconds": 300,
+  "workers": 3,
+  "retries": 2,
+  "retry_wait_seconds": 3
+}

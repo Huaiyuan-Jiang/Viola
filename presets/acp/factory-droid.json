@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "factory-droid",
+  "title": "Factory Droid",
+  "program": "droid",
+  "args": [
+    "exec",
+    "--output-format",
+    "acp-daemon"
+  ],
+  "env": {
+    "DROID_DISABLE_AUTO_UPDATE": "true",
+    "FACTORY_DROID_AUTO_UPDATE_ENABLED": "false"
+  },
+  "homepage": "https://factory.ai",
+  "install": "npm install -g droid",
+  "note": "Factory 的命令行 AI 程序。先在它自己的命令行里登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

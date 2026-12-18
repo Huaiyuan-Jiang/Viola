@@ -1,0 +1,33 @@
+{
+ "version": 1,
+ "id": "film",
+ "number": 3,
+ "name": "影视与素材解说",
+ "en": "Film and footage commentary",
+ "line": "给口播配上影视、综艺、截图或录屏画面，出横屏解说成片",
+ "input": "精剪好的口播（可由一键剪口播或一键剪音频产出）；素材片源或素材包；可选文案（常带画面提示）；可选参考成片",
+ "output": "成片、字幕、剪辑说明（含素材出处和过审风险清单）、剪映草稿、预览",
+ "deliver": [{"key": "film", "label": "成片", "kind": "film", "how": "放进 导出/，文件名带版本号"}, {"key": "srt", "label": "字幕文件（.srt）", "kind": "srt", "how": "放进 导出/字幕/ 或 交付/", "unless": {"subtitles": "不要字幕"}}, {"key": "notes", "label": "剪辑说明（含素材出处和过审风险清单）", "kind": "notes", "how": "写一页剪辑说明（含素材出处和过审风险清单）放进 导出/ 或 交付/，文件名里带「说明」"}, {"key": "small", "label": "480p 低清预览（单个不超过 30 MB）", "kind": "small", "how": "cut export 集名 --name 成片名_v1_480p --height 480，响度和成片一样"}, {"key": "draft", "label": "剪映草稿", "kind": "draft", "how": "draftout 集名（默认放在 导出/剪映草稿/集名/），备好就行，不用发"}],
+ "not": "不替用户写文案；口播还没剪好的，先走一键剪口播或一键剪音频",
+ "skills": ["voiceover-to-film", "film-explainer", "broll-match"],
+ "pause_check": false,
+ "state": "只交规矩",
+ "params": [
+  {"key": "frame", "label": "画幅", "value": "16:9 横屏，1920×1080", "kind": "默认"},
+  {"key": "voice_main", "label": "口播主线", "value": "以口播为主线配画面，口播长度决定片长", "kind": "底线"},
+  {"key": "change_unit", "label": "换画面的单位", "value": "按意思换", "choices": ["按意思换", "逐句换"], "kind": "开关", "note": "同一个意思、例子、论点算一段，放一段连续的画面"},
+  {"key": "shot_len", "label": "镜头长度", "value": "平均 3 到 5 秒，每分钟约 10 到 20 刀；参考成片有实测就照实测", "kind": "默认"},
+  {"key": "relevance", "label": "画面与内容的关系", "value": "讲到什么就放什么的画面；找不到宁可换片源，不放无关画面凑数", "kind": "底线"},
+  {"key": "voice_under", "label": "旁白下的原声", "value": "关掉", "choices": ["关掉", "压低 16 dB"], "kind": "开关"},
+  {"key": "clip_edges", "label": "插入片段的入点出点", "value": "离原片自己的镜头切换至少 0.5 秒，或正好对齐在切换点上", "kind": "底线"},
+  {"key": "aspect", "label": "素材比例", "value": "原比例居中，不裁不撑，黑边留着", "choices": ["原比例居中，不裁不撑，黑边留着", "撑满画面"], "kind": "开关"},
+  {"key": "burned_subs", "label": "有烧录字幕的素材", "value": "不裁不放大，我们的字幕放在它上面", "choices": ["不裁不放大，我们的字幕放在它上面", "模糊盖住"], "kind": "开关"},
+  {"key": "reaction", "label": "调侃和反问处", "value": "插一张表情包或一小段搞笑视频当反应", "choices": ["插一张表情包或一小段搞笑视频当反应", "不用"], "kind": "开关"},
+  {"key": "transition", "label": "转场", "value": "硬切为主", "kind": "默认"},
+  {"key": "stills", "label": "静态图", "value": "只在要看清内容时缓慢放大到口播讲的位置", "choices": ["只在要看清内容时缓慢放大到口播讲的位置", "一直缓动", "完全不动"], "kind": "开关"},
+  {"key": "source_note", "label": "出处标注", "value": "画面上不加，写进剪辑说明", "choices": ["画面上不加，写进剪辑说明", "画面左下角标出处"], "kind": "开关"},
+  {"key": "music", "label": "配乐", "value": "全片铺满，口播下低约 16 dB，按段落情绪换曲", "choices": ["全片铺满，口播下低约 16 dB，按段落情绪换曲", "不要配乐"], "kind": "开关"},
+  {"key": "loudness_lufs", "label": "整片响度", "value": -14.8, "unit": "LUFS", "range": [-30, -5], "kind": "默认"},
+  {"key": "subtitle_style", "label": "字幕样式", "value": "白色粗黑体，黑色描边，无底框，单行，水平居中靠下", "kind": "默认"}
+ ]
+}

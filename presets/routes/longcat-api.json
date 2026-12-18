@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "id": "longcat-api",
+  "title": "美团 LongCat",
+  "billing": "metered",
+  "key_page": "https://longcat.chat/platform/docs/",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.longcat.chat/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://longcat.chat/platform/docs/ClaudeCode.html"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.longcat.chat/openai/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://longcat.chat/platform/docs/cc-switch"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.longcat.chat/openai/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://longcat.chat/platform/docs/cc-switch"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "LongCat-2.5",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://longcat.chat/platform/docs/ClaudeCode.html",
+    "https://longcat.chat/platform/docs/cc-switch",
+    "https://longcat.chat/platform/docs/",
+    "https://longcat.chat/platform/docs/zh/FAQ.html"
+  ],
+  "notes": "同一地址也可能扣资源包，按量授权后才可启用。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

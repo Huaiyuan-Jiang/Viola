@@ -1,0 +1,13 @@
+{
+  "name": "cover",
+  "line": "做横竖封面用 cover base 裁底图，用 cover check 核避脸",
+  "usage": "python {kit}/tool.py cover make 底图 \"标题\" --sizes 1300x731,1080x1440",
+  "evidence": "项目常要同时交横竖两张封面、加粗描边大字和套客户透明模板，没有现成命令时每次临场写脚本，字容易遮挡主体、超出画面或体积超标。",
+  "needs": [
+    "ffmpeg",
+    "ffprobe",
+    "python:PIL",
+    "python:numpy",
+    "python:cv2"
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "id": "aliyun-coding",
+  "title": "阿里云百炼 Coding Plan",
+  "billing": "plan",
+  "key_page": "https://help.aliyun.com/zh/model-studio/coding-plan",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://help.aliyun.com/zh/model-studio/claude-code"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://help.aliyun.com/zh/model-studio/coding-plan-faq"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://help.aliyun.com/zh/model-studio/coding-plan-faq"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "qwen3.7-plus",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "qwen3.6-plus",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "qwen3-coder-plus",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "qwen3-coder-next",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "kimi-k2.5",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "MiniMax-M2.5",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "glm-5",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "glm-4.7",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://help.aliyun.com/zh/model-studio/claude-code",
+    "https://help.aliyun.com/zh/model-studio/coding-plan-faq",
+    "https://help.aliyun.com/zh/model-studio/coding-plan"
+  ],
+  "notes": "使用 Coding Plan 专用 Key。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

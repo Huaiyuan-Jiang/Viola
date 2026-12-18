@@ -1,0 +1,35 @@
+[hidden] { display: none !important; }
+.pb { height: 100%; display: flex; flex-direction: column; padding: 10px 2px 4px; }
+.hd { display: flex; align-items: baseline; gap: 10px; padding: 0 4px 8px; }
+.hd b { font-size: 13px; font-weight: 600; color: var(--text); }
+.hd span { font-size: 12px; color: var(--ink3); }
+.row { flex: 1; min-height: 0; display: flex; gap: 10px; overflow-x: auto; overflow-y: hidden; padding: 0 4px 6px; scrollbar-width: thin; }
+.card { flex: 1 0 200px; max-width: 280px; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 11px 12px; border: 0; border-radius: 14px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.card:hover { background: var(--surface2); }
+.card.open { box-shadow: inset 0 0 0 1.5px var(--violet); }
+.top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink3); }
+.doing .dot { background: var(--spark, var(--lime)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--spark, var(--lime)) 30%, transparent); animation: beat 1.6s ease-in-out infinite; }
+.wait .dot, .failed .dot { background: var(--pink); }
+.done .dot { background: var(--violet); }
+.nm { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.st { flex: none; font-size: 11.5px; color: var(--ink2); }
+.wait .st, .failed .st { color: var(--pink); }
+.ln { font-size: 12px; color: var(--ink2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ln i { font-style: normal; color: var(--ink3); margin-right: 4px; }
+.ask { align-self: flex-start; margin-top: auto; font-size: 11px; padding: 1px 8px; border-radius: 9px; background: color-mix(in srgb, var(--pink) 16%, transparent); color: var(--pink); }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 14px; background: var(--surface); margin: 0 4px 6px; }
+.empty b { font-size: 13px; font-weight: 600; }
+.empty span { font-size: 12px; color: var(--ink3); }
+.compact .pb { padding-top: 6px; }
+.compact .hd { display: none; }
+.compact .card { gap: 3px; padding: 8px 10px; }
+/* 紧凑（框矮于 120，比如窗口矮于 680 时）：每张卡只留第一句成员的话，「等你回答」的数照样摆。
+   原来用 .ln:nth-of-type(n+2)，卡里第一个 div 是 .top，第一句成员的话也被当成第二个藏掉了 */
+.compact .ln ~ .ln { display: none; }
+/* 只占一格时（窄）：一个项目一行，竖着排 */
+.narrow .row { flex-direction: column; gap: 4px; overflow-x: hidden; overflow-y: auto; }
+.narrow .card { flex: none; max-width: none; padding: 7px 10px; border-radius: 10px; }
+.narrow .ln, .narrow .ask { display: none; }
+@keyframes beat { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--spark, var(--lime)) 10%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .doing .dot { animation: none; } }

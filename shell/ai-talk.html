@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' creator-pack: creator-thumb:; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<title>AI 之间的对话</title><script src="theme-boot.js"></script><link rel="stylesheet" href="ui/base.css"><link rel="stylesheet" href="ui/palettes.css"><link rel="stylesheet" href="ui/project.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="ai-talk.css">
+<link rel="stylesheet" href="ui/skin.css">
+<script src="talk.js"></script><script src="md.js"></script><script src="ai-talk.js"></script><link rel="stylesheet" href="ui/feature-help.css"></head>
+<body><div class="at-app">
+<header class="titlebar"><div class="tb-left"><svg class="appmark" viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="3.5" fill="var(--accent)"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z" fill="var(--on-accent)"/></svg><span class="appname" id="win-title">AI 之间的对话</span></div><div class="tb-grow"></div><div class="caps"><button class="cap" data-window="minimize" aria-label="最小化">−</button><button class="cap" data-window="maximize" aria-label="最大化">□</button><button class="cap close" data-window="close" aria-label="关闭">×</button></div></header>
+<main class="at-main">
+<div class="at-hd"><div class="at-hd-row"><span class="at-count" id="at-count"></span></div><p class="at-sub hidden" id="at-sub"></p></div>
+<div class="at-list" id="at-list" role="log" aria-label="AI 之间的对话" tabindex="0"><div class="at-inner"><button class="older hidden" id="at-older">显示更早的</button><div id="at-rows"></div><div id="at-empty" class="chat-empty hidden"></div></div></div>
+<button class="at-jump hidden" id="at-jump"></button>
+<div id="error" class="infobar hidden" role="alert"><span id="error-text"></span></div>
+</main></div>
+<script src="xiaoren.js"></script><script src="figures.js"></script><script src="ui/feature-help-copy.js"></script><script src="ui/feature-help.js"></script></body></html>

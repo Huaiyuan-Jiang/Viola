@@ -1,0 +1,8 @@
+{
+  "name": "publish",
+  "line": "把成片发到抖音或 B 站：先准备发布单，真发要确认参数加用户预先同意",
+  "usage": "python {kit}/tool.py publish 准备 --platform douyin --account 账号名 --video 成片 --title 标题 --cover-h 横封面 --cover-v 竖封面 --ai no",
+  "evidence": "成片的最后一步，以前要自己开浏览器或写一次性脚本，把视频传到抖音、填标题话题、选合集、横竖封面各传一张、勾 AI 声明、设定时；封面传反、合集漏选、账号发错、重复发布都容易出，而公开发布按软件规矩要先问用户。",
+  "needs": ["ffprobe", "python:playwright"],
+  "later": "later.py"
+}

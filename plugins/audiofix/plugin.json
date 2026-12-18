@@ -1,0 +1,8 @@
+{
+  "name": "audiofix",
+  "line": "录音处理：降噪、响度、分人声，人声美化、变声、声音效果、录旁白",
+  "usage": "python {kit}/tool.py audiofix check 素材/口播.wav，出片前逐段对照原声",
+  "evidence": "口播录音常常只有一边声道有声、底噪大、忽大忽小，成员每次临场拼 ffmpeg；做无配乐版时要把成片里的配乐去掉只留人声，软件里没有现成做法。",
+  "needs": ["ffmpeg", "python:numpy", "python:onnxruntime"],
+  "later": "later.py"
+}

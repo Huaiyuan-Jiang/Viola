@@ -1,0 +1,33 @@
+/* 「AI 之间的对话」窗口。颜色、圆角、字号只用 ui/base.css 和 style.css 里已有的变量，不另写颜色。 */
+.at-app{position:fixed;inset:0;display:grid;grid-template-rows:40px minmax(0,1fr)}
+.at-app .titlebar{grid-column:1}
+.at-main{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--layer);border-top:1px solid var(--layer-stroke);border-top-left-radius:var(--r-ovl)}
+.at-hd{padding:14px 32px 12px;border-bottom:1px solid var(--divider)}
+.at-hd-row{display:flex;align-items:baseline;gap:12px;min-width:0}
+.at-hd h1{margin:0;font-family:var(--font-display);font-size:20px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.at-count{flex:none;font-size:12px;line-height:16px;color:var(--t3);font-variant-numeric:tabular-nums}
+.at-sub{margin:4px 0 0;font-size:13px;line-height:20px;color:var(--t2)}
+/* 滚动位置由页面自己管（往上接旧的、停在底部跟到底），关掉浏览器的自动锚定，免得两边一起挪 */
+.at-list{position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overflow-anchor:none}
+.at-inner{max-width:820px;margin:0 auto;padding:12px 32px 16px}
+
+/* 一条话：头像、谁对谁、哪一类、什么时候，下面是气泡 */
+.at-row .mh{flex-wrap:wrap;row-gap:2px;align-items:center}
+.at-row .mh .to{font-weight:400;color:var(--t2)}
+.at-row .mh .to b{font-weight:600;color:var(--t1)}
+.at-row .bubble{border-radius:4px 14px 14px 14px}
+.at-row.k-answer .bubble{background:var(--card-2)}
+/* 帮手贴的整段听写稿这类代码块：在气泡里换行，不往右伸出去（右边被切掉，又看不出能横着滚）。表格照旧在自己的格子里横着滚 */
+.at-row .bubble{min-width:0}
+.at-row .mt .md-pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}
+.at-kind{height:18px;padding:0 7px;font-size:11px}
+.at-status{border:0;font:inherit;font-size:12px;cursor:default}
+button.at-status{cursor:pointer}button.at-status:hover{filter:brightness(.96)}
+.at-quote{display:block;max-width:100%;margin:0 0 6px;padding:2px 0 2px 8px;border:0;border-left:2px solid var(--divider);background:transparent;font:inherit;font-size:12px;line-height:18px;color:var(--t3);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button.at-quote{cursor:pointer}button.at-quote:hover{color:var(--t1);border-left-color:var(--accent-line)}
+.at-row.at-flash .bubble{box-shadow:0 0 0 2px var(--accent-line);transition:box-shadow .2s}
+
+/* 往上翻着的时候来了新话：底下出一个按钮，不自己跳 */
+.at-jump{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:20;height:32px;padding:0 14px;border:0;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font:inherit;font-size:13px;box-shadow:var(--sh-flyout)}
+.at-jump:hover{background:var(--accent-hover)}
+.at-main #error{bottom:16px}

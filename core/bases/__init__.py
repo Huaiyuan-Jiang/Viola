@@ -1,0 +1,140 @@
+"""The harnesses this app can sit on. Adding one means one file with a Base subclass and one line here; a program that speaks ACP needs
+only a sheet (core/bases/acp.py, docs/接入新的AI.md).
+
+Each harness's code is loaded the first time it is named, so a look that needs one of them (the quota of one seat) loads only that one."""
+import importlib
+import json
+import os
+import time
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+
+from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir, user_file
+
+CLASSES = dict(kimi='Kimi', dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
+
+
+class Registry(Mapping):
+    """{name: Base subclass}, each imported when first asked for."""
+    def __init__(self):
+        self.loaded, self.factories, self.sources = {}, {}, []
+
+    def register(self, name, factory):
+        if name in CLASSES:
+            raise ValueError(name)
+        self.factories[name] = factory
+
+    def provide(self, source):
+        """source() gives {name: class} each time it is asked: harnesses that come and go without code (ACP sheets, core/bases/acp.py)."""
+        self.sources.append(source)
+
+    def more(self):
+        return {k: v for source in self.sources for k, v in source().items() if k not in CLASSES and k not in self.factories}
+
+    def __getitem__(self, name):
+        if name in self.factories:
+            return self.factories[name]
+        if name not in CLASSES and name in (more := self.more()):
+            return more[name]
+        cls = CLASSES[name]
+        if name not in self.loaded:
+            self.loaded[name] = getattr(importlib.import_module(f'.{name}', __name__), cls)
+        return self.loaded[name]
+
+    def __iter__(self):
+        return iter((*CLASSES, *self.factories, *self.more()))
+
+    def __len__(self):
+        return len(CLASSES) + len(self.factories) + len(self.more())
+
+
+ALL = Registry()
+FITS = (('claude', 'sonnet', True), ('codex', None, True), ('antigravity', None, True), ('gemini', 'auto', None))   # subscriptions that see pictures, and what usable() says when logged in: the first this user is logged in to takes the team that comes with the software; Gemini CLI last, it is only found by a login record and Google no longer lets personal accounts use it
+profile_for = lambda model: ""
+capabilities = lambda base, model: {}
+own_routes = lambda: []   # [(harness, model, name)] of the user's own subscriptions ready to run here, set at start (tools/runtime_boot.py)
+domestic = lambda base, model: None   # True: a model made in China (the user's domestic models), False: one from abroad, None: not known; set at start (tools/runtime_boot.py)
+
+
+def hears(base, model):
+    caps = capabilities(base, model) or {}   # a route that does not resolve now says nothing 
+    return base in ALL and (ALL[base].hears or bool(caps.get("audio") and caps.get("video")))
+
+
+def __getattr__(attr):   # bases.Claude and the like, as before, loaded when named
+    found = next((name for name, cls in CLASSES.items() if cls == attr), None)
+    if found is None:
+        raise AttributeError(attr)
+    return ALL[found]
+
+
+def get(name):
+    return ALL[name]()
+
+
+def limits_snapshot(name):
+    """Generic quota/limits snapshot for harness `name` ({resetsAt, resetsText, ...} or {}), never contacting a model."""
+    if name in ALL:
+        inst = get(name)
+        info = inst.quota_info()
+        if info:
+            return normalize_limits(info)
+        last = getattr(inst, 'last_limits', None)
+        if callable(last):
+            try:
+                return normalize_limits(last())
+            except Exception:
+                return {}
+    return _file_limits(name)
+
+
+LOOKED, QUIET = '看已装的AI.json', '你在引导里选了不查看电脑上已装的 AI，所以这家还没查。想用它，回到引导的「选哪几家」这一步，点「看看我电脑上装了哪些」。'   # shell/onboard_host.py writes it
+SEEN, SEEN_S = 'bases_seen.json', 600   # the list last asked for, in the user's folder: the window's first look takes it at once
+
+
+def mine(base):   # the program this harness runs is one the software put in (programs_dir): asked even when the user said not to look at theirs
+    try:
+        return any(str(p).startswith(str(programs_dir())) for p in (lambda e: e if isinstance(e, list) else [e])(base.exe()))
+    except Exception:   # noqa: BLE001  no exe() (an ACP sheet's) or none to be found: not the software's
+        return False
+
+
+def catalog(fresh=True):
+    """What `bases --json` answers: each real harness, can it be used here, the models to pick from. A file named by CREATOR_BASES_FILE
+    stands in for all of it (tests, screenshots of the window): nothing is started and no harness's settings are read then.
+    Every harness is asked at once, not one after another (the window's 加成员 list was slow, slower still from
+    cold, while each program was started in turn). fresh=False takes the list asked for within SEEN_S seconds if there is one: the window
+    shows that and asks again fresh behind it."""
+    if os.environ.get('CREATOR_BASES_FILE'):
+        with open(os.environ['CREATOR_BASES_FILE'], encoding='utf-8') as given:
+            return json.load(given)
+    names, seen = [n for n in ALL if n != 'fake'], user_dir() / SEEN
+    quiet = (user_file(LOOKED, {}) or {}).get('look') is False   # the user said not to look at their own programs: only the software's own are asked
+    if not fresh:
+        try:
+            kept = json.loads(seen.read_text(encoding='utf-8'))
+            if isinstance(kept, list) and [b.get('name') if isinstance(b, dict) else None for b in kept] == names and \
+                    all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept):
+                return kept
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def one(name):
+        base = get(name)
+        (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        for model in models or []:
+            if caps := capabilities(name, model["id"]):
+                model["caps"] = caps
+        return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
+                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()))
+    with ThreadPoolExecutor(max(len(names), 1)) as pool:
+        out = list(pool.map(one, names))
+    if quiet:
+        return out   # not kept: once the user lets it look, the next first look asks them all
+    try:
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        (tmp := seen.with_name(f'{SEEN}.{os.getpid()}.tmp')).write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, seen)
+    except OSError:
+        pass   # only the next first look is slower
+    return out

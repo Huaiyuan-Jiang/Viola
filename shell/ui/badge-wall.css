@@ -1,0 +1,684 @@
+/* 工牌墙（ui/badge-wall.js）：一排挂绳工牌 + @ 联想里的一行 + 编辑 / 新建工牌弹窗。
+   颜色只用 palettes.css / base.css 的变量；这里补的 --bw-* 是工牌自己的几样（挂绳、卡扣、底托），深浅各一份。
+   每张工牌行内给两个色：--bw-ring（头像包 palette 的 ring，挂绳和底条线）、--bw-tile（palette 的 tile，浅色底托）。
+   深色里底托和底条不用 tile 的粉彩原色，改成 ring 混进卡片色，通透不刺眼。 */
+
+.bw-wall, .bw-mask, .bw-mention {
+  --bw-gap-x: 18px;
+  --bw-gap-y: 22px;
+  --bw-strap-h: 34px;
+  --bw-radius: 16px;
+  --bw-photo: 96px;
+  --bw-photo-r: 22px;
+  --bw-card-bg: var(--card-solid, #fff);
+  --bw-card-stroke: rgba(var(--ink), .08);
+  --bw-shadow: 0 1px 1px rgba(var(--ink), .03), 0 2px 6px -1px rgba(var(--ink), .06), 0 12px 24px -14px rgba(var(--ink), .16);
+  --bw-shadow-hover: 0 1px 2px rgba(var(--ink), .05), 0 6px 14px -4px rgba(var(--ink), .10), 0 20px 34px -18px rgba(var(--ink), .24);
+  --bw-metal: linear-gradient(180deg, #fbfcfe 0%, #dfe2e9 42%, #b9bec9 58%, #e7e9ee 100%);
+  --bw-metal-edge: rgba(40, 46, 60, .28);
+  --bw-slot-bg: rgba(var(--ink), .07);
+  --bw-tile-mix: 0%;          /* 浅色：底托直接用 tile */
+  --bw-bar-mix: 36%;          /* 浅色：底条是 tile 再淡一点 */
+  --bw-muted: var(--t3);
+  --bw-faint: var(--t4);
+}
+.bw-wall {
+  container-type: inline-size;
+  container-name: badgewall;
+  font-family: var(--font);
+  color: var(--t1);
+  padding: 4px 2px 8px;
+}
+[data-theme="dark"] .bw-wall, .bw-wall[data-theme="dark"],
+[data-theme="dark"] .bw-dialog, .bw-mask[data-theme="dark"] .bw-dialog,
+[data-theme="dark"] .bw-mention {
+  --bw-card-bg: var(--g3);
+  --bw-card-stroke: rgba(var(--ink), .07);
+  --bw-shadow: 0 1px 0 rgba(255, 255, 255, .02) inset, 0 2px 8px rgba(0, 0, 0, .28);
+  --bw-shadow-hover: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 10px 26px rgba(0, 0, 0, .42);
+  --bw-metal: linear-gradient(180deg, #a9afbb 0%, #737985 45%, #4d525d 60%, #868c98 100%);
+  --bw-metal-edge: rgba(0, 0, 0, .55);
+  --bw-slot-bg: rgba(0, 0, 0, .32);
+}
+
+/* ---------------- 网格：5 / 4 / 3 / 2 列随面板宽度走 ---------------- */
+.bw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--bw-gap-y) + var(--bw-strap-h)) var(--bw-gap-x);
+  padding-top: var(--bw-strap-h);
+  list-style: none;
+  margin: 0;
+}
+@container badgewall (min-width: 600px)  { .bw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container badgewall (min-width: 820px)  { .bw-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container badgewall (min-width: 1060px) { .bw-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@container badgewall (max-width: 380px)  { .bw-wall { --bw-gap-x: 12px; --bw-photo: 80px; --bw-photo-r: 19px; } }
+/* 没有容器查询的环境（老内核）照窗口宽度退一档 */
+@supports not (container-type: inline-size) {
+  @media (min-width: 760px)  { .bw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (min-width: 1040px) { .bw-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (min-width: 1320px) { .bw-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+}
+.bw-wall.is-few .bw-grid { grid-template-columns: repeat(auto-fill, minmax(188px, 224px)); }
+
+/* ---------------- 一张工牌 ---------------- */
+.bw-card {
+  --bw-ring: #6b7590;
+  --bw-tile: #e4e7ec;
+  --bw-tile-cur: color-mix(in oklab, var(--bw-tile) calc(100% - var(--bw-tile-mix)), var(--bw-ring));
+  --bw-bar-cur: color-mix(in oklab, var(--bw-tile) calc(100% - var(--bw-bar-mix)), var(--bw-card-bg));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bw-card-bg);
+  border: 1px solid var(--bw-card-stroke);
+  border-radius: var(--bw-radius);
+  box-shadow: var(--bw-shadow);
+  cursor: pointer;
+  outline: none;
+  transform-origin: 50% calc(-1 * var(--bw-strap-h));
+  transition: transform .18s cubic-bezier(.2, .7, .3, 1), box-shadow .18s ease, border-color .18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-theme="dark"] .bw-card, .bw-wall[data-theme="dark"] .bw-card {
+  --bw-tile-cur: color-mix(in oklab, var(--bw-ring) 24%, var(--bw-card-bg));
+  --bw-bar-cur: color-mix(in oklab, var(--bw-ring) 13%, var(--bw-card-bg));
+}
+.bw-card:hover { transform: translateY(-2px); box-shadow: var(--bw-shadow-hover); }
+.bw-card:active { transform: translateY(0); transition-duration: .06s; }
+.bw-card:focus-visible { box-shadow: var(--bw-shadow-hover), 0 0 0 2px var(--bw-card-bg), 0 0 0 4px var(--accent); }
+.bw-card.is-active { border-color: color-mix(in oklab, var(--bw-ring) 55%, transparent); box-shadow: var(--bw-shadow), 0 0 0 3px color-mix(in oklab, var(--bw-ring) 20%, transparent); }
+
+/* 挂绳：织带从上方渐隐垂下来，末端扣进金属卡扣 */
+.bw-strap {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 7px);
+  width: 30px;
+  height: calc(var(--bw-strap-h) + 7px);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 1;
+}
+.bw-ribbon {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 7px;
+  width: 12px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, .20) 0 1px, rgba(255, 255, 255, 0) 1px 3px),
+    linear-gradient(90deg, rgba(0, 0, 0, .16), rgba(0, 0, 0, 0) 22%, rgba(255, 255, 255, .14) 50%, rgba(0, 0, 0, 0) 78%, rgba(0, 0, 0, .16)),
+    var(--bw-ring);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 55%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 55%);
+}
+[data-theme="dark"] .bw-ribbon, .bw-wall[data-theme="dark"] .bw-ribbon { filter: saturate(.85) brightness(.92); }
+.bw-clip {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 26px;
+  height: 11px;
+  transform: translateX(-50%);
+  border-radius: 3px 3px 4px 4px;
+  background: var(--bw-metal);
+  box-shadow: 0 0 0 .5px var(--bw-metal-edge), 0 1px 2px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .7);
+}
+.bw-clip::before {   /* 织带穿过卡扣的横梁 */
+  content: "";
+  position: absolute;
+  left: 7px; right: 7px; top: -4px;
+  height: 5px;
+  border-radius: 2px 2px 0 0;
+  border: 1.5px solid #c3c7d0;
+  border-bottom: 0;
+}
+[data-theme="dark"] .bw-clip::before, .bw-wall[data-theme="dark"] .bw-clip::before { border-color: #6f7581; }
+.bw-clip::after {    /* 卡扣中间的铆钉 */
+  content: "";
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 4px; height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, .9), rgba(0, 0, 0, .25) 70%);
+}
+
+.bw-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 22px 14px 14px;
+  flex: 1;
+}
+/* 卡片顶部的挂孔 */
+.bw-slot {
+  position: absolute;
+  top: 9px; left: 50%;
+  width: 20px; height: 4px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--bw-slot-bg);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, .12);
+}
+
+/* 右上角齿轮：悬停、聚焦、触屏才出现 */
+.bw-more {
+  position: absolute;
+  top: 8px; left: 8px;   /* 右上角是状态小圆点，齿轮放左上角，平时看得见又不叠在一起 */
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bw-muted);
+  cursor: pointer;
+  opacity: .6;   /* 软件和核心的话里会说「点它工牌上的齿轮」，所以平时就看得见，不等鼠标移上去才出来 */
+  transition: opacity .15s ease, background-color .15s ease, color .15s ease;
+}
+.bw-card:hover .bw-more, .bw-card:focus-within .bw-more, .bw-more:focus-visible { opacity: 1; }
+.bw-more:hover { background: var(--subtle-hover); color: var(--t1); }
+.bw-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+@media (hover: none) { .bw-more { opacity: .7; } }
+
+.bw-ic { display: inline-grid; place-items: center; line-height: 0; }
+.bw-ic svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 头像底托 */
+.bw-photo {
+  position: relative;
+  width: var(--bw-photo);
+  height: var(--bw-photo);
+  flex: none;
+  margin-bottom: 12px;
+  border-radius: var(--bw-photo-r);
+  background: var(--bw-tile-cur);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--bw-ring) 16%, transparent);
+}
+.bw-av-slot, .bw-photo .bw-av { position: absolute; inset: 0; display: block; }
+.bw-av { position: relative; display: inline-block; line-height: 0; }
+.bw-av--figure .av { width: 100% !important; height: 100% !important; }
+.bw-av .av .fig { border-radius: var(--bw-photo-r, 30%); background: var(--bw-tile-cur, var(--tile)); }
+.bw-av .av .ring { display: none; }          /* 状态改由角上的点表示，不再套一圈 */
+.bw-av-img { position: absolute; inset: 0; border-radius: inherit; background: center / cover no-repeat; }
+.bw-photo .bw-av--static { border-radius: var(--bw-photo-r); overflow: hidden; }
+.bw-av--initial {
+  display: grid; place-items: center;
+  border-radius: inherit;
+}
+.bw-initial {
+  font-family: var(--font-display);
+  font-size: calc(var(--bw-photo) * .4);
+  font-weight: 500;
+  line-height: 1;
+  color: color-mix(in oklab, var(--bw-ring) 82%, var(--t1));
+  letter-spacing: 0;
+}
+[data-theme="dark"] .bw-initial, .bw-wall[data-theme="dark"] .bw-initial { color: color-mix(in oklab, var(--bw-ring) 70%, #fff); }
+
+/* 状态点：右上角，干活时轻轻往外扩一圈 */
+.bw-dot {
+  --bw-dot: var(--g8);
+  position: absolute;
+  top: -3px; right: -3px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--bw-dot);
+  box-shadow: 0 0 0 2.5px var(--bw-card-bg);
+  z-index: 2;
+}
+.bw-dot::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  background: var(--bw-dot);
+  opacity: 0;
+}
+.bw-dot--idle  { --bw-dot: var(--g8); }
+.bw-dot--think { --bw-dot: var(--accent); }
+.bw-dot--work, .bw-dot--quiet { --bw-dot: var(--busy); }
+.bw-dot--wait  { --bw-dot: var(--caution-solid); }
+.bw-dot--peer  { --bw-dot: var(--g9); }
+.bw-dot--done  { --bw-dot: var(--ok); }
+.bw-dot--stuck { --bw-dot: var(--crit); }
+.bw-dot--think::after { animation: bw-pulse 2.4s ease-out infinite; }
+.bw-dot--work::after  { animation: bw-pulse 1.8s ease-out infinite; }
+.bw-dot--wait::after  { animation: bw-pulse 1.4s ease-out infinite; }
+@keyframes bw-pulse { 0% { transform: scale(1); opacity: .55; } 70%, 100% { transform: scale(2.4); opacity: 0; } }
+
+/* 名字行 */
+.bw-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 22px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--t1);
+}
+.bw-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bw-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-family: var(--font-small);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: .02em;
+}
+.bw-tag--ro {
+  color: var(--bw-muted);
+  background: rgba(var(--ink), .05);
+  box-shadow: inset 0 0 0 1px rgba(var(--ink), .08);
+}
+.bw-tag--viola {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* 分工：最多两行 */
+.bw-about {
+  margin: 6px 0 0;
+  width: 100%;
+  min-height: calc(2 * 1.6em);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--bw-muted);
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.bw-about.is-empty { color: var(--g11); }
+
+/* 底条：顶上一道 2px 身份色线，轻色底，模型 · 底座 */
+.bw-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px 9px;
+  border-top: 2px solid var(--bw-ring);
+  border-radius: 0 0 calc(var(--bw-radius) - 1px) calc(var(--bw-radius) - 1px);
+  background: var(--bw-bar-cur);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+[data-theme="dark"] .bw-bar, .bw-wall[data-theme="dark"] .bw-bar { border-top-color: color-mix(in oklab, var(--bw-ring) 80%, var(--bw-card-bg)); }
+.bw-model { font-weight: 600; color: var(--t2); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.bw-sep { color: var(--bw-faint); }
+.bw-base { color: var(--bw-muted); flex: none; }
+
+/* 点一下 @ 它：工牌在挂绳上轻轻一荡，底部冒一句「已插入 @某某」 */
+/* 确认那一句盖在底条上：底条整条换成身份色，写「已插入 @某某」，过一会儿退回模型名 */
+.bw-toast {
+  position: absolute;
+  left: -1px; right: -1px; bottom: -1px;
+  height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0 10px;
+  border-radius: 0 0 var(--bw-radius) var(--bw-radius);
+  background: color-mix(in oklab, var(--bw-ring) 88%, #000);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease;
+}
+.bw-card.is-pinged .bw-toast { opacity: 1; transition-duration: .08s; }
+.bw-card.is-pinged { animation: bw-swing .7s cubic-bezier(.3, .6, .35, 1); }
+@keyframes bw-swing {
+  0% { transform: rotate(0); }
+  22% { transform: rotate(-1.6deg); }
+  48% { transform: rotate(1.1deg); }
+  72% { transform: rotate(-.45deg); }
+  100% { transform: rotate(0); }
+}
+
+/* ---------------- 加成员 ---------------- */
+.bw-add {
+  background: transparent;
+  border: 1.5px dashed rgba(var(--ink), .20);
+  box-shadow: none;
+  --bw-ring: var(--g8);
+}
+.bw-add:hover { background: rgba(var(--ink), .025); border-color: rgba(var(--ink), .32); box-shadow: none; }
+.bw-add .bw-ribbon {
+  background: repeating-linear-gradient(180deg, rgba(var(--ink), .22) 0 4px, transparent 4px 7px);
+  width: 2px;
+}
+.bw-add .bw-clip { opacity: .7; }
+.bw-add .bw-body { padding-bottom: 18px; justify-content: center; }
+.bw-photo--add {
+  display: grid; place-items: center;
+  background: transparent;
+  box-shadow: none;
+  border: 1.5px dashed rgba(var(--ink), .18);
+  color: var(--bw-muted);
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.bw-add:hover .bw-photo--add { color: var(--accent-text); border-color: var(--accent-line); background: var(--accent-soft); }
+.bw-ic--plus svg { width: 28px; height: 28px; stroke-width: 1.6; }
+.bw-add .bw-name { color: var(--t2); font-weight: 500; }
+
+/* ---------------- @ 联想里的一行 ---------------- */
+.bw-mention {
+  --bw-ring: #6b7590;
+  --bw-tile: #e4e7ec;
+  --bw-tile-cur: var(--bw-tile);
+  --bw-photo-r: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  min-width: 0;
+  font-family: var(--font);
+}
+[data-theme="dark"] .bw-mention { --bw-tile-cur: color-mix(in oklab, var(--bw-ring) 24%, var(--g3)); }
+.bw-mention:hover, .bw-mention.is-active { background: var(--subtle-hover); }
+.bw-mention.is-active { box-shadow: inset 2px 0 0 var(--bw-ring); }
+.bw-mention-av {
+  position: relative;
+  flex: none;
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bw-tile-cur);
+  --bw-photo: 28px;
+}
+.bw-mention-av .bw-av { position: absolute; inset: 0; }
+.bw-mention-av .bw-initial { font-size: 13px; }
+.bw-mention-main { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.bw-mention-name { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 13.5px; line-height: 18px; color: var(--t1); }
+.bw-mention-at { color: var(--bw-ring); font-weight: 600; }
+.bw-mention-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw-mention .bw-tag { height: 16px; font-size: 10.5px; padding: 0 5px; border-radius: 5px; }
+.bw-mention-model { font-size: 11.5px; line-height: 15px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------------- 弹窗 ---------------- */
+.bw-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(var(--ink), .18);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: bw-fade .14s ease-out;
+}
+[data-theme="dark"] .bw-mask, .bw-mask[data-theme="dark"] { background: rgba(0, 0, 0, .5); }
+@keyframes bw-fade { from { opacity: 0; } }
+.bw-dialog {
+  --bw-ring: #6b7590;
+  --bw-tile: #e4e7ec;
+  --bw-tile-cur: var(--bw-tile);
+  --bw-photo-r: 12px;
+  width: min(460px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--bw-card-bg);
+  color: var(--t1);
+  border: 1px solid var(--flyout-stroke);
+  border-radius: 14px;
+  box-shadow: var(--sh-dialog);
+  font-family: var(--font);
+  animation: bw-rise .18s cubic-bezier(.2, .7, .3, 1);
+}
+[data-theme="dark"] .bw-dialog, .bw-mask[data-theme="dark"] .bw-dialog { --bw-tile-cur: color-mix(in oklab, var(--bw-ring) 24%, var(--bw-card-bg)); }
+@keyframes bw-rise { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+.bw-dialog.is-busy { cursor: progress; }
+.bw-dlg-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 18px 14px;
+  border-top: 3px solid var(--bw-ring);
+  border-radius: 14px 14px 0 0;
+}
+.bw-dlg-av {
+  position: relative;
+  width: 44px; height: 44px;
+  flex: none;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid; place-items: center;
+  background: var(--bw-tile-cur);
+  color: var(--t3);
+  --bw-photo: 44px;
+}
+.bw-dlg-av .bw-av { position: absolute; inset: 0; }
+.bw-dialog--create .bw-dlg-av { background: rgba(var(--ink), .05); }
+.bw-dialog--create .bw-ic--plus svg { width: 20px; height: 20px; }
+.bw-dlg-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.bw-dlg-title { font-family: var(--font-display); font-size: 16px; line-height: 22px; font-weight: 600; }
+.bw-dlg-sub { font-size: 12px; color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw-x {
+  width: 30px; height: 30px; flex: none;
+  display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--t3); cursor: pointer;
+}
+.bw-x:hover { background: var(--subtle-hover); color: var(--t1); }
+
+.bw-form { display: flex; flex-direction: column; gap: 14px; padding: 2px 18px 6px; }
+.bw-field { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.bw-label { font-size: 12.5px; color: var(--t3); }
+.bw-input, .bw-select {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--t1);
+  background: var(--ctl);
+  border: 1px solid var(--ctl-stroke);
+  border-bottom-color: var(--ctl-stroke-b);
+  border-radius: var(--r-ctl, 8px);
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.bw-input:hover, .bw-select:hover { background: var(--ctl-hover); }
+.bw-input:focus, .bw-select:focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--ctl); }
+.bw-input::placeholder { color: var(--t4); }
+textarea.bw-input { resize: none; line-height: 1.55; min-height: calc(2 * 1.55em + 16px); }
+.bw-count { position: absolute; right: 2px; top: 0; font-size: 11px; color: var(--t4); font-variant-numeric: tabular-nums; }
+.bw-select:disabled { opacity: .6; cursor: not-allowed; }
+
+.bw-pick { display: flex; flex-direction: column; gap: 8px; }
+.bw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.bw-chip {
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ctl-stroke);
+  background: var(--ctl);
+  color: var(--t2);
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.bw-chip:hover { background: var(--ctl-hover); }
+.bw-chip.is-on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
+.bw-chip.is-out { color: var(--t4); }
+.bw-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bw-empty-note { font-size: 12.5px; color: var(--t4); }
+.bw-pick-note { display: none; margin: 0; font-size: 12px; color: var(--caution-text); }
+.bw-pick-note.is-on { display: block; }
+.bw-stop-note { margin: 0; font-size: 12.5px; color: var(--caution-text); }
+.bw-stop-note.hidden { display: none; }
+
+.bw-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(var(--ink), .035);
+}
+.bw-switch-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.bw-switch-text b { font-size: 13.5px; font-weight: 500; }
+.bw-switch-text span { font-size: 12px; color: var(--t3); line-height: 1.5; }
+.bw-switch {
+  position: relative;
+  flex: none;
+  width: 38px; height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ctl-strong);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.bw-switch-knob {
+  position: absolute;
+  top: 4px; left: 4px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--t3);
+  transition: transform .16s cubic-bezier(.3, .7, .3, 1), background-color .15s ease, width .1s ease;
+}
+.bw-switch.is-on { background: var(--accent); border-color: var(--accent); }
+.bw-switch.is-on .bw-switch-knob { transform: translateX(16px); background: var(--on-accent); }
+.bw-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bw-err { display: none; margin: 0; font-size: 12.5px; color: var(--crit); }
+.bw-err.is-on { display: block; }
+
+.bw-dlg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 18px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+.bw-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--t2);
+  cursor: pointer;
+}
+.bw-act:hover:not(:disabled) { background: var(--subtle-hover); color: var(--t1); }
+.bw-act:disabled { color: var(--t4); cursor: default; }
+.bw-act--danger { margin-left: auto; color: var(--crit); }
+.bw-act--danger:hover:not(:disabled) { background: var(--crit-bg); color: var(--crit); }
+.bw-act--danger.is-armed { background: var(--crit); color: var(--on-crit); }
+.bw-act--danger.is-armed:hover { background: var(--crit); color: var(--on-crit); }
+
+.bw-dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
+.bw-btn {
+  font: inherit;
+  font-size: 13.5px;
+  min-width: 84px;
+  padding: 6px 14px;
+  border-radius: var(--r-ctl, 8px);
+  cursor: pointer;
+  border: 1px solid var(--ctl-stroke);
+  background: var(--ctl);
+  color: var(--t1);
+}
+.bw-btn:hover { background: var(--ctl-hover); }
+.bw-btn--accent { background: var(--accent); border-color: transparent; color: var(--on-accent); box-shadow: var(--sh-btn-accent, none); }
+.bw-btn--accent:hover { background: var(--accent-hover); }
+.bw-btn--accent:disabled { opacity: .6; cursor: progress; }
+.bw-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 少动画：页面开了 xr-freeze 或系统要求少动画，工牌不荡、点不扩 */
+html.xr-freeze .bw-card, html.xr-freeze .bw-dot::after, html.xr-freeze .bw-mask, html.xr-freeze .bw-dialog { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .bw-card.is-pinged, .bw-dot::after, .bw-mask, .bw-dialog { animation: none !important; }
+  .bw-card { transition: none; }
+}
+
+/* ---------------- 右边栏里的工牌墙（#members） ----------------
+   窄侧栏模式：按容器宽度定列数，250–449px 稳定两列，拖宽到 450px 起三列，窄过 250px 退成一列。
+   工牌墙自己最多占右栏一半多的高度，超出在里面滚，下面的「文件」区始终露在视线里。 */
+#members {
+  flex: none;
+  min-width: 0;
+  /* 原来是 63vh，笔记本小屏幕上把文件栏挤到三行，「添加视频」「打开项目文件夹」那排掉到窗口外。
+     右栏除工牌墙以外的东西（成员、文件两个标题、说明、按钮那排，加文件栏最少 96px）约 340px，按窗口高度减去它们算 */
+  max-height: clamp(180px, calc(100vh - 340px), 600px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -4px 4px;
+  padding: 0 4px;
+  scrollbar-gutter: stable;
+}
+#members .bw-wall { --bw-gap-x: 12px; --bw-gap-y: 10px; --bw-strap-h: 28px; --bw-photo: 80px; --bw-photo-r: 19px; padding: 2px 0 8px; }
+#members .bw-wall .bw-grid,
+#members .bw-wall.is-few .bw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container badgewall (min-width: 450px) { #members .bw-wall .bw-grid, #members .bw-wall.is-few .bw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container badgewall (max-width: 249px) { #members .bw-wall .bw-grid, #members .bw-wall.is-few .bw-grid { grid-template-columns: minmax(0, 1fr); } }
+/* 窄卡片放不下「模型 · 底座」一行：模型一行、底座一行，两样都完整，不再用省略号吃字 */
+#members .bw-bar { flex-direction: column; align-items: center; gap: 0; padding: 7px 8px 8px; }
+#members .bw-bar .bw-sep { display: none; }
+#members .bw-bar .bw-model, #members .bw-bar .bw-base { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; text-wrap: balance; }
+/* 原来模型名是一行加省略号、底座名不折行：「MiniMax M Plan · M…」吃掉了模型，「MiniMax Code（用 API Key）」画出卡片右边。
+   现在两样都按卡宽折行：底座名的括号那块整块走；模型名里「·」前面是不断行的空格（badge-wall.js 换的），折行时「·」留在上一行末尾 */
+#members .bw-bar .bw-model { overflow: visible; text-overflow: clip; }
+#members .bw-bar .bw-base-note { white-space: nowrap; }
+
+/* 空闲的小人不动、淡一点；在干活时分工那一行换成它正在做什么（不然看不出谁在干活） */
+.bw-st-idle .bw-av { filter: saturate(.55); opacity: .82; }
+.bw-about.is-doing { color: var(--accent); font-weight: 600; }
+/* 几处细节：
+   头像底下压一个小字写状态（空闲、在干活、等你……），只靠右上角圆点的颜色分不清；左上角齿轮平时更清楚一点；
+   分工在右栏工牌上最多写四行（原来两行，审片员那句「看成片、截图和抽出来的画面，也……」正好断在会不会听声音前面），整句照旧在悬停说明里；
+   右栏里「加成员」那张卡矮一半，不再顶着工牌墙的高度上限、底边被切掉 */
+.bw-photo { position: relative; }
+.bw-st-word { position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%); max-width: 110%; padding: 0 7px; border-radius: 9px; background: var(--card); border: 1px solid var(--divider); color: var(--t2); font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.bw-st-word--work, .bw-st-word--quiet, .bw-st-word--think { color: var(--accent-text); border-color: var(--accent-line); }
+.bw-st-word--wait { color: var(--caution-text); border-color: var(--caution-stroke); }
+.bw-st-word--stuck { color: var(--crit-text, var(--crit)); }
+.bw-st-word--done { color: var(--ok); border-color: var(--ok-stroke); }
+.bw-add .bw-st-word { display: none; }
+.bw-more { opacity: .85; color: var(--t2); }
+#members .bw-about { -webkit-line-clamp: 4; line-clamp: 4; }
+#members .bw-add .bw-body { padding-top: 6px; padding-bottom: 10px; }
+#members .bw-add .bw-photo--add { width: 44px; height: 44px; }
+#members .bw-add .bw-about { min-height: 0; }
+/* 右栏里不再摆「加成员」那张虚线卡，改成「成员」标题旁的「＋ 加成员」（同一个弹窗）；
+   工牌底下只写模型，程序和接入方式在悬停说明和编辑成员里（原来四行，把分工挤得只剩两行） */
+#members .bw-add { display: none; }
+#members .bw-bar .bw-base, #members .bw-bar .bw-sep { display: none; }
+.side-h-row .side-add { margin-right: auto; margin-left: 4px; color: var(--accent-text); }
+:root[data-theme="dark"] .side-h-row .side-add { color: var(--accent); }

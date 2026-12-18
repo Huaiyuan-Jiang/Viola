@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "app": "xiaowei",
+ "base_level": 1,
+ "keys": [
+  {
+   "id": "main",
+   "alg": "ed25519",
+   "public": "z5NZ0uRPWDGHbE3j/HljbqnE6w64+cHKixYxSk6CXcU="
+  },
+  {
+   "id": "backup",
+   "alg": "ed25519",
+   "public": "FeyjYum6kO0VsuLLHDhsq20DEsfY/AFPE+qML73pPuY="
+  }
+ ]
+}

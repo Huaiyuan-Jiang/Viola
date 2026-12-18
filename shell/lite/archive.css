@@ -1,0 +1,54 @@
+/* 新界面的项目归档（archive.js）：左栏项目上的「收起」、左下角很淡的入口、归档弹层、删除前的确认、左下角冒的一句。颜色只用 lite.css 的变量 */
+.rp-item .arch-put { position: absolute; top: 2px; left: 5px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--surface); color: var(--ink2); box-shadow: 0 1px 3px rgba(0,0,0,.18); opacity: 0; transform: scale(.85); transition: opacity .12s, transform .12s; }
+.rp-item .arch-put .ic { width: 13px; height: 13px; stroke-width: 2; }
+.rp-item:hover .arch-put, .rp-item:focus-visible .arch-put { opacity: 1; transform: none; }
+.rp-item .arch-put:hover { color: var(--text); background: var(--sunk); }
+
+/* 入口贴在窗口左下角（左栏最底下那 10px 空白里），不进左栏的排布：左栏各格和旧界面一格不差地对齐，入口不把「设置」顶上去。
+   左栏藏起来（.main.bare）时跟着藏。平时只是一条很淡的线加一个小加号，没有底色；鼠标放上去、弹层开着时才清楚。能点的地方是左栏宽、底下这 10px 整条，比看得见的线宽 */
+.arch-shelf { position: fixed; left: 0; bottom: 0; z-index: 5; width: var(--rail-w, 68px); height: 10px; box-sizing: border-box; padding: 0 0 1px 12px; border-radius: 0; display: flex; align-items: center; gap: 4px; color: var(--ink3); opacity: .5; transition: opacity .15s; }
+.arch-shelf .ln { width: 24px; height: 1px; background: currentColor; border-radius: 1px; }
+.arch-shelf .pl { display: grid; place-items: center; }
+.arch-shelf .pl svg { width: 8px; height: 8px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.arch-shelf:hover, .arch-shelf:focus-visible, .arch-shelf.on { opacity: 1; color: var(--ink2); }
+/* 归档里有快到 90 天的：线后面一个小红点，也是淡的（入口整体 .5），不闪、不跳 */
+.arch-shelf.soon .pl { position: relative; }
+.arch-shelf.soon .pl::after { content: ""; position: absolute; top: -3px; right: -5px; width: 5px; height: 5px; border-radius: 50%; background: var(--pink); }
+.arch-shelf:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+.arch-pop { position: fixed; bottom: 14px; z-index: 40; width: 320px; max-height: min(460px, calc(100vh - 80px)); overflow: auto; background: var(--surface); border-radius: 18px; box-shadow: var(--float); padding: 14px 14px 10px; animation: pop .18s cubic-bezier(.2,.7,.2,1) both; }
+.arch-pop[hidden] { display: none; }
+.arch-pop .hd { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 8px; }
+.arch-pop .hd b { font-size: 15px; font-weight: 600; }
+.arch-pop .hd span { font-size: 12.5px; color: var(--ink3); }
+.arch-pop .row { display: flex; align-items: center; gap: 6px; padding: 6px 4px; border-top: 1px solid var(--surface2); }
+.arch-pop .row .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.arch-pop .row .nm b { font-weight: 500; font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.arch-pop .row .gone, .arch-pop .row .days { font-size: 12px; color: var(--ink3); }
+.arch-pop .row .due { font-size: 12px; color: var(--pink); }
+.arch-pop .rule { margin: -4px 4px 8px; font-size: 12px; line-height: 1.5; color: var(--ink3); }
+.arch-pop .btn.sm { height: 30px; padding: 0 12px; font-size: 13px; }
+.arch-pop .btn.del { color: var(--pink); padding: 0 8px; }
+.arch-pop .empty { margin: 4px 4px 8px; font-size: 13px; color: var(--ink3); line-height: 1.55; }
+
+.arch-scrim { z-index: 60; }
+.arch-ask { width: min(520px, 100%); padding-bottom: 18px; }
+.arch-ask h3 { margin: 12px 0 4px; font-size: 13px; font-weight: 600; color: var(--ink2); }
+.arch-ask ul { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.6; }
+.arch-ask li { overflow-wrap: anywhere; }
+.arch-ask .will li::marker { color: var(--pink); }
+.arch-ask .lead { margin: 4px 0 0; font-size: 14px; line-height: 1.6; color: var(--text); }
+.arch-ask .warn { margin: 12px 0 0; font-size: 13.5px; line-height: 1.55; }
+.arch-ask .warn p { margin: 0; color: var(--ink2); }
+.arch-ask .warn p:first-child { color: var(--pink); }
+.arch-ask .note { margin: 10px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--pinkSoft); color: var(--text); font-size: 13.5px; }
+.arch-ask .wait { color: var(--ink3); }
+.arch-ask .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.btn.danger { background: var(--pink); color: #fff; }
+.btn.danger:hover { filter: brightness(1.08); }
+
+.arch-toast { position: fixed; left: 92px; bottom: 16px; z-index: 70; display: flex; align-items: center; gap: 12px; max-width: min(460px, 70vw); padding: 9px 14px; border-radius: 12px;
+  background: var(--text); color: var(--ground); font-size: 13.5px; box-shadow: var(--float); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .15s, transform .15s; }
+.arch-toast.show { opacity: 1; transform: none; pointer-events: auto; }
+.arch-toast .u { flex: none; border: 0; border-radius: 999px; padding: 3px 10px; background: var(--lime); color: var(--limeInk); font: inherit; font-weight: 600; cursor: pointer; }   /* 那一句是反色底（深色主题里是浅底），按钮用亮绿底配深字，两种深浅都看得清 */

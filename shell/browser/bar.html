@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>浏览器</title><script src="../theme-boot.js"></script><link rel="stylesheet" href="../ui/palettes.css"><link rel="stylesheet" href="bar.css"></head>
+<body>
+<header class="bar">
+  <button id="back" class="ic" title="后退" aria-label="后退" disabled><svg viewBox="0 0 20 20"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg></button>
+  <button id="forward" class="ic" title="前进" aria-label="前进" disabled><svg viewBox="0 0 20 20"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg></button>
+  <button id="reload" class="ic" title="刷新" aria-label="刷新"><svg viewBox="0 0 20 20"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3.5H12"/></svg></button>
+  <button id="stop" class="ic hidden" title="停止" aria-label="停止"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+  <form id="go"><input id="url" type="text" placeholder="输入网址" spellcheck="false" autocomplete="off"></form>
+  <span id="dl-ask" class="dl hidden"><span id="dl-ask-name"></span><button id="dl-yes" class="link" type="button">下载</button><button id="dl-no" class="link" type="button">不要</button></span>
+  <span id="dl" class="dl hidden"><span id="dl-name"></span><button id="dl-folder" class="link" type="button">打开文件夹</button></span>
+</header>
+<div id="banner" class="banner hidden"><span class="said"><span id="banner-mark" class="mark hidden"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="3.5"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z"/></svg>小薇</span><span id="banner-text"></span></span><button id="banner-btn" class="btn" type="button"></button></div>
+<main id="notice" class="notice hidden"><p id="notice-text"></p></main>
+<section id="card" class="card hidden" aria-live="polite">
+  <div id="card-ask">
+    <h2 id="card-title"></h2>
+    <p id="card-account" class="account"></p>
+    <p class="body">发出去后别人就能看到。你也可以先在网页上检查一遍，再自己点发布</p>
+    <div class="row"><button id="card-send" class="btn primary" type="button">发出去</button><button id="card-hold" class="btn" type="button">先不发</button></div>
+  </div>
+  <div id="card-done" class="done hidden"><span id="card-done-text"></span><button id="card-close" class="ic" type="button" title="关闭" aria-label="关闭"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button></div>
+</section>
+<script src="bar-words.js"></script><script src="bar.js"></script>
+</body></html>

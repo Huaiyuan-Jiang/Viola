@@ -1,0 +1,7 @@
+{
+  "name": "wc",
+  "line": "数一个文本文件有多少行、多少个字，写稿或核对字幕长度时用",
+  "usage": "python {kit}/tool.py wc 文件路径",
+  "evidence": "样例，不对应真实问题",
+  "needs": []
+}

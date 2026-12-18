@@ -1,0 +1,6 @@
+{
+ "说明": "停（cancel）和放行（waive）最多等核心几秒。interface_bridge.py 按这里等，transport.cjs 按这里再加 margin 秒定传输期限：桥接一定先超时、先把话说清，传输层不会抢先报错把输入框锁住。",
+ "cancel": 30,
+ "waive": 30,
+ "margin": 15
+}

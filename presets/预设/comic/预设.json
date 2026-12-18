@@ -1,0 +1,28 @@
+{
+ "version": 1,
+ "id": "comic",
+ "number": 4,
+ "name": "漫画图文解说",
+ "en": "Comic narration",
+ "line": "给口播配上漫画页或图文，按分镜一镜一格，出横屏成片",
+ "input": "口播（录音或用户授权的合成声）；漫画原图；可选文案",
+ "output": "成片、无字幕版、字幕、剪辑说明、剪映草稿",
+ "deliver": [{"key": "film", "label": "成片", "kind": "film", "how": "放进 导出/，文件名带版本号"}, {"key": "nosub", "label": "无字幕版", "kind": "nosub", "how": "cut export 集名 --name 名字_无字幕_v1 --without 字幕轨"}, {"key": "srt", "label": "字幕文件（.srt）", "kind": "srt", "how": "放进 导出/字幕/ 或 交付/", "unless": {"subtitles": "不要字幕"}}, {"key": "notes", "label": "剪辑说明", "kind": "notes", "how": "写一页剪辑说明放进 导出/ 或 交付/，文件名里带「说明」"}, {"key": "small", "label": "480p 低清预览（单个不超过 30 MB）", "kind": "small", "how": "cut export 集名 --name 成片名_v1_480p --height 480，响度和成片一样"}, {"key": "draft", "label": "剪映草稿", "kind": "draft", "how": "draftout 集名（默认放在 导出/剪映草稿/集名/），备好就行，不用发"}],
+ "not": "不替用户生成配音（要花钱，先问）；不因审核删漫画页",
+ "skills": ["comic-narration", "comic-organize-pack"],
+ "pause_check": true,
+ "state": "只交规矩",
+ "params": [
+  {"key": "frame", "label": "画幅", "value": "16:9 横屏，1080p", "kind": "默认"},
+  {"key": "panel", "label": "画面单位", "value": "按分镜裁切，一镜一格，纯黑底居中", "choices": ["按分镜裁切，一镜一格，纯黑底居中", "整页"], "kind": "默认"},
+  {"key": "bubbles", "label": "镜头内容", "value": "只展现人物、动作、表情、场景，不特意框住对白气泡", "kind": "默认"},
+  {"key": "pace", "label": "节奏", "value": "约 13 刀每分钟，平均约 4 秒一镜，切点跟口播停顿走", "kind": "默认", "note": "有同系列成片就先量它"},
+  {"key": "motion", "label": "运动", "value": "慢推、慢拉；关键处 0.2 到 0.4 秒的冲击放大；全部缓入缓出", "kind": "默认"},
+  {"key": "pause_tier", "label": "气口档", "value": "跟参考", "choices": ["紧凑", "顺口", "保留换气", "跟参考"], "kind": "开关"},
+  {"key": "music", "label": "配乐", "value": "按段落情绪换曲，人声比音乐高约 16 到 19 dB", "choices": ["按段落情绪换曲，人声比音乐高约 16 到 19 dB", "不要配乐"], "kind": "开关"},
+  {"key": "sfx", "label": "音效", "value": "密，跟画面动作和情绪走", "choices": ["密，跟画面动作和情绪走", "少"], "kind": "默认"},
+  {"key": "subtitles", "label": "字幕", "value": "按口播原话，单行白色粗黑体加黑描边，无底框", "choices": ["按口播原话，单行白色粗黑体加黑描边，无底框", "不要字幕"], "kind": "默认"},
+  {"key": "censor", "label": "过审", "value": "漫画页不因审核删减，风险写进清单", "kind": "底线"},
+  {"key": "loudness_lufs", "label": "整片响度", "value": -14.8, "unit": "LUFS", "range": [-30, -5], "kind": "默认"}
+ ]
+}

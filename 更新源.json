@@ -1,0 +1,16 @@
+{
+ "sources": [
+  {
+   "name": "mirror",
+   "base": "https://update.xn--s7t58y0w1a.top"
+  },
+  {
+   "name": "gitee",
+   "base": "https://gitee.com/HuaiyuanJiang/viola-update/raw/main/update"
+  },
+  {
+   "name": "github",
+   "base": "https://raw.githubusercontent.com/Huaiyuan-Jiang/viola-update/main/update"
+  }
+ ]
+}

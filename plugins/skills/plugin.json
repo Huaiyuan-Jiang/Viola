@@ -1,0 +1,7 @@
+{
+  "name": "skills",
+  "line": "查用户装好的技能和软件自带的做法（一种活一份），按需读原文，各家程序都能用",
+  "usage": "python {kit}/tool.py skills list` 或 `python {kit}/tool.py skills search 关键词` 或 `python {kit}/tool.py skills read 技能名",
+  "evidence": "技能是用户在设置里自己选装的，各家底座读技能的位置不同；用同一条命令查，每位员工拿到的技能一样",
+  "needs": []
+}

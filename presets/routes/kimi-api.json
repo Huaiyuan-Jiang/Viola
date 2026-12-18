@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "id": "kimi-api",
+  "title": "Kimi 按量",
+  "billing": "metered",
+  "key_page": "https://platform.kimi.com/console/api-keys",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.moonshot.cn/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://platform.kimi.com/docs/guide/claude-code-kimi"
+    },
+    {
+      "harness": "kimi",
+      "protocol": "kimi",
+      "base_url": "https://api.moonshot.cn/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.kimi.com/docs/guide/kimi-code-support"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.moonshot.cn/v1",
+      "auth": "bearer",
+      "env": {
+        "api_key": "MOONSHOT_API_KEY"
+      },
+      "source": "https://platform.kimi.com/docs/api/overview",
+      "provider": "moonshotai-cn"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.moonshot.cn/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.kimi.com/docs/api/overview",
+      "provider": "moonshotai-cn"
+    }
+  ],
+  "prefer": "kimi",
+  "models": [
+    {
+      "id": "kimi-k3.1-pro",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "kimi-k3",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://platform.kimi.com/docs/guide/claude-code-kimi",
+    "https://platform.kimi.com/docs/api/overview",
+    "https://platform.kimi.com/docs/guide/kimi-code-support",
+    "https://platform.kimi.com/console/api-keys"
+  ],
+  "notes": "用 Kimi 开放平台（国内）的 API Key，按用量从余额里扣，和 Kimi 会员是两套账号。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

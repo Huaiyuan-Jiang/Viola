@@ -1,0 +1,255 @@
+// 同时干活的项目有个上限：用户常常同时剪好几条片子。每个在干活的项目都有自己的桥接、核心、每位成员一个命令行（真模型时一位几百 MB），
+// 再加导出、转写，一多就把电脑拖死。所以叫一个停着的项目开工（ask、tell、resume）之前先看现在有几个项目在干活：
+//   - 没到上限、电脑可用内存也够：照常交。
+//   - 到了：新界面交的话（带 queue:true）排进队，前面有项目做完就按先来后到自动交出去；页面从快照的 queued 读到排在第几个、能「不等了」。
+//     别的入口（旧界面、工作台的任务队列）不排队，照旧页面接得住的样子回 status:'blocked' 和原因：话还在框里，任务队列过一会儿自己再试。
+//   - 已经在干活的项目里补一句、答它自己问的话（answer）、让它停下（cancel）都不拦：拦了用户到上限以后什么都解不开。
+// 上限按这台电脑的内存和 CPU 定（limitFor），最多 MAX 个；CREATOR_MAX_PARALLEL 能直接指定（自查、想多开的人用）。
+// 在干活的算法：项目的桥接说手上有活（busy），或者交话的请求还没回话。计数和放行在同一个排队里做，两句同时发不会都挤过上限。
+// 桥接自己到点交的话（interface_bridge.py 的 timer_tick）不经过这里，不受上限管。
+'use strict';
+const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
+const {keyOf} = require('./bridges.cjs');
+
+const START = new Set(['ask', 'tell', 'resume']);
+const SENDS = new Set(['ask', 'tell', 'answer', 'resume']);
+const GB = 1024 ** 3;
+const RESERVE_GB = 4;          // 系统、软件窗口和别的程序留的
+const PER_PROJECT_GB = 4;      // 一个项目在干活时最多要用到的（几位成员的命令行、导出和转写）
+const CORES_PER_PROJECT = 4;   // 导出、转写吃 CPU
+const MAX = 4;
+const LOW_FREE_MB = 1500;      // 已经有项目在干活、电脑可用内存又低于这么多：再来的先排着
+const BUSY_WAIT_MS = 3000;     // 问一个桥接有没有活，这么久没回话算它有活（宁可多排一会儿，不把电脑拖死）
+const DRAIN_MS = 2000;
+
+function limitFor({totalMem = os.totalmem(), cores = os.cpus().length, env = process.env} = {}) {
+  const raw = String(env.CREATOR_MAX_PARALLEL || '').trim();
+  if (/^\d{1,2}$/.test(raw) && Number(raw) >= 1) return {limit: Number(raw), by: 'set'};
+  const byMem = Math.floor((totalMem / GB - RESERVE_GB) / PER_PROJECT_GB), byCpu = Math.floor(cores / CORES_PER_PROJECT);
+  const limit = Math.max(1, Math.min(MAX, byMem, byCpu));
+  return {limit, by: limit === MAX && byMem >= MAX && byCpu >= MAX ? 'max' : byMem <= byCpu ? 'memory' : 'cpu', byMem, byCpu};
+}
+
+// 给旧界面、任务队列的那句话（status:'blocked' 的 why）
+function busyWords(info) {
+  return info.lowMem ? '电脑内存快不够了，已经有 ' + info.running + ' 条片子在剪。等一条剪完再发，或者先停掉一条。'
+    : '已经有 ' + info.running + ' 条片子在同时剪了，这台电脑最多同时剪 ' + info.limit + ' 条。等一条剪完再发，或者先停掉一条。';
+}
+
+// 排着的话存在窗口用户目录的一个小文件里：先写旁边的临时文件、落盘再换名，写到一半断电或软件崩了，读到的也是完整的旧文件或新文件。
+// 队空了就删掉文件。读不通的文件改名留着（不删用户的话），当作没有排着的
+const QUEUE_FILE = '排着的话.json';
+function fileStore(file) {
+  return {
+    load() {
+      let text; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
+      try { return JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { try { fs.renameSync(file, file + '.读不通'); } catch (err) { /* 改不了名：下次照样读不通、照样不认 */ } return null; }
+    },
+    save(state) {
+      if (!state.queue.length && !state.failed.length) { fs.rmSync(file, {force: true}); return; }
+      fs.mkdirSync(path.dirname(file), {recursive: true});
+      const tmp = file + '.' + process.pid + '.tmp', fd = fs.openSync(tmp, 'w');
+      try { fs.writeSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, file);
+    }
+  };
+}
+
+// 这个文件夹现在是哪个项目：路径一样不等于是同一个项目。排着的话存下来、软件关了以后，用户可能把项目挪走、在原处放了另一个项目或空文件夹。
+// 认法：文件夹和它的 .creator 的文件编号，加 .creator 建出来的时间。挪走再放回、复制一份回来都算不是同一个（宁可让用户再发一遍，不交错项目）。
+// 没有 .creator（空文件夹、不是项目）、读不到：null，和谁都对不上
+function projectId(folder) {
+  try {
+    const a = fs.statSync(folder, {bigint: true}), c = fs.statSync(path.join(folder, '.creator'), {bigint: true});
+    return a.isDirectory() && c.isDirectory() ? [a.dev, a.ino, c.ino, c.birthtimeNs].join(':') : null;
+  } catch (e) { return null; }
+}
+const NOT_SAME = '这个文件夹里已经不是排队时的那个项目了（挪走或换过），排着的话没有交出去。';
+
+class Gate {
+  // pool：bridges.cjs 的 Bridges（entry、byKey）；send(method, fields)：不经过上限直接交给那个项目的桥接
+  // store：排着的话存在哪（fileStore），退出、意外退出再打开还在，照样排着、轮到了照样交。held：先别交（main.cjs 等页面画好再 start）
+  // identify：文件夹 → 项目身份（projectId；测试换成假的）
+  constructor({pool, send, limit = () => limitFor().limit, freeMem = () => os.freemem(), now = () => Date.now(), every = DRAIN_MS, store = null, held = false, identify = projectId}) {
+    this.pool = pool; this.send = send; this.limit = limit; this.freeMem = freeMem; this.now = now; this.every = every; this.store = store; this.held = held; this.identify = identify;
+    this.queue = [];             // [{key, folder, id, method, fields, at}]（id：排队时的项目身份，交之前核对）
+    this.sending = [];           // 从队里拿出来、正在交的那几句：交完（桥接回了话）才从存的文件里去掉，交到一半软件没了，下次还在
+    this.inflight = new Map();   // 项目 → 这里放行了、还没回话的交话请求有几件
+    this.failed = new Map();     // 项目 → 排着的话到点交出去却没交成 {folder, why, texts, at}（页面说一次，用户再发或不等了就清掉）
+    this.lock = Promise.resolve();
+    this.timer = null; this.draining = false;
+    this.restore();
+  }
+  // 上次存下的读回来：文件坏了、不是这个样子的条目都不认（不报错，软件照常起来）
+  restore() {
+    let saved = null; try { saved = this.store && this.store.load(); } catch (e) { saved = null; }
+    if (!saved || typeof saved !== 'object') return;
+    const ok = q => q && typeof q.folder === 'string' && q.folder && START.has(q.method) && q.fields && typeof q.fields === 'object' && q.fields.folder === q.folder;
+    this.queue = (Array.isArray(saved.queue) ? saved.queue : []).filter(ok).map(q => ({key: keyOf(q.folder), folder: q.folder, id: typeof q.id === 'string' ? q.id : null, method: q.method, fields: q.fields, at: Number(q.at) || this.now()}));
+    for (const f of Array.isArray(saved.failed) ? saved.failed : []) if (f && typeof f.folder === 'string' && Array.isArray(f.texts)) this.failed.set(keyOf(f.folder), {folder: f.folder, why: String(f.why || ''), texts: f.texts.map(String), at: Number(f.at) || this.now()});
+    this.wake();
+  }
+  // 每次队里有变动就整个存一遍（正在交的放最前面，下次先交它们）
+  save() {
+    if (!this.store) return;
+    const item = q => ({folder: q.folder, id: q.id, method: q.method, fields: q.fields, at: q.at});
+    try { this.store.save({queue: [...this.sending, ...this.queue].map(item), failed: [...this.failed.values()]}); } catch (e) { /* 存不下：这一次只在内存里，照样排、照样交 */ }
+  }
+  start() { this.held = false; this.wake(); }
+  // 项目的桥接开着就按它算；没开着（刚重开软件，读回来的话还没交）按文件夹算，只认队里、没交成的里有的
+  keyOf(folder) { const e = this.pool.entry(folder); if (e) return keyOf(e.folder); const k = keyOf(folder); return this.queue.some(q => q.key === k) || this.failed.has(k) ? k : null; }
+  watches(method, fields) { return START.has(method) && !!fields && typeof fields.folder === 'string'; }
+  // 一件一件来：算在干活的、放行、排队都在这里面，免得两句同时发都看到「还差一个」
+  serial(fn) { const p = this.lock.then(fn, fn); this.lock = p.catch(() => {}); return p; }
+  // 在干活的项目（key 的集合）：桥接说有活、交话的请求还没回话、这里刚放行的
+  async running() {
+    const out = new Set(this.inflight.keys());
+    const list = [...this.pool.byKey.entries()].filter(([, e]) => !e.transport.dead);
+    await Promise.all(list.map(async ([key, e]) => {
+      if (out.has(key)) return;
+      if ([...e.transport.pending.values()].some(p => SENDS.has(p.method))) { out.add(key); return; }
+      let timer;
+      const busy = await Promise.race([e.transport.call('busy').then(r => !!(r && r.busy), () => !e.transport.dead), new Promise(ok => { timer = setTimeout(() => ok(true), BUSY_WAIT_MS); })]).finally(() => clearTimeout(timer));
+      if (busy) out.add(keyOf(e.folder));
+    }));
+    return out;
+  }
+  full(running) {
+    const limit = this.limit(), n = running.size;
+    let free = Infinity; try { free = this.freeMem() / 1048576; } catch (e) { free = Infinity; }
+    return (this.lastFull = {full: n >= limit || n >= 1 && free < LOW_FREE_MB, lowMem: n < limit && n >= 1 && free < LOW_FREE_MB, running: n, limit});
+  }
+  forward(key, method, fields) {
+    this.inflight.set(key, (this.inflight.get(key) || 0) + 1);
+    let p; try { p = Promise.resolve(this.send(method, fields)); } catch (e) { p = Promise.reject(e); }
+    return p.finally(() => { const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key); });
+  }
+  // Bridges.call 遇到 watches() 的请求交到这里
+  call(method, fields) {
+    const queueIt = fields.queue === true, clean = {...fields}; delete clean.queue;
+    const key = this.keyOf(fields.folder);
+    if (!key) return this.send(method, clean);   // 不在开着的项目里：照原来的路走（桥接池会说项目不在了）
+    return this.serial(async () => {
+      if (this.failed.delete(key)) this.save();
+      const queued = this.queue.some(q => q.key === key);
+      if (!queued) {
+        const run = await this.running();
+        if (run.has(key)) return {go: true};   // 已经在干活的项目里补一句：照常交
+        const f = this.full(run);
+        if (!f.full) { this.inflight.set(key, (this.inflight.get(key) || 0) + 1); return {go: true, reserved: true}; }   // 先占上位置，出了这一段再交
+        if (!queueIt) return {result: {submitted: false, status: 'blocked', why: busyWords(f)}};
+      }
+      // 排进队（这个项目前面已经有排着的，也跟在后面，按说的先后交）
+      if (!queueIt) return {result: {submitted: false, status: 'blocked', why: '这个项目前面还有话在排队，等它交出去再发。'}};
+      this.queue.push({key, folder: fields.folder, id: this.identify(fields.folder), method, fields: clean, at: this.now()});
+      this.save(); this.wake();
+      const info = this.of(fields.folder);
+      return {result: {submitted: true, status: 'queued', queued: info, why: '排上了，前面有项目做完就交出去。'}};
+    }).then(d => {
+      if (d.result) return d.result;
+      if (!d.reserved) return this.forward(key, method, clean);
+      // 占位的那一件：交出去以后把占位换成真的「交话没回话」计数
+      const p = this.forward(key, method, clean);
+      const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key);
+      return p;
+    });
+  }
+  wake() {
+    if (this.timer || !this.queue.length) return;
+    this.timer = setInterval(() => { this.drain().catch(() => {}); }, this.every);
+    if (this.timer.unref) this.timer.unref();
+  }
+  // 有位置就把排在最前面的那个项目的话（一句或几句）按先后交出去；第一句让它开工，后面的交给已经在干活的它
+  async drain() {
+    if (this.draining) return; this.draining = true;
+    try {
+      for (;;) {
+        const pick = await this.serial(async () => {
+          if (this.held || !this.queue.length) return null;
+          const first = this.queue[0];
+          const f = this.full(await this.running());
+          if (f.full) return null;
+          // 问桥接有没有活要等一会儿，这工夫用户可能点了「不等了」（drop 不排这把锁）：队首变了就重新来，不给拿走的项目占位置
+          if (this.queue[0] !== first) return {again: true};
+          // 打开和交话以前都核一遍还是不是排队时的那个项目：对不上就不打开、不交，话留给用户
+          if (this.identify(first.folder) !== first.id || first.id === null) {
+            const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
+            this.failed.set(first.key, {folder: first.folder, why: NOT_SAME, texts: gone.map(q => q.fields.text || ''), at: this.now()});
+            this.save(); return {again: true};
+          }
+          if (!this.pool.entry(first.folder)) return {wake: first};   // 项目的桥接没开着（重开软件读回来的、被关掉的）：先在后台打开它，不换用户眼前的项目
+          const mine = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
+          this.sending = mine; this.save();
+          this.inflight.set(first.key, (this.inflight.get(first.key) || 0) + 1);   // 出了这一段再交：先占上位置
+          return {mine};
+        });
+        if (!pick) break;
+        if (pick.again) continue;
+        if (pick.wake) {
+          const first = pick.wake; let e = null, why = '';
+          try { e = this.pool.wake ? await this.pool.wake(first.folder) : null; } catch (err) { why = String(err && err.message || err); }
+          await this.serial(async () => {
+            if (e && this.pool.entry(e.folder)) {   // 同一个项目换了写法（目录联接）：按开着的那个算，交的时候也交给它
+              const k = keyOf(e.folder); for (const q of this.queue) if (q.key === first.key) Object.assign(q, {key: k, folder: e.folder, fields: {...q.fields, folder: e.folder}});
+              return;
+            }
+            const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
+            if (gone.length) this.failed.set(first.key, {folder: first.folder, why: '这个项目打不开了，排着的话没有交出去' + (why ? '：' + why : '。'), texts: gone.map(q => q.fields.text || ''), at: this.now()});
+            this.save();
+          });
+          continue;
+        }
+        const key = pick.mine[0].key; let bad = null; const left = [];
+        try {
+          for (const q of pick.mine) {
+            if (!bad) {
+              try { const r = await this.forward(q.key, q.method, q.fields); if (r && r.submitted === false) bad = r.why || '没交出去。'; }
+              catch (e) { bad = String(e && e.message || e); }
+            }
+            // 交成一句就马上从存的文件里去掉：后面那句交到一半软件没了，下次只重交没交成的
+            if (bad) left.push(q); else { this.sending = this.sending.filter(s => s !== q); this.save(); }
+          }
+        } finally { const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key); }
+        if (bad) this.failed.set(key, {folder: pick.mine[0].folder, why: bad, texts: left.map(q => q.fields.text || ''), at: this.now()});
+        this.sending = []; this.save();
+      }
+    } finally {
+      this.draining = false;
+      if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
+    }
+  }
+  // 项目收进归档、要删（Bridges.drop 先调它）：排着的话不再交、不叫醒它，记成没交成的，放回来以后页面照样说、能拿回来
+  shelve(folder) {
+    return this.serial(async () => {
+      const key = this.keyOf(folder); if (!key) return;
+      const mine = this.queue.filter(q => q.key === key); if (!mine.length) return;
+      this.queue = this.queue.filter(q => q.key !== key);
+      this.failed.set(key, {folder: mine[0].folder, why: '这个项目收进归档了，排着的话没有交出去。', texts: mine.map(q => q.fields.text || ''), at: this.now()});
+      this.save();
+    });
+  }
+  holds(key) { return this.queue.some(q => q.key === key); }
+  // 页面要的：这个项目排着几句、排在第几个（按项目算，同一个项目的几句算一个位置）、前面有几个项目
+  of(folder) {
+    const key = this.keyOf(folder); if (!key) return null;
+    const order = []; for (const q of this.queue) if (!order.includes(q.key)) order.push(q.key);
+    const at = order.indexOf(key), failed = this.failed.get(key) || null;
+    if (at < 0 && !failed) return null;
+    const f = this.lastFull || {limit: this.limit(), running: 0, lowMem: false};
+    return {position: at + 1, texts: this.queue.filter(q => q.key === key).map(q => q.fields.text || ''), since: at >= 0 ? this.queue.find(q => q.key === key).at : null,
+      limit: this.limit(), running: f.running, lowMem: !!f.lowMem, failed};
+  }
+  folders() { const seen = new Map(); for (const q of this.queue) if (!seen.has(q.key)) seen.set(q.key, q.folder); return [...seen.values()]; }
+  // 「不等了」：把这个项目排着的话拿回来（页面放回说话框）
+  drop(folder) {
+    const key = this.keyOf(folder); if (!key) return [];
+    const mine = this.queue.filter(q => q.key === key); this.queue = this.queue.filter(q => q.key !== key);
+    const failed = this.failed.get(key); this.failed.delete(key);
+    if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (mine.length || failed) this.save();
+    return mine.map(q => q.fields.text || '').concat(failed ? failed.texts : []);
+  }
+  close() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+}
+
+module.exports = {limitFor, Gate, fileStore, projectId, NOT_SAME, QUEUE_FILE, busyWords, START, MAX, LOW_FREE_MB, PER_PROJECT_GB, RESERVE_GB, CORES_PER_PROJECT};

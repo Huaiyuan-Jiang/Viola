@@ -1,0 +1,401 @@
+"""The AI programs run on an API key the user gave this software: OpenCode, DeepSeek Harness (dsh), Kimi Code, MiniMax Code, CodeBuddy Code.
+
+Each is the program's own driver (core/bases) with one difference: before every turn the route (vendor, address, model) is looked up in
+the user's route store (shell/routes_store.py), the key is read from the Windows credential vault, and it goes into that turn's process
+environment only. Nothing is written into the program's own settings, its key store or a file; the key leaves with the process. A
+seat names its model as "<route id>/<model>", as the Claude Code one (tools/routes_runtime.py) does.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+
+from core.bases.base import Stop
+from core.bases.codebuddy import CodeBuddy
+from core.bases.dsh import Dsh
+from core.bases.kimi import Kimi
+from core.bases.mcode import Mcode
+from core.bases.opencode import OpenCode
+from shell.routes_store import RouteStore
+from tools.routes_loader import model_info, near
+
+KEY = 'CREATOR_ROUTE_KEY'   # the variable a program that names its key by variable (dsh, a custom OpenCode line) reads it from
+GONE = '请先在引导里接好这家，再选这位成员的模型。'
+# a relay that switched OpenAI's chat completions off says on every turn that only its Responses address (/v1/responses) is
+# open, so the same turn sent again only fails again. A custom row is moved to Responses and sent again; one that cannot move (another program
+# would run it) is not tried again and the user is told where to change it; a vendor's own line, which has no interface type to change, is
+# told it cannot be used this way. SWITCHED is said beside the turn, never in its detail: it has 订阅 in it, which
+# core/desk/job.py's LOGGED_OUT takes for a lost login (a turn then never sent again).
+# Moved only when the vendor's words point this turn to Responses: its name after a pointer
+# ("requires", 改用, 仅支持; a plain "use" only with "please", "instead" or 请 in the words), not refused around it in the same clause
+# ("not allowed to use", 不要改用, "... has been disabled"), and nothing about a parameter or a tool: "reasoning.effort is only supported in
+# Responses API" asks for that setting, not for the whole row. Words that are no pointer change nothing; the move itself waits for an answer.
+NAME = r'(?:(?:/?v1)?/responses\b|(?-i:Responses)(?:\s*(?:api|endpoint|接口))?(?![a-z])|responses\s*(?:api|endpoint|接口))'
+POINTED = re.compile(r'(?:(?P<weak>\buse\b|\busing\b|使用|走)|\brequire[sd]?\b|\bswitch(?:ed)?\s+to\b|\bmigrate\s+to\b|\bmove\s+to\b'
+                     r'|\bonly\s+supports?\b|\b(?:is\s+)?only\s+(?:supported|available|works?)\s+(?:in|on|via|with|through)\b'
+                     r'|改用|切换(?:到|至|成)?|仅支持|只支持|只能(?:用|使用|走)?|必须(?:用|使用))'
+                     r'(?:(?!chat)[^.。;；,，!?！？\n]){0,30}?' + NAME, re.I)
+PLEASE = re.compile(r'\bplease\b|\binstead\b|请|改用', re.I)
+ABOUT_A_PART = re.compile(r'\b(?:param(?:eter)?s?|tools?|features?|fields?|arguments?)\b|参数|工具|功能|字段', re.I)
+CLAUSE = re.compile(r'[.。;；,，!?！？\n]')
+# ... and the words are about the whole row (e.g. "reasoning.effort is only supported in Responses API" limits one setting, and both
+# ways may answer): chat refused in so many words, or the pointer said of the model or the relay, or said to the caller with nothing before it.
+CHAT = r'(?:(?:/?v1)?/chat/completions|chat\s*completions?|chat\s*(?:api|接口)|该接口|此接口|this\s+endpoint)'
+OFF = r'(?:not\s+support|unsupported|disabled|switched\s+off|turned\s+off|deprecated|no\s+longer|not\s+available|停用|不支持|关闭|不可用)'
+CHAT_OFF = re.compile(CHAT + r'[^。；;，,\n]{0,40}?' + OFF + '|' + OFF + r'[^。；;，,\n]{0,40}?' + CHAT, re.I)
+WHOLE = re.compile(r'\bmodels?\b|模型|\bthis\s+(?:site|relay|server|endpoint|api)\b|本站|该站|此站|中转站', re.I)
+SENTENCE = re.compile(r'[.!?;](?=\s|$)|[。；！？，,\n]')
+REFUSED_BEFORE = re.compile(r"\bnot\b|n't\b|\bunable\b|\bcannot\b|\bno\s+access\b|不要|不能|无法|禁止|勿|不可|无权|不支持|不允许", re.I)
+REFUSED_AFTER = re.compile(r'\bnot\s+(?:be\s+)?(?:supported|enabled|allowed|available|permitted|accessible)\b|\bunsupported\b|\bdisabled\b'
+                           r'|\bunavailable\b|\bno\s+longer\b|\bforbidden\b|\bdenied\b|不支持|不可用|停用|未开放|已关闭|禁止|无法使用', re.I)
+
+
+def asks_for_responses(text):
+    """Do the vendor's words, at work, send this turn to Responses?"""
+    text = str(text or '')
+    if ABOUT_A_PART.search(text):
+        return False
+    text = text.split('原话：', 1)[-1]   # the vendor's own words (core/bases/opencode.py explain())
+    refused = CHAT_OFF.search(text)
+    for found in POINTED.finditer(text):
+        subject = re.sub(r'(?:please|kindly|请)\s*$', '', SENTENCE.split(text[:found.start()])[-1], flags=re.I)
+        if not (refused or WHOLE.search(subject) or not subject.strip()):
+            continue   # said of something else: a setting, a tool, an account
+        before = re.split(r'please|请|supported', CLAUSE.split(text[:found.start()])[-1], flags=re.I)[-1][-24:]
+        after = re.split(r'chat|please|请', CLAUSE.split(text[found.end():])[0], flags=re.I)[0][:40]
+        if (not found.group('weak') or PLEASE.search(text)) and not REFUSED_BEFORE.search(before) and not REFUSED_AFTER.search(after):
+            return True
+    return False
+
+
+FAILED = {}   # (route, address, model) -> when Responses was last tried there and did not answer: not asked again on the turn's retries
+AGAIN = 600
+SWITCHED = '服务商只支持 OpenAI Responses 接口，已自动把这条订阅改成这种接口并重发。'
+NEED_RESPONSES = '当前服务商只支持 Responses 接口，请到「设置 → 订阅接入」把这条订阅的接口类型改成「OpenAI Responses」。'
+NO_RESPONSES = '这家服务商只支持 Responses 接口，暂时用不了，建议换支持 OpenAI 兼容接口的服务商，或请对方打开 /v1/chat/completions。'
+
+
+class KeyRoute:
+    channel = ''   # the program's name in a preset's channels and in the route store
+
+    def __init__(self, store=None):
+        super().__init__()
+        self.store, self.link, self.secret, self.expected = store, None, None, None   # link: the route this turn runs on
+
+    def _store(self):
+        if self.store is None:
+            self.store = RouteStore()
+        return self.store
+
+    def resolve_route(self, selector):
+        try:
+            return self._store().resolve(self.channel, selector)
+        except (OSError, ValueError) as error:
+            raise Stop(str(error) if isinstance(error, ValueError) else '接入设置或存的 API Key 读不出来。') from None
+
+    def preset(self):
+        return self._store().presets.get((self.link or {}).get('preset_id')) or {}
+
+    def line(self):
+        """This route's channel as the preset describes it."""
+        return (self.link or {}).get('channel') or {}
+
+    def address(self):
+        return self.link['endpoint']
+
+    @staticmethod
+    def binding(route):
+        return hashlib.sha256(json.dumps([route[k] for k in ('id', 'preset_id', 'endpoint')]).encode('utf-8')).hexdigest()
+
+    def session_key(self, model):
+        try:
+            self.expected = self.binding(self.resolve_route(model))
+        except Stop:
+            self.expected = 'unavailable'
+        return self.expected
+
+    def preflight(self, model):
+        """The route as the store has it now, and its key; nothing starts without both. A route changed since the seat's conversation
+        began asks for a new word rather than going on with another vendor."""
+        self.link = self.resolve_route(model)
+        if self.expected is not None and self.binding(self.link) != self.expected:
+            raise Stop('接入设置刚刚改过，请重新发消息。')
+        try:
+            self.secret = self._store().vault.read(self.link['slot'])
+        except (OSError, ValueError):
+            raise Stop('存的 API Key 读不出来。') from None
+        if not self.secret:
+            raise Stop('还没有存 API Key。' + GONE)
+
+    def env(self, *argv):   # dsh's env takes what it starts (Dsh.ask passes it); the other programs' take nothing
+        out = {**super().env(*argv), **(self.key_env() if self.secret else {})}
+        host = urlsplit(self.address()).hostname if self.link else None
+        if host and near(host):   # a relay at home: never through a proxy set for the internet, whichever program asks it
+            out['NO_PROXY'] = out['no_proxy'] = ','.join(filter(None, [os.environ.get('NO_PROXY') or os.environ.get('no_proxy'), host]))
+        return out
+
+    def key_env(self):
+        return {}
+
+    def hide(self, text):
+        key = self.secret
+        if not key or not isinstance(text, str):
+            return text
+        for form in {key, json.dumps(key)[1:-1]}:
+            text = text.replace(form, '***')
+        return text
+
+    def parse(self, line):   # a program that repeats its key in its output never gets it on screen or into the record
+        return super().parse(self.hide(line))
+
+    def turn(self, *args, **kwargs):
+        if os.environ.get('CREATOR_FAKE_ONLY') == '1':
+            self.secret = None
+            return dict(session=args[1] if len(args) > 1 else None, verdict='blocked', detail='当前只运行离线测试。', reply='')
+        try:
+            result = super().turn(*args, **kwargs)
+            if result.get('verdict') == 'quota' and not result.get('resets_at'):   # its program did not say when: the plan's own page may
+                result['resets_at'] = self.back()
+            result['detail'] = self.hide(result.get('detail') or '')   # while the key is still known (its stderr comes into the detail unread)
+        finally:
+            self.secret = None
+        self.relearn(result, args[4] if len(args) > 4 else kwargs.get('emit'))
+        return result
+
+    def relearn(self, result, emit=None):
+        """A relay that takes only Responses: a custom row moved to it when it stays on the same program, the turn then sent again
+        as for a lost connection (core/desk/job.py); else `tell`, what the user has to do, and the turn is not sent again."""
+        if result.get('verdict') != 'channel' or self.line().get('protocol') != 'openai-chat' or not asks_for_responses(result['detail']):
+            return
+        custom = (self.link or {}).get('preset_id') == 'custom'
+        mark = tuple(self.link[k] for k in ('id', 'endpoint', 'model'))
+        if custom and time.monotonic() - FAILED.get(mark, -AGAIN) < AGAIN:
+            return   # tried a moment ago and not answered: the turn is told as it was
+        try:
+            same = custom and self._store().relearn(self.link['id'], 'openai-responses', self.link['endpoint'])
+        except (OSError, ValueError):
+            same = None   # the store could not be read or written right now: nothing to tell the user to change
+        if same is None:
+            FAILED[mark] = time.monotonic()
+        if same and emit:
+            emit('condition', text=SWITCHED, live=True)
+        elif same is False:   # None: not answered on Responses, or the row changed; the row stays, the turn is told as it was
+            result['tell'] = NEED_RESPONSES if custom else NO_RESPONSES
+
+    def back(self):
+        """When the used-up plan this route runs on is back (seconds since 1970), asked of its vendor for free; None when it cannot say."""
+        from tools import key_check
+        link = self.link or {}
+        look = key_check.LEFT.get(link.get('preset_id'))
+        if look and not self._store().at_vendor(link.get('preset_id'), self.channel, link.get('endpoint')):
+            return None   # a vendor's row at an address of the user's: that key is never asked of the vendor
+        try:
+            left = look(self.secret) if look and self.secret else None
+        except Exception:   # noqa: BLE001  a quota stop is told as it is, never turned into another failure
+            return None
+        return left[1] if left and left[0] else None
+
+    def keyed(self):
+        try:
+            return [r for r in self._store().list() if r['harness'] == self.channel and r['enabled'] and r['has_key']]
+        except (OSError, ValueError):
+            return []
+
+    def usable(self):
+        if os.environ.get('CREATOR_FAKE_ONLY') == '1':
+            return False, '当前只运行离线测试。'
+        state = super().usable()
+        if state[0] is False:
+            return state
+        return (True, '用你接好的 API Key，第一次干活时才知道额度够不够。') if self.keyed() else (False, '还没有接好 API Key。')   # a key kept, on: connected (the home card counts only true)
+
+    def models(self):
+        return [dict(id=row['selector'], title=f"{row['name']} · {row['model']}") for row in self.keyed()]
+
+    def model_capabilities(self, model):
+        try:
+            route = self.resolve_route(model)
+        except Stop:
+            return None
+        return model_info(route['model'], preset=self._store().presets.get(route['preset_id']))['caps']
+
+    def sees_images(self, model):
+        return (self.model_capabilities(model) or {}).get('image')
+
+    def conditions(self, work=None):
+        return ['每轮开工前会查这家接好没有、API Key 存了没有。API Key 只交给这一轮的程序，不写进它自己的设置。', *super().conditions(work)]
+
+
+class KimiKey(KeyRoute, Kimi):
+    """Kimi Code on a key: its KIMI_MODEL_* variables make a model for this process alone. -m outranks them, so it is never passed."""
+    name, title, channel = 'kimi_key', 'Kimi Code（用 API Key）', 'kimi'
+    fix = '装好 Kimi Code，再在引导里填 Kimi 的 API Key'
+    TYPES = {'kimi': 'kimi', 'openai-chat': 'openai', 'anthropic': 'anthropic'}
+
+    def argv(self, prompt, session, model):
+        args = super().argv(prompt, session, self.link['model'])
+        if not session:   # [program, -m, model, --agent-file, file, -p, prompt, ...]: the -m pair is the first after the program
+            at = args.index('-m')
+            del args[at:at + 2]
+        return args
+
+    def key_env(self):
+        return dict(KIMI_MODEL_NAME=self.link['model'], KIMI_MODEL_API_KEY=self.secret, KIMI_MODEL_BASE_URL=self.address(),
+                    KIMI_MODEL_PROVIDER_TYPE=self.TYPES[self.line().get('protocol', 'kimi')])
+
+
+class DshKey(KeyRoute, Dsh):
+    """dsh on a key: a patch that defines this one line (the key named by variable only) and picks its model."""
+    name, title, channel = 'dsh_key', 'DeepSeek Harness（用 API Key）', 'dsh'
+    fix = '装好 DeepSeek Harness，再在引导里填 API Key'
+    APIS = {'openai-chat': 'openai-completions', 'anthropic': 'anthropic-messages'}
+
+    def provider(self):
+        return self.line().get('provider') or f"creator-{self.link['preset_id']}"
+
+    def argv(self, prompt, session, model):
+        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
+
+    def route(self, provider):   # Dsh.route: the line its headless profile lacks is this one, written here
+        return self.line_patch() if self.link and provider == self.provider() else None
+
+    def line_patch(self):
+        model = self.link['model']
+        entry = dict(id=model, input=['text', 'image'] if (self.model_capabilities(self.selector()) or {}).get('image') else ['text'])
+        line = dict(apiKeyEnv=KEY, baseURL=self.address(), models=[entry], **self.line().get('extra', {}))
+        if not self.line().get('provider'):
+            line['api'] = self.APIS[self.line()['protocol']]
+        path = self.record / 'dsh_key_line.yml'
+        path.write_text('- id: llm-pi-ai\n  config:\n    providers:\n      ' + json.dumps(self.provider()) + ': ' + json.dumps(line) + '\n', encoding='utf-8')
+        return path
+
+    def selector(self):
+        return f"{self.link['id']}/{self.link['model']}"
+
+    def key_env(self):
+        return {KEY: self.secret}
+
+
+class OpenCodeKey(KeyRoute, OpenCode):
+    """OpenCode on a key: its own provider for this vendor, given the key in its process environment (OPENCODE_AUTH_CONTENT, which
+    it reads instead of its key file, and the provider's own variable), the address pinned in OPENCODE_CONFIG_CONTENT."""
+    name, title, channel = 'opencode_key', 'OpenCode（用 API Key）', 'opencode'
+    fix = '装好 OpenCode，再在引导里填 API Key'
+    # openai-responses: OpenAI's own package, which talks Responses to the address given (tried on OpenCode 1.19.6 against a relay that
+    # answers only /v1/responses); the compatible one only ever asks /chat/completions
+    NPM = {'openai-chat': '@ai-sdk/openai-compatible', 'anthropic': '@ai-sdk/anthropic', 'openai-responses': '@ai-sdk/openai'}
+
+    def provider(self):
+        return self.line().get('provider') or f"creator-{self.link['preset_id']}"
+
+    def address(self):   # the line's own: a custom Anthropic relay's has /v1 for OpenCode's package (routes_store._program_url), the one kept has not
+        return self.line().get('base_url') or super().address()
+
+    def argv(self, prompt, session, model):
+        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
+
+    def key_env(self):
+        name, line = self.provider(), self.line()
+        env = dict(OPENCODE_AUTH_CONTENT=json.dumps({name: dict(type='api', key=self.secret)}), **{KEY: self.secret})
+        if 'api_key' in line.get('env', {}):
+            env[line['env']['api_key']] = self.secret
+        return env
+
+    def env(self):
+        out = super().env()
+        if self.secret:   # the address and the model added to what the driver gives it (its external tools)
+            config = json.loads(out.get('OPENCODE_CONFIG_CONTENT') or '{}')
+            config.setdefault('provider', {})[self.provider()] = self.provider_config()
+            out['OPENCODE_CONFIG_CONTENT'] = json.dumps(config, ensure_ascii=False)
+        return out
+
+    def provider_config(self):   # a model its catalog does not know is taken as text only unless told it sees pictures
+        line, model = self.line(), self.link['model']
+        sees = bool((self.model_capabilities(f"{self.link['id']}/{model}") or {}).get('image'))
+        given = dict(options=dict(baseURL=self.address()), models={model: dict(attachment=True, modalities=dict(input=['text', 'image'], output=['text'])) if sees else {}})
+        if not line.get('provider'):
+            given.update(npm=self.NPM[line['protocol']], name=self.preset().get('title', self.provider()))
+            given['options']['apiKey'] = '{env:%s}' % KEY
+        return given
+
+
+class McodeKey(KeyRoute, Mcode):
+    """MiniMax Code on a key: its data in the software's own folder (MINIMAX_DATA_DIR), never the user's ~/.minimax; the vendor in a
+    settings file of this job's record handed over with --config, the key in it only as ${CREATOR_ROUTE_KEY}, read from the process
+    environment. `mcode provider add` and `set-minimax-key` would write the key itself into its settings, so they are never used."""
+    name, title, channel = 'mcode_key', 'MiniMax Code（用 API Key）', 'mcode'
+    # Its own sub-agents (the task tool, features.delegation), web search and built-in agent tools are left out when it starts, so the model
+    # never reaches for one: the software cannot see a helper of its own and stops the turn when one shows up. Its shell tool still moves
+    # a long command to the background (task_output reads it), which is no helper. The names are those its 0.8.5 settings take (its own
+    # data-minimal.yaml does the same).
+    AGENT = dict(tools=['read', 'write', 'edit', 'bash', 'grep', 'glob', 'todowrite'], builtinTools=[], skills=[],
+                 features=dict(mavis=False, delegation=False, webSearch=False))
+    # The rest of its own data-minimal.yaml (the agent settings above alone still leave its global skill list in every system prompt
+    # and extra goal tools among the tools; these switches make the system prompt much shorter and drop the unneeded tools). Its skill tool and task_query, task_output,
+    # task_stop it adds whatever the settings say; the task tools are how a command it moved to its background is read, which it needs.
+    MINIMAL = dict(memory=dict(enabled=False, proactive=False), askUser=dict(enabled=False), skills=dict(external=dict(enabled=False)),
+                   skillEvolve=dict(enabled=False), beta=dict(autoMemory=False, skillEvolve=False, skillProposal=False, keepAlive=False,
+                                                              threadGoal=False, mcodeTools=False, promptOverride=False, peek=False))
+    # Its own fallback for a model on a custom line is 16384 tokens out (0.6.12; its own MiniMax catalog says 128000), and M4's thinking,
+    # which no setting turns off, counts against it: a step thinking past it is thrown away and retried from scratch up to three times
+    # (a long write can lose many minutes this way and write nothing, each retry taking minutes;
+    # steps of a little under 15000 tokens that got through are common). About twice the largest seen, not its 128000: a step
+    # that never stops would then cost four times as much before it gives up.
+    OUTPUT = 32768
+    record = None   # this job's record folder (prepare)
+    fix = '装好 MiniMax Code，再在引导里填 MiniMax 的 API Key'
+    APIS = {'openai-chat': 'openai-completions', 'anthropic': 'anthropic-messages'}
+
+    def home(self):
+        return self._store().folder / '运行' / 'MiniMax Code'
+
+    def settings(self):
+        model = self.link['model']
+        sees = bool((self.model_capabilities(f"{self.link['id']}/{model}") or {}).get('image'))   # else it hands a picture over as words
+        line = dict(name='creator', kind='custom', enabled=True, api=self.APIS[self.line()['protocol']],
+                    options=dict(apiKey='${%s}' % KEY, baseURL=self.address(), authMode='api-key'),
+                    models={model: dict(modalities=dict(input=['text', 'image']), attachment=True, limit=dict(output=self.OUTPUT)) if sees else dict(limit=dict(output=self.OUTPUT))})
+        path = Path(self.record or self.home()) / 'mcode_settings.yaml'   # JSON is YAML too
+        path.write_text(json.dumps(dict(defaultModel=f'custom_provider:creator/{model}', dataContribution=dict(enabled=False),
+                                        custom_provider=dict(creator=line), agents=dict(default=dict(self.AGENT, persona=dict(enabled=False))), **self.MINIMAL),
+                                   ensure_ascii=False), encoding='utf-8')
+        return path
+
+    def argv(self, prompt, session, model):
+        args = super().argv(prompt, session, f"custom_provider:creator/{self.link['model']}")
+        at = args.index('exec') + 1
+        return args[:at] + ['--config', str(self.settings())] + args[at:]
+
+    def prepare(self, record):
+        self.record = Path(record)
+
+    def key_env(self):
+        self.home().mkdir(parents=True, exist_ok=True)
+        return {KEY: self.secret, 'MINIMAX_DATA_DIR': str(self.home())}
+
+
+class CodeBuddyKey(KeyRoute, CodeBuddy):
+    """CodeBuddy Code on the user's CodeBuddy API key (CODEBUDDY_API_KEY, the China site), its settings and records in the software's
+    own folder (CODEBUDDY_CONFIG_DIR) so the user's own CodeBuddy and WorkBuddy stay as they are and nothing of theirs is reused."""
+    name, title, channel = 'codebuddy_key', 'CodeBuddy Code（用 API Key）', 'codebuddy'
+    fix = '装好 CodeBuddy Code，再在引导里填 CodeBuddy 的 API Key'
+
+    def home(self):
+        return self._store().folder / '运行' / 'CodeBuddy Code'
+
+    def argv(self, prompt, session, model):
+        return super().argv(prompt, session, self.link['model'])
+
+    def key_env(self):
+        self.home().mkdir(parents=True, exist_ok=True)
+        env = dict(CODEBUDDY_API_KEY=self.secret, CODEBUDDY_INTERNET_ENVIRONMENT='internal', CODEBUDDY_CONFIG_DIR=str(self.home()),
+                   DISABLE_AUTOUPDATER='1', CODEBUDDY_AUTH_TOKEN=None)
+        if self.address() != self.line().get('base_url'):   # a stand-in vendor (tests); the real one is the program's own default
+            env['CODEBUDDY_BASE_URL'] = self.address()
+        return env
+
+
+ROUTED = (KimiKey, DshKey, OpenCodeKey, McodeKey, CodeBuddyKey)

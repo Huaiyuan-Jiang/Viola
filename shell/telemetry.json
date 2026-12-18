@@ -1,0 +1,6 @@
+{
+  "path": "/v1/usage",
+  "batchSize": 20,
+  "timeoutMs": 5000,
+  "maxQueue": 200
+}

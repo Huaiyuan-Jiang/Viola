@@ -1,0 +1,5398 @@
+{
+ "version": 2,
+ "groups": [
+  {
+   "id": "hyperframes",
+   "title": "HyperFrames 动效视频",
+   "order": 1
+  },
+  {
+   "id": "higgsfield",
+   "title": "Higgsfield 生成",
+   "order": 2
+  },
+  {
+   "id": "elevenlabs",
+   "title": "ElevenLabs 配音配乐",
+   "order": 3
+  },
+  {
+   "id": "design",
+   "title": "视觉与界面设计",
+   "order": 4
+  },
+  {
+   "id": "writing",
+   "title": "写作去 AI 味",
+   "order": 5
+  },
+  {
+   "id": "research",
+   "title": "全网资料检索",
+   "order": 6
+  },
+  {
+   "id": "libtv",
+   "title": "LibTV 创作",
+   "order": 7
+  }
+ ],
+ "skills": [
+  {
+   "id": "captions-overlay",
+   "title": "视频字幕叠加",
+   "summary": "给视频加同步字幕并选择合适的布局和动效",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": ".claude/skills/captions-overlay",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 1,
+   "total_bytes": 5801,
+   "tree_sha256": "d9d5af7f14b66cfc7e5fc72b1a31c63decf77382d2c45973032748afeece3f2d",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5801,
+     "sha256": "95edff863c75088bb9f603790fb9991e5ef1a2b1887ecff04e499031c7e46655"
+    }
+   ]
+  },
+  {
+   "id": "cut-the-curve",
+   "title": "剪辑节奏与运动曲线",
+   "summary": "调整镜头切点、画面运动和节奏衔接",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": ".claude/skills/cut-the-curve",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 2,
+   "total_bytes": 29157,
+   "tree_sha256": "0fab0059bf81359dbd350810e88a96a44d1f869276aaa4867e1a2c5224e4ed0e",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 19087,
+     "sha256": "542ec8ca6bd798556aa25d61f60e8bbf79e6b883918d47578e60f8f03a6a8a8a"
+    },
+    {
+     "path": "examples/gsap-implementation.md",
+     "size": 10070,
+     "sha256": "c5e523bf1404eff2ffe903bc756006fd21894e1f6c10e630485afc570a2ad72b"
+    }
+   ]
+  },
+  {
+   "id": "figma",
+   "title": "Figma 设计转视频",
+   "summary": "从 Figma 提取画面和布局，用于 HyperFrames 视频",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/figma",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/lib/literal-media-input.mjs",
+     "scripts/lib/windows-exe-search.mjs",
+     "scripts/verify-motion.mjs"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 4,
+   "total_bytes": 14928,
+   "tree_sha256": "c8267968b073ee771c0263b356e009ce5c60e59d3d151b9cc8e2ced5277aac09",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 6545,
+     "sha256": "af8c3893a1dc775baee7d86815ae4f7dbded62675d81f2aee4b09406dbb236ab"
+    },
+    {
+     "path": "scripts/lib/literal-media-input.mjs",
+     "size": 2185,
+     "sha256": "4722a6864661fab65d46b76eb23c1342fe1bc493275a5c73eb63208bdb0d0016"
+    },
+    {
+     "path": "scripts/lib/windows-exe-search.mjs",
+     "size": 640,
+     "sha256": "6a301aa13e97d3e2e3ba7520c350ebec1b09ecafba24afd6a6866d5c3eb3b10f"
+    },
+    {
+     "path": "scripts/verify-motion.mjs",
+     "size": 5558,
+     "sha256": "6821f8a917d2c3d323f4e0b80f442bbd154abcb6979890aa741625b739fe5a0a"
+    }
+   ]
+  },
+  {
+   "id": "hyperframes",
+   "title": "HyperFrames 视频制作",
+   "summary": "用 HTML 构建、编辑和渲染视频与动效",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/hyperframes",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/bake-basemap.mjs",
+     "scripts/bake-basemap.test.mjs",
+     "scripts/lib/link-safe-write.mjs",
+     "scripts/lib/link-safe-write.test.mjs",
+     "scripts/lib/literal-media-input.mjs",
+     "scripts/lib/main-module.mjs",
+     "scripts/lib/main-module.test.mjs",
+     "scripts/lib/trusted-package.mjs",
+     "scripts/lib/windows-exe-search.mjs",
+     "scripts/lib/windows-exe-search.test.mjs",
+     "scripts/literal-media-paths.test.mjs",
+     "scripts/locate.mjs",
+     "scripts/locate.test.mjs",
+     "scripts/plugin-cli.mjs",
+     "scripts/plugin-cli.test.mjs"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "npm-global": [
+      "references/film.md",
+      "scripts/bake-basemap.mjs",
+      "scripts/bake-basemap.test.mjs"
+     ]
+    }
+   },
+   "file_count": 87,
+   "total_bytes": 1222663,
+   "tree_sha256": "44166dfa47f3ef598a562b9aa22f84736a69a2285531f5a793721103f2653436",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 8031,
+     "sha256": "bb68ab14f214cf53a3c863863b7aca90d662417094a1180a33b6976cdf3c4506"
+    },
+    {
+     "path": "assets/frame-presets/biennale-yellow/FRAME.md",
+     "size": 17789,
+     "sha256": "76d22cced9c152b0edb520543cf34c4ce772a312caa7211c40d4315b53c053cf"
+    },
+    {
+     "path": "assets/frame-presets/biennale-yellow/caption-skin.html",
+     "size": 8131,
+     "sha256": "b0e4812d9cb5852969be276f8a98ffa2b293ba8cc902fababae3f3f6340088c3"
+    },
+    {
+     "path": "assets/frame-presets/biennale-yellow/frame-showcase.html",
+     "size": 34908,
+     "sha256": "5ba04e47cf9897e023dcfa49e1ec26fe26bac0c5061097dc6e7cb1d9ed46d7d0"
+    },
+    {
+     "path": "assets/frame-presets/blockframe/FRAME.md",
+     "size": 16292,
+     "sha256": "ef8d9d47a209bed4ccc2d928c14a81cdaecb5129f5dc0cdc0dc40afc7ef92931"
+    },
+    {
+     "path": "assets/frame-presets/blockframe/caption-skin.html",
+     "size": 8345,
+     "sha256": "a1073a9910efb0bd146d9ee4513ef95bd72c4993db399ccb4decf2d10002faab"
+    },
+    {
+     "path": "assets/frame-presets/blockframe/frame-showcase.html",
+     "size": 38856,
+     "sha256": "8d2e4963713928b353d0aa28c2c83fce415df81b66a500c192b602c0aaf4ddf2"
+    },
+    {
+     "path": "assets/frame-presets/blue-professional/FRAME.md",
+     "size": 17202,
+     "sha256": "62e9a445885f6057084493de385a8ce20c3b4a299ae36a553ef54884f06bad68"
+    },
+    {
+     "path": "assets/frame-presets/blue-professional/caption-skin.html",
+     "size": 8257,
+     "sha256": "e2524d610d0c833f6b71355357c13b26e670ec581c28ce37d12ead15ce4297b4"
+    },
+    {
+     "path": "assets/frame-presets/blue-professional/frame-showcase.html",
+     "size": 39108,
+     "sha256": "715b130d086977a48925a3c79bb079fbc7270274c9c9a7761bf275df3020b0ba"
+    },
+    {
+     "path": "assets/frame-presets/bold-poster/FRAME.md",
+     "size": 15984,
+     "sha256": "af756ef993099f9ac78328f676eb79a6572ff0e9c2aacf12787471cd4525b171"
+    },
+    {
+     "path": "assets/frame-presets/bold-poster/caption-skin.html",
+     "size": 8720,
+     "sha256": "a19c81d30377687605e2345601efabba5315d0d4db13c3ab4748d7004778c24a"
+    },
+    {
+     "path": "assets/frame-presets/bold-poster/frame-showcase.html",
+     "size": 32385,
+     "sha256": "57bbc3374b6a8b37ce59e36ed784c22bbb88fd44d039955221913b3e1bacf159"
+    },
+    {
+     "path": "assets/frame-presets/broadside/FRAME.md",
+     "size": 16303,
+     "sha256": "3af0a1e5e61bece19841671672d7732082f03d5699b713475e90323a21dbcc89"
+    },
+    {
+     "path": "assets/frame-presets/broadside/caption-skin.html",
+     "size": 8431,
+     "sha256": "f074e1a9662d48ec0008aff7fffa1bdeeda40c5c5e05db9bd0fa6dd2ecdc7a6b"
+    },
+    {
+     "path": "assets/frame-presets/broadside/frame-showcase.html",
+     "size": 33899,
+     "sha256": "8d23a2cbeb898568a5626b38ffc864236fb4a09930d59b17c34c45f34c8e4161"
+    },
+    {
+     "path": "assets/frame-presets/capsule/FRAME.md",
+     "size": 17214,
+     "sha256": "f06dba67a3859f7c732b5177f7bcc58c94592caa5d6bbbcc6730a7876f5baa7a"
+    },
+    {
+     "path": "assets/frame-presets/capsule/caption-skin.html",
+     "size": 8374,
+     "sha256": "0e62f725051213512566b6f615c438b893a3b39507a5a2666a52938c8dd74e46"
+    },
+    {
+     "path": "assets/frame-presets/capsule/frame-showcase.html",
+     "size": 43052,
+     "sha256": "b3a642b5df3bbfb1ff227f1b82ee3ea02b51f20a0d7c5c46c97d72b180cddb4f"
+    },
+    {
+     "path": "assets/frame-presets/cartesian/FRAME.md",
+     "size": 17294,
+     "sha256": "3dc6a31813a333b2a7a1509ddbd3b4dabbbd7e12e6479b6cff10d69c185fec95"
+    },
+    {
+     "path": "assets/frame-presets/cartesian/caption-skin.html",
+     "size": 8315,
+     "sha256": "e3e08147d1725d40576f4f97687ce0c6a4c32ee1b74dac2720f0ba652b9dfcfd"
+    },
+    {
+     "path": "assets/frame-presets/cartesian/frame-showcase.html",
+     "size": 35340,
+     "sha256": "d7867cee5e07c4f22345c566071f2ce0261b3fccca111a94dfbec5fde64f3e55"
+    },
+    {
+     "path": "assets/frame-presets/cobalt-grid/FRAME.md",
+     "size": 17286,
+     "sha256": "62a6c9e6e5188cc29b9c0098e9bb8e72c23f152d9a99dd92c58139d26b69b19f"
+    },
+    {
+     "path": "assets/frame-presets/cobalt-grid/caption-skin.html",
+     "size": 8825,
+     "sha256": "5cc71d8f0669e80d12ccb6bb83722870eecfeccade0bf64f8fb165e23fbadf3f"
+    },
+    {
+     "path": "assets/frame-presets/cobalt-grid/frame-showcase.html",
+     "size": 47020,
+     "sha256": "b135214cd2e310273a01e3f72b2828149f022803954a22a13cbf27aa1c2f518a"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/FRAME.md",
+     "size": 20610,
+     "sha256": "c24f6925cf938b88a93368443091440648e715c75ac38bd90abdaab6130bb4ad"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/caption-skin.html",
+     "size": 8322,
+     "sha256": "724a20adff3824e4d31d5d51cc094337209a896a5ef3ae1e4e28aa502ee980e4"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/EBGaramond-400.woff2",
+     "size": 21704,
+     "sha256": "b63448e2680a0dbde70ebb2f3de78f6c515122835491f938e8a8595b46f29210"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/EBGaramond-700.woff2",
+     "size": 23076,
+     "sha256": "5d0f8a497a48fd2a3611d07acc844f65c9fbb35419eafa4e1295f5f0f95f86e4"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/Inter-400.woff2",
+     "size": 23664,
+     "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/Inter-700.woff2",
+     "size": 24356,
+     "sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/JetBrainsMono-400.woff2",
+     "size": 21168,
+     "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/JetBrainsMono-700.woff2",
+     "size": 21908,
+     "sha256": "d0d4e818808f2a0ba39b2b09d1989366f63494e295f003c7ef436697378507e8"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/OFL-eb-garamond.txt",
+     "size": 4519,
+     "sha256": "f03c8eda63076cd52317dcd40aa04db8472d4cb592dfaafa385129dfdafc7f9c"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/OFL-inter.txt",
+     "size": 4477,
+     "sha256": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/fonts/OFL-jetbrains-mono.txt",
+     "size": 4524,
+     "sha256": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b"
+    },
+    {
+     "path": "assets/frame-presets/code-editorial/frame-showcase.html",
+     "size": 43711,
+     "sha256": "08d711f5409a6af3fb6de05febe47fee77e4c8e85517bf2d087e2277b524e4ab"
+    },
+    {
+     "path": "assets/frame-presets/coral/FRAME.md",
+     "size": 18950,
+     "sha256": "8530ecb36d1bb2d53392d88d972df35beeba19a5bcb3260fc9b18a58de7cdfe8"
+    },
+    {
+     "path": "assets/frame-presets/coral/caption-skin.html",
+     "size": 8330,
+     "sha256": "44904b0567292521391fb576f07de7d2f5d8bce81d0369460f1054d093a06877"
+    },
+    {
+     "path": "assets/frame-presets/coral/frame-showcase.html",
+     "size": 36472,
+     "sha256": "8ddf31ae13a4e57fe9730892fbbcb171cae67a204b5cb00b00374984f49b8f76"
+    },
+    {
+     "path": "assets/frame-presets/creative-mode/FRAME.md",
+     "size": 19605,
+     "sha256": "c1a1359502d9fc79ef267305291fe0f651219c72d88088cee32327dd933dead8"
+    },
+    {
+     "path": "assets/frame-presets/creative-mode/caption-skin.html",
+     "size": 8389,
+     "sha256": "2a45f759d64f5f6713ad2d529468df5bb345afe7d441d46c6316072348c1061b"
+    },
+    {
+     "path": "assets/frame-presets/creative-mode/frame-showcase.html",
+     "size": 38750,
+     "sha256": "32c1371fcd526c56edb515e5b255ad736a3e330ba3ff2631c61576064b384ef0"
+    },
+    {
+     "path": "assets/frame-presets/daisy-days/FRAME.md",
+     "size": 17445,
+     "sha256": "42d827dbd279990052e171d04380b5e6bbc111ae391dc283deb7a452e70b9b97"
+    },
+    {
+     "path": "assets/frame-presets/daisy-days/caption-skin.html",
+     "size": 8516,
+     "sha256": "5af839f607efb817d96956f3b016fd6fd065851f69ac1ac223a8634737bd497e"
+    },
+    {
+     "path": "assets/frame-presets/daisy-days/frame-showcase.html",
+     "size": 42293,
+     "sha256": "4fb93e5fa3ba12367f303996b6ca8b62f8e18c721d02e8032274df12d49d96f3"
+    },
+    {
+     "path": "assets/frame-presets/editorial-forest/FRAME.md",
+     "size": 17019,
+     "sha256": "ceeb2ab768367da1e1f3e1eca36ab9feeb3de3e4d15493319b0044c3d869329c"
+    },
+    {
+     "path": "assets/frame-presets/editorial-forest/caption-skin.html",
+     "size": 8356,
+     "sha256": "50427bf7fcec9c8ac22f195a0e7fc442ad85e733198837ee0b9b8050296a0fa5"
+    },
+    {
+     "path": "assets/frame-presets/editorial-forest/frame-showcase.html",
+     "size": 36847,
+     "sha256": "bb87b88b91184f4fee7f02eea63ed35d9d378fa89fad8988326e31e82a43dbb1"
+    },
+    {
+     "path": "references/captions.md",
+     "size": 5075,
+     "sha256": "112a08edd277c4f691685bc6f9d9616a15b560a9b57b166b8ce731a780189fd6"
+    },
+    {
+     "path": "references/film.md",
+     "size": 7529,
+     "sha256": "3993a441d2fdff60bb8a50516c7ece78c7d3e0c21de03254967d1dedd2f677b9"
+    },
+    {
+     "path": "references/format.md",
+     "size": 13729,
+     "sha256": "f61ac9f8dced54ccaf17e9e6f3b027bedd4d9ece2ec6dcba39823b06f53a332d"
+    },
+    {
+     "path": "references/look.md",
+     "size": 6031,
+     "sha256": "5128a54cdb75bca2f627170e4a3a9667f4f11cf1579301fc16c53862c29c3ad3"
+    },
+    {
+     "path": "references/motion.md",
+     "size": 13112,
+     "sha256": "860c0bec48a732c7b9721d3c459b4a616582ad84a29359bdb5777e58c2e2984e"
+    },
+    {
+     "path": "references/overlays.md",
+     "size": 2613,
+     "sha256": "dc055a8f60d1ed61ef6760a7dea651f08b7f4e54e6ef80e65d09b170e3af1d72"
+    },
+    {
+     "path": "references/path-tracing.md",
+     "size": 5762,
+     "sha256": "c45284156bfb77b5151cf6e5b34d47cad8e7da871147e842b4ebe358b187c6b7"
+    },
+    {
+     "path": "references/plugin-installation.md",
+     "size": 5008,
+     "sha256": "d03d3c5a5adf9db71a08e57d5be57ae02a77a9b7587ae97ce351b84dc257fe84"
+    },
+    {
+     "path": "references/review.md",
+     "size": 5400,
+     "sha256": "36e6d73c08076aefbd7606a144623dfff1004bf337fb946ef17190b00329f4d1"
+    },
+    {
+     "path": "references/runtimes.md",
+     "size": 4415,
+     "sha256": "d8c400955d440cc3a01851b1f4db1fd732ae680222997394d310b13d70519ef4"
+    },
+    {
+     "path": "references/skill-lifecycle.md",
+     "size": 5304,
+     "sha256": "4477242d85ed01eaf7d989ce82d2d833e33fc5654f7164e5b8546597d98ee48c"
+    },
+    {
+     "path": "references/sound.md",
+     "size": 3651,
+     "sha256": "0e7cf882b5aef638ca66dc2989a1fba1b7ea61772d2307a3acb502090cb72e7c"
+    },
+    {
+     "path": "references/spec.md",
+     "size": 6055,
+     "sha256": "6fa0658c5cf5c23058f70a6549cc952d683979052a0934760ba748bbec88fbc0"
+    },
+    {
+     "path": "references/story.md",
+     "size": 11486,
+     "sha256": "3c2b96bb7f262652f4bf5efdef1ae806b47fd259c6704cb131938c5254965f22"
+    },
+    {
+     "path": "references/storyboard-format.md",
+     "size": 6696,
+     "sha256": "f79e3be44cf2e506cdd2d1c46926319a0067f11889fe8aaf3a55759a9c61fb86"
+    },
+    {
+     "path": "references/storyboard.md",
+     "size": 4493,
+     "sha256": "5f26984a065417203c82636c1f179c2b7f154976ab636e26f0653552294262f0"
+    },
+    {
+     "path": "references/types/3d.md",
+     "size": 1805,
+     "sha256": "1194492ec496e2146ae1e772fd5de6e23d850d25523f80ea61540331d748291e"
+    },
+    {
+     "path": "references/types/character.md",
+     "size": 1635,
+     "sha256": "e8b4f6fd622acff593e2d7e478aa4e18ace1f9f785d16e42db5faf57ed525498"
+    },
+    {
+     "path": "references/types/data.md",
+     "size": 1322,
+     "sha256": "c5fda22433aca573b871eeff956cd57e3773d6b16ffd9b3cc5726937912c1b7a"
+    },
+    {
+     "path": "references/types/explainer.md",
+     "size": 3045,
+     "sha256": "ef2bd945bd347e760fd483515189c58e8000bd2cbc5f4b1c2d3e5d34e4d81f4e"
+    },
+    {
+     "path": "references/types/launch.md",
+     "size": 4738,
+     "sha256": "1405b663227018d3dd7bfef895bcea3d3dd6c596078316bec30e8686d014f661"
+    },
+    {
+     "path": "references/types/music.md",
+     "size": 1606,
+     "sha256": "868df2814d2a8e8f2bc884372d674320aee43c995fc67d25a109ebfdecb58b4a"
+    },
+    {
+     "path": "references/types/vertical.md",
+     "size": 1909,
+     "sha256": "d722f9c42153fb299fcec756e3b0e9f76837370cdaed52d1af81d66707c2127a"
+    },
+    {
+     "path": "scripts/bake-basemap.mjs",
+     "size": 19727,
+     "sha256": "ebe64fafabbe153851f4bf121affff640972774ba68fd26c187326a9695785f1"
+    },
+    {
+     "path": "scripts/bake-basemap.test.mjs",
+     "size": 7356,
+     "sha256": "2669b2978392a666d364aafb3eec9e11ecfe58d585ae9456e8450c732b01c22f"
+    },
+    {
+     "path": "scripts/lib/link-safe-write.mjs",
+     "size": 2938,
+     "sha256": "a38b885bdbc38e3e52dadda408f8a50e07b4e6cae79db5f8a20c548ffaab1c3f"
+    },
+    {
+     "path": "scripts/lib/link-safe-write.test.mjs",
+     "size": 2640,
+     "sha256": "218db19236609f04a8f410dbe85492b5327f2f00d0c77bdecbaa4b3a495e7dbe"
+    },
+    {
+     "path": "scripts/lib/literal-media-input.mjs",
+     "size": 2185,
+     "sha256": "4722a6864661fab65d46b76eb23c1342fe1bc493275a5c73eb63208bdb0d0016"
+    },
+    {
+     "path": "scripts/lib/main-module.mjs",
+     "size": 479,
+     "sha256": "61811e09110856e1439c29875e4a4ad7701ae45d4045f9d1dcb6a7929698e4c0"
+    },
+    {
+     "path": "scripts/lib/main-module.test.mjs",
+     "size": 1943,
+     "sha256": "3d0ee22dd8b7acbdf8997c11449f29f13bafe6b20668a478ba504f66ec1ef151"
+    },
+    {
+     "path": "scripts/lib/trusted-package.mjs",
+     "size": 3937,
+     "sha256": "e9b373563ff773c6e9bd77bd655296f7a3ba34a0bb3ca1aa0451dddc6fb47a3b"
+    },
+    {
+     "path": "scripts/lib/windows-exe-search.mjs",
+     "size": 640,
+     "sha256": "6a301aa13e97d3e2e3ba7520c350ebec1b09ecafba24afd6a6866d5c3eb3b10f"
+    },
+    {
+     "path": "scripts/lib/windows-exe-search.test.mjs",
+     "size": 5699,
+     "sha256": "11b83c0772e2021fe775ed616ec15418dd155d9c2d377624d0dbc36d0a1db681"
+    },
+    {
+     "path": "scripts/literal-media-paths.test.mjs",
+     "size": 16797,
+     "sha256": "c5d2c7538feb4fc2d6b99a84aee95f979df974ed81286dbc5d89acea066178fb"
+    },
+    {
+     "path": "scripts/locate.mjs",
+     "size": 9168,
+     "sha256": "f929932186ddd826dba17d2102a4824d3a1766196816f73b270864e8391033d4"
+    },
+    {
+     "path": "scripts/locate.test.mjs",
+     "size": 3561,
+     "sha256": "08885694cfb4fca8dd6562d5fca4c28be4720bcdc8703ccc728ca97b4c2b65f7"
+    },
+    {
+     "path": "scripts/plugin-cli.mjs",
+     "size": 7748,
+     "sha256": "f6431f8863183182aee497db1229f60f300a41839a0366056b230200343e28a1"
+    },
+    {
+     "path": "scripts/plugin-cli.test.mjs",
+     "size": 17054,
+     "sha256": "7d8601cbf7d26f2db166e98144472afad6dac968e001b336c437b5e12a307ede"
+    }
+   ]
+  },
+  {
+   "id": "hyperframes-cli",
+   "title": "HyperFrames 命令行",
+   "summary": "创建项目、检查时间线、预览并渲染成片",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/hyperframes-cli",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "brew": [
+      "references/doctor-browser.md"
+     ],
+     "npm-global": [
+      "references/unattended.md"
+     ]
+    }
+   },
+   "file_count": 14,
+   "total_bytes": 136679,
+   "tree_sha256": "20b35e2071589349704307af457cf5df201a794a82e65e2f2767f50224c959f5",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 8220,
+     "sha256": "a1c6605f1eac6e0145082024543ea232de29ef3de9c6219d678236412dffdef7"
+    },
+    {
+     "path": "references/beats.md",
+     "size": 992,
+     "sha256": "795f67b5c3fa680968a43e6482685fd55a0adb555d179643bfcb7989d251e69a"
+    },
+    {
+     "path": "references/cloud.md",
+     "size": 13359,
+     "sha256": "cec59ae911a7f6e1fae3492d460115fc2683b427c3850f258465ec84e2e352ec"
+    },
+    {
+     "path": "references/cloudrun.md",
+     "size": 3665,
+     "sha256": "55c9d6268aef573f08d09521c6da74b147fd7698fcc002c75945d6970ebce9ce"
+    },
+    {
+     "path": "references/compare-and-batch.md",
+     "size": 4378,
+     "sha256": "d17fa5a16707d981fa6473b99a28aa45abf41bca0fd96c5157c632abd0bfc222"
+    },
+    {
+     "path": "references/conventions.md",
+     "size": 2238,
+     "sha256": "f4d94cfbc5862063815331b0bab62c94f24289bcd2152eb096d85dd9aec0ad50"
+    },
+    {
+     "path": "references/doctor-browser.md",
+     "size": 4411,
+     "sha256": "b794615b597ed85b1aec9575d1aea3e01eab561e743c80f31ecfc6a99e528c14"
+    },
+    {
+     "path": "references/feedback.md",
+     "size": 2569,
+     "sha256": "d429363f8e7a88ecc2cc1001618b7358f22436537f2fc2c76c16b7a0813ecbf5"
+    },
+    {
+     "path": "references/init-and-scaffold.md",
+     "size": 6792,
+     "sha256": "3932ea29b3604dd76f9e6f93642e4e180999ecb7b3fdf4499443bfc38db82c9f"
+    },
+    {
+     "path": "references/lambda.md",
+     "size": 18270,
+     "sha256": "39afd65cdc7a8e50badbf55d2b5ab091b30c24846d1e1c99b2bee598dc7e440b"
+    },
+    {
+     "path": "references/lint-validate-inspect.md",
+     "size": 20423,
+     "sha256": "bb44272dcd91d4886892a9193d623009fff1c09b5b40ebb5fc349be022807064"
+    },
+    {
+     "path": "references/preview-render.md",
+     "size": 36718,
+     "sha256": "b554678c7d2b3743dd4f18acf1b1cc3a6828a51dfbf6ed518bcfed4b861cb8e3"
+    },
+    {
+     "path": "references/unattended.md",
+     "size": 2748,
+     "sha256": "37d0fdda467582a3a8d8cd9d173d1f0012d6b7ce7c9d4f4ed1ea635587870217"
+    },
+    {
+     "path": "references/upgrade-info-misc.md",
+     "size": 11896,
+     "sha256": "68a5a0f52d20248cbee60cc3da14a0028e7bf6b6b13d6f2d06002552ef54b1c6"
+    }
+   ]
+  },
+  {
+   "id": "hyperframes-registry",
+   "title": "HyperFrames 组件库",
+   "summary": "查找和安装可复用的视频组件、模板与动效",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/hyperframes-registry",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 13,
+   "total_bytes": 85413,
+   "tree_sha256": "76b8b5fefed7e3c0cfa8e60a404e0eefd965a228ec98f8a7bdbae5bf795819f4",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 4761,
+     "sha256": "dc17b1d44ad2cf992e5ab7e3edb83ce0d7ad847ebc660ec513b0c40e660abf09"
+    },
+    {
+     "path": "examples/add-block.md",
+     "size": 1245,
+     "sha256": "4e244daefc958fc24b86507867607ea0b33a8b21377bf476ecf87ea1067c9958"
+    },
+    {
+     "path": "examples/add-component.md",
+     "size": 1486,
+     "sha256": "ec9262c06c3a3b2c392827a11d0e4c0b5e5ab02054c66856928f6ddf2fd60b26"
+    },
+    {
+     "path": "references/component-quality-bar.md",
+     "size": 16390,
+     "sha256": "f0d4c3c44131bc0791f8a8cc3d2d7478d38045451775af7d20b2dd47cf5f91ac"
+    },
+    {
+     "path": "references/contributing.md",
+     "size": 7337,
+     "sha256": "e48fd9cf6a3c53284d6ae95fd5137ce923493dab9bef8cbe9afeda91078b9e18"
+    },
+    {
+     "path": "references/demo-html-pattern.md",
+     "size": 1884,
+     "sha256": "dfc50cd33eff2c2be75437786fc3e851ab0085f7d453fb35b3380ecf9a6e9f04"
+    },
+    {
+     "path": "references/discovery.md",
+     "size": 16593,
+     "sha256": "ca82fcc1e0b2d824b72a8bda99b60d257b23d493fa1d28adbb0548a762cacd04"
+    },
+    {
+     "path": "references/install-locations.md",
+     "size": 1519,
+     "sha256": "83793e7d6aeea9a751755e4bd23ea48182ff9af082287b98a1192343d2571dd1"
+    },
+    {
+     "path": "references/placeholder-material.md",
+     "size": 9006,
+     "sha256": "15adf4a40b26166f64df784aed065adb58051d9ccd5c0c52ad9b71e3b8367a09"
+    },
+    {
+     "path": "references/search.md",
+     "size": 9362,
+     "sha256": "4997d28db94506e1c9dce40916c6bc464c73307bae3381f354ab244496af316d"
+    },
+    {
+     "path": "references/templates.md",
+     "size": 11451,
+     "sha256": "98e1ef62d3c1264b28139d85a1c9b5a8b7438209914aebef6d9890e3f4275805"
+    },
+    {
+     "path": "references/wiring-blocks.md",
+     "size": 2656,
+     "sha256": "34bf92a4d98c2535f699c141f3df4de4697353e95067d5e6b14a4a6cbb1b651a"
+    },
+    {
+     "path": "references/wiring-components.md",
+     "size": 1723,
+     "sha256": "6c8341c29fdae6de4f9fd1560a668d11cf34731b81fe5a06c9aeb4a000047b2a"
+    }
+   ]
+  },
+  {
+   "id": "media-use",
+   "title": "HyperFrames 媒体素材",
+   "summary": "为视频查找、生成并整理图片、配乐、音效与旁白",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/media-use",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [
+     "audio/scripts/audio.mjs",
+     "audio/scripts/audio.test.mjs",
+     "audio/scripts/carve.mjs",
+     "audio/scripts/carve.test.mjs",
+     "audio/scripts/extract-audio-data.py",
+     "audio/scripts/extract-audio-data.test.mjs",
+     "audio/scripts/gemini-pipeline.test.mjs",
+     "audio/scripts/heygen-tts.mjs",
+     "audio/scripts/heygen-tts.test.mjs",
+     "audio/scripts/heygen-voice.mjs",
+     "audio/scripts/heygen-voice.test.mjs",
+     "audio/scripts/lib/audio-carve.mjs",
+     "audio/scripts/lib/audio-meta.mjs",
+     "audio/scripts/lib/audio-meta.test.mjs",
+     "audio/scripts/lib/bgm-volume.mjs",
+     "audio/scripts/lib/bgm.launch.test.mjs",
+     "audio/scripts/lib/bgm.mjs",
+     "audio/scripts/lib/bgm.test.mjs",
+     "audio/scripts/lib/concurrency.mjs",
+     "audio/scripts/lib/concurrency.test.mjs",
+     "audio/scripts/lib/gemini-auth.mjs",
+     "audio/scripts/lib/gemini-auth.py",
+     "audio/scripts/lib/gemini-auth.test.mjs",
+     "audio/scripts/lib/gemini-auth_test.py",
+     "audio/scripts/lib/gemini-tts.mjs",
+     "audio/scripts/lib/gemini-tts.test.mjs",
+     "audio/scripts/lib/heygen.mjs",
+     "audio/scripts/lib/heygen.test.mjs",
+     "audio/scripts/lib/main-module.mjs",
+     "audio/scripts/lib/media-input.mjs",
+     "audio/scripts/lib/media-record.mjs",
+     "audio/scripts/lib/media-record.test.mjs",
+     "audio/scripts/lib/openverse.mjs",
+     "audio/scripts/lib/project-path.mjs",
+     "audio/scripts/lib/project-path.test.mjs",
+     "audio/scripts/lib/python.mjs",
+     "audio/scripts/lib/python.test.mjs",
+     "audio/scripts/lib/recording.mjs",
+     "audio/scripts/lib/sfx.mjs",
+     "audio/scripts/lib/sfx.test.mjs",
+     "audio/scripts/lib/tts.cleanup.test.mjs",
+     "audio/scripts/lib/tts.mjs",
+     "audio/scripts/lib/tts.spawn.test.mjs",
+     "audio/scripts/lib/tts.test.mjs",
+     "audio/scripts/lib/voice-credit.mjs",
+     "audio/scripts/lib/voice-credit.test.mjs",
+     "audio/scripts/lyria-recipe.py",
+     "audio/scripts/lyria-recipe.test.mjs",
+     "audio/scripts/media-input.test.mjs",
+     "audio/scripts/recording.test.mjs",
+     "audio/scripts/trusted-program.test.mjs",
+     "audio/scripts/trusted_program.py",
+     "audio/scripts/wait-bgm.mjs",
+     "audio/scripts/wait-bgm.test.mjs",
+     "scripts/audio-duck.mjs",
+     "scripts/compatibility.test.mjs",
+     "scripts/dither.mjs",
+     "scripts/dither.test.mjs",
+     "scripts/eval.mjs",
+     "scripts/lib/config-lock.mjs",
+     "scripts/lib/credit-limit.mjs",
+     "scripts/lib/cutlist.mjs",
+     "scripts/lib/duck.mjs",
+     "scripts/lib/error-diffusion.mjs",
+     "scripts/lib/index-gen.mjs",
+     "scripts/lib/link-safe-write.mjs",
+     "scripts/lib/literal-media-input.mjs",
+     "scripts/lib/manifest.mjs",
+     "scripts/lib/media-fetch.mjs",
+     "scripts/lib/media-home.mjs",
+     "scripts/lib/npx-sync.mjs",
+     "scripts/lib/parakeet-words.mjs",
+     "scripts/lib/prefs-store.mjs",
+     "scripts/lib/received-env.mjs",
+     "scripts/lib/recipe-store.mjs",
+     "scripts/lib/telemetry-opt-out.mjs",
+     "scripts/lib/telemetry.mjs",
+     "scripts/lib/telemetry.test.mjs",
+     "scripts/lib/terminal-text.mjs",
+     "scripts/lib/transcriptCutFade.mjs",
+     "scripts/lib/walk-budget.mjs",
+     "scripts/lib/windows-exe-search.mjs",
+     "scripts/lib/words.mjs",
+     "scripts/memory-output.test.mjs",
+     "scripts/prefs.mjs",
+     "scripts/recipe.mjs",
+     "scripts/resolve-plugin.test.mjs",
+     "scripts/resolve.mjs",
+     "scripts/transcribe.mjs",
+     "scripts/transcribe.test.mjs",
+     "scripts/transcript-cut.mjs",
+     "scripts/transcript-cut.test.mjs"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "pip-install": [
+      "audio/references/bgm.md",
+      "audio/references/requirements.md",
+      "audio/scripts/lib/gemini-auth.py"
+     ],
+     "brew": [
+      "audio/references/tts.md",
+      "references/setup-providers.md"
+     ]
+    }
+   },
+   "file_count": 140,
+   "total_bytes": 2198541,
+   "tree_sha256": "c39f5691c7ab2ad764aa1f09990be39cbc1febe7e34124b30bdec2db32a414de",
+   "files": [
+    {
+     "path": ".gitignore",
+     "size": 17,
+     "sha256": "a299ec0fcdb6bc6670cf9fb22eefe3fcc37730e2e554b7f54e25de88be1ede02"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 5535,
+     "sha256": "1098684b3de92af4ffa42e60ade26f60f135f7fd0fd0741203a3bc8613dff9ce"
+    },
+    {
+     "path": "audio/assets/sfx/CREDITS.md",
+     "size": 1183,
+     "sha256": "79590c7738b0427b10f362f76b02cfd2643158a40e1d5fd787f9ac6b33bcf4ce"
+    },
+    {
+     "path": "audio/assets/sfx/chime.mp3",
+     "size": 27309,
+     "sha256": "74823b1b27703c56e0652db838f503c150ce9c2442d47d27430af3d5121d6d12"
+    },
+    {
+     "path": "audio/assets/sfx/click-soft.mp3",
+     "size": 11702,
+     "sha256": "075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d"
+    },
+    {
+     "path": "audio/assets/sfx/click.mp3",
+     "size": 11702,
+     "sha256": "075e17bdac5c13662a1c9530050e0046f81d4138e00eb3bf30427a7b4404103d"
+    },
+    {
+     "path": "audio/assets/sfx/error.mp3",
+     "size": 51827,
+     "sha256": "b4882e3941ca496b5038e7c7d64318419da9f69d3da9540a1c693adc639cf121"
+    },
+    {
+     "path": "audio/assets/sfx/glitch-1.mp3",
+     "size": 84427,
+     "sha256": "760b72bdaad71f83350e2ef3a9d037daf58f44855a05a6cce25d990f1ffb888a"
+    },
+    {
+     "path": "audio/assets/sfx/glitch-2.mp3",
+     "size": 112128,
+     "sha256": "b326efdf687f18f68f0df7443a65b0ea7a4a1287dfe3143ea23707cc645257f1"
+    },
+    {
+     "path": "audio/assets/sfx/glitch-3.mp3",
+     "size": 99072,
+     "sha256": "7ebe61cfd0d69a2d35d9ee3a88c26025101e999d5cc6bfb2df410f820b433042"
+    },
+    {
+     "path": "audio/assets/sfx/impact-bass-1.mp3",
+     "size": 67709,
+     "sha256": "634d5eda5eb7b501aca98393a64f3815eccf24157cd1d95df55aaec1b5000bd7"
+    },
+    {
+     "path": "audio/assets/sfx/impact-bass-2.mp3",
+     "size": 82944,
+     "sha256": "fb832995477784f44ba8533359d20caf706195b52117ecc2a33b3e63e3c1307b"
+    },
+    {
+     "path": "audio/assets/sfx/key-press.mp3",
+     "size": 3909,
+     "sha256": "bcc892df0898bf466162f14233c3e92a8c1ea351f6affd8a3a7e56c9a760bb72"
+    },
+    {
+     "path": "audio/assets/sfx/manifest.json",
+     "size": 3721,
+     "sha256": "1b1aae06c6e25412e1d217ebf1e646a0ed36410c0fcad11acdb8f5d5e5b7dc10"
+    },
+    {
+     "path": "audio/assets/sfx/notification.mp3",
+     "size": 78576,
+     "sha256": "b1559967dedb7994a82371f10cec9f7f3992e6b147b4cd88d62112bcdc3f9ba3"
+    },
+    {
+     "path": "audio/assets/sfx/ping.mp3",
+     "size": 26400,
+     "sha256": "c54d088fa2709e6b3c9ce87594a9187d0d5338d3a8c683271f9c4353a8ee8c91"
+    },
+    {
+     "path": "audio/assets/sfx/pop.mp3",
+     "size": 23040,
+     "sha256": "19ab7193f626ff57fdeef60b45543bac416fcbcec803cfb417abe4b271c1b352"
+    },
+    {
+     "path": "audio/assets/sfx/riser.mp3",
+     "size": 321024,
+     "sha256": "d2f29d49f27dee7d3b25af22ffe5bebc39390cc5d5fb3b3e1c433499c77f3d1d"
+    },
+    {
+     "path": "audio/assets/sfx/sparkle.mp3",
+     "size": 57678,
+     "sha256": "a66b2829a307bcb5b1f6551d7cdc72fe45bbe9a91abfb994d28db8d5e4e42ea8"
+    },
+    {
+     "path": "audio/assets/sfx/typing.mp3",
+     "size": 26852,
+     "sha256": "944160652faeb7b32acc9341ede4d735a5c9a4ce3fe8509ef7eab91efb430487"
+    },
+    {
+     "path": "audio/assets/sfx/whoosh-cinematic.mp3",
+     "size": 177408,
+     "sha256": "0a0f3505856fdfa84ac6b86b3c55ccd0ef1eb4ff0907d7b6934002218a73404e"
+    },
+    {
+     "path": "audio/assets/sfx/whoosh-short.mp3",
+     "size": 18390,
+     "sha256": "c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30"
+    },
+    {
+     "path": "audio/assets/sfx/whoosh.mp3",
+     "size": 18390,
+     "sha256": "c2efd9d902a59bf9ec5019035d7deadd17762136896b6e3cb6dd99ea50997a30"
+    },
+    {
+     "path": "audio/references/bgm.md",
+     "size": 8436,
+     "sha256": "698dd795e092b061d65317464892c9636726e0f6450bcaacbdff54b5058bd2f9"
+    },
+    {
+     "path": "audio/references/captions/authoring.md",
+     "size": 9422,
+     "sha256": "c1f159e6a99b5ed65812fbc777fabdbf8cb82dec7fcb2e970b9524653d96bb59"
+    },
+    {
+     "path": "audio/references/captions/motion.md",
+     "size": 5480,
+     "sha256": "ee1b89fc53e7433e1c1192c24e09365a3894bae653d8061c2bbc4202c097250f"
+    },
+    {
+     "path": "audio/references/captions/transcript-handling.md",
+     "size": 5439,
+     "sha256": "84c4d5181749022c00b6de62ffe95fe257598fb5f9111d9e8541d25a13836287"
+    },
+    {
+     "path": "audio/references/remove-background.md",
+     "size": 8472,
+     "sha256": "fb6b38a25c6535c57a461bbe2ca681b38f18e5f09b1e904e4a0b5f6eca7a5b98"
+    },
+    {
+     "path": "audio/references/requirements.md",
+     "size": 4836,
+     "sha256": "0059756615715c3120716ea5346d1f49687b70e21727aa9da78cc5ed87f25b07"
+    },
+    {
+     "path": "audio/references/sfx.md",
+     "size": 4200,
+     "sha256": "01193313f38942b98c7318ebe11da321df040c26c4757f77eb2d5d2a29d8a2ea"
+    },
+    {
+     "path": "audio/references/transcribe.md",
+     "size": 2847,
+     "sha256": "5525a555f5356766a5e3333a945b5f90af51f63b2b98210d23e3a605a5de8703"
+    },
+    {
+     "path": "audio/references/tts-to-captions.md",
+     "size": 1750,
+     "sha256": "15453b0400d145da7467c951b23c21ca01bfaa9339017516b731fed36cd663dd"
+    },
+    {
+     "path": "audio/references/tts.md",
+     "size": 14803,
+     "sha256": "bd504152956bc1596f97c4dfad25604f57797cabe035fa614fe3f33bec816bf4"
+    },
+    {
+     "path": "audio/scripts/audio.mjs",
+     "size": 19631,
+     "sha256": "34a015c06d42daca47f791bf317679e5e5303b370e8f87092c0026219c8f3fd7"
+    },
+    {
+     "path": "audio/scripts/audio.test.mjs",
+     "size": 17734,
+     "sha256": "d993d5121c1410e84431421d2a05c4d79e6a19de548d260ceac2b0cfb6ea5020"
+    },
+    {
+     "path": "audio/scripts/carve.mjs",
+     "size": 26790,
+     "sha256": "fe85ed38b0176f158c77b74f10aedee6c7c1229173bc5e0c9c9082bc9f82e81d"
+    },
+    {
+     "path": "audio/scripts/carve.test.mjs",
+     "size": 29875,
+     "sha256": "bee16868cc730311b18fec0c04ca11d96a07c8f141e8827f1e5fb9865bbbdcfc"
+    },
+    {
+     "path": "audio/scripts/extract-audio-data.py",
+     "size": 8925,
+     "sha256": "04e35ac64774addee4854db92e4a3bc331b056d76f73788a6f4f10e118887c7e"
+    },
+    {
+     "path": "audio/scripts/extract-audio-data.test.mjs",
+     "size": 2309,
+     "sha256": "666f19603fb89233851fe54ae3a0f1dab463be481bb503190c2a5dc0688a7662"
+    },
+    {
+     "path": "audio/scripts/gemini-pipeline.test.mjs",
+     "size": 4942,
+     "sha256": "994d02861e3822ee9ec389778351eb681f21a662b920cb6e787e035df6fbff09"
+    },
+    {
+     "path": "audio/scripts/heygen-tts.mjs",
+     "size": 7262,
+     "sha256": "b1112e8eb563d242520defbb4b346e475cb45ad7ba5f364400f9bf20f654c281"
+    },
+    {
+     "path": "audio/scripts/heygen-tts.test.mjs",
+     "size": 11506,
+     "sha256": "3a8892db4663c8bf9d2376006e36c41cd0600db250ea454c6d15e2446b83a61f"
+    },
+    {
+     "path": "audio/scripts/heygen-voice.mjs",
+     "size": 3859,
+     "sha256": "1ab6d29860c106b49ca0c3dec408d99a8d3297a5bbc953d21f1148c3d8568064"
+    },
+    {
+     "path": "audio/scripts/heygen-voice.test.mjs",
+     "size": 8536,
+     "sha256": "d0920895246ee7679a424ffa36ed13d3f1bb7c03b8641c8bbb4a4efd4ede320b"
+    },
+    {
+     "path": "audio/scripts/lib/audio-carve.mjs",
+     "size": 20040,
+     "sha256": "d51167cb25726334cc86187bbebebe9162b93982fd46c33f1332ecf0ed5543e3"
+    },
+    {
+     "path": "audio/scripts/lib/audio-meta.mjs",
+     "size": 1166,
+     "sha256": "94e1b4cf242362eeb52bb8a5665b5b50fe4ffdc7854f4366b82e290c33d03890"
+    },
+    {
+     "path": "audio/scripts/lib/audio-meta.test.mjs",
+     "size": 4591,
+     "sha256": "e6627824e12aec0c19c7d6f28cd8445ed6a341c846b873f467337e1af96e0e7a"
+    },
+    {
+     "path": "audio/scripts/lib/bgm-volume.mjs",
+     "size": 236,
+     "sha256": "bb9debebdbd09724f6d07cd10b3982a076639664420ff8caf5f5a36ae7429a8c"
+    },
+    {
+     "path": "audio/scripts/lib/bgm.launch.test.mjs",
+     "size": 7741,
+     "sha256": "ef30a27bf51f81f72bfe982596525b0d08c500dadbf061aa267158338b6fe90c"
+    },
+    {
+     "path": "audio/scripts/lib/bgm.mjs",
+     "size": 14194,
+     "sha256": "5ca10156135e61de142bc6ab517652076e840acfec0392e77fde22ec6dc6de10"
+    },
+    {
+     "path": "audio/scripts/lib/bgm.test.mjs",
+     "size": 13422,
+     "sha256": "c54f28e576d24a77e964b1162b0654f2f3d484b4e9d363f90bef7d73d2d3ca09"
+    },
+    {
+     "path": "audio/scripts/lib/concurrency.mjs",
+     "size": 527,
+     "sha256": "36a28dc1a0528b5605cba29a593dd54a786ad6283611b09a634946b12a5ed32e"
+    },
+    {
+     "path": "audio/scripts/lib/concurrency.test.mjs",
+     "size": 1654,
+     "sha256": "daf0b162a9c3fc1a20cc22dff19566530e198459a10afcdf42ad39bec2426f55"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-auth.mjs",
+     "size": 1890,
+     "sha256": "e549d41642c0e13881d70fccb885ca0bf9a41e4db53a29a7d12443ef6413503f"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-auth.py",
+     "size": 1981,
+     "sha256": "5ba85af3b5b46bfa04013f5d24b2c5b72dc7677b6cc5ef5ef926de82be4f8542"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-auth.test.mjs",
+     "size": 4675,
+     "sha256": "c63b96606de89bfa98309511d28938b8349341fd85de6138a73881f1a5e0e98a"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-auth_test.py",
+     "size": 4430,
+     "sha256": "5f524492aa5d4fa77c45bfed0002a33045677bd1c28027ff80554c9911f32b66"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-tts.mjs",
+     "size": 5190,
+     "sha256": "560961701f6cf68e366be75218cc454711da7b3ee92f98f8a3322a24a7ecc3f1"
+    },
+    {
+     "path": "audio/scripts/lib/gemini-tts.test.mjs",
+     "size": 10386,
+     "sha256": "a0d062e9ae1165e290f1612f29564b18a8f947feaa0682b64d06f916bd04f4d6"
+    },
+    {
+     "path": "audio/scripts/lib/heygen.mjs",
+     "size": 21513,
+     "sha256": "42b0892155ed3aff443af46808dc9599fd5da514eedc6af85909d6985fa25d02"
+    },
+    {
+     "path": "audio/scripts/lib/heygen.test.mjs",
+     "size": 41445,
+     "sha256": "6c8be657788958454f544fea22254e102b20a7d97a12bd813aaa4cd472aa41f8"
+    },
+    {
+     "path": "audio/scripts/lib/main-module.mjs",
+     "size": 479,
+     "sha256": "61811e09110856e1439c29875e4a4ad7701ae45d4045f9d1dcb6a7929698e4c0"
+    },
+    {
+     "path": "audio/scripts/lib/media-input.mjs",
+     "size": 2400,
+     "sha256": "279dd4cfcc8f519574fb0f506255b3cbe83863a6c77d62456c771dd25276afd2"
+    },
+    {
+     "path": "audio/scripts/lib/media-record.mjs",
+     "size": 5182,
+     "sha256": "70dc13952b6edd363a27866a9275174bd4aca4b1ce2281e1ba09edbb02c6158f"
+    },
+    {
+     "path": "audio/scripts/lib/media-record.test.mjs",
+     "size": 12937,
+     "sha256": "c73d535f2a10f56e982155fd6d357d047818998d7553860772e17180c1d8fc6d"
+    },
+    {
+     "path": "audio/scripts/lib/openverse.mjs",
+     "size": 5714,
+     "sha256": "3a65a537f1a3cb097ef12915f81c81572062f38417046b2681e9b3964e96b84d"
+    },
+    {
+     "path": "audio/scripts/lib/project-path.mjs",
+     "size": 2285,
+     "sha256": "ce4962e06ee34c9588d4067ddabcfd640a9bea35bf155e1b25ee635cbb22f81a"
+    },
+    {
+     "path": "audio/scripts/lib/project-path.test.mjs",
+     "size": 3096,
+     "sha256": "61aeae52e51d95fe4a9caf646534b3670c54043bd3d8eb67a6b968ca1accc388"
+    },
+    {
+     "path": "audio/scripts/lib/python.mjs",
+     "size": 4663,
+     "sha256": "576765c574f5cd94b4b6be515ae9bef871e558d166bbefdf34bfb29a92c2a1df"
+    },
+    {
+     "path": "audio/scripts/lib/python.test.mjs",
+     "size": 8030,
+     "sha256": "089ccfc875f7df34f7ee109147b0d1c3b39152029b0ae5a798ff3aad661de398"
+    },
+    {
+     "path": "audio/scripts/lib/recording.mjs",
+     "size": 3629,
+     "sha256": "f27773182c6792a9276c44b75a04b7b219a1feae93e65bafb0430c5b3f6d227c"
+    },
+    {
+     "path": "audio/scripts/lib/sfx.mjs",
+     "size": 7373,
+     "sha256": "25779632d62d93f13d7cbd5d5469106dda0ad75f8df1f5a3cbb693b14870180b"
+    },
+    {
+     "path": "audio/scripts/lib/sfx.test.mjs",
+     "size": 12291,
+     "sha256": "b3eceebc0df5d48424d61b7a9cf8f568c06be9d89d1586e671f113caa296c932"
+    },
+    {
+     "path": "audio/scripts/lib/tts.cleanup.test.mjs",
+     "size": 8135,
+     "sha256": "84a55fa612e58a3ab3a0bd9159d9f1e67f6287c1738c407944f16a83a1db2726"
+    },
+    {
+     "path": "audio/scripts/lib/tts.mjs",
+     "size": 19790,
+     "sha256": "cf98155691523f20674ff1948785a24531f910f005fab61b51015c6bf9c8cb5e"
+    },
+    {
+     "path": "audio/scripts/lib/tts.spawn.test.mjs",
+     "size": 6147,
+     "sha256": "40299540bdc679bae3c616418a156c64664fbf737d3e3e2198071e56c3cd1a57"
+    },
+    {
+     "path": "audio/scripts/lib/tts.test.mjs",
+     "size": 10483,
+     "sha256": "91713e4eea55f1cb595039bae29a483614f88f9a87d266ea278c590a76188525"
+    },
+    {
+     "path": "audio/scripts/lib/voice-credit.mjs",
+     "size": 686,
+     "sha256": "16a45db14f36ba557654f8104df09481e9d34234aebcb4cdc1ff5213bed3d4e5"
+    },
+    {
+     "path": "audio/scripts/lib/voice-credit.test.mjs",
+     "size": 946,
+     "sha256": "c7f3fccb3767b702ee3e99643fe8a44fa255c5a95999aef1535be6455cd2bd5a"
+    },
+    {
+     "path": "audio/scripts/lyria-recipe.py",
+     "size": 7353,
+     "sha256": "69ee05c2072732b2523a097306550591ffd6df9d2c7b870a1ca10bebc3f20533"
+    },
+    {
+     "path": "audio/scripts/lyria-recipe.test.mjs",
+     "size": 5021,
+     "sha256": "21f7aaef5d152e45c94428c4cc656af7042f5cd1ee37b0018ec6aed4f47ad2a8"
+    },
+    {
+     "path": "audio/scripts/media-input.test.mjs",
+     "size": 5574,
+     "sha256": "86629a7b03b2ceab1137457aa310c506ade174dbf5b7ad61bebb32ec061b4f50"
+    },
+    {
+     "path": "audio/scripts/recording.test.mjs",
+     "size": 9625,
+     "sha256": "754a1ca2507ccae30840c931468f905fd9da25de76743cc85fdfa6d53bf5c91d"
+    },
+    {
+     "path": "audio/scripts/trusted-program.test.mjs",
+     "size": 3436,
+     "sha256": "00187804c173b1325ac1a7c30e3834bb9fe73d0f75f9516d3de4abb5f201baea"
+    },
+    {
+     "path": "audio/scripts/trusted_program.py",
+     "size": 2829,
+     "sha256": "9f73bb01cb9a85ec9968d7b4868338725d19592d347401e65d595bbce4e38f33"
+    },
+    {
+     "path": "audio/scripts/wait-bgm.mjs",
+     "size": 8924,
+     "sha256": "be67cbb1c7a02f8a122858ba0c1e9b2be63f514dcd2b67a89c0a410943748865"
+    },
+    {
+     "path": "audio/scripts/wait-bgm.test.mjs",
+     "size": 16973,
+     "sha256": "c15c8c30d770e3f1e8743d656c2b5bc20dd163e63abb93d7e09fe7f1c2138743"
+    },
+    {
+     "path": "luts/README.md",
+     "size": 1087,
+     "sha256": "c06cbbf2aab80cbf8aa25c83497202a63107a61e083b6c199a89d513e8096a3b"
+    },
+    {
+     "path": "luts/index.json",
+     "size": 1997,
+     "sha256": "988ac83c14bc3a9ef09aa6ab64459a0aa9e766e96361738136970ec89df1675a"
+    },
+    {
+     "path": "references/audio.md",
+     "size": 4069,
+     "sha256": "3611ca8d4b711586320e984baa803a001f73753dc05d78b1a0b051beb787ab75"
+    },
+    {
+     "path": "references/grading.md",
+     "size": 7150,
+     "sha256": "430e2b57dfb64c3acfbdd02317ba967ebb580d42b348686ccffbc175d3de8392"
+    },
+    {
+     "path": "references/heygen.md",
+     "size": 13482,
+     "sha256": "0577a099f92778e7303bca5cc86129ed3d67ba46a8cf26ffe942d83b4372a7d7"
+    },
+    {
+     "path": "references/local.md",
+     "size": 2626,
+     "sha256": "659271d787fe3bdd39f0bc32b1eeb03860b9c76c2672cb71b6bb8d4a88fe4385"
+    },
+    {
+     "path": "references/media-treatment-recipes.md",
+     "size": 35868,
+     "sha256": "852e7e978af56c9e99ba14f19009da974cd78f99b399ca194dc416c31c49bda5"
+    },
+    {
+     "path": "references/media-treatments.md",
+     "size": 15020,
+     "sha256": "4737913cdfa6c66289ba55716939e6797ac84465174035aa8982f0730b8eeb27"
+    },
+    {
+     "path": "references/memory.md",
+     "size": 3828,
+     "sha256": "55477edafb7f9c8294cafd3f1633b7a1820d538695c0868f9c3ddb6b418dadbc"
+    },
+    {
+     "path": "references/meta.md",
+     "size": 7264,
+     "sha256": "9287b4f20171737cce6816153b0ee7cf4e7d0115def7e24c73caaf5ecbd669a6"
+    },
+    {
+     "path": "references/mixing.md",
+     "size": 4707,
+     "sha256": "4c6b9387a4f936573de696da40c64700c3d591f56be73a18dff5ae2dbf1e4b92"
+    },
+    {
+     "path": "references/operations.md",
+     "size": 15053,
+     "sha256": "3f1bbb1d0bb73243eb02dfd5e47b0432e726b342850b59d66b2e095bed4433ff"
+    },
+    {
+     "path": "references/resolve.md",
+     "size": 11419,
+     "sha256": "fe92df686b7a52a23c1928fbca3748c78cbdf11c6b90ce4de13e2c08fa451ae4"
+    },
+    {
+     "path": "references/setup-providers.md",
+     "size": 10931,
+     "sha256": "4530f9d6a3f5ee99697a3d267bc285b0ebe78329d65a12d8fdbdea36c6c86e58"
+    },
+    {
+     "path": "references/telemetry-dashboard.md",
+     "size": 4200,
+     "sha256": "bdc30ad1ff84ebe7f5ca835acb9f47b33717e041ea79b41c6f0db489b86094a7"
+    },
+    {
+     "path": "scripts/audio-duck.mjs",
+     "size": 4189,
+     "sha256": "829ec336c53c25b2629ef551cb990264e478a3a131a43a90d50f474de47ed741"
+    },
+    {
+     "path": "scripts/compatibility.test.mjs",
+     "size": 1610,
+     "sha256": "3263a2e82b06560d2c0ea9f7e41b3fe46bec624b70c539ccb121b880dae2250e"
+    },
+    {
+     "path": "scripts/dither.mjs",
+     "size": 10676,
+     "sha256": "5c8f8e70d5f94f1022a0da92265ebcb9cb8f3178a841dbeca6a30f263ac9fcb8"
+    },
+    {
+     "path": "scripts/dither.test.mjs",
+     "size": 6786,
+     "sha256": "9a1e3c6ce0d9544bcf191e7fbbd5457c21b3a663da35eb4d06aa859f78f24b2f"
+    },
+    {
+     "path": "scripts/eval.mjs",
+     "size": 14930,
+     "sha256": "7627a734cad20cbe2c66af1c7530feac3f7152e7eb70b41aef0aee1ac7e4eb7f"
+    },
+    {
+     "path": "scripts/lib/config-lock.mjs",
+     "size": 1520,
+     "sha256": "a9d1679e2039be38cd1756a1011f813ae4be0577c2ff77b9ed411b99b1c94275"
+    },
+    {
+     "path": "scripts/lib/credit-limit.mjs",
+     "size": 2243,
+     "sha256": "a3631bb426d64b73ac37c17ad63d10a01237a2810510762db5151634a17c047e"
+    },
+    {
+     "path": "scripts/lib/cutlist.mjs",
+     "size": 6381,
+     "sha256": "c395f49bdb602b29dfc1ea98b7f6d0d5d8781f00eca1c16d009d10e7ef0205be"
+    },
+    {
+     "path": "scripts/lib/duck.mjs",
+     "size": 3849,
+     "sha256": "0930aea672a8cb204d344902cb90442491a8979f9f554f9c7c61cd13666a6846"
+    },
+    {
+     "path": "scripts/lib/error-diffusion.mjs",
+     "size": 6631,
+     "sha256": "aa718fe95f98087979bab5ea31d68b8e45fbde0c5b874c6888ad21923fb45936"
+    },
+    {
+     "path": "scripts/lib/index-gen.mjs",
+     "size": 2018,
+     "sha256": "a837b5319a2e916682293509b1665681479868cf37c222c7014fad071d7d7514"
+    },
+    {
+     "path": "scripts/lib/link-safe-write.mjs",
+     "size": 2938,
+     "sha256": "a38b885bdbc38e3e52dadda408f8a50e07b4e6cae79db5f8a20c548ffaab1c3f"
+    },
+    {
+     "path": "scripts/lib/literal-media-input.mjs",
+     "size": 2185,
+     "sha256": "4722a6864661fab65d46b76eb23c1342fe1bc493275a5c73eb63208bdb0d0016"
+    },
+    {
+     "path": "scripts/lib/manifest.mjs",
+     "size": 10847,
+     "sha256": "cfe3fce374b728ec1b409be0ea853f65c19fe5f5258a3bfaa9a75cb17892d87b"
+    },
+    {
+     "path": "scripts/lib/media-fetch.mjs",
+     "size": 4855,
+     "sha256": "2e7bdca4fa97e183091fdacd6c45a450f2d23a8c30522025b0666fba04503619"
+    },
+    {
+     "path": "scripts/lib/media-home.mjs",
+     "size": 730,
+     "sha256": "7f69890d7b822f202b44ddec0d8176c767cd8b1da4dfc4d918599c6a05cfecb1"
+    },
+    {
+     "path": "scripts/lib/npx-sync.mjs",
+     "size": 3318,
+     "sha256": "03346ebeb0e70153050dc5f36f5bafa63807d8e9d823ebf95a4250e9858de6d4"
+    },
+    {
+     "path": "scripts/lib/parakeet-words.mjs",
+     "size": 1149,
+     "sha256": "d5b66efe6cb8975beab2f523503113c3be3117e687ebc20695e7ab08c2ba1b4d"
+    },
+    {
+     "path": "scripts/lib/prefs-store.mjs",
+     "size": 6944,
+     "sha256": "b72353cefa76f90c720dd35585b2f63c7f464f31edf2cc71e501a8b0e1a001d5"
+    },
+    {
+     "path": "scripts/lib/received-env.mjs",
+     "size": 19644,
+     "sha256": "41ce139c9756bfd2d873322412fb3880cb5792e42efbc3ebd6185744ba5043c7"
+    },
+    {
+     "path": "scripts/lib/recipe-store.mjs",
+     "size": 17310,
+     "sha256": "3edf99f5d57e55036f46d1904b2dee41866fa296de71b62c54033dfae25a3706"
+    },
+    {
+     "path": "scripts/lib/telemetry-opt-out.mjs",
+     "size": 728,
+     "sha256": "53fe0cf3ace7a4e2a6be46d994b37938b93b5c4531026fbae97a288afbb6d06f"
+    },
+    {
+     "path": "scripts/lib/telemetry.mjs",
+     "size": 9004,
+     "sha256": "a3fe425655981a23e345e1f6b94c1d0d4a74e783d6be47e8dc9570e9966a6b46"
+    },
+    {
+     "path": "scripts/lib/telemetry.test.mjs",
+     "size": 3588,
+     "sha256": "6891b763999b03ee751359d82cb4daa2db33a2d6e91b5545157de6d6697832cf"
+    },
+    {
+     "path": "scripts/lib/terminal-text.mjs",
+     "size": 833,
+     "sha256": "5db8ae7e6b49a64a5b9cf14112074c6a52c14fb2f44e6cfffb883379fbea3054"
+    },
+    {
+     "path": "scripts/lib/transcriptCutFade.mjs",
+     "size": 911,
+     "sha256": "ee9c7ec28650cf0f6a0f1f21f1c6a1faa5e152337163cccc0cc9a109b3c99805"
+    },
+    {
+     "path": "scripts/lib/walk-budget.mjs",
+     "size": 385,
+     "sha256": "c1464fbb5cc6cacac9ed691556feed48e4a8bd6e6bb094d6e791786bcc0d2d75"
+    },
+    {
+     "path": "scripts/lib/windows-exe-search.mjs",
+     "size": 640,
+     "sha256": "6a301aa13e97d3e2e3ba7520c350ebec1b09ecafba24afd6a6866d5c3eb3b10f"
+    },
+    {
+     "path": "scripts/lib/words.mjs",
+     "size": 728,
+     "sha256": "bfc1f93523d2fc8ce55580b262efcca537c7feabaf029c1c6f33433591377adb"
+    },
+    {
+     "path": "scripts/memory-output.test.mjs",
+     "size": 7350,
+     "sha256": "a0c6f53ac97ce71034f6bb397d1f1a359f042be668e28a479af31b2961fb3e1f"
+    },
+    {
+     "path": "scripts/prefs.mjs",
+     "size": 2469,
+     "sha256": "11f00db875882d60af0ad8719bb913bcbf0b08ef5f1b32738276806237f51dcd"
+    },
+    {
+     "path": "scripts/recipe.mjs",
+     "size": 4170,
+     "sha256": "2c5dfe9649ac6d01ba20e2e5aae33dcb4dcadbd7d8300ec97038feb85b63758e"
+    },
+    {
+     "path": "scripts/resolve-plugin.test.mjs",
+     "size": 4508,
+     "sha256": "e80c1cc31f95d43f82fc27ddb056f7af52612a325793b75347299c5f46f834c8"
+    },
+    {
+     "path": "scripts/resolve.mjs",
+     "size": 786,
+     "sha256": "e9a38245675017a9ea5cf1893fbbec9288c6f6ae8dd531c602959a1a5ddd6f36"
+    },
+    {
+     "path": "scripts/transcribe.mjs",
+     "size": 8465,
+     "sha256": "31a6df767bb8fedb93fe82a948bd8c3501b776c096d760c81cfaef5901f35374"
+    },
+    {
+     "path": "scripts/transcribe.test.mjs",
+     "size": 9725,
+     "sha256": "0bd7ea1262c543c751dbf744a3887902da2fa72cf6cee9626dfd8123027f12b9"
+    },
+    {
+     "path": "scripts/transcript-cut.mjs",
+     "size": 12643,
+     "sha256": "386672114ee6d845f1f9057ea58ca7e904983f80e8b3c463901e8673fae48cb4"
+    },
+    {
+     "path": "scripts/transcript-cut.test.mjs",
+     "size": 15075,
+     "sha256": "8deb7addc714e7612ba65aca0e89025c8e2f2482192c5a4afc4123c00615bcf9"
+    }
+   ]
+  },
+  {
+   "id": "motion-doctrine",
+   "title": "动效节奏与层次",
+   "summary": "用时间、方向和视觉层次设计画面运动",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": ".claude/skills/motion-doctrine",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/seam-gate.mjs",
+     "scripts/seam-stamp.mjs"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 4,
+   "total_bytes": 46741,
+   "tree_sha256": "11f21299cf2c734d0ee6e2af038beaa0cdeb2fab68e53a1aaa7f372f3dd12127",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 11936,
+     "sha256": "d4d20aa33a57784154ffe55b83424037842269e59cc1e821c1b18bd541877142"
+    },
+    {
+     "path": "references/seam-gate.md",
+     "size": 5587,
+     "sha256": "89ae501a7ef5e7f869b9a16e424ba5be13c52ee60c443de95bc369dbbf5637fe"
+    },
+    {
+     "path": "scripts/seam-gate.mjs",
+     "size": 23463,
+     "sha256": "6adb3be72212ab5a3f1e5250c6cb27c55c23aa04c0b7d0474949431aaafb0353"
+    },
+    {
+     "path": "scripts/seam-stamp.mjs",
+     "size": 5755,
+     "sha256": "38040de56d700efd51512714405eda30cfe0bdf1ec4ebb221ec42a50c9f96c4d"
+    }
+   ]
+  },
+  {
+   "id": "remotion-to-hyperframes",
+   "title": "Remotion 迁移",
+   "summary": "把 Remotion 合成、时间线和动效迁移到 HyperFrames",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/remotion-to-hyperframes",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [
+     "assets/test-corpus/run.sh",
+     "assets/test-corpus/tier-1-title-card/remotion-src/remotion.config.ts",
+     "assets/test-corpus/tier-1-title-card/remotion-src/src/index.ts",
+     "assets/test-corpus/tier-2-multi-scene/remotion-src/remotion.config.ts",
+     "assets/test-corpus/tier-2-multi-scene/remotion-src/src/index.ts",
+     "assets/test-corpus/tier-2-multi-scene/setup.sh",
+     "assets/test-corpus/tier-3-data-driven/remotion-src/remotion.config.ts",
+     "assets/test-corpus/tier-3-data-driven/remotion-src/src/index.ts",
+     "assets/test-corpus/tier-4-escape-hatch/validate.sh",
+     "scripts/lint_source.py",
+     "scripts/tests/boxSizing.test.mjs",
+     "scripts/tests/corpusCli.test.mjs",
+     "scripts/tests/smoke.sh"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 77,
+   "total_bytes": 171868,
+   "tree_sha256": "925185c5896ab900590c8cb0fa5c6bd89e3ed054f0589b5f7e2132a556eaf83e",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5368,
+     "sha256": "f023772845aefbf83ba688082fca5eb41531ee3e363f97ba873d7570a7bc34cd"
+    },
+    {
+     "path": "assets/.gitkeep",
+     "size": 0,
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+     "path": "assets/test-corpus/.gitignore",
+     "size": 16,
+     "sha256": "975bd96543101813e4923824631bbca68bfba96107a4c872a74def48d8b001e6"
+    },
+    {
+     "path": "assets/test-corpus/run.sh",
+     "size": 8790,
+     "sha256": "b8811b07b51df1bb5c24afc2c7f6ad27f80ca3e2c90fd8f9970ce900ef0f809b"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/.gitignore",
+     "size": 128,
+     "sha256": "dfeca00985d7133f301ce322e69359f20b7df359c9724067fcee6079b605ab8e"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/README.md",
+     "size": 2191,
+     "sha256": "6d11a1012e3e0b48caed58350f86c1a3ee8a3031b1390472e78ca303e4a35f15"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/expected.json",
+     "size": 1791,
+     "sha256": "7bae1fbcd11d3bc18d3b83fc2604da2d84845578dc6fb2f181c9f927550b6cd3"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/hf-src/compositions/title.html",
+     "size": 1099,
+     "sha256": "94012cda014dc1007badb8c9cf02850410e3d080e74a07ab214fb9b9fc0893d7"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/hf-src/index.html",
+     "size": 1147,
+     "sha256": "ea04e4d0c59b5792ce729521c82290c44c058255aa30718de104c2e4882d3268"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/package.json",
+     "size": 296,
+     "sha256": "f9037f73cfc4bc7ad28fcd4bb140d7e6fa6cccf282e52bc27164ccc56a40cf9c"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/remotion.config.ts",
+     "size": 497,
+     "sha256": "105f9af576e76af26840b1ba6ccfd0f98415a26ecf00c2895490ae77fc1d9a06"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/src/Root.tsx",
+     "size": 259,
+     "sha256": "e3e158828c415ba90c158755d997eff6d5034e4ccd5c16dec7c5f271bcb3cc06"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/src/TitleCard.tsx",
+     "size": 773,
+     "sha256": "6ffcc488718b52a5206332881186331a9424e9c14d06c64ecc8219bff7718f8f"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/src/index.ts",
+     "size": 109,
+     "sha256": "957e481dd33a29b4a55ae0e95dbf763b7e48c37c427ca4bd1275faf34bc07a74"
+    },
+    {
+     "path": "assets/test-corpus/tier-1-title-card/remotion-src/tsconfig.json",
+     "size": 337,
+     "sha256": "cc24d56b89415ebbfdff594c246957974a16c8603803fedeff515edbee5f5c58"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/.gitignore",
+     "size": 215,
+     "sha256": "cbb4f717d6250eaee0f2c345417c80ef82b7db570d37f1128ad2c02f7788727e"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/README.md",
+     "size": 3272,
+     "sha256": "53fe6c23d8ab34c5bbbc2ccde1a50f7e65214b235b75a0419ea973e7cb625d24"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/expected.json",
+     "size": 2117,
+     "sha256": "aefb204abb7faa5b33da4d1f686164438b92e50f4b6daa9c0da3f8cb193e632f"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/hf-src/compositions/scene-1.html",
+     "size": 1152,
+     "sha256": "ee628f2c828c8f321be8e0b31c821a19e7971ec77fab5be457bc1b2960114bb3"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/hf-src/compositions/scene-2.html",
+     "size": 1158,
+     "sha256": "a315bd07762052858eabf1570c42398f9417c5c30c1b94fc6c44a10063c48b9d"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/hf-src/compositions/scene-3.html",
+     "size": 1004,
+     "sha256": "2e5eb665cacc575e9c8dc45d004db9dfab2407fc140e9200117c947aa1cbe521"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/hf-src/index.html",
+     "size": 1819,
+     "sha256": "1aa68e478eb8d4ad01564806bd245d840a9ea33d2c4b0cc4cd6a49ff28d58a70"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/package.json",
+     "size": 298,
+     "sha256": "54130e2f8e546c5a0d22e8f90cb08e13d3c0e4efa0bf258796f0503c47e87a58"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/remotion.config.ts",
+     "size": 497,
+     "sha256": "105f9af576e76af26840b1ba6ccfd0f98415a26ecf00c2895490ae77fc1d9a06"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/src/MultiScene.tsx",
+     "size": 2367,
+     "sha256": "a6c10fcbe7668cd0b8aca25d1423e53be4acb6cf37e51fa03bd73b8152a60fc8"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/src/Root.tsx",
+     "size": 264,
+     "sha256": "0d17fc76061ebcddfeabeea2caeb721b0f0fe7d2c6cd1e2fea116d5832dc49c1"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/src/index.ts",
+     "size": 109,
+     "sha256": "957e481dd33a29b4a55ae0e95dbf763b7e48c37c427ca4bd1275faf34bc07a74"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/remotion-src/tsconfig.json",
+     "size": 337,
+     "sha256": "cc24d56b89415ebbfdff594c246957974a16c8603803fedeff515edbee5f5c58"
+    },
+    {
+     "path": "assets/test-corpus/tier-2-multi-scene/setup.sh",
+     "size": 1244,
+     "sha256": "312bf8f2958afd8ebc21dc73479eef4b92c30623584b99293614b984965a553c"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/.gitignore",
+     "size": 128,
+     "sha256": "dfeca00985d7133f301ce322e69359f20b7df359c9724067fcee6079b605ab8e"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/README.md",
+     "size": 5089,
+     "sha256": "2a03db3d8f40250810e645c90cdb5202ee4751f205c68260de3f2cffbf6539be"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/expected.json",
+     "size": 3343,
+     "sha256": "4ec6f9818a55252ddb82072c4ff8cdd8b0e6abc593cfc3042072aee39b205cc1"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/hf-src/compositions/scene-1.html",
+     "size": 1648,
+     "sha256": "dd79cb58bb73be0a10d168cd1a157889180e8627e9487d23d82db0c6298bac25"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/hf-src/compositions/scene-2.html",
+     "size": 3043,
+     "sha256": "8f79201c4ad2cca45c3a9c4079c91f250d46c1e4765371c503e233d2d48b3dcc"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/hf-src/compositions/scene-3.html",
+     "size": 1654,
+     "sha256": "93996c065ac3ea39cde3e89cd96c798901f01ff106c0598172a21e5fb94ee8e8"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/hf-src/index.html",
+     "size": 1757,
+     "sha256": "340d555c8ea9637fa5b30f55e42edba4264e92cdb3b22a5cd1c083a54711f038"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/package.json",
+     "size": 318,
+     "sha256": "c3e3079555d56273b78860129cd2540752232356f12bcdc4af6ae52d848beb8e"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/remotion.config.ts",
+     "size": 497,
+     "sha256": "105f9af576e76af26840b1ba6ccfd0f98415a26ecf00c2895490ae77fc1d9a06"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/Root.tsx",
+     "size": 681,
+     "sha256": "113fdac2ac92f90f135abbcc1e24ace0fd2ff50f861c93db94599f82771f1985"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/Stargazed.tsx",
+     "size": 970,
+     "sha256": "151be9c45dbb626de4ad148f6a099b94b8cf1e717b79e98f9409a398cf4d8bb6"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/components/AnimatedNumber.tsx",
+     "size": 740,
+     "sha256": "0f10007f91bc101fc4ad583b2456b6283cdf08b15a64f0028e43d45f1e3fd4b0"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/components/StatCard.tsx",
+     "size": 1474,
+     "sha256": "e22d82bcdac1848059667ad9dc78f748337743cefa13fbb2514d0df20054b5d7"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/components/UnderlinedText.tsx",
+     "size": 1154,
+     "sha256": "356978f113c97f9ca3fb7dd81b830d1abf91bad67b36a7fb10641816e2df9b34"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/index.ts",
+     "size": 109,
+     "sha256": "957e481dd33a29b4a55ae0e95dbf763b7e48c37c427ca4bd1275faf34bc07a74"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/scenes/OutroScene.tsx",
+     "size": 423,
+     "sha256": "356071b5cb883c9c637ccb97a17732839d885e4a3cdac31d2734a474050036e0"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/scenes/StatsScene.tsx",
+     "size": 676,
+     "sha256": "6a7b3f777ce4762f54fe86961f2050b696a4810d06616cf3bd0db6d9addcad38"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/src/scenes/TitleScene.tsx",
+     "size": 1230,
+     "sha256": "24cabaabcd364c3e434aa8ac46929830c54eca3edaf355c143f0bac8b1d851c3"
+    },
+    {
+     "path": "assets/test-corpus/tier-3-data-driven/remotion-src/tsconfig.json",
+     "size": 337,
+     "sha256": "cc24d56b89415ebbfdff594c246957974a16c8603803fedeff515edbee5f5c58"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/README.md",
+     "size": 2825,
+     "sha256": "1ecada7bc9e9313d188cc3e1d2c731ab5e41f4ab7b9ee157dfec91a63afe4b9d"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/01-use-state.tsx",
+     "size": 1000,
+     "sha256": "9e22cd1f74df87f34a0c3682e4aa7e948c582b4031b6226a054e384d609cc816"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/02-use-effect-deps.tsx",
+     "size": 954,
+     "sha256": "5fb0307fd81f712a2e8109940201af26f925acab1d840b0f9539e1a8b615d077"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/03-async-metadata.tsx",
+     "size": 1128,
+     "sha256": "62cf1868ef9bbef0bc2173118a0e90e894cb94f5dfa54ab8ad632c0a3da7fa0f"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/04-third-party-react.tsx",
+     "size": 1183,
+     "sha256": "74b145ed7e3c0568dda453f01b9ec6cdaec37478791a5edd3941447f1490f5e3"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/05-lambda-config.tsx",
+     "size": 1425,
+     "sha256": "961b9d599dab03e167775a14ee23cbee2d0c80ff8da4da34818d9433603c7ad8"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/06-warnings-only.tsx",
+     "size": 1387,
+     "sha256": "38a93a2eeb5a4935afc56fba76eef263885e357901331e96a001f68417c269d4"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/07-custom-hook.tsx",
+     "size": 1094,
+     "sha256": "eafc07dfb99f2e78246663219ea251a2b98f1a6daff94d8689aa4f8a34fab41c"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/cases/08-mixed.tsx",
+     "size": 1166,
+     "sha256": "4a3c2c65c563ff4af123dee0a90082a1e408f7fbfd6c14795940821956d2baa1"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/expected.json",
+     "size": 2784,
+     "sha256": "fff7f57d87ec185c3f4b95debabcb1c8dd3ea8012af7b6b3a83486900fc095c5"
+    },
+    {
+     "path": "assets/test-corpus/tier-4-escape-hatch/validate.sh",
+     "size": 3534,
+     "sha256": "75abb2f5a9d39591e75712113fd2a9ebe6bcae911b7bda33a1209aff101446b7"
+    },
+    {
+     "path": "references/api-map.md",
+     "size": 16476,
+     "sha256": "9f92de58615a32e45032e6d06edd1027bec3bc098a5f9f7cf67e76b24a4950f5"
+    },
+    {
+     "path": "references/escape-hatch.md",
+     "size": 5403,
+     "sha256": "047472599b5f38502f8419839740e3fcb2198ddba96211d70331c4ad3b6774c7"
+    },
+    {
+     "path": "references/eval.md",
+     "size": 4832,
+     "sha256": "53791ea415844b513d360212663f6487e990afed2754b57637f03918690abeea"
+    },
+    {
+     "path": "references/fonts.md",
+     "size": 3246,
+     "sha256": "c7f59567c1f6d560c8c6f95577a86fabfafdc7517a5d7eaebb73d564ad955ad6"
+    },
+    {
+     "path": "references/limitations.md",
+     "size": 5042,
+     "sha256": "fe5f721523952b454ca5a7bc7bc0579d81f1cd4a1dfb3d010b327f3d1963f4bc"
+    },
+    {
+     "path": "references/lottie.md",
+     "size": 5044,
+     "sha256": "1f6b46fb926e07e2a2e629f902da0ec9385a4fdf956660013805f470f5bfafde"
+    },
+    {
+     "path": "references/media.md",
+     "size": 4528,
+     "sha256": "0e9861f959298f7171ec709399a236b4575e9530d095a87224bca3365bfb0947"
+    },
+    {
+     "path": "references/parameters.md",
+     "size": 4916,
+     "sha256": "eabfa937f1613fb5d14e6e1d160d48864682c04edd5ff843d179fa9e786f362a"
+    },
+    {
+     "path": "references/sequencing.md",
+     "size": 6992,
+     "sha256": "67899c16e5970bc675e8dbcc523d41ed0cbd9d9644974a8af3353ef231aad30e"
+    },
+    {
+     "path": "references/timing.md",
+     "size": 7021,
+     "sha256": "597bad21c9229ef790c2e122879cdbf6e7fc11aa1e3694d5ede0014a1e734192"
+    },
+    {
+     "path": "references/transitions.md",
+     "size": 4500,
+     "sha256": "4d32d654ba5872fc8e55f0559415f61feafcdf20f1918ae724e4d14b76486873"
+    },
+    {
+     "path": "scripts/.gitkeep",
+     "size": 0,
+     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+     "path": "scripts/lint_source.py",
+     "size": 12978,
+     "sha256": "6043611ad04ce16d2ef5596822eb2887e865ed9759c8e528471b994dff7d88b1"
+    },
+    {
+     "path": "scripts/tests/boxSizing.test.mjs",
+     "size": 939,
+     "sha256": "f860a1b0d1cb67f6ca64e0bf2d980e1dbbb8cf620603e04ec58d20172acf536f"
+    },
+    {
+     "path": "scripts/tests/corpusCli.test.mjs",
+     "size": 2819,
+     "sha256": "cf6b8d09047a07ccf564e4881fefcc254db821b43ed6e09f77950ad654a31f38"
+    },
+    {
+     "path": "scripts/tests/fixtures/blocker.tsx",
+     "size": 1853,
+     "sha256": "e12bc7d06340b71cebbdbc8aae9f948a21f7487dbccafcdea6be9f1936f7e4c0"
+    },
+    {
+     "path": "scripts/tests/fixtures/clean.tsx",
+     "size": 1379,
+     "sha256": "912f5a176e8b4eee7acbdf9a9334e1edcb14f6859cab397846ed8a63f13d080d"
+    },
+    {
+     "path": "scripts/tests/smoke.sh",
+     "size": 1495,
+     "sha256": "2ba20a80cf6082004ee6dc043b90cde7361eff4affd2d66460bdfe9fbdf20fa0"
+    }
+   ]
+  },
+  {
+   "id": "reverse-any-video",
+   "title": "参考视频拆解与复刻",
+   "summary": "按镜头拆解参考视频，在 HyperFrames 中重建",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/reverse-any-video",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 5,
+   "total_bytes": 23706,
+   "tree_sha256": "afdfc6bf8605ed0fcac30df8e236bd3d8f79695623492cedd7ce04166b15451c",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5469,
+     "sha256": "9038cadd1a7b4090f990588498106ca9eb3ca9424df93eb3f9e414d2dae5c0d7"
+    },
+    {
+     "path": "references/animated.md",
+     "size": 2599,
+     "sha256": "98fac6e20f30a0c8b0f5ab22475e7305808e64839876273142f8d1d860f296f2"
+    },
+    {
+     "path": "references/match.md",
+     "size": 4292,
+     "sha256": "be8b2100b0a50c0f4a770d58b43b7e46538d472f9e87e0847b2d2f1f6700e5df"
+    },
+    {
+     "path": "references/people.md",
+     "size": 4057,
+     "sha256": "8a6468815e339dca6a9a24b72d95e2ac478f4598ceb226080dbae5e9e7c57870"
+    },
+    {
+     "path": "references/start.md",
+     "size": 7289,
+     "sha256": "def248aace3b16bf1fa267dfcb21d60ecf434c5854d55edae2d71dc01661a4b2"
+    }
+   ]
+  },
+  {
+   "id": "seam-craft",
+   "title": "视频镜头衔接",
+   "summary": "检查相邻镜头的连续性并打磨转场",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": ".claude/skills/seam-craft",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 1,
+   "total_bytes": 4865,
+   "tree_sha256": "2513d97e638fd0b021be0faec3c43723b0e2d2aa4e5fb5d03a4cb09b83efd272",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 4865,
+     "sha256": "c5aa27c6d6c088fa0bec2941692927975dcd382bc568f6f0ba8518e049e092fe"
+    }
+   ]
+  },
+  {
+   "id": "slideshow",
+   "title": "动效幻灯片视频",
+   "summary": "把一组图片编排成带镜头运动和转场的幻灯片视频",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/slideshow",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 2,
+   "total_bytes": 49528,
+   "tree_sha256": "3c44673c3ae778e707022a59b1f7ce861fe973dd2c7fe76eeea6392bacd0a854",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5257,
+     "sha256": "d6f1cc17e75d86614ef55e9c06fa61df34080de92f77992c0a889edd54e89c27"
+    },
+    {
+     "path": "references/standalone-harness.md",
+     "size": 44271,
+     "sha256": "6a1f1ac6c423ae7f03ba9e9428c5a9ed23e95f4417064e27fe4b3727cc5908a7"
+    }
+   ]
+  },
+  {
+   "id": "style-sampling",
+   "title": "参考视频风格采样",
+   "summary": "从参考画面提取构图、色彩、字体和动效特征",
+   "group": "hyperframes",
+   "install": "auto",
+   "source": {
+    "repo": "heygen-com/hyperframes",
+    "path": "skills/style-sampling",
+    "commit": "49b1df378a268fd2187d4c5513a8406db31e1cf1",
+    "date": "2026-12-05"
+   },
+   "version": "v0.10.15",
+   "license": "Apache-2.0",
+   "author": "HeyGen",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（官网下载安装包就行），用的时候它会通过 npx 从网上取程序来运行",
+    "做成视频时还要用到浏览器和处理视频的 ffmpeg，缺哪样 HyperFrames 会提示"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 2,
+   "total_bytes": 16606,
+   "tree_sha256": "57fba6656ecb36d3abcb38a2a8eceea9bca0613c2b9d6c37d5e2ee96e6b675d3",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5452,
+     "sha256": "e53526e3561c6ca0e1cd6e2c6b912585b40be4858a58c2025b1f27f734a178b1"
+    },
+    {
+     "path": "references/remix.md",
+     "size": 11154,
+     "sha256": "ce71a361b932b4837a26c8cdc02b9f9c00485ec80a4bfc22d837f6119e1a7f62"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-brandkit",
+   "title": "Higgsfield 品牌套件",
+   "summary": "整理品牌配色、字体、标识和视觉规范",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-brandkit",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/brandkit.py",
+     "scripts/build_brandbook.py",
+     "scripts/render_brandbook_pdf.py"
+    ],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md",
+      "references/prerequisites.md"
+     ],
+     "sudo": [
+      "references/prerequisites.md"
+     ],
+     "brew": [
+      "references/prerequisites.md"
+     ]
+    }
+   },
+   "file_count": 29,
+   "total_bytes": 220208,
+   "tree_sha256": "f1ae368f03ea9687b1bb5c4143506bc19a27d6f43ac364a9cfb11315cdcde23a",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 12693,
+     "sha256": "103de17215ee9ae561d97f6418d6e00e061f1d5e16828426ac6886c956b6d179"
+    },
+    {
+     "path": "agents/openai.yaml",
+     "size": 231,
+     "sha256": "f932b588c1a907a11ecbeb1cbae72aded4a30b29025c1b2749bf75d4e0bb1d4f"
+    },
+    {
+     "path": "references/asset-analysis.md",
+     "size": 7656,
+     "sha256": "187cdb5c3f758f08c0e8fc264674032b2db034d5cefad7a89d5a764a5a3e24ea"
+    },
+    {
+     "path": "references/brand-lock.md",
+     "size": 6245,
+     "sha256": "143c269a278eeac88814f851f600c59a9b9eb0ce8842432b6b618043db05e924"
+    },
+    {
+     "path": "references/brandbook.md",
+     "size": 4942,
+     "sha256": "7ffc004e83a26aec51c15a76270b22a3ba1bb7e5993d8f5d7e38f68148fcac06"
+    },
+    {
+     "path": "references/brandkit-design-brain.md",
+     "size": 8236,
+     "sha256": "8f44aaaf56dbbc4557be5bdcbf54c793246e0e650e2df53629ddabc42957bda1"
+    },
+    {
+     "path": "references/concept-boards.md",
+     "size": 7255,
+     "sha256": "7e0f307cb47593e34ccea800f485cf79bf9a2f08042e435c9a445f8d5cc0bf01"
+    },
+    {
+     "path": "references/handoff.md",
+     "size": 3839,
+     "sha256": "a3cfb4e23e94954d21659e07a335acecc490accf0ab3e9426584d3c4b41fba31"
+    },
+    {
+     "path": "references/inline-widgets.md",
+     "size": 2723,
+     "sha256": "273cf25b5c4f4f4c4395eb942c6b7b57876a06dbb91ac891c28d8cab161b232e"
+    },
+    {
+     "path": "references/intake.md",
+     "size": 3375,
+     "sha256": "b6486ba21a9e7dd304d9ca202f00d9e31c531fb7ae2159cba3c9002097428de1"
+    },
+    {
+     "path": "references/logo-export-payloads.md",
+     "size": 709,
+     "sha256": "0dde5091f8bb015fac012ddadc632178c004afa9fd83634da99beae07363cc25"
+    },
+    {
+     "path": "references/logo-prompt-enhancer.md",
+     "size": 9773,
+     "sha256": "36e2c69342b4147d74d630efb42650ce5a011a4382b90a62334aefecabb64c24"
+    },
+    {
+     "path": "references/logo.md",
+     "size": 10386,
+     "sha256": "cf98ac911ded4b9318d9c9a88a7e3f590def47253e1e0753f035037a59002f76"
+    },
+    {
+     "path": "references/merchandise.md",
+     "size": 1060,
+     "sha256": "2ea7529381411bb4de4f2d34e58121776f5a3dfddb5015476b26135f6687f4c6"
+    },
+    {
+     "path": "references/mockups.md",
+     "size": 11120,
+     "sha256": "b4733990ae79f9cf48375e6f712a4fbe904ea0ef62aabdb2cbc2e0f502b251df"
+    },
+    {
+     "path": "references/packaging.md",
+     "size": 1311,
+     "sha256": "829f41907200308997d7a14f9ba23a01804d6bad1e0cc3aaab03542c6f960ade"
+    },
+    {
+     "path": "references/palette.md",
+     "size": 1051,
+     "sha256": "5b0bcd85031bdd69b965b1dd5fabb65d00b1ef64693a371d2ab9350c662062c7"
+    },
+    {
+     "path": "references/posters-banners.md",
+     "size": 1093,
+     "sha256": "c762054cf5b41a27a071aaaabed38bac85a99851febbc24de2c8e81e41bde2cd"
+    },
+    {
+     "path": "references/prerequisites.md",
+     "size": 2940,
+     "sha256": "cec03829bc1a41429bc7952c9f41d204705071d6eab6204f4f8629957a1b7101"
+    },
+    {
+     "path": "references/presentation-deck.md",
+     "size": 1601,
+     "sha256": "e21c3a227671b405ee5bac145e02742b52a4679a83402b3c2bd2fb98602cd103"
+    },
+    {
+     "path": "references/preview-payloads.md",
+     "size": 2927,
+     "sha256": "d134a0ef463b34a8b9f0621c3b5b75e8d93cb4cfe25378e5c3d42e5c33285265"
+    },
+    {
+     "path": "references/qa-and-iteration.md",
+     "size": 6921,
+     "sha256": "e6305a9c66a594735a6f113e4406ed2959bd9d0a58b96716f93058a02408f3c1"
+    },
+    {
+     "path": "references/signage.md",
+     "size": 1001,
+     "sha256": "0cdc7b42d6c099dcb0c9db0cb74f1b22b32ea329ca482711c741ceedbbfac408"
+    },
+    {
+     "path": "references/social-templates.md",
+     "size": 4415,
+     "sha256": "dd9b804c4f1a40fa3a80cd2ef2906d68024a35e861a769a7e592ba97ac76364c"
+    },
+    {
+     "path": "references/state-payloads.md",
+     "size": 3130,
+     "sha256": "9f727270dd9a668292b13cbf1dafc681ad3206960e8e87dedb9e7c69b38fda2e"
+    },
+    {
+     "path": "references/typography.md",
+     "size": 4398,
+     "sha256": "2718bdc5fe5baf189a3b3cf058c6a9469d2d9a9325f7069e38aeaf160ce44531"
+    },
+    {
+     "path": "scripts/brandkit.py",
+     "size": 56116,
+     "sha256": "e643f465a7f3d78129e1f24591226f31210a0076d276e8d059879487cc43bd54"
+    },
+    {
+     "path": "scripts/build_brandbook.py",
+     "size": 37748,
+     "sha256": "17c36a877d24d4a96c6ec7de114e96ac114d9c324bb6414b92ce06fc68a5e9d8"
+    },
+    {
+     "path": "scripts/render_brandbook_pdf.py",
+     "size": 5313,
+     "sha256": "474ae06c2d43443b4d05d92d71c79ca2a8048ba3b1ea2a31f1677fdb908a45f0"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-faceless-video",
+   "title": "Higgsfield 不露脸视频",
+   "summary": "用旁白、画面和字幕制作不露脸的短视频",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-faceless-video",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/assemble_blocks.sh",
+     "scripts/assemble_final.sh",
+     "scripts/assemble_partial_edit.sh",
+     "scripts/assemble_slides.sh",
+     "scripts/audio_to_captions.py",
+     "scripts/bind_scene_frame_results.py",
+     "scripts/build_scene_timeline.py",
+     "scripts/burn_captions.sh",
+     "scripts/check_voice.sh",
+     "scripts/measure_narration_takes.py",
+     "scripts/presenter_composite.sh",
+     "scripts/speech_metrics.sh",
+     "scripts/tests/test_assembly.py",
+     "scripts/tests/test_captions.py",
+     "scripts/tests/test_channel.py",
+     "scripts/tests/test_modes.py",
+     "scripts/tests/test_song.py",
+     "scripts/tests/test_timeline.py",
+     "scripts/trim_static_head.sh",
+     "scripts/validate_motion_script.py",
+     "scripts/validate_song_prompt.py"
+    ],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {}
+   },
+   "file_count": 33,
+   "total_bytes": 236488,
+   "tree_sha256": "8a9329b6746b48795c7717fe13b56b86f4827985cc53e9f8aebb2db413e61602",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 3577,
+     "sha256": "1ec7a771e5bf022134df37e1a9c1ac48e9cfb11d11d1a2b1db354b4d7971e715"
+    },
+    {
+     "path": "references/captions.md",
+     "size": 1355,
+     "sha256": "bfb30fd40ea0f4b8bfcfab2ae76d12cbe5f3923ad944d4d1b116ee69fd91460c"
+    },
+    {
+     "path": "references/channel-motion.md",
+     "size": 3863,
+     "sha256": "9cb8f776bacbc3991dafa861d8c7380241604f0563ee562626f0b75a79188fbe"
+    },
+    {
+     "path": "references/creative.md",
+     "size": 2647,
+     "sha256": "94917e3f58f84f873be8010e8569c02c9f5a9d99b3d6a70e85bd5a761b020b62"
+    },
+    {
+     "path": "references/editing.md",
+     "size": 1334,
+     "sha256": "82c222d768e5e3fa65fd32dcdd1dc259e10aa9aaa091892d63a70d617100ba6e"
+    },
+    {
+     "path": "references/picture-story.md",
+     "size": 3355,
+     "sha256": "437688667ca5d9e17d9ba0249633d1dfaa7a1ea306db73fe7ca6523d7c0d84e2"
+    },
+    {
+     "path": "references/presenter.md",
+     "size": 2114,
+     "sha256": "1352f3b6181ece4014ff028b416eabe03bf544bb94ea58deba09844c5149a43f"
+    },
+    {
+     "path": "references/production.md",
+     "size": 4058,
+     "sha256": "31375d1cef4ecfb426ba4cccf6867f11eeeee162cd924ba1e339c0e4f8a5dc8c"
+    },
+    {
+     "path": "references/prompts.md",
+     "size": 903,
+     "sha256": "cc1d1883b62809441b63178ea8bf4dd32d4d9a7a61c9209a4b51e6a5ce8ced42"
+    },
+    {
+     "path": "references/song.md",
+     "size": 2773,
+     "sha256": "859e7d087047119edfb1037277e64248d8438a4713d565c77cb033d391966636"
+    },
+    {
+     "path": "references/styles.md",
+     "size": 1966,
+     "sha256": "1711eb7f1ad137a5ff003a39064f30a7e0a6ab6c3dd169e73569734722c32826"
+    },
+    {
+     "path": "references/talking-characters.md",
+     "size": 1776,
+     "sha256": "1fed067670e96c0dbf7bbd4c1552a407fd28380f781889eb4a8c541163b42abd"
+    },
+    {
+     "path": "scripts/assemble_blocks.sh",
+     "size": 15425,
+     "sha256": "da4bf4f3053aa669d2f67c3e5dd3d427bf71694b43045cf1ca0ed839ed4e350a"
+    },
+    {
+     "path": "scripts/assemble_final.sh",
+     "size": 25151,
+     "sha256": "49d21877d204370a46d4ba1e9d4b135730c112e35e48a55ca4149d543ad6a3c2"
+    },
+    {
+     "path": "scripts/assemble_partial_edit.sh",
+     "size": 10924,
+     "sha256": "e1613a84350f07df475a21bbffa1e46e08160c2bfe412fbd2fb082d571d722ca"
+    },
+    {
+     "path": "scripts/assemble_slides.sh",
+     "size": 26736,
+     "sha256": "096a0b6564d94e2751e78d0991c3546c81c73e758a4ecae401c00f9c21b903fb"
+    },
+    {
+     "path": "scripts/audio_to_captions.py",
+     "size": 26796,
+     "sha256": "8ae958107d5146dc358498423915d00e5195f98889ba6b53117b9b9baa174e9a"
+    },
+    {
+     "path": "scripts/bind_scene_frame_results.py",
+     "size": 6423,
+     "sha256": "e2c699cd626ad61537316e17a336d66d048314896215bf89d1c2d5cd6e8b1a0f"
+    },
+    {
+     "path": "scripts/build_scene_timeline.py",
+     "size": 9524,
+     "sha256": "16544b9a2b5a34e2cd5ee8ebe54a6b6c7350dff8d8338dd0232e46ef9711eb10"
+    },
+    {
+     "path": "scripts/burn_captions.sh",
+     "size": 3937,
+     "sha256": "fefe706786c2eddc07597fb05c234bafec9e12ca18f8a26b8cca090ba8cc1b94"
+    },
+    {
+     "path": "scripts/check_voice.sh",
+     "size": 1050,
+     "sha256": "623d0c1d44036614bd77c8fdb05273adc23e8dcb2dfa120fd8709dfa2ed0bbc0"
+    },
+    {
+     "path": "scripts/measure_narration_takes.py",
+     "size": 5494,
+     "sha256": "657c471001f574c9f0e627442fb62ae072b6d836ad7e643c328eb17fd5d25a38"
+    },
+    {
+     "path": "scripts/presenter_composite.sh",
+     "size": 8607,
+     "sha256": "3233bada18a9565279948676d5742e805d4a453cc8d26b200aa2644c14db842d"
+    },
+    {
+     "path": "scripts/speech_metrics.sh",
+     "size": 3206,
+     "sha256": "0408aabe795045bdb4e16c31d5a83a155deeefd5a67617f1b861bf3a4d812d3e"
+    },
+    {
+     "path": "scripts/tests/test_assembly.py",
+     "size": 2519,
+     "sha256": "b51674006f0fcc77bdaa0dee5e31330afcc5ee2cc8ea793397ac33bb48f3cb1f"
+    },
+    {
+     "path": "scripts/tests/test_captions.py",
+     "size": 953,
+     "sha256": "5011ba3606095f8926f51591d36728f9f73d8dc3149fa15b35aabdff4b359dff"
+    },
+    {
+     "path": "scripts/tests/test_channel.py",
+     "size": 3053,
+     "sha256": "b0405fce4e8692bdfcb3261c917dcf06b9aa26cce61497b468ecb1f9bf449fc4"
+    },
+    {
+     "path": "scripts/tests/test_modes.py",
+     "size": 7966,
+     "sha256": "865eb3e46d583c8e04fe5d55b2f9ff16bbb04156a9687b13a61fea137a121098"
+    },
+    {
+     "path": "scripts/tests/test_song.py",
+     "size": 1116,
+     "sha256": "044ef7c579a72e5e7f8350fd9cc74eb2556e90bfd09695c436893200ac772036"
+    },
+    {
+     "path": "scripts/tests/test_timeline.py",
+     "size": 2551,
+     "sha256": "da541bb28954d5c4cba24d393fdedb5a71492f4649817d18a38f0aaade708934"
+    },
+    {
+     "path": "scripts/trim_static_head.sh",
+     "size": 2269,
+     "sha256": "aced652ae5cba68a83b9d08a704797fe457722c2ee1912cb3f2b1d1e2d9d9a03"
+    },
+    {
+     "path": "scripts/validate_motion_script.py",
+     "size": 34275,
+     "sha256": "6b712a296e8a46abce1b60457c2f0ccd38d503ab2a7652135c5e08bf4d2167db"
+    },
+    {
+     "path": "scripts/validate_song_prompt.py",
+     "size": 8792,
+     "sha256": "298c20de7fc967e56ecf9528b1f23cb1cf9a73107bf39d9badf925eebe7be3f5"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-generate",
+   "title": "Higgsfield 多媒体生成",
+   "summary": "选择模型并生成图像、视频、三维素材或音频",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-generate",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 13,
+   "total_bytes": 84253,
+   "tree_sha256": "a45b65d6fc8bdff419113f466a805dc042cc449ab66e102c138f14b52e67e722",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 25621,
+     "sha256": "bd1c83b58d9d071befe06b02d888cfff092c5021bb37a50b381e9f763d4a3571"
+    },
+    {
+     "path": "references/marketing-ad-references.md",
+     "size": 4314,
+     "sha256": "7bbf52b4bd6bfc5e94fb8e881521a2a841262f8afaf1f51f43e410e906de1973"
+    },
+    {
+     "path": "references/marketing-avatars.md",
+     "size": 1395,
+     "sha256": "b28c7cf1df62173d3cfa386c8cd90b8bab145e6ea001a9b078eedaccb1df0f62"
+    },
+    {
+     "path": "references/marketing-brand-kits.md",
+     "size": 2574,
+     "sha256": "f00b261752dd349032ebb5104789a997d32186f0284cf8982f4f47ec5ff66ea7"
+    },
+    {
+     "path": "references/marketing-dtc-ads.md",
+     "size": 4698,
+     "sha256": "4d12a3b5eef151f5dbb6a307256a847dd3882c6374168493bc6fcb88a92c0f06"
+    },
+    {
+     "path": "references/marketing-modes.md",
+     "size": 3330,
+     "sha256": "2ac9021f73ae0d0595b8a2c270e4f42e36ca77bd7a26167917a30ee29b2cf2b8"
+    },
+    {
+     "path": "references/marketing-products.md",
+     "size": 1505,
+     "sha256": "fb50159ca600195623f3894cb547ced54b47b6deb31b800467c02a040360ae6a"
+    },
+    {
+     "path": "references/marketing-setup-items.md",
+     "size": 2640,
+     "sha256": "1f2170abc4fbca87ab306d6de563e37c9ad3daea4a03f5a8d8b50f51e5f4a740"
+    },
+    {
+     "path": "references/media-inputs.md",
+     "size": 7855,
+     "sha256": "5abd97c63b1e8af1e8f834f49e85a7e53f4066889aff62c2838d6b1a44215917"
+    },
+    {
+     "path": "references/model-catalog.md",
+     "size": 24115,
+     "sha256": "a863bd4140416d564a489bacdf27f74d805e28d88061a2d842cc0202bd765681"
+    },
+    {
+     "path": "references/prompt-engineering.md",
+     "size": 1554,
+     "sha256": "26e4d828d985ae21a450c5eb5f824ec2db70a2a2aa4feef8fc135f784cc41c44"
+    },
+    {
+     "path": "references/troubleshooting.md",
+     "size": 1593,
+     "sha256": "29971319a86df2e68cc3bb7b20ca2012f4e7b880732ea8d154e17b83586714af"
+    },
+    {
+     "path": "references/workflows.md",
+     "size": 3059,
+     "sha256": "d26e0d6d5379ccbc646182bd37b078e21ad027e3fa862e1c491421003d61e76e"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-marketplace-cards",
+   "title": "Higgsfield 商品卡片",
+   "summary": "生成商品主图、卖点图和电商详情素材",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-marketplace-cards",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 1,
+   "total_bytes": 3754,
+   "tree_sha256": "74d8472398571c08eb5c971f0c4f94dddfbec24d8cb44745adb0a232b879c371",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 3754,
+     "sha256": "b7f075cefc8ada048cd2f38c6518d0b056fe7185dfe935c7c75b936a1f67e17f"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-product-photoshoot",
+   "title": "Higgsfield 产品摄影",
+   "summary": "用产品参考生成棚拍、场景图和广告素材",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-product-photoshoot",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 1,
+   "total_bytes": 9438,
+   "tree_sha256": "480a0ca898a9865872073e1015e22948e3d51c024c77effff7940b5cfaf0ae2f",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 9438,
+     "sha256": "89c9e289318a8a6ede6b8bd61bb4b330353a97528aa3869bf51977220e88ae38"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-soul-id",
+   "title": "Higgsfield 角色一致性",
+   "summary": "训练 Soul Character 并生成保持人物身份的图片",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-soul-id",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 3,
+   "total_bytes": 4879,
+   "tree_sha256": "893aeb37399df784118e02dbfcf2ac56f7676bdc7585e709addbc9afa08aea6d",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 3621,
+     "sha256": "dd21b34df72490bb24e4386ae172839843cb8a637df4d1aa4cf3d03c05b08f43"
+    },
+    {
+     "path": "references/photo-guide.md",
+     "size": 720,
+     "sha256": "c3c00f24b10b64ead0149b29f7c9d765d58e3f12e4be3a3c9c008d2278a0787e"
+    },
+    {
+     "path": "references/troubleshooting.md",
+     "size": 538,
+     "sha256": "e2e7159fbd002cbd8d402325a846575a745910a35f3c0158a22daa8626cf545e"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-video-explainer",
+   "title": "Higgsfield 讲解视频",
+   "summary": "把旁白与短镜头编排成讲解片或故事视频",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-video-explainer",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {}
+   },
+   "file_count": 1,
+   "total_bytes": 768,
+   "tree_sha256": "0e71b93750f750808eb8b854929ad2ce15515597cd82f96dfb656f41d4ef40cc",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 768,
+     "sha256": "72c440812a27852659155c63edef2e8585bfc414995a324bc02b64cb786e435d"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-websites",
+   "title": "Higgsfield 建站",
+   "summary": "创建、修改和发布网站、网页应用与多人游戏",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-websites",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/fbx2glb.py",
+     "scripts/glb_inspect.py",
+     "scripts/glb_merge_anims.py",
+     "scripts/glb_patch.py",
+     "scripts/merge_anim_glbs.py",
+     "scripts/pipeline.py",
+     "scripts/proc_anim_dragon.py",
+     "scripts/proc_rig_dragon.py",
+     "scripts/proc_weights.py",
+     "scripts/rig_transfer.py",
+     "scripts/seamless.py"
+    ],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ],
+     "pip-install": [
+      "references/app-cover.md",
+      "references/game-textures.md"
+     ]
+    }
+   },
+   "file_count": 49,
+   "total_bytes": 715518,
+   "tree_sha256": "05c70d28caae2a06106500be184ab98196078d25cb689db64c267a9e628ce206",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 14951,
+     "sha256": "6de160a62a0c0195c51174a97abf878d68404c354a19a411b441273a68aad19b"
+    },
+    {
+     "path": "references/app-cover.md",
+     "size": 32154,
+     "sha256": "82e220a14f8a4ccc014ce95cb12e94976659e42bf81c6d346a2f286355901530"
+    },
+    {
+     "path": "references/app-flow.md",
+     "size": 25601,
+     "sha256": "c693880211b2a5eb51f03bd4f0f6467fc47c046a942544d062505a4a40c7ba00"
+    },
+    {
+     "path": "references/app-layouts.md",
+     "size": 12179,
+     "sha256": "a1611e9d55635aaf71fdcc52127b37e40c3318de9f5ad1dfe5087e402284eba6"
+    },
+    {
+     "path": "references/app-quickstart.md",
+     "size": 11804,
+     "sha256": "92f74038491aaf106486eb4cc4f6dbc05cd4f2ae8d35bc96eb084f5d86e76d87"
+    },
+    {
+     "path": "references/asset-system.md",
+     "size": 13569,
+     "sha256": "366f8b04fae6038c7a6651d6ba36161097e6b2edfc1d97260ae7a33a1878f05d"
+    },
+    {
+     "path": "references/auth.md",
+     "size": 14558,
+     "sha256": "c568790d9f6ceef168164f03598383685c9c14a468b89da10c414c1e40f76bb1"
+    },
+    {
+     "path": "references/containers.md",
+     "size": 16166,
+     "sha256": "b8de81c027443c10a711f193234c62409486ab7465028b12d57e15d2af4725ba"
+    },
+    {
+     "path": "references/contest.md",
+     "size": 4634,
+     "sha256": "4cd8264e108c3ffb7e35a19d501a5b02dbb469cf8896ba8e3552ea6e597127bc"
+    },
+    {
+     "path": "references/cover-animator.md",
+     "size": 4748,
+     "sha256": "ea4c467817f7668156ca0c6a69fc37c8834cb458c7457af506de36e0ebffbefc"
+    },
+    {
+     "path": "references/design-recipe.md",
+     "size": 10872,
+     "sha256": "da80f52610433b77d113c49af9b3dab9a326062f8f23a643fa07e9421c255060"
+    },
+    {
+     "path": "references/design-taste-frontend.md",
+     "size": 87674,
+     "sha256": "51273b86edd657ce24c357dc379802299d5329a710744b130a62a3574452eee8"
+    },
+    {
+     "path": "references/fnf-react.md",
+     "size": 13026,
+     "sha256": "35c0424d7ccbf49556ca934d307e2d2d17b4d5c2ab61630daa43c68746a9da50"
+    },
+    {
+     "path": "references/fnf-sdk.md",
+     "size": 36027,
+     "sha256": "53e7e529fb1af9e3cbcfd27414a747e497c040d04f3baf41b3847957c950c6e4"
+    },
+    {
+     "path": "references/game-2d-animation.md",
+     "size": 18028,
+     "sha256": "bd6ba4df1e017192a4ad9bef2c0f8137843bd3e3cbf9a2c51bb558da9559af8b"
+    },
+    {
+     "path": "references/game-3d-animation.md",
+     "size": 13920,
+     "sha256": "98af49b5c194a5ba712d4a00bca1b6cd30a86ff3777a4601a40f8b1efaeef16e"
+    },
+    {
+     "path": "references/game-audio.md",
+     "size": 3351,
+     "sha256": "cdb4dbcbe68fdf70f6c2c8706b8c6a27319edacdd7e6f189304d6915b175263e"
+    },
+    {
+     "path": "references/game-design-system.md",
+     "size": 16204,
+     "sha256": "fdcbfb81c5c827ba8e42dffbaf03c9376722622653e23010886a5ac1971100ff"
+    },
+    {
+     "path": "references/game-flow.md",
+     "size": 5069,
+     "sha256": "bf66352536655202cfc679606a7f3df151178898c7c3fd4f2f3d19eac98edfe1"
+    },
+    {
+     "path": "references/game-meshy-api.md",
+     "size": 8069,
+     "sha256": "e3968f021a6ca71c859d1ab794cdf4691d1c96703b1073eddfa897eea841cdfa"
+    },
+    {
+     "path": "references/game-meshy-input-rules.md",
+     "size": 4643,
+     "sha256": "e8d058e579e896bcdc2046e3435dcd4050127e1fb4cd9239b9abcc4ea78171f2"
+    },
+    {
+     "path": "references/game-procedural-animation.md",
+     "size": 6159,
+     "sha256": "7e0066e1fa634aade663f03c8baa4f88ce422ae85733b8e65d9dc65723b0fb25"
+    },
+    {
+     "path": "references/game-stylization.md",
+     "size": 12658,
+     "sha256": "0942445a86003e47d6fedc8e5d7c35bb185ad5e92a22e4e44fb08a6f47ab4790"
+    },
+    {
+     "path": "references/game-textures.md",
+     "size": 12299,
+     "sha256": "089e73caea0e88dcf9a64a3088dd71172e75afb5a0fd45abf3e0a52c2f023063"
+    },
+    {
+     "path": "references/image-to-code.md",
+     "size": 6546,
+     "sha256": "8088cce5603c54d82b74675ee8b0c5b094571de7ce1ef303cf7f30062c2c0deb"
+    },
+    {
+     "path": "references/quanta-design.md",
+     "size": 34794,
+     "sha256": "a5b804b68792599a15521365072e62d89b1566930a3f58f0a3ca90d912cc43ac"
+    },
+    {
+     "path": "references/reference-boards.md",
+     "size": 6684,
+     "sha256": "50384d0408e6cb4888c80bc5d3b7517f8b619dc2d49e4331160d3fd66cea38eb"
+    },
+    {
+     "path": "references/review-rubric.md",
+     "size": 8731,
+     "sha256": "86e4a433ad52bac63438c4a19d73cf21d0f2b5a54f110dcfc753ef9410dd8e50"
+    },
+    {
+     "path": "references/runtime-and-infra.md",
+     "size": 10683,
+     "sha256": "23411f35823c871645aa7489e04f631cdc5da4b3ab11e0eab196fd73be931ebc"
+    },
+    {
+     "path": "references/scroll-scrub-asset-css.md",
+     "size": 5703,
+     "sha256": "889010276605053d3bfb85f0bbd22fc14a5122748ab23e0f856dbbcf91e7b12b"
+    },
+    {
+     "path": "references/scroll-scrub-asset-react.md",
+     "size": 20848,
+     "sha256": "c858419055ebc380a27485043ffadf3e46ca88ad96ac4976c9b2cbddfd0e13d9"
+    },
+    {
+     "path": "references/scroll-scrub-asset-video.md",
+     "size": 2025,
+     "sha256": "4adac4ec86a1f125d7cb25314583fa8707e61cb482f502be3ccf518bbd3ec6e0"
+    },
+    {
+     "path": "references/scroll-scrub.md",
+     "size": 20339,
+     "sha256": "06b7b97e9b0916904fffa5a069301158a60835d3e446661c97c158368b5a120d"
+    },
+    {
+     "path": "references/security.md",
+     "size": 38314,
+     "sha256": "d43c413dae97c2b503345fc2f0399b8431c78f936187d953e8698ae62ffe66b1"
+    },
+    {
+     "path": "references/seo.md",
+     "size": 36672,
+     "sha256": "c088f089f365fae621dac90db77b56abdc47463becb2dbd182bd0cd04de98ee7"
+    },
+    {
+     "path": "references/website-flow.md",
+     "size": 30856,
+     "sha256": "0158bf018aee2113f364d06ab9c8d25cbabe84141ba56815f7ab159fb7c57766"
+    },
+    {
+     "path": "references/wow-catalog.md",
+     "size": 7826,
+     "sha256": "8f74e5723cecdbde09fcd90b65813ef96a2d5d00337abeb798b2e88d85150e05"
+    },
+    {
+     "path": "references/wow-maker.md",
+     "size": 22207,
+     "sha256": "221a9ce2ec00144693c8f8fd88c9d085b51948108af47119a6531d50460fe41c"
+    },
+    {
+     "path": "scripts/fbx2glb.py",
+     "size": 6108,
+     "sha256": "37e8421c748bcd61c848d70b48b33bd185d16216bb854286b5df1ba85a2527e7"
+    },
+    {
+     "path": "scripts/glb_inspect.py",
+     "size": 4765,
+     "sha256": "9e86d5e20d2f86bada6aeac442384eaa68a3f4b7149fe19b16a4815853c9f7de"
+    },
+    {
+     "path": "scripts/glb_merge_anims.py",
+     "size": 8221,
+     "sha256": "bef0e1fa9e690406bfd90a1ec77a3fa7647d55fdd75d83bd94cad0119bdbe501"
+    },
+    {
+     "path": "scripts/glb_patch.py",
+     "size": 2727,
+     "sha256": "77566c01a29590035db7121b55c152bc30525c24ec01dd3fa9c34a04be190984"
+    },
+    {
+     "path": "scripts/merge_anim_glbs.py",
+     "size": 6058,
+     "sha256": "7bf06cd4e6fe70866cb11f0893ffb5fd6f11edb5cf7919c5496a31844ca60aa3"
+    },
+    {
+     "path": "scripts/pipeline.py",
+     "size": 11911,
+     "sha256": "5a2d7859f21fc03182adb8089f859757907e867b84d46dbedf9ed496a67ee567"
+    },
+    {
+     "path": "scripts/proc_anim_dragon.py",
+     "size": 6679,
+     "sha256": "969f404fa6472566c8c5b8ed61524e66871b8fc10b56f4d8159b06c7d892aeaf"
+    },
+    {
+     "path": "scripts/proc_rig_dragon.py",
+     "size": 4882,
+     "sha256": "9c89bbb1084ca20624ee6fe0cf8ac0bc2998b6eec04f13f4ee44117b74264833"
+    },
+    {
+     "path": "scripts/proc_weights.py",
+     "size": 2730,
+     "sha256": "dcefb493d002e0ac77197c5467b56080ddb492f98ea136bacdd9c8d42e6ab678"
+    },
+    {
+     "path": "scripts/rig_transfer.py",
+     "size": 8326,
+     "sha256": "59597690de9f415793776d0dbbd6f65b8279a5294ebb71e2b829199609add34b"
+    },
+    {
+     "path": "scripts/seamless.py",
+     "size": 2520,
+     "sha256": "c38f350eee6475fb16ec7db45bdbb83791946a2def32998324df54bbfc8deeae"
+    }
+   ]
+  },
+  {
+   "id": "higgsfield-youtube-thumbnail",
+   "title": "Higgsfield 视频封面",
+   "summary": "为 YouTube 和竖屏视频设计封面",
+   "group": "higgsfield",
+   "install": "auto",
+   "source": {
+    "repo": "higgsfield-ai/skills",
+    "path": "higgsfield-youtube-thumbnail",
+    "commit": "27000402070db19d958789d05b3b52b6f4718d7c",
+    "date": "2026-11-05"
+   },
+   "version": "0.14.0",
+   "license": "MIT",
+   "author": "Higgsfield",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Higgsfield 的工具并登录 Higgsfield 账号，装法见 Higgsfield 官网",
+    "生成内容按积分计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "Bash",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 4,
+   "total_bytes": 27660,
+   "tree_sha256": "7fc0af6267000ef76b3ac71329240cccd62d90a63f5505ce243d454bcaedbb65",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 12011,
+     "sha256": "71f04c88522c4b0ccf777eea2575096d086ebd86a24be756a5f1f582f371d546"
+    },
+    {
+     "path": "agents/openai.yaml",
+     "size": 230,
+     "sha256": "02028ab389864866178e60005e4c2c4561f96e33fc9b069299e3fc1234d61568"
+    },
+    {
+     "path": "references/text-overlay-bake.md",
+     "size": 11356,
+     "sha256": "ac5cc071022baf62f3c0318d2f8e4d32bfcae7868cc5321d4b65e9f027822a43"
+    },
+    {
+     "path": "references/thumbnail-frameworks.md",
+     "size": 4063,
+     "sha256": "df2d549af50add3bc7600519c02adb5d5dadf714b615b77aa67cd959a72c6405"
+    }
+   ]
+  },
+  {
+   "id": "dubbing",
+   "title": "ElevenLabs 跨语言配音",
+   "summary": "把原有音频或视频配成另一种语言",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "dubbing",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 3,
+   "total_bytes": 30284,
+   "tree_sha256": "0ea94491217aac952a82550462b61f5535d3f62a201929a88499ed265ce3397a",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 13395,
+     "sha256": "7903128517798ea87b6405d6485a0fbf87aea7134f630592bbaa8ef037828802"
+    },
+    {
+     "path": "references/api-reference.md",
+     "size": 13987,
+     "sha256": "8bf65a492565a2291a6789e82ef7ac78443582ee01cc650eb4c5ef263a9e8f4e"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2902,
+     "sha256": "0e3e755e1dcae08386d8f5129d224b74323ea4dcd895fc3e5d84167fa2a185a1"
+    }
+   ]
+  },
+  {
+   "id": "music",
+   "title": "ElevenLabs 音乐生成",
+   "summary": "按文字提示或分段方案生成配乐与歌曲",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "music",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 3,
+   "total_bytes": 35035,
+   "tree_sha256": "bf233917aab79b0b2c0df415b027e965f7406eb632c86a420b7a642ad6be8b45",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 14225,
+     "sha256": "7d868f6f5a09131c11bbeccf9142cbb3cbdc27b5c47cd788c57cb5f35392763d"
+    },
+    {
+     "path": "references/api_reference.md",
+     "size": 18526,
+     "sha256": "98ea9a58aa989a1812747283ef16b629d5af434e301f0c8040b4b9b010075861"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2284,
+     "sha256": "bc434123987153fc0eb96409f503cee37c84b53a6ae95873ae85b368b2986bb9"
+    }
+   ]
+  },
+  {
+   "id": "onboarding",
+   "title": "ElevenLabs 初次接入",
+   "summary": "为新项目配置 ElevenLabs 并验证调用",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "onboarding",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "需要 ElevenLabs 账号",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ],
+     "irm-iex": [
+      "SKILL.md"
+     ],
+     "brew": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 1,
+   "total_bytes": 5560,
+   "tree_sha256": "c8bceb61317e1a905e39147de763c8ba14e5c31806cbb41a1ca212705fba3fe0",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 5560,
+     "sha256": "6b2cd83b57745074ff771e3e652c82951849f9ce1c114fd2391be3e5d948204c"
+    }
+   ]
+  },
+  {
+   "id": "setup-api-key",
+   "title": "ElevenLabs 密钥设置",
+   "summary": "配置或修复已有 API 密钥并检查是否能用",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "setup-api-key",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "需要 ElevenLabs 账号",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "SKILL.md"
+     ],
+     "irm-iex": [
+      "SKILL.md"
+     ],
+     "brew": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 1,
+   "total_bytes": 3885,
+   "tree_sha256": "f9ef3a6f10365173ac9f1a1e841d989fbcf7bd6ac93f1292ac1888a0a5f1405f",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 3885,
+     "sha256": "a02630dd7d05acd2b8a8ca873dbc09b6127f333e2c1afe98c7f9dbbc416612c9"
+    }
+   ]
+  },
+  {
+   "id": "sound-effects",
+   "title": "ElevenLabs 音效生成",
+   "summary": "根据文字描述生成环境声、拟音和特效",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "sound-effects",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 2,
+   "total_bytes": 6802,
+   "tree_sha256": "f4ab05f314471fd32ae81daa041cadcc5343ac278e8fb9bf01bb2cd05a6b1e74",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 4563,
+     "sha256": "c26a5828ad2176d5e9cb9f8e428d45654834510b6150c78bf2b12b2909292ccd"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2239,
+     "sha256": "40e28b7366308d7e22130b4688d1b9194b31567563e6cf0ecf6cd8cc5d957f0e"
+    }
+   ]
+  },
+  {
+   "id": "speech-to-text",
+   "title": "ElevenLabs 语音转写",
+   "summary": "用 Scribe 把录音转成文稿，可区分说话人",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "speech-to-text",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md",
+      "references/realtime-server-side.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 7,
+   "total_bytes": 61734,
+   "tree_sha256": "d297cb42dbc54885521ac45525262b88e89e61b769d742d0ae33584b83a748ac",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 12007,
+     "sha256": "e35f7188c0a2ecd34327b68cff46ef6c58f45712f728ac3b3fadb93aa750e476"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2984,
+     "sha256": "4009e3126c941507e848faa8ab760afeacf47582be19af2a10c2a487771e8fa3"
+    },
+    {
+     "path": "references/realtime-client-side.md",
+     "size": 7435,
+     "sha256": "5813725326ae1a80dbd65a2cfe6c32085512bba0b4adc56efe6ede8b918e15f5"
+    },
+    {
+     "path": "references/realtime-commit-strategies.md",
+     "size": 6017,
+     "sha256": "8d5040558208446abc970d4b501f8a5f1eebc55883afc473d417321a18bd93e2"
+    },
+    {
+     "path": "references/realtime-events.md",
+     "size": 9695,
+     "sha256": "5953e676301bd39517f3f76cffbd89268f68947fd66ba6777fad07866cbe45b7"
+    },
+    {
+     "path": "references/realtime-server-side.md",
+     "size": 12278,
+     "sha256": "f28620fd63d8b448fac9e0e3baa6537f74e53d729b952059f282d0d5d928b68d"
+    },
+    {
+     "path": "references/transcription-options.md",
+     "size": 11318,
+     "sha256": "4dbf444473fd3e2b76ad92b1fed271d3a73fd1cd67277176f1d8755a853e4d5e"
+    }
+   ]
+  },
+  {
+   "id": "text-to-speech",
+   "title": "ElevenLabs 文字配音",
+   "summary": "选择声音和模型，把文字转成旁白或对白",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "text-to-speech",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 4,
+   "total_bytes": 30771,
+   "tree_sha256": "a180d74e968013fafe093289242faf75e69bc80db67ca7499908258e447845c1",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 11155,
+     "sha256": "416fac1344b8d6c833cf339c5353fd421a34cf1d01bb3c0ff1a8bc7fc53cb03c"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2904,
+     "sha256": "d7c820c9f1173b48d743a8f3393f210b168b5e40c8d4b9dff8193c1f01c5b187"
+    },
+    {
+     "path": "references/streaming.md",
+     "size": 12626,
+     "sha256": "226a078a275b5cc4fcab508d9c4c20c052c53122e98afe42bf38ff7184ad9f56"
+    },
+    {
+     "path": "references/voice-settings.md",
+     "size": 4086,
+     "sha256": "35ec0e270a3d28bfe328de370216acd2fb1db32883faeda043d8ea3f23555457"
+    }
+   ]
+  },
+  {
+   "id": "voice-changer",
+   "title": "ElevenLabs 声音变换",
+   "summary": "替换录音的音色，保留说话节奏和情绪",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "voice-changer",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 2,
+   "total_bytes": 14755,
+   "tree_sha256": "dde94804003e415d75ca9c1d1f13b5b511057e7e7c5f803679706b53ee7947ab",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 12448,
+     "sha256": "8dafae08f904cbde5cc0a7ee637245d9b9c71be4a1246b86a4fbfeb83841a8d1"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2307,
+     "sha256": "8e9af1fbba41c95a3a791004291dd462be951bf3974be73ff032949e0629c881"
+    }
+   ]
+  },
+  {
+   "id": "voice-isolator",
+   "title": "ElevenLabs 人声分离",
+   "summary": "去除录音中的背景噪声，提取语音",
+   "group": "elevenlabs",
+   "install": "auto",
+   "source": {
+    "repo": "elevenlabs/skills",
+    "path": "voice-isolator",
+    "commit": "2a0bc1b03965fc70e6ae1990ccb877da4e2187fe",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "MIT",
+   "author": "ElevenLabs",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "按用量计费"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "curl-pipe": [
+      "references/installation.md"
+     ],
+     "npm-global": [
+      "references/installation.md"
+     ],
+     "pip-install": [
+      "references/installation.md"
+     ],
+     "brew": [
+      "references/installation.md"
+     ]
+    }
+   },
+   "file_count": 2,
+   "total_bytes": 6196,
+   "tree_sha256": "0a801d66799b07f8f2c3b3eb97ef9b88f76b06d9e9856ee0dd968d7719245e41",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 3981,
+     "sha256": "2f2d5a9f330e4cf6da4e1123e5076cacfc29259fe75eb891059bae67934d55e9"
+    },
+    {
+     "path": "references/installation.md",
+     "size": 2215,
+     "sha256": "ea4852002fbc9d08869510e6046684b053c9318de4d05041fb7f88f0fb61fb59"
+    }
+   ]
+  },
+  {
+   "id": "algorithmic-art",
+   "title": "算法生成艺术",
+   "summary": "用 p5.js 和可复现的随机种子创作生成艺术",
+   "group": "design",
+   "install": "auto",
+   "source": {
+    "repo": "anthropics/skills",
+    "path": "skills/algorithmic-art",
+    "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "Apache-2.0",
+   "author": "Anthropic",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [
+     "templates/generator_template.js"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 4,
+   "total_bytes": 59784,
+   "tree_sha256": "80ebfbcb2d5ff2e7063bdc69d6c5caf507aaaadf5ef2b9f605050738f1c3bd41",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 11345,
+     "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 19769,
+     "sha256": "3bc4092c09804853186524c826bc0621b940bb6122c05b84496dff95388e6eef"
+    },
+    {
+     "path": "templates/generator_template.js",
+     "size": 7826,
+     "sha256": "9ee0f1da52ef8f7bbfde1917123654880890d43f2d388642d71eab6dd78f94c4"
+    },
+    {
+     "path": "templates/viewer.html",
+     "size": 20844,
+     "sha256": "86c79d7ce97d2599ebe4bd9b97fdeb7295c9d3ed61ceeb513cbe1b2bb5d1ce29"
+    }
+   ]
+  },
+  {
+   "id": "canvas-design",
+   "title": "静态画面设计",
+   "summary": "制定视觉风格，制作海报等静态 PNG 或 PDF",
+   "group": "design",
+   "install": "auto",
+   "source": {
+    "repo": "anthropics/skills",
+    "path": "skills/canvas-design",
+    "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "Apache-2.0",
+   "author": "Anthropic",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 83,
+   "total_bytes": 5554003,
+   "tree_sha256": "b72c7942953229e250d88889b7aa8f34413ef9430c374a8ccf5bd7f167bd6602",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 11345,
+     "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 11939,
+     "sha256": "a1f288079624402f30682753c1d43920b6664785698d21d3e7aa197450a6448b"
+    },
+    {
+     "path": "canvas-fonts/ArsenalSC-OFL.txt",
+     "size": 4373,
+     "sha256": "8ddd61b18ba2c0d0dbe4a691cf5f1a0673f473d02fa0546e67ee88c006aeff6e"
+    },
+    {
+     "path": "canvas-fonts/ArsenalSC-Regular.ttf",
+     "size": 165848,
+     "sha256": "65e6f89df58f68fd905b3add34a79dd6106aa3b3044df0dad9676fff53d504b9"
+    },
+    {
+     "path": "canvas-fonts/BigShoulders-Bold.ttf",
+     "size": 94528,
+     "sha256": "b43bcd198b9fdf717dd42aa61a34dba32e01aceaeae659d689afd0ca52c37ea2"
+    },
+    {
+     "path": "canvas-fonts/BigShoulders-OFL.txt",
+     "size": 4397,
+     "sha256": "fbc746aabf0eb1847dfd92e2efc4596d79fa897d60b8e64062a22f585508fb3f"
+    },
+    {
+     "path": "canvas-fonts/BigShoulders-Regular.ttf",
+     "size": 94396,
+     "sha256": "18a879fc71978a4447150705caf880a9da3860083c259fd29e6dc03057b6842a"
+    },
+    {
+     "path": "canvas-fonts/Boldonse-OFL.txt",
+     "size": 4390,
+     "sha256": "45cc82ab4032273c0924025ffcf8f0665a68e1a5955e3f7247e5daf1deeb1326"
+    },
+    {
+     "path": "canvas-fonts/Boldonse-Regular.ttf",
+     "size": 77168,
+     "sha256": "cc2e540604565c0f90a7d8d46194a2f42fc9c45512cd2e39bf03b50eb68c35a4"
+    },
+    {
+     "path": "canvas-fonts/BricolageGrotesque-Bold.ttf",
+     "size": 90952,
+     "sha256": "a737b146fe0d77ffe8a86e3cd16700dd431d3b1e420d4fd80e142cd68a1cb50d"
+    },
+    {
+     "path": "canvas-fonts/BricolageGrotesque-OFL.txt",
+     "size": 4403,
+     "sha256": "0e4f4eb8534bc66a76aca13dd19c1f9731b2008866b29ccff182b764649df9b4"
+    },
+    {
+     "path": "canvas-fonts/BricolageGrotesque-Regular.ttf",
+     "size": 90920,
+     "sha256": "972a6d098c9867ae131d0ea99e221e63976b11a19d4b931c2c7ace525674e4f6"
+    },
+    {
+     "path": "canvas-fonts/CrimsonPro-Bold.ttf",
+     "size": 107352,
+     "sha256": "48f191e38355c8db100eb3ce157c20f9302a3b9a37b44a660f77ecfce3986609"
+    },
+    {
+     "path": "canvas-fonts/CrimsonPro-Italic.ttf",
+     "size": 108828,
+     "sha256": "52318db3526b644e6efa60be0b3ca5a50e40fbe8bd026c261e0aa206f0772267"
+    },
+    {
+     "path": "canvas-fonts/CrimsonPro-OFL.txt",
+     "size": 4394,
+     "sha256": "35680d14547b6748b6f362a052a46d22764ce5eccf96e18b74f567bb2ee58114"
+    },
+    {
+     "path": "canvas-fonts/CrimsonPro-Regular.ttf",
+     "size": 106696,
+     "sha256": "48fad08cb1917a7b2f2c6fe5135d6c07743a6663cf7631ec4481108aaf081422"
+    },
+    {
+     "path": "canvas-fonts/DMMono-OFL.txt",
+     "size": 4392,
+     "sha256": "bfe7842fcb88323e2981e24710c25202677385a8c75fb6a87217b275a0247ae3"
+    },
+    {
+     "path": "canvas-fonts/DMMono-Regular.ttf",
+     "size": 48852,
+     "sha256": "f98ada968dc3b6b2c08d3f5caaf266977df0bfe0929372b93df5a06cf2ace450"
+    },
+    {
+     "path": "canvas-fonts/EricaOne-OFL.txt",
+     "size": 4410,
+     "sha256": "e0de629968b52255548d5fafcf30b24ff9edae0eda362380755a75816404d0fa"
+    },
+    {
+     "path": "canvas-fonts/EricaOne-Regular.ttf",
+     "size": 24872,
+     "sha256": "db1d89e80e33a8a01beaaac7a85df582857d24a43f1e181461aa7ff5d701476a"
+    },
+    {
+     "path": "canvas-fonts/GeistMono-Bold.ttf",
+     "size": 78304,
+     "sha256": "75c0828d5c1ee44b9ef9f4df577bf41595ec362e2ea3f1e558590c9e92c7949d"
+    },
+    {
+     "path": "canvas-fonts/GeistMono-OFL.txt",
+     "size": 4388,
+     "sha256": "6a873c900f584109b13ae0aaf81d6e3cf0a68751a216b03f7b6c68d547057bb4"
+    },
+    {
+     "path": "canvas-fonts/GeistMono-Regular.ttf",
+     "size": 78232,
+     "sha256": "a55c1b51cda4afeab9e471e7947b85a20f7c8831d7e6b1470c1b7fbdc0f0f15e"
+    },
+    {
+     "path": "canvas-fonts/Gloock-OFL.txt",
+     "size": 4381,
+     "sha256": "c0a3f3125ac491ef3d1f09f401be4834c646562f647e44f2bcbc49f0466c656d"
+    },
+    {
+     "path": "canvas-fonts/Gloock-Regular.ttf",
+     "size": 95156,
+     "sha256": "e86b4ce66dbd3f1f83eee8db99ec96e0da1128c3f53df0e9b3b7472025dfe960"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexMono-Bold.ttf",
+     "size": 136008,
+     "sha256": "dbd2a2fb024579438d6400a84e57579bfd2dbe67c306c8fd9fde92a61e4f2eea"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexMono-OFL.txt",
+     "size": 4363,
+     "sha256": "5294ce778857e1eb02e830b6ab06435537d38f43055327e73d03a2d4d57d5123"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexMono-Regular.ttf",
+     "size": 133796,
+     "sha256": "ab08018ccd276b79fb2c636bb95b9c543598f9d50505fe92506fcb4dae7810cd"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexSerif-Bold.ttf",
+     "size": 161000,
+     "sha256": "b8d294e9b5c5a0940f167c3ced0f7ef2e3f57082ca3ff096ef30e86e26c1c159"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexSerif-BoldItalic.ttf",
+     "size": 169840,
+     "sha256": "da64b75f4284f53e7b5c71fa190a35b8bf3494fe19f1804c81c3a53340bca570"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexSerif-Italic.ttf",
+     "size": 170004,
+     "sha256": "b11f1048745e715a55c9d837b3f10226ca3d78867b7db7251ddad8f98dcf0f38"
+    },
+    {
+     "path": "canvas-fonts/IBMPlexSerif-Regular.ttf",
+     "size": 160380,
+     "sha256": "77cd233a2af8dc6b1022faea3bb3b01f3c75af68bcf530cb6aeb15982ff3dbb7"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSans-Bold.ttf",
+     "size": 68084,
+     "sha256": "444f85bf1c4b0e1ce1ca624f6be54bcd832207714ccaf4ea99ee531341683bdf"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSans-BoldItalic.ttf",
+     "size": 70004,
+     "sha256": "3762f6cef95d6039489ad5ba5787d4c30f17a1ad01e9ac3c816ed69692722a68"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSans-Italic.ttf",
+     "size": 69900,
+     "sha256": "78e85858e371b2cb4e18f617c10f0f937c0e12a0887ffee98555b24ed305b3a7"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSans-OFL.txt",
+     "size": 4403,
+     "sha256": "bf4dc6d13a8cccd4807133c77a1ee9619a16b92cb23322258725ab6731c2f6e5"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSans-Regular.ttf",
+     "size": 68028,
+     "sha256": "a22cb26e48fd79bcb01bf2fc92d36785474dce36d9c544ab0a8868c2657c4a87"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSerif-Italic.ttf",
+     "size": 70868,
+     "sha256": "9c86e4d5a47b50224a2463a9eca8535835257c8e85c470c2c6b454b1af6f046e"
+    },
+    {
+     "path": "canvas-fonts/InstrumentSerif-Regular.ttf",
+     "size": 69312,
+     "sha256": "56ac3be03ac3ba283196b3e77850ab2ffcf56cfb6fd3212c5620109a972f8c99"
+    },
+    {
+     "path": "canvas-fonts/Italiana-OFL.txt",
+     "size": 4394,
+     "sha256": "8373b11312ace78c4cec2e8f9f6aa9f2330601107dac7bcf899c6f2dbd40c5a5"
+    },
+    {
+     "path": "canvas-fonts/Italiana-Regular.ttf",
+     "size": 27184,
+     "sha256": "15c4dd6ab8cf4a29ba8826f65edcbe2f6c266c557d34d081f25072dfd5605fd2"
+    },
+    {
+     "path": "canvas-fonts/JetBrainsMono-Bold.ttf",
+     "size": 114828,
+     "sha256": "a2349098b9e45419e7bf0e2958d6c4937a049dded37387b08be725be4c7615f3"
+    },
+    {
+     "path": "canvas-fonts/JetBrainsMono-OFL.txt",
+     "size": 4399,
+     "sha256": "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697"
+    },
+    {
+     "path": "canvas-fonts/JetBrainsMono-Regular.ttf",
+     "size": 114904,
+     "sha256": "b6b1ff4ddefe36d7f2a6174e1d001cab374e594519ee9049af028d577b64c5f5"
+    },
+    {
+     "path": "canvas-fonts/Jura-Light.ttf",
+     "size": 154308,
+     "sha256": "c891a381df056b2c4dfe85841e911bf45da0890fa21a7b2692cbe5ea1f505e1e"
+    },
+    {
+     "path": "canvas-fonts/Jura-Medium.ttf",
+     "size": 154488,
+     "sha256": "c72965cb732a92872643819fd1734128238583cc36b116313859137a51d3368a"
+    },
+    {
+     "path": "canvas-fonts/Jura-OFL.txt",
+     "size": 4380,
+     "sha256": "eaf9bdb675f6d87e5feb88199ab3ea581d3bd2082f426e384fa9c394576d7260"
+    },
+    {
+     "path": "canvas-fonts/LibreBaskerville-OFL.txt",
+     "size": 4449,
+     "sha256": "55959eef5b0c3b2e3c1c7631b8ff0f9447d75de20f29cfa7db5bcfb026763343"
+    },
+    {
+     "path": "canvas-fonts/LibreBaskerville-Regular.ttf",
+     "size": 147584,
+     "sha256": "2101302538d9e88adb679031c04623e4578b5745e89566284fd2c508d79acae0"
+    },
+    {
+     "path": "canvas-fonts/Lora-Bold.ttf",
+     "size": 133828,
+     "sha256": "7d74015e950c2fb66519c7295b8155621d22200ae2ca2a4c6b43ce3c490cac87"
+    },
+    {
+     "path": "canvas-fonts/Lora-BoldItalic.ttf",
+     "size": 140332,
+     "sha256": "152f87e71f5ddb60d5c57ecd9132807c947e65c42977193c9164e7c5a6690081"
+    },
+    {
+     "path": "canvas-fonts/Lora-Italic.ttf",
+     "size": 139328,
+     "sha256": "be627e595184e8afe521f08da0607eee613f1997d423bc8dadc5798995581377"
+    },
+    {
+     "path": "canvas-fonts/Lora-OFL.txt",
+     "size": 4423,
+     "sha256": "62e37a82d3f1ef2a70712885fa8b3144b65fd144d8e748d6196b690a354d792c"
+    },
+    {
+     "path": "canvas-fonts/Lora-Regular.ttf",
+     "size": 133888,
+     "sha256": "7ed00e7c9cdf16ab7e2fd2361fe45d4f0b61263cd60aae398b27b7ee08108827"
+    },
+    {
+     "path": "canvas-fonts/NationalPark-Bold.ttf",
+     "size": 79208,
+     "sha256": "69ac4c301c4a7233c6e602d12a92c54d7967b575f4449951c45ce773f7acff53"
+    },
+    {
+     "path": "canvas-fonts/NationalPark-OFL.txt",
+     "size": 4399,
+     "sha256": "81c6c71d83b5b45d7344f96df12bb4a2477a5b092a9144757ee1d0f50f855175"
+    },
+    {
+     "path": "canvas-fonts/NationalPark-Regular.ttf",
+     "size": 76424,
+     "sha256": "a477338b7e18308d476650dfe31235ef86a883572665e56ffb5fb80f82009b58"
+    },
+    {
+     "path": "canvas-fonts/NothingYouCouldDo-OFL.txt",
+     "size": 4363,
+     "sha256": "7c2a6970584ddad04919816163746f83b378078015899b18468b40f05e9ce128"
+    },
+    {
+     "path": "canvas-fonts/NothingYouCouldDo-Regular.ttf",
+     "size": 32020,
+     "sha256": "d866f985896d3280f4fce72db7e17302c24a0c1fdb0699b6b5ed3af14f944d57"
+    },
+    {
+     "path": "canvas-fonts/Outfit-Bold.ttf",
+     "size": 55392,
+     "sha256": "6654b93d21301ec61887d3cedd6c11d9df1b1dfb63f9cf45ac7995f6e2235ab1"
+    },
+    {
+     "path": "canvas-fonts/Outfit-OFL.txt",
+     "size": 4389,
+     "sha256": "1945b62cd76da9a3051a1660dde72afaa64ffc2666d30e7a78356d651653ba2f"
+    },
+    {
+     "path": "canvas-fonts/Outfit-Regular.ttf",
+     "size": 54912,
+     "sha256": "f24945365147c9e783e91d8649959b59be6b00c9ee4ecd2f6b33afbb2dd871fe"
+    },
+    {
+     "path": "canvas-fonts/PixelifySans-Medium.ttf",
+     "size": 51072,
+     "sha256": "38397504f71c122b03d234ea6f55118e3d5bdbddffd82bedddbd7755d3b3be82"
+    },
+    {
+     "path": "canvas-fonts/PixelifySans-OFL.txt",
+     "size": 4395,
+     "sha256": "7f54d1d9f1ae1ba9f2722f978145f90324fea34ca3c2304b3a29cfa96ac6037e"
+    },
+    {
+     "path": "canvas-fonts/PoiretOne-OFL.txt",
+     "size": 4366,
+     "sha256": "2eaf541f7eb8b512e4c757a5212060abf5b6edfef230e9d7640bf736b315c33a"
+    },
+    {
+     "path": "canvas-fonts/PoiretOne-Regular.ttf",
+     "size": 45244,
+     "sha256": "9cf265b139648b36b6c0afdfeb0bf27f7e66db9a16094bc40f644d8da05bc318"
+    },
+    {
+     "path": "canvas-fonts/RedHatMono-Bold.ttf",
+     "size": 34420,
+     "sha256": "7ef48353f4be5ddb90f000f6fad48f2b62b3e8c27d9818d8d45ff46c201065e0"
+    },
+    {
+     "path": "canvas-fonts/RedHatMono-OFL.txt",
+     "size": 4394,
+     "sha256": "435fbfb7e66988b2a06686a4cb966faec733f35d8fe100a1601573c27f3e0bb8"
+    },
+    {
+     "path": "canvas-fonts/RedHatMono-Regular.ttf",
+     "size": 34488,
+     "sha256": "452fe826871b37539f5212b20c87cf30f82f58dd2741f1c96edd1dcbdc0db6b4"
+    },
+    {
+     "path": "canvas-fonts/Silkscreen-OFL.txt",
+     "size": 4394,
+     "sha256": "6b849745119bbe85ec01fd080c9cd50234da9f52ac6e48b55d1a424a0c4d7ca9"
+    },
+    {
+     "path": "canvas-fonts/Silkscreen-Regular.ttf",
+     "size": 31960,
+     "sha256": "49567408600809e25147e9225ac4f37f410e2df45a750696c45027531fb65f1b"
+    },
+    {
+     "path": "canvas-fonts/SmoochSans-Medium.ttf",
+     "size": 59704,
+     "sha256": "dd76e6e77cce82f827a8654cd906e9ce58f3aaf78adda63c4a7f655b8ecb41f0"
+    },
+    {
+     "path": "canvas-fonts/SmoochSans-OFL.txt",
+     "size": 4396,
+     "sha256": "74c9c4eb88e891483e1b7bc54780b452cbf4f4df66d4e71881d7569aa2130749"
+    },
+    {
+     "path": "canvas-fonts/Tektur-Medium.ttf",
+     "size": 76248,
+     "sha256": "52bbe8c9b057b3d2da4eeace31a524b1ea26a1375ae34319cf6900ccc57a4c82"
+    },
+    {
+     "path": "canvas-fonts/Tektur-OFL.txt",
+     "size": 4385,
+     "sha256": "3f1466cb5438f31782eeb6e895f3a655bc4d090e24263e331f555357d1cb734e"
+    },
+    {
+     "path": "canvas-fonts/Tektur-Regular.ttf",
+     "size": 75604,
+     "sha256": "162e1b36c4718c5b051b36c971ad7e50d341944f35618f480422ebbe72988f98"
+    },
+    {
+     "path": "canvas-fonts/WorkSans-Bold.ttf",
+     "size": 191304,
+     "sha256": "240d125fc9f8561363dc1ea3f513501253bd70942f41468f48f0b0cafb0c82e2"
+    },
+    {
+     "path": "canvas-fonts/WorkSans-BoldItalic.ttf",
+     "size": 175772,
+     "sha256": "a5b2cad813df0aaa7d16621f2e93b5117c25e9bc788bc9a3ad218e9d6348ce34"
+    },
+    {
+     "path": "canvas-fonts/WorkSans-Italic.ttf",
+     "size": 174280,
+     "sha256": "6b7f7002e0b0c8b261fe878658ef5551e3e59d9f6b609b04efb90dde1e2c1ada"
+    },
+    {
+     "path": "canvas-fonts/WorkSans-OFL.txt",
+     "size": 4397,
+     "sha256": "ace8c22a3326318b54e67c3691857929634205533f454a70ef5a3473ddb2e2ba"
+    },
+    {
+     "path": "canvas-fonts/WorkSans-Regular.ttf",
+     "size": 188916,
+     "sha256": "e67985a843df0d3cdee51a3d0f329eb1774a344ad9ff0c9ab923751f1577e2a4"
+    },
+    {
+     "path": "canvas-fonts/YoungSerif-OFL.txt",
+     "size": 4398,
+     "sha256": "cdcb8039606b40a027a6d24586ec62d5fe29c701343d82a048c829cb28a3dd28"
+    },
+    {
+     "path": "canvas-fonts/YoungSerif-Regular.ttf",
+     "size": 105136,
+     "sha256": "f8dc08f77abad753a00670af70756a8ace938e5c3f0b770f4f4c2071c4bd8fc6"
+    }
+   ]
+  },
+  {
+   "id": "design-taste-frontend",
+   "title": "网页设计与评审",
+   "summary": "设计或改版落地页、作品集与仪表盘，并检查截图",
+   "group": "design",
+   "install": "link-only",
+   "source": {
+    "repo": "Leonxlnx/taste-skill",
+    "path": "skills/taste-skill",
+    "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+    "date": "2026-11-26"
+   },
+   "version": "v2.5.1",
+   "license": "MIT",
+   "author": "Leonxlnx",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 Node.js（22 版以上）和 Chrome、Edge 或 Chromium 浏览器",
+    "其中一个脚本要联网"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [
+     {
+      "event": "Stop",
+      "command": "scripts/gate.mjs（最长运行 10 分钟）"
+     }
+    ],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "link": {
+    "url": "https://github.com/Leonxlnx/taste-skill",
+    "reason": "它有 36.6 MB，还带一个每次回答结束都会自动运行的脚本（最长 10 分钟），不适合一键装。想用的话，看过它的说明后按作者的方法自己装。",
+    "how": ""
+   }
+  },
+  {
+   "id": "frontend-design",
+   "title": "前端视觉设计",
+   "summary": "为网页和应用制定视觉方向并实现前端界面",
+   "group": "design",
+   "install": "auto",
+   "source": {
+    "repo": "anthropics/skills",
+    "path": "skills/frontend-design",
+    "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "Apache-2.0",
+   "author": "Anthropic",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 2,
+   "total_bytes": 19564,
+   "tree_sha256": "82dad751367c85ab3a1e8c893d01077ea73be66f28aef2013ae15b7f5a5ad6ab",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 10174,
+     "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 9390,
+     "sha256": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3"
+    }
+   ]
+  },
+  {
+   "id": "theme-factory",
+   "title": "配色与字体主题",
+   "summary": "为演示稿、文档和网页应用配色与字体主题",
+   "group": "design",
+   "install": "auto",
+   "source": {
+    "repo": "anthropics/skills",
+    "path": "skills/theme-factory",
+    "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag",
+   "license": "Apache-2.0",
+   "author": "Anthropic",
+   "author_note": "公司官方",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 13,
+   "total_bytes": 144094,
+   "tree_sha256": "d9944ae87ce97f44060b55e768ebc04e33b690293b54b544cb8b8664e44b9964",
+   "files": [
+    {
+     "path": "LICENSE.txt",
+     "size": 11345,
+     "sha256": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 3124,
+     "sha256": "c35893e221e28895c52143cc11bf30e41a44817796b39d4b15727dadc9796552"
+    },
+    {
+     "path": "theme-showcase.pdf",
+     "size": 124310,
+     "sha256": "3e126eca9fe99088051f7cb984c97cedb31c7d9e09ce0ba5d61bd01e70a0d253"
+    },
+    {
+     "path": "themes/arctic-frost.md",
+     "size": 544,
+     "sha256": "868a75a8fb5b2a61d0f0ab87c437fe632d3cbab6371c418f06aa2816ac109ae0"
+    },
+    {
+     "path": "themes/botanical-garden.md",
+     "size": 519,
+     "sha256": "222cb8e7496abc9b75b29453c809fb9839e7e4b01fa45deecdd896b38d087765"
+    },
+    {
+     "path": "themes/desert-rose.md",
+     "size": 496,
+     "sha256": "bd065b8629be3b64655183927e248e3d892a27b8d184b009cfba89c96102744f"
+    },
+    {
+     "path": "themes/forest-canopy.md",
+     "size": 506,
+     "sha256": "ecb722efa24688e808b5bf323c334ca2349e989cfddd72ce8400ce5d4c4bd3e7"
+    },
+    {
+     "path": "themes/golden-hour.md",
+     "size": 528,
+     "sha256": "3444a00df971d3c2f06b665e21a2e9eb5d7d7d6f6281f2758773b8345776a139"
+    },
+    {
+     "path": "themes/midnight-galaxy.md",
+     "size": 513,
+     "sha256": "0e134c4c0324df41e34ac314269aa6829cd378cf3c304b31858d0cd158d2f944"
+    },
+    {
+     "path": "themes/modern-minimalist.md",
+     "size": 549,
+     "sha256": "b8bc572b75948d4df69c401af703b9262ed6820a3ceb270da30a529e92763614"
+    },
+    {
+     "path": "themes/ocean-depths.md",
+     "size": 555,
+     "sha256": "a7ad8eec85341dbfcb2665da827a4b6a4baee08ab3335ac02421f18e6b46b2e2"
+    },
+    {
+     "path": "themes/sunset-boulevard.md",
+     "size": 558,
+     "sha256": "658af11ab04be4923692571081ffb42a428141ae537703117b9236d9f8ee22a3"
+    },
+    {
+     "path": "themes/tech-innovation.md",
+     "size": 547,
+     "sha256": "183648163026dd5eeba3df5effa335b55ba333c3ee1fe215278605e55f40a52a"
+    }
+   ]
+  },
+  {
+   "id": "unslop",
+   "title": "界面去模板感",
+   "summary": "找出界面里重复、套模板的部分，逐屏打磨",
+   "group": "design",
+   "install": "auto",
+   "source": {
+    "repo": "heydamir/unslop",
+    "path": "skills/unslop",
+    "commit": "8091f22aaf303843caf45528541f746b4767e3de",
+    "date": "2026-12-04"
+   },
+   "version": "无 tag，commit 为准",
+   "license": "CC-BY-4.0",
+   "author": "Damir Sokolovsky",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "可选：装了 ffmpeg 和 Playwright 能多做几件事，没有也能用"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/snapshot.mjs",
+     "scripts/story-path.mjs",
+     "scripts/story.mjs"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {
+     "brew": [
+      "scripts/story.mjs"
+     ]
+    }
+   },
+   "file_count": 17,
+   "total_bytes": 1456839,
+   "tree_sha256": "ef4bc508fffe789b67e72ac70b24bb7baab10fa58bf36b772450dbebea16ec6c",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 32353,
+     "sha256": "722481fe9782dcfb28f66620a208a105c53c22560d6fc609cdde5dee3f43962d"
+    },
+    {
+     "path": "agents/openai.yaml",
+     "size": 196,
+     "sha256": "170d0b33a418d9d82beb7d15f8a91e314adef2edf53a81c37155b6f40dd52f06"
+    },
+    {
+     "path": "references/cjk.md",
+     "size": 2822,
+     "sha256": "065f9a4efea41580ff4ab5aebfdf591ed8b8ed66f0c266b2e354170127789bcc"
+    },
+    {
+     "path": "references/effects.md",
+     "size": 4864,
+     "sha256": "fde56f95dabe8f104452009bd3595dea65553805c929ec1c954c5cdc16cf7fa2"
+    },
+    {
+     "path": "references/refs.md",
+     "size": 2458,
+     "sha256": "12a70ce17d574914ea69eb0809e5a9605de044df1b66619159c6d0b38d6b8353"
+    },
+    {
+     "path": "references/refs/beacon-engraving.webp",
+     "size": 569124,
+     "sha256": "44e7680e9c944f03c8fe45df999bdf74077a106925a8189eebf89e751e306e5b"
+    },
+    {
+     "path": "references/refs/meadow-3d.webp",
+     "size": 286608,
+     "sha256": "84f526b68021a06fc6d32f162406fab6cc8074da1ef76d2ae4530e1b58219b14"
+    },
+    {
+     "path": "references/refs/story-dashboard-frames.webp",
+     "size": 187334,
+     "sha256": "cfbf837e40b7626d5a5789dbce54f5c197aab303aa350d13a042048310717137"
+    },
+    {
+     "path": "references/refs/unslop-dashboard-after.webp",
+     "size": 74724,
+     "sha256": "48067794f86b43dab20515b3810f245d67bff05d10bfa83c0f5885bee93cea52"
+    },
+    {
+     "path": "references/refs/unslop-hero-after.webp",
+     "size": 223664,
+     "sha256": "92b2d796c5b6116a2039f5ca2b0f3edf700c92b41846b11b9501a4e32f72af6e"
+    },
+    {
+     "path": "references/rtl.md",
+     "size": 10823,
+     "sha256": "bfa83d78954d51b88ecbe83b68bb0f491c98ca07bf11e54b6375eb39bad0fc5a"
+    },
+    {
+     "path": "references/signs.md",
+     "size": 8711,
+     "sha256": "ed051b2ed17758145ff5563a3b20fbc9203380f882130b1f25bf6c2e22b69120"
+    },
+    {
+     "path": "references/tokens.md",
+     "size": 6782,
+     "sha256": "97d932a6a8908cd820f6c56479e9dc12a05b2bf5e61c4db069a80cbb4adb30fc"
+    },
+    {
+     "path": "references/visuals.md",
+     "size": 8306,
+     "sha256": "7247da579d2d95ace1e051b867c757bd1e05aa02f3ab8dea0ead4cd4bf14d7d7"
+    },
+    {
+     "path": "scripts/snapshot.mjs",
+     "size": 10118,
+     "sha256": "20f2af03472e64be72f1c342f8d1fc09d523a590d78e2166e2f055d7892e5a28"
+    },
+    {
+     "path": "scripts/story-path.mjs",
+     "size": 2405,
+     "sha256": "9929d89fcf1df5c10bdc6576e74f55cf39ec60f01c3f076736fe0305092c3927"
+    },
+    {
+     "path": "scripts/story.mjs",
+     "size": 25547,
+     "sha256": "9c174d940302fb1dffeaebb6a37c74712e04121caba8c6449c489b3e6fe51006"
+    }
+   ]
+  },
+  {
+   "id": "humanizer",
+   "title": "英文去 AI 味",
+   "summary": "检查英文稿的套话、重复句式和用词并改写",
+   "group": "writing",
+   "install": "auto",
+   "source": {
+    "repo": "blader/humanizer",
+    "path": ".",
+    "commit": "a32f24407364c74c812b43c15926d638bee1e072",
+    "date": "2026-11-19"
+   },
+   "version": "v4.0.0",
+   "license": "MIT",
+   "author": "blader",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [
+     "scripts/validate-package.py"
+    ],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 8,
+   "total_bytes": 67221,
+   "tree_sha256": "1559346847015a82d7bc5f584cca880190c77ebd11ea47db8e0cb61ad8dc7278",
+   "files": [
+    {
+     "path": "AGENTS.md",
+     "size": 3616,
+     "sha256": "0f60ef3dc762eb5eceb7dcc1393e30053d136c2eb3db0e8df857b1465acfd344"
+    },
+    {
+     "path": "CHANGELOG.md",
+     "size": 8780,
+     "sha256": "553a2873a5b888f2224cae57eade8062434f2434ab925c8be6352286572d8173"
+    },
+    {
+     "path": "LICENSE",
+     "size": 1066,
+     "sha256": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96"
+    },
+    {
+     "path": "README.md",
+     "size": 13801,
+     "sha256": "21b8a7319c3b3180c410361a852a54aef641d630b962fe29807e6e98e1b27707"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 33628,
+     "sha256": "3013910ef5433dab12f0d2b86d9cf9e3421a253ef986518a68ef07aa29629bdc"
+    },
+    {
+     "path": "agents/openai.yaml",
+     "size": 201,
+     "sha256": "9d87ff83149a04f86a372948b8ee35fa249de20923867bbc2a49304290aad736"
+    },
+    {
+     "path": "package.json",
+     "size": 278,
+     "sha256": "5f410311d1b23d8d0d209de6cc4bd5a9b142333253d660fc1214c6ca17366336"
+    },
+    {
+     "path": "scripts/validate-package.py",
+     "size": 5851,
+     "sha256": "5505ad366c8185616e1a6c3989e633d918b55d4bd2030e98123a2423991e8069"
+    }
+   ]
+  },
+  {
+   "id": "shuorenhua",
+   "title": "说人话",
+   "summary": "按场景改中文稿，保留事实、术语和责任主体",
+   "group": "writing",
+   "install": "auto",
+   "source": {
+    "repo": "MrGeDiao/shuorenhua",
+    "path": "skills/shuorenhua",
+    "commit": "4eb81b4c0b74fbfe3017ab6b471d200022bf4c82",
+    "date": "2026-12-04"
+   },
+   "version": "v2.8.0",
+   "license": "MIT",
+   "author": "MrGeDiao",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 4,
+   "total_bytes": 30187,
+   "tree_sha256": "f8b28c9b6efe36b15e18f9bf53325b452f6a2deb4bbe876d57b56bb213aaaa07",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 9973,
+     "sha256": "77ee3abea23a5ad4a376c38b8ee6137462c3d855e77be41c10f5539313f73615"
+    },
+    {
+     "path": "references/editing-guide.md",
+     "size": 5700,
+     "sha256": "cdf10ae3c26d77ec0a69258af0d29179af1db3b09d4b0a3a20dee9a8e4fbb7bf"
+    },
+    {
+     "path": "references/examples.md",
+     "size": 4719,
+     "sha256": "5acdcb3625996727774475b943194fe669a7af18191b0ec956fcbb323975c6c1"
+    },
+    {
+     "path": "references/revision.md",
+     "size": 9795,
+     "sha256": "e3aaaef571ca8abaf2aa434c0588aedd4e153c8f8e3efc794ac62942865ea22f"
+    }
+   ]
+  },
+  {
+   "id": "agent-reach",
+   "title": "多平台资料检索",
+   "summary": "检索网页和社交平台，读取文章、讨论与视频信息",
+   "group": "research",
+   "install": "auto",
+   "source": {
+    "repo": "Panniantong/Agent-Reach",
+    "path": "agent_reach/skill",
+    "commit": "8d9ecc1f5521fe7d223cde782aaa4005695e2671",
+    "date": "2026-11-24"
+   },
+   "version": "v1.6.1",
+   "license": "MIT",
+   "author": "Panniantong",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好 agent-reach 这个工具，装法见它的说明页",
+    "部分平台要你自己登录，登录信息会存在你的电脑上"
+   ],
+   "risk": {
+    "scripts": [],
+    "hooks": [],
+    "allowed_tools": "",
+    "text_installs": {}
+   },
+   "file_count": 5,
+   "total_bytes": 25410,
+   "tree_sha256": "fd8f011bfb8590b6ef79a4125955a8f2ea6aee1949c609492a2dbd173fe0932d",
+   "files": [
+    {
+     "path": "SKILL.md",
+     "size": 7880,
+     "sha256": "c1ca4791098e4c4f93006639ef10aa5c4180e1b143229baf598a1b8ad1b0c794"
+    },
+    {
+     "path": "SKILL_en.md",
+     "size": 8608,
+     "sha256": "b5a7a034a116b39ebb292afebfab34cb4bb8f8397c9ee789dfdb20c189e75727"
+    },
+    {
+     "path": "references/capabilities.md",
+     "size": 3431,
+     "sha256": "36105d4686493e67eb2f6d7cb47479e06bef6fbfe7159f08d3a6b64314b1cd79"
+    },
+    {
+     "path": "references/maintenance.md",
+     "size": 1621,
+     "sha256": "316585c8837f3e12fd88cb1769cf9b00eed9c83c2fc70f46a6dcb791012121e1"
+    },
+    {
+     "path": "references/sessions.md",
+     "size": 3870,
+     "sha256": "2b15b340db21838680659b4694a419f6799036e49ddb4b8042e7b893a4dbadd3"
+    }
+   ]
+  },
+  {
+   "id": "wechat-article-search",
+   "title": "微信公众号文章检索",
+   "summary": "按关键词检索公众号文章，提取标题、链接和正文",
+   "group": "research",
+   "install": "auto",
+   "source": {
+    "repo": "zjp1997720/wechat-article-search",
+    "path": "skills/wechat-article-search",
+    "commit": "7e1be9a0d5b5a9e6835c83cddb2d79bb9c9fe6b6",
+    "date": "2026-07-17"
+   },
+   "version": "SKILL.md 内 0.1.0，上游最后更新 2026-07-17",
+   "license": "MIT",
+   "author": "zjp1997720",
+   "author_note": "作者本人的仓库",
+   "programs": [
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "gemini-cli",
+    "opencode",
+    "antigravity",
+    "dsh"
+   ],
+   "requires": [
+    "要先装好它的检索工具：只能照它说明页的办法在命令行里装，软件替你装不了"
+   ],
+   "risk": {
+    "scripts": [
+     "scripts/search_wechat.js",
+     "tests/parser.test.js"
+    ],
+    "hooks": [],
+    "allowed_tools": "Bash,Read",
+    "text_installs": {
+     "npm-global": [
+      "SKILL.md"
+     ]
+    }
+   },
+   "file_count": 8,
+   "total_bytes": 43198,
+   "tree_sha256": "6fac0b62e34d07acf29bde2bcae8c1fc9b2cd7e96acf4da8535efdc01fa33457",
+   "files": [
+    {
+     "path": "LICENSE",
+     "size": 1067,
+     "sha256": "4c132f6df8bf3720921492fb26412abc98bf51eec6acbe89dbf95c8b09b8d340"
+    },
+    {
+     "path": "SKILL.md",
+     "size": 5113,
+     "sha256": "11caaaa05db508c75c26c9d520dd52c8883430504fb55cd8558b2f664660e5da"
+    },
+    {
+     "path": "agents/openai.yaml",
+     "size": 216,
+     "sha256": "ff001af4c5df7d561bd10da5e9ba0b56f90ee31948fc3616a5d3c46d8519004e"
+    },
+    {
+     "path": "package-lock.json",
+     "size": 11277,
+     "sha256": "b5eb2ffe50c84238a01a40f46b90a133381defac06ac8ac92366c6d0712122b7"
+    },
+    {
+     "path": "package.json",
+     "size": 299,
+     "sha256": "cddf5a0461f73bbfc32fadf0e5134038a3057259a4b12e990538dedc7135b73a"
+    },
+    {
+     "path": "scripts/search_wechat.js",
+     "size": 23383,
+     "sha256": "99d2a14baa382c01ee0ac44a10ac358e9fe2148567f50704ead3a35152c26896"
+    },
+    {
+     "path": "tests/fixtures/search-results.html",
+     "size": 438,
+     "sha256": "4644f9ad81de51e0155882ceb16379ef4f6c9f2717874fc7d869d69347d3127c"
+    },
+    {
+     "path": "tests/parser.test.js",
+     "size": 1405,
+     "sha256": "1e74832f29963d707f16b404bd7d2b58fff9fea959610dee2f7595bc12badd79"
+    }
+   ]
+  },
+  {
+   "id": "libtv",
+   "title": "LibTV 官方创作技能（4 个）",
+   "summary": "LibTV 的生图生视频、画布编排、导演提案和产品广告技能",
+   "group": "libtv",
+   "install": "link-only",
+   "source": {
+    "repo": "liblib-ai/marketplace",
+    "path": "plugins/libtv",
+    "commit": "742d09d219629b74322226145d957734df9dd8a9",
+    "date": "2026-11-27"
+   },
+   "version": "插件 1.1.0",
+   "license": "未声明",
+   "author": "LiblibAI",
+   "author_note": "公司官方",
+   "programs": [
+    "codex"
+   ],
+   "requires": [
+    "需要 LibTV 账号，用时在浏览器里登录授权"
+   ],
+   "link": {
+    "url": "https://github.com/liblib-ai/marketplace",
+    "reason": "LiblibAI 官方只提供 Codex 插件这一种装法，仓库里也没有写明开源许可，所以软件不替你下载。想用的话，请按官方的方法自己装。",
+    "how": "codex plugin marketplace add https://github.com/liblib-ai/marketplace.git --ref main\ncodex plugin add libtv@libtv"
+   }
+  },
+  {
+   "id": "libtv-skill",
+   "title": "LibTV 命令行创作",
+   "summary": "用 LibTV 命令行管理画布并生成图像与视频",
+   "group": "libtv",
+   "install": "link-only",
+   "source": {
+    "repo": "libtv-labs/libtv-skills",
+    "path": "",
+    "commit": "c609246c1eca69f6bc129bcbb5d64c36734e4a4a",
+    "date": "2026-03-18"
+   },
+   "version": "",
+   "license": "MIT",
+   "author": "libtv-labs",
+   "author_note": "不确定是不是 LiblibAI 官方",
+   "programs": [],
+   "requires": [
+    "要有 LibTV 账号和访问密钥，软件现在没有地方替这个技能填密钥；想在这里用 LibTV，到「设置」的「外部工具」里接入 LibTV 官方工具，用浏览器登录就行"
+   ],
+   "link": {
+    "url": "https://github.com/libtv-labs/libtv-skills",
+    "reason": "这个仓库是不是 LiblibAI 官方的，我们没能核实，而且它最后更新在 2026 年 3 月，可能已被官方插件取代，所以软件不替你下载。",
+    "how": ""
+   }
+  }
+ ]
+}

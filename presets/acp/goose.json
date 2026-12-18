@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "goose",
+  "title": "Goose",
+  "program": "goose",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://github.com/block/goose",
+  "install": "照 https://block.github.io/goose 的说明安装",
+  "note": "Block 开源的 AI 程序，模型和 Key 在它自己的设置里配（goose configure）。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

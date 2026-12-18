@@ -1,0 +1,64 @@
+# 打发布包时不带的文件：开发时用的记录、说明、测试和工具，软件运行用不到。
+# 一行一个，写相对仓库根目录的路径，可以用 * 和 ?（* 会跨过 /）。tools/release_tree.py 按这份名单列出、拷出发布包里的文件，
+# tests/test_boundaries.py 查开发记录都在这份名单里。包里少了的文件，热更新会从装好的电脑上删掉。
+
+# 开发过程的记录
+HANDOFF*.md
+进度_*.md
+*/HANDOFF.md
+集成_*.md
+拦了什么.md
+来源.txt
+
+# git 自己的设置文件
+.gitattributes
+.gitignore
+
+# 开发用的文档、界面部分的内部接口说明
+docs/features/*
+界面接口.md
+shell/[A桥]*.md
+shell/lite/*.md
+plugins/接入清单.md
+
+# 开发用的验收、测速、评测工具
+tools/acceptance/*
+tools/perf/*
+tools/stuck/*
+tools/eval/*
+measure/*
+shell/previs/自查*
+shell/files/自查*
+shell/previs/vendor/make.cjs
+shell/check_palettes.cjs
+
+# 做包、验包和发更新的工具（发更新要签名钥匙，钥匙本身不进仓库）
+tools/release_check.py
+tools/make_release.py
+tools/verify_release.py
+tools/make_update.py
+tools/update_keys.py
+tools/test_make_update.py
+tools/make_enable_update.py
+tools/enable_update/*
+tools/test_enable_update.py
+tools/scan_update_files.py
+tools/test_scan_update_files.py
+shell/update_live_check.py
+shell/update_quiet_check.py
+
+# 测试、测试夹具和自查脚本：只在仓库里跑，软件运行用不到
+tests/*
+*/tests/*
+test_*.py
+*/test_*.py
+*_test.py
+*.test.cjs
+*.test.js
+*.test.mjs
+conftest.py
+*/conftest.py
+*/testdata/*
+*自查*.cjs
+*自查*.py
+*.legacy.diff

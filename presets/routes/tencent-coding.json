@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "id": "tencent-coding",
+  "title": "腾讯云 Coding Plan",
+  "billing": "plan",
+  "key_page": "https://cloud.tencent.com/document/product/1823/130092",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.lkeap.cloud.tencent.com/coding/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://cloud.tencent.com/document/product/1823/130097"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.lkeap.cloud.tencent.com/coding/v3",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://cloud.tencent.com/document/product/1823/130095"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.lkeap.cloud.tencent.com/coding/v3",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://cloud.tencent.com/document/product/1823/130095"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "tc-code-latest",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://cloud.tencent.com/document/product/1823/130097",
+    "https://cloud.tencent.com/document/product/1823/130095",
+    "https://cloud.tencent.com/document/product/1823/130092"
+  ],
+  "notes": "使用腾讯云 Coding Plan 专用 Key。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

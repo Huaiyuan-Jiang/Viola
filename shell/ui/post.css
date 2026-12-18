@@ -1,0 +1,91 @@
+/* 比较画面保留深色留边。标注用该主题的明亮文字色，面板和状态沿用公共变量。 */
+.post-page,.review-page{
+  --pp-matte:var(--t1);--pp-light:var(--g1);--pp-handle:var(--g8);
+}
+:root[data-theme="dark"] :is(.post-page,.review-page){--pp-matte:var(--g1);--pp-light:var(--t1)}
+/* 后期页（post-ui.js）：项目里的二级页面。颜色、圆角、字号都用 base.css 的变量，深色跟着变。和交付检查页同一套卡片和标签的样子。 */
+.hd-post{position:relative}.hd-post .ck-dot{background:var(--caution-solid)}
+.post-page{position:absolute;inset:0;display:flex;flex-direction:column;padding:14px 18px 16px;min-height:0;overflow:hidden}
+.pp-page{display:flex;flex-direction:column;gap:12px;min-height:0;flex:1}
+.pp-hd{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;row-gap:8px}
+.pp-title{display:flex;align-items:baseline;gap:8px;min-width:0}
+.pp-name{font-size:18px;line-height:24px;margin:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pp-num{font-size:12px;color:var(--t3);white-space:nowrap}
+.pp-decide{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pp-chosen{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:var(--r-pill);background:var(--subtle-sel);color:var(--t2);font-size:13px;white-space:nowrap}
+.pp-chosen.ok{background:var(--ok-bg);color:var(--ok)}.pp-chosen.ok::before{content:"✓";font-weight:700}
+.pp-redo{font-size:12px;line-height:18px;color:var(--caution-text);background:var(--caution-bg);border:1px solid var(--caution-stroke);border-radius:var(--r-pill);padding:2px 10px;white-space:nowrap}
+.pp-ask{font-size:13px;color:var(--t1);white-space:nowrap}
+.pp-err{background:var(--crit-bg);border:1px solid var(--crit-stroke);color:var(--crit);border-radius:var(--r-md);padding:8px 12px;font-size:13px;line-height:20px}
+.pp-err.hidden{display:none}
+.pp-empty{color:var(--t3);font-size:13px;line-height:20px;padding:24px 4px}
+.pp-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(260px,25vw,340px);gap:14px}
+.pp-body.with-jobs{grid-template-columns:180px minmax(0,1fr) clamp(260px,25vw,340px)}
+.pp-card{background:var(--card);border:1px solid var(--card-stroke);border-radius:var(--r-xl);min-height:0}
+.pp-jobs{padding:12px 8px;display:flex;flex-direction:column;gap:4px;overflow:auto}
+.pp-h{font-size:12px;line-height:16px;color:var(--t3);margin:0 8px 6px}
+.pp-job{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:0;border-radius:var(--r-md);background:none;font:inherit;font-size:13px;color:var(--t1);text-align:left;cursor:pointer}
+.pp-job:hover{background:var(--subtle-hover)}.pp-job.sel{background:var(--subtle-sel);box-shadow:inset 2px 0 0 var(--accent)}
+.pp-job-n{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pp-tag{display:inline-flex;align-items:center;font-size:12px;line-height:18px;padding:0 8px;border-radius:9px;white-space:nowrap;background:var(--subtle-sel);color:var(--t3)}
+.pp-tag.ok{background:var(--ok-bg);color:var(--ok)}.pp-tag.bad{background:var(--crit-bg);color:var(--crit)}.pp-tag.wait{background:var(--caution-bg);color:var(--caution-text)}.pp-tag.warn{background:var(--caution-bg);color:var(--caution-text)}
+.pp-stage{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
+.pp-screen{flex:1;min-height:200px;position:relative;background:var(--pp-matte);border-radius:var(--r-xl);overflow:hidden;touch-action:none}
+.pp-v{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;pointer-events:none}
+.pp-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none;cursor:grab}
+.pp-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.pp-lab{position:absolute;top:10px;left:10px;z-index:2;font-size:12px;line-height:20px;padding:0 9px;border-radius:var(--r-pill);background:color-mix(in srgb,var(--pp-matte) 82%,transparent);color:var(--pp-light);pointer-events:none}
+.pp-lab.right{left:auto;right:10px}.pp-lab.hidden{display:none}
+.pp-split{position:absolute;top:0;bottom:0;width:24px;margin-left:-12px;z-index:3;cursor:ew-resize;outline:none;display:flex;justify-content:center}
+.pp-split::before{content:"";position:absolute;top:0;bottom:0;left:11px;width:2px;background:var(--pp-light);box-shadow:0 0 0 1px color-mix(in srgb,var(--pp-matte) 35%,transparent)}
+.pp-grip{position:relative;align-self:center;width:22px;height:34px;border-radius:11px;background:var(--pp-light);box-shadow:0 1px 4px color-mix(in srgb,var(--pp-matte) 45%,transparent)}
+.pp-grip::before{content:"";position:absolute;inset:10px 7px;border-left:2px solid var(--pp-handle);border-right:2px solid var(--pp-handle)}
+.pp-split:focus-visible .pp-grip{box-shadow:0 0 0 3px var(--accent),0 1px 4px color-mix(in srgb,var(--pp-matte) 45%,transparent)}
+.pp-split.hidden{display:none}
+.pp-scr-note{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:2;max-width:calc(100% - 28px);color:var(--pp-light);font-size:13px;line-height:20px;background:color-mix(in srgb,var(--pp-matte) 82%,transparent);padding:4px 12px;border-radius:var(--r-pill);text-align:center}
+.pp-scr-note.hidden{display:none}
+.pp-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;row-gap:6px;min-width:0}
+.pp-prev,.pp-next{min-width:34px;font-size:16px}.pp-play{min-width:48px}
+.pp-frame{font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pp-scrub{flex:1;min-width:120px;accent-color:var(--accent)}
+.pp-seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-ctl);background:var(--subtle-sel)}
+.pp-seg-b{border:0;background:none;font:inherit;font-size:12px;line-height:24px;padding:0 10px;border-radius:6px;color:var(--t2);cursor:pointer}
+.pp-seg-b:hover:not(:disabled){color:var(--t1)}.pp-seg-b.on{background:var(--card);color:var(--t1);box-shadow:var(--sh-card)}.pp-seg-b:disabled{opacity:.45;cursor:default}
+.pp-diff.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-text)}
+.pp-legend{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t2)}.pp-legend::before{content:"";width:10px;height:10px;border-radius:2px;background:var(--pp-mask)}
+.pp-zoom{display:inline-flex;align-items:center;gap:6px}.pp-zl{min-width:34px;text-align:center;font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}
+.pp-zout,.pp-zin{min-width:30px;font-size:15px}.pp-zoom .hidden{display:none}
+.pp-side{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.pp-verdict,.pp-intent{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+/* 检查的问题一长，自己在卡里滚；「AI 说要改的」整张留在屏幕上不被挤出去 */
+.pp-verdict{flex:0 1 auto;min-height:160px;overflow:auto}.pp-intent{flex:none}
+.pp-card-h{display:flex;align-items:center;gap:8px}.pp-card-h h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.pp-note{font-size:13px;line-height:20px;color:var(--t2);overflow-wrap:anywhere}
+.pp-problems{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:20px;color:var(--t1)}
+.pp-problems li{overflow-wrap:anywhere}.pp-problems .pp-p{display:block}.pp-goto{margin-top:4px}
+.pp-items summary{cursor:pointer;font-size:12px;color:var(--t3);line-height:18px}
+.pp-item{display:grid;grid-template-columns:16px auto 1fr;gap:4px 8px;font-size:12px;line-height:18px;margin-top:6px;color:var(--t2)}.pp-item b{font-weight:500;color:var(--t1)}
+.pp-mark.ok{color:var(--ok)}.pp-mark.bad{color:var(--crit)}
+.pp-ev{margin:0;display:flex;flex-direction:column;gap:4px}
+.pp-ev img{display:block;width:100%;max-height:180px;object-fit:cover;object-position:top;border-radius:var(--r-md);border:1px solid var(--card-stroke);cursor:zoom-in;background:var(--pp-matte)}
+.pp-ev img.big{position:fixed;inset:24px;margin:auto;width:auto;max-width:calc(100% - 48px);max-height:calc(100% - 48px);object-fit:contain;z-index:50;cursor:zoom-out;box-shadow:0 8px 40px color-mix(in srgb,var(--pp-matte) 45%,transparent)}
+.pp-ev figcaption{font-size:12px;line-height:18px;color:var(--t3);overflow-wrap:anywhere}
+.pp-said{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px;line-height:20px}
+.pp-said dt{color:var(--t3)}.pp-said dd{margin:0;color:var(--t1);overflow-wrap:anywhere}
+.pp-note-ai{margin:0;font-size:13px;line-height:20px;color:var(--t2);background:var(--subtle-sel);border-radius:var(--r-md);padding:8px 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+.pp-src{font-size:12px;line-height:18px;color:var(--t3);overflow-wrap:anywhere}
+.pp-free{justify-content:flex-start}.pp-free-row{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pp-free-cell{position:relative;background:var(--pp-matte);border-radius:var(--r-xl);overflow:hidden;display:flex;flex-direction:column;min-height:200px}
+.pp-free-l{position:absolute;top:10px;left:10px;z-index:2;font-size:12px;line-height:20px;padding:0 9px;border-radius:var(--r-pill);background:color-mix(in srgb,var(--pp-matte) 82%,transparent);color:var(--pp-light)}
+.pp-free-v{flex:1;width:100%;min-height:0;object-fit:contain}.pp-free-none{margin:auto;color:var(--pp-light);font-size:13px}
+@media (max-width:900px){.pp-body,.pp-body.with-jobs{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(320px,1fr) auto}.pp-jobs{flex-direction:row;overflow-x:auto}.post-page{overflow-y:auto}}
+
+/* 看片页「在画面上框出来」（review-ui.js）：框只在记一条的框打开时能拖 */
+.rv-boxer{position:absolute;inset:0;z-index:4;cursor:crosshair;outline:none;background:color-mix(in srgb,var(--pp-matte) 8%,transparent)}
+.rv-boxer.hidden{display:none}
+.rv-boxrect{position:absolute;z-index:3;border:2px solid var(--crit);box-shadow:0 0 0 1px color-mix(in srgb,var(--pp-matte) 50%,transparent),0 0 0 9999px color-mix(in srgb,var(--pp-matte) 28%,transparent);border-radius:2px;pointer-events:none}
+.rv-boxrect.hidden{display:none}
+.rv-boxline{display:flex;align-items:center;gap:6px;min-height:22px;font-size:12px}
+.rv-boxline .rv-tool{padding:2px 6px}
+.rv-boxbtn{color:var(--accent-text)}.rv-boxbtn:disabled{opacity:.5;cursor:default}
+.rv-boxhint{color:var(--accent-text);font-weight:600}.rv-boxok{color:var(--ok)}.rv-boxok::before{content:"✓ "}

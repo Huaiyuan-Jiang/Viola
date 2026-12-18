@@ -1,0 +1,4 @@
+node_modules/
+__pycache__/
+自查/local/
+*.local.json

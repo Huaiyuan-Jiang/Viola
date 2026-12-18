@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "id": "minimax-plan",
+  "title": "MiniMax M Plan",
+  "billing": "plan",
+  "key_page": "https://platform.minimax.cn/console/plan",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://platform.minimax.cn/docs/token-plan/claude-code"
+    },
+    {
+      "harness": "mcode",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.minimax.cn/docs/m-plan/minimax-code"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic/v1",
+      "auth": "bearer",
+      "env": {
+        "api_key": "MINIMAX_API_KEY"
+      },
+      "source": "https://platform.minimax.cn/docs/token-plan/other-tools",
+      "provider": "minimax-cn-coding-plan"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "anthropic",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://platform.minimax.cn/docs/token-plan/other-tools"
+    }
+  ],
+  "prefer": "mcode",
+  "models": [
+    {
+      "id": "MiniMax-M4",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "MiniMax-M3.1-Flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://platform.minimax.cn/docs/token-plan/claude-code",
+    "https://platform.minimax.cn/docs/token-plan/other-tools",
+    "https://platform.minimax.cn/docs/token-plan/faq",
+    "https://platform.minimax.cn/docs/m-plan/minimax-code",
+    "https://platform.minimax.cn/console/plan"
+  ],
+  "notes": "用订阅专用的 Key（sk-cp- 开头），和按量的 Key 互不通用。",
+  "quota": "minimax",
+  "errors": {},
+  "key_prefixes": [
+    "sk-cp-"
+  ]
+}

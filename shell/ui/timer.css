@@ -1,0 +1,39 @@
+/* 定时一页（timer-ui.js）：项目里的二级页面。颜色、圆角、字号都用 base.css 的变量，深色跟着变。和交付检查页、后期页同一套卡片、标签、按钮。 */
+.hd-timer{position:relative}.hd-timer .ck-dot{background:var(--caution-solid)}
+.timer-page{position:absolute;inset:0;display:flex;flex-direction:column;padding:14px 18px 16px;min-height:0;overflow:auto}
+.tm-page{display:flex;flex-direction:column;gap:12px;min-height:0;max-width:880px;width:100%}
+.tm-hd{display:flex;align-items:center;gap:10px}.tm-hd h2{font-size:18px;line-height:24px;margin:0;font-weight:600}
+.tm-intro{margin:0;color:var(--t3);font-size:12px;line-height:18px}
+.tm-note{font-size:13px;line-height:20px;color:var(--ok);background:var(--ok-bg);border-radius:var(--r-md);padding:8px 12px;overflow-wrap:anywhere}
+.tm-recs .tm-note{color:var(--t3);background:none;padding:0}
+.tm-err{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--crit-bg);border:1px solid var(--crit-stroke);color:var(--crit);border-radius:var(--r-md);padding:8px 12px;font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.tm-empty{color:var(--t3);font-size:13px;line-height:20px;padding:24px 4px}
+.tm-sec{display:flex;flex-direction:column;gap:8px}
+.tm-sec-h{margin:6px 0 0;font-size:12px;line-height:16px;font-weight:600;color:var(--t3)}
+.tm-list{display:flex;flex-direction:column;gap:10px}
+.tm-card{background:var(--card);border:1px solid var(--card-stroke);border-radius:var(--r-xl);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.tm-card.pending{border-color:var(--caution-stroke)}
+.tm-card.paused,.tm-card.done{opacity:.86}
+.tm-top{display:flex;align-items:center;gap:8px;min-width:0}
+.tm-name{margin:0;font-size:15px;line-height:22px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm-id{font-size:12px;line-height:18px;color:var(--t3);white-space:nowrap}
+.tm-sec-note{margin:-4px 0 0;font-size:12px;line-height:18px;color:var(--t3)}
+.tm-tag{display:inline-flex;align-items:center;font-size:12px;line-height:18px;padding:0 8px;border-radius:9px;white-space:nowrap;background:var(--subtle-sel);color:var(--t3)}
+.tm-tag.active{background:var(--ok-bg);color:var(--ok)}.tm-tag.pending{background:var(--caution-bg);color:var(--caution-text)}
+.tm-k{font-size:12px;line-height:18px;color:var(--t3)}
+.tm-what{display:flex;flex-direction:column;gap:4px}
+.tm-text{margin:0;font-size:14px;line-height:21px;white-space:pre-wrap;overflow-wrap:anywhere}
+.tm-cmd{display:block;font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:13px;line-height:20px;background:var(--subtle-sel);border-radius:var(--r-md);padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.tm-facts{margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:14px;row-gap:4px;font-size:13px;line-height:20px}
+.tm-fact{display:contents}.tm-fact dt{color:var(--t3);font-size:12px}.tm-fact dd{margin:0;overflow-wrap:anywhere}
+.tm-detail{grid-column:1/-1;font-size:12px;line-height:18px;color:var(--t2)}.tm-detail summary{cursor:pointer;color:var(--t3)}
+.tm-pre{margin:6px 0 0;max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--subtle-sel);border-radius:var(--r-md);padding:8px 10px;font-size:12px;line-height:18px}
+.tm-acts{display:flex;flex-direction:column;gap:8px}.tm-btns{display:flex;gap:8px;flex-wrap:wrap}
+.tm-hint{margin:0;font-size:12px;line-height:18px;color:var(--caution-text);overflow-wrap:anywhere}
+.tm-ask{font-size:13px;line-height:20px;color:var(--t1);margin-right:4px}
+.tm-acts:has(.tm-ask){flex-direction:row;align-items:center;flex-wrap:wrap}
+.tm-danger{color:var(--crit)}
+.tm-broken{font-size:13px;line-height:20px;color:var(--caution-text)}
+.tm-rec-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.tm-rec{white-space:pre-wrap;font-size:13px;line-height:20px;color:var(--t2);overflow-wrap:anywhere}
+@media (max-width:760px),(max-height:620px){.timer-page{overflow-x:hidden}}

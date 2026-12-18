@@ -1,0 +1,60 @@
+/* 新界面的「检查更新」「额度」两个标题栏按钮、额度按钮下面的小卡，设置里搬进来的几行（lite/lite-more.js 画，lite.js 接线）。
+   颜色只用 lite.css 里接好软件配色的变量，换配色、换深浅跟着变。 */
+.tbbtn.lm-q, .tbbtn.lm-u { margin-left: 0; margin-right: 8px; }
+.tbbtn.lm-q[hidden], .tbbtn.lm-u[hidden] { display: none; }
+.tbbtn.lm-q i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); flex: none; }
+.tbbtn.lm-q.ok i { background: var(--ok, #3a9d5d); }
+.tbbtn.lm-q.warn i { background: var(--caution-solid, #d9a400); }
+.tbbtn.lm-q.red i, .tbbtn.lm-q.out i { background: var(--pink); }
+.tbbtn.lm-q.out, .tbbtn.lm-q.red { color: var(--pink); }
+/* 下好了、查完的结果都只安静地写在按钮上，不用亮色抢眼 */
+.tbbtn.lm-u.ready { background: var(--violetSoft); color: var(--violet); }
+.tbbtn.lm-u.bad { color: var(--pink); }
+.tbbtn.lm-u.busy .ic { animation: lm-spin 1.2s linear infinite; }
+.tbbtn.lm-u[disabled] { opacity: .85; cursor: default; }
+@keyframes lm-spin { to { transform: rotate(360deg); } }
+
+.lm-pop { position: fixed; top: 44px; right: 12px; z-index: 40; width: 340px; max-height: calc(100vh - 64px); overflow: auto; padding: 14px 16px; border-radius: 16px;
+  background: var(--surface); color: var(--text); box-shadow: var(--float); font-size: 13.5px; line-height: 20px; }
+.lm-pop[hidden] { display: none; }
+.lm-hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.lm-hd b { font-size: 15px; font-weight: 600; }
+.lm-hd span { flex: 1; font-size: 12.5px; color: var(--ink3); }
+.lm-hd .btn { height: 28px; padding: 0 10px; font-size: 13px; }
+.lm-say { margin: 6px 0; color: var(--ink2); }
+.lm-say.bad, .lm-warn { color: var(--pink); }
+.lm-said { color: var(--ink2); }
+.lm-ask { margin: 8px 0 4px; font-weight: 500; }
+.lm-notes { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: var(--surface2); color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.lm-acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.lm-acct + .lm-acct { margin-top: 10px; padding-top: 10px; box-shadow: inset 0 1px 0 var(--surface2); }
+.lm-qh { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.lm-qh b { font-weight: 600; }
+.lm-qh span { font-size: 12px; color: var(--ink3); }
+.lm-win { display: grid; grid-template-columns: 56px 1fr auto; gap: 2px 8px; align-items: center; margin-top: 6px; }
+.lm-wn { font-size: 12.5px; color: var(--ink2); }
+.lm-bar { height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden; }
+.lm-bar i { display: block; height: 100%; border-radius: 3px; background: var(--violet); }
+.lm-bar.none { background: transparent; }
+.lm-win.warn .lm-bar i { background: var(--caution-solid, #d9a400); }
+.lm-win.red .lm-bar i, .lm-win.out .lm-bar i { background: var(--pink); }
+.lm-left { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.lm-win.red .lm-left, .lm-win.out .lm-left { color: var(--pink); }
+.lm-reset { grid-column: 2 / span 2; font-size: 12px; color: var(--ink3); }
+
+/* 设置里搬进来的几行：几个里选一个、配色小样 */
+.srow.lm-row .lm-below { grid-column: 1 / -1; margin-top: 6px; }
+.lm-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: var(--surface2); }
+.lm-opt { height: 30px; padding: 0 12px; border-radius: 9px; font-size: 13.5px; color: var(--ink2); }
+.lm-opt:hover { color: var(--text); }
+.lm-opt.sel { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.lm-pals { display: flex; flex-wrap: wrap; gap: 10px; }
+.lm-pal { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12.5px; color: var(--ink2); }
+.lm-pal.sel { color: var(--text); font-weight: 600; }
+.lm-sw { position: relative; display: block; width: 64px; height: 42px; border-radius: 10px; background: var(--layer); box-shadow: inset 0 0 0 1px var(--surface2); }
+.lm-pal.sel .lm-sw { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent, var(--violet)); }
+.lm-sw i { position: absolute; display: block; height: 9px; border-radius: 5px; }
+.lm-sw i:nth-child(1) { left: 7px; top: 8px; width: 34px; background: var(--card, #fff); }
+.lm-sw i:nth-child(2) { right: 7px; top: 20px; width: 30px; background: var(--bubble-mine, var(--accent)); }
+.lm-sw i:nth-child(3) { left: 8px; bottom: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.lm-path { display: block; font-size: 12.5px; color: var(--ink2); overflow-wrap: anywhere; }

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "junie",
+  "title": "Junie",
+  "program": "junie",
+  "args": [
+    "--acp=true"
+  ],
+  "homepage": "https://github.com/JetBrains/junie-acp-release",
+  "install": "照 JetBrains Junie 官网的说明安装",
+  "note": "JetBrains 的 AI 程序。先在它自己的命令行里登录 JetBrains 账号。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

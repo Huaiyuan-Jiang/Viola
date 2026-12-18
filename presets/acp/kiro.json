@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "kiro",
+  "title": "Kiro CLI",
+  "program": "kiro-cli",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://kiro.dev/docs/cli/",
+  "install": "照 https://kiro.dev/cli 的说明安装",
+  "note": "亚马逊 Kiro 的命令行程序。先在它自己的命令行里登录。",
+  "source": "ACP 官方登记表 registry v1 的启动参数"
+}

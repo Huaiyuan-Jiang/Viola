@@ -1,0 +1,72 @@
+
+/* 首页摆放：最终生效的规则全在这一段（收拢；以前散在这里和 style.css，好几条被后面的盖掉、从不生效）。
+   上下留白靠 .home-main 前后两个伪元素按 1:2 分（上面最多 220px），宽度只看 .home .wrap；各种窗口宽度都是这一套，没有断点。
+   .wrap 额度页也用，额度页自己的宽度在 style.css 的 .usage-page .wrap。 */
+.home { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.home-main { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; padding: 32px 40px 12px; }
+.home-main::before { content: ""; flex: 1 1 0; max-height: 220px; }
+.home-main::after { content: ""; flex: 2 1 0; }
+.wrap { width: 100%; margin: 0 auto; }
+.home .wrap { max-width: clamp(900px, 62vw, 1320px); }
+.hi { font-family: var(--font-display); font-size: 32px; line-height: 40px; font-weight: 600; margin: 0 0 32px; }
+.sh { font-size: 14px; line-height: 20px; color: var(--t2); margin: 0 0 12px; }
+.eps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, .72fr); gap: 16px; }
+/* 窄窗口只改项目卡排几列（640x480 时四列挤成一条条）；首页摆放那几条（.home、.home-main、.wrap）照上面说的不另写 */
+@media (max-width: 780px) { .eps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } }
+@media (max-width: 480px) { .eps { grid-template-columns: minmax(0, 1fr); } }
+/* 最近的项目不到三个时不补空白卡（两张没名字的空卡像坏了），「新建项目 / 打开文件夹」那张紧跟在后面：
+   它落在第一二三列时只占这一列的 72%，和排在第四列（0.72fr）时一样宽 */
+@media (min-width: 781px) { .eps > .ep.pair:not(:nth-child(4)) { width: 72%; justify-self: start; } }
+.ep { border-radius: var(--r-xl); padding: 8px 8px 14px; background: var(--card); border: 1px solid var(--card-stroke); cursor: default; position: relative; }
+.ep:not(:disabled):hover { background: var(--ctl-hover); }
+.ep .cv { aspect-ratio: 16 / 9; border-radius: var(--r-ovl); overflow: hidden; background: var(--monitor); }
+.ep .cv img { width: 100%; height: 100%; object-fit: cover; display: block; filter: var(--img-dim); }
+.ep .nm { display: flex; align-items: center; gap: 6px; font-size: 14px; line-height: 22px; font-weight: 600; margin: 12px 6px 4px; white-space: nowrap; overflow: hidden; }
+.ep .nm svg { color: var(--t3); flex: none; }
+.ep .nm span { overflow: hidden; text-overflow: ellipsis; }
+.ep .st { display: flex; align-items: center; gap: 8px; margin: 0 6px; font-size: 13px; line-height: 18px; color: var(--t2); white-space: nowrap; overflow: hidden; }
+.ep .st i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.ep.crit .st { color: var(--crit); } .ep.crit .st i { background: var(--crit); }
+.ep.wait .st i { background: var(--caution); }
+/* 项目卡状态的几种颜色（进行中 / 已完成 / 撞额度），字和点一起换 */
+.ep .st.go { color: var(--busy-text); } .ep .st.go i { background: var(--busy); }
+.ep .st.ok { color: var(--ok); } .ep .st.ok i { background: var(--ok); }
+.ep .st.crit { color: var(--crit); } .ep .st.crit i { background: var(--crit); }
+.ep .st.quota { color: var(--quota-text); } .ep .st.quota i { background: var(--quota); }
+:root[data-theme="dark"] .ep .st.go { color: var(--busy-text); }
+/* 跨项目只读概要，一条窄横幅放在「最近的项目」下面 */
+.home-strip { margin: 0 0 10px; padding: 5px 12px; border-radius: var(--r-pill); background: var(--subtle-hover); font-size: 12.5px; line-height: 18px; color: var(--t2); width: fit-content; max-width: 100%; }
+/* 零配置上手的说明（只接好 0 或 1 个底座时），温和一句加一个「知道了」 */
+.onboard { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 16px; padding: 13px 18px; border-radius: var(--r-xl); background: var(--accent-soft); border: 1px solid var(--accent-line); }
+.ob-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ob-mid b { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--accent-text); }
+:root[data-theme="dark"] .ob-mid b { color: var(--accent); }
+.ob-mid span { font-size: 13px; line-height: 20px; color: var(--t2); overflow-wrap: anywhere; }
+.onboard .btn { flex: none; margin-top: 2px; }
+/* 新手教程还没看完时首页一行（不然跳过以后找不到回去的路）。比上面「还没有能用的 AI」那张卡安静：不用强调色，一行，右边「看一遍」和关掉 */
+.tour-tip { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; padding: 8px 8px 8px 18px; border-radius: var(--r-xl); border: 1px solid var(--card-stroke); font-size: 13px; line-height: 20px; }
+.tt-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 12px; }
+.tt-text b { font-weight: 600; color: var(--t1); }
+.tt-text span { color: var(--t2); overflow-wrap: anywhere; }
+.tour-tip .btn { flex: none; }
+.tt-x { flex: none; width: 28px; height: 28px; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--t3); font: inherit; font-size: 16px; line-height: 1; }
+.tt-x:hover { background: var(--subtle-hover); color: var(--t1); }
+.tt-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.other { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--t2); font-size: 14px; border-style: dashed; border-color: var(--ctl-strong); background: transparent; }
+.other:hover { color: var(--t1); }
+.other .oi { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--subtle-sel); color: var(--t1); }
+.pick { right: calc(100% + 8px); bottom: 0; width: 340px; animation-name: flyup; }
+.pick .mh { padding: 8px 10px 4px; font-size: 12px; color: var(--t3); }
+.pick .menu-item .mt { flex: 1; min-width: 0; }
+.pick .menu-item .mt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick .menu-item .caption { color: var(--t3); }
+.pick .menu-item > svg { color: var(--t2); }
+/* 「新建项目」「打开文件夹」拆成两块各自带边框的按钮，各带一句做什么 */
+.eps > .ep.pair { padding: 0; gap: 10px; border: 0; background: transparent; overflow: visible; align-items: stretch; }
+.eps > .ep.pair > button { flex: 1; gap: 4px; padding: 12px 10px; border-radius: var(--r-xl); border: 1px dashed var(--ctl-strong); background: transparent; text-align: center; }
+.eps > .ep.pair > .pair-new { border-style: solid; border-color: var(--accent-line); background: var(--accent-soft); }
+.eps > .ep.pair > button:hover { background: var(--subtle-hover); }
+.eps > .ep.pair > .pair-new:hover { background: var(--accent-soft-2); }
+.eps > .ep.pair > .pair-open { border-top: 1px dashed var(--ctl-strong); }
+.eps > .ep.pair .oi { width: 36px; height: 36px; }
+.eps > .ep.pair .pair-sub { font-size: 12px; line-height: 17px; font-weight: 400; color: var(--t2); }

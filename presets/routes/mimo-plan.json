@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "id": "mimo-plan",
+  "title": "小米 MiMo Token Plan",
+  "billing": "plan",
+  "key_page": "https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/subscription",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/subscription"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/subscription"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "mimo-v2.6-pro",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode",
+    "https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/subscription"
+  ],
+  "notes": "中国区。请使用套餐专用 Key。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": ["tp-","ttp-"]
+}

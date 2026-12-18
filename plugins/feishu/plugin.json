@@ -1,0 +1,7 @@
+{
+  "name": "feishu",
+  "line": "飞书收发：发话、发文件、取客户附件、读群消息、传云文档，发给真人要确认和允许名单",
+  "usage": "python {kit}/tool.py feishu 发话 会话号 \"文字\" --confirm-send",
+  "evidence": "几乎每件客户活最后一步是发成品到群、大文件放云空间、从群里取客户的录音文案附件。",
+  "needs": []
+}

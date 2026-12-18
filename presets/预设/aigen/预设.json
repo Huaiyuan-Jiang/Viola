@@ -1,0 +1,31 @@
+{
+ "version": 1,
+ "id": "aigen",
+ "number": 5,
+ "name": "AI 生成短片",
+ "en": "AI-generated short",
+ "line": "先定分镜、再挑画面、最后生成视频，每步确认后再往下，竖屏居多",
+ "input": "用户的人设图、场景图、产品图、官方成片截图；文字脚本；用户的反馈表",
+ "output": "文字分镜、关键帧、视频候选、剪好的成片、提示词记录",
+ "deliver": [{"key": "prompts", "label": "提示词记录", "kind": "prompts", "how": "文件名里带「提示词」"}],
+ "deliver_when_film": true,
+ "not": "不自己生成产品；不重画用户给的人设；不先斩后奏地花钱生成",
+ "skills": ["animatic-storyboard", "previs-whitebox"],
+ "pause_check": false,
+ "state": "只交规矩",
+ "params": [
+  {"key": "frame", "label": "画幅", "value": "开工先问清是 3:4 还是 9:16，不能默认", "kind": "底线"},
+  {"key": "stages", "label": "阶段", "value": "文字分镜、关键帧、视频三段，上一段没确认不进下一段", "kind": "底线", "note": "用户说合并才合并"},
+  {"key": "keyframes", "label": "关键帧数量", "value": "每个镜头至少两版备选", "kind": "默认"},
+  {"key": "candidates", "label": "视频候选", "value": "每个镜头三个", "kind": "默认"},
+  {"key": "camera_moves", "label": "镜头运动", "value": "推镜头这类主观运动生成时不做，留给后期", "kind": "默认"},
+  {"key": "trial", "label": "试错", "value": "先用低成本、低清模式试，定下来再出高清", "kind": "默认"},
+  {"key": "refs", "label": "参考图", "value": "角色和场景以用户的资产和官方成片为准", "kind": "底线"},
+  {"key": "character", "label": "人设", "value": "用户给的人设不能重画、不能换", "kind": "底线"},
+  {"key": "product", "label": "产品", "value": "不自己生成产品，等用户资产", "kind": "底线"},
+  {"key": "tone", "label": "色调", "value": "整体明亮、偏暖、不发黄", "kind": "默认"},
+  {"key": "prompts", "label": "提示词", "value": "每次出图出视频，提示词同步写进记录", "kind": "默认"},
+  {"key": "images_per_try", "label": "每次出图张数", "value": 2, "range": [1, 8], "kind": "默认"},
+  {"key": "sound", "label": "声音", "value": "只要音效和口型，不要配乐", "choices": ["只要音效和口型，不要配乐", "要配乐"], "kind": "开关"}
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "name": "openai",
+ "title": "OpenAI 出图",
+ "protocol": "openai-images",
+ "unit": "美元",
+ "kinds": [
+  "image"
+ ],
+ "detect": {
+  "env": [
+   "OPENAI_API_KEY"
+  ]
+ },
+ "how_to_get": "在环境变量 OPENAI_API_KEY 里放你的 OpenAI 接口密钥。",
+ "http": {
+  "base": "https://api.openai.com/v1",
+  "key_env": [
+   "OPENAI_API_KEY"
+  ],
+  "base_env": "OPENAI_BASE_URL"
+ },
+ "quote": "none",
+ "cancel": false,
+ "charged": [
+  {
+   "http": "/images/generations"
+  },
+  {
+   "http": "/images/edits"
+  }
+ ],
+ "errors": [
+  {
+   "match": "(?i)insufficient_quota",
+   "say": "OpenAI 账户的额度或余额不够了，要用户去充值或换一家。"
+  },
+  {
+   "match": "(?i)invalid_api_key|incorrect api key|^HTTP 401\\b",
+   "say": "OpenAI 的接口密钥不对或失效了，要用户检查环境变量 OPENAI_API_KEY。"
+  },
+  {
+   "match": "(?i)moderation|safety|content_policy",
+   "say": "被 OpenAI 的内容审核拦了，改提示词或参考图再报价。"
+  },
+  {
+   "match": "^HTTP 400\\b",
+   "say": "OpenAI 说这次的写法不对（模型名或参数）。"
+  }
+ ],
+ "facts": [
+  "没有报价和余额接口，价钱一律写查不到，每次都要问用户。",
+  "一次请求直接返回图片（base64），没有任务号可查，也没有取消。",
+  "有参考图时走 /images/edits，图片随请求上传。",
+  "可以用环境变量 OPENAI_BASE_URL 换成照 OpenAI 格式开的别家服务。"
+ ],
+ "source": "OpenAI 官方图片生成指南 https://developers.openai.com/api/docs/guides/image-generation（未对真服务跑过）",
+ "settings_doc": "https://developers.openai.com/api/docs/guides/image-generation"
+}

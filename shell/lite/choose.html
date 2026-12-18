@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: creator-pack:; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<title>小薇</title><script src="../theme-boot.js"></script>
+<link rel="stylesheet" href="../ui/palettes.css">
+<link rel="stylesheet" href="lite.css"></head>
+<body>
+<!-- 第一次打开时选界面（原型的选择页）。选的时候调 window.creator.lite.setUi('lite' 或 'classic')，主进程换页。字取自 界面文字.js。 -->
+<div class="win">
+  <div class="titlebar"><div class="tb-left"><svg class="appmark" viewBox="0 0 20 20"><rect x="1.5" y="3" width="17" height="14" rx="3.5" fill="var(--accent)"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z" fill="var(--on-accent)"/></svg><span class="appname" data-t="app.name"></span></div><span class="grow"></span>
+    <button class="winbtn" data-window="minimize" data-tip-k="win.min"><svg class="ic" viewBox="0 0 16 16"><path d="M3 8.5h10"/></svg></button>
+    <button class="winbtn" data-window="maximize" data-tip-k="win.max"><svg class="ic" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+    <button class="winbtn close" data-window="close" data-tip-k="win.close"><svg class="ic" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  <div class="main bare"><section class="stage"><div class="scroll"><div id="body">
+    <div class="choose"><img class="face" id="face" alt=""><h1 data-t="choose.title"></h1>
+      <div class="opts">
+        <button class="opt on" id="pick-lite"><div class="pic" id="pic-simple"></div><div class="row"><span class="nm" data-t="choose.simple.name"></span><span class="tick"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></div><div class="desc" data-t="choose.simple.desc"></div></button>
+        <button class="opt" id="pick-classic"><div class="pic" id="pic-full"></div><div class="row"><span class="nm" data-t="choose.full.name"></span><span class="tick"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></div><div class="desc" data-t="choose.full.desc"></div></button>
+      </div>
+      <div class="go"><span class="small" data-t="choose.note"></span><span class="small" id="err" role="alert" style="color:var(--pink)"></span></div>
+    </div>
+  </div></div></section></div>
+</div>
+<script src="界面文字.js"></script>
+<script src="choose.js"></script>
+</body></html>

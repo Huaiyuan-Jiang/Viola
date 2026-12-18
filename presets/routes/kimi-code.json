@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "id": "kimi-code",
+  "title": "Kimi Code 会员",
+  "billing": "plan",
+  "key_page": "https://www.kimi.com/code/console",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.kimi.com/coding",
+      "auth": "x-api-key",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_API_KEY"
+      },
+      "source": "https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html"
+    },
+    {
+      "harness": "kimi",
+      "protocol": "kimi",
+      "base_url": "https://api.kimi.com/coding/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://moonshotai.github.io/kimi-code/en/configuration/env-vars"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.kimi.com/coding/v1",
+      "auth": "bearer",
+      "env": {
+        "api_key": "KIMI_API_KEY"
+      },
+      "source": "https://www.kimi.com/code/docs/en/third-party-tools/opencode",
+      "provider": "kimi-code-plan-cn"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.kimi.com/coding/v1",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://www.kimi.com/code/docs/en/third-party-tools/opencode",
+      "provider": "kimi-coding"
+    }
+  ],
+  "prefer": "kimi",
+  "models": [
+    {
+      "id": "kimi-for-coding",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "k3.1-pro",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "k3",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    }
+  ],
+  "sources": [
+    "https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html",
+    "https://www.kimi.com/code/docs/en/third-party-tools/opencode",
+    "https://moonshotai.github.io/kimi-code/en/configuration/env-vars",
+    "https://www.kimi.com/code/docs/en/kimi-code/models",
+    "https://www.kimi.com/code/console"
+  ],
+  "notes": "能用哪些模型以会员档位为准。用 Kimi Code 时也可以不填 Key，直接登录会员。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

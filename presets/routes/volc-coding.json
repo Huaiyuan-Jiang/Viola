@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "id": "volc-coding",
+  "title": "火山方舟 Coding Plan",
+  "billing": "plan",
+  "key_page": "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://ark.cn-beijing.volces.com/api/coding",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview"
+    }
+  ],
+  "prefer": "opencode",
+  "models": [
+    {
+      "id": "glm-5.3",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "glm-5.3-flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "deepseek-v4-flash",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    },
+    {
+      "id": "kimi-k3",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview"
+  ],
+  "notes": "使用 Coding Plan 专用地址。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

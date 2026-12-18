@@ -1,0 +1,47 @@
+{
+  "standard": 1,
+  "about": "首页小组件的机器规则。插件（main.py）和软件主进程（shell/lite/widgets-host.cjs）读的是这同一份；人看的说明在 标准.md。改了这里两边一起生效，改完跑两边的测试。",
+  "files": {
+    "widget.json": {"need": true, "max": 4096},
+    "view.html": {"need": true, "max": 32768},
+    "view.js": {"need": false, "max": 65536},
+    "view.css": {"need": false, "max": 32768}
+  },
+  "id": "^[a-z][a-z0-9-]{1,31}$",
+  "name_max": 16,
+  "sizes": {"s": 1, "m": 2, "l": 3},
+  "data": {
+    "projects": "最近的几个项目，每个项目现在怎样、每位成员在干什么"
+  },
+  "actions": {
+    "open-project": "打开一个项目的对话。参数 {project: 数据里给的项目编号}",
+    "fill-input": "把一句话放进首页输入框（不替用户发出去）。参数 {text: 最多 200 个字}"
+  },
+  "most": 8,
+  "banned": {
+    "all": [
+      {"re": "\\b(?:https?|wss?|ftp|file)\\s*:", "why": "不许出现网址：小组件不能联网，也不能读本机文件"},
+      {"re": "\\bjavascript\\s*:", "why": "不许写 javascript: 链接"},
+      {"re": "@import", "why": "样式不许引外面的文件"},
+      {"re": "url\\s*\\(\\s*['\"]?(?!data:)", "why": "url() 只能用 data: 开头的内嵌图"}
+    ],
+    "view.html": [
+      {"re": "<\\s*(?:script|iframe|frame|frameset|object|embed|link|meta|base|form|style|portal|applet)\\b", "why": "view.html 里不许有这个标签：脚本写 view.js，样式写 view.css，不许嵌别的页面、不许表单"},
+      {"re": "\\son[a-z]+\\s*=", "why": "不许写 onclick= 这类行内事件，事件在 view.js 里用 addEventListener 绑"},
+      {"re": "\\bsrcdoc\\b", "why": "不许写 srcdoc"}
+    ],
+    "view.js": [
+      {"re": "\\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|WebTransport|sendBeacon|RTCPeerConnection|webkitRTCPeerConnection|RTCDataChannel|SharedWorker|Worker|importScripts|BroadcastChannel)\\b", "why": "不许联网，也不许起别的执行环境"},
+      {"re": "\\bimport\\s*\\(|\\brequire\\s*\\(|\\bprocess\\s*\\.", "why": "不许加载别的模块，也碰不到软件本身"},
+      {"re": "\\bcreator\\b|\\bipcRenderer\\b|\\belectron\\b", "why": "小组件拿不到软件的口子，数据和动作只走 widget.on / widget.act"},
+      {"re": "\\b(?:parent|top|opener)\\s*[.\\[]|\\bframeElement\\b", "why": "不许碰外面的页面"},
+      {"re": "\\blocation\\b|\\bwindow\\s*\\.\\s*open\\b|\\bhistory\\s*\\.", "why": "不许换页、开新窗口"},
+      {"re": "\\bpostMessage\\b", "why": "和软件说话只用 widget.act"},
+      {"re": "\\b(?:localStorage|sessionStorage|indexedDB|caches)\\b|document\\s*\\.\\s*cookie", "why": "小组件不存东西、不读登录信息"},
+      {"re": "\\beval\\s*\\(|\\bFunction\\s*\\(", "why": "不许把字当代码跑"}
+    ],
+    "view.css": [
+      {"re": "\\bexpression\\s*\\(|behavior\\s*:|-moz-binding", "why": "样式里不许带代码"}
+    ]
+  }
+}

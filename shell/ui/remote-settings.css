@@ -1,0 +1,38 @@
+/* 设置页「手机与远控」（ui/remote-settings.js）。只用 ui/base.css、ui/palettes.css 里的公共变量。 */
+.rm-stack { display: grid; gap: .6rem; min-width: 0; }
+.rm-line { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.rm-addr { display: grid; gap: .5rem; min-width: 0; }
+.rm-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: .3rem .55rem;
+  border-radius: var(--r-md);
+  background: var(--card-2);
+  color: var(--t1);
+  font: 12.5px/18px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rm-fig { display: grid; justify-items: start; gap: .4rem; margin: 0; }
+.rm-qr { display: block; width: 168px; height: 168px; border-radius: var(--r-md); background: #fff; padding: 4px; box-sizing: content-box; }
+.rm-cap { font-size: 12.5px; line-height: 18px; color: var(--t2); }
+.rm-pill { display: inline-block; padding: 0 .5rem; border-radius: 999px; font-size: 12px; line-height: 20px; background: var(--card-2); color: var(--t2); }
+.rm-pill.ok { color: var(--ok); }
+.rm-good { color: var(--ok); }
+.rm-more > summary { cursor: pointer; color: var(--t2); font-size: 12.5px; }
+.rm-more > summary:focus-visible, .rm-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rm-more[open] > .rm-form { margin-top: .5rem; }
+.rm-form { display: grid; gap: .5rem; width: min(100%, 30rem); }
+.rm-form > button { justify-self: start; }
+.rm-input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: .45rem .6rem;
+  border: 1px solid var(--accent-line);
+  border-radius: .55rem;
+  background: var(--ctl);
+  color: rgb(var(--ink));
+  font: inherit;
+}
+@media (max-width: 520px) { .rm-qr { width: 144px; height: 144px; } }

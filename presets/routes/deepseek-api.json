@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "id": "deepseek-api",
+  "title": "DeepSeek 官方",
+  "billing": "metered",
+  "key_page": "https://platform.deepseek.com/api_keys",
+  "channels": [
+    {
+      "harness": "claude_route",
+      "protocol": "anthropic",
+      "base_url": "https://api.deepseek.com/anthropic",
+      "auth": "bearer",
+      "env": {
+        "base_url": "ANTHROPIC_BASE_URL",
+        "api_key": "ANTHROPIC_AUTH_TOKEN"
+      },
+      "source": "https://api-docs.deepseek.com/guides/anthropic_api"
+    },
+    {
+      "harness": "dsh",
+      "protocol": "openai-chat",
+      "base_url": "https://api.deepseek.com",
+      "auth": "bearer",
+      "env": {},
+      "source": "https://api-docs.deepseek.com/",
+      "provider": "deepseek"
+    },
+    {
+      "harness": "opencode",
+      "protocol": "openai-chat",
+      "base_url": "https://api.deepseek.com",
+      "auth": "bearer",
+      "env": {
+        "api_key": "DEEPSEEK_API_KEY"
+      },
+      "source": "https://api-docs.deepseek.com/",
+      "provider": "deepseek"
+    }
+  ],
+  "prefer": "dsh",
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "caps": [
+        "text",
+        "tools",
+        "image"
+      ]
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "caps": [
+        "text",
+        "tools"
+      ]
+    }
+  ],
+  "sources": [
+    "https://api-docs.deepseek.com/",
+    "https://api-docs.deepseek.com/guides/anthropic_api",
+    "https://api-docs.deepseek.com/api/get-user-balance",
+    "https://platform.deepseek.com/api_keys"
+  ],
+  "notes": "使用开放平台 API Key，按用量从余额里扣。",
+  "quota": "",
+  "errors": {},
+  "key_prefixes": []
+}

@@ -1,0 +1,60 @@
+/* 仅常用工作区的非交互外观。原配色、焦点、告警和停下按钮沿用主界面。 */
+#home-page .wrap[data-studio-look] :is(.eps,.sh),
+#home-page .home-dock[data-studio-look] > .ask {
+  max-width:var(--su-look-width,100%); margin-inline:auto;
+}
+#home-page .wrap[data-studio-look] .eps { gap:var(--su-look-gap,16px); }
+#home-page .home-dock[data-studio-look] #home-composer { border-radius:var(--su-look-radius,16px); }
+#home-page .home-dock[data-studio-look="clean"] #home-composer:not(:focus-within) { box-shadow:none; }
+#home-page .wrap[data-studio-look] .ep { border-radius:var(--su-look-radius,var(--r-xl)); }
+#home-page .wrap[data-studio-look] .ep .cv { border-radius:var(--su-look-radius,var(--r-ovl)); }
+#home-page .wrap[data-studio-look="clean"] .ep:not(:hover,:focus-visible) {
+  background:transparent; border-color:transparent; box-shadow:none;
+}
+#home-page .wrap[data-studio-look="clean"] .ep .cv { box-shadow:none; }
+.talk-main[data-studio-look] :is(.chat-inner,.su-launch,.dock .askbox) { max-width:var(--su-look-width,820px); }
+.talk-main[data-studio-look] #messages > .msg { padding-block:calc(var(--su-look-gap,16px) / 2); }
+.talk-main[data-studio-look] #messages > .msg:not(.pending,.failed,.side) .bubble,
+.talk-main[data-studio-look] .dock .askbox { border-radius:var(--su-look-radius,13px); }
+.talk-main[data-studio-look="clean"] #messages > .msg:not(.mine,.pending,.failed,.side) .bubble {
+  background:transparent; box-shadow:none; border-color:transparent; padding-inline:0;
+}
+.talk-main[data-studio-look="clean"] .talk-hd { background:transparent; }
+.talk-main[data-studio-look="clean"] .dock .askbox:not(:focus-within) { box-shadow:none; }
+.talk-main[data-studio-look="roomy"] .chat-inner { padding-block:24px; }
+.talk-main[data-studio-look="roomy"] #messages > .msg:not(.pending,.failed,.side) .bubble {
+  padding:14px 20px; line-height:1.7;
+}
+.su-look-open.attention::before {
+  content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor;
+}
+dialog.su-look {
+  position:fixed; inset: auto 18px 18px auto; margin:0;
+  width:min(426px,calc(100vw - 36px)); max-height:calc(100vh - 66px); box-sizing:border-box;
+  color:var(--t1); background:var(--layer); border:1px solid var(--layer-stroke); border-radius:16px;
+  box-shadow:0 10px 40px rgba(0,0,0,.18); padding:0; overflow:auto; font:inherit;
+}
+dialog.su-look::backdrop { background:transparent; }
+.su-look .look-inner { padding:16px; display:grid; gap:10px; }
+.su-look .look-row { display:flex; gap:5px; align-items:center; flex-wrap:wrap; }
+.su-look .look-row > strong { margin-inline-end:auto; font-size:16px; }
+.su-look .look-scope { color:var(--t2); line-height:1.55; font-size:13px; margin:0; }
+.su-look .look-button { min-height:32px; border-radius:7px; padding:5px 9px; font-size:13px;
+  color:var(--t1); border:1px solid var(--ctl-stroke); background:var(--ctl); }
+.su-look .look-button:enabled:hover { background:var(--ctl-hover); }
+.su-look .look-button[aria-pressed="true"] { color:var(--accent-text); background:var(--accent-soft); border-color:var(--accent); }
+.su-look .look-button.look-use:enabled { background:var(--accent); color:var(--on-accent,#fff); }
+.su-look .look-button:disabled { opacity:.54; }
+.su-look .look-row > input { flex:1; min-width:140px; font:inherit; background:var(--ctl);
+  color:var(--t1); padding:7px; border:1px solid var(--ctl-stroke); border-radius:6px; }
+.su-look .look-actions { padding-top:10px; border-top:1px solid var(--divider); }
+.su-look .look-actions button:nth-child(3) { margin-inline-start:auto; }
+.su-look .look-status { flex:1; min-width:106px; color:var(--t2); font-size:12px; }
+.su-look .look-history summary { cursor:pointer; color:var(--accent-text); font-size:13px; }
+.su-look .look-versions { margin-top:8px; display:grid; gap:4px; max-height:24vh; overflow:auto; }
+.su-look :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+@media (max-width:680px) {
+  dialog.su-look { max-height:63vh; inset:auto 8px 8px; margin-inline:auto; width:min(426px,calc(100vw - 16px)); }
+  .su-look .look-inner { padding:10px; gap:6px; }
+  .su-look .look-button { padding:4px 6px; }
+}

@@ -1,0 +1,98 @@
+{
+  "why": "内置浏览器认「公开发布」的名单（shell/browser/drive.cjs 的 publishLike）。点到的元素（它自己、正中间实际点到的那个、往外几层带点击的元素）名字里有 words 之一就算公开发布，要用户同意才点；名字比之前先去掉所有空白。skip_kinds 是在选方式或填字、不是发出去的元素类型，skip_words 是名字里带了就明显不会发出去的字。strict_hosts 是主要发布平台：在这几个网站上，最里面那个按钮、链接、可点的块没有名字（只有图标），或名字里有 strict_words 之一，也算。名单法认不全：别的网站上叫法不在名单里的发布按钮、页面自己的快捷键，还是拦不住。sites 是确认卡、登录卡上给用户看的网站名（不在里面的写网址的主机名）。accounts 是各网站页面上显示登录账号名的位置，真平台上的位置没验过。",
+  "words": [
+    "发布",
+    "投稿",
+    "发表",
+    "提交",
+    "立即发",
+    "发出去",
+    "post",
+    "publish",
+    "submit",
+    "share now"
+  ],
+  "skip_kinds": [
+    "checkbox",
+    "radio",
+    "tab",
+    "option",
+    "file",
+    "password",
+    "input",
+    "select"
+  ],
+  "skip_words": [
+    "设置",
+    "规则",
+    "帮助",
+    "记录",
+    "说明"
+  ],
+  "strict_hosts": [
+    "creator.douyin.com",
+    "member.bilibili.com",
+    "creator.xiaohongshu.com",
+    "channels.weixin.qq.com",
+    "cp.kuaishou.com",
+    "studio.youtube.com",
+    "mp.weixin.qq.com",
+    "weibo.com",
+    "card.weibo.com"
+  ],
+  "strict_words": [
+    "确定",
+    "确认",
+    "完成",
+    "发送",
+    "提交",
+    "下一步",
+    "上传",
+    "保存",
+    "ok",
+    "done",
+    "send",
+    "next",
+    "release",
+    "confirm",
+    "finish"
+  ],
+  "sites": {
+    "creator.douyin.com": "抖音",
+    "www.douyin.com": "抖音",
+    "member.bilibili.com": "B 站",
+    "creator.xiaohongshu.com": "小红书",
+    "channels.weixin.qq.com": "视频号",
+    "cp.kuaishou.com": "快手",
+    "studio.youtube.com": "YouTube",
+    "mp.weixin.qq.com": "公众号",
+    "weibo.com": "微博",
+    "card.weibo.com": "微博"
+  },
+  "accounts": {
+    "creator.douyin.com": [
+      "[class*='header'] [class*='name']",
+      "[class*='user-name']",
+      "[class*='nickname']",
+      "[class*='userName']"
+    ],
+    "member.bilibili.com": [
+      "[class*='uname']",
+      "[class*='user-name']"
+    ],
+    "127.0.0.1": [
+      "[data-account]",
+      ".account-name"
+    ],
+    "localhost": [
+      "[data-account]",
+      ".account-name"
+    ],
+    "*": [
+      "[class*='nickname']",
+      "[class*='user-name']",
+      "[class*='userName']",
+      "[class*='account-name']"
+    ]
+  }
+}

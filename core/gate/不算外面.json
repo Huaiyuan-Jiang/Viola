@@ -1,0 +1,29 @@
+{
+ "nt": [
+  "%SystemRoot%",
+  "%ProgramFiles%",
+  "%ProgramFiles(x86)%",
+  "%ProgramW6432%",
+  "%ProgramData%",
+  "%LOCALAPPDATA%/Programs",
+    "%LOCALAPPDATA%/Microsoft/WindowsApps",
+  "%TEMP%",
+  "~/.cache"
+ ],
+ "posix": [
+  "$TMPDIR",
+  "~/.cache",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/etc",
+  "/opt",
+  "/lib",
+  "/System",
+  "/Library",
+  "/dev",
+  "/proc",
+  "/var",
+  "/tmp"
+ ]
+}

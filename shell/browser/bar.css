@@ -1,0 +1,36 @@
+/* 颜色跟主窗口同一套（ui/palettes.css，theme-boot.js 在第一次画之前标好 data-theme、data-palette，bar.js 跟着设置里换深浅色）；只有黄色横条是所有配色共用的提醒色 */
+:root{--bg:var(--mica);--panel:var(--layer);--line:var(--g6);--text:var(--g12);--sub:var(--t2);--field:var(--ctl);--warn:#fff4d6;--warn-line:#f0d58a;color-scheme:light}
+[data-theme="dark"]{--warn:#3a3220;--warn-line:#6b5a2a;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;overflow:hidden}
+.hidden{display:none!important}
+.bar{height:48px;display:flex;align-items:center;gap:4px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+.ic{width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:var(--text);display:grid;place-items:center;cursor:pointer;flex:none}
+.ic:hover:not(:disabled){background:var(--bg)}
+.ic:disabled{opacity:.35;cursor:default}
+.ic svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#go{flex:1;min-width:0;margin-left:6px}
+#url{width:100%;height:32px;border:1px solid var(--line);border-radius:16px;padding:0 14px;background:var(--field);color:var(--text);font:inherit;outline:none}
+#url:focus{border-color:var(--accent)}
+#url::placeholder{color:var(--t3)}
+.dl{display:flex;align-items:center;gap:8px;margin-left:8px;color:var(--sub);white-space:nowrap;max-width:40%;overflow:hidden}
+#dl-name{overflow:hidden;text-overflow:ellipsis}
+.link{border:0;background:none;color:var(--accent);cursor:pointer;font:inherit;padding:0}
+.banner{height:36px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 12px;background:var(--warn);border-bottom:1px solid var(--warn-line)}
+.btn{height:30px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.banner .btn{height:26px;padding:0 12px}
+/* 成员在用时横条左头是软件的标和「小薇」，看得出是小薇开的 */
+.banner .said{display:flex;align-items:center;gap:8px;min-width:0}
+#banner-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mark{display:inline-flex;align-items:center;gap:5px;flex:none;font-weight:600;color:var(--accent-text,var(--accent))}
+.mark svg{width:16px;height:16px}
+.mark rect{fill:var(--accent)}
+.mark path{fill:var(--on-accent)}
+.notice{position:absolute;inset:84px 0 0 0;display:grid;place-items:center;color:var(--sub);padding:24px;text-align:center}
+.card{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:14px 18px;box-shadow:0 -6px 20px rgba(0,0,0,.08)}
+.card h2{margin:0 0 2px;font-size:15px}
+.card .account{margin:0 0 4px;color:var(--sub);font-size:13px}
+.card .body{margin:0 0 10px;color:var(--sub);font-size:13px}
+.card .row{display:flex;gap:10px}
+.done{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:24px}

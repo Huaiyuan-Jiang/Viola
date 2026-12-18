@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: creator-pack: creator-thumb: creator-media: blob:; media-src creator-media:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src creator-widget:; object-src 'none'; base-uri 'none'">
+<title>小薇</title>
+<script src="../theme-boot.js"></script>
+<link rel="stylesheet" href="feedback.css">
+<link rel="stylesheet" href="../ui/palettes.css">
+<link rel="stylesheet" href="lite.css">
+<link rel="stylesheet" href="lite-more.css">
+<link rel="stylesheet" href="top-switch.css">
+<link rel="stylesheet" href="archive.css">
+</head>
+<body>
+<div class="win" id="win">
+  <div class="titlebar">
+    <div class="tb-left"><svg class="appmark" viewBox="0 0 20 20"><rect x="1.5" y="3" width="17" height="14" rx="3.5" fill="var(--accent)"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z" fill="var(--on-accent)"/></svg><span class="appname" data-t="app.name"></span><button class="lite-house" id="homeBtn" type="button" data-tip-k="top.homeTip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg></button><button class="lite-switch" id="classicBtn" type="button" data-tip-k="top.classicTip" data-t="top.classic"></button></div>
+    <span class="grow"></span>
+    <button class="tbbtn lm-q" id="quotaBtn" hidden aria-haspopup="dialog" aria-expanded="false" data-tip-k="quota.tip"><i></i><span id="quotaTx"></span></button>
+    <button class="tbbtn lm-u" id="updBtn" hidden data-tip-k="upd.tip"><svg class="ic" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4.5v4h-4"/></svg><span id="updTx"></span></button>
+    <button class="winbtn" data-window="minimize" data-tip-k="win.min"><svg class="ic" viewBox="0 0 16 16"><path d="M3 8.5h10"/></svg></button>
+    <button class="winbtn" data-window="maximize" data-tip-k="win.max"><svg class="ic" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+    <button class="winbtn close" data-window="close" data-tip-k="win.close"><svg class="ic" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="main" id="main">
+    <nav class="rail" id="rail">
+      <button class="rail-item" id="nav-home" type="button" data-tip-k="rail.homeTip"><span class="ri-ic" data-icon="home_20_regular"></span><span class="ri-lb" data-t="rail.home"></span></button>
+      <div class="rail-projects"><div class="rp-h" data-t="rail.projects"></div><div class="list" id="projList"></div><button class="rp-add" id="newBtn" type="button" data-tip-k="rail.newTip" aria-label=""><span data-icon="add_20_regular"></span></button></div>
+      <div class="push"></div>
+      <button class="rail-item set" id="gearBtn" type="button"><span class="ri-ic" data-icon="settings_20_regular"></span><span class="ri-lb" data-t="rail.settings"></span></button>
+    </nav>
+    <section class="stage" id="stage">
+      <div class="head" id="head"><span class="t" id="headT"></span>
+        <div class="ent"><button id="cut-go" data-tip-k="work.cutTip"><svg class="ic" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M8.2 7.6L20 18M8.2 16.4L20 6"/></svg><span data-t="work.cut"></span></button><button id="previs-go" data-tip-k="work.previsTip"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span data-t="work.previs"></span></button></div></div>
+      <div class="scroll" id="scroll"><div id="body"></div></div>
+      <div class="dock" id="dock">
+        <div class="in">
+          <div class="peek hide" id="peek"><img id="peekImg" alt=""></div>
+          <div class="say hide" id="bubble"><span class="d"></span><span id="now"></span></div>
+          <div class="nudge" id="nudge"></div>
+          <div class="quote hide" id="quote"><span class="qt" id="quoteT"></span><button class="qx" data-act="quotex" data-tip-k="quote.cancel" aria-label=""><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+          <div class="composer" id="composer">
+            <button class="addbtn" id="addBtn" data-tip-k="composer.addTip"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-t="composer.add"></span></button>
+            <textarea id="say" rows="1"></textarea>
+            <button class="send idle" id="send"></button>
+          </div>
+          <input type="file" id="files" multiple hidden>
+        </div>
+      </div>
+      <div class="drag" id="drag"><img id="dragImg" alt=""><h2 data-t="drag.title"></h2><p data-t="drag.sub"></p></div>
+    </section>
+    <aside class="team" id="team"></aside>
+  </div>
+</div>
+<div class="scrim" id="scrim"></div>
+<div class="tip" id="tip"></div>
+<button class="selmenu" id="selMenu" hidden></button>
+<div class="err" id="err" role="alert"></div>
+<div class="lm-pop" id="quotaPop" role="dialog" hidden></div>
+<div class="tbhint" id="classicHint" hidden><span class="tx" data-t="top.classicHint"></span><button class="hok" id="classicHintOk" type="button" data-t="top.hintOk"></button></div>
+<button class="fb-fab" id="feedback-fab" type="button" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4.5 4h11A1.5 1.5 0 0 1 17 5.5v7a1.5 1.5 0 0 1-1.5 1.5H10l-3.6 2.6a.4.4 0 0 1-.65-.32V14H4.5A1.5 1.5 0 0 1 3 12.5v-7A1.5 1.5 0 0 1 4.5 4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M7 8.2h6M7 10.6h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
+<script src="界面文字.js"></script>
+<script src="../ui/icons.js"></script>
+<script src="events.js"></script>
+<script src="say-loop.js"></script>
+<script src="ai-list.js"></script>
+<script src="../ui/palette.js"></script>
+<script src="../ui/update-settings.js"></script>
+<script src="../usage.js"></script>
+<script src="lite-more.js"></script>
+<script src="../media-url.js"></script>
+<script src="../creator-figure.js"></script>
+<script src="../ui/badge-wall.js"></script>
+<script src="../feedback-ui.js"></script>
+<script src="../md.js"></script>
+<script src="../chat.js"></script>
+<script src="talk-view.js"></script>
+<script src="widgets.js"></script>
+<script src="lite.js"></script>
+<script src="archive.js"></script>
+</body>
+</html>

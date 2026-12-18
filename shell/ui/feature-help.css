@@ -1,0 +1,45 @@
+/* 两种颜色模式都沿用软件当前配色。只滚动正文，保留标题和确认操作。 */
+.fh-dialog {
+  box-sizing:border-box; width:min(472px,94vw); max-width:none; max-height:min(88vh,720px); margin:auto;
+  border:1px solid var(--g6); border-radius:16px; overflow:hidden; padding:0;
+  background:var(--card-solid); color:var(--t1); font:400 14px/1.65 var(--font);
+  box-shadow:0 16px 64px #00000033,0 3px 10px #00000015; -webkit-app-region:no-drag;
+}
+.fh-dialog[open] { display:flex; flex-direction:column; }
+.fh-dialog::backdrop { background:rgba(0,0,0,.39); }
+.fh-header,.fh-foot { display:flex; flex:none; align-items:center; gap:12px; padding:21px 24px 0; }
+.fh-icon { display:block; flex:none; width:20px; height:20px; stroke:currentColor; fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.7; }
+.fh-mark { display:grid; place-items:center; width:40px; height:40px; border-radius:12px; background:var(--accent-soft); color:var(--accent-text); }
+.fh-mark .fh-icon { width:24px; height:24px; }
+.fh-title { margin:0; color:var(--t1); font:600 21px/1.4 var(--font-display); }
+.fh-content { min-height:0; overflow:auto; padding:14px 24px 22px; overscroll-behavior:contain; }
+.fh-content p { margin:0; overflow-wrap:anywhere; user-select:text; }
+.fh-purpose { color:var(--t1); font-size:16px; font-weight:500; line-height:1.6; text-wrap:balance; padding-bottom:16px; border-bottom:1px solid var(--divider); }
+.fh-label { margin:16px 0 4px; color:var(--accent-text); font:600 13px/1.6 var(--font); }
+.fh-copy,.fh-catalog-hint { color:var(--t2); font-size:14px; line-height:1.8; }
+.fh-foot { justify-content:flex-end; padding:14px 24px; background:var(--layer); border-top:1px solid var(--divider); }
+.fh-dialog button { margin:0; border:0; background:transparent; padding:0; color:inherit; font:500 14px/1.45 var(--font); cursor:pointer; border-radius:8px; }
+.fh-dialog .fh-close { margin-left:auto; width:32px; height:32px; color:var(--t3); display:grid; place-items:center; }
+.fh-dialog .fh-close:hover { color:var(--t1); background:var(--g3); }
+.fh-dialog .fh-done { background:var(--accent); color:var(--on-accent); padding:8px 23px; min-width:104px; }
+.fh-dialog .fh-done:hover { background:var(--accent-hover); }
+.fh-dialog button:focus-visible,.fh-catalog:focus-visible { outline:2px solid var(--accent-text); outline-offset:2px; }
+.fh-dialog[data-feature=catalog] { width:min(592px,94vw); }
+.fh-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:4px; padding:4px 0; }
+.fh-dialog .fh-topic { display:flex; align-items:center; gap:10px; text-align:left; min-height:41px; padding:8px 10px; color:var(--t1); }
+.fh-topic .fh-icon { width:18px; height:18px; color:var(--t3); }
+.fh-dialog .fh-topic:hover,.fh-topic:hover .fh-icon { background:var(--accent-soft); color:var(--accent-text); }
+.fh-catalog .fh-icon { width:17px; height:17px; }
+.fh-catalog { white-space:nowrap; }
+@media(max-height:520px),(max-width:420px) {
+  .fh-header { padding:13px 16px 0; }
+  .fh-foot { padding:10px 16px; }
+  .fh-content { padding:12px 16px; }
+  .fh-label { margin-top:10px; }
+}
+@media(max-height:735px) and (min-width:740px) {
+  .fh-dialog[data-feature=catalog] { width:min(680px,94vw); max-height:94vh; }
+  .fh-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px; }
+  .fh-dialog .fh-topic { min-height:37px; padding:6px 8px; }
+  .fh-dialog[data-feature=catalog] .fh-label { margin-top:12px; }
+}
