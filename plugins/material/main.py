@@ -1002,11 +1002,11 @@ def compare_cmd(work, root, args):
         actual = collate.subtitles(sub.read_text(encoding='utf-8-sig'))
     except (OSError, UnicodeError):
         return '成稿字幕读不出来，请用 UTF-8 保存。', 1
-    error = collate.check(*ref, actual, '交付字幕')
+    error = collate.check(*ref, actual, '交付字幕', captions=True)
     if error:
         return error + '核对原词和口播表，修正后再出字幕。', 1
     issues = collate.describe(collate.differences(ref[0], actual))
-    return (f'交付字幕没有新增差异。与原稿仍有 {len(issues)} 处较长差异或重复，短缺口见对稿.txt。'
+    return (f'交付字幕没有新增差异。与原稿仍有 {len(issues)} 处用词差异或重复，短缺口见对稿.txt。'
             + ''.join(issues[:8])), 0
 
 
@@ -1612,7 +1612,7 @@ def build_cmd(work, root, args, put_voice=None):
         errors.append(f'字幕缺口，{count-len(cues)} 条重叠或不足 0.05 秒，请合并短句。')
     if ref:
         cues = collate.join_short(cues, chars)
-        error = collate.check(*ref, collate.norm(''.join(t for _,_,t in cues)), '成稿字幕')
+        error = collate.check(*ref, collate.norm(''.join(t for _,_,t in cues)), '成稿字幕', captions=True)
         if error:
             errors.append(error)
 

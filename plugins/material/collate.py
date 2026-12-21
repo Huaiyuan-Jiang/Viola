@@ -69,17 +69,23 @@ def manuscript(text):
 
 def differences(expected, actual):
     """返回需要核实的连续差异，不把转写异字判作录音念错。"""
+    for _, _, kind, x, y in _located(expected, actual):
+        yield kind, x, y
+
+
+def _located(expected, actual, short=True):
+    """Anchor edits to the script, so a corrected name cannot hide a new mistake elsewhere."""
     for op, i, j, k, l in SequenceMatcher(None, expected, actual, autojunk=False).get_opcodes():
         if op == 'equal':
             continue
         x, y = expected[i:j], actual[k:l]
         if len(x)-len(y) >= 4:
-            yield '漏', x, y
+            yield i, j, '漏', x, y
         elif len(y)-len(x) >= 4 or (not x and len(y) >= 2 and
                                      (expected[:i].endswith(y) or expected[i:].startswith(y))):
-            yield '多', x, y
-        elif min(len(x), len(y)) >= 3:
-            yield '异读', x, y
+            yield i, j, '多', x, y
+        elif x and y and (short or min(len(x), len(y)) >= 3):
+            yield i, j, '异读', x, y
 
 
 def gaps(mapping):
@@ -351,9 +357,9 @@ def heard(rows, spans):
     return ''.join(w for a,b in spans for _,w in words[bisect_left(times,a):bisect_left(times,b)])
 
 
-def check(target, chosen, actual, label):
+def check(target, chosen, actual, label, *, captions=False):
     """只拦新增的漏段、多段和异读。原录音本来就没读对的单列在对稿报告里。"""
-    found = added(target, chosen, actual)
+    found = added(target, chosen, actual, captions=captions)
     if found is None:
         return label + '为空或长度异常，核实是否用错了文件。'
     if not found:
@@ -361,14 +367,16 @@ def check(target, chosen, actual, label):
     return f'{label}与文稿相比新增 {sum(found.values())} 处差异。' + ''.join(describe(found)[:8])
 
 
-def added(target, chosen, actual):
+def added(target, chosen, actual, *, captions=False):
     """新增的差异：Counter{(漏/多/异读, 文稿, 成稿): 几处}；没有新增回空 Counter，长度异常回 None。lint.explain 照它说清在哪一句。"""
     from collections import Counter
     if actual == chosen or actual == target:
         return Counter()
     if not actual or len(actual) > 3*len(target) or len(actual)*len(target) > 64000000:
         return None
-    added = Counter(differences(target, actual)) - Counter(differences(target, chosen))
+    # A one-character subtitle substitution matters. A homophone in ASR cannot decide which take to cut.
+    changes = Counter(_located(target, actual, captions)) - Counter(_located(target, chosen, captions))
+    added = Counter((kind, x, y) for _, _, kind, x, y in changes.elements())
     first = [(x, y) for _kind, x, y in added]
     # 头一遍找到了也接着比一遍，几处一起报全；和头一遍同一处的（字互相包含）不重复报。头一遍没找到时和原来一样。
     seen = lambda t: any(t and ((x and (t in x or x in t)) or (y and (t in y or y in t))) for x, y in first)  # noqa: E731
