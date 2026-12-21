@@ -534,7 +534,7 @@ def evidence(label, group, docs, media, text, stamps, mids=None, before=''):
                    原因='本段缺能对上字幕的实留原词，请核对逐词时间和原声。' if status == '未核' else '')
 
 
-TIMING_OPS = {'add', 'trim', 'move', 'rm', 'remove', 'swap', 'split', 'copy', 'freeze', 'ramp'}   # cut 现场记录里会动口播时间的动作
+TIMING_OPS = {'add', 'trim', 'move', 'rm', 'remove', 'swap', 'split', 'copy', 'freeze', 'ramp', 'slowmo'}   # cut 现场记录里会动口播时间的动作
 
 
 def voice_after_subs(work, ep, doc):

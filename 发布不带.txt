@@ -62,3 +62,10 @@ conftest.py
 *自查*.cjs
 *自查*.py
 *.legacy.diff
+
+# 生成内置动画依赖清单（shell/anim_deps.json）的开发者工具和它读的 npm 锁文件：软件运行只读 shell/anim_deps.json
+tools/anim_deps/*
+tools/make_anim_deps.py
+
+# 安卓桌面小组件的源码（另外编成 APK 装到手机上，桌面软件用不到）
+mobile/*
