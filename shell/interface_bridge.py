@@ -448,6 +448,7 @@ class Bridge:
         # real=False：只许假底座（测试、验收）。real=True：按项目配置起真底座，新文件夹用核心的默认项目。
         self.real = real is True
         self.emit, self.folder, self.lock = emit, None, None
+        self._telemetry = None
         self.raw_events, self.seen = True, set()
         self.runs, self.history, self.sends = {}, {}, {}
         self.watched, self.found, self.ref_marks = {''}, None, {}
@@ -603,6 +604,7 @@ class Bridge:
             handle.close()
             raise ValueError('另一个窗口正在使用这个项目。')
         if self.lock:
+            self.stop_telemetry()
             self.lock.close()
         self.folder, self.lock, self.seen, self.raw_events, self.sends = target, handle, set(), raw_events, {}
         self.watched, self.found = {''}, None
@@ -1591,10 +1593,16 @@ class Bridge:
             finally: self._timer_busy = False
         threading.Thread(target=go, name='timer-tick', daemon=True).start()
 
+    def stop_telemetry(self):
+        # 在交出项目锁之前撤销扫描，不能读到接手者的日志。
+        if self._telemetry is not None:
+            self._telemetry.forget(self.home)
+            self._telemetry = None
+
     def poll(self):
         self.worker.idle()
         if not self.folder: return
-        telemetry.kick(self.home)
+        self._telemetry = telemetry.kick(self.home)
         self.timer_tick()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue

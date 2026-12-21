@@ -801,7 +801,7 @@ def doctor(args):
 
 def telemetry_of(args):
     # Existing scripts did not consent to a persistent identifier.
-    return flag(args, 'telemetry') == 'on-with-id'
+    return 'on-with-id' if flag(args, 'telemetry') == 'on-with-id' else False
 
 
 def say(args, value, out=sys.stdout):

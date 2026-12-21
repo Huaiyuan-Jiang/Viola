@@ -7,7 +7,7 @@
 - 从哪来：项目 .creator/jobs/<编号>/events.jsonl 里核心记的 job.start（底座、模型）、round.start、usage、turn.end（结果）。
   桥接的 poll() 每次叫 kick(项目的 .creator)，真正的读、组装、发送都在后台线程，不挡桥接和界面。
 - 隐私兜底：组装完整条再过一遍和 tests/test_boundaries.py 一样的 PRIVATE 规则，命中就整条丢掉、计数（隐私页会说「有几条没发」）。
-- 队列：用户目录 统计/待发.jsonl，最多 maxQueue 条，满了丢最旧的；最近一条原文和发送状态写 统计/最近一条.json。几个项目的桥接共用，靠锁文件排队。
+- 队列：用户目录 统计/待发.jsonl，最多 maxQueue 条，满了丢最旧的；最近一条记录（隐藏编号）和发送状态写 统计/最近一条.json。几个项目的桥接共用，靠锁文件排队。
 - 自查、测试（CREATOR_SMOKE、CREATOR_HIDDEN、CREATOR_CHECK_DIR、CREATOR_FAKE_ONLY）不连真的统计服务器：只排队不发；
   测试要验发送时用 CREATOR_TELEMETRY_ENDPOINT 指到本机（127.0.0.1 / localhost）的假服务器。
 """
@@ -23,7 +23,8 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os', 'install_id')
+LEGACY_FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os')
+FIELDS = LEGACY_FIELDS + ('install_id',)
 VERDICTS = ('ok', 'quota', 'channel', 'timeout', 'cut', 'blocked', 'unknown')
 MAX_TOKENS, MAX_MS, MAX_BODY = 100_000_000, 86_400_000, 16 * 1024
 # 和 tests/test_boundaries.py 的 PRIVATE 同一份（tests/test_telemetry.py 核对两边一字不差）
@@ -129,7 +130,7 @@ def clamp(v, top):
 
 
 def valid(event):
-    return isinstance(event, dict) and tuple(event) in (FIELDS, FIELDS[:-1]) and all(RULES[k](v) for k, v in event.items())
+    return isinstance(event, dict) and tuple(event) in (FIELDS, LEGACY_FIELDS) and all(RULES[k](v) for k, v in event.items())
 
 
 def private(text):
@@ -137,7 +138,7 @@ def private(text):
 
 
 def line_of(event):
-    """发出去、存进队列、设置页显示的都是这同一行字：键按 FIELDS 的先后，紧凑写法。"""
+    """队列和请求使用同一行紧凑 JSON。给窗口的副本另行隐藏编号。"""
     return json.dumps(event, ensure_ascii=False, separators=(',', ':'))
 
 
@@ -304,7 +305,8 @@ class Telemetry:
         self.cfg = config or load_config(self.env)
         self.version, self.platform = version or app_version(), platform
         self.opener = opener
-        self.turns, self.homes, self.wanted, self.active = Turns(), set(), set(), False
+        self.homes, self.wanted = {}, {}
+        self.scan_lock = threading.Lock()
         self.fails, self.next_try = 0, 0.0
         self.wake, self.thread, self.lock = threading.Event(), None, threading.Lock()
 
@@ -365,7 +367,11 @@ class Telemetry:
 
     def note(self, state, line=None, why=''):
         last = self.read_json('最近一条.json', {})
-        if line is not None: last['line'] = line
+        if line is not None:
+            event = json.loads(line)
+            if 'install_id' in event:
+                event['install_id'] = '已隐藏'
+            last['line'] = line_of(event)
         last.update(state=state, at=int(time.time() * 1000), why=why)
         self.write_json('最近一条.json', last)
 
@@ -419,14 +425,14 @@ class Telemetry:
                 # 排在统计关掉以前、又打开的：打开以后不会再发（claim 只认这次打开以后的），隐私页不能一直写「待发送」
                 self.note('failed', None, 'cleared')
         if not consent[0]:
-            self.active = False
+            self.homes.clear()
             return []
-        if not self.active or home not in self.homes:
-            self.turns.skip(home)
-            self.homes.add(home)
-            self.active = True
+        if home not in self.homes:
+            turns = Turns()
+            turns.skip(home)
+            self.homes[home] = turns
             return []
-        return [result for raw in self.turns.read(home) if (result := self.add(raw, consent)) != 'off']
+        return [result for raw in self.homes[home].read(home) if (result := self.add(raw, consent)) != 'off']
 
     # ── 发送 ──
     def offline(self):
@@ -566,11 +572,30 @@ class Telemetry:
     def kick(self, home):
         """桥接 poll() 每次调：只记下这个项目、叫醒后台线程，马上回来。"""
         with self.lock:
-            self.wanted.add(str(home))
+            self.wanted.setdefault(str(home), object())
             if self.thread is None:
                 self.thread = threading.Thread(target=self.run, name='creator-telemetry', daemon=True)
                 self.thread.start()
         self.wake.set()
+
+    def forget(self, home):
+        home = str(home)
+        with self.lock:
+            self.wanted.pop(home, None)
+        # 等已开始的扫描退出，不等网络；重开时从新的日志末尾开始。
+        with self.scan_lock:
+            self.homes.pop(home, None)
+
+    def scan_pending(self):
+        with self.lock:
+            homes = list(self.wanted.items())
+        for home, ticket in homes:
+            with self.scan_lock:
+                # 旧快照可能跨过关闭和重开，路径相同也不能沿用。
+                with self.lock:
+                    if self.wanted.get(home) is not ticket:
+                        continue
+                self.scan(home)
 
     def run(self):
         last = 0.0
@@ -580,21 +605,23 @@ class Telemetry:
             if time.monotonic() - last < 2: time.sleep(2 - (time.monotonic() - last))   # 最多两秒扫一次
             last = time.monotonic()
             try:
-                with self.lock: homes = list(self.wanted)
-                for h in homes: self.scan(h)
+                self.scan_pending()
                 self.flush()
             except Exception as error:   # 统计出什么错都不能影响干活：记到标准错误就算了
                 print('匿名用量统计：', type(error).__name__, error, file=sys.stderr)
 
 
 _one = None
+_registry_lock = threading.Lock()
 
 
 def kick(home):
     """桥接用：整个进程一个后台统计。"""
     global _one
-    if _one is None: _one = Telemetry()
+    with _registry_lock:
+        if _one is None: _one = Telemetry()
     _one.kick(home)
+    return _one
 
 
 _headless = {}
@@ -604,7 +631,9 @@ def kick_headless(home, env):
     """无头模式写了 --telemetry on-with-id 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
     队列和最近一条放在用户目录 统计/无头/，不和窗口那份混：两边各认各的同意，放在一起会互相把对方的当成过期的丢掉。"""
     folder = user_dir(env) / '统计' / '无头'
-    one = _headless.get(str(folder))
-    if one is None:
-        one = _headless[str(folder)] = Telemetry(folder, env=env, forced=True)
+    with _registry_lock:
+        one = _headless.get(str(folder))
+        if one is None:
+            one = _headless[str(folder)] = Telemetry(folder, env=env, forced=True)
     one.kick(home)
+    return one

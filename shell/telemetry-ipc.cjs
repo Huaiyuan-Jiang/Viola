@@ -37,7 +37,7 @@ function pendingLines(dir) {
 
 function choice(ud) {
   const p = prefs.all(ud);
-  return {on: p.telemetryConsentV2 === true,
+  return {on: p.telemetryOn && p.telemetryConsentV2 === true,
     asked: p.telemetryConsentV2 !== null || p.telemetryOn === false};
 }
 
@@ -52,9 +52,6 @@ function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
     const since = is && !was ? now : Number(old.enabled_since ?? old.since) || 0;
     const next = {on, asked, notice_version: 2, since, enabled_since: since,
       consent_version: (Number(old.consent_version) || 0) + Number(changed)};
-    if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
-      writeAtomic(file, JSON.stringify(next));
-    }
     // 从关变开：关掉以前排着没发的，打开以后后台不会再发（telemetry.py 的 claim 只认这次打开以后的）。这里当场清掉，
     // 隐私页的「最近一条」马上写「这一条清掉了」，不等打开项目后的下一次扫描（原来一直写「待发送」）
     if (is && !was) {
@@ -63,15 +60,29 @@ function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
       const lastFile = path.join(f, '最近一条.json'), last = readJson(lastFile, null);
       if (last && last.state === 'pending' && !(Number(last.at) >= since)) writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: now}));
     }
+    // 清理失败时保持关闭，最后一步才允许后台发送。
+    if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
+      writeAtomic(file, JSON.stringify(next));
+    }
     return next;
   });
+}
+
+// 旧版缓存可能仍有完整编号。只把遮住编号的记录交给窗口和反馈截图。
+function preview(line) {
+  try {
+    const event = JSON.parse(line);
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return '';
+    if (Object.hasOwn(event, 'install_id')) event.install_id = '已隐藏';
+    return JSON.stringify(event);
+  } catch { return ''; }
 }
 
 function status(ud, dir = prefs.coreDir()) {
   const f = folder(dir), last = readJson(path.join(f, '最近一条.json'), null);
   return {
     ...choice(ud), fields: FIELDS.slice(),
-    last: last && typeof last.line === 'string' ? {line: last.line, state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')} : null,
+    last: last && typeof last.line === 'string' ? {line: preview(last.line), state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')} : null,
     pending: pendingLines(f), droppedPrivacy: Number(readJson(path.join(f, '计数.json'), {}).dropped_privacy) || 0
   };
 }
@@ -79,10 +90,10 @@ function status(ud, dir = prefs.coreDir()) {
 // 只有新版弹窗和写明安装编号的设置开关能记下同意。
 function choose(ud, on, dir = prefs.coreDir()) {
   if (typeof on !== 'boolean') throw Error('请选择是否发送统计。');
-  const was = prefs.get(ud, 'telemetryConsentV2');
-  prefs.set(ud, 'telemetryConsentV2', on, dir);
+  const was = prefs.all(ud);
+  prefs.setTelemetry(ud, on, on, dir);
   try { mirror(ud, dir); }
-  catch (e) { prefs.set(ud, 'telemetryConsentV2', was, dir); throw e; }
+  catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir); throw e; }
   return status(ud, dir);
 }
 

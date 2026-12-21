@@ -102,6 +102,13 @@ function set(ud, key, value, dir = coreDir()) {
   events.emit('change', key, value);
   return value;
 }
+// 同一次写入同步旧开关，回退版本后仍尊重用户的选择。
+function setTelemetry(ud, consent, on, dir) {
+  const next = {...readAll(ud), telemetryConsentV2: consent, telemetryOn: on};
+  writeBoth(ud, dir, next, ['telemetryConsentV2', 'telemetryOn']);
+  events.emit('change', 'telemetryConsentV2', consent);
+}
+
 // 恢复默认：表里每一项都回默认（设置页的「恢复默认」调），一项一项发变了的通知；标了 keep 的（统计开关）保持原样
 function reset(ud, dir = coreDir()) {
   const raw = readAll(ud), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
@@ -128,4 +135,4 @@ function register({ipcMain, app, BrowserWindow}) {
   });
 }
 
-module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};
+module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, setTelemetry, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};

@@ -658,7 +658,7 @@ class HeadlessBridge(Bridge):
         self.worker.idle()
         if not self.folder: return
         if self.env_overrides.get(TELEMETRY_KEY) == 'on':   # --telemetry on-with-id: this session's turns counted (no window here to ask in, so never the window's switch)
-            _ib.telemetry.kick_headless(self.home, self.child_env())
+            self._telemetry = _ib.telemetry.kick_headless(self.home, self.child_env())
         self._retry_cards()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue
@@ -774,10 +774,13 @@ class ProjectSession:
         try:
             with self.bridge.held():
                 self.bridge.select(str(self.folder), raw_events=True)
-        finally:
             self._priming = False
-        self._poller = threading.Thread(target=self._poll_loop, name='headless-poll', daemon=True)
-        self._poller.start()
+            self._poller = threading.Thread(target=self._poll_loop, name='headless-poll', daemon=True)
+            self._poller.start()
+        except BaseException:
+            self._priming = False
+            self.bridge.stop_telemetry()
+            raise
 
     def call(self, fn, *args, **kwargs):
         self.last_active_t = time.time()
@@ -832,6 +835,7 @@ class ProjectSession:
             if self.bridge.runs:
                 self.bridge.stop()
             self.bridge._drop_later()
+            self.bridge.stop_telemetry()
             lock, self.bridge.lock = self.bridge.lock, None
             if lock:
                 lock.close()
@@ -850,7 +854,8 @@ class HeadlessEngine:
         self.real = resolve_real_mode(real, os.environ)
         self.user_dir = effective_user_dir(user_dir)
         self.max_sessions = max(1, int(max_sessions))
-        self.telemetry = telemetry is True   # off unless asked for: headless shows no consent popup
+        # A legacy boolean granted usage reporting without an installation ID.
+        self.telemetry = isinstance(telemetry, str) and telemetry == 'on-with-id'
         self._registry_lock = threading.RLock()
         self._registry_cv = threading.Condition(self._registry_lock)
         self._sessions, self._opening = {}, set()

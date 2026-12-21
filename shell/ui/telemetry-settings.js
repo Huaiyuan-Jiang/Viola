@@ -7,7 +7,7 @@
     ['用时', '这一轮用了多少毫秒'], ['是否成功', '做完、额度用完、被拦这类'], ['软件版本、系统类型', '比如 0.1.0、win32'], ['随机安装编号', '仅用于统计用户数'], ['不发', '对话、提示词、文件、路径、密钥、设备编号、IP']];
   var TXT = {title: '发送匿名用量统计吗？', ok: '同意发送',
     what: '同意后，小薇从下一轮开始发送模型名、AI 程序名、用量、用时、结果、软件版本和系统类型。每次安装会生成一个随机编号，只用来统计用户数。',
-    not: '不发对话、文件、路径、密钥、硬件编号或位置。统计服务器不保存 IP。',
+    not: '不发对话、文件、路径、密钥、硬件编号或位置。统计程序不记录 IP。',
     off: '随时可以在设置的「隐私」里关闭。',
     sample: '看一条发出去的样子'};
   var SHIELD = 'M10 3.2l5.6 2v4.4c0 3.6-2.4 6.1-5.6 7.6-3.2-1.5-5.6-4-5.6-7.6V5.2zM7.6 10l1.7 1.7 3.2-3.4';
@@ -127,13 +127,13 @@
     if (!st) return [{title: '匿名用量统计', rows: [{key: 'telemetry', name: '发送匿名用量统计', desc: '读不到统计的设置。'}]}];
     var seg = root.CreatorSettings.ui.seg;
     var rows = [{key: 'telemetry', name: '发送匿名用量统计', words: '隐私 统计 匿名 用量 发送 数据',
-      desc: ['同意后，小薇从下一轮开始发送模型名、AI 程序名、用量、用时、结果、软件版本和系统类型。每次安装会生成一个随机编号，只用来统计用户数。不发对话、文件、路径、密钥、硬件编号或位置。统计服务器不保存 IP。', !st.on && st.pending > 0 ? '还有 ' + st.pending + ' 条没发，不会再发。' : null],
+      desc: ['同意后，小薇从下一轮开始发送模型名、AI 程序名、用量、用时、结果、软件版本和系统类型。每次安装会生成一个随机编号，只用来统计用户数。不发对话、文件、路径、密钥、硬件编号或位置。统计程序不记录 IP。', !st.on && st.pending > 0 ? '还有 ' + st.pending + ' 条没发，不会再发。' : null],
       control: seg('发送匿名用量统计', [['on', '开'], ['off', '关']], st.on ? 'on' : 'off', async function (v) {
         try { await api().telemetry('choose', v === 'on'); toast(v === 'on' ? '已打开，之后每轮干完发一条' : '已停止发送'); }
         catch (e) { toast('没改成：' + plain(e)); }
         redraw();
       }), below: whatFold()},
-    {key: 'telemetry-last', name: '最近一条', words: '最近 原文 JSON 记录', desc: lastWords(st), control: badge(st.last), below: st.last ? code(st.last.line) : null}];
+    {key: 'telemetry-last', name: '最近一条', words: '最近 JSON 记录', desc: lastWords(st), control: badge(st.last), below: st.last ? code(st.last.line) : null}];
     if (st.pending > 0) {
       var n = st.pending;
       rows.push({key: 'telemetry-pending', name: '待发送 ' + n + ' 条', words: '待发送 清空 队列',
