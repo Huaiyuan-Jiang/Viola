@@ -10,12 +10,15 @@ What is held against the film itself, since a reviewer can miss it:
 - a retake left in near the start (proof.json, kind retake).
 """
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+HANDOVER_LABEL = '成片与导出核对'
 
 if __name__ == '__main__' and not __package__:
     # 核心用文件名启动交片脚本，按软件自带的插件目录定位本包。
@@ -539,11 +542,195 @@ def overhang_fix(box, snap, total):
             f'只多最后一段就 cut trim {name} 片段 --dur 秒 收短。改好再出一版。片尾确实要留画面，出片时加 --allow-tail 确认留空，交片就不再退回。')
 
 
-def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False):
+def _box_touched(box, since):
+    """Return True if the export box or any direct status file inside it was modified at or after `since`."""
+    try:
+        if box.stat().st_mtime >= since:
+            return True
+        for entry in box.iterdir():
+            try:
+                if entry.is_file() and entry.stat().st_mtime >= since:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return True
+    return False
+
+
+def _box_meta(box):
+    """Return (is_real_export_box, request_dict_or_None) for an 8-hex export box."""
+    req = box / 'request.json'
+    has_proc = (box / 'pid.txt').exists() or (box / 'exit.json').exists()
+    if not req.exists():
+        return has_proc, None
+    try:
+        data = json.loads(req.read_bytes().decode('utf-8-sig'))
+    except (OSError, ValueError, RecursionError):
+        return True, None
+    if isinstance(data, dict) and (has_proc or any(k in data for k in ('folder', 'doc', 'result', 'exportId', 'queuedBy'))):
+        return True, data
+    return False, None
+
+
+def _export_status_unknown(line):
+    """Match only export-status segments (never title notes like 原时间线未核/当前时间线未核)."""
+    return any(w in line for w in ('状态未知', '记录未核', '产物未核', '缺少结果，未核', '运行中。', '排队中，'))
+
+
+def _archived_done(root, box, line):
+    """Return True if a completed export (state=done, ok=True) only failed describe() because shelve_older moved it to 导出/旧版/."""
+    if '产物未核' not in line or any(w in line for w in ('状态未知', '记录未核', '缺少结果，未核', '运行中。', '排队中，')):
+        return False
+    try:
+        res = delivery_facts.box_data(box, 'result.json')
+    except (OSError, ValueError, RecursionError):
+        return False
+    if res.get('state') != 'done' or res.get('ok') is not True:
+        return False
+    rel = res.get('file')
+    if not isinstance(rel, str) or not rel:
+        return False
+    p = Path(rel)
+    if len(p.parts) != 2 or p.parts[0] != '导出':
+        return False
+    shelf = root / '导出' / '旧版'
+    if not shelf.is_dir() or shelf.is_symlink():
+        return False
+    try:
+        return any(f.is_file() and not f.is_symlink() and f.suffix.lower() == p.suffix.lower()
+                   and (f.name == p.name or re.fullmatch(re.escape(p.stem) + r'_\d+' + re.escape(p.suffix), f.name))
+                   for f in shelf.iterdir())
+    except OSError:
+        return False
+
+
+def _logged_unknown_exports(root, started, job):
+    """Scan this job's event log (and project events filtered to this job's seat) since `started` for unknown export status notices."""
+    ids, bare = [], False
+    real_root = Path(os.path.realpath(root))
+    seat = None
+    paths = []
+    if job is not None and str(job).isdigit():
+        jdir = root / '.creator' / 'jobs' / str(job)
+        paths.append((jdir / 'events.jsonl', False))
+        try:
+            jinfo = json.loads((jdir / 'job.json').read_bytes().decode('utf-8-sig'))
+            if isinstance(jinfo, dict) and isinstance(jinfo.get('seat'), str):
+                seat = jinfo['seat']
+        except (OSError, ValueError):
+            pass
+    paths.append((root / '.creator' / 'events.jsonl', True))
+    for path, project_level in paths:
+        try:
+            if not path.is_file() or path.is_symlink() or not Path(os.path.realpath(path)).is_relative_to(real_root):
+                continue
+            size = path.stat().st_size
+            with path.open('rb') as f:
+                if size > 4 * 1024 * 1024:
+                    f.seek(size - 4 * 1024 * 1024)
+                    f.readline(65536)
+                while True:
+                    raw = f.readline(65536)
+                    if not raw:
+                        break
+                    if len(raw) >= 65536 and not raw.endswith(b'\n'):
+                        while (chunk := f.readline(65536)) and not chunk.endswith(b'\n'):
+                            pass
+                        continue
+                    if b'\xe6\xb2\xa1\xe5\x87\xba\xe6\x88\x90\xe6\x88\x96\xe6\xb2\xa1\xe6\xa0\xb8\xe5\xae\x9e' not in raw and b'\xe7\x8a\xb6\xe6\x80\x81\xe6\x9c\xaa\xe7\x9f\xa5' not in raw:
+                        continue
+                    try:
+                        e = json.loads(raw.decode('utf-8', 'replace'))
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(e, dict) or not isinstance(e.get('t'), (int, float)) or e['t'] < started - 1:
+                        continue
+                    if project_level and (e.get('sender') != 'desk' or (seat and e.get('to') != seat)):
+                        continue
+                    text = str(e.get('text') or '')
+                    if '状态未知' not in text and '没出成或没核实' not in text:
+                        continue
+                    found = re.findall(r'编号\s*([0-9a-f]{8})', text)
+                    if found:
+                        ids.extend(found)
+                    elif '状态未知' in text:
+                        bare = True
+        except (OSError, ValueError):
+            continue
+    return list(dict.fromkeys(ids)), bare
+
+
+def unknown_exports(work, scratch, started, job=None):
+    """Find export boxes belonging to this job whose export status is unknown, unverified, or still in progress."""
+    from . import export_status as status
+    from .main import alive, started as proc_started
+    root = Path(work).resolve()
+    out, verified, reported = [], set(), set()
+    verified_targets, pending = {}, []
+    try:
+        base = status.folder(root, scratch)
+    except status.ERRORS:
+        return [dict(said='导出记录目录读不出来，导出状态不清楚', fixable=False, kind='export_unknown', step='导出状态')]
+    if status.optional(base, True):
+        for box in sorted(base.iterdir()):
+            if not status.JOB.fullmatch(box.name) or not _box_touched(box, started - 1):
+                continue
+            real_box, req = _box_meta(box)
+            if not real_box:
+                continue
+            if job is not None and isinstance(req, dict) and req.get('piece') is not None and str(req['piece']) != str(job):
+                continue
+            target = (req.get('file'), req.get('name')) if isinstance(req, dict) and req.get('file') and req.get('name') else None
+            try:
+                mtime = box.stat().st_mtime
+            except OSError:
+                mtime = started
+            try:
+                line, ok = status.describe(root, box, alive, proc_started)
+            except status.ERRORS:
+                pending.append((box.name, target, mtime, '导出 {id} 状态不清楚（记录不完整）'))
+                continue
+            if ok or _archived_done(root, box, line):
+                verified.add(box.name)
+                if target:
+                    verified_targets[target] = max(verified_targets.get(target, 0), mtime)
+            elif _export_status_unknown(line):
+                why = '还没出完' if ('运行中。' in line or '排队中，' in line) else '状态不清楚'
+                pending.append((box.name, target, mtime, f'导出 {{id}} {why}'))
+    for bid, target, mtime, tpl in pending:
+        if target and verified_targets.get(target, 0) > mtime:
+            continue
+        reported.add(bid)
+        out.append(dict(said=tpl.format(id=bid), fixable=False, kind='export_unknown', step='导出状态', export_id=bid))
+    logged_ids, bare = _logged_unknown_exports(root, started, job)
+    for eid in logged_ids:
+        if eid in verified or eid in reported:
+            continue
+        box = base / eid
+        if status.optional(box, True):
+            _, req = _box_meta(box)
+            if job is not None and isinstance(req, dict) and req.get('piece') is not None and str(req['piece']) != str(job):
+                continue
+            try:
+                line, ok = status.describe(root, box, alive, proc_started)
+                if ok or not _export_status_unknown(line):
+                    continue
+            except status.ERRORS:
+                pass
+        reported.add(eid)
+        out.append(dict(said=f'导出 {eid} 状态不清楚', fixable=False, kind='export_unknown', step='导出状态', export_id=eid))
+    if bare and not reported and not verified:
+        out.append(dict(said='存在导出状态不清楚的记录', fixable=False, kind='export_unknown', step='导出状态'))
+    return out
+
+
+def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False, job=None):
     """What is wrong with the films this job hands over that the answer does not tell the user: [sentence]."""
     from . import review_log
     notices, dismissed = [], set()
     out = review_log.warnings(work, scratch, started, notices=notices, dismissed=dismissed)
+    extra = unknown_exports(work, scratch, started, job)
 
     # Only the review ledger and the review copy in proof.json follow this switch.
     # Keep each original item for the owner's record, even when the gate groups other findings.
@@ -559,6 +746,12 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                     delivery_facts.unavailable(reason, message)
                 else:
                     results.append(dict(said=message, fixable=False))
+        for item in extra:
+            if delivery_facts.TRACE is not None and hasattr(delivery_facts, 'unavailable'):
+                delivery_facts.unavailable(item.get('kind', 'unchecked'), item['said'],
+                                           kind=item.get('kind'), step=item.get('step'), export_id=item.get('export_id'))
+            else:
+                results.append(item)
         return results
 
     films = handed(work, started, reply)
@@ -584,6 +777,9 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         if total:
             delivery_facts.used(film)
         box, proof = proof_of(work, scratch, film, wait_s)
+        if isinstance(proof, dict) and proof.get('state') not in (None, 'done'):
+            why_p = '出错没查完' if proof.get('state') in ('failed', 'error') else '还没跑完'
+            extra.append(dict(said=f'{film.name} 成片自查{why_p}', fixable=False, kind='incomplete', step='成片自查'))
         exports[film] = box, total
         if total and not wish['整片无声'] and wish['人声'] != '去掉':
             required = bool(re.search('口播|配音|旁白|人声解说', task or ''))
@@ -664,16 +860,16 @@ if __name__ == '__main__':   # core/desk/job.py runs it this way (core never imp
     try:
         given = json.loads(sys.stdin.buffer.read().decode('utf-8'))
         delivery_facts.TRACE = dict(handover=True, strict=given.get('strict') is True, root=Path(given['work']).resolve(), begun=time.time(), trigger=[], versions={})
-        said = unsaid(given['work'], given['scratch'], float(given['started']), given.get('reply') or '', given.get('task') or '', mates=given.get('mates') or [], gate=given.get('gate'), strict=given.get('strict') is True)
+        said = unsaid(given['work'], given['scratch'], float(given['started']), given.get('reply') or '', given.get('task') or '', mates=given.get('mates') or [], gate=given.get('gate'), strict=given.get('strict') is True, job=given.get('job'))
     except Exception as exc:
         if delivery_facts.TRACE is None:
             raise
         delivery_facts.TRACE['error'] = type(exc).__name__
-        delivery_facts.unavailable('cut_unavailable', '成片没核，原因是核对程序无法完成读取。')
+        delivery_facts.unavailable('cut_unavailable', '成片与导出核对没查完（程序出错）。', kind='incomplete', step='成片与导出核对')
         said = []
     trace = delivery_facts.receipt(said)
     # 只读标准输出。能补的意见仍用原句，不能补的只告知用户，不重复发送逐条明细。
-    notices = [dict(said=row['message'], fixable=False) for row in trace['unchecked'] if not row['actionable']]
+    notices = [dict(said=row['message'], fixable=False, **{k: row[k] for k in ('kind', 'step', 'export_id') if k in row}) for row in trace['unchecked'] if not row['actionable']]
     if not trace['strict']:
         trace['advisories'] = [str(s) for s in said if isinstance(s, AddedCheck) and not getattr(s, 'run', '') and not isinstance(s, SureCheck)]
         said = [dict(said=str(s), fixable=True, sure=True) if isinstance(s, SureCheck) else dict(said=str(s), fixable=False)

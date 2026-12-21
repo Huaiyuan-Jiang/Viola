@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+HANDOVER_LABEL = '审片记录核对'
+
 FILMS = {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.ts', '.mxf'}
 AUDIO = {'.wav', '.m4a', '.mp3', '.flac', '.ogg', '.aac'}
 
@@ -378,10 +380,12 @@ def record(ctx):
 def handover(request):
     files, reports = {}, []
     token = READS.set(files)
+    broken = False
     try:
         try:
             answer = audit(request, reports)
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, AttributeError):
+            broken = True
             answer = ['未核。无法完整读取本版审片记录，请检查项目记录和文件。']
     finally:
         READS.reset(token)
@@ -391,7 +395,10 @@ def handover(request):
     detail = dict(handover=True, files=list(files), versions=files, trigger='本轮审片请托和实交影片',
                   state=state, missing=missing)
     if request.get('strict') is not True:
-        answer = [dict(said=line, fixable=False) for line in answer]
+        if broken:
+            answer = [dict(said=line, fixable=False, kind='incomplete', step=HANDOVER_LABEL) for line in answer]
+        else:
+            answer = [dict(said=line, fixable=False) for line in answer]
     return answer, detail
 
 

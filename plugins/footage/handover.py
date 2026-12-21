@@ -13,6 +13,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+HANDOVER_LABEL = '片段核对'
+
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
@@ -371,12 +373,15 @@ def handover(given):
     finally:
         script.READS.reset(token)
     missing = [x for x in answer + manuscripts if '未核' in x or '没核' in x]
+    answer = [dict(said=x, fixable=False, kind='incomplete', step='片段核对') if isinstance(x, str) and '没核完' in x else x for x in answer]
     # 片段实测原本就退回。文稿核对受开关控制，只有照抄一次就能消掉的未核宽档也算能改
     # 和别的能补的未核在那一次退回里并成一组。--draft 只出带问号的草表，要看片填秒数，照抄消不掉，不算。
     for x in manuscripts:
         head, _, run = x.partition('\n' + KIT)
         if run and auto_ready(root, run):
             answer.append(dict(said=f'{head}\n照抄这条命令补上：{KIT}{run}', fixable=True, run=KIT + run))
+        elif '无法读取本轮文稿或凭据' in head:
+            answer.append(dict(said=head, fixable=False, kind='incomplete', step='片段核对'))
         else:
             answer.append(x if given.get('strict') is True else dict(said=head, fixable=False))
     state = '未核' if missing else '没过' if answer else '通过' if reasons else '不适用'
