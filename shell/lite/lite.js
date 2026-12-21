@@ -139,6 +139,8 @@
     }).join('') + (chosen ? '' : '<div class="foot small">' + esc(t('prop.foot')) + '</div>') + '</div></div>');
   }
   function questionHTML(q) {
+    var gen = window.LiteHome && LiteHome.questionCard(q, !!answering[q.id]);   // 成员问要接哪家生成平台：换成接入卡（home-modes.js）
+    if (gen) return vi(q.sender, 'you', gen);
     var m = QUOTE.exec(q.text), busy = !!answering[q.id];
     var acts = m ? '<div class="acts"><button class="btn lime sm" data-act="qyes" data-q="' + q.id + '"' + (busy ? ' disabled' : '') + '>' + esc(t('lite.yes')) + '</button><button class="btn soft sm" data-act="qno" data-q="' + q.id + '"' + (busy ? ' disabled' : '') + '>' + esc(t('lite.no')) + '</button></div>'
       : '<div class="qbox"><input data-qin="' + q.id + '" value="' + esc(typed[q.id] || '') + '"' + (busy ? ' disabled' : '') + ' placeholder="' + esc(t('lite.answerHint')) + '" aria-label="' + esc(t('lite.answer')) + '"><button class="btn soft sm go" data-act="qsend" data-q="' + q.id + '"' + (busy ? ' disabled' : '') + '>' + esc(t('lite.answer')) + '</button></div>';
@@ -370,10 +372,12 @@
       var hk = homeKey();
       if (body.dataset.mode !== 'home') { body.innerHTML = homeHTML(); body._sig = hk; } else if (body._sig !== hk) { $('homeHero').innerHTML = heroHTML(); body._sig = hk; }
       body.dataset.mode = 'home';
+      if (window.LiteHome) LiteHome.mount();
     }
     else if (m === 'empty') { if (body.dataset.mode !== 'empty') body.innerHTML = emptyHTML(); body.dataset.mode = 'empty'; }
     else paintChat();
     if (widgets) { widgets.mount(home ? $('homeWidgets') : null); if (home) widgets.push(); }
+    if (window.LiteHome) LiteHome.home(home);
     paintRail(); paintTeam(); paintPeek(working); paintSend(working); paintNudge(working); paintQuote(); paintSheet(); paintUpd(); paintQuota(); tlCheck();
     $('classicHint').hidden = m === 'connect' || hintSeen() || tl.state === 'open';
   }
@@ -435,13 +439,15 @@
   }) : null;
   function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note]); }
   function homeHTML() {
-    return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero" id="homeHero">' + heroHTML() + '</div></div>';
+    return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero' + (window.LiteHome ? ' hm-on' : '') + '" id="homeHero">' + heroHTML() + '</div></div>';
   }
   function heroHTML() {
     var rec = recents.slice(0, 3).map(function (r) {
       return '<button class="rchip" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name) + '">' + tileOf(r) + '<span class="nm">' + esc(r.name) + '</span></button>';
     }).join('');
-    return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
+    // 有首页四个模式（home-modes.js）时：大字上面是模式，下面是这个模式的预设卡，两块都是空槽位，由 LiteHome.mount() 画
+    return (window.LiteHome ? '<div class="hm-top" id="hmTop"></div>' : '') + '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
+      (window.LiteHome ? '<div class="hm-below" id="hmBelow"></div>' : '') +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
       (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
       (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
@@ -1025,12 +1031,13 @@
   function submit(paths, copyYes, preset) {
     var text = $('say').value.trim(); paths = paths || [];
     if (sending || (!text && !paths.length && !preset)) return;
+    if (!folder && !paths.length && !preset && window.LiteHome && LiteHome.takeFiles()) { pickFiles(); return; }   // 首页点的卡要素材：补完话按回车先选素材，选好连同这句话一起发（取消了再按回车就只发话）
     // 引用了一句：那一句写在话的前面（Markdown 的引用块），和话一起交给 Viola，她看得到引的是哪一句；对话里也画成引用
     var q = text && quoting, words = q ? '> ' + t('quote.head', {name: q.name}) + '\n> ' + q.text + '\n\n' + text : text;
     // 有问题在等你回答时这句话就是回答；oq 是那个问题，q 是上面引用的那一句，两样分开
     var oq = text && !preset ? openQ() : null, ans = answering, drop = function () { if (oq) delete ans[oq.id]; };   // 没交成回答：放回去，卡照旧能点
     hintDone(); sending = true; pending = preset ? t('preset.say', {name: preset.name}) + (words ? ' ' + words : '') : words || null; pendingFiles = paths.length; if (oq) ans[oq.id] = true; show(''); paint();
-    L.say({text: words, paths: paths, folder: folder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined}).then(function (r) {
+    L.say({text: words, paths: paths, folder: folder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: !folder && window.LiteHome ? LiteHome.mode() : undefined}).then(function (r) {
       if (!(r && r.answered)) drop();
       if (r && r.needConfirm) { copyAsk = {paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
       if (r && r.folder && folder && folder !== r.folder) { if (r.created) readRecents(); return; }   // 建项目、复制的工夫用户点去了别的项目：不把人拽回来，也不清那边框里的字（话已经交给原来那个项目）
@@ -1171,6 +1178,17 @@
     hint: function () { return t(presetNeedsFiles() ? 'preset.hintPick' : folder ? 'preset.hintChat' : 'preset.hintText'); },
     choose: function (p) { if (sending) return; if (p.whole && !folder) { show(t('preset.wholeHome', {name: p.name})); openFolder(); } else if (presetNeedsFiles()) pickFiles(p); else submit([], false, p); }});
   else $('presetBtn').hidden = true;
+  // 首页四个模式和预设卡（home-modes.js）：带预设编号的卡和说话框旁「预设」走同一条路；话填进说话框、选素材都用这里现成的
+  if (window.LiteHome) LiteHome.attach({t: t, esc: esc, api: C, home: isHome, folder: function () { return folder; }, reply: reply, qOf: qOf, repaint: paint,
+    // 说话框里有用户自己打的字（不是上一张卡填的）：卡上的话接在后面，不覆盖
+    fill: function (s, last) { var ta = $('say'), v = ta.value.replace(/\s+$/, ''); s = v && v !== last ? v + '\n' + s : s; ta.value = s; ta.dispatchEvent(new Event('input')); ta.focus(); try { ta.setSelectionRange(s.length, s.length); } catch (e) {} },
+    pickFiles: function () { pickFiles(); },
+    preset: function (id) {
+      Promise.resolve().then(function () { return C.jobPresets(); }).then(function (list) {
+        var p = (Array.isArray(list) ? list : []).filter(function (x) { return x && x.id === id; })[0];
+        if (!p) show(t('preset.gone')); else if (!sending) { if (presetNeedsFiles()) pickFiles(p); else submit([], false, p); }
+      }, function (e) { show(why(e)); });
+    }});
   $('newBtn').onclick = goHome;
   $('nav-home').onclick = goHome;
   // 左上角小房子：回新界面自己的首页，留在新界面里（不是点了退回旧界面的主页）

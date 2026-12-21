@@ -11,6 +11,17 @@
     "calls_models": true
   },
   {
+    "id": "jimeng",
+    "title": "即梦官方 MCP",
+    "type": "http",
+    "url": "https://jimeng.jianying.com/mcp",
+    "auth": "oauth",
+    "timeout_s": 1200,
+    "summary": "在即梦画布生成图片和视频，按次扣你即梦账号的积分",
+    "writes_outside": false,
+    "calls_models": true
+  },
+  {
     "id": "figma",
     "title": "Figma 官方 MCP",
     "type": "http",
