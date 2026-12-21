@@ -10,9 +10,12 @@ import time
 
 from .base import Base, Stop, command, pre_tool_hook, user_dir, windows_hook
 
-PAID = ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
-        'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
-        'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'CODE_ASSIST_ENDPOINT', 'CLOUD_SHELL')
+HOME_ENV_ALLOW = frozenset((
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
+    'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_GEMINI_BASE_URL',
+    'GOOGLE_VERTEX_BASE_URL', 'GOOGLE_APPLICATION_CREDENTIALS', 'GEMINI_CLI_USE_COMPUTE_ADC', 'CLOUD_SHELL',
+))
+ENV_LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$')
 IMAGE = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif')
 SESSION = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z', re.I)
 QUOTA = re.compile(r'\b(?:429|resource.exhausted|quota|rate.limit|terminalquotaerror)\b', re.I)
@@ -25,9 +28,78 @@ GONE = f'Gemini CLI 在这台电脑上用不了：Google 不再让个人账号�
 SAY = f'这位成员用的 Gemini CLI 现在用不了：Google 不再让个人账号用它。点它工牌上的齿轮，{SWITCH}，再说一遍。'
 
 
+def _env_keys(path):
+    """Variable names in a user home .env file (never stores or returns values), plus whether any auth key is defined."""
+    names, bad = set(), []
+    for raw in path.read_text(encoding='utf-8-sig').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        m = ENV_LINE.match(line)
+        if not m:
+            bad.append('语法无法识别')
+            continue
+        key, val = m.group(1), m.group(2).strip().strip('"\'')
+        if key not in HOME_ENV_ALLOW:
+            bad.append(key)
+        elif val:
+            names.add((key, val == 'true'))
+    return names, bad
+
+
+def auth_type_from_env(extra=None):
+    """Matches Gemini CLI 0.64's getAuthTypeFromEnv() + validateAuthMethod() precedence without reading secrets."""
+    has = lambda k: bool((os.environ.get(k) or '').strip()) or bool(extra and any(n == k for n, _ in extra))   # noqa: E731
+    is_true = lambda k: os.environ.get(k) == 'true' or bool(extra and (k, True) in extra)   # noqa: E731
+    if is_true('GOOGLE_GENAI_USE_GCA'):
+        return 'oauth-personal'
+    if is_true('GOOGLE_GENAI_USE_VERTEXAI'):
+        if (has('GOOGLE_CLOUD_PROJECT') and has('GOOGLE_CLOUD_LOCATION')) or has('GOOGLE_API_KEY'):
+            return 'vertex-ai'
+        return None
+    if has('GOOGLE_GEMINI_BASE_URL'):
+        return 'gateway'
+    if has('GEMINI_API_KEY'):
+        return 'gemini-api-key'
+    if is_true('CLOUD_SHELL') or is_true('GEMINI_CLI_USE_COMPUTE_ADC'):
+        return 'compute-default-credentials'
+    return None
+
+
+def configured_auth_type(home):
+    """Reads only security.auth.selectedType from ~/.gemini/settings.json (never keys or credentials)."""
+    try:
+        data = json.loads((Path(home) / '.gemini' / 'settings.json').read_text(encoding='utf-8-sig'))
+        selected = ((data.get('security') or {}).get('auth') or {}).get('selectedType') if isinstance(data, dict) else None
+        return selected.strip() if isinstance(selected, str) and selected.strip() else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def resolve_auth(home):
+    """Effective Gemini CLI auth type and whether it looks configured: (kind, ready).
+    Matches Gemini CLI precedence: configured selectedType || getAuthTypeFromEnv()."""
+    home = Path(home)
+    home_vars = set()
+    for candidate in (home / '.gemini' / '.env', home / '.env'):
+        if candidate.is_file():
+            try:
+                keys, _ = _env_keys(candidate)
+                home_vars |= keys
+            except OSError:
+                pass
+    kind = configured_auth_type(home) or auth_type_from_env(home_vars)
+    has_oauth = (home / '.gemini' / 'oauth_creds.json').is_file()
+    if kind is None:
+        return ('oauth-personal', True) if has_oauth else (None, False)
+    if kind == 'oauth-personal':
+        return 'oauth-personal', has_oauth or os.environ.get('GOOGLE_GENAI_USE_GCA') == 'true' or ('GOOGLE_GENAI_USE_GCA', True) in home_vars
+    return kind, True
+
+
 class Gemini(Base):
     name, title = 'gemini', 'Gemini 命令行版'
-    fix = '安装 Gemini CLI，再用 Google 账号登录。'
+    fix = '安装 Gemini CLI，用 Google 账号登录或配置你自己的 API Key。'
     own = ('~/.gemini',)
     hears = mcp = streams = stdin_prompt = True
     fading = True   # Google is moving its users to Antigravity: advised last
@@ -35,7 +107,7 @@ class Gemini(Base):
     delegates = ('delegate_to_agent',)
 
     def __init__(self):
-        self.settings = self.mcp_servers = self.strict_names = None
+        self.settings = self.mcp_servers = self.strict_names = self.billing = None
         self.pending = []
         self.model, self.result, self.error = None, None, ''
 
@@ -47,15 +119,23 @@ class Gemini(Base):
 
     def usable(self):
         if os.environ.get('CREATOR_FAKE_ONLY') == '1':
+            self.billing = None
             return False, '当前只运行离线测试。'
         if not (exe := self.exe()) or os.path.isabs(exe) and not os.path.exists(exe):   # a path given for it that leads nowhere is no program
+            self.billing = None
             return False, '这台电脑上没装 Gemini CLI。'
-        if not (self.home() / '.gemini' / 'oauth_creds.json').is_file():
-            return False, 'Gemini CLI 还没有用 Google 账号登录。'
-        if self.refused():
-            self.fix = f'{SWITCH}。'
-            return False, GONE
-        return None, '已找到 Google 登录记录，登录状态在开工时确认。'
+        kind, ready = resolve_auth(self.home())
+        if not ready:
+            self.billing = None
+            return False, 'Gemini CLI 还没有登录或配置 API Key。'
+        if kind == 'oauth-personal':
+            self.billing = 'subscription'
+            if self.refused():
+                self.fix = f'{SWITCH}。'
+                return False, GONE
+            return None, '已找到 Google 登录记录，登录状态在开工时确认。'
+        self.billing = 'metered'
+        return None, '已检测到你配置的 Gemini API Key 或云平台账号，状态在开工时确认。'
 
     def who(self):   # which account is logged in, as a hash: the same account tried again a day later, another one at once
         try:
@@ -103,8 +183,17 @@ class Gemini(Base):
     def ready_for(self, work):
         folder, home = Path(work).resolve(), self.home()
         if (folder != home and (folder / '.gemini').exists()) or any(
-                (p / '.env').exists() or (p / '.gemini' / '.env').exists() for p in {folder, *folder.parents, home}):
+                (p / '.env').exists() or (p / '.gemini' / '.env').exists() for p in ({folder, *folder.parents} - {home})):
             raise Stop('发现 Gemini CLI 会自动读取的本地配置，请移到项目外再试。')
+        for label, env_file in (('~/.env', home / '.env'), ('~/.gemini/.env', home / '.gemini' / '.env')):
+            if not env_file.exists():
+                continue
+            try:
+                _, bad = _env_keys(env_file)
+            except OSError as error:
+                raise Stop(f'无法读取 {label}（{str(error)[:80]}），请检查后再试。') from error
+            if bad:
+                raise Stop(f'发现 {label} 里包含登录以外的配置项（{", ".join(bad[:3])}），请先移走或注释后再试。')
 
     def canon_of(self, name, args):
         if name == 'read_file' and str(args.get('file_path', '')).lower().endswith(IMAGE):
@@ -112,7 +201,7 @@ class Gemini(Base):
         return self.canon.get(name)
 
     def env(self):
-        env = dict.fromkeys((*PAID, 'GEMINI_SANDBOX', 'GEMINI_MODEL', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'NODE_OPTIONS'))
+        env = dict.fromkeys(('GEMINI_SANDBOX', 'GEMINI_MODEL', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'NODE_OPTIONS'))
         env['GEMINI_CLI_SYSTEM_SETTINGS_PATH'] = str(self.settings) if self.settings else None
         return env
 
@@ -126,7 +215,6 @@ class Gemini(Base):
             admin={'extensions': {'enabled': False}, 'mcp': {'enabled': bool(servers) or not strict}},
             mcp={'serverCommand': ''}, privacy={'usageStatisticsEnabled': False},
             experimental={'enableAgents': False},
-            security={'auth': {'selectedType': 'oauth-personal', 'enforcedType': 'oauth-personal'}},
             advanced={'ignoreLocalEnv': True}, telemetry={'enabled': False}, hooksConfig={'enabled': True},
             hooks={'BeforeTool': [{'matcher': '.*', 'hooks': [{'type': 'command', 'command': windows_hook(pre_tool_hook()) if os.name == 'nt' else pre_tool_hook()}]}]},   # the fence before a call runs (core/gate/before.py; exit 2 is its deny); through PowerShell on Windows. Not tried on a real Gemini CLI: judges_first stays false
             ide={'enabled': False}, tools={'exclude': list(self.delegates)},

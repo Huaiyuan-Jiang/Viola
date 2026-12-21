@@ -30,14 +30,14 @@
       unseen: t => '点一下，只看这台电脑上的 ' + t + ' 装没装、登录没有',
       missing: t => '这台电脑上没找到 ' + t + '。装好、登录以后再点一下',
       'signed-out': t => t + ' 还没登录。登录好以后再点一下',
-      'api-key': t => t + ' 现在用 API Key 登录，软件只能用 ChatGPT 账号登录的。换成账号登录以后再点一下',
+      'api-key': t => t + ' 当前用 API Key 登录，点一下刷新状态',
       unknown: t => '看不出 ' + t + ' 登录没有，再点一下试试'},
     // 认出了但接不了的桌面软件（选家那一屏下面一块）：没有挂在哪张卡上说过的，都在这里照实说，各自该改用哪一家
     deskTitle: '电脑上还认出了这些，但接不进小薇',
     deskLead: '它们各自独立运行，没有留给外部软件接入的口子。小薇不会打开它们，也不读里面的内容。',
     deskOther: '目前只支持在它自己的窗口里用，小薇暂时接不上。',
     desk: {
-      'claude-desktop': '桌面聊天窗口没法直接连，装好 Claude Code 登录同一个 Claude 账号，再选上面的 Claude 卡片就行。',
+      'claude-desktop': '桌面聊天窗口没法直接连，装好 Claude Code，用 Claude 账号或 API Key 登录后，再选上面的 Claude 卡片就行。',
       'kimi-desktop': '桌面版只供日常对话使用，小薇接的是 Kimi Code。直接选上面的 Kimi 卡片，用同一个 Kimi 账号登录就行。',
       'minimax-desktop': '桌面窗口没法由外部调用，直接选上面的 MiniMax 卡片，小薇会改用它的命令行版来接。',
       'antigravity-ide': '编辑器本身只供写代码使用，小薇走的是它的命令行版。选上面的「Gemini（Antigravity）」卡片就能接上。',
@@ -46,11 +46,11 @@
       'kiro-ide': '编辑器界面没留给外部软件的入口，装好 Kiro 命令行版后，小薇就能认出并接入。',
       'qoder-ide': '小薇没法直接操作编辑器窗口，改装 Qoder 命令行版后就能接入。',
       'tongyi': '桌面客户端只供自己聊天使用，装好 Qwen Code 并用同一个账号登录后，小薇就能接上。',
-      chatgpt: '它的聊天窗口接不进来，小薇连的是配套的 Codex。选上面的 ChatGPT 卡片，用 ChatGPT 账号登录就行。',
+      chatgpt: '它的聊天窗口接不进来，小薇连的是配套的 Codex。选上面的 ChatGPT 卡片，用 ChatGPT 账号或 API Key 登录就行。',
       workbuddy: '桌面办公应用没法直接共享登录，选上面的 WorkBuddy 卡片，填入 CodeBuddy 的 API Key 就能接上。',
       zcode: '它存的 API Key 是加密的，小薇不会去读。选上面的智谱 GLM 卡片，填同一把 API Key 就行，共用同一份额度。'},
     // 卡上多说的一句：Gemini CLI 能选，但 Google 不再让个人账号用它（core/bases/gemini.py），开工时才知道
-    cardNote: {gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，开工时才知道你的账号能不能用。能用 Antigravity 的话，优先选「Gemini（Antigravity）」那张卡片。'},
+    cardNote: {gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，可以用自己的 API Key，或优先选「Gemini（Antigravity）」那张卡片。'},
     pickTitle: '想用哪几家的 AI？',
     // 选哪几家的引导语：写清点卡片就能选上、选一家就能开工、有哪家的账号就选哪家，钱直接付给那一家
     pickLead: '点卡片选上。选一家就能开始，以后在设置「通用」的「新手入门」里还能加。手上有哪家的账号或 API Key，就选哪家。钱直接付给那一家，不经过这个软件。',
@@ -211,7 +211,7 @@
       seen: {
         workbuddy: '电脑上认出了 WorkBuddy，但它没有给别的软件接入的入口，借不了它的登录和额度。这一家实际连的是腾讯的 CodeBuddy Code，填 CodeBuddy 的 API Key 就能用。',
         zhipu: '电脑上认出了 Zcode，但它没有给别的软件接入的入口，存的 API Key 也是加密的，软件不会去读。Zcode 用的是你的智谱 API Key 或 GLM Coding Plan，填同一把 Key 就行，共用同一份额度。',
-        codex: '电脑上认出了 ChatGPT 桌面版。它的聊天窗口接不了，软件用的是它带的 Codex，用 ChatGPT 账号登录就能用。'},
+        codex: '电脑上认出了 ChatGPT 桌面版。它的聊天窗口接不了，软件用的是它带的 Codex，用 ChatGPT 账号或 API Key 登录就能用。'},
     },
   };
   // 后端没给原因、或者给的像程序报错时，照 code 说

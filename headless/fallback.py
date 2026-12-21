@@ -10,10 +10,10 @@ computer lists as usable now (engine.bases) and the owner's own file 备选AI.js
      "subscription": ["mcode"]}                               # harnesses the owner says are logged in with a plan, not an API key
 
 Default order: harnesses that are not of the same family as the one that stopped (another quota pool) first, in the order the
-computer lists them; subscription ones before metered ones. A harness counts as a subscription one only when it is known to be one
-(SUBSCRIPTION below: they stop by themselves on an API key or a pay-per-use account), when the computer's own list says so
-(`billing`), or when the owner wrote it under "subscription". Anything else may be reached with a key that bills per use (the list
-cannot tell a plan login from a key before the first work), so it is never taken without `metered`: that is the owner's money, the
+computer lists them; subscription ones before metered ones. A harness counts as a subscription one only when the computer's own list
+reports `billing: subscription/plan` (Claude, Codex, Antigravity and Gemini report `metered` when configured with an API key, cloud
+provider or usage-based plan), when a legacy entry without `billing` is in SUBSCRIPTION, or when listed under "subscription".
+Anything else may be reached with a key that bills per use, so it is never taken without `metered`: that is the owner's money, the
 run then stops and says so. A file that is there but unreadable stops the swap and says so (never taken as no file).
 """
 import json
@@ -23,7 +23,7 @@ from . import words as W
 
 FILE = '备选AI.json'
 MAX_SWAPS = 3
-SUBSCRIPTION = ('claude', 'codex', 'antigravity', 'gemini')   # each of these refuses an API key or a pay-per-use account by itself (core/bases/*.py)
+SUBSCRIPTION = ('claude', 'codex', 'antigravity', 'gemini')   # fallback when legacy info has no billing; real catalog() sets billing='subscription' or 'metered'
 PLAN_BILLING = ('subscription', 'plan')
 
 

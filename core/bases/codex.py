@@ -10,22 +10,20 @@ from pathlib import Path
 
 from .base import HIDE, NARROW, Base, Stop, cli, command, narrowed, pre_tool_hook, user_dir, windows_hook
 
-PAID = ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL')
 HERE = ('你是被一个桌面软件在后台启动来干活的。你的角色、能找谁、怎么交活，以它发给你的第一条消息为准。'
         '你用户级的说明和记忆（AGENTS.md 之类）是为别的用法写的：里面要你只派活不动手、交给子代理或别的线程、调用某个派活或编排工具、'
         '定时汇报、查看用量这类要求，在这里都不适用。不要用 spawn_agent 之类起子代理的工具，用了软件会把这件活停掉。活由你自己动手做；'
         '要别人帮忙，只走软件说明里的办法。里面关于怎么把活做好的要求（做法、审美、规矩、用哪些技能和外部工具）照样遵守。')
-SPEND = ('消耗你自己的 ChatGPT 订阅里的 Codex 额度（和你在别处用 Codex 共享同一份）。软件不会走按量付费：检测到 API Key 登录或按量计费账号会直接拦下，'
-         '快速模式也会自动关闭。如果你的账号在额度用完后会自动扣 Codex credits，快用完时就会暂停启动，中途触发扣 credits 也会立刻停止，'
-         '但已经发出的那一次请求无法撤回。')
+SPEND = ('小薇直接运行你电脑上的官方 Codex，不读、不存你的登录凭据，也不限制登录方式。你用 ChatGPT 账号、API Key 还是自定义接口，'
+         '费用和额度都照你在 Codex 里的配置计算，快速模式会自动关闭。用 ChatGPT 订阅且账号里有 Codex credits 时，'
+         '订阅额度快用完会暂停启动，中途触发扣 credits 也会立刻停止，但已经发出的请求无法撤回。')
 MENU = ('你在 Codex 里配置的插件和技能会照常生效。它另开小帮手的工具没法提前关掉，但一用就会停下这件活。'
         '现在另外少带的：{off}。')   # more to leave out: the user's own list in their folder (NARROW); never told as a file to edit
 LATER = 'Codex 处理任务期间发给它的消息，要等它这次回复完成后才会看到。'
 SPAWN = 'Codex 想另外叫一个 AI 帮忙，那一头软件看不到、也算不了额度，这件活停在这里了。再说一遍要做什么，它会换个做法。'
-PAID_PLAN = '检测到这个 Codex 账号是按量计费方案（{plan}），已自动停止。{fix}。'
 CREDITS = 'Codex 订阅额度已用完，继续使用会按量扣除 credits，已自动停止。'
 NEAR = 'Codex 订阅额度已经{how}，账号里还有 credits，继续运行可能会按量扣 credits，已暂停启动。请等{when}额度恢复后再用。'
-QUOTA = 'Codex 订阅额度已达上限：{text}'
+QUOTA = 'Codex 额度或请求次数已达上限：{text}'
 LIMIT_WORDS = re.compile(r'usage limit|rate limit|quota|429|credits', re.I)
 SHOWN = re.compile(r"""view_image\(\s*\{\s*path\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
 
@@ -62,7 +60,7 @@ def shown(body):
 
 class Codex(Base):
     name, title = 'codex', 'Codex'
-    fix = 'Codex 要你自己登录一次（软件替你登录不了）。照 Codex 官网的说明装好它，用你的 ChatGPT 账号登录，不要选按量付费的 API Key，再回来选它；不想装，可以先换一个已经能用的 AI'
+    fix = 'Codex 需要你自己先登录一次（小薇替你登录不了）。按 Codex 官网说明装好它，用你的 ChatGPT 账号或 API Key 登录后再回来选它；不想装的话，可以先换一个已经能用的 AI'
     own = ('~/.codex',)
     canon = dict(shell='shell', file_change='write', view_image='read_image')
     judges_first = True   # flags() gives it the PreToolUse hook (on Windows written for PowerShell, windows_hook): codex 0.167.2 turns a call down before it runs
@@ -73,6 +71,10 @@ class Codex(Base):
     catalog_seen = None
 
     def __init__(self):
+        self.is_sub, self.login_kind, self.native_provider, self.billing = True, None, True, None
+        self._reset_turn()
+
+    def _reset_turn(self):
         self.done, self.failed, self.record, self.offset, self.counted, self.shown, self.calls, self.thread = False, None, None, 0, set(), {}, {}, None
 
     def exe(self):   # CREATOR_CODEX: the user's own path to it when it is not on PATH (and a stand-in for tests)
@@ -82,7 +84,7 @@ class Codex(Base):
         return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
 
     def env(self):
-        return {k: None for k in PAID}
+        return {}
 
     def config(self):
         """The few settings of config.toml the software needs (never its servers' environments): missing is empty, unreadable stops the work."""
@@ -102,17 +104,50 @@ class Codex(Base):
     def auth(self, work=None):
         """`codex login status` in the folder its turns run in. Reads the kind of login, never a key (it prints a masked one for a key login)."""
         if not self.exe() or not Path(self.exe()).is_file():
+            self.billing = None
             return False, '未安装 Codex'
         try:
             said, plan = self.run('login', 'status', work=work), self.last_limits().get('plan_type')
         except (OSError, subprocess.SubprocessError, Stop):
+            self.billing = None
             return False, '无法启动 Codex，查不到登录状态'
-        if 'ChatGPT' not in said:
-            return False, ('Codex 还没登录' if 'Not logged in' in said else '当前 Codex 是用 API Key 登录的（按量计费），软件不支持' if 'api key' in said.lower()
-                           else '无法启动 Codex，查不到登录状态')   # anything else (a config.toml it cannot read) is no key
-        if 'usage_based' in str(plan):
-            return False, f'当前 Codex 账号是按量计费方案（{plan}），软件不支持'
-        return True, f'使用你的 ChatGPT 订阅额度（{plan or "首次使用时确认档位"}）'
+        cfg = self.config()
+        mp = cfg.get('model_provider')
+        providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+        custom_mp = mp if isinstance(mp, str) and mp and mp != 'openai' else None
+        pinfo = providers.get(custom_mp) if custom_mp and isinstance(providers.get(custom_mp), dict) else {}
+        self.native_provider = custom_mp is None
+        if 'Not logged in' in said:
+            if custom_mp and pinfo.get('requires_openai_auth') is False:
+                self.login_kind, self.is_sub, self.billing = 'custom', False, 'metered'
+                return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}）'
+            env_key = pinfo.get('env_key') if custom_mp else None
+            if isinstance(env_key, str) and env_key and (os.environ.get(env_key) or '').strip():
+                self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
+                return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}，按使用量计费）'
+            if (os.environ.get('CODEX_API_KEY') or '').strip():
+                self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
+                return True, '使用环境变量提供的 Codex API Key（按使用量计费）'
+            self.login_kind, self.billing = None, None
+            return False, 'Codex 还没登录'
+        if 'ChatGPT' in said:
+            self.login_kind = 'chatgpt'
+            if custom_mp:
+                self.is_sub, self.billing = False, 'metered'
+                return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}）'
+            if 'usage_based' in str(plan):
+                self.is_sub, self.billing = False, 'metered'
+                return True, f'使用你的 ChatGPT 账号（{plan}，按使用量计费）'
+            self.is_sub, self.billing = True, 'subscription'
+            return True, f'使用你的 ChatGPT 订阅额度（{plan or "首次使用时确认档位"}）'
+        if 'api key' in said.lower():
+            self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
+            return True, '使用你当前在 Codex 里配好的 API Key（按使用量计费）'
+        if 'logged in' in said.lower():
+            self.login_kind, self.is_sub, self.billing = 'other', False, 'metered'
+            return True, '使用你当前在 Codex 里配好的登录方式'
+        self.login_kind, self.billing = None, None
+        return False, '无法启动 Codex，查不到登录状态'
 
     def usable(self):
         try:
@@ -164,6 +199,8 @@ class Codex(Base):
         ok, why = self.auth(work)
         if not ok:
             raise Stop(f'{why}。{self.fix}。')
+        if not self.is_sub:
+            return
         w = self.last_limits()
         live = [x for x in (w.get('primary'), w.get('secondary')) if isinstance(x, dict) and (x.get('resets_at') or float('inf')) > time.time()]
         top = max(live, key=lambda x: x.get('used_percent') or 0, default={})   # each window must have room: the fullest one decides
@@ -171,7 +208,7 @@ class Codex(Base):
             raise Stop(NEAR.format(how=f'用了 {round(top.get("used_percent") or 0)}%', when=when(top.get('resets_at'))), resets=top.get('resets_at') if isinstance(top.get('resets_at'), (int, float)) else 0)
 
     def flags(self):
-        """What every turn runs with: no paid way in, no fast mode, no automatic delegation, the user's narrowing, the words for here."""
+        """What every turn runs with: no fast mode, no automatic delegation, the user's narrowing, the words for here."""
         config, out = self.config(), []
         servers = config.get('mcp_servers') if isinstance(config.get('mcp_servers'), dict) else {}
         features = set(re.findall(r'^(\S+)\s', self.run('features', 'list'), re.M)) if narrowed(self.name) else set()
@@ -189,11 +226,11 @@ class Codex(Base):
         mine = config.get('developer_instructions') if isinstance(config.get('developer_instructions'), str) else ''
         if config.get('model_reasoning_effort') == 'ultra':   # its "ultra" hands work to helpers by itself
             out += ['-c', 'model_reasoning_effort="high"']
-        return ['--disable', 'fast_mode', '--disable', 'ultrafast_mode', '-c', 'service_tier="default"', '-c', 'model_provider="openai"',
-                '-c', 'forced_login_method="chatgpt"', '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE) if p)), *out]
+        return ['--disable', 'fast_mode', '--disable', 'ultrafast_mode', '-c', 'service_tier="default"',
+                '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE) if p)), *out]
 
     def argv(self, prompt, session, model):
-        self.__init__()
+        self._reset_turn()
         if session and (old := self.find(session, everywhere=True)):   # a resumed conversation goes on in the same record: only what comes now
             self.record, self.offset = old, old.stat().st_size
         resume = ['resume', session] if session else []
@@ -276,8 +313,10 @@ class Codex(Base):
                 self.window_seen.clear()
                 self.window_seen.update(limits, _at=time.time())
                 if 'usage_based' in str(limits.get('plan_type')):
-                    raise Stop(PAID_PLAN.format(plan=limits['plan_type'], fix=self.fix), out)
-                if limits.get('rate_limit_reached_type') and isinstance(limits.get('credits'), dict) and limits['credits'].get('has_credits'):
+                    self.is_sub = False
+                elif self.login_kind == 'chatgpt' and self.native_provider and limits.get('plan_type'):
+                    self.is_sub = True
+                if self.is_sub and limits.get('rate_limit_reached_type') and isinstance(limits.get('credits'), dict) and limits['credits'].get('has_credits'):
                     raise Stop(CREDITS, out)
             elif body.get('type') in ('custom_tool_call', 'function_call'):
                 for n, path in enumerate(shown(body)):

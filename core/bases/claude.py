@@ -14,7 +14,6 @@ IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 # What a Claude Code session that started the software leaves in its environment (a child would take them as its own), and what bills by use.
 NESTED = ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED',
           'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_PID', 'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_EXECPATH')
-PAID = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX')
 LONG = 'Auth token: CLAUDE_CODE_OAUTH_TOKEN'   # what `claude auth status --text` says for a token of `claude setup-token` at work (not " · not in use")
 ELSEWHERE = ('Anthropic base URL', 'API key', 'Unused API key', 'Gateway', 'Profile')   # lines of the same text: another address, a key `claude -p` takes, another sign-in
 # Read with the rest of what the user gave Claude Code (CLAUDE.md, memory, skills). Whatever those say, true for anyone: the software's own
@@ -23,23 +22,23 @@ HERE = ('你是被一个桌面软件在后台启动来干活的。你的角色�
         '你用户级的说明、记忆和技能里，如果有要你换一种干活方式的话（比如只派活不动手、交给子代理或别的会话、调用这里没有的工具、向别处汇报），'
         '在这里以软件的说明为准；这里没有的工具不要去找。活由你自己动手做；要别人帮忙，只走软件说明里的办法。'
         '里面关于怎么把活做好的要求（做法、审美、规矩、用哪些技能和外部工具）照样遵守。')
-SPEND = ('用的是你自己 Claude 订阅的额度，和你在别处用 Claude Code、Claude 网页是同一份。软件不走按量收费：登录方式是 API key 或云平台，'
-         '每一轮开工前都会查，查到就不开工；快速模式软件替它关掉了。订阅开着额外用量（Extra usage）时，额度快到头软件就不再开工，转成额外计费也会当场停，'
-         '但它转过去的那一刻已经发出的那一次请求拦不住。要保证一分钱不多花，到 claude.ai 的设置里关掉额外用量。')
+SPEND = ('小薇直接运行你电脑上的官方 Claude Code，不读、不存你的登录凭据，也不限制登录方式。你用 Claude 订阅、API Key 还是云平台账号，'
+         '费用和额度都照你在 Claude Code 里的配置计算，快速模式软件会替你关掉。用 Claude 订阅且开着额外用量（Extra usage）时，'
+         '额度快到头软件会暂停开工，转成额外计费也会当场停，但转过去那一刻已经发出的请求拦不住。要保证不多花钱，可以到 claude.ai 的设置里关掉额外用量。')
 MENU = ('软件关掉了 Claude Code 自己另开小帮手、定时任务、给别的对话发消息和顾问模型这几样。'
         '现在另外少带的：{off}。')   # more to leave out: the user's own list in their folder (NARROW); never told as a file to edit
 CARRIES = {True: '外部工具 {names} 这次没连上{login}，这一次先用不了。到「设置」里的外部工具那一页看看。',   # only when one did not: everything fine is not worth a line
            False: '你在 Claude Code 里自己加的外部工具 {names} 这次没连上{login}，这一次先用不了。它要在 Claude Code 里修，软件的设置里没有它。'}   # True: one the software mounts
-PAID_KEY = 'Claude Code 这次要用按量收费的 API Key，不是你的 Claude 订阅，软件一看到就停下了。{fix}。'   # where the key came from stays out: a variable name helps nobody here
 FAST = 'Claude Code 开着快速模式，那是额外计费的，软件一看到就停下了。到 Claude Code 里关掉快速模式再用。'
 OVERAGE = 'Claude 订阅的额度用完，开始按额外用量计费了，软件一看到就停下了。'
 QUOTA = 'Claude 订阅的额度用到上限了：{text}'
+QUOTA_OTHER = 'Claude Code 报额度或请求次数已达上限：{text}'
 LIMITS = '额度_claude.json'   # in the user's folder: the limits it last reported, for the next start and the quota page (plugins/usage)
 DOWN = '外部工具_没连上.json'   # in the user's folder: the software's external tools already told as not connected, till each connects again
 NEAR = 'Claude 订阅开着额外用量，额度已经{how}，再干下去会转成额外计费，软件不开工。到 claude.ai 的设置里关掉额外用量，或者等{when}额度恢复。'
-OTHERS = 'Claude Code 这次还另外用了 {n} 个别的 Claude 模型（它自己的后台小活，或会另开模型的功能），同样花你 Claude 订阅的额度。'
-SUBS = 'Claude Code 这次自己另开了 {n} 个小帮手，同样花你 Claude 订阅的额度；它们做了什么，软件只看得到用了哪些工具。'
-FORKED = '下面有些工具是 Claude Code 自己另开的小帮手在用，同样花你 Claude 订阅的额度。'
+OTHERS = 'Claude Code 这次还另外用了 {n} 个别的 Claude 模型（它自己的后台小活，或会另开模型的功能），同样消耗你在 Claude Code 里的额度或费用。'
+SUBS = 'Claude Code 这次自己另开了 {n} 个小帮手，同样消耗你在 Claude Code 里的额度或费用；它们做了什么，软件只看得到用了哪些工具。'
+FORKED = '下面有些工具是 Claude Code 自己另开的小帮手在用，同样消耗你在 Claude Code 里的额度或费用。'
 
 
 def folder_of(record):
@@ -53,7 +52,7 @@ def folder_of(record):
 
 class Claude(Base):
     name, title = 'claude', 'Claude Code'
-    fix = 'Claude Code 要你自己登录一次（软件替你登录不了）。照 Claude Code 官网的说明装好它，用你的 Claude 订阅账号登录，不要选按量付费的 API Key，再回来选它；不想装，可以先换一个已经能用的 AI'
+    fix = 'Claude Code 需要你自己先登录一次（小薇替你登录不了）。按 Claude Code 官网说明装好它，用你的 Claude 账号、API Key 或其他内置方式登录后再回来选它；不想装的话，可以先换一个已经能用的 AI'
     own, keeps_cd = ('~/.claude',), True
     canon = dict(Read='read', Write='write', Edit='write', MultiEdit='write', NotebookEdit='write', Bash='shell', PowerShell='shell')
     judges_first = True   # pre_tool(): core/gate/before.py as its PreToolUse hook
@@ -66,7 +65,7 @@ class Claude(Base):
     down_lock = threading.Lock()   # seats of one desk starting together tell a tool that is down once
 
     def __init__(self):
-        self.result, self.limit, self.window, self.extra, self.model, self.account, self.plan = None, None, {}, None, None, None, None
+        self.result, self.limit, self.window, self.extra, self.model, self.account, self.plan, self.is_sub, self.billing = None, None, {}, None, None, None, None, True, None
         self.calls, self.billed, self.told, self.forked = {}, set(), False, False
 
     def first_down(self, down, up):
@@ -92,11 +91,11 @@ class Claude(Base):
         return lowbox.home('claude') or Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 
     def env(self):
-        return dict({k: None for k in NESTED + PAID}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
+        return dict({k: None for k in NESTED}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
 
     def auth(self, work=None):
-        """`claude auth status` with the environment and in the folder its turns get, so a key from its settings there counts too.
-        Reads the kind of login, never a key."""
+        """`claude auth status` with the environment and in the folder its turns get.
+        Reads the kind of login, never a key, and accepts every authentication method built into Claude Code."""
         exe = self.exe()
         if not exe or not Path(exe).is_file():
             return False, '这台电脑上没装 Claude Code'
@@ -104,23 +103,38 @@ class Claude(Base):
         env = {k: v for k, v in dict(os.environ, **self.env(), **({'CLAUDE_CONFIG_DIR': str(moved)} if moved else {})).items() if v is not None}
         try:   # only the user's settings, as its turns read (argv): a project setting a member wrote never decides the login
             info = json.loads(subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status'], cwd=work, env=env, capture_output=True, timeout=30, creationflags=HIDE).stdout)
+            if not isinstance(info, dict):
+                raise ValueError('auth status not a dict')
             logged, method, provider = info.get('loggedIn'), info.get('authMethod'), info.get('apiProvider')
-            # A token of `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN) is the subscription too, its docs say. A gateway's ANTHROPIC_AUTH_TOKEN and a
-            # Console profile are oauth_token in the JSON as well: only the text names which one is at work, and anything else stays out.
-            said = subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status', '--text'], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
-                                  creationflags=HIDE).stdout if method == 'oauth_token' else b''
-            said = [line.strip() for line in said.decode('utf-8', 'replace').splitlines()]
-            token = LONG in said and not info.get('apiKeySource') and not any(line.startswith(ELSEWHERE) for line in said)
+            has_key = bool(info.get('apiKeySource')) and info.get('apiKeySource') != 'none'
+            first_party = provider in (None, 'firstParty')
+            sub_token = False
+            if logged and method == 'oauth_token' and first_party and not has_key:
+                try:
+                    said = subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status', '--text'], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                                          creationflags=HIDE).stdout
+                    lines = [line.strip() for line in said.decode('utf-8', 'replace').splitlines()]
+                    sub_token = LONG in lines and not any(line.startswith(ELSEWHERE) for line in lines)
+                except (OSError, subprocess.SubprocessError, Stop):
+                    sub_token = False
         except (OSError, ValueError, AttributeError, subprocess.SubprocessError, Stop):
             return False, 'Claude Code 起不来，查不到它的登录状态'
         if not logged:
+            self.billing = None
             return False, 'Claude Code 还没有登录' + (f'。安全隔离开着，隔离里要另外登录，软件里没有登录入口：到{lowbox.WHERE}把安全隔离关掉，就能用你原来的登录' if moved else '')
-        if (method != 'claude.ai' and not token) or provider != 'firstParty':
-            return False, 'Claude Code 现在登录的是按用量收费的 API Key 或云平台账号，不是 Claude 订阅，软件不用它'   # the method's own name helps nobody here
-        who = next((str(info[k]) for k in ('accountUuid', 'orgId', 'email') if info.get(k)), '') or token and 'token:' + (env.get('CLAUDE_CODE_OAUTH_TOKEN') or str(self.home()))   # which login this is, kept only as a digest
-        self.account = 'acct-' + hashlib.sha256(who.encode('utf-8')).hexdigest()[:12] if who else None
-        self.plan = info.get('subscriptionType')
-        return True, f'用你的 Claude 订阅（{info.get("subscriptionType") or "档位看不出"}）的额度'
+        self.is_sub = first_party and not has_key and (method == 'claude.ai' or sub_token)
+        self.billing = 'subscription' if self.is_sub else 'metered'
+        if self.is_sub:
+            who = next((str(info[k]) for k in ('accountUuid', 'orgId', 'email') if info.get(k)), '') or (sub_token and 'token:' + (env.get('CLAUDE_CODE_OAUTH_TOKEN') or str(self.home())))   # which login this is, kept only as a digest
+            self.account = 'acct-' + hashlib.sha256(who.encode('utf-8')).hexdigest()[:12] if who else None
+            self.plan = info.get('subscriptionType')
+            return True, f'用你的 Claude 订阅（{self.plan or "档位看不出"}）的额度'
+        self.account, self.plan = None, None
+        if not first_party:
+            return True, '用你当前在 Claude Code 里配好的云平台账号，费用按云平台规则计费'
+        if has_key or method in ('api_key', 'api_key_helper', 'console'):
+            return True, '用你当前在 Claude Code 里配好的 API Key，费用按使用量计费'
+        return True, '用你当前在 Claude Code 里配好的登录方式，费用按对应服务商规则计费'
 
     def usable(self):
         return self.auth()
@@ -146,10 +160,12 @@ class Claude(Base):
         self.extra.write_text(HERE, encoding='utf-8')
 
     def before(self, work):
-        """Every turn, in its folder: a key added since, or a project setting there, must not start billing; nor an extra-usage switch near the end."""
+        """Every turn, in its folder: check that Claude Code is signed in, and guard a Claude subscription's extra-usage switch near the end."""
         ok, why = self.auth(work)
         if not ok:
             raise Stop(f'{why}。{self.fix}。')
+        if not self.is_sub:
+            return
         mine = lambda x: bool(self.account) and x.get('account') == self.account   # noqa: E731  only what this very login reported
         w = next((x for x in (self.window_seen, user_file(LIMITS, {})) if isinstance(x, dict) and mine(x)), {})   # after a restart: what it said last time
         fresh = lambda x: not isinstance(x.get('resetsAt'), (int, float)) or x['resetsAt'] > time.time()   # noqa: E731  a window past its reset says nothing
@@ -193,7 +209,7 @@ class Claude(Base):
             out.append(dict(kind='compacted'))
         if kind == 'system' and msg.get('subtype') == 'init':
             if msg.get('apiKeySource') not in (None, 'none'):
-                raise Stop(PAID_KEY.format(source=msg['apiKeySource'], fix=self.fix))
+                self.is_sub = False
             if msg.get('fast_mode_state') == 'on':
                 raise Stop(FAST)
             self.model = msg.get('model')
@@ -243,16 +259,17 @@ class Claude(Base):
                 out.append(dict(kind='saying', text=delta['text']))
         elif kind == 'rate_limit_event' and isinstance(msg.get('rate_limit_info'), dict):
             self.window = msg['rate_limit_info']
-            self.window_seen.clear()
-            self.window_seen.update(self.window, account=self.account, subscription=self.plan)   # whose it is, as the login checked before this turn says
-            try:   # one file replaced whole: a reader never sees half of it
-                user_dir().mkdir(parents=True, exist_ok=True)
-                (user_dir() / f'{LIMITS}.{os.getpid()}.tmp').write_text(json.dumps(dict(self.window_seen, observed_at=time.time())), encoding='utf-8')
-                os.replace(user_dir() / f'{LIMITS}.{os.getpid()}.tmp', user_dir() / LIMITS)   # one name per process: two desks never share it
-            except OSError:   # a reader holding it: the next report tries again
-                pass
-            if self.window.get('isUsingOverage'):
-                raise Stop(OVERAGE)
+            if self.is_sub:
+                self.window_seen.clear()
+                self.window_seen.update(self.window, account=self.account, subscription=self.plan)   # whose it is, as the login checked before this turn says
+                try:   # one file replaced whole: a reader never sees half of it
+                    user_dir().mkdir(parents=True, exist_ok=True)
+                    (user_dir() / f'{LIMITS}.{os.getpid()}.tmp').write_text(json.dumps(dict(self.window_seen, observed_at=time.time())), encoding='utf-8')
+                    os.replace(user_dir() / f'{LIMITS}.{os.getpid()}.tmp', user_dir() / LIMITS)   # one name per process: two desks never share it
+                except OSError:   # a reader holding it: the next report tries again
+                    pass
+                if self.window.get('isUsingOverage'):
+                    raise Stop(OVERAGE)
         elif kind == 'result':
             self.result = msg
             if msg.get('fast_mode_state') == 'on':
@@ -268,7 +285,7 @@ class Claude(Base):
             words = (r or {}).get('result') or ''.join(b.get('text', '') for b in (self.limit or {}).get('content') or [] if isinstance(b, dict))
             reset = self.window.get('resetsAt')
             when = f'；约 {time.strftime("%m-%d %H:%M", time.localtime(reset))} 恢复' if isinstance(reset, (int, float)) else ''
-            return 'quota', QUOTA.format(text=(words or '它没说什么时候恢复')[:300]) + when
+            return 'quota', (QUOTA if self.is_sub else QUOTA_OTHER).format(text=(words or '它没说什么时候恢复')[:300]) + when
         if r is None:
             return 'channel', 'Claude Code 没有给出这次的结束记录，不能确认它做完了' if session else 'Claude Code 没有报回对话编号，可能没有启动成功'
         if r.get('is_error') or r.get('subtype') != 'success':

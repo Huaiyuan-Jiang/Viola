@@ -119,7 +119,8 @@ def catalog(fresh=True):
         try:
             kept = json.loads(seen.read_text(encoding='utf-8'))
             if isinstance(kept, list) and [b.get('name') if isinstance(b, dict) else None for b in kept] == names and \
-                    all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept):
+                    all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept) and \
+                    all(b.get('billing') for b in kept if b.get('name') in ('claude', 'codex', 'gemini', 'antigravity') and b.get('usable') is not False):
                 return kept
         except (OSError, ValueError, TypeError):
             pass
@@ -130,8 +131,10 @@ def catalog(fresh=True):
         for model in models or []:
             if caps := capabilities(name, model["id"]):
                 model["caps"] = caps
+        billing = getattr(base, 'billing', None)
         return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
-                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()))
+                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(),
+                    checked_at=int(time.time()), **({'billing': billing} if billing else {}))
     with ThreadPoolExecutor(max(len(names), 1)) as pool:
         out = list(pool.map(one, names))
     if quiet:

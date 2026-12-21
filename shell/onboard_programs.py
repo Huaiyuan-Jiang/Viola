@@ -247,8 +247,13 @@ def signed_in(pid, argv):
         if active.get('kind') == 'minimax-oauth':
             return _minimax_login_file()
         return active.get('hasApiKey') is True
-    if pid == 'gemini':   # 和核心一样只看 Google 登录记录在不在（core/bases/gemini.py 的 usable），不打开它
-        return (Path(os.environ.get('USERPROFILE') or Path.home()) / '.gemini' / 'oauth_creds.json').is_file()
+    if pid == 'gemini':   # 共用 core/bases/gemini.py 的 resolve_auth，只看配置类型名、环境变量存在性和登录文件，不读密钥值
+        home = Path(os.environ.get('GEMINI_CLI_HOME') or os.environ.get('USERPROFILE') or Path.home())
+        try:
+            from core.bases.gemini import resolve_auth as gemini_resolve_auth
+            return gemini_resolve_auth(home)[1]
+        except ImportError:
+            return (home / '.gemini' / 'oauth_creds.json').is_file() or bool((os.environ.get('GEMINI_API_KEY') or '').strip())
     return None   # dsh、opencode、codebuddy：程序本身不用登录，能不能用看这家的 API Key 存了没有
 
 
@@ -277,20 +282,46 @@ def kimi_login(argv):
     return dict(signedIn=None, how=None, problem='format')
 
 
+def _codex_env_or_custom():
+    """Codex 在 `Not logged in` 时仍可用的官方方式：requires_openai_auth=false 的自定义接口、带 env_key 的自定义接口，或 CODEX_API_KEY 环境变量（不读任何 Key 值）。"""
+    import tomllib
+    path = Path(os.environ.get('CODEX_HOME') or Path(os.environ.get('USERPROFILE') or Path.home()) / '.codex') / 'config.toml'
+    try:
+        cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        cfg = {}
+    mp = cfg.get('model_provider')
+    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+    if isinstance(mp, str) and mp and mp != 'openai' and isinstance(providers.get(mp), dict):
+        pinfo = providers[mp]
+        if pinfo.get('requires_openai_auth') is False:
+            return 'custom'
+        env_key = pinfo.get('env_key')
+        if isinstance(env_key, str) and env_key and (os.environ.get(env_key) or '').strip():
+            return 'key'
+    if (os.environ.get('CODEX_API_KEY') or '').strip():
+        return 'key'
+    return None
+
+
 def codex_login(argv):
-    """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。核心的 Codex 底座只认 ChatGPT 账号登录（core/bases/codex.py 的 usable），
-    用 API Key 登录的软件不支持：这里也判成不能用（how=key），不再当成能用、到配团队时才报「程序还没装好」。
+    """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。ChatGPT 账号、API Key 及自定义接口登录均支持（对齐 core/bases/codex.py）。
     用 API Key 登录时它会打印打了码的 Key：只看开头那几个词，不留原文。"""
     done = ask([*argv, 'login', 'status'])
     if not done:
         return dict(signedIn=None, how=None, problem='slow')
     text = done[1]
     if 'Not logged in' in text:
+        how = _codex_env_or_custom()
+        if how:
+            return dict(signedIn=True, how=how, problem=None)
         return dict(signedIn=False, how=None, problem=None)
     if 'ChatGPT' in text:
         return dict(signedIn=True, how='account', problem=None)
     if 'api key' in text.lower():
-        return dict(signedIn=False, how='key', problem=None)
+        return dict(signedIn=True, how='key', problem=None)
+    if 'logged in' in text.lower():
+        return dict(signedIn=True, how='account', problem=None)
     return dict(signedIn=None, how=None, problem='format' if done[0] == 0 else 'failed')
 
 
