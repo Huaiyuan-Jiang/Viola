@@ -46,16 +46,24 @@
     Object.keys(state.notes).forEach(forgetNote);
     state.notes = {}; state.epoch++;
   }
-  // 看得见：窗口没藏起来，节点在页面上而且有大小（全屏预览把浮层设成 display:none、提示放在没显示的对话页里，都算看不见）
+  // 功能教程（ui/feature-help.js）是模态对话框，开着时整个页面点不了，提示虽然画着也算看不见
+  function helpOpen() { var h = root.CreatorFeatureHelp; return !!(h && typeof h.active === 'function' && h.active()); }
+  // 看得见：窗口没藏起来，没被教程挡着，节点在页面上而且有大小（全屏预览把浮层设成 display:none、提示放在没显示的对话页里，都算看不见）
   function shown(n) {
-    if (!n || document.hidden || n.isConnected === false || typeof n.getBoundingClientRect !== 'function') return false;
+    if (!n || document.hidden || helpOpen() || n.isConnected === false || typeof n.getBoundingClientRect !== 'function') return false;
     var r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0;
   }
-  // 计时从看得见那一刻起算；还没满时间又看不见了（进了全屏、窗口最小化），等再露出来重新给满时间
+  // 悬停和焦点按现在的样子重新认：提示换了地方、刚露出来时收不到 mouseenter/focusin
+  function feel(id, n) {
+    var act = document.activeElement;
+    if (typeof n.matches === 'function' && n.matches(':hover')) state.noteHover[id] = true; else delete state.noteHover[id];
+    if (act && n.contains(act)) state.noteFocus[id] = true; else delete state.noteFocus[id];
+  }
+  // 计时从看得见那一刻起算；还没满时间又看不见了（进了全屏、窗口最小化、教程挡着），等再露出来重新给满时间
   function syncNotes() {
     Object.keys(state.notes).forEach(function (id) {
-      var seen = shown(state.noteNodes[id] && state.noteNodes[id].node);
-      if (seen && !state.noteArmed[id]) { state.noteArmed[id] = true; scheduleNote(id); }
+      var node = state.noteNodes[id] && state.noteNodes[id].node, seen = shown(node);
+      if (seen && !state.noteArmed[id]) { state.noteArmed[id] = true; feel(id, node); scheduleNote(id); }
       else if (!seen && state.noteArmed[id]) { clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id]; }   // 藏起来的收不到离开事件
     });
   }
@@ -71,6 +79,7 @@
   // 浮层或对话页那一处露出来、藏起来、变大小（退出全屏、换页、窗口拉宽拉窄文字换行）时重新看一遍
   var seenWatch = typeof root.ResizeObserver === 'function' ? new root.ResizeObserver(function () { syncNotes(); dock(); }) : null;
   if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', syncNotes);
+  if (typeof root.addEventListener === 'function') root.addEventListener('creator-feature-help', syncNotes);   // 教程开、关时 feature-help.js 发的
   // 把 box 的孩子排成 kids：已经在对的位置上的不动（拔下来再插回去，焦点会丢）
   function place(box, kids) {
     Array.prototype.slice.call(box.children).forEach(function (n) { if (kids.indexOf(n) < 0) n.remove(); });
@@ -238,11 +247,8 @@
   function pageChanged(which) {
     state.page = String(which || '');
     paint();
-    var act = document.activeElement;
     Object.keys(state.noteNodes).forEach(function (id) {
-      var n = state.noteNodes[id].node;
-      if (typeof n.matches === 'function' && n.matches(':hover')) state.noteHover[id] = true; else delete state.noteHover[id];
-      if (act && n.contains(act)) state.noteFocus[id] = true; else delete state.noteFocus[id];
+      feel(id, state.noteNodes[id].node);
       if (isNoteHeld(id)) clearNoteTimer(id); else if (!state.noteTimers[id]) scheduleNote(id);
     });
   }
