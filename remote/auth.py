@@ -4,6 +4,8 @@ Secrets live in the Windows Credential Manager (generic credentials, this user o
 a file only this user can read (headless.server.write_state_file: a protected DACL on Windows, 0600 elsewhere). Tests use the
 in-memory store. A secret never goes into source, a log or a public API answer."""
 import ctypes
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -66,7 +68,8 @@ class SecretStore:
     def __init__(self, directory=None, backend=None):
         self.directory = Path(directory) if directory else state_dir()
         if backend is None:
-            backend = 'memory' if os.environ.get('CREATOR_REMOTE_FAKE_VAULT') == '1' else ('wcm' if os.name == 'nt' else 'file')
+            fake = os.environ.get('CREATOR_REMOTE_FAKE_VAULT')   # 1: memory (tests); file: the private file in this state folder (checks on a shared machine)
+            backend = 'memory' if fake == '1' else 'file' if fake == 'file' else ('wcm' if os.name == 'nt' else 'file')
         self.backend = backend
         self.memory = {}
         self._lock = threading.Lock()
@@ -268,6 +271,17 @@ class AuthManager:
     def check_bearer(self, value):
         code = self.passcode()
         return bool(code) and isinstance(value, str) and bool(value) and _same(value.strip(), code)
+
+    # ---- the phone's desktop widget: a key that only reads progress (server.py /api/widget/progress), nothing else.
+    # Worked out from the passcode, so it is not stored anywhere and changing the passcode takes every widget's key back.
+
+    def widget_key(self):
+        code = self.passcode()
+        return 'wg_' + hmac.new(code.encode('utf-8'), b'creator-remote-widget-v1', hashlib.sha256).hexdigest()[:40] if code else None
+
+    def check_widget(self, value):
+        key = self.widget_key()
+        return bool(key) and isinstance(value, str) and bool(value) and _same(value.strip(), key)
 
     # ---- live event streams (local and proxied) that a sign-out or a new passcode must cut
 

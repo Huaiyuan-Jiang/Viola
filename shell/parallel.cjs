@@ -8,6 +8,9 @@
 // 在干活的算法：项目的桥接说手上有活（busy），或者交话的请求还没回话。计数和放行在同一个排队里做，两句同时发不会都挤过上限。
 // 桥接自己到点交的话（interface_bridge.py 的 timer_tick）不经过这里，不受上限管。
 'use strict';
+// 排着的话给页面看、「不等了」放回说话框的那一句：有 shown（按钮替用户发的长话，比如点预设）就用用户看到的那句，不把给 AI 的那段露出来；
+// 点预设时用户写的话太长、没给 shown 的，去掉末尾给 Viola 的那句（lite/lite-host.cjs 加的「照预设开工」）
+const said = q => ((q.fields && (q.fields.shown || q.fields.text)) || '').replace(/\n（照预设开工：先运行 preset start [^\n]*）$/, '');
 const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
 const {keyOf} = require('./bridges.cjs');
 
@@ -174,7 +177,7 @@ class Gate {
           // 打开和交话以前都核一遍还是不是排队时的那个项目：对不上就不打开、不交，话留给用户
           if (this.identify(first.folder) !== first.id || first.id === null) {
             const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
-            this.failed.set(first.key, {folder: first.folder, why: NOT_SAME, texts: gone.map(q => q.fields.text || ''), at: this.now()});
+            this.failed.set(first.key, {folder: first.folder, why: NOT_SAME, texts: gone.map(q => said(q)), at: this.now()});
             this.save(); return {again: true};
           }
           if (!this.pool.entry(first.folder)) return {wake: first};   // 项目的桥接没开着（重开软件读回来的、被关掉的）：先在后台打开它，不换用户眼前的项目
@@ -194,7 +197,7 @@ class Gate {
               return;
             }
             const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
-            if (gone.length) this.failed.set(first.key, {folder: first.folder, why: '这个项目打不开了，排着的话没有交出去' + (why ? '：' + why : '。'), texts: gone.map(q => q.fields.text || ''), at: this.now()});
+            if (gone.length) this.failed.set(first.key, {folder: first.folder, why: '这个项目打不开了，排着的话没有交出去' + (why ? '：' + why : '。'), texts: gone.map(q => said(q)), at: this.now()});
             this.save();
           });
           continue;
@@ -210,7 +213,7 @@ class Gate {
             if (bad) left.push(q); else { this.sending = this.sending.filter(s => s !== q); this.save(); }
           }
         } finally { const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key); }
-        if (bad) this.failed.set(key, {folder: pick.mine[0].folder, why: bad, texts: left.map(q => q.fields.text || ''), at: this.now()});
+        if (bad) this.failed.set(key, {folder: pick.mine[0].folder, why: bad, texts: left.map(q => said(q)), at: this.now()});
         this.sending = []; this.save();
       }
     } finally {
@@ -224,7 +227,7 @@ class Gate {
       const key = this.keyOf(folder); if (!key) return;
       const mine = this.queue.filter(q => q.key === key); if (!mine.length) return;
       this.queue = this.queue.filter(q => q.key !== key);
-      this.failed.set(key, {folder: mine[0].folder, why: '这个项目收进归档了，排着的话没有交出去。', texts: mine.map(q => q.fields.text || ''), at: this.now()});
+      this.failed.set(key, {folder: mine[0].folder, why: '这个项目收进归档了，排着的话没有交出去。', texts: mine.map(q => said(q)), at: this.now()});
       this.save();
     });
   }
@@ -236,7 +239,7 @@ class Gate {
     const at = order.indexOf(key), failed = this.failed.get(key) || null;
     if (at < 0 && !failed) return null;
     const f = this.lastFull || {limit: this.limit(), running: 0, lowMem: false};
-    return {position: at + 1, texts: this.queue.filter(q => q.key === key).map(q => q.fields.text || ''), since: at >= 0 ? this.queue.find(q => q.key === key).at : null,
+    return {position: at + 1, texts: this.queue.filter(q => q.key === key).map(q => said(q)), since: at >= 0 ? this.queue.find(q => q.key === key).at : null,
       limit: this.limit(), running: f.running, lowMem: !!f.lowMem, failed};
   }
   folders() { const seen = new Map(); for (const q of this.queue) if (!seen.has(q.key)) seen.set(q.key, q.folder); return [...seen.values()]; }
@@ -247,7 +250,7 @@ class Gate {
     const failed = this.failed.get(key); this.failed.delete(key);
     if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
     if (mine.length || failed) this.save();
-    return mine.map(q => q.fields.text || '').concat(failed ? failed.texts : []);
+    return mine.map(q => said(q)).concat(failed ? failed.texts : []);
   }
   close() { if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

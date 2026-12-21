@@ -1209,6 +1209,17 @@ class HeadlessEngine:
             return b.list(rel, offset, limit)
         return self._read(folder, go)
 
+    def mobile_timeline(self, folder, episode=None, wait=0.0):
+        """手机只读的时间线摘要（headless/mobile.py，格式 docs/手机只读数据.md）。只认项目文件夹，现读现拼；缩略图在后台出，不等。"""
+        from . import mobile
+        root = self._read(folder, lambda b: Path(b.folder))
+        return mobile.timeline_summary(root, episode, wait)
+
+    def mobile_previs(self, folder):
+        """手机只读的白模清单：只指向 previs 已经出好的图和小片，不出图。"""
+        from . import mobile
+        return mobile.previs_summary(self._read(folder, lambda b: Path(b.folder)))
+
     def files_exists(self, folder, rel=''):
         def go(b):
             try:

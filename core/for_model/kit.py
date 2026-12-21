@@ -4,6 +4,7 @@ The command file in the workdir is only a messenger: it drops the request in a f
 The software does the work, so nothing in the workdir says where the software or its records live.
 """
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -112,6 +113,63 @@ def plugins(enabled, has=()):
     return {name: spec for name, spec in found.items() if spec.get('name') == name and spec.get('for_bases_without') not in has}
 
 
+def shelved(argv=None, text=None, work='.'):
+    """What 先收起.json lists is not offered to members yet; the user's own commands and clicks keep it, an emptied list brings all back. With `argv`:
+    whether the command (after `later`, with or without @; and each row of a cut --rows .json list, read from the project as cut reads it) asks for one.
+    With `text`: the text with the software's own sentences offering one taken out."""
+    try:
+        shelf = [e for e in json.loads((HERE / '先收起.json').read_text(encoding='utf-8-sig').strip() or '[]') if isinstance(e, dict)]
+    except (OSError, ValueError):   # no list, or one that cannot be read: nothing is put away
+        shelf = []
+    if text is not None:
+        for rule, to in (pair for e in shelf for pair in e.get('scrub', [])):
+            text = re.sub(rule, to, text, flags=re.M)
+        return text
+    words = [str(a) for a in argv or []][[str(a) for a in argv or []][:1] == ['later']:]
+    commands = [[words[0].lstrip('@').lower(), *words[1:]]] if shelf and words else []
+    for i, (key, eq, given) in enumerate(w.partition('=') for w in words):
+        given = given if eq else words[i + 1] if i + 1 < len(words) else ''
+        if commands and commands[0][0] == 'cut' and key == '--rows' and given.strip().lower().endswith('.json'):
+            with contextlib.suppress(OSError, ValueError, RecursionError), open(Path(work) / given.replace('\\', '/').strip(), 'rb') as f:
+                rows = json.loads(f.read(5 * 2**20 + 1).decode('utf-8-sig'))
+                commands += [['cut', str(r[0]), '集', *map(str, r[1:])] for r in rows if isinstance(r, list) and r] if isinstance(rows, list) else []
+    return any(asks(rule, c) for c in commands for e in shelf for rule in e.get('deny', []) if isinstance(rule, dict))
+
+
+def asks(rule, words):
+    """Whether a command does what a deny rule names; each key the rule has must hold: "cmd" the plugin, "sub" its subcommand, "opt" an option written,
+    "arg"/"is" the n-th plain word once options and their values are left out ("flags": options taking no value), "field" a property set to anything but off."""
+    sub, rest = (words + [''])[1].lower(), words[2:]
+    plain = [w for i, w in enumerate(rest) if not w.startswith('--') and not (i and rest[i - 1].startswith('--') and '=' not in rest[i - 1] and rest[i - 1].lower() not in rule.get('flags', ()))]
+    return (words[0] == rule.get('cmd') and sub in rule.get('sub', [sub]) and ('opt' not in rule or any(w.lower().partition('=')[0] in rule['opt'] for w in rest))
+            and ('arg' not in rule or len(plain) > rule['arg'] and plain[rule['arg']].lower() in rule['is'])
+            and ('field' not in rule or any(name in rule['field'] and value not in (False, None, 0) and not (isinstance(value, str) and value.strip().lower() in ('', '0', 'false', 'none', 'off', 'null'))
+                                            for name, value in settings(rest))))
+
+
+def settings(words, free=('--why', '--name', '--note', '--title')):
+    """(property, value) of each one a command sets, as cut reads them: 键=值, --键 值 or --键=值, --prop 键 (as prop.键), and the keys inside a JSON value or a short
+    one like mask=ellipse,invert=true (as mask.invert), in any case. The word after --why and the like (`free`) is the member's own, never a setting."""
+    found = []
+
+    def add(name, value, depth=0):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                value = dict(part.strip().partition('=')[::2] for part in value.split(',')[1:] if '=' in part) or value
+        found.append((name.lower(), value))
+        for key, inner in value.items() if isinstance(value, dict) and depth < 4 else ():
+            add(f'{name}.{key}', inner, depth + 1)
+
+    for i, word in enumerate(words):
+        key, eq, value = word.partition('=')
+        name, value = key.lstrip('-').replace('-', '_'), value if eq else words[i + 1] if i + 1 < len(words) and not words[i + 1].startswith('--') else True
+        if (word.startswith('--') or eq and re.fullmatch(r'[A-Za-z_][\w.]*', key)) and not (i and words[i - 1].lower() in free or key.lower() in free):
+            add(f'prop.{value}', True) if name.lower() == 'prop' else add(name, value)
+    return found
+
+
 def run_plugin(name, args, ctx):
     spec = importlib.util.spec_from_file_location(f'creator_plugin_{name}', PLUGINS / name / 'main.py', submodule_search_locations=[str(PLUGINS / name)])
     module = importlib.util.module_from_spec(spec)
@@ -169,7 +227,7 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
 
     def for_this_seat(name):   # a line marked for some seats only (see the top of 说明.md) goes to those, without its mark
         marked = [(MARK.match(line), line) for line in part[name].splitlines()]
-        return '\n'.join(line[m.end():] if m else line for m, line in marked if not m or holds[m[1]])
+        return shelved(text='\n'.join(line[m.end():] if m else line for m, line in marked if not m or holds[m[1]]))   # before any user's words go in
 
     def listed(name, info):   # one teammate: the name to type, what it is called, what it is good at, whether it can read images
         called = info.get('title') or ('小薇' if name == 'viola' else '')
@@ -178,8 +236,8 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
     role = for_this_seat('Viola' if viola else '成员')
     role = role if viola else '\n'.join(p for p in (persona('成员版'), role) if p)   # a member knows whose team it is in, and that it is not 小薇 itself
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`' for spec in plugins(enabled, has).values()]
-    parts = ([persona()] if viola else []) + [for_this_seat('软件'), role]   # who it is comes first; the harnesses that take system words have it there too (base.persona)
+    tools = [for_this_seat('工具')] + [shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`') for spec in plugins(enabled, has).values()]
+    parts = [for_this_seat('软件')] + ([persona()] if viola else []) + [role]   # who it is, right after what the software is: the pointer to 说明.md stays near the top (test_keep); system words carry it too (base.persona)
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))
     if owner:

@@ -141,12 +141,14 @@ def one_way(name, command, cwd, show_normal, desktop, hdesk, out):
     env = {k: v for k, v in os.environ.items() if not k.startswith('CREATOR_') and k != 'ELECTRON_RUN_AS_NODE'}
     # CREATOR_START_MENU：启动器在发布包里每次打开都写开始菜单的「小薇」快捷方式，检查时写进结果文件夹，
     # 不把这台电脑真开始菜单里的「小薇」改指到被检查的包上（验包、冒烟会改到它）
-    env.update(CREATOR_FAKE_ONLY='1', CREATOR_USER_DATA=profile, CREATOR_STATUS_FILE=str(status), CREATOR_QUIT_AFTER_MS='15000',
+    env.update(CREATOR_FAKE_ONLY='1', CREATOR_USER_DATA=profile, CREATOR_STATUS_FILE=str(status), CREATOR_QUIT_AFTER_MS='45000',
                CREATOR_START_MENU=str(out / '开始菜单'))
+    # 慢电脑上刚解开的包第一次开窗口要 12 到 20 秒（几份同时开更慢）。原来 15 秒就让软件自己关、等窗口只等 25 秒，
+    # 窗口刚露出来软件就在关，下面「再打开一次」撞上正在关的第一份，第二份就留下来了。现在 45 秒后才关、等窗口等 60 秒，关之前一定查完。
     began, since = time.monotonic(), now_ticks()
     pid, handle = start_on(desktop, command, cwd, env, show_normal)
     owned, main, consoles = {}, None, set()
-    while time.monotonic() - began < 25:
+    while time.monotonic() - began < 60:
         owned.update(descendants(pid, since)); ours = {pid, *owned}
         wins = [x for x in windows_on(hdesk) if x[0] in ours]
         consoles |= {x[0] for x in wins if x[2] == 'ConsoleWindowClass' and x[3]}
@@ -167,10 +169,10 @@ def one_way(name, command, cwd, show_normal, desktop, hdesk, out):
         if second_left: end(second_left)
         after_second = len([x for x in windows_on(hdesk) if x[1] == TITLE])
         if second_left: second_code = 'second instance kept running: ' + ','.join(map(str, second_left))
-    first_code = exit_code(handle, 40); k32.CloseHandle(handle)
+    first_code = exit_code(handle, 90); k32.CloseHandle(handle)
     owned.update(descendants(pid, since))
     remaining = []
-    for _ in range(150):
+    for _ in range(400):   # 软件 45 秒后才自己关（见上），这里最多再等 80 秒
         remaining = [p for p in [pid, *owned] if alive(p)]
         if not remaining: break
         time.sleep(0.2)

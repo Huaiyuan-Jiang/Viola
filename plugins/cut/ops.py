@@ -108,8 +108,8 @@ USAGE = {
     'track': 'cut track 集名 add video|audio|text [--name 名] [--why 为什么]；cut track 集名 rename 轨 名 [--why 为什么]；cut track 集名 mute|unmute 轨 [--why 为什么]（整条轨的声音关掉或开回来，画面轨就是关原声）；cut track 集名 hide|show 轨（整条画面或文字轨隐藏或显示，原声不变）',
     'copy': 'cut copy 集名 片段编号 [更多编号 …] --at 全片秒数或end [--magnet] [--linked] [--cut]（完整复制。加 --cut 改为剪切再粘贴，--at 是剪切后的位置。默认不推后别的片段，放不下就换同类轨。--magnet 插到主轨剪点，--linked 同时联动）',
     'detach': 'cut detach 集名 画面片段编号 [更多编号 …]（分离音频。保留原音量、关键帧和淡入淡出，画面片段不再出声）',
-    'group': 'cut group 集名 片段编号 片段编号 [更多编号 …]（组合选中片段。已在组内的片段会带上同组成员）',
-    'ungroup': 'cut ungroup 集名 片段编号 [更多编号 …]（取消这些片段所在的组合）',
+    'group': 'cut group 集名 片段编号 片段编号 [更多编号 …]（分组：把几段组合成一组，用户在剪辑页点其中一段会整组选中、一起拖；cut move 不会带上同组的段，要挪整组就把几段的编号都写上。已在组内的片段会带上同组成员）',
+    'ungroup': 'cut ungroup 集名 片段编号 [更多编号 …]（解组：取消这些片段所在的分组，各段又能单独挪）',
     'mark': 'cut mark 集名 add|rename|remove --at 全片秒数 [--label 标记名]（cut show 集名 看已有标记，改名时必填 --label）',
     'transition': 'cut transition 集名 种类|none [--track 画面轨] [--dur 秒] [--replace]（整轨加转场，默认保留已有的；种类有叠化、闪黑、擦除、圆形展开、覆盖、甩镜头等 35 种，cut style list transition 看全部名字和每种适合什么）',
     'play': 'cut play 集名 [--clip 片段编号 | --from 起点秒 --to 终点秒] [--rate 速度] [--loop]（在剪辑页放一个回看入口）',
@@ -1539,7 +1539,7 @@ def step(work, me, name, op, plan, why='', force=False, create=False, gap=None, 
         try:
             if not create and mark(path) != seen:   # 剪辑页不拿这把锁：它在这一下存过的，不拿旧的那份盖掉
                 raise Bad(f'剪辑页刚存过这一集，这一步没改成，免得盖掉用户刚改的。先 cut show {name} 看一眼现在的样子，再做一次。')
-            if doc and gap is None and 'expected' not in c:   # 回话末尾接软件自己量的核对量（和改之前的样子比）；逐行落段、整批保存（--rows）不量
+            if doc and gap is None and ('expected' not in c or c.get('rows') == 1):   # 回话末尾接软件自己量的核对量（和改之前的样子比）；逐行落段、整批保存（--rows）不量，只有一行的照量（anim put 走这条）
                 c['say'] = reply_measure.saying(work, op, reply_measure.snapshot(doc), c['say'], name)
             doc = c['apply'](doc) or doc
             stamp(doc, me, c['what'])
@@ -7260,7 +7260,7 @@ def cmd_effect(work, me, argv, op):
         return [by_id.get(cid) or clip_of(doc, cid) for cid in ids]
 
     def request(pairs, **fields):
-        r = presets.reply(dict(items=[dict(kind=t['kind'], clip=c, locked=t.get('locked')) for t, c in pairs], **fields))
+        r = presets.reply(dict(items=[dict(kind=t['kind'], clip=c, locked=t.get('locked')) for t, c in pairs], work=str(work), **fields))   # work：套上的 LUT 文件得在项目里
         if r.get('conflict'):
             raise Bad(r['message'] + '确认覆盖才加 --replace。' + hint)
         return r
@@ -7343,6 +7343,10 @@ USAGE['fx'], EXAMPLE['fx'] = _FX_USAGE, _FX_EXAMPLE
 
 from . import color_cmds   # noqa: E402 cut filter 滤镜库和强度、cut color 一键调色、色彩匹配、人脸补光
 color_cmds.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
+from . import follow_cmds   # noqa: E402  cut face 认脸跟踪和打码、cut follow 贴纸文字跟踪、cut camera 智能运镜、cut reframe 智能横竖屏
+follow_cmds.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
+from . import smooth_cmd   # noqa: E402  cut smooth 智能补帧、变速后补帧
+smooth_cmd.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
 
 
 from . import more_ops   # noqa: E402  补的命令：merge、undo、align，和 cut add 的纯色片段
@@ -7351,8 +7355,12 @@ from . import drafts   # noqa: E402  cut rename、cut delete，cut list --sort t
 COMMANDS.update(drafts.COMMANDS)
 from . import preview_cmd   # noqa: E402  cut preview，剪辑页预览全屏和预览画质
 COMMANDS.update(preview_cmd.COMMANDS)
+from . import slowmo   # noqa: E402  cut slowmo：某一秒突然放慢、拖几秒再恢复，成片变长
+COMMANDS.update(slowmo.COMMANDS)
 from . import ui_ops   # noqa: E402  剪辑页上才有的几样补成命令
 from . import bilingual_subs   # noqa: E402  cut bilingual 双语字幕放成两条轨上的两行字
+from . import batch4   # noqa: E402  cut template 成片模板和片头片尾、cut quick 一键成片、cut sticker 贴纸库、cut fav 收藏
+batch4.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
 
 
 def lost(op):

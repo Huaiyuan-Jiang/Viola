@@ -1,6 +1,7 @@
 """挑段后复查候选的角标、字幕、横幅和字卡。抽帧只表示采样位置。"""
 
 import math
+import os
 import uuid
 from collections import Counter
 
@@ -121,9 +122,43 @@ def analyze(images):
     return sorted(flags), crop
 
 
+FACE_MODELS = {}   # 模型文件路径对载好的模型（载不进来是 None）
+
+
+def load_cascade(cv2, xml):
+    """载 OpenCV 的级联模型文件，载不进来回 None。软件装在带中文的目录里时 OpenCV 按路径打不开模型文件
+    （载出来是空的，一用就抛 cv2.error），所以先按字节读出来从内存里载，老版本不认内存再按路径载（和 cut 的 ops.load_cascade 一样）。"""
+    try:
+        with open(xml, 'rb') as f:
+            store = cv2.FileStorage(f.read().decode('utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        model = cv2.CascadeClassifier()
+        if model.read(store.getFirstTopLevelNode()) and not model.empty():
+            return model
+    except (cv2.error, AttributeError, OSError, UnicodeDecodeError, SystemError):   # 坏模型文件抛的是 SystemError
+        pass
+    try:
+        model = cv2.CascadeClassifier(xml)
+    except (cv2.error, SystemError):
+        return None
+    return None if model.empty() else model
+
+
+def face_model():
+    """OpenCV 自带的正脸模型，按字节读进内存再载：软件装在「程序文件-…」这种中文路径下时，OpenCV 按路径打不开文件。载不进来回 None。"""
+    try:
+        source = os.path.join(cv2.data.haarcascades, 'haarcascade_frontalface_default.xml')
+    except AttributeError:   # 没装 OpenCV，或这版不带模型文件
+        return None
+    if source not in FACE_MODELS:
+        FACE_MODELS[source] = load_cascade(cv2, source)
+    return FACE_MODELS[source]
+
+
 def crop_risk(images, crop):
     try:
-        detector = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+        detector = face_model()
+        if detector is None:
+            return '未核裁边是否碰到主体，未取得可靠人脸框'
         seen = False
         for image in images:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)

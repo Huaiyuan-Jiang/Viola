@@ -1,6 +1,9 @@
-"""人声和配乐分离：用本机已有的 ONNX 分离模型（认 UVR-MDX-NET-Inst_HQ_3 这一类，输入 4×3072×256），onnxruntime 推理，只用 numpy 做短时傅里叶变换。
+"""人声和配乐分离。
 
-模型放哪由用户决定，软件不下载：环境变量 AUDIOFIX_MODEL，用户文件夹里 插件设置/audiofix.json 的「分离模型」，或者本插件文件夹和软件 models 文件夹里的 .onnx。"""
+默认用软件自己准备的 HTDemucs（Meta 的 Demucs v4，MIT 许可；ai_models.py 让 shell/model_install.py 下载、核对、装好，用户不用做什么）：
+44.1 kHz 双声道波形直接进模型（傅里叶变换在模型里），出鼓、贝斯、其他、人声四条，人声那条就是人声，其余三条加起来是配乐。
+用户自己指定过 UVR-MDX-NET 这一类模型的（环境变量 AUDIOFIX_MODEL、用户文件夹 插件设置/audiofix.json 的「分离模型」、本插件和软件的 models 文件夹），
+照旧用用户的那份（输入 4×3072×256，numpy 做短时傅里叶变换）。"""
 import json
 import os
 import re
@@ -25,6 +28,7 @@ TRIM = N_FFT // 2
 GEN = SZ - 2 * TRIM     # 一片真正取用的样本数
 BIAS = 1.022            # 伴奏估计的系数（这个模型的惯例），人声 = 原信号 - 系数 × 伴奏
 MAX_SECONDS = 20 * 60   # 一次最多分离这么长（内存）
+DEMUCS_MAX_SECONDS = 8 * 60   # HTDemucs 出四条分轨，内存跟着长度涨：8 分钟约一个半 G，更长的先切段
 HERE = Path(__file__).resolve().parent
 PREF = Path('插件设置') / 'audiofix.json'
 
@@ -61,7 +65,7 @@ def find_model():
 
 
 def missing_text():
-    return ('这台电脑上找不到能用的分离模型，没有分离。需要一个 ONNX 格式的 UVR-MDX-NET-Inst_HQ_3 模型文件（约 66 MB，软件不会自己下载）。'
+    return ('这台电脑上找不到能用的分离模型，没有分离。用户自己指定的那一类是 ONNX 格式的 UVR-MDX-NET-Inst_HQ_3 模型文件（不指定时软件用自己准备的 HTDemucs）。'
             '放法三选一：把文件放进软件的 models 文件夹；或者请用户在用户文件夹的 插件设置/audiofix.json 里写 {"分离模型": "模型文件的完整路径"}；'
             '或者设环境变量 AUDIOFIX_MODEL。放好以后再敲同一条命令。'
             '成员自己装不了模型：如实告诉用户这台电脑还没有分离模型、去不掉配乐，把上面的放法给他，等他放好；别反复重试。check、clean、loudness 不受影响，可以先做。')
@@ -94,6 +98,100 @@ def check_shape(session):
         return
     if shape[1:] != [4, DIM_F, DIM_T]:
         raise Bad(f'这个模型的输入是 {shape}，软件只认输入为 [1, 4, {DIM_F}, {DIM_T}] 的那一类（UVR-MDX-NET-Inst_HQ_3）。换这一款，或者请用户另做适配。')
+
+
+# ---------- HTDemucs（默认） ----------
+DEMUCS_SEG = 343980      # 一片 7.8 秒（模型训练时的长度）
+DEMUCS_OVERLAP = 0.25    # 相邻两片重叠四分之一，重叠处按三角权重淡入淡出
+STEMS = ('drums', 'bass', 'other', 'vocals')
+
+
+def demucs_sources(run, y, progress=None):
+    """run(片) 回 (4, 2, DEMUCS_SEG)；y：(2, n) 44.1 kHz。整条先按单声道的均值、标准差归一（和 Demucs 自己的做法一样），出 (4, 2, n)。"""
+    n = y.shape[1]
+    ref = y.mean(0)
+    mean, std = float(ref.mean()), float(ref.std()) or 1.0
+    x = ((y - mean) / std).astype(np.float32)   # 单精度：长声音时这几份大数组占的内存减半
+    stride = int(DEMUCS_SEG * (1 - DEMUCS_OVERLAP))
+    half = DEMUCS_SEG // 2
+    ramp = np.concatenate([np.arange(1, half + 1), np.arange(DEMUCS_SEG - half, 0, -1)]).astype(np.float32)
+    ramp /= ramp.max()
+    out, weight = np.zeros((4, 2, n), np.float32), np.zeros(n, np.float32)
+    starts = list(range(0, max(1, n - DEMUCS_SEG + stride), stride)) or [0]
+    for i, start in enumerate(starts):
+        piece = x[:, start:start + DEMUCS_SEG]
+        size = piece.shape[1]
+        if size < DEMUCS_SEG:
+            piece = np.pad(piece, ((0, 0), (0, DEMUCS_SEG - size)))
+        got = np.asarray(run(piece[None]), dtype=np.float32)[0]
+        w = ramp[:size].copy()
+        if start == 0:
+            w[:half] = 1.0                    # 开头和结尾没有邻居，不淡
+        if start + DEMUCS_SEG >= n:
+            w[min(half, size):] = 1.0
+        out[:, :, start:start + size] += got[:, :, :size] * w
+        weight[start:start + size] += w
+        if progress:
+            progress((i + 1) / len(starts))
+    out /= np.maximum(weight, 1e-8)   # 原地算，不再多出几份同样大的临时数组
+    out *= std
+    out += mean
+    return out
+
+
+def demucs_runner(ort, model, make_session):
+    """回 (run, 用的是什么)：先试显卡，跑第一片出错（显存不够、驱动不认）就换处理器重来。"""
+    state = {}
+
+    def run(piece):
+        if 'session' not in state:
+            state['session'], state['device'] = make_session(ort, model, True)
+        try:
+            return state['session'].run(None, {state['session'].get_inputs()[0].name: piece})[0]
+        except Exception:   # noqa: BLE001
+            if state['device'] == '处理器':
+                raise
+            state['session'], state['device'] = make_session(ort, model, False)
+            return state['session'].run(None, {state['session'].get_inputs()[0].name: piece})[0]
+    return run, state
+
+
+def measure_split(y, voice, music):
+    """没有原始分轨时能量的几个数（都是 (2, n) 44.1 kHz）：
+    voice_gap_db：不说话的地方（人声轨最安静的那三成帧），人声轨比原声低多少 dB，这个数越大说明人声轨里配乐残留越少（没分开是 0）；
+    music_voice_db：说话的地方，配乐轨里人声频段（300 到 3400 Hz）占比比原声里低多少 dB，越大说明配乐轨里人声残留越少；
+    rebuild_db：人声加配乐和原声差多少（dB，越低越好，-30 以下就是加回去和原声一样）。"""
+    frame = 2048
+    m = min(y.shape[1], voice.shape[1], music.shape[1]) // frame * frame
+    if m < frame * 8:
+        return {}
+    rms = lambda a: np.sqrt((a[:, :m].mean(0).reshape(-1, frame) ** 2).mean(1) + 1e-12)
+    rv, ry = rms(voice), rms(y)
+    db = lambda a: 20 * np.log10(a + 1e-12)
+    quiet = rv <= np.quantile(rv, 0.3)
+    loud = rv >= np.quantile(rv, 0.6)
+    gap = float(np.mean(db(ry[quiet]) - db(rv[quiet])))
+
+    def band_share(a, rows):
+        seg = a[:, :m].mean(0).reshape(-1, frame)[rows]
+        spec = np.abs(np.fft.rfft(seg * np.hanning(frame), axis=1)) ** 2
+        f = np.fft.rfftfreq(frame, 1 / RATE)
+        return float(spec[:, (f >= 300) & (f <= 3400)].sum() / (spec.sum() + 1e-12))
+    mv = 10 * np.log10(band_share(y, loud) + 1e-12) - 10 * np.log10(band_share(music, loud) + 1e-12)
+    err = y[:, :m] - voice[:, :m] - music[:, :m]
+    rebuild = 10 * np.log10(((err ** 2).mean() + 1e-15) / ((y[:, :m] ** 2).mean() + 1e-15))
+    return dict(voice_gap_db=round(gap, 1), music_voice_db=round(float(mv), 1), rebuild_db=round(float(rebuild), 1))
+
+
+def separate_demucs(src, voice_path, music_path, run, progress=None):
+    """HTDemucs 分离 src，写人声和配乐两个 wav。回 (秒数, 人声压了几 dB, 配乐压了几 dB, 量的数)。"""
+    if np is None:
+        raise Bad('这台电脑的 Python 没装 numpy，分离做不了。如实告诉用户这一版做不了分离。')
+    y = read_audio(src, DEMUCS_MAX_SECONDS)
+    stems = demucs_sources(run, y, progress)
+    voice, music = stems[3], stems[0] + stems[1] + stems[2]
+    nums = measure_split(y, voice, music)
+    return y.shape[1] / RATE, write_wav(voice_path, voice), write_wav(music_path, music), nums
 
 
 def window():

@@ -187,7 +187,7 @@ def commit(work, me, a, ctx, sets, name, doc, original, rel, raw, todo, gaps, re
         if current != doc:
             raise o.Bad(f'{rel} 校验期间时间线变了。先用 cut show "{name}" 核对版本。')
         return dict(what=o.fill('op.add'), tracks=lanes, track=lanes[0], new=ids[0],
-                    expected=hashlib.sha256(original).hexdigest(), apply=apply, say=lambda _: summary)
+                    expected=hashlib.sha256(original).hexdigest(), rows=len(todo), apply=apply, say=lambda _: summary)
 
     reasons = list(dict.fromkeys(r['why'] for r in todo if r['why']))
     why = '。'.join(reasons)

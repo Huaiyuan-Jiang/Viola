@@ -765,13 +765,17 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         began, waited = time.time(), desk.waited.get(seat, 0)   # time it waits for an answer inside a turn is not its working time
         refresh_mcp()
         sealed = unlocked(lambda: desk.seal_for(seat))   # every harness (a hook reads only the words of a call): what only the user sets, checked when the turn ends
+        unlocked(lambda: desk.originals_for(seat, record))   # and the user's originals: noted and held now, before its harness starts, until the turn ends
         try:
             turn = base.turn(message, info.get('session'), info['model'], desk.work, emit, desk.limit_s - spent,
                              stop=lambda: desk.stop_why(seat), waited=lambda: desk.waited.get(seat, 0) - waited,
                              more=more, extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
         finally:   # a turn that broke off is checked too
             desk.seals.pop(seat, None)
-            back = unlocked(lambda: facts.unseal(sealed))   # changed by anything but this process (a member's command, however spelled): put back
+            try:
+                back = unlocked(lambda: facts.unseal(sealed))   # changed by anything but this process (a member's command, however spelled): put back
+            finally:   # the originals are let go whatever the put-back did
+                unlocked(lambda: desk.originals_done(seat, record))   # an original changed meanwhile by anything but the software: said to the user
         if any(back):
             desk.restored(seat, record, back, sealed)
         cut = desk.hush(seat, number, record, ('已停止' if turn['detail'] == desk.stop_why(seat) else turn['detail'] or SAY['blocked']) if turn['verdict'] == 'blocked' else
