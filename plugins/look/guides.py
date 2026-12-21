@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import media
-from .clean import cv2, np
+from .clean import cv2, face_model, np
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -14,11 +14,8 @@ except ImportError:
 
 @lru_cache(maxsize=1)
 def detector():
-    # OpenCV 在中文路径上可能打不开级联文件。
-    source = Path(cv2.data.haarcascades) / 'haarcascade_frontalface_default.xml'
-    fs = cv2.FileStorage(source.read_text('utf8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
-    model = cv2.CascadeClassifier()
-    if model.read(fs.getFirstTopLevelNode()) and not model.empty():
+    model = face_model()   # 按字节载（clean.face_model）：OpenCV 在中文路径上打不开级联文件
+    if model is not None:
         return model
     raise ValueError('人脸模型不可用')
 

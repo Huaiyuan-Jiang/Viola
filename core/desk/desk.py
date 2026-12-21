@@ -16,7 +16,7 @@ from .. import events
 from ..events import owner_key
 from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, programs_dir, user_dir
 from ..for_model import kit as model_kit
-from ..gate import check, facts
+from ..gate import check, facts, originals
 from . import memory
 from . import rules
 from . import job
@@ -153,6 +153,7 @@ class Desk:
         if self.linked_on_way(self.box) or not self.box.resolve().is_relative_to(self.work):   # before anything is made or written in them
             raise ValueError('项目里的 kit 或 kit/box 是链接或目录联接，可能指到项目外面，软件不打开这个项目。')
         self.seals = {}   # seat -> the seal of what only the user sets its turn is checked against (seal_for)
+        self.guards = {}   # seat -> the watch over the project's 素材/ its turn is under (originals_for)
         self.together, self.idle, self.retired_temp, self.lent, self.sessions = {}, set(), {}, {}, set()   # sessions: every one a seat of this desk had, a helper gone among them; lent: viola job -> the harness of this computer a seat that hears was opened on; job record -> the other seats at work in the folder meanwhile (what changed may be theirs); seats blocked on an answer
         # last: seat -> its latest result; stops: seat -> why its job is being stopped; commands: `later` message number -> its seat (None: must die)
         # waited: seat -> seconds it has spent waiting for answers, which do not use up its job's time
@@ -1148,10 +1149,12 @@ class Desk:
                 number = len(self.msgs) + 1   # the number post gives it next: the lock is held from here to the post
                 proc, log = self.background(seat, args.command, cwd, dict(os.environ, CREATOR_SEAT=seat, CREATOR_JOB=str(self.number_of(seat)),   # still its own: a command it hands over cannot waive a check
                                                  CREATOR_SEAT_TITLE=str(title_of(self.seats.get(seat, {}), seat)),   # a plugin's own waiter learns who sent it, as ctx tells a plugin
-                                                 CREATOR_LAUNCH_ID=str(number)))   # the background job's number, for a plugin to keep beside what it starts (cut: its export's number)
+                                                 CREATOR_LAUNCH_ID=str(number),   # the background job's number, for a plugin to keep beside what it starts (cut: its export's number)
+                                                 CREATOR_LATER_PROGRESS=str(Path(record) / f'later-{number}.txt')))   # one line a plugin's waiter writes on how far it is (see progress)
                 asked = self.post(seat, 'desk', ' '.join(args.command), ask=True)
                 self.commands[asked['id']] = seat
-            threading.Thread(target=self.watch, args=(asked, proc, log), daemon=True).start()
+                self.originals_for(f'later:{asked["id"]}', record)   # it goes on after the member's turn: what it changes in the originals is said when it ends
+            threading.Thread(target=self.watch, args=(asked, proc, log, record, Path(record) / f'later-{number}.txt'), daemon=True).start()
         else:
             if seat in self.stops:   # as later: nothing more starts for a piece of work being stopped
                 raise model_kit.Bad('这件活正在被停下，这条命令没有运行。')
@@ -1169,7 +1172,11 @@ class Desk:
             for entry in (enabled.get(action) or {}).get('hands') or []:   # a plugin hands a file it wrote to another one's command (plugin.json hands): plugins never import each other
                 if isinstance(entry, dict) and isinstance(entry.get('as'), str) and entry.get('to') in enabled and entry['as'] not in context:
                     context[entry['as']] = lambda name, file, entry=entry: self.hand(context, record, entry, name, file)
-            out = model_kit.run_plugin(action, args, context)
+            try:
+                with originals.acting(seat, action, args):   # a member's command may change the user's originals only where originals.MAY says
+                    out = model_kit.run_plugin(action, args, context)
+            finally:   # what the command moved in the user's originals is watched at its new place
+                originals.settle(self.work)
             text, code = out if isinstance(out, tuple) else (str(out), 0)
         fresh = self.take(seat, self.number_of(seat), via='kit') if seat in self.seats else []
         if action == 'later':
@@ -1198,6 +1205,35 @@ class Desk:
             self.seals[seat] = sealed
         return sealed
 
+    def originals_for(self, seat, record=None):
+        """A turn (or a background command of a member's) starting now: the user's originals in the project are noted and held until it
+        ends (gate/originals.py), before its harness starts: a harness may tell of a tool only once it has run, or never."""
+        try:
+            guard = originals.start(self.work)
+            with self.lock:   # kept before it is held: a hold that breaks halfway is let go when the turn ends
+                self.guards[seat] = guard
+            originals.hold(guard, f'{seat}:')
+        except Exception as error:   # noqa: BLE001  the watch never stops the work; that it is not on is said
+            self.emit(record or self.home, 'condition', text=f'这一轮软件出了点状况，没能锁住项目里的原片（{type(error).__name__}）。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', live=False)
+            return None
+        return guard
+
+    def originals_done(self, seat, record=None):
+        """It ended: when nobody else is at work the originals are let go; one deleted or changed by anything but the software is said to the user
+        word for word (it may be the user's own doing, so the member is not sent back over it)."""
+        with self.lock:
+            guard = self.guards.pop(seat, None)
+        try:
+            originals.unhold(guard, f'{seat}:')
+            said = originals.end(guard)
+        except Exception as error:   # noqa: BLE001
+            self.emit(record or self.home, 'condition', text=f'这一轮结束时软件出了点状况，没能核对项目里的原片（{type(error).__name__}）。不放心的话可以打开素材文件夹看一眼，确认原片都好好的就行。', live=False)
+            return {}
+        if originals.any_news(said):
+            name = title_of(self.seats.get(seat, {}), seat) if seat in self.seats else ''
+            self.emit(self.home, 'originals.moved', sender='desk', audience='owner', text=originals.for_user(said, name), job=self.number_of(seat) or None, seat=seat, **said)   # the software's words in the chat, as checks.changed
+        return said
+
     def restored(self, seat, record, back, sealed):
         """What only the user sets, changed during a member's turn by anything but the software, was put back (facts.unseal): in the
         record, and said in the project where the user reads it."""
@@ -1219,18 +1255,26 @@ class Desk:
             self.emit(record, 'opening.again', via='kit', note=job.SAID_AGAIN['kit'] + job.GUESS)
         return f'{news}\n\n{job.FADED}\n\n{self.opening(seat)}'
 
-    def watch(self, asked, proc, log):
-        """A background command an agent waits for: its end is the answer, which wakes the agent."""
-        awake = Awake()   # a render goes on after the computer slept: only its time awake counts
-        while proc.poll() is None and self.open and self.commands.get(asked['id']) and awake() < self.limit_s:
-            time.sleep(0.2)
-        how = f'结束了，退出码 {proc.returncode}' if proc.poll() is not None or kill_tree(proc) else '超过时间上限，被软件停掉了'   # kill_tree returns nothing
-        log.seek(max(0, log.seek(0, 2) - 6000))
-        if self.open and self.commands.get(asked['id']):
-            self.reply(asked, 'desk', f'后台命令{how}。输出的最后一段：\n{log.read().decode("utf-8", "replace")[-1500:]}')
-        with self.lock:
-            self.commands.pop(asked['id'], None)
-            self.lock.notify_all()
+    def watch(self, asked, proc, log, record=None, note=None):
+        """A background command an agent waits for: its end is the answer, which wakes the agent. What its waiter writes in `note` on how far it
+        is (a render's percent, a download's MB) goes to the window as the member's line, every 3 seconds at most and only when it changed."""
+        try:
+            awake, said, at = Awake(), '', 0.0   # a render goes on after the computer slept: only its time awake counts
+            while proc.poll() is None and self.open and self.commands.get(asked['id']) and awake() < self.limit_s:
+                time.sleep(0.2)
+                if note and time.monotonic() - at > 3 and note.is_file() and (line := note.read_text(encoding='utf-8', errors='replace').strip()[:40]) and line != said:
+                    said, at = line, time.monotonic()
+                    self.emit(record, 'later.progress', text=line)
+            how = f'结束了，退出码 {proc.returncode}' if proc.poll() is not None or kill_tree(proc) else '超过时间上限，被软件停掉了'   # kill_tree returns nothing
+            log.seek(max(0, log.seek(0, 2) - 6000))
+            if self.open and self.commands.get(asked['id']):
+                self.reply(asked, 'desk', f'后台命令{how}。输出的最后一段：\n{log.read().decode("utf-8", "replace")[-1500:]}')
+        finally:   # the count it added to the watch over the originals is given back whatever happened above, before the desk may close
+            proc.wait()   # the originals are never let go while it still runs (a fault above left it running)
+            self.originals_done(f'later:{asked["id"]}', record)
+            with self.lock:
+                self.commands.pop(asked['id'], None)
+                self.lock.notify_all()
         proc.wait()
 
 

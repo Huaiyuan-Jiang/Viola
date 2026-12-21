@@ -4,18 +4,22 @@
 // 接线：main.cjs 里 require('./remote-ipc.cjs').register({ipcMain, app, rootDir, getPython, isClosing})，退出时调 shutdown()；
 // preload.cjs 里加一行 remote:(op,...a)=>ipcRenderer.invoke('creator:remote:'+String(op||''),...a)，op 取 PRELOAD_METHODS 里的名字。
 // 启动和关闭排成一条队（同一时刻只做一件）；一旦开始退出，新的启动一律拒绝，正在排队或正在等的启动也会尽快放弃。
+const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 
 const PREFIX = 'creator:remote:';
 const PRELOAD_METHODS = ['status', 'serve-start', 'serve-stop', 'passcode', 'passcode-rotate', 'pair', 'qr', 'tailscale', 'cloudflare',
-  'peer-list', 'peer-add', 'peer-remove', 'peer-test', 'rename'];
+  'peer-list', 'peer-add', 'peer-remove', 'peer-test', 'rename', 'phone', 'phone-auto'];
 const PRELOAD_LINE = "remote:(op,...a)=>ipcRenderer.invoke('creator:remote:'+String(op||''),...a),";
 const DEFAULT_PORT = 18443;
 const TIMEOUT = {status: 45000, 'peer-add': 40000, 'peer-test': 20000, cloudflare: 90000, tailscale: 60000};
 const STOP_WAIT_MS = 8000;      // 请它自己退出之后，最多等这么久
 const KILL_WAIT_MS = 3000;      // 强杀之后，最多等这么久确认它真的没了
 const EXITING = '软件正在退出，不再启动远控服务。';
+// 用户目录里：作者在「用手机看」里打开了「打开小薇就允许手机连」，以后打开软件自动把远控服务开好（{on:true}）。
+// 默认关：开着时同一个 Tailscale 账号下的手机一开机就能连进来，要作者自己点开才算。换了文件名，以前测试版点「用手机看」时记下的 remote-phone.json 不算同意
+const OPT_IN = 'remote-phone-auto.json';
 
 function fail(text) { throw Error(text); }
 function str(v, max = 400) { if (typeof v !== 'string' || !v.trim() || v.length > max) fail('参数不对。'); return v.trim(); }
@@ -71,8 +75,8 @@ function defaultKillTree(proc) {
   });
 }
 
-function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killTree = defaultKillTree, stopWaitMs = STOP_WAIT_MS, killWaitMs = KILL_WAIT_MS} = {}) {
-  let child = null, closing = false, tail = Promise.resolve();
+function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killTree = defaultKillTree, stopWaitMs = STOP_WAIT_MS, killWaitMs = KILL_WAIT_MS, fsMod = fs} = {}) {
+  let child = null, closing = false, tail = Promise.resolve(), phoneJob = null;
   const refused = () => closing || (typeof isClosing === 'function' && !!isClosing());
   // 启动和关闭排成一条队，同一时刻只做一件；前一件出错不挡后一件
   const serial = fn => { const job = tail.then(fn); tail = job.then(() => {}, () => {}); return job; };
@@ -131,11 +135,18 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
   async function startNow(opts) {
     if (refused()) fail(EXITING);
     const now = await run(['status']);
-    if (now.running) return status();
+    if (now.running && !(child && child.exitCode === null) && relayEnv().CREATOR_WINDOW_RELAY) {
+      // 在跑的那个不是这个窗口起的（上次软件没正常关、留下来的）：它不认识这个窗口，手机的话交不过来，会和窗口抢项目锁。先请它退出，再起自己的
+      await terminate(null);
+      for (let end = Date.now() + 8000; (await run(['status'])).running;) {
+        if (Date.now() > end) throw Error('上次留下的远控服务关不掉，重开电脑再试。');
+        await new Promise(r => setTimeout(r, 300));
+      }
+    } else if (now.running) return status();
     if (child && child.exitCode === null) return status();
     if (refused()) fail(EXITING);
     const wanted = opts && opts.port != null ? port(opts.port) : DEFAULT_PORT;
-    child = spawnFn(python(), [...front(), 'serve', '--port', String(wanted)], {cwd: root(), windowsHide: true, stdio: 'ignore', env: baseEnv()});
+    child = spawnFn(python(), [...front(), 'serve', '--port', String(wanted)], {cwd: root(), windowsHide: true, stdio: 'ignore', env: {...baseEnv(), ...relayEnv()}});
     const mine = child;
     mine.on('exit', () => { if (child === mine) child = null; });
     mine.on('error', () => { if (child === mine) child = null; });
@@ -163,8 +174,45 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
   }
   const stopServe = () => serial(stopNow);
 
+  const optInFile = () => stateDir() && path.join(stateDir(), OPT_IN);
+  function optedIn() { try { return JSON.parse(fsMod.readFileSync(optInFile(), 'utf8')).on === true; } catch { return false; } }
+  // 「打开小薇就允许手机连」开关：不带参数是读，带 true / false 是改；只管以后打开软件时开不开，这次开着的服务不动
+  function phoneAuto(args) {
+    if (!args.length) return {ok: true, on: optedIn()};
+    if (typeof args[0] !== 'boolean') fail('参数不对。');
+    const f = optInFile(); if (!f) fail('这一步没做成，再点一次。');
+    if (args[0]) fsMod.writeFileSync(f, JSON.stringify({on: true})); else fsMod.rmSync(f, {force: true});
+    return {ok: true, on: optedIn()};
+  }
+
+  // 「用手机看」一键：远控服务、口令、Tailscale 通道缺哪样开哪样，都好了就出配对二维码。回 {state, …}：
+  //   ready（url、qr、expiresAt）/ missing 没装 Tailscale / login 没登录 / stopped 没开或没联网 / serve 通道开不起来（link：Tailscale 给的去开 HTTPS 的页面）/ unread 读不到状态
+  // 不认识的失败只带原文最后一行（detail），页面折起来放；口令已有就不换（换了别的手机会被登出）
+  async function phone() {
+    if (refused()) fail(EXITING);
+    let s = await status();
+    if (!s.running) s = await startServe();
+    if (!s.authEnabled) await exec('passcode-rotate');
+    let ts = s.tailscale || {};
+    if (!ts.running) {
+      if (ts.reason === 'missing' || ts.installed === false) return {state: 'missing'};
+      if (ts.reason === 'login' || ts.reason === 'stopped' || ts.reason === 'unread') return {state: ts.reason, detail: ts.error || ''};
+      const got = await exec('tailscale', 'start');
+      if (!got.ok || !got.tailscale || !got.tailscale.running) return {state: 'serve', detail: got.error || (got.tailscale && got.tailscale.error) || '', link: got.link || ''};
+      ts = got.tailscale;
+    }
+    const pair = await handle('pair', [ts.url]);
+    if (!pair.ok || !pair.url) fail('二维码没生成成，再点一次。');
+    return {state: 'ready', url: ts.url, qr: pair.qr, svg: pair.svg || '', expiresAt: pair.expiresAt || null, nodeName: s.nodeName || s.nodeId || ''};
+  }
+
+  // 打开软件时：作者打开了「打开小薇就允许手机连」的，悄悄把远控服务开好（Tailscale 通道的设置在 Tailscale 里一直留着，服务起来手机就能连）；自查窗口不开
+  function autoStart() { if (!optedIn()) return Promise.resolve(false); return startServe().then(() => true, e => { console.error(e); return false; }); }
+
   async function handle(op, args) {
     if (op === 'status') return status();
+    if (op === 'phone') return phoneJob || (phoneJob = phone().finally(() => { phoneJob = null; }));   // 连点两下、到点换二维码撞上：同一件事只做一遍
+    if (op === 'phone-auto') return phoneAuto(args);
     if (op === 'serve-start') return startServe(args[0]);
     if (op === 'serve-stop') return stopServe();
     if (op === 'pair') {
@@ -194,13 +242,17 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
     });
   }
 
-  return {run, handle, shutdown, get child() { return child; }, get closing() { return closing; }, status, startServe, stopServe};
+  return {run, handle, shutdown, get child() { return child; }, get closing() { return closing; }, status, startServe, stopServe, autoStart, optedIn};
 }
 
 let current = null;
+// 窗口转交（window-relay.cjs）的地址和口令：只放进起服务进程（serve）的那一份环境，别的命令行用不到它。main.cjs 开好转交以后交进来
+let relayEnv = () => ({});
+function serveEnv(fn) { relayEnv = typeof fn === 'function' ? () => { try { return fn() || {}; } catch { return {}; } } : () => ({}); }
 
-function register({ipcMain, app, rootDir, getPython, isTrusted, env, isClosing}) {
+function register({ipcMain, app, rootDir, getPython, isTrusted, env, isClosing, checking}) {
   current = create({app, rootDir, getPython, env, isClosing});
+  if (!checking) setTimeout(() => { current.autoStart(); }, 4000);   // 窗口先出来，再在后台开远控
   const trusted = event => { if (isTrusted && !isTrusted(event)) fail('这个窗口不能操作远控。'); };
   for (const op of PRELOAD_METHODS) {
     ipcMain.handle(PREFIX + op, (event, ...args) => { trusted(event); return current.handle(op, args); });
@@ -210,4 +262,4 @@ function register({ipcMain, app, rootDir, getPython, isTrusted, env, isClosing})
 
 async function shutdown() { if (current) await current.shutdown(); }
 
-module.exports = {register, shutdown, create, PRELOAD_METHODS, PRELOAD_LINE, PREFIX, OPS, plain};
+module.exports = {register, shutdown, create, serveEnv, PRELOAD_METHODS, PRELOAD_LINE, PREFIX, OPS, plain};

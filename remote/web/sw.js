@@ -46,6 +46,9 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
+        // 电脑上的小薇没开着时，Tailscale 对每个地址都回一个光秃秃的 502/503/504：页面和外壳的脚本、样式都换成缓存里的，
+        // 由页面说人话、自己重连（只换页面不换脚本的话，页面是缓存的、脚本却是 502，整页空白）
+        if (res && res.status >= 502 && res.status <= 504) return caches.open(VERSION).then((cache) => cache.match(req.mode === 'navigate' ? '/index.html' : req)).then((hit) => hit || res);
         if (res && res.ok && res.type === 'basic') {
           const copy = res.clone();
           caches.open(VERSION).then((cache) => cache.put(url.pathname === '/' ? '/' : req, copy));

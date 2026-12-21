@@ -1,11 +1,15 @@
 {
   "name": "post",
-  "line": "视频后期和特效（修补、调色、合成、跟踪、变速、文字）：先看工具包和说明",
-  "usage": "python {kit}/tool.py post kit",
+  "line": "后期：打码（跟着人脸走）、防抖、抠像、去水印一条命令做完；还能修补、调色、合成",
+  "usage": "python {kit}/tool.py post",
   "evidence": "AI 自己写程序逐帧擦掉画错的小东西，常自报零残留，实际还有残留。",
   "needs": [
     "ffmpeg",
     "ffprobe",
-    "python:numpy"
-  ]
+    "python:cv2",
+    "python:numpy",
+    "python:onnxruntime",
+    "python:PIL"
+  ],
+  "later": "later.py"
 }

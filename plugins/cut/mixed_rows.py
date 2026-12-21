@@ -134,5 +134,5 @@ def commit(work, me, a, ctx, name, doc, original, timeline):
         if current != doc:
             raise o.Bad(f'核对期间时间线变了，整批没有保存。请用 cut show "{name}" 查版本后重试。')
         return dict(what=f'一起修改了 {len(actions)} 项', tracks=draft.lanes,
-                    expected=hashlib.sha256(original).hexdigest(), apply=apply, say=say)
+                    expected=hashlib.sha256(original).hexdigest(), rows=len(actions), apply=apply, say=say)
     return o.step(work, me, name, 'add', plan, a.why, a.force)
