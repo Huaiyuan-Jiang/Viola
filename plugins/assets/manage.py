@@ -4,6 +4,7 @@
 引用它的地方一起改；删除时被时间线或草稿用着的拒绝，并说是哪一集在用。接进来的片源（.creator/外接片源.json 里记着的）不动，
 让 AI 用 sources remove。只用标准库，不引用别的插件：时间线怎么拿锁、怎么存和 cut 插件里的做法一致（同一把锁文件）。
 """
+import hashlib
 import json
 import os
 import re
@@ -37,7 +38,8 @@ class Bad(Exception):
 USAGE = """  assets groups                          看素材分组（素材/ 和 时间线/处理过的素材/ 下面的文件夹）：各有几个文件、多大
   assets group 分组名 [文件或文件夹…]     建分组（就是 素材/分组名 这个文件夹），可以顺手把这几个素材挪进去；时间线和草稿里的路径一起改
   assets rename 旧路径 新名字             给素材或分组改名（新名字只写名字，不带 /；素材要保留扩展名）；时间线和草稿里的路径一起改，回话列出改了哪几集
-  assets delete 路径… [--yes]            删项目里的素材副本（不动项目外的原片）。不加 --yes 只列出会删什么；被时间线或草稿用着的拒绝并说哪集在用"""
+  assets delete 路径… [--yes]            删项目里的素材副本（不动项目外的原片）。不加 --yes 只列出会删什么；被时间线或草稿用着的拒绝并说哪集在用。
+                                         成员删要用户在对话里确认：被拒时照它给的那句 ask owner 原样问，用户选了删掉再 --yes"""
 
 
 # ---- 路径
@@ -576,7 +578,85 @@ def rename(work, rest):
     return '\n'.join(text), pairs, []
 
 
-def delete(work, rest):
+# 成员删素材文件要用户在对话里确认（软件这一层守，不靠说明）。用户说「把某个片子删掉」多半是从时间线上拿掉，不是删文件：
+# 成员会把这句话当成删素材文件。从用户的随口一句里猜同意会误放（带否定的话也像同意），所以只认软件定好的一问一答：问话照 ASK 写、列出每一个要删的路径，用户点「删掉文件」或回一句很短的
+# 肯定；要删的每一个都在那句问话里列着；之后用户又说了不删、留着这类话的，作废。改字以前问出去的问话（ASKED_BEFORE、点「删掉这几个文件」）照样认。
+ASK = '要从项目里删掉文件吗？删了找不回来：'
+ASKED_BEFORE = '要把这几个文件从项目里删掉吗？删了找不回来：'
+PICK = '删掉文件'
+YES = re.compile(r'^\s*(?:就按「删掉文件」来|删掉文件|就按「删掉这几个文件」来|删掉这几个文件|删掉吧?|删吧|删了吧|删|是|是的|好|好的|可以|可以删|确定|确定删除|确认|同意|嗯+|行|ok|yes)[。！!.~～\s]*$', re.I)
+NO = re.compile(r'不要|不用|不能|不许|不必|先别|暂时不|暂不|别|不删|留着|保留|留下|算了|等等')
+CONSENT = ('删素材文件要用户在对话里确认，这一步什么都没删。用户说「把某个片子删掉」一般是从时间线上拿掉（cut rm 集名 片段编号），素材文件留着；'
+           '不要为了能删文件去另存副本、cut swap 换进时间线。用户明说要删文件本身时，原样用这一句问他（路径照这次要删的写全，用顿号隔开）：'
+           'ask owner "' + ASK + '{paths}" --choice "留着" --choice "' + PICK + '"（留着放前面：界面把第一个标成推荐）。他选了删掉，再运行一次这条 assets delete … --yes。')
+IN_USE = ('用户说把这个片子删掉，多半是要它从这一集里消失：用 cut rm 集名 片段编号 把那几段拿掉（编号用 cut show 看），素材文件留着不动。'
+          '不要为了能删文件去另存副本、cut swap 换进时间线。用户明说要删文件本身，先把这几段从时间线上拿掉，再照 assets delete 给的那句问用户。')
+
+
+def member(ctx):
+    """这条命令是干活的成员发的（不是用户在窗口里点的，也不是用户自己在命令行里跑的）。"""
+    seat = (ctx or {}).get('seat')
+    return bool(seat) and seat != 'owner'
+
+
+SPENT = '.creator/删素材用过的确认.json'   # 用过的确认：一条确认每个路径只删一次（删完把别的文件改成那个名字再删不认）；记在项目里，软件重开也认得
+
+
+def _name(path):
+    """比的时候用的写法：/ 分隔、不分大小写、顿号两边的空格不算。"""
+    return '、'.join(x.strip() for x in path.replace('\\', '/').strip().strip('/').casefold().split('、'))
+
+
+def _asked(first):
+    """问话第一行是软件定的那句（现在的，或者改字以前的）就回它的开头，不是回空。认问话只在这一处。"""
+    return next((a for a in (ASK, ASKED_BEFORE) if first.startswith(a)), '')
+
+
+def _paths_in(first):
+    """问话第一行列的路径：按顿号拆开，以 素材/、时间线/处理过的素材/ 开头的才是新的一条，别的接回上一条（名字里带顿号）。"""
+    out = []
+    for part in first[len(_asked(first)):].split('、'):
+        if out and not any(_name(part).startswith(r + '/') for r in ROOTS):
+            out[-1] += '、' + part
+        else:
+            out.append(part)
+    return {_name(x) for x in out} | {_name(x).rstrip('。？?') for x in out}
+
+
+def _spent(work):
+    try:
+        return set(json.loads((Path(work) / SPENT).read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def consented(heard, targets, work='', job=None):
+    """用户在这件活里有没有确认删这几个路径：有的话给出这条确认的编号（删前交给 spend），没有给 None。heard 是 [(用户的话, 它回答的问题)]，
+    targets 是相对项目的路径（素材/a.mp4、素材/某分组）。只认：问话第一行照 ASK 写、列出的路径里有每一个 target，用户回的是 YES 那几种、
+    这条确认还没删过这几个路径；之后用户说过 NO 那类话的作废。确认的编号：第几件活、这一问一答、同样的一问一答这是第几次。"""
+    said_all = [(str(s or ''), str(a or '')) for s, a in heard or []]
+    want, spent, seen = {_name(t) for t in targets}, _spent(work), {}
+    for i, (said, asked) in enumerate(said_all):
+        seen[said, asked] = n = seen.get((said, asked), -1) + 1
+        first = asked.split('\n', 1)[0].strip()
+        if not _asked(first) or not YES.match(said) or NO.search(said):
+            continue
+        key = hashlib.sha1(json.dumps([str(job), said, asked, n], ensure_ascii=False).encode('utf-8')).hexdigest()
+        if want <= _paths_in(first) and not any(f'{key} {t}' in spent for t in want) and not any(NO.search(later) for later, _ in said_all[i + 1:]):
+            return key
+    return None
+
+
+def spend(work, key, targets):
+    path = Path(work) / SPENT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(_spent(work) | {f'{key} {_name(t)}' for t in targets}), ensure_ascii=False), encoding='utf-8')
+
+
+def delete(work, rest, ctx=None):
+    if '--user-said' in rest:   # 早先的写法：确认看的是对话，这一项不用了
+        at = rest.index('--user-said')
+        rest = rest[:at] + rest[at + 2:]
     yes = '--yes' in rest
     flags = [a for a in rest if a.startswith('--')]
     if set(flags) - {'--yes'}:
@@ -596,13 +676,18 @@ def delete(work, rest):
         lines = ['有素材正被用着，没有删（时间线上的片段会变成找不到素材）：']
         lines += [f'- 「{ep}」这一集用着 {"、".join(items[:5])}' + (f' 等 {len(items)} 个' if len(items) > 5 else '') for ep, items in sorted(blocked.items())]
         lines += [f'- 剪映草稿 {d} 引用了 {n} 处' for d, n in sorted(drafts.items())]
-        lines.append('先在那几集里换掉或删掉这些片段（cut swap、cut rm），或者只删没人用的那几个；确实要删被用着的，请先问用户。')
+        lines.append(IN_USE if member(ctx) else '先在那几集里换掉或删掉这些片段（cut swap、cut rm），或者只删没人用的那几个；确实要删被用着的，请先问用户。')
         raise Bad('\n'.join(lines))
     total = sum(s for _, _, listed in expanded for _, s in listed)
     count = sum(len(listed) for _, _, listed in expanded)
     head = f'要删 {count} 个文件（含旁车文件），共 {_size(total)}：' + '、'.join(rel for rel, _, _ in expanded) + '。没有时间线和剪映草稿用着它们。'
     if not yes:
-        return head + '\n只列出来，没有删。确认要删就在命令后面加 --yes。删的只是项目里的这份副本，项目外的原片不动，删了没有回收站。', [], []
+        return head + '\n只列出来，没有删。确认要删就在命令后面加 --yes' + ('（要用户先在对话里确认，见 assets delete 被拒时给的那句）' if member(ctx) else '') + '。删的只是项目里的这份副本，项目外的原片不动，删了没有回收站。', [], []
+    if member(ctx):
+        heard = (ctx or {}).get('heard')
+        if not (key := consented(heard() if callable(heard) else [], [rel for rel, _, _ in expanded], work, (ctx or {}).get('job'))):
+            raise Bad(CONSENT.format(paths='、'.join(rel for rel, _, _ in expanded)))
+        spend(work, key, [rel for rel, _, _ in expanded])   # 先记上：删到一半出错也不能再用
     gone = []
     for rel, is_dir, listed in expanded:
         for f, _ in listed:
@@ -613,7 +698,7 @@ def delete(work, rest):
             except FileNotFoundError:
                 pass
             except OSError as error:
-                raise Bad(f'{f} 删不掉（{error.strerror or type(error).__name__}），可能被别的软件开着。已经删了 {len(gone)} 个，请用户关掉开着它的软件后再删一次。')
+                raise Bad(f'{f} 删不掉（{error.strerror or type(error).__name__}），可能被别的软件开着。已经删了 {len(gone)} 个；这次的确认已经用掉了，请用户关掉开着它的软件，再用那句问话问一次用户、点了删掉再删。')
             gone.append(f)
         if is_dir:
             for top, dirs, _n in sorted(os.walk(Path(work) / rel), key=lambda x: -len(x[0])):
@@ -624,10 +709,10 @@ def delete(work, rest):
     return f'删了 {len(gone)} 个文件，共 {_size(total)}（只删了项目里的这份副本）。', [], gone
 
 
-def run(command, rest, work):
-    """回 (给 AI 的话, [(旧位置, 新位置)], [删掉的位置])；后两项给索引跟着改。"""
+def run(command, rest, work, ctx=None):
+    """回 (给 AI 的话, [(旧位置, 新位置)], [删掉的位置])；后两项给索引跟着改。ctx：谁发的命令、用户在这件活里说过什么（删素材要用）。"""
     work = Path(work).resolve()
-    actions = dict(groups=lambda: (groups(work), [], []), group=lambda: group(work, rest), rename=lambda: rename(work, rest), delete=lambda: delete(work, rest))
+    actions = dict(groups=lambda: (groups(work), [], []), group=lambda: group(work, rest), rename=lambda: rename(work, rest), delete=lambda: delete(work, rest, ctx))
     if command in actions:
         try:
             return actions[command]()

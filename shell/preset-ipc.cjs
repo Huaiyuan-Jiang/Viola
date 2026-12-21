@@ -11,7 +11,7 @@ function list(root) {
   for (const name of names) {
     try {
       const p = JSON.parse(fs.readFileSync(path.join(root, name, '预设.json'), 'utf8').replace(/^﻿/, ''));
-      if (p && typeof p.id === 'string' && typeof p.name === 'string') out.push({ id: p.id, number: Number(p.number) || 99, name: p.name, en: String(p.en || ''), line: String(p.line || '') });
+      if (p && typeof p.id === 'string' && typeof p.name === 'string') out.push({ id: p.id, number: Number(p.number) || 99, name: p.name, en: String(p.en || ''), line: String(p.line || ''), whole: p.whole_project === true });   // whole：不用先选素材，点了就照整个项目的素材开工
     } catch { /* 读不出的那一份不列 */ }
   }
   return out.sort((a, b) => a.number - b.number);

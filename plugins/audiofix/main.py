@@ -11,6 +11,7 @@ from pathlib import Path
 from . import ff, windows
 from . import align as alignment
 from . import split
+from . import ai_models
 from . import fxcmd, record
 from .ff import Bad
 
@@ -20,6 +21,7 @@ USAGE = ('用法：audiofix check 文件 [--before 原文件] [--target -16]；a
          'clean 加 --target 一条命令做完清理和响度，只留一个文件。'
          + fxcmd.HOW + record.HOW)
 LIMITS = dict(channels=1800, clean=900, loudness=900, split=90)   # 前台最多做这么多秒的声音，更长的交给后台（later）
+PREP_BUDGET = 75   # 前台等软件准备分离模型最多这么多秒
 LEVELS = dict(light=('轻', 80, 6), mid=('中', 90, 12), strong=('强', 100, 22))   # 档名、高通频率、afftdn 降噪量（dB）
 DEESS = 'deesser=i=0.4:m=0.5:f=0.5'
 COMPRESS = 'acompressor=threshold=-24dB:ratio=2.5:attack=15:release=200:makeup=2'
@@ -532,11 +534,54 @@ def loudness(a, work, ctx):
 
 def split_cmd(a, work, ctx):
     rel, path = ff.inside(work, a.file)
-    if split.onnxruntime is None:   # before the model: without it a model put in place would not help either
-        return split.NO_RUNTIME, 1
     found = split.find_model()
-    if not found:
-        return split.missing_text(), 1
+    if found:   # 用户自己放过模型的照旧用用户的；这台 Python 没带运行库时，软件已经准备好的那份运行库也能跑它
+        if split.onnxruntime is None and ai_models.ready('runtime'):
+            split.onnxruntime = ai_models.onnxruntime()
+        if split.onnxruntime is not None:
+            return split_own(a, work, ctx, rel, path, found)
+    info = ff.probe(path)
+    if info['seconds'] > split.DEMUCS_MAX_SECONDS:
+        raise Bad(f'{rel} 有 {info["seconds"] / 60:.0f} 分钟，一次最多分离 {split.DEMUCS_MAX_SECONDS // 60} 分钟（内存）。先用 cut 或 ffmpeg 切成几段再分。')
+    if info['seconds'] > LIMITS['split'] and not ctx.get('later'):
+        return later_hint(['split', *ctx['args']], rel, info['seconds'], LIMITS['split']) + '\n分离在处理器上约 2 倍实时速度，所以前台只做 90 秒以内的。', 0
+    if not (ai_models.ready('separate') and ai_models.ready('runtime')):
+        ok, text = ai_models.prepare('separate', budget=None if ctx.get('later') else PREP_BUDGET)
+        if text == 'slow':
+            return (ai_models.first_time('separate') + f'{PREP_BUDGET} 秒内没下完（已经下到的留着），在后台接着下完再分离（不设期限，做完回话里有结果）：\n'
+                    'later @audiofix ' + ' '.join(quoted(x) for x in ['split', *ctx['args']])), 0
+        if not ok:
+            return text, 1
+    ort = ai_models.onnxruntime()
+    if ort is None:
+        return '载入不了 AI 模型运行库（软件准备的那份不在了或者被拦下了）。如实告诉用户，再用同一条命令时软件会重新准备；不要自己装库、下模型。', 1
+    run_model, state = split.demucs_runner(ort, ai_models.model_path('separate'), ai_models.session)
+    voice_rel, voice = ff.out_path(work, path.stem, '人声')
+    music_rel, music = ff.out_path(work, path.stem, '伴奏')
+    started = time.monotonic()
+    try:
+        seconds, vcut, mcut, nums = split.separate_demucs(path, voice, music, run_model)
+    except Exception:
+        voice.unlink(missing_ok=True)
+        music.unlink(missing_ok=True)
+        raise
+    took = time.monotonic() - started
+    lv, lm = ff.loudness(voice, None, timeout_of(ctx)), ff.loudness(music, None, timeout_of(ctx))
+    lines = [f'已分离 {rel}（{seconds:.1f} 秒，用{state.get("device", "处理器")}算了 {took:.0f} 秒；模型 HTDemucs）：', f'人声：{voice_rel}，{f1(lv["lufs"])} LUFS',
+             f'伴奏：{music_rel}，{f1(lm["lufs"])} LUFS']
+    if nums:
+        lines.append(f'量出来的残留：不说话的地方，人声轨比原声低 {nums["voice_gap_db"]} dB（人声轨里剩的配乐，这个数越大越干净，没分开是 0）；'
+                     f'说话的地方，伴奏轨里人声频段的占比比原声低 {nums["music_voice_db"]} dB（伴奏轨里剩的人声，越大越干净）；'
+                     f'两轨加回去和原声差 {nums["rebuild_db"]} dB。')
+    lines += ['都是 48 kHz 24 位双声道 wav，原文件没动。' + (f'人声峰值到了满幅，整体压低了 {abs(vcut):.1f} dB。' if vcut else '') + (f'伴奏峰值到了满幅，整体压低了 {abs(mcut):.1f} dB。' if mcut else ''),
+              add_line(a.ep, voice_rel, seconds, '人声（去配乐）'), add_line(a.ep, music_rel, seconds, '伴奏（模型估计）'), HONEST_SPLIT]
+    if info['video']:
+        lines.append('做无配乐版：画面用原片的，音频轨只放人声那条，原片自带的声音静音或不放。')
+    return '\n'.join(lines), 0
+
+
+def split_own(a, work, ctx, rel, path, found):
+    """用户自己指定的 UVR-MDX-NET 一类模型（AUDIOFIX_MODEL、插件设置、models 文件夹）：照旧的做法。"""
     model, how = found
     info = ff.probe(path)
     if info['seconds'] > split.MAX_SECONDS:
