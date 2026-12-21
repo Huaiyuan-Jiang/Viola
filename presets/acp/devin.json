@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "devin",
-  "title": "Devin CLI",
+  "title": "Devin",
   "program": "devin",
   "args": [
     "acp"

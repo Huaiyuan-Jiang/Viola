@@ -8,12 +8,15 @@ Ops: list; save {sheet}; remove {id}; confirm {id, fingerprint}; revoke {id}; se
 try {id} (starts it, asks only `initialize`, stops it: no model is called). A secret comes in on stdin only and never goes back out.
 Confirming takes the fingerprint the window showed with the command line and is kept only when it is still the one computed now.
 """
+from contextlib import suppress
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import threading
+import tempfile
+import time
 from pathlib import Path
 
 from core import bases
@@ -179,8 +182,35 @@ def clear_secret(sheet_id, name):
     return vault().delete(slot(sheet_id, name))
 
 
-def try_it(sheet_id, wait=30):
-    """Start it with its secrets, ask `initialize` only, stop it: what it says of itself. No session is opened and no model is called."""
+def picker_agents():
+    """One lookup per command. User sheets remain opt-in through settings only."""
+    from core.bases import lowbox
+    previous = tried()
+    isolated = lowbox.on()
+    for key, (sheet, problem, mine) in acp.sheets().items():
+        # Cursor restricts automated access even though its CLI implements ACP.
+        if problem or key == 'cursor' or (isolated and not mine):
+            continue
+        try:
+            fingerprint, launch = acp.fingerprint(sheet)
+            if not launch:
+                continue
+            base = keyed(f'acp-{key}', sheet, problem, mine)()
+            if sheet.get('secrets', {}).keys() - base.secret_values().keys():
+                continue
+            confirmed = base.confirmed(fingerprint)
+            if mine:
+                if confirmed and previous.get(key) == fingerprint:
+                    yield dict(id=key, title=base.title, confirmed=True, manual=True)
+            else:
+                yield dict(id=key, title=base.title, command=shown(launch), env=sheet.get('env', {}),
+                           confirmed=confirmed, fingerprint=fingerprint)
+        except (Stop, OSError, ValueError):
+            continue
+
+
+def try_it(sheet_id, wait=30, *, session=False, expected=None):
+    """Settings checks initialize. The picker also requires a new empty session, never a prompt."""
     owner_only()
     from core.bases import lowbox
     if lowbox.on():   # members run at low integrity: a program they may have shaped is not started here at the user's level either
@@ -190,46 +220,96 @@ def try_it(sheet_id, wait=30):
     state, why = base.usable()
     if state is False:
         raise ValueError(why)
-    _, launch = acp.fingerprint(sheet)
+    fingerprint, launch = acp.fingerprint(sheet)
+    if not launch or not base.confirmed(fingerprint) or (session and (mine or expected != fingerprint)):
+        raise ValueError('启动命令刚刚变了，请重新看一眼再确认。')
     env = {k: v for k, v in dict(os.environ, **base.env(), **base.secret_values()).items() if v is not None}
-    proc = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=HIDE, env=env, cwd=str(Path.home()))
-    box = []
-
-    def read():
-        while line := proc.stdout.readline(1_000_000):   # one line at most this long; a longer one is no answer
-            try:
-                msg = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(msg, dict) and msg.get('id') == 1:
-                box.append(msg)
-                return
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    try:
-        proc.stdin.write((json.dumps(dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion=1, clientInfo=dict(name='viola', version='1'),
-                          clientCapabilities=dict(fs=dict(readTextFile=True, writeTextFile=True), terminal=False)))) + '\n').encode('utf-8'))
-        proc.stdin.flush()
-    except OSError:
-        pass
-    reader.join(wait)
-    if proc.poll() is None:
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, creationflags=HIDE, timeout=15) if os.name == 'nt' else proc.kill()
-    if not box or not isinstance(box[0].get('result'), dict):
-        raise ValueError(f'{base.title} 启动了，但 {wait} 秒内没有按 ACP 回话。看看启动参数对不对（有的程序要加 acp 或 --acp）。')
-    got = box[0]['result']
+    if session:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            handshake(launch, env, folder, wait, base.title, True)
+        return dict(ready=base.confirmed(fingerprint) and fingerprint == acp.fingerprint(sheet)[0])
+    got = handshake(launch, env, str(Path.home()), wait, base.title, False)
     caps = got.get('agentCapabilities') if isinstance(got.get('agentCapabilities'), dict) else {}
     info = got.get('agentInfo') if isinstance(got.get('agentInfo'), dict) else {}
-    mark_tried(sheet_id, acp.fingerprint(sheet)[0])   # it answered: the guide may offer it now (tools/onboard.py acp_offers)
+    mark_tried(sheet_id, fingerprint)   # it answered: the guide may offer it now (tools/onboard.py acp_offers)
     return dict(protocol=got.get('protocolVersion'), name=info.get('name'), version=info.get('version'), load=bool(caps.get('loadSession')),
                 resume=isinstance((caps.get('sessionCapabilities') or {}).get('resume'), dict), images=bool((caps.get('promptCapabilities') or {}).get('image')),
                 login=[m.get('name') or m.get('id') for m in got.get('authMethods') or [] if isinstance(m, dict)])
 
 
+def handshake(launch, env, folder, wait, title, session):
+    deadline = time.monotonic() + wait
+    proc = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            creationflags=HIDE, env=env, cwd=folder)
+    def call(number, method, params):
+        reply = []
+
+        def read():
+            try:
+                while line := proc.stdout.readline(1_000_000):
+                    if len(line) >= 1_000_000:
+                        return
+                    try:
+                        msg = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(msg, dict) or msg.get('id') != number or 'method' in msg:
+                        continue
+                    if 'error' not in msg and isinstance(msg.get('result'), dict):
+                        reply.append(msg['result'])
+                    return
+            except (ValueError, OSError):
+                pass
+
+        try:
+            proc.stdin.write((json.dumps(dict(jsonrpc='2.0', id=number, method=method, params=params)) + '\n').encode())
+            proc.stdin.flush()
+        except OSError:
+            raise ValueError(f'{title} 启动了，但没有按 ACP 回话。') from None
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(max(0, deadline - time.monotonic()))
+        if not reply:
+            raise ValueError(f'{title} 启动了，但 {wait} 秒内没有按 ACP 回话。看看启动参数对不对（有的程序要加 acp 或 --acp）。')
+        return reply[0]
+
+    try:
+        got = call(1, 'initialize', dict(protocolVersion=1, clientInfo=dict(name='viola', version='1'),
+                   clientCapabilities=dict(fs=dict(readTextFile=True, writeTextFile=True), terminal=False)))
+        if session:
+            if got.get('protocolVersion') != 1:
+                raise ValueError(title)
+            caps = got.get('agentCapabilities')
+            auth = caps.get('auth') if isinstance(caps, dict) else None
+            if isinstance(auth, dict) and auth.get('status') is True:
+                state = call(3, 'auth/status', {}).get('state')
+                if state not in ('authenticated', 'not_required'):
+                    raise ValueError(title)
+            sid = call(2, 'session/new', dict(cwd=folder, mcpServers=[])).get('sessionId')
+            if not isinstance(sid, str) or not sid.strip() or proc.poll() is not None:
+                raise ValueError(title)
+        return got
+    finally:
+        if proc.poll() is None:
+            if os.name == 'nt' and os.environ.get('SystemRoot'):
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'), '/T', '/F', '/PID', str(proc.pid)],
+                                   capture_output=True, creationflags=HIDE, timeout=10)
+            with suppress(OSError, subprocess.TimeoutExpired):
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=3)
+        with suppress(OSError):
+            proc.stdin.close()
+        if proc.poll() is not None:
+            with suppress(OSError):
+                proc.stdout.close()
+
+
 OPS = {'list': lambda p: listing(), 'save': lambda p: save(p.get('sheet')), 'remove': lambda p: remove(p.get('id')),
        'confirm': lambda p: confirm(p.get('id'), p.get('fingerprint')), 'revoke': lambda p: vault().delete(ok_slot(one(p.get('id'))[0]['id'])),
        'set-secret': lambda p: set_secret(p.get('id'), p.get('name'), p.get('value')), 'clear-secret': lambda p: clear_secret(p.get('id'), p.get('name')),
-       'try': lambda p: try_it(p.get('id'))}
+       'try': lambda p: try_it(p.get('id'), session=p.get('session') is True, expected=p.get('fingerprint'))}
 
 
 MEMBER_KEYS = ('CREATOR_SEAT', 'CREATOR_KIT_TOKEN', 'CREATOR_KIT_PASS', 'CREATOR_JOB')   # headless/common.py: a member's process carries one
