@@ -690,7 +690,10 @@
       if (mine) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.job.text) + '</div><div class="row"><button class="btn soft sm" data-act="aicancel">' + esc(t(ai.job.kind === 'login' ? 'ai.cancelLogin' : 'ai.cancelInstall')) + '</button></div>';   // 装错了、不想等：停下，回到没装的样子
       else if (ai.applying || wait || ai.scans) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.applying ? t('lite.aiApplying') : wait ? wait.text : ai.scanText) + '</div>';   // 写默认一组时整页等；这一家自己在等的先说这一家的
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
-      else if (pick.it.group === 'harness' && act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(pick.it.own && pick.it.own.model ? t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model}) : t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
+      else if (pick.it.group === 'harness' && act === 'use') {
+        if (pick.it.own && pick.it.own.model) d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model})) + '</div>';
+        d += '<div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
+      }
       else if (act === 'own-key' && pick.it.group === 'harness') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ask', {name: pick.it.title, model: pick.it.own.model})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.own.yes')) + '</button></div>';
       else if (act === 'classic') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.acp.say', {name: pick.it.title})) + '</div><div class="row"><button class="btn soft sm" data-act="setui">' + esc(t('set.uiBtn')) + '</button></div>';
       else if (act === 'use') d += (kw ? '' : '<div class="small" style="color:var(--text)">' + esc(t('ai.st.ready')) + '</div>') + '<div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
