@@ -34,13 +34,17 @@ HELPS = {
     '抠像': '''post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--from 秒] [--to 秒] [--name 短名]
 绿幕、蓝幕抠掉，换上 --bg（#223344、黑、素材/背景.png 或一段视频）。成片是普通 mp4，带不了透明，所以一定要写 --bg。
 --color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3），--spill 是去掉边缘上的幕布色反光（默认开）。''',
-    '打码': '''post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
-把框里（左上角和宽高，按视频原尺寸的像素）打上马赛克或模糊。--follow 让码跟着框里的东西走：框要在第一帧上框住那个东西，
---range 是它最多能走多远（默认 48 像素，开大了会慢）。跟丢的帧（相似度低于 0.6）码停在最后一个跟到的位置，回话把这些帧列出来。
+    '打码': '''post 打码 素材 --face [--box x,y,w,h --at 秒] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--name 短名]
+post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
+给人打码（给这个人打上马赛克、把脸挡住）一律用 --face，不要用 --box：人会走动、转身、走近走远，框跟不住。--box 只给不怎么动的东西（车牌、招牌、角标）。
+--box：把框里（左上角和宽高，按视频原尺寸的像素）打上马赛克或模糊。--follow 让码跟着框里的东西走：框要在第一帧上框住那个东西，
+--range 是它最多能走多远（默认 48 像素，开大了会慢）。跟丢的帧（相似度低于 0.6）码停在最后一个跟到的位置，那几帧多半没盖住：回话开头会说「没打全」并列出来。
+给人打码用 --face：不用框，软件逐帧认脸、码跟着这个人的脸走，码盖整颗头（头发、耳朵、后脑，侧脸时往后脑那边多盖），人走近走远码跟着变大变小，侧脸、被挡一下按前后接上，背过身、走远认不出脸时按头的样子接着跟；人离开画面的那段没有脸可打，就不打。分不清是不是他的脸宁可一起打上。做完自己逐帧查还有没有露脸，露了开头直说。
+画面里有好几个人时，--box 框住要打的那个人（大致就行）、--at 写那一秒（按原片的秒）。量框的位置用 look frames 素材 --at 秒 --ruler：出一张带像素刻度的图，按原尺寸读坐标。
 软件检查保证框外一个像素都没变，并出前后对比图。''',
     '去水印': '''post 去水印 素材 --box x,y,w,h [--box ...] [--how 补|糊] [--size 像素] [--from 秒] [--to 秒] [--follow [--range 像素]] [--name 短名]
 角标水印用 --how 补（默认，按四周的颜色补上，框不能贴着画面边缘）；原片烧进去的字幕、复杂的水印用 --how 糊（把框里糊到看不清，--size 是糊的半径，默认 8）。
-这不是 AI 消除：补和糊只能处理小块、背景不复杂的东西。回话给框里细节剩下的比例，软件检查保证框外没变。--follow 只能和 --how 糊一起用。''',
+补和糊只能处理小块、背景不复杂的东西；背景复杂、要补得看不出来，用 post 消除（AI 模型补）。回话给框里细节剩下的比例，软件检查保证框外没变。--follow 只能和 --how 糊一起用。''',
     '降噪': '''post 降噪 素材 [--from 秒] [--to 秒] [--level 1-10] [--how 快|细] [--name 短名]
 压掉画面噪点（夜景、高感光的颗粒）。--level 越大压得越狠（默认 4），--how 快（默认）几倍实时，细 更干净但很慢。
 回话给降噪前后的噪点量，没压下去会直说。''',
@@ -611,6 +615,118 @@ def measure_detail(host, numpy, source, folder_out, times, rel_t, rects, info):
     return sum(before) / len(before), sum(after) / len(after)
 
 
+def nearest(per, k):
+    """这一串框里离第 k 帧最近的、有框的那一帧的框（--face 时人不在画面里的帧没有框）。"""
+    return min(((abs(i - k), r) for i, r in enumerate(per) if r), key=lambda x: x[0])[1]
+
+
+def face_rects(host, work, out, a, boxes, info, start, fps, size, method):
+    """--face：逐帧认脸，接上同一个人，回 ([几串每帧码框], [几串每帧块大小], 回话几行, 开头要说的话, 要查的脸 {帧号: [脸]})。"""
+    from . import faces
+    kit = kit_module()
+    job = kit.Job(out['folder'])
+    started = time.time()
+    try:
+        det = faces.Detector(work)
+    except ImportError as error:   # faces.libs 说缺的是哪一个
+        raise host.Bad(f'{error} opencv 和 numpy 发布包自带的 Python 里都有；换回软件自带的 Python 再运行。')
+    if det.det is None and (det.haar is None or det.haar.empty()):
+        raise host.Bad('人脸模型没下载成，这台电脑上也没有 OpenCV 自带的正脸模型，认不了脸。' + (det.note or '') + '连上网再做一次。')
+    found = [det.faces(f.array()) for f in job.read(area='full')]
+    n = len(found)
+    hint = boxes[0] if boxes else None
+    lines_all = faces.tracks(found, fps)
+    if not lines_all:
+        raise host.Bad(f'整段 {n} 帧都没认出人脸（用的{det.kind}）。脸太小、太暗或者一直背对镜头时认不出：'
+                       '用 --box 框住要打的那块、加 --follow 让码跟着走。')
+    k0 = None
+    if a.at:
+        t_at = host.seconds(a.at, '--at')
+        k0 = round((t_at - start) * fps)
+        if not 0 <= k0 < n:
+            raise host.Bad(f'--at {a.at} 不在这一段里（{start:.2f} 秒起 {n / fps:.2f} 秒）。--at 按原片的秒写。')
+    elif hint:   # 只给了框：从头找第一帧框里认到脸的
+        k0 = next((i for i in range(n) if any(hint[0] <= faces._center(f)[0] <= hint[0] + hint[2] and hint[1] <= faces._center(f)[1] <= hint[1] + hint[3] for f in found[i])), None)
+        if k0 is None:
+            raise host.Bad('--box 框里整段都没认出脸。框大一点，或者加 --at 写你框他时看的那一秒（按原片的秒）。')
+    if k0 is not None:
+        if hint and not any(hint[0] <= faces._center(f)[0] <= hint[0] + hint[2] and hint[1] <= faces._center(f)[1] <= hint[1] + hint[3] for f in found[k0]):
+            raise host.Bad(f'第 {k0} 帧（{start + k0 / fps:.2f} 秒）--box 框里没认出脸。框大一点，或者 --at 换一个他脸看得清的时刻。')
+        series = faces.chosen(lines_all, n, k0, hint, fps)
+        if series is None:
+            raise host.Bad(f'第 {k0} 帧（{start + k0 / fps:.2f} 秒）没认出脸。--at 换一个他脸看得清的时刻（按原片的秒）。')
+    else:
+        series = faces.chosen(lines_all, n, fps=fps)
+    rects, sizes, total = [], [], dict(认到=0, 插出=0, 停着=0, 跟着头=0)
+    for one in series:
+        r, counts = faces.cover_boxes(one, fps, info['width'], info['height'])
+        rects.append(r)
+        for k in counts:
+            total[k] += counts[k]
+    want = set().union(*(faces.follow_wanted(one, r, fps) for one, r in zip(series, rects)))
+    if want:   # 开头结尾认不出脸（背过身、走远）的帧：再读一遍这几帧（缩小的灰度图），按头的样子接着跟
+        cv2, _ = faces.libs()   # 认脸那一步已经载过
+        small, last = {}, max(want)
+        long_side = max(info['width'], info['height'])
+        kk = min(1.0, faces.SIDE / long_side, (600 / len(want)) ** 0.5 * faces.SIDE / long_side)   # 按长边缩；要存的帧多时再缩，存下的小图总共不超过约 600 张 960 宽的量
+        for i, f in enumerate(job.read(area='full')):
+            if i > last:
+                break
+            if i in want:
+                g = cv2.cvtColor(f.array()[..., :3], cv2.COLOR_RGB2GRAY)
+                small[i] = cv2.resize(g, (max(1, round(g.shape[1] * kk)), max(1, round(g.shape[0] * kk))), interpolation=cv2.INTER_AREA) if kk < 1 else g
+        for x, r in enumerate(rects):
+            rects[x], got, held = faces.follow_heads(series[x], r, small, fps, info['width'], info['height'])
+            total['跟着头'] += got
+            total['停着'] += held
+        small.clear()
+    for r in rects:
+        sizes.append([(size or max(6, min(60, round(min(b[2], b[3]) / (5 if method == '马赛克' else 4))))) if b else 0 for b in r])
+    first = min(i for one in series for i, f in enumerate(one) if f)
+    empty = [i for i in range(n) if not any(r[i] for r in rects)]
+    must = {}
+    for one in series:
+        for i, f in enumerate(one):
+            if f:
+                must.setdefault(i, []).append(f)
+    other = faces.others(lines_all, series)
+    for i, fs in enumerate(found):   # 没连进任何轨迹的脸（不该有）也要盖住
+        for f in fs:
+            if not any(f is g for g in must.get(i, ())) and not any(f is g for g in other.get(i, ())):
+                must.setdefault(i, []).append(f)
+    head = ([f'注意：人脸模型没下载成，用的是{det.kind}。'] if det.det is None else [])
+    lines = [f'认脸用的{det.kind}。' + (det.note or ''),
+             f'逐帧认脸 {time.time() - started:.1f} 秒：{n} 帧里认到要打的脸 {total["认到"]} 帧；认不出、按前后插出位置的 {total["插出"]} 帧；'
+             f'开头结尾或人走开以后、码按最近的位置停着的 {total["停着"]} 帧；脸认不出（背过身、走远）、按头的样子接着跟上的 {total["跟着头"]} 帧。第一次认到是第 {first} 帧（{start + first / fps:.2f} 秒）；'
+             f'挑的是{"你框的那个人" if hint else "整段出现最多的那个人"}，和他不同时在画面里的脸分不清是不是他，也一起打上了（共 {len(series)} 串码）。'
+             + (f'和他同时在画面里的别人没打（{len(other)} 帧里有）。' if other else ''),
+             (f'没打码的帧：{frames_text(empty, fps)}，共 {len(empty)} 帧：这几帧前后一秒都没认到脸，当作人不在画面里（背过身、走远的，按头的样子也没跟上）。' if empty else '每一帧都放了码（盖没盖住看下面逐帧查的结果）。'),
+             f'码盖整颗头（比脸宽 {faces.GROW[0]} 倍、高 {faces.GROW[1]} 倍，往上盖到头顶，侧脸时往后脑那边多盖），{"块" if method == "马赛克" else "模糊半径"}跟着脸的大小走'
+             f'（{min(v for one in sizes for v in one if v)} 到 {max(v for one in sizes for v in one)} 像素）。'
+             '要打的不是这个人，用 --box 框住他、--at 写那一秒（按原片的秒），再做一次。']
+    return rects, sizes, lines, head, must
+
+
+def showing_after(out, must, n):
+    """--face 做完以后逐帧查：原片认到的、该盖住的每一张脸，成片那块还看得清的帧号。成片帧数和原片对不上也算没查成。回 (露脸帧号, 问题或 '')。"""
+    from . import faces
+    cv2, _ = faces.libs()   # 认脸那一步已经载过
+    job = kit_module().Job(out['folder'])
+    cap = cv2.VideoCapture(str(Path(out['folder']) / '成片.mp4'))
+    def outs():
+        while True:
+            ok, img = cap.read()
+            if not ok:
+                return
+            yield cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    srcs = (cv2.cvtColor(f.array()[..., :3], cv2.COLOR_RGB2GRAY) for f in job.read(area='full'))
+    try:
+        bad, count = faces.still_showing(srcs, outs(), must)
+    finally:
+        cap.release()
+    return bad, ('' if count == n else '成片画面大小和原片对不上，没法逐帧查露脸' if count < 0 else f'成片读出来 {count} 帧，原片这一段 {n} 帧，对不上，没法逐帧查露脸')
+
+
 def do_cover(host, work, argv, action):
     """打码和去水印共用：框里换成码（马赛克、模糊）或用 delogo 补。"""
     mosaic = action == '打码'
@@ -618,6 +734,8 @@ def do_cover(host, work, argv, action):
     def add(p):
         p.add_argument('--box', action='append', default=[])
         p.add_argument('--follow', action='store_true')
+        p.add_argument('--face', action='store_true')
+        p.add_argument('--at', default='')
         p.add_argument('--range', default='48')
         p.add_argument('--size', default='')
         p.add_argument('--style' if mosaic else '--how', default='马赛克' if mosaic else '补')
@@ -630,7 +748,15 @@ def do_cover(host, work, argv, action):
     method = 'delogo' if style == '补' else '模糊' if style in ('糊', '模糊') else '马赛克'
     source, info = probe_source(host, work, a)
     start, dur = span(host, a, info)
-    boxes = boxes_of(host, a.box, info)
+    if a.face and not mosaic:
+        raise host.Bad('--face 是给人脸打码用的，只在 post 打码 里有。')
+    if a.face and a.follow:
+        raise host.Bad('--face 自己会认脸、跟着脸走，不用再写 --follow。')
+    if a.at and not a.face:
+        raise host.Bad('--at 只和 --face 一起用：写你用 --box 框住那个人时看的那一秒。')
+    if a.face and len(a.box) > 1:
+        raise host.Bad('--face 一次只打一个人：--box 只写一个，框住那个人（大致就行），配 --at 写那一秒。要打几个人就做几次。')
+    boxes = boxes_of(host, a.box, info) if a.box or not a.face else []
     fps = float(host.media().fraction(info['fps']))
     if a.follow and method == 'delogo':
         raise host.Bad('--how 补 是按四周补上固定的一块，没法跟着走。要跟着动的东西用 --how 糊。')
@@ -640,16 +766,49 @@ def do_cover(host, work, argv, action):
             raise host.Bad(f'--how 补 要框离画面边缘至少 1 像素（补的时候要看四周）：框 {",".join(map(str, bad[0]))} 贴着边了。'
                            '把框往里缩一点，或者改用 --how 糊。')
     rng = level_of(host, a.range, '--range', 4, 400, '最多能走多远，像素') if a.follow else 0
-    size = level_of(host, a.size, '--size', 2, 200, '块或半径的像素数') if a.size else (8 if method == '模糊' else None)
-    if method == '马赛克' and not size:
+    size = level_of(host, a.size, '--size', 2, 200, '块或半径的像素数') if a.size else (8 if method == '模糊' and not a.face else None)
+    if method == '马赛克' and not size and boxes and not a.face:
         size = max(6, min(40, round(min(min(b[2], b[3]) for b in boxes) / 6)))
-    where = [snap(b, info) for b in boxes]
+    where = [snap(b, info) for b in boxes] if not a.face else [[0, 0, info['width'], info['height']]]
     label = '打码' if mosaic else '去水印'
     what = '去掉' if method == 'delogo' else '任意'
     out = start_job(host, work, a, info, source, where, what, clean(a.name, label), f'{label} {method}')
     top = Path(work).resolve()
-    lost, took, track_text = [], 0.0, ''
-    if method == 'delogo':
+    lost, took, track_text, sizes, face_text, face_head, face_must = [], 0.0, '', None, [], [], None
+    if a.face:
+        rects, sizes, face_text, face_head, face_must = face_rects(host, work, out, a, boxes, info, start, fps, size, method)
+        boxes = [next(r for one in rects for r in one if r)]
+        allr = [r for one in rects for r in one if r]
+        x0, y0 = min(r[0] for r in allr), min(r[1] for r in allr)
+        x1, y1 = max(r[0] + r[2] for r in allr), max(r[1] + r[3] for r in allr)
+        tight = snap([x0, y0, x1 - x0, y1 - y0], info)
+        spec_path = Path(out['folder']) / '活.json'
+        spec = json.loads(spec_path.read_text(encoding='utf-8'))
+        spec['intent']['boxes'] = [tight]
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
+        out['spec'] = spec
+        call = 'pixelate(sub, size)' if method == '马赛克' else 'blur(sub, size)'
+        body = f'''{EFFECTS}
+
+RECTS = json.loads({json.dumps(rects)!r})   # 几串码框，每串每一帧的位置 [x, y, w, h]，跟着认到的脸走；null 是这一帧不打（人不在画面里）
+SIZES = json.loads({json.dumps(sizes)!r})   # 和 RECTS 一一对应：每一帧{'马赛克块的边长' if method == '马赛克' else '模糊半径'}（像素），跟着脸的大小走
+
+
+def fix(f):
+    a = f.array()
+    for rects, sizes in zip(RECTS, SIZES):
+        r = rects[f.i]
+        if not r:
+            continue
+        x, y, w, h = r
+        size = sizes[f.i]
+        sub = a[y - f.y0:y - f.y0 + h, x - f.x0:x - f.x0 + w]
+        {{call}}
+
+
+report = job.each(fix)
+extra = dict(style={method!r}, face=True)'''.replace('{call}', call)
+    elif method == 'delogo':
         chain = ','.join(f'delogo=x={b[0]}:y={b[1]}:w={b[2]}:h={b[3]}' for b in boxes)
         body = f'''report = job.filter(vf={chain!r})   # 按四周的颜色把框里补上
 extra = dict(how='补', boxes={boxes})'''
@@ -692,22 +851,49 @@ extra = dict(style={method!r}, size=SIZE, lost={lost})'''
     rel_t = [out['spec']['range']['duration'] * k for k in SAMPLES]
     frames = int(out['spec']['range']['frames'])
     at = [min(frames - 1, int(t * fps)) for t in rel_t]
-    shown = [rects[0][k] for k in at] if method != 'delogo' else [boxes[0]] * 3
+    shown = [nearest(rects[0], k) for k in at] if method != 'delogo' else [boxes[0]] * 3
     d0, d1 = measure_detail(host, numpy, source, out['folder'], times, rel_t, shown, info)
     lines = []
-    if method == '模糊' or method == '马赛克':
+    if a.face:
+        lines += face_text
+    elif method == '模糊' or method == '马赛克':
         lines.append(f'{label}用的是{method}（{"块" if method == "马赛克" else "半径"} {size} 像素），共 {len(boxes)} 个框。')
     else:
         lines.append(f'用 delogo 补了 {len(boxes)} 个框（按四周颜色补，不是 AI 消除；背景复杂时会留痕迹）。')
     ratio = d1 / d0 if d0 else 0
-    lines.append(f'软件量到的框里细节（相邻像素差，抽 3 帧取平均，第一个框{"在这三帧上的位置" if a.follow else " " + ",".join(map(str, boxes[0]))}）：原片 {d0:.2f}，成片 {d1:.2f}，剩 {ratio * 100:.0f}%'
+    lines.append(f'软件量到的框里细节（相邻像素差，抽 3 帧取平均，第一个框{"在这三帧上的位置" if a.follow or a.face else " " + ",".join(map(str, boxes[0]))}）：原片 {d0:.2f}，成片 {d1:.2f}，剩 {ratio * 100:.0f}%'
                  + ('（看不清了）。' if ratio < 0.5 else '（还剩不少，字或脸可能还认得出：调大 --size 或 --level）。'))
     if track_text:
         lines.append(track_text)
     if a.follow:
         lines.append(f'跟丢的帧：' + (f'{frames_text(lost, fps)}，共 {len(lost)} 帧，这几帧码停在最后一个跟到的位置，要不要换位置你看对比图再定。' if lost
                                       else '没有，每一帧都跟到了（相似度都不低于 0.6）。'))
-    return finish(host, work, out, label, lines)
+    if face_must is not None:
+        showing, broken = showing_after(out, face_must, frames)
+        text, code = finish(host, work, out, label, lines + [
+            f'做完逐帧查过露脸：原片认到该盖住的脸的 {len(face_must)} 帧里，' +
+            (f'成片还看得清的有 {len(showing)} 帧：{frames_text(showing, fps)}。' if showing else '成片里都盖住了（脸那块的细纹理和原片对不上了）。')
+            + '认不出脸的帧（侧过去太多、背过身）软件查不了，看对比图。'])
+        if broken:
+            return f'没查成：{broken}。这一版先别用，再做一次。' + chr(10) + text.replace(f'{label}做好了', f'{label}做完了', 1), 1
+        if face_head:
+            text = chr(10).join(face_head) + chr(10) + text
+        if showing:
+            text = text.replace(f'{label}做好了', f'{label}做完了', 1)
+            text = f'没打全：有 {len(showing)} 帧脸还看得清（{frames_text(showing, fps)}），这一版不能用。码调大（--size）或者用 --box 框住他、--at 写那一秒再做一次。' + chr(10) + text
+            code = 1
+        return text, code
+    text, code = finish(host, work, out, label, lines)
+    return not_all_covered(text, code, lost if a.follow else [], fps, mosaic)
+
+
+def not_all_covered(text, code, lost, fps, mosaic):
+    """跟丢的帧码停在原地，东西多半已经走开了：不能说做好了。有跟丢的帧时回话开头说没打全、列出哪几帧，退出码 1。"""
+    if not lost:
+        return text, code
+    text = text.replace('做好了：', '做完了：', 1)
+    return (f'没打全：跟丢了 {len(lost)} 帧（{frames_text(lost, fps)}），这几帧码停在最后一个跟到的位置，东西多半已经走开、没盖住。'
+            + ('给人打码改用 --face（逐帧认脸跟着走）；' if mosaic else '') + '东西不怎么动的话把框画大一点、--range 开大再做一次。' + chr(10) + text), 1
 
 
 # ---- 降噪 ----

@@ -7,7 +7,7 @@ import threading
 import time
 from process_support import ROOT, FLAGS, load, save, rows, contain_process
 import os
-from interface_bridge import Bridge, real_allowed, CORE_FAILED, RAW, people  # noqa: CORE_FAILED、RAW 留给测试和探针照旧从这里拿
+from interface_bridge import Bridge, CoreSlow, real_allowed, CORE_FAILED, RAW, people  # noqa: CORE_FAILED、RAW 留给测试和探针照旧从这里拿
 
 
 
@@ -42,7 +42,8 @@ def told(error):
 # 主线程只管把请求分到道上、空下来时 poll，自己不做请求（关窗口的 stop、shutdown 除外）：主线程一做慢的请求，后面来的停就分不出去。
 # 三条道共用 Bridge 的一把锁（Bridge.held）；等核心子进程时让出（Bridge.unlocked），所以一条道在等核心时别的道照常走。
 STOP_LANE = {'cancel'}
-SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'seat', 'bases', 'select', 'open', 'presetApply'}
+# 新项目默认一组、问核心有哪些命令（caps、defaults、defaultsSet、defaultsReset）和 bases 一样要起核心进程、慢电脑上几十秒：放慢的道，不堵首页读最近项目那条读的道
+SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset'}
 
 
 SWITCHED = '项目已切换，消息未发送。'
@@ -137,7 +138,7 @@ def call(bridge, request):
     elif method == 'exists': result = bridge.exists(request.get('path',''))
     elif method == 'setup': result = bridge.setup(request.get('name') if isinstance(request.get('name'), str) else None)
     elif method == 'bases': result = bridge.bases(request.get('fresh') is True)
-    elif method == 'caps': result = bridge.caps()
+    elif method == 'caps': result = asked_caps(bridge)
     elif method == 'defaults': result = bridge.defaults()
     elif method == 'defaultsSet': result = bridge.defaults_set(request.get('data'))
     elif method == 'defaultsReset': result = bridge.defaults_reset()
@@ -295,7 +296,8 @@ def call(bridge, request):
             result = ripple_preview(edit['doc'], edit['cid'])
         else:
             from plugins.cut.presets import reply
-            result = reply(edit)
+            folder = request.get('folder')   # 粘贴、套预设带来的 LUT 文件要在这个项目里（presets.luts_there）
+            result = reply(dict(edit, work=folder) if isinstance(folder, str) and bridge.same_folder(folder) else edit)
     elif method == 'busy': result = bridge.busy()
     elif method == 'snapshot': result = bridge.snapshot(request.get('force',False), request.get('known'), request.get('legacy') is not False)   # 窗口带 legacy:false，不要旧格式那两份
     elif method in ('stop','shutdown'): result = bridge.stop()
@@ -303,8 +305,17 @@ def call(bridge, request):
     return result
 
 
-def serve(bridge, inbox, emit, lanes=True):
-    """从 inbox 一行一行取请求（None 表示没有了）。lanes=False 时全部在一条道上照顺序来（只给测试对照用）。"""
+def asked_caps(bridge):
+    """页面问核心有哪些命令：问不到（电脑忙，问核心说明超时）照实报错，不回一份全是「没有」的：旧界面成员栏会把它当成这一版不能改成员记住，整场都不再问"""
+    caps = bridge.caps()
+    if caps.get('why'): raise CoreSlow('软件 30 秒没反应，电脑可能很忙，稍后再试。')
+    return caps
+
+
+def serve(bridge, inbox, emit, lanes=True, ready=None):
+    """从 inbox 一行一行取请求（None 表示没有了）。lanes=False 时全部在一条道上照顺序来（只给测试对照用）。
+    ready：几条道都起好、马上开始取请求时调一次（main 在这时才对窗口说 ready）。忙电脑上起这几条道的线程要一到七秒，
+    原来先说 ready 再起道，窗口从 ready 起按 15 秒等回执，这几秒白白算了进去。"""
     def answer(request):
         # 开始做这一件了：界面从这时起才按这种请求的期限计时（transport.cjs 的 LIMITS），排在道上等的时间不算
         emit(dict(type='start', id=request.get('id')))
@@ -322,6 +333,7 @@ def serve(bridge, inbox, emit, lanes=True):
     if lanes:
         for name in ('stop', 'slow', 'read'):
             queues[name] = queue.Queue(); threading.Thread(target=worker, args=(queues[name],), daemon=True).start()
+    if ready: ready()
     try:
         while True:
             try: line = inbox.get(timeout=.1)
@@ -371,8 +383,7 @@ def main():
         text = wire(value)
         with printing: print(text, flush=True)
     bridge = Bridge(emit, real=real_allowed(os.environ))
-    emit(dict(type='ready', protocol=2))
-    serve(bridge, inbox, emit)
+    serve(bridge, inbox, emit, ready=lambda: emit(dict(type='ready', protocol=2)))
 
 
 def wire(value):

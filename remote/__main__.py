@@ -136,7 +136,7 @@ def main(argv=None):
     try:
         return run(args, directory, store, one)
     except (peermod.PeerError, TunnelError, RuntimeError, ValueError, PermissionError) as error:
-        emit(dict(ok=False, error=str(error)), one)
+        emit(dict(ok=False, error=str(error), **({'link': error.link} if getattr(error, 'link', '') else {})), one)
         return 1
 
 

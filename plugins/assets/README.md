@@ -25,6 +25,8 @@
 
 `assets groups` 看素材分组；`assets group 分组名 [素材或文件夹…]` 建分组（就是 `素材/分组名` 文件夹）并把素材挪进去；`assets rename 旧路径 新名字` 给素材或分组改名；`assets delete 路径… [--yes]` 删项目里的副本。
 
+`assets look [文件… | --all] [--again]` 量画面（亮暗、颜色、绿植蓝天、暖光、人脸和人数、特写、动得多少、竖横），记在 `looked.json`，以后 `find` 能按画面对上；`assets star 文件… [--off]` 加星，`assets stars` 列加星的，`assets find 词 --starred` 只在加星的里找（代码在 `content.py`；numpy、Pillow、cv2 是可选的，缺了照实说少量了什么）。
+
 `assets list --type 视频|音频|图片 [名字里的词…]` 按类型列素材，回话先给每类几个、一共多大；`assets find 词 --type 图片` 只在这一类里搜（代码在 `by_kind.py`）。
 
 - 只管 `素材/` 和 `时间线/处理过的素材/` 下面的文件和文件夹（不是这两个文件夹本身）。sources 接进来的片源不动，让 AI 用 `sources remove`。

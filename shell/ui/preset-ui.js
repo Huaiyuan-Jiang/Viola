@@ -60,7 +60,9 @@
     var extra = box.value.trim(), shown = C().say(p.name) + C().material + extra;
     var text = shown + '\n（照预设开工：先运行 preset start ' + p.id + ' ' + have.map(function (f) { return /\s/.test(f) ? '"' + f + '"' : f; }).join(' ') + '，照它给的参数和规矩做；我这句话里另外说的排在预设前面。）';
     close();
-    Promise.resolve().then(function () { return opt.send(text, shown); }).then(function (r) {
+    // 交给后台的短话压成一行、最多 200 字：桥接不收带换行的短话（interface_bridge.py 的 ask），收不到就把给小薇的整段连 preset start 露在对话里；核心也只留 200 字
+    var flat = shown.split(/\s+/).join(' ').trim(); if (flat.length > 200) flat = flat.slice(0, 199) + '…';
+    Promise.resolve().then(function () { return opt.send(text, flat); }).then(function (r) {
       if (r && r.ok === false) { fail(r.why); return; }
       if (box.value.trim() === extra) { box.value = ''; box.dispatchEvent(new Event('input', {bubbles: true})); }
     }, function (e) { fail(e && e.message || e); });

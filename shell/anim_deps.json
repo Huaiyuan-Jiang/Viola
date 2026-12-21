@@ -1,0 +1,839 @@
+{
+ "about": "内置动画第一次用时下载的东西。只认这里的 sha256，对不上不运行。由开发工具生成，不手改。",
+ "hyperframes": {
+  "version": "0.10.46",
+  "dir": "hyperframes-0.10.46",
+  "entry": "node_modules/hyperframes/dist/cli.js",
+  "license": "Apache-2.0",
+  "source": "https://github.com/heygen-com/hyperframes",
+  "packages": [
+   {
+    "path": "node_modules/@esbuild/win32-x64",
+    "name": "@esbuild/win32-x64",
+    "version": "0.28.2",
+    "size": 4829680,
+    "sha256": "7286c3611b6f1f4c4d9ec90adcbc478407ff0d28ead96567f361d53e67613e19",
+    "urls": [
+     "https://registry.npmmirror.com/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
+     "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/@hono/node-server",
+    "name": "@hono/node-server",
+    "version": "2.1.13",
+    "size": 38966,
+    "sha256": "dee4ee3981d81aa572219735bdd7832c35fc1b801204285a319519e4e69153e2",
+    "urls": [
+     "https://registry.npmmirror.com/@hono/node-server/-/node-server-2.1.13.tgz",
+     "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/@puppeteer/browsers",
+    "name": "@puppeteer/browsers",
+    "version": "3.3.3",
+    "size": 103227,
+    "sha256": "9364b56d1ea0b1d9ca276aca651c4dd697c515632ea08ff51e2d100b08149299",
+    "urls": [
+     "https://registry.npmmirror.com/@puppeteer/browsers/-/browsers-3.3.3.tgz",
+     "https://registry.npmjs.org/@puppeteer/browsers/-/browsers-3.3.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/@swc/helpers",
+    "name": "@swc/helpers",
+    "version": "0.5.24",
+    "size": 65699,
+    "sha256": "2b71d8e442125cbbd03acde46127674fbe36a22358440f96181e2c8213e50e32",
+    "urls": [
+     "https://registry.npmmirror.com/@swc/helpers/-/helpers-0.5.24.tgz",
+     "https://registry.npmjs.org/@swc/helpers/-/helpers-0.5.24.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/acorn",
+    "name": "acorn",
+    "version": "8.19.2",
+    "size": 135632,
+    "sha256": "1ba033910f0e1ad8619193ab37c1319eaea004a103501f346585732f4bf1cba8",
+    "urls": [
+     "https://registry.npmmirror.com/acorn/-/acorn-8.19.2.tgz",
+     "https://registry.npmjs.org/acorn/-/acorn-8.19.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/adm-zip",
+    "name": "adm-zip",
+    "version": "0.6.1",
+    "size": 35489,
+    "sha256": "8625031e89912267a5a093fc1e322022d5028b73b45c3274781bc1cf74ee4e82",
+    "urls": [
+     "https://registry.npmmirror.com/adm-zip/-/adm-zip-0.6.1.tgz",
+     "https://registry.npmjs.org/adm-zip/-/adm-zip-0.6.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/ansi-regex",
+    "name": "ansi-regex",
+    "version": "6.6.0",
+    "size": 4310,
+    "sha256": "dfb386fd02161f963368be90e9c6616277a66442ce186dd8b953799a91d30c3b",
+    "urls": [
+     "https://registry.npmmirror.com/ansi-regex/-/ansi-regex-6.6.0.tgz",
+     "https://registry.npmjs.org/ansi-regex/-/ansi-regex-6.6.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/ansi-styles",
+    "name": "ansi-styles",
+    "version": "6.2.3",
+    "size": 5836,
+    "sha256": "e939cf5138d7a5d4e34100acd0153577b2953305931157a1cfe9faa56383911b",
+    "urls": [
+     "https://registry.npmmirror.com/ansi-styles/-/ansi-styles-6.2.3.tgz",
+     "https://registry.npmjs.org/ansi-styles/-/ansi-styles-6.2.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/base64-js",
+    "name": "base64-js",
+    "version": "1.5.1",
+    "size": 4109,
+    "sha256": "b1b7a945b52685269083425216d6597e33d97bf21699d656e92fdb3eb5210a85",
+    "urls": [
+     "https://registry.npmmirror.com/base64-js/-/base64-js-1.5.1.tgz",
+     "https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/brotli",
+    "name": "brotli",
+    "version": "1.3.3",
+    "size": 416657,
+    "sha256": "3c7c260f6263df95fee49a9119e9fd21227d628b6c9d99080a75edfd9e2bdb24",
+    "urls": [
+     "https://registry.npmmirror.com/brotli/-/brotli-1.3.3.tgz",
+     "https://registry.npmjs.org/brotli/-/brotli-1.3.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/bundle-name",
+    "name": "bundle-name",
+    "version": "4.1.1",
+    "size": 1883,
+    "sha256": "f6100d53bf456b81a380c824e7e3fbfe70357f2d6bde9c7de24a9d9ce39836da",
+    "urls": [
+     "https://registry.npmmirror.com/bundle-name/-/bundle-name-4.1.1.tgz",
+     "https://registry.npmjs.org/bundle-name/-/bundle-name-4.1.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/chromium-bidi",
+    "name": "chromium-bidi",
+    "version": "157.0.8090-0",
+    "size": 998413,
+    "sha256": "700e74e65c4244e1820fe3bb2392d35e4641d37b423be58ab7dd4b07b8fcb514",
+    "urls": [
+     "https://registry.npmmirror.com/chromium-bidi/-/chromium-bidi-157.0.8090-0.tgz",
+     "https://registry.npmjs.org/chromium-bidi/-/chromium-bidi-157.0.8090-0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/citty",
+    "name": "citty",
+    "version": "0.2.2",
+    "size": 10298,
+    "sha256": "fe93b8b2e27cc4eb109fd9f4f69f31e4b2887bbb80f6d43a8b1b99a4a9712d01",
+    "urls": [
+     "https://registry.npmmirror.com/citty/-/citty-0.2.2.tgz",
+     "https://registry.npmjs.org/citty/-/citty-0.2.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/cliui",
+    "name": "cliui",
+    "version": "9.0.1",
+    "size": 19175,
+    "sha256": "26d72549682051eb3e6ae24514ab8d15d21e2d7a54f3a58b0ecb58fe4c5971cd",
+    "urls": [
+     "https://registry.npmmirror.com/cliui/-/cliui-9.0.1.tgz",
+     "https://registry.npmjs.org/cliui/-/cliui-9.0.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/cliui/node_modules/string-width",
+    "name": "string-width",
+    "version": "7.2.0",
+    "size": 2989,
+    "sha256": "3e90901a98cadef6986fe2953e6d181f49730d81c7855776a6337fef93bbf1f3",
+    "urls": [
+     "https://registry.npmmirror.com/string-width/-/string-width-7.2.0.tgz",
+     "https://registry.npmjs.org/string-width/-/string-width-7.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/clone",
+    "name": "clone",
+    "version": "2.1.2",
+    "size": 5814,
+    "sha256": "7df63a618a362185c642f0a65db6f654e586fa727543872b5ba65e59d604e93d",
+    "urls": [
+     "https://registry.npmmirror.com/clone/-/clone-2.1.2.tgz",
+     "https://registry.npmjs.org/clone/-/clone-2.1.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/compare-versions",
+    "name": "compare-versions",
+    "version": "6.1.1",
+    "size": 11531,
+    "sha256": "0684b34270378cae9de9573fcd0e0677ede9c50ca09a66f095d002987df191db",
+    "urls": [
+     "https://registry.npmmirror.com/compare-versions/-/compare-versions-6.1.1.tgz",
+     "https://registry.npmjs.org/compare-versions/-/compare-versions-6.1.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/css-tree",
+    "name": "css-tree",
+    "version": "3.2.1",
+    "size": 316943,
+    "sha256": "4c06bfe733d006103a4c070dcf8e0a3b2eb6b6a83e20e21c32d2d3b9c3ffae0a",
+    "urls": [
+     "https://registry.npmmirror.com/css-tree/-/css-tree-3.2.1.tgz",
+     "https://registry.npmjs.org/css-tree/-/css-tree-3.2.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/debug",
+    "name": "debug",
+    "version": "4.4.3",
+    "size": 13449,
+    "sha256": "89c1ac9c946ee8905a875837114528e97eeae35e03be3190584b2216af43e4a7",
+    "urls": [
+     "https://registry.npmmirror.com/debug/-/debug-4.4.3.tgz",
+     "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/default-browser",
+    "name": "default-browser",
+    "version": "5.5.1",
+    "size": 3165,
+    "sha256": "221997185065b746a870ddd6f1ed85aaeeaf666183ee927d0ab9a6fe29f1be26",
+    "urls": [
+     "https://registry.npmmirror.com/default-browser/-/default-browser-5.5.1.tgz",
+     "https://registry.npmjs.org/default-browser/-/default-browser-5.5.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/default-browser-id",
+    "name": "default-browser-id",
+    "version": "5.0.1",
+    "size": 1811,
+    "sha256": "3c94fbe0d90b610de6dc068180c780cbb7ef0ade6d2f3a7b5401f99f215d7429",
+    "urls": [
+     "https://registry.npmmirror.com/default-browser-id/-/default-browser-id-5.0.1.tgz",
+     "https://registry.npmjs.org/default-browser-id/-/default-browser-id-5.0.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/define-lazy-prop",
+    "name": "define-lazy-prop",
+    "version": "3.0.0",
+    "size": 2063,
+    "sha256": "bbe9fe67a229c64ff9b8c77ace12278e2d44048a2a5af96e5fc95abbc94c49b5",
+    "urls": [
+     "https://registry.npmmirror.com/define-lazy-prop/-/define-lazy-prop-3.0.0.tgz",
+     "https://registry.npmjs.org/define-lazy-prop/-/define-lazy-prop-3.0.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/detect-libc",
+    "name": "detect-libc",
+    "version": "2.1.2",
+    "size": 7776,
+    "sha256": "270dec0fc06cff86481da8af2dd8f18dee6b602790b14ef0e1c2c18d7da39427",
+    "urls": [
+     "https://registry.npmmirror.com/detect-libc/-/detect-libc-2.1.2.tgz",
+     "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/devtools-protocol",
+    "name": "devtools-protocol",
+    "version": "0.0.1724436",
+    "size": 560090,
+    "sha256": "1bef513fcb4e15f93d201927c3c5c221172c774811f815a961c0c414d6ea0646",
+    "urls": [
+     "https://registry.npmmirror.com/devtools-protocol/-/devtools-protocol-0.0.1724436.tgz",
+     "https://registry.npmjs.org/devtools-protocol/-/devtools-protocol-0.0.1724436.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/dfa",
+    "name": "dfa",
+    "version": "1.2.0",
+    "size": 29338,
+    "sha256": "d781eb3a307ab6aa2d97028f695b17dbeadf6fd27788c333b1fb96d18d2a23ad",
+    "urls": [
+     "https://registry.npmmirror.com/dfa/-/dfa-1.2.0.tgz",
+     "https://registry.npmjs.org/dfa/-/dfa-1.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/emoji-regex",
+    "name": "emoji-regex",
+    "version": "10.6.0",
+    "size": 5610,
+    "sha256": "9f40e54c0586f30882ece0ee0d22654394b89321e89cb55e8faf12ed8ccff981",
+    "urls": [
+     "https://registry.npmmirror.com/emoji-regex/-/emoji-regex-10.6.0.tgz",
+     "https://registry.npmjs.org/emoji-regex/-/emoji-regex-10.6.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/esbuild",
+    "name": "esbuild",
+    "version": "0.28.2",
+    "size": 34207,
+    "sha256": "e045f94c235c7adc50e77ba2a579c7bec41b496b6b47c3a7845f7c1e19959a88",
+    "urls": [
+     "https://registry.npmmirror.com/esbuild/-/esbuild-0.28.2.tgz",
+     "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/escalade",
+    "name": "escalade",
+    "version": "3.2.0",
+    "size": 4483,
+    "sha256": "ba2755afc0e6c6705326711fd218ebe107a527eccbd6485155fde98ed000bee7",
+    "urls": [
+     "https://registry.npmmirror.com/escalade/-/escalade-3.2.0.tgz",
+     "https://registry.npmjs.org/escalade/-/escalade-3.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/fast-deep-equal",
+    "name": "fast-deep-equal",
+    "version": "3.1.3",
+    "size": 3656,
+    "sha256": "b019a0980f27638dc3f85836b0e478f188e00d7a6e5852c0819fa86f56e47b8f",
+    "urls": [
+     "https://registry.npmmirror.com/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz",
+     "https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/fontkit",
+    "name": "fontkit",
+    "version": "2.0.4",
+    "size": 1172861,
+    "sha256": "f686a9515af33fce16ab4bffe50570728197e53165068548c6f75a1793797a08",
+    "urls": [
+     "https://registry.npmmirror.com/fontkit/-/fontkit-2.0.4.tgz",
+     "https://registry.npmjs.org/fontkit/-/fontkit-2.0.4.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/get-caller-file",
+    "name": "get-caller-file",
+    "version": "2.0.5",
+    "size": 2383,
+    "sha256": "7b13e1c81949ff4c1baae4ac4e34990492d5e8a86dab7e3b90027b1f5126935f",
+    "urls": [
+     "https://registry.npmmirror.com/get-caller-file/-/get-caller-file-2.0.5.tgz",
+     "https://registry.npmjs.org/get-caller-file/-/get-caller-file-2.0.5.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/get-east-asian-width",
+    "name": "get-east-asian-width",
+    "version": "1.7.0",
+    "size": 5431,
+    "sha256": "371c7b094731ec5848025a7139eb05facc23cf18bd56ed8f755364e4b90ebd35",
+    "urls": [
+     "https://registry.npmmirror.com/get-east-asian-width/-/get-east-asian-width-1.7.0.tgz",
+     "https://registry.npmjs.org/get-east-asian-width/-/get-east-asian-width-1.7.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/giget",
+    "name": "giget",
+    "version": "3.3.2",
+    "size": 46633,
+    "sha256": "bce10af75293adb790472dd4ad2489eae105ecb513ccaa84666c2822f8f6729a",
+    "urls": [
+     "https://registry.npmmirror.com/giget/-/giget-3.3.2.tgz",
+     "https://registry.npmjs.org/giget/-/giget-3.3.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/hono",
+    "name": "hono",
+    "version": "4.13.27",
+    "size": 251293,
+    "sha256": "5a8c9a1ee045c513b60fcdc9107823368b08a206b54d4b647c6eff93aed29a90",
+    "urls": [
+     "https://registry.npmmirror.com/hono/-/hono-4.13.27.tgz",
+     "https://registry.npmjs.org/hono/-/hono-4.13.27.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/hyperframes",
+    "name": "hyperframes",
+    "version": "0.10.46",
+    "size": 9177719,
+    "sha256": "7c80e1deef66ee7b73485472641b7e430e9cf6168c66acaddedc51a215a2eb77",
+    "urls": [
+     "https://registry.npmmirror.com/hyperframes/-/hyperframes-0.10.46.tgz",
+     "https://registry.npmjs.org/hyperframes/-/hyperframes-0.10.46.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/ignore",
+    "name": "ignore",
+    "version": "5.3.2",
+    "size": 15266,
+    "sha256": "8e9652205f5fca36dec78e11650ed998e639f5744600e1dbfc024cd627eed8bd",
+    "urls": [
+     "https://registry.npmmirror.com/ignore/-/ignore-5.3.2.tgz",
+     "https://registry.npmjs.org/ignore/-/ignore-5.3.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/is-docker",
+    "name": "is-docker",
+    "version": "3.0.0",
+    "size": 1721,
+    "sha256": "1a230b0b25c81eff06bdee3856a742fd17260169b0bf958de9368c4b3ce2ddee",
+    "urls": [
+     "https://registry.npmmirror.com/is-docker/-/is-docker-3.0.0.tgz",
+     "https://registry.npmjs.org/is-docker/-/is-docker-3.0.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/is-inside-container",
+    "name": "is-inside-container",
+    "version": "1.0.0",
+    "size": 1821,
+    "sha256": "dbde95b8434fc4757624974d4139c4f32391d08c4153565ae91a5f3fd772e07b",
+    "urls": [
+     "https://registry.npmmirror.com/is-inside-container/-/is-inside-container-1.0.0.tgz",
+     "https://registry.npmjs.org/is-inside-container/-/is-inside-container-1.0.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/is-wsl",
+    "name": "is-wsl",
+    "version": "3.1.1",
+    "size": 1912,
+    "sha256": "f0f93f9796c2e768a487a35bbe8f96c0b703edeb01add088686ba91a72b92eb2",
+    "urls": [
+     "https://registry.npmmirror.com/is-wsl/-/is-wsl-3.1.1.tgz",
+     "https://registry.npmjs.org/is-wsl/-/is-wsl-3.1.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/mdn-data",
+    "name": "mdn-data",
+    "version": "2.27.1",
+    "size": 102934,
+    "sha256": "63985bd4ce64e9a0142d70465c3a7f54c488f3ef6da3f9512d54a728cde46870",
+    "urls": [
+     "https://registry.npmmirror.com/mdn-data/-/mdn-data-2.27.1.tgz",
+     "https://registry.npmjs.org/mdn-data/-/mdn-data-2.27.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/mitt",
+    "name": "mitt",
+    "version": "3.0.1",
+    "size": 6147,
+    "sha256": "2ef69c669574ad5b86fdb8b30aed8c8c1705931f19a68bc4b1b234c6d26d7306",
+    "urls": [
+     "https://registry.npmmirror.com/mitt/-/mitt-3.0.1.tgz",
+     "https://registry.npmjs.org/mitt/-/mitt-3.0.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/modern-tar",
+    "name": "modern-tar",
+    "version": "0.8.7",
+    "size": 26183,
+    "sha256": "e123892f6f04ee5deef45725f582f33eeafa8157e436374fb56e2b814ab9a556",
+    "urls": [
+     "https://registry.npmmirror.com/modern-tar/-/modern-tar-0.8.7.tgz",
+     "https://registry.npmjs.org/modern-tar/-/modern-tar-0.8.7.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/ms",
+    "name": "ms",
+    "version": "2.1.3",
+    "size": 2967,
+    "sha256": "f6616e15e530ed552f9daa2d3ce71963947c6bc7c98c9b64fd3e673fd02622c6",
+    "urls": [
+     "https://registry.npmmirror.com/ms/-/ms-2.1.3.tgz",
+     "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/nanoid",
+    "name": "nanoid",
+    "version": "3.3.20",
+    "size": 5721,
+    "sha256": "5ae134779aa22c2c04b691d361bc1f3c004c354e81c7ee166ea1c6e848eedc4f",
+    "urls": [
+     "https://registry.npmmirror.com/nanoid/-/nanoid-3.3.20.tgz",
+     "https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/open",
+    "name": "open",
+    "version": "10.2.0",
+    "size": 15470,
+    "sha256": "b5b60d1271802682a5c8e0ed1cc8e825d3be7fd610afaaf3d4d8ce799e825be9",
+    "urls": [
+     "https://registry.npmmirror.com/open/-/open-10.2.0.tgz",
+     "https://registry.npmjs.org/open/-/open-10.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/pako",
+    "name": "pako",
+    "version": "0.2.9",
+    "size": 194692,
+    "sha256": "4a9319f1b7d155022ae088ff67d4bb739f81d29c8f82b7e6bde6bce461c3cd9f",
+    "urls": [
+     "https://registry.npmmirror.com/pako/-/pako-0.2.9.tgz",
+     "https://registry.npmjs.org/pako/-/pako-0.2.9.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/pend",
+    "name": "pend",
+    "version": "1.2.0",
+    "size": 2308,
+    "sha256": "a12f279b25a9df710b52a9892bad00bdeeb862a9b5d1e4f4db77131129436d7f",
+    "urls": [
+     "https://registry.npmmirror.com/pend/-/pend-1.2.0.tgz",
+     "https://registry.npmjs.org/pend/-/pend-1.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/picocolors",
+    "name": "picocolors",
+    "version": "1.1.1",
+    "size": 2625,
+    "sha256": "d3aedb2807967b7eb37fd11b03b7e3701e725af79c650d0812ff7213f8f882d9",
+    "urls": [
+     "https://registry.npmmirror.com/picocolors/-/picocolors-1.1.1.tgz",
+     "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/postcss",
+    "name": "postcss",
+    "version": "8.5.35",
+    "size": 53292,
+    "sha256": "88b69910edc43c975539dd1ac66ba77d9210fac92e55024ff1f9ddb796f90ff0",
+    "urls": [
+     "https://registry.npmmirror.com/postcss/-/postcss-8.5.35.tgz",
+     "https://registry.npmjs.org/postcss/-/postcss-8.5.35.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/puppeteer-core",
+    "name": "puppeteer-core",
+    "version": "25.19.0",
+    "size": 1271240,
+    "sha256": "919e4a194d545bcfaa1ed40fa94c4cc0950173f70ec7be2d6bca5518502a41bd",
+    "urls": [
+     "https://registry.npmmirror.com/puppeteer-core/-/puppeteer-core-25.19.0.tgz",
+     "https://registry.npmjs.org/puppeteer-core/-/puppeteer-core-25.19.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/puppeteer-core/node_modules/@puppeteer/browsers",
+    "name": "@puppeteer/browsers",
+    "version": "3.3.0",
+    "size": 101306,
+    "sha256": "64b79416d38fe668bcd0d6c8ddc172ec831875fffcacaf987cd16ced132b5f7c",
+    "urls": [
+     "https://registry.npmmirror.com/@puppeteer/browsers/-/browsers-3.3.0.tgz",
+     "https://registry.npmjs.org/@puppeteer/browsers/-/browsers-3.3.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/restructure",
+    "name": "restructure",
+    "version": "3.0.2",
+    "size": 35779,
+    "sha256": "11c295b72e9326606649d26bde924942dd560183e0d6395564dbb54254134b41",
+    "urls": [
+     "https://registry.npmmirror.com/restructure/-/restructure-3.0.2.tgz",
+     "https://registry.npmjs.org/restructure/-/restructure-3.0.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/run-applescript",
+    "name": "run-applescript",
+    "version": "7.1.0",
+    "size": 2193,
+    "sha256": "d29ace7117aaa0d6b119027e9a157c238e6899bbb35d03f508ae8d4fa9ca8c9d",
+    "urls": [
+     "https://registry.npmmirror.com/run-applescript/-/run-applescript-7.1.0.tgz",
+     "https://registry.npmjs.org/run-applescript/-/run-applescript-7.1.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/semver",
+    "name": "semver",
+    "version": "7.8.6",
+    "size": 33566,
+    "sha256": "c6584c324e8b1e5d0403c6c16ee2b25dd61567c13f0449a58820350c21cd71bf",
+    "urls": [
+     "https://registry.npmmirror.com/semver/-/semver-7.8.6.tgz",
+     "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/source-map-js",
+    "name": "source-map-js",
+    "version": "1.3.0",
+    "size": 42223,
+    "sha256": "93b42c8ee33df072842141fa9218dbf264646db91290fba0cec6b4401aeee08d",
+    "urls": [
+     "https://registry.npmmirror.com/source-map-js/-/source-map-js-1.3.0.tgz",
+     "https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/string-width",
+    "name": "string-width",
+    "version": "8.3.0",
+    "size": 4510,
+    "sha256": "b9332abee5a45017221999b9133d77f092b81d0b1d747fc030abe1119a148339",
+    "urls": [
+     "https://registry.npmmirror.com/string-width/-/string-width-8.3.0.tgz",
+     "https://registry.npmjs.org/string-width/-/string-width-8.3.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/strip-ansi",
+    "name": "strip-ansi",
+    "version": "7.2.0",
+    "size": 2156,
+    "sha256": "2fa01de86a5022ef32773abbc4e84a53a1c5d31f5a5cbf03ed2575f10408543f",
+    "urls": [
+     "https://registry.npmmirror.com/strip-ansi/-/strip-ansi-7.2.0.tgz",
+     "https://registry.npmjs.org/strip-ansi/-/strip-ansi-7.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/tiny-inflate",
+    "name": "tiny-inflate",
+    "version": "1.0.3",
+    "size": 15562,
+    "sha256": "73932b339424e5ffaeaf043e6481229cab407ee277b2a01fa23938dfad6a8f4e",
+    "urls": [
+     "https://registry.npmmirror.com/tiny-inflate/-/tiny-inflate-1.0.3.tgz",
+     "https://registry.npmjs.org/tiny-inflate/-/tiny-inflate-1.0.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/typed-query-selector",
+    "name": "typed-query-selector",
+    "version": "2.12.4",
+    "size": 6481,
+    "sha256": "eeb784ac7bd17814258e9de985b5eef883f21a84e5a90684b3ecbdcfa194d0fc",
+    "urls": [
+     "https://registry.npmmirror.com/typed-query-selector/-/typed-query-selector-2.12.4.tgz",
+     "https://registry.npmjs.org/typed-query-selector/-/typed-query-selector-2.12.4.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/undici",
+    "name": "undici",
+    "version": "8.13.0",
+    "size": 552837,
+    "sha256": "38a538f085c41aeaa7355b3bd4da049ba3f5e337a4da0912b0066436eb965719",
+    "urls": [
+     "https://registry.npmmirror.com/undici/-/undici-8.13.0.tgz",
+     "https://registry.npmjs.org/undici/-/undici-8.13.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/unicode-properties",
+    "name": "unicode-properties",
+    "version": "1.4.1",
+    "size": 30825,
+    "sha256": "dffa8478c712c4d6938cf72e3778f4d652e5d28285e4bc1ea4b2922fa5849962",
+    "urls": [
+     "https://registry.npmmirror.com/unicode-properties/-/unicode-properties-1.4.1.tgz",
+     "https://registry.npmjs.org/unicode-properties/-/unicode-properties-1.4.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/unicode-trie",
+    "name": "unicode-trie",
+    "version": "2.0.0",
+    "size": 12320,
+    "sha256": "7db9750429590d5ec42bd544b5ee7b69e6b1f39beafec1d8e5c1635096deceb5",
+    "urls": [
+     "https://registry.npmmirror.com/unicode-trie/-/unicode-trie-2.0.0.tgz",
+     "https://registry.npmjs.org/unicode-trie/-/unicode-trie-2.0.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/webdriver-bidi-protocol",
+    "name": "webdriver-bidi-protocol",
+    "version": "1.0.2",
+    "size": 38892,
+    "sha256": "8987374ba5a686f992a48b8c1d4e76358f0fac49754e30aac45cccff98e0b2c3",
+    "urls": [
+     "https://registry.npmmirror.com/webdriver-bidi-protocol/-/webdriver-bidi-protocol-1.0.2.tgz",
+     "https://registry.npmjs.org/webdriver-bidi-protocol/-/webdriver-bidi-protocol-1.0.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/wrap-ansi",
+    "name": "wrap-ansi",
+    "version": "9.0.2",
+    "size": 4316,
+    "sha256": "0a42a5c5cee0936544691a75aa7aef11620971c961988473f99b5a6540f78e7e",
+    "urls": [
+     "https://registry.npmmirror.com/wrap-ansi/-/wrap-ansi-9.0.2.tgz",
+     "https://registry.npmjs.org/wrap-ansi/-/wrap-ansi-9.0.2.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/wrap-ansi/node_modules/string-width",
+    "name": "string-width",
+    "version": "7.2.0",
+    "size": 2989,
+    "sha256": "3e90901a98cadef6986fe2953e6d181f49730d81c7855776a6337fef93bbf1f3",
+    "urls": [
+     "https://registry.npmmirror.com/string-width/-/string-width-7.2.0.tgz",
+     "https://registry.npmjs.org/string-width/-/string-width-7.2.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/ws",
+    "name": "ws",
+    "version": "8.23.3",
+    "size": 36821,
+    "sha256": "e993eee1617a52afb37bb28de867bff23d8b86cde76582d899b43b3a573d80e3",
+    "urls": [
+     "https://registry.npmmirror.com/ws/-/ws-8.23.3.tgz",
+     "https://registry.npmjs.org/ws/-/ws-8.23.3.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/wsl-utils",
+    "name": "wsl-utils",
+    "version": "0.1.0",
+    "size": 2287,
+    "sha256": "d2cbb69eb9d502a5248d79232b18d7fcbf23c9d33b8045f9bc01250650d98dd4",
+    "urls": [
+     "https://registry.npmmirror.com/wsl-utils/-/wsl-utils-0.1.0.tgz",
+     "https://registry.npmjs.org/wsl-utils/-/wsl-utils-0.1.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/y18n",
+    "name": "y18n",
+    "version": "5.0.8",
+    "size": 6157,
+    "sha256": "d43743bad3a7cb3af5d3b6bf70fd32fe3923ea86e4148109c6dd0126deada769",
+    "urls": [
+     "https://registry.npmmirror.com/y18n/-/y18n-5.0.8.tgz",
+     "https://registry.npmjs.org/y18n/-/y18n-5.0.8.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/yargs",
+    "name": "yargs",
+    "version": "18.2.1",
+    "size": 48788,
+    "sha256": "f8779f8d6552018c711cf821283c69245bc5aa64271b333fa1ba9f964364c298",
+    "urls": [
+     "https://registry.npmmirror.com/yargs/-/yargs-18.2.1.tgz",
+     "https://registry.npmjs.org/yargs/-/yargs-18.2.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/yargs-parser",
+    "name": "yargs-parser",
+    "version": "22.0.1",
+    "size": 27854,
+    "sha256": "71fb9349bb30738922cf12245ccbcb1c38c9fccbbd00c948e1771f9ac37060df",
+    "urls": [
+     "https://registry.npmmirror.com/yargs-parser/-/yargs-parser-22.0.1.tgz",
+     "https://registry.npmjs.org/yargs-parser/-/yargs-parser-22.0.1.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/yauzl",
+    "name": "yauzl",
+    "version": "3.4.0",
+    "size": 31577,
+    "sha256": "ec962fa3205d4be5849f0fc3bebd0492b0abe8acf402656fd80490531fa8ba88",
+    "urls": [
+     "https://registry.npmmirror.com/yauzl/-/yauzl-3.4.0.tgz",
+     "https://registry.npmjs.org/yauzl/-/yauzl-3.4.0.tgz"
+    ]
+   },
+   {
+    "path": "node_modules/zod",
+    "name": "zod",
+    "version": "4.6.7",
+    "size": 1141941,
+    "sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698",
+    "urls": [
+     "https://registry.npmmirror.com/zod/-/zod-4.6.7.tgz",
+     "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz"
+    ]
+   }
+  ]
+ },
+ "sculta": {
+  "version": "0.4.7",
+  "dir": "sculta-0.4.7",
+  "entry": "node_modules/sculta-3d/bin/sculta.mjs",
+  "license": "GPL-3.0-or-later",
+  "source": "https://github.com/wrong-nebula/sculta/tree/v0.4.7",
+  "packages": [
+   {
+    "path": "node_modules/sculta-3d",
+    "name": "sculta-3d",
+    "version": "0.4.7",
+    "size": 827314,
+    "sha256": "744818bc9810506e7c927c5ad13334487f1e2126feb632444087bd514ca38ce7",
+    "urls": [
+     "https://update.xn--s7t58y0w1a.top/deps/sculta-3d/0.4.7/sculta-3d-0.4.7.tgz",
+     "https://registry.npmmirror.com/sculta-3d/-/sculta-3d-0.4.7.tgz",
+     "https://registry.npmjs.org/sculta-3d/-/sculta-3d-0.4.7.tgz"
+    ]
+   }
+  ]
+ },
+ "browser": {
+  "version": "158.0.8127.107",
+  "size": 129064493,
+  "sha256": "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8",
+  "urls": [
+   "https://cdn.npmmirror.com/binaries/chrome-for-testing/158.0.8127.107/win64/chrome-headless-shell-win64.zip",
+   "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-headless-shell-win64.zip"
+  ],
+  "exe": "chrome-headless-shell-win64/chrome-headless-shell.exe",
+  "tree_sha256": "35dc67c347e189859659dee776c0fe1850c1900b686d916b5809ce4b82bc6a57",
+  "dir": "chrome-158.0.8127.107",
+  "license": "BSD-3-Clause (Chromium)",
+  "source": "https://googlechromelabs.github.io/chrome-for-testing/"
+ }
+}

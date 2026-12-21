@@ -89,7 +89,7 @@ def run(args, ctx):
             emit('unlinked', removed=len(done['removed']))
             return (f'取消了 {len(done["removed"])} 个，只删了项目里的名字，原片还在原来的位置。'
                     + (f'另有 {len(done["kept"])} 个名字已经换成别的文件，没删，只从记录里去掉了。' if done['kept'] else '')
-                    + (f'还有 {len(done["busy"])} 个正被别的软件开着，删不掉，留着只读、还在记录里（{"、".join(done["busy"][:5])}）；请用户关掉开着它的软件后再取消一次。' if done['busy'] else ''))
+                    + (f'还有 {len(done["busy"])} 个正被别的软件开着（或者有成员正在干活，软件锁着原片，这一轮做完就放开），删不掉，留着只读、还在记录里（{"、".join(done["busy"][:5])}）；请用户关掉开着它的软件、或者等成员这一轮做完再取消一次。' if done['busy'] else ''))
         return f'看不懂这条：sources {" ".join(args)}\n{USAGE}', 1
     except link.Bad as error:
         return str(error), 1

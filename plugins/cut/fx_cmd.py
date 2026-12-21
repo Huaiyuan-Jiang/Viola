@@ -60,6 +60,9 @@ def args_of(argv):
 
 def command(work, me, argv):
     from .ops import episode, load_doc, clip_of, step, rev
+    if argv[:1] == ['search']:   # 按用途搜特效，收藏的排前面
+        from .fav_cmd import fx_search
+        return fx_search(work, argv[1:])
     if argv[:1] == ['list']:
         try:
             return fx.fx_listing(argv[1] if len(argv) > 1 else 'all') + (
