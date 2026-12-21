@@ -58,3 +58,14 @@
 .lm-sw i:nth-child(2) { right: 7px; top: 20px; width: 30px; background: var(--bubble-mine, var(--accent)); }
 .lm-sw i:nth-child(3) { left: 8px; bottom: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .lm-path { display: block; font-size: 12.5px; color: var(--ink2); overflow-wrap: anywhere; }
+/* 设置（lite/settings-host.js）：旧界面那页设置铺在左栏右边整块（盖住对话和右边的成员栏），左栏和标题栏照常在 */
+.set-frame { position: absolute; top: 0; bottom: 0; right: 0; left: var(--rail-w); width: auto; height: 100%; border: 0; z-index: 20; background: var(--ground); display: block; }
+.set-frame[hidden] { display: none; }
+.win > .main.bare .set-frame { left: 0; }
+/* 设置「对话宽度」（旧界面那一项，存在 creator-view）：窗口很宽时对话那一栏和输入框放宽，和旧界面 ui/settings.css 同样的宽度 */
+:root[data-chat-w="wide"] .col { max-width: 1152px; }
+:root[data-chat-w="wide"] .dock .in { max-width: 1080px; }
+:root[data-chat-w="full"] .col, :root[data-chat-w="full"] .dock .in { max-width: none; }
+/* 设置「消息动效」：不放 = 新消息出现时不升起；一直放 = 系统关了动画也放这一下 */
+:root[data-fx="off"] .blk.enter { animation: none !important; }
+:root[data-fx="on"] .blk.enter { animation: rise .38s cubic-bezier(.2, .7, .2, 1) both !important; }

@@ -46,10 +46,10 @@
   var folder = null, snap = null, events = [], feed = window.LiteEvents.feed(), lastSig = '', sending = false, pending = null, pendingFiles = 0;
   var memCards = [], postJobs = [], pubCard = null, pubLogin = null, pubSite = '', recents = [], pills = {}, covers = {}, pack = null, bases = [], onboardState = null;
   var roleSeen = {}, sheet = '', teamOpen = false, quitAsk = null, copyAsk = null, copyProg = null, workHit = null, knDone = {}, choiceSeen = {}, picked = {}, answering = {}, typed = {};
-  var ai = {data: null, pick: null, busy: false, note: '', from: '', form: {url: '', key: '', model: ''}, models: []}, stats = null, logins = 'idle';
-  // 检查更新、额度、设置里搬进来的几行（lite/lite-more.js 画）：upd 更新的状态，quota 额度，setx 设置页现读的通知和新项目位置
+  var ai = {data: null, pick: null, busy: false, note: '', form: {url: '', key: '', model: ''}, models: []};
+  // 检查更新、额度（lite/lite-more.js 画）：upd 更新的状态，quota 额度
   var M = window.LiteMore, upd = {s: null, busy: false, err: null, flash: '', flashT: 0, at: 0};
-  var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null}, setx = {notify: null, tried: '', dir: undefined, dirSaid: ''};
+  var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null};
   var recentsFull = [], startPref = null;   // recentsFull：creator.recents() 原样（带每个项目的状态，给首页小组件）；startPref：设置里「打开软件时」选的
   var quoting = null, lastSaid = null;   // 用户点了「引用」的那一句 {id, name, text}；对话里最后一句成员的话（它的复制、引用一直露着）
 
@@ -377,7 +377,7 @@
   // 一屏只出一个弹层：设置、选 AI、额度小卡、反馈面板、别的模态框开着时等，关掉以后连着两次（约 1.4 秒）都空着才弹
   var tl = {state: 'idle', said: '', busy: false, timer: null};
   function tlBlocked() {
-    if (sheet || quota.open || mode() === 'connect') return true;
+    if (sheet || quota.open || mode() === 'connect' || (window.LiteSettings && window.LiteSettings.isOpen())) return true;
     return [].some.call(document.querySelectorAll('[aria-modal="true"], dialog[open], .fb-panel'), function (n) { return !n.closest('#tlNote') && n.getClientRects().length > 0; });
   }
   function tlCheck() {
@@ -619,7 +619,7 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.busy, ai.note, ai.from, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.busy, ai.note, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
@@ -685,7 +685,7 @@
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
       else if (pick.it.group === 'harness' && act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(pick.it.own && pick.it.own.model ? t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model}) : t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
       else if (act === 'own-key' && pick.it.group === 'harness') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ask', {name: pick.it.title, model: pick.it.own.model})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.own.yes')) + '</button></div>';
-      else if (act === 'classic') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.acp.say', {name: pick.it.title})) + '</div><div class="row"><button class="btn soft sm" data-act="setui">' + esc(t('set.uiBtn')) + '</button></div>';
+      else if (act === 'classic') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.acp.say', {name: pick.it.title})) + '</div><div class="row"><button class="btn soft sm" data-act="acpset">' + esc(t('ai.acp.go')) + '</button></div>';
       else if (act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
       else if (act === 'key') d += (w.program && w.program.installed ? '<div class="small" style="color:var(--text)">' + esc(t('ai.st.keyHave', {name: w.program.title || pick.it.title})) + '</div>' : '') + '<ol>' + (pick.way && pick.way.kind === 'plan' ? '<li>' + esc(t('ai.p1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.p2')) + '</li>' : '<li>' + esc(t('ai.k1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.k2')) + '</li>') + '<li>' + esc(t('ai.k3')) + '</li></ol>' +
         '<div class="row"><button class="btn lime sm" data-act="getkey">' + I.open + esc(t(pick.way && pick.way.kind === 'plan' ? 'ai.getPlanKey' : 'ai.getKey', {name: pick.it.title})) + '</button></div>' +
@@ -832,12 +832,12 @@
     var q = quotaNow(), pill = M.quotaPill(q, t);
     b.hidden = !!pill.hidden; b.className = 'tbbtn lm-q ' + pill.tone; b.setAttribute('aria-expanded', String(quota.open));
     if ($('quotaTx').textContent !== pill.text) $('quotaTx').textContent = pill.text;
-    var at = quota.at && quota.data ? new Date(quota.at) : null, hm = at ? ('0' + at.getHours()).slice(-2) + ':' + ('0' + at.getMinutes()).slice(-2) : '';
+    var at = quota.at && quota.data ? new Date(quota.at) : null, hm = at ? clockOf(at) : '';
     var html = quota.open && !pill.hidden ? M.quotaPop(q, t, hm, quota.busy) : '';
     pop.hidden = !html; if (pop._html !== html) { pop.innerHTML = html; pop._html = html; }
   }
 
-  // ── 设置里搬进来的几行：存法、接口和旧界面一样（深浅色 creator-theme、配色 creator-palette、界面大小 creator-view 存在窗口本机存储；通知、新项目位置问主进程）──
+  // ── 深浅色、界面大小：存法和旧界面一样（深浅色 creator-theme、界面大小 creator-view 存在窗口本机存储）；设置那一页（框里）改了，这边跟着换 ──
   function store() { try { return window.localStorage; } catch (e) { return null; } }
   var darkMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function applyTheme(pref) {   // 照旧界面 renderer.js 的 theme() 写的：存选的那一档，跟随系统时按系统现在的深浅
@@ -848,43 +848,43 @@
   }
   if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', function () { if (M.themePref(store()) === 'system') applyTheme('system'); });
   function applySize() { if (C.zoom) try { C.zoom(Number(M.sizeOf(store())) / 100); } catch (e) { /* 缩放不了就保持原样 */ } }
-  function readSettings() {
-    if (C.notify) C.notify().then(function (ns) { setx.notify = ns && typeof ns === 'object' ? ns : null; paint(); }, function () { setx.notify = null; paint(); });
-    if (C.projectsDir) C.projectsDir('get').then(function (d) { setx.dir = d && typeof d === 'object' ? d : null; paint(); }, function () { setx.dir = null; paint(); });
-    updRead().then(paint);
-  }
-  function settingsState() {
-    var P = window.CreatorPalette;
-    return {upd: upd, say: sayUpd, notify: setx.notify, notifyTried: setx.tried, theme: M.themePref(store()), palettes: P ? P.LIST.map(function (p) { return {id: p.id, name: p.name}; }) : [],
-      palette: P ? P.get() : '', size: M.sizeOf(store()), dir: C.projectsDir ? setx.dir : undefined, dirSaid: setx.dirSaid};
-  }
-  function dirAct(op) {
-    setx.dirSaid = '';
-    C.projectsDir(op).then(function (r) { if (r) return C.projectsDir('get').then(function (d) { setx.dir = d || null; }); }, function (e) { setx.dirSaid = M.reason(e) ? t('set.dirFailWhy', {why: M.reason(e)}) : t('set.dirFail'); }).then(paint, paint);
-  }
 
-  // ── 设置（原型的四行：现在用的 AI、匿名用量统计、已登录的网站、界面）──
-  function sheetHTML() {
-    if (sheet === 'ai') return '<div class="sheet wide" role="dialog" aria-modal="true" aria-label="' + esc(t('ai.sheetTitle')) + '"><div class="hd">' + (ai.from === 'set' ? '<button class="back" data-act="aiback">' + I.left + esc(t('ai.backToSettings')) + '</button>' : '') +
-      '<h2>' + esc(t('ai.sheetTitle')) + '</h2><button class="xbtn" data-act="closeset" aria-label="' + esc(t('set.close')) + '">' + I.x + '</button></div><div class="pickin" style="padding-bottom:12px">' + pickerHTML('sheet') + '</div></div>';
-    var cur = ai.data && ai.data.current && ai.data.current.viola, name = cur ? (cur.name || cur.base) : '';
-    return '<div class="sheet" role="dialog" aria-modal="true" aria-label="' + esc(t('set.title')) + '"><div class="hd"><h2>' + esc(t('set.title')) + '</h2><button class="xbtn" data-act="closeset" aria-label="' + esc(t('set.close')) + '">' + I.x + '</button></div>' +
-      '<div class="srow"><div class="k">' + esc(t('set.aiNow', {name: name})) + '</div><div class="v">' + esc(t('set.aiSub')) + '</div><div class="r"><button class="btn soft sm" data-act="setai" id="ai-btn">' + esc(t('set.aiChange')) + '</button></div></div>' +
-      // 浏览器的入口只在这里（左栏不常驻）：小薇要上网时自己会打开它，用户想自己登录网站、看页面时从这里打开；放在设置最上面「现在用的 AI」下面，一打开就看得到
-      '<div class="srow" id="browserRow"><div class="k">' + esc(t('set.browser')) + '</div><div class="v">' + esc(t('set.browserSub')) + '</div><div class="r"><button class="btn soft sm" data-act="loginopen">' + esc(t('set.loginsOpen')) + '</button></div></div>' +
-      (M ? M.settingsRows(settingsState(), t) : '') +
-      (stats ? '<div class="srow"><div class="k">' + esc(t('set.stats')) + '</div><div class="v">' + esc(t('set.statsSub')) + '</div><div class="r"><span class="small">' + esc(stats.on ? t('set.on') : t('set.off')) + '</span><button class="tog ' + (stats.on ? 'on' : '') + '" role="switch" aria-checked="' + !!stats.on + '" aria-label="' + esc(t('set.stats')) + '" data-act="settog"></button></div></div>' : '') +
-      '<div class="srow"><div class="k">' + esc(t('set.logins')) + '</div><div class="v">' + (logins === 'ask' ? '<span style="color:var(--pink)">' + esc(t('set.loginsAsk')) + '</span>' : esc(logins === 'done' ? t('set.loginsDone') : t('set.loginsSub'))) + '</div><div class="r">' +
-      (logins === 'ask' ? '<button class="btn quiet sm" data-act="loginno">' + esc(t('set.loginsNo')) + '</button><button class="btn sm" style="background:var(--pink);color:#fff" data-act="loginyes">' + esc(t('set.loginsYes')) + '</button>' : '<button class="btn soft sm" data-act="loginask"' + (logins === 'done' ? ' disabled' : '') + '>' + esc(t('set.loginsBtn')) + '</button>') + '</div></div>' +
-      startRowHTML() +
-      '<div class="srow"><div class="k">' + esc(t('set.ui')) + '</div><div class="v">' + esc(t('set.uiSub')) + '</div><div class="r"><button class="btn soft sm" data-act="setui">' + esc(t('set.uiBtn')) + '</button></div></div></div>';
+  // 设置里只在旧界面有样子的几项，新界面有对应的地方就照着走（存法和旧界面一样，creator-view 里的对话宽度、时间格式；消息动效问主进程）：
+  // 对话宽度管对话那一栏和输入框多宽（data-chat-w，lite-more.css），时间格式管新界面里显示的钟点（额度小卡「几点查的」），消息动效管新消息出现的那一下
+  var clock12 = false;
+  function applyView() {
+    var v = M.readView(store()), w = v.width === 'wide' || v.width === 'full' ? v.width : '';
+    if (w) document.documentElement.setAttribute('data-chat-w', w); else document.documentElement.removeAttribute('data-chat-w');
+    clock12 = v.clock === '12';
+    if (C.effects) C.effects().then(function (fx) { if (fx === 'on' || fx === 'off') document.documentElement.setAttribute('data-fx', fx); else document.documentElement.removeAttribute('data-fx'); }, function () {});
   }
-  // 打开软件时先到哪：首页（能看到所有项目的进度，默认）还是直接回最近的项目对话。只管打开软件那一下，从旧界面、剪辑页切回来照旧回到原来的项目
-  function startRowHTML() {
-    if (!C.pref) return '';
-    var v = startPref === 'recent' ? 'recent' : 'home';
-    return '<div class="srow" id="startRow"><div class="k">' + esc(t('set.start')) + '</div><div class="v">' + esc(t('set.startSub')) + '</div><div class="r"><div class="seg" role="radiogroup" aria-label="' + esc(t('set.start')) + '">' +
-      ['home', 'recent'].map(function (k) { return '<button role="radio" aria-checked="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-act="setstart" data-v="' + k + '">' + esc(t(k === 'home' ? 'set.startHome' : 'set.startRecent')) + '</button>'; }).join('') + '</div></div></div>';
+  function clockOf(d) {
+    var mm = ('0' + d.getMinutes()).slice(-2), h = d.getHours();
+    return clock12 ? t(h < 12 ? 'clock.am' : 'clock.pm', {time: (h % 12 || 12) + ':' + mm}) : ('0' + h).slice(-2) + ':' + mm;   // 12 小时制和旧界面 chat.js 一个说法
+  }
+  // 头像动不动：和旧界面同一个键，关着时整页停住（creator-figure.js 认 html.xr-freeze）
+  function applyMotion(on) {
+    if (on === undefined) { var v = null; try { v = store().getItem('creator-figure-motion'); } catch (e) { v = null; } on = v !== 'off'; }
+    document.documentElement.classList.toggle('xr-freeze', !on);
+  }
+  // 设置（lite/settings-host.js）：框里是旧界面那页设置。换深浅色、开项目、回首页交给这边做；关掉以后重读跟着设置变的几样
+  function openSettings(panel, key) { sheet = ''; quota.open = false; paint(); if (window.LiteSettings) window.LiteSettings.open(panel, key); }
+  if (window.LiteSettings) window.LiteSettings.bind({label: t('set.title'),
+    theme: function (pref) { applyTheme(pref); }, motion: function (on) { applyMotion(on); }, folder: function () { return folder; },
+    openFolder: function (f) { C.openRecent(f).then(function () { readRecents().then(paint); use(f); }, function (e) { show(why(e)); }); },
+    home: function () { goHome(); },
+    aiChanged: function () { ai.data = null; },
+    failed: function () { show(t('lite.fail')); },
+    closed: function () {
+      applyMotion(); applySize(); applyView(); if (tl.state === 'done') tl.state = 'idle'; ai.data = null; readRecents().then(paint);
+      // 在「AI 服务」里换了新项目的默认模型：额度小卡说的是默认那一位，换了就重查一次（没换不查，查额度要问各家插件）
+      if (L.aiCurrent) L.aiCurrent(null).then(function (r) { var d = r && !r.defaultsError ? r.defaults || null : quota.def; if (JSON.stringify(d) !== JSON.stringify(quota.def || null)) { quota.def = d; quotaLoad(); } }, function () {});
+    }});
+  // ── 「换一家 AI」的弹层（报错卡、选好 AI 以后那句话里点「换」时开）──
+  function sheetHTML() {
+    if (sheet === 'ai') return '<div class="sheet wide" role="dialog" aria-modal="true" aria-label="' + esc(t('ai.sheetTitle')) + '"><div class="hd">' +
+      '<h2>' + esc(t('ai.sheetTitle')) + '</h2><button class="xbtn" data-act="closeset" aria-label="' + esc(t('set.close')) + '">' + I.x + '</button></div><div class="pickin" style="padding-bottom:12px">' + pickerHTML('sheet') + '</div></div>';
+    return '';
   }
   function paintSheet() {
     formKeep();   // 先收下框里填的（地址、模型名、Key），再按它拼弹层：重画不清空
@@ -898,12 +898,9 @@
     if (top && sc.querySelector('.sheet')) sc.querySelector('.sheet').scrollTop = top;
     if (keyVal && $('keyIn') && was === now) $('keyIn').value = keyVal;
   }
-  function openSheet(which, from) {
-    sheet = which; ai.from = from || ''; ai.note = '';
+  function openSheet(which) {   // 只剩「换一家 AI」（which 是 'ai'）：设置是旧界面那一页，在 lite/settings-host.js
+    sheet = which; ai.note = '';
     if (which === 'ai' || !ai.data) aiScan();
-    if (which === 'set') readSettings();
-    if (which === 'set' && C.pref) C.pref('liteStart').then(function (v) { if (v !== startPref) { startPref = v; paint(); } }, function () {});
-    if (which === 'set' && C.telemetry) C.telemetry('status').then(function (s) { stats = s ? {on: s.on === true} : null; /* 开关照存的值画；开着又没看过说明的，关掉设置以后会弹说明，点了才发 */ paint(); }, function () {});
     paint();
   }
 
@@ -1026,28 +1023,16 @@
       C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) { ai.note = r.why || t('lite.fail'); ai.noteBad = true; return paint(); } return aiScan(c.it.id); }, function (e) { ai.note = why(e); ai.noteBad = true; paint(); });
     }, aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
-    aisheet: function () { openSheet('ai'); }, setai: function () { openSheet('ai', 'set'); }, aiback: function () { openSheet('set'); },
+    aisheet: function () { openSheet('ai'); },
     closeset: function () { sheet = ''; paint(); },
     tlok: function () { tlSeen(); },
-    settog: function () { if (!stats) return; var on = !stats.on; C.telemetry('choose', on).then(function (r) { stats.on = on; if (on && r && !r.asked && tl.state === 'done') tl.state = 'idle'; paint(); }, function (e) { show(why(e)); }); },   // 打开了又没看过说明：关掉设置以后弹说明
-    loginask: function () { logins = 'ask'; paint(); }, loginno: function () { logins = 'idle'; paint(); },
-    loginyes: function () { C.browser('clear').then(function () { logins = 'done'; paint(); }, function (e) { logins = 'idle'; show(why(e)); paint(); }); },
-    setstart: function (b) { var v = b.dataset.v === 'recent' ? 'recent' : 'home', was = startPref; startPref = v; paint(); C.setPref('liteStart', v).then(null, function (e) { startPref = was; paint(); show(why(e)); }); },
-    setui: function () { L.setUi('classic').catch(function (e) { show(why(e)); }); },
+    acpset: function () { sheet = ''; paint(); openSettings('acp'); },   // ACP 程序要确认启动命令：在新界面的设置里「ACP 程序」那一栏确认，不跳旧界面
     postuse: function (b) { postDecide(b.dataset.id, '用'); }, postback: function (b) { postDecide(b.dataset.id, '退回'); },
     pubgo: function () { pubAct('card-send'); }, pubno: function () { pubAct('card-hold'); }, pubpeek: function () { C.browser('open'); }, pubopen: function () { C.browser('open'); }, loginopen: function () { C.browser('open'); },
     copyyes: function () { var a = copyAsk; copyAsk = null; submit(a.paths, true); }, copyno: function () { copyAsk = null; paint(); }, copystop: function () { L.cancelCopy(); },
     quitstop: function () { C.quit(); }, quitstay: function () { quitAsk = null; paint(); },
     updcheck: function () { updCheck(); },
     quotaagain: function () { quotaLoad(); },
-    setnotify: function (b) { C.notify('mode', b.dataset.v).then(function (st) { if (st && typeof st === 'object') setx.notify = st; setx.tried = ''; paint(); }, function (e) { show(t('lite.fail') + (M.reason(e) || t('set.saveFail'))); }); },
-    notifytest: function () {
-      C.notify('test').then(function (st) { setx.tried = st && st.problem && st.problem.kind === 'unsupported' ? t('set.notifyNo') : t('set.notifyTestSent'); paint(); }, function () { setx.tried = t('set.notifyTestFail'); paint(); });
-    },
-    settheme: function (b) { applyTheme(b.dataset.v); paint(); },
-    setpal: function (b) { if (window.CreatorPalette) window.CreatorPalette.set(b.dataset.v); paint(); },
-    setsize: function (b) { if (M.setSize(store(), b.dataset.v)) applySize(); paint(); },
-    dirpick: function () { dirAct('pick'); }, dirreset: function () { dirAct('reset'); },
     copymsg: function (b) { var e = said(b.dataset.id); if (e) copyText(viewOf(e.text).main).then(function () { show(t('msg.copied'), true); }, function (x) { show(why(x)); }); },
     quotemsg: function (b) { var e = said(b.dataset.id); if (!e) return; quoting = {id: e.id, name: nameOf(e.seat), text: clip(flat(viewOf(e.text).main), 200)}; paint(); $('say').focus(); },
     quotex: function () { quoting = null; paint(); $('say').focus(); },
@@ -1082,6 +1067,7 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') selHide(); });
   window.addEventListener('blur', selHide); $('scroll').addEventListener('scroll', selHide);
   document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === ',' && !$('gearBtn').closest('.bare')) { e.preventDefault(); openSettings(); return; }   // 和旧界面一样 Ctrl+, 打开设置
     if (e.key === 'Escape' && sheet) { sheet = ''; paint(); }
     else if (e.key === 'Escape' && quoting && e.target.id === 'say') { quoting = null; paint(); }
     if (e.key === 'Escape' && quota.open) { quota.open = false; paint(); }
@@ -1098,7 +1084,8 @@
   // 左上角小房子：回新界面自己的首页，留在新界面里（不是点了退回旧界面的主页）
   $('homeBtn').onclick = goHome;
   $('homeBtn').setAttribute('aria-label', t('top.homeTip'));
-  $('gearBtn').onclick = function () { openSheet('set'); };
+  // 设置：旧界面那一整页设置原样放进新界面（lite/settings-host.js），不切到旧界面
+  $('gearBtn').onclick = function () { openSettings(); };
   // 「检查更新」：点了让后台查（见 updCheck）；额度：点开看每家，超过两分钟没查就再查
   $('updBtn').onclick = function () { updCheck(); };
   $('quotaBtn').onclick = function () {
@@ -1140,6 +1127,8 @@
   $('newBtn').setAttribute('aria-label', t('rail.newTip'));
   // 页面的架子画出来就告诉主进程「画好了」：读后台（bootstrap）在新装的电脑上可能要十几秒，不能拿它算新界面坏了；读不到后台再自己报 fail
   applySize();   // 界面大小和旧界面同一份设置
+  applyMotion();   // 头像动不动：旧界面设置里那一项（creator-figure-motion），新界面的头像也照它
+  applyView();   // 对话宽度、时间格式、消息动效：同上
   paint(); booted = true; L.ready();
   // 打开软件那一下（主进程说这是这次启动第一次进新界面，launch）照设置走：默认停在首页看各项目的进度，选了「最近的项目」才直接进去；
   // 从剪辑页、白模页回来（lite-host 的 back）：回刚才那个项目，点的是旧界面标题栏里的小房子就回首页；从旧界面切回来（不是 launch）回到原来的项目
