@@ -145,9 +145,6 @@ def route(routes, preset, program, model, key):
 def home_key(key):
     """A separate subscription. Never rebind an old project's account or revive a disabled route."""
     from tools.key_helper import Vault
-    from core.desk import project
-    from core.gate import facts
-    import os
 
     item, way = entry('deepseek', 'metered')
     try:
@@ -170,29 +167,10 @@ def home_key(key):
         routes.resolve('dsh', selector)
         if not row['program_ready']:
             raise ValueError(SAY['no-program'].format(title='DeepSeek Harness'))
-        # A configured team belongs to the user. Only the next new project's Viola gets this selector.
-        target = routes.folder / '默认项目.json'
-        if target.exists():
+        # Without a saved team, fitted() keeps the current login or earlier subscription first.
+        # On a fresh install it picks this new route. Never freeze that choice in a defaults file.
+        if (routes.folder / '默认项目.json').is_file():
             return dict(checked, next=selector)
-        team = read(project.TEAM)
-        for seat in [team['viola'], *team['team'].values()]:
-            seat.update(base=KEYED['dsh'], model=selector)
-        raw = (json.dumps(team, ensure_ascii=False, indent=1) + '\n').encode('utf-8')
-        # Publish a complete file only if no other window set up a team in the meantime.
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-            spare = Path(tmp.name)
-        try:
-            spare.write_bytes(raw)
-            facts.wrote(target, raw)
-            try:
-                os.link(spare, target)
-            except FileExistsError:
-                return dict(checked, next=selector)
-        finally:
-            try:
-                spare.unlink(missing_ok=True)
-            except OSError:
-                pass
         return checked
     except Exception:
         routes.remove(row['id'])
