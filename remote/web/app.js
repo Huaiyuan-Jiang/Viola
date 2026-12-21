@@ -104,8 +104,143 @@ export function findRefs(text) {
   return out;
 }
 
-export function rawFileUrl(node, folder, rel) {
-  return nodeUrl(node, '/api/files/raw', { folder, rel });
+// 几选一的问题（成员 ask owner 时给了 --choice）：核心在快照的 for_owner 里给 choices（每种一句「叫法：说明」）和 lead（不带编号选项的问话本身），
+// 正文里另外写着编了号的选项，给只会显示文字的界面看。手机上把选项画成按钮，点了答的话和电脑上新界面点选项发的一样（界面文字 lite.pickAnswer），
+// 成员那边收到的回答不因为从哪答而不同。
+export function askChoices(q) {
+  const list = q && Array.isArray(q.choices) ? q.choices.filter((c) => typeof c === 'string' && c.trim()) : [];
+  return list.map((c) => {
+    const s = c.trim(), i = s.search(/[：:]/);
+    const name = (i > 0 ? s.slice(0, i) : s).trim(), desc = i > 0 ? s.slice(i + 1).trim() : '';
+    return { name, desc, answer: '就按「' + name + '」来。' };
+  });
+}
+// 问题卡上方那段问话：有按钮时只写问话本身（lead），不把编号的选项再写一遍；没有 lead 就照原文
+export function askQuestionText(q) {
+  const lead = q && typeof q.lead === 'string' ? q.lead.trim() : '';
+  return askChoices(q).length && lead ? lead : String((q && q.text) || '');
+}
+
+// 正文里写的文件在项目里实际在哪：成员常只写文件名（「叫 测试片_v1.mp4」），文件其实在 成片/ 下，照写的去读会 404。
+// 这条消息带的文件里正好有一个同名的就用它；写全了的、没有同名的、同名不止一个的，照写的来。
+// 只当「照写的读不到」时的第二个去处（inlinePreview 先读照写的）：根目录本来就有同名的那份时，照旧打开根目录那份。
+// 带的文件里不认绝对路径和 ..，同一个路径列了两遍算一个。
+export function refTarget(rel, files) {
+  const list = [...new Set(Array.isArray(files) ? files.filter((f) => typeof f === 'string' && !/^([A-Za-z]:|\/)/.test(f) && !f.split('/').includes('..')) : [])];
+  if (list.includes(rel)) return rel;
+  const same = list.filter((f) => f.endsWith('/' + rel));
+  return same.length === 1 ? same[0] : rel;
+}
+
+export function rawFileUrl(node, folder, rel, v) {
+  return nodeUrl(node, '/api/files/raw', v === undefined || v === null ? { folder, rel } : { folder, rel, v });
+}
+
+/* ── 剪辑页：时间线摘要、白模清单（剪辑插件的只读接口，格式见 docs/手机只读数据.md）变成画面要的样子 ── */
+
+// 秒 → 「1:22」；tenth 时带一位小数「0:04.2」；过一小时「1:02:05」
+export function fmtTC(sec, tenth) {
+  const s = Math.max(0, Number(sec) || 0);
+  const whole = tenth ? Math.floor(s * 10 + 1e-6) / 10 : Math.round(s);
+  const hh = Math.floor(whole / 3600), mm = Math.floor((whole % 3600) / 60), ss = whole % 60;
+  const sec2 = tenth ? ss.toFixed(1).padStart(4, '0') : String(Math.floor(ss)).padStart(2, '0');
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : String(mm)) + ':' + sec2;
+}
+
+// 时长：「2.4 秒」「1 分 22 秒」
+export function fmtDur(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  if (s < 60) return (Math.round(s * 10) / 10) + ' 秒';
+  const r = Math.round(s);
+  return Math.floor(r / 60) + ' 分' + (r % 60 ? ' ' + (r % 60) + ' 秒' : '钟');
+}
+
+// 时间线文件 → 接口的 episode 参数（文件名不带 .json）
+export function episodeStem(file) {
+  const base = String(file || '').split(/[\\/]/).pop() || '';
+  return base.replace(/\.json$/i, '');
+}
+
+// 摘要里的时间是带时区的 ISO 字符串或 null；formatAgo 要秒
+export function isoSec(iso) {
+  const t = iso ? Date.parse(iso) : NaN;
+  return isNaN(t) ? 0 : t / 1000;
+}
+
+// 刻度：最多 5 个，落在整数秒上
+export function rulerTicks(duration) {
+  const d = Number(duration) || 0;
+  if (d <= 0) return [];
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const step = steps.find((s) => d / s <= 5) || 3600;
+  const out = [];
+  for (let t = 0; t < d - step * 0.35; t += step) out.push({ t, at: t / d * 100, label: fmtTC(t) });
+  return out;
+}
+
+const CLIP_KIND = { video: '视频', image: '图片', audio: '声音', text: '文字', solid: '纯色', adjust: '调节' };
+export function clipKindWord(kind) { return CLIP_KIND[kind] || '片段'; }
+
+// 一集 → 画面：头部几行字、总览条（每轨一条，片段按百分比摆）、下面分轨的片段列表
+export function timelineView(ep, now) {
+  const e = ep || {};
+  const dur = Number(e.duration) || 0;
+  const tracks = Array.isArray(e.tracks) ? e.tracks : [];
+  const meta = [];
+  if (dur > 0) meta.push(fmtTC(dur));
+  if (e.width && e.height) meta.push(e.width + '×' + e.height);
+  if (e.fps) meta.push(Math.round(Number(e.fps) * 100) / 100 + ' 帧');
+  const ago = formatAgo(isoSec(e.updated_at), now);
+  const lanes = tracks.map((t) => {
+    const clips = (Array.isArray(t.clips) ? t.clips : []).map((c) => {
+      const start = Math.max(0, Number(c.start) || 0);
+      const len = Math.max(0, (Number(c.end) || start) - start);
+      return {
+        id: String(c.id || ''), kind: c.kind || 'video', name: String(c.name || ''), start, end: start + len, duration: Number(c.duration) || len,
+        hidden: !!c.hidden, thumb: c.thumb || null, pending: !!c.thumb_pending, color: /^#[0-9a-f]{6}$/i.test(c.color || '') ? c.color : null,
+        left: dur > 0 ? start / dur * 100 : 0, width: dur > 0 ? len / dur * 100 : 0,
+      };
+    });
+    return { id: String(t.id || ''), name: String(t.name || ''), kind: t.kind || 'video', main: !!t.main, hidden: !!t.hidden, muted: !!t.muted, clips };
+  });
+  const count = lanes.reduce((n, l) => n + l.clips.length, 0);
+  return {
+    name: String(e.name || episodeStem(e.file) || ''), stem: episodeStem(e.file), file: e.file || '',
+    revision: Number.isFinite(e.revision) ? e.revision : null, ago, meta, duration: dur,
+    aspect: e.width && e.height ? e.width / e.height : 16 / 9,
+    problem: e.problem ? String(e.problem) : null, lanes, count, ticks: rulerTicks(dur),
+    pending: lanes.reduce((n, l) => n + l.clips.filter((c) => c.pending).length, 0),
+  };
+}
+
+// 一场白模 → 画面：头部、预演小片、每一镜
+export function previsView(sc, now) {
+  const s = sc || {};
+  const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(s.aspect || ''));
+  const ratio = m && Number(m[2]) > 0 ? Number(m[1]) / Number(m[2]) : 16 / 9;
+  const meta = [];
+  if (Number(s.duration) > 0) meta.push(fmtDur(s.duration));
+  if (s.aspect) meta.push(String(s.aspect));
+  if (s.fps) meta.push(Math.round(Number(s.fps) * 100) / 100 + ' 帧');
+  const rev = Number.isFinite(s.rev) ? s.rev : null;
+  const pv = s.preview && s.preview.file ? { file: s.preview.file, version: Number.isFinite(s.preview.version) ? s.preview.version : null, stale: !!s.preview.stale } : null;
+  return {
+    name: String(s.name || ''), file: s.file || '', rev, ago: formatAgo(isoSec(s.updated_at), now), meta, ratio, tall: ratio < 1,
+    problem: s.problem ? String(s.problem) : null, sheet: s.contact_sheet || null, preview: pv,
+    shots: (Array.isArray(s.shots) ? s.shots : []).map((x, i) => ({
+      index: Number(x.index) || i + 1, id: String(x.id || ''), name: String(x.name || ''), start: Number(x.start) || 0, end: Number(x.end) || 0,
+      duration: Number(x.duration) || 0, note: x.note ? String(x.note) : null, image: x.image || null, stale: !!x.image_stale,
+    })),
+  };
+}
+
+// 剪辑页拿不到数据时怎么说：连不上 / 电脑上的小薇没开 / 那台电脑的小薇太旧 / 别的照接口原话
+export function cutFailWords(e) {
+  if (!e) return null;
+  if (e.status === 0 || (e.status >= 502 && e.status <= 504)) { const w = offlineWords(e); return { kind: 'offline', title: w[0], sub: w[1] }; }
+  const code = e.data && e.data.code;
+  if ((e.status === 404 && code === 'http_404') || e.status === 405) return { kind: 'old', title: '电脑上的小薇版本太旧了', sub: '把电脑上的小薇更新到新版，就能在手机上看了。' };
+  return { kind: 'other', title: '这会儿看不了', sub: e.message || '过会儿再试。' };
 }
 
 // 成员（席位）的几个字段：后端不同版本写法不一，这里统一读
@@ -169,6 +304,25 @@ export function avatarOf(seat, index, manifest, seats) {
   if (poses && !poses.includes(pose)) pose = 'work';
   return { ch, pose, tile: color.tile, ring: color.ring };
 }
+// 首页一个项目的进度条（数据是电脑那头 remote/progress.py 算好的真实进度）：每一步一格，最后一格是成片；
+// 没在做、也没交过东西的项目没有进度条。line 是卡片上那一句，cells 的 state 是 done / now / todo
+export function progressView(p) {
+  const steps = Array.isArray(p && p.steps) ? p.steps : [];
+  const working = p && p.phase === 'working';
+  const cells = steps.map((x) => ({ label: String(x.label || ''), state: x.done ? 'done' : x.now ? 'now' : 'todo' }));
+  if (p && p.looking) cells.push({ label: '正在看素材，想好怎么做', state: 'now' });
+  const film = p && p.film && !working ? p.film : null;
+  if (cells.length || film || working) cells.push({ label: '成片', state: film ? 'done' : 'todo', film: true });
+  const at = cells.findIndex((c) => c.state === 'now');
+  let line = '还没交代活';
+  if (working) line = at < 0 ? '小薇在做' : p.planned ? '第 ' + (at + 1) + ' 步，共 ' + (cells.length - 1) + ' 步：' + cells[at].label : cells[at].label;
+  else if (film) line = '成片好了';
+  else if (p && p.phase === 'waiting') line = '等你回答';
+  else if (cells.length) line = '停下了，还没出成片';
+  const next = working && p.planned && at >= 0 ? cells.slice(at + 1).find((c) => !c.film && c.state === 'todo') : null;
+  return { cells, line, done: cells.filter((c) => c.state === 'done').length, film, next: next ? next.label : '' };
+}
+
 export function avatarUrl(node, av, size) {
   return nodeUrl(node, '/api/avatars/' + av.ch + '/' + av.pose + '_' + (size || 'm') + '.webp');
 }
@@ -247,6 +401,14 @@ const ICONS = {
   cloud: 'M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 9.5a4.5 4.5 0 0 0 .5 9z',
   spark: 'M12 4v4M12 16v4M4 12h4M16 12h4M6.6 6.6l2.1 2.1M15.3 15.3l2.1 2.1M6.6 17.4l2.1-2.1M15.3 8.7l2.1-2.1',
   open: 'M14 4.5h5.5V10M19.5 4.5l-8 8M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10',
+  cut: 'M6.5 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6.5 14.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM8.6 8.4L19.5 17M8.6 15.6L19.5 7',
+  timeline: 'M4 6.5h9M4 12h16M4 17.5h11M16.5 4.5v4M9 15.5v4',
+  cube: 'M12 3.5l7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5zM4.5 7.75L12 12l7.5-4.25M12 12v8.5',
+  alert: 'M12 4l8.5 15h-17zM12 10v4M12 16.6v.4',
+  text: 'M5.5 6.5v-1.5h13v1.5M12 5v14M9.5 19h5',
+  square: 'M6 5.5h12a.5.5 0 0 1 .5.5v12a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V6a.5.5 0 0 1 .5-.5z',
+  play: 'M8.5 5.5v13l10-6.5z',
+  tune: 'M4.5 7.5h8M16.5 7.5h3M4.5 16.5h3M11.5 16.5h8M14.5 5v5M9.5 14v5',
 };
 
 /* ───────────────────────── 下面是浏览器里才跑的部分 ───────────────────────── */
@@ -254,11 +416,11 @@ const ICONS = {
 const HAS_DOM = typeof document !== 'undefined' && typeof window !== 'undefined';
 
 const TABS = [
-  { id: 'projects', label: '项目', icon: 'projects' },
+  { id: 'projects', label: '首页', icon: 'projects' },
   { id: 'chat', label: '对话', icon: 'chat' },
   { id: 'badges', label: '工牌', icon: 'badges' },
-  { id: 'files', label: '文件', icon: 'files' },
-  { id: 'status', label: '状态', icon: 'status' },
+  { id: 'files', label: '剪辑', icon: 'cut' },
+  { id: 'status', label: '更多', icon: 'status' },
 ];
 
 const LS = {
@@ -498,8 +660,7 @@ async function boot() {
   S.composer.mode = LS.get('mode', 'ask') === 'tell' ? 'tell' : 'ask';
 
   const pair = takePairToken(window.location, window.history);
-  try { S.me = await (await fetch('/api/auth/me', requestInit('GET'))).json(); } catch { S.me = null; }
-  if (!S.me) { $('boot').hidden = true; showLogin('连不上这台电脑，检查一下网络后刷新'); return; }
+  S.me = await reachComputer();
   if (pair && !S.me.authenticated) {
     const r = await login({ pairToken: pair }).catch(() => ({ ok: false, error: '配对失败，请重新扫码' }));
     if (r.ok) { S.me.authenticated = true; await enterApp(); toast('配对成功'); return; }
@@ -509,6 +670,29 @@ async function boot() {
   }
   if (S.me.authenticated || S.me.authEnabled === false) { await enterApp(); return; }
   showLogin('');
+}
+
+// 打开页面时连不上电脑：不摆登录框（像是要输口令），单独一页说是哪种连不上、下一步做什么，每 5 秒自己再试，连上就接着进
+export function downWords(status) {
+  if (status >= 502 && status <= 504) return ['电脑上的小薇没开着', '在电脑上打开小薇，这里会自己连上。'];
+  return ['手机连不上电脑', '看看手机上的 Tailscale 是不是连着，电脑是不是开着。'];
+}
+async function whoAmI() {
+  try {
+    const r = await fetch('/api/auth/me', requestInit('GET'));
+    if (r.status >= 500) return { down: r.status };
+    return await r.json();
+  } catch { return { down: 0 }; }
+}
+async function reachComputer() {
+  for (;;) {
+    const me = await whoAmI();
+    if (me && me.down === undefined) { $('down').hidden = true; return me; }
+    const [title, text] = downWords(me ? me.down : 0);
+    $('boot').hidden = true; $('login').hidden = true; $('app').hidden = true; $('down').hidden = false;
+    $('down-title').textContent = title; $('down-text').textContent = text;
+    await new Promise((resolve) => { const t = setTimeout(resolve, 5000); $('down-btn').onclick = () => { clearTimeout(t); resolve(); }; });
+  }
 }
 
 async function enterApp() {
@@ -557,7 +741,7 @@ function renderTab() {
   if (S.tab === 'projects') renderProjects();
   else if (S.tab === 'chat') renderChat();
   else if (S.tab === 'badges') renderBadges();
-  else if (S.tab === 'files') renderFiles();
+  else if (S.tab === 'files') renderCut();
   else if (S.tab === 'status') renderStatus();
 }
 
@@ -661,23 +845,101 @@ async function loadProjects() {
   S.projects = { node, list, error: recent.status === 'rejected' && live.status === 'rejected' ? recent.reason : null };
 }
 
+// 首页：最上面是最近几个项目做到哪（真实进度，电脑那头算的 /api/progress），下面是全部最近项目和打开别的项目。
+// 开着首页时每 15 秒重读一次进度；进度条只在数变了时动，不整页重画。连不上时顶上一条一直挂着的说明，不用一闪就没的提示
+const HOME_EVERY = 15000;
+let homeTimer = 0;
+const pgSeen = new Map();   // 每个项目上次画出来的每一格状态
+async function loadProgress() {
+  const node = S.node;
+  try { const got = await GET(nv('/api/progress')); if (node === S.node) S.progress = { node, list: got.projects || [], at: Date.now(), error: null }; }
+  catch (e) { if (node === S.node) S.progress = { node, list: (S.progress && S.progress.node === node && S.progress.list) || [], at: Date.now(), error: e }; }
+}
+function offlineWords(e) {
+  if (!e) return null;
+  if (e.status === 0) return ['手机连不上电脑', '看看手机上的 Tailscale 是不是连着，电脑是不是开着。连上了会自己恢复。'];
+  if (e.status === 502 || e.status === 503 || e.status === 504) return ['电脑上的小薇没开着', '在电脑上打开小薇，这里会自己连上。'];
+  return ['这会儿查不到进度', e.message || '过会儿再试。'];
+}
+function progressCard(p, first) {
+  const v = progressView(p);
+  const card = h('article', { class: 'pg pg-' + (p.phase || 'idle') + (first ? ' pg-in' : ''), 'data-folder': p.folder });
+  const av = avatarOf({ seat: 'viola', viola: true, code: p.phase === 'working' ? 'running' : 'idle' }, 0, S.avatars[S.node], []);
+  const face = h('span', { class: 'ava md', '--tile': av.tile, '--ring': av.ring });
+  const img = h('img', { src: avatarUrl(S.node, av, 's'), alt: '', decoding: 'async' });
+  img.addEventListener('error', () => { img.remove(); face.append(h('span', { class: 'ava-letter', text: '薇' })); }, { once: true });
+  face.append(img);
+  const tags = h('span', { class: 'pg-tags' });
+  if (p.waiting > 0 && p.phase === 'working') tags.append(h('span', { class: 'tag tag-crit', text: '等你回答 ' + p.waiting }));
+  card.append(
+    h('header', { class: 'pg-head' }, h('h3', { class: 'pg-name', text: p.name || folderName(p.folder) }), tags, h('span', { class: 'pg-time', text: formatAgo(p.last) })),
+    h('p', { class: 'pg-line' }, face, h('span', { text: v.line })));
+  if (v.cells.length) {
+    const bar = h('div', { class: 'pg-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(v.cells.length), 'aria-valuenow': String(v.done), 'aria-label': v.line });
+    // 只有这次刚做完、刚开始的那一格有「涨上去」的动画；数没变的格子原样画，15 秒重读一次时不闪
+    const before = pgSeen.get(p.folder) || [];
+    v.cells.forEach((c, i) => bar.append(h('span', { class: 'pg-cell ' + c.state + (c.film ? ' film' : '') + (c.state !== 'todo' && before[i] !== c.state ? ' grow' : ''), title: c.label, style: '--d:' + (i * 70) + 'ms' }, h('i'))));
+    pgSeen.set(p.folder, v.cells.map((c) => c.state));
+    // 条下面说下一步（上面那句已经说了现在这步）；交了成片就写成片的名字
+    card.append(bar, h('div', { class: 'pg-legend' }, h('span', { text: v.next ? '下一步：' + v.next : v.film ? v.film.name : '' }), h('span', { class: 'pg-end' }, icon('video'), h('span', { text: '成片' }))));
+  }
+  const acts = h('div', { class: 'pg-acts' });
+  if (v.film) acts.append(btn('看成片', () => openFilm(p), { cls: 'btn-primary', icon: 'video' }));
+  if (p.waiting > 0) acts.append(btn('去回答', () => openProject(p.folder), { cls: v.film ? '' : 'btn-primary', icon: 'chat' }));
+  if (!(p.waiting > 0)) acts.append(btn('打开对话', () => openProject(p.folder), { cls: 'btn-ghost', icon: 'chevron' }));
+  card.append(acts);
+  return card;
+}
+async function openFilm(p) {
+  await openProject(p.folder, { stay: true });
+  if (S.project && S.project.node === S.node) openViewer(p.film.rel);
+}
+function scheduleHome() {
+  clearTimeout(homeTimer);
+  homeTimer = setTimeout(async () => {
+    if (S.tab !== 'projects' || document.hidden || $('app').hidden) { scheduleHome(); return; }
+    const was = JSON.stringify(S.progress && S.progress.list), err = S.progress && S.progress.error;
+    await loadProgress();
+    if (S.tab === 'projects' && (JSON.stringify(S.progress.list) !== was || !!S.progress.error !== !!err)) paintProgress(false);
+    scheduleHome();
+  }, HOME_EVERY);
+}
+function paintProgress(first) {
+  const box = $('home-progress');
+  if (!box) return;
+  const pr = S.progress && S.progress.node === S.node ? S.progress : null;
+  box.textContent = '';
+  const off = pr && offlineWords(pr.error);
+  if (off) box.append(h('div', { class: 'banner warn', role: 'status' }, h('b', { text: off[0] }), h('span', { text: off[1] }), btn('再试一次', async () => { await loadProgress(); paintProgress(false); }, { cls: 'btn-sm' })));
+  const list = pr ? pr.list : [];
+  if (!pr) { box.append(skeleton(2)); return; }
+  if (!list.length && !off) { box.append(empty('projects', '还没有在做的片子', '在电脑上交代一件活，这里就能看到做到哪了。')); return; }
+  list.forEach((p, i) => { const c = progressCard(p, first); if (first) c.style.setProperty('--i', String(i)); box.append(c); });
+}
+
 async function renderProjects() {
   const v = $('view-projects');
-  if (!S.projects || S.projects.node !== S.node) {
-    v.textContent = '';
-    v.append(skeleton(3));
-    try { await loadProjects(); } catch (e) { fail(e); }
-    if (S.tab !== 'projects') return;
-  }
+  const first = !S.progress || S.progress.node !== S.node;
+  if (!S.avatars[S.node]) loadAvatarManifest().then(() => { if (S.tab === 'projects') paintProgress(false); });
   v.textContent = '';
-  const head = h('div', { class: 'section-head' }, h('h2', { text: '最近的项目' }), iconBtn('refresh', '刷新', async (ev) => { await busy(ev.currentTarget, async () => { S.projects = null; await renderProjects(); }); }));
-  v.append(head);
+  v.append(h('section', { id: 'home-progress', class: 'home-progress' }));
+  paintProgress(first);
+  const lower = h('section', { class: 'home-all' });
+  v.append(lower);
+  const tasks = [loadProgress().then(() => { if (S.tab === 'projects') paintProgress(first); })];
+  if (!S.projects || S.projects.node !== S.node) { lower.append(skeleton(3)); tasks.push(loadProjects().catch((e) => fail(e))); }
+  await Promise.all(tasks);
+  scheduleHome();
+  if (S.tab !== 'projects') return;
+  lower.textContent = '';
+  const head = h('div', { class: 'section-head' }, h('h2', { text: '全部项目' }), iconBtn('refresh', '刷新', async (ev) => { await busy(ev.currentTarget, async () => { S.projects = null; await renderProjects(); }); }));
+  lower.append(head);
   const list = (S.projects && S.projects.list) || [];
-  if (S.projects && S.projects.error) v.append(h('p', { class: 'inline-error', text: S.projects.error.message }));
-  if (!list.length) v.append(empty('projects', '还没有最近项目'));
+  if (S.projects && S.projects.error) lower.append(h('p', { class: 'inline-error', text: S.projects.error.message }));
+  if (!list.length) lower.append(empty('projects', '还没有最近项目'));
   const ul = h('div', { class: 'proj-list' });
   for (const p of list) ul.append(projectCard(p));
-  v.append(ul, openForm());
+  lower.append(ul, openForm());
 }
 
 function projectCard(p) {
@@ -1169,9 +1431,9 @@ function chatItem(e) {
   else if (e.to && e.to !== 'owner' && !mine) meta.append(h('span', { text: '→ ' + nameOf(e.to) }));
   if (e.kind === 'ask' && e.to === 'owner') meta.append(h('span', { class: 'tag tag-crit sm', text: '问你' }));
   meta.append(h('time', { text: clock(e.t) }));
-  bubble.append(richText(e.text));
   const files = (e.files || []).filter((f) => typeof f === 'string' && mediaKind(f));
-  const refs = findRefs(e.text).map((r) => r.rel);
+  bubble.append(richText(e.text, files));
+  const refs = findRefs(e.text).map((r) => r.rel);   // 附件那排照旧：正文小片先读照写的，带来的那份在这排里一直点得到
   const extra = files.filter((f) => !refs.includes(f));
   if (extra.length) bubble.append(h('div', { class: 'refs' }, extra.slice(0, 8).map((f) => refChip(f, bubble))));
   row.append(h('div', { class: 'msg-col' }, meta, bubble));
@@ -1187,7 +1449,7 @@ function clock(t) {
 }
 
 // 正文：文字原样，里面提到的项目文件变成可点的小片，点了在气泡里就地预览
-function richText(text) {
+function richText(text, files) {
   const s = String(text || '');
   const box = h('div', { class: 'text' });
   const refs = findRefs(s);
@@ -1196,14 +1458,14 @@ function richText(text) {
   const holder = h('div', { class: 'inline-previews' });
   for (const r of refs) {
     if (r.index > at) box.append(document.createTextNode(s.slice(at, r.index)));
-    box.append(refChip(r.rel, holder, true));
+    box.append(refChip(r.rel, holder, true, refTarget(r.rel, files)));   // 先读照原话写的，读不到再读这条消息带的同名那份
     at = r.index + r.rel.length;
   }
   if (at < s.length) box.append(document.createTextNode(s.slice(at)));
   return h('div', null, box, holder);
 }
 
-function refChip(rel, holder, inline) {
+function refChip(rel, holder, inline, alt) {
   const kind = mediaKind(rel) || 'file';
   const b = h('button', { type: 'button', class: 'ref' + (inline ? ' inline' : ''), title: rel });
   b.append(icon(kind === 'text' ? 'file' : kind), h('span', { text: inline ? rel : folderName(rel) }));
@@ -1213,20 +1475,26 @@ function refChip(rel, holder, inline) {
     const old = [...holder.children].find((c) => c.dataset.key === key);
     if (old) { old.remove(); b.classList.remove('on'); return; }
     b.classList.add('on');
-    holder.append(inlinePreview(rel, kind, key));
+    holder.append(inlinePreview(rel, kind, key, alt));
   });
   return b;
 }
 
-function inlinePreview(rel, kind, key) {
-  const url = rawFileUrl(S.node, S.project.folder, rel);
+// 就地预览：先读 rel；读不到（比如回话只写了文件名、文件其实在子文件夹里）而 alt 是这条消息带的另一份，再读 alt；两个都读不到才说打不开
+function inlinePreview(rel, kind, key, alt) {
+  let cur = rel;
   const box = h('div', { class: 'pv', 'data-key': key });
+  const url = rawFileUrl(S.node, S.project.folder, rel);
   let media;
   if (kind === 'image') media = h('img', { src: url, alt: rel, loading: 'lazy', decoding: 'async' });
   else if (kind === 'video') media = h('video', { src: url, controls: true, playsinline: true, preload: 'metadata' });
   else media = h('audio', { src: url, controls: true, preload: 'metadata' });
-  media.addEventListener('error', () => { box.textContent = ''; box.append(h('p', { class: 'pv-err', text: '这个文件打不开。' })); }, { once: true });
-  box.append(media, h('div', { class: 'pv-bar' }, h('span', { class: 'pv-name', text: rel }), iconBtn('expand', '全屏查看', () => openViewer(rel), 'xs')));
+  const name = h('span', { class: 'pv-name', text: rel });
+  media.addEventListener('error', () => {
+    if (alt && alt !== rel && cur === rel) { cur = alt; name.textContent = alt; media.src = rawFileUrl(S.node, S.project.folder, alt); return; }
+    box.textContent = ''; box.append(h('p', { class: 'pv-err', text: '这个文件打不开。' }));
+  });
+  box.append(media, h('div', { class: 'pv-bar' }, name, iconBtn('expand', '全屏查看', () => openViewer(cur), 'xs')));
   return box;
 }
 
@@ -1245,7 +1513,7 @@ function workFold(items, key) {
   d.append(sum);
   const ul = h('ul', { class: 'act-list' });
   for (const e of items.slice(-80)) {
-    ul.append(h('li', { class: 'act-li k-' + e.kind }, icon(WORK_ICON[e.kind] || 'spark'), h('span', { class: 'act-who', text: nameOf(e.seat) }), h('span', { class: 'act-li-text' }, richText(workWords(e.text))), h('time', { text: clock(e.t) })));
+    ul.append(h('li', { class: 'act-li k-' + e.kind }, icon(WORK_ICON[e.kind] || 'spark'), h('span', { class: 'act-who', text: nameOf(e.seat) }), h('span', { class: 'act-li-text' }, richText(workWords(e.text), e.files)), h('time', { text: clock(e.t) })));
   }
   d.append(ul);
   return d;
@@ -1288,21 +1556,32 @@ function askCard(q) {
   ta.value = p.drafts[q.id] || '';
   ta.addEventListener('input', () => { p.drafts[q.id] = ta.value; });
   const go = btn('回复', null, { cls: 'btn-primary btn-sm', icon: 'send' });
-  go.addEventListener('click', () => {
-    const text = ta.value.trim();
-    if (!text) { ta.focus(); return; }
-    busy(go, async () => {
+  const opts = askChoices(q).map((o) => h('button', { type: 'button', class: 'ask-opt' }, h('b', { text: o.name }), o.desc ? h('span', { text: o.desc }) : null));
+  // 点选项和打字回走同一条路：交成对这一号问题的回答。交出去之前整张卡的按钮都点不了，一个问题不会被答两次
+  let sending = false;
+  const answer = (text, button) => {
+    if (sending) return;
+    sending = true;
+    for (const b of [go, ...opts]) b.disabled = true;
+    busy(button, async () => {
       const body = { folder: S.project.folder, text, to: q.sender };
       if (q.id !== undefined && q.id !== null) body.question = q.id;
       await POST(nv('/v1/projects/answer'), body);
       delete p.drafts[q.id];
       toast('已回复');
       scheduleRefresh(0);
-    });
+    }).finally(() => { sending = false; for (const b of [go, ...opts]) b.disabled = false; });
+  };
+  askChoices(q).forEach((o, i) => opts[i].addEventListener('click', () => answer(o.answer, opts[i])));
+  go.addEventListener('click', () => {
+    const text = ta.value.trim();
+    if (!text) { ta.focus(); return; }
+    answer(text, go);
   });
   return h('div', { class: 'ask' },
     h('div', { class: 'ask-hd' }, miniAvatar(q.sender, 'xs'), h('b', { text: nameOf(q.sender) + ' 在等你回答' }), h('time', { text: clock(q.t) })),
-    h('div', { class: 'ask-q' }, richText(q.text)),
+    h('div', { class: 'ask-q' }, richText(askQuestionText(q))),
+    opts.length ? h('div', { class: 'ask-opts' }, opts) : null,
     ta, h('div', { class: 'row-btns end' }, go));
 }
 
@@ -1523,11 +1802,456 @@ function closeSheet() {
   setTimeout(() => { if (!root.classList.contains('open')) { root.hidden = true; root.textContent = ''; } }, 220);
 }
 
-/* ───────────────────────── 文件 ───────────────────────── */
+/* ───────────────────────── 剪辑：时间线 / 白模 / 文件（只看不改） ───────────────────────── */
 
-async function renderFiles() {
+const CUT_SEGS = [
+  { id: 'timeline', label: '时间线', icon: 'timeline' },
+  { id: 'previs', label: '白模', icon: 'cube' },
+  { id: 'files', label: '文件', icon: 'folder' },
+];
+const CUT_IDLE_MS = 15000;      // 没有缩略图在排队时，多久问一次有没有新改动
+const CUT_THUMB_WAIT = 6;       // 有缩略图在排队时，让电脑等出图再回（秒，接口最多 10）
+const CUT_ROWS = 200;           // 一条轨一次最多列这么多段
+let cut = { key: '', seg: 'timeline', gen: 0, timer: 0, sleeping: -1, tl: null, pv: null, open: {} };
+let cutRenders = 0;
+
+function cutLive(gen) { return gen === cut.gen && S.tab === 'files' && !!cut.body && cut.body.isConnected; }
+function stopCut() { cut.gen++; clearTimeout(cut.timer); cut.sleeping = -1; }
+
+async function renderCut() {
   const v = $('view-files');
-  if (!(await ensureProject())) { noProject(v); return; }
+  const mine = ++cutRenders;
+  stopCut();
+  const ok = await ensureProject();
+  if (mine !== cutRenders) return;   // 打开项目的途中已经重画过一遍了
+  if (!ok) { noProject(v); return; }
+  if (S.tab !== 'files') return;
+  const key = S.node + '|' + S.project.folder;
+  if (cut.key !== key) {
+    cut.key = key;
+    cut.tl = { list: null, ep: LS.get('cutEp.' + key, null), err: null, at: 0, n: 0 };
+    cut.pv = { list: null, scene: LS.get('cutScene.' + key, null), err: null, at: 0 };
+    cut.open = {};
+  }
+  cut.seg = CUT_SEGS.some((s) => s.id === LS.get('cutSeg', 'timeline')) ? LS.get('cutSeg', 'timeline') : 'timeline';
+  v.textContent = '';
+  const seg = h('div', { class: 'seg wide cut-seg', role: 'tablist', 'aria-label': '看哪一样' }, h('i', { class: 'cut-pill', 'aria-hidden': 'true' }));
+  for (const s of CUT_SEGS) {
+    const b = h('button', { type: 'button', class: 'seg-b', role: 'tab', 'data-seg': s.id }, icon(s.icon), h('span', { text: s.label }));
+    b.addEventListener('click', () => switchCut(s.id));
+    seg.append(b);
+  }
+  const body = h('div', { class: 'cut-body' });
+  v.append(seg, body);
+  cut.body = body;
+  cut.segEl = seg;
+  paintCutSeg(true);
+}
+
+function switchCut(id) {
+  if (cut.seg === id) return;
+  cut.seg = id;
+  LS.set('cutSeg', id);
+  paintCutSeg(false);
+}
+
+function paintCutSeg(first) {
+  stopCut();
+  const i = CUT_SEGS.findIndex((s) => s.id === cut.seg);
+  cut.segEl.style.setProperty('--seg-i', String(i));
+  cut.segEl.classList.toggle('no-anim', !!first);
+  for (const b of cut.segEl.querySelectorAll('.seg-b')) {
+    const on = b.dataset.seg === cut.seg;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  const body = cut.body;
+  body.textContent = '';
+  body.classList.remove('cut-in');
+  void body.offsetWidth;   // 重新触发淡入
+  body.classList.add('cut-in');
+  const gen = cut.gen;
+  if (cut.seg === 'timeline') showTimeline(gen);
+  else if (cut.seg === 'previs') showPrevis(gen);
+  else renderFiles(body);
+}
+
+if (HAS_DOM) {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || cut.sleeping !== cut.gen) return;
+    cut.sleeping = -1;
+    if (cut.seg === 'timeline') tickTimeline(cut.gen); else if (cut.seg === 'previs') tickPrevis(cut.gen);
+  });
+}
+
+function cutLater(gen, fn, ms) {
+  clearTimeout(cut.timer);
+  cut.timer = setTimeout(() => {
+    if (!cutLive(gen)) return;
+    if (document.hidden) { cut.sleeping = gen; return; }   // 手机锁屏、切走时不问，回来再接着问
+    fn(gen);
+  }, ms);
+}
+
+function imgFade(src, alt, cls) {
+  const im = h('img', { class: 'fade' + (cls ? ' ' + cls : ''), src, alt: alt || '', loading: 'lazy', decoding: 'async', draggable: 'false' });
+  const done = () => im.classList.add('ld');
+  if (im.complete && im.naturalWidth) done();
+  else { im.addEventListener('load', done, { once: true }); im.addEventListener('error', () => im.classList.add('bad'), { once: true }); }
+  return im;
+}
+
+function cutFailBox(e, retry) {
+  const w = cutFailWords(e);
+  const act = w.kind === 'old' ? null : btn('再试一次', retry, { cls: 'btn-ghost', icon: 'refresh' });
+  return empty(w.kind === 'old' ? 'desktop' : 'cloud', w.title, w.sub, act);
+}
+
+function cutStaleNote(err, at) {
+  const w = cutFailWords(err);
+  const ago = formatAgo(at / 1000) || '刚刚';
+  return h('p', { class: 'cut-stale', role: 'status' }, icon('cloud'), h('span', { text: w.title + '，下面是' + ago + '的样子。' }));
+}
+
+function cutChips(items, on, pick) {
+  const row = h('div', { class: 'cut-chips', role: 'tablist' });
+  for (const it of items) {
+    const b = h('button', { type: 'button', class: 'chip cut-chip' + (it.id === on ? ' on' : ''), role: 'tab', 'aria-selected': it.id === on ? 'true' : 'false' },
+      it.bad ? h('i', { class: 'cut-dot', 'aria-label': '看不了' }) : null, h('span', { class: 'chip-name', text: it.label }));
+    b.addEventListener('click', () => { if (it.id !== on) pick(it.id); });
+    row.append(b);
+  }
+  requestAnimationFrame(() => { const el = row.querySelector('.on'); if (el) row.scrollLeft = Math.max(0, el.offsetLeft - 16); });
+  return row;
+}
+
+function cutProblem(text) { return h('p', { class: 'cut-problem', role: 'status' }, icon('alert'), h('span', { text })); }
+
+/* ── 时间线 ── */
+
+async function showTimeline(gen) {
+  const t = cut.tl;
+  if (t.list) paintTimeline(true);
+  else cut.body.append(skeleton(1, 'tl'), skeleton(4, 'row'));
+  await tickTimeline(gen, true);
+}
+
+function currentEpisode() {
+  const t = cut.tl;
+  if (!t.list || !t.list.length) return null;
+  return t.list.find((e) => episodeStem(e.file) === t.ep) || null;
+}
+
+async function tickTimeline(gen, first) {
+  const t = cut.tl;
+  if (!cutLive(gen)) return;
+  const folder = S.project.folder;
+  const ep = currentEpisode();
+  const pending = ep ? timelineView(ep).pending : 0;
+  // 头一回、每四回、或者记着的那集没了：问全部集（集的名单可能变了）；平时只问正在看的那一集
+  const all = first || !ep || t.n % 4 === 0;
+  t.n++;
+  const before = ep ? JSON.stringify(ep) : '';
+  const beforeList = t.list ? t.list.map((e) => e.file).join('|') : null;
+  try {
+    const got = await GET(nv('/v1/projects/mobile/timeline', all ? { folder } : { folder, episode: t.ep, wait: pending ? CUT_THUMB_WAIT : undefined }));
+    if (!cutLive(gen) || cut.tl !== t) return;
+    const eps = Array.isArray(got.episodes) ? got.episodes : [];
+    // 一次要全部集时，电脑只给最近改过的那一集出缩略图（别的集只带现成的）：正在看的那集版本没变就留着手上那份，下面马上单独再问它
+    if (all) t.list = eps.map((e) => (ep && episodeStem(e.file) === episodeStem(ep.file) && e.revision === ep.revision && !e.problem && !ep.problem ? ep : e));
+    else if (eps[0]) t.list = t.list.map((e) => (episodeStem(e.file) === episodeStem(eps[0].file) ? eps[0] : e));
+    if (!t.list.some((e) => episodeStem(e.file) === t.ep)) {
+      const good = t.list.find((e) => !e.problem) || t.list[0];
+      t.ep = good ? episodeStem(good.file) : null;
+    }
+    const hadErr = !!t.err;
+    t.err = null;
+    t.at = Date.now();
+    const now = currentEpisode();
+    const listChanged = beforeList !== t.list.map((e) => e.file).join('|');
+    if (first || hadErr || listChanged || !now || !ep || episodeStem(now.file) !== episodeStem(ep.file)) paintTimeline(first);
+    else if (JSON.stringify(now) !== before) {
+      const a = timelineView(ep), b = timelineView(now);
+      if (a.revision === b.revision && a.problem === b.problem && a.count === b.count) applyThumbs(b);
+      else paintTimeline(false);
+    }
+  } catch (e) {
+    if (!cutLive(gen) || cut.tl !== t) return;
+    if (e.status === 404 && e.data && e.data.code === 'not_found' && !all) { t.ep = null; t.n = 0; cutLater(gen, tickTimeline, 0); return; }   // 这一集被删了或改了名：重新问全部
+    t.err = e;
+    paintTimeline(false);
+  }
+  const still = currentEpisode();
+  const wait = t.err || !still ? CUT_IDLE_MS : all || timelineView(still).pending ? 400 : CUT_IDLE_MS;
+  cutLater(gen, tickTimeline, wait);
+}
+
+function pickEpisode(stem) {
+  cut.tl.ep = stem;
+  LS.set('cutEp.' + cut.key, stem);
+  cut.tl.n = 1;
+  paintTimeline(true);
+  const gen = cut.gen;
+  cutLater(gen, tickTimeline, 0);
+}
+
+function paintTimeline(anim) {
+  const t = cut.tl;
+  const body = cut.body;
+  if (!body) return;
+  const view = $('view-files');
+  const keep = view.scrollTop;
+  body.textContent = '';
+  if (!t.list) { if (t.err) body.append(cutFailBox(t.err, () => { clearTimeout(cut.timer); body.textContent = ''; body.append(skeleton(1, 'tl'), skeleton(4, 'row')); tickTimeline(cut.gen, true); })); return; }
+  if (t.err) body.append(cutStaleNote(t.err, t.at));
+  if (!t.list.length) { body.append(empty('timeline', '这个项目还没有时间线', '在电脑剪辑页开始剪后，这里就能看到。')); return; }
+  if (t.list.length > 1) body.append(cutChips(t.list.map((e) => ({ id: episodeStem(e.file), label: e.name || episodeStem(e.file), bad: !!e.problem })), t.ep, pickEpisode));
+  const ep = currentEpisode() || t.list[0];
+  const vw = timelineView(ep);
+  cut.tl.view = vw;
+  body.append(tlCard(vw, anim), ...tlTracks(vw));
+  if (!anim) view.scrollTop = keep;
+}
+
+const thumbOf = (rel) => rawFileUrl(S.node, S.project.folder, rel);
+
+function tlCard(vw, anim) {
+  const card = h('article', { class: 'pg tl-card' + (anim ? ' pg-in' : '') });
+  card.append(h('div', { class: 'pg-head' }, h('h2', { class: 'pg-name', text: vw.name }), vw.revision !== null ? h('span', { class: 'tag sm', text: '第 ' + vw.revision + ' 版' }) : null));
+  const meta = vw.meta.concat(vw.ago ? [vw.ago + '改过'] : []);
+  if (meta.length) card.append(h('p', { class: 'cut-meta', text: meta.join(' · ') }));
+  if (vw.problem) card.append(cutProblem(vw.problem));
+  if (!vw.count) { if (!vw.problem) card.append(h('p', { class: 'cut-none', text: '这一集还是空的，一段都没有。' })); return card; }
+  const map = h('div', { class: 'tl-map' + (anim ? ' grow' : ''), role: 'group', 'aria-label': '整集一览，点一下看那一段' });
+  vw.lanes.forEach((l, li) => {
+    const lane = h('div', { class: 'tl-lane k-' + l.kind + (l.main ? ' main' : '') + (l.hidden || l.muted ? ' dim' : ''), 'data-lane': l.id, '--i': String(li) });
+    for (const c of l.clips) {
+      const el = h('i', { class: 'tl-c k-' + c.kind + (c.hidden ? ' off' : ''), 'data-clip': c.id, style: { left: c.left + '%', width: c.width + '%' } });
+      if (c.kind === 'solid' && c.color) el.style.background = c.color;
+      if (l.main && c.thumb && c.width > 3) el.style.backgroundImage = 'url("' + thumbOf(c.thumb) + '")';
+      lane.append(el);
+    }
+    map.append(lane);
+  });
+  map.append(h('i', { class: 'tl-cursor', 'aria-hidden': 'true' }));
+  map.addEventListener('click', (e) => {
+    const lane = e.target.closest('.tl-lane');
+    if (!lane) return;
+    const r = map.getBoundingClientRect();
+    const at = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * vw.duration;
+    const l = vw.lanes.find((x) => x.id === lane.dataset.lane);
+    if (!l || !l.clips.length) return;
+    const solid = l.clips.filter((c) => c.kind !== 'adjust');
+    const pool = solid.length ? solid : l.clips;
+    const hit = pool.find((c) => at >= c.start && at < c.end) || pool.reduce((a, c) => (Math.min(Math.abs(c.start - at), Math.abs(c.end - at)) < Math.min(Math.abs(a.start - at), Math.abs(a.end - at)) ? c : a));
+    focusClip(l.id, hit.id, true);
+  });
+  const ruler = h('div', { class: 'tl-ruler', 'aria-hidden': 'true' }, vw.ticks.map((tk) => h('span', { style: { left: tk.at + '%' }, text: tk.label })), h('span', { class: 'end', text: fmtTC(vw.duration) }));
+  card.append(map, ruler);
+  return card;
+}
+
+const KIND_ICON = { video: 'video', image: 'image', audio: 'audio', text: 'text', solid: 'square', adjust: 'tune' };
+
+function tlTracks(vw) {
+  const order = vw.lanes.filter((l) => l.main).concat(vw.lanes.filter((l) => !l.main));
+  return order.filter((l) => l.clips.length).map((l) => {
+    const open = cut.open[l.id] !== undefined ? cut.open[l.id] : l.main;
+    const sec = h('section', { class: 'tl-track' + (open ? ' open' : ''), 'data-track': l.id });
+    const head = h('button', { type: 'button', class: 'tl-th', 'aria-expanded': open ? 'true' : 'false' },
+      h('span', { class: 'file-ic k-' + (l.kind === 'text' ? 'text' : l.kind) }, icon(l.kind === 'text' ? 'text' : l.kind)),
+      h('span', { class: 'tl-th-name', text: l.name || (l.kind === 'audio' ? '声音' : l.kind === 'text' ? '文字' : '画面') }),
+      l.main ? h('span', { class: 'tag sm tag-accent', text: '主轨' }) : null,
+      l.hidden ? h('span', { class: 'tag sm', text: '已隐藏' }) : null,
+      l.muted ? h('span', { class: 'tag sm', text: '静音' }) : null,
+      h('span', { class: 'tl-th-n', text: l.clips.length + ' 段' }),
+      icon('chevron', 'chev'));
+    const rows = h('div', { class: 'tl-rows' });
+    head.addEventListener('click', () => {
+      const now = !sec.classList.contains('open');
+      cut.open[l.id] = now;
+      sec.classList.toggle('open', now);
+      head.setAttribute('aria-expanded', now ? 'true' : 'false');
+      if (now && !rows.childElementCount) fillRows(rows, l, vw, CUT_ROWS);
+    });
+    if (open) fillRows(rows, l, vw, CUT_ROWS);
+    sec.append(head, rows);
+    return sec;
+  });
+}
+
+function fillRows(box, l, vw, limit) {
+  box.textContent = '';
+  for (const c of l.clips.slice(0, limit)) box.append(clipRow(c, l, vw));
+  if (l.clips.length > limit) {
+    const more = btn('再显示 ' + Math.min(CUT_ROWS, l.clips.length - limit) + ' 段（还有 ' + (l.clips.length - limit) + ' 段）', () => fillRows(box, l, vw, limit + CUT_ROWS), { cls: 'btn-ghost btn-block' });
+    box.append(more);
+  }
+}
+
+function clipThumb(c, big) {
+  const box = h('span', { class: 'clip-th k-' + c.kind + (big ? ' big' : ''), 'data-thumb': c.id });
+  if (c.thumb) box.append(imgFade(thumbOf(c.thumb), ''));
+  else if (c.pending) box.classList.add('wait');
+  else if (c.kind === 'solid' && c.color) box.style.background = c.color;
+  else box.append(icon(KIND_ICON[c.kind] || 'file'));
+  return box;
+}
+
+function clipRow(c, l, vw) {
+  const row = h('button', { type: 'button', class: 'clip-row' + (c.hidden ? ' off' : ''), 'data-row': c.id },
+    clipThumb(c),
+    h('span', { class: 'clip-main' }, h('span', { class: 'clip-name', text: c.name || clipKindWord(c.kind) }), h('span', { class: 'clip-sub', text: fmtTC(c.start, true) + ' – ' + fmtTC(c.end, true) + ' · ' + fmtDur(c.duration) })),
+    c.hidden ? h('span', { class: 'tag sm', text: '已隐藏' }) : null);
+  row.addEventListener('click', () => { focusClip(l.id, c.id, false); clipSheet(c, l, vw); });
+  return row;
+}
+
+function clipSheet(c, l, vw) {
+  const pic = c.thumb || c.pending || (c.kind === 'solid' && c.color) ? h('div', { class: 'clip-big', style: { aspectRatio: String(vw.aspect) } }, clipThumb(c, true)) : null;
+  const facts = [
+    ['类型', clipKindWord(c.kind)],
+    ['位置', fmtTC(c.start, true) + ' – ' + fmtTC(c.end, true)],
+    ['时长', fmtDur(c.duration)],
+    ['所在轨道', (l.name || '') + (l.hidden ? '（已隐藏）' : l.muted ? '（静音）' : '')],
+  ];
+  if (c.hidden) facts.push(['状态', '已隐藏，成片里没有']);
+  if (c.kind === 'text') facts.unshift(['文字', c.name]);
+  const body = [pic, h('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])),
+    c.thumb ? h('p', { class: 'field-note', text: '图是素材正中间那一帧，没套裁剪、调色和字幕。' }) : null];
+  openSheet({ title: c.kind === 'text' ? '字幕' : (c.name || clipKindWord(c.kind)), body });
+}
+
+function focusClip(trackId, clipId, scroll) {
+  const body = cut.body;
+  if (!body) return;
+  const vw = cut.tl.view;
+  for (const el of body.querySelectorAll('.tl-c.sel')) el.classList.remove('sel');
+  const lane = body.querySelector('.tl-lane[data-lane="' + CSS.escape(trackId) + '"]');
+  const mark = lane && lane.querySelector('.tl-c[data-clip="' + CSS.escape(clipId) + '"]');
+  if (mark) mark.classList.add('sel');
+  const l = vw && vw.lanes.find((x) => x.id === trackId);
+  const c = l && l.clips.find((x) => x.id === clipId);
+  const cursor = body.querySelector('.tl-cursor');
+  if (cursor && c) { cursor.style.left = (c.left + c.width / 2) + '%'; cursor.classList.add('on'); }
+  if (!scroll) return;
+  const sec = body.querySelector('.tl-track[data-track="' + CSS.escape(trackId) + '"]');
+  if (sec && !sec.classList.contains('open')) sec.querySelector('.tl-th').click();
+  let row = sec && sec.querySelector('.clip-row[data-row="' + CSS.escape(clipId) + '"]');
+  if (!row && sec && l) { fillRows(sec.querySelector('.tl-rows'), l, vw, l.clips.findIndex((x) => x.id === clipId) + CUT_ROWS); row = sec.querySelector('.clip-row[data-row="' + CSS.escape(clipId) + '"]'); }
+  if (!row) return;
+  row.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  row.classList.remove('flash');
+  void row.offsetWidth;
+  row.classList.add('flash');
+}
+
+// 缩略图陆续出好：只换图，不重画（不跳、不丢滚动位置）
+function applyThumbs(vw) {
+  const body = cut.body;
+  cut.tl.view = vw;
+  for (const l of vw.lanes) for (const c of l.clips) {
+    if (!c.thumb) continue;
+    const url = thumbOf(c.thumb);
+    for (const box of body.querySelectorAll('.clip-th[data-thumb="' + CSS.escape(c.id) + '"]')) {
+      const im = box.querySelector('img');
+      if (im && im.getAttribute('src') === url) continue;
+      box.textContent = '';
+      box.classList.remove('wait');
+      box.style.background = '';
+      box.append(imgFade(url, ''));
+    }
+    if (l.main && c.width > 3) {
+      const mark = body.querySelector('.tl-lane[data-lane="' + CSS.escape(l.id) + '"] .tl-c[data-clip="' + CSS.escape(c.id) + '"]');
+      if (mark) mark.style.backgroundImage = 'url("' + url + '")';
+    }
+  }
+}
+
+/* ── 白模 ── */
+
+async function showPrevis(gen) {
+  if (cut.pv.list) paintPrevis(true);
+  else cut.body.append(skeleton(1, 'tl'), skeleton(2, 'card'));
+  await tickPrevis(gen, true);
+}
+
+async function tickPrevis(gen, first) {
+  const p = cut.pv;
+  if (!cutLive(gen)) return;
+  const before = p.list ? JSON.stringify(p.list) : '';
+  try {
+    const got = await GET(nv('/v1/projects/mobile/previs', { folder: S.project.folder }));
+    if (!cutLive(gen) || cut.pv !== p) return;
+    const hadErr = !!p.err;
+    p.list = Array.isArray(got.scenes) ? got.scenes : [];
+    p.err = null;
+    p.at = Date.now();
+    if (!p.list.some((s) => s.file === p.scene)) { const good = p.list.find((s) => !s.problem) || p.list[0]; p.scene = good ? good.file : null; }
+    if (first || hadErr || JSON.stringify(p.list) !== before) paintPrevis(first);
+  } catch (e) {
+    if (!cutLive(gen) || cut.pv !== p) return;
+    p.err = e;
+    paintPrevis(false);
+  }
+  cutLater(gen, tickPrevis, CUT_IDLE_MS);
+}
+
+function pickScene(file) {
+  cut.pv.scene = file;
+  LS.set('cutScene.' + cut.key, file);
+  paintPrevis(true);
+}
+
+function paintPrevis(anim) {
+  const p = cut.pv;
+  const body = cut.body;
+  if (!body) return;
+  const view = $('view-files');
+  const keep = view.scrollTop;
+  body.textContent = '';
+  if (!p.list) { if (p.err) body.append(cutFailBox(p.err, () => { clearTimeout(cut.timer); body.textContent = ''; body.append(skeleton(1, 'tl')); tickPrevis(cut.gen, true); })); return; }
+  if (p.err) body.append(cutStaleNote(p.err, p.at));
+  if (!p.list.length) { body.append(empty('cube', '这个项目还没有白模', '在电脑白模页搭好场景后，这里就能看到。')); return; }
+  if (p.list.length > 1) body.append(cutChips(p.list.map((s) => ({ id: s.file, label: s.name || folderName(s.file), bad: !!s.problem })), p.scene, pickScene));
+  const sc = p.list.find((s) => s.file === p.scene) || p.list[0];
+  const vw = previsView(sc);
+  const card = h('article', { class: 'pg pv-card' + (anim ? ' pg-in' : '') });
+  card.append(h('div', { class: 'pg-head' }, h('h2', { class: 'pg-name', text: vw.name }), vw.rev !== null ? h('span', { class: 'tag sm', text: '第 ' + vw.rev + ' 版' }) : null));
+  const meta = vw.meta.concat(vw.ago ? [vw.ago + '改过'] : []);
+  if (meta.length) card.append(h('p', { class: 'cut-meta', text: meta.join(' · ') }));
+  if (vw.problem) card.append(cutProblem(vw.problem));
+  const pic = (rel) => rawFileUrl(S.node, S.project.folder, rel, vw.rev === null ? undefined : vw.rev);
+  if (vw.preview) {
+    const poster = (vw.shots.find((x) => x.image) || {}).image || vw.sheet;   // 联系表格子数不满时有空格，先用第一镜的图
+    const film = h('button', { type: 'button', class: 'pv-film' + (vw.tall ? ' tall' : ''), style: { aspectRatio: vw.tall ? '4 / 3' : String(vw.ratio) }, 'aria-label': '播放预演小片' },
+      poster ? imgFade(pic(poster), '') : null,
+      h('span', { class: 'pv-play', 'aria-hidden': 'true' }, icon('play')),
+      h('span', { class: 'pv-cap' }, h('b', { text: '预演小片' + (vw.preview.version !== null ? ' 第 ' + vw.preview.version + ' 版' : '') }), vw.preview.stale ? h('span', { class: 'tag sm tag-warn', text: '可能不是最新' }) : null));
+    film.addEventListener('click', () => openViewer(vw.preview.file));
+    card.append(film);
+  } else if (vw.shots.length) card.append(h('p', { class: 'cut-none', text: '这一场还没出过预演小片。' }));
+  body.append(card);
+  if (!vw.shots.length) { if (!vw.problem) body.append(h('p', { class: 'cut-none pad', text: '这一场还没有镜头。' })); if (!anim) view.scrollTop = keep; return; }
+  body.append(sectionTitle(vw.shots.length + ' 个镜头'));
+  const grid = h('div', { class: 'pv-shots' + (vw.tall ? ' tall' : '') });
+  vw.shots.forEach((x, i) => {
+    const frame = h('span', { class: 'shot-img', style: { aspectRatio: String(vw.ratio) } },
+      x.image ? imgFade(pic(x.image), '') : h('span', { class: 'shot-none' }, icon('cube'), h('span', { text: '还没出图' })),
+      h('span', { class: 'shot-no', text: '镜 ' + x.index }),
+      x.image && x.stale ? h('span', { class: 'tag sm tag-warn shot-stale', text: '可能不是最新' }) : null);
+    const info = h('span', { class: 'shot-info' }, h('b', { class: 'shot-name', text: x.name || '镜 ' + x.index }), h('span', { class: 'shot-sub' }, h('span', { text: fmtTC(x.start) + ' – ' + fmtTC(x.end) }), h('span', { class: 'shot-dur', text: fmtDur(x.duration) })), x.note ? h('span', { class: 'shot-note', text: x.note }) : null);
+    const el = x.image ? h('button', { type: 'button', class: 'shot' + (anim ? ' pg-in' : ''), '--i': String(Math.min(i, 8)), 'aria-label': '看大图：' + (x.name || '镜 ' + x.index) }, frame, info) : h('div', { class: 'shot' + (anim ? ' pg-in' : ''), '--i': String(Math.min(i, 8)) }, frame, info);
+    if (x.image) el.addEventListener('click', () => openViewer(x.image, vw.rev === null ? undefined : vw.rev));
+    grid.append(el);
+  });
+  body.append(grid);
+  if (!anim) view.scrollTop = keep;
+}
+
+/* ── 文件 ── */
+
+async function renderFiles(v) {
   const key = S.node + '|' + S.project.folder;
   if (S.files.key !== key) { S.files = { key, rel: '', items: [], more: 0, next: 0, query: '', found: null, loaded: false }; }
   v.textContent = '';
@@ -1615,11 +2339,11 @@ function paintFiles() {
 
 /* ── 全屏预览 ── */
 
-function openViewer(rel) {
+function openViewer(rel, ver) {
   const v = $('viewer');
   const node = S.node;
   const folder = S.project.folder;
-  const url = rawFileUrl(node, folder, rel);
+  const url = rawFileUrl(node, folder, rel, ver);
   const kind = mediaKind(rel);
   v.textContent = '';
   v.hidden = false;
@@ -1665,16 +2389,43 @@ async function renderStatus() {
   const tunnelBox = h('div', { class: 'card' });
   const nodesBox = h('div', { class: 'card', id: 'nodes-card' });
   const themeBox = h('div', { class: 'card' });
-  v.append(sectionTitle('AI 程序', iconBtn('refresh', '重新检测', async (ev) => { await busy(ev.currentTarget, async () => { await paintBases(basesBox, true); toast('已重新检测'); }); })), basesBox,
+  const widgetBox = h('div', { class: 'card widget-card' });
+  v.append(sectionTitle('桌面小组件'), widgetBox, sectionTitle('外观'), themeBox,
+    sectionTitle('AI 程序', iconBtn('refresh', '重新检测', async (ev) => { await busy(ev.currentTarget, async () => { await paintBases(basesBox, true); toast('已重新检测'); }); })), basesBox,
     sectionTitle('连接通道', iconBtn('refresh', '刷新通道状态', async (ev) => { await busy(ev.currentTarget, () => paintTunnels(tunnelBox)); })), tunnelBox,
     sectionTitle('联机电脑', iconBtn('plus', '联机另一台电脑', () => openAddNodeSheet())), nodesBox,
-    sectionTitle('外观'), themeBox,
     h('div', { class: 'logout-wrap' }, btn('退出登录', () => logout(), { cls: 'btn-ghost btn-block danger-text', icon: 'logout' })),
     h('p', { class: 'foot-note', text: '小薇远控 · ' + ((S.me && S.me.nodeName) || '') }));
   paintTheme(themeBox);
+  paintWidget(widgetBox);
   renderNodeList(nodesBox);
   paintBases(basesBox, false);
   paintTunnels(tunnelBox);
+}
+
+// 安卓桌面小组件：手机上装了「小薇」安卓程序，点一下把这台电脑的地址和一把只能看进度的钥匙交给它（viola-remote:// 链接）。
+// 钥匙由口令算出来，电脑上换口令就收回了；地址就是现在打开这个网页的地址
+export function widgetLink(origin, key, name) {
+  return 'viola-remote://connect?u=' + encodeURIComponent(origin) + '&k=' + encodeURIComponent(key) + '&n=' + encodeURIComponent(name || '');
+}
+function paintWidget(box) {
+  box.textContent = '';
+  const android = /Android/i.test(navigator.userAgent || '');
+  const note = h('p', { class: 'field-note', text: android ? '先装好「小薇」安卓程序，再点上面的按钮就能连上。' : '只有安卓手机能放。' });
+  // 钥匙先取好，按钮是一个真链接：有的手机浏览器只在「手指点下去的那一下」放行跳到别的程序，等取完钥匙再跳会被拦
+  // 钥匙取的是这台电脑（手机网页所在的那台）的，和链接里的地址对得上；选着联机的另一台电脑也一样
+  const go = h('a', { class: 'btn btn-primary btn-block', role: 'button', 'aria-disabled': 'true' }, icon('spark'), h('span', { text: '放到桌面小组件' }));
+  go.addEventListener('click', (ev) => {
+    if (go.getAttribute('aria-disabled') === 'true') { ev.preventDefault(); return; }
+    setTimeout(() => { if (!document.hidden) note.textContent = '没反应的话，是手机上还没装「小薇」安卓程序。装好再点一次。'; }, 1600);
+  });
+  box.append(h('p', { class: 'widget-lead', text: '在手机桌面放一条进度条，不打开也看得到片子做到哪。' }), go, note);
+  if (!android) return;
+  GET(nodeUrl(S.self || S.node, '/api/widget-key')).then((got) => {
+    if (!got.key) { note.textContent = '电脑上还没设口令，先在电脑上点一次「用手机看」。'; return; }
+    go.href = widgetLink(location.origin, got.key, got.nodeName || (S.me && S.me.nodeName) || '');
+    go.removeAttribute('aria-disabled');
+  }, (e) => { note.textContent = e.message; });
 }
 
 function sectionTitle(text, action) { return h('div', { class: 'section-head' }, h('h2', { text }), action || null); }
@@ -1708,7 +2459,7 @@ async function paintTunnels(box) {
   S.tunnels = t;
   box.textContent = '';
   const d = t.daemon || {};
-  box.append(h('div', { class: 'stat-line' }, h('span', { class: 'okdot ' + (d.running !== false ? 'on' : 'no') }), h('span', { text: ' 远控服务' + (d.port ? ' · 端口 ' + d.port : '') + (d.authEnabled === false ? ' · 没设口令' : ' · 口令已启用') })));
+  box.append(h('div', { class: 'stat-line' }, h('span', { class: 'okdot ' + (d.running !== false ? 'on' : 'no') }), h('span', { text: (d.running !== false ? ' 电脑上的小薇开着' : ' 电脑上的小薇没开') + (d.authEnabled === false ? ' · 没设口令' : ' · 要口令才能进') })));
   const ts = t.tailscale || {};
   box.append(tunnelRow({
     icon: 'shield', name: 'Tailscale', role: '主通道 · :8443', on: !!ts.running, installed: ts.installed !== false, url: ts.url, error: ts.error,
@@ -1720,7 +2471,7 @@ async function paintTunnels(box) {
   box.append(tunnelRow({
     icon: 'cloud', name: 'Cloudflare', role: '备用通道' + (cf.mode ? ' · ' + (cf.mode === 'named' ? '固定域名' : '临时域名') : ''), on: !!cf.running, installed: cf.installed !== false, url: cf.url, error: cf.error || (noAuth ? '要先在电脑上生成口令才能开' : ''),
     disabled: noAuth && !cf.running,
-    sub: cf.running ? (cf.url || '已开启') : cf.installed === false ? '没装 cloudflared' : '公网可达，适合不在同一网络时用',
+    sub: cf.running ? (cf.url || '已开启') : cf.installed === false ? '没装 Cloudflare' : '公网可达，适合不在同一网络时用',
     toggle: (on) => POST(nv('/api/tunnels/cloudflare'), on ? { action: 'start', mode: cf.mode === 'named' ? 'named' : 'quick' } : { action: 'stop' }),
   }, box));
 }

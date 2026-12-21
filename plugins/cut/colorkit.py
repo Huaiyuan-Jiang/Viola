@@ -92,8 +92,9 @@ def faces(img):
     except ImportError:
         return None
     if not _DET:
-        det = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-        if det.empty():
+        from .ops import face_model   # 按字节载：软件装在「程序文件-…」下，OpenCV 按中文路径打不开模型文件
+        det = face_model(cv2)
+        if det is None:
             return None
         _DET.append(det)
     gray = cv2.cvtColor((np.clip(img, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)

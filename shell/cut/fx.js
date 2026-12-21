@@ -101,13 +101,17 @@
   // 片段上的 effects：[{kind, amount 强度 0 到 1（不写 0.5）, from 从片段第几秒开始（不写 0）, len 持续几秒（不写：一下子的那几种用自己的长度，别的到片段结尾）}]，最多 8 个，按先后叠。
   // 每一种展开成：关键帧偏移（x、y 加，scale 乘，brightness、blur、opacity 加），调色的固定值（加在原来的上面），叠在这一段上面的层（纯色光、复制的画面）。
   // 转场以后再展开（作用在转场切出来的每一截上），所以特效跟着转场一起动、一起渐隐。
-  const FX_GROUPS=[['motion','动感'],['light','光影'],['retro','复古'],['blur','模糊'],['split','分屏'],['film','电影']];
+  const FX_GROUPS=[['motion','动感'],['light','光影'],['retro','复古'],['blur','模糊'],['split','分屏'],['film','电影'],['nature','自然'],['frame','边框']];
   const FX_INFO={shake:['抖动','motion'],heartbeat:['心跳','motion'],'zoom-punch':['冲击放大','motion'],flash:['闪光','motion'],strobe:['频闪','motion'],glitch:['信号故障','motion'],
     glow:['柔光','light'],'light-leak':['漏光','light'],bokeh:['光斑','light'],
     film:['胶片','retro'],bw:['黑白','retro'],vhs:['老录像','retro'],vignette:['暗角','retro'],
     blur:['模糊','blur'],'blur-in':['由糊变清','blur'],
     split2:['二分屏','split'],split3:['三分屏','split'],split4:['四分屏','split'],mirror:['对称镜像','split'],
-    letterbox:['宽银幕','film']};
+    letterbox:['宽银幕','film'],
+    // 补的 15 种（画面特效补到 30 种以上）
+    'slow-zoom':['缓慢推近','motion'],'pull-back':['缓慢拉远','motion'],swing:['摇摆','motion'],bounce:['弹跳','motion'],flicker:['忽明忽暗','motion'],'scan-line':['扫描线','motion'],
+    ghost:['重影','light'],spotlight:['聚光灯','light'],neon:['霓虹光','light'],'fade-black':['渐暗','light'],
+    'old-photo':['老照片','retro'],split9:['九宫格','split'],'split-v':['上下分屏','split'],snow:['飘雪','nature'],'frame-white':['白边框','frame']};
   const BURST={'zoom-punch':0.5,flash:0.45,'blur-in':0.9};   // 一下子的那几种默认多长
   const RANDOM=['shake','glitch','film','vhs'];   // 照 seed 出随机数的那几种（build 里用 R() 的）
   // 特效模板：几样特效配好的一套（展开成 effects 列表，剪辑页里还能一个个改、删）。每样 [种类, 强度, 长度（不写到片段结尾）]，和 plugins/cut/fx.py 一样
@@ -161,6 +165,30 @@
       case 'split4':for(const [x,y] of [[-0.5,0.5],[0.5,0.5],[-0.5,-0.5],[0.5,-0.5]])layers.push({dup:true,x,y,scale:0.5});break;
       case 'mirror':layers.push({dup:true,flip:true,mask:{shape:'linear',angle:-90,x:0.5,y:0.5,w:1,h:1,feather:0}});break;
       case 'letterbox':{const h=0.07+0.08*a;for(const y of [h/2,1-h/2])layers.push({solid:'#000000',opacity:1,mask:{shape:'rect',x:0.5,y,w:1.02,h,feather:0}});break;}
+      case 'slow-zoom':k.scale=[[t0,1],[t1,1.06+0.14*a]];break;
+      case 'pull-back':k.scale=[[t0,1.08+0.14*a],[t1,1]];break;
+      case 'swing':{const P=1.4,amp=1.5+3.5*a,ts=steps(t0,t1,8,240);k.rotation=ts.map((t,i)=>[t,i===0||i===ts.length-1?0:amp*Math.sin(2*Math.PI*(t-t0)/P)]);
+        const z=1+amp*0.012;k.scale=[[t0,1],[Math.min(t1,t0+0.15),z],[Math.max(t0,t1-0.15),z],[t1,1]];break;}   // 转起来四角会露底：放大一点盖住
+      case 'bounce':{const P=0.6,amp=0.03+0.06*a;k.y=[[t0,0]];for(let t=t0;t+P<=t1+1e-6;t+=P)k.y.push([t+P*0.45,amp,'out'],[t+P,0,'in']);k.y.push([t1,0]);
+        k.y=k.y.filter((r,i,arr)=>i===0||r[0]-arr[i-1][0]>1e-4);break;}
+      case 'flicker':{const ts=steps(t0,t1,7,120);k.brightness=ts.map((t,i)=>[t,i===0||i===ts.length-1?0:-(0.08+0.32*a)*R()*(R()<0.35?2:1)]);break;}
+      case 'scan-line':{const P=1.3,my=[];set.saturation=-0.1;   // 一层：亮线从上扫到下，到底立刻回到顶上再扫（一条锯齿状的 mask.y）
+        for(let s=t0;s<t1-0.05;s+=P){const e=Math.min(t1,s+P);my.push([s,-0.02],[Math.max(s+0.002,e-0.001),-0.02+1.04*(Math.max(s+0.002,e-0.001)-s)/P]);}
+        layers.push({solid:'#bff6ff',blend:'screen',opacity:0.35+0.45*a,mask:{shape:'rect',x:0.5,y:-0.02,w:1.02,h:0.012+0.01*a,feather:0},keys:{'mask.y':my}});break;}
+      case 'ghost':for(const [dx,op] of [[0.025+0.05*a,0.38+0.3*a],[-(0.012+0.025*a),0.25+0.2*a]])layers.push({dup:true,x:dx,blend:'screen',opacity:op});break;
+      case 'spotlight':layers.push({solid:'#000000',opacity:0.55+0.4*a,mask:{shape:'ellipse',x:0.35,y:0.45,w:0.62,h:0.62*ar,feather:0.6,invert:true},keys:{'mask.x':[[t0,0.35,'in_out'],[t1,0.62]]}});break;
+      case 'neon':for(const [c,x0,y0,ph] of [['#ff2bd6',0.12,0.3,0],['#20e0ff',0.88,0.7,0.5]]){const k0=0.3+0.45*a,op=steps(t0,t1,6,90).map((t,i)=>[t,k0*(0.65+0.35*Math.sin(2*Math.PI*((t-t0)/1.6+ph)))]);
+          layers.push({solid:c,blend:'screen',opacity:1,mask:{shape:'ellipse',x:x0,y:y0,w:0.9,h:0.9*ar,feather:1},keys:{opacity:op}});}break;
+      case 'fade-black':layers.push({solid:'#000000',opacity:1,keys:{opacity:[[t0,0,'in'],[t1,0.75+0.25*a]]}});break;
+      case 'old-photo':Object.assign(set,{saturation:-0.65-0.3*a,temperature:0.3+0.2*a,fade:0.2+0.2*a,grain:0.3+0.3*a,vignette:0.35+0.3*a,contrast:-0.05});break;
+      case 'split9':for(const y of [-2/3,0,2/3])for(const x of [-2/3,0,2/3])layers.push({dup:true,x,y,scale:1/3});break;
+      case 'split-v':for(const y of [0.5,-0.5])layers.push({dup:true,y,mask:{shape:'rect',x:0.5,y:0.5,w:1,h:0.5,feather:0}});break;
+      case 'snow':{const op=0.55+0.4*a;for(let i=0;i<8;i++){const x0=(i+0.5)/8+(R()-0.5)*0.05,s=0.008+0.016*R()*(0.6+a),P=2.4+2*R(),ph=R()*P,drift=(R()-0.5)*0.08,mx=[],my=[];
+          for(let t=t0-ph;t<t1;t+=P){const s0=Math.max(t0,t),e=Math.max(s0+0.002,Math.min(t1,t+P)-0.001),f0=(s0-t)/P,f1=(e-t)/P;mx.push([s0,x0+drift*f0],[e,x0+drift*f1]);my.push([s0,-0.03+1.06*f0],[e,-0.03+1.06*f1]);}
+          const de=l=>l.filter((r,i,arr)=>i===0||r[0]-arr[i-1][0]>1e-4);
+          layers.push({solid:'#ffffff',blend:'screen',opacity:op,mask:{shape:'ellipse',x:x0,y:-0.03,w:s,h:s*ar,feather:0.5},keys:{'mask.x':de(mx),'mask.y':de(my)}});}break;}
+      case 'frame-white':{const t=0.02+0.03*a;for(const m of [{x:t/2,y:0.5,w:t,h:1.02},{x:1-t/2,y:0.5,w:t,h:1.02},{x:0.5,y:t*ar/2,w:1.02,h:t*ar},{x:0.5,y:1-t*ar/2,w:1.02,h:t*ar}])
+          layers.push({solid:'#ffffff',opacity:1,mask:Object.assign({shape:'rect',feather:0},m)});break;}
     }
     // 关键帧时间不倒退（频闪、故障最后一下贴着结尾时会多出一个早一点的点）
     const mono=list=>{let w=0;for(const r of list)if(!w||r[0]>=list[w-1][0])list[w++]=r;list.length=w;};

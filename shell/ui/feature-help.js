@@ -39,6 +39,8 @@
   };
   const seen=new Set(), prefix='creator.featureHelp.v1.';
   let current=null;
+  // 开、关时在 window 上发一声：教程挡着页面期间，别的部件可以停表（memory-card.js 的浮动提示）。
+  const told=()=>win.dispatchEvent?.(new win.Event('creator-feature-help'));
   function read(key) {
     if (seen.has(key)) return true;
     try { return win.localStorage.getItem(prefix+key)==='1'; } catch { return false; }
@@ -78,6 +80,7 @@
     if(c.dialog.open) c.dialog.close();
     c.dialog.remove();
     if(c.back?.isConnected) c.back.focus({preventScroll:true});
+    told();
   }
   // 外部切换项目、关闭所属窗口不算看完。
   function cancel(parent) {
@@ -144,7 +147,8 @@
     dialog.addEventListener('close',()=>{if(current===c) finish(false);});
     dialog.addEventListener('keydown',e=>e.stopPropagation());
     doc.body.append(dialog);
-    try { dialog.showModal(); current=c; } catch { dialog.remove(); }
+    try { dialog.showModal(); current=c; } catch { dialog.remove(); return; }
+    told();
   }
   function visit(key,parent) {
     if(Object.hasOwn(features,key) && !read(key)) show(key,parent);

@@ -263,7 +263,7 @@ WAIT_SAY = '后台还在处理，收到结果我就接着做，不用你操作�
 OLD_WAIT = re.compile(r'^「?(?:正在)?等后台第\s*\d+\s*号的结果[^」]*」?$')   # the sentence records written before hold
 THINK, CHECKING = '在想下一步怎么做', '在检查做好的东西'   # a turn under way with nothing to show yet: never a blank while it works
 ASKING = '在请同伴帮忙'   # project.state names whom, when it knows
-RUNS = [(r'tool\.py["\s]+look', '在看画面'), (r'tool\.py["\s]+(ask|wait)', ASKING), (r'tool\.py["\s]+check', '在检查做好的东西'), (r'tool\.py["\s]+material', '在读素材'),
+RUNS = [(r'tool\.py["\s]+later["\s]+\S*anim', '在导出动画视频'), (r'tool\.py["\s]+anim', '在做动画'), (r'tool\.py["\s]+look', '在看画面'), (r'tool\.py["\s]+(ask|wait)', ASKING), (r'tool\.py["\s]+check', '在检查做好的东西'), (r'tool\.py["\s]+material', '在读素材'),
         (r'ffprobe|mediainfo', '在查看视频的信息'), (r'\bwhisper|transcri|\basr\b', '在听讲话的内容'), (r'ffmpeg.*(subtitles=|ass=|drawtext)', '在把字加进画面'),
         (r'ffmpeg.*(volumedetect|ebur128|astats|silencedetect|showwaves|showspectrum|loudnorm=.*print)', '在听声音的大小和起伏'),
         (r'ffmpeg.*(\.jpe?g|\.png|\.bmp|-frames:v|fps=|select=|thumbnail|tile=)', '在从视频里截画面'), (r'ffmpeg', '在剪辑、导出视频')]   # what a command does, in a creator's words
@@ -431,6 +431,8 @@ def summary(record, live=False):
             text = WAIT_SAY if OLD_WAIT.match(text.strip()) else text   # an older record's number never shown
             plan = plan if aside(text) else text.strip()[:80]
             out['doing'], out['act'] = out['doing'] if aside(text) else plan, 'say'
+        elif kind in ('later.progress', 'anim.progress') and text:   # how far a render or a download a member waits on has got, as its waiter says
+            out['doing'] = text[:40]
         elif kind == 'condition' and text:
             out['conditions'].append(text)
         elif kind == 'pushback' and e.get('why'):

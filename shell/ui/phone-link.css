@@ -1,0 +1,50 @@
+/* 「用手机看」（ui/phone-link.js），新旧界面共用；只用 ui/palettes.css 里的变量，两边都加载了它。 */
+.phn { display: grid; gap: 16px; min-width: 0; }
+/* 中文说明句末不留一两个字单独成行（「就进
+来了」「再试一
+次」） */
+.phn p, .phn li { text-wrap: pretty; }
+.phn-head { display: grid; gap: 4px; }
+.phn-title { margin: 0; font-size: 17px; line-height: 24px; font-weight: 600; }
+.phn-sub { margin: 0; font-size: 13px; line-height: 19px; color: var(--t2); }
+
+.phn-ready { display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: start; }
+/* 放在窄的地方（新界面设置弹层只有五百来宽）就上下排：二维码在上，三步在下整行写，不挤成一字一行 */
+.phn { container-type: inline-size; }
+@container (max-width: 600px) { .phn-ready { grid-template-columns: 1fr; justify-items: start; } }
+@media (max-width: 560px) { .phn-ready { grid-template-columns: 1fr; justify-items: start; } }
+.phn-qr { box-sizing: content-box; margin: 0; width: 200px; height: 200px; padding: 10px; border-radius: 18px; background: #fff; box-shadow: 0 0 0 1px var(--accent-line), 0 6px 20px color-mix(in srgb, var(--accent) 14%, transparent); }
+.phn-qr img { display: block; width: 200px; height: 200px; }
+.phn-qr-wait { background: linear-gradient(100deg, var(--card-2) 30%, var(--accent-soft) 50%, var(--card-2) 70%); background-size: 300% 100%; animation: phn-wait 1.4s ease-in-out infinite; box-shadow: none; }
+@keyframes phn-wait { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .phn-qr-wait { animation: none; } }
+
+.phn-side { display: grid; gap: 12px; min-width: 0; align-content: start; }
+.phn-wait { margin: 8px 0 0; font-size: 14px; line-height: 21px; color: var(--t2); }
+.phn-steps { margin: 0; padding: 0; list-style: none; counter-reset: pl; display: grid; gap: 10px; }
+.phn-steps li { counter-increment: pl; position: relative; padding-left: 32px; font-size: 14px; line-height: 21px; }
+.phn-steps li::before { content: counter(pl); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; line-height: 22px; font-weight: 600; text-align: center; }
+.phn-link { color: var(--accent-text); text-decoration: none; font-weight: 500; white-space: nowrap; }
+.phn-link:hover { text-decoration: underline; }
+.phn-note { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--t2); }
+.phn-auto { display: grid; gap: 4px; }
+.phn-auto-row { display: inline-flex; align-items: center; gap: 8px; width: fit-content; font-size: 14px; line-height: 21px; font-weight: 500; cursor: pointer; }
+.phn-auto-row input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+
+.phn-more > summary { cursor: pointer; font-size: 12.5px; line-height: 18px; color: var(--t2); }
+.phn-more[open] > summary { margin-bottom: 6px; }
+.phn-addr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.phn-addr code, .phn-raw { padding: 4px 8px; border-radius: 8px; background: var(--card-2); font: 12px/18px ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; user-select: text; }
+.phn-raw { display: block; color: var(--t2); }
+
+.phn-stuck { display: grid; gap: 8px; padding: 16px 18px; border-radius: 16px; background: var(--accent-soft); }
+.phn-stuck-title { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+.phn-stuck-text { margin: 0; font-size: 13.5px; line-height: 20px; color: var(--t2); }
+.phn-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+
+.phn .btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.phn .btn.primary:hover { background: var(--accent-hover); }
+.phn .btn.primary:active { background: var(--accent-press); }
+.phn summary:focus-visible, .phn .btn:focus-visible, .phn-link:focus-visible, .phn-auto-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.sheet .phonebox { padding: 0 22px 22px; }

@@ -267,10 +267,13 @@ def saved_preset(request):
         kind, clip, groups = source['kind'], source['clip'], request['groups']
         data = paste(kind, clip, kind, dict(duration=clip['duration']), groups)
         entry = dict(name=name, kind=kind, groups=list(dict.fromkeys(groups)), clip=data)
+        if 'color' in groups:
+            entry['color'] = 'all'   # 存的是全部调色；没有这一项的是修复前存的，只带亮度、对比度、饱和度
         return dict(saved=[*saved, entry], label=f'保存了预设「{name}」')
     if action != 'apply' or not entry:
         raise ValueError('这一集没有这个预设。')
-    result = run(dict(style='paste', source=entry, items=items, groups=entry['groups']))
+    result = run(dict(style='paste', source=entry, items=items, groups=entry['groups'], work=request.get('work'),
+                      legacy_color='color' in entry['groups'] and entry.get('color') != 'all'))
     if result.get('clips'):
         result['label'] = entry['name']
     return result
@@ -330,7 +333,8 @@ def run(request):
         from .attributes import paste
         source = request['source']
         groups = request['groups']
-        clips = [paste(source['kind'], source['clip'], item['kind'], item['clip'], groups) for item in items]
+        clips = [paste(source['kind'], source['clip'], item['kind'], item['clip'], groups, request.get('legacy_color') is True) for item in items]
+        luts_there(request.get('work'), clips, items)
         label = '粘贴属性'
     else:
         clips = [preset(item['kind'], item['clip'], style, request.get('replace') is True) for item in items]
@@ -339,6 +343,18 @@ def run(request):
     if not changed:
         return dict(message='请先给片段加两个不同时间的关键帧，或换一种曲线。' if style in CURVES else '选中的片段已经是这个效果了。')
     return dict(clips=clips, label=label, count=changed)
+
+
+def luts_there(work, clips, items):
+    """粘贴、套预设带来的 LUT 文件得在项目里：不在就拒（不然剪辑页这一段不调色，导出整集都出不来）。不知道项目在哪（测试直接调）时不查。"""
+    if not work:
+        return
+    from pathlib import Path
+    for c, item in zip(clips, items):
+        lut = c.get('lut')
+        if lut and lut != item['clip'].get('lut') and not (Path(work) / lut).is_file():
+            raise ValueError(f'要套上的调色用的 LUT 文件 {lut} 在项目里找不到了（删了或改了名），没有改动。'
+                             '把那个 .cube 放回原处再套，或者在预设里去掉调色这一组重存。')
 
 
 def reply(request):

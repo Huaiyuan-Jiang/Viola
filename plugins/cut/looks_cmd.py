@@ -180,8 +180,9 @@ def faces(frame):
     except ImportError:
         return None
     gray = cv2.cvtColor((frame * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
-    det = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-    if det.empty():
+    from .ops import face_model   # 按字节载：软件装在「程序文件-…」下，OpenCV 按中文路径打不开模型文件
+    det = face_model(cv2)
+    if det is None:
         return None
     h, w = gray.shape
     found = det.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(max(16, w // 24), max(16, w // 24)))
@@ -302,12 +303,18 @@ def find_args(argv):
 def command(work, me, argv):
     from .ops import episode, load_doc, clip_of, step, rev
     from . import looks_find
+    from . import favs
+    if argv[:1] == ['fav']:   # 收藏
+        try:
+            return favs.command(work, argv[1:])
+        except favs.Bad as e:
+            raise Bad(str(e))
     if argv[:1] == ['search'] or (argv[:1] == ['list'] and '--find' in argv):
         words, kind = find_args(argv[1:])
         if argv[0] == 'list' and len(argv) > 1 and not argv[1].startswith('--') and argv[1] in looks_find.KIND_OF:
             kind, words = argv[1], [w for w in words if w != argv[1]]
         try:
-            return looks_find.say_search(words, kind)
+            return looks_find.say_search(words, kind, starred=favs.names(work))
         except ValueError as e:
             raise Bad(str(e))
     if argv[:1] == ['list'] and len(argv) == 1:
@@ -316,8 +323,10 @@ def command(work, me, argv):
         from .looks_pack import command as pack
         return pack(work, me, argv)
     if argv[:1] == ['list']:
+        mine = [n for n in favs.names(work) if len(argv) < 2 or argv[1] == 'all' or favs.kind_of(n)[0] == looks_find.KIND_OF.get(argv[1], (argv[1],))[0]]
+        top = ('你收藏的（排最前面）：' + '、'.join(f'★ {n} {favs.kind_of(n)[1]}' for n in mine) + '\n') if mine else ''
         try:
-            return looks.listing(argv[1] if len(argv) > 1 else 'all') + (
+            return top + looks.listing(argv[1] if len(argv) > 1 else 'all') + (
                 '\n挑法：先 cut style 集名 pick 片段编号，软件量底下的画面（亮度、主色、花不花、有没有人脸）按上面的说明挑，回话说为什么；'
                 '想直接套用 auto；要指定就写名字，花字、入场、出场、循环可以一起写。')
         except ValueError as e:

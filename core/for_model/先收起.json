@@ -1,0 +1,470 @@
+[
+ {
+  "what": "代理素材（大文件出小副本看）",
+  "deny": [
+   {
+    "cmd": "assets",
+    "sub": [
+     "proxy",
+     "代理"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "^ *assets proxy .*\\n(?: {20,}\\S.*(?:\\n|$))*",
+    ""
+   ],
+   [
+    "^- 大视频：.*assets proxy.*\\n?",
+    ""
+   ],
+   [
+    "(?<=删除)；大视频出小副本(?=；)",
+    ""
+   ]
+  ]
+ },
+ {
+  "what": "复合片段（嵌套）",
+  "deny": [
+   {
+    "cmd": "cut",
+    "sub": [
+     "compound",
+     "nest",
+     "嵌套",
+     "复合"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "^- cut compound .*\\n?",
+    ""
+   ],
+   [
+    "(全部子命令[^\\n]*?) compound(?= |$)",
+    "\\1"
+   ],
+   [
+    "；`cut compound 集名 编号 编号 --name 名` 打包成复合片段（里面是一集普通时间线，改完 `cut compound 集名 复合编号 --refresh`）",
+    ""
+   ],
+   [
+    "(?:，|；)别的集里复合片段写的名字跟着改",
+    ""
+   ],
+   [
+    "；被复合片段装着或正在出片时拒绝",
+    "；正在出片时拒绝"
+   ],
+   [
+    "别的集里的复合片段装着它、或者",
+    ""
+   ],
+   [
+    "(能用的子命令：[^\\n]*?)cut compound、",
+    "\\1"
+   ],
+   [
+    "（先 cut compound 集名 片段 --open 解开，或者 cut rm 删掉那段）",
+    "（请用户在剪辑页解开，或者 cut rm 删掉那段）"
+   ]
+  ]
+ },
+ {
+  "what": "挪片段时联动（--linked）",
+  "deny": [
+   {
+    "cmd": "cut",
+    "sub": [
+     "move",
+     "mv",
+     "shift",
+     "reorder",
+     "relocate"
+    ],
+    "opt": [
+     "--linked"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "(cut move [^\\n]*?)\\[--linked\\] ",
+    "\\1"
+   ],
+   [
+    "(cut move [^\\n]*?)，--linked 联动字幕和声音",
+    "\\1"
+   ]
+  ]
+ },
+ {
+  "what": "复制、剪切片段",
+  "deny": [
+   {
+    "cmd": "cut",
+    "sub": [
+     "copy",
+     "duplicate",
+     "dup",
+     "clone"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "^- cut copy .*\\n?",
+    ""
+   ],
+   [
+    "(全部子命令[^\\n]*?) copy(?= |$)",
+    "\\1"
+   ],
+   [
+    "　→ AI 用 cut copy[^\n]*",
+    ""
+   ],
+   [
+    "(能用的子命令：[^\\n]*?)cut copy、",
+    "\\1"
+   ],
+   [
+    "你要做的大概是 cut copy。[^\\n]*\\n(?:例：[^\\n]*\\n)?",
+    ""
+   ]
+  ]
+ },
+ {
+  "what": "两段录音按波形对齐",
+  "deny": [
+   {
+    "cmd": "audiofix",
+    "sub": [
+     "align"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "；audiofix align 基准文件 要对齐的文件 \\[--max 秒\\]（[^）]*）",
+    ""
+   ]
+  ]
+ },
+ {
+  "what": "蒙版反选",
+  "deny": [
+   {
+    "cmd": "cut",
+    "field": [
+     "mask.invert"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "(feather=0\\.1),invert=false",
+    "\\1"
+   ],
+   [
+    "反选用 invert=true 或 invert=false，其他参数用",
+    "参数用"
+   ],
+   [
+    "、羽化 feather、反选 invert、转角 angle。反选用 true 或 false。",
+    "、羽化 feather、转角 angle。"
+   ],
+   [
+    "invert 为 true 时保留外面。",
+    ""
+   ],
+   [
+    "要反过来留就改 invert，或",
+    ""
+   ]
+  ]
+ },
+ {
+  "what": "蒙版打关键帧",
+  "deny": [
+   {
+    "cmd": "cut",
+    "field": [
+     "keys.mask.angle",
+     "keys.mask.feather",
+     "keys.mask.h",
+     "keys.mask.w",
+     "keys.mask.x",
+     "keys.mask.y",
+     "prop.mask.angle",
+     "prop.mask.feather",
+     "prop.mask.h",
+     "prop.mask.w",
+     "prop.mask.x",
+     "prop.mask.y"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "；画面片段的蒙版也能打关键帧，属性名 mask\\.x、mask\\.y、mask\\.w、mask\\.h、mask\\.feather、mask\\.angle（没打的那几样照 mask 里写的）",
+    ""
+   ],
+   [
+    "；能打关键帧（--prop mask\\.x、mask\\.y、mask\\.w、mask\\.h、mask\\.feather、mask\\.angle）",
+    ""
+   ],
+   [
+    "(能打关键帧的只有 [^，\\n]*?)、mask\\.(?:angle|feather|h|w|x|y)(?:、mask\\.(?:angle|feather|h|w|x|y))*",
+    "\\1"
+   ],
+   [
+    "(?<= 的 )mask\\.(?:angle|feather|h|w|x|y)(?==)",
+    "蒙版（剪辑页里设的）"
+   ],
+   [
+    "蒙版关键帧（mask\\.x 等）",
+    "蒙版关键帧"
+   ]
+  ]
+ },
+ {
+  "what": "画面防抖",
+  "deny": [
+   {
+    "cmd": "post",
+    "sub": [
+     "防抖",
+     "stabilize"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "^- post 防抖 .*\\n?",
+    ""
+   ],
+   [
+    "打码（跟着人脸走）、防抖、",
+    "打码（跟着人脸走）、"
+   ]
+  ]
+ },
+ {
+  "what": "加颗粒、画面降噪",
+  "deny": [
+   {
+    "cmd": "cut",
+    "field": [
+     "grain",
+     "keys.grain",
+     "prop.grain"
+    ]
+   },
+   {
+    "cmd": "post",
+    "sub": [
+     "降噪",
+     "denoise"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "sharpen 锐化、grain 颗粒(?= 0 到 1)",
+    "sharpen 锐化"
+   ],
+   [
+    "vignette、grain(?=，0 是不变)",
+    "vignette"
+   ],
+   [
+    "`vignette`、`grain`",
+    "`vignette`"
+   ],
+   [
+    "^\\| `grain` \\|.*\\n?",
+    ""
+   ],
+   [
+    "\\n?^- post 降噪 .*",
+    ""
+   ],
+   [
+    "锐化、暗角、颗粒、HSL",
+    "锐化、暗角、HSL"
+   ],
+   [
+    "(能改的：[^（\\n]*?)(?:grain、|、grain(?=（))",
+    "\\1"
+   ],
+   [
+    "(?<= 的 )grain(?==)",
+    "颗粒（剪辑页里设的）"
+   ],
+   [
+    "(调节（[^）\\n]*?)颗粒",
+    "\\1剪辑页设的颗粒"
+   ],
+   [
+    "褪色、偏暖、有颗粒、轻微闪烁",
+    "褪色、偏暖、轻微闪烁"
+   ],
+   [
+    "偏色、颗粒、轻微抖",
+    "偏色、轻微抖"
+   ],
+   [
+    "时间线还表达不了的：抠像、降噪、画面模糊",
+    "时间线还表达不了的：抠像、画面模糊"
+   ],
+   [
+    "然后锐化、暗角、颗粒。",
+    "然后锐化、暗角。"
+   ],
+   [
+    "；锐化、暗角、颗粒不打关键帧。",
+    "；锐化、暗角不打关键帧。"
+   ],
+   [
+    "泛黄褪色、颗粒、暗角，像压箱底的老照片",
+    "泛黄褪色、暗角，像压箱底的老照片"
+   ]
+  ]
+ },
+ {
+  "what": "色彩匹配（让这段颜色跟另一段一样）",
+  "deny": [
+   {
+    "cmd": "cut",
+    "sub": [
+     "color",
+     "grade",
+     "colour",
+     "autocolor",
+     "auto_color",
+     "调色"
+    ],
+    "arg": 1,
+    "flags": [
+     "--force"
+    ],
+    "is": [
+     "match",
+     "匹配",
+     "对齐"
+    ]
+   },
+   {
+    "cmd": "cut",
+    "sub": [
+     "colormatch",
+     "color_match",
+     "match"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "cut color 集名 match 片段 … --to 参照片段（[^）]*）；",
+    ""
+   ],
+   [
+    "，和另一段颜色对齐 cut color 集名 match 片段 --to 参照片段",
+    ""
+   ],
+   [
+    "色彩匹配 cut color 集名 match 片段 --to 参照片段：[^。]*。",
+    ""
+   ],
+   [
+    "auto\\|match\\|face",
+    "auto"
+   ],
+   [
+    "、match（和另一段对齐颜色，要加 --to 参照片段）或 face（人脸补光）",
+    ""
+   ],
+   [
+    "--to 只给 match 用。",
+    "--to 用不上。"
+   ]
+  ]
+ },
+ {
+  "what": "对着麦克风录旁白",
+  "deny": [
+   {
+    "cmd": "audiofix",
+    "sub": [
+     "record"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "录旁白：先用 tell owner 跟用户说一声「[^」]*」，再运行 audiofix record .*?会照实说。",
+    ""
+   ],
+   [
+    "声音效果、录旁白(?=：)",
+    "声音效果"
+   ]
+  ]
+ },
+ {
+  "what": "人脸补光",
+  "deny": [
+   {
+    "cmd": "cut",
+    "sub": [
+     "color",
+     "grade",
+     "colour",
+     "autocolor",
+     "auto_color",
+     "调色"
+    ],
+    "arg": 1,
+    "flags": [
+     "--force"
+    ],
+    "is": [
+     "face",
+     "补光",
+     "light",
+     "relight"
+    ]
+   },
+   {
+    "cmd": "cut",
+    "sub": [
+     "relight",
+     "facelight",
+     "face_light"
+    ]
+   }
+  ],
+  "scrub": [
+   [
+    "cut color 集名 face 片段 \\[--amount 0 到 1\\]（[^）]*）；",
+    ""
+   ],
+   [
+    "，给人脸补光 cut color 集名 face 片段",
+    ""
+   ],
+   [
+    "人脸补光 cut color 集名 face 片段 \\[--amount 0[.]5\\]：.*?那段补光。",
+    ""
+   ],
+   [
+    "--amount、--x、--y 只给 face（人脸补光）用。",
+    "--amount、--x、--y 用不上。"
+   ]
+  ]
+ }
+]

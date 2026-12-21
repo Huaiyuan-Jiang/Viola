@@ -674,7 +674,10 @@
       {key: 'license', name: '许可', words: '许可 版权 授权 免费 转发 协议 开源 AGPL',
         desc: ['代码按 AGPL-3.0 开放，可以免费使用、修改和转发。角色形象、头像、软件的名字和宣传视频不开源。', '全文在软件文件夹的「LICENSE」里，白话说明在「许可.md」里。']},
       // 界面中文用电脑上装着的 MiSans（ui/base.css），按 MiSans 的授权写明
-      {key: 'fonts', name: '字体', words: '字体 MiSans 授权', desc: ['本软件使用了 MiSans 字体。']}]}];
+      {key: 'fonts', name: '字体', words: '字体 MiSans 授权', desc: ['本软件使用了 MiSans 字体。']},
+      // 内置动画第一次用时下载的开源组件（shell/anim_engine.py）：Apache-2.0 的声明、GPL-3.0 的全文和对应版本的源码地址都在 shell/anim_licenses
+      {key: 'anim-licenses', name: '开源组件', words: '开源 许可 动画 HyperFrames Sculta Apache GPL 源码',
+        desc: ['做动画使用了开源工具 HyperFrames（Apache-2.0 协议）和 Sculta（GPL-3.0 协议），会在第一次做动画时自动下载。', '许可全文和源码地址在软件文件夹的「shell/anim_licenses」里，完整清单在「第三方许可.md」里。']}]}];
     // 热更新那一节（ui/update-settings.js）：没加载上、读不出来都当没有
     var more = root.UpdateSettings; if (more && typeof more.sections === 'function') { try { var x = await more.sections(H.api); if (x && x.note) out[0].rows[0].desc.push(x.note); if (x && x.sections) out = out.concat(x.sections); } catch (e) {} }
     return out;

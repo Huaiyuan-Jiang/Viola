@@ -1,5 +1,5 @@
 {
-  "name": "creator-shell", "version": "0.1.13", "private": true,
+  "name": "creator-shell", "version": "0.1.16", "private": true,
   "description": "项目事件桌面壳", "main": "boot.cjs",
   "scripts": {"start": "node start.cjs", "test": "node tests/run.cjs", "check:window": "node smoke.cjs && python -B launcher_check.py"},
   "devDependencies": {"electron": "44.10.0"}
