@@ -19,7 +19,7 @@ const after = s => (s + WAITS.margin) * 1000;
 // 检查工坊的开关要先写盘、再起一个进程重读清单（桥接两步各最多 12 秒），整件按 35 秒算，不落回读的 15 秒
 // 新项目默认一组（defaults）、存它（defaultsSet、defaultsReset）：桥接先问两次核心的说明（caps，各最多 30 秒，问过就记住），再调核心（最多 30 秒），
 // 按 100 秒；只问说明（caps）按 70 秒；能选的模型（bases）带 fresh 时也先问说明再调核心，同样按 100 秒。都比桥接自己等核心的时间长，桥接先超时、先把话说清
-const LIMITS = {ask: 150000, tell: 150000, answer: 150000, resume: 150000, setup: 150000, select: 150000, open: 150000, seat: 100000, presetApply: 100000, bases: 100000, checksWorkshop: 35000, cancel: after(WAITS.cancel), waive: after(WAITS.waive),
+const LIMITS = {ask: 150000, tell: 150000, answer: 150000, resume: 150000, setup: 150000, modePlugins: 100000, select: 150000, open: 150000, seat: 100000, presetApply: 100000, bases: 100000, checksWorkshop: 35000, cancel: after(WAITS.cancel), waive: after(WAITS.waive),
   defaults: 100000, defaultsSet: 100000, defaultsReset: 100000, caps: 70000};
 const READ_LIMIT = 15000, QUEUED = 15000, QUEUE_CAP = 600000;
 // 后台说 ready 以前不按 QUEUED 算：bridge.py 要先载 numpy、建好 Bridge 才说 ready、才开始读请求，慢电脑、忙电脑上这段要十几二十秒。

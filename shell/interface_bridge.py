@@ -1033,7 +1033,7 @@ class Bridge:
         只认 plugins/ 下真有的插件名；已经都开着就什么都不改。做事的是核心的 project --plugins（和建项目同一条路）。"""
         if not isinstance(add, list) or len(add) > 20 or not all(isinstance(n, str) and n.isidentifier() for n in add): raise ValueError('参数不对。')
         add = [n for n in add if (Path(ROOT) / 'plugins' / n / 'plugin.json').is_file()]
-        if not self.real: return dict(ok=True, added=[])   # 假底座窗口的项目不许开插件（fake_only），和 setup 一样只在真窗口做
+        if not self.real: return dict(ok=False, added=[], why='假底座窗口不开插件。')   # fake_only：和 setup 一样只在真窗口做；ok=False 让调用的不再说「用 anim 做」
         try: self.prepare()
         except StepProject as error: raise RuntimeError(error.reason) from None
         have = list((self.settings() or {}).get('plugins') or [])

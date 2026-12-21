@@ -1184,7 +1184,9 @@
     fill: function (s, last) { var ta = $('say'), v = ta.value.replace(/\s+$/, ''); s = v && v !== last ? v + '\n' + s : s; ta.value = s; ta.dispatchEvent(new Event('input')); ta.focus(); try { ta.setSelectionRange(s.length, s.length); } catch (e) {} },
     pickFiles: function () { pickFiles(); },
     preset: function (id) {
+      var f = folder;   // 读预设单子的工夫换了项目：不往换到的项目里发
       Promise.resolve().then(function () { return C.jobPresets(); }).then(function (list) {
+        if (f !== folder) return;
         var p = (Array.isArray(list) ? list : []).filter(function (x) { return x && x.id === id; })[0];
         if (!p) show(t('preset.gone')); else if (!sending) { if (presetNeedsFiles()) pickFiles(p); else submit([], false, p); }
       }, function (e) { show(why(e)); });

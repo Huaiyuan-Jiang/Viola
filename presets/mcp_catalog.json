@@ -19,7 +19,8 @@
     "timeout_s": 1200,
     "summary": "在即梦画布生成图片和视频，按次扣你即梦账号的积分",
     "writes_outside": false,
-    "calls_models": true
+    "calls_models": true,
+    "ask_each_call": true
   },
   {
     "id": "figma",

@@ -24,7 +24,7 @@
     anim: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
     gen: '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>'
   };
-  var IDLE_MS = 20000, KEY = 'lite-home-mode';
+  var IDLE_MS = 20000, KEY = 'lite-home-mode', IDLE_KEY = 'lite-home-idle-done';
   var focusAssumed = false;   // 只给自查用：看不见的自查窗口永远没有焦点
   var opt = null, cur = 'mix', idle = {timer: null, shown: false, done: false}, ready = null, later = false, linking = {}, said = '', justDone = false, detailFor = null, hoverTimer = null;
   var lastFill = '', wantFiles = '', lastFocus = null;   // 上一张卡填进说话框的话；等着选素材的那句话；最后停在哪个模式页签或卡上（大字那块重画后放回去）
@@ -32,7 +32,9 @@
   function t(k, v) { return opt.t(k, v); }
   function esc(s) { return opt.esc(s); }
   function $(id) { return document.getElementById(id); }
-  function load() { try { var v = localStorage.getItem(KEY); if (MODES.indexOf(v) >= 0) cur = v; } catch (e) {} }
+  // 停着的提示这次打开出过（或用户点过卡）就记在 sessionStorage：去剪辑页再回来首页会重载，不再出第二次；关了软件再开才清
+  function load() { try { var v = localStorage.getItem(KEY); if (MODES.indexOf(v) >= 0) cur = v; } catch (e) {} try { if (sessionStorage.getItem(IDLE_KEY)) idle.done = true; } catch (e) {} }
+  function idleOver() { idle.done = true; try { sessionStorage.setItem(IDLE_KEY, '1'); } catch (e) {} }
   function save() { try { localStorage.setItem(KEY, cur); } catch (e) {} }
   function cardOf(id) { var hit = null; MODES.forEach(function (m) { CARDS[m].forEach(function (c) { if (c.id === id) hit = c; }); }); return hit; }
   function say(c) { return t('home.card.' + c.id + '.say'); }
@@ -99,7 +101,7 @@
       var e = ((cat && cat.catalog) || []).filter(function (x) { return x.id === id; })[0];
       if (!e) throw Error(t('home.gen.fail.missing'));
       var step = e.installed ? Promise.resolve({ok: true}) : mcp.call('install-preset', {id: id});
-      return step.then(function (r) { if (!r || !r.ok) throw Error(r && (r.error || r.why) || ''); return e.logged_in ? {ok: true} : mcp.call('oauth-login', e.name || id); });
+      return step.then(function (r) { if (!r || !r.ok) throw Error(r && (r.error || r.why) || ''); return e.logged_in ? mcp.call('probe', e.name || id).then(function (p) { return {ok: true, probe: p}; }) : mcp.call('oauth-login', e.name || id); });   // 登录过的也试连一次：上回登录了没连通，这回不能直接说接上了
     }).then(function (r) {
       if (!r || !r.ok) throw Error(r && (r.error || r.why) || '');
       if (r.probe && !r.probe.ok) throw Error(r.probe.why || r.probe.error || '');   // 登录了但连不通，不说接好了
@@ -143,7 +145,7 @@
   }
   function nudge() {
     var g = $('hm-grid'), p = $('hm-idle'); if (!g || !p) return;
-    idle.shown = true; idle.done = true;
+    idle.shown = true; idleOver();
     p.textContent = t('home.idle'); p.classList.add('on'); g.classList.add('hm-wave');
   }
   function unnudge() {
@@ -164,7 +166,7 @@
     if (opt.modeChanged) opt.modeChanged(m);
   }
   function start(c) {
-    hideDetail(); unnudge(); idle.done = true; clearTimeout(idle.timer);
+    hideDetail(); unnudge(); idleOver(); clearTimeout(idle.timer);
     wantFiles = '';
     if (c.preset) return opt.preset(c.preset);
     var s = say(c);
@@ -172,10 +174,10 @@
     if (c.type && c.files) wantFiles = s;   // 先补话，按回车时再选素材
     else if (!c.type) opt.pickFiles();   // 不用补的先选素材，选好连同这句话一起交出去（取消了话还留在说话框里）
   }
-  // lite.js 的 submit 问：这次回车要不要先选素材。只问一次（取消了再按回车就只发话）；卡上那句已经被删掉了就不算
+  // lite.js 的 submit 问：这次回车要不要先选素材。只问一次（取消了再按回车就只发话）；用户改了秒数照样要，把说话框清空了就不要了
   function takeFiles() {
     var w = wantFiles, box = $('say'); wantFiles = '';
-    return !!w && !!box && box.value.indexOf(w.slice(0, 8)) >= 0;
+    return !!w && !!box && !!box.value.trim();
   }
 
   // 首页画出来以后由 lite.js 调：两个空槽位里没东西就画上（最近项目变了 lite.js 会重画大字那块，槽位跟着空了）
@@ -221,14 +223,15 @@
     document.addEventListener('focusin', function (e) { var c = e.target.closest && e.target.closest('.hm-card'); if (c && c.matches(':focus-visible')) showDetail(c); else if (detailFor && !c) hideDetail(); });
     document.addEventListener('focusout', function (e) { if (detailFor && e.target === detailFor) hideDetail(); });
     ['keydown', 'pointerdown', 'wheel', 'input'].forEach(function (ev) { document.addEventListener(ev, acted, true); });
+    document.addEventListener('input', function (e) { if (e.target && e.target.id === 'say' && !e.target.value.trim()) wantFiles = ''; });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) arm(); });
     window.addEventListener('focus', function () { arm(); if (cur === 'gen' && opt.home()) checkReady(); });   // 在设置里接好了回来，卡跟着收
     window.addEventListener('resize', hideDetail);
     if (/[?&]check=1(&|$)/.test(location.search)) root.LiteHome.debug = {
       modes: function () { return MODES.slice(); }, pick: pick, mode: function () { return cur; },
       hover: function (i) { var cs = document.querySelectorAll('.hm-card'); if (i < 0 || !cs[i]) hideDetail(); else showDetail(cs[i]); },
-      idleNow: function () { idle.done = false; nudge(); }, idleShown: function () { return idle.shown; },
-      reset: function () { unnudge(); idle.done = false; idle.shown = false; clearTimeout(idle.timer); idle.timer = null; later = false; arm(); },
+      idleNow: function () { idle.done = false; nudge(); }, idleShown: function () { return idle.shown; }, idleDone: function () { return idle.done; },
+      reset: function () { try { sessionStorage.removeItem(IDLE_KEY); } catch (e) {} unnudge(); idle.done = false; idle.shown = false; clearTimeout(idle.timer); idle.timer = null; later = false; arm(); },
       setReady: function (r) { ready = r; paintConnect(); }, assumeFocus: function (on) { focusAssumed = !!on; }, count: function (m) { return CARDS[m].length; }
     };
   }

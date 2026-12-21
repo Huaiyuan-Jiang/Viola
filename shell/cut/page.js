@@ -337,7 +337,7 @@
   // 项目里Viola叫什么就写什么（页里和它说话那一栏也是这个名字）
   const violaName=()=>(o.talk&&o.talk.viola&&o.talk.viola())||'Viola';
   // 入口叫「剪辑」，里面一份叫「一集」
-  function showEmpty(){S.ep=null;S.doc=null;S.file=null;R.epName.textContent='还没开始剪';drawSaved();
+  function showEmpty(){liveReset();S.ep=null;S.doc=null;S.file=null;R.epName.textContent='还没开始剪';drawSaved();
     say('info cut-empty-tip','这个项目里还没有剪映草稿，也还没剪过哪一集。可以在右上角让'+violaName()+'做一版，或者把左边的素材拖到下面自己剪。',[['新建空的一集',()=>newEmpty()],[W0('tableEntry'),newFromTable]]);
     setDoc(M.emptyDoc('第1集'),true);S.file=null;S.ep={id:null,kind:'new',name:'第1集'};R.epName.textContent='第1集（还没存）';offerStash([newKey(S.ep)]);filmOnly();}
   // 项目里有做好的成片、却一集时间线都没有（成员直接把片子放进了 导出/）：不给一集空的让人扑空。
@@ -349,12 +349,12 @@
     say('info cut-empty-tip','「'+name+'」是'+violaName()+'直接做好的成片，不是在时间线上剪出来的，这里没有可以改的片段。',[['告诉'+violaName()+'怎么改',()=>tellViola(name)],['把成片放进时间线自己改',()=>filmToTimeline(f)]]);}
   function tellViola(name){clearBar();if(!R.chatInput)return;if(R.dock&&R.dock.hidden('chat'))R.dock.show('chat');const pre='关于成片「'+name+'」：';if(!R.chatInput.value.startsWith(pre))R.chatInput.value=pre+R.chatInput.value;
     if(R.chatInput.focus)R.chatInput.focus();try{R.chatInput.setSelectionRange(R.chatInput.value.length,R.chatInput.value.length);}catch{}if(R.chatSendState)R.chatSendState();}
-  async function filmToTimeline(f){clearBar();await flush();const stem=String(f.rel).split('/').pop().replace(/\.[^.]+$/,'')||nextName();
+  async function filmToTimeline(f){clearBar();await flush();liveReset();const stem=String(f.rel).split('/').pop().replace(/\.[^.]+$/,'')||nextName();
     setDoc(M.emptyDoc(stem),true);S.ep={id:null,kind:'new',name:stem};S.file=null;await addMedia({rel:f.rel,kind:'video'},0,null);
     // 画布照成片的大小（竖屏成片放进默认的横屏画布会两边黑边）
     const m=S.doc&&S.doc.media[f.rel];if(m&&m.width>0&&m.height>0&&(m.width!==S.doc.canvas.width||m.height!==S.doc.canvas.height)){const d=M.clone(S.doc);d.canvas.width=m.width;d.canvas.height=m.height;commit(d,'画布照成片改成 '+m.width+' × '+m.height);}
     await save();if(S.file)await open(S.file);}
-  async function newEmpty(){clearBar();await flush();setDoc(M.emptyDoc(nextName()),true);S.ep={id:null,kind:'new',name:S.doc.name};S.file=null;await save();await open(S.file);}
+  async function newEmpty(){clearBar();await flush();liveReset();setDoc(M.emptyDoc(nextName()),true);S.ep={id:null,kind:'new',name:S.doc.name};S.file=null;await save();await open(S.file);}
   async function newFromTable(){
     const {folder,ep,doc,visit}=S;
     const current=()=>S.visible&&folder===S.folder&&folder===o.folder()&&ep===S.ep&&doc===S.doc&&visit===S.visit;
@@ -423,8 +423,25 @@
     settle();clearTimeout(S.retry);
     let r;try{r=await S.api.cut('open',{folder,id});}catch(e){if(g===S.gen)say('bad','这一集打不开：'+plain(e));return;}
     if(g!==S.gen||folder!==S.folder)return;
-    S.ep=S.eps.find(x=>x.id===id)||{id,name:r.doc.name,kind:r.file?'file':'draft'};S.file=r.file;if(S.lv.file&&S.lv.file!==S.file)liveReset();S.hash=r.hash;S.stamp=r.stamp;S.draft=r.draft;S.hist.clear();S.sel=[];S.conflict=null;clearBar();
-    setDoc(r.doc,true);S.player.seek(0);S.tracks.fit();
+    const prevFile=S.file,sameLive=!!(r.file&&S.lv.file===r.file&&prevFile===r.file);
+    let lr=null;
+    if(r.file&&!sameLive&&root.CutLive){
+      const rows=seatRows(),jobs=rows?Object.fromEntries(rows.filter(s=>s&&s.seat).map(s=>[s.seat,s.job==null?null:s.job])):null;
+      try{lr=await S.api.cut('live',{folder,file:r.file,offset:null,jobs});}catch{lr=null;}
+      if(g!==S.gen||folder!==S.folder)return;
+    }
+    S.ep=S.eps.find(x=>x.id===id)||{id,name:r.doc.name,kind:r.file?'file':'draft'};
+    if(!sameLive)liveReset();
+    S.file=r.file;S.hash=r.hash;S.stamp=r.stamp;S.draft=r.draft;S.hist.clear();S.sel=[];S.conflict=null;clearBar();
+    let preCut=[];
+    if(r.file&&!sameLive&&lr&&Array.isArray(lr.cutting)){
+      const L=S.lv;L.file=r.file;L.off=null;L.ev=(lr.events||[]).slice(-400);
+      preCut=lr.cutting.map(c=>Object.assign({},c,{title:titleOf(c.seat,c.title)}));
+      const wrows=seatRows()||[];
+      L.key=preCut.map(c=>{const sr=wrows.find(s=>s&&s.seat===c.seat);return c.seat+':'+c.job+':'+c.title+':'+(sr&&sr.code)+':'+((sr&&sr.waiting_on)||[]).join(',');}).join('|');
+      if(preCut.length){L.cut=preCut;L.hold=true;L.jobs=new Map();L.ends=new Map();L.ended='';for(const c of preCut)if(c.job!=null)L.jobs.set(c.seat,c.job);rememberCutEnds(seatRows());}
+    }
+    setDoc(r.doc,true);S.player.seek(0);if(preCut.length){lockStart();drawLock();}else S.tracks.fit();
     R.epName.textContent=S.doc.name;drawSaved();
     const notes=[];if(r.outside&&r.outside.length)notes.push(r.outside.length+' 个素材在项目文件夹外面，播不了，也导不出来。把它们复制进项目文件夹再打开这一集就好');
     if(r.skipped&&r.skipped.length)notes.push('剪映草稿里的'+r.skipped.map(s=>s.what).join('、')+'这里还不支持，没带过来，画面可能和成片有出入');
@@ -480,7 +497,7 @@
     const job=S.api.cut('save',Object.assign({folder,file:S.file,key:ep.key,doc,base:S.hash},extra||{})).then(r=>{
       const cur=S.folder===folder&&S.ep===ep;
       // 主进程说有成员在剪（页面这边漏了）：不写，换回磁盘上那份，锁上
-      if(r.locked){if(cur){S.lv.cut=r.cutting||[];drawLock();S.api.cut('open',{folder,id:r.file}).then(x=>{if(S.folder===folder&&S.ep===ep&&S.file===r.file){S.hash=x.hash;S.stamp=x.stamp;setDoc(x.doc);drawSaved();}},()=>{});}return r;}
+      if(r.locked){if(cur){if(S.file===r.file)S.lv.file=r.file;S.lv.cut=r.cutting||[];drawLock();S.api.cut('open',{folder,id:r.file}).then(x=>{if(S.folder===folder&&S.ep===ep&&S.file===r.file){S.hash=x.hash;S.stamp=x.stamp;setDoc(x.doc);drawSaved();}},()=>{});}return r;}
       if(r.conflict){
         if(cur){if(!S.conflict){S.conflict={disk:r.disk,hash:r.hash,stamp:r.stamp};showConflict();}return;}
         // 已经离开这一集，这时才发现 AI 也改过：文件里留 AI 的，你的改动另存一份备份，并告诉你
@@ -519,7 +536,7 @@
       if(root.__cutTrace)root.__cutTrace.push(['doc','peek-full',Math.round(performance.now()),[],[],S.doc&&S.doc.revision,r.file.doc&&r.file.doc.revision]);
       S.hist.push(S.doc,'别人改之前');S.hash=r.file.hash;S.stamp=r.file.stamp;setDoc(r.file.doc);drawSaved();makeReversed();toast((r.file.doc.updated_by&&r.file.doc.updated_by!=='用户'?r.file.doc.updated_by:'别人')+'改了这一集，已经换上（按 '+keyLabel('undo')+' 能退回去）');}
     else if(r.file&&r.file.stamp)S.stamp=r.file.stamp;
-    if(r.file&&r.file.gone){say('warn','这一集的时间线文件被删掉或挪走了。这里的内容还在，你再改一下就会重新存一份。');S.file=null;S.hash='';}
+    if(r.file&&r.file.gone){say('warn','这一集的时间线文件被删掉或挪走了。这里的内容还在，你再改一下就会重新存一份。');liveReset();S.file=null;S.hash='';}
     if(r.draft){S.draft=Object.assign({},S.draft,{stamp:r.draft.stamp||S.draft.stamp});if(r.draft.changed){S.draft.fingerprint=r.draft.fingerprint;
       if(!S.file){const imp=await S.api.cut('reimport',{folder,draft}).catch(()=>null);if(imp&&folder===S.folder&&ep===S.ep&&!S.file){S.hist.push(S.doc,'换新版草稿之前');setDoc(imp.doc);toast('AI 交了新版剪映草稿，已经换上');}}
       else if(!(S.doc.source&&S.doc.source.ignored===r.draft.fingerprint))draftChanged(r.draft);}}
@@ -2506,10 +2523,19 @@
   function colorOf(seat){const B=root.BadgeWall;if(!B)return '#5b84e8';const rows=(seatRows()||[]).filter(s=>s&&s.seat&&s.seat!=='owner');const key=rows.map(s=>s.seat).join('|');
     if(key!==S.lv.colorKey){S.lv.colorKey=key;S.lv.colors=rows.length&&B.seatColors?B.seatColors(rows,root.CREATOR_FIGURE_PACK):{};}
     const c=S.lv.colors&&S.lv.colors[seat]||B.pickSeatColor&&B.pickSeatColor(seat,root.CREATOR_FIGURE_PACK);return c&&c.ring||'#5b84e8';}
-  function liveReset(){const A=S.act;A.items=[];A.keys=new Set();A.seats={};A.first=true;const L=S.lv;const was=ro();L.off=null;L.file=null;L.cut=[];L.ev=[];L.shown=[];L.key='';L.stopping.clear();L.pushed=false;L.hold=false;L.loose=0;L.autoed=false;
+  const roUi=()=>!!(S.host?.classList?.contains?.('cut-ro')||S.inspector?.host?.inert);
+  const lockBarShown=()=>!!(R.lock?.classList?.contains?.('cut-lock')&&!R.lock.classList.contains('off'));
+  function resetTracksLive(forceEmpty){
+    if(S.tracks?.whole&&S.tracks.setWhole)S.tracks.setWhole(false);
+    if(S.tracks?.empty&&(forceEmpty||S.tracks.empty.dataset?.motionMask==='1')){
+      S.tracks.empty.textContent='把左边的素材拖到这里';
+      if(S.tracks.empty.dataset)delete S.tracks.empty.dataset.motionMask;
+    }
+  }
+  function liveReset(){const A=S.act;A.items=[];A.keys=new Set();A.seats={};A.first=true;const L=S.lv;const was=!!(L.cut.length||L.hold||roUi()||lockBarShown());clearTimeout(L.looseT);L.looseT=0;L.off=null;L.file=null;L.cut=[];L.ev=[];L.shown=[];L.key='';L.stopping.clear();L.pushed=false;L.hold=false;L.loose=0;L.autoed=false;
     clearTimeout(mediaTimer);mediaTimer=0;mediaNext=0;S.mediaDoc=null;
     L.revealed=false;L.ended='';L.jobs=new Map();L.ends=new Map();L.gone=null;S.availDoc=null;S.talkDoc=null;
-    if(L.stage)L.stage.reset();if(was)drawLock(false);resetPane();}
+    if(L.stage)L.stage.reset();if(was)resetTracksLive(false);if(was)drawLock(false);resetPane();}
   // 台：页面里只有一个，第一次用到时建（光标层挂在整页上，能从素材栏走到时间线）
   function stage(){const L=S.lv;if(L.stage||!root.CutStage||!root.CutStage.Stage||!S.host||!S.tracks)return L.stage||null;
     L.stage=new root.CutStage.Stage(S.host,{shown:()=>S.doc,point,perform,played,idle:()=>stageIdle(),poke:()=>{S.lastPeek=0;}});return L.stage;}
@@ -2532,7 +2558,7 @@
     return rows;
   }
   async function liveTick(quiet){const L=S.lv;if(!root.CutLive||!S.visible||!S.folder||L.busy)return;
-    if(!S.file){if(L.file)liveReset();drawLivePane();return;}
+    if(!S.file){if(L.file||L.cut.length||L.hold||roUi())liveReset();drawLivePane();return;}
     if(L.file!==S.file){liveReset();L.file=S.file;}
     const folder=S.folder,file=S.file,rows=seatRows();const jobs=rows?Object.fromEntries(rows.filter(s=>s&&s.seat).map(s=>[s.seat,s.job==null?null:s.job])):null;
     L.busy=true;let r;try{r=await S.api.cut('live',{folder,file,offset:L.off,jobs});}catch{return;}finally{L.busy=false;}
@@ -2565,7 +2591,7 @@
     }
     L.cut=cut;const st=stage();
     if(!L.hold&&(cut.length||looseEvents.length))lockStart();
-    if(key!==L.key){L.key=key;drawLock();}
+    if(key!==L.key||ro()!==roUi()){L.key=key;drawLock();}
     if((r.first||r.reset)&&cut.length&&st?.cur.pin&&root.CutStage?.recentLandings){
       for(const {e,list} of root.CutStage.recentLandings(r.events||[],cut,S.doc,Date.now()/1000))pinChanges(e,list);
     }
@@ -2580,7 +2606,7 @@
   function stageIdle(){const L=S.lv;if(!L.hold||L.cut.length)return;const st=L.stage;if(st&&st.busy())return;
     const left=LOOSE_MS-(Date.now()-(L.loose||0));if(left>0){clearTimeout(L.looseT);L.looseT=setTimeout(()=>{if(L.stage)L.stage.later();else stageIdle();},left+50);return;}
     if(st&&st.target&&S.doc!==st.target){showDoc(st.target,'idle');}
-    L.hold=false;if(S.tracks&&S.tracks.setWhole)S.tracks.setWhole(false);if(st)for(const seat of st.cur.seats())st.cur.remove(seat);if(S.tracks&&S.tracks.empty)S.tracks.empty.textContent='把左边的素材拖到这里';drawLock(true);}
+    L.hold=false;resetTracksLive(true);if(st)for(const seat of st.cur.seats())st.cur.remove(seat);drawLock(true);}
   // 显示的那一版换成 d：轨道只动变了的片段，播放器不跳，总时长跟着变
   function showDoc(d,why){if(root.__cutTrace&&root.CutStage&&S.doc){const df=root.CutStage.diffDocs(S.doc,d);root.__cutTrace.push(['doc',why||'?',Math.round(performance.now()),df.filter(x=>x.type==='add').map(x=>x.id),df.filter(x=>x.type!=='add').map(x=>x.id),S.doc.revision,d.revision,S.lv.stage&&S.lv.stage.target&&S.lv.stage.target.revision]);}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);S.tracks.setDoc(d,{patch:true});S.player.setDoc(d,true);reviewBounds();const all=M.timecode(M.duration(d),d.canvas.fps);if(R.tcAll.textContent!==all)R.tcAll.textContent=all;
     if(S.tracks.whole&&S.tracks.keepWhole)S.tracks.keepWhole();drawTools();timelineMedia(d);drawPreview();}

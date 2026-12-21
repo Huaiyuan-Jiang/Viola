@@ -313,7 +313,7 @@ function install(deps) {
     if (!f) { f = await newProject(text, paths); created = true; }
     const homeMode = !o.folder && typeof o.mode === 'string' && Object.prototype.hasOwnProperty.call(HOME_MODES, o.mode) ? HOME_MODES[o.mode] : null;
     let modeOn = !!homeMode;   // 插件没开成就不给 Viola 加那句模式的话，免得叫它用没开的插件
-    if (created && homeMode) { try { await bridge.call('modePlugins', {folder: f, add: homeMode.plugins}); } catch (e) { modeOn = false; log("首页模式开插件没成：" + clean(e)); } }
+    if (created && homeMode) { try { const r = await bridge.call('modePlugins', {folder: f, add: homeMode.plugins}); if (r && r.ok === false) modeOn = false; } catch (e) { modeOn = false; log("首页模式开插件没成：" + clean(e)); } }
     const refs = rels.map(r => '@「' + r + '」').join(' ');
     // 点了预设：对话里这句是「用预设「名字」开工。」，用户在说话框里另外写的跟在后面；项目名照旧从用户自己的话或文件取
     const said = preset ? word('preset.say', '用预设「{name}」开工。').replace('{name}', preset.name) + (text ? '\n' + text : '') : text;
@@ -349,7 +349,8 @@ function install(deps) {
       // 首页模式：对话里只显示用户这句（和预设一样压成一行、超过 200 字就不给 shown，整段照实显示）
       if (modeOn) {
         if (!ask.shown) { const one = body.split(/\s+/).join(' ').trim(); if (one.length <= 200) ask.shown = one; }
-        ask.text += '\n（' + homeMode.say + '）';
+        const note = '\n（' + homeMode.say + '）';
+        if (ask.text.length + note.length <= 16000) ask.text += note;   // 一次最多 16000 字：放不下就不加，不截用户的话
       }
       const r = await bridge.call('ask', ask);
       if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }
