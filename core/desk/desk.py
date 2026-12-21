@@ -8,9 +8,7 @@ from ..events import owner_key
 from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
-from . import memory
-from . import rules
-from . import job
+from . import memory, rules, job
 from .project import HELD, HELPER, messages, quota_reset, title_of   # a helper given no title is called so in words; the one reading of a harness's last limits, shared with state()
 
 BROWSER = getattr(sys.modules.get(__name__.split('.')[0]), 'BROWSER', '') or ''   # the built-in browser's pipe (core/__init__.py), read the way gate/facts.py reads WINDOW_KEY
@@ -383,12 +381,16 @@ class Desk:
             asked = {m['to'] for m in self.msgs if first and m['id'] >= first and m['sender'] == seat and m['ask']}
             return [dict(seat=s, title=title_of(i, s), trade=i.get('trade') or '', asked=s in asked) for s, i in self.seats.items() if s != seat]
 
-    def heard(self):
+    def heard(self, *, edits=False):
         """What the user said in the piece of work at hand, from its first question still open on: (their words, the question they answer).
         A job a user's question did not start (its first one closed) hears from what the user said that a running job took (an
         answer to Viola's own question was heard as nothing, its consent never counted)."""
         with self.lock:
             first = min((m['id'] for m in self.msgs if m['sender'] == 'owner' and (m['ask'] and not m['done'] or m['got'] and m['got'] == self.number_of(m['to']))), default=None)
+            if edits and first and first >= 3 and re.fullmatch(r'继续[。！! ]*', self.msgs[first - 1]['text'].strip()):
+                last = self.msgs[first - 2]
+                if last.get('re') == first - 2 and last['to'] == 'owner' and last['text'].startswith('没有做成（断了）'):
+                    first -= 2   # resume exactly the interrupted user request, never an earlier completed one
             return [(m['text'], self.msgs[m['re'] - 1]['text'] if type(m['re']) is int and 0 < m['re'] <= len(self.msgs) else '')   # a number no message has
                     for m in self.msgs if first and m['id'] >= first and m['sender'] == 'owner']   # answers nothing asked
 
@@ -1160,7 +1162,7 @@ class Desk:
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             if seat != 'owner' and (edits := self.timeline_edits.get(seat)):
-                edits.text = '\n'.join(s for s, _ in self.heard()) or edits.text
+                edits.text = '\n'.join(s for s, _ in self.heard(edits=True)) or edits.text
                 context['check_timeline'] = edits.check
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):

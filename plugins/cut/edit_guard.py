@@ -71,6 +71,14 @@ def targets(doc, key, place):
 
 def faded(doc, key, place, evidence=None):
     clips = targets(doc, key, place)
+    # Fading in a full-frame black overlay also fades the picture to black.
+    if key == 'alpha_out' and clips and place != 'intro':
+        top = clips[-1]
+        if (top.get('solid') == '#000000' and 0 < top.get('alpha_in', 0) <= top['duration']
+                and top.get('alpha_in_from', 0) == 0 and top.get('opacity', 1) == 1
+                and not any(top.get(k) for k in ('x', 'y', 'rotation', 'mask', 'alpha_out', 'keyframes'))
+                and top.get('scale', 1) >= 1 and (evidence is None or (top['id'], 'alpha_in', top['alpha_in']) in evidence)):
+            return True
     field = 'fade_out' if key == 'music' else key
     def matches(c):
         return (c.get(field, 0) > 0 and c.get(field + '_to', 0) == 0
@@ -98,7 +106,7 @@ def changes(old, doc):
                 yield cid, 'trim', (kind, clip['duration'])
         if prior.get('volume', 1) > clip.get('volume', 1):
             yield cid, 'lower', (kind, clip.get('volume'))
-        for field in ('alpha_out', 'fade_out'):
+        for field in ('alpha_out', 'fade_out', 'alpha_in'):
             if clip.get(field, 0) > 0 and (prior.get(field) != clip[field] or prior.get(field + '_to', 0) != 0):
                 yield cid, field, clip[field]
     for cid in previous.keys() - current.keys():
@@ -150,6 +158,13 @@ def protect(old, doc, text, exporting=False):
     words = clauses(text)
     before = index(old)
     intro = any(re.search(INTRO, s) and re.search('加|插|放|做|添', s) for s in words)
+    if intro and not re.search('叠加|盖在|覆盖|压在', text):
+        starts = [after[cid][1]['start'] for cid, (t, _) in before.items()
+                  if t.get('main') and t['kind'] == 'video' and cid in after]
+        if starts and any(t['kind'] == 'video' and not t.get('hidden') and c.get('solid')
+                          and c['start'] == 0 and c['duration'] > min(starts) + .001
+                          for cid, (t, c) in after.items() if cid not in before):
+            return '片头会盖住原画面的开头。' + SYNC
     shifts = set()
     bounds = {t['id']: (min(x['start'] for x in t['clips']), max(x['start'] for x in t['clips']))
               for t in old['tracks'] if t['clips']}

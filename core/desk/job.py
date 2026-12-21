@@ -556,7 +556,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     if stored:
         desk.remember()
     guard = next(PLUGINS.glob('*/edit_guard.py'), None) if not read_only else None
-    edits = desk.timeline_edits[seat] = runpy.run_path(str(guard))['Edits'](desk.work, '\n'.join(s for s, _ in desk.heard())) if guard else None
+    edits = desk.timeline_edits[seat] = runpy.run_path(str(guard))['Edits'](desk.work, '\n'.join(s for s, _ in desk.heard(edits=True))) if guard else None
     previous_task = card.get('task', '')
     card['task'] = '\n\n'.join(p for p in (previous_task, desk.render(msgs, False)) if p)
     record.mkdir(parents=True)
