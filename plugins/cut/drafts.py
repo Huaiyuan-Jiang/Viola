@@ -99,6 +99,11 @@ def side_files(work, name):
     return [box / f'{name}{s}' for s in ('.live.jsonl', '.live.1.jsonl', '.busy.json')]
 
 
+def template_record(work, name):
+    """cut template 套出来的集记着哪条字是哪个角色（.creator/cut/模板/集名.json），改名、删集时跟着走。"""
+    return live.folder(work) / '模板' / f'{name}.json'
+
+
 def move_history(work, old, new_box):
     src = history._box(work, old)
     if src.is_dir() and not new_box.exists():
@@ -130,7 +135,7 @@ def cmd_rename(work, me, argv):
             doc, clips, length, at = facts(path, rel)
             os.replace(path, npath)
             moved = move_history(work, name, history._box(work, new)) if not case_only else False
-            for f in side_files(work, name):
+            for f in side_files(work, name) + [template_record(work, name)]:
                 if f.is_file() and not case_only:
                     target = f.with_name(new + f.name[len(name):])
                     if not target.exists():
@@ -193,6 +198,8 @@ def cmd_delete(work, me, argv):
             for f in side_files(work, name):
                 if f.is_file():
                     os.replace(f, trash / f'{name}_{stamp}{f.name[len(name):]}')
+            if template_record(work, name).is_file():
+                os.replace(template_record(work, name), trash / f'{name}_{stamp}.模板.json')
     except live.Busy:
         raise Bad(f'{name} 这会儿有别人在改，没删。过一会儿再试。')
     back = dest.relative_to(work).as_posix() if dest.is_relative_to(work) else dest.name

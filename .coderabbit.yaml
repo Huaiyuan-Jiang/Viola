@@ -1,0 +1,38 @@
+# CodeRabbit 审查配置
+language: zh-CN
+early_access: false
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  pre_merge_checks:
+    custom_checks:
+      - name: "不该公开的内容"
+        mode: warning
+        instructions: |
+          检查本次请求的标题、请求说明、本次所有提交的提交说明，以及改动的文件。
+          出现以下任一项就不通过，并逐条列出位置：真实人名、聊天账号或群号、
+          带用户名的本机绝对路径、电脑名、密钥和令牌、内部工作日志和开发进度记录。没有就通过。
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        这是一个 Windows 桌面软件的公开仓库。审查请看正确性、用户数据安全（不丢、不外传、不把用户路径写进日志）、性能和可读性。
+        也请指出代码、注释和文档里不该公开的东西：真实人名、聊天账号或群号、带用户名的本机绝对路径、电脑名、密钥和令牌、内部工作日志和开发进度记录。
+    - path: "shell/update/**"
+      instructions: "更新机制：请逐行看下载、校验、替换和回滚，说明有没有对应的测试。"
+    - path: "**/*guard*"
+      instructions: "安全隔离和用户原素材保护：请逐行看放行和拒绝的条件、删文件的判定，说明有没有对应的测试。"
+    - path: "**/更新源.json"
+      instructions: "更新源地址：只许改成签过名的发布地址，请核对每一处改动。"
+    - path: "**/{tests/**,test_*.py,*.test.cjs,*.test.js}"
+      instructions: "测试要能在没有用户媒体文件、没有网络时跑或者明确跳过；不接受写死本机路径或依赖真实用户文件的测试。"
+chat:
+  auto_reply: true
+knowledge_base:
+  learnings:
+    scope: local

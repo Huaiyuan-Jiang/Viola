@@ -15,7 +15,7 @@ function synced(dir,env=process.env,p=path){const d=String(dir||'');if(!d)return
 // 文件夹名（改名小薇）：新用户叫「小薇项目」；以前的版本已经在同一处建过旧名字的文件夹、还没有「小薇项目」时接着用老的，
 // 不搬、不改名（项目里有素材和成片，成员可能正开着文件；左栏记的是完整路径，老项目照样打得开）。exists 测试时换成假的
 const ROOT_NAME='小薇项目',OLD_ROOT_NAME='创作者项目';
-function defaultRoot(docs,home,env=process.env,p=path,exists=fs.existsSync){const parent=home&&synced(docs,env,p)?home:docs;
+function defaultRoot(docs,home,env=process.env,p=path,exists=fs.existsSync){const parent=home&&(!docs||synced(docs,env,p))?home:docs;   // 要不到「文档」（docs 空）时也放用户文件夹
   const fresh=p.join(parent,ROOT_NAME),old=p.join(parent,OLD_ROOT_NAME);let keepOld=false;try{keepOld=!exists(fresh)&&exists(old);}catch(e){keepOld=false;}
   return keepOld?old:fresh;}
 function projectName(v){const s=typeof v==='string'?v.trim():'';

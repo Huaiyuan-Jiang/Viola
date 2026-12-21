@@ -224,6 +224,8 @@ ROUTES = {
     ('GET', '/v1/projects/exists'): lambda e, p, c: dict(ok=True, **e.files_exists(F(p), p.get('rel', ''))),
     ('GET', '/v1/projects/find'): lambda e, p, c: dict(ok=True, **e.files_find(F(p), p.get('query', ''), _int(p, 'limit', 40))),
     ('POST', '/v1/projects/refs'): lambda e, p, c: dict(ok=True, refs=e.refs(F(p), _need(p, 'texts', list))),
+    ('GET', '/v1/projects/mobile/timeline'): lambda e, p, c: e.mobile_timeline(F(p), p.get('episode'), _float(p, 'wait', 0.0)),
+    ('GET', '/v1/projects/mobile/previs'): lambda e, p, c: e.mobile_previs(F(p)),
     ('GET', '/v1/projects/lineage'): lambda e, p, c: e.asset_lineage(F(p), _need(p, 'rel')),
     ('GET', '/v1/bases'): lambda e, p, c: e.bases(_bool(p, 'fresh')),
     ('GET', '/v1/caps'): lambda e, p, c: dict(ok=True, caps=e.caps()),

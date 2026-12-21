@@ -61,6 +61,11 @@ def hears(base, model):
     return base in ALL and (ALL[base].hears or bool(caps.get("audio") and caps.get("video")))
 
 
+def shown(base, model):   # a member's model as the windows show it: the placeholder an Antigravity member was once given reads as the model it runs on
+    from . import antigravity
+    return antigravity.NEON if base == 'antigravity' and model == antigravity.DEFAULT else model
+
+
 def __getattr__(attr):   # bases.Claude and the like, as before, loaded when named
     found = next((name for name, cls in CLASSES.items() if cls == attr), None)
     if found is None:

@@ -17,14 +17,23 @@ function bridgeEnv(env, real) {
 const WAITS = require('./waits.json');
 const after = s => (s + WAITS.margin) * 1000;
 // 检查工坊的开关要先写盘、再起一个进程重读清单（桥接两步各最多 12 秒），整件按 35 秒算，不落回读的 15 秒
-const LIMITS = {ask: 150000, tell: 150000, answer: 150000, resume: 150000, setup: 150000, select: 150000, open: 150000, seat: 100000, presetApply: 100000, bases: 60000, checksWorkshop: 35000, cancel: after(WAITS.cancel), waive: after(WAITS.waive)};
+// 新项目默认一组（defaults）、存它（defaultsSet、defaultsReset）：桥接先问两次核心的说明（caps，各最多 30 秒，问过就记住），再调核心（最多 30 秒），
+// 按 100 秒；只问说明（caps）按 70 秒；能选的模型（bases）带 fresh 时也先问说明再调核心，同样按 100 秒。都比桥接自己等核心的时间长，桥接先超时、先把话说清
+const LIMITS = {ask: 150000, tell: 150000, answer: 150000, resume: 150000, setup: 150000, select: 150000, open: 150000, seat: 100000, presetApply: 100000, bases: 100000, checksWorkshop: 35000, cancel: after(WAITS.cancel), waive: after(WAITS.waive),
+  defaults: 100000, defaultsSet: 100000, defaultsReset: 100000, caps: 70000};
 const READ_LIMIT = 15000, QUEUED = 15000, QUEUE_CAP = 600000;
+// 后台说 ready 以前不按 QUEUED 算：bridge.py 要先载 numpy、建好 Bridge 才说 ready、才开始读请求，慢电脑、忙电脑上这段要十几二十秒。
+// 这段时间请求先等着，从起后台那一刻算最多等 BOOT（启动器的小窗最多等 180 秒）；收到 ready 再给还没回执的请求重新按 QUEUED 计时。
+// BOOT 从起后台算、不是每个请求各等一份：真卡死起不来时，过了 BOOT 再发的请求照旧 QUEUED 就说，不一件接一件各等两分钟。
+// shutdown 不等：关软件时后台还没起来，照旧 QUEUED 以后就结束它
+const BOOT = 120000;
 // 出错条旁边的按钮叫「刷新」（它只重新连上软件后台、重读一遍，不替你重发话；原来叫「再试一次」，挨着「这句可能没发出去」会被当成重发）；
 // 还不行才退出软件再打开（原来叫人关窗口，可有 AI 在干活时关窗口只是收进托盘）。
 // 后台的程序原文接在记号 \x1e 后面，页面不显示，只随反馈带走（chat.js 的 rawOf）
 const NO_ANSWER = '软件没有及时回应。点「刷新」，还不行就退出软件再打开。';
 const STUCK = '软件前面还有一件事没做完，这一件排了 10 分钟还没轮到。点「刷新」，还不行就退出软件再打开。';
 const STOPPED = '软件停了。点「刷新」，还不行就退出软件再打开。';
+const STARTING = '软件还在启动，电脑可能有点忙。稍等一会儿点「刷新」，还不行就退出软件再打开。';
 // 信封里的这两个名字归传输层：请求编号（id）对回话，method 选桥接里的哪一件。业务参数里再带同名的会把编号盖掉，回话就对不上，一律拒收
 const RESERVED = ['id', 'method'];
 function limitOf(method) { return LIMITS[method] || READ_LIMIT; }
@@ -59,7 +68,7 @@ class Transport extends EventEmitter {
   // 签名照原样写一个参数（tests/test_interface_bridge.py 的守门检查认这一句原文），所以从 arguments 里拿
   constructor({real = false} = {}) {
     const child = arguments[1] || null;
-    super(); this.pending = new Map(); this.serial = 0; this.ready = false;
+    super(); this.pending = new Map(); this.serial = 0; this.ready = false; this.born = Date.now();
     this.child = child || spawn(process.env.CREATOR_PYTHON || 'python', ['-B', path.join(__dirname, 'bridge.py')], {
       cwd: __dirname, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: bridgeEnv(process.env, real)
     });
@@ -73,7 +82,7 @@ class Transport extends EventEmitter {
         const line = buffer.slice(0, n); buffer = buffer.slice(n + 1);
         try {
           const msg = JSON.parse(line);
-          if (msg.type === 'ready') this.ready = true;
+          if (msg.type === 'ready') { this.ready = true; for (const [id, p] of this.pending) if (!p.queued && !p.started && p.method !== 'shutdown') this.arm(id, QUEUED, NO_ANSWER); }
           if (msg.type === 'queued' || msg.type === 'start') { this.clock(msg.id, msg.type); continue; }
           if (msg.type === 'response') {
             const p = this.pending.get(msg.id);
@@ -99,7 +108,7 @@ class Transport extends EventEmitter {
     const id = ++this.serial;
     return new Promise((resolve, reject) => {
       this.pending.set(id, {resolve, reject, method, timer: null});
-      this.arm(id, QUEUED, NO_ANSWER);
+      if (this.ready || method === 'shutdown') this.arm(id, QUEUED, NO_ANSWER); else this.arm(id, Math.max(QUEUED, BOOT - (Date.now() - this.born)), STARTING);
       this.child.stdin.write(JSON.stringify({...fields, id, method}) + '\n');   // 信封字段放最后：就算哪天拦漏了，编号也不会被盖掉
     });
   }
@@ -111,7 +120,7 @@ class Transport extends EventEmitter {
   // 后台说收到了（排进道里）或开始做了：换一个计时
   clock(id, kind) {
     const p = this.pending.get(id); if (!p) return;
-    if (kind === 'queued' && !p.started) this.arm(id, QUEUE_CAP, STUCK);
+    if (kind === 'queued' && !p.started) { p.queued = true; this.arm(id, QUEUE_CAP, STUCK); }
     if (kind === 'start') { p.started = true; this.arm(id, limitOf(p.method), NO_ANSWER); }
   }
   // 后台没答应关（回了错、卡在锁上一直不回）也照样等它退出、两秒不退就结束它，错照样交出去：不然卡住的桥接在软件退出后还留着
@@ -127,4 +136,4 @@ class Transport extends EventEmitter {
     if (failed) throw failed;
   }
 }
-module.exports = {Transport, bridgeEnv, LIMITS, limitOf, QUEUED, QUEUE_CAP, WAITS, RESERVED, ARGS, redact};
+module.exports = {Transport, bridgeEnv, LIMITS, limitOf, QUEUED, QUEUE_CAP, BOOT, STARTING, STOPPED, WAITS, RESERVED, ARGS, redact};

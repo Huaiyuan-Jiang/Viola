@@ -869,7 +869,7 @@
   function attributeGroups(all){
     const groups=[];
     if(all.every(x=>x.kind!=='audio'))groups.push(['transform','位置、大小和旋转'],['opacity','不透明度和渐显渐隐']);
-    if(all.every(x=>x.kind==='video'))groups.push(['color','亮度、对比度和饱和度']);
+    if(all.every(x=>x.kind==='video'))groups.push(['color','全部调色和滤镜']);
     if(all.every(x=>x.kind!=='text'&&!x.clip.solid&&!x.clip.freeze))groups.push(['sound','音量和淡入淡出']);
     if(all.every(x=>x.kind==='text'))groups.unshift(['text','文字样式']);
     return groups;

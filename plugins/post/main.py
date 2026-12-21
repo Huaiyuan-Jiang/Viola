@@ -21,6 +21,7 @@ WHERE = {'全画面': 'full', 'full': 'full', '不动': 'none', 'none': 'none'}
 WHAT = ('去掉', '换成', '加上', '颜色', '任意')
 MOST_FRAMES = 9000
 EASY = ('防抖', '抠像', '打码', '去水印', '降噪', 'stabilize', 'chromakey', 'mosaic', 'delogo', 'denoise')   # 一条命令做完整件活，见 easy.py
+AI_EASY = ('智能抠像', '抠人', 'matte', '消除', '消除笔', 'erase', 'inpaint')   # 要 AI 模型的一条命令（ai_easy.py）
 HELP = '''post：做视频后期和特效（局部修补、调色、合成、跟踪贴东西、文字、转场、变速、稳定都行）。
 软件管：按帧读原片、只把改动合回去、配声音、编码、跟踪、查成片；这一处怎么改你自己写。
 - post kit：看这个项目的后期工具包（它放在哪、先读哪份说明，命令会告诉你）。能直接用，也能改，改了只影响这个项目。
@@ -31,9 +32,12 @@ HELP = '''post：做视频后期和特效（局部修补、调色、合成、跟
 一条命令做完整件活（建活、做、软件检查、回话给放进时间线的命令，不用自己写 做.py；每条加 -h 看写法）：
 - post 防抖 素材 [--from 秒 --to 秒] [--level 1-10]：画面抖得厉害时稳住，回话给抖动前后的像素数。
 - post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00]：绿幕蓝幕抠掉，换上 --bg。
-- post 打码 素材 --box x,y,w,h [--follow]：框里打马赛克或模糊，--follow 让码跟着框里的东西走，跟丢的帧会列出来。
+- post 打码 素材 --face：给人打码（给这个人打上马赛克、全程跟着他）一律用它，逐帧认脸跟着走。post 打码 素材 --box x,y,w,h [--follow]：只给不怎么动的东西（车牌、招牌）打码，跟丢的帧会说没打全。
 - post 去水印 素材 --box x,y,w,h [--how 补|糊]：补掉角标水印，或把烧录的字幕糊到看不清。
-- post 降噪 素材 [--level 1-10]：压掉画面噪点，回话给噪点前后的量。'''
+- post 降噪 素材 [--level 1-10]：压掉画面噪点，回话给噪点前后的量。
+要 AI 模型的（第一次用时软件自己准备模型，用户不用做什么）：
+- post 智能抠像 素材 --bg 颜色或图片或视频或 虚化：不用绿幕把人抠出来换背景，回话给边缘过渡宽度、零碎、闪动。
+- post 消除 素材 --box x,y,w,h 或 --box 自动[:右下]：把水印、角标、路人补成四周的画面，回话给原图案还剩多少、闪不闪。'''
 
 
 class Bad(Exception):
@@ -447,6 +451,9 @@ def run(args, ctx):
         if action in EASY:   # 一条命令的后期（防抖、抠像、打码、去水印、降噪）：在 easy.py
             from . import easy
             return easy.run(action, work, rest, sys.modules[__name__])
+        if action in AI_EASY:   # 要 AI 模型的（智能抠像、消除）：在 ai_easy.py，模型由软件自己准备
+            from . import ai_easy
+            return ai_easy.run(action, work, rest, sys.modules[__name__], ctx)
         return f'没有 post {action} 这个命令。\n{HELP}', 1
     except Bad as error:
         return scrub(error, work), 1
