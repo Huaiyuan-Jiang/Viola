@@ -11,7 +11,7 @@
     unfold: '展开', fold: '收起',
     said: '你说过', measured: '来自成片', replaces: '会替换：{t}',
     failed: 'Viola 这次没总结出来，下面只列了成片参数，需要的可以直接勾上。',
-    done: '记住了 {n} 条，没记 {m} 条。', toSettings: '去设置里看',
+    done: '记住了 {n} 条，没记 {m} 条。', toSettings: '去设置里看', close: '关闭提示',
     laterDone: '还有 {n} 条等你确认，之后可以去设置的「记忆」里处理。',
     fail: '没成功：{w}，再试一次。', badge: '有 {n} 条记忆等你确认',
     clash: '和原来记的「{t}」冲突，留哪条？', keepNew: '留这条', keepOld: '留原来的', clashFirst: '有 {n} 条和原来记的冲突，先选留哪条。'
@@ -24,7 +24,30 @@
     var a = api(); if (!a) return Promise.resolve(null);
     return a.userProfile(op, {memory: memory || {}}).then(function (r) { if (r && r.ok === false) throw Error(r.why || r.error || '没成功'); return r; });
   }
-  var state = {folder: null, cards: [], gen: 0, notes: {}, at: 0, page: 'project', opened: null};   // opened：浮着的卡里用户点开的那张（默认收成一行，不挡播放器和时间线）
+  var NOTE_MS = 8000;
+  function later(fn, ms) { return typeof root.setTimeout === 'function' ? root.setTimeout(fn, ms) : 0; }
+  function stopTimer(id) { if (id && typeof root.clearTimeout === 'function') root.clearTimeout(id); }
+  var state = {folder: null, cards: [], gen: 0, epoch: 0, notes: {}, noteTimers: {}, noteArmed: {}, noteHover: {}, noteFocus: {}, at: 0, page: 'project', opened: null};   // opened：浮着的卡里用户点开的那张（默认收成一行，不挡播放器和时间线）
+  function clearNoteTimer(id) { if (state.noteTimers[id]) { stopTimer(state.noteTimers[id]); delete state.noteTimers[id]; } }
+  function isNoteHeld(id) { return !!(state.noteHover[id] || state.noteFocus[id]); }
+  function dismissNote(id) {
+    clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id];
+    if (id in state.notes) { delete state.notes[id]; paint(); }
+  }
+  function scheduleNote(id) {
+    clearNoteTimer(id);
+    if (!(id in state.notes) || isNoteHeld(id)) return;
+    state.noteTimers[id] = later(function () { delete state.noteTimers[id]; dismissNote(id); }, NOTE_MS);
+  }
+  function setNote(id, text, epoch) {
+    if (epoch !== undefined && epoch !== state.epoch) return;
+    clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id];
+    state.notes[id] = text;
+  }
+  function clearAllNotes() {
+    Object.keys(state.noteTimers).forEach(clearNoteTimer);
+    state.notes = {}; state.noteArmed = {}; state.noteHover = {}; state.noteFocus = {}; state.epoch++;
+  }
   // 出片后页面自己跳到剪辑页（也可能在看片、检查等页），对话页看不见，卡就浮在当前页的右下角，用户当下就看得到
   var AWAY = {cut: 1, review: 1, check: 1, post: 1, timer: 1, previs: 1};
 
@@ -110,22 +133,31 @@
       var open = c.items.filter(function (i) { return pick[i.id] === null; }).length;
       if (open) { say.textContent = f(W.clashFirst, {n: open}); return; }
       var out = {}, swap = []; c.items.forEach(function (i) { if (pick[i.id] === true) { out[i.id] = edits[i.id] != null ? edits[i.id] : null; if (clashOf(i)) swap.push(i.id); } });
+      var epoch = state.epoch;
       busy(true);
       call('confirm', {card: c.id, keep: out, replace: swap}).then(function (r) {
-        state.notes[c.id] = f(W.done, {n: r ? r.kept : 0, m: r ? r.dropped : 0}); refresh(); if (after) after(r);
+        setNote(c.id, f(W.done, {n: r ? r.kept : 0, m: r ? r.dropped : 0}), epoch); refresh(); if (after) after(r);
       }).catch(function (e) { busy(false); say.textContent = f(W.fail, {w: why(e)}); });
     };
     later.onclick = function () {
+      var epoch = state.epoch;
       busy(true);
-      call('later', {card: c.id}).then(function (r) { state.notes[c.id] = f(W.laterDone, {n: r ? r.waiting : 0}); refresh(); if (after) after(r); })
+      call('later', {card: c.id}).then(function (r) { setNote(c.id, f(W.laterDone, {n: r ? r.waiting : 0}), epoch); refresh(); if (after) after(r); })
         .catch(function (e) { busy(false); say.textContent = f(W.fail, {w: why(e)}); });
     };
     return box;
   }
 
-  function note(text) {
-    var line = el('div', 'mem-note'); line.append(el('span', null, text));
-    var go = el('button', 'mem-link', W.toSettings); go.type = 'button'; go.onclick = goSettings; line.append(go);
+  function note(id, text) {
+    var line = el('div', 'mem-note'); line.append(el('span', 'mem-note-text', text));
+    var go = el('button', 'mem-link', W.toSettings); go.type = 'button'; go.onclick = function () { dismissNote(id); goSettings(); };
+    var x = el('button', 'mem-x', '×'); x.type = 'button'; x.setAttribute('aria-label', W.close); x.title = W.close;
+    x.onclick = function () { dismissNote(id); };
+    line.onmouseenter = function () { state.noteHover[id] = true; clearNoteTimer(id); };
+    line.onmouseleave = function () { delete state.noteHover[id]; if (id in state.notes) scheduleNote(id); };
+    line.onfocusin = function () { state.noteFocus[id] = true; clearNoteTimer(id); };
+    line.onfocusout = function () { delete state.noteFocus[id]; if (id in state.notes) scheduleNote(id); };
+    line.append(go, x);
     return line;
   }
 
@@ -135,14 +167,31 @@
     var away = !!AWAY[state.page] && !!state.folder, fl = floater(), now = open[open.length - 1];
     var fold = away && fl && now ? state.opened !== now.id : null;   // 浮在别的页上时默认收成一行；点「展开」才摊开
     var parts = open.slice(-1).map(function (c) { return card(c, null, fold); });   // 只有最新一张能操作；旧卡没处理的条目已经并进新卡
-    Object.keys(state.notes).forEach(function (id) { if (!open.some(function (c) { return c.id === id; })) parts.unshift(note(state.notes[id])); });
+    var hasCard = parts.length > 0;
+    Object.keys(state.notes).forEach(function (id) {
+      if (open.some(function (c) { return c.id === id; })) return;
+      if (!state.noteArmed[id]) { state.noteArmed[id] = true; scheduleNote(id); }
+      parts.unshift(note(id, state.notes[id]));
+    });
     // 同一张卡只放一处：用户在对话页就放对话底下，在别的项目页就浮在那一页上
-    if (away && fl) { h.replaceChildren(); h.hidden = true; fl.replaceChildren.apply(fl, parts); fl.hidden = !parts.length; fl.classList.toggle('folded', fold === true); return; }
+    if (away && fl) {
+      h.replaceChildren(); h.hidden = true;
+      fl.replaceChildren.apply(fl, parts); fl.hidden = !parts.length;
+      fl.classList.toggle('folded', fold === true);
+      fl.classList.toggle('note-only', !hasCard && parts.length > 0);
+      return;
+    }
     h.replaceChildren.apply(h, parts); h.hidden = !parts.length;
-    if (fl) { fl.replaceChildren(); fl.hidden = true; }
+    if (fl) { fl.replaceChildren(); fl.hidden = true; fl.classList.remove('folded', 'note-only'); }
   }
-  // renderer.js 的 page() 换页时调：离开或回到对话页，卡跟着换地方
-  function pageChanged(which) { state.page = String(which || ''); paint(); }
+  // renderer.js 的 page() 换页时调：离开或回到对话页，卡跟着换地方；换页时旧节点的悬停/焦点不再算数，重启未完成提示的计时
+  function pageChanged(which) {
+    state.page = String(which || '');
+    Object.keys(state.noteArmed).forEach(function (id) {
+      if (isNoteHeld(id)) { delete state.noteHover[id]; delete state.noteFocus[id]; scheduleNote(id); }
+    });
+    paint();
+  }
 
   function refresh() {
     var folder = state.folder, gen = ++state.gen;
@@ -161,7 +210,7 @@
   // renderer.js 每次画项目页都会调（一秒可能好几次）：换了项目马上读，同一个项目 15 秒内不再读；窗口看不见时不读
   function show(folder) {
     var now = Date.now();
-    if (folder !== state.folder) { state.folder = folder || null; state.cards = []; state.notes = {}; state.at = 0; paint(); }
+    if (folder !== state.folder) { state.folder = folder || null; state.cards = []; clearAllNotes(); state.at = 0; paint(); }
     if (document.hidden || now - (state.at || 0) < 15000) return Promise.resolve();
     state.at = now;
     return refresh();

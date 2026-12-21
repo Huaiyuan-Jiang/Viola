@@ -20,7 +20,11 @@
 .mem-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .mem-say{margin-right:auto;font-size:12px;color:var(--crit)}
 .mem-note{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t2);padding:4px 2px}
-.mem-link{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}
+.mem-note-text{min-width:0;overflow-wrap:anywhere}
+.mem-link{flex:none;background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline;white-space:nowrap}
+.mem-x{flex:none;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--t3);font:inherit;font-size:15px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.mem-x:hover{background:var(--subtle-hover);color:var(--t1)}
+.mem-x:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .mem-badge{display:inline-block;min-width:16px;height:16px;line-height:16px;padding:0 4px;margin-left:4px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:11px;text-align:center;vertical-align:middle}
 @media (max-width:600px){.mem-host{padding:4px 12px 8px}.mem-row{flex-wrap:wrap}}
 .mem-wait{display:flex;flex-direction:column;gap:8px}
@@ -34,6 +38,9 @@
 .mem-float.folded{right:64px;bottom:14px;width:auto;max-width:min(360px,calc(100vw - 96px));max-height:none;overflow:visible}
 .mem-float.folded .mem-card{padding:4px 6px 4px 12px;gap:0;border-radius:18px}
 .mem-float.folded .mem-card>:not(.mem-hd){display:none}
+.mem-float.note-only{right:64px;bottom:14px;width:auto;max-width:min(520px,calc(100vw - 96px));max-height:none;overflow:visible}
+.mem-float .mem-note{background:var(--card-solid,var(--card));color:var(--t1);border:1px solid var(--card-stroke);border-radius:18px;box-shadow:var(--sh-flyout,var(--sh-card));padding:5px 6px 5px 14px;margin-bottom:6px}
+.mem-float.note-only .mem-note{margin-bottom:0}
 .mem-float[hidden]{display:none}
 /* 剪辑页全屏预览时（.cut-view.cut-full，z-index 45）不浮在上面：卡是 900，收起那一行正好压在全屏底下那排按钮上（画幅、预览画质、退出全屏）。退出全屏照原样回来，卡的内容和勾选都不动 */
 body:has(.cut-view.cut-full) .mem-float{display:none}
