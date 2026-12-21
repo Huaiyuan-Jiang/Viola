@@ -78,8 +78,12 @@ def search(words, kind=''):
     return found
 
 
-def say_search(words, kind='', limit=20):
+def say_search(words, kind='', limit=20, starred=()):
     found = search(words, kind)
+    if starred:   # 收藏的（favs.py）排最前面、带 ★
+        star = set(starred)
+        found.sort(key=lambda r: r[2] not in star)
+        found = [(sc, p, ('★ ' if n in star else '') + n, *rest) for sc, p, n, *rest in found]
     what = ' '.join(words) + (f'（只看 {kind}）' if kind else '')
     if not found:
         return (f'没搜到「{what}」。换个说法（比如用途：价格、人名、片头；样子：发光、立体、霓虹；调子：综艺、温柔、科技），'

@@ -37,7 +37,11 @@
   function busyRow(key) { return Object.keys(V.busy).some(function (k) { return V.busy[k] === key; }); }
   function pill(text, cls) { var s = el('span', 'rm-pill ' + (cls || ''), text); return s; }
   function code(text) { var c = el('code', 'rm-code', text); c.dataset.auditSkip = 'remote-secret'; return c; }
-  function qrImg(src, label) { var i = el('img', 'rm-qr'); i.src = src; i.alt = label; i.setAttribute('alt', label); i.width = 168; i.height = 168; return i; }
+  // 旧界面页面的安全策略不认 data: 图片：本机画好的 SVG 二维码换成 blob 地址再放（原来这里的二维码一直是坏图）
+  function qrImg(src, label) {
+    var i = el('img', 'rm-qr'), m = /^data:image\/svg\+xml;charset=utf-8,(.*)$/.exec(src || '');
+    if (m && typeof Blob === 'function' && root.URL && root.URL.createObjectURL) { try { src = root.URL.createObjectURL(new Blob([decodeURIComponent(m[1])], {type: 'image/svg+xml'})); } catch (e) { /* 留原地址 */ } }
+    i.src = src; i.alt = label; i.setAttribute('alt', label); i.width = 168; i.height = 168; return i; }
 
   async function refresh() {
     V.error = '';
@@ -233,11 +237,34 @@
     return {title: '已连接的其他电脑', sub: '添加后，可以在手机上切换查看它们的项目。', rows: rows};
   }
 
+  // 最上面「用手机看」：点一下由 ui/phone-link.js 把服务、口令、Tailscale 都开好、出二维码；下面几节是给想自己一项项管的人的。
+  // 那一块的节点只建一次，每次重画搬进新的一行里，二维码和到点换新不因为重画重来；页面没加载 phone-link.js 时这里先把它加载上
+  var phoneBox = null, phoneRun = null;
+  function loadPhone() {
+    if (root.CreatorPhone || !doc.head || doc.getElementById('phone-link-js')) return;
+    var me = doc.querySelector('script[src$="remote-settings.js"]'), base = me ? me.src.replace(/remote-settings\.js(\?.*)?$/, '') : 'ui/';
+    var css = doc.createElement('link'); css.rel = 'stylesheet'; css.href = base + 'phone-link.css'; doc.head.append(css);
+    var js = doc.createElement('script'); js.id = 'phone-link-js'; js.src = base + 'phone-link.js'; js.onload = function () { again(); }; doc.head.append(js);
+  }
+  function phoneSection() {
+    loadPhone();
+    if (!phoneBox) phoneBox = el('div', 'rm-phone');
+    var go = button('btn sm', '开始', function () {
+      if (!root.CreatorPhone) return;
+      phoneRun = root.CreatorPhone.mount(phoneBox, {api: call, head: false, open: function (u) { return root.creator.openLink(u); }, done: again});
+      redraw();
+    });
+    if (phoneRun) phoneRun.wake();
+    return {title: '用手机看', sub: '扫一下，在手机上看片子做到哪、和小薇说话。', rows: [phoneRun
+      ? {key: 'remote-phone', name: '', words: '手机 二维码 扫码 用手机看', below: phoneBox}
+      : {key: 'remote-phone', name: '用手机看', words: '手机 二维码 扫码 用手机看', desc: ['点「开始」，软件把要开的都开好，出一个二维码。'], control: [go]}]};
+  }
+
   async function build() {
     if (!api()) return [{title: '手机与远控', rows: [{key: 'remote', name: '手机与远控', desc: '这个版本没有接上远控。'}]}];
     if (V.light) V.light = false; else await refresh();
     var st = V.status;
-    return finish([serveSection(st), tailscaleSection(st), cloudflareSection(st), passcodeSection(st), peersSection()]);
+    return finish([phoneSection(), serveSection(st), tailscaleSection(st), cloudflareSection(st), passcodeSection(st), peersSection()]);
   }
 
   root.CreatorRemote = {build: build, state: V, ICON: ICON, MASK: MASK};

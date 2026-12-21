@@ -37,11 +37,16 @@
     refresh: noop, back: noop, tidy: function (t) { return t; }, folder: function () { return call('folder') || null; }});
   if (root.CreatorFeedback) root.CreatorFeedback.attach({api: C, current: function () { return {page: 'settings', folder: call('folder') || null, name: null, transcript: null}; }});
   // 接入引导：走完要开项目、回首页时交给新界面；关掉以后重读成员清单（接好了新的一家，「AI 服务」那一栏和新界面现在用的 AI 都要换）
+  // 「打开已有文件夹」：由新界面选文件夹、开项目，回 true / false / 抛错（引导等这个结果，开好了才收起）
   if (root.CreatorOnboard) root.CreatorOnboard.attach({
-    openExisting: function (folder) { call('openFolder', folder); }, newProject: function () { call('home'); },
+    openExisting: function () { return call('pickFolder'); }, newProject: function () { call('home'); },
     changed: noop, refresh: noop,
     closed: function (_state, verified) { if (T && T.Team) T.Team.load(true, true, {afterVerified: verified}).catch(noop); call('aiChanged'); S.draw(); }});
-  if (root.CreatorTour) root.CreatorTour.attach({page: function () { call('close'); }, current: function () { return 'settings'; }, project: function () { return null; }, changed: noop});
+  // 新手教程就在这一页上放：要去的首页、项目页这一页没有，留在原地讲（找不到要圈的就放到中间、带示例）；看完、跳过都回到设置
+  if (root.CreatorTour) root.CreatorTour.attach({page: noop, current: function () { return 'settings'; }, project: function () { return null; }, changed: noop});
+  // 消息动效存在主进程，新界面收不到存储变化：这一页每次定下（选了一档、恢复默认）都告诉新界面
+  var FX = root.CreatorFx;
+  if (FX && typeof FX.setPref === 'function') { var setFx = FX.setPref; FX.setPref = function (v) { var now = setFx(v); call('fx', now); return now; }; }
   S.attach({box: doc.getElementById('settings-page'), api: C, theme: theme, themePref: themePref, motion: motion, setMotion: setMotion,
     notifyModes: function () { return NOTIFY_MODES; }, onNotify: noop, fail: noop, retime: noop,
     page: function () { call('close'); }});   // 设置页右上角的关闭：回新界面
@@ -50,6 +55,8 @@
     if (panel && S.PANELS[panel]) return Promise.resolve(S.show(panel, 'lite')).then(function () { if (key) S.reveal(key); return true; });
     return Promise.resolve(S.open('lite')).then(function () { return true; });
   }
-  root.LiteSettingsFrame = {ready: true, open: open, themePref: themePref};
+  // 外面收起这一页时：放到一半的新手教程一起收掉（记下看到第几步，不弹提示），不留着遮罩等下次打开
+  function hidden() { var tour = root.CreatorTour; if (tour && tour.running()) tour.stop(true, false, true); }
+  root.LiteSettingsFrame = {ready: true, open: open, hidden: hidden, themePref: themePref};
   call('ready');
 })();

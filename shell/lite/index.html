@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="lite-more.css">
 <link rel="stylesheet" href="top-switch.css">
 <link rel="stylesheet" href="archive.css">
+<link rel="stylesheet" href="presets.css">
 </head>
 <body>
 <div class="win" id="win">
@@ -42,6 +43,8 @@
           <div class="quote hide" id="quote"><span class="qt" id="quoteT"></span><button class="qx" data-act="quotex" data-tip-k="quote.cancel" aria-label=""><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
           <div class="composer" id="composer">
             <button class="addbtn" id="addBtn" data-tip-k="composer.addTip"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-t="composer.add"></span></button>
+            <button class="addbtn pp-btn" id="presetBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="presetPop" data-tip-k="preset.tip"><svg class="ic" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg><span data-t="preset.button"></span></button>
+            <div class="pp-pop" id="presetPop" role="dialog" aria-label="" hidden></div>
             <textarea id="say" rows="1"></textarea>
             <button class="send idle" id="send"></button>
           </div>
@@ -77,6 +80,7 @@
 <script src="../chat.js"></script>
 <script src="talk-view.js"></script>
 <script src="widgets.js"></script>
+<script src="presets.js"></script>
 <script src="settings-host.js"></script>
 <script src="lite.js"></script>
 <script src="archive.js"></script>

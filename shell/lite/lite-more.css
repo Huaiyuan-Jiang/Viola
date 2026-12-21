@@ -1,5 +1,9 @@
 /* 新界面的「检查更新」「额度」两个标题栏按钮、额度按钮下面的小卡，设置里搬进来的几行（lite/lite-more.js 画，lite.js 接线）。
    颜色只用 lite.css 里接好软件配色的变量，换配色、换深浅跟着变。 */
+/* 标题栏右边的「额度」「检查更新」：小字、一行、和左上「换回旧界面」一样高（lite.css 里没有 .tbbtn 的底样式，这两颗只靠这里） */
+.tbbtn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 24px; padding: 0 10px; border-radius: 12px; font-size: 12px; line-height: 16px; white-space: nowrap; color: var(--ink2); background: var(--surface2); }
+.tbbtn:hover { background: var(--sunk); color: var(--text); }
+.tbbtn .ic { width: 14px; height: 14px; }
 .tbbtn.lm-q, .tbbtn.lm-u { margin-left: 0; margin-right: 8px; }
 .tbbtn.lm-q[hidden], .tbbtn.lm-u[hidden] { display: none; }
 .tbbtn.lm-q i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); flex: none; }
@@ -59,9 +63,15 @@
 .lm-sw i:nth-child(3) { left: 8px; bottom: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .lm-path { display: block; font-size: 12.5px; color: var(--ink2); overflow-wrap: anywhere; }
 /* 设置（lite/settings-host.js）：旧界面那页设置铺在左栏右边整块（盖住对话和右边的成员栏），左栏和标题栏照常在 */
-.set-frame { position: absolute; top: 0; bottom: 0; right: 0; left: var(--rail-w); width: auto; height: 100%; border: 0; z-index: 20; background: var(--ground); display: block; }
+/* 框是替换元素：只写左右边距不会撑开（会按默认的 300 像素），宽度要写明；压过展开的成员栏（lite.css 的 .team.open 在 30） */
+.set-frame { position: absolute; top: 0; bottom: 0; left: var(--rail-w); width: calc(100% - var(--rail-w)); height: 100%; border: 0; z-index: 31; background: var(--ground); display: block; }
 .set-frame[hidden] { display: none; }
-.win > .main.bare .set-frame { left: 0; }
+.win > .main.bare .set-frame { left: 0; width: 100%; }
+/* 设置「头像动不动」选了停住：新界面自己的几处头像（输入框旁的小薇、成员栏、帮手）也停住，和旧界面一样认 html.xr-freeze */
+html.xr-freeze .peek img, html.xr-freeze .badge .fg, html.xr-freeze .helper .hf { animation: none !important; }
+/* 设置开着时左栏只亮「设置」：盖在下面的首页、项目那一格不再亮，和完整界面一样一次只亮一处 */
+.rail.set-open .sel:not(#gearBtn) { background: transparent; color: var(--ink2); }
+.rail.set-open .sel:not(#gearBtn) .ri-lb, .rail.set-open .sel:not(#gearBtn) .rp-lb { font-weight: 400; }
 /* 设置「对话宽度」（旧界面那一项，存在 creator-view）：窗口很宽时对话那一栏和输入框放宽，和旧界面 ui/settings.css 同样的宽度 */
 :root[data-chat-w="wide"] .col { max-width: 1152px; }
 :root[data-chat-w="wide"] .dock .in { max-width: 1080px; }
