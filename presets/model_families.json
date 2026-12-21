@@ -38,25 +38,6 @@
       },
       "context_hint": "大文件分段读，保留需要核对的行号。"
     },
-    "kimi": {
-      "match": [
-        "kimi(?:[-_.].*)?",
-        "k[23](?:[-.].*)?"
-      ],
-      "profile": "kimi.md",
-      "region": "国内",
-      "caps": {
-        "text": true,
-        "image": false,
-        "audio": false,
-        "video": false,
-        "tools": true,
-        "mcp_native": false,
-        "streams": false,
-        "steers": false
-      },
-      "context_hint": "上下文按套餐与型号核对。"
-    },
     "claude": {
       "match": [
         "claude(?:[-_.].*)?",
@@ -171,24 +152,6 @@
         "steers": false
       },
       "context_hint": "图像按所选型号声明。"
-    },
-    "doubao": {
-      "match": [
-        "doubao-.*"
-      ],
-      "profile": "default.md",
-      "region": "国内",
-      "caps": {
-        "text": true,
-        "image": false,
-        "audio": false,
-        "video": false,
-        "tools": true,
-        "mcp_native": false,
-        "streams": false,
-        "steers": false
-      },
-      "context_hint": "输入能力按所选型号声明。"
     },
     "mimo": {
       "match": [

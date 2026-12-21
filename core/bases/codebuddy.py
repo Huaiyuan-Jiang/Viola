@@ -1,9 +1,9 @@
-"""CodeBuddy Code (Tencent; WorkBuddy's own team) in print mode: `codebuddy -p --input-format stream-json --output-format stream-json -y`,
+"""CodeBuddy Code (Tencent) in print mode: `codebuddy -p --input-format stream-json --output-format stream-json -y`,
 the words on stdin as Claude Code takes them, resumed with `--resume <session>` and the model named again (without it a resumed run goes
 back to its default model). Its lines are Claude Code's (system init, assistant, user tool results, result) plus a few of its own.
 
 Its exit code is 0 for a bad key, a quota hit or a missing session alike (2.190.0): the closing result line (is_error
-errors_info[].category) and an error line say what happened. WorkBuddy's own login is never borrowed: this is the separate program.
+errors_info[].category) and an error line say what happened.
 """
 import json
 import os
@@ -36,7 +36,7 @@ class CodeBuddy(Base):
         return (None, LOGIN) if self.exe() else (False, '这台电脑上没装 CodeBuddy Code')
 
     def models(self):   # its own names; which ones an account may use shows at work
-        return [dict(id=m, title=m) for m in ('default-model', 'glm-5.3', 'kimi-k3', 'deepseek-v4.1-flash')]
+        return [dict(id=m, title=m) for m in ('default-model', 'glm-5.3', 'deepseek-v4.1-flash')]
 
     def words(self, text):
         return (json.dumps(dict(type='user', message=dict(role='user', content=text)), ensure_ascii=False) + '\n').encode('utf-8')

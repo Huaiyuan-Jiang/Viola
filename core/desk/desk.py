@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 from .. import events
 from ..events import owner_key
-from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, programs_dir, user_dir
+from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, launch_pattern, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
 from . import memory
@@ -445,6 +445,8 @@ class Desk:
         if hears and not (base or model):
             choices = dict.fromkeys([(base_name, model_name), *sorted(configured), *here])
             for candidate, selected in sorted((r for r in choices if not (home and job.bases.domestic(*r) is False)), key=lambda route: not job.bases.hears(*route)):
+                if candidate not in job.bases.ALL:
+                    continue
                 driver = job.bases.get(candidate)
                 try:
                     if driver.usable()[0] is not False:
@@ -461,6 +463,8 @@ class Desk:
             raise model_kit.Bad(NO_EARS.format(kit=self.kit))
         if home and job.bases.domestic(base_name, model_name) is False:   # a domestic job's every helper domestic, not only the one that listens
             raise model_kit.Bad(ABROAD)
+        if base_name not in job.bases.ALL:
+            raise model_kit.Bad(f'这个 AI 程序（{base_name}）已不再内置，请到成员栏换一家。')
         # the host's own check, the same as for every seat's every turn: a route the user set up for a seat of the project, or listed
         if job.bases.ALL[base_name].billed and (base_name, model_name) not in configured and not allowed(base_name, model_name) and (base_name, model_name) not in here:
             raise model_kit.Bad(f'临时帮手只能用项目里用户已经给成员设好的底座和模型，{base_name} 的 {model_name} 不在其中，用户也没把它写进允许的线路。换一个项目里已有的模型。')
@@ -580,7 +584,7 @@ class Desk:
                                         for name, other in self.seats.items() if name != seat}
         named = events.meta(self.home / 'project.json').get('name')   # what the user calls the project, one short line with no placeholder in it (a member can write project.json)
         said = model_kit.brief(self.kit_of(seat), mates, self.owner, self.plugins, seat == self.viola, info.get('title'), info.get('about'),
-                               has=('mcp',) * job.bases.get(info['base']).mcp, parallel=(tier := job.parallelism()), ui=(face := job.interface()), project=re.sub(r'[\s{}`]+', ' ', named).strip()[:40] if isinstance(named, str) and named.strip() else self.work.name)   # a base that mounts the external tools itself is not told the plugin's way to them
+                               has=('mcp',) * (info['base'] in job.bases.ALL and bool(job.bases.get(info['base']).mcp)), parallel=(tier := job.parallelism()), ui=(face := job.interface()), project=re.sub(r'[\s{}`]+', ' ', named).strip()[:40] if isinstance(named, str) and named.strip() else self.work.name)   # a base that mounts the external tools itself is not told the plugin's way to them
         if card is None:   # the whole opening sent: the 并行档 this session was told, a change said with Viola's next job (job.run); a card sent again alone tells none
             info['told_parallel'], info['told_ui'] = tier, face
         from ..bases import lowbox
@@ -874,6 +878,8 @@ class Desk:
             info, first, record = self.seats[seat], '', self.home / 'jobs' / str(number)
             try:   # whatever fails below, even writing down that it failed, the seat stops reading as at work (last lines)
                 try:
+                    if info['base'] not in job.bases.ALL:
+                        raise Stop(f'这位成员用的 AI 程序（{info["base"]}）已不再内置，请到成员栏换一家。')
                     if info.get('session') and job.bases.get(info['base']).lost(info['session']):   # going on with it would fail every time
                         info['lost'] = info.pop('session')
                         self.remember()
@@ -894,7 +900,7 @@ class Desk:
                     said = any(e['kind'] in job.GOT for e in log)
                     begun = any(e['kind'] == 'round.start' for e in log)
                     why = FAULT['after' if said else 'unsure' if begun else 'before'].format(step=step) + FAULT_REST.format(n=number)
-                    mine = isinstance(error, events.Unreadable)   # a file of the user's in another encoding: named, with how to fix it
+                    mine = isinstance(error, (events.Unreadable, Stop))   # a file of the user's in another encoding, or a retired built-in harness: named, with how to fix it
                     why = str(error) if mine else why
                     self.emit(record, 'job.fault', error=repr(error), trace=traceback.format_exc()[-3000:])   # the raw error is kept, not shown
                     try:
@@ -1143,7 +1149,7 @@ class Desk:
             text = f'已提交到待确认偏好池（{item_id} 号），需用户确认后才会写入正式偏好档案。'
         elif action == 'later':
             with self.lock:   # one step, so a stop cannot fall between starting the command and the desk knowing about it
-                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or any(LAUNCH.search(a) for a in args.command):
+                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or any(launch_pattern().search(a) for a in args.command):
                     raise model_kit.Bad('later 后面写一条要等的命令（渲染、测试这一类），只能在干活时用，也不能用它起 AI 程序：要别的模型帮忙就用 ask 找同伴。'
                                         + model_kit.later_names(self.plugins) + '。')
                 if len(args.command) == 2 and args.command[0] == 'wait' and any(str(n) == args.command[1] and who == seat for n, who in self.commands.items()):

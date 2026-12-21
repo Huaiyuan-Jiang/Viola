@@ -18,10 +18,10 @@ from pathlib import Path
 from tools import key_check
 from tools.routes_loader import PRESETS, read, require
 
-KEYED = dict(claude='claude_route', opencode='opencode_key', dsh='dsh_key', kimi='kimi_key', mcode='mcode_key', codebuddy='codebuddy_key')
+KEYED = dict(claude='claude_route', opencode='opencode_key', dsh='dsh_key', mcode='mcode_key', codebuddy='codebuddy_key')
 CHANNEL = dict(claude='claude_route')   # a program's name among a preset's channels, where it differs from its own
 OWN = dict(claude='claude', codex='codex', agy='antigravity', gemini='gemini')   # programs the user is logged in to, run on their own login
-SIGNED = dict(kimi='kimi', mcode='mcode')   # programs a plan can run on with their own login instead of a key
+SIGNED = dict(mcode='mcode')   # programs a plan can run on with their own login instead of a key
 VIOLA, REVIEWER = 'Viola', '审片员'
 SAY = {'no-program': '{title} 用的程序还没装好，装好以后再试一次。',
        'no-key': '还没有填 {title} 的 API Key。',
@@ -111,7 +111,7 @@ def why_download(provider, billing, installed=(), broken=()):
     return None
 
 
-RUNNERS = ('kimi', 'mcode', 'dsh', 'opencode', 'codebuddy', 'claude')   # programs a vendor's key or plan can run on (presets/onboard.json)
+RUNNERS = ('mcode', 'dsh', 'opencode', 'codebuddy', 'claude')   # programs a vendor's key or plan can run on (presets/onboard.json)
 
 
 def rows_of(routes, preset):
@@ -173,37 +173,27 @@ def save_key(provider, billing, key, unverified=False, program=None):
 
 
 def signed_in(program):
-    """Is this program logged in to its own account, as far as can be seen without reading its token? Kimi Code keeps its login as a file
-    named in its settings, and counts as logged in too when the user agreed to run on a key set up in its own settings (such a
-    login was read as none and the guide asked the user to log in again); MiniMax Code says which account it uses in its provider list."""
+    """Is this program logged in to its own account, as far as can be seen without reading its token? MiniMax Code says which account it uses in its provider list."""
     from core import bases
-    if program == 'kimi':
-        kimi = bases.get('kimi')
-        return kimi.account() or bool(set(kimi.own_keys()) & set(kimi.runnable()))
     if program == 'mcode':
         return bases.get('mcode').signed_in()
     return False
 
 
 def own_key(program):
-    """A key the user set up in the program's own settings (Kimi Code), or the accounts and keys an AI program already set up by itself runs
-    on (OpenCode, DeepSeek Harness: HARNESSES): {found: how many models run on one, model: the one the guide asks about, agreed: the user let
-    the software use that one}. Nothing is read out of a key. {found: 0} otherwise."""
-    from core import bases
+    """The accounts and keys an AI program already set up by itself runs on (OpenCode, DeepSeek Harness: HARNESSES):
+    {found: how many models run on one, model: the one the guide asks about, agreed: the user let the software use that one}.
+    Nothing is read out of a key. {found: 0} otherwise."""
     from core.bases.base import allowed
     if program in HARNESSES:
         mine = own_models(program)
         choice = own_choice(program, mine)
         return dict(found=len(mine), model=choice, agreed=bool(choice) and allowed(program, choice))
-    if program != 'kimi':
-        return dict(found=0, model=None, agreed=False)
-    kimi = bases.get('kimi')
-    mine, choice = kimi.own_keys(), kimi.own_choice()
-    return dict(found=len(mine), model=choice, agreed=bool(choice) and choice in kimi.runnable())
+    return dict(found=0, model=None, agreed=False)
 
 
 # 电脑上已经装好、自己配好了账号或 Key 的 AI 程序（新界面「选 AI」最前面那一组）：程序编号就是核心底座的名字，也是允许的线路.json 里的那一栏。
-# 用它自己配的账号或 Key 干活可能花用户的钱：和 Kimi Code 自带 Key 一样，用户点过头（allow_own 记进允许的线路.json）才配进团队（seats 再查一次）。
+# 用它自己配的账号或 Key 干活可能花用户的钱：用户点过头（allow_own 记进允许的线路.json）才配进团队（seats 再查一次）。
 HARNESSES = ('opencode', 'dsh')
 OPENCODE_OWN = 'opencode'   # OpenCode 自带的那一家（opencode/...）：没登录也列得出来（空用户目录也一样），不算用户自己配的
 
@@ -238,7 +228,7 @@ def dsh_keyed(dsh):
 
 
 def own_choice(program, mine=None):
-    """用户点头时问的那一个模型（一次点头只开一条，和 Kimi.own_choice 一样）：OpenCode 设置里的默认模型在里面就用它，不然第一个。"""
+    """用户点头时问的那一个模型（一次点头只开一条）：OpenCode 设置里的默认模型在里面就用它，不然第一个。"""
     from core import bases
     mine = own_models(program) if mine is None else mine
     if not mine:
@@ -285,15 +275,14 @@ def glob_safe(name):   # an alias as a pattern of 允许的线路.json that matc
 
 
 def allow_own(program, model=None):
-    """The user agreed (in the guide) to run on the key set up in the program's own settings: that one alias (Kimi.own_choice, never every
+    """The user agreed (in the guide) to run on the key set up in the program's own settings: that one alias (never every
     own-key alias at once) goes into 允许的线路.json, the same list the harness checks before each turn (core/bases/base.py allowed), next to
     what the user listed there before, matching only itself. {ok, models: 1, model}."""
-    from core import bases
     from core.bases.base import ROUTES, Stop, user_dir, user_file
-    require(program == 'kimi' or program in HARNESSES, '这个程序没有自己配的 API Key。')
-    choice = bases.get('kimi').own_choice() if program == 'kimi' else own_choice(program)
+    require(program in HARNESSES, '这个程序没有自己配的 API Key。')
+    choice = own_choice(program)
     require(bool(choice), '这个程序没有自己配的 API Key。')
-    require(model is None or model == choice, f"{dict(HARNESS_TITLES, kimi='Kimi Code').get(program, program)} 现在要用的模型不是刚才问你的那个了，再看一眼再同意。")   # 用户同意的是页面上写的那个
+    require(model is None or model == choice, f"{HARNESS_TITLES.get(program, program)} 现在要用的模型不是刚才问你的那个了，再看一眼再同意。")   # 用户同意的是页面上写的那个
     try:
         listed = user_file(ROUTES, {})
     except Stop:   # the user wrote it by hand and it does not read: never overwrite what they wrote
@@ -316,7 +305,7 @@ def allow_own(program, model=None):
 
 # 「当场试一下」：一个已装的程序现在能不能用、差哪一步，只用不花钱的办法看。
 # state：ok（登录了，或存的 Key 用不花钱的办法问过是对的）、quota-unknown（Key 或它自己的设置都在，但额度只有干活时才知道，不花钱问不了）、
-# signed-out（没登录）、own-key（Kimi Code 自带 Key 要用户点头）、no-key（程序本身不登录，要填一把 Key）、bad-key、used-up（额度用完）、
+# signed-out（没登录）、own-key（程序自带 Key 要用户点头）、no-key（程序本身不登录，要填一把 Key）、bad-key、used-up（额度用完）、
 # blocked（登录的方式软件不用，比如 Claude Code 登的是按量 API Key）、offline、unreachable、unknown（查不出来）。
 # ready：用户这时什么都不用再做（ok、quota-unknown）。fix：去做那一步的按钮 {kind: login|login-outside|own-key|key|retry, providers}。
 FREE_CHECK = lambda preset: preset in key_check.CHECKS and preset not in key_check.COST   # noqa: E731  有不花钱的问法的预设
@@ -381,12 +370,6 @@ def probe(program, signed=None, how=None, problem=None):
     keyed = key_verdict(routes, program)
     if keyed and keyed['ready']:
         return keyed
-    if program == 'kimi':
-        kimi = bases.get('kimi')
-        if kimi.account() or set(kimi.own_keys()) & set(kimi.runnable()):
-            return dict(state='ok', ready=True)
-        if kimi.own_keys():
-            return dict(state='own-key', ready=False, fix=dict(kind='own-key', program='kimi'))
     if program == 'mcode' and signed is True:   # 它自己登录了 MiniMax 账号，或者它自己的设置里配了 Key（只看配没配）
         return dict(state='ok' if how != 'key' else 'quota-unknown', ready=True)
     if keyed:
@@ -411,7 +394,7 @@ def probe(program, signed=None, how=None, problem=None):
             own = []
         if own:
             return dict(state='quota-unknown', ready=True, why='own-config')
-    if program in SIGNED:   # Kimi Code、MiniMax Code：登录自家账号，或者填 Key
+    if program in SIGNED:   # MiniMax Code：登录自家账号，或者填 Key
         return dict(state='signed-out', ready=False, fix=dict(kind='login', program=program, providers=providers_for(program)))
     if program in OWN_LOGIN_UNSEEN:   # 可能登录了自己的账号、也可能要 Key，只有试一次才知道：不带 fix（不放会花额度的按钮）
         return dict(state='untried', ready=False)
@@ -524,7 +507,7 @@ def seats(choice, routes):
     key = kept_key(routes, way['preset'])
     if key is None and way.get('login') and program in SIGNED and signed_in(program):
         base = bases.get(program)
-        names = base.runnable() if hasattr(base, 'runnable') else [m['id'] for m in base.models() or []]   # Kimi: never an alias its preflight stops
+        names = base.runnable() if hasattr(base, 'runnable') else [m['id'] for m in base.models() or []]
         return [Seat(program, names[0], bool(base.sees_images(names[0])), names[0])] if names else []
     if key is None or CHANNEL.get(program, program) not in [c['harness'] for c in preset['channels']] or not runs(program):
         return []

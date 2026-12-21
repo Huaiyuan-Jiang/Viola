@@ -27,17 +27,16 @@ COMMIT = re.compile(r'[0-9a-f]{40}')
 HEX = re.compile(r'[0-9a-f]{64}')
 
 PROGRAMS = {
-    'claude-code': 'Claude Code', 'codex': 'Codex', 'kimi-code': 'Kimi Code', 'gemini-cli': 'Gemini CLI',
+    'claude-code': 'Claude Code', 'codex': 'Codex', 'gemini-cli': 'Gemini CLI',
     'opencode': 'OpenCode', 'antigravity': 'Antigravity', 'dsh': 'DeepSeek Harness',
 }
-AGENTS_READERS = [PROGRAMS[name] for name in ('codex', 'kimi-code', 'gemini-cli', 'antigravity', 'dsh', 'opencode')]
+AGENTS_READERS = [PROGRAMS[name] for name in ('codex', 'gemini-cli', 'antigravity', 'dsh', 'opencode')]
 # key -> (where, folder under the project or home, programs that read it)
 TARGETS = {
     'project-claude': ('project', '.claude/skills', ['claude-code']),
-    'project-agents': ('project', '.agents/skills', ['codex', 'kimi-code', 'gemini-cli', 'antigravity', 'dsh', 'opencode']),
+    'project-agents': ('project', '.agents/skills', ['codex', 'gemini-cli', 'antigravity', 'dsh', 'opencode']),
     'global-claude-code': ('home', '.claude/skills', ['claude-code']),
-    'global-agents': ('home', '.agents/skills', ['codex', 'kimi-code', 'gemini-cli', 'dsh', 'opencode']),
-    'global-kimi-code': ('home', '.kimi-code/skills', ['kimi-code']),
+    'global-agents': ('home', '.agents/skills', ['codex', 'gemini-cli', 'dsh', 'opencode']),
     'global-gemini-cli': ('home', '.gemini/skills', ['gemini-cli']),
     'global-opencode': ('home', '.config/opencode/skills', ['opencode']),
     'global-antigravity': ('home', '.gemini/config/skills', ['antigravity']),
@@ -389,11 +388,23 @@ def remove(skill_id, key, folder, user, home=None, lock=None, save=None):
     """
     with lock(Path(user) / RECORD):
         record = read_record(user)
-        path = target_dir(key, folder, home) / skill_id
-        info = find_place(record, skill_id, key, path)
+        if key in TARGETS:
+            path = target_dir(key, folder, home) / skill_id
+            info = find_place(record, skill_id, key, path)
+            inside = stays_inside(key, folder, home)
+        else:
+            info = next((item for item in places(record, skill_id) if item.get('target') == key
+                         and item.get('folder') in (None, str(folder) if folder else None)), None)
+            path = Path(info['dir']) if info and info.get('dir') else None
+            root_base = Path(folder) if info and info.get('folder') else home_dir(home)
+            try:
+                inside = (path is not None and path.name == skill_id and not is_link(path)
+                          and path.resolve().is_relative_to(root_base.resolve()))
+            except (OSError, RuntimeError):
+                inside = False
         if info is not None and info.get('folder') not in (None, str(folder) if folder else None):
             info = None
-        if info is None or is_link(path) or not path.is_dir() or not stays_inside(key, folder, home):
+        if info is None or path is None or is_link(path) or not path.is_dir() or not inside:
             raise catalog.Problem('软件没有在这里装过它，不会去删。')
         real = path.resolve()
         left = False

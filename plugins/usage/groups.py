@@ -1,6 +1,6 @@
 """底座、模型、订阅档位的名字 -> 额度家，以及「零成本」的标注。只做名字对应，不读任何文件，不联网，不写死任何人的账号。
 
-额度家（status 里的 provider）是固定的几个名字：claude、codex、kimi-code、deepseek-official……调用方手里的名字五花八门：
+额度家（status 里的 provider）是固定的几个名字：claude、codex、deepseek-official……调用方手里的名字五花八门：
 软件里的成员底座叫 claude，订阅档位叫 claude-max，别的工具里可能写成 Claude-Code。名字对不上就会把明明有读数的家
 说成「没有该通道的额度快照」，所以先在这里统一。
 

@@ -1,7 +1,7 @@
-"""带时间轨的转写桥接：把毫秒级逐句时间戳转写（asr_doubao.py）接到 material 插件的「转写命令」上。
+"""带时间轨的转写桥接：把毫秒级逐句时间戳转写脚本接到 material 插件的「转写命令」上。
 
 material 这样调：python asr_bridge_timed.py <录音或视频> <结果路径，不带扩展名>
-本脚本调 asr_doubao.py（位置由环境变量 CREATOR_DOUBAO_ASR_SCRIPT 给出，没给就找本脚本旁边），默认线路，绝不加 --paygo（花钱的那条）。
+本脚本调外部转写脚本（位置由环境变量 CREATOR_TIMED_ASR_SCRIPT 给出，没给就找本脚本旁边），默认线路，绝不加 --paygo（花钱的那条）。
 也可以写 --script <转写脚本> 直接指定一份收 --out 参数的转写脚本（设置页「选择程序…」就是这样配的），这时不看环境变量也不找旁边。
 它的结果 {"text","utterances":[{"text","start_time","end_time"}]}（毫秒）改写成 material 认的 <结果路径>.json：
 [{"start":秒,"end":秒,"text":"..."}]，UTF-8。
@@ -21,7 +21,7 @@ else:
     common = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(common)
 
-SCRIPT_ENV, SCRIPT_NAME = 'CREATOR_DOUBAO_ASR_SCRIPT', 'asr_doubao.py'
+SCRIPT_ENV, SCRIPT_NAME = 'CREATOR_TIMED_ASR_SCRIPT', 'asr_timed.py'
 USAGE = '用法：asr_bridge_timed.py [--script 转写脚本] <录音或视频> <结果路径不带扩展名>'
 
 

@@ -697,7 +697,7 @@
       else if (act === 'key') d += (w.program && w.program.installed ? '<div class="small" style="color:var(--text)">' + esc(t('ai.st.keyHave', {name: w.program.title || pick.it.title})) + '</div>' : '') + '<ol>' + (pick.way && pick.way.kind === 'plan' ? '<li>' + esc(t('ai.p1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.p2')) + '</li>' : '<li>' + esc(t('ai.k1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.k2')) + '</li>') + '<li>' + esc(t('ai.k3')) + '</li></ol>' +
         '<div class="row"><button class="btn lime sm" data-act="getkey">' + I.open + esc(t(pick.way && pick.way.kind === 'plan' ? 'ai.getPlanKey' : 'ai.getKey', {name: pick.it.title})) + '</button></div>' +
         '<label class="keybox">' + I.lock + '<input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('connect.paste')) + '"></label><div class="row"><button class="btn soft sm" data-act="aikey">' + esc(t('lite.keySave')) + '</button></div>';
-      else if (act === 'install') {   // 装好以后要登录的（Kimi 会员）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
+      else if (act === 'install') {   // 装好以后要登录的（MiniMax 套餐）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
         var pn = (w.program && w.program.title) || pick.it.title, viaApp = w.login === 'app', broken = !!(w.program && w.program.why && w.program.why.code === 'broken');
         d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : 'ai.st.appKey', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
       }

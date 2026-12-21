@@ -25,7 +25,7 @@ SAY = {'looped': '同一个办法连着几次没成，软件让它停下换个�
 
 # Command lines that start a model of their own. A stuck model once typed one into its shell to bring in another model
 # on another channel; only the plain form, at the start of a command, can be told from the text.
-AGENT_CLIS = ('dsh', 'kimi', 'claude', 'codex', 'opencode', 'gemini', 'qwen', 'codebuddy', 'agy', 'antigravity')
+AGENT_CLIS = ('dsh', 'claude', 'codex', 'opencode', 'gemini', 'qwen', 'codebuddy', 'agy', 'antigravity')
 LAUNCH = re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?["']?(?:[^\s"';|&]*[\\/])?(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(AGENT_CLIS), re.I | re.M)
 UNSENT = '要发给它的话里有残缺的字符（多半是被截断的表情或符号），软件发不出去，这一轮没有开始。'
 NOT_SENT = '要发给它的话没能发完，软件把这一轮停掉了。'
@@ -43,7 +43,7 @@ NO_LAUNCH = '它在命令行里自己另开 AI 程序（{name}），软件把这
 USER_DIR_NAME = '小薇'   # the user's own folder for this software; the product's name is not settled, this is the one place it is written
 NARROW = '不带的工具.json'   # in that folder: {"<harness name>": [tools or servers of its own the user keeps from it here]}
 MOUNTS = '外部工具_挂载.json'   # in that folder, written by the window: {python, launcher, servers, default_on, strict}: the user's external tools (MCP), names only, never a key
-FOREIGN = ('.mcp.json', '.gemini', 'opencode.json', 'opencode.jsonc', '.codex', '.kimi-code')   # other programs' tool settings a project folder may carry in
+FOREIGN = ('.mcp.json', '.gemini', 'opencode.json', 'opencode.jsonc', '.codex')   # other programs' tool settings a project folder may carry in
 
 
 def user_dir():
@@ -193,8 +193,8 @@ def launch_env(argv):
 
 
 def windowed(path):
-    """True: what Windows starts for `path` (.exe added when missing) has a window of its own (PE subsystem GUI, like a desktop chat app
-    named kimi.exe) or is an .exe that cannot be opened (a Store app alias): never started. A script, a file too short to tell: False."""
+    """True: what Windows starts for `path` (.exe added when missing) has a window of its own (PE subsystem GUI, like a desktop chat app)
+    or is an .exe that cannot be opened (a Store app alias): never started. A script, a file too short to tell: False."""
     p = Path(str(path) if str(path).lower().endswith('.exe') else str(path) + '.exe')
     try:
         with open(p, 'rb') as f:
@@ -326,10 +326,29 @@ def _command(found, native=None):
     raise Stop(f'{path} 是一个包装脚本，软件找不到它真正启动的程序，用不了它。照这个 AI 程序官网的说明重新装一次，或者换一个已经能用的 AI')   # through cmd.exe a long message is cut and its children are not stopped
 
 
+def launch_pattern():
+    """LAUNCH plus any command stems from installed/user ACP sheets, so members cannot spawn them unsupervised."""
+    names = list(AGENT_CLIS)
+    seen = {n.lower() for n in names}
+    try:
+        from . import acp
+        for _, (sheet, problem, _) in acp.sheets().items():
+            if not problem and isinstance(sheet, dict) and isinstance(sheet.get('program'), str):
+                stem = Path(sheet['program'].strip()).stem
+                if stem and re.fullmatch(r'[A-Za-z0-9._-]+', stem) and stem.lower() not in seen:
+                    seen.add(stem.lower())
+                    names.append(stem)
+    except Exception:
+        pass
+    if len(names) == len(AGENT_CLIS):
+        return LAUNCH
+    return re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?["']?(?:[^\s"';|&]*[\\/])?(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(re.escape(n) for n in names), re.I | re.M)
+
+
 def launches(base, name, args):
     """The agent command line a shell call starts, or None."""
     command = args.get('command') if base.canon.get(name) == 'shell' and isinstance(args, dict) else None
-    found = LAUNCH.search(command) if isinstance(command, str) else None
+    found = launch_pattern().search(command) if isinstance(command, str) else None
     return found.group(1).lower() if found else None
 
 

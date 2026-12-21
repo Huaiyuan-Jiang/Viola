@@ -10,10 +10,10 @@
   /* ---------------- 底座和模型的显示名 ---------------- */
   var BASE_LABEL = {
     claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI',
-    kimi: 'Kimi Code', dsh: 'DeepSeek', opencode: 'OpenCode', fake: '演示程序'
+    dsh: 'DeepSeek', opencode: 'OpenCode', fake: '演示程序'
   };
   var ACRONYM = {gpt: 'GPT', glm: 'GLM', llm: 'LLM', ai: 'AI', vl: 'VL', oss: 'OSS', xl: 'XL', api: 'API'};
-  var BRAND = {deepseek: 'DeepSeek', minimax: 'MiniMax', qwen: 'Qwen', kimi: 'Kimi', gemini: 'Gemini', claude: 'Claude', doubao: 'Doubao', grok: 'Grok', llama: 'Llama', mistral: 'Mistral'};
+  var BRAND = {deepseek: 'DeepSeek', minimax: 'MiniMax', qwen: 'Qwen', gemini: 'Gemini', claude: 'Claude', grok: 'Grok', llama: 'Llama', mistral: 'Mistral'};
   var FREE_TAG = /\s*[\[（(]免费[\]）)]\s*$/;
   // 清单里的「名字」其实是程序标识（带斜杠、没空格、有连字符）：当成标识换成好读的名字
   function looksLikeId(t) { t = String(t || '').trim(); return !!t && !/\s/.test(t) && (/\//.test(t) || /-/.test(t) && /^[\w.:\-\[\]]+$/.test(t)); }
@@ -35,7 +35,7 @@
     if (/^[a-z]:[\\/]|\\|^\//i.test(s)) return '';                      // 本机文件路径（假成员的模型是个脚本文件）不是给人看的名字，写成「默认模型」
     var long = /\[1m\]$/i.test(s);
     s = s.replace(/\[[^\]]*\]$/, '');
-    s = s.slice(s.lastIndexOf('/') + 1);                     // opencode/xxx、kimi-code/xxx 只看最后一段
+    s = s.slice(s.lastIndexOf('/') + 1);                     // opencode/xxx 只看最后一段
     s = s.replace(/\.(json|ya?ml)$/i, '').replace(/-free$/i, '');
     var m = /^(?:claude-)?(opus|sonnet|haiku|fable)[-_ ]?(\d+)(?:[-.](\d{1,2}))?(?:-\d{8})?$/i.exec(s);
     if (m) return cap(m[1].toLowerCase()) + ' ' + m[2] + (m[3] ? '.' + m[3] : '') + (long ? ' 1M' : '');
@@ -413,7 +413,7 @@
       var sel = el(doc, 'select', 'bw-select bw-model-select'); sel.setAttribute('aria-label', '模型');
       var note = el(doc, 'p', 'bw-pick-note');
       var state = {base: curBase || '', model: curModel || ''}, bases = [];
-      // 加成员时默认选第一家能用、列出了模型的（核心清单第一个是 Kimi Code，多数电脑没装：原来默认选它，点加入只报「要选一个模型」）
+      // 加成员时默认选第一家能用、列出了模型的（防止默认选到电脑未装的程序，点加入只报「要选一个模型」）
       function firstUsable(list) {
         return (list.filter(function (b) { return !isOut(b) && modelsOf(b).length; })[0] || list.filter(function (b) { return !isOut(b); })[0] || list[0] || {}).name || '';
       }

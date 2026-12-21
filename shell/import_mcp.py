@@ -29,7 +29,7 @@ from tools import mcp_launch, mcp_oauth  # noqa: E402
 MOUNTS = '外部工具_挂载.json'
 KNOWN = ROOT / 'presets' / 'mcp_known.json'
 CATALOG = ROOT / 'presets' / 'mcp_catalog.json'
-SOURCES = ('Claude Code', 'Codex', 'OpenCode', 'Kimi Code', 'Gemini CLI', 'dsh')
+SOURCES = ('Claude Code', 'Codex', 'OpenCode', 'Gemini CLI', 'dsh')
 SHOWN_AS = {'dsh': 'DeepSeek'}   # 给人看时的叫法，和工牌、设置页「能用的 AI 程序」一样；存着的来源不改
 SECRET_VALUE = re.compile(r'^(?:sk-|Bearer\s|ghp_|gho_|xox[bap]-|AIza)', re.I)
 RANDOM = re.compile(r'[A-Za-z0-9_\-+/=.]{24,}')
@@ -152,7 +152,7 @@ def entry(name, source, kind, command='', args=(), env=None, url='', headers=Non
 
 
 def from_standard(servers, source):
-    """Claude Code、Kimi Code、Gemini CLI 都用的 mcpServers 写法。"""
+    """Claude Code、Gemini CLI 都用的 mcpServers 写法。"""
     out = []
     for name, s in (servers or {}).items() if isinstance(servers, dict) else ():
         if not isinstance(s, dict):
@@ -190,9 +190,6 @@ def scan():
         elif isinstance(s, dict) and s.get('type') == 'remote' and s.get('url'):
             found.append(entry(name, 'OpenCode', 'http', url=s['url'], headers=s.get('headers'), disabled=s.get('enabled') is False))
     seen['OpenCode'] = bool(opencode)
-    kimi = read(h / '.kimi-code' / 'mcp.json') or {}
-    found += from_standard(kimi.get('mcpServers'), 'Kimi Code')
-    seen['Kimi Code'] = bool(kimi)
     gemini = read(h / '.gemini' / 'settings.json') or {}
     found += from_standard(gemini.get('mcpServers'), 'Gemini CLI')
     seen['Gemini CLI'] = bool(gemini)

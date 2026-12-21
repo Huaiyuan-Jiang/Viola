@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir, user_file
 
-CLASSES = dict(kimi='Kimi', dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
+CLASSES = dict(dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
 
 
 class Registry(Mapping):
