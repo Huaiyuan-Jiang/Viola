@@ -211,7 +211,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
     listed = {r['id'] for r in out}
     try:   # 会说 ACP、本机找得到的程序（用户选了「不用看」时不列，look=False）（接入单在 presets/acp 或用户自己加的），新接一家只加接入单，这里和页面都不用改
         # 引导里能看完整启动命令、收用户的同意（ui/onboard.js 的 drawAcp），没确认过的也列出来，卡片上写「用之前要你看一眼它的启动命令」
-        more = core.acp_offers(every=True) if look and hasattr(core, 'acp_offers') else []
+        more = core.acp_offers(every=True) if not every and look and hasattr(core, 'acp_offers') else []
     except Exception:   # noqa: BLE001  列不出来就只是少几行
         more = []
     for row in more:
@@ -299,11 +299,19 @@ def scan(payload):
         rows = providers(engine(), found, failed, look, also, every=payload.get('all') is True)
     except ImportError:
         rows = []   # 核心那一半还没装上：只列程序，页面会说没有能用的
+    extra = {}
+    if look and payload.get('all') is True:
+        # Keep candidates separate from provider buttons until session/new succeeds.
+        try:
+            from tools import acp_seats
+            extra['localAgents'] = list(acp_seats.picker_agents())
+        except (ImportError, OSError, ValueError):
+            extra['localAgents'] = []
     with_net.join(6)
     return dict(online=box[0] if box else None,
                 programs=[dict(id=v['id'], title=v['title'], signedIn=v['signedIn'], version=v['version'],
                                **{k: v[k] for k in ('how', 'problem', 'usable', 'why', 'instead') if v.get(k) is not None}) for v in found.values()],
-                providers=rows, asr=dict(installed=programs.asr_ready(), sizeMB=SIZE_MB['asr']))
+                providers=rows, **extra, asr=dict(installed=programs.asr_ready(), sizeMB=SIZE_MB['asr']))
 
 
 def find(payload):

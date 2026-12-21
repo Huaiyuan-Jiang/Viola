@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "openclaw",
+  "title": "OpenClaw",
+  "program": "openclaw",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://docs.openclaw.ai/cli/acp",
+  "source": "https://docs.openclaw.ai/cli/acp"
+}

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "auggie",
-  "title": "Auggie CLI",
+  "title": "Auggie",
   "program": "auggie",
   "args": [
     "--acp"

@@ -368,7 +368,12 @@
     else if (home) {
       // 最近的项目变了只重画中间那块，上面的小组件位置不动
       var hk = homeKey();
-      if (body.dataset.mode !== 'home') { body.innerHTML = homeHTML(); body._sig = hk; } else if (body._sig !== hk) { $('homeHero').innerHTML = heroHTML(); body._sig = hk; }
+      if (body.dataset.mode !== 'home' || body._sig !== hk) {
+        if (body.dataset.mode !== 'home') body.innerHTML = homeHTML();
+        else $('homeHero').innerHTML = heroHTML();
+        body._sig = hk;
+        $('homeOpen').insertAdjacentHTML('afterend', '<button class="btn soft sm" id="homeAi" data-act="aisheet" aria-haspopup="dialog">' + I.team + esc(t('set.aiChange')) + '</button>');
+      }
       body.dataset.mode = 'home';
     }
     else if (m === 'empty') { if (body.dataset.mode !== 'empty') body.innerHTML = emptyHTML(); body.dataset.mode = 'empty'; }
@@ -625,7 +630,7 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.localRetry, ai.pending, ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
@@ -690,7 +695,10 @@
       if (mine) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.job.text) + '</div><div class="row"><button class="btn soft sm" data-act="aicancel">' + esc(t(ai.job.kind === 'login' ? 'ai.cancelLogin' : 'ai.cancelInstall')) + '</button></div>';   // 装错了、不想等：停下，回到没装的样子
       else if (ai.applying || wait || ai.scans) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.applying ? t('lite.aiApplying') : wait ? wait.text : ai.scanText) + '</div>';   // 写默认一组时整页等；这一家自己在等的先说这一家的
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
-      else if (pick.it.group === 'harness' && act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(pick.it.own && pick.it.own.model ? t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model}) : t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
+      else if (pick.it.group === 'harness' && act === 'use') {
+        if (pick.it.own && pick.it.own.model) d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model})) + '</div>';
+        d += '<div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
+      }
       else if (act === 'own-key' && pick.it.group === 'harness') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ask', {name: pick.it.title, model: pick.it.own.model})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.own.yes')) + '</button></div>';
       else if (act === 'classic') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.acp.say', {name: pick.it.title})) + '</div><div class="row"><button class="btn soft sm" data-act="setui">' + esc(t('set.uiBtn')) + '</button></div>';
       else if (act === 'use') d += (kw ? '' : '<div class="small" style="color:var(--text)">' + esc(t('ai.st.ready')) + '</div>') + '<div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
@@ -708,12 +716,75 @@
       else if (act === 'own-key') d += '<div class="row"><button class="btn lime" data-act="aigo">' + esc(t('lite.ownKey')) + '</button></div>';
       var said = !mine && !wait && ai.said[pick.id];   // 这一家最近一次的结果（没装上、Key 不对、存好了…）：只画在这一家下面，别家在装、在等都不挡它
       if (said) d += '<div class="keystate ' + (said.bad ? 'bad' : 'ok') + '">' + (said.bad ? '' : I.check) + esc(said.text) + '</div>';
+      if (aliAgent(pick.it.id)) d += '<div class="small">' + esc(t('ai.local.plan')) + '</div>';
       if (kw) d += '<div class="keystate warn">' + esc(kw) + '</div><div class="row"><button class="btn soft sm" data-act="getkey">' + I.open + esc(t('ai.openSite', {name: pick.it.title})) + '</button></div>';   // Key 存好了但账户没余额、套餐用完：一直留在这一家下面，带去官网
     }
+    if (ai.localRetry && !ai.scans) d += '<div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';
     if (ai.note) d += '<div class="keystate ' + (ai.noteBad ? 'bad' : 'ok') + '">' + (ai.noteBad ? '' : I.check) + esc(ai.note) + '</div>';   // 整页的话，不属于哪一家
-    return (cs.own.length ? '<div class="aigroup" data-group="own"><div class="gl">' + esc(t('ai.groupOwn')) + '</div><div class="aichips">' + cs.own.map(chip).join('') + '</div></div>' : '') +
+    return localCommands() + (cs.own.length ? '<div class="aigroup" data-group="own"><div class="gl">' + esc(t('ai.groupOwn')) + '</div><div class="aichips">' + cs.own.map(chip).join('') + '</div></div>' : '') +
       '<div class="aigroup" data-group="plan"><div class="gl">' + esc(t('ai.groupSub')) + '</div><div class="aichips">' + cs.subs.map(chip).join('') + '</div></div>' +
       '<div class="aigroup" data-group="metered"><div class="gl">' + esc(t('ai.groupKey')) + '</div><div class="aichips">' + cs.keys.map(chip).join('') + '</div></div><div class="aidetail">' + d + '</div>';
+  }
+  function aliAgent(id) { return id === 'acp-qoder' || id === 'acp-qwen-code'; }
+  function localCommands() {
+    if (!ai.pending || !ai.pending.length) return '';
+    return '<details class="aigroup"><summary class="link">' + esc(t('ai.local.check')) +
+      '</summary><div class="small">' + esc(t('ai.local.trust')) + '</div>' + ai.pending.map(function (r) {
+        var env = Object.keys(r.env || {}).map(function (k) { return k + '=' + r.env[k]; });
+        return '<div class="aidetail"><b>' + esc(r.title) + '</b><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text">' +
+          esc(env.concat(r.command).join('\n')) + '</pre>' + (aliAgent('acp-' + r.id) ? esc(t('ai.local.plan')) : '') +
+          '<button class="btn soft sm" data-act="localrun" data-v="' + esc(r.id) + '" data-print="' + esc(r.fingerprint) + '">' +
+          esc(t('ai.local.run')) + '</button></div>';
+      }).join('') + '</details>';
+  }
+
+  // Keep the first paint independent of slow CLIs. Reuse a running check across overlapping scans.
+  var connected = new Map(), activeChecks = new Map(), queue = [], checking = 0;
+  function drainChecks() {
+    while (checking < 2 && queue.length) { checking++; queue.shift()(); }
+  }
+  function addAgent(row, data) {
+    var id = 'acp-' + row.id;
+    if (data.items.some(function (it) { return it.id === id; })) return;
+    var item = window.LiteAiList.describe({id: id, title: row.title, ready: true, login: 'acp'});
+    data.items.push(item); data.usable.push(item);
+  }
+  function checkAgent(row, data, explicit) {
+    var key = row.id + ':' + row.fingerprint;
+    if (row.manual || connected.get(key) > Date.now()) return addAgent(row, data);
+    if (!activeChecks.has(key)) {
+      var job = new Promise(function (resolve) {
+        queue.push(function () {
+          resolve(Promise.resolve().then(function () {
+            if (mode() !== 'connect' && sheet !== 'ai') return null;
+            return C.acp('try', {id: row.id, session: true, fingerprint: row.fingerprint});
+          }));
+        });
+        drainChecks();
+      }).catch(function () { return null; }).finally(function () {
+        activeChecks.delete(key); checking--; drainChecks();
+      });
+      activeChecks.set(key, job);
+    }
+    activeChecks.get(key).then(function (result) {
+      if (ai.data !== data) return;
+      if (!result || result.ready !== true) {
+        if (explicit) { ai.localRetry = true; paint(); show(t('ai.local.failed', {name: row.title})); }
+        return;
+      }
+      connected.set(key, Date.now() + 300000);
+      var currentPick = pickedChip(chips());
+      if (!ai.pick && currentPick) ai.pick = currentPick.id;
+      addAgent(row, data); paint();
+    });
+  }
+  function localAgents(scan) {
+    var agents = scan && scan.localAgents || [];
+    connected.forEach(function (_, key) {
+      if (!agents.some(function (r) { return r.confirmed && key === r.id + ':' + r.fingerprint; })) connected.delete(key);
+    });
+    ai.pending = agents.filter(function (r) { return !r.confirmed; });
+    agents.forEach(function (r) { if (r.confirmed) checkAgent(r, ai.data); });
   }
   function connectHTML() {
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
@@ -724,7 +795,7 @@
   function aiScan(also, text, quiet) {
     var n = ++ai.scanSeq; if (!quiet) { ai.scans++; ai.scanText = text || t('lite.aiFinding'); paint(); }
     var ask = {all: true}; if (also) ask.also = [also];
-    return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { if (n > ai.scanGot) { ai.scanGot = n; ai.data = window.LiteAiList.list(r[0], r[1]); } }, function (e) { if (!quiet) { ai.note = why(e); ai.noteBad = true; } }).then(function () { if (!quiet) ai.scans--; paint(); });
+    return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { if (n > ai.scanGot) { ai.scanGot = n; ai.data = window.LiteAiList.list(r[0], r[1]); localAgents(r[0]); } }, function (e) { if (!quiet) { ai.note = why(e); ai.noteBad = true; } }).then(function () { if (!quiet) ai.scans--; paint(); });
   }
   // 一家的几秒钟的事（存 Key、试地址）：开始时记下这一次，回来时还是这一次才收起转圈、把结果记在这一家名下
   function opStart(id, text) { var op = ai.wait[id] = {text: text}; delete ai.said[id]; paint(); return op; }
@@ -1079,6 +1150,16 @@
     pickfiles: function () { pickFiles(); },
     openfolder: function () { openFolder(); },
     teamopen: function () { teamOpen = true; paint(); }, teamclose: function () { teamOpen = false; paint(); },
+    localrun: function (b) {
+      var data = ai.data, row = ai.pending.find(function (r) { return r.id === b.dataset.v && r.fingerprint === b.dataset.print; });
+      if (!row || b.disabled) return;
+      b.disabled = true;
+      C.acp('confirm', {id: row.id, fingerprint: row.fingerprint}).then(function () {
+        if (data !== ai.data) return;
+        ai.pending = ai.pending.filter(function (r) { return r !== row; });
+        paint(); checkAgent(row, data, true);
+      }, function (e) { b.disabled = false; show(why(e)); });
+    },
     pickai: function (b) { if (b.dataset.v !== 'custom') { ai.form.key = ''; if ($('customKey')) $('customKey').value = ''; } ai.pick = b.dataset.v; ai.note = ''; ai.whyOpen = false; paint(); },   // 换了一家：「其他」里填了一半的 Key 不留
     aigo: function () { aiAct(); }, ailook: function () { aiAct('look'); }, aiwhy: function () { ai.whyOpen = !ai.whyOpen; paint(); },
     aicancel: function () { cancelJob(); ai.note = ''; ai.noteBad = false; paint(); },
@@ -1087,7 +1168,7 @@
     aipick: function () {   // 装在别处的（终端里能用的那份）：系统选文件窗口选它，后台核对名字、起得来、不在项目里才记住（program_finder.remember），再只看这一家
       var c = pickedChip(chips()); if (!c) return;
       C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) return sayAt(c.id, r.why || t('lite.fail'), true); return aiScan(c.it.id); }, function (e) { sayAt(c.id, why(e), true); });   // 没认上的原因记在这一家名下
-    }, aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
+    }, aiscan: function () { connected.clear(); ai.localRetry = false; ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); }, setai: function () { openSheet('ai', 'set'); }, aiback: function () { openSheet('set'); },
     closeset: function () { sheet = ''; paint(); },

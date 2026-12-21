@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "hermes",
+  "title": "Hermes Agent",
+  "program": "hermes",
+  "args": [
+    "acp"
+  ],
+  "homepage": "https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/programmatic-integration.md",
+  "source": "https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/programmatic-integration.md"
+}

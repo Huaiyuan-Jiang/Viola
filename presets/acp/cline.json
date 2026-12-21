@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "cline",
-  "title": "Cline CLI",
+  "title": "Cline",
   "program": "cline",
   "args": [
     "--acp"
