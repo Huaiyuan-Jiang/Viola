@@ -1935,6 +1935,13 @@ def cmd_show(work, me, argv):
     return '\n'.join(lines), 0
 
 
+def used_span(c, how):
+    """变速片段用了素材哪一段（speed 不会多用素材）：时间线上播几秒是 duration，素材用 duration×speed。"""
+    inn, rate = float(c.get('in', 0) or 0), float(c.get('speed', 1) or 1)
+    return (f'这段 {sec(rate)} 倍速，用的是素材 {sec(inn)}–{sec(inn + c["duration"] * rate)} 秒，时间线上播 {sec(c["duration"])} 秒；'
+            f'要用素材里更长或更短的一段，用 {how} 定时间线上播几秒，素材跟着用 秒×{sec(rate)}（比如前 3 秒慢放成 6 秒：--dur 6 speed=0.5）。')
+
+
 def placed(doc, cid, extra=''):
     t, c = clip_of(doc, cid)
     return f'{cid} 在 {t["id"]} 的 {sec(c["start"])} 到 {sec(c["start"] + c["duration"])} 秒{extra}。'
@@ -2148,7 +2155,10 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
             if got is None and not planned:
                 from .add_hint import third
                 hint = third(work, name, me, t['id'], d['revision'])
-            return '放好了：' + placed(d, cid, f'（{mrel} 从第 {sec(clip.get("in", 0))} 秒起{frames}）') + soft + rev(d) + side + music + hint
+            put = clip_of(d, cid)[1]
+            where_on = picture_facts.place_note(d, put, known(d, mrel)) if t['kind'] == 'video' and {'crop', 'scale', 'x', 'y'} & {k for k, _ in sets} else ''   # how big the picture now is and where
+            where_on += used_span(put, '--dur 秒') if abs(float(put.get('speed', 1) or 1) - 1) > EPS and not put.get('freeze') else ''
+            return '放好了：' + placed(d, cid, f'（{mrel} 从第 {sec(clip.get("in", 0))} 秒起{frames}）') + where_on + soft + rev(d) + side + music + hint
         music = voice_on_music(work, name, t, [mrel]) if got is None and kind == 'audio' else ''   # 照单子放的由 add_rows 一起说一次
         return dict(what=what, track=t['id'], at=start, dur=clip['duration'], tracks=[t['id']], new=cid,
                     log_fields={'single': got is None and not planned}, apply=apply, say=say)
@@ -3487,6 +3497,8 @@ def cmd_set(work, me, argv, *, batch=None):
 
         seen = dict(fresh, gradient=(fresh.get('fx') or {}).get('fill2', '没有渐变'))   # 渐变下半截存在 fx.fill2
         facts += gradient_left(t['kind'], sets, [fresh])
+        if t['kind'] != 'text' and abs(old - new) > EPS and not fresh.get('freeze'):   # a slowed clip uses less footage than it plays: say which part
+            facts += used_span(fresh, f'cut trim 集名 {a.clip} --dur 秒')
 
         def apply(d):
             tt, cc = clip_of(d, a.clip)
@@ -3639,7 +3651,25 @@ def set_track(doc, t, sets, work=None):
     first_at = min(c['start'] for c in clips)
     return dict(what=fill('cut.set', {'片段': lane(t), '改了哪些': keys}), track=t['id'], at=first_at,
                 dur=r6(max(c['start'] + c['duration'] for c in clips) - first_at), tracks=[t['id']], apply=apply,
-                say=lambda d: f'改好了 {label(t)} 上的 {len(clips)} 段：' + '，'.join(f'{k}={v}' for k, v in sets) + '。' + gradient_left(t['kind'], sets, list(fresh.values())) + rev(d))
+                say=lambda d: f'改好了 {label(t)} 上的 {len(clips)} 段：' + '，'.join(f'{k}={v}' for k, v in sets) + '。' + gradient_left(t['kind'], sets, list(fresh.values())) + other_text_tracks(doc, t, sets, list(fresh.values())[0]) + rev(d))
+
+
+def other_text_tracks(doc, t, sets, done):
+    """整条字幕轨改了字号、颜色这类样式：跟它成对的字幕轨（双语的另一行：有两句以上同一时刻起）哪几样没跟着改，点出来（比如只放大了中文那行，英文行没跟上）。
+    章节标题这类时间对不上的字轨不算。"""
+    keys = [k for k, _ in sets if k not in ('x', 'y', 'text')]
+    if t['kind'] != 'text' or not keys:
+        return ''
+    starts = [float(c['start']) for c in t['clips'] if isinstance(c, dict)]
+    left = []
+    for o in doc['tracks']:
+        clips = [c for c in o.get('clips') or [] if isinstance(c, dict)] if isinstance(o, dict) and o is not t and o.get('kind') == 'text' else []
+        if sum(any(abs(float(c['start']) - s) < 0.05 for s in starts) for c in clips) < 2:
+            continue
+        diff = [f'{k} 是 {json.dumps(clips[0][k], ensure_ascii=False) if k in clips[0] else "默认"}' for k in keys if clips[0].get(k) != done.get(k)]
+        left += [f'{label(o)}（{"、".join(diff)}）'] if diff else []
+    return (f'跟它成对的字幕轨没跟着改：{"；".join(left)}。用户说的是全部字幕，就照用户的意思一起改（两行原来大小不同的，按原来的比例放大缩小）。'
+            if left else '')
 
 
 def move_clips(doc, ids, at, target='', magnet=False, linked=False, auto_track=False):
@@ -7202,15 +7232,48 @@ def saved_args(a):
                 groups=[g.strip() for g in (a.groups or '').split(',')]), ids
 
 
-def saved_list(doc, name):
+def other_presets(path, own):
+    """同一项目别的集存的预设 [(集名, 预设)]：存在哪一集，别的集照样能套。名字和本集重的、读不出的不算；
+    两集存了同名的，两份都列，套的时候写「集名/预设名」挑。"""
+    seen, out = {e.get('name', '').casefold() for e in own if isinstance(e, dict) and isinstance(e.get('name'), str)}, []
+    for other in sorted(path.parent.glob('*.json')):
+        if other == path or not live.plain_file(other):
+            continue
+        try:
+            saved = json.loads(read_bytes(other).decode('utf-8-sig')).get('saved_presets') or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for e in saved if isinstance(saved, list) else []:
+            if (isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'].casefold() not in seen and isinstance(e.get('groups'), list)
+                    and e['groups'] and all(isinstance(g, str) and g in presets.GROUPS for g in e['groups'])):
+                out.append((other.stem, e))
+    return out
+
+
+def borrow(path, own, saved):
+    """套的预设本集没有时，从别的集借那一份：写「集名/预设名」就用那一集的；只写名字、几集各存了一份时不猜，请写清用哪一集的。"""
+    want = saved['name']
+    if any(isinstance(e, dict) and str(e.get('name', '')).casefold() == want.casefold() for e in own):
+        return []
+    ep, _, short = want.rpartition('/')
+    hits = [(o, e) for o, e in other_presets(path, own) if e['name'].casefold() == short.casefold() and (not ep or o == ep)]
+    if len({o for o, _ in hits}) > 1:
+        raise Bad(f'「{short}」在 {"、".join(o for o, _ in hits)} 几集里各存了一份，写成 "集名/{short}" 指定用哪一集的。')
+    return [hits[0][1]] if hits else []
+
+
+def saved_list(doc, name, path):
     r = presets.reply(dict(style='saved', action='list', saved=doc.get('saved_presets', [])))
     if 'saved' not in r:
         raise Bad(r['message'])
     rows = [e['name'] + '（' + '、'.join(presets.GROUPS[g] for g in e['groups']) + '）' for e in r['saved']]
-    if not rows:
-        return f'这一集还没有保存预设。用 cut preset "{name}" save 名称 来源编号 --groups transform 保存一组属性。'
-    return '\n'.join([f'这一集有 {len(rows)} 个预设。', *rows,
-                     f'用 cut preset "{name}" apply "{r["saved"][0]["name"]}" 目标编号 套用，其他属性不变。'])
+    borrowed = other_presets(path, r['saved'])
+    if not rows and not borrowed:
+        return f'这个项目还没有保存预设。用 cut preset "{name}" save 名称 来源编号 --groups transform 保存一组属性。'
+    first = (r['saved'] or [e for _, e in borrowed])[0]['name']
+    return '\n'.join(([f'这一集有 {len(rows)} 个预设。', *rows] if rows else ['这一集自己没存预设。'])
+                     + ([f'别的集存的 {len(borrowed)} 个，这一集也能直接套：', *(f'{e["name"]}（存在「{ep}」里）' for ep, e in borrowed)] if borrowed else [])
+                     + [f'用 cut preset "{name}" apply "{first}" 目标编号 套用，其他属性不变。'])
 
 
 def cmd_effect(work, me, argv, op):
@@ -7241,7 +7304,7 @@ def cmd_effect(work, me, argv, op):
         if a.style not in presets.LABELS:
             saved, a.ids = saved_args(a)
             if a.style == 'list':
-                return saved_list(load_doc(path, rel), name)
+                return saved_list(load_doc(path, rel), name, path)
         elif a.groups is not None:
             raise Bad('保存本集预设才需要 --groups。详见 cut preset -h。')
         elif not a.ids:
@@ -7281,7 +7344,9 @@ def cmd_effect(work, me, argv, op):
             pairs = selected(doc)
         if saved:
             list_hint = f'用 cut preset "{name}" list 查看本集的预设。'
-            r = request(pairs, saved=doc.get('saved_presets', []), **saved)
+            own = doc.get('saved_presets', [])
+            borrowed = borrow(path, own, saved) if saved['action'] == 'apply' and isinstance(own, list) else []
+            r = request(pairs, saved=own + borrowed if borrowed else own, **(dict(saved, name=borrowed[0]['name']) if borrowed else saved))   # 套用时别的集存的也认；存、删只动本集
             if 'saved' in r:
                 return dict(what=r['label'], tracks=[], apply=lambda d: d.update(saved_presets=r['saved']),
                             say=lambda d: r['label'] + '。已有片段不变。' + rev(d) + list_hint)
