@@ -47,8 +47,11 @@
       'tongyi': '桌面客户端只供自己聊天使用，装好 Qwen Code 并用同一个账号登录后，小薇就能接上。',
       chatgpt: '它的聊天窗口接不进来，小薇连的是配套的 Codex。选上面的 ChatGPT 卡片，用 ChatGPT 账号登录就行。',
       zcode: '它存的 API Key 是加密的，小薇不会去读。选上面的智谱 GLM 卡片，填同一把 API Key 就行，共用同一份额度。'},
-    // 卡上多说的一句：Gemini CLI 能选，但 Google 不再让个人账号用它（core/bases/gemini.py），开工时才知道
-    cardNote: {gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，开工时才知道你的账号能不能用。能用 Antigravity 的话，优先选「Gemini（Antigravity）」那张卡片。'},
+    // 卡上多说的一句：Gemini CLI 能选，但 Google 不再让个人账号用它（core/bases/gemini.py），开工时才知道；CodeBuddy 提醒 Coding Plan 规则
+    cardNote: {
+      gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，开工时才知道你的账号能不能用。能用 Antigravity 的话，优先选「Gemini（Antigravity）」那张卡片。',
+      codebuddy: '腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。',
+    },
     pickTitle: '想用哪几家的 AI？',
     // 选哪几家的引导语：写清点卡片就能选上、选一家就能开工、有哪家的账号就选哪家，钱直接付给那一家
     pickLead: '点卡片选上。选一家就能开始，以后在设置「通用」的「新手入门」里还能加。手上有哪家的账号或 API Key，就选哪家。钱直接付给那一家，不经过这个软件。',
@@ -755,6 +758,7 @@
     if (app && (billingOf(p) || {}).ownKey) { drawOwnKey(col, p); withBack(col); return; }
     if (app) head(col, '登录 ' + p.title, WORDS.appLead(p.title, progOf(p).title || p.title)); else head(col, '填 ' + p.title + ' 的 API Key', WORDS.keyLead(p.title));
     payChooser(col, p, st);
+    if (p.id === 'codebuddy' && WORDS.cardNote.codebuddy) { const n = h('div', 'ob-note warn'); n.setAttribute('role', 'note'); n.append(h('span', null, WORDS.cardNote.codebuddy)); col.append(n); }
     if (app) drawLogin(col, p); else drawKeyField(col, p, st);
     pickRow(col, p);
     withBack(col);

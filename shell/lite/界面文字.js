@@ -6,6 +6,7 @@ window.LITE_TEXT = {
 "ai.cancelInstall": "取消安装",
 "ai.cancelLogin": "先选别家",
 "ai.change": "换一家",
+"ai.codebuddyNote": "腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。",
 "ai.current": "正在用",
 "ai.done": "接好了，现在用的是 {name}。",
 "ai.getKey": "去 {name} 官网拿 Key",

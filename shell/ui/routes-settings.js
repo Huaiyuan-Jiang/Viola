@@ -192,6 +192,7 @@
       keyRow.hidden = keyNote.hidden = advanced.hidden = save.hidden = !preset.value;
       keyNote.textContent = 'API Key 是服务商给你的一串密钥，' + (selected ? '点「打开 API Key 页面」去它的网站复制过来。' : '在它的网站上复制过来。') + '软件把它加密存在这台电脑上，不写进项目文件夹。';
       needsClaude.hidden = !(needsClaude.wanted && preset.value);
+      codebuddyNote.hidden = preset.value !== 'codebuddy';
       protocolRow.hidden = protocolHint.hidden = preset.value !== 'custom';
       showBilling();
     }
@@ -214,6 +215,8 @@
     // 能用、还没读出来都不说。没选服务商就先写「要先装好 Claude Code，这条订阅借它运行」，读着像只能接 Claude
     const needsClaude = ui.el('p', 'routes-note', '');
     needsClaude.hidden = true;
+    const codebuddyNote = ui.el('p', 'routes-note', '腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。');
+    codebuddyNote.hidden = true;
     // 后台自己挑讲得通这家接口的程序、没有就替用户装，原来那句「接好的订阅都要靠 Claude Code」不再对，不摆了
     // 新加的一条不摆「启用订阅」：保存就是要用，按钮上写着「保存并启用」；按用量付费的没同意扣费时按钮写「保存，先不启用」。编辑已有的那条照旧能关掉。
     // 「启用订阅」只在编辑已有的那一条时摆出来
@@ -222,7 +225,7 @@
     // API Key 是什么写在框下面，和去哪拿、存在哪一起说
     const keyRow = label('API Key', key);
     const keyNote = ui.el('p', 'routes-note', '');
-    form.append(label('服务商', preset), needsClaude, selectedModel);
+    form.append(label('服务商', preset), needsClaude, codebuddyNote, selectedModel);
     if (!row) form.append(keyRow, keyNote, keyPage);
     form.append(advanced, help, metered, enabledRow, save, status);
     const draftKey = row ? 'edit:' + row.id : 'add', was = drafts.get(draftKey);

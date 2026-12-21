@@ -687,6 +687,7 @@
     if (pick) {
       var w = pick.way || pick.it, nm = pick.it.group === 'custom' ? t('ai.other') : pick.it.title + (pick.way ? ' ' + pick.way.name : ''), act = w.action, kw = ai.warn[pick.id] || '', mine = ai.job && ai.job.chip === pick.id, wait = ai.wait[pick.id];
       d = '<div class="hl"><b>' + esc(nm) + '</b></div>';
+      if (pick.it.id === 'codebuddy') d += '<div class="keystate warn">' + esc(t('ai.codebuddyNote')) + '</div>';
       if (mine) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.job.text) + '</div><div class="row"><button class="btn soft sm" data-act="aicancel">' + esc(t(ai.job.kind === 'login' ? 'ai.cancelLogin' : 'ai.cancelInstall')) + '</button></div>';   // 装错了、不想等：停下，回到没装的样子
       else if (ai.applying || wait || ai.scans) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.applying ? t('lite.aiApplying') : wait ? wait.text : ai.scanText) + '</div>';   // 写默认一组时整页等；这一家自己在等的先说这一家的
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
