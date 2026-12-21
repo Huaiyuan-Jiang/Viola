@@ -7,6 +7,8 @@ import os
 import sys
 import tempfile
 
+HANDOVER_LABEL = '封面核对'
+
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
@@ -57,6 +59,10 @@ def handover(given):
                 findings.append(f'未核 {name} 的文字是否遮脸。这版缺有效人脸框或文字框，请核对终图。')
     except (Bad, ValueError, OSError, KeyError, TypeError, RecursionError):
         findings.append('未核，封面避脸记录读不出。请核对终图和草稿目录。')
+        answer = [dict(said=x, fixable=False, kind='incomplete', step='封面核对') if '读不出' in x else (x if given.get('strict') is True else dict(said=x, fixable=False)) for x in findings]
+        detail = dict(handover=True, files=list(versions), versions=versions, trigger='本轮封面终图避脸检查',
+                      state='未核', missing=findings)
+        return answer, detail
     answer = findings if given.get('strict') is True else [dict(said=x, fixable=False) for x in findings]
     detail = dict(handover=True, files=list(versions), versions=versions, trigger='本轮封面终图避脸检查',
                   state='未核' if findings else '通过' if versions else '不适用', missing=findings)

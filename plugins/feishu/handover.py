@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+HANDOVER_LABEL = '消息核对'
+
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
@@ -126,7 +128,7 @@ def handover(given):
     try:
         found = reconciled(given['work'], given.get('scratch'), float(given['started']), given.get('reply') or '', given.get('task') or '', given.get('job'))
     except (OSError, ValueError, KeyError, TypeError):
-        found = []
+        return [dict(said='消息核对没查完（程序出错）', fixable=False, kind='incomplete', step='消息核对')]
     # 对着回执核出来的硬错有回执为证：严档逐条退回；宽档也退回，和别的插件的同类并进那一次
     return found if given.get('strict') is True else [dict(said=x, fixable=True, sure=True) for x in found]
 

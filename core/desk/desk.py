@@ -1,14 +1,5 @@
 """One folder's message desk. Ask wakes an idle seat; tell waits for its next activity."""
-import inspect
-import json
-import os
-import re
-import secrets
-import sys
-import shutil
-import threading
-import time
-import traceback
+import inspect, json, os, re, secrets, shutil, sys, threading, time, traceback
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -17,9 +8,7 @@ from ..events import owner_key
 from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
-from . import memory
-from . import rules
-from . import job
+from . import memory, rules, job
 from .project import HELD, HELPER, messages, quota_reset, title_of   # a helper given no title is called so in words; the one reading of a harness's last limits, shared with state()
 
 BROWSER = getattr(sys.modules.get(__name__.split('.')[0]), 'BROWSER', '') or ''   # the built-in browser's pipe (core/__init__.py), read the way gate/facts.py reads WINDOW_KEY
@@ -149,6 +138,7 @@ class Desk:
         self.after_round, self.remember, told = after_round, remember or (lambda: None), history or (lambda seat, skip=0: '')
         self.history = told if 'skip' in inspect.signature(told).parameters else lambda seat, skip=0: told(seat)   # one given by a caller that
         # knows no job to leave out (the skip) still serves: once it was handed a second argument and the job broke
+        self.timeline_edits = {}
         self.box, self.lock, self.running, self.results, self.spent, self.open = self.work / kit / 'box', threading.Condition(), {}, {}, {}, True   # spent: messages per pair since the user last spoke
         if self.linked_on_way(self.box) or not self.box.resolve().is_relative_to(self.work):   # before anything is made or written in them
             raise ValueError('项目里的 kit 或 kit/box 是链接或目录联接，可能指到项目外面，软件不打开这个项目。')
@@ -233,6 +223,8 @@ class Desk:
         itself does (started here at the desk's level, a member out of the sandbox had the desk read the keys for it); a plugin's
         command (@name) is the software's and stays at the desk's level, as its keys need."""
         argv = model_kit.handle(command, self.plugins, self.work)
+        if argv is not command and (edits := self.timeline_edits.get(seat)):
+            edits.preflight(command, env, model_kit)
         member = self.seats.get(seat, {}).get('base')
         if member and argv is command and os.name == 'nt':   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox
@@ -389,14 +381,18 @@ class Desk:
             asked = {m['to'] for m in self.msgs if first and m['id'] >= first and m['sender'] == seat and m['ask']}
             return [dict(seat=s, title=title_of(i, s), trade=i.get('trade') or '', asked=s in asked) for s, i in self.seats.items() if s != seat]
 
-    def heard(self):
+    def heard(self, *, edits=None):
         """What the user said in the piece of work at hand, from its first question still open on: (their words, the question they answer).
         A job a user's question did not start (its first one closed) hears from what the user said that a running job took (an
         answer to Viola's own question was heard as nothing, its consent never counted)."""
         with self.lock:
-            first = min((m['id'] for m in self.msgs if m['sender'] == 'owner' and (m['ask'] and not m['done'] or m['got'] and m['got'] == self.number_of(m['to']))), default=None)
+            first = min((m['id'] for m in self.msgs if m['sender'] == 'owner' and (not edits or m['to'] == edits) and (m['ask'] and not m['done'] or m['got'] and m['got'] == self.number_of(m['to']))), default=None)
+            while edits and first and first >= 3 and re.fullmatch(r'继续[。！! ]*', self.msgs[first - 1]['text'].strip()):
+                last = self.msgs[first - 2]
+                if last.get('re') != first - 2 or last['to'] != 'owner' or last['sender'] != edits or not last['text'].startswith('没有做成（断了）'): break
+                first -= 2   # resume exactly the interrupted user request, never an earlier completed one
             return [(m['text'], self.msgs[m['re'] - 1]['text'] if type(m['re']) is int and 0 < m['re'] <= len(self.msgs) else '')   # a number no message has
-                    for m in self.msgs if first and m['id'] >= first and m['sender'] == 'owner']   # answers nothing asked
+                    for m in self.msgs if first and m['id'] >= first and m['sender'] == 'owner' and (not edits or m['to'] == edits)]   # answers nothing asked
 
     def kit_of(self, seat):
         return self.kit if seat == self.viola else f'{self.kit}/{seat}'
@@ -1165,6 +1161,9 @@ class Desk:
             context.update(seat=seat, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
+            if seat != 'owner' and (edits := self.timeline_edits.get(seat)):
+                edits.update(self.heard(edits=self.seats[seat].get('parent') or seat))
+                context['check_timeline'] = edits.check
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):
                 context.update(reply_tests=(self.foreign, self.jargon, check.musing, job.overclaimed, job.unlogged), reply_gate=next((e for e in reversed(events.read(record)) if e.get('kind') == 'gate'), {}) if record else {})

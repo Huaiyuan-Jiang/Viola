@@ -988,6 +988,15 @@ def export(work, scratch, a, stopping=None, piece=None):
     if a.without:   # 出片、写字幕、另存时间线都照这一份：这几条轨标成隐藏、静音
         doc, gone = without(doc, a.without)
         data = json.dumps(doc, ensure_ascii=False).encode('utf-8')
+    from .live import CHECK_TIMELINE
+    check = CHECK_TIMELINE.get()
+    if check and not (a.draft or a.audio or a.start is not None or a.end is not None):
+        if problem := check(path, doc, export=True):
+            raise Bad(problem)
+    if getattr(a, 'preflight', False):
+        return status.digest(data), 0
+    if IN_LATER.get() and (approved := os.environ.get('CREATOR_CUT_PREFLIGHT')) and approved != status.digest(data):
+        raise Bad('排队期间时间线变了，请重新核对后导出。')
     if not str(a.loudness).strip():   # 没写：用户确认过的记忆里有整片响度就照它（用户亲口定的盖过软件默认），没有再照这一版是不是竖屏定
         loudness = remembered_loudness() or (LOUDNESS_TALL if not a.audio and tall(doc, a.frame) else LOUDNESS)
     else:
@@ -2429,6 +2438,8 @@ def overview():
 
 
 def run(args, ctx):
+    from .live import CHECK_TIMELINE
+    guard = CHECK_TIMELINE.set(ctx.get('check_timeline'))
     later = IN_LATER.set(ctx.get('cut_later') is True)
     token = WAIT_NOW.set(HOLD_S if holds_slot() else wait_limit(ctx))
     try:
@@ -2436,6 +2447,7 @@ def run(args, ctx):
     finally:
         WAIT_NOW.reset(token)
         IN_LATER.reset(later)
+        CHECK_TIMELINE.reset(guard)
 
 
 def run_now(args, ctx):
@@ -2475,6 +2487,8 @@ def run_now(args, ctx):
             text, code = ops.run(args, ctx)
             if not code and not any(x in ('--help', '-h', 'help') for x in args):
                 text += edit_note(args, ctx)
+                if args[0] == 'show' and ctx.get('check_timeline'):
+                    text += '\n保留用户没要求修改的原片段。插片头用 cut move 集名 片段编号 … --at 秒，把原片段一起后移。结尾画面淡出用 cut set 集名 最后画面编号 alpha_out=1，fade_out 只改声音。'
             return text, code
     scratch = str(ctx.get('scratch') or '.creator/scratch')
     try:
@@ -2512,6 +2526,9 @@ def run_now(args, ctx):
                 a.draft_hand = ctx.get('cut_draft_points')
             if a.variants is not None or a.changed or a.check_jianying:
                 work = Path(ctx['work']).absolute()
+            if ctx.get('export_preflight'):
+                a.preflight = True
+                return export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
             text, code = export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
             if getattr(a, 'draft_note', ''):
                 text = a.draft_note + '\n' + text
