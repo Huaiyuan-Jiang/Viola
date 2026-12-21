@@ -169,6 +169,7 @@ svg { display: block; }
 /* 接 AI 页最下面「先跳过」：一行小字链接，不抢选 AI 的主按钮 */
 .pick .skiprow { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--g4); display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
 .pick .skiprow .link { font-size: 13.5px; }
+.pick .skiprow .link:disabled { opacity: .45; cursor: default; text-decoration: none; }
 .spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--sunk); border-top-color: var(--violet); animation: spin .8s linear infinite; flex: none; }
 .getkey { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .getkey .btn { flex: none; }

@@ -32,8 +32,16 @@ SAY = {'no-program': '{title} 用的程序还没装好，装好以后再试一�
        'nothing': '选的这几家都还没接好，新项目先用软件自带的那一组成员。',
        'blind': '接好的这几家都看不了图片，{who}现在只能核对文字，看不了画面。想让它看画面，到设置里的「AI 服务」再接一家能看图的 AI。',
        # Key 对、账户没钱（key_check 的 no-balance）：Key 照样存下、能接上，告诉用户没钱和去哪充（套餐是没买或过期）
-       'kept-no-balance': 'API Key 是对的，已存好，但 {name} 账户没余额。去官网充好值才能干活，不用再填 Key。',
-       'kept-no-plan': 'API Key 是对的，已存好，但 {name} 账号没买套餐或已过期。去官网买好套餐才能干活，不用再填 Key。'}
+       'kept-no-balance': 'API Key 是对的，已存好，但{name}账户没余额。去官网充好值才能干活，不用再填 Key。',
+       'kept-no-plan': 'API Key 是对的，已存好，但{name}账号没买套餐或已过期。去官网买好套餐才能干活，不用再填 Key。'}
+
+
+def kept_no_balance(item, way):
+    """A right key on an account with no money (or no plan): the key is kept and the user gets in, told where to top up.
+    save_key and check say it the same way, so the same key is never 'saved' on one screen and 'failed' on the next."""
+    name = item['title']
+    name = (' ' if name[:1].isascii() else '') + name + (' ' if name[-1:].isascii() else '')   # a space only where English meets Chinese
+    return dict(ok=True, code='no-balance', why=SAY['kept-no-plan' if way['kind'] == 'plan' else 'kept-no-balance'].format(name=name))
 
 
 def table(root=PRESETS):
@@ -146,7 +154,7 @@ def save_key(provider, billing, key, unverified=False, program=None):
     found = key_check.check(way['preset'], key)   # a vendor with no way to ask (CodeBuddy) is told at its first piece of work
     late = not found['ok'] and (found['code'] == 'unchecked' or found['code'] in ('offline', 'unreachable') and unverified)
     if found.get('code') == 'no-balance':   # a right key on an account with no money (or no plan): kept, so the user gets in and only tops up
-        found = dict(ok=True, code='no-balance', why=SAY['kept-no-plan' if way['kind'] == 'plan' else 'kept-no-balance'].format(name=item['title']))
+        found = kept_no_balance(item, way)
     if not found['ok'] and not late:
         return found
     routes = store()
@@ -422,7 +430,7 @@ def runs(program):
 def check(provider, billing=None, program=None):
     """Can this vendor really be used here now: its program runs, and its key works (asked the free way, as save_key) or the program is
     logged in. {ok: True}, {ok: True, unverified: True} (a key kept that only a paid request could check: never asked, the home card's
-    「当场试一下」 calls this again and again), or {ok: False, code, why} with code no-program, no-key, signed-out, own-key, or key_check's.
+    「当场试一下」 calls this again and again), {ok: True, code: 'no-balance', why} (a right key with no money, kept as save_key said), or {ok: False, code, why} with code no-program, no-key, signed-out, own-key, or key_check's.
     Nothing is sent to a model and nothing costs money."""
     from tools import runtime_boot
     runtime_boot.install()
@@ -447,6 +455,8 @@ def check(provider, billing=None, program=None):
     if not FREE_CHECK(way['preset']):   # 没有不花钱的问法（CodeBuddy；智谱、MiniMax 按量只能发一句才知道）：不花用户的钱，照实说存好了、干活时才知道
         return dict(ok=True, unverified=True)
     found = key_check.check(way['preset'], key)
+    if found.get('code') == 'no-balance':   # kept and usable, as save_key said when it was stored
+        return kept_no_balance(item, way)
     return dict(ok=True) if found.get('code') == 'unchecked' else found
 
 
