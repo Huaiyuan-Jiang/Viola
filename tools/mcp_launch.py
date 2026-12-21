@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plugins.mcp import config, rpc  # noqa: E402
+from plugins.mcp import config, rpc, spend  # noqa: E402
 
 PROBE_S = 20
 # npx、uvx 第一次起来要先下载工具包：量过，npx 默认源约 17 秒、uvx 默认源约 73 秒，国内直连更慢；下完它自己就起来回话
@@ -145,6 +145,7 @@ class Relay:
         spec, env, headers, self.secrets, refresh = resolve(name, spec, reader)
         child = {k: v for k, v in os.environ.items() if k not in DROP}
         self.name, self.words = name, config.deny_words(given)
+        self.project, self.each = project or os.getcwd(), spend.each_call(spec)   # 按次扣积分又报不了价的：每次调用前看用户答应没有
         self.timeout, self.limit = float(spec.get('timeout_s') or config.TIMEOUT_S), int(spec.get('max_chars') or config.MAX_CHARS)
         self.lists, self.calls, self.late, self.lock, self.out, self.closing = set(), {}, set(), threading.Lock(), sys.stdout.buffer, False
         child = dict(child, **env)
@@ -168,6 +169,8 @@ class Relay:
             called = str((msg.get('params') or {}).get('name') or '')
             if config.denied(called, self.words):
                 return self.error(ident, DENIED.format(name=called), -32601)
+            if self.each and (why := spend.check(self.name, called, self.project)):
+                return self.error(ident, why)
             with self.lock:
                 self.calls[ident] = (called, time.monotonic() + self.timeout)
         elif method == 'tools/list' and ident is not None:

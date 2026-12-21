@@ -1028,6 +1028,19 @@ class Bridge:
             except Exception: pass
         return dict(ok=True)
 
+    def mode_plugins(self, add):
+        """首页按模式新建的项目（lite/home-modes.js、lite-host.cjs）：在项目已开的插件上再开几样（比如动画模式开 anim）。只加不减，
+        只认 plugins/ 下真有的插件名；已经都开着就什么都不改。做事的是核心的 project --plugins（和建项目同一条路）。"""
+        if not isinstance(add, list) or len(add) > 20 or not all(isinstance(n, str) and n.isidentifier() for n in add): raise ValueError('参数不对。')
+        add = [n for n in add if (Path(ROOT) / 'plugins' / n / 'plugin.json').is_file()]
+        if not self.real: return dict(ok=False, added=[], why='假底座窗口不开插件。')   # fake_only：和 setup 一样只在真窗口做；ok=False 让调用的不再说「用 anim 做」
+        try: self.prepare()
+        except StepProject as error: raise RuntimeError(error.reason) from None
+        have = list((self.settings() or {}).get('plugins') or [])
+        more = [n for n in add if n not in have]
+        if more: self.core_new('project', str(self.folder), '--plugins', ','.join(have + more))
+        return dict(ok=True, added=more)
+
     def caps(self):
         """核心有哪些新命令：seat（加一位、改一位、去掉一位）、bases --json（能选的模型）、defaults（新项目默认一组）、rename。
         问两次核心的说明（python -m core --help、bases --help），不起模型；问过就记住，核心换了要重开窗口。替身开着时都当有。"""

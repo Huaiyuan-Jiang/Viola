@@ -75,6 +75,14 @@ const out=()=>ids.some(id=>{const e=document.getElementById(id);return !!e&&!e.c
 let gone=false;const go=()=>{if(gone||!out())return;gone=true;Promise.resolve(window.creator.lite.setUi('lite')).catch(()=>{gone=false;});};
 const mo=new MutationObserver(go);ids.forEach(id=>{const e=document.getElementById(id);if(e)mo.observe(e,{attributes:true,attributeFilter:['class']});});
 window.__liteBack=mo;go();return true;})()`;
+// 首页四个模式（home-modes.js）：从首页发出去的话带着模式（在项目里说的话不带）。给 Viola 的话后面加一句这个模式怎么做；
+// 这句话新建了项目时，在默认那组插件上再开这个模式要用的（默认项目没开 anim、gen、mcp）。只加不减，开不成不挡这句话
+const HOME_MODES = {
+  mix: {plugins: ['anim', 'gen', 'mcp'], say: '首页选的是「混合」：这件活用剪辑、动画、生成里的哪几样，你自己判断。'},
+  cut: {plugins: ['anim'], say: '首页选的是「智能剪辑」：以剪辑为主，在剪辑工作台的时间线上做；片头、标题、字幕、图表这类会动的图形用 anim 做。'},
+  anim: {plugins: ['anim'], say: '首页选的是「动画」：以动画和特效为主，三维优先，用 anim 做。'},
+  gen: {plugins: ['gen', 'mcp'], say: '首页选的是「生成」：先写提示词，用 previs 在白模工作台搭场景、排机位；要出图出视频时用 gen，花钱之前照规矩先问我；即梦（外部工具 jimeng）gen 认不出、也报不了价，每次调它会扣积分的工具之前都先问我。'},
+};
 const COPY_CONFIRM_BYTES =500 * 1024 * 1024;   // 项目外的文件加起来超过这么多，先问用户再复制
 
 function clean(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']*': /, '').replace(/^(\w*Error: )+/, ''); }
@@ -303,6 +311,9 @@ function install(deps) {
       }
     }
     if (!f) { f = await newProject(text, paths); created = true; }
+    const homeMode = !o.folder && typeof o.mode === 'string' && Object.prototype.hasOwnProperty.call(HOME_MODES, o.mode) ? HOME_MODES[o.mode] : null;
+    let modeOn = !!homeMode;   // 插件没开成就不给 Viola 加那句模式的话，免得叫它用没开的插件
+    if (created && homeMode) { try { const r = await bridge.call('modePlugins', {folder: f, add: homeMode.plugins}); if (r && r.ok === false) modeOn = false; } catch (e) { modeOn = false; log("首页模式开插件没成：" + clean(e)); } }
     const refs = rels.map(r => '@「' + r + '」').join(' ');
     // 点了预设：对话里这句是「用预设「名字」开工。」，用户在说话框里另外写的跟在后面；项目名照旧从用户自己的话或文件取
     const said = preset ? word('preset.say', '用预设「{name}」开工。').replace('{name}', preset.name) + (text ? '\n' + text : '') : text;
@@ -334,6 +345,12 @@ function install(deps) {
         // 所以连素材一起放，超过 200 字放不下就只放那句话，那句也放不下就不给（对话照常显示整段）
         const flat = x => x.split(/\s+/).join(' ').trim(), withRefs = flat(said + (refs ? ' ' + refs : '')), alone = flat(said);
         if (withRefs.length <= 200) ask.shown = withRefs; else if (alone.length <= 200) ask.shown = alone;
+      }
+      // 首页模式：对话里只显示用户这句（和预设一样压成一行、超过 200 字就不给 shown，整段照实显示）
+      if (modeOn) {
+        if (!ask.shown) { const one = body.split(/\s+/).join(' ').trim(); if (one.length <= 200) ask.shown = one; }
+        const note = '\n（' + homeMode.say + '）';
+        if (ask.text.length + note.length <= 16000) ask.text += note;   // 一次最多 16000 字：放不下就不加，不截用户的话
       }
       const r = await bridge.call('ask', ask);
       if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }
