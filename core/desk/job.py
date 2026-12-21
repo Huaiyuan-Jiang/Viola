@@ -624,8 +624,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     closing[0] = close_ro
 
     def more():   # what came for it while it works, as a tool's output would carry it; not what a kit command of its is waiting for
-        with desk.lock:
-            fresh = [] if seat in desk.idle else desk.take(seat, number, said=False)
+        with desk.lock:   # its thinking level changed since this turn started: the words wait for the next turn, which starts at the new level
+            fresh = [] if seat in desk.idle or info.get('effort') != base.effort else desk.take(seat, number, said=False)
         return (desk.render(fresh, True), lambda ok: desk.settle(fresh, number, ok)) if fresh else None
 
     circles, looped = loops.Watch(), [None]   # the same thing tried and failed again and again: told while the turn goes on, or the turn stopped and told
@@ -757,7 +757,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         if seat == desk.viola and info.get('session') and info.get('told_ui', 'classic') != (ui := interface()):   # the user switched faces mid-session
             message, info['told_ui'] = '\n\n'.join((model_kit.ui_now(ui), message)), ui
         heard[0], fence[0] = False, None
-        emit('round.start', n=rounds)
+        base.effort = desk.levels[seat] = info.get('effort')   # the seat's thinking level as it is now: one the user changed mid-job counts from this turn on
+        emit('round.start', n=rounds, **({'effort': level} if (level := base.effort_for(info['model'])) else {}))   # the record shows the level each turn was handed
         began, waited = time.time(), desk.waited.get(seat, 0)   # time it waits for an answer inside a turn is not its working time
         refresh_mcp()
         sealed = unlocked(lambda: desk.seal_for(seat))   # every harness (a hook reads only the words of a call): what only the user sets, checked when the turn ends

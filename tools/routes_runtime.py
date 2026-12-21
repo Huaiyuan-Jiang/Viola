@@ -21,6 +21,10 @@ REMOVE = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_C
           'SSL_CERT_FILE', 'SSL_CERT_DIR', 'AWS_CA_BUNDLE', 'NODE_TLS_REJECT_UNAUTHORIZED')
 PREFIXES = ('ANTHROPIC_', 'CLAUDE_CODE_', 'CLAUDECODE')
 KEEP = ('CLAUDE_CODE_DISABLE_ADVISOR_TOOL', 'CLAUDE_CODE_DISABLE_FAST_MODE')
+# Claude Code hands its --effort on to whatever address it is given (output_config.effort, tried against a stand-in vendor), and with none
+# it sends high. Only a vendor known to take a level gets it: DeepSeek's Anthropic address takes low, high and max (the list in its own
+# harness, dsh-llm-deepseek, for that address); another vendor's is not known, so its seats are given none.
+VENDOR_EFFORTS = {'deepseek-api': ('low', 'high', 'max')}
 
 
 def helper_command(vault, slot, nonce, digest, pipe=None):
@@ -69,6 +73,21 @@ class ClaudeRoute(RouteBase, Claude):
         except Stop:
             self.expected_binding = 'unavailable'
         return self.expected_binding
+
+    def routed(self, model):
+        """The route `model` names: the one this turn runs on when it is that one's model (argv hands Claude.argv the vendor's model), else looked up."""
+        if self.route and model == self.route.get('model'):
+            return self.route
+        try:
+            return self.resolve_route(model)
+        except Stop:
+            return None
+
+    def efforts(self, model):
+        return list(VENDOR_EFFORTS.get((self.routed(model) or {}).get('preset_id'), ()))
+
+    def effort_now(self, model):
+        return 'high' if self.efforts(model) else None
 
     def preflight(self, model):
         super().preflight(model)

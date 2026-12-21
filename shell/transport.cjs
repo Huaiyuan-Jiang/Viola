@@ -61,7 +61,7 @@ const ARGS = {
   // 并排对比：对比的那个没给（null、空串）就是只要候选清单（review.cjs 的 compare 认 null），不变成空串去找一个叫空串的视频
   reviewCompare(o, rel) { o = obj(o); return {base: typeof o.base_rel === 'string' ? o.base_rel : rel, compare: typeof o.compare_rel === 'string' && o.compare_rel ? o.compare_rel : null}; },
   // 成员变更带上页面开面板时的项目（folder），桥接核对还是这个项目才交给核心
-  seat(op, o) { o = obj(o); return {op: String(op || ''), seat: str(o.seat), base: str(o.base), model: str(o.model), title: str(o.title), trade: str(o.trade), about: typeof o.about === 'string' ? o.about : null, read_only: typeof o.read_only === 'boolean' ? o.read_only : null, stop: o.stop === true, folder: str(o.folder)}; }
+  seat(op, o) { o = obj(o); return {op: String(op || ''), seat: str(o.seat), base: str(o.base), model: str(o.model), title: str(o.title), trade: str(o.trade), about: typeof o.about === 'string' ? o.about : null, read_only: typeof o.read_only === 'boolean' ? o.read_only : null, effort: typeof o.effort === 'string' ? o.effort : null, stop: o.stop === true, folder: str(o.folder)}; }
 };
 class Transport extends EventEmitter {
   // 第二个参数（child）只给测试用：传一个假的子进程（有 stdin、stdout、stderr），不起 Python。

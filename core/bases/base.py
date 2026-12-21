@@ -369,6 +369,21 @@ class Base:
     may_hear = False       # some of its models take audio though not all (which ones: bases.hears); one that hears at all has hears
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
+    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none, as before
+    effort_how = 'none'    # how its thinking level is set: 'flag' per seat (efforts() lists them), 'model' in the model's own name,
+    # 'own_settings' only in the harness's own settings, 'none' not by the software (the window says so and shows no control)
+
+    def efforts(self, model):
+        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none."""
+        return []
+
+    def effort_now(self, model):
+        """The level a seat with none set runs at, when measured; None when it is the user's own setting in the harness."""
+        return None
+
+    def effort_for(self, model):
+        """The seat's level when `model` takes it, else None: what was said for another model is never handed on (a turn it would fail)."""
+        return self.effort if self.effort and self.effort in self.efforts(model) else None
 
     def turn(self, *args, **kwargs):
         return run_turn(self, *args, **kwargs)

@@ -158,6 +158,7 @@ class Desk:
         # last: seat -> its latest result; stops: seat -> why its job is being stopped; commands: `later` message number -> its seat (None: must die)
         # waited: seat -> seconds it has spent waiting for answers, which do not use up its job's time
         self.last, self.deadlines, self.stops, self.commands, self.waited, self.owner_calls = {}, {}, {}, {}, {}, dict(cancel=self.cancel)
+        self.levels = {}   # seat -> the thinking level its turn at work started with (job.py); changed since, the user's words wait for its next turn
         self.asked_at = {}   # number of a question to a teammate -> when it was asked: one not answered within PATIENCE gets its asker told to go on
         self.home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault('CREATOR_USER_DIR', str(user_dir()))   # plugins and the commands members hand over find the user's folder by this name
@@ -1039,7 +1040,8 @@ class Desk:
         """When words the user says now reach this agent, by the harness it runs on; the window tells the user so."""
         if name in self.seats and not self.running.get(name):
             return 'now' if action == 'ask' else 'next_job'   # an ask starts its work; a note waits for the next one
-        return name in self.seats and ('next_step' if name in self.idle or job.bases.get(self.seats[name]['base']).steers else 'turn_end')
+        steers = job.bases.get(self.seats[name]['base']).steers and self.seats[name].get('effort') == self.levels.get(name) if name in self.seats else False
+        return name in self.seats and ('next_step' if name in self.idle or steers else 'turn_end')
 
     def answer_request(self, path, request):
         reach, argv, who = None, request.get('argv') or [''], self.sender(request, Path(path).stem)
