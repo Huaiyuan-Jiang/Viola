@@ -1,5 +1,7 @@
 """Software gate that blocks completion claims when delivery checks are incomplete, have unchecked items, or export status is unknown."""
+import json
 import re
+import sys
 
 WHOLE_CLAIM = re.compile(
     r'(?:完整|全部|全都|完全|圆满|顺利|完美)(?:的)?(?:交付|完成|做好|搞定|弄好|出完|导出|出片|通过|核对通过|核查通过|检查通过|无误)'
@@ -17,6 +19,8 @@ S_SEP = r'!！;；?？。\n'
 C_SEP = r',，' + S_SEP
 PARTIAL_BEFORE = re.compile(rf'(?:其他|其余|其它|别的|另外|除此之外|此外|剩下|余下|局部|部分|片段|画面|声音|音量|字幕|配乐|封面|节奏|画质|色彩|转场)[^{C_SEP}]{{0,8}}$')
 UNCHECKED_TEXT = re.compile(r'未核|没核|没有找到独立的原稿或原声能印证|没有能唯一对到的口播时间|数量依据不足|没有读到本版对应的文字|缺能对上字幕的实留原词|没有能对应的剪辑工程')
+LOOK_INCOMPLETE = re.compile(r'无法完整读取本版审片记录|审片记录未能写入草稿目录')
+REVIEW_ADVISORY = re.compile(r'审片员第\s*\d+\s*号任务的记录不足以证明|审片回复第\s*\d+\s*行未按表登记|cut review --|旧结论失效，请重新打开当前版审片|审片记录不完整，请检查项目的任务记录并重新审片')
 COUNT_IN_TEXT = re.compile(r'(?:未核|没核)\s*(\d+)\s*[条处项]')
 UNVERIFIED = r'(?:没(?:有|能)?|未(?:能)?)(?:核[成完对实查]?|检查完?|查完|查(?!出|到)|验)'
 CHECK_WORD = re.compile(r'核对|核查|检查|自查')
@@ -80,10 +84,22 @@ def summarize(filmed):
                 continue
             if item.get('fixable') is False:
                 unchecked_beyond.append(text)
+                if LOOK_INCOMPLETE.search(text):
+                    if ('审片记录核对', text) not in seen_inc:
+                        seen_inc.add(('审片记录核对', text))
+                        incomplete.append(dict(step='审片记录核对', said=text))
+                    continue
+                if REVIEW_ADVISORY.search(text):
+                    continue
                 if _is_unchecked(item, text):
                     unchecked_all.append(text)
                     unchecked_count += _count(item, text)
                 continue
+        if LOOK_INCOMPLETE.search(text):
+            if ('审片记录核对', text) not in seen_inc:
+                seen_inc.add(('审片记录核对', text))
+                incomplete.append(dict(step='审片记录核对', said=text))
+            continue
         if _is_unchecked(item, text):
             unchecked_all.append(text)
             unchecked_count += _count(item, text)
@@ -219,3 +235,26 @@ def sendback_note(gap):
 
 def done_note(gap):
     return f'提醒：{summary_text(gap)}。发出去前自己看一眼。'
+
+
+def evaluate(items, reply='', do_check=True):
+    gap = summarize(items)
+    reasons = check_reply(reply, gap) if do_check and gap['has_gap'] else []
+    return dict(
+        has_gap=gap['has_gap'],
+        blocked=bool(reasons),
+        incomplete=gap['incomplete'],
+        export_unknown=gap['export_unknown'],
+        unchecked_count=gap['unchecked_count'],
+        unchecked_beyond=gap['unchecked_beyond'],
+        pushback=pushback_text(gap, reasons) if reasons else '',
+        blocked_why=blocked_why(gap) if gap['has_gap'] else '',
+        sendback_note=sendback_note(gap) if gap['has_gap'] else '',
+        done_note=done_note(gap) if gap['has_gap'] else '',
+    )
+
+
+if __name__ == '__main__':
+    data = json.loads(sys.stdin.buffer.read().decode('utf-8') or '{}')
+    res = evaluate(data.get('items') or [], data.get('reply') or '', data.get('check_reply', True) is not False)
+    sys.stdout.buffer.write(json.dumps(res, ensure_ascii=False).encode('utf-8'))
