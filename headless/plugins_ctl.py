@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from core.for_model.kit import MAX_WIDTH   # the width a plugin that makes pictures is told: the one the desk hands a member's call
@@ -228,9 +229,12 @@ class PluginsController:
         payload = dict(plugins=str(PLUGINS), name=name, args=args, ctx=dict(work=str(work), scratch=CUT_SCRATCH if cut else SCRATCH, max_width=MAX_WIDTH),
                        fake=not self.real, nowhere=str(ROOT / '.headless-fake-only'))
         if cut and args[:1] and args[0] in CUT_WAITING:
-            payload['set'] = dict(WAIT=max(5, int(timeout) - CUT_MARGIN))
+            # the plugin's own wait, and the time the whole call answers by (starting an export can take long on a slow computer)
+            payload['set'] = dict(WAIT=max(5, int(timeout) - CUT_MARGIN), CALL_END=time.time() + max(5, timeout - CUT_MARGIN))
         script = BOOT.replace('__PAYLOAD__', repr(json.dumps(payload, ensure_ascii=False)))
         env = self._env(str(work) if folder is not None else None, user_dir, extra_env)
+        if cut:   # this call answers within `timeout` (WAIT above): never the queue's hold until the export ends (plugins/cut/main.py holds_slot)
+            env['CREATOR_CUT_HOLD'] = '0'
         if not self.real:
             env['CREATOR_GEN_FAKE'] = '1'   # gen's own I/O boundary: only services marked as test doubles, in any spelling of the call
         keep = (lambda out: _pending_material(out)) if name == 'material' else (lambda out: _pending_cut(out)) if name == 'cut' else None

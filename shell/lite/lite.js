@@ -433,13 +433,13 @@
     open: function (f) { C.openRecent(f).then(function () { use(f); }, function (err) { show(why(err)); }); },
     fill: function (text) { var ta = $('say'); ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); }, t: t
   }) : null;
-  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note]); }
+  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, r.from, r.made, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note]); }
   function homeHTML() {
     return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero" id="homeHero">' + heroHTML() + '</div></div>';
   }
   function heroHTML() {
     var rec = recents.slice(0, 3).map(function (r) {
-      return '<button class="rchip" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name) + '">' + tileOf(r) + '<span class="nm">' + esc(r.name) + '</span></button>';
+      return '<button class="rchip" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name) + '">' + tileOf(r) + '<span class="nm">' + esc(r.name) + '</span>' + (r.from ? '<span class="src">' + esc(fromText(r)) + '</span>' : '') + '</button>';
     }).join('');
     return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
@@ -566,11 +566,13 @@
     return c && c.url ? '<img alt="" src="' + esc(c.url) + '">' : '';
   }
   // 项目图块：有画面就是那张小图，没有就是项目名的第一个字（和旧界面左栏一样）
+  // 别的 AI 建的标「来自」，用户自己建、别的 AI 接着做过的标「接着做过」（agent-link.cjs）
+  function fromText(r) { return t(r.made ? 'home.from' : 'home.carried', {who: r.from}); }
   function tileOf(r) { var img = thumbOf(r.folder); return '<span class="rp-tile' + (img ? ' pic' : '') + '">' + (img || esc(Array.from(String(r.name || '').trim())[0] || '·')) + '</span>'; }
   function paintRail() {
     var html = recents.map(function (r) {
       var p = pills[r.folder], dot = p ? '<span class="dot ' + p + '"></span>' : '';
-      return '<button class="rp-item' + (r.folder === folder ? ' sel' : '') + '" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name + (p ? '：' + t('rail.tip.' + p) : '')) + '">' +
+      return '<button class="rp-item' + (r.folder === folder ? ' sel' : '') + '" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name + (r.from ? ' · ' + fromText(r) : '') + (p ? '：' + t('rail.tip.' + p) : '')) + '">' +
         tileOf(r).replace('</span>', dot + '</span>') + '<span class="rp-lb">' + esc(r.name) + '</span></button>';
     }).join('');
     if ($('projList')._html !== html) { $('projList').innerHTML = html; $('projList')._html = html; }
@@ -994,7 +996,7 @@
   function readRecents() {
     return C.recents().then(function (list) {
       recentsFull = (Array.isArray(list) ? list : []).filter(function (r) { return r && typeof r === 'object' && r.folder; });
-      recents = (Array.isArray(list) ? list : []).map(function (r) { return typeof r === 'string' ? {folder: r, name: base(r)} : {folder: r.folder, name: r.name || base(r.folder), code: r.project && r.project.code, queued: !!r.queued, down: !!r.down || !!r.missing}; }).filter(function (r) { return r.folder; });
+      recents = (Array.isArray(list) ? list : []).map(function (r) { return typeof r === 'string' ? {folder: r, name: base(r)} : {folder: r.folder, name: r.name || base(r.folder), code: r.project && r.project.code, queued: !!r.queued, down: !!r.down || !!r.missing, from: r.from && typeof r.from.label === 'string' ? r.from.label : '', made: !!(r.from && r.from.made === true)}; }).filter(function (r) { return r.folder; });
       pills = {}; recents.forEach(function (r) { pills[r.folder] = r.queued ? 'queue' : r.code === 'working' ? 'work' : r.code === 'needs_you' ? 'wait' : r.down || r.code === 'error' ? 'stuck' : ''; });
     }, function () {});
   }

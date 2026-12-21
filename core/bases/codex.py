@@ -177,6 +177,7 @@ class Codex(Base):
         features = set(re.findall(r'^(\S+)\s', self.run('features', 'list'), re.M)) if narrowed(self.name) else set()
         for name in narrowed(self.name):   # a name Codex does not know would stop every turn: those are only told about
             out += ['-c', f'mcp_servers.{name}.enabled=false'] if name in servers else ['--disable', name] if name in features else []
+        out += ['-c', 'mcp_servers.xiaowei.enabled=false'] if 'xiaowei' in servers else []   # the software itself (headless/link.py NAME): never offered back to its members
         python, launcher, names, strict = self.mounts()   # the user's external tools through the launcher; strict: none of its own config.toml's
         for name, key, value in [(n, k, v) for n in names for k, v in (('command', toml(python)), ('args', f'[{", ".join(toml(a) for a in [*launcher, n])}]'),
                                                                       ('enabled', 'true'), ('startup_timeout_sec', '30'), ('tool_timeout_sec', '110'))]:

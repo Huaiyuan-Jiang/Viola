@@ -769,6 +769,7 @@ class HeadlessServer:
         self._thread, self._stopped, self._cleanup_lock = None, threading.Event(), threading.Lock()
         self._loop_started = threading.Event()
         self.last_shutdown = None
+        self.pre_route = None   # (method, path, params, usual) -> result: a wrapper's say before the route table (headless/agent_host.py)
         try:
             if self.state_file is not None:
                 self._state_claim = _claim_state(self.state_file)
@@ -1052,7 +1053,8 @@ class HeadlessServer:
                         raise HttpError(503, '服务正在关闭。')
                     with server.httpd.open_lock:
                         others = server.httpd.active - 1
-                    result = api_call(server.engine, method, parts.path, params, dict(shutdown=server.shutdown_async, pending=others))
+                    usual = lambda: api_call(server.engine, method, parts.path, params, dict(shutdown=server.shutdown_async, pending=others))   # noqa: E731
+                    result = server.pre_route(method, parts.path, params, usual) if server.pre_route else usual()   # headless/agent_host.py puts the window in front
                     self._send(200, result if isinstance(result, dict) else dict(ok=True, result=result))
                 except HttpError as error:
                     self._fail(error.code, str(error), error.kind)

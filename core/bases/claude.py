@@ -172,8 +172,9 @@ class Claude(Base):
     def argv(self, prompt, session, model):
         self.result, self.limit = None, None
         args = [*command(self.exe()), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', model, '--permission-mode', 'bypassPermissions',
-                '--settings', self.pre_tool(), '--setting-sources', 'user', '--disallowed-tools', *self.off, *narrowed(self.name)]   # no project or local settings:
-        # a .claude/settings.local.json a member writes in the project with disableAllHooks dropped the hook (tried on claude 2.1.325)
+                '--settings', self.pre_tool(), '--setting-sources', 'user', '--disallowed-tools', *self.off, *narrowed(self.name), 'mcp__xiaowei']   # no project or local settings:
+        # a .claude/settings.local.json a member writes in the project with disableAllHooks dropped the hook (tried on claude 2.1.325);
+        # mcp__xiaowei: the software itself, put into the user's Claude Code for other uses (headless/link.py NAME), is never offered back to its members
         args += ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] if getattr(self, 'read_only', False) else []   # a read-only seat: the file tools off too
         python, launcher, names, strict = self.mounts()   # the user's external tools through the launcher, in a file of this job's record
         self.mounted = names

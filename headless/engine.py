@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .common import (CUT_APP_KEY, META_WHY, TELEMETRY_KEY, Conflict, NotFound, assert_owner_caller, child_env, close_guard, contain_process,
+from .common import (CUT_APP_KEY, LOCK_HELD, META_WHY, TELEMETRY_KEY, Conflict, NotFound, assert_owner_caller, child_env, close_guard, contain_process,
                      effective_user_dir, fenced_meta_path, find_cut_app, folder_key, inside_project, linked, load_bridge_module, normalize_folder,
                      quote_tag_ids, resolve_real_mode, RULES_MAX, start_contained)
 from .plugins_ctl import PluginsController
@@ -50,7 +50,6 @@ CLOSED_WHY = '无头引擎已经关了。'
 CLOSING_WHY = '这个项目正在关闭，稍后再试。'
 TASK_BUSY = '这个项目有一件无人值守的任务在跑：现在只能 answer 它等你回答的问题、tell 补一句，或 cancel；等它结束再 ask 或 resume。'
 TALK_PENDING = '这个项目还有一次交话没送完，稍后再开无人值守任务。'
-LOCK_HELD = '另一个窗口正在使用这个项目。'   # shell/interface_bridge.py Bridge.select, when owner.lock is held elsewhere
 ELSEWHERE_IDLE = '另一个进程正在用这个项目，而它现在没有在干活的台子，这句话交不过去：等它结束后再发。'
 SIDE_OK = ('answer', 'tell')   # what may still be handed over while an unattended task owns the project
 SENT_OK = ('done', 'handed', 'noted')   # the statuses core's send ends with exit 0 (core/__main__.py)
@@ -388,6 +387,11 @@ class HeadlessBridge(Bridge):
             return super().select(folder, raw_events)
         finally:
             self._hold_prepare = False
+
+    def from_agent(self, target):
+        """Bridge.select asks the background service other AI programs use to let a project go (shell/agent_letgo.py): that is the
+        window's way in. Here (the service itself, or a command line) a project held elsewhere is held elsewhere, as before."""
+        raise ValueError(LOCK_HELD)
 
     def fake_only(self, config):
         if not self.real and config and (any(s.get('base') != 'fake' for s in config.get('seats', {}).values())

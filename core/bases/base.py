@@ -495,6 +495,28 @@ PROCESS_MEMORY = int(float(os.environ.get('CREATOR_PROCESS_MEMORY_GB') or 4) * 2
 # pixel-by-pixel script once took so much it nearly brought the computer down): past it that one gets MemoryError and the turn goes on
 
 
+_SEAT_SA = []
+
+
+def _query_only():
+    """SECURITY_ATTRIBUTES (by reference) whose descriptor lets anyone, the owner included, only query: the handle the creator gets keeps
+    every right. None (the default descriptor) when it cannot be made."""
+    import ctypes
+    from ctypes import wintypes as w
+    if not _SEAT_SA:
+        class SA(ctypes.Structure):
+            _fields_ = [('nLength', w.DWORD), ('lpSecurityDescriptor', ctypes.c_void_p), ('bInheritHandle', w.BOOL)]
+        try:
+            a = ctypes.WinDLL('advapi32', use_last_error=True)
+            a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+            sd = ctypes.c_void_p()
+            ok = a.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:P(A;;0x4;;;OW)(A;;0x4;;;WD)', 1, ctypes.byref(sd), None)
+            _SEAT_SA.append(SA(ctypes.sizeof(SA), sd, False) if ok else None)   # made once, kept for the life of the process
+        except (OSError, AttributeError):
+            _SEAT_SA.append(None)
+    return ctypes.byref(_SEAT_SA[0]) if _SEAT_SA[0] is not None else None
+
+
 def bind(proc):
     """Windows: tie it, and what it starts, to a job object of its own, kept on the process: a stop ends the whole job (kill_tree), and if
     this process dies without stopping it the system ends them. Each process in it may commit PROCESS_MEMORY at most; a system that turns
@@ -502,7 +524,15 @@ def bind(proc):
     if os.name != 'nt' or getattr(proc, 'job', None):
         return
     ctypes, k32 = _k32()
-    job = k32.CreateJobObjectW(None, None)
+    # named after the harness's pid (headless/link.py under_member): an MCP server the harness starts can tell it runs under a member and
+    # not offer the software back, even when the harness passes it no environment. A name already taken is not shared: unnamed then
+    # anyone may only look at it (JOB_OBJECT_QUERY, the owner too): another process of the user can neither change it nor its access
+    ctypes.set_last_error(0)
+    job = k32.CreateJobObjectW(_query_only(), f'Local\\XiaoweiSeat-{proc.pid}')
+    if job and ctypes.get_last_error() == 183:   # ERROR_ALREADY_EXISTS
+        k32.CloseHandle(job)
+        job = None
+    job = job or k32.CreateJobObjectW(None, None)
     for capped in (True, False):
         limits = (ctypes.c_byte * 144)()   # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (64-bit); LimitFlags at byte 16, ProcessMemoryLimit at 112
         ctypes.c_uint32.from_buffer(limits, 16).value = 0x2000 | (0x100 if capped else 0)   # KILL_ON_JOB_CLOSE, PROCESS_MEMORY

@@ -25,6 +25,7 @@ HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FORMAT, DIR, BACKUP = 'creator-timeline', '时间线', '时间线/备份'
 WAIT = 90             # 一次调用最多等几秒（底座跑一条命令常见的上限是 120 秒，留出余量）
 IN_LATER = contextvars.ContextVar('cut_in_later', default=False)
+CALL_END = None      # 墙上时间：这次调用最晚这时候回话（headless 带时限调插件时给，headless/plugins_ctl.py）；起出片前花的时间也算进去
 WAIT_NOW = contextvars.ContextVar('cut_wait', default=WAIT)   # 这一次调用实际等几秒：核心按底座给 ctx['foreground_s'] 时更短（MiniMax Code 一条命令 60 秒就转后台）
 
 
@@ -1208,10 +1209,18 @@ def wait_job(work, scratch, job, proc=None, stopping=None):
         return f'编号 {job} ' + status.UNKNOWN, 1
 
 
+def wait_deadline():
+    """这次前台等到什么时候（monotonic）：从现在起等 WAIT_NOW，有 CALL_END 就不过它（慢的电脑上起出片要几十秒，调用的时限到了插件会被停掉，出片跟着没了）。"""
+    deadline = time.monotonic() + WAIT_NOW.get()
+    if isinstance(CALL_END, (int, float)) and not isinstance(CALL_END, bool):
+        deadline = min(deadline, time.monotonic() + max(1.0, CALL_END - time.time()))
+    return deadline
+
+
 def _wait(work, box, req, version, pid, proc, stopping):
     from . import export_status as status
     job = box.name
-    deadline = time.monotonic() + WAIT_NOW.get()
+    deadline = wait_deadline()
     estimate = VideoEstimate()
     misses = 0
     while True:

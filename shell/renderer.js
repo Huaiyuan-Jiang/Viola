@@ -250,13 +250,14 @@ function homeStatus(p){
 function drawHomeStrip(){const box=$('home-strip');box.classList.add('hidden');box.textContent='';}
 // 停在首页时每 5 秒读一次：卡片上没变就不拆了重建（原来每次都换成新按钮，正好赶上时那一下点击会丢、键盘焦点也丢）
 function drawRecents(){
-  const host=$('recent-projects'),cardsKey=JSON.stringify(recents.slice(0,3).map(p=>[p.folder,projectName(p),homeStatus(p)]));
+  const host=$('recent-projects'),cardsKey=JSON.stringify(recents.slice(0,3).map(p=>[p.folder,projectName(p),homeStatus(p),p.from&&p.from.label]));
   if(host.dataset.key===cardsKey&&host.children.length){drawHomeStrip();drawHomeTarget();drawNav();return;}
   host.dataset.key=cardsKey;host.replaceChildren();
   // 只摆真有的项目（最多三张）：项目不到三个时原来补空白卡，两张没名字的空卡像坏了；「新建项目 / 打开文件夹」那张紧跟在后面（ui/home.css）
   for(const p of recents.slice(0,3)){const card=el('button','ep');
     const cover=el('div','cv');cover.innerHTML=icon('folder_20_regular');cover.querySelector('svg').classList.add('i');
     const name=el('div','nm');name.append(el('span','',projectName(p)));
+    if(p.from&&typeof p.from.label==='string')name.append(el('span','src',p.from.made===true?'来自 '+p.from.label:p.from.label+' 接着做过'));   // 别的 AI 建的、接着做的项目（agent-link.cjs），和新界面 home.from、home.carried 同一句
     const st=homeStatus(p),status=el('div','st'+(st.tone?' '+st.tone:''));
     status.append(el('i'),document.createTextNode(st.label));
     card.append(cover,name,status);card.onclick=()=>openRecent(p.folder);host.append(card);}

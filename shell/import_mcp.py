@@ -202,7 +202,15 @@ def scan():
         found += got
         skipped += [f'dsh 的 {patch.parent.name} 配置里有 {odd} 条外部工具写法认不出，跳过了'] if odd else []
     seen['dsh'] = (h / '.dsh' / 'profiles').is_dir()
-    return merge(found), seen, skipped
+    return merge([f for f in found if not ours(f)]), seen, skipped
+
+
+def ours(item):
+    """小薇自己装进别家软件的那一条（headless/link.py：名字 xiaowei，命令是固定入口 xiaowei.exe）：不当外部工具导回来，不然成员会调回小薇自己。"""
+    if str(item.get('raw') or '').strip().lower() == 'xiaowei':
+        return True
+    command = str(item.get('command') or '').replace('\\', '/').rsplit('/', 1)[-1].lower()
+    return command in ('xiaowei.exe', 'xiaowei') and '接入' in str(item.get('command') or '')
 
 
 def from_dsh(text):

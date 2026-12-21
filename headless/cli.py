@@ -917,6 +917,24 @@ def events_local(args, engine):
     return 0
 
 
+ENTRY_NO_ANSWER = ('经小薇入口的命令行不收回答：成员的问题请用户在小薇窗口或手机里回答，'
+                   '能接外部工具的软件用 xiaowei_answer（花钱的报价那里也不收，要用户本人点头）。')
+
+
+def entry_cli(args):
+    """Another AI program using the entry's command line (headless/link.py VIA_ENTRY): it never answers a member's question here, the
+    way a quote for paid generation could be agreed to (headless/mcp.py MONEY); the projects it hands work to are noted as its own."""
+    if args.command == 'answer' or (args.command == 'run' and getattr(args, 'answer', None)):
+        raise PermissionError(ENTRY_NO_ANSWER)
+    if args.command in ('run', 'ask') and getattr(args, 'folder', None):
+        from . import link
+        try:
+            folder = _abs(args.folder)
+            link.register(folder, 'other', made=not (Path(folder) / '.creator' / 'project.json').is_file())
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -930,6 +948,8 @@ def main(argv=None):
         os.environ[KEEP_CLAUDE_DIR_KEY] = '1'   # read by common.child_env and claude_login: keep a Claude session's CLAUDE_CONFIG_DIR
     try:
         assert_owner_caller()   # a member's program never acts as the owner here, locally or through a server
+        if os.environ.get('XIAOWEI_VIA_ENTRY') == 'cli':
+            entry_cli(args)
         req_real = real_of(args)
         resolve_real_mode(req_real)   # test and smoke runs refuse --real before anything else, forwarded or not
         if args.command == 'doctor':

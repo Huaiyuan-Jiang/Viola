@@ -157,8 +157,8 @@ function recentFields(value){return {folder:value.folder,name:value.name,latest:
 // 打开过的项目都留在左栏（首页照旧只摆前三个）。
 // 多到 MAX_RECENTS 个才去掉最久没打开、手上没事的（projects-nav.js 的 trim，还在干活、在等你回复的不去掉）。
 // 查状态不跟着变多：每次只查最近的 READ_HEAD 个、在干活和等你回复的，其余的轮着查 READ_MORE 个（projects-nav.js 的 toRead）
-const MAX_RECENTS=200,READ_HEAD=12,READ_MORE=3,Nav=require('./projects-nav.js');let readAt=0;
-function remember(value){recents=Nav.trim([recentFields(value),...recents.filter(p=>p.folder!==value.folder)],MAX_RECENTS);saveRecents();}
+const MAX_RECENTS=200,READ_HEAD=12,READ_MORE=3,Nav=require('./projects-nav.js'),AgentLink=require('./agent-link.cjs');let readAt=0;
+function remember(value){const was=recents.find(p=>p.folder===value.folder);recents=Nav.trim([{...recentFields(value),...(was&&was.from?{from:was.from}:{})},...recents.filter(p=>p.folder!==value.folder)],MAX_RECENTS);saveRecents();}   // from：别的 AI 建的项目，首页标出来自哪家（agent-link.cjs）
 // 左栏用的最近项目：后台桥接停了的那几个标上（只给页面看，不存盘）
 // 有话排着等开工的项目（parallel.cjs）也标上 queued，新界面左栏画「排队中」
 function withDown(){const q=bridge&&bridge.pool&&bridge.pool.gate?bridge.pool.gate.folders().map(keyOf):[];if(!bgDown.size&&!q.length)return recents;return recents.map(p=>{const d=bgDown.has(p.folder),w=q.includes(keyOf(p.folder));return d||w?{...p,...(d?{down:true}:{}),...(w?{queued:true}:{})}:p;});}
@@ -166,6 +166,7 @@ async function refreshRecents(first){
   // 桥接一次最多读三个，打开过的项目多了就分几次读（左栏要看到每个项目现在怎么样）
   // first：只读前面这几个（打开软件时先读首页三张卡要的，见 creator:bootstrap；其余的页面画好后再读全部）
   if(closing||bridge.dead)return recents;   // 正在关窗口：左栏那几秒一次的查询不再去问已经在停的后台
+  recents=AgentLink.merge(recents,{userData:app.getPath('userData')});   // 别的 AI 建的、接着做的项目并进来（agent-link.cjs）
   let folders;if(first>0)folders=recents.slice(0,first).map(p=>p.folder);else{const r=Nav.toRead(recents,READ_HEAD,readAt,READ_MORE);folders=r.folders;readAt=r.at;}
   const states=[];for(let i=0;i<folders.length;i+=3)states.push(...await bridge.call('recentStates',{folders:folders.slice(i,i+3)}));if(!(first>0))recentsAt=Date.now();
   recents=recents.map(p=>Nav.merge(p,states.find(s=>s.folder===p.folder)));
@@ -214,12 +215,15 @@ app.whenReady().then(async()=>{
   protocol.handle('creator-media',req=>{const f=showing();return preview.serve(f,req)||filesPlay.serve(f,req)||review.serve(f,req);});
   if(smoke)recents=JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents;
   else if(fs.existsSync(recentFile())){try{const value=JSON.parse(fs.readFileSync(recentFile(),'utf8'));recents=Array.isArray(value)?value:value.folder?[value]:[];}catch{recents=[];}}
+  recents=AgentLink.merge(recents,{userData:app.getPath('userData')});   // 别的 AI 建的、接着做的项目并进首页（agent-link.cjs）
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
   // 排着的话存在窗口用户目录里（退出、崩了再打开还在）；读回来的先不交，等页面画好（下面 liteHost.start 之后）再开始交，用户先看得到它们在排队
   const P=require('./parallel.cjs');pool.gate=new P.Gate({pool,send:(m,f)=>pool.direct(m,f),store:P.fileStore(path.join(app.getPath('userData'),P.QUEUE_FILE)),held:true});
   bridge=proxy(pool);setInterval(()=>{pool.reap().catch(e=>console.error(e));},15000);
+  // 别家 AI 软件配置里那条命令（固定入口）每次打开都指向这一份小薇（agent-link.cjs）
+  try{AgentLink.start({checking:smoke||hiddenCheck||!!check.userData});}catch(e){console.error('接入入口没刷新：',e);}   // 出错不挡软件打开
   // 手机远控的服务进程由这个窗口起时，手机对项目说的话交给窗口里那个项目的桥接办，不和窗口抢项目锁（window-relay.cjs、remote/handoff.py）
   try{const relay=require('./window-relay.cjs').start({pool,isClosing:()=>closing||quitting});require('./remote-ipc.cjs').serveEnv(relay.serveEnv);}catch(e){console.error('窗口转交没开起来，手机的话由远控服务自己做：',e);}   // 开不起来不挡软件打开
   // 软件一起来就开上次的项目、读首页三张卡（startBoot 在下面）：和建窗口、页面加载同时做，不等页面来要
@@ -303,7 +307,7 @@ app.whenReady().then(async()=>{
   // 不在每次启动时挂一条「项目里的文件都还在，再试一次」。别的原因没开成：照实说是上次那个项目没开成；程序原文接在记号后面，页面不显示
   // 开项目和读首页三张卡要的状态同时做（两个桥接各读各的），不再先开项目、再一个个读完最多 12 个最近项目才画首页。
   // 左栏其余项目的状态由页面画好首页后马上补读（creator:recents），读到以前左栏照上次记下的样子。
-  function startBoot(){let project=null,restoreError=null;const last=recents[0];
+  function startBoot(){let project=null,restoreError=null;const last=recents.find(p=>p&&!p.outside);   // 别的 AI 建的、窗口还没开过的不自动开（agent-link.cjs）
     const opening=last&&fs.existsSync(last.folder)?open(last.folder,true).then(v=>{project=v;},e=>{const m=String(e&&e.message||e),raw=m.indexOf('\x1e'),name=last.name||path.basename(last.folder);
       restoreError='上次打开的「'+name+'」这次没打开'+(raw<0?'：'+m:'。点首页上它的卡片再开一次；还不行就退出软件再打开。'+m.slice(raw));}):null;
     const reading=refreshRecents(3);reading.catch(()=>{});   // 先挂上接住：开项目还没完时它就出错，也不算没人接的出错，下面照样等完开项目再报

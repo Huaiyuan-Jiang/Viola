@@ -141,6 +141,8 @@ window.LITE_TEXT = {
 "home.pickTitle": "在哪里建项目？",
 "home.pickWhere": "新项目位置",
 "home.recent": "接着做",
+"home.from": "来自 {who}",
+"home.carried": "{who} 接着做过",
 "home.say.1": "帮我剪口播呀",
 "home.say.2": "把这段视频剪成一分钟",
 "home.say.3": "给这条片子配上字幕",
