@@ -12,6 +12,8 @@ from xml.etree import ElementTree
 from collections import Counter, defaultdict
 from pathlib import Path
 
+HANDOVER_LABEL = '字幕与文案核对'
+
 if __name__ == '__main__' and not __package__:
     # 交片入口以文件名启动。只从软件自带的插件目录导入本包。
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -954,8 +956,8 @@ if __name__ == '__main__':
         if TRACE is None:
             raise
         TRACE['error'] = type(exc).__name__
-        TRACE.setdefault('unchecked', []).append(dict(actionable=False, reason='material_unavailable',
-                                                      message='屏上文字和口播没核，原因是核对程序无法完成读取。'))
+        TRACE.setdefault('unchecked', []).append(dict(actionable=False, reason='material_unavailable', kind='incomplete', step='字幕与文案核对',
+                                                      message='字幕与文案核对没查完（程序出错）。'))
         answer = []
     trace = receipt(answer)
     trace['advisories'] = [s['said'] for s in answer if isinstance(s, dict)]
@@ -963,6 +965,6 @@ if __name__ == '__main__':
         trace['advisories'].extend(str(s) for s in answer if isinstance(s, AddedText))
         answer = [dict(said=str(s), fixable=False) if isinstance(s, AddedText) else s for s in answer]
     # 只读标准输出。能补的意见仍用原句，不能补的只告知用户，不重复发送逐条明细。
-    notices = [dict(said=row['message'], fixable=False) for row in trace['unchecked'] if not row['actionable']]
+    notices = [dict(said=row['message'], fixable=False, **{k: row[k] for k in ('kind', 'step') if k in row}) for row in trace['unchecked'] if not row['actionable']]
     sys.stdout.buffer.write(json.dumps(answer + notices, ensure_ascii=False).encode('utf-8'))
     sys.stderr.buffer.write(json.dumps(trace, ensure_ascii=False).encode('utf-8')+b'\n')

@@ -1,14 +1,5 @@
 """One folder's message desk. Ask wakes an idle seat; tell waits for its next activity."""
-import inspect
-import json
-import os
-import re
-import secrets
-import sys
-import shutil
-import threading
-import time
-import traceback
+import inspect, json, os, re, secrets, shutil, sys, threading, time, traceback
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -234,13 +225,8 @@ class Desk:
         itself does (started here at the desk's level, a member out of the sandbox had the desk read the keys for it); a plugin's
         command (@name) is the software's and stays at the desk's level, as its keys need."""
         argv = model_kit.handle(command, self.plugins, self.work)
-        if (argv is not command and command[0].lstrip('@') == 'cut' and command[1:2] == ['export']
-                and (edits := self.timeline_edits.get(seat))):
-            digest, code = model_kit.run_plugin('cut', command[1:], dict(work=str(self.work), check_timeline=edits.check,
-                                                                        export_preflight=True))
-            if code:
-                raise model_kit.Bad(digest)
-            env['CREATOR_CUT_PREFLIGHT'] = digest
+        if argv is not command and (edits := self.timeline_edits.get(seat)):
+            edits.preflight(command, env, model_kit)
         member = self.seats.get(seat, {}).get('base')
         if member and argv is command and os.name == 'nt':   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox

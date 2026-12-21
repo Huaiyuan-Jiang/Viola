@@ -139,7 +139,8 @@ def save(path, data, *, expected=None, creating=False, fork=None):
     if expected is not None and _id(_raw(path)) != expected:
         raise Bad('当前版本已经变了。重新用 cut history list 查看，再决定是否恢复。')
     check = live.CHECK_TIMELINE.get()
-    if check and (problem := check(path, json.loads(data), fork=fork)):
+    on_saved = []
+    if check and (problem := check(path, json.loads(data), fork=fork, on_saved=on_saved)):
         raise Bad(problem)
     created = checkpoint(path, data)
     try:
@@ -149,6 +150,8 @@ def save(path, data, *, expected=None, creating=False, fork=None):
             _create(path, data)
         else:
             live.save(path, data)
+        for record in on_saved:
+            record()
     except Exception:
         if created is not None:
             created.unlink(missing_ok=True)
