@@ -92,7 +92,7 @@
     R.exportBtn=btn('cut-export','','导出成片');R.exportBtn.innerHTML=I.out+'<span>导出</span>';R.exportBtn.onclick=()=>openExport();
     // 动态：成员在做什么、为什么，这一集最近几步
     R.liveBtn=btn('cut-tb','',W0('D2'));R.liveBtn.innerHTML=I.pulse+'<span class="cut-live-btn-name"></span><i class="cut-dot live hidden"></i>';R.liveBtn.querySelector('.cut-dot').dataset.motionMask='1';   // 有人在剪的那个点：亮灭本来就是要变的
-    R.liveBtn.onclick=()=>{S.lv.auto=false;if(S.side==='live')setSide(S.sideBack||'props');else{S.sideBack=S.side;setSide('live');}};
+    R.liveBtn.onclick=toggleLive;
     const right=el('div','cut-top-right');
     const handoff=btn('cut-tb','导出剪辑工程','导出 OTIO 或 FCPXML，交给其他剪辑软件继续剪');
     handoff.onclick=()=>{
@@ -222,8 +222,8 @@
     S.inspector=new root.CutInspector(el('div'),{effect,demos,spreadTransition,singleKey,autoCrop,changeCanvas,pause:()=>S.player.pause(),speedRamp,
       speedShapes:()=>S.api.cut('preset',{folder:S.folder,edit:{style:'speedShapes'}}),live:d=>live(d),commit:(d,label)=>commit(d,label),magnet:()=>S.magnet,time:()=>S.player.time,posts:()=>S.posts});
     buildLib();buildChat();R.side.append(R.chat,R.sideLow);
-    // 谁在剪：顶栏下面一条，成员在干活时每位一张卡（剪辑页的重点是谁在剪）
-    if(root.CutLive){buildLivePane();h.insertBefore(R.who,R.dock.body);}
+    // 谁在剪：顶栏右边「成员动态」那个小按钮（有人在剪时亮点），点开在右栏下半看每位一张卡；顶栏下面不再单占一整行
+    if(root.CutLive)buildLivePane();
     R.dock.start();
     drawTools();
     document.addEventListener('click',e=>{if(!R.epMenu.contains(e.target)&&e.target!==R.epBtn)R.epMenu.classList.add('hidden');});
@@ -2105,6 +2105,11 @@
     if(had){const to=which==='chat'?R.chatInput:which==='live'?R.liveX:null;if(to&&to.focus)to.focus();}
     if(R.liveBtn){R.liveBtn.classList.toggle('on',which==='live');R.liveBtn.setAttribute('aria-pressed',String(which==='live'));if(root.CutLive){const tip=which==='live'?backTip():root.CutLive.w('D2');R.liveBtn.title=tip;R.liveBtn.setAttribute('aria-label',tip);}}}
   // 成员动态里「收起」回到哪：打开它之前是对话就回对话，不然回属性
+  // 顶栏「成员动态」小按钮：开着就收起回到打开前的样子，没开就记下现在是什么再打开
+  // 面板分开排、调整那一块（或默认排布里的右栏）被收起时，先把它展开，不然按钮亮了却看不到成员卡和叫停
+  function toggleLive(){S.lv.auto=false;if(S.side==='live'){setSide(S.sideBack||'props');return;}S.sideBack=S.side;
+    const D=R.dock;if(D&&D.hidden&&D.show){const id=D.state().layout.join?'chat':'props';if(D.hidden(id))D.show(id);}
+    setSide('live');}
   function backTip(){const C=root.CutLive;return S.sideBack==='chat'?C.w('D4chat',{称呼:(o.talk&&o.talk.viola())||'Viola'}):C.w('D2open');}
   // 用户在时间线上点选了片段：属性出在右栏下半（对话还在上半）；锁着时不出（改不了）；不选了属性收起
   function picked(ids){S.sel=ids;S.trans=null;if(ids.length&&S.side==='chat'&&!ro())S.side='props';drawSide();drawTools();}
@@ -2733,15 +2738,15 @@
     for(const [label,seats] of W.stops){const all=seats.every(s=>L.stopping.has(s));const b=btn('cut-lock-btn stop',label);b.disabled=all;b.title=W.stopTip||'';b.onclick=()=>stopSeats(seats,b);R.lock.append(b);}}
   // ---- 成员动态：右栏里每位成员一行（位置固定、行高固定，只换字），下面是演过的几步（新的一条平稳加在最上面） ----
   const QUIET_S=20;   // 多久没新动作就退回软件那句状态（和项目页对话里那行同一个来源）
-  function buildLivePane(){R.livePane=el('div','cut-live');const hd=el('div','cut-chat-hd');R.liveTitle=el('b','',root.CutLive.w('D1'));R.liveTag=el('span','cut-live-tag hidden');R.liveTitle.append(R.liveTag);hd.append(R.liveTitle);const x=btn('cut-chat-x','×',root.CutLive.w('D4'));R.liveX=x;x.onclick=()=>{S.lv.auto=false;setSide(S.sideBack||'props');};hd.append(x);
-    // 谁在剪那一条：每位成员一张卡（称呼、在做什么、为什么、叫停），右边一个小按钮去完整的成员动态（正在看的画面、操作记录）
-    const C=root.CutLive;R.who=el('section','cut-who');R.who.setAttribute('aria-label',C.w('G3'));const whoIn=el('div','cut-who-in'),whoBox=el('div','cut-who-box');
+  function buildLivePane(){R.livePane=el('div','cut-live');const hd=el('div','cut-chat-hd');R.liveTitle=el('b','',root.CutLive.w('D1'));R.liveTag=el('span','cut-live-tag hidden');R.liveTitle.append(R.liveTag);const ic=el('span','cut-live-hd-ic');ic.innerHTML=I.pulse;ic.setAttribute('aria-hidden','true');R.liveTitle.prepend(ic);hd.append(R.liveTitle);const x=btn('cut-chat-x','×',root.CutLive.w('D4'));R.liveX=x;x.onclick=()=>{S.lv.auto=false;setSide(S.sideBack||'props');};hd.append(x);
+    // 谁在剪：每位成员一张卡（称呼、在做什么、为什么、叫停），放在成员动态最上面；从顶栏「成员动态」那个小按钮打开
+    const C=root.CutLive;R.who=el('section','cut-who');R.who.setAttribute('aria-label',C.w('G3'));
     R.liveWho=el('div','cut-live-who');R.liveNone=el('div','cut-lib-note',C.w('D7'));R.liveWho.append(R.liveNone);
-    R.chatMore=btn('cut-chat-more cut-who-more',C.w('G1'),C.w('G1tip'));R.chatMore.onclick=()=>{S.lv.auto=false;if(S.side==='live'){setSide(S.sideBack||'chat');return;}S.sideBack=S.side;setSide('live');};
-    whoBox.append(R.liveWho,R.chatMore);whoIn.append(whoBox);R.who.append(whoIn);R.liveStepsH=el('div','cut-live-h hidden',root.CutLive.w('D9'));
+    R.who.append(R.liveWho);R.liveStepsH=el('div','cut-live-h hidden',root.CutLive.w('D9'));
     R.liveSteps=el('div','cut-live-steps');R.liveSteps.setAttribute('role','list');R.liveSteps.setAttribute('aria-label',root.CutLive.w('D_ariaSteps'));R.liveStepsNone=el('div','cut-lib-note',root.CutLive.w('D9none'));R.liveSteps.append(R.liveStepsNone);
     R.liveEyesH=el('div','cut-live-h',root.CutLive.w('D8'));R.liveEyesWho=el('span','cut-live-eyes-who');R.liveEyesH.append(R.liveEyesWho);R.liveEyes=el('div','cut-live-eyes');R.liveEyes.dataset.motionMask='1';R.liveEyesNone=el('div','cut-lib-note',root.CutLive.w('D8none'));R.liveEyes.append(R.liveEyesNone);
-    R.livePane.append(hd,R.liveEyesH,R.liveEyes,R.liveStepsH,R.liveSteps);S.lv.rows=new Map();S.lv.stepsDone=0;}
+    const body=el('div','cut-live-body');body.append(R.who,R.liveEyesH,R.liveEyes,R.liveStepsH,R.liveSteps);R.livePane.append(hd,body);   // 标题条不跟着滚，滚的只是下面这块
+    S.lv.rows=new Map();S.lv.stepsDone=0;}
   function resetPane(){if(!R.livePane)return;for(const r of (S.lv.rows||new Map()).values())r.row.remove();S.lv.rows=new Map();S.lv.stepsDone=0;for(const n of [...R.liveSteps.querySelectorAll('.cut-live-step')])n.remove();R.liveNone.classList.remove('hidden');R.liveStepsNone.classList.remove('hidden');R.liveStepsH.classList.add('hidden');showWho(false);}
   // 软件已有的那句状态：项目页对话里那行用的同一个函数（CreatorChat.seatLine），拿不到就不说
   function statusLine(seat){const row=(seatRows()||[]).find(s=>s&&s.seat===seat);if(!row)return '';const C=root.CreatorChat;try{const s=row.code==='working'&&row.doing&&C?.plainDoing?C.plainDoing(row.doing,1600):
@@ -2986,7 +2991,7 @@
   function connect(x){for(const k of ['seats','name','stop'])if(x&&typeof x[k]==='function')o[k]=x[k];if(x&&x.talk&&typeof x.talk.send==='function')o.talk=x.talk;S.lv.colorKey='';}   // talk：自查截图用的假对话，不发给真的成员
   root.CutPage={_inner:()=>({S,R,buildChat}),attach,open,watch,connect,leave,forget,state,pause:()=>{if(S.player)S.player.pause();},
     // 验收和截图用的几个动作（和按钮、快捷键走的是同一个函数）
-    act:{changeCanvas,takeDraft,importSrt,showEmpty,filmOnly,tellViola,filmToTimeline,libTab:k=>{const b=R.lib&&R.lib.querySelector('.cut-lib-tab[data-k="'+k+'"]');if(b)b.click();else{S.libTab=k;drawLib();}},flag:on=>S.apply&&S.apply(on),reverse,groupSel,ungroupSel,freeze,split,trim,del,undo,redo,copy,paste,selectAll,detach,addMarker,addText,addMedia,load,setSide,save,flush,peek:()=>{S.lastPeek=0;return peek();},resolve,liveTick,jumpTo,perform,picked,stageIdle,actTick,stage:()=>S.lv.stage,
+    act:{changeCanvas,toggleLive,takeDraft,importSrt,showEmpty,filmOnly,tellViola,filmToTimeline,libTab:k=>{const b=R.lib&&R.lib.querySelector('.cut-lib-tab[data-k="'+k+'"]');if(b)b.click();else{S.libTab=k;drawLib();}},flag:on=>S.apply&&S.apply(on),reverse,groupSel,ungroupSel,freeze,split,trim,del,undo,redo,copy,paste,selectAll,detach,addMarker,addText,addMedia,load,setSide,save,flush,peek:()=>{S.lastPeek=0;return peek();},resolve,liveTick,jumpTo,perform,picked,stageIdle,actTick,stage:()=>S.lv.stage,
       select:ids=>{S.sel=ids;S.tracks.select(ids);drawSide();drawTools();},seek:t=>S.player.seek(t),play:()=>S.player.play(),pause:()=>S.player.pause(),commit,
       frame:(t,w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;S.player.draw(t,c.getContext('2d'),{w,h});return c;}}};
 })(window);
