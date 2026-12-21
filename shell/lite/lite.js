@@ -433,7 +433,7 @@
     open: function (f) { C.openRecent(f).then(function () { use(f); }, function (err) { show(why(err)); }); },
     fill: function (text) { var ta = $('say'); ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); }, t: t
   }) : null;
-  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note]); }
+  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note, ai.applying, !!ai.wait['deepseek:metered']]); }
   function homeHTML() {
     return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero" id="homeHero">' + heroHTML() + '</div></div>';
   }
@@ -443,7 +443,7 @@
     }).join('');
     return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
-      (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
+      homeKeyButton() + (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
       (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
   }
   function goHome() { use(null); paint(); $('say').focus(); }
@@ -717,7 +717,7 @@
   }
   function connectHTML() {
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
-    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + pickerHTML('tray') +
+    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + homeKeyButton() + pickerHTML('tray') +
       '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
   }
   // 再看一眼清单。几次一起在读时，最后点的那次说了算，先回来的旧结果不盖新的；quiet：这一页没在等的事（后台装好的 ffmpeg 这类）引起的，不转圈、不报错
@@ -1063,7 +1063,27 @@
       card.items.forEach(function (i) { if (d[i.id] === 'keep') i.status = 'approved'; }); paint();
     }).catch(function (e) { if (knDone[cid] === d) delete knDone[cid]; show(t('lite.fail') + why(e)); paint(); });
   }
+  function homeKeyButton() {
+    return '<button class="btn soft sm" data-act="homekey"' + (ai.applying || ai.wait['deepseek:metered'] ? ' disabled' : '') + '>' + I.lock + esc(t('home.key.title')) + '</button>';
+  }
   var ACT = {
+    homekey: function () {
+      if (ai.applying || ai.wait['deepseek:metered']) return;
+      window.openHomeKey({C: C, t: t, esc: esc, lock: I.lock,
+        useProject: function () { return folder ? L.aiUse(folder) : null; },
+        cancelShared: function () { if (ai.job && ai.job.program === 'dsh') { ai.job = null; paint(); } },
+        connected: function (warning) {
+          onboardState = 'done';
+          ai.pick = 'deepseek:metered';
+          ai.warn[ai.pick] = warning;
+          delete ai.said[ai.pick];
+          ai.note = warning || t('ai.done', {name: 'DeepSeek'});
+          ai.noteBad = false;
+          paint();
+          aiScan(null, null, true);
+        }
+      });
+    },
     choose: function (b) { var q = qOf(b.dataset.q); if (!q) return; var c = splitChoice(q.choices[+b.dataset.i]); reply(q, t('lite.pickAnswer', {name: c.name}), c.name); },
     qyes: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.yes') + '。' + QUOTE.exec(q.text)[0]); },
     qno: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.no') + '。'); },

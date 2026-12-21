@@ -279,9 +279,15 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
       if (job.cancelled) job.again = true;
       return { started: true };
     }
-    if (finding.has(program)) { finding.get(program).cancelled = false; return { started: true }; }
+    // 取消查找后立刻重试也要拿到 already 或失败。已安装时没有后续进度事件。
+    if (finding.has(program)) { finding.get(program).cancelled = false; return finding.get(program).result; }
     const asking = { cancelled: false };
     finding.set(program, asking);
+    asking.result = findAndInstall(sender, program, asking);
+    return asking.result;
+  }
+
+  async function findAndInstall(sender, program, asking) {
     let found;
     try { found = await request(root, python, 'find', { program }, WAITS.find); } finally { finding.delete(program); }
     if (asking.cancelled) return { started: false };   // 问装没装的这一会儿里用户已经不要了：不装
