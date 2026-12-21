@@ -241,7 +241,10 @@ def handshake(launch, env, folder, wait, title, session):
     deadline = time.monotonic() + wait
     proc = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=HIDE, env=env, cwd=folder)
+    reader = None
+
     def call(number, method, params):
+        nonlocal reader
         reply = []
 
         def read():
@@ -301,7 +304,9 @@ def handshake(launch, env, folder, wait, title, session):
                 proc.wait(timeout=3)
         with suppress(OSError):
             proc.stdin.close()
-        if proc.poll() is not None:
+        # A descendant may still own the pipe after the launcher exits. Closing a
+        # buffered stream while readline holds its lock would defeat the deadline.
+        if reader is None or not reader.is_alive():
             with suppress(OSError):
                 proc.stdout.close()
 

@@ -625,7 +625,7 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.pending, ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.localRetry, ai.pending, ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
@@ -711,6 +711,7 @@
       if (aliAgent(pick.it.id)) d += '<div class="small">' + esc(t('ai.local.plan')) + '</div>';
       if (kw) d += '<div class="keystate warn">' + esc(kw) + '</div><div class="row"><button class="btn soft sm" data-act="getkey">' + I.open + esc(t('ai.openSite', {name: pick.it.title})) + '</button></div>';   // Key 存好了但账户没余额、套餐用完：一直留在这一家下面，带去官网
     }
+    if (ai.localRetry && !ai.scans) d += '<div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';
     if (ai.note) d += '<div class="keystate ' + (ai.noteBad ? 'bad' : 'ok') + '">' + (ai.noteBad ? '' : I.check) + esc(ai.note) + '</div>';   // 整页的话，不属于哪一家
     return localCommands() + (cs.own.length ? '<div class="aigroup" data-group="own"><div class="gl">' + esc(t('ai.groupOwn')) + '</div><div class="aichips">' + cs.own.map(chip).join('') + '</div></div>' : '') +
       '<div class="aigroup" data-group="plan"><div class="gl">' + esc(t('ai.groupSub')) + '</div><div class="aichips">' + cs.subs.map(chip).join('') + '</div></div>' +
@@ -760,7 +761,7 @@
     activeChecks.get(key).then(function (result) {
       if (ai.data !== data) return;
       if (!result || result.ready !== true) {
-        if (explicit) show(t('ai.local.failed', {name: row.title}));
+        if (explicit) { ai.localRetry = true; paint(); show(t('ai.local.failed', {name: row.title})); }
         return;
       }
       connected.set(key, Date.now() + 300000);
@@ -1159,7 +1160,7 @@
     aipick: function () {   // 装在别处的（终端里能用的那份）：系统选文件窗口选它，后台核对名字、起得来、不在项目里才记住（program_finder.remember），再只看这一家
       var c = pickedChip(chips()); if (!c) return;
       C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) return sayAt(c.id, r.why || t('lite.fail'), true); return aiScan(c.it.id); }, function (e) { sayAt(c.id, why(e), true); });   // 没认上的原因记在这一家名下
-    }, aiscan: function () { connected.clear(); ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
+    }, aiscan: function () { connected.clear(); ai.localRetry = false; ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); }, setai: function () { openSheet('ai', 'set'); }, aiback: function () { openSheet('set'); },
     closeset: function () { sheet = ''; paint(); },
