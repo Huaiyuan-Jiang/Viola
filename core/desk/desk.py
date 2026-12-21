@@ -381,18 +381,18 @@ class Desk:
             asked = {m['to'] for m in self.msgs if first and m['id'] >= first and m['sender'] == seat and m['ask']}
             return [dict(seat=s, title=title_of(i, s), trade=i.get('trade') or '', asked=s in asked) for s, i in self.seats.items() if s != seat]
 
-    def heard(self, *, edits=False):
+    def heard(self, *, edits=None):
         """What the user said in the piece of work at hand, from its first question still open on: (their words, the question they answer).
         A job a user's question did not start (its first one closed) hears from what the user said that a running job took (an
         answer to Viola's own question was heard as nothing, its consent never counted)."""
         with self.lock:
-            first = min((m['id'] for m in self.msgs if m['sender'] == 'owner' and (m['ask'] and not m['done'] or m['got'] and m['got'] == self.number_of(m['to']))), default=None)
-            if edits and first and first >= 3 and re.fullmatch(r'继续[。！! ]*', self.msgs[first - 1]['text'].strip()):
+            first = min((m['id'] for m in self.msgs if m['sender'] == 'owner' and (not edits or m['to'] == edits) and (m['ask'] and not m['done'] or m['got'] and m['got'] == self.number_of(m['to']))), default=None)
+            while edits and first and first >= 3 and re.fullmatch(r'继续[。！! ]*', self.msgs[first - 1]['text'].strip()):
                 last = self.msgs[first - 2]
-                if last.get('re') == first - 2 and last['to'] == 'owner' and last['text'].startswith('没有做成（断了）'):
-                    first -= 2   # resume exactly the interrupted user request, never an earlier completed one
+                if last.get('re') != first - 2 or last['to'] != 'owner' or last['sender'] != edits or not last['text'].startswith('没有做成（断了）'): break
+                first -= 2   # resume exactly the interrupted user request, never an earlier completed one
             return [(m['text'], self.msgs[m['re'] - 1]['text'] if type(m['re']) is int and 0 < m['re'] <= len(self.msgs) else '')   # a number no message has
-                    for m in self.msgs if first and m['id'] >= first and m['sender'] == 'owner']   # answers nothing asked
+                    for m in self.msgs if first and m['id'] >= first and m['sender'] == 'owner' and (not edits or m['to'] == edits)]   # answers nothing asked
 
     def kit_of(self, seat):
         return self.kit if seat == self.viola else f'{self.kit}/{seat}'
@@ -1162,7 +1162,7 @@ class Desk:
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             if seat != 'owner' and (edits := self.timeline_edits.get(seat)):
-                edits.text = '\n'.join(s for s, _ in self.heard(edits=True)) or edits.text
+                edits.update(self.heard(edits=self.seats[seat].get('parent') or seat))
                 context['check_timeline'] = edits.check
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):

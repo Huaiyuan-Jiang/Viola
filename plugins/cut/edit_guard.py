@@ -1,4 +1,5 @@
 """Compare proposed member saves and final claims with the timeline, never with the edit log."""
+import hashlib
 import json
 import re
 import stat
@@ -21,7 +22,7 @@ INVALID = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionEr
 
 
 def clauses(text):
-    return [s for s in re.split(r'[，,。！;；\n]', text.lower()) if s and not re.search(NEGATIVE, s)]
+    return [s for s in re.split(r'[，,。！!;；\n]', text.lower()) if s and not re.search(NEGATIVE, s)]
 
 
 def fades(text):
@@ -35,6 +36,23 @@ def fades(text):
             yield 'alpha_out', place
         if audio:
             yield 'music' if re.search(MUSIC, s) else 'fade_out', place
+
+
+def fill_ids(doc):
+    """Use the same stable identities for hand-written clips at load, save and handover."""
+    for n, t in enumerate(doc['tracks'], 1):
+        if not isinstance(t.get('id'), str) or not t['id']:
+            t['id'] = f'{t["kind"][0]}{n}x'
+    used = {c.get('id') for t in doc['tracks'] for c in t['clips']} | {t.get('id') for t in doc['tracks']}
+    for t in doc['tracks']:
+        for m, c in enumerate(t['clips'], 1):
+            if not isinstance(c.get('id'), str) or not c['id']:
+                seed = hashlib.sha1(f'{t["id"]}|{m}|{c["start"]}|{c["duration"]}'.encode('utf-8')).hexdigest()
+                n = 4
+                while f'c_{seed[:n]}' in used:
+                    n += 1
+                c['id'] = f'c_{seed[:n]}'
+                used.add(c['id'])
 
 
 def index(doc):
@@ -53,6 +71,10 @@ def targets(doc, key, place):
         if t.get('hidden'):
             continue
         for c in t['clips']:
+            if c.get('hidden'):
+                continue
+            if key == 'music' and not re.search(MUSIC, f"{t.get('name', '')} {c.get('media', '')}", re.I):
+                continue
             if key == 'alpha_out':
                 if t['kind'] == 'video' and c.get('opacity', 1) > 0:
                     clips.append(c)
@@ -76,7 +98,7 @@ def faded(doc, key, place, evidence=None):
         top = clips[-1]
         if (top.get('solid') == '#000000' and 0 < top.get('alpha_in', 0) <= top['duration']
                 and top.get('alpha_in_from', 0) == 0 and top.get('opacity', 1) == 1
-                and not any(top.get(k) for k in ('x', 'y', 'rotation', 'mask', 'alpha_out', 'keyframes'))
+                and not any(top.get(k) for k in ('x', 'y', 'rotation', 'mask', 'alpha_out', 'keys', 'keyframes'))
                 and top.get('scale', 1) >= 1 and (evidence is None or (top['id'], 'alpha_in', top['alpha_in']) in evidence)):
             return True
     field = 'fade_out' if key == 'music' else key
@@ -86,12 +108,23 @@ def faded(doc, key, place, evidence=None):
     return bool(clips) and (all if place == 'end' else any)(matches(c) for c in clips)
 
 
+def together(doc):
+    def end(key):
+        return max((c['start'] + c['duration'] for c in targets(doc, key, 'end')), default=None)
+    picture, music = end('alpha_out'), end('music')
+    return picture is not None and music is not None and abs(picture - music) <= 1 / (doc['canvas'].get('fps') or 30)
+
+
 def changes(old, doc):
     """Evidence includes clip identity and the resulting value, so undo and later edits invalidate it."""
     previous = index(old) if old else {}
     current = index(doc)
+    names = {t['id']: t.get('name') for t in old['tracks']} if old else {}
+    for t in doc['tracks']:
+        if t['id'] in names and names[t['id']] != t.get('name'):
+            yield t['id'], 'rename', (t['kind'], t.get('name'))
     for cid, (track, clip) in current.items():
-        if track.get('hidden') or track['kind'] == 'audio' and track.get('muted'):
+        if track.get('hidden') or clip.get('hidden') or track['kind'] == 'audio' and track.get('muted'):
             continue
         kind = track['kind']
         prior_track, prior = previous.get(cid, ({}, {}))
@@ -138,6 +171,20 @@ def allowed(kind, fields, words, clip, first, last):
             if re.search(REMOVE, s):
                 return True
             continue
+        scope = set()
+        for pattern, keys in (
+                ('音量|调低|调高|响度|小声|大声|静音', {'volume', 'keys.volume', 'visibility'}),
+                ('位置|移动|挪|平移|居中|对齐|往.{0,3}移|重排', {'start', 'track', 'x', 'y', 'keys.x', 'keys.y'}),
+                ('加速|减速|变速|速度', {'speed', 'duration', 'start'}),
+                ('缩短|延长|时长', {'duration', 'in'}),
+                ('放大|缩小', {'scale', 'keys.scale', 'size'}),
+                ('隐藏', {'visibility'})):
+            if re.search(pattern, s):
+                scope.update(keys)
+        if scope:
+            if fields <= scope:
+                return True
+            continue
         if kind == 'text' and re.search('字幕|文字|标题', s):
             if not re.search('挪|移动|重排|对齐|位置|平移|居中|往.{0,3}移|提前|推迟|延后|时间|时长|延长|缩短', s) and fields & {'start', 'duration', 'track', 'x', 'y'}:
                 continue
@@ -146,6 +193,31 @@ def allowed(kind, fields, words, clip, first, last):
         if re.search(r'修改|改成|改为|调整|重排|挪|往.{0,3}移|移动|换成|平移|缩短|延长|放大|缩小|居中|对齐|调色|裁剪|变速|加速|减速|调低|调高|静音|隐藏|修正|校对|纠正|翻译|改.{0,5}字幕|字幕.{0,5}改', s):
             return True
     return False
+
+
+def track_changes(original, prior, doc, words):
+    if not original or not prior or any(re.search('恢复.*(?:版本|存档|时间线)|撤销|重做整集', s) for s in words):
+        return ''
+    existing = {t['id'] for t in original['tracks']}
+    after = {t['id']: t for t in doc['tracks']}
+    for track in prior['tracks']:
+        tid = track['id']
+        if tid not in existing:
+            continue
+        name = track.get('name') or tid
+        now = after.get(tid)
+        if not now:
+            action = REMOVE
+        elif track.get('name') != now.get('name'):
+            action = '改名|改称|更名|重命名|命名|名字|叫做|改叫|改成'
+        else:
+            action = ''
+        allowed_words = [s for s in words if tid in s or name in s or '所有轨' in s or '全部轨' in s]
+        if action and not any(re.search(action, s) for s in allowed_words):
+            return f'请保留原轨道「{name}」及其名称。核对片段请用轨道编号 {tid}。'
+        if now and bool(track.get('locked')) != bool(now.get('locked')) and not any('锁' in s for s in allowed_words):
+            return f'用户没有要求改变轨道「{name}」的锁定状态。'
+    return ''
 
 
 def protect(old, doc, text, exporting=False):
@@ -175,6 +247,10 @@ def protect(old, doc, text, exporting=False):
         fields = None
         if item is not None:
             fields = {k for k in c.keys() | item.keys() if c.get(k) != item.get(k)}
+            if 'keys' in fields:
+                fields.remove('keys')
+                left, right = c.get('keys') or {}, item.get('keys') or {}
+                fields.update('keys.' + k for k in left.keys() | right.keys() if left.get(k) != right.get(k))
             if any(track.get(k) != now.get(k) for k in ('id', 'kind', 'main')):
                 fields.add('track')
             if any(track.get(k) != now.get(k) for k in ('hidden', 'muted')):
@@ -218,23 +294,39 @@ def read(path):
     doc = json.loads(path.read_bytes())
     if doc.get('format') != 'creator-timeline':
         raise ValueError
+    fill_ids(doc)
     index(doc)
     return doc
 
 
 class Edits:
     """Only load episodes a member uses. Saves run under the episode lock."""
-    def __init__(self, work, text):
+    def __init__(self, work, text, peers=None):
         self.folder = Path(work) / '时间线'
         self.text = text
         self.before = {}
         self.exports = {}
         self.saved = {}
+        self.expected = {}
+        self.peers = peers
         self.versions = set()
         if self.folder.is_symlink() or (hasattr(self.folder, 'is_junction') and self.folder.is_junction()):
             return
         for path in self.folder.glob('*.json'):
             self.versions.add(path)
+
+    def update(self, heard):
+        for words, _ in heard:
+            if words and words not in self.text:
+                self.text += '\n' + words
+
+    def committed(self, path, prior, doc, delta):
+        self.saved[path].update(delta)
+        self.expected[path] = doc
+        # A peer may accept a verified save, never an unexplained replacement on disk.
+        for peer in list((self.peers or {}).values()):
+            if peer and peer is not self and path in peer.expected and peer.expected[path] == prior:
+                peer.expected[path] = doc
 
     def preflight(self, command, env, kit):
         if command[0].lstrip('@') == 'cut' and command[1:2] == ['export']:
@@ -259,13 +351,15 @@ class Edits:
                     self.before[path] = None
             old = self.before[path]
             prior = read(path) if path.exists() else old
+            if self.expected.setdefault(path, prior) != prior:
+                return '时间线有未核对的改动，不能继续保存或导出。请先确认原片段。'
             receipts = self.saved.setdefault(path, set())
             # The member may freely adjust its own additions, but not clips added by another editor.
             if prior:
                 mine = {cid for cid, action, _ in receipts if action == 'add'}
                 old = dict(prior, tracks=[dict(t, clips=[c for c in t['clips'] if c['id'] not in mine])
                                           for t in prior['tracks']])
-            problem = protect(old, doc, self.text, export)
+            problem = track_changes(self.before[path], prior, doc, clauses(self.text)) or protect(old, doc, self.text, export)
             if problem:
                 return problem
             if export:
@@ -274,7 +368,7 @@ class Edits:
                 self.exports[path] = doc
             if on_saved is not None:
                 delta = set(changes(prior, doc))
-                on_saved.append(lambda: receipts.update(delta))
+                on_saved.append(lambda: self.committed(path, prior, doc, delta))
             return ''
         except INVALID:
             return '没能核对原片段，请先检查时间线的轨道、片段编号和起点。'
@@ -296,37 +390,57 @@ class Edits:
             pairs = {}
             for p in paths & self.before.keys():
                 doc = read(p)
+                if doc != self.expected.get(p):
+                    return '时间线有未核对的改动，请先确认原片段。'
                 pairs[p] = doc, self.saved[p].intersection(changes(self.before[p], doc))
-            for key, place in set(fades(reply)):
-                if place == 'any' and (key, 'end') in fades(self.text):
-                    place = 'end'
-                if not any(faded(doc, key, place, evidence) and
-                           (p not in self.exports or faded(self.exports[p], key, place, evidence))
-                           for p, (doc, evidence) in pairs.items()):
-                    what = {'alpha_out': '画面', 'music': '配乐', 'fade_out': '声音'}[key]
-                    return f'没有核到本轮{what}淡出的改动。请核对相应片段，改好后重新导出，或照实说明。'
-            changed = {(action, value[0] if isinstance(value, tuple) else value)
-                       for _, evidence in pairs.values() for _, action, value in evidence}
-            actions = {'add': '加了|加上了|添加了|新增了|插入了|放了|配上了|铺了|已加上|已添加|已新增',
-                       'remove': '删除了|删了|去掉了|移除了|已删除|已去掉', 'move': '移动了|挪动了|已移动|已挪到',
-                       'lower': '调低了|降低了|已调低', 'rewrite': '改写了|重写了|已改写|修改了|改了',
-                       'trim': '剪短了|缩短了|已剪短'}
-            for s in clauses(reply):
-                if re.search(r'(?:加了|加上了|已加|插入了|做了|新增了).{0,6}片头', s):
-                    if not any(action == 'add' and kind in ('video', 'text') and index(doc)[cid][1]['start'] == 0
-                               for doc, evidence in pairs.values() for cid, action, kind in evidence):
-                        return '时间线开头没有新增画面或文字。请核对片头再答复。'
-                for action, pattern in actions.items():
-                    if action == 'rewrite' and not re.search('字幕|文字|文案|标题', s):
-                        continue
-                    if action == 'lower' and not re.search(AUDIO, s):
-                        continue
-                    if re.search('口播', s) and any((action, k) in changed for k in ('audio', 'video')):
-                        continue
-                    for kind, names in KINDS.items():
-                        if (re.search(f'(?:{pattern}).{{0,5}}?(?:{names})|(?:{names})(?:已经|都)?(?:{pattern})', s)
-                                and (action, kind) not in changed):
-                            return '回话提到的改动和时间线对不上，请按实际改动说明。'
+            for sentence in re.split(r'[。！!；;\n]', reply):
+                named = {p for p in self.versions | paths if p.stem in sentence}
+                groups = [{p: pairs[p]} if p in pairs else {} for p in named] if named else [pairs]
+                for group in groups:
+                    if problem := self.claims(sentence, group):
+                        return problem
         except INVALID:
             return '时间线读取失败，没能核实本轮剪辑改动。'
+        return ''
+
+    def claims(self, reply, pairs):
+        if any(re.search(r'(?:轨道|主轨|音轨|字幕轨).{0,8}(?:改名|重命名|更名)|(?:改名|重命名|更名).{0,6}轨道', s) for s in clauses(reply)):
+            if not any(action == 'rename' for _, evidence in pairs.values() for _, action, _ in evidence):
+                return '没有核到原轨道名称的变化，请照实说明。'
+        sentence = reply.lower()
+        if (re.search(MUSIC, sentence) and re.search(r'(?:同时|一起|同步)(?:收住|结束|收尾)|(?:配乐|音乐|bgm)[^，,]{0,12}(?:一起|同时)淡出', sentence)
+                and not re.search(NEGATIVE + '|没有|并非|不是|未能|没和|没跟|没在|没有和|不同步', sentence)):
+            if not any(together(doc) and (p not in self.exports or together(self.exports[p]))
+                       for p, (doc, _) in pairs.items()):
+                return '配乐与画面的结束时间不一致，请按时间线说明。'
+        for key, place in set(fades(reply)):
+            if place == 'any' and (key, 'end') in fades(self.text):
+                place = 'end'
+            if not any(faded(doc, key, place, evidence) and
+                       (p not in self.exports or faded(self.exports[p], key, place, evidence))
+                       for p, (doc, evidence) in pairs.items()):
+                what = {'alpha_out': '画面', 'music': '配乐', 'fade_out': '声音'}[key]
+                return f'没有核到本轮{what}淡出的改动。请核对相应片段，改好后重新导出，或照实说明。'
+        changed = {(action, value[0] if isinstance(value, tuple) else value)
+                   for _, evidence in pairs.values() for _, action, value in evidence}
+        actions = {'add': '加了|加上了|添加了|新增了|插入了|放了|配上了|铺了|已加上|已添加|已新增',
+                   'remove': '删除了|删了|去掉了|移除了|已删除|已去掉', 'move': '移动了|挪动了|已移动|已挪到',
+                   'lower': '调低了|降低了|已调低', 'rewrite': '改写了|重写了|已改写|修改了|改了',
+                   'trim': '剪短了|缩短了|已剪短'}
+        for s in clauses(reply):
+            if re.search(r'(?:加了|加上了|已加|插入了|做了|新增了).{0,6}片头', s):
+                if not any(action == 'add' and kind in ('video', 'text') and index(doc)[cid][1]['start'] == 0
+                           for doc, evidence in pairs.values() for cid, action, kind in evidence):
+                    return '时间线开头没有新增画面或文字。请核对片头再答复。'
+            for action, pattern in actions.items():
+                if action == 'rewrite' and not re.search('字幕|文字|文案|标题', s):
+                    continue
+                if action == 'lower' and not re.search(AUDIO, s):
+                    continue
+                if re.search('口播', s) and any((action, k) in changed for k in ('audio', 'video')):
+                    continue
+                for kind, names in KINDS.items():
+                    if (re.search(f'(?:{pattern}).{{0,5}}?(?:{names})|(?:{names})(?:已经|都)?(?:{pattern})', s)
+                            and (action, kind) not in changed):
+                        return '回话提到的改动和时间线对不上，请按实际改动说明。'
         return ''

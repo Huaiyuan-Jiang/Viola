@@ -6,9 +6,7 @@ from . import factcard, ledger, loops, memory, rules
 from ..bases.base import HIDE, SAY, Stop, user_file
 from ..for_model import kit as model_kit
 from ..gate import check, facts
-
 PLUGINS = Path(__file__).resolve().parents[2] / 'plugins'
-
 SCRATCH = '.creator/scratch'   # where the AI's own in-between files go (frames, measurements, trial encodes): never the top of the user's folder
 PUSHBACK = '这是交活检查发回来的，不是新任务。'
 # 一轮里成员用 AI 程序自带的放后台办法起了命令，然后提前结束了这一轮。这一轮一结束，软件就把这一轮起的程序都停掉，
@@ -532,7 +530,8 @@ def run(desk, seat, number, msgs, first, max_pushbacks=2):
             pass
         raise
     finally:
-        desk.timeline_edits.pop(seat, None)
+        if 'open_card' not in desk.seats.get(seat, {}):
+            desk.timeline_edits.pop(seat, None)
         if held[0]:
             desk.lock.release()
 
@@ -553,10 +552,11 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     stored = info.pop('open_card', None)
     card = dict(next((m['card'] for m in msgs if m.get('card')), None) or stored or {})
     earlier, _ = (stored or {}).get('carried') and (desk.home / 'jobs' / Path(stored['carried']).name).as_posix(), card.pop('carried', None)   # the record of the job this one carries on, if it waited for an answer: by its number, the folder may have moved
-    if stored:
-        desk.remember()
+    if stored: desk.remember()
     guard = next(PLUGINS.glob('*/edit_guard.py'), None) if not read_only else None
-    edits = desk.timeline_edits[seat] = runpy.run_path(str(guard))['Edits'](desk.work, '\n'.join(s for s, _ in desk.heard(edits=True))) if guard else None
+    edits = desk.timeline_edits.get(seat) if stored else None
+    if guard and not edits:
+        edits = desk.timeline_edits[seat] = runpy.run_path(str(guard))['Edits'](desk.work, '\n'.join(s for s, _ in desk.heard(edits=info.get('parent') or seat)), desk.timeline_edits)
     previous_task = card.get('task', '')
     card['task'] = '\n\n'.join(p for p in (previous_task, desk.render(msgs, False)) if p)
     record.mkdir(parents=True)

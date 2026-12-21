@@ -926,16 +926,8 @@ def load_doc(path, rel, *, raw=None):
     if wrong:
         raise Bad(f'{rel} 里有地方不是时间线的写法，没有改：' + '；'.join(wrong[:6]) + '。'
                   '照 cut format 的格式把这几处改对；改不了就告诉用户，等没人在剪时请用户在「剪辑」里打开这一集，软件会整理好。')
-    used = {c.get('id') for t in doc['tracks'] for c in t['clips']} | {t.get('id') for t in doc['tracks']}
-    for t in doc['tracks']:
-        for m, c in enumerate(t['clips'], 1):
-            if not isinstance(c.get('id'), str) or not c['id']:
-                seed = hashlib.sha1(f'{t["id"]}|{m}|{c["start"]}|{c["duration"]}'.encode('utf-8')).hexdigest()
-                n = 4
-                while f'c_{seed[:n]}' in used:
-                    n += 1
-                c['id'] = f'c_{seed[:n]}'
-                used.add(c['id'])
+    from .edit_guard import fill_ids
+    fill_ids(doc)
     return doc
 
 
