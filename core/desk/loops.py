@@ -26,15 +26,12 @@ EXIT_ONLY = re.compile(r'^\W*(?:exit(?:ed with)? code|exit status|退出码)[:=\
 def tries_of(tool):
     """[(name, file)] for each command a shell call runs, in order: its script (numbers taken out of the name) or kit command or first words;
     file is the script's own name, to know it in an error. [] when it is none this counts."""
-    command = (tool.get('args') or {}).get('command') if tool.get('canon') == 'shell' else None
-    command = events.command_text(command)
     out = []
-    for part in filter(str.strip, PARTS.split(command)):
+    for part in filter(str.strip, PARTS.split(events.shell_command(tool))):
         # A commit message can name a script without running it.
         if re.match(r'^git\s+commit\b', part.strip()):
             out.append(('git commit', ''))
-            continue
-        if kit := KIT.search(part):
+        elif kit := KIT.search(part):
             out.append((' '.join(filter(None, ('tool.py', kit.group(1), kit.group(2)))), ''))
         elif script := SCRIPT.search(part):
             name = re.split(r'[\\/]', script.group(2) or script.group(3))[-1]

@@ -371,41 +371,30 @@ def unwatch(*records, work=None):
         WATCHES.pop(key).stop()
 
 
-def _argument(value):
-    """Quote a path that is already one argument, never a raw shell command or script."""
-    word = VARS.sub(_var, str(value))
-    option = re.match(r'--?[\w-]+=', word)
-    prefix = option.group() if option else ''
-    path = word[len(prefix):]
-    if ('"' not in path and '\n' not in path and
-            (os.path.isabs(path) or re.match(START, path) or re.search(UP, path))):
-        if os.name == 'nt':
-            path = path.replace('\\', '/')
-        return f'{prefix}"{path}"'
-    return word
-
-
 def _arguments(values):
-    # The argument after a shell's command switch is source text and may name several paths.
+    """Quote each path for the file report. A shell switch can introduce a script with several paths."""
+    words = []
     script = False
-    for value in values:
-        yield VARS.sub(_var, str(value)) if script else _argument(value)
-        script = str(value).lower() in ('-c', '-lc', '-ic', '-command', '/c', '/k')
+    for value in map(str, values):
+        word = VARS.sub(_var, value)
+        if not script and (match := re.fullmatch(r'(--?[\w-]+=)?([^"\n]+)', word)):
+            option, path = match.groups('')
+            if os.path.isabs(path) or re.match(START, path) or re.search(UP, path):
+                word = f'{option}"{path.replace(os.sep, "/")}"'
+        words.append(word)
+        script = value.lower() in ('-c', '-lc', '-ic', '-command', '/c', '/k')
+    return ' '.join(words)
 
 
 def _mentioned(args, shell):
     command = args.get('command')
     for key, value in args.items():
-        if isinstance(value, list):
-            yield ' '.join(_arguments(value))
-        elif shell and key in ('cwd', 'workdir', 'path', 'file_path') and isinstance(value, str):
-            yield _argument(value)
+        if shell and key in ('cwd', 'workdir', 'path', 'file_path') and isinstance(value, str):
+            value = [value]
         elif key == 'title' and isinstance(command, list) and isinstance(value, str):
-            # The display title may repeat the raw arguments after a label.
-            flat = ' '.join(map(str, command))
-            yield VARS.sub(_var, value.removesuffix(flat) if flat else value)
-        else:
-            yield VARS.sub(_var, str(value))
+            # The display title can repeat the command without its argument boundaries.
+            value = value.removesuffix(' '.join(map(str, command)))
+        yield _arguments(value) if isinstance(value, list) else VARS.sub(_var, str(value))
 
 
 def elsewhere(work, record, own=(), keeps=False):
@@ -1057,7 +1046,7 @@ def guarded(args, spared=None):
     if hit := _wild(said):
         return hit
     for value in args.values():
-        if isinstance(value, list) and (hit := _wild(_plain(' '.join(_arguments(value))))):
+        if isinstance(value, list) and (hit := _wild(_plain(_arguments(value)))):
             return hit
     for place in guarded_places():
         for spelling in {str(place), _short(place)} - {''}:

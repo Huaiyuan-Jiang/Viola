@@ -287,12 +287,16 @@ def command_text(command):
     return subprocess.list2cmdline(list(map(str, command))) if isinstance(command, list) else str(command or '')
 
 
+def shell_command(e):
+    args = e.get('args')
+    return command_text(args.get('command')) if e.get('canon') == 'shell' and isinstance(args, dict) else ''
+
+
 def told_owner(e):
     """What a member's kit call `tell owner "…"` told the user, its first sentence: the progress it reports between steps
     (a long round with one say at its start, its steps told with tell owner, and the line under the dots
     went back to that first say each time a tool ended)."""
-    said = e['args'].get('command') if e.get('canon') == 'shell' and isinstance(e.get('args'), dict) else None
-    said = command_text(said)
+    said = shell_command(e)
     m = TOLD.search(said) if 'tell' in said else None
     text = ' '.join(m.group(2).replace('\\"', '"').split()) if m else ''
     return (re.match(r'.+?[。！？!?](?=\s|$|\S)', text) or re.match(r'.*', text)).group(0)[:80] if text else ''
@@ -300,8 +304,7 @@ def told_owner(e):
 
 def doing(e):
     """What one tool call is doing, in plain words, and where."""
-    said = e['args'].get('command') if e.get('canon') == 'shell' and isinstance(e.get('args'), dict) else None
-    said = command_text(said)
+    said = shell_command(e)
     plain = next((text for sign, text in RUNS if re.search(sign, said, re.I | re.S)), None) if said else None
     return plain or f'{DOING.get(e.get("canon")) or "在处理素材"} {e.get("path") or ""}'.strip()
 ACT = dict(read_image='look', write='write', read='read', shell='run')   # what the agent did last, as a code: these, 'tool', 'say', or ''
