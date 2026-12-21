@@ -142,6 +142,63 @@ def route(routes, preset, program, model, key):
     return routes.save(data, key=key, approve_metered=routes.presets[preset]['billing'] == 'metered')['selector']
 
 
+def home_key(key):
+    """A separate subscription. Never rebind an old project's account or revive a disabled route."""
+    from tools.key_helper import Vault
+    from core.desk import project
+    from core.gate import facts
+    import os
+
+    item, way = entry('deepseek', 'metered')
+    try:
+        key = Vault.clean(key)
+    except ValueError:
+        return dict(ok=False, code='bad-key')
+    checked = key_check.check(way['preset'], key)
+    if checked.get('code') == 'no-balance':
+        checked = kept_no_balance(item, way)
+    elif not checked['ok']:
+        return checked
+
+    routes = store()
+    preset = routes.presets[way['preset']]
+    data = dict(preset_id=way['preset'], harness='dsh', model=preset['models'][0]['id'],
+                name=preset['title'], enabled=True)
+    row = routes.save(data, key=key, approve_metered=True)
+    try:
+        selector = row['selector']
+        routes.resolve('dsh', selector)
+        if not row['program_ready']:
+            raise ValueError(SAY['no-program'].format(title='DeepSeek Harness'))
+        # A configured team belongs to the user. Only the next new project's Viola gets this selector.
+        target = routes.folder / '默认项目.json'
+        if target.exists():
+            return dict(checked, next=selector)
+        team = read(project.TEAM)
+        for seat in [team['viola'], *team['team'].values()]:
+            seat.update(base=KEYED['dsh'], model=selector)
+        raw = (json.dumps(team, ensure_ascii=False, indent=1) + '\n').encode('utf-8')
+        # Publish a complete file only if no other window set up a team in the meantime.
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            spare = Path(tmp.name)
+        try:
+            spare.write_bytes(raw)
+            facts.wrote(target, raw)
+            try:
+                os.link(spare, target)
+            except FileExistsError:
+                return dict(checked, next=selector)
+        finally:
+            try:
+                spare.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return checked
+    except Exception:
+        routes.remove(row['id'])
+        raise
+
+
 def save_key(provider, billing, key, unverified=False, program=None):
     """Test the key with the vendor and keep it when it works (or, when nothing could be asked and unverified is set, keep it to be
     tested later). {ok: True[, unverified: True]} or {ok: False, code, why}."""

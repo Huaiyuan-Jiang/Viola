@@ -11,9 +11,9 @@ const path = require('node:path');
 const {withKey} = require('./user_wrote.cjs');
 const https = require('node:https');
 
-const OPS = ['status', 'mark', 'scan', 'install', 'cancel-install', 'key', 'login', 'open', 'check', 'apply', 'own-key', 'pick', 'where', 'probe', 'try-free', 'custom'];
+const OPS = ['status', 'mark', 'scan', 'install', 'cancel-install', 'key', 'home-key', 'login', 'open', 'check', 'apply', 'own-key', 'pick', 'where', 'probe', 'try-free', 'custom'];
 const FIELDS = {
-  status: [], mark: ['state'], scan: ['look', 'also', 'all'], install: ['program'], 'cancel-install': ['program'],
+  'home-key': ['key'], status: [], mark: ['state'], scan: ['look', 'also', 'all'], install: ['program'], 'cancel-install': ['program'],
   key: ['provider', 'billing', 'key', 'unverified'], login: ['program'], open: ['provider', 'billing', 'program'],
   check: ['provider'], apply: ['providers', 'billings', 'route'], 'own-key': ['program', 'model'], pick: ['program'], where: [], probe: ['program'], 'try-free': ['model'],
   custom: ['base_url', 'key', 'model'],   // 新界面「其他」：自己填的接口地址、API Key、模型名，交 Python 试通了才存（Key 只经标准输入）
@@ -123,7 +123,7 @@ function writeState(userData, state) {
 }
 
 // 会写核心用户目录里只有用户能改的文件的请求（默认一组、程序位置、找程序记录、允许的线路）：带窗口回执的钥匙，和 onboard_host.py 的 WRITES 一致
-const KEYED_OPS = ['apply', 'remember', 'own-key', 'scan', 'find', 'probe'];
+const KEYED_OPS = ['home-key', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe'];
 // 起一次 shell/onboard_host.py：请求从标准输入进（Key 在里面，不上命令行），回一行 JSON
 function pythonRequest(root, python, op, payload, wait) {
   return new Promise((resolve, reject) => {
@@ -388,6 +388,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     return { ok: true };
   }
 
+  let nextHomeModel = null;
   function valid(op, p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
     if (Object.keys(p).some(k => !FIELDS[op].includes(k))) return false;
@@ -398,6 +399,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (op === 'scan' && 'look' in p && p.look !== false) return false;
     if (op === 'scan' && 'all' in p && p.all !== true) return false;
     if (op === 'scan' && 'also' in p && !(Array.isArray(p.also) && p.also.length <= 4 && p.also.every(x => ['claude', 'codex', 'agy', 'gemini'].includes(x)))) return false;
+    if (op === 'home-key' && !(typeof p.key === 'string' && p.key.length > 0 && p.key.length <= 4096)) return false;
     if (op === 'key' && (typeof p.key !== 'string' || p.key.length > 4096 || typeof p.provider !== 'string' || typeof p.billing !== 'string' || ('unverified' in p && typeof p.unverified !== 'boolean'))) return false;
     if (op === 'apply' && !(Array.isArray(p.providers) && p.providers.length && p.providers.length <= 16 && p.providers.every(x => typeof x === 'string' && ID.test(x)))) return false;
     if (op === 'apply' && 'billings' in p && !(p.billings && typeof p.billings === 'object' && !Array.isArray(p.billings) && Object.entries(p.billings).every(([k, v]) => ID.test(k) && ['plan', 'metered'].includes(v)))) return false;
@@ -416,6 +418,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (!isTrusted(event)) throw Error('请在软件的主窗口里接入 AI。');
     const p = payload === undefined || payload === null ? {} : payload;
     if (!OPS.includes(op) || !valid(op, p)) throw Error('引导操作有误。');
+    if (op === 'apply') nextHomeModel = null;  // An explicit choice supersedes a pending one.
     switch (op) {
       case 'status': return { state: readState(userData), checking: !!checking };
       case 'mark': try { writeState(userData, p.state); return { ok: true }; } catch { throw Error('没记下来，再试一次。'); }
@@ -428,6 +431,11 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
       }
       case 'install': return install(event.sender, p.program);
       case 'cancel-install': return cancel(p.program);
+      case 'home-key': {
+        const saved = await request(root, python, op, p, WAITS.key);
+        if (saved.ok) nextHomeModel = saved.next || null;
+        return {ok: !!saved.ok, code: saved.code, next: !!saved.next};
+      }
       case 'key': return request(root, python, 'key', p, WAITS.key);
       case 'login': return login(event.sender, p.program);
       case 'open': return open(p);
@@ -463,7 +471,12 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     return Promise.all(waiting);
   }
 
-  return { shutdown, ensureTools, installOwnFfmpeg, jobs, queue, failed };
+  function takeHomeModel() {
+    const model = nextHomeModel;
+    nextHomeModel = null;
+    return model;
+  }
+  return { takeHomeModel, shutdown, ensureTools, installOwnFfmpeg, jobs, queue, failed };
 }
 
 module.exports = { OPS, FIELDS, INSTALLABLE, KEYED_OPS, register, pythonRequest, programsDir, coreUserDir, extendPath, foundDirs, inProject, windowed, AI_NAMES, ffmpegCopies, RECORD, hostAllowed, onPath, readState, writeState, STATE_FILE };

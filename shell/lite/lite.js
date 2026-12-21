@@ -816,6 +816,7 @@
     if (e.type === 'install' && e.stage === 'failed' && e.code === 'cancelled') return paint();   // 用户自己叫停的：页面叫停时已经收起了，不是出错、不画红字；也不动 job（叫停以后又点了同一家，那是新的一次）
     var job = ai.job, mine = !!(job && e.program === job.program);
     // 这一页没在等的程序（第一次打开时后台装的 ffmpeg、叫停以后才装完的那一家）：不动这一页的转圈和提示，装好了只静静地再看一眼清单
+    if (e.type === 'install' && !mine && e.program === 'dsh' && document.querySelector('dialog.home-key[open]')) return;
     if (e.type === 'install' && !mine) { if (e.stage === 'done' && !ai.scans) aiScan(null, null, true); return; }   // 用户点的那次还在读：不另读，免得把它找到的盖掉
     if (e.type === 'install' && e.stage === 'done') {
       ai.job = null;
@@ -1070,17 +1071,16 @@
     homekey: function () {
       if (ai.applying || ai.wait['deepseek:metered']) return;
       window.openHomeKey({C: C, t: t, esc: esc, lock: I.lock,
-        useProject: function () { return folder ? L.aiUse(folder) : null; },
         cancelShared: function () { if (ai.job && ai.job.program === 'dsh') { ai.job = null; paint(); } },
-        connected: function (warning) {
+        connected: function (note, warning) {
           onboardState = 'done';
           ai.pick = 'deepseek:metered';
           ai.warn[ai.pick] = warning;
           delete ai.said[ai.pick];
-          ai.note = warning || t('ai.done', {name: 'DeepSeek'});
+          ai.note = warning || note;
           ai.noteBad = false;
           paint();
-          aiScan(null, null, true);
+          ai.data = null;
         }
       });
     },

@@ -255,6 +255,10 @@ function install(deps) {
     const name = names.nameFor({text, paths, root, exists: n => fsx.existsSync(path.join(root, n))});
     const r = await createProject({name, root, made: madeFolders, ...projectSteps});
     if (!r.value) throw Error(r.failed || '项目没建成。');
+    // The home-page subscription is for one newly created project, never a reopened project.
+    const model = deps.takeHomeModel && deps.takeHomeModel();
+    if (model) await bridge.call('seat', {op: 'set', seat: 'viola', base: 'dsh_key', model, folder: r.value.folder,
+      title: null, trade: null, about: null, read_only: null, stop: false});
     return r.value.folder;
   }
   async function doSay(o) {

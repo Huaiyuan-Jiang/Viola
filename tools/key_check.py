@@ -187,7 +187,9 @@ def kimi(key, plan):
 
 def deepseek(key, plan):
     status, body = judged(*request('GET', 'https://api.deepseek.com/user/balance', key))
-    if status == 200 and body.get('is_available') is False:
+    if status != 200 or not isinstance(body, dict) or type(body.get('is_available')) is not bool:
+        raise Answer('unreachable')
+    if not body['is_available']:
         raise Answer('no-balance')
 
 

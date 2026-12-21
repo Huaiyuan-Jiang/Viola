@@ -398,6 +398,7 @@ class Job:
 
     def place(self, built, name):
         """把核对、试跑过的 built 换名成正式的 programs/<name>。原来有一份（重装）先挪开，换好再删。"""
+        self.check_stop()  # 最后一次检查。开始换目录后必须换完或恢复旧目录。
         final = self.root / name
         old = None
         if final.exists():

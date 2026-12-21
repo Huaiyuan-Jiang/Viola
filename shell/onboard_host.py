@@ -41,7 +41,7 @@ PAGES = {'kimi': 'https://www.kimi.com/code', 'mcode': 'https://platform.minimax
 LOGIN = {'kimi': (['login', '--region', 'mainland-cn'], ('kimi.com', 'moonshot.cn'), True),
          'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
 LOGIN_WAIT = 15 * 60
-OPS = ('scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
+OPS = ('home-key', 'scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
 OWN_PREFIX, CUSTOM_ID = 'own-', 'custom'   # 新界面：own-<程序> 装好、自己配好了的程序（排最前）；custom「其他」，自己填接口地址和 Key（和 tools/onboard.py 同名）
 HARNESS_PROGRAMS = ('opencode', 'dsh')   # tools/onboard.py 的 HARNESSES：认得出它自己配好了什么的程序
 FAIL = '这一步没做成，再试一次。'
@@ -282,11 +282,17 @@ def scan(payload):
     box = []
     with_net.start()
     # look=False：用户选了「不用看」。只认软件自己代装在 programs 下面的，不找、不起用户电脑上的任何程序
-    look = payload.get('look') is not False
+    inherit = payload.get('all') is True and 'look' not in payload
+    if inherit:
+        from core.bases.base import user_file
+        look = (user_file(programs.LOOKED, {}) or {}).get('look') is not False
+    else:
+        look = payload.get('look') is not False
     found = programs.scan() if look else programs.own_only()
     if look:
         programs.on_path()   # 刚找到的 ACP 程序（PATH 以外的），下面列接入单（acp_offers）时就找得到
-    programs.remember_look(look)   # 首页成员清单也照这个答案：不看就只查软件自己装的程序（core/bases/__init__.py 的 catalog）
+    if not inherit:
+        programs.remember_look(look)   # 首页成员清单也照这个答案：不看就只查软件自己装的程序（core/bases/__init__.py 的 catalog）
     # also：用户在选家那一屏点了 Claude、ChatGPT、Gemini 的卡，同意只看这一个程序（不让看全部时也算数）
     also = [p for p in (payload.get('also') or []) if p in SIGNED]
     for pid in also:
@@ -485,7 +491,7 @@ def try_free(payload):
     return core.try_free(model)
 
 
-WRITES = ('apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
+WRITES = ('home-key', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
 
 
 def handle(request):
@@ -494,6 +500,8 @@ def handle(request):
         raise TypeError
     if op in WRITES:   # 程序位置.json、找程序记录.json、允许的线路.json、默认项目.json：写之前留窗口的回执，成员干活时一轮结束也不被改回
         hand_key()
+    if op == 'home-key':
+        return engine().home_key(payload.get('key'))
     return dict(scan=scan, find=find, key=key, check=check, apply=apply, url=url, remember=remember, where=where, probe=probe, custom=custom,
                 **{'own-key': own_key, 'try-free': try_free})[op](payload)
 
