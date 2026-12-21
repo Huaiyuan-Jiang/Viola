@@ -112,8 +112,8 @@ class Claude(Base):
             # Console profile are oauth_token in the JSON as well: only the text names which one is at work, and anything else stays out.
             said = subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status', '--text'], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                                   creationflags=HIDE).stdout if method == 'oauth_token' else b''
-            if method == 'oauth_token' and not said.strip():
-                raise ValueError
+            # Keep the existing refusal for an unverified token, but do not infer a signed-out account.
+            self.login_unknown = method == 'oauth_token' and not said.strip()
             said = [line.strip() for line in said.decode('utf-8', 'replace').splitlines()]
             token = LONG in said and not info.get('apiKeySource') and not any(line.startswith(ELSEWHERE) for line in said)
         except (OSError, ValueError, AttributeError, subprocess.SubprocessError, Stop) as error:
