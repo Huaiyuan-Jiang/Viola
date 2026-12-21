@@ -542,6 +542,7 @@ def run(desk, seat, number, msgs, first, max_pushbacks=2):
             pass
         raise
     finally:
+        desk.timeline_edits.pop(seat, None)
         if held[0]:
             desk.lock.release()
 
@@ -564,6 +565,9 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     earlier, _ = (stored or {}).get('carried') and (desk.home / 'jobs' / Path(stored['carried']).name).as_posix(), card.pop('carried', None)   # the record of the job this one carries on, if it waited for an answer: by its number, the folder may have moved
     if stored:
         desk.remember()
+    from .timeline_edits import Edits
+    if not read_only:
+        edits = desk.timeline_edits[seat] = Edits(desk.work, '\n'.join(s for s, _ in desk.heard()))
     previous_task = card.get('task', '')
     card['task'] = '\n\n'.join(p for p in (previous_task, desk.render(msgs, False)) if p)
     record.mkdir(parents=True)
@@ -844,12 +848,18 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message = (facts.VOICE_BACK if fence[0] == facts.VOICE_WHY else FENCE_BACK.format(why=fence[0])) + ('' if info.get('session') else '\n\n' + message)
             emit('fence.back', n=fence[1], sent=message[:300])
             continue
+        mismatch = unlocked(lambda: edits.audit(turn['reply'])) if turn['verdict'] == 'ok' and not read_only else ''
+        if mismatch:
+            turn['reply'] = '这次剪辑还没核对好。' + mismatch.split('。')[0] + '。'
         for m in plain:
             if m not in msgs and m['sender'] != 'owner' and turn['verdict'] == 'ok' and not flagged:
                 desk.reply(m, seat, turn['reply'] or SAY['ok'], record)
         result = dict(passed=True, fault=None, issues=[], fixed=[], feedback='', checks=[], broken=[], unconfirmed=[])
         if card.get('deliver') or ruled or not read_only:   # the user's checks hold for every job that changed their files, asked with a card or not; what phones cannot play for every job (rules.unplayable)
             result = unlocked(lambda: rules.judged(desk.work, record, stopping, said=turn['reply']))
+        if mismatch:
+            issue = dict(code='timeline', where='时间线', problem=mismatch, sign=mismatch)
+            result = dict(result, passed=False, feedback=result['feedback'] + '\n' + mismatch, issues=[*result['issues'], issue])
         if flagged:   # whatever the tools were, the files say it
             result = dict(result, passed=False, feedback=f'{result["feedback"]} {flagged["problem"]}改动的是：{flagged["where"]}。'.strip(), issues=[*result['issues'], flagged])
         emit('gate', passed=result['passed'], issues=result['issues'], fixed=result['fixed'], fault=result['fault'],

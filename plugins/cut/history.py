@@ -130,7 +130,7 @@ def _create(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def save(path, data, *, expected=None, creating=False):
+def save(path, data, *, expected=None, creating=False, fork=None):
     """和 ops.write 共用 live.save 的原子替换。存不下来时撤销新建的存档，原版仍保留。"""
     path = Path(path)
     seen = ops.mark(path)
@@ -138,6 +138,9 @@ def save(path, data, *, expected=None, creating=False):
         raise Bad('这版已经有人存了。请换个新集名。')
     if expected is not None and _id(_raw(path)) != expected:
         raise Bad('当前版本已经变了。重新用 cut history list 查看，再决定是否恢复。')
+    check = live.CHECK_TIMELINE.get()
+    if check and (problem := check(path, json.loads(data), fork=fork)):
+        raise Bad(problem)
     created = checkpoint(path, data)
     try:
         if ops.mark(path) != seen:
@@ -219,7 +222,7 @@ def _compare(work, left, right):
                 changed=sum(old[k] != new[k] for k in old.keys() & new.keys()))
 
 
-def _write(work, name, doc, me, expected=None):
+def _write(work, name, doc, me, expected=None, fork=None):
     with _lock(work, name):
         _, _, path = _episode(work, name, must=False)
         old = None
@@ -248,7 +251,7 @@ def _write(work, name, doc, me, expected=None):
         live.register(work, name, me, sorted(tracks))
         before = live.snapshot(old, me)
         changes = live.clip_changes(before, doc)
-        save(path, data, expected=expected, creating=expected is None)
+        save(path, data, expected=expected, creating=expected is None, fork=fork)
         if before is not None:
             # 整集恢复和分集没有单一落点。仍持有集锁，只记录这次确实写入的差异。
             op, what = ('fork', '另建时间线') if expected is None else ('restore', '恢复旧版本')
@@ -281,7 +284,7 @@ def _action(work, args, ctx):
     if len(args) in (3, 4) and args[0] == 'fork':
         source, dest = _episode(work, args[1])[0], _episode(work, args[2], False)[0]
         doc = _version(work, source, args[3]) if len(args) == 4 else _open(work, source)[1]
-        return _write(work, dest, doc, _who(work, ctx))
+        return _write(work, dest, doc, _who(work, ctx), fork=source)
     if len(args) == 4 and args[0] == 'restore':
         name = _episode(work, args[1])[0]
         return _write(work, name, _version(work, name, args[2]), _who(work, ctx), args[3])

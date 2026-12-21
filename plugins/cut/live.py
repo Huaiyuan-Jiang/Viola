@@ -10,6 +10,7 @@ import json
 import os
 import time
 import uuid
+from contextvars import ContextVar
 from copy import deepcopy
 from itertools import chain
 from pathlib import Path
@@ -26,6 +27,7 @@ HOME = '.creator'
 ROTATE = 2000     # 现场记录多过这么多行，前面的挪进 <集名>.live.1.jsonl
 BEAT_S = 30       # 活的心跳文件多少秒没改过就算那件活不在了（和核心 events.alive 一样）
 TITLES = {'viola': 'Viola'}
+CHECK_TIMELINE = ContextVar('check_timeline', default=None)
 
 
 def folder(work):

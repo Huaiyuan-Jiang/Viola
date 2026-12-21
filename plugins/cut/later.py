@@ -24,6 +24,9 @@ def main(argv):
         return 1
     cut.WAIT = 6 * 3600   # 在后台：等到出完为止（最长 6 小时）
     seat, job = os.environ.get('CREATOR_SEAT') or None, os.environ.get('CREATOR_JOB') or ''   # 软件起它时带上的：谁发的、哪一轮活
+    if seat and seat != 'owner' and argv[1] not in ('wait', 'export'):
+        print('后台只接导出和等待。请直接运行 cut 命令改时间线。')
+        return 1
     text, code = cut.run(argv[1:], dict(work=argv[0], scratch='.creator/scratch', cut_later=True, seat=seat, job=int(job) if job.isdigit() and int(job) else None,
                                         title=os.environ.get('CREATOR_SEAT_TITLE') or None))
     print(text)
