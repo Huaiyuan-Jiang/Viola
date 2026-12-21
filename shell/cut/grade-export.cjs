@@ -32,8 +32,10 @@ function chain(c,o){const {w,h,a,b,F0,fr,tag,files,luts}=o;const D=fr.den/fr.num
   if(c.vignette){const v=c.vignette,t=`vg${tag}_`;
     const r=`min(1,hypot((X+0.5)/${w}*2-1,(Y+0.5)/${h}*2-1)/sqrt(2))`,s=`(${r})*(${r})`,W=`(${s})*(${s})*(3-2*(${s}))`;
     const lum=v>0?`255*(1-${fx(v,6)}*${W})`:`255*(${fx(-v,6)}*${W})`;
-    parts.push(`null[${t}a];color=c=black:s=${w}x${h},trim=end_frame=1,format=gray,geq=lum='${lum}',format=gbrap[${t}m];[${t}a][${t}m]`+
-      (v>0?'blend=all_mode=multiply':'blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c3_mode=multiply'));}
+    // 系数图按这一段的帧率出、合完再标回这一段的时间单位：不然 blend 的输出换成两边的公倍数（1/150），图片加了推拉以后 loop、setpts=N 算出的时刻全错，
+    // 第二帧起整段是黑的（「悬疑」「复古录像」两套特效模板导出整段黑）
+    parts.push(`null[${t}a];color=c=black:s=${w}x${h}:r=${fr.num}/${fr.den},trim=end_frame=1,format=gray,geq=lum='${lum}',format=gbrap[${t}m];[${t}a][${t}m]`+
+      (v>0?'blend=all_mode=multiply':'blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c3_mode=multiply')+`,settb=${fr.den}/${fr.num}`);}
   if(c.grain>0){const S=Math.max(1,Math.round(G.grainAmp(c.grain)*255));parts.push(`noise=c0s=${S}:c1s=${S}:c2s=${S}:allf=t+u`);}
   return parts;}
 // 调节片段：把它下面已经合好的画面（cur）分一份出来调色，在它那几格上盖回去

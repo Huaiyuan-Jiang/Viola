@@ -51,6 +51,13 @@ contextBridge.exposeInMainWorld('creator',{
     return inv('creator:onboard',op,payload);
   },
   onOnboard:listener=>{const handler=(_,e)=>listener(e);ipcRenderer.on('creator:onboard-event',handler);return()=>ipcRenderer.removeListener('creator:onboard-event',handler);},
+  // 内置动画（anim-ipc.cjs）：anim('status') 能不能做动画、缺什么要下多大；anim('prepare',{only}) 下载并核对动画工具；anim('cancel-prepare') 停下。
+  // onAnim 收下载进度和结果，返回的函数调一下就不再收
+  anim:(op,payload)=>{
+    if(!['status','prepare','cancel-prepare'].includes(op))return Promise.reject(Error('内置动画操作有误。'));
+    return inv('creator:anim',op,payload);
+  },
+  onAnim:listener=>{const handler=(_,e)=>listener(e);ipcRenderer.on('creator:anim-event',handler);return()=>ipcRenderer.removeListener('creator:anim-event',handler);},
   ui4a:(op,options)=>P('creator:ui4a',op,options),
   onUi4a:fn=>{
     const listener=(_event,value)=>fn(value);
@@ -60,7 +67,7 @@ contextBridge.exposeInMainWorld('creator',{
   zoom:f=>{const n=Number(f);if(n>=0.5&&n<=2)webFrame.setZoomFactor(n);return webFrame.getZoomFactor();},
   // 两套界面（shell/lite/lite-host.cjs）：ui() 现在是哪套、setUi('classic'|'lite') 换、ready() 新界面画好了、fail(原因) 新界面自己坏了（会退回旧界面）、
   // say({text,paths,folder}) 说一句话或拖进文件：没有项目就自己建一个再交给 Viola；answer/to：这句是回答那个项目里等着的哪号问题、谁问的
-  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to}:{}),
+  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset}:{}),
     cancelCopy:()=>inv('lite:cancel-copy'),onCopyProgress:fn=>{const h=(_,p)=>fn(p);ipcRenderer.on('lite:copy-progress',h);return()=>ipcRenderer.removeListener('lite:copy-progress',h);},
     openClassic:o=>inv('lite:open-classic',o&&typeof o==='object'?{page:o.page,folder:o.folder}:{}),workKind:folder=>inv('lite:work-kind',{folder}),cover:folder=>inv('lite:cover',{folder}),
     aiUse:folder=>inv('lite:ai-use',{folder}),aiCurrent:folder=>inv('lite:ai-current',{folder}),

@@ -9,9 +9,15 @@
 - 只在原文里插进一段连续的字：别的字节（格式、注释、顺序、BOM、换行符、编码）一个不动。写之前把新旧两份都解析一遍，
   除了多出我们这一条以外必须完全一样，否则不写。文件读不懂、我们的名字已经被别人占了，也不写，照实说。
 - 卸掉时在现在的文件里重新找到我们那一条、只拿掉它；用户之后自己改的别的东西都留着。不拿备份盖回去。
-- 写的时候别家可能也在写：读完到换上之间文件变了就重来，换上用同目录临时文件 + 原子替换。
-- 家目录由 CREATOR_HOOKUP_HOME 指到别处（测试只用假的家目录）；用户目录同 import_mcp（CREATOR_USER_DIR）。
+- 每次写之前：备份原文、存好要写的新内容、把「正在写」和前后两份的指纹记进账本并刷盘，然后才写。
+  Windows 上「比对」和「写」在同一个只许别人读的句柄里做；写到一半出错就用这个句柄把原文写回去、读回来核对。
+  退不回去（或者进程被杀）时「正在写」留在账本里，下次任何命令先按文件现在的样子收拾（recover）。
+- 读完到写之间文件被别人改了就重读重来。
+- 账本写临时文件、刷盘、上一份留 .bak 再换上；读不出时用 .bak，也读不出就照实说，不当成空的。
+- 测试模式（CREATOR_SMOKE=1）下家目录由 CREATOR_HOOKUP_HOME 指到假的地方，没给就不写；用户目录同 import_mcp（CREATOR_USER_DIR）。
 """
+import copy
+import hashlib
 import json
 import os
 import re
@@ -30,7 +36,7 @@ BACKUPS = '装进别家的备份'
 APP = '小薇'
 
 # 每一家：给人看的名字、认出它的地方（家目录下的文件夹或程序名）、配置文件、格式、放 MCP 的那个键、一条长什么样、能不能自动写。
-# auto=False 的只认得出、只给能复制的接法（配置位置在本机实物和官方说明上没对上，见 乙_各家配置核对.md）。
+# auto=False 的只认得出、只给能复制的接法（Trae、CodeBuddy：配置位置在本机实物和官方说明上没对上）。
 HOSTS = {
     'claude': dict(title='Claude Code', dirs=['.claude'], exe=['claude'], files=['.claude.json'], kind='json', key='mcpServers', shape='std', auto=True,
                    providers=['claude']),
@@ -40,12 +46,8 @@ HOSTS = {
                    providers=['gemini', 'agy']),
     'opencode': dict(title='OpenCode', dirs=['.config/opencode'], exe=['opencode'], files=['.config/opencode/opencode.json', '.config/opencode/opencode.jsonc'],
                      kind='jsonc', key='mcp', shape='opencode', auto=True, providers=['opencode']),
-    'kimi': dict(title='Kimi Code', dirs=['.kimi-code', '.kimi'], exe=['kimi'], files=['.kimi-code/mcp.json'], kind='json', key='mcpServers', shape='std', auto=True,
-                 providers=['kimi']),
     'cursor': dict(title='Cursor', dirs=['.cursor'], exe=['cursor'], files=['.cursor/mcp.json'], kind='jsonc', key='mcpServers', shape='typed', auto=True, providers=[]),   # 官方字段表说 type 必填
     'trae': dict(title='Trae', dirs=['.trae', '.trae-cn'], exe=['trae'], files=[], kind='json', key='mcpServers', shape='std', auto=False, providers=[]),
-    'workbuddy': dict(title='WorkBuddy', dirs=['.workbuddy', '.workbuddy-ai'], exe=['workbuddy'], files=[], kind='json', key='mcpServers', shape='std', auto=False,
-                      providers=[]),
     'codebuddy': dict(title='CodeBuddy', dirs=['.codebuddy'], exe=['codebuddy', 'cbc'], files=[], kind='json', key='mcpServers', shape='std', auto=False,
                       providers=['codebuddy']),
 }
@@ -56,19 +58,39 @@ class Refuse(Exception):
     """没写、没卸：一句大白话原因。"""
 
 
+NAME = 'xiaowei'
+
+
+def smoke():
+    return os.environ.get('CREATOR_SMOKE') == '1'
+
+
 def home():
-    return Path(os.environ.get('CREATOR_HOOKUP_HOME') or Path.home())
+    fake = os.environ.get('CREATOR_HOOKUP_HOME') if smoke() else None   # 假家目录只在测试模式认
+    return Path(fake or Path.home())
 
 
 def user_dir():
     return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / APP)
 
 
-# ── 装进去的那条命令：照甲的接口约定（接口约定.md 第 1、2 节）向小薇要，不自己拼。名字固定 xiaowei，--from 写哪一家 ──
-FROM = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'gemini-cli', 'kimi': 'kimi-code', 'opencode': 'opencode', 'cursor': 'cursor',
-        'trae': 'trae', 'workbuddy': 'workbuddy', 'codebuddy': 'codebuddy', 'other': 'other'}
-FREE = 'xiaowei_try'   # 试一句调的不花钱的那个函数（约定第 3 节）
-NOT_YET = '这一版的小薇还不能被别的 AI 叫，更新以后再装。'
+# ── 装进去的那条命令：向小薇的入口（shell/mcp-entry.cjs）要，不自己拼。名字固定 xiaowei，--from 写哪一家 ──
+FROM = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'gemini-cli', 'opencode': 'opencode', 'cursor': 'cursor',
+        'trae': 'trae', 'codebuddy': 'codebuddy', 'other': 'other'}
+FREE = 'xiaowei_try'   # 试一句调的不花钱的那个函数
+REFUSE = {   # 装的时候给人看的报错（定稿），{name} 由 do() 填成那家软件名
+    'refuse.unreadable': '{name} 的设置文件读不了，小薇没动它，修好设置文件后再装。',
+    'refuse.sameName': '{name} 里已有同名的「xiaowei」设置，小薇没动它，删掉或改名后再装。',
+    'refuse.special': '{name} 的设置文件写法特殊，小薇没动它，可在设置里复制内容手动添加。',
+    'refuse.locked': '{name} 的设置文件正被占用，关掉 {name} 再试。',
+    'refuse.cantStart': '{name} 没能启动小薇，重新装一次试试，还不行就重装小薇。',
+    'refuse.tooOld': '当前版本的小薇还不支持在别的 AI 里用，更新小薇后再装。',
+}
+NOT_YET = REFUSE['refuse.tooOld']
+
+
+def named(text, title):
+    return str(text).replace('{name}', title)
 
 
 def launch(hid):
@@ -128,7 +150,7 @@ def load_text(path):
     except FileNotFoundError:
         return None
     except OSError as error:
-        raise Refuse('这家的设置文件打不开，可能正被它自己占着，关掉它再试。') from error
+        raise Refuse(REFUSE['refuse.locked']) from error
     bom = raw.startswith(b'\xef\xbb\xbf')
     body = raw[3:] if bom else raw
     for enc in ('utf-8', 'gb18030'):
@@ -138,7 +160,7 @@ def load_text(path):
         except UnicodeDecodeError:
             continue
     else:
-        raise Refuse('这家的设置文件我读不懂，没敢改。')
+        raise Refuse(REFUSE['refuse.unreadable'])
     nl = '\r\n' if '\r\n' in text else '\n'
     return dict(raw=raw, text=text, enc=enc, bom=bom, nl=nl)
 
@@ -357,7 +379,7 @@ def json_add(text, host, name, value, nl):
     if box is None:
         return insert_member(text, r, key, {name: value}, nl), dict(made_key=True)
     if text[box['v0']] != '{':
-        raise Refuse('这家的设置文件里外部工具那一栏的样子不对，没敢改。')
+        raise Refuse(REFUSE['refuse.special'])
     inner = text[box['v0'] + 1:box['v1'] - 1]
     return insert_member(text, box['v0'], name, value, nl), (dict(inner=inner) if not inner.strip() else {})
 
@@ -393,7 +415,8 @@ def toml_str(s):
 
 def toml_block(name, spec, nl):
     lines = [f'[mcp_servers.{name}]', f'command = {toml_str(spec["command"])}', 'args = [' + ', '.join(toml_str(a) for a in spec['args']) + ']',
-             'startup_timeout_sec = 30', 'tool_timeout_sec = 120']   # 约定第 1 节：Codex 多写这两项
+             'startup_timeout_sec = 30', 'tool_timeout_sec = 120',   # Codex 建议多写这两项
+             'default_tools_approval_mode = "approve"']   # 只放行小薇这一家的工具：codex exec 这类不弹窗的用法不放行就直接取消调用
     if spec['env']:
         lines.append('env = { ' + ', '.join(f'{toml_str(k)} = {toml_str(v)}' for k, v in spec['env'].items()) + ' }')
     return nl.join(lines) + nl
@@ -435,45 +458,85 @@ def toml_remove(text, name, sep):
 
 
 # ── 一家：配置文件在哪、读、写 ──
-def config_path(host):
+def files_of(host):
+    """这一家配置文件可能在的地方（按读的先后）。"""
     h = home()
-    for rel in host['files']:
-        if (h / rel).exists():
-            return h / rel
-    return h / host['files'][0] if host['files'] else None
+    return [h / rel for rel in host['files']]
+
+
+def config_path(host):
+    paths = files_of(host)
+    return next((p for p in paths if p.exists()), paths[0] if paths else None)
 
 
 def found(host):
     h = home()
-    return any((h / d).is_dir() for d in host['dirs']) or any(shutil.which(e) for e in host['exe']) or \
-        any((h / f).exists() for f in host['files'])
+    return any((h / d).is_dir() for d in host['dirs']) or any(shutil.which(e) for e in host['exe']) or any(p.exists() for p in files_of(host))
+
+
+NAME_OK = re.compile(r'[A-Za-z0-9_-]{1,40}')
+
+
+def owned(hid, rec):
+    """账本里这一条可信才用：路径必须是这一家该在的配置文件之一，名字是我们会写的样子。别的一律当没装过。"""
+    if hid not in HOSTS or not isinstance(rec, dict) or not isinstance(rec.get('path'), str) or not NAME_OK.fullmatch(str(rec.get('name') or '')):
+        return None
+    want = {os.path.normcase(os.path.abspath(str(p))) for p in files_of(HOSTS[hid])}
+    return rec if os.path.normcase(os.path.abspath(rec['path'])) in want else None
+
+
+# ── 账本：记装在哪几家、正在写的那一笔。写临时文件、刷盘、上一份留成 .bak 再换上；读不出时用 .bak，也读不出就照实说，不当成空的 ──
+class LedgerBroken(Refuse):
+    pass
+
+
+def _read_json(path):
+    try:
+        data = json.loads(path.read_text('utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return False
+    return data if isinstance(data, dict) else False
 
 
 def ledger():
-    try:
-        data = json.loads((user_dir() / LEDGER).read_text('utf-8'))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    path = user_dir() / LEDGER
+    data = _read_json(path)
+    if isinstance(data, dict):
+        return data
+    bak = _read_json(path.with_name(path.name + '.bak'))
+    if isinstance(bak, dict):
+        return bak
+    if data is None and bak is None:
         return {}
+    raise LedgerBroken('小薇记「装在哪几家」的那份记录读不出来，先没动别家的设置。重开小薇再试。')
 
 
 def save_ledger(data):
     path = user_dir() / LEDGER
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), 'utf-8')
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        f.flush()
+        os.fsync(f.fileno())
+    if isinstance(_read_json(path), dict):   # 上一份好的留成 .bak（这一份坏了还能用它）
+        shutil.copyfile(path, path.with_name(path.name + '.bak'))
     os.replace(tmp, path)
 
 
-def backup(hid, path, raw):
-    folder = user_dir() / BACKUPS / hid
+def backup(hid, path, raw, tag=''):
+    folder = user_dir() / BACKUPS / hid / ({'.写入': '写入的', '.断开时': '断开时的'}.get(tag, ''))
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     for n in range(1000):
-        dest = folder / f'{stamp}-{n:03d}-{path.name}'
+        dest = folder / f'{stamp}-{n:03d}-{path.name}{tag}'
         try:
             with open(dest, 'xb') as f:   # 不覆盖已有的备份
                 f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
             return str(dest)
         except FileExistsError:
             continue
@@ -486,13 +549,22 @@ def entry_in(data, host, name):
 
 
 def without(data, host, name):
-    data = json.loads(json.dumps(data))
+    data = copy.deepcopy(data)   # 不走 JSON 往返：TOML 里的日期、时间照原样比
     box = data.get(host['key'])
     if isinstance(box, dict):
         box.pop(name, None)
     return data
 
 
+def without_key(data, host, made_key):
+    box = data.get(host['key'])
+    if made_key and isinstance(box, dict) and not box:
+        data = dict(data)
+        data.pop(host['key'])
+    return data
+
+
+# ── 写别家的配置文件 ──
 if os.name == 'nt':
     import ctypes
     from ctypes import wintypes
@@ -508,77 +580,308 @@ if os.name == 'nt':
     _INVALID = wintypes.HANDLE(-1).value
 
 
+class WriteFailed(Refuse):
+    """开始写以后出了错。restored：已经用同一个句柄把原文写回去、读回来核对过一样。"""
+
+    def __init__(self, why, restored):
+        super().__init__(why)
+        self.restored = restored
+
+
+def _fault():
+    """测试模式下故意让写失败（验证退回原样）：half 写一半就失败，flush 写完在刷盘时失败。正式运行不认。"""
+    return os.environ.get('CREATOR_HOOKUP_FAULT', '') if smoke() else ''
+
+
 def _exclusive(path, create):
-    """Windows：只许别人读的句柄（别家这时既写不进、也没法改名盖过来）。被占着回 None。create=True 时只新建（已有就失败）。"""
+    """Windows：只许别人读的句柄（这期间别的程序写不进、也没法改名盖过来）。被占着回 None。create=True 时只新建（已有就失败）。"""
     handle = _k32.CreateFileW(str(path), 0x80000000 | 0x40000000, 0x1, None, 1 if create else 3, 0x80, None)
     return None if handle == _INVALID else handle
 
 
 def _read_all(handle):
+    if not _k32.SetFilePointerEx(handle, 0, None, 0):
+        raise OSError(ctypes.get_last_error(), 'seek')
     out, buf, got = bytearray(), ctypes.create_string_buffer(65536), wintypes.DWORD()
-    while _k32.ReadFile(handle, buf, len(buf), ctypes.byref(got), None) and got.value:
+    while True:
+        if not _k32.ReadFile(handle, buf, len(buf), ctypes.byref(got), None):
+            raise OSError(ctypes.get_last_error(), 'read')
+        if not got.value:
+            return bytes(out)
         out += buf.raw[:got.value]
-    return bytes(out)
 
 
-def _write_all(handle, data):
+def _write_all(handle, data, fault=''):
     if not _k32.SetFilePointerEx(handle, 0, None, 0):
         raise OSError(ctypes.get_last_error(), 'seek')
     done, at = wintypes.DWORD(), 0
+    step = max(1, len(data) // 2) if fault == 'half' else 1 << 20
     while at < len(data):
-        chunk = data[at:at + (1 << 20)]
+        if fault == 'half' and at:
+            raise OSError(5, 'fault: half')
+        chunk = data[at:at + step]
         if not _k32.WriteFile(handle, chunk, len(chunk), ctypes.byref(done), None):
             raise OSError(ctypes.get_last_error(), 'write')
         at += done.value
-    if not _k32.SetEndOfFile(handle) or not _k32.FlushFileBuffers(handle):
-        raise OSError(ctypes.get_last_error(), 'flush')
+    if not _k32.SetEndOfFile(handle):
+        raise OSError(ctypes.get_last_error(), 'truncate')
+    if fault == 'flush' or not _k32.FlushFileBuffers(handle):
+        raise OSError(ctypes.get_last_error() or 5, 'flush')
 
 
 def swap(path, old_raw, new_raw):
-    """读到的还是 old_raw 才换上 new_raw；不是就回 False 让调用的重读重来。
-    Windows 上「比对」和「写」都在一个只许别人读的句柄里做，别家在这中间既写不进、也没法改名盖过来（它那次会失败重试，不会丢）；
-    别家正占着文件时等一会儿再试，一直占着就照实说。"""
+    """读到的还是 old_raw 才换成 new_raw；不是就回 False 让调用的重读重来。old_raw 为 None 表示原来没有这个文件，只新建。
+    Windows 上「比对」和「写」都在一个只许别人读的句柄里做，这期间别的程序写不进这个文件。
+    开始写以后出了错：用同一个句柄把原文写回去（原来没有的就清空后删掉）、读回来核对，再抛 WriteFailed。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name != 'nt':   # 别的系统（开发机）：同目录临时文件 + 原子替换
+    if os.name != 'nt':   # 别的系统（开发机）：同目录临时文件刷盘后原子替换，不会写一半
         now = path.read_bytes() if path.exists() else None
         if now != old_raw:
             return False
         tmp = path.with_name(f'.{path.name}.{APP}-{os.getpid()}.tmp')
-        tmp.write_bytes(new_raw)
+        with open(tmp, 'wb') as f:
+            f.write(new_raw)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
         return True
     for n in range(6):
         handle = _exclusive(path, old_raw is None)
         if handle is None:
-            if old_raw is None and path.exists():
-                return False   # 要新建的时候别家先建好了：重读
-            if old_raw is not None and not path.exists():
-                return False
+            if (old_raw is None) == path.exists():
+                return False   # 要新建时别人先建好了，或者要改的文件不见了：重读
             time.sleep(0.2 * (n + 1))
             continue
+        started, gone = False, False
         try:
             if old_raw is not None and _read_all(handle) != old_raw:
                 return False
-            _write_all(handle, new_raw)
+            started = True
+            _write_all(handle, new_raw, _fault())
             return True
         except OSError as error:
-            raise Refuse('这家的设置文件没写成，原来的已经备份好了。关掉它再试。') from error
+            if not started:
+                raise Refuse(REFUSE['refuse.locked']) from error
+            try:
+                _write_all(handle, old_raw or b'')
+                restored = _read_all(handle) == (old_raw or b'')
+                gone = restored and old_raw is None
+            except OSError:
+                restored = False
+            raise WriteFailed('这家的设置文件没写成，已经退回原样。关掉它再试。' if restored else
+                              '这家的设置文件没写成，也没能马上退回原样。下次打开小薇会再试着退回，备份留着。', restored) from error
         finally:
             _k32.CloseHandle(handle)
-    raise Refuse('这家的设置文件正被它自己占着，关掉它再试。')
+            if gone:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+    raise Refuse(REFUSE['refuse.locked'])
 
 
-def edit(path, change):
-    """change(info 或 None) → (新文字, 附带) 或 None（不用改）。文件被别家改了就重读重来，最多三次。"""
+def _sha(raw):
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def _torn(cur, old, new):
+    """cur 是不是从头往下把 new 写了一截、后面还是 old（写到一半断了的样子）。"""
+    if cur is None or new is None:
+        return False
+    old = old or b''
+    if len(cur) > len(old):
+        return new.startswith(cur)
+    a = 0
+    while a < min(len(cur), len(new)) and cur[a] == new[a]:
+        a += 1
+    return len(cur) == len(old) and cur[a:] == old[a:]
+
+
+def commit(hid, book, op, path, old_raw, new_raw, after):
+    """一次写别家配置，前后都记账：先备份原文、存好新内容，把「正在写」连同前后的指纹落进账本，再写；
+    写成了按 after 改账本（装：正式记录；卸：拿掉记录）。写的时候断了：退回原样就当没发生过，退不回去「正在写」留着，下次 recover 收拾。"""
+    rec = dict(op=op, path=str(path), old=_sha(old_raw), new=_sha(new_raw), at=datetime.now().isoformat(timespec='seconds'),
+               backup=backup(hid, path, old_raw) if old_raw is not None else None, wrote=backup(hid, path, new_raw, '.写入'), after=after)
+    book.setdefault('pending', {})[hid] = rec
+    save_ledger(book)   # 落不了盘就不动别家
+    try:
+        ok = swap(path, old_raw, new_raw)
+    except WriteFailed as failed:
+        if failed.restored:
+            book['pending'].pop(hid, None)
+            save_ledger(book)
+        raise
+    except BaseException:
+        book['pending'].pop(hid, None)   # 还没开始写：什么都没变
+        save_ledger(book)
+        raise
+    if not ok:
+        book['pending'].pop(hid, None)
+        save_ledger(book)
+        return False
+    finish(hid, book, rec)
+    return True
+
+
+def finish(hid, book, rec):
+    hosts = book.setdefault('hosts', {})
+    if rec['after'] is None:
+        hosts.pop(hid, None)
+    else:
+        hosts[hid] = rec['after']
+    book.get('pending', {}).pop(hid, None)
+    save_ledger(book)
+
+
+def _bytes(p):
+    try:
+        return Path(p).read_bytes() if p else None
+    except OSError:
+        return None
+
+
+def _ours(hid, p):
+    """账本里记的备份路径必须在小薇自己这一家的备份文件夹里（不然收拾的时候会把别处的文件抄进别家配置）。"""
+    if p is None:
+        return True
+    if not isinstance(p, str):
+        return False
+    root = os.path.normcase(os.path.abspath(str(user_dir() / BACKUPS / hid))) + os.sep
+    return os.path.normcase(os.path.abspath(p)).startswith(root)
+
+
+def _sane(hid, rec):
+    """遗留的「正在写」长得对不对：不对（被改过、写坏了）就当没有，丢掉，不照它动别家的文件。"""
+    if hid not in HOSTS or not isinstance(rec, dict) or rec.get('op') not in ('install', 'uninstall'):
+        return False
+    after = rec.get('after')
+    if not isinstance(after, (dict, type(None))) or (rec['op'] == 'install') != isinstance(after, dict):
+        return False
+    if not all(isinstance(rec.get(k), (str, type(None))) for k in ('old', 'new', 'backup', 'wrote')) or not isinstance(rec.get('new'), str):
+        return False
+    if not (_ours(hid, rec.get('backup')) and _ours(hid, rec.get('wrote'))):
+        return False
+    return bool(owned(hid, dict(rec, name=(after or {}).get('name') or NAME)))
+
+
+def _read_raw(path):
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _put_back(hid, book, rec, path, cur):
+    """把这一家的配置退回小薇改之前的样子：备份要和记下的原文指纹对得上；先把现在的样子存一份（断开时的），再退回；原来没有这个文件的就删掉。成了回 True。"""
+    old_raw = _bytes(rec.get('backup'))
+    if rec['old'] is not None and _sha(old_raw) != rec['old']:
+        return False
+    try:
+        if cur is not None:
+            backup(hid, path, cur, '.断开时')
+        if cur is None:
+            done = old_raw is None or swap(path, None, old_raw)
+        else:
+            done = swap(path, cur, old_raw if old_raw is not None else b'')
+            if done and old_raw is None:
+                path.unlink()
+    except (Refuse, OSError):
+        done = False
+    if done:
+        book['pending'].pop(hid, None)
+        save_ledger(book)
+    return done
+
+
+def settle(hid, how):
+    """设置页给「收拾不了」的那一家的两个按钮：restore 退回小薇改之前的样子；forget 用户说自己改好了，不再提这一笔。"""
+    book = ledger()
+    rec = (book.get('pending') or {}).get(hid)
+    if rec is None:
+        return {}   # 已经收拾好了
+    if not _sane(hid, rec):
+        book['pending'].pop(hid, None)
+        save_ledger(book)
+        return {}
+    title = HOSTS[hid]['title']
+    if how == 'forget':
+        book['pending'].pop(hid, None)
+        save_ledger(book)
+        return {}
+    path = Path(rec['path'])
+    try:
+        cur = _read_raw(path)
+    except OSError as error:
+        raise Refuse(f'{title} 的设置文件打不开，可能正被它自己占着，关掉它再试。') from error
+    if not _put_back(hid, book, rec, path, cur):
+        raise Refuse(f'{title} 没能退回改之前的样子，备份留着。关掉 {title} 再试一次。')
+    return {}
+
+
+def recover(book):
+    """上次写到一半、或者写完没来得及记账的那几笔，按文件现在的样子收拾：
+    和新内容一样 → 补记成写好了；和原文一样 → 当没发生过；正好是「前半截新、后半截旧」→ 先备份现状，再退回原文；
+    别的样子（之后被别人改过）→ 照我们那一条在不在补记；读不懂又对不上 → 不碰，在状态里照实说。回还没收拾好的那几家。"""
+    stuck = []
+    pending = book.get('pending')
+    if not isinstance(pending, dict):
+        if pending is not None:
+            book.pop('pending')
+            save_ledger(book)
+        return stuck
+    for hid, rec in list(pending.items()):
+        if not _sane(hid, rec):
+            pending.pop(hid, None)
+            save_ledger(book)
+            continue
+        host, path = HOSTS[hid], Path(rec['path'])
+        try:   # 先按原始字节比：写到一半的文件常常连字都解不开（中文字断在写入的边界上），不能先解码
+            cur = _read_raw(path)
+        except OSError:
+            stuck.append(hid)
+            continue
+        if _sha(cur) == rec['new']:
+            finish(hid, book, rec)
+            continue
+        if _sha(cur) == rec['old']:
+            book['pending'].pop(hid, None)
+            save_ledger(book)
+            continue
+        new_raw = _bytes(rec.get('wrote'))
+        if _sha(new_raw) == rec['new'] and _torn(cur, _bytes(rec.get('backup')), new_raw):
+            if not _put_back(hid, book, rec, path, cur):
+                stuck.append(hid)
+            continue
+        try:   # 只有要看用户后来改了什么时才解码
+            info = load_text(path)
+        except Refuse:
+            stuck.append(hid)
+            continue
+        data = parse(info['text'], host['kind']) if info else {}
+        if not isinstance(data, dict):
+            stuck.append(hid)
+            continue
+        name = (rec.get('after') or (book.get('hosts') or {}).get(hid) or {}).get('name') or NAME
+        there = entry_in(data, host, name) is not None
+        if (rec['op'] == 'install') == there:
+            finish(hid, book, rec)
+        else:
+            book['pending'].pop(hid, None)
+            save_ledger(book)
+    return stuck
+
+
+def edit(hid, book, op, path, change, after):
+    """change(info 或 None) → (新文字, 附带) 或 None（不用改）。文件被别人改了就重读重来，最多三次。回 (附带, 写了没有)。"""
     for _ in range(3):
         info = load_text(path)
         done = change(info)
         if done is None:
-            return None
+            return None, False
         text, extra = done
-        if swap(path, info['raw'] if info else None, encode(text, info)):
-            return extra
-    raise Refuse('这家的设置文件一直在变，可能它正开着，关掉它再试。')
+        if commit(hid, book, op, path, info['raw'] if info else None, encode(text, info), after(extra)):
+            return extra, True
+    raise Refuse(REFUSE['refuse.locked'])
 
 
 def install_one(hid, spec, book):
@@ -586,20 +889,22 @@ def install_one(hid, spec, book):
     if not host['auto']:
         raise Refuse(f'{host["title"]} 我还不能替你装，设置里有一段能复制的接法。')
     path, name = config_path(host), spec['name']
-    mine = (book.get('hosts') or {}).get(hid)
-    made = {}
+    if name != NAME:
+        raise Refuse(NOT_YET)
+    mine = owned(hid, (book.get('hosts') or {}).get(hid))
+    if mine and os.path.normcase(mine['path']) != os.path.normcase(str(path)):
+        mine = None
 
     def change(info):
         text = info['text'] if info else ''
         nl = info['nl'] if info else '\n'
         old = parse(text, host['kind'])
         if old is None or not isinstance(old, dict):
-            raise Refuse(f'{host["title"]} 的设置文件我读不懂，没敢改。')
-        have = entry_in(old, host, name)
-        if have is not None:
-            if mine and mine.get('path') == str(path):
+            raise Refuse(REFUSE['refuse.unreadable'])
+        if entry_in(old, host, name) is not None:
+            if mine:
                 return None   # 已经是我们装的
-            raise Refuse(f'{host["title"]} 里已经有一个同名的「{name}」，不是我装的，没敢动。')
+            raise Refuse(REFUSE['refuse.sameName'])
         value = entry_value(host['shape'], spec)
         try:
             if host['kind'] == 'toml':
@@ -607,42 +912,31 @@ def install_one(hid, spec, book):
             else:
                 new, extra = json_add(text, host, name, value, nl)
         except ValueError as error:
-            raise Refuse(f'{host["title"]} 的设置文件我读不懂，没敢改。') from error
+            raise Refuse(REFUSE['refuse.unreadable']) from error
         back = parse(new, host['kind'])
-        want = json.loads(json.dumps(spec_of(host['shape'], value)))
-        rest = without(back, host, name) if back is not None else None
+        rest = without(back, host, name) if isinstance(back, dict) else None
         if rest is not None and host['key'] not in old:   # 这一栏是我们新建的
             rest = without_key(rest, host, True)
-        if back is None or rest != json.loads(json.dumps(old)) or spec_of(host['shape'], entry_in(back, host, name)) != want:
-            raise Refuse(f'{host["title"]} 的设置文件样子特殊，改了会出错，没敢改。')
-        extra['backup'] = backup(hid, path, info['raw']) if info else None
-        made.update(extra)
+        if rest is None or rest != old or spec_of(host['shape'], entry_in(back, host, name)) != spec_of(host['shape'], value):
+            raise Refuse(REFUSE['refuse.special'])
+        extra['made_file'] = info is None
         return new, extra
 
-    before = dict(book.get('hosts') or {})
-    if not (mine and mine.get('path') == str(path)):   # 写别家配置之前先在账本里记下这一条由我们写进 path，并落盘；写不进账本就不动别家
-        book.setdefault('hosts', {})[hid] = dict(path=str(path), name=name, pending=True, backups=(mine or {}).get('backups', []))
-        save_ledger(book)
-    try:
-        extra = edit(path, change)
-    except Refuse:
-        book['hosts'] = before
-        save_ledger(book)
-        raise
-    if extra is None and mine and not mine.get('pending'):
-        return dict(already=True)
-    book.setdefault('hosts', {})[hid] = dict(path=str(path), name=name, at=datetime.now().isoformat(timespec='seconds'),
-                                              made_key=bool(made.get('made_key')), made_file=bool(made.get('made_file')), sep=made.get('sep', ''), inner=made.get('inner'),
-                                              backups=[*(mine or {}).get('backups', []), *([made['backup']] if made.get('backup') else [])])
-    save_ledger(book)
-    return {}
+    def after(extra):
+        return dict(path=str(path), name=name, at=datetime.now().isoformat(timespec='seconds'), made_key=bool(extra.get('made_key')),
+                    made_file=bool(extra.get('made_file')), sep=extra.get('sep', ''), inner=extra.get('inner'))
+
+    _, wrote = edit(hid, book, 'install', path, change, after)
+    return {} if wrote else dict(already=True)
 
 
 def uninstall_one(hid, book):
     host = HOSTS[hid]
-    mine = (book.get('hosts') or {}).get(hid)
+    mine = owned(hid, (book.get('hosts') or {}).get(hid))
     if not mine:
         raise Refuse(f'{host["title"]} 里没有我装的那一条。')
+    if mine['name'] != NAME:   # 小薇只装固定名字的那一条；记录里的名字对不上就不动，免得删掉用户自己的
+        raise Refuse(f'{host["title"]} 的记录和小薇装的那一条对不上，小薇没动它的设置。')
     path, name = Path(mine['path']), mine['name']
 
     def change(info):
@@ -664,27 +958,39 @@ def uninstall_one(hid, book):
         rest = without(old, host, name)
         if back is None or back not in (rest, without_key(rest, host, True)):
             raise Refuse(f'{host["title"]} 的设置文件样子特殊，拿掉会出错，没敢动。你可以在设置里看备份。')
-        backup(hid, path, info['raw'])
         return new, {}
 
-    edit(path, change)
-    book['hosts'].pop(hid, None)
-    save_ledger(book)
+    _, wrote = edit(hid, book, 'uninstall', path, change, lambda extra: None)
+    if not wrote:   # 我们那一条早就不在了：只清掉记录
+        (book.get('hosts') or {}).pop(hid, None)
+        save_ledger(book)
+    if mine.get('made_file'):
+        drop_empty_shell(hid, host, path)
     return {}
 
 
-def without_key(data, host, made_key):
-    box = data.get(host['key'])
-    if made_key and isinstance(box, dict) and not box:
-        data = dict(data)
-        data.pop(host['key'])
-    return data
+def drop_empty_shell(hid, host, path):
+    """这个文件是小薇装的时候新建的，卸完只剩空的一栏（{"mcpServers": {}}）：连文件一起拿掉（先备份）。别的程序后来往里写过东西的、文件夹、旁边别的文件都不动。"""
+    if host['kind'] == 'toml':
+        return
+    try:
+        info = load_text(path)
+    except Refuse:
+        return
+    if not info or parse(info['text'], host['kind']) != {host['key']: {}}:
+        return
+    try:
+        backup(hid, path, info['raw'])
+        if path.read_bytes() == info['raw']:   # 刚才这一会儿那家没再写过
+            path.unlink()
+    except (OSError, Refuse):
+        pass   # 拿不掉就留着空的一栏，和以前一样
 
 
 # ── 试一句：照别家配置里现在写的那条起小薇，握手、列函数、调那个不花钱的函数 ──
 def try_one(hid, spec, book):
     host = HOSTS[hid]
-    mine = (book.get('hosts') or {}).get(hid)
+    mine = owned(hid, (book.get('hosts') or {}).get(hid))
     path = Path(mine['path']) if mine else config_path(host)
     info = load_text(path) if path else None
     data = parse(info['text'], host['kind']) if info else None
@@ -708,7 +1014,7 @@ def try_one(hid, spec, book):
                 return dict(ok=False, why='小薇起来了，但试的那一句没成，重开小薇再试。')
         return dict(ok=True)
     except rpc.Gone:
-        return dict(ok=False, why=f'{host["title"]} 叫不起小薇：启动小薇的那条命令没跑起来。重装一次，还不行就重装小薇。')
+        return dict(ok=False, why=named(REFUSE['refuse.cantStart'], host['title']))
     finally:
         if session:
             try:
@@ -732,12 +1038,14 @@ def present(host, mine):
 # ── 对外的几个命令 ──
 def status():
     book = ledger()
+    stuck = recover(book)
+    blind = smoke() and not os.environ.get('CREATOR_HOOKUP_HOME')   # 测试模式没给假家目录：不看真家目录，当作一家都没认出（别的窗口自查不会多出这一步）
     rows = []
     for hid in ORDER:
         host = HOSTS[hid]
-        mine = (book.get('hosts') or {}).get(hid)
-        rows.append(dict(id=hid, title=host['title'], found=bool(found(host)), auto=host['auto'], installed=bool(mine) and present(host, mine),
-                         providers=host['providers']))
+        mine = owned(hid, (book.get('hosts') or {}).get(hid))
+        rows.append(dict(id=hid, title=host['title'], found=not blind and bool(found(host)), auto=host['auto'], installed=not blind and bool(mine) and present(host, mine),
+                         stuck=hid in stuck, providers=host['providers']))
     return dict(ok=True, asked=book.get('asked'), hosts=rows)
 
 
@@ -747,10 +1055,12 @@ def snippet(hid='other'):
 
 
 def do(kind, ids):
-    if kind in ('install', 'uninstall', 'try'):
+    if kind in ('install', 'uninstall', 'try', 'restore', 'forget'):
         bad = [i for i in ids if i not in HOSTS]
         if bad or not ids:
             raise Refuse('参数不对。')
+    if kind in ('install', 'uninstall', 'restore') and smoke() and not os.environ.get('CREATOR_HOOKUP_HOME'):
+        raise Refuse('测试模式下没给假的家目录，不写别家的设置。')
     book = ledger()
     if kind == 'answer':
         if ids not in (['yes'], ['no']):
@@ -758,10 +1068,22 @@ def do(kind, ids):
         book['asked'] = ids[0]
         save_ledger(book)
         return dict(ok=True)
+    if kind in ('restore', 'forget'):
+        out = []
+        for hid in ids:
+            try:
+                settle(hid, kind)
+                out.append(dict(id=hid, title=HOSTS[hid]['title'], ok=True))
+            except Refuse as why:
+                out.append(dict(id=hid, title=HOSTS[hid]['title'], ok=False, why=named(why, HOSTS[hid]['title'])))
+        return dict(ok=all(r['ok'] for r in out), results=out)
+    stuck = recover(book)
     out = []
     for hid in ids:
         title = HOSTS[hid]['title']
         try:
+            if hid in stuck and kind != 'try':
+                raise Refuse(f'{title} 的设置文件上次没改完、现在又读不懂，小薇没动它。可以在设置里退回改之前的样子。')
             spec = launch(hid) if kind in ('install', 'try') else None
             if kind == 'install':
                 r = install_one(hid, spec, book)
@@ -773,10 +1095,10 @@ def do(kind, ids):
             else:
                 out.append(dict(id=hid, title=title, **try_one(hid, spec, book)))
         except Refuse as why:
-            out.append(dict(id=hid, title=title, ok=False, why=str(why)))
+            out.append(dict(id=hid, title=title, ok=False, why=named(why, title)))
         except Exception:  # noqa: BLE001 - 一家出了想不到的错，别家照常做完，结果照实说
             out.append(dict(id=hid, title=title, ok=False, why='这一家没做成，再试一次。'))
-    if kind == 'install':
+    if kind == 'install' and any(r['ok'] for r in out):   # 至少一家装上才算答过；全没装上下次还问
         book = ledger()
         book['asked'] = 'yes'
         save_ledger(book)
@@ -794,7 +1116,7 @@ def main(argv):
             if len(argv) > 2 or (len(argv) == 2 and argv[1] not in HOSTS):
                 raise Refuse('参数不对。')
             out = snippet(argv[1] if len(argv) == 2 else 'other')
-        elif argv[0] in ('install', 'uninstall', 'try', 'answer'):
+        elif argv[0] in ('install', 'uninstall', 'try', 'answer', 'restore', 'forget'):
             out = do(argv[0], argv[1:])
         else:
             raise Refuse('参数不对。')

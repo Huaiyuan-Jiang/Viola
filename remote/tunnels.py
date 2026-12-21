@@ -21,7 +21,15 @@ CLOUDFLARED_PATHS = (r'C:\Program Files\cloudflared\cloudflared.exe', r'C:\Progr
 
 
 class TunnelError(RuntimeError):
-    pass
+    def __init__(self, message, link=''):
+        super().__init__(message)
+        self.link = link   # a login.tailscale.com page that turns on what serve needs (HTTPS for this tailnet), when Tailscale gave one
+
+
+def serve_fix_link(text):
+    """The admin page Tailscale names when serve is not allowed yet (HTTPS certificates off for the tailnet); only its own domain."""
+    m = re.search(r'https://login\.tailscale\.com/[^\s\'"<>]*', text or '')
+    return m.group(0) if m else ''
 
 
 def find_tool(name, extra):
@@ -78,13 +86,17 @@ class Tailscale:
     @property
     def exe(self):
         if self._exe is None:
-            self._exe = find_tool('tailscale', TAILSCALE_PATHS) or ''
+            given = os.environ.get('CREATOR_TAILSCALE_PATH')   # checks point this at a stand-in, so they never touch the machine's real Tailscale
+            self._exe = '' if given == 'none' else given if given and os.path.isfile(given) else find_tool('tailscale', TAILSCALE_PATHS) or ''   # none: act as not installed
         return self._exe
 
     def _run(self, *args, timeout=20):
         try:
             return self.runner([self.exe, *args], timeout)
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:   # serve waits for HTTPS to be turned on; what it printed so far names the page
+            text = lambda v: v.decode('utf-8', 'replace') if isinstance(v, bytes) else (v or '')
+            return 1, text(error.stdout), text(error.stderr) or str(error)
+        except OSError as error:
             return 1, '', str(error)
 
     def identity(self):
@@ -125,18 +137,19 @@ class Tailscale:
         return 0
 
     def status(self, port=None):
-        out = dict(installed=bool(self.exe), running=False, port=TAILSCALE_PORT, url='', tailnetIp='', error='')
+        # reason: what is in the way, for the pages to word it (missing / login / stopped / unread / serve); '' when nothing is
+        out = dict(installed=bool(self.exe), running=False, port=TAILSCALE_PORT, url='', tailnetIp='', error='', reason='')
         if not self.exe:
-            out['error'] = '没有找到 Tailscale。请先安装并登录。'
+            out.update(error='没有找到 Tailscale。请先安装并登录。', reason='missing')
             return out
         try:
             dns, ip, backend = self.identity()
         except TunnelError as error:
-            out['error'] = str(error)
+            out.update(error=str(error), reason='unread')
             return out
         out['tailnetIp'] = ip
         if backend and backend != 'Running':
-            out['error'] = 'Tailscale 没有登录或没有联网。'
+            out.update(error='Tailscale 没有登录或没有联网。', reason='login' if backend.startswith('Needs') or backend == 'NoState' else 'stopped')
             return out
         host = dns or ip
         shown = f'https://{host}:{TAILSCALE_PORT}' if host else ''
@@ -146,7 +159,7 @@ class Tailscale:
         except ValueError:
             serve = {}
         if code != 0 and not serve:
-            out['error'] = (err.strip().splitlines() or ['读不到 Tailscale Serve 的状态。'])[-1]
+            out.update(error=(err.strip().splitlines() or ['读不到 Tailscale Serve 的状态。'])[-1], reason='unread')
             return out
         out['running'] = self.mounted(serve) and (not port or not self.target_port(serve) or self.target_port(serve) == port)
         out['url'] = shown if out['running'] else ''
@@ -159,9 +172,9 @@ class Tailscale:
         port = int(port)
         if not 1 <= port <= 65535 or port == 443:
             raise TunnelError('本机服务端口不对。')
-        code, _, err = self._run('serve', '--bg', f'--https={TAILSCALE_PORT}', f'http://127.0.0.1:{port}', timeout=30)
+        code, out, err = self._run('serve', '--bg', f'--https={TAILSCALE_PORT}', f'http://127.0.0.1:{port}', timeout=30)
         if code != 0:
-            raise TunnelError((err.strip().splitlines() or ['Tailscale Serve 没有开起来。'])[-1])
+            raise TunnelError((err.strip().splitlines() or ['Tailscale Serve 没有开起来。'])[-1], serve_fix_link(out + ' ' + err))
         self.started = True
         return self.status(port)
 

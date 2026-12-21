@@ -14,8 +14,8 @@ SUBAGENT = re.compile(r'subagent|sub-agent|workflow', re.I)   # a step that star
 NO_UPDATE = {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'}   # its own switch, per call (never its settings): agy started more than 15 minutes after its last look spawns a self-update whose console flashed on the desktop; '1' is ignored
 CUT = re.compile(r'\b(?:max.tokens(?:.exceeded)?|output(?:.token)?.limit)\b', re.I)
 
-DEFAULT = 'gemini-4-default'   # 名字按 gemini-4-* 认作能听音视频；没人选过型号时列出来的这一个不传给 agy，让它用自己的默认型号：没人证明过哪个型号名 agy 一定认
-MODELS = (dict(id=DEFAULT, title='Gemini（Antigravity 默认）'),)   # 听音视频、换 AI、团队默认、接 AI 都要有一个可选的
+NEON, DEFAULT = 'gemini-4-neon-high', 'gemini-4-default'   # 只用 Gemini 4 Neon：不点名时 agy 用它自己的默认型号，它的型号里也有别家的（Claude），所以每次都点名；DEFAULT 是以前列过的占位名，老项目里可能还存着，照 NEON 跑
+MODELS = (dict(id=NEON, title='Gemini 4 Neon'),)   # 听音视频、换 AI、团队默认、接 AI 都从这里拿；名字按 gemini-4-* 认作能听音视频
 CREDENTIAL = 'gemini:antigravity'   # agy keeps its Google sign-in in Windows Credential Manager under this name; agy logout removes it
 def signed_in():   # True/False from whether that entry is there (never what it holds), None off Windows; agy itself is not started
     if os.environ.get('CREATOR_FAKE_ONLY') == '1':   # tests: the entries the fake machine has, | between them
@@ -98,11 +98,9 @@ class Antigravity(Base):
         return json.dumps(dict(permissions=dict(deny=[f'{tool}({s})' for s in spelled for tool in tools])), ensure_ascii=False)
 
     def argv(self, prompt, session, model):
-        self._reset(model)
+        self._reset(model if isinstance(model, str) and model.startswith('gemini-') and model != DEFAULT else NEON)   # 存着的 Gemini 型号照原样；没选过、旧占位名、别家的型号都用 NEON
         args = [*command(self.exe()), '--output-format', 'stream-json', '--dangerously-skip-permissions',
-                '--disable-slash-commands', '--settings', self.denied()]
-        if model and model != DEFAULT:   # 项目里存着的型号照原样传
-            args += ['--model', model]
+                '--disable-slash-commands', '--settings', self.denied(), '--model', self.model]
         if session is not None:
             if not isinstance(session, str) or not SESSION.fullmatch(session):
                 raise Stop('Antigravity 的对话编号无效。')

@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const mode = require('./ui-mode.cjs'), names = require('./project-name.cjs'), workKind = require('./work-kind.cjs');
-const bringWords = require('../bring.cjs'), {thumbable} = require('../thumbs.cjs');
+const bringWords = require('../bring.cjs'), {thumbable} = require('../thumbs.cjs'), presetIpc = require('../preset-ipc.cjs'), defaultTeam = require('../default-team.cjs');
 
 const PAGES = {classic: 'index.html', lite: 'lite/index.html', choose: 'lite/choose.html'};
 const READY_MS = 15000;   // 新界面这么久还没说「画好了」，当它坏了
@@ -84,6 +84,8 @@ function install(deps) {
   const {ipcMain, userData, isTrusted, dir, bridge, bring, createProject, madeFolders, projectSteps} = deps;
   const win = deps.win, log = deps.log || (() => {});
   const fsx = deps.fs || fs;
+  // 说话框旁「预设」点的那一个：页面只交编号，这里对着软件自带的清单（presets/预设/，和旧界面同一份）认，认不出就不发
+  const presets = deps.presets || (() => presetIpc.list(path.join(dir, '..', 'presets', '预设')));
   let current = null, token = 0, readyTimer = null, readyAt = 0, queue = Promise.resolve(), jump = false, copying = null, jumpError = null;
   let liteLoads = 0;   // 这次启动新界面加载过几次：第 1 次是「打开软件」，页面照设置决定先到首页还是最近的项目；以后（从旧界面、剪辑页切回来）回到原来的项目
   // 从新界面跳进旧界面那两页时记下回哪：armed 是进页面成功了、返回会换回新界面；back 是换回新界面时页面要回到的地方（那个项目，或点小房子时的首页）
@@ -209,7 +211,10 @@ function install(deps) {
   // 不带 stop：成员正在干活时核心不让换就照实回错，不悄悄把活停掉
   async function aiUse(o) {
     o = o && typeof o === 'object' ? o : {};
-    const d = await bridge.call('defaults').catch(() => null), v = d && d.viola;
+    // 读默认一组出错（电脑忙、后台没及时回）：照实说这个项目没换成，不当成「没有默认一组」回 ok（页面会说接好了）
+    // 没开项目时没有要换的（选好的已经由 onboard 的 apply 存进默认一组）：读不到只是少回显一下用的是哪家，不算没做成
+    let d; try { d = await bridge.call('defaults'); } catch (e) { return o.folder ? {ok: false, applied: false, error: defaultTeam.UNREAD} : {ok: true, applied: false, why: 'no-project'}; }
+    const v = d && d.viola;
     if (!v || !v.base || !v.model) return {ok: true, applied: false, why: 'no-defaults'};
     if (!o.folder) return {ok: true, applied: false, base: v.base, model: v.model, why: 'no-project'};
     const folder = knownFolder(o.folder);
@@ -218,7 +223,9 @@ function install(deps) {
     return {ok: true, applied: true, base: v.base, model: v.model};
   }
   async function aiCurrent(o) {
-    const d = await bridge.call('defaults').catch(() => null);
+    // 读默认一组出错带上 defaultsError：页面分得清「还没选 AI」和「这次没读到」
+    let defaultsError = null;
+    const d = await bridge.call('defaults').catch(() => { defaultsError = defaultTeam.UNREAD; return null; });
     let viola = null;
     try {
       const folder = o && o.folder ? knownFolder(o.folder) : null;
@@ -226,7 +233,7 @@ function install(deps) {
       const s = st && (st.seats || []).find(x => x.viola || x.seat === 'viola');
       if (s) viola = {base: s.base, model: s.model, name: s.name};
     } catch { viola = null; }
-    return {defaults: d && d.viola ? {base: d.viola.base, model: d.viola.model} : null, viola};
+    return {defaults: d && d.viola ? {base: d.viola.base, model: d.viola.model} : null, viola, ...(defaultsError ? {defaultsError} : {})};
   }
 
   // 「没有项目也能直接开口」：用户说第一句话、或拖进第一个文件，没有项目就自己建一个，把话交给 Viola。有项目就直接交给那个项目。
@@ -254,11 +261,13 @@ function install(deps) {
     let {text, paths, folder} = o;
     text = typeof text === 'string' ? text.trim() : '';
     paths = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && p);
-    if (!text && !paths.length) throw Error('先说点什么，或者拖一个文件进来。');
+    let preset = null;
+    if (o.preset != null) { preset = presets().find(p => p.id === o.preset) || null; if (!preset) throw Error(word('preset.gone', '这个预设找不到了，重新点「预设」看看。')); }
+    if (!text && !paths.length && !preset) throw Error('先说点什么，或者拖一个文件进来。');
     if (text.length > 16000) throw Error('一次最多说 16000 个字。');
-    // 没有可以放进来的文件、也没有话：不建空项目
+    // 没有可以放进来的文件、也没有话：不建空项目（点了预设就是一句话：「用预设「名字」开工。」）
     const pre = normalize(paths), usable = pre.files;
-    if (!text && !usable.length) throw Error('文件夹和找不到的文件放不进来，拖单个文件，或者说一句话。');
+    if (!text && !usable.length && !preset) throw Error('文件夹和找不到的文件放不进来，拖单个文件，或者说一句话。');
     let f = null, created = false;
     if (typeof folder === 'string' && folder) {
       // 只认已经开着的、或者在最近项目里的（和 creator:open-recent 一样）；给了却打不开就报错，不悄悄另建一个把话岔过去
@@ -295,14 +304,16 @@ function install(deps) {
     }
     if (!f) { f = await newProject(text, paths); created = true; }
     const refs = rels.map(r => '@「' + r + '」').join(' ');
-    const body = text ? (refs ? text + '\n' + refs : text) : refs ? '这是我放进来的素材：' + refs : '';
+    // 点了预设：对话里这句是「用预设「名字」开工。」，用户在说话框里另外写的跟在后面；项目名照旧从用户自己的话或文件取
+    const said = preset ? word('preset.say', '用预设「{name}」开工。').replace('{name}', preset.name) + (text ? '\n' + text : '') : text;
+    const body = said ? (refs ? said + '\n' + refs : said) : refs ? '这是我放进来的素材：' + refs : '';
     const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null};
     if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
     if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
     // 有问题等用户回答时，输入框里的话就是回答（和旧界面一样）：交 answer，核心把问题拿掉，选项卡跟着收起。
     // 问题在这期间已经被答掉（点了选项、另一处答了）：核心说没有这号问题，改成一句新话交给 Viola，话不丢。
     // 核心回了没递到（blocked、cancelled）：照实说，话留在框里，页面把卡放回去（和旧界面 NOT_SENT 一样）
-    const q = Number(o.answer);
+    const q = preset ? NaN : Number(o.answer);   // 点预设是开一件新活，不当成回答
     if (text && !created && Number.isInteger(q) && q > 0) {
       const gone = e => /没有等你回答|没有这个问题编号|这不是发给你回答的问题|没有发给你的 \d+ 号问题/.test(String(e && (e.why || e.message) || e || ''));
       try {
@@ -314,7 +325,17 @@ function install(deps) {
     // queue：同时在剪的项目到了上限时这句排进队，前面做完一个就自己交出去（parallel.cjs）；页面从快照的 queued 画「排队中」
     // 后台明说没交出去（status blocked，比如项目刚换了）：原来当成交出去了、清了说话框，现在照实说、话留在框里
     try {
-      const r = await bridge.call('ask', {text: body, to: 'viola', folder: f, queue: true});
+      // 预设：Viola 收到的话后面多一句让它先跑 preset start（和旧界面 preset-ui.js 同一句）；对话里只显示用户这句（shown，核心最多留 200 字，超了就不截，整段照实显示）
+      const ask = {text: body, to: 'viola', folder: f, queue: true};
+      if (preset) {
+        const files = rels.map(r => /\s/.test(r) ? '"' + r + '"' : r).join(' ');
+        ask.text = body + '\n（照预设开工：先运行 preset start ' + preset.id + (files ? ' ' + files : '') + '，照它给的参数和规矩做；我这句话里另外说的排在预设前面。）';
+        // shown 交给核心前压成一行（桥接不收带换行的 shown，核心也会压）；对话里素材卡是从 shown 里的 @ 认的（核心的对话记录给页面的是 shown），
+        // 所以连素材一起放，超过 200 字放不下就只放那句话，那句也放不下就不给（对话照常显示整段）
+        const flat = x => x.split(/\s+/).join(' ').trim(), withRefs = flat(said + (refs ? ' ' + refs : '')), alone = flat(said);
+        if (withRefs.length <= 200) ask.shown = withRefs; else if (alone.length <= 200) ask.shown = alone;
+      }
+      const r = await bridge.call('ask', ask);
       if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }
       else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; }
     }

@@ -10,6 +10,7 @@ USAGE = ('cut style list [text-in|text-out|text-loop|art|clip-in|clip-out|clip-l
          'cut style 集名 auto 片段编号 [更多编号 …] [--mood …]（量完直接套上挑中的）；'
          'cut style 集名 预设名 [更多预设名 …] 片段编号 [更多编号 …] [--len 秒] [--replace] [--why 为什么]（套指定的，入场、循环、出场、花字可以一起写）；'
          'cut style search 关键词 [更多关键词 …] [--kind 类]（按用途、样子、分组搜预设和转场，比如 cut style search 价格、cut style search 科技 标题 --kind tpl）；'
+         'cut style fav add|remove|list 名字（收藏常用的转场、动画、花字、模板、特效，和 cut fav 是同一份、换项目还在；搜索和列表里排最前面带 ★）；'
          'cut style 集名 pack [--mood 调子] [--why 为什么]（一条命令按画面和字给整集包装：标题套模板、字幕统一花字、贴纸加进出场，没有贴纸会按调子补一个表情贴纸）')
 EXAMPLE = 'cut style 第1集 art-candy in-pop out-fade c_ab12'
 
@@ -399,6 +400,8 @@ def put(c, prop, rows, a, z, replace, why):
     lo, hi = RANGE[prop]
     out = []
     for t, v, curve in rows:
+        if prop == 'scale' and 0 < v < lo:   # 小贴纸「从一点长出」：缩到最小值就是那一点（贴纸缩到 0.3 倍时被拒）
+            v = lo
         if not lo <= v <= hi:
             raise ValueError(f'{why}会让 {prop} 变成 {v:g}，超出 {lo:g} 到 {hi:g}。先把片段的 {prop} 调回正常范围。')
         out.append([round(t, 6), round(v, 6)] + ([curve] if curve else []))

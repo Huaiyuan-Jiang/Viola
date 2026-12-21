@@ -674,8 +674,9 @@ def state(folder, ask_desk=True, live={}, temps={}):
     jobs ={seat: [(n, home / 'jobs' / str(n)) for n in mine] for seat, mine in seats_of(home, log, live).items()}   # only each seat's latest are read below
     team = dict((config(home) or dict(seats={}))['seats'], **{n: dict(i, temp=True) for n, i in temps.items()})
     called.update({n: title_of(dict(i, temp=True), n) for n, i in temps.items()})
+    from .. import bases   # here, not at the top: the bases do not load with every project read
     for name, info in team.items():
-        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=info['model'], temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')),
+        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')),
                     **({'parent': info.get('parent'), 'retiring': True} if info.get('retiring') else {'parent': info.get('parent')} if info.get('temp') else {}),
                     sees_images=False if info.get('blind') else None, code='idle', job=None, round=0, doing='', act='', waiting_on=[], pushbacks=[],
                     quiet_s=0, last=None)
@@ -788,12 +789,16 @@ def said(e, called):
             (f'。{rules.held_why(held)}' if held else '') + (f'。这次改了哪些文件没能完全检测到（{e["unseen"]}），只检查了检测到的部分' if e.get('unseen') else '')
     if kind == 'checks.changed':
         return 'chat', 'checks_changed', e['text']
+    if kind == 'originals.moved' and e.get('text'):   # the user's originals changed while they could not be held: told in the chat, not only in the work
+        return 'chat', 'originals', e['text']
     if kind == 'waive':
         return 'chat', 'waive', f'放行了一次检查「{e["check"]}」' + (f'（仅限{e["seat"]}）' if e.get('seat') else '') + (f'：{e["reason"]}' if e['reason'] else '')
     if kind == 'pushback':
         return 'work', 'pushback', f'交的东西没通过检查，被打回重做（第 {e["n"]} 次）：{e["why"]}'
     if kind == 'material.preparing':   # the first transcription on this computer: the software gets the local transcription ready by itself, in the background
         return 'work', 'preparing', f'第一次转写：软件在后台把本机转写工具（约 {e.get("mb") or 240} MB 的文件，只这一次）拿到这台电脑上，拿好自己接着转，你不用做什么'
+    if kind == 'anim.downloading':   # the first animation on this computer: the software downloads its animation tools in the background
+        return 'work', 'preparing', f'第一次做动画：软件在后台下载动画工具（{e.get("what") or "动画生成组件"}，约 {e.get("mb") or 22} MB，只这一次），下好自己接着做，你不用动手。'
     if kind == 'wait':
         return 'work', 'wait', waiting([old_on(n) for n in e['on']], called)
     if kind == 'quiet':

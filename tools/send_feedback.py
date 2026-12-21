@@ -12,7 +12,9 @@
 - stdout 最后一行输出一行 JSON：{"message": "...", "reason": "...", "id": ..., "shot_dropped": ...}；绝不打印密钥或本机路径。
   message 是给修软件的人看的一句话，软件只把它记进 本机记录.json，界面上不显示；软件按退出码和 reason 判断结果。
   id：服务端收下时回的编号（没有就是 null）。shot_dropped：超 5 MB 自动去掉了截图为 true。
-  reason：ok、no_endpoint、not_https、checking（测试模式拦下）、too_big、bad_folder、offline、rate_limited、conversation_too_large（对话单独超限）、rejected（其他 400/413）、server。
+  reason：ok、no_endpoint、not_https、checking（测试模式拦下）、too_big、bad_folder、offline（连不上）、cert（证书不对）、
+  cut（上传途中被断开，试了几次还是断）、timeout（超时）、noreply（整包发完了但没等到完整回应，服务器可能已经收下）、
+  rate_limited、conversation_too_large（对话单独超限）、rejected（其他 400/413）、server。
 
 退出码：
   0  收到并入队
@@ -28,6 +30,8 @@ import json
 import os
 import re
 import socket
+import ssl
+import time
 import sys
 import urllib.error
 import urllib.request
@@ -143,17 +147,58 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class Counted(io.BytesIO):
+    """请求正文：记着已经被读走（写进连接）多少字节。"""
+    sent = 0
+
+    def read(self, size=-1):
+        chunk = super().read(size)
+        self.sent += len(chunk)
+        return chunk
+
+
+class SendFailed(Exception):
+    def __init__(self, error, whole):
+        super().__init__(str(error))
+        self.error, self.whole = error, whole   # whole：整包都写进连接了（之后的错，服务器可能已经收下）
+
+
 def send_zip(endpoint: str, payload: bytes, client_version: str, local_id: str, timeout: float):
     headers = {
         'Content-Type': 'application/zip',
+        'Content-Length': str(len(payload)),
         'X-Feedback-Client-Version': client_version,
         'X-Feedback-Id': local_id,
     }
-    req = urllib.request.Request(endpoint, data=payload, method='POST', headers=headers)
+    # 传文件对象而不是整块 bytes：http.client 会一小块一小块（8 KB）写进连接。几 MB 的包一次整块写进 TLS 连接，
+    # 在有的网络上会半路被重置（10054、bad record mac），分块写同一条路是好的。sent 记读走了多少字节，用来判断整包发完没有
+    body = Counted(payload)
+    req = urllib.request.Request(endpoint, data=body, method='POST', headers=headers)
     opener = urllib.request.build_opener(NoRedirect, *([urllib.request.ProxyHandler({})] if is_local(endpoint) else []))
     opener.addheaders = []
-    with opener.open(req, timeout=timeout) as resp:
-        return resp.status, resp.read()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError:
+        raise
+    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, http.client.HTTPException) as e:   # a reply cut short (IncompleteRead) too
+        # urllib 只把连接和发请求阶段的错包成 URLError；等回应、读回应时的错原样抛出，那时整包已经发完
+        raise SendFailed(e, not isinstance(e, urllib.error.URLError) or body.sent >= len(payload))
+
+
+def failure_kind(f: 'SendFailed') -> str:
+    """没拿到回应的几种情况分开记。只有 cut（整包还没发完就被断开）可以放心重发：服务器只在收完整包后才存。"""
+    e = f.error
+    r = e.reason if isinstance(e, urllib.error.URLError) else e
+    if f.whole:
+        return 'noreply'
+    if isinstance(r, ssl.SSLCertVerificationError):
+        return 'cert'
+    if isinstance(r, (socket.timeout, TimeoutError)):
+        return 'timeout'
+    if isinstance(r, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLError)):
+        return 'cut'
+    return 'offline'
 
 
 def main(argv=None, env=None) -> int:
@@ -193,16 +238,29 @@ def main(argv=None, env=None) -> int:
         return emit('反馈文件夹里的文件读不出来，已留在本机。', 4, 'bad_folder', shot_dropped=dropped_shot)
 
     ver, local_id = read_meta(folder)
-    try:
-        status, raw = send_zip(endpoint, payload, ver, local_id, timeout)
-    except urllib.error.HTTPError as e:
-        status = e.code
+    started = time.monotonic()
+    for attempt in range(3):
         try:
-            raw = e.read() or b''
-        except (OSError, http.client.HTTPException):
-            raw = b''
-    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, http.client.HTTPException):   # a reply cut short (IncompleteRead) too
-        return emit('连不上反馈服务器，已留在本机，稍后点「补发」。', 2, 'offline', shot_dropped=dropped_shot)
+            status, raw = send_zip(endpoint, payload, ver, local_id, timeout)
+            break
+        except urllib.error.HTTPError as e:
+            status = e.code
+            try:
+                raw = e.read() or b''
+            except (OSError, http.client.HTTPException):
+                raw = b''
+            break
+        except SendFailed as f:
+            why = failure_kind(f)
+            # 整包还没发完就被断开：服务器没存，等一下重发。软件那边 90 秒后会结束这个脚本，过了 45 秒不再重发
+            if why == 'cut' and attempt < 2 and time.monotonic() - started < 45:
+                time.sleep(1 + attempt)
+                continue
+            words = {'timeout': '连反馈服务器超时，已留在本机，稍后点「补发」。',
+                     'cut': '发到一半连接被断开，试了 %d 次还是不行，已留在本机，稍后点「补发」。' % (attempt + 1),
+                     'noreply': '整包发出去了但没等到服务器回应，可能已经收到，已留在本机。',
+                     'cert': '反馈服务器的证书对不上（可能是代理或系统时间不对），已留在本机。'}
+            return emit(words.get(why, '连不上反馈服务器，已留在本机，稍后点「补发」。'), 2, why, shot_dropped=dropped_shot)
 
     if 200 <= status < 300:
         msg, fb_id = '反馈已收到。', None

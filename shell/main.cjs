@@ -134,7 +134,9 @@ const recentFile=()=>path.join(app.getPath('userData'),'recent.json');
 const settingsFile=()=>path.join(app.getPath('userData'),'shell-settings.json');
 function shellSettings(){try{const v=JSON.parse(fs.readFileSync(settingsFile(),'utf8'));return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
 function saveShellSettings(v){fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(settingsFile(),JSON.stringify(v));}
-const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(app.getPath('documents'),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
+// 「文档」在哪：系统要不到时（用户文件夹不全、被策略挡着，自查的假用户目录里也是这样）回 null，新项目照样放用户文件夹下、新建框照样能开，不让 getPath 抛错把框挡掉
+const docsDir=()=>{try{return app.getPath('documents');}catch(e){return null;}};
+const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(docsDir(),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
 function resetProjectsDir(){const s=shellSettings();delete s.projectsDir;saveShellSettings(s);}
 function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='string'&&path.isAbsolute(s)?s:defaultProjectsDir();}
 // 窗口原生底色（还没画出页面那一下看到的颜色）：页面每次定深浅色都告诉主进程（creator:window-theme），记在 shell-settings.json，下次开窗口照它；
@@ -218,6 +220,8 @@ app.whenReady().then(async()=>{
   // 排着的话存在窗口用户目录里（退出、崩了再打开还在）；读回来的先不交，等页面画好（下面 liteHost.start 之后）再开始交，用户先看得到它们在排队
   const P=require('./parallel.cjs');pool.gate=new P.Gate({pool,send:(m,f)=>pool.direct(m,f),store:P.fileStore(path.join(app.getPath('userData'),P.QUEUE_FILE)),held:true});
   bridge=proxy(pool);setInterval(()=>{pool.reap().catch(e=>console.error(e));},15000);
+  // 手机远控的服务进程由这个窗口起时，手机对项目说的话交给窗口里那个项目的桥接办，不和窗口抢项目锁（window-relay.cjs、remote/handoff.py）
+  try{const relay=require('./window-relay.cjs').start({pool,isClosing:()=>closing||quitting});require('./remote-ipc.cjs').serveEnv(relay.serveEnv);}catch(e){console.error('窗口转交没开起来，手机的话由远控服务自己做：',e);}   // 开不起来不挡软件打开
   // 软件一起来就开上次的项目、读首页三张卡（startBoot 在下面）：和建窗口、页面加载同时做，不等页面来要
   let early=startBoot();early.catch(()=>{});
   // 正常打开时窗口不比屏幕能用的地方大（小屏幕上 900 高会伸到任务栏下面去，只有真显示时才看得见，自查一直用固定尺寸）
@@ -272,6 +276,9 @@ app.whenReady().then(async()=>{
     checking:process.env.CREATOR_ONBOARD_SHOW!=='1'&&(['CREATOR_SMOKE','CREATOR_HIDDEN','CREATOR_SHOT','CREATOR_QUIT_AFTER_MS','CREATOR_CHECK_DIR','CREATOR_REAL_CHECK','CREATOR_USER_DATA'].some(k=>process.env[k])||process.env.CREATOR_FAKE_ONLY==='1'),
     openExternal:url=>blockedInCheck('openExternal:onboard')?Promise.resolve():shell.openExternal(url),
     onInstalled:()=>bridge&&bridge.call('bases',{fresh:true}).catch(()=>{})});
+  // 内置动画（anim-ipc.cjs）：问能不能做动画、下载并核对动画工具（HyperFrames、Sculta、备用浏览器），进度推回窗口；自查时不下载
+  const anim=require('./anim-ipc.cjs').register({ipcMain,isTrusted,python:process.env.CREATOR_PYTHON||'python',
+    checking:process.env.CREATOR_ANIM_DOWNLOAD!=='1'&&(['CREATOR_SMOKE','CREATOR_HIDDEN','CREATOR_SHOT','CREATOR_QUIT_AFTER_MS','CREATOR_CHECK_DIR','CREATOR_REAL_CHECK','CREATOR_USER_DATA'].some(k=>process.env[k])||process.env.CREATOR_FAKE_ONLY==='1')});
   // 处理视频要的 ffmpeg、ffprobe 电脑上没有：开窗口几秒后在后台装进软件自己的目录（自查时不装），进度照样发给窗口
   {const t=setTimeout(()=>{if(!closing&&!win.isDestroyed())onboard.ensureTools(win.webContents);},4000);if(t.unref)t.unref();}
   // 导出用的显卡编码：用户自己的 ffmpeg 不带显卡编码、软件自带的那份又没装时，点「再试一次」在后台装自带的那份（电脑上已经有 ffmpeg，
@@ -290,7 +297,7 @@ app.whenReady().then(async()=>{
     if(op==='status')return cutExport.diagnosis()?cutExport.probeReply(cutExport.diagnosisProbe()):null;
     if(op==='check'||op==='retry')return cutExport.handle(op==='retry'?'export-retry':'export-probe',{},{});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
-  const remote=require('./remote-ipc.cjs');remote.register({ipcMain,app,rootDir:path.join(__dirname,'..'),getPython:()=>process.env.CREATOR_PYTHON||'python',isTrusted,isClosing:()=>closing||quitting});   // 手机远控守护进程（设置里的「手机远控」），退出时 shutDown 里一起收掉（一开始退出就不再接受新的启动），见 remote-ipc.cjs
+  const remote=require('./remote-ipc.cjs');remote.register({ipcMain,app,rootDir:path.join(__dirname,'..'),getPython:()=>process.env.CREATOR_PYTHON||'python',isTrusted,isClosing:()=>closing||quitting,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_REMOTE_AUTO_SHOW!=='1'});   // 手机远控守护进程（设置里的「手机远控」），退出时 shutDown 里一起收掉（一开始退出就不再接受新的启动），见 remote-ipc.cjs
   require('./telemetry-ipc.cjs').register({ipcMain,app,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_TELEMETRY_SHOW!=='1'});   // 匿名用量统计的开关和状态；CREATOR_TELEMETRY_SHOW=1 时自查里也照常弹首次说明，只给隐身桌面里走真窗口用（和 CREATOR_ONBOARD_SHOW 一样）
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
   // 打开软件先开上次那个项目。文件夹已经不在了（改名、挪走、删掉）就不开，首页卡片和左栏写着「找不到文件夹」，点它再问要不要从列表里去掉，
@@ -337,8 +344,9 @@ app.whenReady().then(async()=>{
   // 模型样张（默认关）：模型清单现在只有清点文件，样张用 CREATOR_MODEL_LIST 指过来，没指就说读不到；核心和插件还没有列模型的接口。
   // 新项目默认用哪一组，读核心的 默认项目.json（只读）；额度页也拿它算项目里用到的几家。
   ipcMain.handle('creator:models',()=>{const f=process.env.CREATOR_MODEL_LIST;if(!f)throw Error('模型清单读不到。');return JSON.parse(fs.readFileSync(f,'utf8'));});
-  // 新项目默认一组：核心有 defaults 就照它（核心建项目用的就是它），没有读自带的那份（核心那时也只用这份）
-  ipcMain.handle('creator:default-project',async()=>{const d=await bridge.call('defaults').catch(()=>null);return d&&d.viola?d:JSON.parse(fs.readFileSync(path.join(__dirname,'..','默认项目.json'),'utf8'));});
+  // 新项目默认一组：核心有 defaults 就照它（核心建项目用的就是它），核心没有这条命令才读自带的那份（核心那时也只用这份）；读的时候出错照实说，不悄悄换成自带那组（default-team.cjs）
+  const defaultTeam=require('./default-team.cjs');
+  ipcMain.handle('creator:default-project',()=>defaultTeam.read(m=>bridge.call(m),path.join(__dirname,'..','默认项目.json')));
   ipcMain.handle('creator:caps',()=>bridge.call('caps'));
   // 改新项目默认的一组：('set', 一组) 交给核心 defaults set；('reset') 恢复成软件自带的
   ipcMain.handle('creator:defaults',(_,op,data)=>op==='reset'?bridge.call('defaultsReset'):op==='set'?bridge.call('defaultsSet',{data:data&&typeof data==='object'?data:null}):Promise.reject(Error('软件出了问题，这一步没做成：\x1e不认识的操作。')));
@@ -457,11 +465,11 @@ app.whenReady().then(async()=>{
   const pickedRoots=new Set();
   ipcMain.handle('creator:projects-dir',async(_,op)=>{
     if(op==='pick-once'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;
-      const root=picked.filePaths[0];pickedRoots.add(root);return {root,shown:shownRoot(root,app.getPath('documents')),custom:true,once:true,suggest:suggestName(root)};}
+      const root=picked.filePaths[0];pickedRoots.add(root);return {root,shown:shownRoot(root,docsDir()),custom:true,once:true,suggest:suggestName(root)};}
     if(op==='pick'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;saveShellSettings({...shellSettings(),projectsDir:picked.filePaths[0]});}
     else if(op==='reset')resetProjectsDir();
     else if(op!=='get')throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
-    const root=projectsDir();return {root,shown:shownRoot(root,app.getPath('documents')),custom:root!==defaultProjectsDir(),suggest:suggestName(root)};});
+    const root=projectsDir();return {root,shown:shownRoot(root,docsDir()),custom:root!==defaultProjectsDir(),suggest:suggestName(root)};});
   // 建的几步在 projects.cjs 的 createProject（哪一步没成都照实说，tests/projects.test.cjs）；madeFolders 记着这个窗口建了还没建完的文件夹
   // 命名（setup）带上刚选中的那个文件夹，桥接已经换到别的项目就不做
   ipcMain.handle('creator:new-project',(_,name,once,keep)=>{const root=typeof once==='string'&&pickedRoots.has(once)?once:projectsDir();
@@ -558,7 +566,7 @@ app.whenReady().then(async()=>{
   // 关窗口：还有 AI 在干活就收进托盘，活接着跑；没活、或者这次是真退出，照原来停下自己的活再退出。
   // 停下自己的活（shutDown）：先停拖进来还在复制的文件，再让桥接经核心停掉本窗口起的活、关掉后台。
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
-  const shutDown=()=>{closing=true;const onboardDone=onboard.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const shutDown=()=>{closing=true;const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算

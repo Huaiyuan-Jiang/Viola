@@ -5,17 +5,18 @@ const {spawn} = require('node:child_process');
 const path = require('node:path');
 const os = require('node:os');
 
-const HOSTS = ['claude', 'codex', 'gemini', 'opencode', 'kimi', 'cursor', 'trae', 'workbuddy', 'codebuddy'];
-// 接口约定.md 第 2 节：--from 写的是哪一家
-const FROM = {claude: 'claude-code', codex: 'codex', gemini: 'gemini-cli', kimi: 'kimi-code', opencode: 'opencode', cursor: 'cursor', trae: 'trae', workbuddy: 'workbuddy', codebuddy: 'codebuddy'};
-const NOT_YET = '这一版的小薇还不能被别的 AI 叫，更新以后再装。';
-// 甲的 mcp-entry.cjs（接口约定第 1、3、4 节）：命令向它要，不自己拼。还没合进来时照实说
+const HOSTS = ['claude', 'codex', 'gemini', 'opencode', 'cursor', 'trae', 'codebuddy'];
+// --from 写的是哪一家
+const FROM = {claude: 'claude-code', codex: 'codex', gemini: 'gemini-cli', opencode: 'opencode', cursor: 'cursor', trae: 'trae', codebuddy: 'codebuddy'};
+const TITLES = {claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', trae: 'Trae', codebuddy: 'CodeBuddy'};
+const NOT_YET = '当前版本的小薇还不支持在别的 AI 里用，更新小薇后再装。';   // 定稿 refuse.tooOld，和 into_others.py 同一句
+// 小薇的入口 mcp-entry.cjs：命令向它要，不自己拼。这一版还没有入口时照实说，第一次打开那一步也不出
 function entryModule() {
   // 真窗口自查（CREATOR_SMOKE）可以换一个假的入口，起的是不花钱的假小薇服务；正式打开时这个变量不认
   const fake = process.env.CREATOR_SMOKE === '1' && process.env.CREATOR_HOOKUP_ENTRY;
   try { return require(fake || './mcp-entry.cjs'); } catch { return null; }
 }
-const WAITS = {status: 20000, snippet: 20000, answer: 20000, install: 180000, uninstall: 60000, try: 90000};
+const WAITS = {status: 20000, snippet: 20000, answer: 20000, install: 180000, uninstall: 60000, try: 90000, restore: 60000, forget: 20000};
 const APP = '小薇';
 
 function userDir(env = process.env) { return env.CREATOR_USER_DIR || path.join(env.APPDATA || path.join(os.homedir(), '.config'), APP); }
@@ -31,7 +32,7 @@ function argsOf(op, p) {
   if (op === 'snippet') return [op, ...(p.host === undefined ? [] : ids(p.host, false))];
   if (op === 'answer') { if (p.answer !== 'yes' && p.answer !== 'no') throw Error('参数不对。'); return [op, p.answer]; }
   if (op === 'install') return [op, ...ids(p.hosts, true)];
-  if (op === 'uninstall' || op === 'try') return [op, ...ids(p.host, false)];
+  if (op === 'uninstall' || op === 'try' || op === 'restore' || op === 'forget') return [op, ...ids(p.host, false)];   // restore、forget：上次没改完又收拾不了的那一家
   throw Error('参数不对。');
 }
 
@@ -58,17 +59,17 @@ function register({ipcMain, isTrusted, root = path.join(__dirname, '..'), python
   let chain = Promise.resolve();
   // 装、试：一家一家来，每家先向 mcp-entry 要它那条命令（--from 这一家），交给 into_others.py 写进那家的配置、照写进去的那条试一句
   async function perHost(args) {
+    // 「问过了」由 into_others.py 在至少一家装上时记；这里不先记，全没装上下次还问
     const [op, ...hosts] = args, E = entry(), results = [];
-    if (op === 'install') { try { await run(root, python, ['answer', 'yes'], WAITS.answer); } catch { /* 记不下来不挡着装 */ } }
     for (const host of hosts) {
       let spec;
       try {
         if (!E || typeof E.entry !== 'function') throw Error(NOT_YET);
         spec = await E.entry({from: FROM[host]});
-      } catch (e) { results.push({id: host, ok: false, why: String(e && e.message || NOT_YET)}); continue; }
+      } catch (e) { results.push({id: host, title: TITLES[host], ok: false, why: String(e && e.message || NOT_YET)}); continue; }
       let r;
       try { r = await run(root, python, [op, host], WAITS[op], spec); } catch (e) { r = {why: String(e && e.message || '')}; }
-      results.push(...(r && Array.isArray(r.results) ? r.results : [{id: host, ok: false, why: r && r.why || '这一步没做成，再试一次。'}]));
+      results.push(...(r && Array.isArray(r.results) ? r.results : [{id: host, title: TITLES[host], ok: false, why: r && r.why || '这一步没做成，再试一次。'}]));
     }
     return {ok: results.every(r => r.ok), results};
   }
@@ -77,10 +78,23 @@ function register({ipcMain, isTrusted, root = path.join(__dirname, '..'), python
     if (E && typeof E.snippet === 'function') { const s = await E.snippet(from); return {ok: true, json: s.json, cli: s.cli}; }
     return run(root, python, args, WAITS.snippet);
   }
+  // 状态里多一项 ready：小薇的入口现在要得到命令（入口程序放好了）才算；要不到就不问、不装。
+  // 测试模式没给假家目录时不问入口（它会顺手在真的用户目录里放入口程序），直接算没好
+  async function ready() {
+    const E = entry();
+    if (!E || typeof E.entry !== 'function' || (process.env.CREATOR_SMOKE === '1' && !process.env.CREATOR_HOOKUP_HOME)) return false;
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), WAITS.status); });
+    try { const got = await Promise.race([E.entry({from: 'other'}), late]); return !!(got && got.command); } catch { return false; } finally { clearTimeout(timer); }
+  }
+  async function status(args) {
+    const [s, ok] = await Promise.all([run(root, python, args, WAITS.status), ready()]);
+    return s && typeof s === 'object' ? {...s, ready: ok} : s;
+  }
   ipcMain.handle('creator:into-others', (event, op, payload) => {
     if (!isTrusted(event)) throw Error('请在小薇的主窗口里操作。');
     const args = argsOf(String(op || ''), payload);
-    const job = chain.then(() => args[0] === 'install' || args[0] === 'try' ? perHost(args) : args[0] === 'snippet' ? snippet(args) : run(root, python, args, WAITS[args[0]]));
+    const job = chain.then(() => args[0] === 'install' || args[0] === 'try' ? perHost(args) : args[0] === 'snippet' ? snippet(args) : args[0] === 'status' ? status(args) : run(root, python, args, WAITS[args[0]]));
     chain = job.catch(() => {});
     return job;
   });

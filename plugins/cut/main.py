@@ -2421,6 +2421,8 @@ def overview():
         lines.extend('- ' + line for line in still_usage.values())
         lines.append('- cut review [编号或集名] --verdict pass|fix|unsure 写审片结论。用 cut review -h 看写法。')
         lines.append('- cut history list [集名] 查看各集或某一集的存档。用 cut history --help 查看恢复、比较和分出新版本的方法。')
+        names = list(dict.fromkeys(m.group(1) for line in lines[1:] if (m := re.match(r'^- (?:\S+用 )?cut ([a-z][\w-]*)', line))))
+        lines.insert(1, '全部子命令（先看这一行，下面一条一行细写）：' + ' '.join(names + [m for m in MINE if m not in names]))   # 输出被截短时也看得到每一个名字（免得成员漏看某个子命令）
     except ImportError:
         lines = []
     return '\n'.join(lines + ['- cut export 集名 …、cut wait 编号、cut keep 集名、cut format：出片这一半，写法在下面。', '', USAGE])

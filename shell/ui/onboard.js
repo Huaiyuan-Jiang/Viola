@@ -482,7 +482,7 @@
     if (r && r.ok) {
       // 没测：是没网时用户自己选的先存下，还是后端说这家没有不花钱的测法（WorkBuddy 的 CodeBuddy Key），说法不一样
       st.state = 'ok'; st.msg = !r.unverified ? WORDS.keyOk : unverified ? (st.was === 'unreachable' ? WORDS.keyLaterUnreach : WORDS.keyLater) : WORDS.keyUntested; st.code = r.unverified ? 'later' : '';
-      // Key 对、存好了，但后端还有话要说（套餐这段时间的额度用完了、几点恢复，code 是 used-up）：照原话摆，黄色
+      // Key 对、存好了，但后端还有话要说（套餐这段时间的额度用完了、几点恢复，code 是 used-up；账户没余额，code 是 no-balance）：照原话摆，黄色
       if (human(r.why)) { st.msg = human(r.why); st.code = r.code || 'note'; }
       if (progOf(p).installed) p.ready = true;
     } else {
@@ -527,8 +527,8 @@
           await new Promise(done => root.setTimeout(done, RETRY_MS));
           r = await call('check', {provider: row.id});
         }
-        // 能用：unverified（只有花钱才问得出，一次都没问）照「存好了，第一次干活才知道」说；额度用完（used-up）照后台那句说，Key 照样算接好
-        if (r && r.ok) { row.state = 'ok'; row.unverified = !!r.unverified; row.note = r.code === 'used-up' ? human(r.why) : ''; return; }
+        // 能用：unverified（只有花钱才问得出，一次都没问）显示已存好、第一次干活时再确认的提示；额度用完（used-up）、没余额（no-balance）照后台那句说，Key 照样算接好
+        if (r && r.ok) { row.state = 'ok'; row.unverified = !!r.unverified; row.note = r.code === 'used-up' || r.code === 'no-balance' ? human(r.why) : ''; return; }
         // 要试一次才知道（后台 check 回 code untried）：不算没用上、也不算能用；只说为什么，按钮只给不花钱的那条路（这家能填 Key 时给「填 API Key」）
         if (r && r.code === 'untried') {
           row.state = 'untried'; row.code = 'untried'; row.why = WORDS.whyUntried(row.title) + (human(r.why) || WORDS.untriedWhy);
@@ -801,7 +801,7 @@
       const done = h('div', 'ob-saved'); done.append(h('span', 'ob-saved-text', WORDS.keySaved));
       done.append(btn('ob-link', '换一个 API Key', () => { Object.assign(st, {state: '', msg: '', code: '', draft: ''}); p.ready = false; S.focus = '.ob-input'; draw(); }));
       col.append(done);
-      const n = h('p', 'ob-status ' + (st.code === 'used-up' || st.code === 'note' ? 'warn' : 'ok'), st.msg); n.setAttribute('role', 'status'); col.append(n);
+      const n = h('p', 'ob-status ' + (st.code === 'used-up' || st.code === 'no-balance' || st.code === 'note' ? 'warn' : 'ok'), st.msg); n.setAttribute('role', 'status'); col.append(n);
       acts(col, btn('btn accent', last ? '下一步' : '下一家', () => nextInQueue()));
       return;
     }
@@ -817,7 +817,7 @@
     wrap.append(input);
     field.append(wrap, h('span', 'ob-muted', WORDS.keyStore)); col.append(field, get);
     if (st.state === 'checking') { const n = h('p', 'ob-status'); n.setAttribute('role', 'status'); n.append(h('span', 'ob-spin'), h('span', null, WORDS.keyChecking)); col.append(n); }
-    else if (st.state === 'ok') { const n = h('p', 'ob-status ' + (st.code === 'used-up' || st.code === 'note' ? 'warn' : 'ok'), st.msg); n.setAttribute('role', 'status'); col.append(n); }
+    else if (st.state === 'ok') { const n = h('p', 'ob-status ' + (st.code === 'used-up' || st.code === 'no-balance' || st.code === 'note' ? 'warn' : 'ok'), st.msg); n.setAttribute('role', 'status'); col.append(n); }
     else if (st.state === 'error') {
       // 填错了标红在框旁边；没网不是填错，用黄色（AF 21 章：断网不算错）
       const n = h('div', 'ob-status ' + (st.code === 'offline' ? 'warn' : 'bad')); n.setAttribute('role', 'alert'); n.append(h('span', null, st.msg));
