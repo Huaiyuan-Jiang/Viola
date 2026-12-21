@@ -818,10 +818,13 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         if turn['verdict'] in ('quota', 'channel') and not tries['swap'] and not turn.get('tell') and seat not in desk.stops and (other := unlocked(lambda: swaps(info['base']))):
             tries['swap'] += 1   # once a job: still stopped on the next, it ends as it would have
             old, old_name, (name, model) = base.title, info['base'], other[0]
-            saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
-            if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
-                saved['seats'][seat].update(base=name, model=model)
-                events.save(desk.home / 'project.json', saved)
+            try:
+                saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
+                if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
+                    saved['seats'][seat].update(base=name, model=model)
+                    events.save(desk.home / 'project.json', saved)
+            except (OSError, ValueError):
+                break
             info.update(base=name, model=model, session=None)
             for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key'):
                 info.pop(key, None)

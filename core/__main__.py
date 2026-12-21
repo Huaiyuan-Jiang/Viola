@@ -166,13 +166,15 @@ def main():
         show({k: result[k] for k in ('status', 'group', 'why', 'rounds', 'seconds', 'reply', 'record', 'reach') if k in result})
         sys.exit(0 if result['status'] in ('done', 'handed', 'noted') else 2)
     elif args.action == 'timeline':
-        line, called = project.timeline(args.folder, args.after), project.names(args.folder)
+        line = project.timeline(args.folder, args.after)
         if args.json:
             show(line)
-        for e in [] if args.json else line['events']:
-            how = {'ask': f'问{called[e["to"]]}（{e["msg"]} 号）', 'answer': f'回答{called[e["to"]]}的 {e["re"]} 号', 'tell': f'告诉{called[e["to"]]}'} if 'to' in e else {}
-            print(f'{time.strftime("%H:%M:%S", time.localtime(e["t"]))}  {"" if e["layer"] == "chat" else "  · "}{called[e["seat"]]} {how.get(e["kind"], "")}：'
-                  f'{e["text"][:120]}'.replace(' ：', '：'))
+        else:
+            called = project.names(args.folder, strict=False)
+            for e in line['events']:
+                how = {'ask': f'问{called[e["to"]]}（{e["msg"]} 号）', 'answer': f'回答{called[e["to"]]}的 {e["re"]} 号', 'tell': f'告诉{called[e["to"]]}'} if 'to' in e else {}
+                print(f'{time.strftime("%H:%M:%S", time.localtime(e["t"]))}  {"" if e["layer"] == "chat" else "  · "}{called[e["seat"]]} {how.get(e["kind"], "")}：'
+                      f'{e["text"][:120]}'.replace(' ：', '：'))
     elif args.action == 'state':
         show(project.state(args.folder))
     elif args.action == 'status':

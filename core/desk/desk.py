@@ -706,9 +706,11 @@ class Desk:
             for e in events.read(record):
                 if e['kind'] == 'tool' and e.get('canon') == 'read_image' and e.get('id') not in failed:
                     self.emit(asker, 'seen', by=seat, path=e['path'], sha=e.get('sha'))
-            ran = job.bases.get(self.seats[seat]['base'])
-            for touched in facts.elsewhere(self.work, record, ran.own, ran.keeps_cd):   # what it touched outside the folder is the asker's to report
-                self.emit(asker, 'outside', **touched)
+            base_name = (self.seats.get(seat) or {}).get('base') or events.meta(Path(record) / 'job.json').get('base')
+            if base_name in job.bases.ALL:
+                ran = job.bases.get(base_name)
+                for touched in facts.elsewhere(self.work, record, ran.own, ran.keeps_cd):   # what it touched outside the folder is the asker's to report
+                    self.emit(asker, 'outside', **touched)
         with self.lock:
             if not m['done'] or seat == 'owner':
                 try:
@@ -870,10 +872,12 @@ class Desk:
                 number, self.running[seat] = self.count, str(self.home / 'jobs' / str(self.count))
                 self.meet(seat)
                 self.deadlines[seat] = time.time() + self.limit_s
-            msgs = self.take(seat, number, via='job')
-            info, first, record = self.seats[seat], '', self.home / 'jobs' / str(number)
-            try:   # whatever fails below, even writing down that it failed, the seat stops reading as at work (last lines)
+            info, first, record, result = self.seats[seat], '', self.home / 'jobs' / str(number), None
+            try:   # whatever fails below, even taking messages or writing down that it failed, the seat stops reading as at work (last lines)
+                msgs = self.take(seat, number, via='job')
                 try:
+                    if not info.get('base') or info['base'] not in job.bases.ALL:
+                        raise events.Unreadable('项目设置里找不到这位成员的 AI 配置，且配置文件现在读不到或已损坏。请检查 .creator/project.json 后再试。')
                     if info.get('session') and job.bases.get(info['base']).lost(info['session']):   # going on with it would fail every time
                         info['lost'] = info.pop('session')
                         self.remember()
@@ -894,7 +898,7 @@ class Desk:
                     said = any(e['kind'] in job.GOT for e in log)
                     begun = any(e['kind'] == 'round.start' for e in log)
                     why = FAULT['after' if said else 'unsure' if begun else 'before'].format(step=step) + FAULT_REST.format(n=number)
-                    mine = isinstance(error, events.Unreadable)   # a file of the user's in another encoding: named, with how to fix it
+                    mine = isinstance(error, events.Unreadable) or type(error).__name__ == 'No'   # a file of the user's unreadable or bad project settings: named, with how to fix it
                     why = str(error) if mine else why
                     self.emit(record, 'job.fault', error=repr(error), trace=traceback.format_exc()[-3000:])   # the raw error is kept, not shown
                     try:
@@ -914,6 +918,17 @@ class Desk:
                     self.retire_temp_seats(seat, reason=f'parent_{result["status"]}')
             except Exception:
                 traceback.print_exc()
+                fail_why = '成员已经处理完，但软件保存或回传答复时出错（项目设置或记录文件可能读不到或写不进去）。请检查项目文件夹和 .creator/project.json 后再试。'
+                fail_res = dict(result or {}, status='crashed', group=events.GROUP['crashed'], why=fail_why, seat=seat, record=str(record))
+                with self.lock:
+                    asked = [m for m in self.msgs if m['to'] == seat and m['ask'] and not m['done'] and (m['got'] is not None or result is None)]
+                    self.last[seat] = fail_res
+                    self.results.update({m['id']: fail_res for m in asked})
+                for m in asked if self.open else ():
+                    try:
+                        self.reply(m, 'desk', fail_why)
+                    except Exception:
+                        traceback.print_exc()
             cancelled_wait = False
             with self.lock:
                 self.running[seat], by = None, self.stops.pop(seat, None)
@@ -960,7 +975,7 @@ class Desk:
         said = (result['reply'] or '（没有回话）') + (f'……（未说完：{result["cut"].rstrip("。")}）' if result.get('cut') else '')   # whole, as it was shown: never shortened here
         result['answers'] = []
         how_far = ''.join(f'\n还差 {i["where"]}：{i["problem"]}' for i in result.get('issues', [])[:5])
-        moved = facts.tidy(self.work, events.load(Path(result['record']) / 'job.json', {}).get('top'), said, self.home / 'scratch' / f'第{number}件', result['record']) if (
+        moved = facts.tidy(self.work, events.meta(Path(result['record']) / 'job.json').get('top'), said, self.home / 'scratch' / f'第{number}件', result['record']) if (
             any(m['sender'] == 'owner' for m in asked) and result['status'] == 'done' and not any(at for s, at in self.running.items() if s != seat)) else []   # stopped halfway, the next job finds it all where it was
         self.emit(Path(result['record']), 'tidied', moved=moved) if moved else None
         if result['status'] == 'waiting':   # still waiting: only what it took up in a job carrying on an earlier one is answered now, it did that
@@ -1160,7 +1175,7 @@ class Desk:
         else:
             if seat in self.stops:   # as later: nothing more starts for a piece of work being stopped
                 raise model_kit.Bad('这件活正在被停下，这条命令没有运行。')
-            context = dict(work=str(self.work), scratch=events.load(Path(record) / 'job.json')['scratch'] if record else job.SCRATCH,
+            context = dict(work=str(self.work), scratch=events.meta(Path(record) / 'job.json').get('scratch') or job.SCRATCH if record else job.SCRATCH,
                            max_width=self.image_width(seat), emit=lambda kind, **f: record and events.emit(record, f'{action}.{kind}', **f))
             context.update(seat=seat, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go

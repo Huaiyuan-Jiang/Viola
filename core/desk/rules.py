@@ -156,11 +156,17 @@ def shipped(key, data):
         return False
 
 
+_MISSING = object()
+
+
 def _approve(top, changes, whole=False):
     """Into the user's own table: {'项目/rel': sha256, or None to drop it} for the project folder `top`; whole: what it stands behind now."""
     with _held(user_dir() / 'approved_checks.lock'):
-        table, key = events.peek(user_dir() / APPROVED, {}), str(Path(top).resolve())
-        table = table if isinstance(table, dict) else {}
+        try: table = events.load(user_dir() / APPROVED, _MISSING)
+        except (OSError, ValueError): table = False
+        if table is not _MISSING and not isinstance(table, dict):
+            raise ValueError(f'检查确认记录 {APPROVED} 现在读不到或格式不对，这次没有改，免得丢掉其他项目的确认记录。')
+        table, key = ({} if table is _MISSING else table), str(Path(top).resolve())
         table[key] = {k: v for k, v in dict(table[key] if isinstance(table.get(key), dict) and not whole else {}, **changes).items() if v}
         facts.wrote(user_dir() / APPROVED, data := (json.dumps(table, ensure_ascii=False, indent=1) + '\n').encode('utf-8'))   # what the software leaves there
         _atomic_bytes(user_dir() / APPROVED, data)   # told first to a desk at work in another process too: its put-back never falls between
@@ -575,12 +581,19 @@ def _toggle(top, target, name, script_name, spec_dst, enabled):
     fence = lambda *rel: _fenced(top, target.parent.name, WORKSHOP_DIR, *rel)   # noqa: E731
     fence()
     if enabled:
+        files = [f for f in dict.fromkeys(['_ff.py', script_name, f'{name}.json']) if f and (TEMPLATES_DIR / f).is_file()]
+        prev = {f: fence(f).read_bytes() if fence(f).is_file() else None for f in files}
         wrote = {}
-        for file in dict.fromkeys(['_ff.py', script_name, f'{name}.json']):   # the spec last: a check is there once all it needs is
-            if file and (TEMPLATES_DIR / file).is_file():
+        try:
+            for file in files:   # the spec last: a check is there once all it needs is
                 _atomic_bytes(fence(file), data := (TEMPLATES_DIR / file).read_bytes())
                 wrote[f'项目/{WORKSHOP_DIR}/{file}'] = hashlib.sha256(data).hexdigest()
-        _approve(top, wrote)
+            _approve(top, wrote)
+        except BaseException:
+            for file, old in reversed(list(prev.items())):
+                with contextlib.suppress(OSError, ValueError):
+                    _atomic_bytes(fence(file), old) if old is not None else fence(file).unlink(missing_ok=True)
+            raise
     else:   # every other spec looked at first, whatever is written in it; only then anything deleted
         remaining_specs = [p for p in target.glob('*.json') if p.name != spec_dst.name] if target.is_dir() else []
         used_scripts = set()

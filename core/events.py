@@ -118,12 +118,13 @@ def redact(value, fault=False):
 
 
 def close(record):
-    LIVE.pop(str(Path(record)), None)
+    with WRITING:
+        LIVE.pop(str(Path(record)), None)
 
 
 def read(record):
-    if str(Path(record)) in LIVE:
-        return list(LIVE[str(Path(record))])
+    if (live := LIVE.get(str(Path(record)))) is not None:
+        return list(live)
     path = Path(record) / NAME
     return [event for _offset, event in events_of(path)] if path.exists() else []
 

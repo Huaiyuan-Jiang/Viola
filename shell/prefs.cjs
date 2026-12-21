@@ -38,9 +38,13 @@ const FILE = 'prefs.json', RULES_FILE = '设置里选的规矩.json', PARALLEL_F
 const events = new EventEmitter();
 
 function known(key) { if (!Object.hasOwn(KEYS, key)) throw Error('设置里没有这一项。'); return KEYS[key]; }
-function readAll(ud) {
-  let v = null; try { v = JSON.parse(fs.readFileSync(path.join(ud, FILE), 'utf8').replace(/^\uFEFF/, '')); } catch { v = null; }
-  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+function readAll(ud, strict = false) {
+  let raw;
+  try { raw = fs.readFileSync(path.join(ud, FILE), 'utf8'); } catch (e) { if (e && e.code === 'ENOENT') return {}; if (strict) throw Error('软件设置文件现在读不到，这次没有改。'); return {}; }
+  let v; try { v = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { v = null; }
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  if (strict) throw Error('软件设置文件坏了，这次没有改。');
+  return {};
 }
 function pick(key, raw) { const k = known(key); return k.values.some(x => x === raw) ? raw : k.default; }
 function get(ud, key) { return pick(key, readAll(ud)[key]); }
@@ -90,20 +94,20 @@ function checkCoreDir(given, own, fallback) {
 }
 // 核心那份和现在的设置对不上才写（启动时调一次：换过核心用户目录、或者文件被删了，都能补上）
 function syncRules(ud, dir = coreDir()) {
-  return rulesOf(writeBoth(ud, dir, readAll(ud), Object.keys(KEYS), true));
+  return rulesOf(writeBoth(ud, dir, readAll(ud, true), Object.keys(KEYS), true));
 }
 // 只在保存成功后通知各窗口。
 function set(ud, key, value, dir = coreDir()) {
   const k = known(key);
   if (!k.values.some(x => x === value)) throw Error('这一项没有这个选项。');
-  const next = {...readAll(ud), [key]: value};
+  const next = {...readAll(ud, true), [key]: value};
   writeBoth(ud, dir, next, [key]);
   events.emit('change', key, value);
   return value;
 }
 // 恢复默认：表里每一项都回默认（设置页的「恢复默认」调），一项一项发变了的通知；标了 keep 的（统计开关）保持原样
 function reset(ud, dir = coreDir()) {
-  const raw = readAll(ud), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
+  const raw = readAll(ud, true), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
   for (const key of keys) delete raw[key];
   const after = writeBoth(ud, dir, raw, keys);
   for (const key of keys) if (before[key] !== KEYS[key].default) events.emit('change', key, KEYS[key].default);

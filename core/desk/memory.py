@@ -151,16 +151,18 @@ class UserProfile:
         finally:
             events.let_go(hold)
 
-    def _pool(self):
-        try:
-            data = json.loads(self.pool_file.read_text(encoding='utf-8-sig'))
-            if isinstance(data, dict) and isinstance(data.get('items'), list):   # an item that is no proposal (a number, one without its text
-                data['items'] = [i for i in data['items'] if isinstance(i, dict) and isinstance(i.get('text'), str) and type(i.get('id')) is int   # or id)
-                                 and i.get('status') in ('pending', 'approved', 'rejected')]   # is left out, the rest read as they are
-                data['next_id'] = max([data['next_id'] if type(data.get('next_id')) is int else 1, *(i['id'] + 1 for i in data['items'])])
-                return data
+    def _pool(self, strict=False):
+        try: data = json.loads(events.patiently(lambda: self.pool_file.read_text(encoding='utf-8-sig')))
+        except FileNotFoundError: return dict(next_id=1, items=[])
         except (OSError, ValueError, RecursionError):   # nested thousands deep reads as no pool, as one cut short does
-            pass
+            if strict: raise ValueError('待确认偏好文件现在读不到或坏了，这次没有改，免得丢掉原来的记录。') from None
+            return dict(next_id=1, items=[])
+        if isinstance(data, dict) and isinstance(data.get('items'), list):   # an item that is no proposal (a number, one without its text
+            data['items'] = [i for i in data['items'] if isinstance(i, dict) and isinstance(i.get('text'), str) and type(i.get('id')) is int   # or id)
+                             and i.get('status') in ('pending', 'approved', 'rejected')]   # is left out, the rest read as they are
+            data['next_id'] = max([data['next_id'] if type(data.get('next_id')) is int else 1, *(i['id'] + 1 for i in data['items'])])
+            return data
+        if strict: raise ValueError('待确认偏好文件格式不对，这次没有改，免得丢掉原来的记录。')
         return dict(next_id=1, items=[])
 
     def _save_pool(self, pool):
@@ -194,7 +196,7 @@ class UserProfile:
     def _propose(self, text, source_project):
         if _canon(text) in {_canon(t) for t in self.approved()}:
             raise ValueError('这条已经在用户偏好里了。')
-        pool = self._pool()
+        pool = self._pool(strict=True)
         for item in pool['items']:
             if _canon(item['text']) == _canon(text):
                 if item['status'] == 'pending':
@@ -219,17 +221,20 @@ class UserProfile:
             return self._approve(item_id)
 
     def _approve(self, item_id):
-        pool = self._pool()
+        pool = self._pool(strict=True)
         item = self._find(pool, item_id)
         if item['status'] != 'pending':
             raise ValueError(f'{item_id} 号偏好已经处理过了（{"写进了档案" if item["status"] == "approved" else "被拒绝了"}）。')
         when, where = str(item.get('proposed_at') or '')[:10], str(item.get('source_project') or '')   # either missing in a pool written by hand
         line = f'- {item["text"]}' + (f'（来自 {where}，{when}）' if where else f'（{when}）' if when else '')
         try:
-            body = self.file.read_text(encoding='utf-8-sig')
-        except OSError:
+            body = events.patiently(lambda: self.file.read_text(encoding='utf-8-sig'))
+        except FileNotFoundError:
             body = '# 用户偏好\n这份档案存在本机用户目录里，不属于任何项目。只有用户点过头的条目才会写进来，也可以直接用记事本改。\n\n'
-        _atomic(self.file, body.rstrip('\n') + '\n' + line + '\n')
+        except (OSError, UnicodeDecodeError):
+            raise ValueError('用户偏好文件现在读不到或不是 UTF-8 编码，这次没有改，免得覆盖原来的内容。') from None
+        if line not in body.splitlines():
+            _atomic(self.file, body.rstrip('\n') + '\n' + line + '\n')
         item['status'] = 'approved'
         self._save_pool(pool)
         return item['text']
@@ -237,7 +242,7 @@ class UserProfile:
     def reject_preference(self, item_id):
         """用户不要这一条。档案不动；同样的话以后不会再被提议。"""
         with self._locked():
-            pool = self._pool()
+            pool = self._pool(strict=True)
             item = self._find(pool, item_id)
             if item['status'] != 'pending':
                 raise ValueError(f'{item_id} 号偏好已经处理过了。')

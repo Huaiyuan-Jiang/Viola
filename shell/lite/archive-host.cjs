@@ -43,8 +43,17 @@ const same = (a, b) => keyOf(a) === keyOf(b);
 // archive.json：{v, items: [{folder, name, at, record, putting?, noticed?, noticedMode?}], deleting: [{id, folder, name, mode, target, staged, links, step}],
 //   swept: [{name, at, mode}]（自动删掉、页面还没说的）, clock（见过的最晚时间）}。写先写临时文件再改名
 function store(file, f = fs) {
-  function read() {
-    let v; try { v = JSON.parse(f.readFileSync(file, 'utf8')); } catch { v = null; }
+  function read(strict = false) {
+    let raw = null;
+    try { raw = f.readFileSync(file, 'utf8'); } catch (e) { if (!e || e.code !== 'ENOENT') { if (strict) throw Error('归档记录现在读不到，这次没有改，免得丢掉已归档的项目。'); } }
+    let v = null;
+    if (raw !== null) {
+      try { v = JSON.parse(raw); } catch { if (strict) throw Error('归档记录坏了，这次没有改，免得丢掉已归档的项目。'); v = null; }
+      if (strict && (!v || typeof v !== 'object' || Array.isArray(v)
+        || ('items' in v && !Array.isArray(v.items))
+        || ('deleting' in v && !Array.isArray(v.deleting))
+        || ('swept' in v && !Array.isArray(v.swept)))) throw Error('归档记录格式不对，这次没有改，免得丢掉已归档的项目。');
+    }
     const items = v && Array.isArray(v.items) ? v.items.filter(x => x && typeof x.folder === 'string' && x.folder) : [];
     const deleting = v && Array.isArray(v.deleting) ? v.deleting.filter(x => x && typeof x.folder === 'string' && typeof x.target === 'string' && typeof x.staged === 'string') : [];
     const swept = v && Array.isArray(v.swept) ? v.swept.filter(x => x && typeof x.name === 'string').slice(-20) : [];
@@ -213,7 +222,7 @@ function create(deps) {
     return n;
   }
   function reconcile() {
-    const s = book().read(), n = adopt(s);
+    const s = book().read(true), n = adopt(s);
     if (n) book().write(s);
     return n;
   }
@@ -240,7 +249,7 @@ function create(deps) {
   }
 
   function list() {
-    const s = book().read(), n = adopt(s), {t, ok} = tick(s);
+    const s = book().read(true), n = adopt(s), {t, ok} = tick(s);
     book().write(s);   // 记下见过的时间（和 adopt、改过的 at）
     return {items: s.items.map(i => {
       const gone = !lstat(f, i.folder), days = Math.min(KEEP_DAYS, Math.max(0, Math.ceil((whenOf(i, t) - t) / DAY)));
@@ -251,7 +260,7 @@ function create(deps) {
   // 页面把这一个项目的「快到期」画给了在前台的用户看（左下角冒的那句、或打开的归档里那一行）：快到期、还没记的，记下现在和这是哪种项目。
   // 只记页面说的那一个（以前一次记全部）；文件夹不在的、和收进来时不是同一个文件夹（换了盘）的、收进来时没记身份的不记
   function notice(folder) {
-    const s = book().read(), {t, ok} = tick(s);
+    const s = book().read(true), {t, ok} = tick(s);
     if (ok) for (const i of s.items) {
       if (typeof folder !== 'string' || !same(i.folder, folder)) continue;
       if (Number.isFinite(i.noticed) || !soonOf(i, t) || !i.id || idOf(f, i.folder) !== i.id) continue;
@@ -261,11 +270,11 @@ function create(deps) {
     book().write(s);
     return list();
   }
-  function seen() { const s = book().read(); s.swept = []; book().write(s); return {ok: true}; }
+  function seen() { const s = book().read(true); s.swept = []; book().write(s); return {ok: true}; }
 
   // 到期的自动删：放满 90 天、提醒过又过了 3 天、不在左栏、还是提醒时那一种。删法就是手动真删那一条（remove）
   async function sweep() {
-    const s = book().read(); adopt(s); const {t, ok} = tick(s); book().write(s);
+    const s = book().read(true); adopt(s); const {t, ok} = tick(s); book().write(s);
     if (!ok) return {deleted: [], skipped: 'clock'};
     const deleted = [];
     for (const i of s.items) {
@@ -273,12 +282,12 @@ function create(deps) {
       if (deps.recents.get().some(r => same(r.folder, i.folder))) continue;
       const mode = kindOf(i.folder, {f, slack: deps.slack});
       if (mode !== i.noticedMode || !i.id || idOf(f, i.folder) !== i.id) {   // 不在了（移动硬盘没插）、和提醒时不是同一种了、不是收进来的那个文件夹了（换了同盘符的盘）：不删，重新提醒
-        const u = book().read(), m = u.items.find(x => same(x.folder, i.folder)); if (m) { m.noticed = null; m.noticedMode = null; book().write(u); }
+        const u = book().read(true), m = u.items.find(x => same(x.folder, i.folder)); if (m) { m.noticed = null; m.noticedMode = null; book().write(u); }
         continue;
       }
       let r; try { r = await remove(i.folder, mode, i.id); } catch (e) { log('archive sweep', String(e && e.message || e)); continue; }
       if (!r || !r.ok) continue;   // 被占着、成员在干活：下次再试
-      const u = book().read(); u.swept = [...u.swept, {name: i.name || path.basename(i.folder), at: t, mode}].slice(-20); book().write(u);
+      const u = book().read(true); u.swept = [...u.swept, {name: i.name || path.basename(i.folder), at: t, mode}].slice(-20); book().write(u);
       deleted.push(i.folder);
     }
     return {deleted};
@@ -289,20 +298,20 @@ function create(deps) {
     const record = deps.recents.get().find(r => same(r.folder, folder));
     if (!record) throw Error('这个项目不在左边的列表里了。');
     if (await deps.busy(record.folder)) return {ok: false, busy: true};
-    const s = book().read(), {t} = tick(s);
+    const s = book().read(true), {t} = tick(s);
     // 先记进归档（带 putting），再改最近项目，再去掉 putting：中途断电，下次打开 adopt 认得出是收到一半。
     // 时间往回拨着的时候收进来：按见过的最晚时间记（不让它显得更旧）
     const item = {folder: record.folder, name: record.name || path.basename(record.folder), at: Math.max(t, s.clock || t), id: idOf(f, record.folder), record, putting: true};
     s.items = [item, ...s.items.filter(i => !same(i.folder, record.folder))];
     book().write(s);
     deps.recents.set(deps.recents.get().filter(r => !same(r.folder, record.folder)));
-    const done = book().read(), mine = done.items.find(i => same(i.folder, record.folder)); if (mine) { delete mine.putting; book().write(done); }
+    const done = book().read(true), mine = done.items.find(i => same(i.folder, record.folder)); if (mine) { delete mine.putting; book().write(done); }
     try { await deps.release(record.folder); } catch (e) { log('archive release', String(e && e.message || e)); }
     return {ok: true};
   }
 
   function back(folder) {
-    const s = book().read(), item = s.items.find(i => same(i.folder, folder));
+    const s = book().read(true), item = s.items.find(i => same(i.folder, folder));
     if (!item) throw Error('归档里没有这个项目了。');
     if (!lstat(f, item.folder)) throw Error('这个项目的文件夹找不到了，可能被改名、挪走或删掉了。挪回原来的地方再放回。');
     const record = item.record && typeof item.record === 'object' ? {...item.record, folder: item.folder} : {folder: item.folder, name: item.name};
@@ -340,7 +349,7 @@ function create(deps) {
       }
     }
     left += await removeTree(entry.staged, f);
-    const s = book().read();
+    const s = book().read(true);
     if (!left) s.deleting = s.deleting.filter(x => x.id !== entry.id);
     else { const e = s.deleting.find(x => x.id === entry.id); if (e) e.left = left; }
     book().write(s);
@@ -355,7 +364,7 @@ function create(deps) {
   // want：确认屏上给用户看的是哪种；wantId：确认屏算的时候那个文件夹的身份（自动删带收进来时记的）。
   // 现在算出来不一样（确认屏开着时文件夹变了、换了同盘符的另一块盘）：不删，让页面重新给确认。收进来时记过身份的，和现在不一样也不删
   async function remove(folder, want, wantId) {
-    const s = book().read(), item = s.items.find(i => same(i.folder, folder));
+    const s = book().read(true), item = s.items.find(i => same(i.folder, folder));
     if (!item) throw Error('只能删归档里的项目，先把它收进归档。');
     const mode = kindOf(item.folder, {f, slack: deps.slack});
     if (want !== undefined && want !== mode) return {ok: false, changed: true, mode};   // 页面一定带上；自动删带提醒时那一种
@@ -374,11 +383,11 @@ function create(deps) {
     s.deleting.push(entry); book().write(s);
     try { f.renameSync(target, staged); }
     catch (e) {
-      const t = book().read(); t.deleting = t.deleting.filter(x => x.id !== id); book().write(t);
+      const t = book().read(true); t.deleting = t.deleting.filter(x => x.id !== id); book().write(t);
       if (e && BUSY_CODES.has(e.code)) return {ok: false, locked: true};
       throw Error('没能删：' + String(e && e.message || e) + ' 什么都没动。');
     }
-    const t = book().read(), mine = t.deleting.find(x => x.id === id);
+    const t = book().read(true), mine = t.deleting.find(x => x.id === id);
     if (mine) mine.step = 'moved';
     t.items = t.items.filter(i => !same(i.folder, item.folder));
     book().write(t);
@@ -387,13 +396,13 @@ function create(deps) {
 
   // 上次删到一半（断电、有文件被占着）：改名还没成的，当没删（项目还在归档里）；改名成了的，接着删完
   async function resume() {
-    const s = book().read();
+    const s = book().read(true);
     if (!s.deleting.length) return {resumed: 0, left: 0};
     let resumed = 0, left = 0;
     for (const e of s.deleting) {
       if (e.step !== 'moved') {
         const moved = !!lstat(f, e.staged), there = !!lstat(f, e.target);
-        const t = book().read();
+        const t = book().read(true);
         if (moved && !there) { const m = t.deleting.find(x => x.id === e.id); if (m) m.step = 'moved'; t.items = t.items.filter(i => !same(i.folder, e.folder)); book().write(t); }
         else { t.deleting = t.deleting.filter(x => x.id !== e.id); book().write(t); continue; }
       }
