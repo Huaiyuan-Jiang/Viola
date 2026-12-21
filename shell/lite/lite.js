@@ -368,7 +368,12 @@
     else if (home) {
       // 最近的项目变了只重画中间那块，上面的小组件位置不动
       var hk = homeKey();
-      if (body.dataset.mode !== 'home') { body.innerHTML = homeHTML(); body._sig = hk; } else if (body._sig !== hk) { $('homeHero').innerHTML = heroHTML(); body._sig = hk; }
+      if (body.dataset.mode !== 'home' || body._sig !== hk) {
+        if (body.dataset.mode !== 'home') body.innerHTML = homeHTML();
+        else $('homeHero').innerHTML = heroHTML();
+        body._sig = hk;
+        $('homeOpen').insertAdjacentHTML('afterend', '<button class="btn soft sm" id="homeAi" data-act="aisheet" aria-haspopup="dialog">' + I.team + esc(t('set.aiChange')) + '</button>');
+      }
       body.dataset.mode = 'home';
     }
     else if (m === 'empty') { if (body.dataset.mode !== 'empty') body.innerHTML = emptyHTML(); body.dataset.mode = 'empty'; }
