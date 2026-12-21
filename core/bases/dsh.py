@@ -54,6 +54,26 @@ def entries(dump):
     return out
 
 
+def persona_prefix(dump):
+    """The words dsh's own system prompt opens with (its system-prompt entry's personaPrefix) as the dump prints them, plain, quoted or
+    a | or |- block; None when the profile has none or writes it some other way (folded, a quote over several lines), and then nothing of
+    its prompt is touched: the card is at the front of the opening all the same."""
+    m = re.search(r'^- id: system-prompt\n(?:  .*\n)*?    personaPrefix: ?(.*)\n((?:(?:      .*)?(?:\n|$))*)', dump, re.M)
+    if not m:
+        return None
+    head = m[1].strip()
+    if head in ('|', '|-'):   # its lines, blank ones inside included, up to the first one indented less
+        return '\n'.join(line[6:] for line in m[2].splitlines()).rstrip('\n') + '\n' * (head == '|')
+    if head.startswith(('|', '>')) or head[:1] in '"\'' and (len(head) < 2 or head[-1] != head[0]) or m[2].strip():   # m[2]: it goes on below
+        return None
+    if head.startswith('"'):
+        try:
+            return json.loads(head)
+        except ValueError:
+            return None
+    return head[1:-1].replace("''", "'") if head.startswith("'") else head
+
+
 def providers(dump):
     """The `llm-pi-ai` entry's providers as {name: its lines exactly as the dump prints them}."""
     out, inside, live, name = {}, False, False, None
@@ -203,7 +223,9 @@ class Dsh(Base):
         tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)
         main.write_text(f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'
                         + (f'    reasoningEffort: {json.dumps(effort)}\n' if effort else '')
-                        + ''.join(f'- id: {tool}\n  disabled: true\n' for tool in OFF) + ('- insert:\n' + tools if tools else ''), encoding='utf-8')
+                        + ''.join(f'- id: {tool}\n  disabled: true\n' for tool in OFF) + ('- insert:\n' + tools if tools else '')
+                        + (f'- id: system-prompt\n  config:\n    personaPrefix: {json.dumps(own + chr(10) * 2 + self.persona, ensure_ascii=False)}\n'   # after its own words: who it is here
+                           if self.persona and (own := persona_prefix(self.dump()[0])) is not None else ''), encoding='utf-8')
         return [main] + [r for r in [self.route(provider)] if r]
 
     def argv(self, prompt, session, model):

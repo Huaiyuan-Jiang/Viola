@@ -47,14 +47,19 @@ def _mates_text(mates, most=None):
     return '、'.join(f'`{_short(name, 32)}`' + (f'（{_short(info.get("title"), 20)}）' if isinstance(info, dict) and info.get('title') else '') for name, info in items) + suffix
 
 
-def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=()):
+def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=(), persona=''):
     """一张不超过 CARD_LIMIT 字的硬规矩卡。太长时先缩短同伴名单和路径，缩到最短还放不下才从最后面去掉额外规矩；还放不下就报错，不悄悄截断。
-    hard_rules：这个项目额外要守的几条，写在前面的更要紧。"""
+    hard_rules：这个项目额外要守的几条，写在前面的更要紧。persona：带队那位的人设一句话（小薇.md 的一句话版），写在最前面代替「你是谁」。"""
     seat, title, kit, work_dir = _short(seat, 32), _short(str(title or '').strip(), 40), str(kit), str(work_dir).replace('\\', '/')   # names bounded: never too long to fit
     extra = [str(r).strip().rstrip('。') for r in (hard_rules or ()) if str(r).strip()]
 
-    def card(rules, mates_most, path_most, kit_most):
+    line = str(persona or '').strip()
+    whos = [line, line.split('，')[0].rstrip('。') + '。'] if line else [None]   # the whole line; short of room, only its name: the user's rules go before it
+
+    def card(rules, mates_most, path_most, kit_most, said):
         who = f'你是「{title}」（名字 {seat}）。' if title else f'你的名字是 {seat}。'
+        if said:   # the one leading: who it is in the card's own words; a title the user gave it, and the name to type, after
+            who = said + (f'在这里叫「{title}」。' if title else '') + f'命令里你的名字是 {seat}。'
         kit_here = _short(kit, kit_most)
         names = _mates_text(mates, mates_most)
         call = (f'同伴：{names}。找它们用 python {kit_here}/tool.py ask 名字 "要它做的事"，没亲眼看过的东西不替它们担保。'
@@ -69,10 +74,11 @@ def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=()):
         lines.append(KEEP_ALIVE.format(kit=kit_here))
         return '\n'.join(lines)
 
-    for keep in range(len(extra), -1, -1):   # every rule kept as long as any shorter list of mates and paths still fits
-        for mates_most, path_most, kit_most in ((None, 10_000, 10_000), (3, 10_000, 10_000), (3, 40, 10_000), (2, 40, 10_000), (1, 40, 10_000), (2, 30, 30), (1, 20, 20)):
-            if len(text := card(extra[:keep], mates_most, path_most, kit_most)) <= CARD_LIMIT:
-                return text
+    for keep in range(len(extra), -1, -1):   # every rule kept as long as any shorter list of mates and paths, or a shorter who, still fits
+        for said in whos:
+            for mates_most, path_most, kit_most in ((None, 10_000, 10_000), (3, 10_000, 10_000), (3, 40, 10_000), (2, 40, 10_000), (1, 40, 10_000), (2, 30, 30), (1, 20, 20)):
+                if len(text := card(extra[:keep], mates_most, path_most, kit_most, said)) <= CARD_LIMIT:
+                    return text
     raise ValueError(f'常驻硬规矩卡缩到最短也有 {len(text)} 字，超过 {CARD_LIMIT} 字。检查成员名字、称呼和路径是不是太长。')
 
 

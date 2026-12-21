@@ -86,13 +86,13 @@ WHY_WORDS = ('这条命令没有运行：--why 和 cut note 的那句话显示�
              '用用户的语言重写这一句再发；片名、人名、要放的原话可以照原样夹在里面。')
 PLAN_CAP = ('{name} 按账号的套餐算额度，一个项目里同时最多 {cap} 位用它的临时帮手（现在：{now}），再多会很快把用户这一周的额度用完。'
             '先等它们交回、撤回用完的，或者叫用别的 AI 的帮手（--base 和 --model）；交出去的活迟迟不交回，就撤回它自己做。')
-ABROAD = 'Viola用的是国产模型，这件活的帮手也只用国产模型：换一个项目里已有的国产模型（--base 和 --model），或者自己做。'
+ABROAD = '小薇用的是国产模型，这件活的帮手也只用国产模型：换一个项目里已有的国产模型（--base 和 --model），或者自己做。'
 ASK_BG = '已交给它，是 {n} 号。答复到了会跟着你下一条小工具命令的输出给你；手上没别的事时用 wait 等。'   # asked without waiting
 WITHDRAW = re.compile(r'^\W*(?:不用答了|不用回答|不用再答|撤回)')   # how 说明.md says a question to the user is taken back
 FOR_OWNER = ('没有发出去：{n} 号是你问用户的问题，答复只能用户自己给。你替用户写的答复不算用户同意，还会以你的名义出现在对话里。'
              '要撤回这个问题，写成 answer {n} "不用答了：原因"；要等用户，先做不靠这个答复的事。')
 LEFT = '问这个问题的成员已经不在项目里了，这个问题不用再答。'   # closes what one gone from the team asked and nobody took up
-ASKER_GONE = '问这个问题的成员已经不在项目里了，这句话没有交给谁。要接着做，直接对Viola说。'
+ASKER_GONE = '问这个问题的成员已经不在项目里了，这句话没有交给谁。要接着做，直接对小薇说。'
 
 
 def shown_why(args):
@@ -404,7 +404,9 @@ class Desk:
         """Compact <=450-char hard-rule reminder card for `seat`."""
         info = self.seats[seat]
         others = {n: o for n, o in self.seats.items() if n != seat}
-        return memory.build_sticky_card(seat, info.get('title') or ('Viola' if seat == self.viola else ''), self.kit_of(seat), '当前项目文件夹', others, (['只读成员：只能读文件和给建议，禁止新建、修改或删除项目里的任何文件'] if info.get('read_only') else []) + list(memory.chosen_rules()))
+        others = {n: dict(o, title=o.get('title') or '小薇') if n == self.viola else o for n, o in others.items()}   # a member's card names who leads as the user hears it
+        return memory.build_sticky_card(seat, info.get('title') or '', self.kit_of(seat), '当前项目文件夹', others, (['只读成员：只能读文件和给建议，禁止新建、修改或删除项目里的任何文件'] if info.get('read_only') else []) + list(memory.chosen_rules()),
+                                        persona=model_kit.persona('一句话版') if seat == self.viola else '')
 
     def quota_reset(self, base_name, is_quota=False, now=None):
         return quota_reset(base_name, is_quota=is_quota, now=now)
@@ -420,7 +422,7 @@ class Desk:
         """Viola-only creation of a controlled temporary seat (max MAX_TEMP_SEATS), inheriting workspace & no-spend rules.
         asked_in: the number of Viola's job its request came from; one from a job that ended creates nothing for the next."""
         if seat != self.viola:
-            raise model_kit.Bad('只有Viola能叫临时帮手。')
+            raise model_kit.Bad('只有小薇能叫临时帮手。')
         name = str(name or '').strip()
         made_up = not name.isascii()   # a name in the user's words (听写帮手): the title they see; its folder and commands get an English one
         title, name = (str(title or '').strip() or name, 'hearer' if hears else 'helper') if made_up else (title, name)
@@ -466,7 +468,7 @@ class Desk:
 
         def still(job_then=None):   # under the lock: Viola's job that asked is the one at work, not stopped and not handing back
             if seat not in self.running or seat in self.stops or self.over(seat) or job_then not in (None, self.number_of(seat)):
-                raise model_kit.Bad('Viola这件活已经结束或被停了，临时帮手没有叫来。')
+                raise model_kit.Bad('小薇这件活已经结束或被停了，临时帮手没有叫来。')
             return self.number_of(seat)
         with self.lock:
             parent_job = still(asked_in)
@@ -515,7 +517,7 @@ class Desk:
         to it are answered. Once its worker has finished its job and left, its kit folder goes and seat.retire is written (drop).
         Retired by Viola while it still owes others (owing), nothing is stopped: it finishes that first. A retire by the software or the user stops at once."""
         if by not in (self.viola, 'desk', 'owner'):
-            raise model_kit.Bad('只有Viola能撤回临时帮手。')
+            raise model_kit.Bad('只有小薇能撤回临时帮手。')
         with self.lock:
             info = self.seats.get(name)
             if not info or not info.get('temp'):
@@ -582,6 +584,7 @@ class Desk:
                                has=('mcp',) * job.bases.get(info['base']).mcp, parallel=(tier := job.parallelism()), ui=(face := job.interface()), project=re.sub(r'[\s{}`]+', ' ', named).strip()[:40] if isinstance(named, str) and named.strip() else self.work.name)   # a base that mounts the external tools itself is not told the plugin's way to them
         if card is None:   # the whole opening sent: the 并行档 this session was told, a change said with Viola's next job (job.run); a card sent again alone tells none
             info['told_parallel'], info['told_ui'] = tier, face
+            info['told_persona'] = model_kit.persona_mark('人设卡' if seat == self.viola else '成员版')
         from ..bases import lowbox
         base_parts = (said, self.rules(seat) if callable(self.rules) else self.rules, lowbox.told())   # told(): whether the isolation is on, for the member to say when it is what stops a job
         told, card = card is None, card or self.sticky_card(seat)

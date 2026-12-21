@@ -369,6 +369,7 @@ class Base:
     may_hear = False       # some of its models take audio though not all (which ones: bases.hears); one that hears at all has hears
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
+    persona = ''           # 小薇's card for the seat that leads (kit.persona), set by the job before prepare: a harness that takes system words of its own adds it there
 
     def turn(self, *args, **kwargs):
         return run_turn(self, *args, **kwargs)
@@ -626,7 +627,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
             Path(spill).write_text(prompt, encoding='utf-8')
             shown = Path(os.path.relpath(spill, work)).as_posix() if Path(spill).resolve().is_relative_to(Path(work).resolve()) else Path(spill).name
             emit('condition', text=SPILLED.format(n=len(prompt), path=shown))
-            args = base.argv(LONG.format(path=shown), session, model)
+            args = base.argv('\n\n'.join(p for p in (base.persona, LONG.format(path=shown)) if p), session, model)   # who it is stays in what it is sent itself, not only in the file
         if (why := stop() if stop else None) or awake() - waited() > limit_s:   # its checks may take a while: nothing starts after a stop
             return dict(session=session, verdict='blocked' if why else 'timeout', detail=why or '', reply='')
     except UnicodeEncodeError:   # nothing is sent rather than an empty or garbled message

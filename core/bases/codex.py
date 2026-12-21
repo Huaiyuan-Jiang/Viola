@@ -190,7 +190,7 @@ class Codex(Base):
         if config.get('model_reasoning_effort') == 'ultra':   # its "ultra" hands work to helpers by itself
             out += ['-c', 'model_reasoning_effort="high"']
         return ['--disable', 'fast_mode', '--disable', 'ultrafast_mode', '-c', 'service_tier="default"', '-c', 'model_provider="openai"',
-                '-c', 'forced_login_method="chatgpt"', '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE) if p)), *out]
+                '-c', 'forced_login_method="chatgpt"', '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE, self.persona) if p)), *out]
 
     def argv(self, prompt, session, model):
         self.__init__()

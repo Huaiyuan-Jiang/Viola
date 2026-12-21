@@ -143,7 +143,7 @@ class Claude(Base):
 
     def prepare(self, record):
         self.extra = Path(record) / 'claude_append.txt'   # a file: a .cmd stand-in for the program would mangle these words on a command line
-        self.extra.write_text(HERE, encoding='utf-8')
+        self.extra.write_text('\n\n'.join(p for p in (HERE, self.persona) if p), encoding='utf-8')
 
     def before(self, work):
         """Every turn, in its folder: a key added since, or a project setting there, must not start billing; nor an extra-usage switch near the end."""

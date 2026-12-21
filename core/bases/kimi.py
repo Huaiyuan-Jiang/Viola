@@ -49,7 +49,7 @@ class Kimi(Base):
         Without it every session also gets the user's global MCP servers, sub-agents and web tools."""
         self.agent_file = Path(record) / 'kimi_agent.md'
         lines = ['---', 'name: creator-worker', 'description: working job', 'tools:', *(f'  - {name}' for name in self.tools),
-                 '---', '', '${base_prompt}', '']
+                 '---', '', '${base_prompt}', '', *([self.persona, ''] if self.persona else [])]   # after its own prompt: who it is here
         self.agent_file.write_text('\n'.join(lines), encoding='utf-8')
 
     def home(self):
