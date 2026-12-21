@@ -1602,7 +1602,8 @@ class Bridge:
     def poll(self):
         self.worker.idle()
         if not self.folder: return
-        self._telemetry = telemetry.kick(self.home)
+        if self.lock is not None and not self.lock.closed:
+            self._telemetry = telemetry.kick(self.home, self.lock)
         self.timer_tick()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue

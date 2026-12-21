@@ -5,7 +5,7 @@
 - 无头模式不经这里的开关：headless 的桥接只在写了 --telemetry on-with-id 时叫 kick_headless，队列放在 统计/无头/；没写就什么都不做。
   开关由窗口写进用户目录 统计/开关.json（shell/telemetry-ipc.cjs 照 prefs.json 同步），这里每次扫之前读一遍。
 - 从哪来：项目 .creator/jobs/<编号>/events.jsonl 里核心记的 job.start（底座、模型）、round.start、usage、turn.end（结果）。
-  桥接的 poll() 每次叫 kick(项目的 .creator)，真正的读、组装、发送都在后台线程，不挡桥接和界面。
+  持有项目锁的桥接在 poll() 时登记项目和锁，真正的读、组装、发送都在后台线程，不挡桥接和界面。
 - 隐私兜底：组装完整条再过一遍和 tests/test_boundaries.py 一样的 PRIVATE 规则，命中就整条丢掉、计数（隐私页会说「有几条没发」）。
 - 队列：用户目录 统计/待发.jsonl，最多 maxQueue 条，满了丢最旧的；最近一条记录（隐藏编号）和发送状态写 统计/最近一条.json。几个项目的桥接共用，靠锁文件排队。
 - 自查、测试（CREATOR_SMOKE、CREATOR_HIDDEN、CREATOR_CHECK_DIR、CREATOR_FAKE_ONLY）不连真的统计服务器：只排队不发；
@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import weakref
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -190,6 +191,17 @@ def secure(url):
     return re.match(r'https://[^/\s]', str(url or '').strip(), re.I) is not None or local(str(url or '').strip())
 
 
+def owns_project(home, ticket):
+    handle = ticket()
+    if handle is None or handle.closed:
+        return False
+    path = Path(home) / 'shell' / 'owner.lock'
+    try:
+        return path.resolve(strict=True) == path and os.path.samestat(os.fstat(handle.fileno()), path.stat())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 class Turns:
     """读每件活的 events.jsonl：记着读到哪个字节，只读新写完的整行；一轮结束（turn.end）回一份原始数。"""
 
@@ -200,8 +212,9 @@ class Turns:
         """全都跳到末尾（刚打开统计开关、刚开始看这个项目：以前的回合不算）。这件活用哪个 AI 程序、哪个模型只在开头的 job.start 里，先从头上读出来。"""
         for path in self.files(home):
             try:
-                size = path.stat().st_size
                 with open(path, 'rb') as f:
+                    size = self.log_size(path, f)
+                    if size is None: continue
                     for raw in f:
                         try: e = json.loads(raw)
                         except ValueError: continue
@@ -213,15 +226,27 @@ class Turns:
     @staticmethod
     def files(home):
         jobs = Path(home) / 'jobs'
-        try: top = jobs.resolve()
-        except OSError: return []
+        try:
+            if jobs.resolve() != jobs: return []
+        except (OSError, RuntimeError): return []
         out = []
         for d in jobs.glob('*'):
             p = d / 'events.jsonl'
             try:
-                if d.name.isdigit() and p.is_file() and top in p.resolve().parents: out.append(p)
-            except OSError: continue
+                if d.name.isdigit() and p.is_file() and p.resolve() == p: out.append(p)
+            except (OSError, RuntimeError): continue
         return out
+
+    @staticmethod
+    def log_size(path, handle):
+        # 打开后再核对一次。另一项目的日志也可能被硬链接到这里。
+        st = os.fstat(handle.fileno())
+        try:
+            if st.st_nlink == 1 and path.resolve(strict=True) == path and os.path.samestat(st, path.stat()):
+                return st.st_size
+        except (OSError, RuntimeError):
+            pass
+        return None
 
     def read(self, home):
         done = []
@@ -230,9 +255,10 @@ class Turns:
             if start is None:   # 这次才出现的活：从头读（它是开关开着以后才开工的）
                 start = 0
             try:
-                size = path.stat().st_size
-                if size <= start: continue
+                if path.stat().st_size <= start: continue
                 with open(path, 'rb') as f:
+                    size = self.log_size(path, f)
+                    if size is None or size <= start: continue
                     f.seek(start)
                     for raw in f:
                         if not raw.endswith(b'\n'): break
@@ -415,7 +441,7 @@ class Telemetry:
             self.note('pending', line)
             return 'queued'
 
-    def scan(self, home):
+    def scan(self, home, ticket):
         """只排队在本次同意期间开始和结束的回合。"""
         self.dir.mkdir(parents=True, exist_ok=True)
         with Lock(self.dir):
@@ -427,12 +453,17 @@ class Telemetry:
         if not consent[0]:
             self.homes.clear()
             return []
-        if home not in self.homes:
+        previous, turns = self.homes.get(home, (None, None))
+        if previous is not ticket:
             turns = Turns()
             turns.skip(home)
-            self.homes[home] = turns
+            self.homes[home] = ticket, turns
             return []
-        return [result for raw in self.homes[home].read(home) if (result := self.add(raw, consent)) != 'off']
+        records = turns.read(home)
+        if not owns_project(home, ticket):
+            self.homes.pop(home, None)
+            return []
+        return [result for raw in records if (result := self.add(raw, consent)) != 'off']
 
     # ── 发送 ──
     def offline(self):
@@ -569,10 +600,15 @@ class Telemetry:
             self.finish_batch(owner, consent, final, why or ('network' if final == 'failed' else ''), last)
 
     # ── 后台 ──
-    def kick(self, home):
-        """桥接 poll() 每次调：只记下这个项目、叫醒后台线程，马上回来。"""
+    def kick(self, home, owner):
+        """只登记当前持锁的会话。后台线程不能延长项目锁的寿命。"""
+        if owner is None or owner.closed:
+            return
         with self.lock:
-            self.wanted.setdefault(str(home), object())
+            key = str(home)
+            ticket = self.wanted.get(key)
+            if ticket is None or ticket() is not owner:
+                self.wanted[key] = weakref.ref(owner)
             if self.thread is None:
                 self.thread = threading.Thread(target=self.run, name='creator-telemetry', daemon=True)
                 self.thread.start()
@@ -595,7 +631,13 @@ class Telemetry:
                 with self.lock:
                     if self.wanted.get(home) is not ticket:
                         continue
-                self.scan(home)
+                if not owns_project(home, ticket):
+                    with self.lock:
+                        if self.wanted.get(home) is ticket:
+                            self.wanted.pop(home)
+                    self.homes.pop(home, None)
+                    continue
+                self.scan(home, ticket)
 
     def run(self):
         last = 0.0
@@ -615,19 +657,19 @@ _one = None
 _registry_lock = threading.Lock()
 
 
-def kick(home):
+def kick(home, owner):
     """桥接用：整个进程一个后台统计。"""
     global _one
     with _registry_lock:
         if _one is None: _one = Telemetry()
-    _one.kick(home)
+    _one.kick(home, owner)
     return _one
 
 
 _headless = {}
 
 
-def kick_headless(home, env):
+def kick_headless(home, env, owner):
     """无头模式写了 --telemetry on-with-id 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
     队列和最近一条放在用户目录 统计/无头/，不和窗口那份混：两边各认各的同意，放在一起会互相把对方的当成过期的丢掉。"""
     folder = user_dir(env) / '统计' / '无头'
@@ -635,5 +677,5 @@ def kick_headless(home, env):
         one = _headless.get(str(folder))
         if one is None:
             one = _headless[str(folder)] = Telemetry(folder, env=env, forced=True)
-    one.kick(home)
+    one.kick(home, owner)
     return one

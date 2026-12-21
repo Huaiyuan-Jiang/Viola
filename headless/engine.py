@@ -657,8 +657,9 @@ class HeadlessBridge(Bridge):
         after the end is written (a removal that fails is retried by later polls)."""
         self.worker.idle()
         if not self.folder: return
-        if self.env_overrides.get(TELEMETRY_KEY) == 'on':   # --telemetry on-with-id: this session's turns counted (no window here to ask in, so never the window's switch)
-            self._telemetry = _ib.telemetry.kick_headless(self.home, self.child_env())
+        # Read-only bridges also poll for snapshots and cancellation. They never own the project's turns.
+        if self.lock is not None and not self.lock.closed and self.env_overrides.get(TELEMETRY_KEY) == 'on':
+            self._telemetry = _ib.telemetry.kick_headless(self.home, self.child_env(), self.lock)
         self._retry_cards()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue
