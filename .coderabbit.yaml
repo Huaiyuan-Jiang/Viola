@@ -1,0 +1,30 @@
+# CodeRabbit 审查配置
+language: zh-CN
+early_access: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  commit_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        这是一个 Windows 桌面软件的公开仓库。审查请看正确性、会不会丢用户数据、性能和可读性。
+        另外请专门检查并逐条指出：代码、注释、文档、测试数据、提交说明和合并请求说明里有没有不该公开的东西，
+        包括真实人名、聊天账号或群号、带用户名的本机绝对路径、电脑名、密钥和令牌、内部工作日志和开发进度记录。
+        改到删文件判定、用户原素材保护、安全隔离、更新机制的，请逐行看，并说明有没有对应的测试。
+    - path: "**/tests/**"
+      instructions: "测试要能在没有用户媒体文件、没有网络时跑或者明确跳过；不接受写死本机路径或依赖真实用户文件的测试。"
+chat:
+  auto_reply: true
+knowledge_base:
+  learnings:
+    scope: local
