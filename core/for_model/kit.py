@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # no child may open a console window of its own
 PLUGINS = HERE.parents[1] / 'plugins'
 MARK = re.compile(r'^〔(有同伴|一个人|能问用户|不能问用户|并行少|并行多|并行不少|新界面)〕')   # who a line of 说明.md is for, when not for everyone
+SERVICES = {}  # optional desktop callables, scoped to one plugin by the host
 COMPILED = {}   # a plugin's main.py: (its time and size, its code), run anew every call and compiled again only once changed (the software runs with -B: no .pyc)
 MAX_WIDTH = 2560   # widest image every supported model accepts with room to spare; plugins that make images are told it
 # The launcher reads the answer and the heartbeat by the same rules as core/events.py peek and owner (it cannot import core).
@@ -177,8 +178,7 @@ def run_plugin(name, args, ctx):
     if COMPILED.get(spec.origin, (None,))[0] != (info.st_mtime_ns, info.st_size):
         COMPILED[spec.origin] = (info.st_mtime_ns, info.st_size), spec.loader.get_code(spec.name)
     exec(COMPILED[spec.origin][1], module.__dict__)   # as spec.loader.exec_module does
-    return module.run(args, ctx)
-
+    return module.run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
 
 TEMP = '。它是临时帮手，不是项目里的成员：叫它来的那位用完就 retire 它'   # sent again after condensing: without it a helper could be taken for one of the team and kept
 

@@ -31,7 +31,7 @@ FOREGROUND = 45     # 前台建这么多秒，剩下的交给 later
 PARALLEL = 3
 STALE = 20          # 正在建的标记这么多秒没更新就当那条命令已经没了
 TILE_W, COLS, PER_SHEET = 256, 6, 36
-USAGE = ('用法：reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
+USAGE = ('用法：reel story plan 片源（先本机测速，查人物、台词和事件用 reel story help）；reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
          'reel sheet 片子 [--range 3700..3800 | --around 1200,4500 --span 30]（从片库拼图，格子上是原片秒数）；'
          'reel sheet 素材/片源（每个片子一行，翻一遍全部片源）；'
          'reel find 关键词|关键词 [片子]（按台词找：要先用 material 转过台词，或者片子旁边有同名 .srt）；'
@@ -778,8 +778,8 @@ def finite(x):
     return v if math.isfinite(v) else None
 
 
-def shots_of_timeline(work, given, track):
-    """时间线主轨（或 --track 那条）上的每一镜：(时间线起点, 素材, 入点, 用几秒)。"""
+def timeline_track(work, given, track):
+    """Return a named or primary track, using the same project fence for boards and spot checks."""
     name = str(given).replace('\\', '/').strip().strip('/')
     name = name[len('时间线/'):] if name.startswith('时间线/') else name
     name = name[:-5] if name.lower().endswith('.json') else name
@@ -796,6 +796,12 @@ def shots_of_timeline(work, given, track):
     t = next((t for t in tracks if t.get('id') == track), None) if track else next((t for t in tracks if t.get('kind') == 'video' and t.get('clips')), None)
     if not t:
         raise Bad(f'这一集没有{"编号 " + track + " 的轨" if track else "放了画面的轨"}。')
+    return t
+
+
+def shots_of_timeline(work, given, track):
+    """时间线主轨（或 --track 那条）上的每一镜：(时间线起点, 素材, 入点, 用几秒)。"""
+    t = timeline_track(work, given, track)
     out = []
     for c in t.get('clips') or []:
         if not isinstance(c, dict) or not c.get('media'):
@@ -1259,6 +1265,10 @@ def review(work, a, ctx, shots):
 
 def run(args, ctx):
     work = Path(ctx['work']).resolve()
+    if args and args[0] == 'story':
+        import sys
+        from . import story
+        return story.run(sys.modules[__name__], args[1:], ctx)
     if not args or args[0] in ('-h', '--help', 'help'):
         return USAGE, 0 if args else 1
     if any(x in ('-h', '--help') for x in args[1:]) or args[1:] == ['help']:   # find help 素材/a.mp4 是找「help」这个词

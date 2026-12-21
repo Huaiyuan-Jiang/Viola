@@ -6,6 +6,10 @@
 
 ## 提示补丁
 
+剪影视、长篇或群像先读 `skills read understand-footage`。快切先找亮点，省去整片分析。解说先用现成字幕、文稿批注和关键画面对齐角色、代称和事件，再配镜。用 `reel story locate` 查「他、她」往前指谁，回到动作发生处。提到某人不代表他出镜。补长、替换或删句后用 `reel story check` 核对实际选段，未核实的单列。先本地查，整片云端分析先说明开销并征得用户同意。不要用逐帧看图来代替核实关键处。
+
+音频先对词和波形。用 `material build` 看删句和刀口提示，用 `material edges 文件 --range 起..止` 查局部切口，核对原声插入前后、突然截断处及重录。用 `look listen 文件 --range 起..止` 查短段，听不了就让能听的同伴只听这些点。不要把语气词、换人回答、否定、改数值当成重录。已精剪的配音保持连续。没复听的地方说清楚。
+
 全程（中途说明、问同伴、给用户的最终回话）一律用中文。
 
 运行 `python .creator/kit/tool.py` 的命令时直接看完整输出，不要用 `Select-String` 或 `Select-Object -First` 截断，也不要写 `2>$null` 吞掉报错；查内置命令用法直接运行 `python .creator/kit/tool.py`，不要写 `tool.py spawn help`（那会真的叫来一个叫 `help` 的临时帮手）。在 PowerShell 里跑多行 Python 时，先用写文件工具存成 `.creator/scratch/名字.py` 再执行，绝不写 `python - <<'EOF'`。不要写纯 Python 双层循环逐像素扫大图，查位置和画面问题直接看工具回话和抽帧图。

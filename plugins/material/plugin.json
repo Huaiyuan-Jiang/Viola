@@ -14,6 +14,6 @@
     }
   ],
   "needs": [
-    "python:pypdf"
+    "python:pypdf", "python:numpy"
   ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "reel",
-  "line": "片库：长电影和一堆短片源先建一次小图索引，之后按秒数、按台词翻画面一两秒出图",
+  "line": "片库：长片先用 story plan 估时，查代称、事件、台词和画面",
   "usage": "python {kit}/tool.py reel sheet 素材/片源/电影.mkv --range 3700..3800",
   "evidence": "在长电影或一堆短片源里按文案找镜头时，逐段取帧、扫镜头要反复起进程、重新定位，耗时很长。每部片子先建一次小图索引、只解一次码，之后翻画面和查镜头从小图拼，一段一两秒出图。",
   "needs": ["ffmpeg", "ffprobe", "python:PIL", "python:cv2", "python:numpy"],

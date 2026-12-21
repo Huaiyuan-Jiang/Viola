@@ -59,6 +59,9 @@ def install():
     from tools.key_routes import ROUTED as KEYED
     from tools.routes_runtime import ClaudeRoute
 
+    from core.for_model import kit
+    from tools import footage_helper
+    kit.SERVICES['reel'] = {'story_ready': footage_helper.ready}
     job.served = served
 
     for driver in (ClaudeRoute, *KEYED):

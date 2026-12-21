@@ -730,7 +730,6 @@ def _norm(text):
 
 
 HESITATE = set('嗯呃额唔')        # 只有这几个字的一句多半是犹豫或杂音；讲故事的「哎」「嘿」是故意的，不列
-KANA = re.compile(r'[\u3040-\u30ff]')   # 中文录音转出日文假名，多半是清嗓、吸气这类杂音
 
 
 def _covered(a, b):
@@ -819,8 +818,27 @@ def _finds(rows, window=8, span=90.0):
         hit = _twice(''.join(c for c, _ in chars))
         if hit:
             inside.append((i, chars, hit))
-    noise = [i for i, t in enumerate(text) if t and (KANA.search(str(rows[i].get('text', ''))) or set(t) <= HESITATE)]
+    noise = [i for i, t in enumerate(text) if t and (set(t) <= HESITATE or t == 'うん')]
     return groups, inside, noise, text, start, end
+
+
+def safe_retakes(rows, groups, text, start, end):
+    """只预选紧邻、同一说话人的原句重录。短答、近似、改口、多人对话都需要听证据。"""
+    drops = {}
+    for group in groups:
+        for i, j in zip(group, group[1:]):
+            if j != i + 1 or not 0 <= start[j] - end[i] <= 2 or len(text[i]) < 6:
+                continue
+            a, b = rows[i], rows[j]
+            speakers = [r.get('speaker', r.get('speaker_id')) for r in (a, b)]
+            if (not isinstance(speakers[0], (str, int)) or isinstance(speakers[0], bool)
+                    or str(speakers[0]).strip().casefold() in ('', '-1', 'unknown', '未知', 'none')
+                    or type(speakers[0]) is not type(speakers[1]) or speakers[0] != speakers[1]):
+                continue
+            # Compare literal text to preserve number signs, decimal points and punctuation.
+            if str(a.get('text', '')).strip() == str(b.get('text', '')).strip():
+                drops[i] = f'和第 {j + 1} 句说的是同一句，留后一遍'
+    return drops
 
 
 def retakes(rows, window=8, span=90.0):
@@ -854,7 +872,7 @@ def retakes(rows, window=8, span=90.0):
                 out.append(f'- 「{unit}」说了两遍；这份转写没有逐词时间，下刀的秒数要自己量。')
             out.append('')
     if noise:
-        out += ['# 只有语气词或杂音的句子（候选：「嗯」「呃」，或者转写成了日文假名的，多半是清嗓、吸气、杂音）', '']
+        out += ['# 语气词候选（「嗯」「呃」也可能是回答，默认保留）', '']
         out += [line(i) + f'（要删就{_cut(start[i], end[i])}）' for i in noise] + ['']
     return '\n'.join(out) + '\n'
 
@@ -866,7 +884,7 @@ LEAD = 0.05         # 入点比第一个字早多少（规矩：入点放在这�
 
 def draft(rows, pause=PAUSE, duration=None):
     """口播单子草稿.tsv：照 cut add --rows 的格式（素材、从第几秒、用几秒、放在第几秒、为什么），一行一段。
-    重说.md 里同一句的前几遍、只有语气词或杂音的句子先删掉；句间空得比 pause 长的在那里剪开，入点比第一个字早 0.05 秒、
+    只预选能确认的同人连续重录，其余候选留给人核对。句间停顿超过 pause 才切开，入点比第一个字早 0.05 秒、
     出点让两段合起来留 pause 秒的停顿，不越过下刀点；空得不长的连着放在一段里。一句里说两遍的只在「为什么」里点出来，不替它删。
     只是草稿：放之前 AI 要对着原话核对，哪行不对改哪行。
     duration 是录音有多长（秒）：出点不越过它（最后一句贴着文件尾时，多留的停顿会超出录音，cut add --rows 整张单子都不放）；
@@ -874,8 +892,7 @@ def draft(rows, pause=PAUSE, duration=None):
     if not rows:
         return ''
     groups, inside, noise, text, start, end = _finds(rows)
-    drop = {k: f'和第 {g[-1] + 1} 句说的是同一句，留后一遍' for g in groups for k in g[:-1]}
-    drop.update({k: '只有语气词或杂音' for k in noise if k not in drop})
+    drop = safe_retakes(rows, groups, text, start, end)
     twice = {i: (''.join(c for c, _ in chars[a:a + size]), chars[a][1], chars[b][1]) for i, chars, (a, b, size) in inside}
     keep = [i for i in range(len(rows)) if i not in drop and text[i]]
     cut_at = []
@@ -923,7 +940,7 @@ def draft(rows, pause=PAUSE, duration=None):
         lines.append(f'{MEDIA}\t{inn:.3f}\t{out_at - inn:.3f}\t\t{why.replace(chr(9), " ")}')
         total += out_at - inn
     head = ['# 口播单子草稿（material 照转写排的，只是草稿）：每行一段，依次是素材、从第几秒、用几秒、放在第几秒（空着就接在上一段后面）、为什么。',
-            f'# 已经删掉重说.md 里同一句的前几遍和只有语气词或杂音的句子，句间停顿压到 {pause:g} 秒；一句里说了两遍的没删，写在那一行的为什么里。',
+            f'# 只预删同一人紧接着原样重录的长句，共 {len(drop)} 句。近似句、短答和语气词保留，请对照重说.md 核对。句间停顿最多留约 {pause:g} 秒；一句里说了两遍的没删，写在那一行的为什么里。',
             f'# 共 {len(segs)} 段，合计 {total:.1f} 秒；原录音从第 {start[0]:.1f} 秒说到第 {end[-1]:.1f} 秒。',
             '# 放之前对着原话核对，哪行不对改哪行，为什么那一格可以改写成这段讲了什么；核对好用 cut add 集名 --rows 这个文件 --track 口播轨 一次放上。',
             '# 先用 audiofix 清理、调过响度的（时长不变），把素材那一列整列换成处理过的那份（放在 时间线/处理过的素材/ 里），秒数照用。',
@@ -932,91 +949,76 @@ def draft(rows, pause=PAUSE, duration=None):
 
 
 PUNCT = '，。、；：？！,.;:?!…—-·「」『』“”‘’"\'()（）《》【】[] '
-WORDISH = re.compile(r"[A-Za-z0-9'][A-Za-z0-9'\-]*")
+TOKEN = re.compile(r"[+\-−]?\d+(?:\.\d+)?|[A-Za-z'][A-Za-z0-9'\-]*|\S")
 
 
-def _units(row):
-    """一句的词拆成 [字或英文词, 起, 止, 后面跟的标点]：中文一个字一个（一个词几个字平分它的时长），英文、数字一个词一个。读不了回 None。"""
-    out = []
-    for w in row.get('words') or []:
-        try:
-            text, s, e = str(w['w']), float(w['s']), float(w['e'])
-        except (KeyError, TypeError, ValueError):
-            return None
-        core = text.strip()
-        if core and all(c in PUNCT for c in core):   # 单独一个标点的词照原样留着，也不让改字跨过它
-            out.append(['', s, e, core])
-            continue
-        if WORDISH.fullmatch(core.rstrip(PUNCT)):
-            out.append([core.rstrip(PUNCT), s, e, core[len(core.rstrip(PUNCT)):]])
-            continue
-        chars = [c for c in core if c not in PUNCT]
-        k = 0
-        for c in core:
-            if c in PUNCT:
-                if out:
-                    out[-1][3] += c
-                continue
-            out.append([c, s + (e - s) * k / len(chars), s + (e - s) * (k + 1) / len(chars), ''])
-            k += 1
-    return out
+def correction(text):
+    """Match literal text, never the unsigned part of a number, a fraction or half a word."""
+    left = r'(?<![A-Za-z0-9_])' if re.match(r'[A-Za-z0-9_]', text) else ''
+    right = r'(?![A-Za-z0-9_])' if re.search(r'[A-Za-z0-9_]$', text) else ''
+    if text[0].isdigit():
+        left += r'(?<![+\-−.])'
+    if text[-1].isdigit():
+        right += r'(?!\.\d)'
+    return re.compile(left + re.escape(text) + right, re.I)
 
 
-def _joined(units):
-    text, before = '', False
-    for t, _s, _e, tail in units:
-        word = bool(WORDISH.fullmatch(t))
-        text += (' ' if text and word and before else '') + t + tail
-        before = word
-    return text
+def _pieces(text, start, end):
+    """Keep punctuation on the preceding word. Preserve signs, decimals and hyphenated words."""
+    tokens = []
+    for token in TOKEN.findall(text):
+        if tokens and token in PUNCT:
+            tokens[-1] += token
+        else:
+            tokens.append(token)
+    step = (end - start) / max(1, len(tokens))
+    return [dict(w=t, s=round(start + i * step, 3), e=round(start + (i + 1) * step, 3))
+            for i, t in enumerate(tokens)]
 
 
-TOKEN = re.compile(r"[A-Za-z0-9'][A-Za-z0-9'\-]*|\S")
-
-
-def _tokens(text):
-    """和 _units 同一套切法：英文、数字连着的算一个词，别的一个字一个，标点和空白不算（中改英拆成单个字母、中英混排找不到）。"""
-    return [t for t in TOKEN.findall(str(text)) if t not in PUNCT]
+def _correct_words(row, matches, right):
+    """Use the text matches for the word track too, with exact timed boundaries or no write."""
+    units = []
+    for w in row['words']:
+        units.extend(_pieces(str(w['w']), float(w['s']), float(w['e'])))
+    raw = ''.join(w['w'] for w in units)
+    text = str(row['text'])
+    compact = ''.join(text.split())
+    if raw.casefold() != compact.casefold() or len(raw) != len(compact):
+        raise ValueError('逐词记录与正文不一致，请核对原音并用 material set 按行改字幕。')
+    spans, cursor = [], 0
+    for w in units:
+        spans.append((cursor, cursor + len(w['w'])))
+        cursor += len(w['w'])
+    for m in reversed(matches):
+        start = len(''.join(text[:m.start()].split()))
+        end = start + len(''.join(m.group().split()))
+        lo = next(i for i, (a, b) in enumerate(spans) if a <= start < b)
+        hi = next(i for i, (a, b) in enumerate(spans) if a < end <= b)
+        # Two replacements must not affect the same timed atom.
+        if spans[lo][0] != start or raw[end:spans[hi][1]].strip(PUNCT):
+            raise ValueError('校正会切开原来的一个词，请写完整词或用 material set 按行改字幕。')
+        tail = raw[end:spans[hi][1]]
+        units[lo:hi + 1] = _pieces(right + tail, units[lo]['s'], units[hi]['e'])
+    return units
 
 
 def fix_rows(rows, pairs):
-    """转写里认错的字一次改掉：pairs 是 [(错, 对)]。中文按字找，英文按整词找（不分大小写），只在一句里面找；
-    改过的那几个字或词平分原来那几个的起止时间，后面跟的标点留在最后一个上。回 (改好的 rows, [(错, 对, [第几句…])])。"""
+    """Update the transcript and the timing track together. Report the one-based row numbers."""
     rows = json.loads(json.dumps(rows))
     hits = []
     for wrong, right in pairs:
-        want = [_norm(x) for x in _tokens(wrong)]
-        put = _tokens(right)
+        pattern = correction(wrong)
         where = []
         for i, row in enumerate(rows):
-            if not row.get('words') and want and put and row.get('text'):   # 只有句子时间的转写（DeepSeek 那条路）：直接改这一句的字，起止不动
-                text = str(row['text'])
-                if wrong.isascii():
-                    new, n = re.subn(r'(?<![A-Za-z0-9_])' + re.escape(wrong) + r'(?![A-Za-z0-9_])', lambda _m: right, text, flags=re.I)
-                else:
-                    new, n = text.replace(wrong, right), text.count(wrong)
-                if n:
-                    row['text'] = new
-                    where.append(i + 1)
+            text = str(row.get('text', ''))
+            matches = list(pattern.finditer(text))
+            if not matches:
                 continue
-            units = _units(row)
-            if not units or not want or not put:
-                continue
-            got, n, k = [], 0, 0
-            while k < len(units):
-                if [_norm(u[0]) for u in units[k:k + len(want)]] == want:
-                    a, b, tail = units[k][1], units[k + len(want) - 1][2], units[k + len(want) - 1][3]
-                    step = (b - a) / len(put)
-                    got += [[p, a + step * j, a + step * (j + 1), tail if j == len(put) - 1 else ''] for j, p in enumerate(put)]
-                    k, n = k + len(want), n + 1
-                else:
-                    got.append(units[k])
-                    k += 1
-            if n:
-                row['words'] = [dict(w=t + tail, s=round(s, 3), e=round(e, 3)) for t, s, e, tail in got]
-                text = str(row.get('text', ''))
-                row['text'] = text.replace(wrong, right) if text.count(wrong) == n else _joined(got)
-                where.append(i + 1)
+            if row.get('words'):
+                row['words'] = _correct_words(row, matches, right)
+            row['text'] = pattern.sub(lambda _: right, text)
+            where.append(i + 1)
         hits.append((wrong, right, where))
     return rows, hits
 
