@@ -27,26 +27,54 @@
   var NOTE_MS = 8000;
   function later(fn, ms) { return typeof root.setTimeout === 'function' ? root.setTimeout(fn, ms) : 0; }
   function stopTimer(id) { if (id && typeof root.clearTimeout === 'function') root.clearTimeout(id); }
-  var state = {folder: null, cards: [], gen: 0, epoch: 0, notes: {}, noteTimers: {}, noteArmed: {}, noteHover: {}, noteFocus: {}, at: 0, page: 'project', opened: null};   // opened：浮着的卡里用户点开的那张（默认收成一行，不挡播放器和时间线）
+  var state = {folder: null, cards: [], gen: 0, epoch: 0, notes: {}, noteNodes: {}, noteTimers: {}, noteArmed: {}, noteHover: {}, noteFocus: {}, at: 0, page: 'project', opened: null};   // opened：浮着的卡里用户点开的那张（默认收成一行，不挡播放器和时间线）
   function clearNoteTimer(id) { if (state.noteTimers[id]) { stopTimer(state.noteTimers[id]); delete state.noteTimers[id]; } }
   function isNoteHeld(id) { return !!(state.noteHover[id] || state.noteFocus[id]); }
+  function forgetNote(id) { clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id]; delete state.noteNodes[id]; }
   function dismissNote(id) {
-    clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id];
+    forgetNote(id);
     if (id in state.notes) { delete state.notes[id]; paint(); }
   }
+  // 只有用户看得见（已经起算）、鼠标和焦点都不在上面时才计时
   function scheduleNote(id) {
     clearNoteTimer(id);
-    if (!(id in state.notes) || isNoteHeld(id)) return;
+    if (!(id in state.notes) || !state.noteArmed[id] || isNoteHeld(id)) return;
     state.noteTimers[id] = later(function () { delete state.noteTimers[id]; dismissNote(id); }, NOTE_MS);
   }
-  function setNote(id, text, epoch) {
-    if (epoch !== undefined && epoch !== state.epoch) return;
-    clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id];
-    state.notes[id] = text;
-  }
+  function setNote(id, text) { forgetNote(id); state.notes[id] = text; }
   function clearAllNotes() {
-    Object.keys(state.noteTimers).forEach(clearNoteTimer);
-    state.notes = {}; state.noteArmed = {}; state.noteHover = {}; state.noteFocus = {}; state.epoch++;
+    Object.keys(state.notes).forEach(forgetNote);
+    state.notes = {}; state.epoch++;
+  }
+  // 看得见：窗口没藏起来，节点在页面上而且有大小（全屏预览把浮层设成 display:none、提示放在没显示的对话页里，都算看不见）
+  function shown(n) {
+    if (!n || document.hidden || n.isConnected === false || typeof n.getBoundingClientRect !== 'function') return false;
+    var r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0;
+  }
+  // 计时从看得见那一刻起算；还没满时间又看不见了（进了全屏、窗口最小化），等再露出来重新给满时间
+  function syncNotes() {
+    Object.keys(state.notes).forEach(function (id) {
+      var seen = shown(state.noteNodes[id] && state.noteNodes[id].node);
+      if (seen && !state.noteArmed[id]) { state.noteArmed[id] = true; scheduleNote(id); }
+      else if (!seen && state.noteArmed[id]) { clearNoteTimer(id); delete state.noteArmed[id]; delete state.noteHover[id]; delete state.noteFocus[id]; }   // 藏起来的收不到离开事件
+    });
+  }
+  // 剪辑页上浮层收成贴底一行（提示条或收起的卡）时，给剪辑页底下让出浮层那么高，时间线整块在它上面，排满轨道、滚到底也不压最后一条
+  function dock() {
+    var fl = document.getElementById('memory-float'), cut = document.getElementById('cut-page'), body = document.body, px = 0;
+    if (fl && cut && !fl.hidden && (fl.classList.contains('folded') || fl.classList.contains('note-only'))) {
+      var a = fl.getBoundingClientRect(), b = cut.getBoundingClientRect();
+      if (a.height > 0 && b.height > 0) px = Math.max(0, Math.ceil(b.bottom - a.top + 4));
+    }
+    if (body && body.style && typeof body.style.setProperty === 'function') body.style.setProperty('--mem-dock', px + 'px');
+  }
+  // 浮层或对话页那一处露出来、藏起来、变大小（退出全屏、换页、窗口拉宽拉窄文字换行）时重新看一遍
+  var seenWatch = typeof root.ResizeObserver === 'function' ? new root.ResizeObserver(function () { syncNotes(); dock(); }) : null;
+  if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', syncNotes);
+  // 把 box 的孩子排成 kids：已经在对的位置上的不动（拔下来再插回去，焦点会丢）
+  function place(box, kids) {
+    Array.prototype.slice.call(box.children).forEach(function (n) { if (kids.indexOf(n) < 0) n.remove(); });
+    kids.forEach(function (k, i) { if (box.children[i] !== k) box.insertBefore(k, box.children[i] || null); });
   }
   // 出片后页面自己跳到剪辑页（也可能在看片、检查等页），对话页看不见，卡就浮在当前页的右下角，用户当下就看得到
   var AWAY = {cut: 1, review: 1, check: 1, post: 1, timer: 1, previs: 1};
@@ -54,12 +82,12 @@
   function host() {
     var chat = document.getElementById('chat'); if (!chat) return null;
     var h = document.getElementById('memory-card');
-    if (!h) { h = el('div', 'mem-host'); h.id = 'memory-card'; chat.after(h); }
+    if (!h) { h = el('div', 'mem-host'); h.id = 'memory-card'; chat.after(h); if (seenWatch) seenWatch.observe(h); }
     return h;
   }
   function floater() {
     var h = document.getElementById('memory-float'), body = document.body || document.documentElement;
-    if (!h && body && body.append) { h = el('div', 'mem-float'); h.id = 'memory-float'; h.setAttribute('role', 'status'); body.append(h); }
+    if (!h && body && body.append) { h = el('div', 'mem-float'); h.id = 'memory-float'; h.setAttribute('role', 'status'); body.append(h); if (seenWatch) seenWatch.observe(h); }
     return h;
   }
   function badge(n) {
@@ -75,7 +103,7 @@
     setTimeout(function () { try { if (root.CreatorSettings) { root.CreatorSettings.show('general'); root.CreatorSettings.reveal('memory'); } } catch (e) {} }, 60);
   }
 
-  function row(item, pick, edits, redraw) {
+  function row(item, pick, edits, drafts, redraw) {
     var r = el('div', 'mem-row'), box = el('input'); box.type = 'checkbox'; box.checked = pick[item.id] === true;
     box.setAttribute('aria-label', item.text); box.onchange = function () { pick[item.id] = box.checked; redraw(); };
     var topic = el('span', 'mem-topic', item.topic || '其他');
@@ -85,15 +113,19 @@
     if (item.measured) tags.append(el('span', 'mem-tag', W.measured));
     if (item.replaces && !clashOf(item)) tags.append(el('span', 'mem-tag', f(W.replaces, {t: item.replaces})));
     var change = el('button', 'btn sm mem-edit', W.edit); change.type = 'button';
-    change.onclick = function () {
-      var input = el('input', 'mem-input'); input.value = text.textContent; input.maxLength = 200;
+    // 改到一半的字记在 drafts 里：卡被重画（记忆文件变了、别的请求回来了）时照样摊开、字不丢
+    var editing = function (value, focus) {
+      var input = el('input', 'mem-input'); input.value = value; input.maxLength = 200; input.dataset.item = String(item.id);
+      drafts[item.id] = value; input.oninput = function () { drafts[item.id] = input.value; };
       var ok = el('button', 'btn sm accent', W.save), no = el('button', 'btn sm', W.cancel); ok.type = no.type = 'button';
-      var wrap = el('span', 'mem-editing'); wrap.append(input, ok, no); text.replaceWith(wrap); change.hidden = true; input.focus();
-      ok.onclick = function () { var v = input.value.replace(/\s+/g, ' ').trim(); if (v) { edits[item.id] = v; if (pick[item.id] !== null) pick[item.id] = true; } redraw(); };   // 冲突还没选的，改字不替用户选
-      no.onclick = function () { redraw(); };
+      var wrap = el('span', 'mem-editing'); wrap.append(input, ok, no); text.replaceWith(wrap); change.hidden = true; if (focus) input.focus();
+      ok.onclick = function () { var v = input.value.replace(/\s+/g, ' ').trim(); delete drafts[item.id]; if (v) { edits[item.id] = v; if (pick[item.id] !== null) pick[item.id] = true; } redraw(); };   // 冲突还没选的，改字不替用户选
+      no.onclick = function () { delete drafts[item.id]; redraw(); };
       input.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Enter') ok.click(); else if (e.key === 'Escape') no.click(); };
     };
+    change.onclick = function () { editing(text.textContent, true); };
     r.append(box, topic, text, tags, change);
+    if (drafts[item.id] != null) editing(drafts[item.id], false);
     return r;
   }
 
@@ -109,7 +141,7 @@
   }
 
   function card(c, after, fold) {   // fold：浮着时才有，true 是收成一行、false 是展开，要有个按钮切换
-    var pick = c._pick || (c._pick = {}), edits = c._edits || (c._edits = {});
+    var pick = c._pick || (c._pick = {}), edits = c._edits || (c._edits = {}), drafts = c._drafts || (c._drafts = {});
     c.items.forEach(function (i) { if (!(i.id in pick)) pick[i.id] = clashOf(i) && !i.measured ? null : !i.measured; });   // null：冲突的还没选
     var box = el('section', 'mem-card'); box.setAttribute('aria-label', f(W.title, {p: c.project || ''}));
     var title = el('h3', 'mem-title', f(W.title, {p: c.project || ''}));
@@ -122,13 +154,18 @@
     }
     if (c.failed) box.append(el('p', 'mem-sum', W.failed)); else if (c.summary) box.append(el('p', 'mem-sum', c.summary));
     var redraw = function () { var fresh = card(c, after, fold); if (box.parent || box.parentNode) box.replaceWith(fresh); };   // 只重画这一张（对话里、设置里各自那张）
-    var list = el('div', 'mem-list'); c.items.forEach(function (i) { list.append(row(i, pick, edits, redraw)); if (clashOf(i)) list.append(clashLine(i, pick, redraw)); }); box.append(list);
+    var list = el('div', 'mem-list'); c.items.forEach(function (i) { list.append(row(i, pick, edits, drafts, redraw)); if (clashOf(i)) list.append(clashLine(i, pick, redraw)); }); box.append(list);
     box.append(el('p', 'mem-foot', W.foot));
     var n = c.items.filter(function (i) { return pick[i.id] === true; }).length;
     var later = el('button', 'btn sm', W.later), keep = el('button', 'btn sm accent', n ? f(W.keep, {n: n}) : W.none), say = el('span', 'mem-say');
     later.type = keep.type = 'button'; if (c.state === 'later') later.hidden = true;   // 设置里已经「晚点再定」的卡
     var acts = el('div', 'mem-acts'); acts.append(say, later, keep); box.append(acts);
     var busy = function (on) { later.disabled = keep.disabled = on; };
+    // 请求回来时已经换了工程：不写提示、不重画现在这个工程的卡，只把左栏的数对上
+    var landed = function (epoch, text) {
+      if (epoch !== state.epoch) { call('cards', {folder: ''}).then(function (r) { badge(r && r.waiting || 0); }).catch(function () {}); return; }
+      setNote(c.id, text); refresh();
+    };
     keep.onclick = function () {
       var open = c.items.filter(function (i) { return pick[i.id] === null; }).length;
       if (open) { say.textContent = f(W.clashFirst, {n: open}); return; }
@@ -136,28 +173,32 @@
       var epoch = state.epoch;
       busy(true);
       call('confirm', {card: c.id, keep: out, replace: swap}).then(function (r) {
-        setNote(c.id, f(W.done, {n: r ? r.kept : 0, m: r ? r.dropped : 0}), epoch); refresh(); if (after) after(r);
+        landed(epoch, f(W.done, {n: r ? r.kept : 0, m: r ? r.dropped : 0})); if (after) after(r);
       }).catch(function (e) { busy(false); say.textContent = f(W.fail, {w: why(e)}); });
     };
     later.onclick = function () {
       var epoch = state.epoch;
       busy(true);
-      call('later', {card: c.id}).then(function (r) { setNote(c.id, f(W.laterDone, {n: r ? r.waiting : 0}), epoch); refresh(); if (after) after(r); })
+      call('later', {card: c.id}).then(function (r) { landed(epoch, f(W.laterDone, {n: r ? r.waiting : 0})); if (after) after(r); })
         .catch(function (e) { busy(false); say.textContent = f(W.fail, {w: why(e)}); });
     };
     return box;
   }
 
+  // 同一条提示一直用同一个节点：重画时不换，焦点和悬停留在上面
   function note(id, text) {
+    var had = state.noteNodes[id]; if (had && had.text === text) return had.node;
     var line = el('div', 'mem-note'); line.append(el('span', 'mem-note-text', text));
     var go = el('button', 'mem-link', W.toSettings); go.type = 'button'; go.onclick = function () { dismissNote(id); goSettings(); };
     var x = el('button', 'mem-x', '×'); x.type = 'button'; x.setAttribute('aria-label', W.close); x.title = W.close;
     x.onclick = function () { dismissNote(id); };
-    line.onmouseenter = function () { state.noteHover[id] = true; clearNoteTimer(id); };
-    line.onmouseleave = function () { delete state.noteHover[id]; if (id in state.notes) scheduleNote(id); };
-    line.onfocusin = function () { state.noteFocus[id] = true; clearNoteTimer(id); };
-    line.onfocusout = function () { delete state.noteFocus[id]; if (id in state.notes) scheduleNote(id); };
+    line.addEventListener('mouseenter', function () { state.noteHover[id] = true; clearNoteTimer(id); });
+    line.addEventListener('mouseleave', function () { delete state.noteHover[id]; scheduleNote(id); });
+    // focusin/focusout 只能用 addEventListener（元素上没有 onfocusin 属性）；焦点在两个按钮之间挪不算离开
+    line.addEventListener('focusin', function () { state.noteFocus[id] = true; clearNoteTimer(id); });
+    line.addEventListener('focusout', function (e) { if (e && e.relatedTarget && line.contains(e.relatedTarget)) return; delete state.noteFocus[id]; scheduleNote(id); });
     line.append(go, x);
+    state.noteNodes[id] = {node: line, text: text};
     return line;
   }
 
@@ -166,31 +207,44 @@
     var open = state.cards.filter(function (c) { return c.state === 'open'; });
     var away = !!AWAY[state.page] && !!state.folder, fl = floater(), now = open[open.length - 1];
     var fold = away && fl && now ? state.opened !== now.id : null;   // 浮在别的页上时默认收成一行；点「展开」才摊开
+    // 正在改的那一条：卡重画后把光标放回去
+    var act = document.activeElement, typing = act && act.dataset && act.dataset.item != null && (h.contains(act) || fl && fl.contains(act))
+      ? {item: act.dataset.item, a: act.selectionStart, b: act.selectionEnd} : null;
     var parts = open.slice(-1).map(function (c) { return card(c, null, fold); });   // 只有最新一张能操作；旧卡没处理的条目已经并进新卡
     var hasCard = parts.length > 0;
     Object.keys(state.notes).forEach(function (id) {
       if (open.some(function (c) { return c.id === id; })) return;
-      if (!state.noteArmed[id]) { state.noteArmed[id] = true; scheduleNote(id); }
       parts.unshift(note(id, state.notes[id]));
     });
     // 同一张卡只放一处：用户在对话页就放对话底下，在别的项目页就浮在那一页上
+    var box = h;
     if (away && fl) {
-      h.replaceChildren(); h.hidden = true;
-      fl.replaceChildren.apply(fl, parts); fl.hidden = !parts.length;
+      place(h, []); h.hidden = true;
+      place(fl, parts); fl.hidden = !parts.length;
       fl.classList.toggle('folded', fold === true);
       fl.classList.toggle('note-only', !hasCard && parts.length > 0);
-      return;
+      box = fl;
+    } else {
+      place(h, parts); h.hidden = !parts.length;
+      if (fl) { place(fl, []); fl.hidden = true; fl.classList.remove('folded', 'note-only'); }
     }
-    h.replaceChildren.apply(h, parts); h.hidden = !parts.length;
-    if (fl) { fl.replaceChildren(); fl.hidden = true; fl.classList.remove('folded', 'note-only'); }
+    if (typing) {
+      var input = Array.prototype.filter.call(box.querySelectorAll('.mem-input'), function (n) { return n.dataset.item === typing.item; })[0];
+      if (input) { input.focus(); if (typeof input.setSelectionRange === 'function' && typing.a != null) input.setSelectionRange(typing.a, typing.b); }
+    }
+    syncNotes(); dock();
   }
-  // renderer.js 的 page() 换页时调：离开或回到对话页，卡跟着换地方；换页时旧节点的悬停/焦点不再算数，重启未完成提示的计时
+  // renderer.js 的 page() 换页时调：离开或回到对话页，卡跟着换地方。换了地方的提示收不到 mouseleave/focusout，悬停和焦点按现在的样子重新认
   function pageChanged(which) {
     state.page = String(which || '');
-    Object.keys(state.noteArmed).forEach(function (id) {
-      if (isNoteHeld(id)) { delete state.noteHover[id]; delete state.noteFocus[id]; scheduleNote(id); }
-    });
     paint();
+    var act = document.activeElement;
+    Object.keys(state.noteNodes).forEach(function (id) {
+      var n = state.noteNodes[id].node;
+      if (typeof n.matches === 'function' && n.matches(':hover')) state.noteHover[id] = true; else delete state.noteHover[id];
+      if (act && n.contains(act)) state.noteFocus[id] = true; else delete state.noteFocus[id];
+      if (isNoteHeld(id)) clearNoteTimer(id); else if (!state.noteTimers[id]) scheduleNote(id);
+    });
   }
 
   function refresh() {
@@ -202,7 +256,7 @@
     return call('cards', {folder: folder}).then(function (r) {
       if (gen !== state.gen || folder !== state.folder) return;
       var old = {}; state.cards.forEach(function (c) { old[c.id] = c; });
-      state.cards = (r && Array.isArray(r.cards) ? r.cards : []).map(function (c) { var o = old[c.id]; if (o) { c._pick = o._pick; c._edits = o._edits; } return c; });
+      state.cards = (r && Array.isArray(r.cards) ? r.cards : []).map(function (c) { var o = old[c.id]; if (o) { c._pick = o._pick; c._edits = o._edits; c._drafts = o._drafts; } return c; });
       badge(r && r.waiting || 0); paint();
     }).catch(function () {});
   }

@@ -41,6 +41,8 @@
 .mem-float.note-only{right:64px;bottom:14px;width:auto;max-width:min(520px,calc(100vw - 96px));max-height:none;overflow:visible}
 .mem-float .mem-note{background:var(--card-solid,var(--card));color:var(--t1);border:1px solid var(--card-stroke);border-radius:18px;box-shadow:var(--sh-flyout,var(--sh-card));padding:5px 6px 5px 14px;margin-bottom:6px}
 .mem-float.note-only .mem-note{margin-bottom:0}
+/* 收成贴底一行（提示条、收起的卡）时 memory-card.js 量出浮层占了底下多高，写进 --mem-dock；剪辑页整块往上让出这么高，时间线（不管排在哪、几条轨道、滚到哪）都在浮层上面 */
+#cut-page{padding-bottom:var(--mem-dock,0px)}
 .mem-float[hidden]{display:none}
 /* 剪辑页全屏预览时（.cut-view.cut-full，z-index 45）不浮在上面：卡是 900，收起那一行正好压在全屏底下那排按钮上（画幅、预览画质、退出全屏）。退出全屏照原样回来，卡的内容和勾选都不动 */
 body:has(.cut-view.cut-full) .mem-float{display:none}
