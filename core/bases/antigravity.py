@@ -20,14 +20,14 @@ CREDENTIAL = 'gemini:antigravity'   # agy keeps its Google sign-in in Windows Cr
 def signed_in():   # True/False from whether that entry is there (never what it holds), None off Windows; agy itself is not started
     if os.environ.get('CREATOR_FAKE_ONLY') == '1':   # tests: the entries the fake machine has, | between them
         return CREDENTIAL in os.environ.get('CREATOR_FAKE_CREDENTIALS', '').split('|')
-    if os.name != 'nt' or os.environ.get('GEMINI_API_KEY') or os.environ.get('AGY_ADC_AUTH'):   # agy run on a key or on ADC keeps no entry: not known
+    if os.name != 'nt':
         return None
     import ctypes
     found, api = ctypes.c_void_p(), ctypes.windll.advapi32
-    if not api.CredReadW(ctypes.c_wchar_p(CREDENTIAL), 1, 0, ctypes.byref(found)):   # 1: a generic entry
-        return False
-    api.CredFree(found)
-    return True
+    if api.CredReadW(ctypes.c_wchar_p(CREDENTIAL), 1, 0, ctypes.byref(found)):   # 1: a generic entry; its Google sign-in is there, a key set beside it changes nothing
+        api.CredFree(found)
+        return True
+    return None if os.environ.get('GEMINI_API_KEY') or os.environ.get('AGY_ADC_AUTH') else False   # agy run on a key or on ADC keeps no entry: not known
 
 
 DELEGATED = 'Antigravity 想另外叫一个 AI 帮忙，那一头软件看不到、也算不了额度，这件活停在这里了。再说一遍要做什么，它会换个做法。'
