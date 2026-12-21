@@ -3,6 +3,8 @@
 window.LITE_TEXT = {
 "ai.backToSettings": "设置",
 "ai.bad": "这个 Key 用不了。看看有没有复制全、账号里有没有余额，或者去官网重新建一个。",
+"ai.cancelInstall": "取消安装",
+"ai.cancelLogin": "先选别家",
 "ai.change": "换一家",
 "ai.current": "正在用",
 "ai.done": "接好了，现在用的是 {name}。",
@@ -100,6 +102,8 @@ window.LITE_TEXT = {
 "composer.stopTip": "让 Viola 停下，剪到一半的会留着",
 "connect.checking": "正在检查 Key 能不能用，几秒就好",
 "connect.paste": "把 Key 粘贴到这里",
+"connect.skip": "先跳过，进去看看",
+"connect.skipSub": "以后在设置里点「换一家 AI」就能接上",
 "connect.title": "先给我接上一个 AI，我才能开工",
 "drag.sub": "视频、录音、图片都行，可以一次拖多个。",
 "drag.title": "松手，交给我",

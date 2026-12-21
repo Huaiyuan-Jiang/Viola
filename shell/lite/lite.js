@@ -46,7 +46,10 @@
   var folder = null, snap = null, events = [], feed = window.LiteEvents.feed(), lastSig = '', sending = false, pending = null, pendingFiles = 0;
   var memCards = [], postJobs = [], pubCard = null, pubLogin = null, pubSite = '', recents = [], pills = {}, covers = {}, pack = null, bases = [], onboardState = null;
   var roleSeen = {}, sheet = '', teamOpen = false, quitAsk = null, copyAsk = null, copyProg = null, workHit = null, knDone = {}, choiceSeen = {}, picked = {}, answering = {}, typed = {};
-  var ai = {data: null, pick: null, busy: false, note: '', from: '', form: {url: '', key: '', model: ''}, models: []}, stats = null, logins = 'idle';
+  // job：页面上点了安装或登录、还在等的那一家（{chip, kind: 'install'|'login', program, text}）。转圈只画在那一家的卡下面，换一家照常看、能接着选。
+  // 每一家各记各的（键是卡的 id）：wait 这一家点了存 Key、试地址这类几秒的事还在等（{text}，按这一次认），said 这一家最近一次的结果（{text, bad}），
+  // warn Key 存好了但没余额那句。scans 在读清单的次数（大于 0 整页转圈），applying 在写默认一组；note 是整页的话（读清单出错、跳过没记上、接好了）
+  var ai = {data: null, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, from: '', form: {url: '', key: '', model: ''}, models: []}, stats = null, logins = 'idle';
   // 检查更新、额度、设置里搬进来的几行（lite/lite-more.js 画）：upd 更新的状态，quota 额度，setx 设置页现读的通知和新项目位置
   var M = window.LiteMore, upd = {s: null, busy: false, err: null, flash: '', flashT: 0, at: 0};
   var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null}, setx = {notify: null, tried: '', dir: undefined, dirSaid: ''};
@@ -357,7 +360,7 @@
     ['cut-go', 'previs-go'].forEach(function (id) { $(id).disabled = !folder; $(id).classList.toggle('off', !folder); $(id).dataset.tipK = folder ? (id === 'cut-go' ? 'work.cutTip' : 'work.previsTip') : 'work.noProj'; });
     $('cut-go').classList.toggle('busy', !!(workHit && workHit.kind === 'cut' && working));
     $('previs-go').classList.toggle('busy', !!(workHit && workHit.kind === 'previs' && working));
-    if (m === 'connect') { if (body.dataset.mode !== 'connect' || body._sig !== aiSig()) { formKeep(); body.innerHTML = connectHTML(); body._sig = aiSig(); formBack(); } body.dataset.mode = 'connect'; }
+    if (m === 'connect') { if (body.dataset.mode !== 'connect' || body._sig !== aiSig()) { var kv = $('keyIn') && $('keyIn').value, kp = body._pick; formKeep(); body.innerHTML = connectHTML(); body._sig = aiSig(); formBack(); body._pick = ai.pick; if (kv && $('keyIn') && kp === ai.pick) $('keyIn').value = kv; } body.dataset.mode = 'connect'; }   // 别家装好、清单刷新时整页重画：还在同一家就把刚贴还没存的 Key 放回去（只在这个页面的内存里）
     else if (m === 'empty' && !started) { if (body.dataset.mode !== 'boot') body.innerHTML = ''; body.dataset.mode = 'boot'; }
     else if (home) {
       // 最近的项目变了只重画中间那块，上面的小组件位置不动
@@ -438,7 +441,7 @@
     return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
       (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
-      (ai.note ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
+      (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
   }
   function goHome() { use(null); paint(); $('say').focus(); }
   function openFolder() {
@@ -488,7 +491,7 @@
   function emptyHTML() {
     return '<div class="centre"><div class="tray"><div class="sit">' + faceImg(face('viola', 'idle', 'b')) + '</div><h1>' + esc(t('empty.title')) + '</h1><p class="sub">' + esc(t('empty.sub')) + '</p>' +
       '<div class="acts"><button class="btn lime big" data-act="pickfiles"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' + esc(t('composer.add')) + '</button></div></div>' +
-      (ai.note ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '') + '</div>';
+      (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '') + '</div>';
   }
   // 输入框上沿坐着的 Viola 和她头上的那一句（原型 peekState）：来自 Viola 这一席的真状态
   // 用户最后一句之后，成员交回的话里带着时间线（时间线/ 下的 .json）或视频：这一轮真剪过
@@ -619,7 +622,7 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.busy, ai.note, ai.from, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
@@ -668,7 +671,7 @@
   }
   function formBack() { var key = $('customKey'); if (key && ai.form.key) key.value = ai.form.key; }
   function pickerHTML(ctx) {
-    if (!ai.data && !ai.busy && ai.noteBad) return '<div class="keystate bad">' + esc(ai.note) + '</div><div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';   // 读清单出错：照实说，给一个再看一眼
+    if (!ai.data && !ai.scans && ai.noteBad) return '<div class="keystate bad">' + esc(ai.note) + '</div><div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';   // 读清单出错：照实说，给一个再看一眼
     if (!ai.data) return '<div class="keystate"><span class="spin"></span>' + esc(t('lite.aiFinding')) + '</div>';
     var cs = chips(), pick = pickedChip(cs);
     function chip(c) {
@@ -679,14 +682,15 @@
     }
     var d = '';
     if (pick) {
-      var w = pick.way || pick.it, nm = pick.it.group === 'custom' ? t('ai.other') : pick.it.title + (pick.way ? ' ' + pick.way.name : ''), act = w.action;
+      var w = pick.way || pick.it, nm = pick.it.group === 'custom' ? t('ai.other') : pick.it.title + (pick.way ? ' ' + pick.way.name : ''), act = w.action, kw = ai.warn[pick.id] || '', mine = ai.job && ai.job.chip === pick.id, wait = ai.wait[pick.id];
       d = '<div class="hl"><b>' + esc(nm) + '</b></div>';
-      if (ai.busy) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.busyText || t('ai.looking', {name: pick.it.title})) + '</div>';
+      if (mine) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.job.text) + '</div><div class="row"><button class="btn soft sm" data-act="aicancel">' + esc(t(ai.job.kind === 'login' ? 'ai.cancelLogin' : 'ai.cancelInstall')) + '</button></div>';   // 装错了、不想等：停下，回到没装的样子
+      else if (ai.applying || wait || ai.scans) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.applying ? t('lite.aiApplying') : wait ? wait.text : ai.scanText) + '</div>';   // 写默认一组时整页等；这一家自己在等的先说这一家的
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
       else if (pick.it.group === 'harness' && act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(pick.it.own && pick.it.own.model ? t('ai.own.ready', {name: pick.it.title, model: pick.it.own.model}) : t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
       else if (act === 'own-key' && pick.it.group === 'harness') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.own.ask', {name: pick.it.title, model: pick.it.own.model})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.own.yes')) + '</button></div>';
       else if (act === 'classic') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.acp.say', {name: pick.it.title})) + '</div><div class="row"><button class="btn soft sm" data-act="setui">' + esc(t('set.uiBtn')) + '</button></div>';
-      else if (act === 'use') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.st.ready')) + '</div><div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
+      else if (act === 'use') d += (kw ? '' : '<div class="small" style="color:var(--text)">' + esc(t('ai.st.ready')) + '</div>') + '<div class="row"><button class="btn lime" data-act="aigo" id="ai-use">' + esc(t('ai.useNow', {name: pick.it.title})) + '</button></div>';
       else if (act === 'key') d += (w.program && w.program.installed ? '<div class="small" style="color:var(--text)">' + esc(t('ai.st.keyHave', {name: w.program.title || pick.it.title})) + '</div>' : '') + '<ol>' + (pick.way && pick.way.kind === 'plan' ? '<li>' + esc(t('ai.p1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.p2')) + '</li>' : '<li>' + esc(t('ai.k1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.k2')) + '</li>') + '<li>' + esc(t('ai.k3')) + '</li></ol>' +
         '<div class="row"><button class="btn lime sm" data-act="getkey">' + I.open + esc(t(pick.way && pick.way.kind === 'plan' ? 'ai.getPlanKey' : 'ai.getKey', {name: pick.it.title})) + '</button></div>' +
         '<label class="keybox">' + I.lock + '<input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('connect.paste')) + '"></label><div class="row"><button class="btn soft sm" data-act="aikey">' + esc(t('lite.keySave')) + '</button></div>';
@@ -699,81 +703,124 @@
       else if (act === 'open') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.st.none', {name: pick.it.title})) + '</div><div class="row"><button class="btn lime sm" data-act="aigo">' + I.open + esc(t('ai.openSite', {name: pick.it.title})) + '</button><button class="btn soft sm" data-act="ailook">' + esc(t('ai.lookAgain')) + '</button></div>';
       else if (act === 'look') d += '<div class="small" style="color:var(--text)">' + esc(t('ai.st.login', {name: pick.it.title})) + '</div><div class="row"><button class="btn lime" data-act="ailook">' + esc(t('ai.lookAgain')) + '</button></div>';
       else if (act === 'own-key') d += '<div class="row"><button class="btn lime" data-act="aigo">' + esc(t('lite.ownKey')) + '</button></div>';
-      if (ai.note) d += '<div class="keystate ' + (ai.noteBad ? 'bad' : 'ok') + '">' + (ai.noteBad ? '' : I.check) + esc(ai.note) + '</div>';
+      var said = !mine && !wait && ai.said[pick.id];   // 这一家最近一次的结果（没装上、Key 不对、存好了…）：只画在这一家下面，别家在装、在等都不挡它
+      if (said) d += '<div class="keystate ' + (said.bad ? 'bad' : 'ok') + '">' + (said.bad ? '' : I.check) + esc(said.text) + '</div>';
+      if (kw) d += '<div class="keystate warn">' + esc(kw) + '</div><div class="row"><button class="btn soft sm" data-act="getkey">' + I.open + esc(t('ai.openSite', {name: pick.it.title})) + '</button></div>';   // Key 存好了但账户没余额、套餐用完：一直留在这一家下面，带去官网
     }
+    if (ai.note) d += '<div class="keystate ' + (ai.noteBad ? 'bad' : 'ok') + '">' + (ai.noteBad ? '' : I.check) + esc(ai.note) + '</div>';   // 整页的话，不属于哪一家
     return (cs.own.length ? '<div class="aigroup" data-group="own"><div class="gl">' + esc(t('ai.groupOwn')) + '</div><div class="aichips">' + cs.own.map(chip).join('') + '</div></div>' : '') +
       '<div class="aigroup" data-group="plan"><div class="gl">' + esc(t('ai.groupSub')) + '</div><div class="aichips">' + cs.subs.map(chip).join('') + '</div></div>' +
       '<div class="aigroup" data-group="metered"><div class="gl">' + esc(t('ai.groupKey')) + '</div><div class="aichips">' + cs.keys.map(chip).join('') + '</div></div><div class="aidetail">' + d + '</div>';
   }
   function connectHTML() {
-    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + pickerHTML('tray') + '</div></div>';
+    // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
+    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + pickerHTML('tray') +
+      '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
   }
-  function aiScan(also) {
-    ai.busy = true; ai.busyText = t('lite.aiFinding'); paint();
+  // 再看一眼清单。几次一起在读时，最后点的那次说了算，先回来的旧结果不盖新的；quiet：这一页没在等的事（后台装好的 ffmpeg 这类）引起的，不转圈、不报错
+  function aiScan(also, text, quiet) {
+    var n = ++ai.scanSeq; if (!quiet) { ai.scans++; ai.scanText = text || t('lite.aiFinding'); paint(); }
     var ask = {all: true}; if (also) ask.also = [also];
-    return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { ai.data = window.LiteAiList.list(r[0], r[1]); }, function (e) { ai.note = why(e); ai.noteBad = true; }).then(function () { ai.busy = false; paint(); });
+    return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { if (n > ai.scanGot) { ai.scanGot = n; ai.data = window.LiteAiList.list(r[0], r[1]); } }, function (e) { if (!quiet) { ai.note = why(e); ai.noteBad = true; } }).then(function () { if (!quiet) ai.scans--; paint(); });
   }
+  // 一家的几秒钟的事（存 Key、试地址）：开始时记下这一次，回来时还是这一次才收起转圈、把结果记在这一家名下
+  function opStart(id, text) { var op = ai.wait[id] = {text: text}; delete ai.said[id]; paint(); return op; }
+  function opEnd(id, op, text, bad) { if (ai.wait[id] !== op) return false; delete ai.wait[id]; if (text) ai.said[id] = {text: text, bad: !!bad}; return true; }
+  function sayAt(id, text, bad) { ai.said[id] = {text: text, bad: !!bad}; paint(); }
   function aiAct(kind, route) {
-    var cs = chips(), c = pickedChip(cs); if (!c) return;
-    var it = c.it, w = route ? {action: 'use'} : c.way || it, routeName = route ? ((it.routes || []).filter(function (r) { return r.id === route; })[0] || {}).host || '' : '', prog = (w.program && w.program.id) || (it.program && it.program.id) || it.id;
-    function fail(e) { ai.busy = false; ai.note = why(e); ai.noteBad = true; paint(); }
-    ai.note = ''; ai.noteBad = false;
-    if (kind === 'look') { ai.busyText = t('ai.looking', {name: it.title}); return aiScan(it.id); }
+    var cs = chips(), c = pickedChip(cs); if (!c || ai.applying) return;   // 正在写默认一组：别的点击都不接，免得后写完的盖掉
+    var it = c.it, id = c.id, w = route ? {action: 'use'} : c.way || it, routeName = route ? ((it.routes || []).filter(function (r) { return r.id === route; })[0] || {}).host || '' : '', prog = (w.program && w.program.id) || (it.program && it.program.id) || it.id;
+    function fail(e) { sayAt(id, why(e), true); }
+    function stop(j) { if (ai.job === j) ai.job = null; }
+    function settle(p) { var j = ai.job; if (j && j.program === p) ai.job = null; return j && j.program === p ? j : null; }   // 这一次点的安装有了结果（按这一次认，不按程序名：叫停后又点同一家，后面那次不被前面的回音清掉）
+    ai.note = ''; ai.noteBad = false; delete ai.said[id];
+    if (kind === 'look') return aiScan(it.id, t('ai.looking', {name: it.title}));
     if (kind === 'custom') return customSave(c);
     if (it.group === 'harness' && w.action === 'own-key') return C.onboard('own-key', {program: it.id.slice(4), model: (it.own && it.own.model) || ''}).then(function () { return aiScan(); }, function (e) { fail(e); return aiScan(); });   // 只同意页面上写着的那个模型：程序那边换了就不记，再看一眼
     if (kind === 'getkey') return C.onboard('open', {provider: it.id, billing: c.way ? c.way.kind : undefined}).catch(fail);
     if (kind === 'key') {
-      var input = $('keyIn'), key = input && input.value.trim(); if (!key) { ai.note = t('lite.keyEmpty'); ai.noteBad = true; return paint(); }
-      ai.busy = true; ai.busyText = t('connect.checking'); paint();
-      return C.onboard('key', {provider: it.id, billing: c.way ? c.way.kind : 'metered', key: key}).then(function (r) { if (r && r.ok === false) throw Error(r.why || t('ai.bad')); ai.note = t('lite.keySaved'); return aiScan(); }).catch(function (e) { fail(e.message ? e : t('ai.bad')); });
+      var input = $('keyIn'), key = input && input.value.trim(); if (!key) return sayAt(id, t('lite.keyEmpty'), true);
+      var op = opStart(id, t('connect.checking'));
+      // 存好了但后台还有话（没余额、套餐这阵子用完了）：照后台那句说，黄字，Key 照样算接好、能点「就用」进去
+      return C.onboard('key', {provider: it.id, billing: c.way ? c.way.kind : 'metered', key: key}).then(function (r) {
+        if (r && r.ok === false) throw Error(r.why || t('ai.bad'));
+        if (r && r.why) ai.warn[id] = r.why; else delete ai.warn[id];
+        opEnd(id, op, r && r.why ? '' : t('lite.keySaved')); return aiScan();
+      }).catch(function (e) { if (opEnd(id, op, why(e && e.message ? e : t('ai.bad')), true)) paint(); });
     }
     if (w.action === 'use') {
-      ai.busy = true; ai.busyText = t('lite.aiApplying'); paint();
+      ai.applying = true; paint();   // 写默认一组：整页转圈，写完前不接别的「就用」和跳过，免得先点的那家后写完盖掉后点的
       var ask = {providers: [it.id]}; if (c.way) { ask.billings = {}; ask.billings[it.id] = c.way.kind; }
       if (route) ask.route = route;
       return C.onboard('apply', ask).then(function (a) { if (a && a.ok === false) throw Error(a.why || t('lite.fail')); return L.aiUse(folder); }).then(function (r) {
         var name = route ? routeName : it.title + (c.way ? ' ' + c.way.name : '');
         return C.onboard('mark', {state: 'done'}).catch(function () {}).then(function () {
-          ai.busy = false; onboardState = 'done'; ai.note = r && r.ok === false ? t('lite.fail') + (r.error || '') : t('ai.done', {name: name}); ai.noteBad = !!(r && r.ok === false);
-          if (sheet === 'ai' && !ai.noteBad) sheet = ''; return aiScan();   // 这个项目没换成（成员正忙）：弹层留着，报错看得见
+          ai.applying = false; onboardState = 'done';
+          if (r && r.ok === false) ai.said[id] = {text: t('lite.fail') + (r.error || ''), bad: true}; else { ai.note = t('ai.done', {name: name}); ai.noteBad = false; if (sheet === 'ai') sheet = ''; }   // 这个项目没换成（成员正忙）：弹层留着，报错看得见
+          return aiScan();
         });
-      }).catch(fail);
+      }).catch(function (e) { ai.applying = false; fail(e); });
     }
-    if (w.action === 'install') { ai.busy = true; ai.busyText = t(w.login === 'app' ? 'ai.installing' : 'ai.installingKey', {name: (w.program && w.program.title) || it.title}); paint(); return C.onboard('install', {program: prog}).then(function (r) { if (r && r.already) { ai.busy = false; return aiScan(); } }, fail); }   // 电脑上已经有、起得来：不发安装事件，自己收起转圈再找一遍
-    if (w.action === 'login') { ai.busy = true; ai.busyText = t('ai.loggingIn'); paint(); return C.onboard('login', {program: prog}).catch(fail); }
+    // 装：电脑上已经有、起得来的不发安装事件，自己收起转圈再找一遍；问装没装的那一会儿就点了「取消安装」，后台回 started:false，也收起。
+    // 另一家还在装（选错了换一家）：先叫那一家停下，同一时间只装页面上点的这一家
+    if (w.action === 'install') {
+      if (ai.job && ai.job.program !== prog) cancelJob();
+      ai.custom = false;   // 这一次不是「其他」在等 OpenCode：装好不接着替「其他」提交表单（两家可能共用 OpenCode）
+      var job = ai.job = {chip: id, kind: 'install', program: prog, text: t(w.login === 'app' ? 'ai.installing' : 'ai.installingKey', {name: (w.program && w.program.title) || it.title})}; paint();
+      return C.onboard('install', {program: prog}).then(function (r) { if (r && r.already) { settle(prog); return aiScan(); } if (r && r.started === false) { stop(job); paint(); } }, function (e) { var j = settle(prog); if (j) sayAt(j.chip, why(e), true); });   // 已经有、出错：后台对同一家的几次请求是同一个结果，这一家都收起；叫停了才只收这一次
+    }
+    if (w.action === 'login') { if (ai.job && ai.job.kind === 'install' && ai.job.program !== prog) cancelJob(); var lj = ai.job = {chip: id, kind: 'login', program: prog, text: t('ai.loggingIn')}; paint(); return C.onboard('login', {program: prog}).catch(function (e) { if (ai.job === lj) { ai.job = null; fail(e); } }); }
     if (w.action === 'open') return C.onboard('open', {program: prog}).catch(fail);
     if (w.action === 'own-key') return C.onboard('own-key', {program: prog}).then(function () { return aiScan(); }, fail);
   }
   // 「其他」点「试一下并保存」：没装 OpenCode 先代装（onboard_install 核对校验值），装好接着试；试通了存好、再看一眼清单，能用就出「用它」
   function customSave(c) {
     formKeep();
-    var f = ai.form;
-    if (!f.url.trim() || !f.key.trim()) { ai.note = t('ai.custom.empty'); ai.noteBad = true; return paint(); }
+    var f = ai.form, id = c.id;
+    if (!f.url.trim() || !f.key.trim()) return sayAt(id, t('ai.custom.empty'), true);
     var prog = c.it.program || {};
     if (prog.installed === false) {
-      ai.custom = true; ai.busy = true; ai.busyText = t('ai.custom.installing'); paint();
-      return C.onboard('install', {program: 'opencode'}).then(function (r) { if (r && r.already) { ai.custom = false; ai.busy = false; return aiScan().then(function () { var n = pickedChip(chips()); if (n && n.it.group === 'custom' && !(n.it.program && n.it.program.installed === false)) customSave(n); }); } }, function (e) { ai.custom = false; ai.busy = false; ai.note = why(e); ai.noteBad = true; paint(); });
+      if (ai.job && ai.job.program !== 'opencode') cancelJob();
+      ai.form.keyUrl = f.url.trim();   // 第一次点就把 Key 和这个地址绑上：取消安装后改了地址，Key 要重填，不跟到别的地址
+      ai.custom = [f.url.trim(), f.key.trim(), f.model.trim()].join('\n');   // 记下点的时候填的：装好以后表还是这样才接着试，改过了要用户再点一次
+      var job = ai.job = {chip: id, kind: 'install', program: 'opencode', text: t('ai.custom.installing')}; paint();
+      var endJob = function () { if (ai.job !== job) return false; ai.custom = false; ai.job = null; return true; };   // 只收这一次：叫停以后又点了，后来那次不被这次的回音收掉
+      var want = ai.custom;
+      return C.onboard('install', {program: 'opencode'}).then(function (r) { if (r && r.already) { if (endJob()) return customGoOn(want); return; } if (r && r.started === false) { endJob(); paint(); } }, function (e) { if (endJob()) sayAt(id, why(e), true); });
     }
     var ask = {base_url: f.url.trim(), key: f.key.trim()}; if (f.model.trim()) ask.model = f.model.trim();   // 先定好交出去的，再重画（重画会再收一遍表）
     ai.form.keyUrl = ask.base_url;   // 这把 Key 交给了这个地址：之后地址改了就不再跟过去（没回、报错也一样）
-    ai.busy = true; ai.busyText = t('ai.custom.trying'); paint();
+    var op = opStart(id, t('ai.custom.trying'));
     return C.onboard('custom', ask).then(function (r) {
-      ai.busy = false;
-      if (!r || r.ok !== true) { ai.models = r && Array.isArray(r.models) ? r.models : []; ai.note = (r && r.why) || t('lite.fail'); ai.noteBad = true; return paint(); }
-      ['customUrl', 'customKey', 'customModel'].forEach(function (id) { if ($(id)) $(id).value = ''; });   // 存好了：表清空，Key 不留在页面里
-      ai.form = {url: '', key: '', model: ''}; ai.models = []; ai.note = t('ai.custom.saved'); ai.noteBad = false; return aiScan();
-    }, function (e) { ai.busy = false; ai.note = why(e); ai.noteBad = true; paint(); });
+      if (!r || r.ok !== true) { ai.models = r && Array.isArray(r.models) ? r.models : []; if (opEnd(id, op, (r && r.why) || t('lite.fail'), true)) paint(); return; }
+      ['customUrl', 'customKey', 'customModel'].forEach(function (k) { if ($(k)) $(k).value = ''; });   // 存好了：表清空，Key 不留在页面里
+      ai.form = {url: '', key: '', model: ''}; ai.models = []; opEnd(id, op, t('ai.custom.saved')); return aiScan();
+    }, function (e) { if (opEnd(id, op, why(e), true)) paint(); });
+  }
+  // OpenCode 装好了：还停在「其他」、表还是点的时候那样，才接着试；改过了、换去别家了，就只是再看一眼清单
+  function customGoOn(want) {
+    return aiScan().then(function () { var n = pickedChip(chips()); formKeep(); var f = ai.form;
+      if (want && [f.url.trim(), f.key.trim(), f.model.trim()].join('\n') === want && n && n.it.group === 'custom' && !(n.it.program && n.it.program.installed === false)) customSave(n); });
+  }
+  // 叫正在装（或等登录）的那一家停下：安装交后台停（停下载、删掉下了一半的）；登录没有停的操作，页面不再等它，登好了照样会接上
+  function cancelJob() {
+    var j = ai.job; if (!j) return;
+    ai.job = null; if (j.program === 'opencode') ai.custom = false;
+    if (j.kind === 'install') C.onboard('cancel-install', {program: j.program}).catch(function () {});
   }
   C.onOnboard(function (e) {
     if (!e) return;
-    if (ai.custom && e.type === 'install' && e.program !== 'opencode') return;   // 「其他」在等 OpenCode 装好：别的程序（首次打开时后台装的 ffmpeg）装好、装失败都不打断它
-    if (ai.custom && e.type === 'install' && e.stage === 'done') {   // OpenCode 装好了：接着试刚才填的
-      ai.custom = false; ai.busy = false;
-      return aiScan().then(function () { var n = pickedChip(chips()); if (n && n.it.group === 'custom' && !(n.it.program && n.it.program.installed === false)) customSave(n); });
+    if (e.type === 'install' && e.stage === 'failed' && e.code === 'cancelled') return paint();   // 用户自己叫停的：页面叫停时已经收起了，不是出错、不画红字；也不动 job（叫停以后又点了同一家，那是新的一次）
+    var job = ai.job, mine = !!(job && e.program === job.program);
+    // 这一页没在等的程序（第一次打开时后台装的 ffmpeg、叫停以后才装完的那一家）：不动这一页的转圈和提示，装好了只静静地再看一眼清单
+    if (e.type === 'install' && !mine) { if (e.stage === 'done' && !ai.scans) aiScan(null, null, true); return; }   // 用户点的那次还在读：不另读，免得把它找到的盖掉
+    if (e.type === 'install' && e.stage === 'done') {
+      ai.job = null;
+      if (ai.custom) { var want = ai.custom; ai.custom = false; return customGoOn(want); }   // OpenCode 装好了：接着试「其他」刚才填的
+      return aiScan();
     }
-    if (ai.custom && e.type === 'install' && e.stage === 'failed') ai.custom = false;
-    if (e.type === 'login' || (e.type === 'install' && e.stage === 'done')) { ai.busy = false; aiScan(); }
-    else if (e.type === 'install' && e.stage === 'failed') { ai.busy = false; ai.note = e.why || t('lite.fail'); ai.noteBad = true; paint(); }
+    if (e.type === 'install' && e.stage === 'failed') { ai.job = null; ai.custom = false; return sayAt(job.chip, e.why || t('lite.fail'), true); }   // 装失败：只记在装的那一家名下，用户可能正在别家存 Key，不动别家
+    if (e.type === 'login') { if (mine) ai.job = null; aiScan(); }   // 登好了（叫停等待以后才登好的也算）：再看一眼
   });
 
   // ── 检查更新：走旧界面「关于」里同一个 creator.update（shell/update/ipc.cjs），状态话用那边的 UpdateSettings.text ──
@@ -899,7 +946,7 @@
     if (keyVal && $('keyIn') && was === now) $('keyIn').value = keyVal;
   }
   function openSheet(which, from) {
-    sheet = which; ai.from = from || ''; ai.note = '';
+    sheet = which; ai.from = from || ''; ai.note = ''; ai.said = {};   // 重新打开：上次各家的结果不留（没余额那句和在等的照旧）
     if (which === 'ai' || !ai.data) aiScan();
     if (which === 'set') readSettings();
     if (which === 'set' && C.pref) C.pref('liteStart').then(function (v) { if (v !== startPref) { startPref = v; paint(); } }, function () {});
@@ -1021,9 +1068,12 @@
     teamopen: function () { teamOpen = true; paint(); }, teamclose: function () { teamOpen = false; paint(); },
     pickai: function (b) { if (b.dataset.v !== 'custom') { ai.form.key = ''; if ($('customKey')) $('customKey').value = ''; } ai.pick = b.dataset.v; ai.note = ''; ai.whyOpen = false; paint(); },   // 换了一家：「其他」里填了一半的 Key 不留
     aigo: function () { aiAct(); }, ailook: function () { aiAct('look'); }, aiwhy: function () { ai.whyOpen = !ai.whyOpen; paint(); },
+    aicancel: function () { cancelJob(); ai.note = ''; ai.noteBad = false; paint(); },
+    // 先跳过：记成 skipped（下次打开不再拦），进软件；没接 AI 时说话，后台会说去设置里接
+    aiskip: function () { if (ai.applying) return; C.onboard('mark', {state: 'skipped'}).then(function () { onboardState = 'skipped'; ai.note = ''; ai.noteBad = false; paint(); }, function (e) { ai.note = why(e); ai.noteBad = true; paint(); }); },
     aipick: function () {   // 装在别处的（终端里能用的那份）：系统选文件窗口选它，后台核对名字、起得来、不在项目里才记住（program_finder.remember），再只看这一家
       var c = pickedChip(chips()); if (!c) return;
-      C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) { ai.note = r.why || t('lite.fail'); ai.noteBad = true; return paint(); } return aiScan(c.it.id); }, function (e) { ai.note = why(e); ai.noteBad = true; paint(); });
+      C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) return sayAt(c.id, r.why || t('lite.fail'), true); return aiScan(c.it.id); }, function (e) { sayAt(c.id, why(e), true); });   // 没认上的原因记在这一家名下
     }, aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); }, setai: function () { openSheet('ai', 'set'); }, aiback: function () { openSheet('set'); },
