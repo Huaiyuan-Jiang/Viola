@@ -8,7 +8,7 @@ import uuid
 from functools import cached_property
 from pathlib import Path
 
-from . import by_kind, manage, meta, proxy
+from . import by_kind, content, manage, meta, proxy
 
 BUDGET = 100        # 一次 scan、一次 unused 最多花这么多秒，没做完的照实说，下次接着做
 SKIP_DIRS = {'.creator', '.git', 'node_modules', '__pycache__', '.venv', 'venv'}
@@ -19,6 +19,8 @@ USAGE = """用法：
   assets unused                   哪些素材在项目里能读的剪辑工程中没被用到
   assets info 文件                一份素材已知的全部：尺寸时长、来源、提示词、重复、被哪个工程用、哪件活改过
   assets note 文件 "备注"         记来源、授权、好坏这类事；按内容认文件，改名挪位置还在
+  assets look [文件… | --all]     量画面（亮暗、颜色、绿植蓝天、人脸人数、特写、动得多少），以后 find 夜景、find 人 户外 按画面找
+  assets star 文件… [--off]       加星收藏素材；assets stars 看全部加星的；assets find 词 --starred 只在加星的里找
   assets roots                    看用户登记的项目外素材位置（只读，不复制；登记和去掉只能由用户在窗口里做）
   assets lineage 文件 [--json]    一份素材的来历：模型、提示词、参考图、审片意见、入选与否、备注、哪几件活改过（加 --json 给界面和程序读）
 """+ manage.USAGE + chr(10) + by_kind.USAGE + chr(10) + proxy.USAGE
@@ -36,14 +38,17 @@ def run(args, ctx):
     command, rest = args[0], args[1:]
     try:
         store = Store(work, home, scratch, heard)
+        if command == 'find' and '--starred' in rest:   # 只在加星的里找
+            return content.find_starred(store, [x for x in rest if x != '--starred'])
         actions = dict(scan=lambda: store.scan(ctx.get('emit')), find=lambda: by_kind.find(store, rest) if any(x == '--type' or x.startswith('--type=') for x in rest) else store.find(rest),
+                       look=lambda: content.look(store, rest), star=lambda: content.star(store, rest), stars=lambda: content.list_stars(store),
                        list=lambda: by_kind.listing(store, rest), dupes=store.dupes,
                        unused=store.unused, info=lambda: store.info(rest), note=lambda: store.note(rest),
                        roots=lambda: store.roots_command(rest), lineage=lambda: lineage_command(work, home, rest), proxy=lambda: proxy.run(rest, work, ctx),
-                       **{c: (lambda c=c: store.manage(c, rest)) for c in ('groups', 'group', 'rename', 'delete')})
+                       **{c: (lambda c=c: store.manage(c, rest, ctx)) for c in ('groups', 'group', 'rename', 'delete')})
         if command in actions:
             return actions[command]()
-    except (Bad, manage.Bad, by_kind.Bad, proxy.Bad) as error:
+    except (Bad, manage.Bad, by_kind.Bad, proxy.Bad, content.Bad) as error:
         return str(error), 1
     except Exception as error:   # 最后一道：没想到的错也要变成一句人话，不能让整次调用崩掉
         return f'assets 插件出错了（{type(error).__name__}: {error}），这次没做成。', 1
@@ -555,9 +560,9 @@ class Store:
         self.need_index()
         if not words:
             raise Bad('要给要找的词，例如 assets find 下雨 夜景。没找到时换几个说法再找（中文、英文、同义词）。')
-        heard, hits = self.transcripts(), []
+        heard, hits, seen = self.transcripts(), [], content.looked(self)
         for key, e in self.index.items():
-            fields = dict(名字=key, 来源=json.dumps(e.get('meta', {}), ensure_ascii=False),
+            fields = dict(名字=key, 画面=content.seen_text(seen, e), 来源=json.dumps(e.get('meta', {}), ensure_ascii=False),
                           旁车=json.dumps(e.get('sidecar', {}), ensure_ascii=False),
                           转出的文字=heard.get(e.get('sha', '')[:10], ''),
                           备注=' '.join(n['text'] for n in self.notes_for(key, e)))
@@ -570,7 +575,9 @@ class Store:
             else:
                 hits.append((key, e, where))
         if not hits:
-            return f'没找到同时对上「{" ".join(words)}」的素材。换几个说法再找，或者少给几个词。录音和视频要先用 material 转过，里面说的话才搜得到。', 0
+            unlooked = sum(1 for e in self.index.values() if e['kind'] in ('video', 'image') and not content.seen_text(seen, e))
+            return (f'没找到同时对上「{" ".join(words)}」的素材。换几个说法再找，或者少给几个词。录音和视频要先用 material 转过，里面说的话才搜得到。'
+                    + (f'还有 {unlooked} 份视频和图片没量过画面，按画面找（夜景、人、蓝天…）先 assets look --all。' if unlooked else '')), 0
         lines = [f'找到 {len(hits)} 个：']
         for key, e, where in hits[:50]:
             why = '；'.join(f'「{w}」在{place}' + (f'：…{snip}…' if place != '名字' and snip else '') for w, (place, snip) in where.items())
@@ -724,9 +731,9 @@ class Store:
         tail = '' if path.stat().st_size <= meta.WHOLE else '这份文件超过 64MB，按大小和开头结尾认，开头结尾都一样的另一份文件也会显示这条备注。'
         return '记下了。以后这份文件改名、挪位置，只要内容没变，assets info 都能看到这条备注。' + tail, 0
 
-    def manage(self, command, rest):
+    def manage(self, command, rest, ctx=None):
         """分组、改名、删除（做法在 manage.py）：挪了、删了的文件，索引里的记录跟着改，不用重扫。"""
-        text, moved, gone = manage.run(command, rest, self.work)
+        text, moved, gone = manage.run(command, rest, self.work, ctx)
         if moved or gone:
             for old, new in moved:
                 if old in self.index:

@@ -11,12 +11,43 @@ import json
 import math
 import os
 import pathlib
+import re
 from fractions import Fraction
 
 from . import media
 from .frame import Frame
 from .media import PostError
 from . import track as tracking
+
+
+# 软件自己接在用户滤镜图前后的标签：起用户不会用的名字，用户图里叫 [a]、[vout] 的标签不会和它们撞上
+AUDIO, VIDEO = 'postkit_a', 'postkit_v'
+
+
+def graph_ends(graph):
+    """一张 ffmpeg 滤镜图里最后出来、没再接到别处的标签（按出现先后）。引号里的字和反斜杠转义的逗号、分号不算。
+    和 ffmpeg 一样：引号里的反斜杠不算转义，标签两头的空格不算。"""
+    parts, cur, quoted, escaped = [], [], False, False
+    for ch in graph:
+        if escaped:
+            escaped = False
+        elif ch == '\\' and not quoted:
+            escaped = True
+        elif ch == "'":
+            quoted = not quoted
+        elif ch in ',;' and not quoted:
+            parts.append(''.join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append(''.join(cur))
+    ins, outs = set(), []
+    for part in parts:   # 每个滤镜：名字前面的标签是进，参数后面的标签是出
+        head = re.match(r'\s*(?:\[[^\]]*\]\s*)*', part)
+        ins.update(x.strip() for x in re.findall(r'\[([^\]]*)\]', head.group(0)))
+        tail = re.search(r'(?:\[[^\]]*\]\s*)*$', part[head.end():])
+        outs += [x.strip() for x in re.findall(r'\[([^\]]*)\]', tail.group(0))]
+    return [x for x in dict.fromkeys(outs) if x not in ins]
 
 
 class Job:
@@ -131,38 +162,51 @@ class Job:
         if mode == '换成':
             at = float(sound.get('at', 0))
             graph = (f'[{first_extra}:a:0]atrim=start={at:.6f}:duration={dur:.6f},asetpts=PTS-STARTPTS,apad=whole_dur={dur:.6f},'
-                     f'afade=t=in:d=0.01,afade=t=out:st={max(0.0, dur - 0.01):.6f}:d=0.01{tail}[a]')
-            return ['-i', str(self._inside(sound['file'], '换成的声音'))], graph, ['a']
+                     f'afade=t=in:d=0.01,afade=t=out:st={max(0.0, dur - 0.01):.6f}:d=0.01{tail}[{AUDIO}]')
+            return ['-i', str(self._inside(sound['file'], '换成的声音'))], graph, [AUDIO]
         if mode == '静音':
-            return [], f'anullsrc=r=48000:cl=stereo,atrim=duration={dur:.6f}[a]', ['a']
+            return [], f'anullsrc=r=48000:cl=stereo,atrim=duration={dur:.6f}[{AUDIO}]', [AUDIO]
         if not self.has_audio:
             return [], None, []
-        labels = ['a'] + [f'a{k}' for k in range(1, self.audio_streams)]
+        labels = [AUDIO] + [f'{AUDIO}{k}' for k in range(1, self.audio_streams)]
         graph = ';'.join(f'[{source_input}:a:{k}]atrim=start={self.first:.6f}:end={self.first + dur:.6f},asetpts=PTS-STARTPTS{tail}[{label}]'
                          for k, label in enumerate(labels))
         return [], graph, labels
 
-    def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=('a',), restore_colour=False):
+    def _last_frame_seconds(self):
+        """成片里一帧该有多长（秒）：原片一帧的时长，变速 x 倍时除以 x。"""
+        t = self.intent.get('time') or {}
+        x = float(t.get('x', 1)) if t.get('mode') == '变速' else 1.0
+        return float(1 / self.fps) / (x if x > 0 else 1.0)
+
+    def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=(AUDIO,), restore_colour=False, retime=True):
         name, args = media.encoder(self.width, self.height)
         temp = self.output.with_name(self.output.stem + '.写到一半' + self.output.suffix)
         if temp.resolve() == self.source.resolve() or self.output.resolve() == self.source.resolve():
             raise PostError('成片的位置和原片是同一个文件，软件不会覆盖原片。')
         self.output.parent.mkdir(parents=True, exist_ok=True)
-        # 最后按原片帧率重排一次：变速以后只靠输出端的 -r，ffmpeg 会按最后一帧原来的时长多补一两帧
-        filters = f'fps={self.fps.numerator}/{self.fps.denominator}'
+        # retime：最后按原片帧率重排一次。滤镜里变速以后只靠输出端的 -r，ffmpeg 会按最后一帧原来的时长多补一两帧。
+        # fps 滤镜在 ffmpeg 6.1（软件自己装的就是 6.1.1）上按「画面在哪儿结束」截尾。overlay、hstack 这类两路合一路的滤镜
+        # 收尾时报的是最后一帧的开头，不是结尾，fps 就把最后一帧整个丢了，成片比这一段少一帧。
+        # 8.0 按每帧的时长算，多数图不丢，但 overlay 带 shortest=1（抠像叠在更长的底上、叠别的帧率的小窗）在 8.0.1 上照样丢。
+        # 所以 fps 前先看一眼：收尾的时间和最后一帧的开头一样，就把收尾往后挪一帧的时长（变速时按变速后的时长）；
+        # 收尾本来就对的（只调色、只变速）不动。不按意图的帧数截断：说了变速却没变速，帧数照样不对，检查照样打回。
+        # 逐帧改（each）出的帧本来就是按原片帧率一帧接一帧，不重排。
+        filters = [f"setpts='if(eq(PTS,PREV_INPTS),PTS+{self._last_frame_seconds():.6f}/TB,PTS)'",
+                   f'fps={self.fps.numerator}/{self.fps.denominator}'] if retime else []
         tags = self.tags
         if restore_colour:
             # RGB filters can return full-range RGB. Restore the source matrix,
             # range and stream tags before passing the pictures to the encoder.
-            filters += f',{self._color("out")},format=yuv420p'
+            filters += [self._color("out"), 'format=yuv420p']
             # scale writes its conversion matrix as a frame tag even when
             # the source left that tag blank. Reset it on the frame itself.
             matrix_tag = tags.get("color_space", "unknown")
-            filters += f",setparams=colorspace={matrix_tag}"
+            filters += [f"setparams=colorspace={matrix_tag}"]
             tags = {'color_space': 'unknown', **tags}
-        graph += f';[v]{filters}[vout]' + (';' + audio_graph if audio_graph else '')
+        graph += f';[v]{",".join(filters) or "null"}[{VIDEO}]' + (';' + audio_graph if audio_graph else '')
         cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', *inputs, *extra_audio_inputs, '-filter_complex', graph,
-               '-map', '[vout]', *([x for label in labels for x in ('-map', f'[{label}]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
+               '-map', f'[{VIDEO}]', *([x for label in labels for x in ('-map', f'[{label}]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
                '-c:v', name, *args, *media.color_args(tags), '-fps_mode', 'cfr', '-r', f'{self.fps.numerator}/{self.fps.denominator}',
                '-movflags', '+faststart', str(temp)]
         return name, temp, cmd
@@ -193,7 +237,7 @@ class Job:
             inputs = [*self._src(), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{bw}x{bh}', '-framerate', str(self.fps), '-i', '-']
             graph = (f'[0:v:0]{self._select()}[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuv420p[p];'
                      f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall[v]')
-        name, temp, cmd = self._encode(inputs, graph, audio_graph, extra, labels, restore_colour=full)
+        name, temp, cmd = self._encode(inputs, graph, audio_graph, extra, labels, restore_colour=full, retime=False)
         keep = [] if full else self._spans((cx, cy, cw, ch))
         proc = media.start(cmd, stdin=True)
         watch, done, code, err = media.Watch(proc), False, None, ''
@@ -277,7 +321,19 @@ class Job:
             files += ['-i', str(path if path.is_absolute() else (self.folder / path if (self.folder / path).exists() else self.project / path))]
         # Keep fractional frame timestamps through user filters such as setpts.
         seg = f'[0:v:0]{self._select()},settb=AVTB[seg]'
-        own_audio = bool(complex and '[a]' in complex)
+        own_audio = False
+        if complex:
+            ends = graph_ends(complex)
+            if 'v' not in ends:
+                said = '、'.join(f'[{x}]' for x in ends) or '没有'
+                raise PostError(f'complex 这张图最后要出 [v]（成片的画面），现在最后没接到别处的标签是 {said}。'
+                                '把画面最后那一步标成 [v]；中间的标签起别的名字，每个都要接到下一步。')
+            loose = [x for x in ends if x not in ('v', 'a')]
+            if loose:
+                raise PostError(f'complex 这张图里 {"、".join(f"[{x}]" for x in loose)} 出来以后没接到别处。'
+                                '中间的标签每个都要接到下一步；最后只留 [v]（画面），自己出声音再留 [a]。')
+            # 只有 [a] 是最后出来、没再接到别处的标签，才算自己出声音；中间一路画面叫 [a]（split[a][b];[a]…）不算
+            own_audio = 'a' in ends
         extra, audio_graph, labels = ([], None, []) if own_audio else self._audio(1 + len(inputs), af)
         if complex:
             sega = f'[0:a:0]atrim=start={self.first:.6f}:end={self.first + float(self.duration):.6f},asetpts=PTS-STARTPTS[sega];' if '[sega]' in complex else ''
@@ -287,7 +343,8 @@ class Job:
         name, temp, cmd = self._encode([*self._src(), *files], graph, audio_graph if not own_audio else None,
                                        extra, labels, restore_colour=True)
         if own_audio:
-            cmd[cmd.index('[vout]') + 1:cmd.index('[vout]') + 1] = ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000']
+            at = cmd.index(f'[{VIDEO}]') + 1
+            cmd[at:at] = ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000']
         try:
             code, _, err = media.run(cmd)
         except PostError:   # 超时：写到一半的文件不留

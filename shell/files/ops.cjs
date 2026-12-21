@@ -6,6 +6,10 @@ const fs=require('node:fs');const path=require('node:path');const guard=require(
 
 const BAD=/[<>:"/\\|?*\u0000-\u001f]/;
 const RESERVED=/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
+// 原片文件夹（和 core/gate/originals.py 的 ROOTS 一样）：成员这一轮干活期间，软件占着里面的原片不让删改，这时改名会失败
+const ORIG=new Set(['素材','加进来的素材','拖进来的文件']);
+const HELD_FILE='暂时改不了名：小薇正在用这个文件（比如正在加载预览，或 AI 成员在干活时先保护着原片），等这一步做完再试就好；急着改的话，可以先停下正在干活的 AI 成员。要是过一会儿还改不了，可能是别的程序正开着它，关掉后再试。';
+const HELD_DIR='暂时改不了名：小薇正在用这个文件夹里的文件（比如正在加载预览，或 AI 成员在干活时先保护着原片），等这一步做完再试就好；急着改的话，可以先停下正在干活的 AI 成员。要是过一会儿还改不了，可能是别的程序正开着里面的文件，关掉后再试。';
 const ext=n=>{const m=/\.([^./\\]+)$/.exec(String(n||''));return m?m[1].toLowerCase():'';};
 // 新名字能不能用：不能用回一句给用户看的话，能用回 null
 function badName(name){
@@ -37,7 +41,7 @@ function rename(folder,rel,name){
   if(there&&!(guard.same(name,old)&&there.ino===hit.st.ino))throw Error('这个文件夹里已经有叫「'+name+'」的了，换个名字。');
   try{fs.renameSync(hit.abs,dst);}
   catch(e){
-    if(e&&(e.code==='EBUSY'||e.code==='EPERM'||e.code==='EACCES'))throw Error('改不了：这个'+(dir?'文件夹里有文件':'文件')+'正被别的程序（或者软件里的预览）打开着。关掉以后再试。');
+    if(e&&(e.code==='EBUSY'||e.code==='EPERM'||e.code==='EACCES'))throw Error(ORIG.has(parts[0])?(dir?HELD_DIR:HELD_FILE):'改不了：这个'+(dir?'文件夹里有文件':'文件')+'正被别的程序（或者软件里的预览）打开着。关掉以后再试。');
     throw Error('没改成：'+String(e&&e.code||'')+'\x1e'+String(e&&e.message||e).slice(0,300));
   }
   return {ok:true,rel:(parentRel?parentRel+'/':'')+name,dir};

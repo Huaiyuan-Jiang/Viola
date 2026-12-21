@@ -2,6 +2,7 @@
 
 作为脚本启动时先把自己的文件夹当成包载入，main.py 才能照常用相对引用。"""
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,8 @@ def later_main(argv):
     if len(argv) < 3:
         print('用法：later.py 工作目录 命令 参数…')
         return 1
-    text, code = own('_creator_assets.main').run(argv[1:], dict(work=argv[0], scratch='.creator/scratch', later=True))
+    seat = os.environ.get('CREATOR_SEAT') or None   # 成员交给软件后台跑的：照样是成员，删素材要的同意这里核不了，就删不成
+    text, code = own('_creator_assets.main').run(argv[1:], dict(work=argv[0], scratch='.creator/scratch', later=True, seat=seat))
     sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
     print(text)
     return code

@@ -362,6 +362,7 @@ def new_events(events, known):
 WORKER_OPS = ('state', 'timeline')
 WORKER_PY = ('checks.list', 'goal', 'profile list', 'memory cards', 'memory list')   # CORE_PY 里只读的几样也交给它（profile 只有 list）；写的照旧单独起进程（常驻进程的设计）
 WORKER_IDLE = 30.0
+WORKER_BOOT = 60.0   # 新起的常驻读状态进程从起到说 ready 最多等多久；慢电脑上它冷起要好几秒，不算进那一次读的期限（原来算进 5 秒里，超了就结束它，下一个项目又冷起一次）
 WORKER_TRIES = 3   # 连着这么多次起来就断（核心有错 import 不了之类），这个桥接就不再用它，一律单独起进程，免得每次白起一个
 WORKER_CMD = [sys.executable, '-B', '-m', 'tools.runtime_boot']   # 它替换的就是这一条命令（Bridge.cli 照常给的那样）
 
@@ -413,7 +414,7 @@ class CoreWorker:
             if fresh:
                 try: self.start()
                 except OSError: self.failed += 1; return None
-            deadline, proc, lines = time.monotonic() + timeout, self.proc, self.lines   # 关软件时 stop() 可能在另一条线程里关掉它：这一次只用手上这一个
+            deadline, proc, lines = time.monotonic() + (WORKER_BOOT if fresh else timeout), self.proc, self.lines   # 新起的先等它说 ready（下面收到 ready 再按 timeout 起算）； 关软件时 stop() 可能在另一条线程里关掉它：这一次只用手上这一个
             try:
                 ask = dict(args=[str(a) for a in args], **({'script': script} if script is not None else {}))
                 proc.stdin.write((json.dumps(ask, ensure_ascii=False) + '\n').encode('utf-8')); proc.stdin.flush()
@@ -427,7 +428,7 @@ class CoreWorker:
                 except ValueError: reply = None
                 if reply is None:
                     self.close(0); self.failed += fresh; return None
-                if reply.get('ready'): continue
+                if reply.get('ready'): deadline = time.monotonic() + timeout; continue
                 self.used, self.failed = time.monotonic(), 0
                 return reply['code'], reply['out'], reply['err']
         finally:
@@ -1038,7 +1039,8 @@ class Bridge:
                     r = subprocess.run(self.cli(*args), cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, creationflags=FLAGS, timeout=30, encoding='utf-8', errors='replace', env=core_env())
                 return r.stdout if r.returncode == 0 else ''
             except (OSError, subprocess.TimeoutExpired): return None
-        top, bases = helptext('--help'), helptext('bases', '--help')
+        top = helptext('--help')
+        bases = helptext('bases', '--help') if top is not None else None   # 第一次就没问到（多半是电脑忙超时）：不再白等第二次
         if top is None or bases is None: return dict(seat=False, bases=False, defaults=False, rename=False, why='问不到这一版有哪些功能。')   # 没问到不记住，下次再问
         choices = set(re.findall(r'[a-z_]+', (re.search(r'\{([a-z_,]+)\}', top) or [None, ''])[1]))
         self.caps_seen = dict(seat='seat' in choices, bases='--json' in bases, fresh='--fresh' in bases, defaults='defaults' in choices, rename='rename' in choices)
@@ -1046,12 +1048,18 @@ class Bridge:
 
     def defaults(self):
         """新项目默认的一组：核心有 defaults 就读它（它建新项目时用的就是这份），没有回 None（页面读自带的 默认项目.json，核心那时也只用这份）。"""
-        return self.core_new('defaults', '--json') if self.caps().get('defaults') else None
+        return self.core_new('defaults', '--json') if self.has_defaults() else None
+
+    def has_defaults(self):
+        """核心有没有 defaults 命令。问不到（电脑忙，问核心说明超时）不能当成老核心没有：那样页面会悄悄换成软件自带的一组，存的时候也会说「还不能用」"""
+        caps = self.caps()
+        if caps.get('why'): raise CoreSlow('软件 30 秒没反应，电脑可能很忙，稍后再试。')
+        return bool(caps.get('defaults'))
 
     def defaults_set(self, data):
         """存用户自己的新项目默认一组（核心 defaults set --file）：先写进临时文件交给核心，核心校验、存好、回存好以后读出来的样子；
         有底座在这台电脑上确定用不了时多一个 warning。核心没有这个命令时照实说还不能用。"""
-        if not self.caps().get('defaults'): raise ValueError(NOT_YET)
+        if not self.has_defaults(): raise ValueError(NOT_YET)
         if not isinstance(data, dict) or not isinstance(data.get('viola'), dict): raise ValueError('参数不对。')
         keep = {k: data[k] for k in ('viola', 'team', 'plugins') if k in data}
         fd, name = tempfile.mkstemp(suffix='.json', prefix='creator-defaults-')
@@ -1065,7 +1073,7 @@ class Bridge:
             except OSError: pass
 
     def defaults_reset(self):
-        if not self.caps().get('defaults'): raise ValueError(NOT_YET)
+        if not self.has_defaults(): raise ValueError(NOT_YET)
         out = self.core_new('defaults', 'reset', '--json')
         if out is None: raise ValueError(NOT_YET)
         return out

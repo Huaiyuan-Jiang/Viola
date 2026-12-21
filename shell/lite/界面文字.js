@@ -309,6 +309,9 @@ window.LITE_TEXT = {
 "set.on": "开",
 "set.palette": "配色",
 "set.paletteSub": "整个软件的颜色，新旧界面都用这一套。",
+"set.phone": "用手机看",
+"set.phoneOpen": "打开",
+"set.phoneSub": "扫一下，在手机上看片子做到哪。",
 "set.saveFail": "没存下来，再试一次。",
 "set.sep": " · ",
 "set.size": "界面大小",
@@ -461,5 +464,17 @@ window.LITE_TEXT = {
 "ai.custom.installing": "正在安装 OpenCode，装好就接着试",
 "ai.custom.trying": "正在试能不能连上，几秒就好",
 "ai.custom.saved": "试通了，已存好。点上面的按钮就能用。",
-"ai.custom.empty": "先把服务地址和 API Key 填上。"
+"ai.custom.empty": "先把服务地址和 API Key 填上。",
+"preset.button": "预设",
+"preset.tip": "选一个预设，一键开工",
+"preset.title": "一键开工",
+"preset.wholeHome": "「{name}」要用整个项目里的素材。先选好项目或素材文件夹，进去后再点一次。",
+"preset.hintChat": "点一个就用项目里的素材开工，写了话会一起交给 Viola。",
+"preset.hintPick": "点一个，先选素材，选好就开工。",
+"preset.hintText": "点一个就开工，写好的话会一起交给 Viola。",
+"preset.loading": "正在打开预设…",
+"preset.empty": "没找到预设。小薇可能没装完整，重新安装后再试。",
+"preset.readFailed": "预设没打开，再点一次「预设」试试。",
+"preset.say": "用预设「{name}」开工。",
+"preset.gone": "这个预设找不到了，重新点「预设」看看。"
 };

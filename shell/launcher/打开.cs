@@ -341,6 +341,18 @@ static class Launcher
         catch (Exception) { return null; }
     }
 
+    // 「只开一个」的锁按窗口数据文件夹算，和软件主进程的 requestSingleInstanceLock 一致：平时（没设 CREATOR_USER_DATA）名字不变；
+    // 设了单独的窗口数据文件夹（自查、验收）就各用各的锁，同一个 Windows 会话里同时开几份互不挡。
+    static string OnceName()
+    {
+        string own = Environment.GetEnvironmentVariable("CREATOR_USER_DATA");
+        if (string.IsNullOrEmpty(own)) return @"Local\小薇-打开";
+        string key;
+        try { key = Path.GetFullPath(own).TrimEnd('\\').ToLowerInvariant(); } catch (Exception) { key = own; }
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            return @"Local\小薇-打开-" + BitConverter.ToString(sha.ComputeHash(new UTF8Encoding(false).GetBytes(key)), 0, 8).Replace("-", "");
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -356,7 +368,7 @@ static class Launcher
             return 0;
         }
         bool fresh;
-        using (var once = new Mutex(true, @"Local\小薇-打开", out fresh))
+        using (var once = new Mutex(true, OnceName(), out fresh))
         {
             if (!fresh)   // 已经有一个在打开了（等不及又点了一次）：把它那个窗口叫到前面，自己不再起第二份
             {

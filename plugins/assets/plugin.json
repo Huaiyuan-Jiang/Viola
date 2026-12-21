@@ -4,7 +4,10 @@
   "usage": "python {kit}/tool.py assets help",
   "evidence": "生成的图不留提示词和参考图，事后很难查回每张图的来源。",
   "needs": [
-    "ffprobe"
+    "ffprobe",
+    "python:cv2",
+    "python:numpy",
+    "python:PIL"
   ],
   "later": "later.py"
 }

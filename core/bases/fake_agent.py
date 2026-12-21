@@ -2,7 +2,7 @@
 
   python fake_agent.py SCRIPT [SESSION]     (the prompt arrives on stdin)
 SCRIPT is JSON: {"turns": [{"say": "...", "write": {"rel/path": value}, "read_image": ["rel"], "blind": false,
-                            "aside": "said before acting", "spawn": ["name"], "run": ["command"], "background": ["command"], "sleep": 0, "hold": 0, "verdict": ["quota", "detail"], "silent": false, "dead": false, "sent": [{"input": 9}]}, ...]}
+                            "aside": "said before acting", "spawn": ["name"], "run": ["command"], "unsaid": ["command"], "background": ["command"], "sleep": 0, "hold": 0, "verdict": ["quota", "detail"], "silent": false, "dead": false, "sent": [{"input": 9}]}, ...]}
 """
 import json
 import os
@@ -51,6 +51,8 @@ def main():
     out(session=session)
     if turn.get('silent'):
         return
+    for command in turn.get('unsaid', []):   # run and never told: a harness that tells of a tool only once it has run (OpenCode), or not at all
+        subprocess.run(command, shell=not isinstance(command, list), capture_output=True, timeout=60, creationflags=HIDE)
     for step in turn.get('sent', []):   # how much the model was sent, one entry per step
         out(usage=step)
     if turn.get('aside'):

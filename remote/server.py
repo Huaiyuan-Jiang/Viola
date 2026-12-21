@@ -22,7 +22,9 @@ from headless.engine import HeadlessEngine
 from headless.server import HttpError, api_call, error_info, state_file_owner, write_state_file
 
 from . import auth as authmod
+from . import handoff
 from . import peers as peermod
+from .progress import film_progress
 from .tunnels import TunnelError, Tunnels
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,12 +219,13 @@ def node_identity(directory, node_id=None, node_name=None):
 class RemoteDaemon:
     def __init__(self, engine=None, host='127.0.0.1', port=DEFAULT_PORT, real=None, directory=None, secrets_store=None, node_id=None,
                  node_name=None, user_dir=None, runner=None, spawn=None, web_dir=None, avatars_dir=None, auth_enabled=True,
-                 write_state=True, tailscale_exe=None, cloudflared_exe=None, trust_proxy=None):
+                 write_state=True, tailscale_exe=None, cloudflared_exe=None, trust_proxy=None, window=False):
         if host not in ('127.0.0.1', 'localhost', '::1'):
             raise ValueError('远控服务只监听本机（127.0.0.1）；对外请用 Tailscale Serve 或带口令的 Cloudflare 通道。')
         self.directory = Path(directory) if directory else authmod.state_dir()
         self.secrets = secrets_store or authmod.SecretStore(self.directory)
         self.auth = authmod.AuthManager(self.secrets, enabled=auth_enabled)   # authentication is on unless a test says otherwise
+        self._progress_lock, self._progress_cache = threading.Lock(), None   # progress(): one answer for a few seconds
         given = os.environ.get('CREATOR_REMOTE_TRUST_PROXY') if trust_proxy is None else ('1' if trust_proxy else '0')
         self._trust = None if given not in ('0', '1') else given == '1'   # None: believe proxy headers only while a tunnel started here is up
         self.node_id, self.started_as = node_identity(self.directory, node_id, node_name)
@@ -232,8 +235,11 @@ class RemoteDaemon:
         self.write_state = write_state
         self.state_file = self.directory / 'remote_state.json'
         self.stopping = threading.Event()
+        # the window that started this daemon, if any (handoff.py); its token leaves os.environ before the engine starts any program
+        self.window = handoff.WindowRelay.from_env(os.environ) if window is False else window
         self.engine = engine or HeadlessEngine(real=real, user_dir=user_dir)
         self._own_engine = engine is None
+        self._watches = handoff.Watches(self.engine)
         self._bases = (0.0, 0)
         self._state_ident = None
         family = socket.AF_INET6 if host == '::1' else socket.AF_INET
@@ -327,8 +333,13 @@ class RemoteDaemon:
         finally:
             self._cleanup()
 
+    def watch(self, folder):
+        """Follow a project this daemon may not have open (handoff.Watches); the caller releases it."""
+        return self._watches.hold(folder)
+
     def shutdown(self):
         self.stopping.set()
+        self._watches.stop()
         self.auth.close_streams()
         if self._thread is not None or not self._closed.is_set():
             try:
@@ -393,6 +404,35 @@ class RemoteDaemon:
     def allowed_folders(self):
         """Project roots a phone may read files from: listed as open or recent, and themselves not a link, junction or reparse point."""
         return {_norm(item['folder']) for item in self.recent_folders() if not is_linked(item['folder'])}
+
+    def progress(self, limit=3):
+        """How far the latest work has got in the most recent projects (remote/progress.py), busiest first: the phone's first screen
+        and the widget read this. Only real progress: a project that cannot be read is left out, not guessed. Cached for a few seconds,
+        since it reads each project's whole chat history."""
+        now = time.time()
+        with self._progress_lock:
+            hit = self._progress_cache
+            if hit and now - hit[0] < 8:
+                return hit[1]
+        out = []
+        for item in self.recent_folders()[:limit + 2]:
+            folder = item['folder']
+            try:
+                state = self.engine.state(folder)
+                if not state:
+                    continue
+                events = (self.engine.timeline(folder) or {}).get('events') or []
+            except Exception:   # noqa: BLE001 - a broken or missing project must not hide the rest
+                continue
+            got = film_progress(state, events)
+            got.update(folder=folder, name=str((state.get('project') or {}).get('name') or item['name'] or os.path.basename(folder.rstrip('\\/')) or folder))
+            out.append(got)
+        rank = {'working': 0, 'waiting': 1, 'done': 2, 'idle': 3}
+        out.sort(key=lambda p: (rank.get(p['phase'], 4), -(p['last'] or 0)))
+        result = dict(ok=True, projects=out[:limit], at=now, node=self.node_id, nodeName=self.node_name)
+        with self._progress_lock:
+            self._progress_cache = (now, result)
+        return result
 
     def projects_recent(self):
         items = self.recent_folders()[:40]
@@ -633,6 +673,8 @@ class RemoteDaemon:
                     if not (path.startswith('/api/') or path.startswith('/v1/')):
                         raise HttpError(404, '没有这个地址。', 'not_found')
                     daemon.tunnels.guard()
+                    if path == '/api/widget/progress':   # the phone's desktop widget: its own read-only key, this one address only
+                        return self._widget(method)
                     self._epoch0 = daemon.auth.epoch
                     who = self._who = daemon.auth.identify(self.headers)
                     if who is None:
@@ -661,6 +703,17 @@ class RemoteDaemon:
                         self.close_connection = True
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _route
+
+            def _widget(self, method):
+                if method != 'GET':
+                    raise HttpError(405, '这个地址只收 GET。', 'http_405')
+                scheme, _, value = (self.headers.get('Authorization') or '').partition(' ')
+                if scheme.lower() != 'widget' or not daemon.auth.check_widget(value):
+                    raise HttpError(401, '小组件的钥匙不对，在手机网页里重新点一次「放到桌面小组件」。', 'unauthorized')
+                got = daemon.progress()
+                keep = ('name', 'phase', 'planned', 'looking', 'waiting', 'last', 'steps')
+                top = [dict({k: p.get(k) for k in keep}, film=dict(name=p['film']['name']) if p.get('film') else None) for p in got['projects'][:1]]
+                self._send(200, dict(ok=True, projects=top, at=got['at'], nodeName=daemon.node_name))   # no folder paths: a widget shows names only
 
             def do_OPTIONS(self):
                 self._fail(405, '不接受这种请求。', close=True)
@@ -787,13 +840,17 @@ class RemoteDaemon:
                 params = self._json_body(body) if method == 'POST' else dict(query)
                 if method not in ('GET', 'POST'):
                     raise HttpError(405, '这个地址不接受这种请求。', 'http_405')
-                result = api_call(daemon.engine, method, path, params, {})
+                usual = lambda: api_call(daemon.engine, method, path, params, {})   # noqa: E731
+                result = handoff.route(daemon, daemon.engine, method, path, params, usual)
+                if result is None:
+                    result = usual()
                 self._send(200, result if isinstance(result, dict) else dict(ok=True, result=result))
 
             def _events(self, query):
                 from headless.common import normalize_folder
                 folder = query.get('folder')
                 feed = daemon.engine.subscribe(normalize_folder(folder) if folder else None)
+                watch = daemon.watch(folder) if folder else None   # a project the window runs: say when its records move
                 handle = self._open_stream()
                 try:
                     self.send_response(200)
@@ -828,6 +885,8 @@ class RemoteDaemon:
                     pass
                 finally:
                     handle.release()
+                    if watch is not None:
+                        watch.release()
                     daemon.engine.unsubscribe(feed)
 
             # -- this machine: remote-only endpoints
@@ -835,6 +894,10 @@ class RemoteDaemon:
             def _local_api(self, method, rest, query, body):
                 if rest == '/projects/recent' and method == 'GET':
                     return self._send(200, daemon.projects_recent())
+                if rest == '/progress' and method == 'GET':
+                    return self._send(200, daemon.progress())
+                if rest == '/widget-key' and method == 'GET':   # signed in on the phone: hand the widget app its read-only key
+                    return self._send(200, dict(ok=True, key=daemon.auth.widget_key(), nodeName=daemon.node_name))
                 if rest == '/files/raw' and method in ('GET', 'HEAD'):
                     return self._file_raw(query)
                 if rest == '/avatars/manifest.json' and method in ('GET', 'HEAD'):
