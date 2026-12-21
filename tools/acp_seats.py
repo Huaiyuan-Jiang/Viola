@@ -281,7 +281,7 @@ def handshake(launch, env, folder, wait, title, session):
                 raise ValueError(title)
             caps = got.get('agentCapabilities')
             auth = caps.get('auth') if isinstance(caps, dict) else None
-            if isinstance(auth, dict) and auth.get('status') is True:
+            if isinstance(auth, dict) and isinstance(auth.get('status'), dict):
                 state = call(3, 'auth/status', {}).get('state')
                 if state not in ('authenticated', 'not_required'):
                     raise ValueError(title)
