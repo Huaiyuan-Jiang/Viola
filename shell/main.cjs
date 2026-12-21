@@ -259,6 +259,7 @@ app.whenReady().then(async()=>{
   const isTrusted=e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame;
   browserHost=require('./browser/host.cjs').register({app,ipcMain,BrowserWindow,WebContentsView:require('electron').WebContentsView,session:require('electron').session,Notification,shell,checking:smoke||hiddenCheck||!!check.userData,keepHidden,isTrusted});   // 内置浏览器：单独的窗口、记住登录、成员经 plugins/browser 操作，见 browser/host.cjs
   require('./mcp-ipc.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:mcp')?Promise.resolve():shell.openExternal(url)});   // 外部工具（MCP）设置、OAuth 浏览器登录和打开项目时查别家配置，见 mcp-ipc.cjs
+  require('./into-others-ipc.cjs').register({ipcMain,isTrusted});   // 把小薇装进别家 AI（第一次打开那一步、设置页），见 into-others-ipc.cjs
   require('./open-link.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:link')?Promise.resolve():shell.openExternal(url)});   // 对话里成员写的链接：只开 http、https，交给系统浏览器（open-link.cjs）
   require('./put-back-ipc.cjs').register({ipcMain,isTrusted,win:()=>win});   // 成员干活时被改回的设置：对话顶部说一句、一键恢复，见 put-back-ipc.cjs
   require('./preset-ipc.cjs').register({ipcMain});   // 说话框旁「预设」的清单，见 preset-ipc.cjs

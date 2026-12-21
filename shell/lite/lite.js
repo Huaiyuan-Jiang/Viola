@@ -50,6 +50,8 @@
   // 每一家各记各的（键是卡的 id）：wait 这一家点了存 Key、试地址这类几秒的事还在等（{text}，按这一次认），said 这一家最近一次的结果（{text, bad}），
   // warn Key 存好了但没余额那句。scans 在读清单的次数（大于 0 整页转圈），applying 在写默认一组；note 是整页的话（读清单出错、跳过没记上、接好了）
   var ai = {data: null, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, from: '', form: {url: '', key: '', model: ''}, models: []}, stats = null, logins = 'idle';
+  // 把小薇也装进别家 AI（into-others.js）：第一次打开选好 AI 后多问的一步、设置里的一行
+  var OTH = window.LiteIntoOthers && C && C.intoOthers ? window.LiteIntoOthers.make({C: C, TX: TX, esc: esc, paint: function () { paint(); }, openSheet: function (w) { openSheet(w); }, copyText: function (s) { return copyText(s); }}) : null;
   // 检查更新、额度、设置里搬进来的几行（lite/lite-more.js 画）：upd 更新的状态，quota 额度，setx 设置页现读的通知和新项目位置
   var M = window.LiteMore, upd = {s: null, busy: false, err: null, flash: '', flashT: 0, at: 0};
   var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null}, setx = {notify: null, tried: '', dir: undefined, dirSaid: ''};
@@ -342,7 +344,7 @@
     var said = !!(folder && snap) && (events.some(function (e) { return e.layer === 'chat'; }) || (snap.for_owner || []).length > 0 || !!snap.queued);
     return !said && !pending && !copyAsk && !copyProg && !quitAsk && !pubCard && !pubLogin && !posts().length;
   }
-  function mode() { return onboardState === 'new' ? 'connect' : chatEmpty() ? 'empty' : 'chat'; }
+  function mode() { return onboardState === 'new' || (OTH && OTH.stepOn()) ? 'connect' : chatEmpty() ? 'empty' : 'chat'; }   // OTH：选好 AI 后多问的那一步（into-others.js）
   // 首页：没有开着的项目、也没有要你点头的卡时就是新界面自己的首页（左上角小房子、左栏「+」都回到这里，不跳旧界面）。说一句就新建一个项目开工
   // started：读完后台、知道要开哪个项目以后才算。在那之前什么都不画，不先闪一下首页再跳进项目（从剪辑页回来时就是这样）
   var started = false;
@@ -625,7 +627,7 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.from, ai.whyOpen, ai.models, OTH && OTH.sig()]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
@@ -716,6 +718,7 @@
       '<div class="aigroup" data-group="metered"><div class="gl">' + esc(t('ai.groupKey')) + '</div><div class="aichips">' + cs.keys.map(chip).join('') + '</div></div><div class="aidetail">' + d + '</div>';
   }
   function connectHTML() {
+    if (OTH && OTH.stepOn()) return OTH.stepHTML(faceImg(face('viola', 'you', 'b')));
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
     return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + pickerHTML('tray') +
       '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
@@ -758,6 +761,7 @@
       return C.onboard('apply', ask).then(function (a) { if (a && a.ok === false) throw Error(a.why || t('lite.fail')); return L.aiUse(folder); }).then(function (r) {
         var name = route ? routeName : it.title + (c.way ? ' ' + c.way.name : '');
         return C.onboard('mark', {state: 'done'}).catch(function () {}).then(function () {
+          if (OTH && onboardState === 'new' && sheet !== 'ai') OTH.afterPick(it.id);   // 第一次打开：选好以后多问一句要不要把小薇也装进这一家
           ai.applying = false; onboardState = 'done';
           if (r && r.ok === false) ai.said[id] = {text: t('lite.fail') + (r.error || ''), bad: true}; else { ai.note = t('ai.done', {name: name}); ai.noteBad = false; if (sheet === 'ai') sheet = ''; }   // 这个项目没换成（成员正忙）：弹层留着，报错看得见
           return aiScan();
@@ -917,6 +921,7 @@
 
   // ── 设置（原型的四行：现在用的 AI、匿名用量统计、已登录的网站、界面）──
   function sheetHTML() {
+    if (sheet === 'others' && OTH) return OTH.sheetHTML(function (title) { return '<div class="hd"><button class="back" data-act="othback">' + I.left + esc(t('ai.backToSettings')) + '</button><h2>' + esc(title) + '</h2><button class="xbtn" data-act="closeset" aria-label="' + esc(t('set.close')) + '">' + I.x + '</button></div>'; });
     // 「用手机看」：弹层里只放一个空盒子，打开后由 ui/phone-link.js 接手（开远控、出二维码、卡住时说下一步）
     if (sheet === 'phone') return '<div class="sheet" role="dialog" aria-modal="true" aria-label="' + esc(t('set.phone')) + '"><div class="hd"><button class="back" data-act="phoneback">' + I.left + esc(t('ai.backToSettings')) + '</button><button class="xbtn" data-act="closeset" aria-label="' + esc(t('set.close')) + '">' + I.x + '</button></div><div class="phonebox" id="phoneBox"></div></div>';
     if (sheet === 'ai') return '<div class="sheet wide" role="dialog" aria-modal="true" aria-label="' + esc(t('ai.sheetTitle')) + '"><div class="hd">' + (ai.from === 'set' ? '<button class="back" data-act="aiback">' + I.left + esc(t('ai.backToSettings')) + '</button>' : '') +
@@ -926,6 +931,7 @@
       '<div class="srow"><div class="k">' + esc(t('set.aiNow', {name: name})) + '</div><div class="v">' + esc(t('set.aiSub')) + '</div><div class="r"><button class="btn soft sm" data-act="setai" id="ai-btn">' + esc(t('set.aiChange')) + '</button></div></div>' +
       // 浏览器的入口只在这里（左栏不常驻）：小薇要上网时自己会打开它，用户想自己登录网站、看页面时从这里打开；放在设置最上面「现在用的 AI」下面，一打开就看得到
       '<div class="srow" id="browserRow"><div class="k">' + esc(t('set.browser')) + '</div><div class="v">' + esc(t('set.browserSub')) + '</div><div class="r"><button class="btn soft sm" data-act="loginopen">' + esc(t('set.loginsOpen')) + '</button></div></div>' +
+      (OTH ? OTH.rowHTML() : '') +   // 别的 AI 叫小薇：装在哪几家、再装、卸（into-others.js）
       (C.remote && window.CreatorPhone ? '<div class="srow" id="phoneRow"><div class="k">' + esc(t('set.phone')) + '</div><div class="v">' + esc(t('set.phoneSub')) + '</div><div class="r"><button class="btn soft sm" data-act="phoneopen">' + esc(t('set.phoneOpen')) + '</button></div></div>' : '') +
       (M ? M.settingsRows(settingsState(), t) : '') +
       (stats ? '<div class="srow"><div class="k">' + esc(t('set.stats')) + '</div><div class="v">' + esc(t('set.statsSub')) + '</div><div class="r"><span class="small">' + esc(stats.on ? t('set.on') : t('set.off')) + '</span><button class="tog ' + (stats.on ? 'on' : '') + '" role="switch" aria-checked="' + !!stats.on + '" aria-label="' + esc(t('set.stats')) + '" data-act="settog"></button></div></div>' : '') +
@@ -1126,7 +1132,7 @@
   document.addEventListener('click', function (e) {
     // 标题栏额度那张小卡：点到卡和按钮以外的地方就收起
     if (quota.open && !e.target.closest('#quotaPop, #quotaBtn')) { quota.open = false; paintQuota(); }
-    var b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act] && !b.disabled) { e.preventDefault(); ACT[b.dataset.act](b); return; }
+    var b = e.target.closest('[data-act]'), fn = b && (ACT[b.dataset.act] || (OTH && OTH.acts[b.dataset.act])); if (fn && !b.disabled) { e.preventDefault(); fn(b); return; }
     var p = e.target.closest('[data-proj]'); if (p) { var f = p.dataset.proj; C.openRecent(f).then(function () { use(f); }, function (err) { show(why(err)); }); return; }
     if (e.target === $('scrim')) { sheet = ''; paint(); }
   });
@@ -1241,7 +1247,11 @@
     updRead().then(paint);
     setInterval(function () { if (!document.hidden && !upd.busy && Date.now() - upd.at > 60000) updRead().then(paintUpd); if (!document.hidden && quota.at && Date.now() - quota.at > 600000) quotaLoad(); }, 5000);
     setTimeout(quotaLoad, 2500);
-    C.onboard('status').then(function (st) { onboardState = st && st.state; if (onboardState === 'new') aiScan(); else paint(); }, function () {});
+    C.onboard('status').then(function (st) {
+      onboardState = st && st.state; if (onboardState === 'new') aiScan(); else paint();
+      // 打开软件那一下、第一次打开那步已经过了：上次没装上（入口没好、全没成）又没点过「先不用」的，入口能用了再问一次（into-others.js）
+      if (OTH && onboardState && onboardState !== 'new' && u.launch === true) (L.aiCurrent ? L.aiCurrent(null).then(function (c) { return c && c.defaults && c.defaults.base || ''; }, function () { return ''; }) : Promise.resolve('')).then(OTH.laterAsk);
+    }, function () {});
     C.pack().then(function (p) {
       pack = p && p.manifest && p.manifest.characters ? p : null; window.CREATOR_FIGURE_PACK = pack;
       if (pack) $('dragImg').src = face('viola', 'you', 'b');
