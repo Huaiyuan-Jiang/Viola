@@ -8,8 +8,10 @@ saying an exit code other than 0 or a Python traceback. A call this cannot tell 
 """
 import re
 
+from .. import events
+
 LIMIT = 5
-SCRIPT = re.compile(r'([^\s"\'<>|&;]+\.(?:py|ps1|js|cjs|mjs|bat|cmd|sh))\b', re.I)
+SCRIPT = re.compile(r'''(["'])([^"'\r\n]+\.(?:py|ps1|js|cjs|mjs|bat|cmd|sh))\1|([^\s"\'<>|&;]+\.(?:py|ps1|js|cjs|mjs|bat|cmd|sh))\b''', re.I)
 KIT = re.compile(r'tool\.py["\s]+(\w+)(?:\s+(\w[\w-]*))?')
 FAILED = re.compile(r'exit(?:ed with)? code[:=\s]+-?[1-9]|exit status -?[1-9]|Traceback \(most recent call last\)|命令执行失败|退出码\s*-?[1-9]', re.I)
 SAID = ('这是软件发来的提醒，不是新任务。同一个办法（{what}）已经连着 {n} 次没成，最近几次的报错：\n{errors}\n'
@@ -25,13 +27,17 @@ def tries_of(tool):
     """[(name, file)] for each command a shell call runs, in order: its script (numbers taken out of the name) or kit command or first words;
     file is the script's own name, to know it in an error. [] when it is none this counts."""
     command = (tool.get('args') or {}).get('command') if tool.get('canon') == 'shell' else None
-    command = ' '.join(map(str, command)) if isinstance(command, list) else str(command or '')
+    command = events.command_text(command)
     out = []
     for part in filter(str.strip, PARTS.split(command)):
+        # A commit message can name a script without running it.
+        if re.match(r'^git\s+commit\b', part.strip()):
+            out.append(('git commit', ''))
+            continue
         if kit := KIT.search(part):
             out.append((' '.join(filter(None, ('tool.py', kit.group(1), kit.group(2)))), ''))
         elif script := SCRIPT.search(part):
-            name = re.split(r'[\\/]', script.group(1))[-1]
+            name = re.split(r'[\\/]', script.group(2) or script.group(3))[-1]
             out.append((re.sub(r'\d+', '#', name), name))
         else:
             out.append((' '.join(part.split()[:2])[:60], ''))
