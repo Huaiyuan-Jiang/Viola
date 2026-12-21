@@ -1063,6 +1063,8 @@ class Desk:
 
     def serve(self, seat, argv, cwd, card=None, job_of=''):   # job_of: CREATOR_JOB of the program that sent it
         enabled = model_kit.plugins(self.plugins)
+        if seat != 'owner' and model_kit.shelved(argv, work=self.work):   # put away for members for now (core/for_model/先收起.json): as a command that is not there
+            raise model_kit.Bad(f'没有这样写的命令：{" ".join(map(str, argv))[:80]}。运行 python tool.py {next((str(a).lstrip("@") for a in argv if a != "later"), "")} 看能用的写法；做不到的照实告诉用户。')
         action, args = model_kit.parse(argv, enabled)
         record, text, code = self.running.get(seat), '', 0
         if action in ('ask', 'tell', 'cancel', 'retire') and args.name not in self.seats and args.name != 'owner':   # a helper called by its title (听写帮手) when no other has it
@@ -1175,6 +1177,7 @@ class Desk:
         if action == 'later':
             waiting = len(args.command) == 3 and args.command[1] == 'wait' and args.command[0].lstrip('@') in self.plugins
             text = ('后台第 {n} 号已经有结果了，请看下面的答复。' if any(m.get('re') == asked['id'] for m in fresh) else LATER_WAIT if waiting and not fresh else LATER).format(n=asked['id'])
+        text = text if seat == 'owner' else model_kit.shelved(text=text)
         return text + self.said_again(seat, record) + ('\n\n' + self.render(fresh, True) if fresh else ''), code
 
     def told_before(self, seat, text, alike=0.8):
@@ -1227,7 +1230,8 @@ class Desk:
         how = f'结束了，退出码 {proc.returncode}' if proc.poll() is not None or kill_tree(proc) else '超过时间上限，被软件停掉了'   # kill_tree returns nothing
         log.seek(max(0, log.seek(0, 2) - 6000))
         if self.open and self.commands.get(asked['id']):
-            self.reply(asked, 'desk', f'后台命令{how}。输出的最后一段：\n{log.read().decode("utf-8", "replace")[-1500:]}')
+            said = f'后台命令{how}。输出的最后一段：\n{log.read().decode("utf-8", "replace")[-1500:]}'   # only members use later; only a plugin's words are the software's
+            self.reply(asked, 'desk', model_kit.shelved(text=said) if asked['text'].split(' ')[0].lstrip('@') in self.plugins else said)
         with self.lock:
             self.commands.pop(asked['id'], None)
             self.lock.notify_all()
