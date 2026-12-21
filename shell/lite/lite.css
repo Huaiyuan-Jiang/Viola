@@ -454,7 +454,7 @@ body.still .blk.enter { animation: none; }
 .sheet .back { display: inline-flex; align-items: center; gap: 4px; color: var(--ink2); font-size: 14px; margin-right: 8px; }
 .sheet .back:hover { color: var(--text); }
 .sheet.wide { width: min(880px, 100%); }
-/* 匿名用量统计的说明（lite.js 的 tlPaint）：压在设置弹层上面；只有一个「知道了」 */
+/* 匿名用量统计的说明（lite.js 的 tlPaint）：压在设置弹层上面 */
 .scrim.tl-note { z-index: 1001; }   /* 压过反馈按钮（feedback.css 的 1000） */
 .tl-note .sheet { padding-bottom: 20px; }
 .tl-note .tl-p { margin: 10px 0 0; font-size: 14px; line-height: 1.65; color: var(--text); text-wrap: pretty; }
@@ -462,7 +462,7 @@ body.still .blk.enter { animation: none; }
 .tl-note .tl-off { color: var(--ink2); font-size: 13.5px; }
 .tl-note .tl-said { margin: 8px 0 0; min-height: 0; font-size: 13px; color: var(--pink); }
 .tl-note .tl-said:empty { display: none; }
-.tl-note .tl-act { display: flex; justify-content: flex-end; margin-top: 16px; }
+.tl-note .tl-act { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
 .tl-note h2:focus { outline: none; }
 
 /* ---------- v3: jump to the existing edit / previs page, unchanged ---------- */

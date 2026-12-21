@@ -378,9 +378,6 @@
     $('classicHint').hidden = m === 'connect' || hintSeen() || tl.state === 'open';
   }
   // ── 匿名用量统计的说明：选好 AI（新界面的新手引导）走完以后、或者以前跳过了引导，告知一次 ──
-  // 只有「知道了」，没有「不同意」，也不放去设置的链接。点了经 telemetry('seen') 只记下看过，开关不动；旧界面看过的这里不再弹。
-  // 自查窗口（checking）不弹；开关关着不弹（说明写的是「会发」），在设置里打开时再看；状态读不到这次就不弹，下次打开再看。
-  // 一屏只出一个弹层：设置、选 AI、额度小卡、反馈面板、别的模态框开着时等，关掉以后连着两次（约 1.4 秒）都空着才弹
   var tl = {state: 'idle', said: '', busy: false, timer: null};
   function tlBlocked() {
     if (sheet || quota.open || mode() === 'connect') return true;
@@ -390,7 +387,7 @@
     if (tl.state !== 'idle' || (onboardState !== 'done' && onboardState !== 'skipped') || !C.telemetry) return;
     tl.state = 'asking';
     C.telemetry('status').then(function (s) {
-      if (!s || s.asked || s.on === false || s.checking) { tl.state = 'done'; return; }
+      if (!s || s.asked || s.checking) { tl.state = 'done'; return; }
       tl.state = 'ready'; var calm = 0;
       clearInterval(tl.timer);
       tl.timer = setInterval(function () {
@@ -398,7 +395,7 @@
         calm = tlBlocked() ? 0 : calm + 1;
         if (calm < 2) return;
         clearInterval(tl.timer); tl.state = 'asking';   // 等的时候可能在设置里关掉了：弹之前再问一次
-        C.telemetry('status').then(function (s2) { tl.state = s2 && !s2.asked && s2.on !== false ? 'open' : 'done'; tlPaint(); paint(); }, function () { tl.state = 'done'; });
+        C.telemetry('status').then(function (s2) { tl.state = s2 && !s2.asked ? 'open' : 'done'; tlPaint(); paint(); }, function () { tl.state = 'done'; });
       }, 700);
     }, function () { tl.state = 'done'; });
   }
@@ -413,14 +410,15 @@
       n = document.createElement('div'); n.id = 'tlNote'; n.className = 'scrim show tl-note';
       n.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="tlNoteT"><div class="hd"><h2 id="tlNoteT" tabindex="-1">' + esc(t('tl.title')) + '</h2></div>' +
         '<p class="tl-p">' + esc(t('tl.what')) + '</p><p class="tl-p tl-not">' + esc(t('tl.not')) + '</p><p class="tl-p tl-off">' + esc(t('tl.off')) + '</p>' +
-        '<p class="tl-said" id="tlSaid" role="alert"></p><div class="tl-act"><button class="btn lime sm" data-act="tlok" id="tlOk">' + esc(t('tl.ok')) + '</button></div></div>';
+        '<p class="tl-said" id="tlSaid" role="alert"></p><div class="tl-act"><button class="btn sm" data-act="tlno" id="tlNo">' + esc(t('tl.no')) + '</button><button class="btn lime sm" data-act="tlok" id="tlOk">' + esc(t('tl.ok')) + '</button></div></div>';
       document.body.appendChild(n); tlInert(true); $('tlNoteT').focus();
     }
-    $('tlSaid').textContent = tl.said; $('tlOk').disabled = tl.busy;
+    $('tlSaid').textContent = tl.said; $('tlNo').disabled = $('tlOk').disabled = tl.busy;
   }
-  function tlSeen() {
+  function tlChoose(on) {
+    if (tl.busy) return;
     tl.busy = true; tl.said = ''; tlPaint();
-    C.telemetry('seen').then(function () { tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
+    C.telemetry('choose', on).then(function (r) { stats = {on: r.on}; tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
   }
   // ── 主页：上面留给小组件，中间大字「小薇帮你办」（「小薇」用配色里的紫、带一个绿点），下面是输入框、里面轮播几句能说的话；
   // 旧界面首页上用得着的（最近的项目、打开文件夹）在大字下面。小组件以后加在 #homeWidgets 里 ──
@@ -960,7 +958,7 @@
     if (which === 'ai' || !ai.data) aiScan();
     if (which === 'set') readSettings();
     if (which === 'set' && C.pref) C.pref('liteStart').then(function (v) { if (v !== startPref) { startPref = v; paint(); } }, function () {});
-    if (which === 'set' && C.telemetry) C.telemetry('status').then(function (s) { stats = s ? {on: s.on === true} : null; /* 开关照存的值画；开着又没看过说明的，关掉设置以后会弹说明，点了才发 */ paint(); }, function () {});
+    if (which === 'set' && C.telemetry) C.telemetry('status').then(function (s) { stats = s ? {on: s.on === true} : null; paint(); }, function () {});
     paint();
   }
 
@@ -1092,8 +1090,9 @@
     aisheet: function () { openSheet('ai'); }, setai: function () { openSheet('ai', 'set'); }, aiback: function () { openSheet('set'); },
     closeset: function () { sheet = ''; paint(); },
     phoneopen: function () { openSheet('phone'); }, phoneback: function () { openSheet('set'); },
-    tlok: function () { tlSeen(); },
-    settog: function () { if (!stats) return; var on = !stats.on; C.telemetry('choose', on).then(function (r) { stats.on = on; if (on && r && !r.asked && tl.state === 'done') tl.state = 'idle'; paint(); }, function (e) { show(why(e)); }); },   // 打开了又没看过说明：关掉设置以后弹说明
+    tlok: function () { tlChoose(true); },
+    tlno: function () { tlChoose(false); },
+    settog: function () { if (!stats) return; var on = !stats.on; C.telemetry('choose', on).then(function (r) { stats.on = r.on; paint(); }, function (e) { show(why(e)); }); },
     loginask: function () { logins = 'ask'; paint(); }, loginno: function () { logins = 'idle'; paint(); },
     loginyes: function () { C.browser('clear').then(function () { logins = 'done'; paint(); }, function (e) { logins = 'idle'; show(why(e)); paint(); }); },
     setstart: function (b) { var v = b.dataset.v === 'recent' ? 'recent' : 'home', was = startPref; startPref = v; paint(); C.setPref('liteStart', v).then(null, function (e) { startPref = was; paint(); show(why(e)); }); },

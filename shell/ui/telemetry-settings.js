@@ -1,21 +1,14 @@
-// 匿名用量统计的页面一侧：新手引导走完（或跳过）以后告知一次，设置里加一栏「隐私」。
-// 这个弹窗是告知，不是二选一。只有一个「知道了」，没有「不同意」，也不放跳到设置的链接；不想发在设置里关。
-// 点「知道了」只记下看过（telemetry('seen')），开关原样（默认开，设置里关过的照旧关）。没看过说明（status 的 asked 不是 true）之前，后台什么都不组装、不发。
-// 一屏只出一个弹层：引导、教程、新建项目、功能说明、更新提示这些弹层开着时不弹，关掉、静下来以后再弹。开关关着的人不弹（说明写的是「会发」），在设置里打开时再弹。
-// 开关和状态都经 preload 的 creator.telemetry(op, value)（shell/telemetry-ipc.cjs）；组装、排队、发送在 Python（shell/telemetry.py）。
-// 示例和设置页显示的原文，跟真正发出去的是同一种写法：10 个键，按 telemetry.py 的 FIELDS 先后，紧凑 JSON（tests/test_telemetry.py 核对）。
-// 「服务器不保存你的 IP」已对过线上统计服务器的代码（不读、不存 IP）。
+// 只有明确同意才发送用量和随机安装编号。
 (function (root) {
   'use strict';
   var doc = root.document;
-  var EXAMPLE = '{"model":"deepseek-v4.1-flash","input_tokens":12034,"output_tokens":812,"provider":"opencode","cache_read_tokens":9000,"cache_write_tokens":0,"verdict":"ok","duration_ms":48210,"app_version":"0.1.0","os":"win32"}';
+  var EXAMPLE = '{"model":"deepseek-v4.1-flash","input_tokens":12034,"output_tokens":812,"provider":"opencode","cache_read_tokens":9000,"cache_write_tokens":0,"verdict":"ok","duration_ms":48210,"app_version":"0.1.0","os":"win32","install_id":"0123456789abcdef0123456789abcdef"}';
   var WHAT = [['模型名', '比如 glm-5.3；自己起的别名写成 custom'], ['AI 程序名', '比如 opencode'], ['用量', '输入、输出、缓存读写各用了多少（token 数）'],
-    ['用时', '这一轮用了多少毫秒'], ['是否成功', '做完、额度用完、被拦这类'], ['软件版本、系统类型', '比如 0.1.0、win32'], ['不发', '对话、提示词、文件、路径、密钥、设备编号、IP']];
-  // 说明的字（要讲明点了知道了就开始发）：会报、报什么不报什么（照 telemetry.py 的 FIELDS 十个键写全）、在哪关（只用文字说，不做成链接）
-  var TXT = {title: '小薇会发送匿名用量统计', ok: '知道了',
-    what: '点「知道了」前什么都不发，点了以后从下一轮开始发。每轮干完，小薇会向自己的统计服务器发一条记录，用来看哪些模型好用、哪里常出错。记录只有这些：模型名、AI 程序名、用量（输入、输出、缓存读写各多少 token）、用时、这一轮做成了没有（做完了、额度用完了、被拦了等）、软件版本、系统类型。',
-    not: '不发对话、提示词、文件、文件夹路径、密钥和设备编号。不会发给你用的模型服务商。服务器不保存你的 IP。',
-    off: '不想发，打开设置，在「隐私」里关掉「发送匿名用量统计」。',
+    ['用时', '这一轮用了多少毫秒'], ['是否成功', '做完、额度用完、被拦这类'], ['软件版本、系统类型', '比如 0.1.0、win32'], ['随机安装编号', '仅用于统计用户数'], ['不发', '对话、提示词、文件、路径、密钥、设备编号、IP']];
+  var TXT = {title: '发送匿名用量统计吗？', ok: '同意发送',
+    what: '同意后，小薇从下一轮开始发送模型名、AI 程序名、用量、用时、结果、软件版本和系统类型。每次安装会生成一个随机编号，只用来统计用户数。',
+    not: '不发对话、文件、路径、密钥、硬件编号或位置。统计服务器不保存 IP。',
+    off: '随时可以在设置的「隐私」里关闭。',
     sample: '看一条发出去的样子'};
   var SHIELD = 'M10 3.2l5.6 2v4.4c0 3.6-2.4 6.1-5.6 7.6-3.2-1.5-5.6-4-5.6-7.6V5.2zM7.6 10l1.7 1.7 3.2-3.4';
 
@@ -37,9 +30,9 @@
     return t;
   }
 
-  // 说明盖住标题栏以下（.tl-host 从标题栏下沿开始）：标题栏只留最小化、最大化、关窗口能点，不点「知道了」也能关软件，下次打开再弹；标题栏别的按钮先点不到
+  // 说明盖住标题栏以下（.tl-host 从标题栏下沿开始）：标题栏只留最小化、最大化、关窗口能点，不选择也能关软件，下次打开再弹；标题栏别的按钮先点不到
   function bar(on) { [].forEach.call(doc.querySelectorAll ? doc.querySelectorAll('.titlebar button:not([data-window])') : [], function (b) { b.inert = on; }); }
-  // 默认焦点在标题。只有「知道了」一个按钮；Esc、点旁边都不关，要点了才算看过
+  // 默认焦点在标题。用户选择前不发送
   function ask() {
     var old = doc.getElementById('tl-ask'); if (old) return Promise.resolve(null);
     return new Promise(function (done) {
@@ -52,8 +45,9 @@
       body.append(el('p', 'mp-cp', TXT.what), el('p', 'mp-cp tl-safe', TXT.not), fold, el('p', 'mp-cp tl-later', TXT.off));
       var said = el('p', 'mp-cp tl-said hidden'); said.setAttribute('role', 'alert');
       var act = el('div', 'mp-act tl-act');
-      var ok = button('btn accent tl-ok', TXT.ok, function () { seen(); }); ok.id = 'tl-ok';
-      act.append(ok); body.append(said, act);
+      var ok = button('btn accent tl-ok', TXT.ok, function () { choose(true); }); ok.id = 'tl-ok';
+      var no = button('btn', '不发送', function () { choose(false); }); no.id = 'tl-no';
+      act.append(no, ok); body.append(said, act);
       box.append(hd, body); mask.append(box); host.append(mask);
       function trap(ev) {
         if (!doc.getElementById('tl-ask')) return;
@@ -64,14 +58,14 @@
         var i = f.indexOf(doc.activeElement), n = ev.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : (i < 0 || i === f.length - 1 ? 0 : i + 1);
         ev.preventDefault(); ev.stopPropagation(); f[n].focus();
       }
-      async function seen() {
-        ok.disabled = true;
-        try { await api().telemetry('seen'); }
+      async function choose(on) {
+        no.disabled = ok.disabled = true;
+        try { await api().telemetry('choose', on); }
         catch (e) {
           said.textContent = '没存下来：' + plain(e).replace(/。+$/, '') + '。再点一次。';
-          said.classList.remove('hidden'); ok.disabled = false; ok.focus(); return;
+          said.classList.remove('hidden'); no.disabled = ok.disabled = false; ok.focus(); return;
         }
-        doc.removeEventListener('keydown', trap, true); host.remove(); bar(false); done(true);
+        doc.removeEventListener('keydown', trap, true); host.remove(); bar(false); done(on);
       }
       doc.addEventListener('keydown', trap, true);
       title.tabIndex = -1; doc.body.append(host); bar(true); title.focus();
@@ -97,12 +91,12 @@
   var waiting = false;
   async function maybeAsk() {
     if (waiting) return null;
-    var st = await status(); if (!st || st.asked || st.on === false || st.checking) return null;
+    var st = await status(); if (!st || st.asked || st.checking) return null;
     waiting = true;
     try {
       for (var calm = 0; calm < 2;) { await nap(700); calm = (await guiding()) || covered() ? 0 : calm + 1; }
     } finally { waiting = false; }
-    st = await status(); if (!st || st.asked || st.on === false) return null;   // 等的时候看过了、或者在设置里关掉了
+    st = await status(); if (!st || st.asked) return null;   // 等的时候看过了、或者在设置里关掉了
     return ask();
   }
 
@@ -133,10 +127,9 @@
     if (!st) return [{title: '匿名用量统计', rows: [{key: 'telemetry', name: '发送匿名用量统计', desc: '读不到统计的设置。'}]}];
     var seg = root.CreatorSettings.ui.seg;
     var rows = [{key: 'telemetry', name: '发送匿名用量统计', words: '隐私 统计 匿名 用量 发送 数据',
-      desc: ['打开后，每轮干完向小薇自己的统计服务器发一条：模型名、AI 程序名、用量（输入、输出、缓存读写各多少 token）、用时、这一轮做成了没有（做完了、额度用完了、被拦了等）、软件版本、系统类型。不发对话、提示词、文件、文件夹路径、密钥和设备编号；不会发给你用的模型服务商，服务器不保存 IP。', !st.on && st.pending > 0 ? '还有 ' + st.pending + ' 条没发，不会再发。' : null],
-      // 开关照存的值画。开着但还没看过说明的，下一个空当就弹说明（maybeAsk），点了「知道了」才开始发
+      desc: ['同意后，小薇从下一轮开始发送模型名、AI 程序名、用量、用时、结果、软件版本和系统类型。每次安装会生成一个随机编号，只用来统计用户数。不发对话、文件、路径、密钥、硬件编号或位置。统计服务器不保存 IP。', !st.on && st.pending > 0 ? '还有 ' + st.pending + ' 条没发，不会再发。' : null],
       control: seg('发送匿名用量统计', [['on', '开'], ['off', '关']], st.on ? 'on' : 'off', async function (v) {
-        try { var now = await api().telemetry('choose', v === 'on'); toast(v === 'on' ? '已打开，之后每轮干完发一条' : '已停止发送'); if (now && now.on && !now.asked) maybeAsk(); }
+        try { await api().telemetry('choose', v === 'on'); toast(v === 'on' ? '已打开，之后每轮干完发一条' : '已停止发送'); }
         catch (e) { toast('没改成：' + plain(e)); }
         redraw();
       }), below: whatFold()},

@@ -1,10 +1,8 @@
-"""匿名用量统计：每轮干完组装一条只有 10 个字段的记录，排进本机队列，后台发给软件自己的统计服务器。
-
-线协议和线上收集服务逐字对齐：POST {"events": [...]}，每条正好是下面 FIELDS 这 10 个键，
-多一个键整批 400（unknown_field）。不带编号、时间、项目、路径、文字。
+"""同意统计后，每轮发送十项用量和一个随机安装编号。旧记录可以缺少编号。
+不发送用户名、设备信息、位置、项目内容和路径。
 - 什么时候组装：首次启动弹窗选过（asked）而且开着（on）才组装；没选过、关着，什么都不组装、不发。重新打开只算打开以后的新回合，
   关掉以前排着没发的也不再发，最近一条要是还写着待发送，就改记成清掉了。
-- 无头模式不经这里的开关：headless 的桥接只在写了 --telemetry on 时叫 kick_headless，队列放在 统计/无头/；没写就什么都不做。
+- 无头模式不经这里的开关：headless 的桥接只在写了 --telemetry on-with-id 时叫 kick_headless，队列放在 统计/无头/；没写就什么都不做。
   开关由窗口写进用户目录 统计/开关.json（shell/telemetry-ipc.cjs 照 prefs.json 同步），这里每次扫之前读一遍。
 - 从哪来：项目 .creator/jobs/<编号>/events.jsonl 里核心记的 job.start（底座、模型）、round.start、usage、turn.end（结果）。
   桥接的 poll() 每次叫 kick(项目的 .creator)，真正的读、组装、发送都在后台线程，不挡桥接和界面。
@@ -25,7 +23,7 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os')
+FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os', 'install_id')
 VERDICTS = ('ok', 'quota', 'channel', 'timeout', 'cut', 'blocked', 'unknown')
 MAX_TOKENS, MAX_MS, MAX_BODY = 100_000_000, 86_400_000, 16 * 1024
 # 和 tests/test_boundaries.py 的 PRIVATE 同一份（tests/test_telemetry.py 核对两边一字不差）
@@ -39,6 +37,7 @@ PRIVATE = [r'(?<![\w\\])[A-Za-z]:[\\/](?!Windows[\\/])\w',   # not after a backs
            r'-----BEGIN [A-Z ]*PRIVATE KEY-----', r'\b(?:cli|oc|ou)_[0-9a-f]{16,}\b', r'\b(?:hf|glpat|npm)_[A-Za-z0-9_-]{16,}\b', r'\b(?:tvly|xai|glpat)-[A-Za-z0-9_-]{16,}\b']
 # 线上收集服务的 FIELDS 规则照抄一份：组装出来的每条先在这里验过，验不过不排队
 RULES = {
+    'install_id': lambda v: isinstance(v, str) and re.fullmatch(r'[0-9a-f]{32}', v) is not None,
     'model': lambda v: isinstance(v, str) and re.fullmatch(r'[a-zA-Z0-9._:/@-]{1,80}', v) is not None,
     'provider': lambda v: isinstance(v, str) and re.fullmatch(r'[a-z0-9_-]{1,32}', v) is not None,
     'verdict': lambda v: v in VERDICTS,
@@ -130,7 +129,7 @@ def clamp(v, top):
 
 
 def valid(event):
-    return isinstance(event, dict) and tuple(event) == FIELDS and all(RULES[k](event[k]) for k in FIELDS)
+    return isinstance(event, dict) and tuple(event) in (FIELDS, FIELDS[:-1]) and all(RULES[k](v) for k, v in event.items())
 
 
 def private(text):
@@ -143,7 +142,7 @@ def line_of(event):
 
 
 def assemble(raw, version=None, platform=None):
-    """一轮的原始数（base、model、input、output、cache_read、cache_write、verdict、duration_ms）→ 10 个字段的一条；
+    """一轮的原始数（base、model、input、output、cache_read、cache_write、verdict、duration_ms）组装为用量记录；
     带了像路径、邮箱、密钥的值回 None（整条不要）。"""
     event = dict(model=model_of(raw.get('model')), input_tokens=clamp(raw.get('input'), MAX_TOKENS), output_tokens=clamp(raw.get('output'), MAX_TOKENS),
                  provider=provider_of(raw.get('base')), cache_read_tokens=clamp(raw.get('cache_read'), MAX_TOKENS),
@@ -299,7 +298,7 @@ class Lock:
 class Telemetry:
     def __init__(self, folder=None, env=None, config=None, version=None, platform=None, opener=None, forced=False):
         self.env = dict(os.environ if env is None else env)
-        # forced：无头模式写了 --telemetry on。那里没有窗口能问，不看窗口的开关，从这个实例建起来算；队列另放一个文件夹（kick_headless）
+        # forced：无头模式写了 --telemetry on-with-id。那里没有窗口能问，不看窗口的开关，从这个实例建起来算；队列另放一个文件夹（kick_headless）
         self.forced, self.started = forced is True, int(time.time() * 1000)
         self.dir = Path(folder) if folder else user_dir(self.env) / '统计'
         self.cfg = config or load_config(self.env)
@@ -323,12 +322,30 @@ class Telemetry:
         tmp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
         os.replace(tmp, self.file(name))
 
+    def installation_id(self):
+        # 窗口和无头的队列锁各自独立，编号另用同一把锁。
+        folder = (self.dir.parent if self.forced else self.dir) / '安装'
+        folder.mkdir(parents=True, exist_ok=True)
+        with Lock(folder):
+            file = folder / '编号'
+            try:
+                value = file.read_text(encoding='utf-8-sig').strip()
+                if RULES['install_id'](value):
+                    return value
+            except (FileNotFoundError, UnicodeError):
+                pass
+            value = uuid.uuid4().hex
+            tmp = folder / ('编号.%d.tmp' % os.getpid())
+            tmp.write_text(value, encoding='ascii')
+            os.replace(tmp, file)
+            return value
+
     def switch(self):
-        """开关.json：{on, asked, since}。没选过（asked 不是 true）或关着都不算开。"""
+        """开关.json：{on, asked, notice_version, since}。没选过（asked 不是 true）或关着都不算开。"""
         if self.forced:
             return True, dict(asked=True, on=True, since=self.started, enabled_since=self.started, consent_version='headless')
         s = self.read_json('开关.json', {})
-        return s.get('asked') is True and s.get('on') is True, s
+        return s.get('notice_version') == 2 and s.get('asked') is True and s.get('on') is True, s
 
     def queue(self):
         try: lines = self.file('待发.jsonl').read_text(encoding='utf-8').splitlines()
@@ -378,6 +395,11 @@ class Telemetry:
                 counts['dropped_privacy'] = int(counts.get('dropped_privacy') or 0) + 1
                 self.write_json('计数.json', counts)
                 return 'private'
+            try:
+                event['install_id'] = self.installation_id()
+            except (OSError, TimeoutError):
+                # 暂时读不到时保留用量，不另造编号。
+                pass
             line = line_of(event)
             items = self.queue() + [dict(at=int(time.time() * 1000), line=line, consent_version=current[1])]
             cap = int(self.cfg.get('maxQueue') or 200)
@@ -579,7 +601,7 @@ _headless = {}
 
 
 def kick_headless(home, env):
-    """无头模式写了 --telemetry on 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
+    """无头模式写了 --telemetry on-with-id 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
     队列和最近一条放在用户目录 统计/无头/，不和窗口那份混：两边各认各的同意，放在一起会互相把对方的当成过期的丢掉。"""
     folder = user_dir(env) / '统计' / '无头'
     one = _headless.get(str(folder))
