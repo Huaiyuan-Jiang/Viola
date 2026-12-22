@@ -6,7 +6,6 @@
 - 标准输入收到一行 cancel，或者被关掉（主进程没了），就停下、删掉下了一半的东西，报 cancelled。
 
 做法（照各家官方安装脚本，不跑任何没核对过的东西）：
-- Kimi Code：官方版本号和清单（code.kimi.com，国内 CDN），清单里的 SHA256 核对，放成 programs/kimi/kimi.exe。
 - CodeBuddy Code：官方版本号和 checksums.txt（腾讯 COS），核对 SHA256，解开放进 programs/codebuddy。不跑它的 install（会改用户的 PATH）。
 - OpenCode：固定 1.x 的最后一版。官方 npm 包 opencode-windows-x64 里的 opencode.exe，先从 npmmirror（国内）下，不通再从 npmjs.org；
   包的 sha512 写死在下面（两边核过一致），放成 programs/opencode/opencode.exe。
@@ -67,7 +66,6 @@ MCODE = dict(package='@minimax-ai/code', version='0.8.5', size=101069685,
              integrity='sha512-gfQ65UZExEyujoBoQ9i+vtSChVm5xMY1+oGa7uavw+8V5EIHPddIODh2bqM9IZsMgb3oNs/+F9a3Hf/zZprxqA==')
 SQLITE = dict(version='12.11.1', size=1039428, sha256='4ee5e653174d6ddd301605d351798cdae2613da06c4f37ecdce263021fcf1255',
               url='https://filecdn.minimax.chat/public/minimax-code/external/native/better-sqlite3/12.11.1/better-sqlite3-v12.11.1-node-v137-win32-x64.tar.gz')
-KIMI = dict(latest='https://code.kimi.com/kimi-code/latest', base='https://cdn.kimi.com/kimi-code/binaries/', target='win32-x64')
 CODEBUDDY = dict(base='https://acc-1258344699.cos.accelerate.myqcloud.com/@tencent-ai/codebuddy-code/releases/', archive='codebuddy-code_Windows_x86_64.zip')
 
 # ffmpeg、ffprobe：电脑上没有时代装（软件不随包带它）。用 ffmpeg-static 项目发布的 Windows 版（gyan.dev 的 6.1.1 essentials 构建，GPL v3，
@@ -137,12 +135,12 @@ PROBE_LOG = 'asr-probe.log'
 PROBE_LOG_MAX = 64 * 1024
 PARTIAL_DAYS = 3   # 半截的下载放多久不要了
 
-TITLES = {'kimi': 'Kimi Code', 'opencode': 'OpenCode', 'codebuddy': 'CodeBuddy Code', 'dsh': 'DeepSeek Harness', 'mcode': 'MiniMax Code',
+TITLES = {'opencode': 'OpenCode', 'codebuddy': 'CodeBuddy Code', 'dsh': 'DeepSeek Harness', 'mcode': 'MiniMax Code',
           'ffmpeg': '视频处理工具 ffmpeg', 'asr': '本地转写工具'}
 # 大约要占多少空间（兆，下载加解开，留了余量）：不够时一开始就说，不下到一半才发现
-NEEDS_MB = {'kimi': 400, 'opencode': 500, 'codebuddy': 450, 'dsh': 450, 'mcode': 1200, 'ffmpeg': 300, 'asr': 450}
+NEEDS_MB = {'opencode': 500, 'codebuddy': 450, 'dsh': 450, 'mcode': 1200, 'ffmpeg': 300, 'asr': 450}
 # 大约要下载多少（兆），给引导页「约多少兆」
-SIZE_MB = {'kimi': 158, 'opencode': 77, 'codebuddy': 99, 'dsh': 60, 'mcode': 180, 'ffmpeg': 57, 'asr': 240}
+SIZE_MB = {'opencode': 77, 'codebuddy': 99, 'dsh': 60, 'mcode': 180, 'ffmpeg': 57, 'asr': 240}
 NPM_WAIT = 20 * 60
 TRIES = 5   # 一个地址断了接着下最多试几次
 SLOW_BPS, SLOW_SECONDS, SLOW_MIN = 100 * 1024, 20, 8 * 1024 * 1024   # 大文件有备用地址时，连着 20 秒平均每秒不到 100 KB 就换下一个地址（连得上但一直爬的镜像）；下到的半截带着接着下
@@ -151,7 +149,7 @@ SLOW_BPS, SLOW_SECONDS, SLOW_MIN = 100 * 1024, 20, 8 * 1024 * 1024   # 大文件
 class TooSlow(Exception):
     pass
 EXTENDED = '\\\\?\\'   # Windows 的长路径前缀 \\?\
-ONLINE_PROBES = ('https://registry.npmmirror.com/', 'https://cdn.kimi.com/kimi-code/latest', 'https://www.baidu.com/')
+ONLINE_PROBES = ('https://registry.npmmirror.com/', 'https://www.baidu.com/')
 
 
 def pause(seconds):
@@ -398,6 +396,7 @@ class Job:
 
     def place(self, built, name):
         """把核对、试跑过的 built 换名成正式的 programs/<name>。原来有一份（重装）先挪开，换好再删。"""
+        self.check_stop()  # 最后一次检查。开始换目录后必须换完或恢复旧目录。
         final = self.root / name
         old = None
         if final.exists():
@@ -461,25 +460,6 @@ class Job:
         return found[0] if found else None
 
     # ---- 各家 ----
-    def kimi(self):
-        version = self.text(KIMI['latest'])
-        if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-            raise Failed('download', 'Kimi Code 官网给的版本号不对，没法装。')
-        base = KIMI['base'] + version + '/'
-        manifest = json.loads(self.text(base + 'manifest.json'))
-        entry = (manifest.get('platforms') or {}).get(KIMI['target']) or {}
-        name, checksum = entry.get('filename'), str(entry.get('checksum') or '')
-        if manifest.get('version') != version or not isinstance(name, str) or not re.fullmatch(r'[\w.-]+\.exe', name) or not re.fullmatch(r'[0-9a-f]{64}', checksum):
-            raise Failed('download', 'Kimi Code 官网的安装清单不对，没法装。')
-        built = self.staging / 'kimi'
-        built.mkdir()
-        exe = self.fetch(base + name, built / 'kimi.exe')
-        self.say(stage='install')
-        self.verify(exe, sha256=checksum)
-        got = self.try_run([str(exe)])
-        self.place(built, 'kimi')
-        return got or version
-
     def codebuddy(self):
         version = self.text(CODEBUDDY['base'] + 'latest')
         if not re.fullmatch(r'\d+\.\d+\.\d+', version):

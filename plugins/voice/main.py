@@ -317,6 +317,9 @@ def finish(work, out, sounds, items, mod, a, model, project, used, made, failure
         rows.append(dict(index=it['index'], text=it['text'], spoken=it['spoken'], file=it['file'].relative_to(work).as_posix(),
                          seconds=seconds_of(it['file']), cached=it['cached']))
     whole = join_all(out, [work / r['file'] for r in rows], Path(a.script).stem) if rows and len(rows) == len(items) and not failure else None
+    if not whole:   # 上一次拼的整段（可能是别的声音）不留着充当这一次的
+        with contextlib.suppress(OSError):
+            (out / f'{Path(a.script).stem}_整段.wav').unlink()
     write_manifest(out, dict(provider=mod.NAME, voice=a.voice, model=model, project=project, used_chars=used, items=rows,
                              **({'whole': whole.relative_to(work).as_posix()} if whole else {})))
     manifest = (out / '清单.json').relative_to(work).as_posix()

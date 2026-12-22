@@ -110,7 +110,11 @@ def batch(items, sounds, voice, convert, stopping=None):
             if time.monotonic() > start + CONVERT_BY:
                 why = why or f'单次最多念 {BUDGET} 秒，还有句子没念到。'
                 continue
-            convert(raw, sounds / f'.{it["key"]}.wav')
+            try:
+                convert(raw, sounds / f'.{it["key"]}.wav')
+            except Bad as error:   # 前面念好的照样算数，说清停在哪
+                why = str(error)
+                break
             os.replace(sounds / f'.{it["key"]}.wav', it['file'])
             made += 1
     finally:   # 转不了的、来不及转的暂存都不留

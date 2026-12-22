@@ -1,4 +1,4 @@
-"""读会话记录（dsh 的 v4 会话和无界面输出流，Kimi 的 wire.jsonl 也走 read_rows）。压缩的 dsh 会话要用可选库 zstandard。"""
+"""读会话记录（dsh 的 v4 会话和无界面输出流）。压缩的 dsh 会话要用可选库 zstandard。"""
 import io
 import json
 from pathlib import Path

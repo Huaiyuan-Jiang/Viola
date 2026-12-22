@@ -193,7 +193,8 @@ class Job(base.Job):
 
     def go(self):
         try:
-            if self.turn() and ready(self.program, self.root, self.spec):   # 等的那一份装好了，不用再装
+            self.turn()
+            if ready(self.program, self.root, self.spec):   # 别的项目刚装好（等过没等过都看一眼），不用再装，也不把好的那份换掉
                 self.say(stage='done', version='')
                 return 0
             self.say(stage='download', received=0, total=None)

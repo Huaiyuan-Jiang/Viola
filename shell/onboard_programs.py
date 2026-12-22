@@ -27,7 +27,6 @@ PROGRAMS = {
     # 商店版 ChatGPT 应用（包名 OpenAI.Codex）自带的 codex.exe、旧版拷到 %LOCALAPPDATA%\OpenAI\Codex\bin\<编号>\ 的那份：路径带版本号，归 core/bases/base.py 的 CARRIED
     'codex': dict(title='Codex', names=('codex',), own='CREATOR_CODEX', places=('{LOCALAPPDATA}/Programs/OpenAI/Codex/bin/codex.exe',)),
     'agy': dict(title='Antigravity', names=('agy',), own='CREATOR_ANTIGRAVITY', places=('{LOCALAPPDATA}/agy/bin/agy.exe',)),
-    'kimi': dict(title='Kimi Code', names=('kimi',), places=('{KIMI_INSTALL_DIR}/bin/kimi.exe', '{USERPROFILE}/.kimi-code/bin/kimi.exe')),
     'mcode': dict(title='MiniMax Code', names=('mcode',), places=('{MCODE_INSTALL_DIR}/mcode.cmd', '{USERPROFILE}/.minimax-code/mcode.cmd')),
     # DeepSeek Harness 桌面版（官方 NSIS 安装包，只装给当前用户，安装目录可改）自带同一个 dsh：<安装目录>\resources\runtime\cli\bin\dsh.cmd，
     # 用它自己的「DeepSeek Harness.exe」当 Node 跑，不开窗口；只有用户在它菜单里点「管理 dsh 命令… → 安装」才进 PATH。
@@ -41,23 +40,18 @@ PROGRAMS = {
 }
 # 装了也接不了的桌面软件：只认装没装，不当底座，不打开它们的任何文件和登录。页面照 why 当场说为什么，instead 是引导里能走通的那一家。
 # 认法只看卸载项里的显示名（marks）和几个文件夹在不在（dirs，环境变量开头的按 os.environ 展开），文件夹里面不看。
-# WorkBuddy（腾讯的桌面 AI 办公软件）：没有给本机别的程序用的命令行、ACP 或 SDK，命令行和 ACP 是同一家的 CodeBuddy Code 才有
-#   （workbuddy.ai/docs/cli/acp）；它唯一的对外接口是开放平台的 OAuth 应用（open.workbuddy.cn/docs/openapi），要先注册开发者和应用、
-#   client_secret 放在服务端，任务跑在它的云沙箱里。所以走 CodeBuddy Code，填 CodeBuddy 的 API Key。
 # Zcode（智谱的桌面编程软件 ZCode，zcode.z.ai）：官方没有命令行、ACP、SDK 或本机接口，模型用的是用户在它设置里填的智谱 API Key 或
 #   GLM Coding Plan，凭据加密存放；第三方桥 zcode-acp 用的是没公开的无头模式，不接。所以走引导里的智谱 GLM，填同一把 Key。
 DESKTOP = {
-    'workbuddy': dict(title='WorkBuddy', marks=('workbuddy',), dirs=('{APPDATA}/CodeBuddyExtension', '{APPDATA}/WorkBuddy'), why='no-interface', instead='workbuddy'),
     'zcode': dict(title='Zcode', marks=('zcode', 'z code'), dirs=('{LOCALAPPDATA}/Programs/ZCode', '{APPDATA}/ZCode'), why='no-interface', instead='zhipu'),
     # ChatGPT 桌面版（微软商店装的，包名 OpenAI.Codex，WindowsApps 里的 chatgpt-desktop.exe 是它的别名）：聊天窗口本身接不了，
     # 软件用的是它带的 Codex 命令行（PROGRAMS 的 codex），要用 ChatGPT 账号登录。商店应用不进卸载项，只认它的包文件夹
     'chatgpt': dict(title='ChatGPT 桌面版', marks=(), dirs=('{LOCALAPPDATA}/Packages/OpenAI.Codex_2p2nqsd0c76g0', '{LOCALAPPDATA}/Packages/OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0'),
                     why='no-interface', instead='codex'),
     # 别的常见桌面版和编辑器也认出来：只认装没装，页面照实说「认出了，但接不了」和该改用哪一家（instead 是那一家的卡
-    # 没有能走通的就是 None）。商店应用认包文件夹；名字容易撞上命令行版的（Claude、Kimi、Antigravity）不认卸载项的名字。
-    # unmarks：卸载项名字里带这些的不算（Kimi Code CLI 也叫 Kimi）。dirs 里带 * 的按通配找（VS Code 的 Copilot 扩展文件夹带版本号）
+    # 没有能走通的就是 None）。商店应用认包文件夹；名字容易撞上命令行版的（Claude、Antigravity）不认卸载项的名字。
+    # unmarks：卸载项名字里带这些的不算。dirs 里带 * 的按通配找（VS Code 的 Copilot 扩展文件夹带版本号）
     'claude-desktop': dict(title='Claude 桌面版', marks=(), dirs=('{LOCALAPPDATA}/Packages/Claude_pzs8sxrjxfjjc', '{LOCALAPPDATA}/AnthropicClaude'), why='no-interface', instead='claude'),
-    'kimi-desktop': dict(title='Kimi 桌面版', marks=('kimi',), unmarks=('code', 'cli'), dirs=(), why='no-interface', instead='kimi'),
     'minimax-desktop': dict(title='MiniMax Code 桌面版', marks=(), dirs=('{LOCALAPPDATA}/Programs/MiniMax Code',), why='no-interface', instead='minimax'),
     'antigravity-ide': dict(title='Antigravity 桌面软件或编辑器', marks=(), dirs=('{LOCALAPPDATA}/Programs/antigravity', '{LOCALAPPDATA}/Programs/Antigravity IDE'), why='no-interface', instead='agy'),
     'cursor-ide': dict(title='Cursor 编辑器', marks=(), dirs=('{LOCALAPPDATA}/Programs/cursor',), why='no-interface', instead='acp-cursor'),
@@ -68,15 +62,13 @@ DESKTOP = {
     'windsurf': dict(title='Windsurf', marks=('windsurf',), dirs=('{LOCALAPPDATA}/Programs/Windsurf',), why='no-interface', instead=None),
     'trae': dict(title='Trae', marks=('trae',), dirs=('{LOCALAPPDATA}/Programs/Trae', '{LOCALAPPDATA}/Programs/Trae CN', '{LOCALAPPDATA}/Programs/TRAE SOLO',
                                                        '{LOCALAPPDATA}/Programs/TRAE SOLO CN'), why='no-interface', instead=None),
-    'doubao': dict(title='豆包', marks=('豆包', 'doubao'), dirs=(), why='no-interface', instead=None),
     'yuanbao': dict(title='腾讯元宝', marks=('元宝', 'yuanbao'), dirs=(), why='no-interface', instead=None),
     'ms-copilot': dict(title='Microsoft Copilot', marks=(), dirs=('{LOCALAPPDATA}/Packages/Microsoft.Copilot_8wekyb3d8bbwe', '{ProgramFiles(x86)}/Microsoft/Copilot/Application'),
                        why='no-interface', instead=None),
 }
-WORKBUDDY = DESKTOP['workbuddy']
 
 # 软件自己代装时放的位置（programs_dir() 下面）：和 onboard_install.py 的摆法一致
-OWN = {'kimi': ('kimi', 'kimi.exe'), 'opencode': ('opencode', 'opencode.exe'), 'codebuddy': ('codebuddy', 'codebuddy.exe'),
+OWN = {'opencode': ('opencode', 'opencode.exe'), 'codebuddy': ('codebuddy', 'codebuddy.exe'),
        'dsh': ('dsh', 'dsh.cmd'), 'mcode': ('mcode', 'mcode.cmd')}
 
 
@@ -112,7 +104,7 @@ def path_dirs(env=None):
         found = json.loads((program_finder.user_dir(env) / program_finder.RECORD).read_text(encoding='utf-8')).get('dirs') or []
     except (OSError, ValueError, AttributeError):
         found = []
-    return [str(root / folder) for folder in ('kimi', 'opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg')] + [d for d in found if isinstance(d, str) and os.path.isabs(d) and os.path.isdir(d)
+    return [str(root / folder) for folder in ('opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg')] + [d for d in found if isinstance(d, str) and os.path.isabs(d) and os.path.isdir(d)
                                                                                                          and not program_finder.has_windowed(d)]
 
 
@@ -231,8 +223,6 @@ def signed_in(pid, argv):
         except ImportError:
             return None
         return agy_signed_in()
-    if pid == 'kimi':
-        return kimi_login(argv)['signedIn']
     if pid == 'mcode':
         done = ask([*argv, 'provider', 'list', '--json'])
         if not done or done[0] != 0:
@@ -252,33 +242,8 @@ def signed_in(pid, argv):
     return None   # dsh、opencode、codebuddy：程序本身不用登录，能不能用看这家的 API Key 存了没有
 
 
-# `kimi provider list` 一行一个线路：「<编号>  type=<种类>  models=<几个>  source=<来源>」。来源只有三种（Kimi Code 2.6.3 的 providerSourceLabel）：
-# oauth（登录的 Kimi 账号）、inline（Key 写在它自己的设置里）、apiJson(<网址>)（从线路清单导进来的，也是自带 Key）。一个都没有时打「No providers configured.」。
-# 带 --json 的那种会把设置原样打出来（连 Key 一起），所以不用。
-KIMI_ROW = re.compile(r'^\S+\s+type=\S*\s+models=\d+\s+source=(oauth|inline|apiJson\(.*\))\s*$', re.M)
-
-
-def kimi_login(argv):
-    """Kimi Code 登录的是什么：{signedIn, how, problem}。how：account（Kimi 账号）、key（它自己设置里配的 API Key，可能按量花钱，要用户点头）、
-    None；problem：slow（等不到回话）、failed（退出码不是 0）、format（输出认不出来），认出来了是 None。原来只认 source=oauth
-    用自己 API Key 的一律判成没登录，等不到、认不出也不说为什么。"""
-    done = ask([*argv, 'provider', 'list'])
-    if not done:
-        return dict(signedIn=None, how=None, problem='slow')
-    if done[0] != 0:
-        return dict(signedIn=None, how=None, problem='failed')
-    sources = KIMI_ROW.findall(done[1])
-    if 'oauth' in sources:
-        return dict(signedIn=True, how='account', problem=None)
-    if sources:
-        return dict(signedIn=True, how='key', problem=None)
-    if 'No providers configured' in done[1]:
-        return dict(signedIn=False, how=None, problem=None)
-    return dict(signedIn=None, how=None, problem='format')
-
-
 def codex_login(argv):
-    """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。核心的 Codex 底座只认 ChatGPT 账号登录（core/bases/codex.py 的 usable），
+    """Codex 登录的是什么：{signedIn, how, problem}。核心的 Codex 底座只认 ChatGPT 账号登录（core/bases/codex.py 的 usable），
     用 API Key 登录的软件不支持：这里也判成不能用（how=key），不再当成能用、到配团队时才报「程序还没装好」。
     用 API Key 登录时它会打印打了码的 Key：只看开头那几个词，不留原文。"""
     done = ask([*argv, 'login', 'status'])
@@ -294,12 +259,12 @@ def codex_login(argv):
     return dict(signedIn=None, how=None, problem='format' if done[0] == 0 else 'failed')
 
 
-LOGINS = {'kimi': kimi_login, 'codex': codex_login}   # 回 {signedIn, how, problem} 的那几个；别的只回 signedIn
+LOGINS = {'codex': codex_login}   # 回 {signedIn, how, problem} 的那几个；别的只回 signedIn
 
 
 def look(pid):
     """一个程序：None 是没装；装了回 {id, title, signedIn, how, problem, version, path}（path 只给后端用，不交给页面）。
-    how、problem 目前只有 Kimi Code 和 Codex 给（见 kimi_login、codex_login），别的是 None。"""
+    how、problem 目前只有 Codex 给（见 codex_login），别的是 None。"""
     from shell import program_finder
     found = list(program_finder.candidates(pid))
     if not found:
@@ -385,11 +350,6 @@ def desktop(pid, names=None):
                 usable=False, why=info['why'], instead=info['instead'])
 
 
-def workbuddy():
-    """WorkBuddy 桌面软件装没装（见 desktop）。"""
-    return desktop('workbuddy')
-
-
 LOOKED = '看已装的AI.json'   # core/bases/__init__.py 的 LOOKED，同一个名字：放在核心的用户目录里，成员改不了
 
 
@@ -428,7 +388,7 @@ def own_only():
 
 def scan():
     """整份：{程序编号: {id, title, signedIn, how, problem, version, path, ...}}，没装的不列。几个程序一起查。
-    装了也接不了的桌面软件（WorkBuddy、Zcode）带 usable=False、why、instead。"""
+    装了也接不了的桌面软件（如 Zcode）带 usable=False、why、instead。"""
     from shell import program_finder
     tools, acps = tuple(program_finder.TOOLS), program_finder.acp_ids()
     with ThreadPoolExecutor(len(PROGRAMS) + len(tools) + len(acps) + 1) as pool:

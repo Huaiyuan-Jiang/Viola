@@ -603,7 +603,7 @@ app.whenReady().then(async()=>{
   if(probe)probe.mark('windowCreated');
   // 两套界面（shell/lite/）：用户选的是哪套就开哪套，没选过（新用户）先开选择页；新界面坏了自动退回旧界面。旧界面（index.html 那一套）原样不动
   liteHost=require('./lite/lite-host.cjs').install({ipcMain,win:()=>win,userData:()=>app.getPath('userData'),coreDir:()=>require('./prefs.cjs').coreDir(),checking:smoke||hiddenCheck||!!check.userData,isTrusted,dir:__dirname,
-    bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
+    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
   // 首页小组件（lite/widgets-host.cjs）：读用户文件夹（核心的用户目录）里 小组件/ 的、装载前再查一遍，拦小组件框的导航；要在页面加载前装上
   require('./lite/widgets-host.cjs').install({ipcMain,isTrusted,protocol,win:()=>win,userDir:()=>require('./prefs.cjs').coreDir()});
   try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();}   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
