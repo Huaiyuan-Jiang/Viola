@@ -10,6 +10,10 @@ from .base import Base, pre_tool_hook
 class Fake(Base):
     name, title = 'fake', '假底座'
     billed = False   # scripted turns, no route at all
+    effort_how = 'flag'   # two levels, so a test sees one handed on (the round's record) without a real model
+
+    def efforts(self, model):
+        return ['low', 'high']
 
     def env(self):
         return dict(super().env(), **({} if os.environ.get('FAKE_NO_HOOK') == '1' else dict(FAKE_PRE_TOOL=pre_tool_hook())))   # fake_agent runs it as a harness runs its hook

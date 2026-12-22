@@ -46,7 +46,7 @@ contextBridge.exposeInMainWorld('creator',{
   // 第一次打开时的引导（onboard-ipc.cjs）：onboard(op,payload) 只放行约定里那几个操作；
   // onOnboard 收后台推来的下载进度、登录好了、网断了又通了，返回的函数调一下就不再收
   onboard:(op,payload)=>{
-    if(!['status','mark','scan','install','cancel-install','key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
+    if(!['status','mark','scan','install','cancel-install','key','home-key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
     return inv('creator:onboard',op,payload);
   },
   onOnboard:listener=>{const handler=(_,e)=>listener(e);ipcRenderer.on('creator:onboard-event',handler);return()=>ipcRenderer.removeListener('creator:onboard-event',handler);},
@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld('creator',{
   bases:fresh=>inv('creator:bases',fresh===true),
   // 反馈：feedback('prepare') 按下那一刻拍窗口；('send',{words,include,context}) 存下再交给设置里的命令；('resend') 补发；('open') 打开放反馈的文件夹；('settings') 发到哪
   feedback:(op,o)=>inv('creator:feedback',String(op||''),o),
+  onFeedbackAuto:listener=>{const handler=(_,info)=>listener(info&&typeof info==='object'?info:null);ipcRenderer.on('creator:feedback-auto',handler);return()=>ipcRenderer.removeListener('creator:feedback-auto',handler);},
   seat:(op,o)=>inv('creator:seat',op,o),
   // 核心有哪些新命令：{seat, bases, defaults, rename}，没有的界面上写还不能用
   caps:()=>inv('creator:caps'),

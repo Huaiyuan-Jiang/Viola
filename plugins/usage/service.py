@@ -1,9 +1,9 @@
 import time
 from pathlib import Path
-from . import dsh, kimi, extra, subscriptions, groups
+from . import dsh, extra, subscriptions, groups
 from .common import account, number, clean, secret_values, secrets, stop, times, timestamp, whole
 
-ADAPTERS = {provider: module for module in (kimi, extra, subscriptions) for provider in module.PROVIDERS}
+ADAPTERS = {provider: module for module in (extra, subscriptions) for provider in module.PROVIDERS}
 
 def snapshot(options):
     options = dict(options)
@@ -46,19 +46,14 @@ def snapshot(options):
 def session(provider, path, env_file=None):
     p = Path(path)
     if p.is_dir():
-        pattern = 'wire.jsonl' if provider == 'kimi-code' else 'session.v4.jsonl*'
-        files = sorted(p.rglob(pattern))
+        files = sorted(p.rglob('session.v4.jsonl*'))
         if not files:
             raise ValueError('会话目录没有可识别的记录。')
     else:
         files = [p]
-    if provider != 'kimi-code' and len(files) != 1:
+    if len(files) != 1:
         raise ValueError('请传单个 dsh 会话目录，不能把多个会话相加。')
-    if provider == 'kimi-code':
-        roots = {next((a for a in f.parents if a.name.startswith('session_')), f.parent) for f in files}
-        if len(roots)>1:
-            raise ValueError('请传单个 Kimi 会话目录，不能把多个会话相加。')
-    adapter = kimi if provider == 'kimi-code' else dsh
+    adapter = dsh
     summaries = []
     for f in files:
         rows = dsh.read_rows(f)
@@ -80,12 +75,12 @@ def session(provider, path, env_file=None):
               'complete':all(s['ended'] for s in summaries), 'details':summaries}
     return clean(result, secret_values(secrets(env_file)))
 
-def advice(data, provider, model, now=None, min_remaining=1, kimi_monthly_stop=95):
+def advice(data, provider, model, now=None, min_remaining=1):
     """provider 可以写额度家的本名，也可以写底座、档位的名字（见 groups.py）。输出的 provider 照调用方写的，quota_group 写对到的额度家。"""
     now = now or time.time()
     known = [a.get('provider') for a in data.get('accounts', []) if isinstance(a, dict)]
     group = groups.resolve(provider, known)[0]
-    out = _advice_one(data, group, model, now, min_remaining, kimi_monthly_stop)
+    out = _advice_one(data, group, model, now, min_remaining)
     out.update(provider=provider, quota_group=group)
     cost = groups.cost_tier(group, model)
     if cost:
@@ -94,41 +89,19 @@ def advice(data, provider, model, now=None, min_remaining=1, kimi_monthly_stop=9
             out['reason'] += ' 模型名标着 [免费]，不消耗付费额度；但没有额度读数能证明服务端不限流，所以不自动放行。'
     return out
 
-def _advice_one(data, provider, model, now, min_remaining, kimi_monthly_stop):
+def _advice_one(data, provider, model, now, min_remaining):
     a = next((a for a in data.get('accounts', []) if isinstance(a, dict) and groups.resolve(a.get('provider')) == [provider]), None)
     out = {'schema_version':1, 'kind':'advice', 'provider':provider, 'model':model, 'suitable':None, 'decision':'unknown', 'reason':'没有该通道的额度快照。', 'earliest_at':None, 'checked_at':times(now)}
-    if provider == 'kimi-code':
-        if number(kimi_monthly_stop) is None or not 0 <= kimi_monthly_stop <= 100:
-            raise ValueError('Kimi 月额度停线应在 0 到 100 之间。')
-        out.update(suitable=False, monthly_stop_percent=kimi_monthly_stop,
-                   quota_observed_at=a.get('observed_at') if a else None, quota_source=a.get('source') if a else None)
     if not a:
         return out
     observed = (a.get('observed_at') or {}).get('unix')
     if not observed or not 0 <= now-observed <= 300:
-        return dict(out, reason='额度快照缺失、超过五分钟或来自未来，不能放行。'+(a.get('reason','') if provider=='kimi-code' else '请重新查询。'))
+        return dict(out, reason='额度快照缺失、超过五分钟或来自未来，不能放行。请重新查询。')
     blocked = [w for w in a.get('windows', []) if w.get('remaining_percent') is not None and w['remaining_percent'] < min_remaining or w.get('remaining_percent') == 0]
-    monthly_blocked = False
-    if provider == 'kimi-code':
-        by_id = {w.get('id'):w for w in a.get('windows',[])}
-        for required in ('limit_5h', 'limit_month_total'):
-            w = by_id.get(required) or {}
-            used = number(w.get('used_percent'))
-            remaining = number(w.get('remaining_percent'))
-            if used is None or not 0 <= used <= 100 or remaining is None or abs(100-used-remaining)>0.00001:
-                return dict(out, reason='Kimi 缺少可靠的 5 小时或月额度，不能放行。')
-            reset = (w.get('reset_at') or {}).get('unix')
-            if not reset or reset <= now:
-                return dict(out, reason='Kimi 窗口重置时间缺失或已过，需重新查用量，不能放行。')
-        monthly = by_id['limit_month_total']
-        if monthly['used_percent'] >= kimi_monthly_stop:
-            monthly_blocked = True
-            if monthly not in blocked:
-                blocked.append(monthly)
     if blocked:
         resets = [(w.get('reset_at') or {}).get('unix') for w in blocked]
         earliest = times(max(resets)) if all(t and t>now for t in resets) else None
-        reason = f'Kimi 月额度已用 {monthly["used_percent"]}%，达到停线 {kimi_monthly_stop}%。' if monthly_blocked else f'至少一个共享套餐窗口已耗尽或低于派活保留线 {min_remaining}%。'
+        reason = f'至少一个共享套餐窗口已耗尽或低于派活保留线 {min_remaining}%。'
         return dict(out, suitable=False, decision='blocked', reason=reason+' 这是派活策略，不是服务端的耗尽判定。到重置时间仍须重新查询。', earliest_at=earliest)
     if a.get('windows') and all(w.get('remaining_percent') is not None and (not w.get('reset_at') or w['reset_at']['unix'] > now) for w in a['windows']):
         return dict(out, suitable=True, decision='allow', reason='新鲜快照显示已知套餐窗口均有剩余；不能保证任务时长或并发限流。', earliest_at=times(now))

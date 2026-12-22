@@ -121,6 +121,11 @@
         {key: 'clock', name: '时间格式', words: '24 小时 12 小时 上午 下午 时间',
           desc: '对话里每条消息上面的时间。',
           control: seg('时间格式', [['24', '24 小时（' + clk('24') + '）'], ['12', '12 小时（' + clk('12') + '）']], view.clock, function (v) { setView('clock', v); draw(); })}]}];
+    // 打开软件时先到哪（prefs.cjs 的 liteStart，新界面打开那一下照它走）：新旧界面的设置一样，这一行两边都有
+    var start = await pref('liteStart');
+    if (start !== null) out[1].rows.push({key: 'lite-start', name: '打开软件时', words: '打开 启动 首页 最近的项目 新界面',
+      desc: '先到首页看进度，还是直接回最近的项目，只对新界面有效。',
+      control: seg('打开软件时', [['home', '首页'], ['recent', '最近的项目']], start === 'recent' ? 'recent' : 'home', function (v) { setPref('liteStart', v); })});
     var hs = helpSection(); if (hs) out.unshift(hs);
     var tr = await transcribeSection(); if (tr) out.push(tr);
     var iso = await isolationSection(); if (iso) out.push(iso);
@@ -260,7 +265,7 @@
         try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', '没关掉：' + (r.error || '没存下来。'), true); else rowSay('isolation', ISO.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
         draw(); });
     }
-    return {title: ISO.title, sub: ISO.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 权限 密钥 隐私 起不来 DeepSeek Kimi', desc: desc, control: ctl}]};
+    return {title: ISO.title, sub: ISO.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
   }
   // 选、清除：主进程做完只回「配好了没有」，有要交代的才带一句话（不回路径）；取消了、照常存好了都不说（按钮旁边的「已选好」已经变了）
   // 没成的话写在这一种的那一行里；做着的时候再点不理；回来时已经换到别的栏目，这句话不带过去
@@ -431,7 +436,7 @@
   var PW = {title: '自动安装的配套程序', desc: '这些程序是给 AI 成员和软件自己用的工具，不用管理员权限，不会出现在开始菜单，也没有桌面图标。它们只存在软件自己的文件夹里，删除后下次需要时软件会自动再装。', open: '打开所在文件夹',
     empty: '还没安装任何配套程序，需要时软件会自动安装。', del: '需要删除某个程序时，先打开所在文件夹，只删对应的那个程序文件夹，不要删整个软件文件夹。以后需要时软件会自动再装。',
     row: function (program, who) { return program + '，给 ' + who + ' 用'; }, own: function (program) { return program + '，给小薇自己用'; }};
-  var PROGRAMS = {kimi: ['Kimi Code', 'Kimi'], opencode: ['OpenCode', '智谱 GLM、自定义订阅'], codebuddy: ['CodeBuddy Code', 'WorkBuddy'], dsh: ['DeepSeek Harness', 'DeepSeek、智谱 GLM'],
+  var PROGRAMS = {opencode: ['OpenCode', '智谱 GLM、自定义订阅'], codebuddy: ['CodeBuddy Code', '腾讯 CodeBuddy'], dsh: ['DeepSeek Harness', 'DeepSeek、智谱 GLM'],
     mcode: ['MiniMax Code', 'MiniMax'], node: ['Node.js', ''], ffmpeg: ['视频处理工具 ffmpeg', ''], asr: ['本地转写工具', '']};
   async function programsSection() {
     var api = H.api; if (!api || typeof api.settings !== 'function') return null;
@@ -450,7 +455,7 @@
   // 搜「跳过」「新手」「入门」只出「帮助」里那一行（extra），同一件事在搜索结果里不出两遍
   function onboardRow(key, extra) {
     if (!(root.CreatorOnboard && root.CreatorOnboard.available())) return null;
-    return {key: key, name: 'AI 接入引导', words: '引导 接入 安装 下载 API Key 服务商 套餐 按量 Kimi MiniMax 智谱 DeepSeek WorkBuddy' + (extra || ''),
+    return {key: key, name: 'AI 接入引导', words: '引导 接入 安装 下载 API Key 服务商 套餐 按量 MiniMax 智谱 DeepSeek CodeBuddy' + (extra || ''),
       desc: '选服务商、下载安装程序、登录或填 API Key，逐家试用并设新项目默认成员。再次打开不影响已保存的 Key。', control: button('btn sm', '开始引导', function () { root.CreatorOnboard.open({from: 'settings'}); })};
   }
   // 帮助：新手教程（ui/tour.js）和接入引导，「通用」的第一节。打开设置先到「通用」，不用往下翻就看得见；

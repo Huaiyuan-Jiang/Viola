@@ -220,9 +220,8 @@ class Bridge:
         if where and not any(k in args for k in ('path', 'file_path')):
             args['path'] = where[0]
         command = args.get('command')
-        if isinstance(command, list):
-            args['command'] = ' '.join(map(str, command))
-        elif up.get('kind') == 'execute' and not isinstance(command, str) and isinstance(up.get('title'), str):
+        # Preserve argument boundaries for the path report and permission checks.
+        if up.get('kind') == 'execute' and not isinstance(command, (str, list)) and isinstance(up.get('title'), str):
             args['command'] = up['title']
         if isinstance(up.get('title'), str):
             args.setdefault('title', up['title'])

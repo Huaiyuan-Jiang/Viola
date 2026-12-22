@@ -86,7 +86,7 @@ svg { display: block; }
 /* 项目名：一行六个字，放不下就折行，最多三行（和旧界面左栏一样三行；自动起的名字最长 16 个字，三行放得下），再长的末尾省略，整名在鼠标悬停的提示里 */
 .rp-lb { max-width: calc(var(--rail-w) - 12px); font-size: 11px; line-height: 14px; overflow: hidden; text-align: center; text-wrap: balance; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .rp-item.sel .rp-lb { font-weight: 500; }
-.rp-item .dot { position: absolute; top: -5px; right: -6px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--rail); }
+.rp-item .dot { position: absolute; top: 5px; right: 4px; width: 10px; height: 10px; border-radius: 50%; }   /* 在项目格的右上角、小图外面（小图居中 32 宽，两边各空 18），不压小图 */
 .rp-add { width: 36px; height: 30px; margin-top: 2px; flex: none; border: 1px dashed rgba(var(--ink), .2); border-radius: 10px; color: var(--ink2); display: grid; place-items: center; }
 .rp-add:hover { background: rgba(var(--ink), .05); color: var(--text); border-style: solid; }
 .dot.wait { background: var(--limeEdge); }
@@ -713,3 +713,17 @@ body.still .blk.enter { animation: none; }
 .selmenu { position: fixed; z-index: 90; border: 0; border-radius: 10px; padding: 7px 14px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; box-shadow: var(--float); }
 .selmenu:hover { background: var(--surface2); }
 .selmenu[hidden] { display: none; }
+
+/* 首页和首次接入共用。对话框独立于会刷新和重画的首页。 */
+.pick [data-act="homekey"] { margin-bottom: 14px; }
+.home-key { margin: auto; width: min(432px, 94vw); border: 1px solid var(--g5); border-radius: 22px; padding: 26px; color: var(--text); background: var(--surface); box-shadow: 0 14px 60px #0002; }
+.home-key::backdrop { background: #10131a55; }
+.home-key h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.home-key p, .home-key [role=status] { font-size: 14px; line-height: 1.65; color: var(--ink2); overflow-wrap: anywhere; }
+.home-key p { margin: 10px 0 16px; }
+.home-key [role=status]:not(:empty) { margin-top: 10px; }
+.home-key [role=status].bad { color: var(--pink); }
+.home-key progress { width: 100%; height: 7px; margin-top: 16px; accent-color: var(--accent); }
+.home-key footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.home-key button:disabled { opacity: .55; cursor: default; }
+.home-key input::-ms-reveal { display: none; }

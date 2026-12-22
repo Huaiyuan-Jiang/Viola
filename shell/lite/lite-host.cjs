@@ -48,7 +48,7 @@ if(!at())return {ok:false,why:'这个项目没能在旧界面里打开'};
 creatorPage.page('project');
 const id=${JSON.stringify(PAGE_BUTTON[page])},pg=${JSON.stringify(PAGE_ID[page])};let b=null,ready=false;
 for(let i=0;i<80&&!ready;i++){b=document.getElementById(id);ready=!!b&&!b.classList.contains('hidden')&&!b.hidden&&!b.disabled&&b.offsetParent!==null;if(!ready)await sleep(150);}
-if(!ready)return {ok:false,why:!b?'旧界面里没有这一页的入口':b.classList.contains('hidden')||b.hidden?'这一页在旧界面里关着：打开旧界面「设置」里的时间线开关再点':'这一页的入口现在点不了'};
+if(!ready)return {ok:false,why:!b?'旧界面里没有这一页的入口':b.classList.contains('hidden')||b.hidden?'这一页现在关着，先去设置「项目」里打开时间线开关再进':'这一页的入口现在点不了'};
 const hk=${JSON.stringify(HELP_SEEN_PREFIX + page)};let had=null;try{had=localStorage.getItem(hk);localStorage.setItem(hk,'1');}catch(e){}
 b.click();
 const seen=()=>{const e=document.getElementById(pg);return !!e&&!e.classList.contains('hidden')&&e.offsetParent!==null;};
@@ -255,6 +255,10 @@ function install(deps) {
     const name = names.nameFor({text, paths, root, exists: n => fsx.existsSync(path.join(root, n))});
     const r = await createProject({name, root, made: madeFolders, ...projectSteps});
     if (!r.value) throw Error(r.failed || '项目没建成。');
+    // The home-page subscription is for one newly created project, never a reopened project.
+    const model = deps.takeHomeModel && deps.takeHomeModel();
+    if (model) await bridge.call('seat', {op: 'set', seat: 'viola', base: 'dsh_key', model, folder: r.value.folder,
+      title: null, trade: null, about: null, read_only: null, stop: false});
     return r.value.folder;
   }
   async function doSay(o) {

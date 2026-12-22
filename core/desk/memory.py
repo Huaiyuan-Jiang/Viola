@@ -47,14 +47,19 @@ def _mates_text(mates, most=None):
     return '、'.join(f'`{_short(name, 32)}`' + (f'（{_short(info.get("title"), 20)}）' if isinstance(info, dict) and info.get('title') else '') for name, info in items) + suffix
 
 
-def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=()):
+def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=(), persona=''):
     """一张不超过 CARD_LIMIT 字的硬规矩卡。太长时先缩短同伴名单和路径，缩到最短还放不下才从最后面去掉额外规矩；还放不下就报错，不悄悄截断。
-    hard_rules：这个项目额外要守的几条，写在前面的更要紧。"""
+    hard_rules：这个项目额外要守的几条，写在前面的更要紧。persona：带队那位的人设一句话（小薇.md 的一句话版），写在最前面代替「你是谁」。"""
     seat, title, kit, work_dir = _short(seat, 32), _short(str(title or '').strip(), 40), str(kit), str(work_dir).replace('\\', '/')   # names bounded: never too long to fit
     extra = [str(r).strip().rstrip('。') for r in (hard_rules or ()) if str(r).strip()]
 
-    def card(rules, mates_most, path_most, kit_most):
+    line = str(persona or '').strip()
+    whos = [line, line.split('，')[0].rstrip('。') + '。'] if line else [None]   # the whole line; short of room, only its name: the user's rules go before it
+
+    def card(rules, mates_most, path_most, kit_most, said):
         who = f'你是「{title}」（名字 {seat}）。' if title else f'你的名字是 {seat}。'
+        if said:   # the one leading: who it is in the card's own words; a title the user gave it, and the name to type, after
+            who = said + (f'在这里叫「{title}」。' if title else '') + f'命令里你的名字是 {seat}。'
         kit_here = _short(kit, kit_most)
         names = _mates_text(mates, mates_most)
         call = (f'同伴：{names}。找它们用 python {kit_here}/tool.py ask 名字 "要它做的事"，没亲眼看过的东西不替它们担保。'
@@ -69,10 +74,11 @@ def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=()):
         lines.append(KEEP_ALIVE.format(kit=kit_here))
         return '\n'.join(lines)
 
-    for keep in range(len(extra), -1, -1):   # every rule kept as long as any shorter list of mates and paths still fits
-        for mates_most, path_most, kit_most in ((None, 10_000, 10_000), (3, 10_000, 10_000), (3, 40, 10_000), (2, 40, 10_000), (1, 40, 10_000), (2, 30, 30), (1, 20, 20)):
-            if len(text := card(extra[:keep], mates_most, path_most, kit_most)) <= CARD_LIMIT:
-                return text
+    for keep in range(len(extra), -1, -1):   # every rule kept as long as any shorter list of mates and paths, or a shorter who, still fits
+        for said in whos:
+            for mates_most, path_most, kit_most in ((None, 10_000, 10_000), (3, 10_000, 10_000), (3, 40, 10_000), (2, 40, 10_000), (1, 40, 10_000), (2, 30, 30), (1, 20, 20)):
+                if len(text := card(extra[:keep], mates_most, path_most, kit_most, said)) <= CARD_LIMIT:
+                    return text
     raise ValueError(f'常驻硬规矩卡缩到最短也有 {len(text)} 字，超过 {CARD_LIMIT} 字。检查成员名字、称呼和路径是不是太长。')
 
 
@@ -151,16 +157,18 @@ class UserProfile:
         finally:
             events.let_go(hold)
 
-    def _pool(self):
-        try:
-            data = json.loads(self.pool_file.read_text(encoding='utf-8-sig'))
-            if isinstance(data, dict) and isinstance(data.get('items'), list):   # an item that is no proposal (a number, one without its text
-                data['items'] = [i for i in data['items'] if isinstance(i, dict) and isinstance(i.get('text'), str) and type(i.get('id')) is int   # or id)
-                                 and i.get('status') in ('pending', 'approved', 'rejected')]   # is left out, the rest read as they are
-                data['next_id'] = max([data['next_id'] if type(data.get('next_id')) is int else 1, *(i['id'] + 1 for i in data['items'])])
-                return data
+    def _pool(self, strict=False):
+        try: data = json.loads(events.patiently(lambda: self.pool_file.read_text(encoding='utf-8-sig')))
+        except FileNotFoundError: return dict(next_id=1, items=[])
         except (OSError, ValueError, RecursionError):   # nested thousands deep reads as no pool, as one cut short does
-            pass
+            if strict: raise ValueError(f'待确认偏好文件（{self.pool_file}）现在读不到或坏了，这次没有改，免得丢掉原来的记录。若确认文件已损坏，可先备份再删除它。') from None
+            return dict(next_id=1, items=[])
+        if isinstance(data, dict) and isinstance(data.get('items'), list):   # an item that is no proposal (a number, one without its text
+            data['items'] = [i for i in data['items'] if isinstance(i, dict) and isinstance(i.get('text'), str) and type(i.get('id')) is int   # or id)
+                             and i.get('status') in ('pending', 'approved', 'rejected')]   # is left out, the rest read as they are
+            data['next_id'] = max([data['next_id'] if type(data.get('next_id')) is int else 1, *(i['id'] + 1 for i in data['items'])])
+            return data
+        if strict: raise ValueError(f'待确认偏好文件（{self.pool_file}）格式不对，这次没有改，免得丢掉原来的记录。若确认文件已损坏，可先备份再删除它。')
         return dict(next_id=1, items=[])
 
     def _save_pool(self, pool):
@@ -194,7 +202,7 @@ class UserProfile:
     def _propose(self, text, source_project):
         if _canon(text) in {_canon(t) for t in self.approved()}:
             raise ValueError('这条已经在用户偏好里了。')
-        pool = self._pool()
+        pool = self._pool(strict=True)
         for item in pool['items']:
             if _canon(item['text']) == _canon(text):
                 if item['status'] == 'pending':
@@ -219,17 +227,20 @@ class UserProfile:
             return self._approve(item_id)
 
     def _approve(self, item_id):
-        pool = self._pool()
+        pool = self._pool(strict=True)
         item = self._find(pool, item_id)
         if item['status'] != 'pending':
             raise ValueError(f'{item_id} 号偏好已经处理过了（{"写进了档案" if item["status"] == "approved" else "被拒绝了"}）。')
         when, where = str(item.get('proposed_at') or '')[:10], str(item.get('source_project') or '')   # either missing in a pool written by hand
         line = f'- {item["text"]}' + (f'（来自 {where}，{when}）' if where else f'（{when}）' if when else '')
         try:
-            body = self.file.read_text(encoding='utf-8-sig')
-        except OSError:
+            body = events.patiently(lambda: self.file.read_text(encoding='utf-8-sig'))
+        except FileNotFoundError:
             body = '# 用户偏好\n这份档案存在本机用户目录里，不属于任何项目。只有用户点过头的条目才会写进来，也可以直接用记事本改。\n\n'
-        _atomic(self.file, body.rstrip('\n') + '\n' + line + '\n')
+        except (OSError, UnicodeDecodeError):
+            raise ValueError(f'用户偏好文件（{self.file}）现在读不到或不是 UTF-8 编码，这次没有改，免得覆盖原来的内容。请检查该文件或另存为 UTF-8 后再试。') from None
+        if line not in body.splitlines():
+            _atomic(self.file, body.rstrip('\n') + '\n' + line + '\n')
         item['status'] = 'approved'
         self._save_pool(pool)
         return item['text']
@@ -237,7 +248,7 @@ class UserProfile:
     def reject_preference(self, item_id):
         """用户不要这一条。档案不动；同样的话以后不会再被提议。"""
         with self._locked():
-            pool = self._pool()
+            pool = self._pool(strict=True)
             item = self._find(pool, item_id)
             if item['status'] != 'pending':
                 raise ValueError(f'{item_id} 号偏好已经处理过了。')

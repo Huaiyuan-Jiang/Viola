@@ -1,7 +1,11 @@
 """The project folder holds seats, sessions, rules, messages, and jobs across process restarts."""
+import contextlib
+import copy
 import json
 import os
 import re
+import sys
+import threading
 import time
 import uuid
 from itertools import count, groupby
@@ -17,17 +21,40 @@ CUT = '……（未说完，已中断）'   # after words its turn ended in the 
 RULES = Path(__file__).resolve().parents[2] / 'presets' / 'rules'   # one sheet per trade, see 插件约定.md
 
 
-SWITCHES = '外部工具_项目开关.json'   # each project's external-tool switches, in the user's folder, which no member reaches
+SWITCHES, _MISSING, _SW = '外部工具_项目开关.json', object(), threading.local()   # each project's external-tool switches, in the user's folder, which no member reaches
+
+
+@contextlib.contextmanager
+def _sw_lock():
+    if getattr(_SW, 'n', 0):
+        yield; return
+    path, end = events._user_folder() / (SWITCHES + '.lock'), time.monotonic() + 10
+    while not (hold := events.claim(path)):
+        if time.monotonic() > end: raise No('外部工具开关正被别处修改，请稍后再试。', 'busy')
+        time.sleep(0.05)
+    _SW.n = 1
+    try: yield
+    finally: _SW.n = 0; events.let_go(hold)
+
+
+def _read_switches(strict=False):
+    path = events._user_folder() / SWITCHES
+    try: table = events.load(path, _MISSING)
+    except (OSError, ValueError): table = False
+    if table is _MISSING: return dict(projects={})
+    if isinstance(table, dict) and isinstance(table.get('projects'), dict): return table
+    if strict: raise No(f'外部工具开关文件（{path}）现在读不到或格式不对，这次没有改，免得丢掉其他项目的设置。若确认文件已损坏，可先备份再删除它。', 'bad_file')
+    return {}
 
 
 def _switch_key(work):
     return os.path.normcase(os.path.realpath(str(work)))   # as plugins/mcp/config.project_key keys the user's approvals
 
 
-def mcp_switch(work, legacy=None):
+def mcp_switch(work, legacy=None, strict=False):
     """This project's {on, off} of external tools, from the user's folder; None for the user's default list. A project with none there
     yet keeps what its own project.json says (`legacy`) only as far as it narrows that default list: a member could have written it."""
-    table = events.peek(events._user_folder() / SWITCHES, {})
+    table = _read_switches(strict=strict)
     mine = table.get('projects', {}).get(_switch_key(work)) if isinstance(table, dict) and isinstance(table.get('projects'), dict) else None
     if isinstance(mine, dict) or not isinstance(legacy, dict):
         return mine if isinstance(mine, dict) else None
@@ -39,12 +66,11 @@ def mcp_switch(work, legacy=None):
 
 
 def _keep_switch(work, switch):
-    path = events._user_folder() / SWITCHES
-    table = events.peek(path, {})
-    table = table if isinstance(table, dict) and isinstance(table.get('projects'), dict) else dict(projects={})
-    table['projects'][_switch_key(work)] = switch
-    events.save(path, table)
-    facts.wrote(path)   # what the software left there
+    with _sw_lock():
+        path, table = events._user_folder() / SWITCHES, _read_switches(strict=True)
+        table['projects'][_switch_key(work)] = switch
+        events.save(path, table)
+        facts.wrote(path)   # what the software left there
 
 
 def read_goal(folder):
@@ -110,7 +136,7 @@ def fitted(usual):
                 fitted=name, note=FITTED.format(title=bases.get(name).title))
 
 
-SETTINGS = ('base', 'model', 'title', 'trade', 'about', 'read_only')   # what the user sets for a seat; the rest of its entry (session and the like) is the desk's
+SETTINGS = ('base', 'model', 'title', 'trade', 'about', 'read_only', 'effort')   # what the user sets for a seat; the rest of its entry (session and the like) is the desk's
 CHECKED = dict(passed='已通过', failed='没通过', broken='检查出错', skipped='已跳过', waived='已放行', later='没查完', stopped='已停止', unconfirmed='待同意运行')   # the window's words (shell/check-ui.js STATE)
 WAIVED = '已放行，下次交付时这条检查没通过或出错会自动跳过一次。已经结束的任务不会自动重来，需要它重新提交就在对话里说一声。'
 SHORT = lambda path: '' if path.startswith('.creator/') else path   # noqa: E731  the software's own folder (a sheet of frames, a scratch file) is no place the user needs to know
@@ -136,7 +162,15 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
     starts its new session, told what was done before. `title` (and "title" in a team entry) is the name the owner sees for that seat;
     `trade` picks the one rule sheet it is given. An existing project with nothing named is left exactly as it is."""
     home, name, usual = home_of(folder), name if name is None else named(name), defaults()
-    project = events.load(home / 'project.json', dict(seats={}))
+    try: project = events.load(home / 'project.json', _MISSING)
+    except OSError: raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+    except ValueError: raise No(BROKEN.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+    if project is _MISSING:
+        if events.alive(home / 'kit' / 'box' / 'alive'):
+            raise No('这个项目正在运行，但项目设置文件暂时不在，软件没有用默认成员覆盖。等几秒再试。', 'busy')
+        project = dict(seats={})
+    elif not (isinstance(project, dict) and isinstance(project.get('seats'), dict)):
+        raise No(BROKEN.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json')
     before = json.dumps(project, sort_keys=True)
     if not base and 'viola' not in project['seats']:
         usual = fitted(usual)
@@ -149,7 +183,7 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
                                            trade=trade or old.get('trade'), session=old.get('session'))
     only(viola, read_only, old)
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
-        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # a thinking level was said for the old model
         viola['session'] = None
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
@@ -380,13 +414,16 @@ def open_desk(folder, hold=None, **settings):
         Desk.fenced(home, folder)   # never read through a .creator that leads out of the project
         renamed.upgrade(home)
         project = config(home)
+        if not project:
+            raise No('这个文件夹还没建成项目，或项目设置文件不在了。重新打开项目后软件会用默认成员建好，对话记录还在。', 'no_project')
         desk = Desk(home, folder, project['seats'], kit=HOME + '/kit', rules=lambda seat: rules_for(home, project['seats'][seat]), hold=hold,
                     plugins=project['plugins'], owner=True, remember=lambda: keep(desk, project), history=lambda seat, skip=0: history(folder, seat, after=desk.seats[seat].get('since', 0), skip=skip), **settings)
     except BaseException:
         hold and events.let_go(hold)
         raise
     desk.owner_calls['state'] = lambda: state(folder, False, {desk.number_of(seat): seat for seat in list(desk.running)},
-                                              {n: dict(i) for n, i in list(desk.seats.items()) if i.get('temp')})   # its temporary seats live only in it
+                                              {n: dict(i) for n, i in list(desk.seats.items()) if i.get('temp')},
+                                              fallback=dict(project, seats={n: dict(i) for n, i in list(project['seats'].items())}))   # its temporary seats live only in it
     desk.owner_calls['change'] = lambda text: apply(desk, project, **json.loads(text), mailbox=True)
     desk.owner_calls['waive'] = lambda check, reason, seat, rid: rules.waive(home, check, reason, seat or None, rid) and None
     desk.project = project
@@ -394,18 +431,22 @@ def open_desk(folder, hold=None, **settings):
 
 
 BROKEN = '项目设置文件 {file} 坏了，读不了，软件没动你的素材、成片和对话记录。刚改过就改回去，或从备份恢复。不会改就把它改名或删掉，再打开项目，软件会用默认成员重新建好，对话记录还在，成员之后也能换。'
+UNREADABLE = '项目设置文件 {file} 现在读不到或写不进去（可能被杀毒软件、网盘同步或其他程序占着），软件没动你的素材、成片和对话记录。等几秒再试，或先关掉占用它的程序。'
 
 
-def config(home):
-    """The project's settings (project.json), or None before it is set up. One cut short, or turned into anything but a project's
-    settings, is told the user in words (No, bad_project): never a bare error out of state, the timeline or the desk."""
-    try:
-        value = events.load(Path(home) / 'project.json')
-    except ValueError:   # not JSON, or not UTF-8 text
-        value = False
-    seat = lambda i: isinstance(i, dict) and isinstance(i.get('base'), str) and i['base'] and isinstance(i.setdefault('model', None), (str, type(None)))   # noqa: E731  each names its program; no model named is None, as setup writes it
-    if value is not None and not (isinstance(value, dict) and isinstance(value.get('seats'), dict) and all(seat(i) for i in value['seats'].values())):
+def config(home, _omitted=None):
+    """The project's settings (project.json), or None before it is set up. One unreadable, cut short, null, or turned into anything but a
+    project's settings, is told the user in words (No, bad_project): never a bare error out of state, the timeline or the desk."""
+    try: value = events.load(Path(home) / 'project.json', _MISSING)
+    except OSError: raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+    except ValueError: value = False
+    if value is _MISSING: return None
+    seat = lambda i: isinstance(i, dict) and isinstance(i.get('base'), str) and i['base'] and isinstance(i.get('model'), (str, type(None)))   # noqa: E731
+    if not (isinstance(value, dict) and isinstance(value.get('seats'), dict) and value['seats'] and isinstance(value.get('plugins', []), list) and all(seat(i) for i in value['seats'].values())):
         raise No(BROKEN.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json')
+    _omitted.update(n for n, i in value['seats'].items() if 'model' not in i) if _omitted is not None else None
+    [i.setdefault('model', None) for i in value['seats'].values()]
+    value.setdefault('plugins', [])
     return value
 
 
@@ -422,29 +463,43 @@ def named(name):   # the project's own name as given, or why it cannot be
     return name.strip()
 
 
-def keep(desk, project, change=lambda: None):
+def keep(desk, project, change=None):
     """Under the desk's lock: its copy takes the seats and settings the file has now (written by a command that found no desk, perhaps),
-    keeping each seat's own state; then the change; then it is written. The desk's own writes come here too: they never undo a setting."""
+    keeping each seat's own state; then the change; then it is written. Missing or unreadable on disk never clears in-memory seats."""
     with desk.lock:
-        now = events.load(desk.home / 'project.json', project)
-        [project['seats'].pop(n) for n in [n for n in project['seats'] if n not in now['seats'] and n not in desk.running and not project['seats'][n].get('temp')]]
-        for name, seat in now['seats'].items():
-            mine = project['seats'].setdefault(name, {})
-            [mine.pop(k, None) for k in SETTINGS]
-            mine.update({k: seat[k] for k in SETTINGS if k in seat})
-            if 'session' in seat:
-                mine.setdefault('session', seat['session'])
-        project.update({k: v for k, v in now.items() if k != 'seats'})
-        out = change()
-        saved = dict(project, seats={n: s for n, s in project['seats'].items() if not s.get('temp')})
-        events.save(desk.home / 'project.json', saved)
+        no_model, bad = set(), None
+        try: now = config(desk.home, _omitted=no_model)
+        except No as err: now, bad = None, err
+        if bad and change: raise bad
+        if now is not None:
+            [project['seats'].pop(n) for n in [n for n in project['seats'] if n not in now['seats'] and n not in desk.running and not project['seats'][n].get('temp')]]
+            for name, seat in now['seats'].items():
+                mine = project['seats'].setdefault(name, {})
+                [mine.pop(k, None) for k in SETTINGS]
+                mine.update({k: seat[k] for k in SETTINGS if k in seat})
+                if 'session' in seat: mine.setdefault('session', seat['session'])
+            project.update({k: v for k, v in now.items() if k != 'seats'})
+        snap = ({k: copy.deepcopy(v) for k, v in project.items() if k != 'seats'}, dict(project['seats']), {n: copy.deepcopy(s) for n, s in project['seats'].items()}) if change else None
+        out = change() if change else None
+        if bad or (now is None and not change and (not desk.open or not desk.home.is_dir())): return out
+        saved = dict(project, seats={n: {k: v for k, v in s.items() if not (n in no_model and k == 'model' and v is None)} for n, s in project['seats'].items() if not s.get('temp')})
+        try: events.save(desk.home / 'project.json', saved)
+        except OSError as err:
+            if not change:
+                print(f'[project.keep] 暂存项目设置失败，保留内存设置：{err}', file=sys.stderr)
+                return out
+            top_snap, seat_refs, seat_vals = snap
+            seats = project['seats']; seats.clear()
+            for n, old in seat_refs.items(): old.clear(); old.update(seat_vals[n]); seats[n] = old
+            project.clear(); project.update(top_snap, seats=seats)
+            raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
         return out
 
 
 def change(folder, op, **args):
     """Add, change or remove a seat, or name the project: by the desk running for the folder (it keeps the seats in memory), else by one opened for this."""
     home = home_of(folder)
-    if not (home / 'project.json').exists():
+    if not (home / 'project.json').exists() and not events.alive(home / 'kit' / 'box' / 'alive'):
         raise No('这个文件夹还没建成项目。', 'no_project')
     answer, hold = take_over(folder, ['change', json.dumps(dict(args, op=op), ensure_ascii=False)])
     if answer:   # else no desk took it, so it is done here
@@ -461,20 +516,12 @@ def change(folder, op, **args):
         desk.run()
 
 
-def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None):
+def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None, effort=None):
     """One change, checked first; a seat at work is stopped first if the user said so. Seats in a conversation are told it next time (not in the timeline)."""
     from .. import bases
     def do():
         nonlocal seat
         seats, info, news = project['seats'], project['seats'].get(seat, {}), ''
-        if op == 'mcp':   # kept in the user's folder (the core goes by that); the copy in project.json is for the settings page that still shows it
-            mine = mcp_switch(desk.work, project.get('mcp')) or {}
-            enabled = mine.get('on') if isinstance(mine.get('on'), list) else defaults
-            disabled = mine.get('off') if isinstance(mine.get('off'), list) else []
-            names = [n for n in available if n != name and n in enabled and n not in disabled] + [name] * bool(on)
-            _keep_switch(desk.work, dict(on=names, off=[]))
-            project['mcp'] = dict(on=names, off=[])
-            return dict(ok=True, on=names)
         if op == 'rename':
             project['name'] = named(name)
             return dict(name=project['name'])
@@ -492,6 +539,9 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         if usable is False:
             raise No(f'{bases.get(base).title} 现在用不了：{why}。{title or title_of(info, seat) or "新的一位"}加不上。{bases.get(base).fix}。', 'base_unavailable', base=base)
         fresh = op != 'add' and (op == 'remove' or (base or info['base'], model or info['model']) != (info['base'], info['model']))   # a new harness or model: a new conversation
+        level = None if effort in (None, '', 'default') else effort   # the thinking level '' or default takes it away, None leaves it
+        if level and op != 'remove' and level not in bases.get(base or info['base']).efforts(model or info['model']):
+            raise No(f'{bases.get(base or info["base"]).title} 的这个模型不支持「{level}」这一档。', 'bad_input')
         flipped = op == 'set' and read_only is not None and bool(read_only) != bool(info.get('read_only'))   # the rule changes mid-job: the old job stops first
         stopped = free(desk, seat, title_of(info, seat), stop, '去掉' if op == 'remove' else '换' if fresh else '改只读') if fresh or flipped else None
         if op == 'remove':
@@ -510,15 +560,27 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
                 desk.fit(seat)
             info.update({k: v for k, v in dict(base=base, model=model, title=title, trade=trade, about=about, read_only=read_only).items() if v is not None})
             if fresh:
-                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # one said for the old model is not the new one's
                 info['session'] = None
-            out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
+            if effort is not None:   # taken up from the next turn on; the turn at work goes on as it was (no stop)
+                info.pop('effort', None)
+                info.update({'effort': level} if level else {})
+            out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'effort': info['effort']} if info.get('effort') else {}), **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
             if op == 'add':
                 news = f'项目里新加了一位：{info["title"]}（{seat}），用的是 {bases.get(base).title}。要它帮忙就用 ask {seat}。'
                 desk.emit(desk.home, 'seat.add', sender='owner', seat=seat, title=info['title'], base=base, model=model)
         [other.setdefault('news', []).append(news) for other in [o for n, o in seats.items() if news and n != seat and o.get('session')]]
         return out
     try:
+        if op == 'mcp':   # kept in the user's folder (the core goes by that); the copy in project.json is for the settings page that still shows it
+            with _sw_lock():
+                mine = mcp_switch(desk.work, project.get('mcp'), strict=True) or {}
+                enabled = mine.get('on') if isinstance(mine.get('on'), list) else defaults
+                disabled = mine.get('off') if isinstance(mine.get('off'), list) else []
+                names = [n for n in available if n != name and n in enabled and n not in disabled] + [name] * bool(on)
+                out = keep(desk, project, lambda: (project.__setitem__('mcp', dict(on=names, off=[])), dict(ok=True, on=names))[1])
+                _keep_switch(desk.work, dict(on=names, off=[]))
+                return out
         return keep(desk, project, do)
     except No as no:   # through the mailbox, a refusal is an answer like any other
         if not mailbox:
@@ -643,10 +705,15 @@ def came(log):
     return {e['seat']: title_of(e, e['seat']) for e in log if e['kind'] in ('seat.spawn', 'seat.retire')}
 
 
-def names(folder, log=None):
+def names(folder, log=None, strict=True, proj=_MISSING):
     """What the owner sees each member called: the title given in the project settings, else a plain default; `log`: the project's record, when read."""
     home = home_of(folder)
-    project, called = config(home) or dict(seats={}), Named(YOU, **came(log or []))   # not set up (again): no team yet, the record still read
+    if proj is _MISSING:
+        try: proj = config(home)
+        except No:
+            if strict: raise
+            proj = None
+    project, called = proj or dict(seats={}), Named(YOU, **came(log or []))   # not set up (again): no team yet, the record still read
     called.update({**project.get('removed', {}), **{seat: title_of(info, seat) for seat, info in project['seats'].items()}})   # one removed and named again is who it is now
     called.home = home if log is None else None
     return called
@@ -658,7 +725,7 @@ def title_of(info, seat):
     return title or ('Viola' if seat == 'viola' else HELPER[0] if info.get('temp') else seat)
 
 
-def state(folder, ask_desk=True, live={}, temps={}):
+def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
     """Every seat's state, what waits for the owner, and the project as a whole. The one place a UI learns these from:
     a running desk answers for the jobs it is running (`live`) from its own memory, so what a model writes into their records changes nothing.
     `temps`: the running desk's temporary seats (never in project.json), listed after the others with temp True."""
@@ -667,16 +734,21 @@ def state(folder, ask_desk=True, live={}, temps={}):
         return json.loads(answer['text'])
     ask_desk or home_of(folder, 'kit', 'box')   # kit/box/alive is read below: fenced first (hand fenced it when it asked)
     home, seats, seen, log = home_of(folder), [], {}, events.read(home_of(folder))
-    called = names(folder, log)   # a helper that came and left still has a name its words in the chat are shown with
+    try: proj = config(home)
+    except No:
+        if fallback is None: raise
+        proj = fallback
+    proj = fallback if proj is None and fallback is not None else proj
+    called = names(folder, log, proj=proj)   # a helper that came and left still has a name its words in the chat are shown with
     msgs = [m for m in messages(log) if not m['lost']]   # fields a line lacks take their defaults
     answered = {m['re'] for m in msgs if m['re']}
     got = {e.get('id'): e.get('via') for e in log if e['kind'] == 'msg.got'}   # the latest hand-over of each message
     jobs ={seat: [(n, home / 'jobs' / str(n)) for n in mine] for seat, mine in seats_of(home, log, live).items()}   # only each seat's latest are read below
-    team = dict((config(home) or dict(seats={}))['seats'], **{n: dict(i, temp=True) for n, i in temps.items()})
+    team = dict((proj or dict(seats={}))['seats'], **{n: dict(i, temp=True) for n, i in temps.items()})
     called.update({n: title_of(dict(i, temp=True), n) for n, i in temps.items()})
     from .. import bases   # here, not at the top: the bases do not load with every project read
     for name, info in team.items():
-        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')),
+        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')), **({'effort': info['effort']} if info.get('effort') else {}),
                     **({'parent': info.get('parent'), 'retiring': True} if info.get('retiring') else {'parent': info.get('parent')} if info.get('temp') else {}),
                     sees_images=False if info.get('blind') else None, code='idle', job=None, round=0, doing='', act='', waiting_on=[], pushbacks=[],
                     quiet_s=0, last=None)
@@ -714,7 +786,7 @@ def state(folder, ask_desk=True, live={}, temps={}):
              if quota_seats else next((dict(resets_at=s['resets_at'], resets_text=s['resets_text'], resume_hint=s['resume_hint']) for s in seats if s.get('resets_at') is not None),
                                       events.quota_state()))
     return dict(desk=dict(alive=pid is not None, pid=pid if type(pid) is int else None), names=called,
-                project=dict(code=code, text=dict(working='在干活', needs_you='等你回答', idle='停着')[code], name=(config(home) or {}).get('name'),
+                project=dict(code=code, text=dict(working='在干活', needs_you='等你回答', idle='停着')[code], name=(proj or {}).get('name'),
                              last=max((s['last'] for s in seats if s['last']), key=lambda last: last['job'], default=None), **top_q),
                 seats=seats, for_owner=asks, **top_q,
                 unseen=[m['id'] for m in msgs if m['sender'] == 'owner' and m['to'] in team and got.get(m['id'], 'stop') == 'stop'])   # the user's words no member has in hand yet, or ended unread with a stopped job
@@ -770,7 +842,7 @@ def said(e, called):
         return 'work', 'say', e['text'].strip() + (f'……（未说完：{e["why"].rstrip("。")}）' if e.get('why') else CUT)   # older records have no why
     if kind == 'tool' and e.get('canon') == 'write' and e.get('path'):
         return 'work', 'wrote', f'写了文件 {SHORT(e["path"])}' if SHORT(e['path']) else '写了一个中间文件'
-    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(' '.join(map(str, v)) if isinstance(v, list) else str(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
+    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(events.command_text(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
         said = [KIT.get(then if what == 'look' else what.lstrip('@'), '用了软件给的小工具') for what, then in calls]
         whom = '、'.join(called[n] for n in e.get('on') or [] if n not in YOU) or '同伴'   # whom a wait was for, as the desk had it then
 
@@ -852,7 +924,7 @@ def timeline(folder, after=None):
     told it, 'team' when agents spoke among themselves); endings add code and status.
     The cursor holds a byte offset per log still open and, as runs of numbers (c), the jobs it is through with: ended and read to the end,
     or older than the RECENT latest at a first read. So it stays short however many jobs there are, and a read opens no finished job."""
-    home, out, called = home_of(folder), [], names(folder)
+    home, out, called = home_of(folder), [], names(folder, strict=False)
     jobs = numbers(home)
     got = read_cursor(after, jobs) if after else None
     marks, done = got or ({}, set())

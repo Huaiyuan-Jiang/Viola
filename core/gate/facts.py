@@ -371,6 +371,32 @@ def unwatch(*records, work=None):
         WATCHES.pop(key).stop()
 
 
+def _arguments(values):
+    """Quote each path for the file report. A shell switch can introduce a script with several paths."""
+    words = []
+    script = False
+    for value in map(str, values):
+        word = VARS.sub(_var, value)
+        if not script and (match := re.fullmatch(r'(--?[\w-]+=)?([^"\n]+)', word)):
+            option, path = match.groups('')
+            if os.path.isabs(path) or re.match(START, path) or re.search(UP, path):
+                word = f'{option}"{path.replace(os.sep, "/")}"'
+        words.append(word)
+        script = value.lower() in ('-c', '-lc', '-ic', '-command', '/c', '/k')
+    return ' '.join(words)
+
+
+def _mentioned(args, shell):
+    command = args.get('command')
+    for key, value in args.items():
+        if shell and key in ('cwd', 'workdir', 'path', 'file_path') and isinstance(value, str):
+            value = [value]
+        elif key == 'title' and isinstance(command, list) and isinstance(value, str):
+            # The display title can repeat the command without its argument boundaries.
+            value = value.removesuffix(' '.join(map(str, command)))
+        yield _arguments(value) if isinstance(value, list) else VARS.sub(_var, str(value))
+
+
 def elsewhere(work, record, own=(), keeps=False):
     """Places outside the project folder this job touched, as far as its tool calls spell them out: [dict(how, path, quiet)]. how: 'wrote' or 'read' with
     a file tool, 'named' in a command or a tool the software does not know (reading and writing look alike there). quiet: on the QUIET list, this Python's, or the base's `own`.
@@ -383,8 +409,7 @@ def elsewhere(work, record, own=(), keeps=False):
     for e in [e for e in log if e['kind'] == 'tool']:
         how = 'wrote' if e.get('canon') == 'write' else 'read' if e.get('canon') in ('read', 'read_image') else 'named'
         args = e.get('args', {})
-        said = [VARS.sub(_var, ' '.join(map(str, v)) if isinstance(v, list) else str(v))
-                for v in args.values()] if how == 'named' else []   # a file tool is given a path and a file's text
+        said = list(_mentioned(args, e.get('canon') == 'shell')) if how == 'named' else []   # a file tool is given a path and a file's text
         start = next((str(v) for k, v in args.items() if k in ('workdir', 'cwd') and isinstance(v, str) and os.path.isabs(v)), folder if e.get('canon') == 'shell' else str(work))
         whole = [v for v in said if e.get('canon') != 'shell' and 'command' not in args and re.fullmatch(rf'(?:{START}|(?=.*?{UP})).*', v)]   # what a tool (no shell) is given as a path is one path, spaces and all
         named = [relkey(work, f) for f in (os.path.normpath(os.path.join(start, os.path.expanduser(v))) for v in whole) if os.path.exists(f) or os.path.isdir(os.path.dirname(f))]
@@ -1020,6 +1045,9 @@ def guarded(args, spared=None):
         return hit.group(0)
     if hit := _wild(said):
         return hit
+    for value in args.values():
+        if isinstance(value, list) and (hit := _wild(_plain(_arguments(value)))):
+            return hit
     for place in guarded_places():
         for spelling in {str(place), _short(place)} - {''}:
             if _plain(spelling).rstrip('/') in said:
@@ -1065,7 +1093,11 @@ def spoken(canon, args, here=None):
     if canon not in ('shell', 'write') or canon == 'write' and not SCRIPT.search(' '.join(texts)):
         return False
     said = PATTERN.sub(r'\1_', ' '.join(texts)) if canon == 'shell' else ' '.join(texts)   # what grep is told to look for says nothing
-    said += _scripts([next(filter(None, m)) for m in SCRIPT.findall(said)], here) if canon == 'shell' else ''
+    if canon == 'shell':
+        paths = [word for value in args.values() if isinstance(value, list) for word in value
+                 if isinstance(word, str) and re.search(EXT + '$', word, re.I)]
+        names = paths + [next(filter(None, m)) for m in SCRIPT.findall(said)]
+        said += _scripts(list(dict.fromkeys(names)), here)
     for code in ENCODED.findall(said):
         try:
             said += '\n' + base64.b64decode(code).decode('utf-16-le', 'replace')

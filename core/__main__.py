@@ -2,7 +2,7 @@
 
   python -m core project FOLDER [--name NAME] [--base NAME --model MODEL] [--team team.json] [--plugins a,b]
                                                     make FOLDER a project, or change who leads it and who can be asked
-  python -m core seat add FOLDER --base NAME --model MODEL [--title 名字] [--trade 工种] [--about 擅长什么] [--read-only|--writable]  |  seat set FOLDER SEAT
+  python -m core seat add FOLDER --base NAME --model MODEL [--title 名字] [--trade 工种] [--about 擅长什么] [--read-only|--writable] [--effort 思考档|default]  |  seat set FOLDER SEAT
                  [--base NAME --model MODEL] [--title 名字] [--trade 工种] [--stop]  |  seat remove FOLDER SEAT [--stop]  |  rename FOLDER NAME
   python -m core ask FOLDER "要它做的事" [--to SEAT] [--card card.json]     give an agent something to do (Viola by default)
   python -m core tell FOLDER SEAT "补一句话"          a note; it reaches the agent with the next thing it sees
@@ -30,7 +30,7 @@ from pathlib import Path
 from . import events
 from .desk import project
 
-FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'name')
+FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'name', 'effort')
 INTERNAL = '软件自己出了错，这次没有改动。错误已经记下。'
 PARTIAL = '软件自己出了错，可能只改了一部分，请打开设置看一眼。'
 
@@ -140,6 +140,7 @@ def main():
         if op != 'remove':   # a seat that only reads and advises; --writable takes it back
             p.add_argument('--read-only', dest='read_only', action='store_const', const=True, default=None)
             p.add_argument('--writable', dest='read_only', action='store_const', const=False, default=None)
+            p.add_argument('--effort', help='这位成员的思考档（这家程序认的那几档之一）；default 回到程序自己的设置')
     mine = sub.add_parser('defaults')
     mine.add_argument('op', nargs='?', choices=('show', 'set', 'reset'), default='show')
     mine.add_argument('--file', help='set 时：和软件自带的 默认项目.json 同样格式的一组')
@@ -166,13 +167,15 @@ def main():
         show({k: result[k] for k in ('status', 'group', 'why', 'rounds', 'seconds', 'reply', 'record', 'reach') if k in result})
         sys.exit(0 if result['status'] in ('done', 'handed', 'noted') else 2)
     elif args.action == 'timeline':
-        line, called = project.timeline(args.folder, args.after), project.names(args.folder)
+        line = project.timeline(args.folder, args.after)
         if args.json:
             show(line)
-        for e in [] if args.json else line['events']:
-            how = {'ask': f'问{called[e["to"]]}（{e["msg"]} 号）', 'answer': f'回答{called[e["to"]]}的 {e["re"]} 号', 'tell': f'告诉{called[e["to"]]}'} if 'to' in e else {}
-            print(f'{time.strftime("%H:%M:%S", time.localtime(e["t"]))}  {"" if e["layer"] == "chat" else "  · "}{called[e["seat"]]} {how.get(e["kind"], "")}：'
-                  f'{e["text"][:120]}'.replace(' ：', '：'))
+        else:
+            called = project.names(args.folder, strict=False)
+            for e in line['events']:
+                how = {'ask': f'问{called[e["to"]]}（{e["msg"]} 号）', 'answer': f'回答{called[e["to"]]}的 {e["re"]} 号', 'tell': f'告诉{called[e["to"]]}'} if 'to' in e else {}
+                print(f'{time.strftime("%H:%M:%S", time.localtime(e["t"]))}  {"" if e["layer"] == "chat" else "  · "}{called[e["seat"]]} {how.get(e["kind"], "")}：'
+                      f'{e["text"][:120]}'.replace(' ：', '：'))
     elif args.action == 'state':
         show(project.state(args.folder))
     elif args.action == 'status':
