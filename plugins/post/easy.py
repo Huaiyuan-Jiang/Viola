@@ -34,13 +34,14 @@ HELPS = {
     '抠像': '''post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--from 秒] [--to 秒] [--name 短名]
 绿幕、蓝幕抠掉，换上 --bg（#223344、黑、素材/背景.png 或一段视频）。成片是普通 mp4，带不了透明，所以一定要写 --bg。
 --color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3），--spill 是去掉边缘上的幕布色反光（默认开）。''',
-    '打码': '''post 打码 素材 --face [--box x,y,w,h --at 秒] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--name 短名]
+    '打码': '''post 打码 素材 --face [左|右|中间|第几个|全部] [--box x,y,w,h --at 秒] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--name 短名]
 post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
 给人打码（给这个人打上马赛克、把脸挡住）一律用 --face，不要用 --box：人会走动、转身、走近走远，框跟不住。--box 只给不怎么动的东西（车牌、招牌、角标）。
 --box：把框里（左上角和宽高，按视频原尺寸的像素）打上马赛克或模糊。--follow 让码跟着框里的东西走：框要在第一帧上框住那个东西，
 --range 是它最多能走多远（默认 48 像素，开大了会慢）。跟丢的帧（相似度低于 0.6）码停在最后一个跟到的位置，那几帧多半没盖住：回话开头会说「没打全」并列出来。
 给人打码用 --face：不用框，软件逐帧认脸、码跟着这个人的脸走，码盖整颗头（头发、耳朵、后脑，侧脸时往后脑那边多盖），人走近走远码跟着变大变小，侧脸、被挡一下按前后接上，背过身、走远认不出脸时按头的样子接着跟；人离开画面的那段没有脸可打，就不打。分不清是不是他的脸宁可一起打上。做完自己逐帧查还有没有露脸，露了开头直说。
-画面里有好几个人时，--box 框住要打的那个人（大致就行）、--at 写那一秒（按原片的秒）。量框的位置用 look frames 素材 --at 秒 --ruler：出一张带像素刻度的图，按原尺寸读坐标。
+画面里不止一个人时要说遮谁：用户只说「把脸打码」、没点名遮谁，就 --face 全部，每张脸都遮；只遮一个写 --face 左、--face 右、--face 中间，或者 --face 第几个（从左数），比如 post 打码 素材/街景.mp4 --face 右；不说软件会停下来问。只遮了一个时回话开头会说还有谁没遮，照实告诉用户。
+也可以 --box 框住要打的那个人（大致就行）、--at 写那一秒（按原片的秒）。量框的位置用 look frames 素材 --at 秒 --ruler：出一张带像素刻度的图，按原尺寸读坐标。
 软件检查保证框外一个像素都没变，并出前后对比图。''',
     '去水印': '''post 去水印 素材 --box x,y,w,h [--box ...] [--how 补|糊] [--size 像素] [--from 秒] [--to 秒] [--follow [--range 像素]] [--name 短名]
 角标水印用 --how 补（默认，按四周的颜色补上，框不能贴着画面边缘）；原片烧进去的字幕、复杂的水印用 --how 糊（把框里糊到看不清，--size 是糊的半径，默认 8）。
@@ -621,7 +622,7 @@ def nearest(per, k):
 
 
 def face_rects(host, work, out, a, boxes, info, start, fps, size, method):
-    """--face：逐帧认脸，接上同一个人，回 ([几串每帧码框], [几串每帧块大小], 回话几行, 开头要说的话, 要查的脸 {帧号: [脸]})。"""
+    """--face：逐帧认脸，接上同一个人，回 ([几串每帧码框], [几串每帧块大小], 回话几行, 开头要说的话, 要查的脸 {帧号: [脸]}, 没遮的别人的脸 {帧号: [脸]})。"""
     from . import faces
     kit = kit_module()
     job = kit.Job(out['folder'])
@@ -640,12 +641,36 @@ def face_rects(host, work, out, a, boxes, info, start, fps, size, method):
         raise host.Bad(f'整段 {n} 帧都没认出人脸（用的{det.kind}）。脸太小、太暗或者一直背对镜头时认不出：'
                        '用 --box 框住要打的那块、加 --follow 让码跟着走。')
     k0 = None
-    if a.at:
+    if not hint and a.who != 'all':
+        if a.at:
+            t_at = host.seconds(a.at, '--at')
+            ki = round((t_at - start) * fps)
+            together = (ki, sorted(found[ki], key=lambda f: faces._center(f)[0])) if 0 <= ki < n and len(found[ki]) > 1 else None
+        else:
+            together = faces.crowd(lines_all, fps)
+            if not together:   # 第二个人认得断断续续、每段都不到半秒，加起来有半秒：也是不止一个人
+                rest = faces.others(lines_all, faces.chosen(lines_all, n, fps=fps))
+                ki = max(rest, key=lambda i: len(found[i]), default=0)
+                if len(rest) >= fps / 2 and (len(found[ki]) > 1 or not a.who):   # 说了左右的，得有两张脸同时在才分得出左右
+                    together = (ki, sorted(found[ki], key=lambda f: faces._center(f)[0]))
+        if together and not a.who:
+            i, lr = together
+            raise host.Bad(f'这一段画面里不止一个人（第 {start + i / fps:.2f} 秒认到 {len(lr)} 张脸），不知道要遮谁，还没做。'
+                           '用户没点名遮谁（只说「把脸打码」）就写 --face 全部，每张脸都遮；只遮一个写 --face 左、--face 右，或者 --face 第几个（从左数）。'
+                           f'看清是谁用 look frames 素材 --at {start + i / fps:.2f}。')
+        if together and a.who:
+            i, lr = together
+            f = faces.by_side(lr, a.who, info['width'])
+            if f is None:
+                raise host.Bad(f'第 {start + i / fps:.2f} 秒画面里只认出 {len(lr)} 张脸，没有从左数第 {a.who} 个。')
+            hint, k0 = [f[0], f[1], f[2], f[3]], i
+            a.at = ''
+    if a.at and a.who != 'all':
         t_at = host.seconds(a.at, '--at')
         k0 = round((t_at - start) * fps)
         if not 0 <= k0 < n:
             raise host.Bad(f'--at {a.at} 不在这一段里（{start:.2f} 秒起 {n / fps:.2f} 秒）。--at 按原片的秒写。')
-    elif hint:   # 只给了框：从头找第一帧框里认到脸的
+    elif hint and k0 is None:   # 只给了框：从头找第一帧框里认到脸的（用左右挑的已经定了是哪一帧）
         k0 = next((i for i in range(n) if any(hint[0] <= faces._center(f)[0] <= hint[0] + hint[2] and hint[1] <= faces._center(f)[1] <= hint[1] + hint[3] for f in found[i])), None)
         if k0 is None:
             raise host.Bad('--box 框里整段都没认出脸。框大一点，或者加 --at 写你框他时看的那一秒（按原片的秒）。')
@@ -656,7 +681,7 @@ def face_rects(host, work, out, a, boxes, info, start, fps, size, method):
         if series is None:
             raise host.Bad(f'第 {k0} 帧（{start + k0 / fps:.2f} 秒）没认出脸。--at 换一个他脸看得清的时刻（按原片的秒）。')
     else:
-        series = faces.chosen(lines_all, n, fps=fps)
+        series = faces.chosen(lines_all, n, fps=fps, everyone=a.who == 'all')
     rects, sizes, total = [], [], dict(认到=0, 插出=0, 停着=0, 跟着头=0)
     for one in series:
         r, counts = faces.cover_boxes(one, fps, info['width'], info['height'])
@@ -695,16 +720,19 @@ def face_rects(host, work, out, a, boxes, info, start, fps, size, method):
             if not any(f is g for g in must.get(i, ())) and not any(f is g for g in other.get(i, ())):
                 must.setdefault(i, []).append(f)
     head = ([f'注意：人脸模型没下载成，用的是{det.kind}。'] if det.det is None else [])
+    if other:   # 只遮了一个：开头就说，免得回用户时说成都遮好了
+        head.insert(0, f'注意：只遮了一个人，画面里还有别人的脸露着：{frames_text(sorted(other), fps)}，共 {len(other)} 帧。'
+                       '回用户时说清遮了谁、谁没遮，不能说都遮好了；用户要都遮，就对原片用 --face 全部 再做一次。')
     lines = [f'认脸用的{det.kind}。' + (det.note or ''),
              f'逐帧认脸 {time.time() - started:.1f} 秒：{n} 帧里认到要打的脸 {total["认到"]} 帧；认不出、按前后插出位置的 {total["插出"]} 帧；'
              f'开头结尾或人走开以后、码按最近的位置停着的 {total["停着"]} 帧；脸认不出（背过身、走远）、按头的样子接着跟上的 {total["跟着头"]} 帧。第一次认到是第 {first} 帧（{start + first / fps:.2f} 秒）；'
-             f'挑的是{"你框的那个人" if hint else "整段出现最多的那个人"}，和他不同时在画面里的脸分不清是不是他，也一起打上了（共 {len(series)} 串码）。'
+             + ('认到的每一张脸都打了' + f'（共 {len(series)} 串码）。' if a.who == 'all' else f'挑的是{("你说的" + {"left": "左边", "right": "右边", "center": "中间", "biggest": "脸最大"}.get(a.who, f"从左数第 {a.who} 个") + "那个人") if a.who and hint else "你框的那个人" if hint else "画面里那个人" + ("（整段没有几个人同时在画面里，--face 后面说的左右没用上）" if a.who else "")}，和他不同时在画面里的脸分不清是不是他，也一起打上了（共 {len(series)} 串码）。')
              + (f'和他同时在画面里的别人没打（{len(other)} 帧里有）。' if other else ''),
              (f'没打码的帧：{frames_text(empty, fps)}，共 {len(empty)} 帧：这几帧前后一秒都没认到脸，当作人不在画面里（背过身、走远的，按头的样子也没跟上）。' if empty else '每一帧都放了码（盖没盖住看下面逐帧查的结果）。'),
              f'码盖整颗头（比脸宽 {faces.GROW[0]} 倍、高 {faces.GROW[1]} 倍，往上盖到头顶，侧脸时往后脑那边多盖），{"块" if method == "马赛克" else "模糊半径"}跟着脸的大小走'
              f'（{min(v for one in sizes for v in one if v)} 到 {max(v for one in sizes for v in one)} 像素）。'
-             '要打的不是这个人，用 --box 框住他、--at 写那一秒（按原片的秒），再做一次。']
-    return rects, sizes, lines, head, must
+             + ('' if a.who == 'all' else '要打的不是这个人，用 --face 左、--face 右，或者 --box 框住他、--at 写那一秒（按原片的秒），再做一次。')]
+    return rects, sizes, lines, head, must, other
 
 
 def showing_after(out, must, n):
@@ -734,7 +762,7 @@ def do_cover(host, work, argv, action):
     def add(p):
         p.add_argument('--box', action='append', default=[])
         p.add_argument('--follow', action='store_true')
-        p.add_argument('--face', action='store_true')
+        p.add_argument('--face', nargs='?', const='', default=None)
         p.add_argument('--at', default='')
         p.add_argument('--range', default='48')
         p.add_argument('--size', default='')
@@ -746,6 +774,12 @@ def do_cover(host, work, argv, action):
     if style not in allowed:
         raise host.Bad(f'{"--style" if mosaic else "--how"} 写 {" 或 ".join(allowed)}，你写的是「{style}」。')
     method = 'delogo' if style == '补' else '模糊' if style in ('糊', '模糊') else '马赛克'
+    from . import faces
+    a.who, a.face = faces.who_of(a.face), a.face is not None
+    if a.who is False:
+        raise host.Bad('--face 后面写 左、右、中间、最大，或者第几个（从左数，比如 --face 2）；每个人都打写 全部；画面里只有一个人时不用写。')
+    if a.who and a.box:
+        raise host.Bad('--face 左、右 和 --box 二选一：用左右（或全部）说是谁，或者用 --box 框住他。')
     source, info = probe_source(host, work, a)
     start, dur = span(host, a, info)
     if a.face and not mosaic:
@@ -755,7 +789,7 @@ def do_cover(host, work, argv, action):
     if a.at and not a.face:
         raise host.Bad('--at 只和 --face 一起用：写你用 --box 框住那个人时看的那一秒。')
     if a.face and len(a.box) > 1:
-        raise host.Bad('--face 一次只打一个人：--box 只写一个，框住那个人（大致就行），配 --at 写那一秒。要打几个人就做几次。')
+        raise host.Bad('--face 一次只打一个人：--box 只写一个，框住那个人（大致就行），配 --at 写那一秒。画面里每个人都要打就写 --face 全部。')
     boxes = boxes_of(host, a.box, info) if a.box or not a.face else []
     fps = float(host.media().fraction(info['fps']))
     if a.follow and method == 'delogo':
@@ -774,9 +808,9 @@ def do_cover(host, work, argv, action):
     what = '去掉' if method == 'delogo' else '任意'
     out = start_job(host, work, a, info, source, where, what, clean(a.name, label), f'{label} {method}')
     top = Path(work).resolve()
-    lost, took, track_text, sizes, face_text, face_head, face_must = [], 0.0, '', None, [], [], None
+    lost, took, track_text, sizes, face_text, face_head, face_must, bare = [], 0.0, '', None, [], [], None, {}
     if a.face:
-        rects, sizes, face_text, face_head, face_must = face_rects(host, work, out, a, boxes, info, start, fps, size, method)
+        rects, sizes, face_text, face_head, face_must, bare = face_rects(host, work, out, a, boxes, info, start, fps, size, method)
         boxes = [next(r for one in rects for r in one if r)]
         allr = [r for one in rects for r in one if r]
         x0, y0 = min(r[0] for r in allr), min(r[1] for r in allr)
@@ -876,6 +910,8 @@ extra = dict(style={method!r}, size=SIZE, lost={lost})'''
             + '认不出脸的帧（侧过去太多、背过身）软件查不了，看对比图。'])
         if broken:
             return f'没查成：{broken}。这一版先别用，再做一次。' + chr(10) + text.replace(f'{label}做好了', f'{label}做完了', 1), 1
+        if bare:
+            text = text.replace(f'{label}做好了', f'{label}做完了，只遮了一个人', 1)
         if face_head:
             text = chr(10).join(face_head) + chr(10) + text
         if showing:

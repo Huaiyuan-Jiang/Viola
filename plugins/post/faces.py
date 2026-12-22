@@ -154,6 +154,50 @@ def pick(found, hint=None):
     return max(found, key=lambda f: f[2] * f[3])
 
 
+SIDES = {'左': 'left', '左边': 'left', 'left': 'left', '右': 'right', '右边': 'right', 'right': 'right',
+         '中间': 'center', '中': 'center', 'center': 'center', '最大': 'biggest', 'biggest': 'biggest',
+         '全部': 'all', '全都': 'all', '都': 'all', '所有人': 'all', '每个人': 'all', 'all': 'all'}
+
+
+def who_of(text):
+    """--face 后面写的是哪一个：回 'left'、'right'、'center'、'biggest'、'all'（画面里每个人）、从左数第几个（整数）；没写回 None；认不出回 False。"""
+    t = (text or '').strip().lower()
+    if not t:
+        return None
+    if t in SIDES:
+        return SIDES[t]
+    import re
+    m = re.fullmatch(r'第?\s*(\d+|[一二两三四五六七八九十])\s*[个位张]?', t)
+    if m:
+        n = int(m[1]) if m[1].isdigit() else '一二三四五六七八九十'.find(m[1].replace('两', '二')) + 1
+        return n if n >= 1 else False
+    return False
+
+
+def crowd(all_tracks, fps):
+    """几个人同时在画面里的那一刻：回 (帧号, [那一帧的脸，从左到右])；只算各自出现半秒以上的人；没有这种时刻回 None。"""
+    big = [t for t in all_tracks if len(t) >= max(3, fps / 2)]
+    best = None
+    for i in sorted(set().union(*big)) if len(big) > 1 else []:
+        here = [t[i] for t in big if i in t]
+        if len(here) >= 2 and (best is None or len(here) > len(best[1])):
+            best = (i, sorted(here, key=lambda f: _center(f)[0]))
+    return best
+
+
+def by_side(faces_lr, who, width):
+    """从左到右排好的几张脸里挑 who 说的那一张；没有那么多张回 None。"""
+    if isinstance(who, int):
+        return faces_lr[who - 1] if who <= len(faces_lr) else None
+    if who == 'left':
+        return faces_lr[0]
+    if who == 'right':
+        return faces_lr[-1]
+    if who == 'center':
+        return min(faces_lr, key=lambda f: abs(_center(f)[0] - width / 2))
+    return max(faces_lr, key=lambda f: f[2] * f[3])
+
+
 def tracks(found_per_frame, fps):
     """把每帧认到的脸连成一条条轨迹（同一个人）。每条轨迹按最近两次的位置推算这一帧该在哪（两人交错走过时不换人），
     这一帧所有「脸-轨迹」配对按离推算位置多近一起排，近的先配；离推算位置不超过两张脸宽（隔一秒最多放到四张半）、大小在一半到两倍之间才算。
@@ -210,13 +254,13 @@ def main_track(all_tracks, at=None, hint=None):
     return next(t for t in here if t[at] is face)
 
 
-def chosen(all_tracks, n, at=None, hint=None, fps=25):
+def chosen(all_tracks, n, at=None, hint=None, fps=25, everyone=False):
     """要打码的几串（每串每帧一张脸或 None）：他那条轨迹，加上所有和他不同时在画面里的轨迹（出画再回来、被挡一秒以上断开的那几段，
-    分不清是不是他就一起打上，宁可多打）。时间上不重叠的接成一串，重叠的另起一串。和他同时在画面里的是别人，不打。"""
+    分不清是不是他就一起打上，宁可多打）。时间上不重叠的接成一串，重叠的另起一串。和他同时在画面里的是别人，不打；everyone 时认到的每一张脸都打。"""
     t = main_track(all_tracks, at, hint)
     if t is None:
         return None
-    take = [t] + [o for o in all_tracks if o is not t and not any(k in t for k in range(min(o), max(o) + 1))]
+    take = [t] + [o for o in all_tracks if o is not t and (everyone or not any(k in t for k in range(min(o), max(o) + 1)))]
     series = []
     for seg in sorted(take, key=min):
         for one in series:
