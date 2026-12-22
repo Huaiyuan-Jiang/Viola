@@ -39,12 +39,8 @@ def _short(text, most):
 def _mates_text(mates, most=None):
     """mates 可以是 {席位名: {title: ...}} 或 席位名的列表；写成「`名字`（称呼）」。"""
     items = list(mates.items()) if isinstance(mates, dict) else [(m, {}) for m in (mates or [])]
-    if most is not None and len(items) > most:
-        items = items[:most]
-        suffix = ' 等'
-    else:
-        suffix = ''
-    return '、'.join(f'`{_short(name, 32)}`' + (f'（{_short(info.get("title"), 20)}）' if isinstance(info, dict) and info.get('title') else '') for name, info in items) + suffix
+    suffix = ' 等' if most is not None and len(items) > most else ''
+    return '、'.join(f'`{_short(name, 32)}`' + (f'（{_short(info.get("title"), 20)}）' if isinstance(info, dict) and info.get('title') else '') for name, info in items[:most]) + suffix
 
 
 def build_sticky_card(seat, title, kit, work_dir, mates, hard_rules=(), persona=''):
@@ -204,7 +200,7 @@ class UserProfile:
             raise ValueError('这条已经在用户偏好里了。')
         pool = self._pool(strict=True)
         for item in pool['items']:
-            if _canon(item['text']) == _canon(text):
+            if not item.get('scope') and _canon(item['text']) == _canon(text):
                 if item['status'] == 'pending':
                     return item['id']
                 raise ValueError('用户拒绝过这条，不再提。' if item['status'] == 'rejected' else '这条已经在用户偏好里了。')
@@ -222,7 +218,7 @@ class UserProfile:
         raise KeyError(f'待确认里没有 {item_id} 号偏好。')
 
     def approve_preference(self, item_id):
-        """用户点头：这一条写进正式档案，返回写进去的那句话。只给用户操作的界面调用，AI 不调用。"""
+        """用户同意后，只有个人偏好才写入跨项目的正式档案。"""
         with self._locked():
             return self._approve(item_id)
 
@@ -231,6 +227,8 @@ class UserProfile:
         item = self._find(pool, item_id)
         if item['status'] != 'pending':
             raise ValueError(f'{item_id} 号偏好已经处理过了（{"写进了档案" if item["status"] == "approved" else "被拒绝了"}）。')
+        if item.get('scope'):
+            raise ValueError('请在原来的确认卡上核对记忆范围。')
         when, where = str(item.get('proposed_at') or '')[:10], str(item.get('source_project') or '')   # either missing in a pool written by hand
         line = f'- {item["text"]}' + (f'（来自 {where}，{when}）' if where else f'（{when}）' if when else '')
         try:
@@ -246,7 +244,7 @@ class UserProfile:
         return item['text']
 
     def reject_preference(self, item_id):
-        """用户不要这一条。档案不动；同样的话以后不会再被提议。"""
+        """用户拒绝的提议不写进档案，也不再提议。"""
         with self._locked():
             pool = self._pool(strict=True)
             item = self._find(pool, item_id)
@@ -257,21 +255,15 @@ class UserProfile:
 
     def render_profile_snippet(self, max_chars=800):
         """放进开场说明的一小段：只有用户点过头的偏好，不含待确认的。放不下时留最新的，并说还有几条没放。没有偏好就是空字符串。"""
-        lines = self.approved()
-        if not lines or max_chars <= 0:
-            return ''
+        lines, snippet = self.approved(), ''
         head = '用户的长期偏好（跨项目，用户点过头的，冲突时以用户当下说的为准）：'
-        kept = []
-        for text in reversed(lines):
-            tail = f'\n（还有 {len(lines) - len(kept) - 1} 条旧的没放进来）' if len(kept) + 1 < len(lines) else ''
-            candidate = head + ''.join(f'\n- {t}' for t in [text] + kept) + tail
+        for rest in reversed(range(len(lines))):
+            tail = f'\n（还有 {rest} 条旧的没放进来）' if rest else ''
+            candidate = head + ''.join(f'\n- {text}' for text in lines[rest:]) + tail
             if len(candidate) > max_chars:
                 break
-            kept.insert(0, text)
-        if not kept:
-            return ''
-        rest = len(lines) - len(kept)
-        return head + ''.join(f'\n- {t}' for t in kept) + (f'\n（还有 {rest} 条旧的没放进来）' if rest else '')
+            snippet = candidate
+        return snippet
 
 
 def propose_preference(text, source_project='', target_dir=None):
@@ -397,9 +389,7 @@ def save_goal(project_dir, card, job=None, seat='viola'):
 
 def read_goal(project_dir):
     """读出项目最近一次保存的五行目标卡（GoalCard），没有或读不出时返回 None。"""
-    path = _goal_path(project_dir)
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        return GoalCard.from_dict(data)
+        return GoalCard.from_dict(events.load(_goal_path(project_dir)))
     except (OSError, ValueError):
         return None

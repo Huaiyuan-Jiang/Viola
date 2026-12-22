@@ -10,22 +10,67 @@
  "deliver": [{"key": "prompts", "label": "提示词记录", "kind": "prompts", "how": "文件名里带「提示词」"}],
  "deliver_when_film": true,
  "not": "不自己生成产品；不重画用户给的人设；不先斩后奏地花钱生成",
- "skills": ["animatic-storyboard", "previs-whitebox"],
+ "skills": ["animatic-storyboard"],
  "pause_check": false,
  "state": "只交规矩",
  "params": [
-  {"key": "frame", "label": "画幅", "value": "开工先问清是 3:4 还是 9:16，不能默认", "kind": "底线"},
+  {"key": "frame", "label": "画幅", "value": "沿用已确认画幅，缺失且影响构图时再问", "kind": "默认"},
   {"key": "stages", "label": "阶段", "value": "文字分镜、关键帧、视频三段，上一段没确认不进下一段", "kind": "底线", "note": "用户说合并才合并"},
-  {"key": "keyframes", "label": "关键帧数量", "value": "每个镜头至少两版备选", "kind": "默认"},
-  {"key": "candidates", "label": "视频候选", "value": "每个镜头三个", "kind": "默认"},
-  {"key": "camera_moves", "label": "镜头运动", "value": "推镜头这类主观运动生成时不做，留给后期", "kind": "默认"},
+  {"key": "keyframes", "label": "关键帧数量", "value": "先核现有定稿，缺失时只按本次确认的镜头与张数制作", "kind": "默认"},
+  {"key": "candidates", "label": "视频候选", "value": "按本次确认数量，未确认不发起生成", "kind": "默认"},
+  {"key": "camera_moves", "label": "镜头运动", "value": "结合动作、空间和后期需要决定生成时运镜还是后期运镜", "kind": "默认"},
   {"key": "trial", "label": "试错", "value": "先用低成本、低清模式试，定下来再出高清", "kind": "默认"},
   {"key": "refs", "label": "参考图", "value": "角色和场景以用户的资产和官方成片为准", "kind": "底线"},
   {"key": "character", "label": "人设", "value": "用户给的人设不能重画、不能换", "kind": "底线"},
   {"key": "product", "label": "产品", "value": "不自己生成产品，等用户资产", "kind": "底线"},
-  {"key": "tone", "label": "色调", "value": "整体明亮、偏暖、不发黄", "kind": "默认"},
+  {"key": "tone", "label": "色调", "value": "沿用已确认的视觉方向，无参考时结合场景提出建议", "kind": "默认"},
   {"key": "prompts", "label": "提示词", "value": "每次出图出视频，提示词同步写进记录", "kind": "默认"},
-  {"key": "images_per_try", "label": "每次出图张数", "value": 2, "range": [1, 8], "kind": "默认"},
+  {"key": "images_per_try", "label": "每次出图张数", "value": 1, "range": [1, 8], "kind": "默认"},
   {"key": "sound", "label": "声音", "value": "只要音效和口型，不要配乐", "choices": ["只要音效和口型，不要配乐", "要配乐"], "kind": "开关"}
- ]
+ ],
+ "practice": {
+  "mode": "gen",
+  "boundary": "仅写提示词、角色表或分镜时到相应文字阶段即停。用户没选定的候选不能充当定稿。",
+  "avoid": [
+   "只写提示词",
+   "只要提示词",
+   "只要分镜",
+   "只写分镜",
+   "仅写文案",
+   "不出图",
+   "不要出图",
+   "先别出图",
+   "不生成"
+  ],
+  "steps": [
+   {
+    "name": "连续性",
+    "when": [
+     "生成视频",
+     "生成短片",
+     "生成一条",
+     "文生视频",
+     "图生视频",
+     "出视频",
+     "连续性",
+     "穿帮",
+     "多镜头",
+     "人设一致",
+     "角色一致"
+    ],
+    "how": "确认参考资产的版本、比例、服饰、道具和光向，分清固定项和允许变化项。按相邻镜头的首尾状态检查接续。"
+   },
+   {
+    "name": "试样",
+    "when": [
+     "关键帧候选",
+     "批量生成",
+     "重出",
+     "重抽",
+     "试生成"
+    ],
+    "how": "先列最小试样、备选数、费用和停止条件。每次付费按平台要求确认，异常或超支先停，查回执和已有产物再决定是否重试。"
+   }
+  ]
+ }
 }

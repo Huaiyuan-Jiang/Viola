@@ -14,6 +14,7 @@ from pathlib import Path
 from .. import events
 from ..gate import facts
 from . import legacy as renamed
+from .memory import read_goal   # keep project.read_goal available to older callers
 
 HOME = '.creator'
 SHUT, YOU_STOPPED = 4, '你停掉了。'
@@ -71,11 +72,6 @@ def _keep_switch(work, switch):
         table['projects'][_switch_key(work)] = switch
         events.save(path, table)
         facts.wrote(path)   # what the software left there
-
-
-def read_goal(folder):
-    from . import memory
-    return memory.read_goal(folder)
 
 
 def quota_reset(base_name, is_quota=False, seen=None, now=None):
@@ -375,6 +371,7 @@ def history(folder, seat=None, last=8, after=0, skip=0):
             ('\n\n' + done if done else ''))
 
 
+project_notes = None   # optional host reader for software-generated sections of the project's own rules
 USER_RULES = []   # (home, info) -> text: the user's preferences from outside the project (their preference folder), put here by whoever wires it at start
 
 
@@ -384,8 +381,10 @@ def rules_for(home, info):
     the words every seat gets say they outrank the software's own ways."""
     sheets = [events._user_folder() / '通用规矩.md', home / '规矩.md'] + ([RULES / f'{info["trade"]}.md'] if info.get('trade') else [])
     from .. import bases
-    rules = [events.readable(p, lambda: p.read_text(encoding='utf-8-sig')).strip() for p in sheets if p.is_file()]   # one in another encoding is named to the user
-    return '\n\n'.join(filter(None, (*rules, bases.profile_for(info.get('model')), *(preferences(f, home, info) for f in USER_RULES))))
+    rules = {p: events.readable(p, lambda: p.read_text(encoding='utf-8-sig')).strip() for p in sheets if p.is_file()}
+    if project_notes and sheets[1] in rules:
+        rules[sheets[1]] = project_notes(home, rules[sheets[1]])
+    return '\n\n'.join(filter(None, (*rules.values(), bases.profile_for(info.get('model')), *(preferences(f, home, info) for f in USER_RULES))))
 
 
 def preferences(read, home, info):

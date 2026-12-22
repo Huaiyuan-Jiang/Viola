@@ -43,7 +43,7 @@ def told(error):
 # 三条道共用 Bridge 的一把锁（Bridge.held）；等核心子进程时让出（Bridge.unlocked），所以一条道在等核心时别的道照常走。
 STOP_LANE = {'cancel'}
 # 新项目默认一组、问核心有哪些命令（caps、defaults、defaultsSet、defaultsReset）和 bases 一样要起核心进程、慢电脑上几十秒：放慢的道，不堵首页读最近项目那条读的道
-SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset'}
+SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'modePlugins', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset'}
 
 
 SWITCHED = '项目已切换，消息未发送。'
@@ -117,14 +117,14 @@ def call(bridge, request):
     # 放行也一样：页面按的时候显示的是哪个项目，就只放行那个项目的
     if method == 'waive' and not bridge.same_folder(request.get('folder')):
         return dict(status='blocked', why=WAIVE_SWITCHED)
-    if method in ('setup', 'seat') and request.get('folder') is not None and not bridge.same_folder(request['folder']):
+    if method in ('setup', 'modePlugins', 'seat') and request.get('folder') is not None and not bridge.same_folder(request['folder']):
         raise ValueError(CHANGE_SWITCHED)
     if method in FOUND_FIRST:
         found_on_path()
     if method == 'select': result = bridge.select(request['folder'], request.get('rawEvents', True))
     # 选中并取第一份快照是一件事（同在慢的道上、做完才轮到下一次选），打开 A 不会拿回 B 的快照
     elif method == 'open': result = bridge.open_project(request['folder'], request.get('rawEvents', True), request.get('legacy') is not False)
-    elif method == 'ask': result = bridge.ask(request['text'], to=request.get('to','viola'), **({'shown': request['shown']} if request.get('shown') else {}))   # 按钮替用户发的长请求：对话里显示的短话
+    elif method == 'ask': result = bridge.ask(request['text'], to=request.get('to','viola'), **{k: request[k] for k in ('shown', 'workflow') if request.get(k)})   # 按钮替用户发的长请求：对话里显示的短话
     elif method == 'tell': result = bridge.tell(request['text'], request.get('to','viola'))
     elif method == 'answer': result = bridge.ask(request['text'], request['question'], to=request.get('to') if isinstance(request.get('to'), str) else None)
     elif method == 'cancel': result = bridge.cancel(request.get('seat',''))
@@ -137,6 +137,7 @@ def call(bridge, request):
     elif method == 'list': result = bridge.list(request.get('path',''), request.get('offset',0), request.get('limit',1000))
     elif method == 'exists': result = bridge.exists(request.get('path',''))
     elif method == 'setup': result = bridge.setup(request.get('name') if isinstance(request.get('name'), str) else None)
+    elif method == 'modePlugins': result = bridge.mode_plugins(request.get('add'))
     elif method == 'bases': result = bridge.bases(request.get('fresh') is True)
     elif method == 'caps': result = asked_caps(bridge)
     elif method == 'defaults': result = bridge.defaults()

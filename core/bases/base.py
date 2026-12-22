@@ -650,7 +650,7 @@ class Awake:
         return self.total
 
 
-def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extra_env=None, stop=None, waited=lambda: 0, more=None, spill=None):
+def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extra_env=None, stop=None, waited=lambda: 0, more=None, spill=None, spill_note=""):
     """Run one turn, emit events as lines arrive, return dict(session, verdict, detail, reply).
     `stop` is asked about once a second until the harness has exited; when it returns a reason the turn is killed and ends 'blocked' with it.
     `waited` says how many seconds of this turn went into waiting for somebody's answer: those do not use up `limit_s`.
@@ -667,7 +667,8 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
             Path(spill).write_text(prompt, encoding='utf-8')
             shown = Path(os.path.relpath(spill, work)).as_posix() if Path(spill).resolve().is_relative_to(Path(work).resolve()) else Path(spill).name
             emit('condition', text=SPILLED.format(n=len(prompt), path=shown))
-            args = base.argv('\n\n'.join(p for p in (base.persona, LONG.format(path=shown)) if p), session, model)   # who it is stays in what it is sent itself, not only in the file
+            note = '\n'.join(filter(None, (base.persona, LONG.format(path=shown), spill_note)))
+            args = base.argv(note, session, model)
         if (why := stop() if stop else None) or awake() - waited() > limit_s:   # its checks may take a while: nothing starts after a stop
             return dict(session=session, verdict='blocked' if why else 'timeout', detail=why or '', reply='')
     except UnicodeEncodeError:   # nothing is sent rather than an empty or garbled message

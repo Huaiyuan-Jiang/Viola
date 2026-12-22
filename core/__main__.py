@@ -119,6 +119,7 @@ def main():
             p.add_argument('text')
         if name == 'ask':
             p.add_argument('--to', default='viola')
+            p.add_argument('--workflow', default='', help='首页选的模式和可选的做法编号')
             p.add_argument('--card', help='这件活的交付要求：deliver、tables、report')
             p.add_argument('--limit', type=int, default=None)   # None: the desk's own (desk.job_limit)
     run = sub.add_parser('run')
@@ -162,6 +163,8 @@ def main():
             result = project.cancel(args.folder, args.seat, args.by) if args.action == 'cancel' else project.resume(args.folder)
         else:
             extra = dict(card=events.load(args.card) if args.card else None, limit_s=args.limit) if args.action == 'ask' else dict(fixes=getattr(args, 'fixes', None))
+            if getattr(args, 'workflow', ''):
+                extra['card'] = dict(extra.get('card') or {}, workflow=args.workflow)
             extra.update(shown=getattr(args, 'shown', ''))
             result = project.send(args.folder, args.action, args.to, args.text, **extra)
         show({k: result[k] for k in ('status', 'group', 'why', 'rounds', 'seconds', 'reply', 'record', 'reach') if k in result})

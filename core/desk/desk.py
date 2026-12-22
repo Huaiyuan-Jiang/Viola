@@ -234,6 +234,8 @@ class Desk:
         itself does (started here at the desk's level, a member out of the sandbox had the desk read the keys for it); a plugin's
         command (@name) is the software's and stays at the desk's level, as its keys need."""
         argv = model_kit.handle(command, self.plugins, self.work)
+        if argv is not command and (defaults := model_kit.SERVICES.get(command[0].lstrip('@'), {}).get('later_defaults')):
+            argv.extend(defaults(self.work, self.number_of(seat), command))   # only the installed plugin's waiter
         member = self.seats.get(seat, {}).get('base')
         if member and argv is command and os.name == 'nt':   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox
@@ -669,6 +671,9 @@ class Desk:
                 raise model_kit.Bad('项目里没有这一位了。' if to in getattr(self, 'project', {}).get('removed', {}) else f'这里没有叫 {to} 的。可以找：{"、".join(self.seats)}。')   # as serve says it
             if to in self.seats and self.seats[to].get('retiring') and not re:
                 raise model_kit.Bad(f'临时帮手 {to} 正在撤回，不再接活。')
+            workflow = card.get('workflow') if sender == 'owner' and ask and card else None
+            if workflow is not None:   # the choice travels with the message but never becomes a delivery card
+                card = {k: v for k, v in card.items() if k != 'workflow'} or None
             if card and (outside := [rel for rel in card.get('deliver') or {} if not check.inside(self.work, rel)]):   # names the gate would read and rewrite
                 raise model_kit.Bad(f'要交的文件只能写项目文件夹里的相对路径，这些不行：{"、".join(map(str, outside[:5]))}。')
             if sender == 'owner':
@@ -685,6 +690,8 @@ class Desk:
                 raise model_kit.Bad(f'{fixes} 号不是你对 {to} 说过的话，更正不了。')
             m = dict(id=len(self.msgs) + 1, sender=sender, to=to, text=text, ask=ask, card=card, re=re, files=list(files), fixes=fixes, covers=covers,
                      refs=pointed(self.work, text), **({'cut': cut} if cut else {}), **({'withdrawn': True} if withdrawn else {}), **({'delivered': list(delivered)} if delivered else {}),   # which files it points at, as they are now; what its last words hand over
+                     **({'assigned_by': self.number_of(sender)} if ask and sender in self.seats and to in self.seats else {}),
+                     **({'workflow': workflow} if workflow else {}),
                      **({'shown': ' '.join(shown.split())[:200]} if sender == 'owner' and shown and shown.strip() else {}))   # shown: the user's short words for a button's long request; a member's words are always shown whole
             self.emit(self.home, 'msg', **m)
             if sender == 'owner' and re and self.owner and self.msgs[re - 1]['to'] == 'owner':   # the user's own answer, kept by the host
@@ -823,8 +830,9 @@ class Desk:
             return self.render(fresh, True)
         return STILL.format(names='、'.join(self.outstanding(seat, True))) if self.outstanding(seat) else '没有在等的答复。'
 
-    def render(self, msgs, busy):
-        out = []
+    def render(self, msgs, busy, incoming=False):
+        note = job.follow_up(self, msgs) if job.follow_up and (busy or incoming) else ''
+        out = [note] if note else []
         for m in msgs:
             who = WHO.get(m['sender'], m['sender'])
             if m['re'] and m['re'] != (m.get('covers') or [m['re']])[0]:

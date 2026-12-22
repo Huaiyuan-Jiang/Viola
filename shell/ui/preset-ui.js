@@ -1,5 +1,5 @@
 /* 说话框旁边的「预设」：点开列出软件自带的预设（presets/预设/，由 preset-ipc.cjs 读），点一个就开工。
-   说话框里已经 @ 了素材：直接发给 Viola（带队成员），对话里只显示「用预设「名字」开工。素材：…」，Viola 收到的话里多一句让它先跑 preset start。
+   说话框里已经 @ 了素材：直接发给 Viola（带队成员），对话里只显示「用预设「名字」开工。素材：…」，后台按这句明确选择加载做法。
    还没加素材：把那句开工的话填进说话框，等用户加上素材自己点发送（Viola 照 preset 插件那一行认得「预设「名字」」）。
    只读写说话框里的字，发话走 renderer.js 给的 send（和说话框发话同一条路），不碰磁盘。字都在 preset-copy.js。 */
 (function (root) {
@@ -51,18 +51,17 @@
     var box = opt.prompt, folder = opt.folder && opt.folder();
     if (!folder) { say(C().noProject); return; }
     var have = refs(box.value);
-    if (!have.length) {   // 还没素材：把开工的话放进说话框，素材由用户加
+    if (!have.length && !p.whole) {   // 还没素材：把开工的话放进说话框，素材由用户加
       box.value = C().say(p.name) + C().material + box.value.replace(/^\s+/, '');
       box.dispatchEvent(new Event('input', {bubbles: true}));
       close(); box.focus();
       return;
     }
-    var extra = box.value.trim(), shown = C().say(p.name) + C().material + extra;
-    var text = shown + '\n（照预设开工：先运行 preset start ' + p.id + ' ' + have.map(function (f) { return /\s/.test(f) ? '"' + f + '"' : f; }).join(' ') + '，照它给的参数和规矩做；我这句话里另外说的排在预设前面。）';
+    var extra = box.value.trim(), shown = C().say(p.name) + (have.length ? C().material : '') + extra;
     close();
-    // 交给后台的短话压成一行、最多 200 字：桥接不收带换行的短话（interface_bridge.py 的 ask），收不到就把给小薇的整段连 preset start 露在对话里；核心也只留 200 字
+    // 开工请求只含用户看见的内容。由后台核对内置名称，不拼接工具命令。
     var flat = shown.split(/\s+/).join(' ').trim(); if (flat.length > 200) flat = flat.slice(0, 199) + '…';
-    Promise.resolve().then(function () { return opt.send(text, flat); }).then(function (r) {
+    Promise.resolve().then(function () { return opt.send(shown, flat); }).then(function (r) {
       if (r && r.ok === false) { fail(r.why); return; }
       if (box.value.trim() === extra) { box.value = ''; box.dispatchEvent(new Event('input', {bubbles: true})); }
     }, function (e) { fail(e && e.message || e); });

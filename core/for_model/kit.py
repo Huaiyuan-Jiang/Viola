@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # no child may open a console window of its own
 PLUGINS = HERE.parents[1] / 'plugins'
 MARK = re.compile(r'^〔(有同伴|一个人|能问用户|不能问用户|并行少|并行多|并行不少|新界面)〕')   # who a line of 说明.md is for, when not for everyone
+SERVICES = {}  # optional desktop callables, scoped to one plugin by the host
 COMPILED = {}   # a plugin's main.py: (its time and size, its code), run anew every call and compiled again only once changed (the software runs with -B: no .pyc)
 MAX_WIDTH = 2560   # widest image every supported model accepts with room to spare; plugins that make images are told it
 # The launcher reads the answer and the heartbeat by the same rules as core/events.py peek and owner (it cannot import core).
@@ -178,7 +179,7 @@ def run_plugin(name, args, ctx):
     if COMPILED.get(spec.origin, (None,))[0] != (info.st_mtime_ns, info.st_size):
         COMPILED[spec.origin] = (info.st_mtime_ns, info.st_size), spec.loader.get_code(spec.name)
     exec(COMPILED[spec.origin][1], module.__dict__)   # as spec.loader.exec_module does
-    return module.run(args, ctx)
+    return module.run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
 
 
 TEMP = '。它是临时帮手，不是项目里的成员：叫它来的那位用完就 retire 它'   # sent again after condensing: without it a helper could be taken for one of the team and kept
@@ -236,7 +237,7 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
     role = for_this_seat('Viola' if viola else '成员')
     role = role if viola else '\n'.join(p for p in (persona('成员版'), role) if p)   # a member knows whose team it is in, and that it is not 小薇 itself
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has, brief=True).values() if (line := shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`'))]
+    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has, brief=True).values() if (line := plugin_line(spec))]
     parts = [for_this_seat('软件')] + ([persona()] if viola else []) + [role]   # who it is, right after what the software is: the pointer to 说明.md stays near the top (test_keep); system words carry it too (base.persona)
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))
@@ -244,6 +245,12 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
         parts.append(for_this_seat('问用户'))
     return '\n\n'.join(parts + ['\n'.join(tools), for_this_seat('卡住'), for_this_seat('回话')]).replace('{kit}', kit).replace('{project}', project or '项目名').replace(
         '{temp_most}', str(most)).replace('{plan_most}', str(plan)).replace('{plan_over}', str(plan + 1))
+
+
+def plugin_line(spec):
+    hint = spec.get('workflow_hint')
+    tail = ' ' + ' '.join(hint.split()) if isinstance(hint, str) and hint.strip() else ''
+    return shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`{tail}')
 
 
 WORDS = {'ask': {'--deliver': '*', '--shown': 1, '--bg': 0, '--choice': 1}, 'tell': {'--fixes': 1, '--shown': 1}, 'answer': {}}   # commands that carry words, their options

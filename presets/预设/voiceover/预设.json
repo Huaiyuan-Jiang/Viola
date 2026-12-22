@@ -1,6 +1,7 @@
 {
  "version": 1,
  "id": "voiceover",
+ "retired": true,
  "number": 1,
  "name": "一键剪口播",
  "en": "One-click talking video",
@@ -16,11 +17,11 @@
   {"key": "frame", "label": "画幅与帧率", "value": "照原视频", "kind": "默认"},
   {"key": "resolution", "label": "成片分辨率", "value": "不低于原素材，横屏最高 1080p", "kind": "默认"},
   {"key": "loudness_lufs", "label": "整片响度", "value": -14.8, "unit": "LUFS", "range": [-30, -5], "kind": "默认", "note": "真峰值不超过 -1 dBTP，容差 ±0.5 LU"},
-  {"key": "takes", "label": "同一句录了多遍", "value": "用最后一遍", "choices": ["用最后一遍", "用最完整、语气最好的一遍"], "kind": "开关"},
-  {"key": "bad_last_take", "label": "最后一遍读错或没读完", "value": "退回前一遍，并在剪辑说明开头列出", "kind": "底线"},
-  {"key": "half_last_take", "label": "最后一遍只补读了半句", "value": "前半句用前一遍，后半句用最后一遍", "kind": "底线"},
-  {"key": "changed_words", "label": "最后一遍改了词", "value": "照最后一遍，列进「待用户确认」", "kind": "底线"},
-  {"key": "offscreen_talk", "label": "对镜头外的人说的话", "value": "一律删（「再来一遍」「这句不要」「好了」）", "kind": "底线"},
+  {"key": "takes", "label": "同一句录了多遍", "note": "只在确认同一人重录同一句时选遍。不同人分别陈述的内容都保留", "value": "用最后一遍", "choices": ["用最后一遍", "用最完整、语气最好的一遍"], "kind": "开关"},
+  {"key": "bad_last_take", "label": "最后一遍读错或没读完", "value": "回查之前完整且读对的一遍，找不到时标出需补录的原句", "kind": "底线"},
+  {"key": "half_last_take", "label": "最后一遍只补读了半句", "value": "核对两遍能否自然拼接，衔接不成立就保留完整的一遍并标出", "kind": "底线"},
+  {"key": "changed_words", "label": "最后一遍改了词", "value": "核实改词是否有意，涉及事实或含义变化时标明待确认", "kind": "底线"},
+  {"key": "offscreen_talk", "label": "对镜头外的人说的话", "value": "只删确认属于录制指令的部分，保留有效对话、反应和引用", "kind": "底线"},
   {"key": "filler", "label": "口癖语气词", "value": "删嗯、呃这类无意义的，保留有表达作用的语气助词", "choices": ["删嗯、呃这类无意义的，保留有表达作用的语气助词", "全留"], "kind": "开关"},
   {"key": "pause_tier", "label": "气口档", "value": "紧凑", "choices": ["紧凑", "顺口", "保留换气", "跟参考"], "kind": "开关"},
   {"key": "breath", "label": "过大的吸气声", "value": "只剪明显偏大的", "choices": ["只剪明显偏大的", "全剪", "全留"], "kind": "开关"},
@@ -32,5 +33,47 @@
   {"key": "music", "label": "配乐、音效", "value": "不加", "choices": ["不加", "加，口播下压低约 16 dB"], "kind": "开关"},
   {"key": "denoise", "label": "去底噪", "value": "按体检结果分档", "choices": ["按体检结果分档", "保留原声"], "kind": "默认", "note": "信噪比 35 dB 以上不降；低于 25 dB 用 mid，其余用 light"},
   {"key": "highpass", "label": "高通", "value": 70, "unit": "Hz", "range": [0, 300], "kind": "默认"}
- ]
+ ],
+ "practice": {
+  "mode": "mix",
+  "boundary": "只借重说与气口判断时，别套用单人口播的删句、时长、字幕或导出要求。",
+  "avoid": [
+   "只要音频",
+   "只出音频"
+  ],
+  "steps": [
+   {
+    "name": "选遍",
+    "when": [
+     "口播",
+     "重说",
+     "重录",
+     "口误",
+     "录课",
+     "卡壳",
+     "访谈",
+     "对谈",
+     "重复",
+     "精剪",
+     "配音",
+     "剪掉废话",
+     "剪紧凑",
+     "talking-head"
+    ],
+    "how": "先分说话人和上下句。改口、补读要听整意，保留正确完整的一遍。强调、接话、试探和包袱不能按重复删掉。"
+   },
+   {
+    "name": "气口",
+    "when": [
+     "气口",
+     "停顿",
+     "换气",
+     "聊天感",
+     "剪紧",
+     "减少空白"
+    ],
+    "how": "先听重音和呼吸。句间能收才收，留思考和情绪，拼接两边不吃字，回听接缝。"
+   }
+  ]
+ }
 }

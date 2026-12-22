@@ -7,6 +7,7 @@
   var W = {
     title: '要记住这些习惯吗（{p}）',
     foot: '勾上的会记住，以后所有项目都照着做；没勾的不记，也不再提。',
+    scopedFoot: '勾选后按标明的范围记住。没有范围标记的个人习惯适用于所有项目。',
     keep: '记住勾上的 {n} 条', none: '都不记', later: '晚点再定', edit: '改', save: '保存', cancel: '取消',
     unfold: '展开', fold: '收起',
     said: '你说过', measured: '来自成片', replaces: '会替换：{t}',
@@ -118,6 +119,7 @@
     var topic = el('span', 'mem-topic', item.topic || '其他');
     var text = el('span', 'mem-text', edits[item.id] != null ? edits[item.id] : item.text);
     var tags = el('span', 'mem-tags');
+    if (item.scope) tags.append(el('span', 'mem-tag', item.scope + ' · ' + (item.kind || '偏好')));
     if (item.said) tags.append(el('span', 'mem-tag said', W.said));
     if (item.measured) tags.append(el('span', 'mem-tag', W.measured));
     if (item.replaces && !clashOf(item)) tags.append(el('span', 'mem-tag', f(W.replaces, {t: item.replaces})));
@@ -164,7 +166,7 @@
     if (c.failed) box.append(el('p', 'mem-sum', W.failed)); else if (c.summary) box.append(el('p', 'mem-sum', c.summary));
     var redraw = function () { var fresh = card(c, after, fold); if (box.parent || box.parentNode) box.replaceWith(fresh); };   // 只重画这一张（对话里、设置里各自那张）
     var list = el('div', 'mem-list'); c.items.forEach(function (i) { list.append(row(i, pick, edits, drafts, redraw)); if (clashOf(i)) list.append(clashLine(i, pick, redraw)); }); box.append(list);
-    box.append(el('p', 'mem-foot', W.foot));
+    box.append(el('p', 'mem-foot', c.items.some(function (x) { return x.scope; }) ? W.scopedFoot : W.foot));
     var n = c.items.filter(function (i) { return pick[i.id] === true; }).length;
     var later = el('button', 'btn sm', W.later), keep = el('button', 'btn sm accent', n ? f(W.keep, {n: n}) : W.none), say = el('span', 'mem-say');
     later.type = keep.type = 'button'; if (c.state === 'later') later.hidden = true;   // 设置里已经「晚点再定」的卡

@@ -340,7 +340,7 @@
         var mine = approved.filter(function (a) { return a.topic === t; }); if (!mine.length) return;
         list.append(el('div', 'mem-group', t));
         mine.forEach(function (a) {
-          var line = el('div', 'mem-row'), ask = MEM_ASK && MEM_ASK.text === a.text ? MEM_ASK.kind : null;
+          var line = el('div', 'mem-row'), ask = MEM_ASK && MEM_ASK.text === a.text && MEM_ASK.itemId === a.id ? MEM_ASK.kind : null;
           var tail = null;
           if (ask === 'edit') {
             var ed = MEM_ASK, input = el('input', 'mem-input'); input.value = ed.draft != null ? ed.draft : a.text; input.maxLength = 200;
@@ -349,16 +349,17 @@
             pick.onchange = function () { ed.topic = pick.value; };
             input.oninput = function () { ed.draft = input.value; ed.clash = null; };
             input.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === 'Escape') { MEM_ASK = null; draw(); } };
-            var save = function (keep) { var m = {old: a.text, text: input.value}; if (ed.topic) m.topic = ed.topic; if (keep) m.keep = keep; editSave(m); };
+            var save = function (keep) { var m = {old: a.text, text: input.value, itemId: a.id}; if (ed.topic) m.topic = ed.topic; if (keep) m.keep = keep; editSave(m); };
             line.append(input, pick, button('btn sm accent', '保存', function () { save(); }),
               button('btn sm', '取消', function () { MEM_ASK = null; draw(); }));
             if (ed.clash) tail = clashLine(ed.clash[0], function () { save('new'); }, function () { MEM_ASK = null; draw(); });
           } else if (ask === 'remove') {
-            line.append(el('span', 'mem-text', '删掉这条？以后不再照它做。'), button('btn sm accent', '删掉', function () { act('memory-approved', 'remove', {old: a.text}, '已删掉。'); }),
+            line.append(el('span', 'mem-text', '删掉这条？以后不再照它做。'), button('btn sm accent', '删掉', function () { act('memory-approved', 'remove', {old: a.text, itemId: a.id}, '已删掉。'); }),
               button('btn sm', '取消', function () { MEM_ASK = null; draw(); }));
           } else {
-            line.append(el('span', 'mem-text', a.text), button('btn sm', '改', function () { MEM_ASK = {kind: 'edit', text: a.text}; draw(); }),
-              button('btn sm', '删', function () { MEM_ASK = {kind: 'remove', text: a.text}; draw(); }));
+            if (a.scope) line.append(el('span', 'mem-tag', a.scope + ' · ' + a.kind));
+            line.append(el('span', 'mem-text', a.text), button('btn sm', '改', function () { MEM_ASK = {kind: 'edit', text: a.text, itemId: a.id}; draw(); }),
+              button('btn sm', '删', function () { MEM_ASK = {kind: 'remove', text: a.text, itemId: a.id}; draw(); }));
             if (Array.isArray(a.clash) && a.clash.length) tail = clashLine(a.clash[0], function () { drop(a.clash); }, function () { drop([a.text]); });   // 记事本改出来的、老档案里的冲突
           }
           list.append(line); if (tail) list.append(tail);

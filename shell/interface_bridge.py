@@ -1042,6 +1042,19 @@ class Bridge:
             except Exception: pass
         return dict(ok=True)
 
+    def mode_plugins(self, add):
+        """首页按模式新建的项目（lite/home-modes.js、lite-host.cjs）：在项目已开的插件上再开几样（比如动画模式开 anim）。只加不减，
+        只认 plugins/ 下真有的插件名；已经都开着就什么都不改。做事的是核心的 project --plugins（和建项目同一条路）。"""
+        if not isinstance(add, list) or len(add) > 20 or not all(isinstance(n, str) and n.isidentifier() for n in add): raise ValueError('参数不对。')
+        add = [n for n in add if (Path(ROOT) / 'plugins' / n / 'plugin.json').is_file()]
+        if not self.real: return dict(ok=False, added=[], why='假底座窗口不开插件。')   # fake_only：和 setup 一样只在真窗口做；ok=False 让调用的不再说「用 anim 做」
+        try: self.prepare()
+        except StepProject as error: raise RuntimeError(error.reason) from None
+        have = list((self.settings() or {}).get('plugins') or [])
+        more = [n for n in add if n not in have]
+        if more: self.core_new('project', str(self.folder), '--plugins', ','.join(have + more))
+        return dict(ok=True, added=more)
+
     def caps(self):
         """核心有哪些新命令：seat（加一位、改一位、去掉一位）、bases --json（能选的模型）、defaults（新项目默认一组）、rename。
         问两次核心的说明（python -m core --help、bases --help），不起模型；问过就记住，核心换了要重开窗口。替身开着时都当有。"""
@@ -1493,9 +1506,11 @@ class Bridge:
         self.poll()
         return result
 
-    def ask(self, text, question=None, to='viola', shown=''):
+    def ask(self, text, question=None, to='viola', shown='', workflow=''):
         """shown：页面按钮替用户发长请求时，对话里只显示这一句短话，AI 照样收到整段（核心 ask 的 --shown，只认用户发的）。"""
         if not isinstance(text,str) or not text.strip() or len(text)>16000: raise ValueError('请输入 1 到 16000 字。')
+        if workflow and (not isinstance(workflow, str) or not re.fullmatch(r'(mix|cut|anim|gen)(:[a-z0-9-]{1,40})?', workflow)):
+            raise ValueError('做法编号不正确，请重新选择。')
         shown = shown.strip() if isinstance(shown,str) and '\n' not in shown and len(shown)<=500 else ''
         if question is not None:
             if type(question) is not int or question<1: raise ValueError('问题编号无效。')
@@ -1507,7 +1522,7 @@ class Bridge:
             self.mark_refs(text)
             # 不加时间上限：一件活能跑多久、等用户等同伴算不算，归核心管。
             # 选项放在前面，话放在 -- 后面：「-_-」「--help」这种减号开头的话不被核心的命令行当成选项
-            return self.launch('ask','--to',to,*(['--shown',shown] if shown else []),'--',text)
+            return self.launch('ask','--to',to,*(['--shown',shown] if shown else []),*(['--workflow',workflow] if workflow else []),'--',text)
 
     def tell(self, text, to='viola'):
         if not isinstance(text,str) or not text.strip() or len(text)>16000: raise ValueError('请输入 1 到 16000 字。')
