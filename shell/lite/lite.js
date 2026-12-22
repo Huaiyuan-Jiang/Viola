@@ -135,24 +135,27 @@
   function splitChoice(c) { var i = c.search(/[：:]/); return i > 0 ? {name: c.slice(0, i).trim(), desc: c.slice(i + 1).trim()} : {name: c, desc: ''}; }
   // chosen：点了的那种叫法；' ' 是没点选项就答了（输入框里直接回的话）或不再等了，选项整组收掉，只留问话
   // 确认卡：只在这几个按钮里选，不是在问怎么剪，哪个都不标「我推荐」、底下不写「都不是？…」；主按钮只给明说不动手的那一项（「留着」），没有就哪个都不突出。
-  // 算确认卡的：成员用 ask owner --confirm 问的；照删素材命令给的那句（ASKS，plugins/assets/manage.py 的 ASK 和改字以前那句）问的；有一个按钮是删掉整个文件的（dropsFile）。
+  // 算确认卡的：成员用 ask owner --confirm 问的；照删素材命令给的那句（ASKS，plugins/assets/manage.py 的 ASK 和改字以前那句）问的；有一个按钮是删东西的（dropsFile）。
   // 别的都照旧按问怎么剪画。焦点一概不动：用户可能正接着打字，回车、空格会直接答了卡
-  var ASKS = /^要(?:从项目里删掉文件|把这几个文件从项目里删掉)吗/, KEEPS = /^(?:(?:这些|这几[个条]|它们?|全部|暂时|先|都|全|还是|就)*(?:文件|素材|原片|视频)?(?:先|都|全|就)*(?:留着|保留|留下|放着|不删除?|不用删除?|别删除?|不要删除?|不动|别动)(?:这些|这几[个条]|原|全部)?(?:文件|素材|原片|视频|它们?)?(?:[，,]?(?:留着|保留|不删|不动))?[吧了。]?|取消|算了|以后再说|先不处理|留着备用)[吧了。]?$/;
-  var DROPS = /^(?:好的?|是的?|可以|确认|确定|要|帮我|直接|全部|都|现在|一起|[，,、\s])*(?:删除|删掉|删了|删|清理掉|清理|清空|扔掉|扔了|移除|丢掉)(.*)$/, DROPS_IT = /^(?:好|是|帮我|直接|[，,、\s])*(?:把|将)(.+?)(?:全部|都|直接)*(?:删除|删掉|删了|清理掉|清空|扔掉|移除|丢掉)了?$/;
-  var KIND = /(?:文件|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|\.[a-z0-9]{2,4})$/i, VAGUE = /^(?:它们?|这些|那些|全部|[这那]\s*[\d一二两三四五六七八九十几]*\s*[个条份张]|旧的|没用的|多余的|不要的)?$/;
-  var NAMED = /文件(?!里|中|的)|\.(?:mp4|mov|mkv|avi|webm|m4v|wav|mp3|m4a|aac|jpe?g|png|webp|gif)(?!的|里|中)/i, SPOKEN = /文件|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|[这那]\s*[\d一二两三四五六七八九十几]+\s*[条份张]/;
-  var PART = /开头|结尾|开场|片头|片尾|口头禅|停顿|嘴瓢|废话|水印|杂音|气口|重复|字幕|声音|配乐|[这那两几]句|[这那]段|第\s*\S{1,3}\s*[段句]/;
-  // 先看按钮写没写删什么：末尾是文件、素材这类或带扩展名的名字才算（「删掉视频开头三秒」「删掉第 3 段素材」删的是里面的一截，不算）。
-  // 按钮只说「删掉」「删掉这 5 个」的，再看标题和「留着」那个按钮说的是文件还是片子里的一截；说不清的照旧当问怎么剪
-  function dropsFile(name, lead, names) {
-    var m = DROPS.exec(name) || DROPS_IT.exec(name), what = m && m[1].replace(/[吧了。！!]+$/, '').trim();
-    if (!m) return false;
-    if (!VAGUE.test(what)) return KIND.test(what) && !/第\s*\S{1,3}\s*段|里的|中的/.test(what);
-    return NAMED.test(lead) || SPOKEN.test(lead) && !PART.test(lead) || names.some(function (n) { return KEEPS.test(n) && SPOKEN.test(n); });
+  var ASKS = /^要(?:从项目里删掉文件|把这几个文件从项目里删掉)吗/, KEEPS = /^(?:(?:这些|这几[个条]|它们?|全部|暂时|先|都|全|还是|就)*(?:文件|素材|原片|视频)?(?:先|都|全|就)*(?:留着|保留|留下|放着|不删除?|不用删除?|别删除?|不要删除?|不动|别动)(?:这些|这几[个条]|原|全部)?(?:文件|素材|原片|视频|它们?)?(?:[，,]?(?:留着|保留|不删|不动))?[吧了。]?|取消|算了|以后再说|先不处理|留着备用|否|不用了?|不了)[吧了。]?$/;
+  var DROP = /删(?!减|节)|清理|清掉|清空|扔|移除|丢掉/, SURE = /^(?:是的?|好的?|可以|确认|确定|行|嗯)[吧了。！!]?$/;
+  var OF_FILE = /文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份|\.[a-z0-9]{2,4}(?![a-z0-9])/i;
+  // 片子里的一截：开头、口头禅、第几段这些。后面紧跟着文件叫法的不算（片头素材、配乐文件）
+  var CUT_FILE = /(?:开头|结尾|开场白?|片头|片尾|中间|口头禅|停顿|嘴瓢|口误|废话|水印|杂音|气口|黑屏|咳嗽|空白|字幕|配乐|音乐|声音|画面|镜头|节奏)的?(?:文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份)/g;
+  var OF_CUT = /开头|结尾|开场白?|片头|片尾|中间|口头禅|停顿|嘴瓢|口误|废话|水印|杂音|气口|黑屏|咳嗽|空白|字幕|配乐|音乐|声音|画面|镜头|节奏|重复的?(?:句|话|段|内容|地方)|[这那两几]一?句|[这那]一?段(?!文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份)|第\s*\S{1,3}\s*[段句遍]|秒|狠|(?:原片|视频|片子|录音|成片)[里中]/;
+  // 文件名里的字不算（素材/片头.mp4）
+  var NAMES = /(?:素材|时间线|导出|交付)\/[^\s，、。？；?！!「」]+|[^\s，、。？；?：！!「」\/]+\.[a-z0-9]{2,4}(?![a-z0-9])/ig;
+  function ofCut(s) { return OF_CUT.test(String(s).replace(NAMES, '').replace(CUT_FILE, '')); }
+  // 有删字的按钮先当成删文件，说的是片子里的一截才照旧推荐：认漏了，剪辑的卡只是少一个「我推荐」，不会反过来推荐用户删文件。
+  // 先看按钮自己说的是什么，没说清的看标题。标题在问删、按钮只是「是」「确认」的一样
+  function dropsFile(name, lead) {
+    if (KEEPS.test(name)) return false;
+    if (!DROP.test(name)) return SURE.test(name) && DROP.test(lead) && !ofCut(lead);
+    return !ofCut(name) && (OF_FILE.test(name) || !ofCut(lead));
   }
   function propHTML(q, chosen) {
     var names = q.choices.map(function (c) { return splitChoice(c).name; }), asked = String(q.lead || q.text || '');
-    var plain = q.confirm === true || ASKS.test(asked) || names.some(function (n) { return dropsFile(n, asked, names); });
+    var plain = q.confirm === true || ASKS.test(asked) || names.some(function (n) { return dropsFile(n, asked); });
     var list = q.choices.map(splitChoice), main = plain ? list.map(function (c) { return KEEPS.test(c.name); }).indexOf(true) : 0, lead = '<div class="said">' + mdHTML(viewOf(q.lead || q.text).main) + '</div>';
     if (chosen === ' ') return vi(q.sender, 'idle', lead);
     return vi(q.sender, 'idle', lead + '<div class="card flush"><div class="prop ' + (chosen ? 'chosen' : '') + (plain ? ' plain' : '') + '">' + list.map(function (c, i) {
