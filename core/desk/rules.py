@@ -154,7 +154,7 @@ def _stood(home, taken):
     """(what unsure() says, the copies to bring up to date), both by one reading of the approvals. A copy byte for byte some version of a built-in
     template (VERSIONS) is the software's own code, kept from before an update, unless it was written over a version of the user's own (approved, none
     of the software's). When one of them is not what the approvals name (the project folder moved or renamed, another computer), all are brought up to
-    date together. Approvals that cannot be read, or whose entry for this project is broken, let nothing old through."""
+    date together, but one no longer shipped that the user does stand behind runs on as it is. Approvals that cannot be read, or whose entry for this project is broken, let nothing old through."""
     table = events.peek(user_dir() / APPROVED, None)
     mine = table.get(str(Path(home).parent.resolve()), {}) if isinstance(table, dict) else None if (user_dir() / APPROVED).exists() else {}
     try:
@@ -167,14 +167,22 @@ def _stood(home, taken):
     old = {k for k, sha in named.items() for source, rel in [_split(k)] if source == f'项目/{WORKSHOP_DIR}' and _listed(sha, rel) in ever
            and (k not in mine or _listed(mine[k], rel) in ever)}
     gone = sorted(k + GONE for k in mine if k.startswith((f'项目/{FOLDER}/', f'项目/{WORKSHOP_DIR}/')) and k not in taken)
-    return [LINKED] * (LINKED in taken) + sorted(named.keys() - known - old) + gone, old if old - known else set()
+    theirs = {k for k in old & known if not (TEMPLATES_DIR / _split(k)[1]).is_file()}
+    return [LINKED] * (LINKED in taken) + sorted(named.keys() - known - old) + gone, old - theirs if old - known else set()
 
 
 def up_to_date(taken, old):
     """The taking with those copies as the version shipped now, one no longer shipped left out. In this taking only: nothing in the project or the
     approvals is written, so a file that cannot be replaced, or approvals another project's turn puts back, never leave a project waiting for the user."""
-    now = {k: TEMPLATES_DIR / _split(k)[1] for k in old}
-    return dict({k: now[k].read_bytes() if k in now else data for k, data in taken.items() if k not in now or now[k].is_file()}, **{AS_READ: version(taken).encode()})
+    out = dict(taken)
+    for k in old:
+        try:
+            out[k] = (TEMPLATES_DIR / _split(k)[1]).read_bytes()
+        except FileNotFoundError:
+            del out[k]
+        except OSError:   # held by another program just now: the software's earlier version, as the project has it
+            pass
+    return dict(out, **{AS_READ: version(taken).encode()})
 
 
 def shipped(key, data):
