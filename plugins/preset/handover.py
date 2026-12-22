@@ -15,21 +15,28 @@ TEXT = ('.md', '.docx', '.txt', '.pdf', '.html')
 TABLE = ('.csv', '.md', '.txt', '.xlsx', '.docx')
 SMALL = re.compile(r'480|720|预览|小一号|样片|留档|小样|_small', re.I)
 DRAFT_FILES = ('draft_content.json', 'draft_meta_info.json', '剪映草稿说明.txt')
-WAIVE = {'draft': ('草稿', '剪映'), 'small': ('480', '预览', '小样'), 'srt': ('字幕',), 'notes': ('说明',), 'list': ('清单',), 'nosub': ('无字幕',),
+WAIVE = {'clip': ('片段', '视频'), 'artwork': ('封面', '图片'), 'captions': ('字幕',), 'writing': ('文字稿', '文档'), 'draft': ('草稿', '剪映'), 'small': ('480', '预览', '小样'), 'srt': ('字幕',), 'notes': ('说明',), 'list': ('清单',), 'nosub': ('无字幕',),
          'compare': ('对比',), 'feedback': ('反馈记录',), 'prompts': ('提示词',)}   # 用户这件活里说「不要 X」的词
 NO = re.compile(r'没|未|不|缺|无法|没能|来不及')
 WHY = re.compile(r'因为|由于|原因|所以|无法|没法|不能|来不及|只因|没有[^，。；\n]{0,12}(?:工具|权限|时间|素材|额度|剪映|命令)')
 
 
-def preset_of(work):
+def preset_of(work, job=None):
     """(预设的 JSON, 这件活的参数值)；不是照预设做的项目返回 (None, {})。"""
     try:
-        chosen = json.loads((Path(work) / '.creator' / '预设.json').read_text(encoding='utf-8-sig'))
+        base = Path(work) / '.creator'
+        current = base / 'jobs' / str(int(job)) / '预设.json' if job else None
+        path = current if current and current.is_file() else base / '预设.json'
+        chosen = json.loads(path.read_text(encoding='utf-8-sig'))
+        if chosen.get('inherited') or chosen.get('disabled') or job and path != current and not chosen.get('project_wide'):
+            return None, {}  # 旧版项目里上一件活留下的记录，不让它给新的局部改动加交付要求
         root = Path(os.environ.get('CREATOR_PRESETS_DIR') or Path(__file__).resolve().parents[2] / 'presets' / '预设')
         for folder in sorted(root.iterdir()):
             if folder.is_dir() and not folder.name.startswith('_') and (folder / '预设.json').is_file():
                 spec = json.loads((folder / '预设.json').read_text(encoding='utf-8-sig'))
                 if spec.get('id') == chosen.get('id'):
+                    if spec.get('retired') and job and path != current:
+                        return None, {}
                     return spec, chosen.get('values') if isinstance(chosen.get('values'), dict) else {}
         return mine(chosen)   # 自带的里没有这个编号：看看是不是用户目录里导入的外来预设
     except (OSError, ValueError, AttributeError):
@@ -84,6 +91,14 @@ def has(kind, have):
     names = [(p, p.rsplit('/', 1)[-1], s) for p, s in have]
     plain = [(p, n, s) for p, n, s in names if '剪映' not in p and s > 0]   # 草稿包里自带的说明、字幕不算交付
     videos = [(p, n) for p, n, s in plain if n.lower().endswith(VIDEO) and '试看' not in n]
+    if kind == 'clip':
+        return bool(videos)
+    if kind == 'artwork':
+        return any(n.lower().endswith(IMAGE) for _, n, _ in plain)
+    if kind == 'captions':
+        return bool(videos) or any(n.lower().endswith(('.srt', '.vtt', '.ass')) for _, n, _ in plain)
+    if kind == 'writing':
+        return any(n.lower().endswith(TEXT) for _, n, _ in plain)
     if kind == 'film':
         return any(not SMALL.search(n) and '无字幕' not in n for _, n in videos)
     if kind == 'small':
@@ -129,7 +144,7 @@ def skipped(item, values):
 
 
 def handover(given):
-    spec, values = preset_of(given['work'])
+    spec, values = preset_of(given['work'], given.get('job'))
     if not spec or not isinstance(spec.get('deliver'), list):
         return []
     have = fresh_files(given['work'], float(given['started']) - 1)

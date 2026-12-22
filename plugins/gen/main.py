@@ -26,6 +26,11 @@ from . import drive, store, web
 ASK = ('先用 ask owner 问用户，问题就用下面这一行，原样照抄（末尾括号里的报价单号要留着，软件靠它认出问的是哪一单）：\n'
        '用{title}的{model}出{kind}，{price}；设置：{settings}；参考图：{refs}；提示词开头：{head}。可以出吗？{tag}\n'
        '用户在窗口里答复同意后跑 submit {qid}（软件自己核对用户的答复，不用你转述）。')
+# 用户要出图出视频、可 LibTV 和即梦一家都用不了：窗口认得这句末尾的（接生成服务），会把它换成接入卡，用户在卡上自己接、自己登录（新界面 lite/home-modes.js）
+CONNECT = ('用户要出图出视频、可 LibTV 和即梦你一家都用不了时：用 ask owner 问「要出视频得先接一家生成平台，接哪家？（接生成服务）」，'
+           '原样照抄，末尾括号要留着，窗口会把这句换成接入卡（接 LibTV、接即梦、先不接），用户自己在卡上接好、登录，你不要替用户安装或登录。'
+           '用户答「先不接」就接着做不花钱的部分（分镜、提示词、白模）。接好 LibTV 照常走 gen 报价；接的是即梦（外部工具 jimeng）时 gen 认不出、'
+           '也报不了价，每次调它会扣积分的工具之前，先用 ask owner 说清出什么、会扣即梦账号的积分，用户答应了才调。')
 KINDS = dict(image='图片', video='视频', audio='声音', **{'3d': '3D 模型'})
 STATE = dict(queued='已同意、登记了，还没提交（等 later 那条命令）', sending='正在提交', pending='对方在做',
              unknown='结果不明，可能已扣费，不会重发', handed='交给 MCP 工具提交了，等收结果', done='做好了', failed='没做成')
@@ -113,7 +118,7 @@ def do_list(work, a):
         rows.append(f'- {desc["name"]}（{desc["title"]}，{"、".join(desc.get("kinds") or [])}，计价单位{desc["unit"]}）：{mark}。{words}')
     if not any(usable(d)[0] for d in found.values()):
         rows.insert(0, '这台电脑上还没找到能直接用的生成服务。下面每一家后面写了要用户怎么接上。')
-    return '\n'.join(rows + [f'- {b}' for b in bad])
+    return '\n'.join(rows + [f'- {b}' for b in bad] + [CONNECT])
 
 
 def do_models(work, a):

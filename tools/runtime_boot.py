@@ -72,8 +72,12 @@ def install():
     from tools import memory_line
     memory_line.install()   # what the user confirmed to remember, the card after a finished video (tools/memory_line.py)
     from core.desk import project
+    from tools import workflow_hints
+    workflow_hints.install()
     if (memory := client_memory()) and not any(getattr(f, 'client_memory', False) for f in project.USER_RULES):
         project.USER_RULES.append(memory)
+    if memory_line.scoped_rules not in project.USER_RULES:
+        project.USER_RULES.append(memory_line.scoped_rules)
 
 
 def client_memory():

@@ -22,6 +22,8 @@ import types
 import unicodedata
 from pathlib import Path
 
+from tools import scoped_memory as scoped
+
 TOPICS = ('画幅', '字幕', '声音', '节奏', '交付', '其他')
 SETTING = '记忆设置.json'
 PARAMS, PRESET_FILE = '记忆参数.json', '预设记忆.json'   # 能对上预设参数的记忆：{原文: {参数: 值}}；给预设插件读的 {"全部": {参数: 值}}
@@ -43,10 +45,10 @@ SECRET = re.compile(
 SECRET_SAID = '这条里像有账号、密码或授权码这类私密信息，记忆里不存这些。删掉后再保存。'
 HEAD = ('【用户确认过的记忆】下面是用户确认过的习惯，对所有项目都算：和软件自带的做法、预设的默认值不一样时照这里；'
         '和这个项目的规矩、客户要求、用户这次说的不一样时照后者。照着做就行，不用问，也不用在回话里提。')
-WRAP = ('【软件请你做的事，不是用户的话】这一单做完了。请总结用户这次要的样子，留给以后所有项目用：画幅、时长、字幕、声音、节奏、交付格式，'
-        '用户纠正过你们什么，说过哪些「以后都这样」。只写换个项目也成立的，不写这一单的素材名、客户名、文件路径，不写 Key、账号、密码。'
+WRAP = ('【软件请你做的事，不是用户的话】这一单做完了。区分个人习惯和只在当前范围生效的要求。可记的有画幅、时长、字幕、声音、节奏、交付格式，'
+        '用户纠正过你们什么，说过哪些「以后都这样」。别把一次选择当成习惯，不记授权、密钥或账号。'
         '每条运行一次 python {kit}/tool.py memory remember "要记住的话" --topic 类别（类别是 画幅、字幕、声音、节奏、交付、其他 之一）；'
-        '用户在对话里亲口说过要记住、以后都这样的加 --said；能对上预设参数的再加 --set 参数=值（参数照 preset show 里的叫法，比如 --set 整片响度=-14）；和你开工时那段【用户确认过的记忆】里某条冲突的加 --replaces "旧的那条原文"。已经在记忆里的不要再交，没有值得记的就一条也不交。'
+        '限本项目、客户、系列、素材的加 --scope 项目、客户、系列或素材，系列加 --series 名称，素材加 --asset 项目内路径。事实、选择加 --kind 事实或选择。仅明确的个人习惯加 --said。能对上预设参数的再加 --set 参数=值（参数照 preset show 里的叫法，比如 --set 整片响度=-14）；和你开工时那段【用户确认过的记忆】里某条冲突的加 --replaces "旧的那条原文"。已经在记忆里的不要再交，没有值得记的就一条也不交。'
         '最后只用一两句话回这一单做了什么，不提这次总结。')
 FAILED = 'Viola 这次没总结出来，下面只列了成片参数，需要的可以直接勾上。'
 
@@ -333,7 +335,7 @@ def clear():
     p = profile()
     with p._locked():
         p.file.unlink(missing_ok=True)
-        p._save_pool(dict(next_id=p._pool()['next_id'], items=[], cards={}))
+        p._save_pool(dict(next_id=p._pool(strict=True)['next_id'], items=[], cards={}))
         _sync_params(p, [])
 
 
@@ -398,8 +400,8 @@ def set_auto(on):
 
 # ---- 确认卡
 
-def _pool(p):
-    pool = p._pool()
+def _pool(p, strict=True):
+    pool = p._pool(strict=strict)
     pool['cards'] = pool.get('cards') if isinstance(pool.get('cards'), dict) else {}
     return pool
 
@@ -424,11 +426,33 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
         for raw in items:
             try:
                 text = check_text(raw.get('text'))
-            except ValueError:
+                if scoped.PAY.search(text):
+                    continue
+                scope = scoped.scope_for(folder, raw, check_text)
+            except (ValueError, OSError, KeyError, TypeError):
                 continue
-            same = next((i for i in pool['items'] if i.get('card') == cid and i['status'] == 'pending' and _same(text, i['text'])), None)
+            if scope:
+                category = raw.get('kind') or ('事实' if raw.get('measured') else '偏好')
+                if not raw.get('requested') and any(i.get('scope') == scope and i.get('kind') == category
+                       and i['status'] == 'rejected' and _same(text, i['text']) for i in pool['items']):
+                    continue
+                prior = next((i for i in pool['items'] if i.get('scope') == scope and i.get('kind') == category
+                              and _same(text, i['text']) and i['status'] == 'approved'), None)
+                if prior and not scoped.needs_binding(pool, folder, scope):
+                    continue
+                if any(i.get('scope') == scope and i.get('kind') == category and i.get('card') == cid
+                       and _same(text, i['text']) and i['status'] == 'pending' for i in pool['items']):
+                    continue
+                pool['items'].append(dict(id=pool['next_id'], card=cid, topic=_topic(raw.get('topic')), text=text,
+                    source_project=project, proposed_at=_now(), status='pending', said=False, scope=scope,
+                    kind=category, measured=bool(raw.get('measured')), origin=scoped.identity(folder)[0],
+                    set=_kept_params(raw.get('set'), text) if category == '偏好' else None))
+                pool['next_id'] += 1
+                made += 1
+                continue
+            same = next((i for i in pool['items'] if not i.get('scope') and i.get('card') == cid and i['status'] == 'pending' and _same(text, i['text'])), None)
             if same is None:   # 别的项目的卡上还等着确认的同一条：挪到这张新卡上，不两张卡各等一遍、设置里列两遍
-                same = next((i for i in pool['items'] if i['status'] == 'pending' and i.get('card') != cid and _same(text, i['text'])
+                same = next((i for i in pool['items'] if not i.get('scope') and i['status'] == 'pending' and i.get('card') != cid and _same(text, i['text'])
                              and pool['cards'].get(i.get('card'), {}).get('state') in ('open', 'later')), None)
                 if same:
                     same['card'] = cid
@@ -440,7 +464,7 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
                     same.update(status='approved', kept=True)
                 made += 1
                 continue
-            if same or any(_same(text, h) for h in have) or not raw.get('said') and any(_same(text, i['text']) and i['status'] == 'rejected' for i in pool['items']):
+            if same or any(_same(text, h) for h in have) or not raw.get('said') and any(_same(text, i['text']) and not i.get('scope') and i['status'] == 'rejected' for i in pool['items']):
                 continue   # 不记过的不再提；用户后来亲口说要记，照样提
             item = dict(id=pool['next_id'], text=text, topic=_topic(raw.get('topic')), said=bool(raw.get('said')), card=cid,
                         replaces=str(raw['replaces']) if raw.get('replaces') else None, measured=bool(raw.get('measured')),
@@ -468,21 +492,84 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
         return cid
 
 
+def _conflicts(pool, it, rows, params, text=None):
+    text = text or it['text']
+    if not it.get('scope'):
+        return _clashes(text, rows, params, it.get('set'), it.get('replaces'))
+    if it.get('kind') != '偏好':
+        return []
+    return [old['text'] for old in scoped.conflict(pool['items'], it['scope'], it['id'])
+            if clash(text, old['text'], it.get('set'), old.get('set'))]
+
+
+def scope_items(work, assets=()):
+    return scoped.applicable(_pool(profile(), strict=False), work, assets)
+
+
+def scoped_layers(work, assets=()):
+    layers = []
+    # 多份素材各自的要求只作有标注的提示，不让一份文件的参数统管整件活。
+    for item in scope_items(work, assets if len(set(assets)) == 1 else ()):
+        if item.get('kind') == '偏好' and item.get('set'):
+            layers.append((item['scope']['kind'] + '记下的偏好', {'全部': item['set']}))
+    return layers
+
+
+def scoped_rules(home, info, assets=(), *, asset_only=False):
+    """只向当前项目提供有效记忆，和全局用户偏好一样不写进用户发言。"""
+    items = scope_items(Path(home).parent, assets)
+    if asset_only:
+        items = [i for i in items if i['scope']['kind'] == '素材']
+    if not items:
+        return ''
+    lines = ['【范围记忆】只采用与当前任务相关的条目。项目优先于系列，系列优先于客户，本次要求优先。素材条目只适用对应文件。事实需核对版本，以前的选择仅供参考，任何记忆均不代表授权。']
+    for item in reversed(items):
+        line = f'{item["scope"]["label"]} · {item["kind"]}。{item["text"]}'
+        if sum(map(len, lines)) + len(line) > MOST_CHARS:
+            break
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def change_scoped(item_id, old, text=None, topic=None):
+    p = profile()
+    with p._locked():
+        pool = _pool(p)
+        it = next((i for i in pool['items'] if i.get('scope') and i['status'] == 'approved'
+                   and i['id'] == item_id and i['text'] == old), None)
+        if not it:
+            raise ValueError('这条记忆已经变了，请刷新后再操作。')
+        if text is None:
+            pool['items'].remove(it)
+        else:
+            value = check_text(text)
+            if scoped.PAY.search(value):
+                raise ValueError('不能把付款授权保存为习惯。')
+            new = dict(it, text=value, topic=_topic(topic or it['topic']), set=_kept_params(it.get('set'), value))
+            if _conflicts(pool, new, [], {}):
+                raise ValueError('和同一范围里已有的偏好冲突，请先修改原来的偏好。')
+            it.update(new)
+        p._save_pool(pool)
+    return dict(ok=True)
+
+
 def cards(folder=None, states=('open', 'later')):
     """窗口要画的卡：[{id, project, at, summary, failed, state, items:[{id, text, topic, said, measured, replaces, status, clash}]}]，新的在后。
     clash：还没记的条目和已记的哪几条说法相反（原文），用户要在卡上选留哪条。"""
     p = profile()
-    pool = _pool(p)
+    pool = _pool(p, strict=False)
     rows, params, out = None, None, []
     for cid, card in pool['cards'].items():
         if card.get('state') not in states or folder and card.get('folder') != folder:
             continue
-        items = [{k: i.get(k) for k in ('id', 'text', 'topic', 'said', 'measured', 'replaces', 'status', 'set')}
+        items = [{k: i.get(k) for k in ('id', 'text', 'topic', 'said', 'measured', 'replaces', 'status', 'set', 'kind', 'scope')}
                  for i in pool['items'] if i.get('card') == cid and (i['status'] == 'pending' or i.get('kept'))]
         for i in items:
             if rows is None:
                 rows, params = groups(p), _params(p)
-            i['clash'] = [] if i['status'] != 'pending' else _clashes(i['text'], rows, params, i.get('set'), i.get('replaces'))
+            i['clash'] = [] if i['status'] != 'pending' else _conflicts(pool, i, rows, params)
+            if i.get('scope'):
+                i['scope'] = i['scope']['label']
         if items:
             out.append(dict(id=cid, **{k: card.get(k) for k in ('project', 'at', 'summary', 'failed', 'state')}, items=items))
     return out
@@ -507,7 +594,7 @@ def confirm(cid, keep, replace=()):
             if keep.get(it['id']) and check_text(keep[it['id']]) != it['text']:
                 it['set'] = _kept_params(it.get('set'), keep[it['id']])
         open_ = sum(1 for it in mine if it['id'] in keep and not it.get('kept') and it['id'] not in replace
-                    and _clashes(keep[it['id']] or it['text'], rows, params, it.get('set'), it.get('replaces')))
+                    and _conflicts(pool, it, rows, params, keep[it['id']] or it['text']))
         if open_:
             raise ValueError(CLASH_SAID.format(n=open_))
         kept = dropped = 0
@@ -515,7 +602,22 @@ def confirm(cid, keep, replace=()):
             if it['id'] in keep:
                 text = check_text(keep[it['id']]) if keep[it['id']] else it['text']
                 topic = it['topic'] if text == it['text'] else guess_topic(text, it['topic'])   # 卡上改了字，类别跟着新字走（和设置里一样）
-                if it.get('kept'):
+                if scoped.PAY.search(text):
+                    raise ValueError('不能把付款授权保存为习惯。')
+                if it.get('scope'):
+                    scoped.bind(pool, card['folder'], it)
+                    if any(i['status'] == 'approved' and i.get('scope') == it['scope'] and i.get('kind') == it['kind']
+                           and _same(i['text'], text) for i in pool['items']):
+                        it.update(status='merged', kept=False)
+                        kept += 1
+                        continue
+                    hit = _conflicts(pool, it, rows, params, text)
+                    if hit and it['id'] not in replace:
+                        raise ValueError(CLASH_SAID.format(n=1))
+                    for old in scoped.conflict(pool['items'], it['scope'], it['id']):
+                        if old['text'] in hit:
+                            old.update(status='rejected', kept=False)
+                elif it.get('kept'):
                     if text != it['text']:
                         rows = [r for r in rows if not _same(r[1], it['text'])]
                         rows = _add(p, rows, topic, text, it.get('source_project'))
@@ -534,7 +636,7 @@ def confirm(cid, keep, replace=()):
         card['state'] = 'done'
         _write(p, rows)
         for it in pool['items']:
-            if it.get('card') == cid and it['status'] == 'approved':
+            if not it.get('scope') and it.get('card') == cid and it['status'] == 'approved':
                 _set_param(p, it['text'], it.get('set'), rows)
         p._save_pool(pool)
         return dict(kept=kept, dropped=dropped)
@@ -559,6 +661,8 @@ def single(op, item_id, replace=False):
             it = next((i for i in pool['items'] if i['id'] == item_id and i['status'] == 'pending'), None)
             if not it:
                 raise KeyError('这条已经处理过了。')
+            if it.get('scope'):
+                raise ValueError('请在原来的确认卡上核对范围。')
             hit = _clashes(it['text'], rows, _params(p), it.get('set'), it.get('replaces'))
             if hit and not replace:
                 raise ValueError(CLASH_SAID.format(n=1))
@@ -574,10 +678,10 @@ def single(op, item_id, replace=False):
 def listing():
     """设置页要的全部：已记住的（按类；clash 是比它先记、和它相反的几条）、待确认的卡、不属于卡的单条、拒绝过几条、自动总结开没开。"""
     p = profile()
-    pool, rows, params = _pool(p), groups(p), _params(p)
+    pool, rows, params = _pool(p, strict=False), groups(p), _params(p)
     canon = memory_mod()._canon
     pairs = _pairs(rows, params)
-    return dict(auto=auto(), approved=[dict(topic=k, text=canon(t), clash=[a for a, b in pairs if b == canon(t)]) for k, t in rows], cards=cards(),
+    return dict(auto=auto(), approved=[dict(topic=k, text=canon(t), clash=[a for a, b in pairs if b == canon(t)]) for k, t in rows] + scoped.approved(pool), cards=cards(),
                 single=[dict({k: i.get(k) for k in ('id', 'text', 'topic', 'source_project', 'proposed_at')}, clash=_clashes(i['text'], rows, params, i.get('set'), i.get('replaces')))
                         for i in pool['items'] if i['status'] == 'pending' and not i.get('card')],
                 rejected_count=sum(1 for i in pool['items'] if i['status'] == 'rejected'), topics=list(TOPICS))
@@ -607,7 +711,7 @@ def take_proposals(work, seat=None):
             if seat is not None and isinstance(row, dict) and row.get('seat') not in (seat, None):
                 continue
             if isinstance(row, dict) and isinstance(row.get('text'), str):
-                out.append({k: row.get(k) for k in ('text', 'topic', 'said', 'replaces', 'set')})
+                out.append({k: row.get(k) for k in ('text', 'topic', 'said', 'replaces', 'set', 'scope', 'series', 'asset', 'kind') if k in row})
         except (OSError, ValueError):
             pass
         try:
@@ -738,7 +842,10 @@ CHANGE = re.compile(r'改成|改为|改到|换成|换为|变成|变为|调成|�
 def mark_said(items, texts):
     """用户亲口说过的条目标 said，以软件看到的用户原话为准（见上面）。先对数：条目里的数（响度、帧率、秒数…）、横竖都要在用户那一小句里原样有，
     带的参数也要和条目的字对得上；再看意思至少六成在那一小句里，「要」「不要」也对得上，才算。"""
-    spoken = _spoken(str(t) for t in texts)
+    texts = [str(t) for t in texts]
+    spoken = _spoken(texts)
+    # 模型可能丢掉输入里的限定词，不能仅凭概括把范围扩大到所有项目。
+    local = [s for t in texts for s in re.split(r'[。！？!?；;\n]|[,，]\s*(?=(?:以后|今后|所有|每个|一律|往后))', t) if scoped.LOCAL.search(s)]
     out = []
     for i in items:
         text = _norm(i.get('text'))
@@ -746,7 +853,15 @@ def mark_said(items, texts):
         ok = (not i.get('measured') and bool(mine) and (not i.get('set') or _kept_params(i['set'], text) == i['set'])
               and any(n == neg and nums <= said_nums and all(k in said_facets and facets[k] <= said_facets[k] for k in facets) and not mine & old
                       and len(mine & said) >= 0.6 * len(mine) for said, n, said_facets, said_nums, old in spoken))
-        out.append(dict(i, said=ok))
+        local_source = any(mine and len(_tokens(line) & mine) >= .5 * len(mine) for line in local)
+        scope = i.get('scope')
+        if (local_source or scoped.LOCAL.search(text) or i.get('kind') in ('选择', '事实')) and scope in (None, '个人'):
+            scope = '项目'
+        if scope and scope != '个人':
+            # A verified request may reopen a declined suggestion. Scope still requires confirmation.
+            out.append(dict(i, scope=scope, said=False, requested=ok))
+        else:
+            out.append(dict(i, said=ok and not scoped.PAY.search(text)))
     return out
 
 
@@ -825,7 +940,11 @@ class _Memory(types.ModuleType):
 
     @staticmethod
     def propose_preference(text, source_project='', target_dir=None):
-        check_text(text)
+        text = check_text(text)
+        if scoped.PAY.search(text):
+            raise ValueError('不能把付款授权保存为习惯。')
+        if scoped.LOCAL.search(text):
+            raise ValueError('propose 只收跨项目的个人偏好。有限定范围时用 memory remember 并写明 --scope。')
         return memory_mod().propose_preference(text, source_project=source_project, target_dir=target_dir)
 
     @property
@@ -875,6 +994,8 @@ def call(op, a):
         return confirm(str(a.get('card')), a.get('keep') or {}, a.get('replace') or ())
     if op == 'later':
         return dict(waiting=later(str(a.get('card'))))
+    if op in ('edit', 'remove') and a.get('itemId') is not None:
+        return change_scoped(a['itemId'], a.get('old'), a.get('text', '') if op == 'edit' else None, a.get('topic'))
     if op == 'edit':
         return edit(a.get('old'), a.get('text'), a.get('topic'), a.get('keep'))
     if op == 'remove':

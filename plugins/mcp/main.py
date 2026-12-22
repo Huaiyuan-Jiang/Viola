@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from . import config, rpc
+from . import config, rpc, spend
 
 USAGE = ('用法：mcp list [工具名] 列出这个项目打开的外部工具和它们的函数；'
          'mcp call 工具名 函数名 \'{"参数": "值"}\' 调一次（参数是一个 JSON 对象，没有参数就不写）。')
@@ -104,6 +104,8 @@ def call(name, function, raw, given, work, ctx):
     started = time.monotonic()
     link, secrets, timeout, limit = session(name, given, work)
     try:
+        if spend.each_call(given['servers'][name]) and (why := spend.check(name, function, work)):   # 按次扣积分又报不了价的：用户这次答应了才调
+            return why, 1
         result = link.call(function, arguments, min(timeout, CALL_MAX_S) if timeout <= config.TIMEOUT_S else timeout)
     except rpc.Gone as gone:
         ctx['emit']('call', server=name, tool=function, ok=False)

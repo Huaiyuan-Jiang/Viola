@@ -989,7 +989,7 @@ def export(work, scratch, a, stopping=None, piece=None):
         doc, gone = without(doc, a.without)
         data = json.dumps(doc, ensure_ascii=False).encode('utf-8')
     if not str(a.loudness).strip():   # 没写：用户确认过的记忆里有整片响度就照它（用户亲口定的盖过软件默认），没有再照这一版是不是竖屏定
-        loudness = remembered_loudness() or (LOUDNESS_TALL if not a.audio and tall(doc, a.frame) else LOUDNESS)
+        loudness = getattr(a, 'task_loudness', None) or remembered_loudness() or (LOUDNESS_TALL if not a.audio and tall(doc, a.frame) else LOUDNESS)
     else:
         loudness = None if a.loudness in ('原样', 'off', 'none') else float(a.loudness) if re.fullmatch(r'-?\d+(\.\d+)?', a.loudness) else 'bad'
     if loudness == 'bad' or loudness is not None and not -30 <= loudness <= -5:
@@ -2512,6 +2512,8 @@ def run_now(args, ctx):
                 a.draft_hand = ctx.get('cut_draft_points')
             if a.variants is not None or a.changed or a.check_jianying:
                 work = Path(ctx['work']).absolute()
+            if not str(a.loudness).strip() and ctx.get('sound_target'):
+                a.task_loudness = ctx['sound_target'](work, ctx.get('job'))[0]
             text, code = export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
             if getattr(a, 'draft_note', ''):
                 text = a.draft_note + '\n' + text

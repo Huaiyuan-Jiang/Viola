@@ -1,7 +1,7 @@
 {
   "name": "preset",
-  "line": "点了预设或说照某预设做：preset start 预设名 素材，拿参数和规矩",
-  "usage": "python {kit}/tool.py preset list；看好用哪个再 preset start 预设名 素材，比如 preset start 一键剪口播 素材/口播.mp4",
+  "line": "用 preset search 找做法，用户明确选中才启用整套预设",
+  "usage": "python {kit}/tool.py preset search 任务描述；preset reference 名字 [步骤名] 只借步骤；preset guide mix|cut|anim|gen；选中后 preset show 名字 查看本次参数",
   "evidence": "用户每次剪口播都要一句句交代同一套要求（响度、气口、同一句用最后一遍、字幕不要底框），漏说一条成片就返工；反复要的那套做法没有一键能用的东西，AI 也没法按名字调出来照着干。",
   "needs": [],
   "always": true

@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('creator',{
   zoom:f=>{const n=Number(f);if(n>=0.5&&n<=2)webFrame.setZoomFactor(n);return webFrame.getZoomFactor();},
   // 两套界面（shell/lite/lite-host.cjs）：ui() 现在是哪套、setUi('classic'|'lite') 换、ready() 新界面画好了、fail(原因) 新界面自己坏了（会退回旧界面）、
   // say({text,paths,folder}) 说一句话或拖进文件：没有项目就自己建一个再交给 Viola；answer/to：这句是回答那个项目里等着的哪号问题、谁问的
-  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset}:{}),
+  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
     cancelCopy:()=>inv('lite:cancel-copy'),onCopyProgress:fn=>{const h=(_,p)=>fn(p);ipcRenderer.on('lite:copy-progress',h);return()=>ipcRenderer.removeListener('lite:copy-progress',h);},
     openClassic:o=>inv('lite:open-classic',o&&typeof o==='object'?{page:o.page,folder:o.folder}:{}),workKind:folder=>inv('lite:work-kind',{folder}),cover:folder=>inv('lite:cover',{folder}),
     aiUse:folder=>inv('lite:ai-use',{folder}),aiCurrent:folder=>inv('lite:ai-current',{folder}),

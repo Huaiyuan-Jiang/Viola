@@ -75,6 +75,14 @@ const out=()=>ids.some(id=>{const e=document.getElementById(id);return !!e&&!e.c
 let gone=false;const go=()=>{if(gone||!out())return;gone=true;Promise.resolve(window.creator.lite.setUi('lite')).catch(()=>{gone=false;});};
 const mo=new MutationObserver(go);ids.forEach(id=>{const e=document.getElementById(id);if(e)mo.observe(e,{attributes:true,attributeFilter:['class']});});
 window.__liteBack=mo;go();return true;})()`;
+// 首页四个模式（home-modes.js）：从首页发出去的话带着模式（在项目里说的话不带）。给 Viola 的话后面加一句这个模式怎么做；
+// 这句话新建了项目时，在默认那组插件上再开这个模式要用的（默认项目没开 anim、gen、mcp）。只加不减，开不成不挡这句话
+const HOME_MODES = {
+  mix: {plugins: ['anim', 'gen', 'mcp']},
+  cut: {plugins: ['anim']},
+  anim: {plugins: ['anim']},
+  gen: {plugins: ['gen', 'mcp']},
+};
 const COPY_CONFIRM_BYTES =500 * 1024 * 1024;   // 项目外的文件加起来超过这么多，先问用户再复制
 
 function clean(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']*': /, '').replace(/^(\w*Error: )+/, ''); }
@@ -292,6 +300,10 @@ function install(deps) {
         else if (i.inside) rels.push(i.rel);
         else outside.push(i.path);
       }
+      const refsLength = rels.concat(outside.map(p => (f ? bring.folderOf(f) : bring.FOLDER) + '/' + path.basename(p)))
+        .map(rel => '@「' + rel + '」').join(' ').length;
+      if (refsLength && (text.length || (preset ? preset.name.length + 10 : 10)) + 1 + refsLength > 16000)
+        throw Error('文字和素材路径合计超过 16000 个字，请缩短文字或分批添加素材。');
       const total = outside.reduce((n, p) => { try { return n + fsx.statSync(p).size; } catch { return n; } }, 0), free = f ? bring.free(f) : bring.free(deps.projectsDir());
       if (total > COPY_CONFIRM_BYTES && o.copy !== 'yes') return {ok: false, folder: f, name: f ? path.basename(f) : null, created: false, copied: [], skipped, copyError: null, asked: false, error: null, needConfirm: {count: outside.length, bytes: total, free}};
       if (!f) { f = await newProject(text, paths); created = true; }
@@ -307,10 +319,15 @@ function install(deps) {
       }
     }
     if (!f) { f = await newProject(text, paths); created = true; }
+    const homeMode = !o.folder && typeof o.mode === 'string' && Object.prototype.hasOwnProperty.call(HOME_MODES, o.mode) ? HOME_MODES[o.mode] : null;
+    let modeOn = !!homeMode;   // 插件没开成就不给 Viola 加那句模式的话，免得叫它用没开的插件
+    if (created && homeMode) { try { const r = await bridge.call('modePlugins', {folder: f, add: homeMode.plugins}); if (r && r.ok === false) modeOn = false; } catch (e) { modeOn = false; log("首页模式开插件没成：" + clean(e)); } }
     const refs = rels.map(r => '@「' + r + '」').join(' ');
     // 点了预设：对话里这句是「用预设「名字」开工。」，用户在说话框里另外写的跟在后面；项目名照旧从用户自己的话或文件取
     const said = preset ? word('preset.say', '用预设「{name}」开工。').replace('{name}', preset.name) + (text ? '\n' + text : '') : text;
-    const body = said ? (refs ? said + '\n' + refs : said) : refs ? '这是我放进来的素材：' + refs : '';
+    let body = said ? (refs ? said + '\n' + refs : said) : refs ? '这是我放进来的素材：' + refs : '';
+    if (body.length > 16000 && preset && text) body = text + (refs ? '\n' + refs : '');
+    if (body.length > 16000) throw Error('文字和素材路径合计超过 16000 个字，请缩短文字或分批添加素材。');
     const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null};
     if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
     if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
@@ -329,15 +346,14 @@ function install(deps) {
     // queue：同时在剪的项目到了上限时这句排进队，前面做完一个就自己交出去（parallel.cjs）；页面从快照的 queued 画「排队中」
     // 后台明说没交出去（status blocked，比如项目刚换了）：原来当成交出去了、清了说话框，现在照实说、话留在框里
     try {
-      // 预设：Viola 收到的话后面多一句让它先跑 preset start（和旧界面 preset-ui.js 同一句）；对话里只显示用户这句（shown，核心最多留 200 字，超了就不截，整段照实显示）
+      // 结构化编号只决定读哪份做法。正文保留输入内容和素材引用，不把工具命令写成用户授权。
       const ask = {text: body, to: 'viola', folder: f, queue: true};
-      if (preset) {
-        const files = rels.map(r => /\s/.test(r) ? '"' + r + '"' : r).join(' ');
-        ask.text = body + '\n（照预设开工：先运行 preset start ' + preset.id + (files ? ' ' + files : '') + '，照它给的参数和规矩做；我这句话里另外说的排在预设前面。）';
-        // shown 交给核心前压成一行（桥接不收带换行的 shown，核心也会压）；对话里素材卡是从 shown 里的 @ 认的（核心的对话记录给页面的是 shown），
-        // 所以连素材一起放，超过 200 字放不下就只放那句话，那句也放不下就不给（对话照常显示整段）
-        const flat = x => x.split(/\s+/).join(' ').trim(), withRefs = flat(said + (refs ? ' ' + refs : '')), alone = flat(said);
-        if (withRefs.length <= 200) ask.shown = withRefs; else if (alone.length <= 200) ask.shown = alone;
+      if (modeOn || preset) {
+        ask.workflow = (modeOn ? o.mode : 'mix') + (preset ? ':' + preset.id : '');
+        const label = body.replace(/\s+/g, ' ').trim();
+        const title = said.replace(/\s+/g, ' ').trim();
+        if (label && label.length <= 200) ask.shown = label;
+        else if (preset && title && title.length <= 200) ask.shown = title;
       }
       const r = await bridge.call('ask', ask);
       if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }

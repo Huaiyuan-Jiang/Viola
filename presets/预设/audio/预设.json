@@ -1,6 +1,7 @@
 {
  "version": 1,
  "id": "audio",
+ "retired": true,
  "number": 2,
  "name": "一键剪音频",
  "en": "One-click audio edit",
@@ -20,7 +21,7 @@
   {"key": "mp3_kbps", "label": "mp3 码率", "value": 192, "unit": "kbps", "range": [64, 320], "kind": "默认", "note": "合并版超过 30 MB 时聊天里发 160 kbps，大的走分享链接"},
   {"key": "subtitles", "label": "字幕", "value": "每段一份 srt，合并版另出一份", "choices": ["每段一份 srt，合并版另出一份", "不要字幕"], "kind": "默认"},
   {"key": "subtitle_chars", "label": "一条字幕最多几个字", "value": 16, "range": [6, 40], "kind": "默认"},
-  {"key": "takes", "label": "同一句配了多遍", "value": "一律用最后一遍", "choices": ["一律用最后一遍", "用最完整的一遍"], "kind": "开关"},
+  {"key": "takes", "label": "同一句配了多遍", "note": "只在确认同一人重录同一句时选遍。不同人分别陈述的内容都保留", "value": "一律用最后一遍", "choices": ["一律用最后一遍", "用最完整的一遍"], "kind": "开关"},
   {"key": "bad_last_take", "label": "最后一遍读错或没读完", "value": "退回前一遍，在修改说明开头列出", "kind": "底线"},
   {"key": "pause_tier", "label": "气口档", "value": "保留换气", "choices": ["紧凑", "顺口", "保留换气", "跟参考"], "kind": "开关"},
   {"key": "particles", "label": "语气助词（啊、呢、吧、呀）", "value": "保留", "choices": ["保留", "删"], "kind": "开关"},
@@ -28,7 +29,48 @@
   {"key": "keep_tone", "label": "保留抑扬顿挫", "value": "是，只用轻压缩", "kind": "默认"},
   {"key": "join_gap", "label": "合并版的段间停顿", "value": 0.2, "unit": "秒", "range": [0, 2], "kind": "默认"},
   {"key": "ends", "label": "开头结尾留白", "value": "第一个字之前不超过 0.1 秒，最后一个字之后不超过 0.2 秒", "kind": "默认"},
-  {"key": "extra_fx", "label": "另外做的处理", "value": "只做修音和响度，不另加 EQ、降噪、混响", "kind": "底线"},
+  {"key": "extra_fx", "label": "另外做的处理", "value": "保留音色，默认关闭降噪和混响，高通和压缩按本次要求执行", "kind": "底线"},
   {"key": "highpass", "label": "高通", "value": 70, "unit": "Hz", "range": [0, 300], "kind": "默认"}
- ]
+ ],
+ "practice": {
+  "mode": "mix",
+  "boundary": "不同说话人的相似句各自保留。音频修复不会自动授权重剪对白、加画面、重新转写或重配音。",
+  "avoid": [
+   "不要声音",
+   "只要画面"
+  ],
+  "steps": [
+   {
+    "name": "听检",
+    "when": [
+     "录音",
+     "音频",
+     "音质",
+     "底噪",
+     "噪声",
+     "降噪",
+     "噪音",
+     "啸叫",
+     "爆音",
+     "电流声",
+     "声道",
+     "只要声音",
+     "配音修复"
+    ],
+    "how": "先用 audiofix check 找问题所在的声道和范围。试听小段再决定修复强度，别把尾音和环境声一起抹掉。"
+   },
+   {
+    "name": "响度",
+    "when": [
+     "响度",
+     "音量",
+     "太轻",
+     "太响",
+     "忽大忽小",
+     "lufs"
+    ],
+    "how": "先确认目标和需要保持的动态，区分人声轨和整片。处理前后用同段对照，量最终混音的响度和峰值。"
+   }
+  ]
+ }
 }

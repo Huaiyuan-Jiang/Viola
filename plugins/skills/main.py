@@ -193,6 +193,12 @@ def installed_skills(user, work):
             continue   # a link in the project (a member can make one) that leads out of it is not a skill of the project
         if (where == '软件自带' and not real.is_relative_to(builtin_root())) or (where == '软件自带预设' and not real.is_relative_to(preset_root())):
             continue
+        if where == '软件自带预设':
+            try:
+                if read_object(folder / '预设.json', missing=True).get('retired'):
+                    continue
+            except Problem:
+                continue
         entry = folder / 'SKILL.md'
         if entry.is_file() and not is_link(entry) and entry.resolve().is_relative_to(real):
             seen.add(name)
@@ -284,6 +290,10 @@ def run(args, ctx):
         skill = find_skill(rows, args.name)
         if args.path is not None:
             return read_text(contained(skill['folder'], args.path), READ_LIMIT), 0
+        if skill['where'] == '软件自带预设' and callable(ctx.get('preset_text')):
+            body = ctx['preset_text'](skill['folder'], ctx.get('work'), ctx.get('job'))
+            if body:
+                return limited(body, READ_LIMIT), 0
         files = attachments(skill['folder'])
         appendix = '\n\n随附文件\n' + '\n'.join(files) if files else ''
         appendix = limited(appendix, READ_LIMIT // 2)

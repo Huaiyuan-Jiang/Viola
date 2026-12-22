@@ -15,14 +15,14 @@ from . import ai_models
 from . import fxcmd, record
 from .ff import Bad
 
-USAGE = ('用法：audiofix check 文件 [--before 原文件] [--target -16]；audiofix channels 文件 [--out 存成.wav]；audiofix clean 文件 [--level light|mid|strong] [--highpass 赫兹] [--deess] [--compress] [--target -16] [--out 存成.wav]；'
+USAGE = ('用法：audiofix check 文件 [--before 原文件] [--target -16]；audiofix channels 文件 [--out 存成.wav]；audiofix clean 文件 [--level off|light|mid|strong] [--highpass 赫兹] [--deess] [--compress] [--target -16] [--out 存成.wav]；'
          'audiofix loudness 文件 [--target -16] [--out 存成.wav]；audiofix split 文件；audiofix align 基准文件 要对齐的文件 [--max 秒]（按声音对齐两段录音，报谁比谁晚几秒、有多大把握）。文件写项目里的相对路径。例如先 audiofix check 素材/口播.wav 看建议，再照建议做。'
          '不写 --out 时做好的放进 素材/录音处理/（同名的另存 _2）；写了 --out 就存成那一个文件，比如 .creator/scratch/口播_清理.wav（中间文件）或 导出/口播_成品_v1.wav（交给用户的）。'
-         'clean 加 --target 一条命令做完清理和响度，只留一个文件。'
+         'clean 的 --level off 不降噪，默认也不做高通，仍可指定 --highpass 或 --compress。clean 加 --target 一条命令做完清理和响度，只留一个文件。'
          + fxcmd.HOW + record.HOW)
 LIMITS = dict(channels=1800, clean=900, loudness=900, split=90)   # 前台最多做这么多秒的声音，更长的交给后台（later）
 PREP_BUDGET = 75   # 前台等软件准备分离模型最多这么多秒
-LEVELS = dict(light=('轻', 80, 6), mid=('中', 90, 12), strong=('强', 100, 22))   # 档名、高通频率、afftdn 降噪量（dB）
+LEVELS = dict(off=('关闭', 0, 0), light=('轻', 80, 6), mid=('中', 90, 12), strong=('强', 100, 22))   # 档名、高通频率、afftdn 降噪量（dB）
 DEESS = 'deesser=i=0.4:m=0.5:f=0.5'
 COMPRESS = 'acompressor=threshold=-24dB:ratio=2.5:attack=15:release=200:makeup=2'
 SIDE_GAP = 24        # 两边电平差超过这么多 dB，算只有一边有声
@@ -250,14 +250,17 @@ PRESET_CHOSEN = ('.creator', '预设.json')   # preset start 算好的这次参�
 MEMORY_ENV = 'CREATOR_PRESET_MEMORY'         # 用户记下的偏好，记忆功能给的 JSON：{"全部": {"整片响度": -14}}
 
 
-def agreed_target(work):
+def agreed_target(work, ctx=None):
     """没写 --target 时目标响度照谁：这个项目的预设算好的，再是用户记下的偏好。回 (数, 照谁)，都没有回 (None, '')。
     体检、清理、调响度不写 --target 时都先照它，免得回话里的「目标」「建议」把成员带到预设、记忆以外的数上。"""
+    if ctx and ctx.get('sound_target'):
+        return ctx['sound_target'](work, ctx.get('job'))
     def ok(value):
         return type(value) in (int, float) and -30 <= value <= -5
     try:
-        value = json.loads(Path(work).joinpath(*PRESET_CHOSEN).read_text(encoding='utf-8')).get('values', {}).get('loudness_lufs')
-        if ok(value):
+        chosen = json.loads(Path(work).joinpath(*PRESET_CHOSEN).read_text(encoding='utf-8'))
+        value = chosen.get('values', {}).get('loudness_lufs')
+        if chosen.get('project_wide') and ok(value):
             return float(value), '这个项目的预设'
     except (OSError, ValueError, AttributeError):
         pass
@@ -293,7 +296,7 @@ def check(a, work, ctx):
     target = record.get('target')
     if type(target) not in (int, float) or not -30 <= target <= -5:
         target = -16
-    agreed, where = agreed_target(work) if a.target is None else (None, '')
+    agreed, where = agreed_target(work, ctx) if a.target is None else (None, '')
     if agreed is not None:   # 预设、记忆定了响度：体检照它判、照它建议，不照处理记录或默认的 -16
         target = agreed
     if a.target is not None:
@@ -438,19 +441,24 @@ def clean(a, work, ctx):
         ff.out_given(work, a.out, path)   # 先查一遍，写不了就别白清理
     before = ff.measure(path, info['rate'], info['channels'])
     floor = -50.0 if before['floor'] is None else min(-20.0, max(-80.0, before['floor'] + 3))   # afftdn 要知道噪声有多大：用量出来的底噪，略往上取
-    chain = ','.join(([f'highpass=f={high:g}'] if high else []) + [f'afftdn=nr={nr}:nf={floor:.0f}'] + ([DEESS] if a.deess else []) + ([COMPRESS] if a.compress else []))
+    denoise = [f'afftdn=nr={nr}:nf={floor:.0f}'] if nr else []
+    chain = ','.join(([f'highpass=f={high:g}'] if high else []) + denoise
+                     + ([DEESS] if a.deess else []) + ([COMPRESS] if a.compress else [])) or 'anull'
+    operation = f'已降噪清理（{word}档' if nr else '已处理音频（未降噪'
     if a.target is not None:   # 一条命令做完清理和响度：清理的那份是中间文件，放草稿区，调完响度就删
         scratch = ff.own_folder(work, '.creator/scratch/audiofix')
         out = scratch / f'{path.stem[:40]}_清理中_{os.getpid()}.wav'
         out_rel = '.creator/scratch/audiofix/' + out.name
     else:
-        out_rel, out = ff.out_given(work, a.out, path) if a.out else ff.out_path(work, path.stem, '降噪' + word)
+        out_rel, out = ff.out_given(work, a.out, path) if a.out else ff.out_path(work, path.stem, '降噪' + word if nr else '修音')
     encode(path, out, chain, timeout_of(ctx))
     if a.target is None:   # 带 --target 时这份是中间文件，调完响度的那份由 loudness 记，来源写原录音
         remember(work, out, out_rel, rel, info['seconds'], high=high)
     after = ff.measure(out, 48000, info['channels'])
-    lines = [f'已降噪清理（{word}档{"，去齿音" if a.deess else ""}{"，轻压缩" if a.compress else ""}）：{out_rel}，48 kHz 24 位 wav，原文件没动。']
-    if before['floor'] is not None and after['floor'] is not None:
+    lines = [f'{operation}{"，去齿音" if a.deess else ""}{"，轻压缩" if a.compress else ""}）：{out_rel}，48 kHz 24 位 wav，原文件没动。']
+    if not nr:
+        lines.append('按 --level off 关闭降噪。')
+    elif before['floor'] is not None and after['floor'] is not None:
         lines.append(floor_line(before, after, a.compress))
     else:
         lines.append('这段太短或几乎全是静音，底噪估不出来，没法说降了多少。')
@@ -465,17 +473,17 @@ def clean(a, work, ctx):
             more, _ = loudness(argparse.Namespace(file=out_rel, target=a.target, ep=a.ep, out=a.out, after_clean=path.stem, source=rel, high=high), work, dict(ctx, later=True))
         finally:
             out.unlink(missing_ok=True)
-        lines[0] = f'已降噪清理（{word}档{"，去齿音" if a.deess else ""}{"，轻压缩" if a.compress else ""}）并调了响度，只留下一个文件，原文件没动。'
+        lines[0] = f'{operation}{"，去齿音" if a.deess else ""}{"，轻压缩" if a.compress else ""}）并调了响度，只留下一个文件，原文件没动。'
         first, rest = more.split('\n', 1)
         return '\n'.join([first] + lines + [rest]), 0
-    agreed, where = agreed_target(work)
+    agreed, where = agreed_target(work, ctx)
     goal = -16 if agreed is None else agreed
     try:
         summary = receipt(ff.loudness(out, timeout=timeout_of(ctx)), goal, high)
     except Bad as error:
         summary = receipt({}, goal, high, scrub(error, work))
     lines.insert(0, summary + (f' 只对照{where}定的目标，未调响度。' if where else ' 只对照默认目标，未调响度。'))
-    lines.append(add_line(a.ep, out_rel, after['seconds'], f'降噪{word}档'))
+    lines.append(add_line(a.ep, out_rel, after['seconds'], f'降噪{word}档' if nr else '修音，不降噪'))
     return '\n'.join(lines), 0
 
 
@@ -484,7 +492,7 @@ def clean(a, work, ctx):
 def loudness(a, work, ctx):
     rel, path = ff.inside(work, a.file)
     if a.target is None:
-        a.target = agreed_target(work)[0] or -16.0
+        a.target = agreed_target(work, ctx)[0] or -16.0
     if not -30 <= a.target <= -5:
         raise Bad('目标响度写 -30 到 -5 之间的数（LUFS），常用 -16，短视频平台常用 -14 到 -15。')
     info = ff.probe(path)

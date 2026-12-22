@@ -1,18 +1,17 @@
-"""preset：软件自带的几种「一键做」的预设（presets/预设/<编号>/）。列出来、看内容、按它开工。
-
-按它开工（start）只做确定的事：算好这次的参数（预设 < 记忆 < 这次说的，底线不让盖），把参数写进项目的 .creator/预设.json，
-在项目规矩里留一句「这个项目照哪个预设做」；
-然后把参数表、步骤和规矩原文交给发命令的成员，由它照着干。"""
+"""内置预设的只读检索、按任务开工、参数合并和分享。
+窗口和成员的选择只存在当前任务里。保留旧版用户直接从命令行设置项目预设的入口。
+"""
 import datetime
 import json
 import os
 import re
 from pathlib import Path
 
-from . import foreign, merge
+from . import foreign, guidance, merge
 
-USAGE = ('用法：preset list（有哪些预设）；preset show 预设名（看参数和规矩）；'
-         'preset start 预设名 [素材…] [--set 参数=值 …]（按预设开工）。预设名写名字、编号或英文名都行，比如 preset start 一键剪口播 素材/口播.mp4。'
+USAGE = ('不确定用什么时用 preset search 需求 [--mode mix|cut|anim|gen] 查经验，preset reference 预设名 [步骤名] 只借步骤，preset guide 分区 看专业做法。'
+         '用法：preset list（有哪些预设）；preset show 预设名（看参数和规矩）；'
+         'preset start 预设名 [素材…] [--set 参数=值 …]（按预设开工）。预设名写名字、编号或英文名都行，比如 preset start 影视与素材解说 素材/解说.wav。'
          '分享：preset export 预设名 [--mine]（导出成包）；preset import 包文件 [--yes]（导入朋友发来的包）；preset info 预设名（全文和参数，JSON）；preset remove 外来预设名 --yes')
 MEMORY_ENV = 'CREATOR_PRESET_MEMORY'           # 记忆功能给的用户偏好文件（JSON，格式见 merge.py）
 PROJECT_MEMORY = '.creator/预设记忆.json'       # 这个项目自己记下的偏好，同样格式，排在用户偏好后面
@@ -44,12 +43,12 @@ def read_json(path):
     return value if isinstance(value, dict) else None
 
 
-def builtin_presets():
+def builtin_presets(*, include_retired=False):
     found = []
     root = home()
     for folder in sorted(root.iterdir()) if root.is_dir() else []:
         spec = read_json(folder / '预设.json') if folder.is_dir() and not folder.name.startswith('_') else None
-        if spec and spec.get('id') and spec.get('params'):
+        if spec and (include_retired or not spec.get('retired')) and spec.get('id') and spec.get('params'):
             found.append(dict(spec, folder=folder))
     if not found:
         raise Bad('软件里没找到预设（presets/预设/ 是空的），安装包可能不完整，请用户重装。')
@@ -58,8 +57,8 @@ def builtin_presets():
 
 def all_presets():
     """自带的在前，外来的（用户目录里，每次重新洗过）排在后面；找名字时自带的先找，外来的盖不住它们。"""
-    own = builtin_presets()
-    return own + foreign.load_all(own)
+    own = builtin_presets(include_retired=True)
+    return [p for p in own if not p.get('retired')] + foreign.load_all(own)
 
 
 def find(name):
@@ -79,10 +78,12 @@ def shared():
     return tiers, rules
 
 
-def memory_layers(work, preset):
+def memory_layers(work, preset, scoped=()):
     """记忆：先用户的（环境变量给的文件），再这个项目的 .creator/预设记忆.json。读不出来的跳过并说一句。"""
     layers, notes = [], []
     for source, path in (('用户记下的偏好', os.environ.get(MEMORY_ENV, '').strip()), ('项目记下的偏好', str(Path(work) / PROJECT_MEMORY))):
+        if source == '项目记下的偏好':
+            layers.extend((label, merge.memory_for(preset, data)) for label, data in scoped)
         if not path:
             continue
         try:
@@ -92,13 +93,43 @@ def memory_layers(work, preset):
             continue
         if data:
             layers.append((source, merge.memory_for(preset, data)))
+    if preset.get('params'):
+        layers = [(label, {k: v for k, v in pairs.items() if merge.find_param(preset['params'], k)})
+                  for label, pairs in layers]
     return layers, notes
 
 
-def said_before(work, preset):
-    """这件活 start 时用户说过的（--set），show 照样算上，免得成员照 show 做时又回到预设值。"""
+def job_file(work, number):
+    if not str(number).isdecimal() or int(number) < 1:
+        raise Bad('任务编号无效。')
+    return own_rel(work, f'.creator/jobs/{int(number)}/预设.json')
+
+
+def project_choice(work):
     try:
         record = read_json(Path(work) / CHOSEN) or {}
+    except Bad:
+        return {}
+    if not record.get('project_wide') or not record.get('id'):
+        return {}
+    return record if record.get('foreign') or any(p['id'] == record['id'] for p in builtin_presets()) else {}
+
+
+def save_choice(chosen, record):
+    chosen.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=chosen.parent, prefix='.preset-', delete=False) as tmp:
+        tmp.write(json.dumps(record, ensure_ascii=False, indent=1).encode('utf-8'))
+    try:
+        os.replace(tmp.name, chosen)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def said_before(work, preset, job=None):
+    """这件活 start 时用户说过的（--set），show 照样算上，免得成员照 show 做时又回到预设值。"""
+    try:
+        record = read_json(job_file(work, job) if job else Path(work) / CHOSEN) or {}
     except Bad:
         return {}
     if record.get('id') != preset['id'] or not isinstance(record.get('sources'), dict) or not isinstance(record.get('values'), dict):
@@ -138,19 +169,29 @@ def deliver_table(preset, values):
     if not items:
         return ''
     lines = '\n'.join(f'- {x["label"]}' + (f'：{x["how"]}' if x.get('how') else '') for x in items)
+    if preset.get('scope') == 'task':
+        return '\n## 要交的东西（按本次指定的阶段）\n' + lines + '\n'
     return ('\n## 要交的东西（交片时软件按这张表核）\n' + lines + '\n一样不少地交。用户这件活里说了不要的除外；确实补不了的，在回话里写明缺哪样、为什么，不要悄悄少交。\n')
 
 
 def describe(preset, rows, notes):
     tiers, common = shared()
+    boundary = '适用范围' if preset.get('scope') == 'task' else '不做'
     values = merge.values_of(rows, tiers)
     rules = foreign.body_of((preset['folder'] / 'SKILL.md').read_text(encoding='utf-8'))
     who = '' if not preset.get('foreign') else FOREIGN_SAY.format(author=preset['author'], imported=(preset.get('imported') or '')[:10] + ' ')
-    head = (f'预设 {preset["number"]}「{preset["name"]}」：' if preset.get('number') is not None else f'外来预设「{preset["name"]}」：') + (f'{preset["line"]}。\n要的东西：{preset["input"]}。\n交出：{preset["output"]}。\n不做：{preset["not"]}。\n'
+    head = (f'预设 {preset["number"]}「{preset["name"]}」：' if preset.get('number') is not None else f'外来预设「{preset["name"]}」：') + (f'{preset["line"]}。\n要的东西：{preset["input"]}。\n交出：{preset["output"]}。\n{boundary}。{preset["not"].rstrip("。")}。\n'
             '参数是这次用的值，排在前面的说法赢：用户这件活里说的 > 记下的偏好 > 预设；标了【】的是从预设以外来的。\n')
     said = ('\n没采用的说法：\n' + '\n'.join(f'- {n}' for n in notes) + '\n') if notes else ''
     skills = ('\n软件自带的做法可以对照读：' + '、'.join(f'skills read {s}' for s in preset['skills']) + '（和这里不一样的照这里）。\n') if preset.get('skills') else ''
-    return f'{head}{who}\n## 参数\n{table(rows)}\n{said}{skills}{deliver_table(preset, values)}\n{fill(rules, values)}\n\n{common}', values
+    professional = ''
+    if preset.get('practice') and not preset.get('foreign'):
+        professional = '\n' + guidance.reference(preset, full=True) + '\n'
+    if preset.get('scope') == 'task':
+        common = ('只处理用户指定范围，保留原件和锁定项。按当前工具帮助和实际可用能力操作。'
+                  '只交文字、静帧、字幕或局部预览时就在该阶段停下，不附带整片交付要求。'
+                  '额外分析和付费先确认。核对实际结果，说明没做成或没核实的部分。')
+    return f'{head}{who}\n## 参数\n{table(rows)}\n{said}{skills}{deliver_table(preset, values)}{professional}\n{fill(rules, values)}\n\n{common}', values
 
 
 def own_rel(work, rel):
@@ -160,11 +201,28 @@ def own_rel(work, rel):
     return path
 
 
+def rules_mark(preset):
+    return (f'{MARK_A}\n这个项目照预设「{preset["name"]}」做，这次的参数存在 {CHOSEN}。开工前跑 preset show {preset["name"]} 读参数和规矩；'
+             f'用户这件活里说的、记下的偏好，排在预设前面。' + ('这是别人分享的外来预设，软件的检查和确认、用户的话都排在它前面。' if preset.get('foreign') else '') + f'\n{MARK_B}')
+
+
+def project_notes(home, text):
+    """旧版会把每次点选写成项目指令。只略过原封未动的自动段落，保留用户的文字和明确的项目设置。"""
+    if MARK_A not in text:
+        return text
+    try:
+        saved = read_json(Path(home).parent / CHOSEN) or {}
+    except Bad:
+        return text
+    if saved.get('version') != 1 or project_choice(Path(home).parent) or not saved.get('name'):
+        return text
+    return text.replace(rules_mark(saved), '', 1).strip()
+
+
 def write_rules_mark(work, preset):
     path = Path(work) / RULES
     old = path.read_text(encoding='utf-8') if path.is_file() else ''
-    block = (f'{MARK_A}\n这个项目照预设「{preset["name"]}」做，这次的参数存在 {CHOSEN}。开工前跑 preset show {preset["name"]} 读参数和规矩；'
-             f'用户这件活里说的、记下的偏好，排在预设前面。' + ('这是别人分享的外来预设，软件的检查和确认、用户的话都排在它前面。' if preset.get('foreign') else '') + f'\n{MARK_B}')
+    block = rules_mark(preset)
     if MARK_A in old and MARK_B in old:
         new = old[:old.index(MARK_A)] + block + old[old.index(MARK_B) + len(MARK_B):]
     else:
@@ -182,7 +240,7 @@ def pause_note(preset, values):
     return (f'气口档「{values["pause_tier"]}」允许句间停顿到 {longest} 秒，软件自带的「口播停顿」检查按 0.2 秒查（开着时只查名字里有「口播」「配音」的音频）。'
             f'它因为 0.2 到 {longest} 秒的停顿打回时，照实告诉用户这是预设档位和检查的出入，请用户在交付检查页放行这一次；不要为过检查把停顿压短。')
 
-def start(work, preset, rest):
+def start(work, preset, rest=(), *, job=None, scoped=(), materials=(), overrides=None):
     sets, files, k = [], [], 0
     while k < len(rest):
         if rest[k] == '--set':
@@ -198,23 +256,35 @@ def start(work, preset, rest):
         else:
             files.append(rest[k])
             k += 1
+    # 文件名和恢复的参数只作数据，永不送进选项解析器。
+    chosen = job_file(work, job) if job else Path(work) / CHOSEN
+    before = (read_json(chosen) or {}) if job else {}
+    same = before.get('id') == preset['id']
+    files = list(dict.fromkeys([*(before.get('materials', []) if same else []), *materials, *files]))
     missing = [f for f in files if not own_rel(work, f).exists()]
     if missing:
         raise Bad(f'找不到这些素材：{"、".join(missing)}。写相对项目文件夹的路径；项目外的文件先用 sources add 接进来。')
-    layers, read_notes = memory_layers(work, preset)
-    rows, notes = merge.resolve(preset, [*layers, ('这次说的', said_now(sets))])
+    layers, read_notes = memory_layers(work, preset, scoped)
+    explicit = said_before(work, preset, job) if same else {}
+    explicit.update(overrides or {})
+    explicit.update(said_now(sets))
+    rows, notes = merge.resolve(preset, [*layers, ('这次说的', explicit)])
     text, values = describe(preset, rows, read_notes + notes)
-    chosen = Path(work) / CHOSEN
     check_say = pause_note(preset, values)
     record = dict(version=1, id=preset['id'], name=preset['name'], started=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
                   materials=files, values={r['key']: r['value'] for r in rows}, sources={r['key']: r['source'] for r in rows if r['source'] != '预设'})
+    if not job:
+        record['project_wide'] = True
     if preset.get('foreign'):
         record['foreign'] = dict(author=preset['author'], fingerprint=preset.get('fingerprint', ''))   # 自带预设的记录一个字节不变，来源只给外来的加
-    chosen.parent.mkdir(parents=True, exist_ok=True)
-    chosen.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding='utf-8')
-    write_rules_mark(work, preset)
+    save_choice(chosen, record)
+    if not job:
+        write_rules_mark(work, preset)
     got = ('素材：' + '、'.join(files)) if files else '用户没给素材：先看 素材/ 里有什么，对不上就问用户要。'
-    head = f'这件活照预设「{preset["name"]}」做。{got}\n参数已存到 {CHOSEN}，项目规矩里也记了一句。{check_say}\n\n'
+    saved = '参数只在当前任务生效。' if job else f'参数已存到 {CHOSEN}，项目规矩里也记了一句。'
+    if not files and preset.get('id') in ('aigen', 'storyboard', 'character', 'prompt'):
+        got = '先用这次给的文字，确实缺必要资料再问。'
+    head = f'这件活照预设「{preset["name"]}」做。{got}\n{saved}{check_say}\n\n'
     return head + text
 
 
@@ -261,6 +331,8 @@ def pack_path(work, text):
 def info(preset):
     """一份预设的全部内容，JSON：以后的界面要取说明全文和参数表就调这一条。"""
     out = {k: preset.get(k) for k in ('id', 'name', 'en', 'line', 'input', 'output', 'not', 'params', 'deliver', 'skills')}
+    if preset.get('practice') and not preset.get('foreign'):
+        out.update(practice=preset['practice'])
     out.update(foreign=bool(preset.get('foreign')), author=preset.get('author', ''), imported=preset.get('imported', ''), fingerprint=preset.get('fingerprint', ''),
                text=(preset['folder'] / 'SKILL.md').read_text(encoding='utf-8'))
     return json.dumps(out, ensure_ascii=False, indent=1)
@@ -279,7 +351,8 @@ def export(work, preset, rest):
         meta = dict(author=o.get('--author') or preset['author'], note=o.get('--note', ''))
     else:   # 自带预设的名字朋友那边也有，导出的这一份要换名，导入时才不会和自带的重名
         spec.update(id=o.get('--id') or preset['id'] + '-share', name=o.get('--name') or preset['name'] + '（分享版）', en=preset.get('en', '') + ' (shared)')
-        text = f'---\nname: {spec["id"]}\ndescription: {preset["line"]}\n---\n' + foreign.body_of(text)
+        reusable = guidance.reference(preset, full=True) + '\n' if preset.get('practice') else ''
+        text = f'---\nname: {spec["id"]}\ndescription: {preset["line"]}\n---\n' + reusable + foreign.body_of(text)
         meta = dict(author=o.get('--author') or '未署名', note=o.get('--note', ''))
     clean, _ = foreign.clean_spec(spec, builtin_presets())   # 导出的包自己要过得了导入那一关
     foreign.meta_of(meta)
@@ -308,7 +381,7 @@ def import_pack(ctx, rest):
     pos, o = opts(rest, (), ('--yes', '--replace'))
     if len(pos) != 1:
         raise Bad('import 后面写包文件的位置，比如 preset import 朋友发来的包.zip。')
-    own = builtin_presets()
+    own = builtin_presets(include_retired=True)
     src = pack_path(ctx['work'], pos[0])
     view = import_view(*foreign.parse_pack(src, own))
     if not o.get('--yes'):
@@ -332,6 +405,55 @@ def remove(ctx, rest):
     return f'已移除外来预设「{found["name"]}」。', 0
 
 
+def modes():
+    data = read_json(home() / '_共用' / '分区.json')
+    if not data or not all(k in data for k in guidance.MODES):
+        raise Bad('分区做法没有装全。')
+    return data
+
+
+def consult(op, rest):
+    if op == 'guide':
+        data = modes()
+        if len(rest) != 1 or rest[0] not in data:
+            raise Bad('分区用 mix、cut、anim 或 gen。')
+        return guidance.guide(data, rest[0]) + '\n' + guidance.COMMON
+    own = builtin_presets()
+    if op == 'search':
+        words, options = opts(rest, ('--mode',))
+        mode = options.get('--mode', 'mix')
+        if mode not in guidance.MODES or not ' '.join(words).strip():
+            raise Bad('写要解决的事。分区可选 mix、cut、anim 或 gen。')
+        return guidance.results(guidance.search(own, ' '.join(words), mode))
+    if not 1 <= len(rest) <= 2:
+        raise Bad('写一份内置预设的名字，可再写其中一个步骤名。')
+    p = next((p for p in own if any(merge._plain(rest[0]) == merge._plain(p.get(k, ''))
+                                        for k in ('id', 'name', 'number', 'en'))), None)
+    if not p or not p.get('practice'):
+        raise Bad('没有这份内置参考。用 preset search 查相关步骤。')
+    steps = p['practice']['steps']
+    chosen = [s for s in steps if len(rest) == 1 or rest[1] == s['name']]
+    if not chosen:
+        raise Bad('可借的步骤有 ' + '、'.join(s['name'] for s in steps) + '。')
+    return guidance.SCOPE + '\n' + guidance.reference(p, chosen)
+
+
+def requested(ctx, preset):
+    """软件选择由本轮记录证明。自然语言只认点名启用，引用、否定、素材路径和上次的选择都不算。"""
+    work, job = ctx['work'], ctx['job']
+    record = read_json(job_file(work, job)) or {}
+    if record.get('disabled') or record.get('inherited'):
+        return False
+    active = record.get('id') == preset['id']
+    for said, _ in reversed(list(ctx['heard']() if callable(ctx.get('heard')) else [])):
+        text = re.sub(r'(?m)^>.*$|@「[^」]*」', '', said or '').strip()
+        if guidance.declined(text):
+            return False
+        if active or guidance.named(preset, text):
+            return True
+    return active
+
+
 def run(args, ctx):
     try:
         if not args or args[0] in ('-h', '--help', 'help'):
@@ -339,6 +461,8 @@ def run(args, ctx):
         op, rest = args[0], args[1:]
         if op == 'list':
             return listing(), 0
+        if op in ('guide', 'search', 'reference'):
+            return consult(op, rest), 0
         if op == 'import':
             return import_pack(ctx, rest)
         if op == 'remove':
@@ -352,11 +476,16 @@ def run(args, ctx):
             if not rest or rest[0].startswith('--'):
                 raise Bad(f'{op} 后面先写预设名。{USAGE}')
             preset = find(rest[0])
+            job = ctx.get('job')
+            active = (read_json(job_file(ctx['work'], job)) or {}) if job and ctx.get('preferences') else {}
+            scoped = ctx['preferences'](ctx['work'], active.get('materials') or []) if ctx.get('preferences') else ()
             if op == 'show':
-                layers, read_notes = memory_layers(ctx['work'], preset)
-                rows, notes = merge.resolve(preset, [*layers, ('这次说的', said_before(ctx['work'], preset))])
+                layers, read_notes = memory_layers(ctx['work'], preset, scoped)
+                rows, notes = merge.resolve(preset, [*layers, ('这次说的', said_before(ctx['work'], preset, job))])
                 return describe(preset, rows, read_notes + notes)[0], 0
-            said = start(ctx['work'], preset, rest[1:])
+            if ctx.get('seat') not in (None, 'owner') and (not job or not requested(ctx, preset)):
+                raise Bad('用户没有要求启用这份预设。只想借用做法请用 preset reference，项目和当前任务均未更改。')
+            said = start(ctx['work'], preset, rest[1:], job=job, scoped=scoped)
             emit = ctx.get('emit')
             if callable(emit):
                 emit('start', preset=preset['name'])

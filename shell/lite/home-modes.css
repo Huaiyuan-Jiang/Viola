@@ -1,0 +1,78 @@
+/* 首页四个模式和预设卡（lite/home-modes.js）。颜色只用 lite.css 和 ui/palettes.css 的变量；只写 .hm-* 和首页大字那块的间距 */
+
+/* 大字上面：四个模式。一整条浅底，选中的那格抬成卡片色，和左栏、说话框一样的圆角语言 */
+.home .hero.hm-on { align-self: stretch; justify-content: center; padding-top: 4px; }
+.hm-top { display: flex; flex-direction: column; align-items: center; margin-bottom: 18px; }
+.hm-modes { display: inline-flex; gap: 2px; padding: 4px; border-radius: 16px; background: rgba(var(--ink), .055); }
+.hm-tab { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px 0 13px; border-radius: 12px; color: var(--ink2); font-size: 14px; font-weight: 500; white-space: nowrap; transition: background-color .15s, color .15s; }
+.hm-tab .ic { width: 17px; height: 17px; }
+.hm-tab:hover { color: var(--text); background: rgba(var(--ink), .05); }
+.hm-tab.on { background: var(--surface); color: var(--accent-text); }
+:root[data-theme="dark"] .hm-tab.on { color: var(--accent); background: var(--surface2); }
+.hm-tab:focus-visible, .hm-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hm-line { margin: 8px 0 0; font-size: 13px; color: var(--ink2); min-height: 1.6em; }
+
+.home .hero.hm-on h1 { font-size: 48px; }
+
+/* 大字下面：这一组预设卡。一行最多六张，每张一样宽；少于六张的居中，宽度不变 */
+.hm-below { width: min(1000px, 100%); margin: 22px auto 0; }
+.hm-panel { display: flex; flex-direction: column; align-items: center; }
+.hm-grid { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; justify-content: center; gap: 12px; }
+.hm-grid > li { flex: 0 0 calc((100% - 60px) / 6); min-width: 0; }
+.hm-card { width: 100%; display: flex; flex-direction: column; gap: 7px; padding: 0; border-radius: 14px; text-align: left; color: var(--ink2); }
+.hm-cv { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--hm-ground, var(--surface2)); }
+.hm-cv img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .25s cubic-bezier(.2,.7,.2,1); }
+.hm-cv img:not([src]), .hm-cv img.gone { visibility: hidden; }
+.hm-cv-mix { --hm-ground: #E6E1F2; } .hm-cv-cut { --hm-ground: #DCEEE4; } .hm-cv-anim { --hm-ground: #E2E7F7; } .hm-cv-gen { --hm-ground: #E7ECEF; }
+:root[data-theme="dark"] .hm-cv { filter: brightness(.92); }
+:root[data-theme="dark"] .hm-cv:has(img.gone) { background: var(--surface2); }   /* 封面没到时深色下不刺眼 */
+.hm-nm { padding: 0 2px; font-size: 13.5px; font-weight: 600; line-height: 1.35; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hm-card:hover .hm-cv img, .hm-card:focus-visible .hm-cv img { transform: scale(1.045); }
+.hm-card:active .hm-cv img { transform: scale(1.01); }
+.hm-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+
+/* 窄的时候一行三张 */
+@media (max-width: 900px) { .hm-grid { flex-wrap: wrap; } .hm-grid > li { flex-basis: calc((100% - 24px) / 3); } .hm-below { width: min(620px, 100%); } }
+
+/* 鼠标停在卡上的详细说明：浮在卡上方，是这一页唯一带阴影的东西 */
+.hm-detail { position: fixed; z-index: 40; width: 264px; padding: 12px 14px 11px; border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: var(--float); pointer-events: none; animation: hmIn .14s cubic-bezier(.2,.7,.2,1) both; }
+.hm-detail[hidden] { display: none; }
+.hm-detail b { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.hm-detail dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 13px; line-height: 1.5; }
+.hm-detail dt { color: var(--ink2); white-space: nowrap; }
+.hm-detail dd { margin: 0; }
+.hm-detail p { margin: 8px 0 0; font-size: 12.5px; color: var(--accent-text); }
+:root[data-theme="dark"] .hm-detail p { color: var(--accent); }
+@keyframes hmIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* 停 20 秒没动作：卡片从左到右各抬一下（只一遍），下面淡淡出一句；一动就收 */
+.hm-idle { margin: 12px 0 0; min-height: 1.6em; font-size: 13px; color: var(--ink2); text-align: center; opacity: 0; transition: opacity .6s; }
+.hm-idle.on { opacity: 1; }
+.hm-wave > li { animation: hmLift .9s cubic-bezier(.3,.7,.3,1) both; }
+.hm-wave > li:nth-child(2) { animation-delay: .08s; } .hm-wave > li:nth-child(3) { animation-delay: .16s; }
+.hm-wave > li:nth-child(4) { animation-delay: .24s; } .hm-wave > li:nth-child(5) { animation-delay: .32s; } .hm-wave > li:nth-child(6) { animation-delay: .4s; }
+@keyframes hmLift { 0%, 100% { transform: none; } 40% { transform: translateY(-6px); } }
+
+/* 生成模式没接平台：卡片上面一条接入卡（不挡卡片、不是弹窗） */
+.hm-connect { width: 100%; max-width: 760px; margin: 0 auto 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px 12px 16px; border-radius: 16px; background: var(--accent-soft); text-align: left; }
+.hm-connect[hidden] { display: none; }
+.hm-ctext { flex: 1 1 280px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink2); }
+.hm-ctext b { font-size: 14px; font-weight: 600; color: var(--text); }
+.hm-cnote { font-size: 12.5px; color: var(--ink3); }
+.hm-cacts { display: flex; gap: 8px; flex-wrap: wrap; }
+.hm-csaid { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--text); }
+.hm-csaid:empty { display: none; }
+.hm-inchat { display: block; max-width: none; margin: 0; background: var(--surface); }
+.hm-inchat .q { margin-bottom: 10px; }
+.hm-inchat .hm-ctext { margin-bottom: 10px; }
+
+/* 矮窗口：大字收小、上下间距收紧，六张卡和说话框都留在一屏里 */
+@media (max-height: 820px) { .home .hero.hm-on h1 { font-size: 40px; } .hm-top { margin-bottom: 12px; } .hm-below { margin-top: 16px; } .home .hero.hm-on .hacts { margin-top: 16px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-wave > li { animation: none; }
+  .hm-wave .hm-cv { box-shadow: inset 0 0 0 2px var(--accent); }
+  .hm-cv img, .hm-detail { transition: none; animation: none; }
+  .hm-card:hover .hm-cv img, .hm-card:focus-visible .hm-cv img { transform: none; }
+  .hm-idle { transition: none; }
+}

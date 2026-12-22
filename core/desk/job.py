@@ -16,6 +16,7 @@ from . import rules
 from pathlib import Path
 
 PLUGINS = Path(__file__).resolve().parents[2] / 'plugins'
+task_guidance = follow_up = None   # optional host notes, separate from user words, checks and approvals
 
 SCRATCH = '.creator/scratch'   # where the AI's own in-between files go (frames, measurements, trial encodes): never the top of the user's folder
 PUSHBACK = '这是交活检查发回来的，不是新任务。'
@@ -715,7 +716,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     asked = UNSPEECH.sub('', card['task'])   # taking subtitles away needs no ear
     told = hearing(desk, seat, kit, any(m['sender'] == 'owner' for m in msgs) and UNATTENDED not in card['task'], bool(SPEECH.search(asked))) if (
         SPEECH.search(asked) or CONTENT.search(asked)) and deaf(PLUGINS) else ''   # said at once, not after minutes of measuring the sound
-    parts = [p for p in (first, '\n'.join([HEARD] + missed) if missed else '', card['task'], waiting, told) if p]
+    guide, short_guide, updated = task_guidance(desk, seat, number, msgs, earlier, base, emit) if task_guidance else ('', '', '')
+    parts = [p for p in (first, '\n'.join([HEARD] + missed) if missed else '', guide, card['task'], waiting, told) if p]
     unsent = info.pop('unsent', '') if info.get('session') else info.pop('unsent', '') and ''   # a new conversation is told them by history()
     message = '\n\n'.join([UNSENT + unsent] * bool(unsent) + parts)
     whole, opened = message, bool(first)   # the work as handed over: what a new conversation gets should the old one keep breaking; opened: it carries the opening and history
@@ -753,6 +755,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                 message, card_sent = '\n\n'.join((card_text, message)), chash
                 desk.opening(seat, card_text)   # the 说明.md it says to read again: the same rules, not the ones of an earlier card
                 emit('sticky.reinject', reason=reason)
+        if rounds == 1 and updated and info.get('session') and not owed:   # a full opening already has the new tool list
+            message = '\n\n'.join((updated, message))
         if seat == desk.viola and info.get('session') and info.get('told_parallel', 'normal') != (tier := parallelism()):   # the user changed it mid-session
             message, info['told_parallel'] = '\n\n'.join((model_kit.parallel_now(tier), message)), tier
         if seat == desk.viola and info.get('session') and info.get('told_ui', 'classic') != (ui := interface()):   # the user switched faces mid-session
@@ -770,7 +774,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         try:
             turn = base.turn(message, info.get('session'), info['model'], desk.work, emit, desk.limit_s - spent,
                              stop=lambda: desk.stop_why(seat), waited=lambda: desk.waited.get(seat, 0) - waited,
-                             more=more, extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
+                             more=more, **({'spill_note': short_guide} if short_guide else {}), extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
         finally:   # a turn that broke off is checked too
             desk.seals.pop(seat, None)
             try:
@@ -911,7 +915,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message, plain = '\n\n'.join(filter(None, (looped[0] if turn['verdict'] == 'looped' else '', crossing))), surfaced
             looped[0] = None if turn['verdict'] == 'looped' else looped[0]
         elif fresh:
-            message = '\n'.join([desk.render(fresh, False)] + ([result['feedback'], RECHECK.format(kit=kit) + shown] if not result['passed'] else []))
+            message = '\n'.join([desk.render(fresh, False, incoming=True)] + ([result['feedback'], RECHECK.format(kit=kit) + shown] if not result['passed'] else []))
             plain = [m for m in fresh if m['ask'] and not m.get('card')]
         elif owed:
             foreign, words = desk.foreign(turn['reply']), '、'.join(desk.jargon(turn['reply']))   # the work is done; only the words for the owner are said again, once

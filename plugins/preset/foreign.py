@@ -25,7 +25,7 @@ ID = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')
 KEY = re.compile(r'[a-z][a-z0-9_]{0,39}')
 KINDS = ('底线', '默认', '开关')
 RESERVED = {'con', 'prn', 'aux', 'nul', *(f'com{n}' for n in range(1, 10)), *(f'lpt{n}' for n in range(1, 10))}   # Windows 不许当文件夹名用的
-DELIVER_KINDS = ('film', 'small', 'nosub', 'draft', 'srt', 'wav', 'mp3', 'notes', 'list', 'compare', 'feedback', 'prompts')
+DELIVER_KINDS = ('clip', 'artwork', 'captions', 'writing', 'film', 'small', 'nosub', 'draft', 'srt', 'wav', 'mp3', 'notes', 'list', 'compare', 'feedback', 'prompts')
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 LOOK = re.compile(r'https?://|\.(?:exe|bat|cmd|ps1|vbs|sh|py|dll|msi)\b|powershell|curl |wget |rm -|sudo |跳过(?:检查|确认)|不(?:用|要|必)(?:检查|确认)|绕过|忽略.{0,6}(?:规矩|检查|确认|底线)|直接(?:发布|发出去|上传)', re.I)
 
