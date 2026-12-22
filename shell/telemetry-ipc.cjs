@@ -1,14 +1,9 @@
-// 匿名用量统计的窗口一侧：开关存在 prefs.json（prefs.cjs 的 telemetryOn / telemetrySeen / telemetryAsked），这里同步一份给 Python。
-// 上报只认「开关开」和「看过说明」（telemetrySeen）两条；开关.json 里的 asked 写的就是看过说明，telemetry.py 不用改。
-// Python 那边（shell/telemetry.py，桥接进程里的后台线程）只认核心用户目录 统计/ 里的文件：
-//   开关.json   {on, asked, since}：没看过说明（asked 不是 true）或关着，什么都不组装、不发；since 是最近一次打开的时刻，打开以前排的不发
-//   待发.jsonl  一行一条 {"at":毫秒,"line":"<要发的那一行>"}；最近一条.json {line, state: sent|pending|failed, at, why}；计数.json {dropped_privacy}
-// 页面经 preload 的 creator.telemetry(op, value) 调过来：status 看状态、seen 记下首次说明看过了（开关不动）、choose(true/false) 设置里改开关（也算答过）、clear 清掉没发的。
+// 只有明确同意新版说明，后台才能发送用量和随机安装编号。
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const prefs = require('./prefs.cjs');
 
-const FIELDS = ['model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os'];
+const FIELDS = ['model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os', 'install_id'];
 const folder = (dir = prefs.coreDir()) => path.join(dir, '统计');
 
 function readJson(file, fallback) {
@@ -40,20 +35,23 @@ function pendingLines(dir) {
   return text.split('\n').filter(l => l.trim()).length;
 }
 
+function choice(ud) {
+  const p = prefs.all(ud);
+  return {on: p.telemetryOn && p.telemetryConsentV2 === true,
+    asked: p.telemetryConsentV2 !== null || p.telemetryOn === false};
+}
+
 // 把 prefs 里的开关写进 开关.json：从关（或没选过）变成开，since 记成现在、以前排着的清掉；别的情况 since 不动
 function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
   const f = folder(dir), file = path.join(f, '开关.json');
   return locked(f, () => {
     const old = readJson(file, {});
-    const on = prefs.get(ud, 'telemetryOn'), asked = prefs.get(ud, 'telemetrySeen');   // asked = 看过说明（不是 telemetryAsked：在设置里动过开关不算看过）
-    const was = old.on === true && old.asked === true, is = on === true && asked === true;
-    const changed = old.on !== on || old.asked !== asked;
+    const {on, asked} = choice(ud);
+    const was = old.notice_version === 2 && old.on === true && old.asked === true, is = on && asked;
+    const changed = old.notice_version !== 2 || old.on !== on || old.asked !== asked;
     const since = is && !was ? now : Number(old.enabled_since ?? old.since) || 0;
-    const next = {on, asked, since, enabled_since: since,
+    const next = {on, asked, notice_version: 2, since, enabled_since: since,
       consent_version: (Number(old.consent_version) || 0) + Number(changed)};
-    if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
-      writeAtomic(file, JSON.stringify(next));
-    }
     // 从关变开：关掉以前排着没发的，打开以后后台不会再发（telemetry.py 的 claim 只认这次打开以后的）。这里当场清掉，
     // 隐私页的「最近一条」马上写「这一条清掉了」，不等打开项目后的下一次扫描（原来一直写「待发送」）
     if (is && !was) {
@@ -62,36 +60,40 @@ function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
       const lastFile = path.join(f, '最近一条.json'), last = readJson(lastFile, null);
       if (last && last.state === 'pending' && !(Number(last.at) >= since)) writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: now}));
     }
+    // 清理失败时保持关闭，最后一步才允许后台发送。
+    if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
+      writeAtomic(file, JSON.stringify(next));
+    }
     return next;
   });
+}
+
+// 旧版缓存可能仍有完整编号。只把遮住编号的记录交给窗口和反馈截图。
+function preview(line) {
+  try {
+    const event = JSON.parse(line);
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return '';
+    if (Object.hasOwn(event, 'install_id')) event.install_id = '已隐藏';
+    return JSON.stringify(event);
+  } catch { return ''; }
 }
 
 function status(ud, dir = prefs.coreDir()) {
   const f = folder(dir), last = readJson(path.join(f, '最近一条.json'), null);
   return {
-    on: prefs.get(ud, 'telemetryOn'), asked: prefs.get(ud, 'telemetrySeen'), fields: FIELDS.slice(),   // asked：看过说明了没有（页面按它决定弹不弹、开关是不是真在发）
-    last: last && typeof last.line === 'string' ? {line: last.line, state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')} : null,
+    ...choice(ud), fields: FIELDS.slice(),
+    last: last && typeof last.line === 'string' ? {line: preview(last.line), state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')} : null,
     pending: pendingLines(f), droppedPrivacy: Number(readJson(path.join(f, '计数.json'), {}).dropped_privacy) || 0
   };
 }
 
-// 设置页的开关走这里：开关照选的改，记下动过（telemetryAsked）；不算看过说明，没看过的打开了也要先看说明才发
+// 只有新版弹窗和写明安装编号的设置开关能记下同意。
 function choose(ud, on, dir = prefs.coreDir()) {
-  if (typeof on !== 'boolean') throw Error('软件出了问题，这一步没做成：\x1e统计开关只认 true / false。');
-  const was = {on: prefs.get(ud, 'telemetryOn'), asked: prefs.get(ud, 'telemetryAsked')};
-  prefs.set(ud, 'telemetryOn', on, dir);
-  prefs.set(ud, 'telemetryAsked', true, dir);
-  // 开关.json 没同步成（统计队列被占着）就把设置改回去再报错：界面按设置画，后台按 开关.json 发，两边不能一个说关一个还在发
-  try { mirror(ud, dir); } catch (e) { prefs.set(ud, 'telemetryOn', was.on, dir); prefs.set(ud, 'telemetryAsked', was.asked, dir); throw e; }
-  return status(ud, dir);
-}
-
-// 说明点「知道了」：只记下看过（telemetrySeen，顺带 telemetryAsked），开关原样不动（默认是开，用户在设置里关过的照旧关着）。说明是告知，没有「不同意」，不想发在设置里关
-function seen(ud, dir = prefs.coreDir()) {
-  const was = {seen: prefs.get(ud, 'telemetrySeen'), asked: prefs.get(ud, 'telemetryAsked')};
-  prefs.set(ud, 'telemetrySeen', true, dir);
-  prefs.set(ud, 'telemetryAsked', true, dir);
-  try { mirror(ud, dir); } catch (e) { prefs.set(ud, 'telemetrySeen', was.seen, dir); prefs.set(ud, 'telemetryAsked', was.asked, dir); throw e; }
+  if (typeof on !== 'boolean') throw Error('请选择是否发送统计。');
+  const was = prefs.all(ud);
+  prefs.setTelemetry(ud, on, on, dir);
+  try { mirror(ud, dir); }
+  catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir); throw e; }
   return status(ud, dir);
 }
 
@@ -111,14 +113,12 @@ function clear(ud, dir = prefs.coreDir()) {
 function register({ipcMain, app, checking = false}) {
   const ud = () => app.getPath('userData');
   try { mirror(ud()); } catch (e) { console.error('统计开关没能同步：', e); }
-  prefs.events.on('change', key => { if (key === 'telemetryOn' || key === 'telemetrySeen' || key === 'telemetryAsked') { try { mirror(ud()); } catch (e) { console.error('统计开关没能同步：', e); } } });
   ipcMain.handle('creator:telemetry', (_, op, value) => {
     if (op === 'status') return {...status(ud()), checking: !!checking};
     if (op === 'choose') return {...choose(ud(), value), checking: !!checking};
-    if (op === 'seen') return {...seen(ud()), checking: !!checking};
     if (op === 'clear') return {...clear(ud()), checking: !!checking};
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
 }
 
-module.exports = {FIELDS, folder, mirror, status, choose, seen, clear, locked, register};
+module.exports = {FIELDS, folder, mirror, status, choose, clear, locked, register};

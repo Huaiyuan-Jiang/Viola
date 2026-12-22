@@ -1,15 +1,13 @@
-"""匿名用量统计：每轮干完组装一条只有 10 个字段的记录，排进本机队列，后台发给软件自己的统计服务器。
-
-线协议和线上收集服务逐字对齐：POST {"events": [...]}，每条正好是下面 FIELDS 这 10 个键，
-多一个键整批 400（unknown_field）。不带编号、时间、项目、路径、文字。
+"""同意统计后，每轮发送十项用量和一个随机安装编号。旧记录可以缺少编号。
+不发送用户名、设备信息、位置、项目内容和路径。
 - 什么时候组装：首次启动弹窗选过（asked）而且开着（on）才组装；没选过、关着，什么都不组装、不发。重新打开只算打开以后的新回合，
   关掉以前排着没发的也不再发，最近一条要是还写着待发送，就改记成清掉了。
-- 无头模式不经这里的开关：headless 的桥接只在写了 --telemetry on 时叫 kick_headless，队列放在 统计/无头/；没写就什么都不做。
+- 无头模式不经这里的开关：headless 的桥接只在写了 --telemetry on-with-id 时叫 kick_headless，队列放在 统计/无头/；没写就什么都不做。
   开关由窗口写进用户目录 统计/开关.json（shell/telemetry-ipc.cjs 照 prefs.json 同步），这里每次扫之前读一遍。
 - 从哪来：项目 .creator/jobs/<编号>/events.jsonl 里核心记的 job.start（底座、模型）、round.start、usage、turn.end（结果）。
-  桥接的 poll() 每次叫 kick(项目的 .creator)，真正的读、组装、发送都在后台线程，不挡桥接和界面。
+  持有项目锁的桥接在 poll() 时登记项目和锁，真正的读、组装、发送都在后台线程，不挡桥接和界面。
 - 隐私兜底：组装完整条再过一遍和 tests/test_boundaries.py 一样的 PRIVATE 规则，命中就整条丢掉、计数（隐私页会说「有几条没发」）。
-- 队列：用户目录 统计/待发.jsonl，最多 maxQueue 条，满了丢最旧的；最近一条原文和发送状态写 统计/最近一条.json。几个项目的桥接共用，靠锁文件排队。
+- 队列：用户目录 统计/待发.jsonl，最多 maxQueue 条，满了丢最旧的；最近一条记录（隐藏编号）和发送状态写 统计/最近一条.json。几个项目的桥接共用，靠锁文件排队。
 - 自查、测试（CREATOR_SMOKE、CREATOR_HIDDEN、CREATOR_CHECK_DIR、CREATOR_FAKE_ONLY）不连真的统计服务器：只排队不发；
   测试要验发送时用 CREATOR_TELEMETRY_ENDPOINT 指到本机（127.0.0.1 / localhost）的假服务器。
 """
@@ -22,10 +20,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import weakref
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os')
+LEGACY_FIELDS = ('model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os')
+FIELDS = LEGACY_FIELDS + ('install_id',)
 VERDICTS = ('ok', 'quota', 'channel', 'timeout', 'cut', 'blocked', 'unknown')
 MAX_TOKENS, MAX_MS, MAX_BODY = 100_000_000, 86_400_000, 16 * 1024
 # 和 tests/test_boundaries.py 的 PRIVATE 同一份（tests/test_telemetry.py 核对两边一字不差）
@@ -39,6 +39,7 @@ PRIVATE = [r'(?<![\w\\])[A-Za-z]:[\\/](?!Windows[\\/])\w',   # not after a backs
            r'-----BEGIN [A-Z ]*PRIVATE KEY-----', r'\b(?:cli|oc|ou)_[0-9a-f]{16,}\b', r'\b(?:hf|glpat|npm)_[A-Za-z0-9_-]{16,}\b', r'\b(?:tvly|xai|glpat)-[A-Za-z0-9_-]{16,}\b']
 # 线上收集服务的 FIELDS 规则照抄一份：组装出来的每条先在这里验过，验不过不排队
 RULES = {
+    'install_id': lambda v: isinstance(v, str) and re.fullmatch(r'[0-9a-f]{32}', v) is not None,
     'model': lambda v: isinstance(v, str) and re.fullmatch(r'[a-zA-Z0-9._:/@-]{1,80}', v) is not None,
     'provider': lambda v: isinstance(v, str) and re.fullmatch(r'[a-z0-9_-]{1,32}', v) is not None,
     'verdict': lambda v: v in VERDICTS,
@@ -130,7 +131,7 @@ def clamp(v, top):
 
 
 def valid(event):
-    return isinstance(event, dict) and tuple(event) == FIELDS and all(RULES[k](event[k]) for k in FIELDS)
+    return isinstance(event, dict) and tuple(event) in (FIELDS, LEGACY_FIELDS) and all(RULES[k](v) for k, v in event.items())
 
 
 def private(text):
@@ -138,12 +139,12 @@ def private(text):
 
 
 def line_of(event):
-    """发出去、存进队列、设置页显示的都是这同一行字：键按 FIELDS 的先后，紧凑写法。"""
+    """队列和请求使用同一行紧凑 JSON。给窗口的副本另行隐藏编号。"""
     return json.dumps(event, ensure_ascii=False, separators=(',', ':'))
 
 
 def assemble(raw, version=None, platform=None):
-    """一轮的原始数（base、model、input、output、cache_read、cache_write、verdict、duration_ms）→ 10 个字段的一条；
+    """一轮的原始数（base、model、input、output、cache_read、cache_write、verdict、duration_ms）组装为用量记录；
     带了像路径、邮箱、密钥的值回 None（整条不要）。"""
     event = dict(model=model_of(raw.get('model')), input_tokens=clamp(raw.get('input'), MAX_TOKENS), output_tokens=clamp(raw.get('output'), MAX_TOKENS),
                  provider=provider_of(raw.get('base')), cache_read_tokens=clamp(raw.get('cache_read'), MAX_TOKENS),
@@ -190,6 +191,17 @@ def secure(url):
     return re.match(r'https://[^/\s]', str(url or '').strip(), re.I) is not None or local(str(url or '').strip())
 
 
+def owns_project(home, ticket):
+    handle = ticket()
+    if handle is None or handle.closed:
+        return False
+    path = Path(home) / 'shell' / 'owner.lock'
+    try:
+        return path.resolve(strict=True) == path and os.path.samestat(os.fstat(handle.fileno()), path.stat())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 class Turns:
     """读每件活的 events.jsonl：记着读到哪个字节，只读新写完的整行；一轮结束（turn.end）回一份原始数。"""
 
@@ -200,8 +212,9 @@ class Turns:
         """全都跳到末尾（刚打开统计开关、刚开始看这个项目：以前的回合不算）。这件活用哪个 AI 程序、哪个模型只在开头的 job.start 里，先从头上读出来。"""
         for path in self.files(home):
             try:
-                size = path.stat().st_size
                 with open(path, 'rb') as f:
+                    size = self.log_size(path, f)
+                    if size is None: continue
                     for raw in f:
                         try: e = json.loads(raw)
                         except ValueError: continue
@@ -213,15 +226,27 @@ class Turns:
     @staticmethod
     def files(home):
         jobs = Path(home) / 'jobs'
-        try: top = jobs.resolve()
-        except OSError: return []
+        try:
+            if jobs.resolve() != jobs: return []
+        except (OSError, RuntimeError): return []
         out = []
         for d in jobs.glob('*'):
             p = d / 'events.jsonl'
             try:
-                if d.name.isdigit() and p.is_file() and top in p.resolve().parents: out.append(p)
-            except OSError: continue
+                if d.name.isdigit() and p.is_file() and p.resolve() == p: out.append(p)
+            except (OSError, RuntimeError): continue
         return out
+
+    @staticmethod
+    def log_size(path, handle):
+        # 打开后再核对一次。另一项目的日志也可能被硬链接到这里。
+        st = os.fstat(handle.fileno())
+        try:
+            if st.st_nlink == 1 and path.resolve(strict=True) == path and os.path.samestat(st, path.stat()):
+                return st.st_size
+        except (OSError, RuntimeError):
+            pass
+        return None
 
     def read(self, home):
         done = []
@@ -230,9 +255,10 @@ class Turns:
             if start is None:   # 这次才出现的活：从头读（它是开关开着以后才开工的）
                 start = 0
             try:
-                size = path.stat().st_size
-                if size <= start: continue
+                if path.stat().st_size <= start: continue
                 with open(path, 'rb') as f:
+                    size = self.log_size(path, f)
+                    if size is None or size <= start: continue
                     f.seek(start)
                     for raw in f:
                         if not raw.endswith(b'\n'): break
@@ -299,13 +325,14 @@ class Lock:
 class Telemetry:
     def __init__(self, folder=None, env=None, config=None, version=None, platform=None, opener=None, forced=False):
         self.env = dict(os.environ if env is None else env)
-        # forced：无头模式写了 --telemetry on。那里没有窗口能问，不看窗口的开关，从这个实例建起来算；队列另放一个文件夹（kick_headless）
+        # forced：无头模式写了 --telemetry on-with-id。那里没有窗口能问，不看窗口的开关，从这个实例建起来算；队列另放一个文件夹（kick_headless）
         self.forced, self.started = forced is True, int(time.time() * 1000)
         self.dir = Path(folder) if folder else user_dir(self.env) / '统计'
         self.cfg = config or load_config(self.env)
         self.version, self.platform = version or app_version(), platform
         self.opener = opener
-        self.turns, self.homes, self.wanted, self.active = Turns(), set(), set(), False
+        self.homes, self.wanted = {}, {}
+        self.scan_lock = threading.Lock()
         self.fails, self.next_try = 0, 0.0
         self.wake, self.thread, self.lock = threading.Event(), None, threading.Lock()
 
@@ -323,12 +350,30 @@ class Telemetry:
         tmp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
         os.replace(tmp, self.file(name))
 
+    def installation_id(self):
+        # 窗口和无头的队列锁各自独立，编号另用同一把锁。
+        folder = (self.dir.parent if self.forced else self.dir) / '安装'
+        folder.mkdir(parents=True, exist_ok=True)
+        with Lock(folder):
+            file = folder / '编号'
+            try:
+                value = file.read_text(encoding='utf-8-sig').strip()
+                if RULES['install_id'](value):
+                    return value
+            except (FileNotFoundError, UnicodeError):
+                pass
+            value = uuid.uuid4().hex
+            tmp = folder / ('编号.%d.tmp' % os.getpid())
+            tmp.write_text(value, encoding='ascii')
+            os.replace(tmp, file)
+            return value
+
     def switch(self):
-        """开关.json：{on, asked, since}。没选过（asked 不是 true）或关着都不算开。"""
+        """开关.json：{on, asked, notice_version, since}。没选过（asked 不是 true）或关着都不算开。"""
         if self.forced:
             return True, dict(asked=True, on=True, since=self.started, enabled_since=self.started, consent_version='headless')
         s = self.read_json('开关.json', {})
-        return s.get('asked') is True and s.get('on') is True, s
+        return s.get('notice_version') == 2 and s.get('asked') is True and s.get('on') is True, s
 
     def queue(self):
         try: lines = self.file('待发.jsonl').read_text(encoding='utf-8').splitlines()
@@ -348,7 +393,11 @@ class Telemetry:
 
     def note(self, state, line=None, why=''):
         last = self.read_json('最近一条.json', {})
-        if line is not None: last['line'] = line
+        if line is not None:
+            event = json.loads(line)
+            if 'install_id' in event:
+                event['install_id'] = '已隐藏'
+            last['line'] = line_of(event)
         last.update(state=state, at=int(time.time() * 1000), why=why)
         self.write_json('最近一条.json', last)
 
@@ -378,6 +427,11 @@ class Telemetry:
                 counts['dropped_privacy'] = int(counts.get('dropped_privacy') or 0) + 1
                 self.write_json('计数.json', counts)
                 return 'private'
+            try:
+                event['install_id'] = self.installation_id()
+            except (OSError, TimeoutError):
+                # 暂时读不到时保留用量，不另造编号。
+                pass
             line = line_of(event)
             items = self.queue() + [dict(at=int(time.time() * 1000), line=line, consent_version=current[1])]
             cap = int(self.cfg.get('maxQueue') or 200)
@@ -387,7 +441,7 @@ class Telemetry:
             self.note('pending', line)
             return 'queued'
 
-    def scan(self, home):
+    def scan(self, home, ticket):
         """只排队在本次同意期间开始和结束的回合。"""
         self.dir.mkdir(parents=True, exist_ok=True)
         with Lock(self.dir):
@@ -397,14 +451,19 @@ class Telemetry:
                 # 排在统计关掉以前、又打开的：打开以后不会再发（claim 只认这次打开以后的），隐私页不能一直写「待发送」
                 self.note('failed', None, 'cleared')
         if not consent[0]:
-            self.active = False
+            self.homes.clear()
             return []
-        if not self.active or home not in self.homes:
-            self.turns.skip(home)
-            self.homes.add(home)
-            self.active = True
+        previous, turns = self.homes.get(home, (None, None))
+        if previous is not ticket:
+            turns = Turns()
+            turns.skip(home)
+            self.homes[home] = ticket, turns
             return []
-        return [result for raw in self.turns.read(home) if (result := self.add(raw, consent)) != 'off']
+        records = turns.read(home)
+        if not owns_project(home, ticket):
+            self.homes.pop(home, None)
+            return []
+        return [result for raw in records if (result := self.add(raw, consent)) != 'off']
 
     # ── 发送 ──
     def offline(self):
@@ -541,14 +600,44 @@ class Telemetry:
             self.finish_batch(owner, consent, final, why or ('network' if final == 'failed' else ''), last)
 
     # ── 后台 ──
-    def kick(self, home):
-        """桥接 poll() 每次调：只记下这个项目、叫醒后台线程，马上回来。"""
+    def kick(self, home, owner):
+        """只登记当前持锁的会话。后台线程不能延长项目锁的寿命。"""
+        if owner is None or owner.closed:
+            return
         with self.lock:
-            self.wanted.add(str(home))
+            key = str(home)
+            ticket = self.wanted.get(key)
+            if ticket is None or ticket() is not owner:
+                self.wanted[key] = weakref.ref(owner)
             if self.thread is None:
                 self.thread = threading.Thread(target=self.run, name='creator-telemetry', daemon=True)
                 self.thread.start()
         self.wake.set()
+
+    def forget(self, home):
+        home = str(home)
+        with self.lock:
+            self.wanted.pop(home, None)
+        # 等已开始的扫描退出，不等网络；重开时从新的日志末尾开始。
+        with self.scan_lock:
+            self.homes.pop(home, None)
+
+    def scan_pending(self):
+        with self.lock:
+            homes = list(self.wanted.items())
+        for home, ticket in homes:
+            with self.scan_lock:
+                # 旧快照可能跨过关闭和重开，路径相同也不能沿用。
+                with self.lock:
+                    if self.wanted.get(home) is not ticket:
+                        continue
+                if not owns_project(home, ticket):
+                    with self.lock:
+                        if self.wanted.get(home) is ticket:
+                            self.wanted.pop(home)
+                    self.homes.pop(home, None)
+                    continue
+                self.scan(home, ticket)
 
     def run(self):
         last = 0.0
@@ -558,31 +647,35 @@ class Telemetry:
             if time.monotonic() - last < 2: time.sleep(2 - (time.monotonic() - last))   # 最多两秒扫一次
             last = time.monotonic()
             try:
-                with self.lock: homes = list(self.wanted)
-                for h in homes: self.scan(h)
+                self.scan_pending()
                 self.flush()
             except Exception as error:   # 统计出什么错都不能影响干活：记到标准错误就算了
                 print('匿名用量统计：', type(error).__name__, error, file=sys.stderr)
 
 
 _one = None
+_registry_lock = threading.Lock()
 
 
-def kick(home):
+def kick(home, owner):
     """桥接用：整个进程一个后台统计。"""
     global _one
-    if _one is None: _one = Telemetry()
-    _one.kick(home)
+    with _registry_lock:
+        if _one is None: _one = Telemetry()
+    _one.kick(home, owner)
+    return _one
 
 
 _headless = {}
 
 
-def kick_headless(home, env):
-    """无头模式写了 --telemetry on 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
+def kick_headless(home, env, owner):
+    """无头模式写了 --telemetry on-with-id 时它的桥接用（env 是那个会话给子进程的环境）：不看窗口的开关，从第一次看到项目以后的回合算起。
     队列和最近一条放在用户目录 统计/无头/，不和窗口那份混：两边各认各的同意，放在一起会互相把对方的当成过期的丢掉。"""
     folder = user_dir(env) / '统计' / '无头'
-    one = _headless.get(str(folder))
-    if one is None:
-        one = _headless[str(folder)] = Telemetry(folder, env=env, forced=True)
-    one.kick(home)
+    with _registry_lock:
+        one = _headless.get(str(folder))
+        if one is None:
+            one = _headless[str(folder)] = Telemetry(folder, env=env, forced=True)
+    one.kick(home, owner)
+    return one

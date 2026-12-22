@@ -27,7 +27,8 @@ const KEYS = {
   // 匿名用量统计（shell/telemetry-ipc.cjs 同步给 Python 那边）：keep 的项「恢复默认」不动，免得悄悄把用户关掉的统计又打开
   telemetryOn: {default: true, values: [true, false], keep: true},
   telemetryAsked: {default: false, values: [true, false], keep: true},
-  // 看过统计说明（上报只认它和 telemetryOn：没看过就不报，开关开着也不报）。telemetryAsked 只记「答过 / 动过开关」，分不出看没看过说明
+  // 旧说明没有安装编号。保留旧选择，旧版关闭过的人不再弹窗。
+  telemetryConsentV2: {default: null, values: [null, true, false], keep: true},
   telemetrySeen: {default: false, values: [true, false], keep: true},
   // 剪辑页预览用小份副本（可以打开的功能）：默认关，关着时剪辑页和没有这一项时一模一样（shell/cut/host.cjs 的 proxyOn）
   cutProxy: {default: false, values: [true, false]},
@@ -107,6 +108,13 @@ function set(ud, key, value, dir = coreDir()) {
   events.emit('change', key, value);
   return value;
 }
+// 同一次写入同步旧开关，回退版本后仍尊重用户的选择。
+function setTelemetry(ud, consent, on, dir) {
+  const next = {...readAll(ud), telemetryConsentV2: consent, telemetryOn: on};
+  writeBoth(ud, dir, next, ['telemetryConsentV2', 'telemetryOn']);
+  events.emit('change', 'telemetryConsentV2', consent);
+}
+
 // 恢复默认：表里每一项都回默认（设置页的「恢复默认」调），一项一项发变了的通知；标了 keep 的（统计开关）保持原样
 function reset(ud, dir = coreDir()) {
   const raw = readAll(ud, true, true), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
@@ -123,6 +131,7 @@ function register({ipcMain, app, BrowserWindow}) {
   ipcMain.handle('creator:pref', (_, op, key, value) => {
     if (op === 'get') return get(ud(), String(key || ''));
     if (op === 'all') return all(ud());
+    if (op === 'set' && String(key) === 'telemetryConsentV2') throw Error('请在隐私设置里选择。');
     if (op === 'set') return set(ud(), String(key || ''), value);
     if (op === 'reset') return reset(ud());
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
@@ -132,4 +141,4 @@ function register({ipcMain, app, BrowserWindow}) {
   });
 }
 
-module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};
+module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, setTelemetry, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};
