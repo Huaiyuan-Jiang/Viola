@@ -46,25 +46,30 @@ function fenced(folder, dir) {
   if (!inside.within(root, real)) throw Error('「' + name + '」指向项目文件夹外面，没有复制，项目外的文件一个都没动。把它删掉或改回普通文件夹再拖。');
 }
 
-// 两个文件是不是同一份：大小和时间一样还不够（两个文件夹里各导出一份同名的，时间也可能一样）。小的整个比，大的比开头、结尾和中间匀着取的十几段
-function sameBytes(a, b, size) {
+// 两个文件是不是同一份：大小和时间一样还不够（两个文件夹里各导出一份同名的，时间也可能一样），从头到尾比一遍，不一样的地方一碰到就停。
+// 大文件要读一会儿：read 报读了多少，signal 停得下来
+async function sameBytes(a, b, size, {signal, read = () => {}} = {}) {
   let x, y;
   try {
-    x = fs.openSync(a, 'r'); y = fs.openSync(b, 'r');
-    const N = 1 << 20, p = Buffer.allocUnsafe(N), q = Buffer.allocUnsafe(N), at = [];
-    if (size <= 16 * N) for (let i = 0; i < size; i += N) at.push(i); else for (let i = 0; i < 16; i++) at.push(Math.floor((size - N) * i / 15));
-    for (const i of at) { const n = fs.readSync(x, p, 0, N, i), m = fs.readSync(y, q, 0, N, i); if (n !== m || p.compare(q, 0, m, 0, n)) return false; }
+    x = await fs.promises.open(a, 'r'); y = await fs.promises.open(b, 'r');
+    const N = 4 << 20, p = Buffer.allocUnsafe(N), q = Buffer.allocUnsafe(N);
+    for (let i = 0; i < size; i += N) {
+      if (signal && signal.aborted) throw Object.assign(Error('停下了'), {name: 'AbortError'});
+      const [m, n] = await Promise.all([x.read(p, 0, N, i), y.read(q, 0, N, i)]);
+      if (m.bytesRead !== n.bytesRead || p.compare(q, 0, n.bytesRead, 0, m.bytesRead)) return false;
+      read(m.bytesRead);
+    }
     return true;
-  } catch { return false; }   // 读不出来就当不是同一份：另放一份，不拿别人的顶
-  finally { for (const h of [x, y]) if (h !== undefined) try { fs.closeSync(h); } catch {} }
+  } catch (e) { if (e && e.name === 'AbortError') throw e; return false; }   // 读不出来就当不是同一份：另放一份，不拿别人的顶
+  finally { for (const h of [x, y]) if (h) await h.close().catch(() => {}); }
 }
 
-function target(dir, name, size, mtimeMs, from) {
+async function target(dir, name, size, mtimeMs, from, how) {
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
   for (let i = 1; i < 10000; i++) {
     const n = i === 1 ? name : `${stem} (${i})${ext}`, p = path.join(dir, n);
     let st; try { st = fs.statSync(p); } catch { return {name: n, file: p, reused: false}; }
-    if (st.isFile() && st.size === size && Math.abs(st.mtimeMs - mtimeMs) < 2000 && sameBytes(from, p, size)) return {name: n, file: p, reused: true};
+    if (st.isFile() && st.size === size && Math.abs(st.mtimeMs - mtimeMs) < 2000 && await sameBytes(from, p, size, how)) return {name: n, file: p, reused: true};
   }
   throw Error('「' + path.basename(dir) + '」里同名的文件太多了。');
 }
@@ -80,7 +85,10 @@ async function copyInto(folder, sources, {onProgress = () => {}, signal, every =
   const report = (index, name, force) => { const now = Date.now(); if (force || now - last >= every) { last = now; onProgress({index, count: files.length, name, done, total}); } };
   for (let i = 0; i < files.length; i++) {
     fenced(folder, dir);
-    const f = files[i], t = target(dir, path.basename(f.from), f.size, f.mtimeMs, f.from);
+    const f = files[i], from = done; let t;
+    try { t = await target(dir, path.basename(f.from), f.size, f.mtimeMs, f.from, {signal, read: n => { done = Math.min(from + f.size, done + n); report(i + 1, path.basename(f.from)); }}); }
+    catch (e) { e.done = out; throw e; }
+    done = from;
     if (t.reused) { done += f.size; out.push({from: f.from, rel: into + '/' + t.name, reused: true}); report(i + 1, t.name, true); continue; }
     const tmp = path.join(dir, '.' + t.name + '.复制中');
     try { fs.rmSync(tmp, {force: true}); } catch {}   // 上次没删掉的半截（比如复制时软件被强行结束）先删掉

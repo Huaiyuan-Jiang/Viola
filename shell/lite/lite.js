@@ -1137,8 +1137,8 @@
   function afterConnect(connected) {
     var cb = connectBack;
     connectBack = null;
-    // 接好就接着发的，只能是用户点过发送的那一句：后来改了字、又加了素材，或者要回答的那个问题已经没了，都留在框里等他自己发
-    var same = cb && cb.asked === $('say').value.trim() && staging().every(function (x) { return cb.mine.indexOf(x) >= 0; }) && (!cb.oq || !!qOf(cb.oq.id));
+    // 接好就接着发的，只能是用户点过发送的那一句：后来改了字、又加了素材、换了引用，或者要回答的那个问题已经没了、已经另外答了，都留在框里等他自己发
+    var same = cb && cb.asked === $('say').value.trim() && staging().every(function (x) { return cb.mine.indexOf(x) >= 0; }) && (cb.quote || null) === (quoting || null) && (!cb.oq || !!qOf(cb.oq.id) && !answering[cb.oq.id]);
     if (connected) { noAiAsk = null; ai.data = null; ai.dataAt = 0; refreshBases(); }
     if (cb && cb.draft && !$('say').value.trim()) {
       $('say').value = cb.draft;
@@ -1170,7 +1170,7 @@
     var q = text && quoting, words = q ? '> ' + t('quote.head', {name: q.name}) + '\n> ' + q.text.replace(/\n/g, '\n> ') + '\n\n' + text : text;
     var stopNoAi = function () {
       hintDone(); show('');
-      noAiAsk = {text: text, words: preset ? t('preset.say', {name: preset.name}) + (words ? '\n' + words : '') : words, paths: paths.slice(), preset: preset || null, copyYes: !!copyYes, mine: mine, oq: startOq};
+      noAiAsk = {text: text, words: preset ? t('preset.say', {name: preset.name}) + (words ? '\n' + words : '') : words, paths: paths.slice(), preset: preset || null, copyYes: !!copyYes, mine: mine, oq: startOq, quote: quoting};
       paint();
     };
     var startFolder = folder, startOq = toQ !== undefined ? toQ : text && !preset ? openQ() : null, startAns = answering, seq = ++submitSeq;
@@ -1186,7 +1186,7 @@
       L.say({text: words, paths: paths, folder: startFolder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: originMode}).then(function (r) {
         if (!(r && r.answered)) drop();
         if (r && r.needConfirm && seq !== submitSeq) { keepText(origin, words, origin, text); return; }   // 问大小的工夫走开了：不在别的项目里弹这张卡，话和素材都留在原来那边
-        if (r && r.needConfirm) { copyAsk = {oq: oq, origin: origin, mode: originMode, originalText: text, mine: mine, paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
+        if (r && r.needConfirm) { copyAsk = {oq: oq, quote: quoting, origin: origin, mode: originMode, originalText: text, mine: mine, paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
         var away = seq !== submitSeq, sent = !!r && r.ok !== false && r.asked !== false;
         var stay = !away && !!r && r.ok === false && !!r.error && origin === null && !!preset;   // 首页点的预设没交成：人留在首页，素材也留在首页；别的时候素材都跟着项目走
         settle(mine, r, sent, stay);
@@ -1267,7 +1267,7 @@
   var WAIT = 'lite-awaiting';
   try { awaiting = JSON.parse(sessionStorage.getItem(WAIT) || '[]').filter(function (a) { return a && typeof a.run === 'string' && typeof a.folder === 'string' && typeof a.text === 'string'; }); } catch (e) { awaiting = []; }
   function keepWait() { try { sessionStorage.setItem(WAIT, JSON.stringify(awaiting)); } catch (e) { /* 记不下：这一页里照样在 */ } }
-  function waitFor(a) { if (awaiting.some(function (x) { return x.run === a.run; })) return; awaiting = awaiting.concat(a).slice(-20); keepWait(); }
+  function waitFor(a) { if (awaiting.some(function (x) { return x.run === a.run; })) return; awaiting = awaiting.concat(a); keepWait(); }
   function keepText(to, words, from, typed) {
     var b = $('say'), k = to || '', at = folder || '', was = from || '';
     if (typed) { if ((drafts[was] || '').trim() === typed) delete drafts[was]; if (at === was && b.value.trim() === typed) { b.value = ''; b.style.height = ''; } }
@@ -1321,7 +1321,7 @@
     C.answer(q.id, text, f, q.sender).then(function (r) {
       if (r && (r.status === 'blocked' || r.status === 'cancelled')) throw Error(r.why || '');   // 核心没收：和报错一样，卡放回去
       if (r && r.status === 'pending' && r.run) waitFor({run: r.run, folder: f, text: text, files: [], q: q.id});
-      delete tp[q.id]; if (f === folder) tick();
+      if (label || (tp[q.id] || '').trim() === text) delete tp[q.id]; if (f === folder) tick();
     }).catch(function (e) { delete ans[q.id]; delete pk[q.id]; show(t('lite.fail') + why(e)); if (f === folder) paint(); });
   }
   function knPick(cid, iid, how) {
@@ -1364,7 +1364,7 @@
     qsend: function (b) { var q = qOf(b.dataset.q), i = document.querySelector('[data-qin="' + b.dataset.q + '"]'); if (q && i && i.value.trim()) reply(q, i.value.trim()); },
     knkeep: function (b) { knPick(b.dataset.c, +b.dataset.i, 'keep'); },
     kndrop: function (b) { knPick(b.dataset.c, +b.dataset.i, 'drop'); },
-    unqueue: function () { var f = folder; C.unqueue().then(function (texts) { if (f !== folder) return; var back = (texts || []).join('\n'), b = $('say'); if (back) { b.value = back + (b.value ? '\n' + b.value : ''); } tick(); }, function (e) { show(why(e)); }); },
+    unqueue: function () { var f = folder; C.unqueue().then(function (texts) { var back = (texts || []).join('\n'), b = $('say'); if (f !== folder) { if (back) keepText(f, back); return; } if (back) { b.value = back + (b.value ? '\n' + b.value : ''); } tick(); }, function (e) { show(why(e)); }); },
     goedit: function () { if (folder) L.openClassic({page: 'cut', folder: folder}).catch(function (e) { show(t('lite.fail') + why(e)); }); },
     gopv: function () { if (folder) L.openClassic({page: 'previs', folder: folder}).catch(function (e) { show(t('lite.fail') + why(e)); }); },
     // 成片卡的「打开所在文件夹」：交给预览那条「在资源管理器中显示」，打开文件夹并选中这条成片；文件已经不在了只说这一件。
@@ -1382,7 +1382,7 @@
     aiskip: function () { if (ai.applying) return; C.onboard('mark', {state: 'skipped'}).then(function () { onboardState = 'skipped'; connectOpen = false; ai.note = ''; ai.noteBad = false; afterConnect(false); }, function (e) { ai.note = why(e); ai.noteBad = true; paint(); }); },
     goconnect: function () {
       var typed = $('say').value.trim();
-      connectBack = noAiAsk ? {at: folder, draft: typed || noAiAsk.text || '', paths: (noAiAsk.paths || []).filter(function (p) { return !(noAiAsk.mine || []).some(function (x) { return x.path === p && staging().indexOf(x) < 0; }); }), preset: noAiAsk.preset || null, copyYes: !!noAiAsk.copyYes, asked: noAiAsk.text || '', mine: noAiAsk.mine || [], oq: noAiAsk.oq || null}
+      connectBack = noAiAsk ? {at: folder, draft: typed || noAiAsk.text || '', paths: (noAiAsk.paths || []).filter(function (p) { return !(noAiAsk.mine || []).some(function (x) { return x.path === p && staging().indexOf(x) < 0; }); }), preset: noAiAsk.preset || null, copyYes: !!noAiAsk.copyYes, asked: noAiAsk.text || '', mine: noAiAsk.mine || [], oq: noAiAsk.oq || null, quote: noAiAsk.quote || null}
         : {at: folder, draft: typed || lastOwnerText() || '', paths: [], preset: null, copyYes: false, asked: null, mine: [], oq: null};
       connectOpen = true; sheet = ''; ai.note = ''; ai.noteBad = false;
       aiScan(); paint();
@@ -1401,7 +1401,7 @@
     pubgo: function () { pubAct('card-send'); }, pubno: function () { pubAct('card-hold'); }, pubpeek: function () { C.browser('open'); }, pubopen: function () { C.browser('open'); }, loginopen: function () { C.browser('open'); },
     copyyes: function () {
       var a = copyAsk; copyAsk = null;
-      if (!a || a.origin !== folder || a.originalText !== $('say').value.trim() || (a.mine || []).some(function (x) { return staging().indexOf(x) < 0; }) || (a.mode && a.mode !== LiteHome.mode()) || (a.oq && !qOf(a.oq.id))) { show(t('preset.changed')); paint(); return; }
+      if (!a || a.origin !== folder || a.originalText !== $('say').value.trim() || (a.mine || []).some(function (x) { return staging().indexOf(x) < 0; }) || (a.mode && a.mode !== LiteHome.mode()) || (a.quote || null) !== (quoting || null) || (a.oq && (!qOf(a.oq.id) || answering[a.oq.id]))) { show(t('preset.changed')); paint(); return; }
       submit(a.paths, true, a.preset, a.oq || null);
     }, copyno: function () { copyAsk = null; paint(); }, copystop: function () { L.cancelCopy(); },
     quitstop: function () { C.quit(); }, quitstay: function () { quitAsk = null; paint(); },
