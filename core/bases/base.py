@@ -26,7 +26,11 @@ SAY = {'looped': '同一个办法连着几次没成，软件让它停下换个�
 # Command lines that start a model of their own. A stuck model once typed one into its shell to bring in another model
 # on another channel; only the plain form, at the start of a command, can be told from the text.
 AGENT_CLIS = ('dsh', 'kimi', 'claude', 'codex', 'opencode', 'gemini', 'qwen', 'codebuddy', 'agy', 'antigravity')
-LAUNCH = re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?["']?(?:[^\s"';|&]*[\\/])?(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(AGENT_CLIS), re.I | re.M)
+# Match a quoted directory as a unit. A parenthesized folder in an argument (such as
+# "(x86)") must not start a second command halfway through the path.
+LAUNCH = re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?"""
+                    r"""(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|["']?(?:(?:[^\s"';|&()]|\([^()\s"';|&]*\))*[\\/])?)"""
+                    r"""(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(AGENT_CLIS), re.I | re.M)
 UNSENT = '要发给它的话里有残缺的字符（多半是被截断的表情或符号），软件发不出去，这一轮没有开始。'
 NOT_SENT = '要发给它的话没能发完，软件把这一轮停掉了。'
 SILENT = 'stream stalled: no output for {n} minutes'   # for the record and the job's retry, which tells the model to write in small pieces
@@ -329,6 +333,8 @@ def _command(found, native=None):
 def launches(base, name, args):
     """The agent command line a shell call starts, or None."""
     command = args.get('command') if base.canon.get(name) == 'shell' and isinstance(args, dict) else None
+    if isinstance(command, list):
+        command = subprocess.list2cmdline(list(map(str, command)))
     found = LAUNCH.search(command) if isinstance(command, str) else None
     return found.group(1).lower() if found else None
 

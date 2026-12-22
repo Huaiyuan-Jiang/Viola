@@ -20,7 +20,7 @@ if story_vision.cv2 is not None:
 
 HELP = """reel edit 把录音、画面和另插的现场声排成可修改的时间线。先读本地时间，不会上传、转写或全片扫脸。
 1. reel edit prepare 片源.mp4 --voice 配音.wav [--script 文稿.txt] [--words 录音.srt] [--subs 原片.srt]
-省略两份时间表时自动找各自同名 SRT。--words 也收逐词秒数 JSON。文稿可用带批注的 docx，--cards-through N 排除开头 N 段人物表。通过 reel story tracks 看内嵌字幕号后可用 --track 号 代替 --subs。
+省略两份时间表时自动找各自同名 SRT。--words 也收逐词秒数 JSON 和 material 生成的逐词时间.tsv。文稿可用带批注的 docx，--cards-through N 排除开头 N 段人物表。通过 reel story tracks 看内嵌字幕号后可用 --track 号 代替 --subs。
 2. 对照返回的两份编号，直接选画面和要插的原声。字幕可以写动作、人物和说话内容。画面不确定就用 reel sheet 看一小段。
 reel edit build 编号 --episode 新集名 --use 4,2,1 --insert 3=5
 --use 按保留的旁白顺序，每句填一个原片字幕号，连用同一镜可重复号码。也可填起止秒，如 1..4,5..8,9..12。画面默认静音。
@@ -142,7 +142,12 @@ def material(host,work,options):
 
     film = file(options['film'],'片源',host.VIDEO)
     voice = file(options['voice'],'录音')
-    words = file(options.get('words') or sidecar(voice),'录音时间表',{'.srt','.json'})
+    timing = options.get('words') or sidecar(voice)
+    if not host.inside(work,timing,'录音时间表').is_file():
+        raise ValueError(f'缺少录音时间表 {timing}。已有转写就用 --words 指定逐词时间.tsv 的项目内路径。'
+                         f'没有转写时，先用 material "{host.rel(work,voice)}" 生成时间表。'
+                         '只有句子时间时也可用 --words 指定转写目录里的 _job/transcript.json。')
+    words = file(timing,'录音时间表',{'.srt','.json','.tsv'})
     script = file(options['script'],'文稿',{'.txt','.md','.docx'}) if options.get('script') else None
     cards = options.get('cards_through',0)
     if type(cards) is not int or not 0 <= cards <= 10000 or cards and not script:

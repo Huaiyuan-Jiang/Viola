@@ -1143,7 +1143,7 @@ class Desk:
             text = f'已提交到待确认偏好池（{item_id} 号），需用户确认后才会写入正式偏好档案。'
         elif action == 'later':
             with self.lock:   # one step, so a stop cannot fall between starting the command and the desk knowing about it
-                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or any(LAUNCH.search(a) for a in args.command):
+                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or LAUNCH.search(events.command_text(args.command[:1])) or any(LAUNCH.search(a) for a in args.command):
                     raise model_kit.Bad('later 后面写一条要等的命令（渲染、测试这一类），只能在干活时用，也不能用它起 AI 程序：要别的模型帮忙就用 ask 找同伴。'
                                         + model_kit.later_names(self.plugins) + '。')
                 if len(args.command) == 2 and args.command[0] == 'wait' and any(str(n) == args.command[1] and who == seat for n, who in self.commands.items()):
@@ -1153,7 +1153,7 @@ class Desk:
                                                  CREATOR_SEAT_TITLE=str(title_of(self.seats.get(seat, {}), seat)),   # a plugin's own waiter learns who sent it, as ctx tells a plugin
                                                  CREATOR_LAUNCH_ID=str(number),   # the background job's number, for a plugin to keep beside what it starts (cut: its export's number)
                                                  CREATOR_LATER_PROGRESS=str(Path(record) / f'later-{number}.txt')))   # one line a plugin's waiter writes on how far it is (see progress)
-                asked = self.post(seat, 'desk', ' '.join(args.command), ask=True)
+                asked = self.post(seat, 'desk', events.command_text(args.command), ask=True)
                 self.commands[asked['id']] = seat
                 self.originals_for(f'later:{asked["id"]}', record)   # it goes on after the member's turn: what it changes in the originals is said when it ends
             threading.Thread(target=self.watch, args=(asked, proc, log, record, Path(record) / f'later-{number}.txt'), daemon=True).start()

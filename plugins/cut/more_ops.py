@@ -523,6 +523,7 @@ def cmd_fonts(work, me, argv):
     head = f'本机有 {len(fonts)} 个字体家族' + (f'，符合的 {len(rows)} 个' if words or use else '') + '。用途是按字体名猜的，挑定以后导出一帧看看。'
     more = f'\n……还有 {len(rows) - 60} 个，加关键词缩小范围。' if len(rows) > 60 else ''
     return (head + '\n' + '\n'.join(rows[:60]) + more + '\n用法：cut set 集名 片段编号 "font=Microsoft YaHei"（中文名 微软雅黑、黑体、楷体 这些也认）。'
+            '要比几种字体：一种一条 cut set 集名 片段编号 "font=字体名"，看过不要就 cut undo 集名 再换下一种；不用脚本直接改时间线文件，那样用户的「剪辑」里没有这一步，也撤不回。'
             + ('' if words or use else '\n按用途挑：cut fonts --for 标题｜正文｜书卷｜手写｜综艺｜中文。'))
 
 

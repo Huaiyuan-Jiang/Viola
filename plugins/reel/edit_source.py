@@ -14,12 +14,41 @@ def norm(s):
     return ''.join(x for x in unicodedata.normalize('NFKC', str(s)).casefold() if x.isalnum())
 
 
+def material_words(data):
+    """Keep material sentence numbers and the time span of each word."""
+    lines = iter(data.splitlines())
+    if next(lines, '') != '句\t开始\t结束\t词':
+        raise ValueError('请用 material 生成的逐词时间.tsv，表头应为句、开始、结束、词。')
+    rows = []
+    previous = 0
+    for n, line in enumerate(lines, 2):
+        if not line.strip():
+            continue
+        fields = line.split('\t')
+        try:
+            number, start, end, word = fields
+            number, start, end = int(number), float(start), float(end)
+        except ValueError:
+            raise ValueError(f'逐词时间表第 {n} 行需要句号、开始秒、结束秒和词。') from None
+        if number < 1 or number < previous or not word.strip() or not 0 <= start < end:
+            raise ValueError(f'请核对逐词时间表第 {n} 行的句号、时间和文字。')
+        if number != previous:
+            rows.append(dict(number=number, words=[]))
+            previous = number
+        elif start < rows[-1]['words'][-1]['s']:
+            raise ValueError(f'逐词时间表第 {n} 行的词序有误。')
+        rows[-1]['words'].append(dict(w=word, s=start, e=end))
+    return rows
+
+
 def read_timing(path, duration):
     """Accept an existing timed transcript, a word list in seconds or UTF-8 SRT."""
     data = story_input.text_file(path)
-    cues = path.suffix.lower() == '.srt'
-    if cues:
+    suffix = path.suffix.lower()
+    if suffix == '.srt':
         rows = [dict(start=a, end=b, text=s) for a, b, s in story_input.cues(data)]
+    elif suffix == '.tsv':
+        rows = material_words(data)
     else:
         rows = json.loads(data)
         if isinstance(rows, dict):
@@ -50,7 +79,7 @@ def read_timing(path, duration):
         if spans:
             if groups and spans[0][0] < groups[-1]['start'] - .01:
                 raise ValueError('录音时间顺序有误。')
-            groups.append(dict(id=i, start=spans[0][0], end=spans[-1][1],
+            groups.append(dict(id=row['number'] if suffix == '.tsv' else i, start=spans[0][0], end=spans[-1][1],
                                text=str(row.get('text') or ''.join(w[2] for w in spans)), words=spans))
     if not groups:
         raise ValueError('录音的时间表里没有读到文字。')

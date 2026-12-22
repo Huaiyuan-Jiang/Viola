@@ -147,7 +147,30 @@ def after_set(doc, track, clip, keys, info):
     if 'mask' in keys and clip.get('mask'):
         mw, mh = (info or {}).get('width'), (info or {}).get('height')
         out.append(mask_note(doc, clip, mw, mh))
+    if {'crop', 'scale', 'x', 'y'} & set(keys):
+        out.append(place_note(doc, clip, info))
     return ''.join(x for x in out if x)
+
+
+@quiet
+def place_note(doc, clip, info):
+    """改了裁剪、大小、位置以后：这段画面在画布上多大、什么形状、在哪一块（裁成竖条不说成方形，右侧偏中不说成右下角）。不算旋转和关键帧。"""
+    from .ops import pic_rect
+    W, H = float(doc['canvas']['width']), float(doc['canvas']['height'])
+    mw, mh = float((info or {}).get('width') or 0), float((info or {}).get('height') or 0)
+    moving = set(clip.get('keys') or {}) & {'x', 'y', 'scale', 'rotation', 'crop'}
+    if mw <= 0 or mh <= 0 or float(clip.get('rotation') or 0) % 180 or moving:   # 转过、打了关键帧的外框会变，这里只量静止不转的，不说错
+        return ''
+    L, T, R, B = pic_rect(W, H, clip, mw, mh)
+    w, h = R - L, B - T
+    shape = '方形' if abs(w / h - 1) < 0.06 else ('横长方形' if w > h else '竖长方形')
+    if L <= 1 and T <= 1 and R >= W - 1 and B >= H - 1:
+        return f'量了一下：这段铺满画面，画面上是 {w:.0f}×{h:.0f} 像素的{shape}（画面 {W:.0f}×{H:.0f}）。'
+    col = '左中右'[min(2, max(0, int((L + R) / 2 / W * 3)))]
+    row = '上中下'[min(2, max(0, int((T + B) / 2 / H * 3)))]
+    spot = {'中中': '正中'}.get(col + row) or (f'{row}边中间' if col == '中' else f'{col}边中间' if row == '中' else f'{col}{row}角')
+    return (f'量了一下：这段在画面上是 {w:.0f}×{h:.0f} 像素的{shape}（宽占画面 {w / W:.0%}、高占 {h / H:.0%}），从左 {L:.0f}、上 {T:.0f} 到左 {R:.0f}、上 {B:.0f}（画面 {W:.0f}×{H:.0f}），'
+            f'在画面{spot}{"，有一部分出了画面" if L < -1 or T < -1 or R > W + 1 or B > H + 1 else ""}。')
 
 
 @quiet
