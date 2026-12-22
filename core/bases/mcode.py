@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, command, user_dir
+from .base import HIDE, LOGIN, Base, Stop, clean_vendor_env, command, user_dir
 
 PICTURES = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
 QUOTA_WORDS = re.compile(r'\b429\b|quota|usage limit|insufficient|balance|额度|余额|上限', re.I)
@@ -51,7 +51,7 @@ class Mcode(Base):
     def ask(self, args, timeout=60):
         try:
             done = subprocess.run([*command(self.exe()), *args], capture_output=True, timeout=timeout, creationflags=HIDE,
-                                  env={k: v for k, v in dict(os.environ, **self.env()).items() if v is not None})
+                                  env={k: v for k, v in dict(clean_vendor_env(os.environ, keep=self.kept_env()), **self.env()).items() if v is not None})
         except (OSError, subprocess.SubprocessError, Stop):   # a wrapper it cannot read: not usable either
             return None
         return done.stdout.decode('utf-8', 'replace') if done.returncode == 0 else None

@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted
+from .base import HIDE, LOGIN, Base, Stop, allowed, clean_vendor_env, command, launch_env, strays, unlisted
 
 # The harness's own ways to start other models, go online or load skills. Left on, a stuck model used them to call five
 # other models behind the software's back; models reach each other through the kit instead.
@@ -151,7 +151,7 @@ class Dsh(Base):
         """Run a command that never reaches a model (dsh's own, unless not `own`); None when it cannot run or fails."""
         try:
             argv = [*self.exe(), *args] if own else list(args)
-            done = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, env=dict(os.environ, **self.env(argv)), **kw, creationflags=HIDE)
+            done = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, env=dict(clean_vendor_env(os.environ, keep=self.kept_env()), **self.env(argv)), **kw, creationflags=HIDE)
         except (OSError, subprocess.TimeoutExpired, Stop):
             return None
         return done if done.returncode == 0 else None

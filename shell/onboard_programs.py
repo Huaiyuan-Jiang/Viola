@@ -159,19 +159,23 @@ def quiet_env(argv):
     return QUIET.get(Path(first).stem.lower())
 
 
-def ask(argv, wait=None, keep=None):
+def ask(argv, wait=None, keep=()):
     """跑一条不连模型的查询，回 (退出码, 输出) 或 None（起不来、等太久）。不弹窗口，不读标准输入，在系统临时文件夹里跑。
+    默认剥离各厂商凭据环境变量，仅在显式传 keep 时放行本家所需变量。
     它和它起的子进程绑在一起（核心的 spawn，Windows 的作业对象）：等太久时一起结束，不会因为孙进程还占着输出就一直等。"""
     try:
         from core.bases.base import spawn, kill_tree, release, clean_vendor_env
-    except ImportError:   # 核心不在时（单独测这个文件）：普通起法
+    except ImportError:   # 核心不在时（单独测这个文件）：普通起法且仍剥离常见厂商凭据
         spawn, kill_tree, release, clean_vendor_env = None, (lambda p: p.kill()), (lambda p: None), None
     extra = quiet_env(argv)
-    if keep is not None and clean_vendor_env is not None:
-        base_env = clean_vendor_env(os.environ, keep=keep)
-        run_env = {**base_env, **extra} if extra else base_env
+    keep_set = keep if keep is not None else ()
+    if clean_vendor_env is not None:
+        base_env = clean_vendor_env(os.environ, keep=keep_set)
     else:
-        run_env = {**os.environ, **extra} if extra else None
+        allowed = {k.upper() for k in keep_set if isinstance(k, str) and k}
+        drop_prefixes = ('ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'CODEX_', 'GEMINI_', 'GOOGLE_', 'AWS_', 'AGY_', 'DEEPSEEK_', 'KIMI_', 'MOONSHOT_', 'MINIMAX_')
+        base_env = {k: v for k, v in os.environ.items() if k.upper() in allowed or not any(k.upper().startswith(p) for p in drop_prefixes)}
+    run_env = {**base_env, **extra} if extra else base_env
     try:
         kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, cwd=os.environ.get('TEMP') or None,
                   env=run_env)

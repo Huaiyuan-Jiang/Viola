@@ -82,7 +82,12 @@ def _fallback_find(pid):
     if not path:
         return dict(path=None, via=None, version=None, looked=['path'], failed=[])
     try:
-        done = subprocess.run([path, '--version'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20, creationflags=HIDE)
+        try:
+            from core.bases.base import clean_vendor_env
+            env = clean_vendor_env(os.environ)
+        except ImportError:
+            env = None
+        done = subprocess.run([path, '--version'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20, creationflags=HIDE, env=env)
         said = (done.stdout or b'').decode('utf-8', 'replace')
     except (OSError, subprocess.SubprocessError) as error:
         return dict(path=None, via=None, version=None, looked=['path'], failed=[dict(path=path, via='path', why=type(error).__name__)])

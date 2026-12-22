@@ -698,6 +698,25 @@ def preflight(args, env=None):
                               missing=cut['missing'], ignored_env=cut['ignored']))
     if real:
         login = claude_login(env)
+        try:
+            from core.bases import claude as claude_base
+            driver = claude_base.Claude()
+            if env is not None and env is not os.environ:
+                probe_env = dict(env)
+                if login.get('dropped'):
+                    probe_env.pop('CLAUDE_CONFIG_DIR', None)
+                driver._env = probe_env
+            ok, why = driver.usable()
+            if ok is True:
+                if getattr(driver, 'billing', None) == 'metered' or login['credentials'] != 'expired':
+                    login['credentials'] = 'ok'
+            elif ok is False:
+                missing_in_bare_env = (why == '这台电脑上没装 Claude Code' and env is not None and env is not os.environ
+                                       and not env.get('PATH') and not env.get('CREATOR_CLAUDE') and not os.environ.get('CREATOR_CLAUDE'))
+                if not missing_in_bare_env and login['credentials'] == 'ok':
+                    login['credentials'] = 'missing'
+        except Exception:   # noqa: BLE001
+            pass
         report['claude'] = {k: login[k] for k in ('config_dir', 'source', 'dropped', 'exists', 'credentials', 'expires_at', 'session_marks', 'token_env')}
     from . import asr
     report['asr'] = asr.status(env)

@@ -85,18 +85,24 @@ class Claude(Base):
             return set(down) - before
 
     def exe(self):   # CREATOR_CLAUDE: the user's own path to it when it is not on PATH (and a stand-in for tests)
+        src = getattr(self, '_env', None)
+        if src is not None:
+            return src.get('CREATOR_CLAUDE') or os.environ.get('CREATOR_CLAUDE') or (shutil.which('claude', path=src.get('PATH', '')) if src.get('PATH') else None)
         return os.environ.get('CREATOR_CLAUDE') or cli('claude')   # last: the one its desktop app carries (base.CARRIED), found again each time
 
     def home(self):   # with members at low integrity, the folder the software gave it (lowbox), never by changing this process's environment
-        return lowbox.home('claude') or Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+        src = getattr(self, '_env', None)
+        src = os.environ if src is None else src
+        return lowbox.home('claude') or Path(src.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 
-    def kept_env(self):
+    def kept_env(self, source=None):
+        src = os.environ if source is None else source
         keep = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
                 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
                 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION']
-        if (os.environ.get('CLAUDE_CODE_USE_BEDROCK') or '').strip():
+        if str(src.get('CLAUDE_CODE_USE_BEDROCK') or '').strip().lower() in ('1', 'true', 'yes', 'on'):
             keep += ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK']
-        if (os.environ.get('CLAUDE_CODE_USE_VERTEX') or '').strip():
+        if str(src.get('CLAUDE_CODE_USE_VERTEX') or '').strip().lower() in ('1', 'true', 'yes', 'on'):
             keep += ['GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION']
         return tuple(keep)
 
@@ -110,8 +116,10 @@ class Claude(Base):
         if not exe or not Path(exe).is_file():
             self.billing = None
             return False, '这台电脑上没装 Claude Code'
+        src = getattr(self, '_env', None)
+        src = os.environ if src is None else src
         moved = lowbox.home('claude')
-        env = {k: v for k, v in dict(clean_vendor_env(os.environ, keep=self.kept_env()), **self.env(), **({'CLAUDE_CONFIG_DIR': str(moved)} if moved else {})).items() if v is not None}
+        env = {k: v for k, v in dict(clean_vendor_env(src, keep=self.kept_env(src)), **self.env(), **({'CLAUDE_CONFIG_DIR': str(moved)} if moved else {})).items() if v is not None}
         try:   # only the user's settings, as its turns read (argv): a project setting a member wrote never decides the login
             info = json.loads(subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status'], cwd=work, env=env, capture_output=True, timeout=30, creationflags=HIDE).stdout)
             if not isinstance(info, dict):

@@ -86,6 +86,17 @@ def fitted(usual):
     from .. import bases
     if usual.get('from') != 'builtin':
         return usual
+    if time.time() - FIT_SEEN.get('at', 0) <= 60 and FIT_SEEN.get('found'):
+        cached = next(((f[0], f[2], FIT_SEEN['found'][f[0]]) for f in bases.FITS if FIT_SEEN['found'].get(f[0])), None)
+        if cached:
+            cname, cleast, _ = cached
+            try:
+                cdrv = bases.get(cname)
+                cok = cdrv.usable()[0]
+                if not ((cok is True or cok is cleast is None) and getattr(cdrv, 'billing', None) == 'subscription'):
+                    FIT_SEEN.clear()
+            except Exception:
+                FIT_SEEN.clear()
     if time.time() - FIT_SEEN.get('at', 0) > 60:
         found = {}
         def look(name, model, least):   # confirmed subscriptions only (billing == 'subscription'); never auto-fits a metered or unknown-billing CLI
@@ -108,7 +119,8 @@ def fitted(usual):
         name, model = route[0], route[1]
         return dict(usual, viola=dict(usual['viola'], base=name, model=model), team={s: dict(i, base=name, model=model) for s, i in usual['team'].items()},
                     fitted=name, note=OWN_ROUTE.format(name=route[2]))
-    return dict(usual, viola=dict(usual['viola'], base=name, model=model), team={s: dict(i, base=name, model=model) for s, i in usual['team'].items()},
+    return dict(usual, viola=dict(usual['viola'], base=name, model=model, require_sub=True),
+                team={s: dict(i, base=name, model=model, require_sub=True) for s, i in usual['team'].items()},
                 fitted=name, note=FITTED.format(title=bases.get(name).title))
 
 
@@ -140,8 +152,10 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
     home, name, usual = home_of(folder), name if name is None else named(name), defaults()
     project = events.load(home / 'project.json', dict(seats={}))
     before = json.dumps(project, sort_keys=True)
+    auto_fitted = False
     if not base and 'viola' not in project['seats']:
         usual = fitted(usual)
+        auto_fitted = bool(usual['viola'].get('require_sub'))
         base, model, team, title, trade = usual['viola']['base'], usual['viola']['model'], team or usual['team'], title or usual['viola'].get('title'), trade or usual['viola'].get('trade')
         read_only = usual['viola'].get('read_only') if read_only is None else read_only
     if plugins is None and 'plugins' not in project:   # a project already set up keeps the plugins it has
@@ -153,9 +167,12 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
         [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'require_sub')]
         viola['session'] = None
+    if auto_fitted:
+        viola['require_sub'] = True
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
-        project['seats'][seat] = dict(base=info['base'], model=info['model'], session=None, title=info.get('title'), trade=info.get('trade'))
+        project['seats'][seat] = dict(base=info['base'], model=info['model'], session=None, title=info.get('title'), trade=info.get('trade'),
+                                      **({'require_sub': True} if info.get('require_sub') else {}))
         only(project['seats'][seat], info.get('read_only'), kept.get(seat, {}))
     for seat, info in project['seats'].items():
         if info.get('trade') and Path(info['trade']).name != info['trade']:

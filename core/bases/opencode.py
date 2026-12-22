@@ -35,7 +35,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .base import HIDE, Base, Stop, allowed, command, ended, kill_tree, programs_dir, release, run_turn, spawn, unlisted, user_dir
+from .base import HIDE, Base, Stop, allowed, clean_vendor_env, command, ended, kill_tree, programs_dir, release, run_turn, spawn, unlisted, user_dir
 
 FREE = 'opencode/deepseek-v4.1-flash-free'   # the model this software offers first: built in, offered as free
 TRIED, TRIED_S = 'opencode_free.json', 7 * 86400   # in the user's folder: which free models answered here, and when; older than this is asked again
@@ -167,7 +167,8 @@ class OpenCode(Base):
         system's temporary folder: opencode writes a cache into the .git of the folder it starts in."""
         try:
             proc = spawn([*command(self.exe(), self.native(self.exe())), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, creationflags=HIDE, cwd=tempfile.gettempdir())
+                         stderr=subprocess.PIPE, creationflags=HIDE, cwd=tempfile.gettempdir(),
+                         env=clean_vendor_env(os.environ, keep=self.kept_env()))
         except (OSError, Stop):
             return None
         try:
