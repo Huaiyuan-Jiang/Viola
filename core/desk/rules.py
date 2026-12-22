@@ -34,6 +34,8 @@ USING = threading.Lock()   # one waiver is used once, whichever jobs fail the sa
 TAKEN = {}   # job record -> {'用户/rel', '项目/检查/rel' or '项目/checks/rel': bytes}: the checks it started with, held by this process, not in a folder members write to
 BIG = '!'    # in a taking: the check folders were past MOST_BYTES and were not taken whole
 LINKED, UNSURE = '项目里的链接', '未确认'   # in a taking: a link in the project's check folders was not followed; the project files the user never stood behind
+AS_READ = '读到的版本'   # in a taking whose built-in copies were brought up to date: the version of the files as they are in the folder
+VERSIONS = '_各版本.txt'   # beside the templates: a line (_listed) for every version of every one there has been, a retired one too
 APPROVED = 'approved_checks.json'   # in the user's folder, outside every project: {project folder: {'项目/<folder>/rel': sha256}} the user stands behind
 LINK_WHY = '项目的检查文件夹里有链接或目录联接（可能指到项目外面），软件没有跟着它读，项目里的检查都没跑；请把它换成真的文件夹和文件'
 UNSURE_WHY = ('项目里有【条数】条新加、改过或删掉的检查没经过你确认，这次没跑。要你先确认，是防止成员自己放宽检查标准。'   # shown to the user word for word
@@ -101,9 +103,10 @@ def read(home, judged=False):
     with _held(lock) if lock else contextlib.nullcontext():
         taken = _read(home) if lock else dict(_read(home, project=False), **{LINKED: b''})
         # what runs is held to what the user stood behind when the job began; no project file read (a lock behind a link): that alone, none told deleted
-        if judged and (bad := unsure(home, taken) if lock else [LINKED]):
+        bad, old = _stood(home, taken) if judged and lock else ([LINKED] * judged, set())
+        if bad:
             taken[UNSURE] = '\n'.join(bad).encode('utf-8')
-        return taken
+        return up_to_date(taken, old) if old else taken
 
 
 def _read(home, project=True):
@@ -139,11 +142,39 @@ def _read(home, project=True):
 def unsure(home, taken):
     """The project's files in a taking that the user never stood behind as they are (APPROVED, read anew), a link not followed among them,
     and the ones the user stood behind that are gone: a check whose file was deleted never just vanishes from what is held to account."""
-    table, key = events.peek(user_dir() / APPROVED, {}), str(Path(home).parent.resolve())
-    mine = table[key] if isinstance(table, dict) and isinstance(table.get(key), dict) else {}
+    return _stood(home, taken)[0]
+
+
+def _listed(sha, rel):
+    """The line of VERSIONS for one version of a template: its sha256, eight to a group (no run of digits long enough to read as somebody's number), and its name."""
+    return '-'.join(re.findall('.{1,8}', str(sha))) + '  ' + rel
+
+
+def _stood(home, taken):
+    """(what unsure() says, the copies to bring up to date), both by one reading of the approvals. A copy byte for byte some version of a built-in
+    template (VERSIONS) is the software's own code, kept from before an update, unless it was written over a version of the user's own (approved, none
+    of the software's). When one of them is not what the approvals name (the project folder moved or renamed, another computer), all are brought up to
+    date together. Approvals that cannot be read, or whose entry for this project is broken, let nothing old through."""
+    table = events.peek(user_dir() / APPROVED, None)
+    mine = table.get(str(Path(home).parent.resolve()), {}) if isinstance(table, dict) else None if (user_dir() / APPROVED).exists() else {}
+    try:
+        ever = set((TEMPLATES_DIR / VERSIONS).read_text(encoding='utf-8').splitlines()) if isinstance(mine, dict) else set()
+    except (OSError, ValueError):
+        ever = set()
+    mine = mine if isinstance(mine, dict) else {}
+    named = {k: hashlib.sha256(data).hexdigest() for k, data in taken.items() if k.startswith('项目/')}
+    known = {k for k, sha in named.items() if mine.get(k) == sha or (k not in mine and shipped(k, taken[k]))}
+    old = {k for k, sha in named.items() for source, rel in [_split(k)] if source == f'项目/{WORKSHOP_DIR}' and _listed(sha, rel) in ever
+           and (k not in mine or _listed(mine[k], rel) in ever)}
     gone = sorted(k + GONE for k in mine if k.startswith((f'项目/{FOLDER}/', f'项目/{WORKSHOP_DIR}/')) and k not in taken)
-    return [LINKED] * (LINKED in taken) + sorted(k for k, data in taken.items() if k.startswith('项目/') and mine.get(k) != hashlib.sha256(data).hexdigest()
-                                                 and not (k not in mine and shipped(k, data))) + gone
+    return [LINKED] * (LINKED in taken) + sorted(named.keys() - known - old) + gone, old if old - known else set()
+
+
+def up_to_date(taken, old):
+    """The taking with those copies as the version shipped now, one no longer shipped left out. In this taking only: nothing in the project or the
+    approvals is written, so a file that cannot be replaced, or approvals another project's turn puts back, never leave a project waiting for the user."""
+    now = {k: TEMPLATES_DIR / _split(k)[1] for k in old}
+    return dict({k: now[k].read_bytes() if k in now else data for k, data in taken.items() if k not in now or now[k].is_file()}, **{AS_READ: version(taken).encode()})
 
 
 def shipped(key, data):
@@ -175,6 +206,8 @@ def _approve(top, changes, whole=False):
 
 def version(taken):
     """One digest of the project's check files in a taking, and of a link or the size cap that kept some unread: what the user looked at."""
+    if AS_READ in taken:
+        return taken[AS_READ].decode()
     seen = sorted((k, hashlib.sha256(data).hexdigest()) for k, data in taken.items() if k.startswith('项目/') or k in (LINKED, BIG))
     return hashlib.sha256(json.dumps(seen).encode('utf-8')).hexdigest()
 
