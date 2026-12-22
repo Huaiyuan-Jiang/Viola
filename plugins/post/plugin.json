@@ -1,6 +1,6 @@
 {
   "name": "post",
-  "line": "后期：打码（跟着人脸走）、防抖、抠像、去水印一条命令做完；还能修补、调色、合成",
+  "line": "后期：打码（跟着人脸走）、防抖、抠像、去水印一条命令；跟住（标签圆圈跟着人走）；修补、调色",
   "usage": "python {kit}/tool.py post",
   "evidence": "AI 自己写程序逐帧擦掉画错的小东西，常自报零残留，实际还有残留。",
   "needs": [
@@ -11,5 +11,14 @@
     "python:onnxruntime",
     "python:PIL"
   ],
-  "later": "later.py"
+  "later": "later.py",
+  "hands": [
+    {
+      "as": "post_follow",
+      "to": "cut",
+      "argv": ["add", "{name}", "--rows", "{file}"],
+      "under": "时间线/处理过的素材/跟踪",
+      "types": [".json"]
+    }
+  ]
 }

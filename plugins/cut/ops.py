@@ -102,7 +102,7 @@ USAGE = {
     'trim': 'cut trim 集名 片段 [--pair 后条编号 分界秒 前条新字 后条新字] [--dur 秒|几帧f] [--head 秒|几帧f] [--tail 秒|几帧f] [--ripple 或 --sync] [--preview] [--why 为什么]（--sync 只带动本句画面和字幕，--preview 只看刀口，确认改短口播加 --confirm-voice）',
     'move': 'cut move 集名 片段 [更多片段 …] [--at 秒|end] [--track 轨] [--magnet] [--linked] [--auto-track] [--why 为什么]（第一段移到指定位置。--magnet 主轨磁吸，--linked 联动字幕和声音。重叠时想自动换轨，加 --auto-track）',
     'rm': 'cut rm 集名 片段 [更多编号 …] [--magnet [--linked] 或 --ripple] [--why 为什么]（默认留空隙。--magnet 合拢主轨，--linked 同时删除挂在这些画面上的片段。--ripple 只接收一个片段）',
-    'text': 'cut text 集名 "字" [--dur 秒] [--track 轨] [--at 秒|end] [键=值 …] [--why 为什么]',
+    'text': 'cut text 集名 "字" [--dur 秒] [--track 轨] [--at 秒|end] [键=值 …] [--why 为什么]（要字、贴纸跟着画面里的人走，不用自己逐帧打关键帧：放好以后 post 跟住 集名 画面片段 --face 左 --put 字片段@右）',
     'subs': 'cut subs 集名 字幕.srt [--chars 每行字数] [--track 轨 | --new-track] [--offset 秒] [--first 从第几句起] [--last 到第几句止] [--replace] [键=值 …] [--why 为什么]',
     'set': 'cut set 集名 片段或轨 键=值 … [--why 为什么]（蒙版用 mask=ellipse、rect、linear（线性）或 mirror（镜面），加 angle=30 斜着，可写 mask=ellipse,x=0.5,y=0.5,w=0.8,h=0.8,feather=0.1,invert=false，去掉用 mask=none。crop=auto 自己量黑边、裁净后按画幅铺满；裁剪写 crop=t0.1,b0.06，左 l 上 t 右 r 下 b 各裁几成，不写 JSON 大括号：PowerShell 里会报语法错。文字模板、花字是渐变字的，color 改上半截，gradient=#rrggbb 改下半截，gradient=none 去掉渐变）',
     'track': 'cut track 集名 add video|audio|text [--name 名] [--why 为什么]；cut track 集名 rename 轨 名 [--why 为什么]；cut track 集名 mute|unmute 轨 [--why 为什么]（整条轨的声音关掉或开回来，画面轨就是关原声）；cut track 集名 hide|show 轨（整条画面或文字轨隐藏或显示，原声不变）',
@@ -118,7 +118,7 @@ USAGE = {
     'find': 'cut find 集名 要找的字 [--with 换成的字] [--ids 片段编号 …]（查找或批量替换文字）',
     'ramp': 'cut ramp 集名 片段编号 accelerate|decelerate|valley|montage|hero|bullet|jump|flash_in|flash_out|custom [--points 0.5 0.8 1 1.2 1.5]（等时长曲线变速）',
     'curve': 'cut curve 集名 片段编号 [更多编号 …] --prop 属性 --at 全片秒数 --handles 起点高度 终点高度（各填 0 到 1，改变所在区间的快慢）',
-    'key': 'cut key 集名 片段编号 [更多编号 …] --prop 属性 --at 全片秒数 [--value 数值 | --remove] [--why 原因]',
+    'key': 'cut key 集名 片段编号 [更多编号 …] --prop 属性 --at 全片秒数 [--value 数值 | --remove] [--why 原因]（要字、贴纸跟着画面里的人走，不用自己逐帧打关键帧：放好以后 post 跟住 集名 画面片段 --face 左 --put 字片段@右）',
     'keymove': 'cut keymove 集名 片段编号 --from 原位置秒 --to 新位置秒 [--why 原因]（从全片开头算）',
     'keys': 'cut keys 集名 prev|next 秒 片段编号 [更多编号 …]（查上一颗或下一颗关键帧）',
     'seams': 'cut seams 集名 [--track 口播轨] [--target 目标停顿秒] [--long 空白秒] [--quiet 分贝] [--listen] [--snap] 剪完口播查咬字和空白，加 --listen 存试听，加 --snap 只挪安全的刀口。',
@@ -7463,7 +7463,7 @@ USAGE['fx'], EXAMPLE['fx'] = _FX_USAGE, _FX_EXAMPLE
 
 from . import color_cmds   # noqa: E402 cut filter 滤镜库和强度、cut color 一键调色、色彩匹配、人脸补光
 color_cmds.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
-from . import follow_cmds   # noqa: E402  cut face 认脸跟踪和打码、cut follow 贴纸文字跟踪、cut camera 智能运镜、cut reframe 智能横竖屏
+from . import follow_cmds   # noqa: E402  cut face 认脸跟踪、cut camera 智能运镜、cut reframe 智能横竖屏（cut follow 收起来了，指到 post 跟住）
 follow_cmds.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
 from . import smooth_cmd   # noqa: E402  cut smooth 智能补帧、变速后补帧
 smooth_cmd.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
@@ -7509,7 +7509,7 @@ def run(args, ctx):
             return lost(op) + '完整写法见 cut help。', 1
         return (lost(op) + '改时间线的命令：\n' + '\n'.join(USAGE.values()) + '\n' + '\n'.join(HOW.values())
                 + '\n出片：cut export 集名 --name 成片名 [--fps 帧率] [--height 短边像素]；cut wait 编号；cut keep 集名；cut format（看时间线文件的格式）。'), 1
-    if len(args) > 1 and (args[1] in ('-h', '--help', 'help') or '-h' in args[2:] or '--help' in args[2:]):   # cut add 集名 --help 也算问写法
+    if op in USAGE and len(args) > 1 and (args[1] in ('-h', '--help', 'help') or '-h' in args[2:] or '--help' in args[2:]):   # cut add 集名 --help 也算问写法；收起来的命令没有写法，交给它自己回一句
         how = HOW_OF.get(op, ())
         return f'写法：{USAGE[op]}' + ''.join(f'\n{HOW[k]}' for k in ((how,) if isinstance(how, str) else how)), 0
     if op in ('set', 'trim', 'swap', 'rm', 'add', 'subs'):
