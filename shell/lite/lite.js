@@ -47,7 +47,7 @@
   var folder = null, snap = null, events = [], feed = window.LiteEvents.feed(), lastSig = '', sending = false, pending = null, pendingFiles = 0;
   var memCards = [], postJobs = [], pubCard = null, pubLogin = null, pubSite = '', recents = [], pills = {}, covers = {}, pack = null, bases = [], onboardState = null;
   var roleSeen = {}, sheet = '', teamOpen = false, quitAsk = null, copyAsk = null, copyProg = null, workHit = null, knDone = {}, choiceSeen = {}, picked = {}, answering = {}, typed = {};
-  var fakeOnly = false, noAiAsk = null, connectBack = null, connectOpen = false, basesAt = 0, basesWait = null, focusCheckAt = 0;
+  var fakeOnly = false, noAiAsk = null, connectBack = null, connectOpen = false, basesAt = 0, basesWait = null, focusCheckAt = 0, drafts = {}, submitSeq = 0, checkingNoAi = false;
   // job：页面上点了安装或登录、还在等的那一家（{chip, kind: 'install'|'login', program, text}）。转圈只画在那一家的卡下面，换一家照常看、能接着选。
   // 每一家各记各的（键是卡的 id）：wait 这一家点了存 Key、试地址这类几秒的事还在等（{text}，按这一次认），said 这一家最近一次的结果（{text, bad}），
   // warn Key 存好了但没余额那句。scans 在读清单的次数（大于 0 整页转圈），applying 在写默认一组；note 是整页的话（读清单出错、跳过没记上、接好了）
@@ -1044,12 +1044,16 @@
       var s = sig(); if (s !== lastSig) { lastSig = s; paint(); }   // 数据没变就不重画
     });
   }
-  function use(f) {
+  function use(f, keepSay) {
     if (f === folder) return;
+    if (!keepSay) drafts[folder || ''] = $('say').value;
+    submitSeq++;
+    if (checkingNoAi) { checkingNoAi = false; sending = false; }
     // 换项目：按消息号记的东西（点过哪种做法、正在答、打了一半的答复、记忆卡点过的）都是上一个项目的，消息号每个项目都从 1 数起，全清掉
     if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice();
     folder = f; feed.reset(); snap = null; events = []; workHit = null; memCards = []; postJobs = []; pending = null; noAiAsk = null; copyAsk = null; lastSig = '';
     knDone = {}; choiceSeen = {}; picked = {}; answering = {}; typed = {}; roleSeen = {}; quoting = null;
+    if (!keepSay) { $('say').value = drafts[f || ''] || ''; $('say').style.height = ''; }
     // 没开项目（新界面的空对话、主页）也告诉主进程：不然它还当你看着上一个项目，那个项目的系统通知在窗口在前面时就不弹了
     C.showing(f || null); C.viewing(f ? 'project' : 'home', f || null);
     $('body').dataset.mode = ''; slowAt = 0; tick(); slow(); paint();
@@ -1122,6 +1126,7 @@
       if (!paths.length && LiteHome.takeFiles()) { pickFiles(pickedCard); return; }
       preset = pickedCard || null;
     }   // 首页点的卡要素材：补完话按回车先选素材，选好连同这句话一起发（取消了再按回车就只发话）
+    var startFolder = folder, startOq = text && !preset ? openQ() : null, startAns = answering, seq = ++submitSeq;
     // 引用了一句：那一句写在话的前面（Markdown 的引用块），和话一起交给 Viola，她看得到引的是哪一句；对话里也画成引用
     var q = text && quoting, words = q ? '> ' + t('quote.head', {name: q.name}) + '\n> ' + q.text.replace(/\n/g, '\n> ') + '\n\n' + text : text;
     var stopNoAi = function () {
@@ -1131,23 +1136,24 @@
     };
     var goSend = function () {
       noAiAsk = null;
-      // 有问题在等你回答时这句话就是回答；oq 是那个问题，q 是上面引用的那一句，两样分开
-      var oq = text && !preset ? openQ() : null, ans = answering, drop = function () { if (oq) delete ans[oq.id]; };   // 没交成回答：放回去，卡照旧能点
-      var origin = folder, originMode = !folder && window.LiteHome ? LiteHome.mode() : undefined;
+      // 有问题在等你回答时这句话就是回答；startOq 是点发送那一刻对准的问题，q 是上面引用的那一句，两样分开
+      var oq = startOq, ans = startAns, drop = function () { if (oq) delete ans[oq.id]; };   // 没交成回答：放回去，卡照旧能点
+      var origin = startFolder, originMode = !startFolder && window.LiteHome ? LiteHome.mode() : undefined;
       hintDone(); sending = true; pending = preset ? t('preset.say', {name: preset.name}) + (words ? ' ' + words : '') : words || null; pendingFiles = paths.length; if (oq) ans[oq.id] = true; show(''); paint();
-      L.say({text: words, paths: paths, folder: folder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: originMode}).then(function (r) {
+      L.say({text: words, paths: paths, folder: startFolder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: originMode}).then(function (r) {
         if (!(r && r.answered)) drop();
         if (r && r.needConfirm) { copyAsk = {origin: origin, mode: originMode, originalText: text, paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
-        if (r && r.folder && folder && folder !== r.folder) { if (r.created) readRecents(); return; }   // 建项目、复制的工夫用户点去了别的项目：不把人拽回来，也不清那边框里的字（话已经交给原来那个项目）
+        var clearInput = !(r && r.ok === false && r.error) && !(r && r.asked === false);
+        if (r && r.folder && folder && folder !== r.folder) { if (clearInput) delete drafts[startFolder || '']; if (r.created) readRecents(); return; }   // 建项目、复制的工夫用户点去了别的项目：不把人拽回来，也不清那边框里的字（话已经交给原来那个项目）
         if (r && r.ok === false && r.error && !folder && preset) {
           if (r.created) readRecents();
           show(r.error); return;
         }
-        if (r && r.folder) { if (r.created) readRecents(); use(r.folder); }
+        if (clearInput) { delete drafts[startFolder || '']; if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); $('say').value = ''; $('say').style.height = ''; if (q && quoting === q) quoting = null; }
+        if (r && r.folder) { if (r.created) readRecents(); use(r.folder, !clearInput); }
         if (r && r.ok === false && r.error) { show(r.error); return; }
         if (r && r.skipped) show(t('lite.skipped', {n: r.skipped}));
         if (r && r.copyError) show(r.copyError);
-        if (!(r && r.asked === false)) { if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); $('say').value = ''; $('say').style.height = ''; if (q && quoting === q) quoting = null; }
       }, function (e) { drop(); show(t('lite.fail') + why(e)); }).then(function () { sending = false; pending = null; pendingFiles = 0; copyProg = null; tick(); paint(); });
     };
     if (!isFakeBase() && C.bases) {
@@ -1157,9 +1163,10 @@
         if (noAiNow()) { stopNoAi(); return; }
         goSend(); return;
       }
-      sending = true;
+      checkingNoAi = true; sending = true;
       freshNoAi(age > 0).then(function () {
-        sending = false;
+        if (seq !== submitSeq || folder !== startFolder) return;
+        checkingNoAi = false; sending = false;
         if (noAiNow()) { stopNoAi(); return; }
         goSend();
       });

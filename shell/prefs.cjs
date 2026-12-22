@@ -109,10 +109,17 @@ function set(ud, key, value, dir = coreDir()) {
   return value;
 }
 // 同一次写入同步旧开关，回退版本后仍尊重用户的选择。
-function setTelemetry(ud, consent, on, dir) {
-  const next = {...readAll(ud), telemetryConsentV2: consent, telemetryOn: on};
+function setTelemetry(ud, consent, on, dir = coreDir()) {
+  if (!KEYS.telemetryConsentV2.values.some(x => x === consent)) throw Error('这一项没有这个选项。');
+  if (!KEYS.telemetryOn.values.some(x => x === on)) throw Error('这一项没有这个选项。');
+  const prev = readAll(ud, true);
+  const next = {...prev, telemetryConsentV2: consent, telemetryOn: on};
   writeBoth(ud, dir, next, ['telemetryConsentV2', 'telemetryOn']);
   events.emit('change', 'telemetryConsentV2', consent);
+  return {
+    telemetryConsentV2: pick('telemetryConsentV2', prev.telemetryConsentV2),
+    telemetryOn: pick('telemetryOn', prev.telemetryOn)
+  };
 }
 
 // 恢复默认：表里每一项都回默认（设置页的「恢复默认」调），一项一项发变了的通知；标了 keep 的（统计开关）保持原样

@@ -42,11 +42,11 @@ function choice(ud) {
 }
 
 // 把 prefs 里的开关写进 开关.json：从关（或没选过）变成开，since 记成现在、以前排着的清掉；别的情况 since 不动
-function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
+function mirror(ud, dir = prefs.coreDir(), now = Date.now(), given = null) {
   const f = folder(dir), file = path.join(f, '开关.json');
   return locked(f, () => {
     const old = readJson(file, {});
-    const {on, asked} = choice(ud);
+    const {on, asked} = given || choice(ud);
     const was = old.notice_version === 2 && old.on === true && old.asked === true, is = on && asked;
     const changed = old.notice_version !== 2 || old.on !== on || old.asked !== asked;
     const since = is && !was ? now : Number(old.enabled_since ?? old.since) || 0;
@@ -90,9 +90,8 @@ function status(ud, dir = prefs.coreDir()) {
 // 只有新版弹窗和写明安装编号的设置开关能记下同意。
 function choose(ud, on, dir = prefs.coreDir()) {
   if (typeof on !== 'boolean') throw Error('请选择是否发送统计。');
-  const was = prefs.all(ud);
-  prefs.setTelemetry(ud, on, on, dir);
-  try { mirror(ud, dir); }
+  const was = prefs.setTelemetry(ud, on, on, dir);
+  try { mirror(ud, dir, Date.now(), {on, asked: true}); }
   catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir); throw e; }
   return status(ud, dir);
 }

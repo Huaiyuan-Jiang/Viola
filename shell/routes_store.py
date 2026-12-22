@@ -78,38 +78,53 @@ class RouteStore:
         finally:
             let_go(lock)
 
-    def _load(self):
+    def _load_all(self):
         try:
             state = read(self.path)
         except FileNotFoundError:
-            return {}
+            return {}, ([], {})
         except (OSError, ValueError, RecursionError):
             raise ValueError('订阅配置读不出来。') from None
         require(isinstance(state, dict) and state.keys() == {'version', 'routes'} and
                 type(state['version']) is int and state['version'] == 1 and isinstance(state['routes'], list))
-        rows = {}
-        for row in state['routes']:
-            if isinstance(row, dict) and 'protocol' not in row:   # a row from an older version
+        rows, order, kept = {}, [], {}
+        for raw in state['routes']:
+            require(isinstance(raw, dict))
+            row = dict(raw)
+            if 'protocol' not in row:   # a row from an older version
                 row['protocol'] = guess_protocol(row.get('base_url'), row.get('model')) if row.get('preset_id') == CUSTOM else ''
-            if isinstance(row, dict):
-                row.setdefault('checked', '')
-                require(row['checked'] in CHECKED)
-            require(isinstance(row, dict) and row.keys() == ROW_FIELDS)
+            row.setdefault('checked', '')
+            require(row['checked'] in CHECKED)
+            require(row.keys() == ROW_FIELDS)
             self._id(row['id'])
-            require(row['id'] not in rows and type(row['metered_approved']) is bool)
-            # Retired preset or harness from an older version: skip it so the user's remaining routes keep working.
+            require(row['id'] not in rows and row['id'] not in kept and type(row['metered_approved']) is bool)
+            require(isinstance(row['preset_id'], str) and row['preset_id'] and isinstance(row['harness'], str) and row['harness'])
+            # Retired preset or harness from an older version: keep verbatim on disk for rollback, hide from UI and runtime.
             if (row['preset_id'] != CUSTOM and row['preset_id'] not in self.presets) or row['harness'] not in SUPPORTED:
+                kept[row['id']] = raw
+                order.append(row['id'])
                 continue
             require(self._fields({k: row[k] for k in INPUT_FIELDS}, choose=False) == {k: row[k] for k in INPUT_FIELDS})
             require(user_url(row['endpoint']) == row['endpoint'])
             rows[row['id']] = row
-        return rows
+            order.append(row['id'])
+        return rows, (order, kept)
 
-    def _write(self, rows):
+    def _load(self):
+        return self._load_all()[0]
+
+    def _write(self, rows, preserved=None):
+        if preserved:
+            order, kept = preserved
+            merged = [rows[rid] if rid in rows else kept[rid] for rid in order if rid in rows or rid in kept]
+            seen = set(order)
+            merged.extend(row for rid, row in rows.items() if rid not in seen)
+        else:
+            merged = list(rows.values())
         fd, temp = tempfile.mkstemp(dir=self.folder, prefix='.routes-', suffix='.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump({'version': 1, 'routes': list(rows.values())}, stream, ensure_ascii=False, indent=2)
+                json.dump({'version': 1, 'routes': merged}, stream, ensure_ascii=False, indent=2)
                 stream.write('\n')
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -262,11 +277,11 @@ class RouteStore:
         moved = {k: choose_program(r['protocol'], r['harness']) for k, r in rows.items() if r['preset_id'] == CUSTOM and r['protocol'] in PROTOCOLS}
         if any(rows[k]['harness'] != h for k, h in moved.items()):
             with self.locked():
-                rows = self._load()
+                rows, preserved = self._load_all()
                 for k, h in moved.items():
                     if k in rows and rows[k]['harness'] != h:
                         rows[k]['harness'] = h   # the endpoint and the key stay: the vault slot is the row and its address, not the program
-                self._write(rows)
+                self._write(rows, preserved)
         return [self._public(row) for row in rows.values()]
 
     def get(self, route_id):
@@ -280,7 +295,7 @@ class RouteStore:
     def save(self, data, *, route_id=None, key=None, approve_metered=None):
         tried = self._ask(data, route_id, key)   # before the lock: it may wait on the network
         with self.locked():
-            rows = self._load()
+            rows, preserved = self._load_all()
             old = self._get(rows, route_id) if route_id is not None else None
             row = self._fields(data)
             route_id = old['id'] if old else uuid.uuid4().hex
@@ -307,7 +322,7 @@ class RouteStore:
                 row['checked'] = tried['code'] if tried['code'] in CHECKED else 'not-api'
                 row['enabled'] = row['enabled'] and tried['ok']   # 已启用 only once it answered
             try:
-                self._write(rows)
+                self._write(rows, preserved)
             except OSError:
                 if key is not None:
                     self.vault.delete(self._slot(row))
@@ -354,12 +369,12 @@ class RouteStore:
         if relay_check.said(protocol, row['base_url'], key, 'bearer', row['model']) != 'ok':   # once, on that way only
             return None
         with self.locked():
-            rows = self._load()
+            rows, preserved = self._load_all()
             now = self._get(rows, route_id)
             if any(now[k] != row[k] for k in ROW_FIELDS) or not self._usable(now, endpoint):
                 return None   # changed while it was tried: what the user saved stands
             now['protocol'] = protocol
-            self._write(rows)   # the endpoint and the key stay: the vault slot is the row and its address
+            self._write(rows, preserved)   # the endpoint and the key stay: the vault slot is the row and its address
             return True
 
     def _usable(self, row, endpoint):
@@ -380,32 +395,32 @@ class RouteStore:
 
     def set_key(self, route_id, key, *, endpoint, tried=None):
         with self.locked():
-            rows = self._load()
+            rows, preserved = self._load_all()
             row = self._get(rows, route_id)
             require(endpoint == row['endpoint'] == self._destination(row)[0], '订阅地址已更改，请重新保存订阅。')
             self.vault.save(self._slot(row), self._key(row, key))
             if tried is not None and tried.get('code') != 'unchecked':   # 新界面「其他」原地换 Key 前刚用它试过：记下结果，编号不变（tools/onboard.py save_custom）
                 row['checked'] = tried['code'] if tried['code'] in CHECKED else 'not-api'
                 row.update(enabled=bool(tried.get('ok')), metered_approved=self._destination(row)[1] == 'metered')
-                self._write(rows)
+                self._write(rows, preserved)
             return self._public(row)
 
     def clear_key(self, route_id):
         with self.locked():
-            rows = self._load()
+            rows, preserved = self._load_all()
             row = self._get(rows, route_id)
             self.vault.delete(self._slot(row))
             row.update(enabled=False, metered_approved=False)
-            self._write(rows)
+            self._write(rows, preserved)
             return self._public(row)
 
     def remove(self, route_id):
         with self.locked():
-            rows = self._load()
+            rows, preserved = self._load_all()
             row = self._get(rows, route_id)
             self.vault.delete(self._slot(row))
             del rows[route_id]
-            self._write(rows)
+            self._write(rows, preserved)
         return True
 
     def resolve(self, harness, selector):
