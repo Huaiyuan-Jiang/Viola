@@ -1156,8 +1156,9 @@
   // 框里正好是那一句才算；alone 是放回来时框里没有别的字，改几个字也还算。清空了就不记；和草稿一起跟着这次打开走
   var AIM = 'lite-aimed', aimed = {};
   try { var aims = JSON.parse(sessionStorage.getItem(AIM) || '{}'); Object.keys(aims).forEach(function (k) { aimed[k] = aims[k].filter(function (a) { return a && typeof a.text === 'string'; }); }); } catch (e) { aimed = {}; }
-  function near(a, b) {   // 改了几个字：行数一样，头尾没动的加起来有一半
+  function near(a, b) {   // 改了几个字：行数一样，整句还在，或者头尾没动的加起来有一半
     if (a.split('\n').length !== b.split('\n').length) return false;
+    if (b.indexOf(a) >= 0) return true;
     var n = Math.min(a.length, b.length), i = 0, j = 0; while (i < n && a[i] === b[i]) i++; while (j < n - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++; return (i + j) * 2 >= a.length;
   }
   function aimOf(text) { var l = aimed[folder || ''] || []; return l.filter(function (a) { return a.text === text; }).pop() || l.filter(function (a) { return a.alone && near(a.text, text); }).pop() || null; }
@@ -1190,7 +1191,7 @@
       var oq = startOq, ans = startAns, drop = function () { if (oq) delete ans[oq.id]; };   // 没交成回答：放回去，卡照旧能点
       var origin = startFolder, originMode = !startFolder && window.LiteHome ? LiteHome.mode() : undefined;
       // 没交成、人还在这：等的工夫框里换成了别的话，原来那句放回它前面；框里还是那句就不动。引用条还在的不再把引用写一遍
-      var giveBack = function (to) { if (text && $('say').value.indexOf(text) < 0) keepText(to, q && quoting === q ? text : words, origin, text, oq && oq.id); };
+      var giveBack = function (to) { if (text && $('say').value.indexOf(text) < 0) keepText(to, q && quoting === q ? text : words, origin, text, oq && oq.id); else if (text && oq) aimAt(to || '', text, oq.id, $('say').value.trim() === text); };
       hintDone(); sending = true; pending = preset ? t('preset.say', {name: preset.name}) + (words ? ' ' + words : '') : words || null; pendingFiles = paths.length; if (oq) ans[oq.id] = true; show('');
       sendSeq = seq; flight = {from: origin, typed: text}; mine.forEach(function (x) { x.going = true; }); keepStage(); paint();   // 在路上的不记进 sessionStorage：去剪辑页再回来不会又带一遍；没交成的主进程会还回来
       L.say({text: words, paths: paths, folder: startFolder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: originMode}).then(function (r) {
