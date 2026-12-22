@@ -39,6 +39,7 @@
     film: '<svg class="ic" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M10 9.5l5 2.5-5 2.5z"/></svg>',
     copy: '<svg class="ic" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>',
     quote: '<svg class="ic" viewBox="0 0 24 24"><path d="M9 17H5.5v-4.5L8 7h2l-2 5h1zM18.5 17H15v-4.5L17.5 7h2l-2 5h1z"/></svg>',
+    chev: '<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>',
     team: '<svg class="ic" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.2c2.4.2 4 1.8 4.5 4.3"/></svg>'
   };
 
@@ -573,7 +574,7 @@
     var html = recents.map(function (r) {
       var p = pills[r.folder], dot = p ? '<span class="dot ' + p + '"></span>' : '';
       return '<button class="rp-item' + (r.folder === folder ? ' sel' : '') + '" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name + (p ? '：' + t('rail.tip.' + p) : '')) + '">' +
-        tileOf(r).replace('</span>', dot + '</span>') + '<span class="rp-lb">' + esc(r.name) + '</span></button>';
+        tileOf(r) + dot + '<span class="rp-lb">' + esc(r.name) + '</span></button>';
     }).join('');
     if ($('projList')._html !== html) { $('projList').innerHTML = html; $('projList')._html = html; }
     if (isHome() && $('body').dataset.mode === 'home' && $('body')._sig !== homeKey()) paint();   // 主页上的最近项目跟着左栏变
@@ -587,7 +588,8 @@
       chat.forEach(function (e) { if (e.kind === 'ask' && e.to === s.seat && !answered[e.msg]) from = {who: e.seat}; });
       var bar = window.BadgeWall ? window.BadgeWall.formatModelBar(s.base, s.model, bases) : {modelLabel: s.model};
       var doing = lk.st === 'idle' ? (s.viola ? t('team.idleViola') : t('team.idle')) : safeLine(s.doing, t('team.st.' + lk.st));
-      return {seat: s.seat, name: s.name || nameOf(s.seat), role: clip(roleOf(s.seat), 8), st: lk.st, img: lk.img, doing: clip(doing, 30), from: from, model: bar.modelLabel || ''};
+      var line = window.LiteMembers ? window.LiteMembers.line(s) : {text: bar.modelLabel || '', model: bar.modelLabel || '', lv: ''};   // 模型 · 思考档（成员面板 members.js 定的写法）
+      return {seat: s.seat, name: s.name || nameOf(s.seat), role: clip(roleOf(s.seat), 8), st: lk.st, img: lk.img, doing: clip(doing, 30), from: from, model: line.text, mdl: line.model, lv: line.lv, can: !!(C.seat && window.LiteMembers)};
     });
   }
   function paintTeam() {
@@ -600,11 +602,15 @@
       (folder ? '' : '<div class="sub">' + esc(t('team.defaultSub')) + '</div>') +
       '<button class="topen" data-act="teamopen" data-tip-k="team.open" aria-label="' + esc(t('team.open')) + '">' + I.team + '</button>' +
       '<div class="list">' + list.map(function (x) {
-        return '<div class="badge ' + x.st + '" data-seat="' + esc(x.seat) + '" data-tip="' + esc(x.name + '：' + t('team.st.' + x.st) + '，' + x.doing) + '"><span class="fg"' + bg(face(x.seat, x.img)) + '></span><span class="sd"></span>' +
+        // 整张工牌是一个按钮：点开成员面板换模型、思考档（members.js）；收成一排小人时也一样，悬停提示里带着模型和档
+        var open = x.can && window.LiteMembers.isOpen(x.seat), tip = x.name + '：' + t('team.st.' + x.st) + '，' + x.doing + (x.model ? ' · ' + x.model : '');
+        return '<div class="badge ' + x.st + '" data-seat="' + esc(x.seat) + '" data-tip="' + esc(tip) + '"' +
+          (x.can ? ' data-act="member" role="button" tabindex="0" aria-haspopup="dialog" aria-expanded="' + open + '" aria-label="' + esc(t('mp.open', {name: x.name}) + '，' + x.model) + '"' : '') + '><span class="fg"' + bg(face(x.seat, x.img)) + '></span><span class="sd"></span>' +
           '<div class="nm">' + esc(x.name) + (x.role ? '<span class="role">' + esc(x.role) + '</span>' : '') + '</div><span class="chip ' + x.st + '"><i></i>' + esc(t('team.st.' + x.st)) + '</span>' +
           '<div class="dg">' + esc(x.doing) + '</div>' + (x.from ? '<div class="fr">' + esc(t('team.fromPlain', {who: nameOf(x.from.who)})) + '</div>' : '') +
-          '<div class="md">' + esc(x.model) + '</div></div>';
+          '<div class="md"><span class="mn">' + esc(x.mdl) + '</span>' + (x.lv ? '<span class="lv">' + esc(x.lv) + '</span>' : '') + (x.can ? I.chev : '') + '</div></div>';
       }).join('') + '</div>';
+    if (window.LiteMembers) window.LiteMembers.refresh();
   }
 
   // ── 选 AI（第一次打开是整页，之后在设置里换）。清单：creator.onboard('scan',{all:true}) 经 LiteAiList 整理；套餐和 API 分两组，每种付费方式一个 ──
@@ -981,14 +987,17 @@
     if (ticking) return ticking;   // 上一次还没回来（电脑忙）：不叠着再问
     return (ticking = tickOnce().then(function () { ticking = null; }, function () { ticking = null; }));
   }
+  var staleKey = '';
   function tickOnce() {
     if (document.hidden) return Promise.resolve();   // 窗口看不见（最小化、在剪辑页）时不轮询
-    if (!folder) { snap = null; events = []; var s0 = sig(); if (s0 !== lastSig) { lastSig = s0; paint(); } return Promise.resolve(); }
+    if (!folder) { snap = null; events = []; staleKey = ''; var s0 = sig(); if (s0 !== lastSig) { lastSig = s0; paint(); } return Promise.resolve(); }
     var asked = folder;
     return C.snapshot(false, feed.known()).then(function (s) {
       if (asked !== folder || !s) return;
       events = feed.apply(s); snap = Object.assign({}, s, {for_owner: s.for_owner || (s.state && s.state.for_owner) || []});
       if (!snap.project && s.state) snap.project = s.state.project;
+      if (!s.stale) staleKey = '';
+      else if (s.stale !== staleKey && !/状态暂时没更新/.test(s.stale)) { staleKey = s.stale; show(s.stale); }
       var open = {}; snap.for_owner.forEach(function (q) { open[q.id] = true; });
       Object.keys(answering).forEach(function (id) { if (!open[id]) delete answering[id]; });   // 答过的问题后台已经拿掉了
       var s1 = sig(); if (s1 !== lastSig) { lastSig = s1; paint(); }
@@ -1089,6 +1098,7 @@
     pickfiles: function () { pickFiles(); },
     openfolder: function () { openFolder(); },
     teamopen: function () { teamOpen = true; paint(); }, teamclose: function () { teamOpen = false; paint(); },
+    member: function (b) { if (window.LiteMembers) window.LiteMembers.open(b.dataset.seat, b); },
     pickai: function (b) { if (b.dataset.v !== 'custom') { ai.form.key = ''; if ($('customKey')) $('customKey').value = ''; } ai.pick = b.dataset.v; ai.note = ''; ai.whyOpen = false; paint(); },   // 换了一家：「其他」里填了一半的 Key 不留
     aigo: function () { aiAct(); }, ailook: function () { aiAct('look'); }, aiwhy: function () { ai.whyOpen = !ai.whyOpen; paint(); },
     aicancel: function () { cancelJob(); ai.note = ''; ai.noteBad = false; paint(); },
@@ -1213,6 +1223,11 @@
 
   // 项目归档（archive.js）用的口子：取 arch.* 的字、现在是哪个项目、离开它（收起来的正是眼前这个）、重读左栏
   window.LiteShelf = {t: function (k, v) { return t('arch.' + k, v); }, folder: function () { return folder; }, leave: function () { use(null); }, open: function (f) { C.openRecent(f).then(function () { use(f); }, function (e) { show(why(e)); }); }, reload: function () { slowAt = 0; return readRecents().then(paintRail); }};
+
+  // 成员面板（members.js）取数据的口子：成员、清单、项目、换完以后重读
+  if (window.LiteMembers) window.LiteMembers.attach({api: function () { return C; }, t: t, esc: esc, seats: seatsList, nameOf: nameOf, face: function (seat) { return face(seat, 'idle'); },
+    folder: function () { return folder; }, bases: function () { return bases; }, setBases: function (b) { bases = b; $('team')._key = ''; paintTeam(); },
+    state: function (s) { return look(s).st; }, changed: function () { $('team')._key = ''; lastSig = ''; tick(); }});
 
   // ── 开场 ──
   Array.prototype.forEach.call(document.querySelectorAll('[data-t]'), function (n) { n.textContent = t(n.dataset.t); });

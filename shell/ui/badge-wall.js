@@ -61,6 +61,18 @@
       return typeof m === 'string' ? {id: m, title: ''} : {id: String(m.id || m.model || ''), title: String(m.title || m.name || '')};
     }).filter(function (m) { return m.id; });
   }
+  // 思考档：核心 bases --json 每家报 effort_how（flag 能按成员调；own_settings 只能在它自己的设置里调；
+  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）。
+  // 返回 how：flag 给选择；unverified 这家能调但这个模型没验过；model、own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说。
+  var EFFORT_WORD = {off: '不思考', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
+  function effortOf(bases, base, model) {
+    var b = findBase(bases, base), m = null;
+    ((b && b.models) || []).forEach(function (x) { if (x && typeof x === 'object' && String(x.id || x.model || '') === String(model || '')) m = x; });
+    var levels = (m && Array.isArray(m.efforts) ? m.efforts : []).filter(function (e) { return typeof e === 'string' && EFFORT_WORD[e]; });
+    var how = b && typeof b.effort_how === 'string' ? b.effort_how : '';
+    return {how: levels.length ? 'flag' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
+      levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
+  }
   function formatModelBar(base, model, bases) {
     var b = String(base || '').trim(), id = String(model || '').trim();
     var entry = findBase(bases, b), hit = null;
@@ -462,8 +474,37 @@
         // 选中的这家用不了时的一句（交出去之前拦下，不等桥接报「要选一个模型」）
         outWhy: function () { var b = findBase(bases, state.base); return b && isOut(b) ? labelOf(b) + ' 现在用不了，换一个 AI 程序。' : ''; },
         // 清单晚到：同一个弹窗里重画胶囊和模型，写的称呼、分工不动
-        refresh: function () { readBases(); drawChips(); drawModels(); },
+        refresh: function () { readBases(); drawChips(); drawModels(); changed(); },
         onChange: function (f) { changed = f; }};
+    }
+
+    // 思考档那一行：跟着上面选的程序和模型换。value()：用户在这一行选过时是选的档（空串 = 默认），没碰过、调不了或还不知道时是 null（核心不动存着的；换了模型核心自己清掉）
+    function effortRow(picker, cur) {
+      var wrap = el(doc, 'div', 'bw-field bw-effort');
+      var sel = el(doc, 'select', 'bw-select bw-effort-select'); sel.setAttribute('aria-label', '思考档');
+      var note = el(doc, 'p', 'bw-effort-note'), hint = el(doc, 'p', 'bw-effort-hint', '档越高，想得越深、回得越慢，也越花钱或费额度。下一轮起生效。');
+      var orig = String(cur || ''), val = orig, info = {how: 'unknown', levels: []}, first = null, touched = false;
+      function draw() {
+        var pm = picker.value(), b = findBase(S.bases, pm.base), name = b ? BASE_LABEL[String(b.name).toLowerCase()] || b.title || b.name : '';
+        info = effortOf(S.bases, pm.base, pm.model);
+        var key = pm.base + '\n' + pm.model; if (first === null) first = key;
+        if (!touched) val = key === first ? orig : '';   // 换了程序或模型：从默认开始，不把上一个的档带过去；清单晚到时存着的档不丢
+        if (info.how === 'flag' && info.levels.indexOf(val) < 0) val = '';
+        var opts = [el(doc, 'option', '', info.now ? '默认（现在：' + EFFORT_WORD[info.now] + '）' : '默认（用 ' + name + ' 自己的设置）')];
+        opts[0].value = '';
+        info.levels.forEach(function (e) { var o = el(doc, 'option', '', EFFORT_WORD[e]); o.value = e; opts.push(o); });
+        sel.replaceChildren.apply(sel, opts); sel.value = val;
+        note.textContent = info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
+          : info.how === 'unverified' ? '小薇还没验过这个模型能不能调思考档，先用它自己的设置。'
+          : info.how === 'none' ? '这个 AI 程序的思考档小薇调不了，会用它自己的设置。' : '';
+        var can = info.how === 'flag';
+        wrap.classList.toggle('hidden', info.how === 'unknown');
+        sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', can);
+      }
+      sel.addEventListener('change', function () { val = sel.value; touched = true; });
+      wrap.append(el(doc, 'span', 'bw-label', '思考档'), sel, note, hint);
+      draw();
+      return {node: wrap, sel: sel, redraw: draw, value: function () { return info.how === 'flag' && touched ? val : null; }};
     }
 
     function roSwitch(on) {
@@ -514,11 +555,12 @@
       aIn.addEventListener('input', recount); recount();
       var picker = basePicker(isEdit ? seat.base : '', isEdit ? seat.model : '');   // 加成员：basePicker 自己挑第一家能用的
       var ro = roSwitch(isEdit ? seat.read_only === true : false);
+      var effort = effortRow(picker, isEdit ? seat.effort : '');
       var err = el(doc, 'p', 'bw-err'); err.setAttribute('role', 'alert');
 
       form.append(field('称呼', tIn), field('分工', aIn, count));
       var pf = el(doc, 'div', 'bw-field'); pf.append(el(doc, 'span', 'bw-label', 'AI 程序与模型'), picker.node);
-      form.append(pf, ro.node, err);
+      form.append(pf, effort.node, ro.node, err);
 
       var actions = null;
       if (isEdit) {
@@ -560,7 +602,7 @@
         stopNote.classList.toggle('hidden', !m);
         if (!sending) ok.textContent = isEdit ? (m ? '停下并保存' : '保存') : '加入项目';
       }
-      picker.onChange(restate); ro.sw.addEventListener('click', restate);
+      picker.onChange(function () { effort.redraw(); restate(); }); ro.sw.addEventListener('click', restate);
       form.append(stopNote);
       foot.append(cancel, ok);
 
@@ -594,6 +636,7 @@
         if (v.why) { showErr(v.why); if (v.focus && v.focus.focus) v.focus.focus(); return; }
         err.textContent = ''; err.classList.remove('is-on');
         var payload = {base: v.base, model: v.model, title: v.title, trade: isEdit ? String(seat.trade || '') : '', about: v.about, read_only: ro.value()};
+        if (effort.value() !== null) payload.effort = effort.value();   // 思考档：调不了的不带，核心存着的不动
         if (isEdit) payload = Object.assign({seat: id}, payload);
         var stopping = moving();
         sending = true; busy(true); if (stopping) ok.textContent = '正在停下…';
@@ -608,7 +651,7 @@
       }
       box.addEventListener('keydown', onKey);
       dialog = {mask: mask, box: box, mode: mode, seat: id, back: doc.activeElement, submit: submit,
-        fields: {title: tIn, about: aIn, readOnly: ro, picker: picker, error: err, save: ok}};
+        fields: {title: tIn, about: aIn, readOnly: ro, picker: picker, effort: effort, error: err, save: ok}};
       if (tIn.focus) tIn.focus();
       call('onDialogOpen', mode);   // 页面借这一下重查一次能用的 AI 程序（刚装好、刚登录的也认得出）
       return dialog;
@@ -654,7 +697,7 @@
 
   var BadgeWall = {
     mount: mount,
-    formatModelBar: formatModelBar, titleOfModel: titleOfModel,
+    formatModelBar: formatModelBar, titleOfModel: titleOfModel, effortOf: effortOf, EFFORT_WORD: EFFORT_WORD,
     pickSeatColor: pickSeatColor,
     seatColors: seatColors,
     characterOf: characterOf,

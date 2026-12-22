@@ -330,7 +330,7 @@ def _current_token(name, expected_url, rejected=None):
     from shell import import_mcp
     directory = config.user_dir()
     with locked(directory):
-        given = import_mcp.load(directory)
+        given = import_mcp.load(directory, strict=True)
         spec = given['servers'].get(name) or {}
         oauth = spec.get('oauth') or {}
         if (not config.oauth_enabled(spec) or spec.get('url') != expected_url
@@ -377,7 +377,7 @@ def login(directory, name, url=None, timeout=180, notify=None):
     public = discover(url)
     oauth, secret, response = authorization_code(public, timeout, notify or emit)
     with locked(directory):
-        given = import_mcp.load(directory)
+        given = import_mcp.load(directory, strict=True)
         current = given['servers'].get(name)
         keys = ('type', 'url', 'oauth')
         if ((current is None) != (original is None)
@@ -402,7 +402,7 @@ def login(directory, name, url=None, timeout=180, notify=None):
 def logout(directory, name):
     from shell import import_mcp
     with locked(directory):
-        given = import_mcp.load(directory)
+        given = import_mcp.load(directory, strict=True)
         spec = given['servers'].get(name)
         if spec is None:
             raise config.Problem('找不到这个外部工具。')
