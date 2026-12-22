@@ -8,8 +8,9 @@ import os
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir, user_file
+from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir
 
 CLASSES = dict(dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
 
@@ -93,7 +94,8 @@ def limits_snapshot(name):
     return _file_limits(name)
 
 
-LOOKED, QUIET = '看已装的AI.json', '你在引导里选了不查看电脑上已装的 AI，所以这家还没查。想用它，回到引导的「选哪几家」这一步，点「看看我电脑上装了哪些」。'   # shell/onboard_host.py writes it
+QUIET = '还没查过电脑上有没有装这家。想用的话，去设置的「AI 服务」里打开「查找电脑上装好的 AI」。'   # consent.py
+NOT_YET = '还没接上任何 AI，先去设置的「AI 服务」里接一家，接好就能开始。'
 SEEN, SEEN_S = 'bases_seen.json', 600   # the list last asked for, in the user's folder: the window's first look takes it at once
 
 
@@ -113,7 +115,9 @@ def effort_of(base, model):
 
 def mine(base):   # the program this harness runs is one the software put in (programs_dir): asked even when the user said not to look at theirs
     try:
-        return any(str(p).startswith(str(programs_dir())) for p in (lambda e: e if isinstance(e, list) else [e])(base.exe()))
+        exe = base.exe()
+        parts = [Path(p) for p in (exe if isinstance(exe, list) else [exe]) if p and Path(p).is_absolute()]
+        return bool(parts) and parts[-1].resolve().is_relative_to(Path(programs_dir()).resolve())   # [node, its script]: the script says whose it is
     except Exception:   # noqa: BLE001  no exe() (an ACP sheet's) or none to be found: not the software's
         return False
 
@@ -128,8 +132,10 @@ def catalog(fresh=True):
         with open(os.environ['CREATOR_BASES_FILE'], encoding='utf-8') as given:
             return json.load(given)
     names, seen = [n for n in ALL if n != 'fake'], user_dir() / SEEN
-    quiet = (user_file(LOOKED, {}) or {}).get('look') is False   # the user said not to look at their own programs: only the software's own are asked
-    if not fresh:
+    from . import consent
+    quiet, may = not consent.answer(), consent.may_start()   # no yes from the user: only what is connected and the software's own are asked
+    saved = quiet and consent.settled()   # something of theirs is saved here: the window never says that no AI is connected
+    if not fresh and not quiet:
         try:
             kept = json.loads(seen.read_text(encoding='utf-8'))
             if isinstance(kept, list) and [b.get('name') if isinstance(b, dict) else None for b in kept] == names and \
@@ -140,14 +146,15 @@ def catalog(fresh=True):
 
     def one(name):
         base = get(name)
-        (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        seen = may(name)
+        (usable, why), models = (base.usable(), base.models()) if seen else ((None, QUIET), [])
         for model in models or []:
             if caps := capabilities(name, model["id"]):
                 model["caps"] = caps
             model.update(effort_of(base, model["id"]))
         return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
-                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()),
-                    effort_how=base.effort_how if base.effort_how != 'none' else EFFORT_HOW.get(name, 'none'))
+                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions() if seen else [], checked_at=int(time.time()),
+                    effort_how=base.effort_how if base.effort_how != 'none' else EFFORT_HOW.get(name, 'none'), **({} if seen else {'unseen': 'saved' if saved else True}))
     with ThreadPoolExecutor(max(len(names), 1)) as pool:
         out = list(pool.map(one, names))
     if quiet:

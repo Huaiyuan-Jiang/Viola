@@ -11,9 +11,9 @@ const path = require('node:path');
 const {withKey} = require('./user_wrote.cjs');
 const https = require('node:https');
 
-const OPS = ['status', 'mark', 'scan', 'install', 'cancel-install', 'key', 'home-key', 'login', 'open', 'check', 'apply', 'own-key', 'pick', 'where', 'probe', 'try-free', 'custom'];
+const OPS = ['status', 'mark', 'look', 'scan', 'install', 'cancel-install', 'key', 'home-key', 'login', 'open', 'check', 'apply', 'own-key', 'pick', 'where', 'probe', 'try-free', 'custom'];
 const FIELDS = {
-  'home-key': ['key'], status: [], mark: ['state'], scan: ['look', 'also', 'all'], install: ['program'], 'cancel-install': ['program'],
+  'home-key': ['key'], status: [], mark: ['state'], look: ['look'], scan: ['look', 'also', 'all'], install: ['program', 'look'], 'cancel-install': ['program'],
   key: ['provider', 'billing', 'key', 'unverified'], login: ['program'], open: ['provider', 'billing', 'program'],
   check: ['provider'], apply: ['providers', 'billings', 'route'], 'own-key': ['program', 'model'], pick: ['program'], where: [], probe: ['program'], 'try-free': ['model'],
   custom: ['base_url', 'key', 'model'],   // 新界面「其他」：自己填的接口地址、API Key、模型名，交 Python 试通了才存（Key 只经标准输入）
@@ -22,7 +22,7 @@ const INSTALLABLE = { opencode: 'OpenCode', codebuddy: 'CodeBuddy Code', dsh: 'D
 const LOGIN = { mcode: ['minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'] };
 const ID = /^[a-z][a-z0-9-]{0,31}$/;
 const FAIL = '这一步没做成，再试一次。';
-const WAITS = { scan: 90_000, find: 60_000, key: 60_000, check: 60_000, apply: 90_000, url: 20_000, 'own-key': 30_000, remember: 40_000, where: 20_000, probe: 90_000, 'try-free': 150_000, custom: 120_000 };
+const WAITS = { look: 20_000, scan: 90_000, find: 60_000, key: 60_000, check: 60_000, apply: 90_000, url: 20_000, 'own-key': 30_000, remember: 40_000, where: 20_000, probe: 90_000, 'try-free': 150_000, custom: 120_000 };
 const RECORD = '找程序记录.json';   // shell/program_finder.py 的 RECORD：上一遍认程序时找到什么、在哪找过
 const STATE_FILE = 'onboard.json';
 const APP = '小薇';   // 和 core/bases/base.py 的 USER_DIR_NAME、shell/onboard_programs.py 的 APP 同一个名字
@@ -109,6 +109,28 @@ function ffmpegCopies(env = process.env, name = 'ffmpeg.exe') {
   return out;
 }
 
+// 用户答没答过「看不看电脑上已装的 AI」：true、false，没答过、写坏了的是 null，再问一次；再答之前核心都当不同意（core/bases/consent.py 的 answer）。记在核心用户目录（shell/onboard_programs.py 的 remember_look 写），两套界面同一份
+const LOOKED = '看已装的AI.json';
+// 0.1.17 和以前的版本没问就写过 {"look": true}（没有 asked）：不算答过，只说一声 unasked，旧界面里真答过「看」的由 ui/onboard.js 认
+function readLook(env = process.env) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(coreUserDir(env), LOOKED), 'utf8').replace(/^\uFEFF/, ''));
+    if (!v || typeof v !== 'object') return null;
+    if (v.look === true) return v.asked === 1 ? true : Object.keys(v).length === 1 ? 'unasked' : null;
+    return v.look === false ? false : null;
+  } catch { return null; }
+}
+// 起「查额度」那个进程的环境：只带它用得着的几个（plugins/usage/env.json），别家的 Key 一开始就不进那个进程，值都不取；DeepSeek 那一把也只说有没有
+// （CREATOR_ENV_KEY），那个进程核过让读、又真用得着时才回 need-key，再起一次才带上（allow，见 shell/usage_host.py）
+const ENV_KEY = 'DEEPSEEK_API_KEY';
+function usageEnv(allow = false, env = process.env) {
+  const keep = new Set(require('../plugins/usage/env.json').keep), out = {}; let has = false;
+  for (const k of Object.keys(env)) {
+    const name = k.toUpperCase();
+    if (name === ENV_KEY) { has = true; if (allow) out[k] = env[k]; } else if (keep.has(name)) out[k] = env[k];
+  }
+  return Object.assign(out, { PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', CREATOR_ENV_KEY: has && !allow ? '1' : '' });
+}
 function readState(userData) {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(userData, STATE_FILE), 'utf8').replace(/^﻿/, ''));
@@ -123,7 +145,7 @@ function writeState(userData, state) {
 }
 
 // 会写核心用户目录里只有用户能改的文件的请求（默认一组、程序位置、找程序记录、允许的线路）：带窗口回执的钥匙，和 onboard_host.py 的 WRITES 一致
-const KEYED_OPS = ['home-key', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe'];
+const KEYED_OPS = ['home-key', 'look', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe'];
 // 起一次 shell/onboard_host.py：请求从标准输入进（Key 在里面，不上命令行），回一行 JSON
 function pythonRequest(root, python, op, payload, wait) {
   return new Promise((resolve, reject) => {
@@ -196,8 +218,8 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
                     openExternal, checking = false, request = pythonRequest, spawnPython = null, online = headOnline, onInstalled = null,
                     pollMs = 5000, choose = null }) {
   if (!path.isAbsolute(userData) || typeof isTrusted !== 'function') throw Error(FAIL);
-  const run = spawnPython || ((args) => spawn(python, ['-B', '-m', ...args], {
-    cwd: root, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  const run = spawnPython || ((args) => spawn(python, ['-B', '-m', ...args], {   // 安装要记下装在哪（只有用户能改的文件）：带窗口回执的钥匙
+    cwd: root, env: (args[0] === 'shell.onboard_install' ? withKey : e => e)({ ...process.env, PYTHONIOENCODING: 'utf-8' }), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   }));
   const jobs = new Map();          // 程序编号 -> {stage, child, sender}
   const queue = [];                // 排队等装的程序编号
@@ -271,7 +293,8 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     next();
   }
 
-  async function install(sender, program) {
+  // look：页面上写明了「先看看电脑里有没有」、用户点了才装的（新界面）
+  async function install(sender, program, look) {
     if (!Object.hasOwn(INSTALLABLE, program)) throw Error('软件还不会自己装这个程序，去它的官网下载。');
     const job = jobs.get(program);
     if (job) {   // 同一个程序重复调不另起一份；刚叫停还在收拾的，收拾完接着重装
@@ -283,13 +306,13 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (finding.has(program)) { finding.get(program).cancelled = false; return finding.get(program).result; }
     const asking = { cancelled: false };
     finding.set(program, asking);
-    asking.result = findAndInstall(sender, program, asking);
+    asking.result = findAndInstall(sender, program, asking, look);
     return asking.result;
   }
 
-  async function findAndInstall(sender, program, asking) {
+  async function findAndInstall(sender, program, asking, look) {
     let found;
-    try { found = await request(root, python, 'find', { program }, WAITS.find); } finally { finding.delete(program); }
+    try { found = await request(root, python, 'find', look ? { program, look: true } : { program }, WAITS.find); } finally { finding.delete(program); }
     if (asking.cancelled) return { started: false };   // 问装没装的这一会儿里用户已经不要了：不装
     if (found && found.installed) {   // 在用户电脑上找到了：不下载；where 是它所在的文件夹（Python 那边把用户目录换成 ~），页面写「在你电脑上找到了」
       failed.delete(program); extendPath(process.env);
@@ -397,6 +420,8 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if ('billing' in p && !['plan', 'metered'].includes(p.billing)) return false;
     if (op === 'mark' && !['skipped', 'done'].includes(p.state)) return false;
     if (op === 'scan' && 'look' in p && p.look !== false) return false;
+    if (op === 'look' && typeof p.look !== 'boolean') return false;
+    if (op === 'install' && 'look' in p && p.look !== true) return false;
     if (op === 'scan' && 'all' in p && p.all !== true) return false;
     if (op === 'scan' && 'also' in p && !(Array.isArray(p.also) && p.also.length <= 4 && p.also.every(x => ['claude', 'codex', 'agy', 'gemini'].includes(x)))) return false;
     if (op === 'home-key' && !(typeof p.key === 'string' && p.key.length > 0 && p.key.length <= 4096)) return false;
@@ -420,16 +445,17 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (!OPS.includes(op) || !valid(op, p)) throw Error('引导操作有误。');
     if (op === 'apply') nextHomeModel = null;  // An explicit choice supersedes a pending one.
     switch (op) {
-      case 'status': return { state: readState(userData), checking: !!checking };
+      case 'status': { const look = readLook(); return { state: readState(userData), checking: !!checking, look: look === 'unasked' ? null : look, ...(look === 'unasked' ? { unasked: true } : {}) }; }
       case 'mark': try { writeState(userData, p.state); return { ok: true }; } catch { throw Error('没记下来，再试一次。'); }
+      case 'look': return request(root, python, 'look', p, WAITS.look);
       case 'scan': {
-        // look: false 是用户选了「不用看」：只认软件自己代装的程序；also 是用户点了的那几张卡（Claude、ChatGPT、Gemini），只看这几个
+        // 找不找照用户记下的回答（op look）；also 是用户点了的那几张卡（Claude、ChatGPT、Gemini），只看这几个
         const r = await request(root, python, 'scan', Object.assign({ failed: [...failed] }, p.look === false ? { look: false } : {}, p.also ? { also: p.also } : {}, p.all === true ? { all: true } : {}), WAITS.scan);
         if (r && typeof r.online === 'boolean') lastOnline = r.online;
         extendPath(process.env);   // 认程序时在别处找到的，马上加进软件自己的 PATH，之后起的核心和底座都找得到
         return r;
       }
-      case 'install': return install(event.sender, p.program);
+      case 'install': return install(event.sender, p.program, p.look === true);
       case 'cancel-install': return cancel(p.program);
       case 'home-key': {
         const saved = await request(root, python, op, p, WAITS.key);
@@ -479,4 +505,4 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
   return { takeHomeModel, shutdown, ensureTools, installOwnFfmpeg, jobs, queue, failed };
 }
 
-module.exports = { OPS, FIELDS, INSTALLABLE, KEYED_OPS, register, pythonRequest, programsDir, coreUserDir, extendPath, foundDirs, inProject, windowed, AI_NAMES, ffmpegCopies, RECORD, hostAllowed, onPath, readState, writeState, STATE_FILE };
+module.exports = { OPS, FIELDS, INSTALLABLE, KEYED_OPS, register, pythonRequest, programsDir, coreUserDir, extendPath, foundDirs, inProject, windowed, AI_NAMES, ffmpegCopies, RECORD, hostAllowed, onPath, readState, writeState, readLook, usageEnv, STATE_FILE };

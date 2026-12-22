@@ -31,10 +31,13 @@ def run(args, ctx):
                 p = Path(options[key]).expanduser()
                 options[key] = str(p if p.is_absolute() else Path(ctx['work'])/p)
         command = options.pop('command')
+        if ctx.get('deepseek_key'):   # 只有软件的窗口给（shell/usage_host.py），不从命令行来
+            options['_key'] = ctx['deepseek_key']
+        options['_may'] = ctx.get('may')   # 能看哪几家，同样不从命令行来（common.py 的 allowed）
         if command == 'session':
             if not options['provider'] or not options['input']:
                 raise ValueError('session 需要 --provider 和 --input。')
-            result = session(options['provider'], options['input'], options['env_file'])
+            result = session(options['provider'], options['input'], options['env_file'], options['_may'])
         elif command == 'status':
             result = snapshot(options)
         else:
@@ -48,4 +51,4 @@ def run(args, ctx):
     except Exception as exc:
         # 不输出 traceback，也不把文件内容、URL 或请求头放进错误。
         message = str(exc) if isinstance(exc, ValueError) else '读取失败（'+type(exc).__name__+'）。请检查输入文件、格式和读取权限。'
-        return json.dumps({'schema_version':1, 'error':redact(message, secret_values(secrets()))}, ensure_ascii=False), 2
+        return json.dumps({'schema_version':1, 'error':redact(message, secret_values(secrets(given=ctx.get('deepseek_key'), may=ctx.get('may'))))}, ensure_ascii=False), 2

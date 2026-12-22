@@ -1,6 +1,13 @@
 // 新界面的全部字。不要在这里手改：它由界面文字的源文件生成。
 // 整句换掉的（比如 ai.st.login、ai.st.none、ai.looking）就换这里对应的那一条，页面只按键取字。
 window.LITE_TEXT = {
+"ai.ask.fail": "刚才的选择没存下来，请再点一次。",
+"ai.ask.find": "帮我找找",
+"ai.ask.findTip": "后台找已装的 AI，之后随时能关",
+"ai.ask.key": "我自己填 Key",
+"ai.ask.keyTip": "不查电脑，直接列出全部给你选",
+"ai.ask.later": "帮我找找电脑上装好的 AI",
+"ai.ask.say": "点头前不查电脑上的 AI。找的话会在后台问它们的版本和是否登录，不弹窗、不读 Claude 等登录凭证；查额度只取 Codex 额度数，本地有 DeepSeek Key 会查余额。",
 "ai.bad": "这个 Key 用不了。看看有没有复制全、账号里有没有余额，或者去官网重新建一个。",
 "ai.cancelInstall": "取消安装",
 "ai.cancelLogin": "先选别家",
@@ -22,6 +29,7 @@ window.LITE_TEXT = {
 "ai.loggingIn": "登录页已打开，在网页里登录好就会自动接上",
 "ai.login": "登录 {name}",
 "ai.lookAgain": "好了，再看一眼",
+"ai.lookOne": "只看看 {name}",
 "ai.looking": "正在检查你电脑里的 {name}，几秒就好",
 "ai.openSite": "去 {name} 官网",
 "ai.p1": "去 {name} 官网买好套餐，费用直接付给 {name}（已买就跳过）。",
@@ -29,6 +37,7 @@ window.LITE_TEXT = {
 "ai.sheetTitle": "换一家 AI",
 "ai.st.app": "我先帮你装好 {name}。装好后点「登录」，用会员账号登一次就行。",
 "ai.st.appKey": "你电脑里没找到 {name}，我从官网装一份。大概一两分钟，装好后填 Key 就能用。",
+"ai.st.appKeyUnseen": "用这家得有 {name}。点下面先看看电脑里有没有，有就直接用，没有就从官网装，大概一两分钟，之后填 Key 就能用。",
 "ai.st.fix": "你电脑里的 {name} 启动不了。我从官网另装一份给小薇用，不动你原来那份。",
 "ai.st.keyHave": "你电脑里已经有 {name}，不用再装。照下面填好 Key 就能用。",
 "ai.st.login": "你电脑里装了 {name}，还没登录。打开 {name} 登录好，回来点「好了，再看一眼」。",
@@ -356,6 +365,7 @@ window.LITE_TEXT = {
 "ai.need.codex": "ChatGPT 账号 · 需要 Codex。新版 ChatGPT 应用自带，也可以单独装。",
 "ai.need.agy": "Google 账号 · 需要 Antigravity 命令行版（agy）。桌面软件和编辑器里不带它。",
 "ai.need.gemini": "Google 账号 · 需要 Gemini 命令行版（gemini）。",
+"ai.why.unseen": "小薇还没看过 {name}。点下面按钮，只看这一家装没装、登录了没有，不看别家。",
 "ai.why.none": "电脑上没找到 {program}，接不上 {name}。",
 "ai.why.seen": "电脑上有 {app}，但没找到 {program}，接不上 {name}。",
 "ai.why.broken": "找到了 {program}，但启动不了：{why}",

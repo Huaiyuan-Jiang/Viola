@@ -61,28 +61,36 @@ def times(value):
 KEY_NAME = 'DEEPSEEK_API_KEY'
 FOLDER_NAMES = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CREATOR_USER_DIR', 'DSH_HOME')
 
-def secrets(env_file=None):
-    values = {}
+def user_folder(env=None):
+    return Path((env or {}).get('CREATOR_USER_DIR') or os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home()/'.config')/'小薇')
+
+def allowed(may):
+    """能看哪几家自己的 Key 和记录，由起这个插件的那一边定（ctx 的 may，软件里只有 core/bases/consent.py 一处在判断）：'*' 是都能看，
+    一份底座名单是只看这几家，没给就是一家都不看。插件自己不猜。回一个按名字问的函数。"""
+    names = may() if callable(may) else may
+    return (lambda base: True) if names == '*' else (lambda base: isinstance(names, (list, tuple, set, frozenset)) and base in names)
+
+def secrets(env_file=None, given=None, may=None):
+    """given：用户在软件里填好的那把 DeepSeek Key（shell/usage_host.py 交进来的），有它就用它，不再去读别处的。
+    env_file 是调用的人点名要读的文件；没点名时，may（见 allowed）让看 dsh 才去读它的 .env 和环境变量里那一把。"""
+    values, look = {KEY_NAME: given} if given else {}, not given and (bool(env_file) or allowed(may)('dsh'))
     path = Path(env_file) if env_file else Path(os.environ.get('DSH_HOME', Path.home()/'.dsh'))/'.env'
     try:
-        for line in path.read_text(encoding='utf-8-sig').splitlines():
+        raw = path.read_bytes() if look else b''
+        for line in raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8-sig', errors='replace').splitlines():   # 别的行编码坏了不碍着 Key 那一行
             match = re.match(r'^\s*(?:export\s+)?' + KEY_NAME + r'\s*=\s*(.*)$', line)
             if match:
                 values[KEY_NAME] = match[1].strip().strip('"\'')
     except OSError:
         pass
-    for name in (KEY_NAME,) + FOLDER_NAMES:
+    for name in ((KEY_NAME,) if look else ()) + FOLDER_NAMES:
         if os.environ.get(name):
             values[name] = os.environ[name]
     return values
 
-SENSITIVE_NAME = re.compile(r'KEY|TOKEN|SECRET|COOKIE|PASSWORD|PASSWD|AUTH|CREDENTIAL', re.I)
-
 def secret_values(env):
-    """输出里要抹掉的密钥原值：DeepSeek 的 Key，加上环境变量里名字像密钥的那些值。后者只拿来从输出里抹掉（比如会话记录里报错原文带着它），
-    不拿去查任何额度、不发往任何地方。"""
-    found = [env[KEY_NAME]] if env.get(KEY_NAME) else []
-    return found + [v for k, v in os.environ.items() if SENSITIVE_NAME.search(k) and v and v not in found]
+    """输出里要照原样抹掉的密钥：这一次真用着的那把 DeepSeek Key。别家的 Key 不进这个进程，也不去环境变量里翻出来；写在记录里的由 redact 按样子抹。"""
+    return [env[KEY_NAME]] if env.get(KEY_NAME) else []
 
 def redact(text, values=()):
     text = str(text)

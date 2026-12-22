@@ -51,7 +51,9 @@
   // job：页面上点了安装或登录、还在等的那一家（{chip, kind: 'install'|'login', program, text}）。转圈只画在那一家的卡下面，换一家照常看、能接着选。
   // 每一家各记各的（键是卡的 id）：wait 这一家点了存 Key、试地址这类几秒的事还在等（{text}，按这一次认），said 这一家最近一次的结果（{text, bad}），
   // warn Key 存好了但没余额那句。scans 在读清单的次数（大于 0 整页转圈），applying 在写默认一组；note 是整页的话（读清单出错、跳过没记上、接好了）
-  var ai = {data: null, dataAt: 0, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, form: {url: '', key: '', model: ''}, models: []};
+  // look：用户答的「看不看电脑上已装的 AI」（true、false，没答过是 null；status 和旧界面、设置读的是同一份）。没点「帮我找找」之前这一页不找；asking 是正在存这个回答
+  // also：没点头的人这次打开以后点过「只看看」的那几家，之后重读清单照样只看它们；改了主意就清掉
+  var ai = {look: null, also: [], asking: false, data: null, dataAt: 0, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, form: {url: '', key: '', model: ''}, models: []};
   // 检查更新、额度（lite/lite-more.js 画）：upd 更新的状态，quota 额度
   var M = window.LiteMore, upd = {s: null, busy: false, err: null, flash: '', flashT: 0, at: 0};
   var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null};
@@ -647,11 +649,12 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.look, ai.asking, ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
   function aiWhy(it) {
+    if (it.state === 'unseen') return '<div class="small" style="color:var(--text)">' + esc(t('ai.why.unseen', {name: it.title})) + '</div><div class="row"><button class="btn lime" data-act="ailook">' + esc(t('ai.lookOne', {name: it.title})) + '</button></div>';   // 用户没点头让找：点了只看这一家
     var g = it.diag || {}, prog = g.title || it.title, seen = (g.seen || [])[0], bad = (g.failed || [])[0], st = it.state, fix = it.id;
     var say = st === 'broken' ? t('ai.why.broken', {program: prog, why: bad ? bad.why : ''}) : st === 'signed-out' ? t('ai.why.login', {program: prog, where: t('ai.where.' + fix)})
       : st === 'api-key' ? t('ai.why.apiKey') : st === 'unknown' ? t('ai.why.unknown', {program: prog, where: t('ai.where.' + fix)})
@@ -680,7 +683,7 @@
       h += r.usable ? '<div class="row customrow"><span class="small" style="color:var(--text)">' + esc(label) + '</span><button class="btn lime sm" data-act="aiuseroute" data-v="' + esc(r.id) + '">' + esc(t('ai.useNow', {name: r.host})) + '</button></div>'
         : '<div class="row customrow"><span class="small">' + esc(label) + '</span><span class="small">' + esc(r.why || '') + '</span></div>';
     });
-    h += '<div class="small" style="color:var(--text)">' + esc(t('ai.custom.intro')) + '</div>' + (prog.installed === false ? '<div class="small">' + esc(t('ai.custom.install', {mb: prog.sizeMB || ''})) + '</div>' : '');
+    h += '<div class="small" style="color:var(--text)">' + esc(t('ai.custom.intro')) + '</div>' + (prog.installed === false ? '<div class="small">' + esc(ai.look === true ? t('ai.custom.install', {mb: prog.sizeMB || ''}) : t('ai.st.appKeyUnseen', {name: 'OpenCode'})) + '</div>' : '');
     h += '<label class="keybox"><input id="customUrl" type="url" autocomplete="off" spellcheck="false" placeholder="' + esc(t('ai.custom.url')) + '" value="' + esc(ai.form.url) + '"></label>' +
       '<label class="keybox">' + I.lock + '<input id="customKey" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('ai.custom.key')) + '"></label>' +
       '<label class="keybox"><input id="customModel" type="text" autocomplete="off" spellcheck="false" list="customModels" placeholder="' + esc(t('ai.custom.model')) + '" value="' + esc(ai.form.model) + '"></label>' +
@@ -695,7 +698,28 @@
     else if (ai.form.keyUrl && ai.form.url.trim() !== ai.form.keyUrl) { ai.form.key = ''; ai.form.keyUrl = ''; ai.models = []; if (key) key.value = ''; }
   }
   function formBack() { var key = $('customKey'); if (key && ai.form.key) key.value = ai.form.key; }
+  // 用户还没答过让不让看电脑上装的 AI：先给两个选择，点了才找
+  function askHTML() {
+    function way(act, cls, name, tip) { return '<div class="askway"><button class="btn ' + cls + '" data-act="' + act + '"' + (ai.asking ? ' disabled' : '') + '>' + esc(t(name)) + '</button><span class="small">' + esc(t(tip)) + '</span></div>'; }
+    return '<div class="aiask"><div class="small" style="color:var(--text)">' + esc(t('ai.ask.say')) + '</div><div class="askways">' + way('aifind', 'lime', 'ai.ask.find', 'ai.ask.findTip') + way('aiself', 'soft', 'ai.ask.key', 'ai.ask.keyTip') + '</div>' +
+      (ai.note && ai.noteBad ? '<div class="keystate bad" role="alert">' + esc(ai.note) + '</div>' : '') + '</div>';
+  }
+  function aiAnswer(yes) {
+    if (ai.asking) return;
+    ai.asking = true; ai.note = ''; ai.noteBad = false; paint();
+    return C.onboard('look', {look: yes}).then(function () {
+      ai.asking = false; ai.look = yes; ai.also = []; ai.pick = yes ? null : 'deepseek:metered';
+      refreshBases(); quotaLoad();   // 成员能选的 AI、额度都照新的回答重查
+      return aiScan();
+    }, function () { ai.asking = false; ai.note = t('ai.ask.fail'); ai.noteBad = true; paint(); });
+  }
+  // 接没接过、答没答过，一起从后台读
+  function readStatus() { return C.onboard('status').then(function (st) { onboardState = st && st.state; var was = ai.look; ai.look = st && typeof st.look === 'boolean' ? st.look : null; if (was !== ai.look) ai.also = []; }, function () {}); }
   function pickerHTML(ctx) {
+    if (ai.look === null && ctx === 'tray') return askHTML();
+    return (ai.look === null ? askHTML() : ai.look === false ? '<div class="asklater"><button class="link" data-act="aifind"' + (ai.asking ? ' disabled' : '') + '>' + esc(t('ai.ask.later')) + '</button></div>' : '') + listHTML(ctx);
+  }
+  function listHTML(ctx) {
     if (!ai.data && !ai.scans && ai.noteBad) return '<div class="keystate bad">' + esc(ai.note) + '</div><div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';   // 读清单出错：照实说，给一个再看一眼
     if (!ai.data) return '<div class="keystate"><span class="spin"></span>' + esc(t('lite.aiFinding')) + '</div>';
     var cs = chips(), pick = pickedChip(cs);
@@ -722,7 +746,7 @@
         '<label class="keybox">' + I.lock + '<input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('connect.paste')) + '"></label><div class="row"><button class="btn soft sm" data-act="aikey">' + esc(t('lite.keySave')) + '</button></div>';
       else if (act === 'install') {   // 装好以后要登录的（MiniMax 套餐）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
         var pn = (w.program && w.program.title) || pick.it.title, viaApp = w.login === 'app', broken = !!(w.program && w.program.why && w.program.why.code === 'broken');
-        d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : 'ai.st.appKey', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
+        d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : ai.look === true ? 'ai.st.appKey' : 'ai.st.appKeyUnseen', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
       }
       else if (act === 'login') d += '<div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.login', {name: pick.it.title})) + '</button></div>';
       else if (pick.it.group === 'program' && (act === 'open' || act === 'look')) d += aiWhy(pick.it);   // 本机 AI 没认出来、用不了：说清为什么、一步补上、找过哪
@@ -740,13 +764,14 @@
   }
   function connectHTML() {
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
-    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + homeKeyButton() + pickerHTML('tray') +
+    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + (ai.look === null ? '' : homeKeyButton()) + pickerHTML('tray') +
       '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
   }
   // 再看一眼清单。几次一起在读时，最后点的那次说了算，先回来的旧结果不盖新的；quiet：这一页没在等的事（后台装好的 ffmpeg 这类）引起的，不转圈、不报错
   function aiScan(also, text, quiet) {
     var n = ++ai.scanSeq; if (!quiet) { ai.scans++; ai.scanText = text || t('lite.aiFinding'); paint(); }
-    var ask = {all: true}; if (also) ask.also = [also];
+    if (also && ai.also.indexOf(also) < 0) ai.also.push(also);
+    var ask = {all: true}; if (ai.also.length) ask.also = ai.also.slice();
     return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { if (n > ai.scanGot) { ai.scanGot = n; ai.data = window.LiteAiList.list(r[0], r[1]); ai.dataAt = Date.now(); lastSig = ''; } }, function (e) { if (!quiet) { ai.note = why(e); ai.noteBad = true; } }).then(function () { if (!quiet) ai.scans--; paint(); });
   }
   // 一家的几秒钟的事（存 Key、试地址）：开始时记下这一次，回来时还是这一次才收起转圈、把结果记在这一家名下
@@ -794,7 +819,7 @@
       if (ai.job && ai.job.program !== prog) cancelJob();
       ai.custom = false;   // 这一次不是「其他」在等 OpenCode：装好不接着替「其他」提交表单（两家可能共用 OpenCode）
       var job = ai.job = {chip: id, kind: 'install', program: prog, text: t(w.login === 'app' ? 'ai.installing' : 'ai.installingKey', {name: (w.program && w.program.title) || it.title})}; paint();
-      return C.onboard('install', {program: prog}).then(function (r) { if (r && r.already) { settle(prog); return aiScan(); } if (r && r.started === false) { stop(job); paint(); } }, function (e) { var j = settle(prog); if (j) sayAt(j.chip, why(e), true); });   // 已经有、出错：后台对同一家的几次请求是同一个结果，这一家都收起；叫停了才只收这一次
+      return C.onboard('install', Object.assign({program: prog}, ai.look === true || w.login === 'app' ? {} : {look: true})).then(function (r) { if (r && r.already) { settle(prog); return aiScan(); } if (r && r.started === false) { stop(job); paint(); } }, function (e) { var j = settle(prog); if (j) sayAt(j.chip, why(e), true); });   // 已经有、出错：后台对同一家的几次请求是同一个结果，这一家都收起；叫停了才只收这一次
     }
     if (w.action === 'login') { if (ai.job && ai.job.kind === 'install' && ai.job.program !== prog) cancelJob(); var lj = ai.job = {chip: id, kind: 'login', program: prog, text: t('ai.loggingIn')}; paint(); return C.onboard('login', {program: prog}).catch(function (e) { if (ai.job === lj) { ai.job = null; fail(e); } }); }
     if (w.action === 'open') return C.onboard('open', {program: prog}).catch(fail);
@@ -813,7 +838,7 @@
       var job = ai.job = {chip: id, kind: 'install', program: 'opencode', text: t('ai.custom.installing')}; paint();
       var endJob = function () { if (ai.job !== job) return false; ai.custom = false; ai.job = null; return true; };   // 只收这一次：叫停以后又点了，后来那次不被这次的回音收掉
       var want = ai.custom;
-      return C.onboard('install', {program: 'opencode'}).then(function (r) { if (r && r.already) { if (endJob()) return customGoOn(want); return; } if (r && r.started === false) { endJob(); paint(); } }, function (e) { if (endJob()) sayAt(id, why(e), true); });
+      return C.onboard('install', Object.assign({program: 'opencode'}, ai.look === true ? {} : {look: true})).then(function (r) { if (r && r.already) { if (endJob()) return customGoOn(want); return; } if (r && r.started === false) { endJob(); paint(); } }, function (e) { if (endJob()) sayAt(id, why(e), true); });
     }
     var ask = {base_url: f.url.trim(), key: f.key.trim()}; if (f.model.trim()) ask.model = f.model.trim();   // 先定好交出去的，再重画（重画会再收一遍表）
     ai.form.keyUrl = ask.base_url;   // 这把 Key 交给了这个地址：之后地址改了就不再跟过去（没回、报错也一样）
@@ -894,13 +919,14 @@
     return n && n !== s.base ? n : b && b.baseLabel || s.base;
   }
   function quotaLoad() {
-    if (!C.usage || quota.busy) return;
+    if (!C.usage) return;
+    if (quota.busy) { quota.again = true; return; }   // 正在查的那次可能是照旧的回答、旧的默认成员查的：回来以后再查一次
     quota.busy = true; paintQuota();
     // 默认一组这次没读到（defaultsError，电脑忙）：留着上次读到的；一次都没读到过又没开项目，就说额度没查到（有「再查一次」），不说「还没选 AI」
     var defBad = false;
     var def = L.aiCurrent ? L.aiCurrent(null).then(function (r) { if (r && r.defaultsError) { defBad = true; return; } quota.def = r && r.defaults || null; }, function () {}) : null;
     Promise.all([C.usage('live').then(function (d) { quota.data = d && Array.isArray(d.accounts) ? d : {accounts: []}; quota.err = false; }, function () { quota.err = true; }), def])
-      .then(function () { if (defBad && !quota.def && !folder) quota.err = true; quota.busy = false; quota.at = Date.now(); paint(); });
+      .then(function () { if (defBad && !quota.def && !folder) quota.err = true; quota.busy = false; quota.at = Date.now(); paint(); if (quota.again) { quota.again = false; quotaLoad(); } });
   }
   function quotaNow() { return M.quota({data: quota.data, err: quota.err, busy: quota.busy}, quotaSeats(), Date.now() / 1000, window.CreatorUsage, quotaLabel); }
   function paintQuota() {
@@ -956,8 +982,9 @@
   });
   // 首次接入页（mode 是 connect）从设置回来：设置里可能已经接好了（比如确认了 ACP 程序），先重读接入状态；还在接入就重看一遍清单（选中的那家不变），看完把焦点交给它
   function backToConnect() {
-    C.onboard('status').then(function (st) { onboardState = st && st.state; }, function () {}).then(function () {
+    readStatus().then(function () {
       if (!connectOpen && mode() !== 'connect') return afterConnect(onboardState === 'done');
+      if (ai.look === null) return paint();
       return aiScan().then(function () { var b = document.querySelector('#body .aichip.on') || document.querySelector('#body [data-act=aiscan]') || document.querySelector('#body .aichip'); if (b) b.focus({preventScroll: true}); });
     });
   }
@@ -971,7 +998,7 @@
       applyMotion(); applySize(); applyView(); if (tl.state === 'done') tl.state = 'idle'; ai.data = null; readRecents().then(paint);
       // 在「AI 服务」里换了新项目的默认模型：额度小卡说的是默认那一位，换了就重查一次（没换不查，查额度要问各家插件）
       if (L.aiCurrent) L.aiCurrent(null).then(function (r) { var d = r && !r.defaultsError ? r.defaults || null : quota.def; if (JSON.stringify(d) !== JSON.stringify(quota.def || null)) { quota.def = d; quotaLoad(); } }, function () {});
-      if (mode() === 'connect') backToConnect();
+      if (mode() === 'connect') backToConnect(); else { var was = ai.look; readStatus().then(function () { if (was !== ai.look) { quotaLoad(); paint(); } }); }   // 设置里改了让不让看：额度照新的查
     }});
   // ── 「换一家 AI」的弹层（报错卡、选好 AI 以后那句话里点「换」时开）──
   function sheetHTML() {
@@ -1062,7 +1089,7 @@
   // ── 说话、拖文件 ──
   function loadBases(fresh) {
     if (!C.bases) return Promise.resolve();
-    if (fresh) { bases = []; basesAt = 0; ai.data = null; ai.dataAt = 0; }
+    if (fresh) { bases = []; basesAt = 0; if (mode() !== 'connect' && sheet !== 'ai') { ai.data = null; ai.dataAt = 0; } }   // 选 AI 那一页开着时留着它的清单：这里只重读成员清单，清掉了没人补，会一直转圈
     var p = C.bases(!!fresh).then(function (r) {
       if (r && r.ok && Array.isArray(r.bases)) { bases = r.bases; basesAt = Date.now(); $('team')._key = ''; lastSig = ''; paint(); }
     }, function () {}).then(function () { if (basesWait === p) basesWait = null; });
@@ -1090,9 +1117,9 @@
   function noAiNow() {
     if (isFakeBase()) return false;
     var v = folder && snap ? seatsList().filter(function (s) { return s.viola || s.seat === 'viola'; })[0] : null;
-    if (ai.data && ai.dataAt >= basesAt) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data));
+    if (ai.data && ai.dataAt >= basesAt) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data, v && v.base));
     if (Array.isArray(bases) && bases.length) return !!(window.CreatorChat && window.CreatorChat.noAiBases && window.CreatorChat.noAiBases(bases, v && v.base));
-    if (ai.data) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data));
+    if (ai.data) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data, v && v.base));
     return false;
   }
   function freshNoAi(force) {
@@ -1250,7 +1277,8 @@
     aipick: function () {   // 装在别处的（终端里能用的那份）：系统选文件窗口选它，后台核对名字、起得来、不在项目里才记住（program_finder.remember），再只看这一家
       var c = pickedChip(chips()); if (!c) return;
       C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) return sayAt(c.id, r.why || t('lite.fail'), true); return aiScan(c.it.id); }, function (e) { sayAt(c.id, why(e), true); });   // 没认上的原因记在这一家名下
-    }, aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
+    }, aifind: function () { aiAnswer(true); }, aiself: function () { aiAnswer(false); },
+    aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); },
     closeset: function () { sheet = ''; paint(); },
@@ -1425,7 +1453,7 @@
     updRead().then(paint);
     setInterval(function () { if (!document.hidden && !upd.busy && Date.now() - upd.at > 60000) updRead().then(paintUpd); if (!document.hidden && quota.at && Date.now() - quota.at > 600000) quotaLoad(); }, 5000);
     setTimeout(quotaLoad, 2500);
-    C.onboard('status').then(function (st) { onboardState = st && st.state; if (onboardState === 'new') aiScan(); else paint(); }, function () {});
+    readStatus().then(function () { if (onboardState === 'new' && ai.look !== null) aiScan(); else paint(); });
     C.pack().then(function (p) {
       pack = p && p.manifest && p.manifest.characters ? p : null; window.CREATOR_FIGURE_PACK = pack;
       if (pack) $('dragImg').src = face('viola', 'you', 'b');

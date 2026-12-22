@@ -268,9 +268,21 @@ def carried(pid):
     return out
 
 
+def consented(name):
+    from . import consent
+    return consent.copy_for(name)
+
+
+def which(*names):
+    """The first of `names` on PATH, or the copy the user let the software use when it is to go before that (consent.copy_for: under the first name)."""
+    return consented(names[0]) or next((found for n in names if (found := shutil.which(n))), None)
+
+
 def cli(name):
     """`name` on PATH, unless that one has a window of its own (a desktop app registered under the same name): then the command line its
     desktop app carries, as the guide picks (the two found different files). Neither: the PATH one, refused later as windowed."""
+    if chosen := consented(name):
+        return chosen
     found = shutil.which(name)
     return found if found and not windowed(found) else carried_exe(name) or found
 
@@ -677,7 +689,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         return dict(session=session, verdict='blocked' if why.resets is None else 'quota', detail=str(why), reply='', resets_at=why.resets or None)
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PWD=str(work), **base.env(), **(extra_env or {}))   # once its route is known (a key it takes goes to it alone)
     try:
-        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k != 'CREATOR_WINDOW_KEY'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
+        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k not in ('CREATOR_WINDOW_KEY', 'CREATOR_RECENTS', 'CREATOR_LOOK')}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
                      stdin=subprocess.PIPE if base.stdin_prompt else subprocess.DEVNULL)
         getattr(base, 'spawned', lambda _: None)(proc)   # a base that hands its program something only it may take (the routed key)
     except OSError as error:   # the program is not on this computer, or cannot be started here: said by name, never as a fault of the software

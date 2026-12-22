@@ -459,6 +459,16 @@
     return {key: key, name: 'AI 接入引导', words: '引导 接入 安装 下载 API Key 服务商 套餐 按量 MiniMax 智谱 DeepSeek CodeBuddy' + (extra || ''),
       desc: '选服务商、下载安装程序、登录或填 API Key，逐家试用并设新项目默认成员。再次打开不影响已保存的 Key。', control: button('btn sm', '开始引导', function () { root.CreatorOnboard.open({from: 'settings'}); })};
   }
+  // 让不让软件看电脑上装好的 AI：和引导、新界面选 AI 那一页是同一个回答，在这里随时能改。没答过时是关着的
+  async function lookRow() {
+    var O = root.CreatorOnboard; if (!(O && O.lookPref && O.setLookPref)) return null;
+    var on = false; try { on = await O.lookPref(); } catch (e) { return null; }
+    var W = O.WORDS;
+    return {key: 'look-ai', name: W.lookSet, words: '电脑 已装 AI 查找 登录 额度 余额 DeepSeek Key 隐私 Claude Codex Antigravity', desc: W.lookSetDesc,
+      control: seg(W.lookSet, [['on', '开着'], ['off', '关着']], on ? 'on' : 'off', async function (v) {
+        try { await O.setLookPref(v === 'on'); if (root.TeamUI && root.TeamUI.Team) root.TeamUI.Team.load(true, true).catch(function () {}); } catch (e) { rowFail('look-ai', e); }
+        draw(); })};
+  }
   // 帮助：新手教程（ui/tour.js）和接入引导，「通用」的第一节。打开设置先到「通用」，不用往下翻就看得见；
   // 跳过教程、跳过引导时那句提示说的就是这里。不另开一栏：左栏十二个栏目是定下来的
   function helpSection() {
@@ -491,7 +501,7 @@
   async function providers() {
     var api = H.api || {}, T = root.TeamUI && root.TeamUI.Settings, out = [];
     // 首次引导（ui/onboard.js）：后端接上了才有这一行，按了从头再走一遍
-    var guide = onboardRow('onboard'); if (guide) out.push({title: '分步接入', rows: [guide]});
+    var guide = onboardRow('onboard'); if (guide) out.push({title: '分步接入', rows: [guide, await lookRow()].filter(Boolean)});
     var team = null, conn = null;
     try { team = T && T.defaults ? await T.defaults(api, said) : null; } catch (e) { team = null; }
     var rows = [];

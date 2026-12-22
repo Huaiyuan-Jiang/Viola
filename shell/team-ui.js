@@ -341,7 +341,7 @@
     // keyed：用 API Key 接好的那一家（xxx_key 底座，有接好的线路就列得出模型）。后台对它一律回 usable 为 null（「第一次干活时才知道额度够不够」），
     // 首页只认 usable 为真的话，用 Key 接好的那一家能干活，首页也会说「还没有可用的 AI 服务」。所以 Key 接好了就算一家能用，额度够不够干活时再说
     var keyed = function (b) { return b.usable !== true && b.usable !== false && /_key$/.test(String(b.name || '')) && (b.models || []).length > 0; };
-    var idleRaw = raw.filter(function (b) { return b.usable !== true && b.usable !== false && !keyed(b) && b.name !== 'fake' && b.name !== 'claude_route'; });
+    var idleRaw = raw.filter(function (b) { return b.usable !== true && b.usable !== false && !b.unseen && !keyed(b) && b.name !== 'fake' && b.name !== 'claude_route'; });   // unseen：用户没点头让看，装没装都不知道，不算装好了
     var idle = idleRaw.map(function (b) { return String(b.title || b.name); }), idleNames = idleRaw.map(function (b) { return String(b.name || ''); });
     // free：这一家能用的模型全是试过、不扣钱的（只有这种才在首页说可以先用免费的）
     var usableList = raw.filter(function (b) { return b.usable === true || keyed(b); }).map(function (b) { var ms = b.models || []; return {name: b.name, title: String(b.title || b.name), free: ms.length > 0 && ms.every(function (m) { return m && m.verified_free === true; })}; });
@@ -632,7 +632,7 @@
     await loadBases();
     var BW = root.BadgeWall;
     return (T.raw || []).filter(function (b) {
-      return b.name !== 'fake' && b.usable !== false && (b.hears || (b.models || []).some(function (m) { return m && m.caps && m.caps.audio && m.caps.video; }));
+      return b.name !== 'fake' && b.usable !== false && !b.unseen && (b.hears || (b.models || []).some(function (m) { return m && m.caps && m.caps.audio && m.caps.video; }));
     }).map(function (b) { return (BW && BW.BASE_LABEL[String(b.name).toLowerCase()]) || b.title || b.name; });
   }
   // 设置页那一行写的模型：清单里有就写模型名和线路，只认得线路写线路名，都不认得说认不出，不露模型原文（和成员栏的 modelName 一个规矩）

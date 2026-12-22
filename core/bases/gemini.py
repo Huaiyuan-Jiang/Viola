@@ -4,11 +4,10 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
 import time
 
-from .base import Base, Stop, command, pre_tool_hook, user_dir, windows_hook
+from .base import Base, Stop, command, pre_tool_hook, user_dir, windows_hook, which
 
 PAID = ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
         'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
@@ -40,7 +39,7 @@ class Gemini(Base):
         self.model, self.result, self.error = None, None, ''
 
     def exe(self):
-        return os.environ.get('CREATOR_GEMINI') or shutil.which('gemini')
+        return os.environ.get('CREATOR_GEMINI') or which('gemini')
 
     def home(self):
         return Path(os.environ.get('GEMINI_CLI_HOME') or Path.home()).resolve()

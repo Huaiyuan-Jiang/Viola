@@ -208,8 +208,8 @@ class PluginsController:
             self._closed = True
             return []
 
-    def call(self, name, folder, argv, user_dir=None, timeout=120, extra_env=None):
-        """{"ok", "exit_code", "plugin", "text", "events"} for one plugin command in `folder` (None: the user's folder, for usage)."""
+    def call(self, name, folder, argv, user_dir=None, timeout=120, extra_env=None, more=None):
+        """{"ok", "exit_code", "plugin", "text", "events"} for one plugin command in `folder` (None: the user's folder, for usage). `more` goes into its ctx."""
         assert_owner_caller()
         if name not in ALLOWED:
             raise ValueError('不认识的插件：只能用 ' + '、'.join(ALLOWED) + '。')
@@ -227,10 +227,14 @@ class PluginsController:
             fenced_meta_path(work, *(('scratch',) if cut else ('headless', 'scratch')))
         payload = dict(plugins=str(PLUGINS), name=name, args=args, ctx=dict(work=str(work), scratch=CUT_SCRATCH if cut else SCRATCH, max_width=MAX_WIDTH),
                        fake=not self.real, nowhere=str(ROOT / '.headless-fake-only'))
+        payload['ctx'].update(more or {})
         if cut and args[:1] and args[0] in CUT_WAITING:
             payload['set'] = dict(WAIT=max(5, int(timeout) - CUT_MARGIN))
         script = BOOT.replace('__PAYLOAD__', repr(json.dumps(payload, ensure_ascii=False)))
         env = self._env(str(work) if folder is not None else None, user_dir, extra_env)
+        if name == 'usage':   # nobody else's key gets into the process that reads quotas
+            keep = {'DEEPSEEK_API_KEY', *json.loads((here / 'env.json').read_text(encoding='utf-8'))['keep']}
+            env = {k: v for k, v in env.items() if k.upper() in keep}
         if not self.real:
             env['CREATOR_GEN_FAKE'] = '1'   # gen's own I/O boundary: only services marked as test doubles, in any spelling of the call
         keep = (lambda out: _pending_material(out)) if name == 'material' else (lambda out: _pending_cut(out)) if name == 'cut' else None
@@ -351,7 +355,7 @@ class PluginsController:
             raise ValueError('usage 只认 status、advise、session。')
         if not self.real and any(a.split('=', 1)[0] in ('--live', '--liv', '--li', '--l') for a in args):
             raise ValueError(FAKE_PLUGIN + '不在线查询额度（--live 要真底座模式）。')
-        out = self.call('usage', None, args, user_dir, timeout)
+        out = self.call('usage', None, args, user_dir, timeout, more=dict(may='*'))   # asked for by the owner here: the window's answer about looking is for the window
         try:
             out['data'] = json.loads(out['text'])
         except ValueError:

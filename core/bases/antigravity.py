@@ -3,8 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
-from .base import Base, Stop, command, user_places
+from .base import Base, Stop, command, user_places, which
 
 SESSION = re.compile(r'[A-Za-z0-9_-]{8,128}')
 IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif')
@@ -50,7 +49,7 @@ class Antigravity(Base):
         self.model, self.result, self.pending = model, {}, []
         self._saw_say, self._seen_tools, self._counted, self._errors = False, set(), set(), 0
     def exe(self):
-        found = os.environ.get('CREATOR_ANTIGRAVITY') or shutil.which('agy')
+        found = os.environ.get('CREATOR_ANTIGRAVITY') or which('agy')
         if found:
             return found
         local = os.environ.get('LOCALAPPDATA')

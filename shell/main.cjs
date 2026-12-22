@@ -221,6 +221,8 @@ app.whenReady().then(async()=>{
   protocol.handle('creator-media',req=>{const f=showing();return preview.serve(f,req)||filesPlay.serve(f,req)||review.serve(f,req);});
   if(smoke)recents=recentStore.seed(JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents);
   else{recents=recentStore.load();}
+  // 最近项目的清单在哪，告诉后台（core/bases/consent.py 的 projects）：用户没点头让看电脑上的 AI 时，只照常查他项目里正在用的那几家。要在下面起桥接之前
+  process.env.CREATOR_RECENTS=recentFile();
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
@@ -322,7 +324,7 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:recents',()=>refreshRecents());   // 不把 IPC 的事件对象当成 first 传进去：页面要的都是全部
   // 计划视图样张的首页那一版（默认关，页面打开样张时才调）：只给最近列表里的项目
   ipcMain.handle('creator:plan-peek',(_,folders)=>bridge.call('planPeek',{folders:(Array.isArray(folders)?folders:[]).filter(f=>recents.some(p=>p.folder===f)).slice(0,3)}));
-  // 额度页：只读查各家额度（plugins.usage status --live，不起模型、不续登录）。不经桥接：桥接一次只办一件事，查额度要等几秒网络。
+  // 额度页：只读查各家额度（shell/usage_host.py 起 plugins.usage status --live，不起模型、不续登录；用户没点头时不读 DeepSeek Harness 的 Key）。不经桥接：桥接一次只办一件事，查额度要等几秒网络。
   // 单独起一个不显示窗口的 Python，最多等 60 秒；同一时刻只查一次（页面也只排一个）。
   // 自查、截图、测试（CREATOR_SMOKE、CREATOR_HIDDEN、启动器自查的单独用户目录）一律不联网：给了 CREATOR_USAGE_FIXTURE 就读那份，没给就当一家都没读到；
   // 只有同时设 CREATOR_USAGE_LIVE=1 才真查。返回里的 spawned 说这次有没有真起插件，窗口验证用它查「自查时没联网」。
@@ -331,11 +333,12 @@ app.whenReady().then(async()=>{
     if((smoke||hiddenCheck||check.userData)&&process.env.CREATOR_USAGE_LIVE!=='1'){
       const f=process.env.CREATOR_USAGE_FIXTURE;const value=f?JSON.parse(fs.readFileSync(f,'utf8')):{kind:'status',accounts:[]};return {...value,spawned:false};}
     if(usageRunning)return usageRunning;
-    usageRunning=new Promise((ok,bad)=>{
-      require('node:child_process').execFile(process.env.CREATOR_PYTHON||'python',['-B','-m','plugins.usage','status','--live',...(mode==='offline'?['--offline']:[])],
-        {cwd:path.join(__dirname,'..'),windowsHide:true,timeout:60000,maxBuffer:4e6,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'}},
-        (error,out)=>{let value=null;try{value=JSON.parse(out);}catch{}if(value&&value.kind==='status'&&Array.isArray(value.accounts))ok({...value,spawned:true});else bad(Error('这次没查到额度。'));});
-    }).finally(()=>{usageRunning=null;});
+    const {usageEnv}=require('./onboard-ipc.cjs');
+    const ask=allow=>new Promise((ok,bad)=>{
+      require('node:child_process').execFile(process.env.CREATOR_PYTHON||'python',['-B','-m','shell.usage_host','status','--live',...(mode==='offline'?['--offline']:[])],
+        {cwd:path.join(__dirname,'..'),windowsHide:true,timeout:60000,maxBuffer:4e6,encoding:'utf8',env:usageEnv(allow)},
+        (error,out)=>{let value=null;try{value=JSON.parse(out);}catch{}if(value&&value.kind==='need-key'&&!allow)ok(ask(true));else if(value&&value.kind==='status'&&Array.isArray(value.accounts))ok({...value,spawned:true});else bad(Error('这次没查到额度。'));});});
+    usageRunning=ask(false).finally(()=>{usageRunning=null;});
     return usageRunning;});
   // 额度页算「项目里用到的」几家：最近项目里每位成员用的程序和模型（只读，核心的 state）。
   // 用户用过的都算（原来只看最近 3 个，用过听写帮手的项目被新建的空项目挤出前 3，额度页就不列 Antigravity）：

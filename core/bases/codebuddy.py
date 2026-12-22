@@ -7,10 +7,9 @@ errors_info[].category) and an error line say what happened.
 """
 import json
 import os
-import shutil
 from pathlib import Path
 
-from .base import LOGIN, Base, command
+from .base import LOGIN, Base, command, which
 
 IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
@@ -27,7 +26,7 @@ class CodeBuddy(Base):
         self.result, self.error, self.calls, self.said = None, None, {}, False
 
     def exe(self):   # CREATOR_CODEBUDDY: the user's own path to it when it is not on PATH (and a stand-in for tests)
-        return os.environ.get('CREATOR_CODEBUDDY') or shutil.which('codebuddy') or shutil.which('cbc')
+        return os.environ.get('CREATOR_CODEBUDDY') or which('codebuddy', 'cbc')
 
     def home(self):
         return Path(os.environ.get('CODEBUDDY_CONFIG_DIR') or Path.home() / '.codebuddy')

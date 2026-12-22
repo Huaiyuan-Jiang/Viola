@@ -29,13 +29,14 @@ its own settings and keys. It has no --dir (the turn's folder is its working fol
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from .base import HIDE, Base, Stop, allowed, command, ended, kill_tree, programs_dir, release, run_turn, spawn, unlisted, user_dir
+from .. import bases
+from . import consent
+from .base import HIDE, Base, Stop, allowed, command, ended, kill_tree, programs_dir, release, run_turn, spawn, unlisted, user_dir, which
 
 FREE = 'opencode/deepseek-v4.1-flash-free'   # the model this software offers first: built in, offered as free
 TRIED, TRIED_S = 'opencode_free.json', 7 * 86400   # in the user's folder: which free models answered here, and when; older than this is asked again
@@ -108,6 +109,7 @@ class OpenCode(Base):
                  list='read', webfetch='read', websearch='read')
     delegates = ('task', 'subagent')   # the built-in tool that starts sub-agents the software cannot see (1.x, 2.x)
     seen_version = {}   # program path: its major version, asked once
+    told = False        # the user asked for this very run (try_free)
     mcp = True
 
     def __init__(self):
@@ -150,7 +152,7 @@ class OpenCode(Base):
         given = os.environ.get('CREATOR_OPENCODE')
         if given:
             return given
-        found = shutil.which('opencode')
+        found = which('opencode')
         if not found:
             return 'opencode'
         return str(self.native(found) or found)
@@ -189,7 +191,7 @@ class OpenCode(Base):
 
     def usable(self):
         """True only once a free model has really answered here; before that, or when the last try failed, not known."""
-        if not (os.environ.get('CREATOR_OPENCODE') or shutil.which('opencode')):
+        if not (os.environ.get('CREATOR_OPENCODE') or which('opencode')):
             return False, '这台电脑上没装 opencode'
         done = self.ask(['--version'])
         if not (done and done[1] == 0):
@@ -212,6 +214,7 @@ class OpenCode(Base):
         models are tried (当场试一下、得到明确结果)."""
         if not free(model):
             raise Stop(unlisted(self.title, split(model)[0], '不是 OpenCode 内置的免费模型'))
+        self.told = True   # the user pressed the button that asks this one
         with tempfile.TemporaryDirectory(prefix='opencode_try_') as folder:
             result = self.turn('只回一个字：好。不要用任何工具。', None, model, folder, lambda kind, **f: None, timeout)
         return dict(ok=result.get('verdict') == 'ok', why='' if result.get('verdict') == 'ok' else str(result.get('detail') or '')[:300])
@@ -270,6 +273,8 @@ class OpenCode(Base):
     def sees_images(self, model):
         """From the verbose list: the model's own capabilities.input.image. True or False; None when it is not
         listed or says nothing."""
+        if self.unasked(model):
+            return None
         takes = obj(obj(self.catalog().get(split(model)[0])).get('capabilities')).get('input')
         if not isinstance(takes, dict):
             return None
@@ -291,6 +296,13 @@ class OpenCode(Base):
         plain = split(model)[0]
         if not free(plain) and not allowed(self.name, plain):
             raise Stop(unlisted(self.title, plain, '不是 OpenCode 内置的免费模型'))
+        if self.unasked(plain):
+            raise Stop(bases.NOT_YET)
+
+    def unasked(self, model):
+        """On the free model the software's own team comes with, while the user connected nothing and never let the software look at the programs
+        here: their OpenCode is not started for it."""
+        return free(split(model)[0]) and not self.told and not consent.may_start()(self.name) and not consent.settled()
 
     def canon_of(self, name, args):
         """opencode's one read tool hands the model text and pictures alike: the call's own file name tells them apart."""

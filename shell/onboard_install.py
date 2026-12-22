@@ -850,6 +850,12 @@ class Job:
             self.root.mkdir(parents=True, exist_ok=True)
             self.begin()
             version = getattr(self, self.program)()
+            try:
+                from shell import onboard_host, onboard_programs
+                onboard_host.hand_key()
+                onboard_programs.keep_bundled(self.program)
+            except Exception:   # noqa: BLE001  记不下来不算没装好：接这一家时还会再记一次
+                pass
             self.say(stage='done', version=version)
             return 0
         except Cancelled:

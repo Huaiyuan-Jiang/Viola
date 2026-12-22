@@ -8,6 +8,7 @@ import time
 
 from .. import bases, events
 from . import factcard, ledger, loops
+from ..bases import consent
 from ..bases.base import HIDE, SAY, Stop, user_file
 from ..for_model import kit as model_kit
 from ..gate import check, facts
@@ -105,7 +106,7 @@ HANDOFF = ('这是一个新对话：这位成员原来用的 AI（{old}）停下
 def swaps(current):
     """Other AIs a seat whose own stopped on its quota or its connection may go on with, in the window as in a headless run (headless/fallback.py
     is that run's own; CREATOR_SWAP_AI=0 turns this one off there): the subscriptions of bases.FITS this user is surely logged in to here
-    (usable() True), of another family, in that order. Never one that may bill per use (FITS holds subscriptions only), never from or to a
+    (usable() True) and lets the software start (consent.may_start), of another family, in that order. Never one that may bill per use (FITS holds subscriptions only), never from or to a
     stand-in, none when the user's 备选AI.json says never or cannot be read. Its "order" (["base", "base:model"]) comes first when
     written, a name the user did not list after it; a name there that is no subscription of FITS is never taken. Asks no model."""
     if current == 'fake' or os.environ.get('CREATOR_SWAP_AI') == '0' or os.environ.get('CREATOR_FAKE_ONLY') or os.environ.get('CREATOR_SMOKE'):
@@ -119,10 +120,10 @@ def swaps(current):
     fits = {name: model for name, model, _ in bases.FITS}
     order = [str(x).partition(':') for x in prefs.get('order') or [] if isinstance(x, str)] if isinstance(prefs.get('order'), list) else []
     wanted = [(n, m or fits[n]) for n, _, m in order if n in fits] + [(n, m) for n, m in fits.items() if n not in {o[0] for o in order}]
-    out = []
+    out, may = [], consent.may_start()
     for name, model in wanted:
         try:
-            if name.split('_')[0] != str(current).split('_')[0] and bases.get(name).usable()[0] is True and (model := model or (bases.get(name).models() or [{}])[0].get('id')):
+            if name.split('_')[0] != str(current).split('_')[0] and may(name) and bases.get(name).usable()[0] is True and (model := model or (bases.get(name).models() or [{}])[0].get('id')):
                 out.append((name, model))
         except Exception:   # a program that cannot even be asked is not one to go on with
             continue
@@ -187,7 +188,8 @@ def ear(name):
 def hearers():
     """Those of them on this computer that are not surely unusable (installed, a login found, not refused for this account). One whose
     login was really checked comes before one with only a login record."""
-    here = {n: bases.get(n).usable()[0] for n in listeners()}
+    may = consent.may_start()   # one the user has not let the software look at is not asked
+    here = {n: bases.get(n).usable()[0] for n in listeners() if may(n)}
     return sorted((n for n in here if here[n] is not False and ear(n)), key=lambda n: here[n] is not True)
 
 
@@ -235,7 +237,8 @@ def hearing(desk, seat, kit, by_owner, exact=True):
         return (HEAR_SPAWN if seat == desk.viola else HEAR_VIOLA).format(title=bases.get(here[0]).title, kit=kit, viola=desk.viola)
     if not exact:   # picking by what is said, not putting the words on screen: done from the picture, nobody asked
         return NO_EARS
-    fix = next((f'{bases.get(n).fix.rstrip("。")}，' for n in listeners() if bases.get(n).fix and (not home_only(desk) or bases.domestic(n, ear(n)) is True)),
+    may = consent.may_start()   # told of none the software may not look at: only naming its models would ask for its login
+    fix = next((f'{bases.get(n).fix.rstrip("。")}，' for n in listeners() if may(n) and bases.get(n).fix and (not home_only(desk) or bases.domestic(n, ear(n)) is True)),
                '在「设置 → 通用 → 转写」里接好转写程序，')   # a domestic viola's user is never told to install one from abroad
     return (DEAF if desk.owner and by_owner else DEAF_ALONE).format(fix=fix)
 

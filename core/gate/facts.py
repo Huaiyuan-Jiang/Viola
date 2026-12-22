@@ -447,7 +447,7 @@ def _short(path):
 GUARDED = re.compile(r'反馈设置\.json|shell-settings\.json|低完整性[^/\s"\']*\.json|偏好文件夹\.json|不用问(?:的事)?\.md|插件密钥|发布账号\.json|外部工具(?:_放行|_项目开关)?\.json|飞书/+允许名单\.json|发布台账|备选ai\.json|remote_secrets|prefs_folder|creator_user_dir'
                      r'|appdata/+roaming/+(?:小薇|创作者interface)|appdata/+local/+(?:小薇|创作者interface)/+窗口|appdata/+roaming/+creator-shell|/创作者偏好|创作者偏好/|key_helper|transcribe_key|mcp_launch|import_mcp|read_(?:chunked_)?secret|\.creator/+project\.json'
                      r'|(?:^|[/\s"\'])\.\w+/+(?:settings[^/\s"\']*\.json|config\.toml)|(?:^|[/\s"\'])hooks\.json'
-                     r'|onboard_host|tools[./]+onboard(?!\w)|程序位置\.json|找程序记录\.json|允许的线路\.json', re.I)   # also the software's own key readers and the project's settings, whose tool switches a member could turn back on;
+                     r'|onboard_host|tools[./]+onboard(?!\w)|程序位置\.json|找程序记录\.json|允许的线路\.json|看已装的ai\.json', re.I)   # also the software's own key readers and the project's settings, whose tool switches a member could turn back on;
 # the guide's backend and the core's connecting entry, and what they keep (a program the user picked, where programs were looked for, own keys
 # agreed to): a member called them to have its own program taken for the user's and to agree to a metered key;
 # the switch that runs members at low integrity and its record; a harness's own settings in a dot folder (.x/settings.local.json, .x/config.toml, hooks.json): one in the project turned the hook off
@@ -539,7 +539,7 @@ PREF_TEXT, PREF_DEPTH = ('.md', '.txt', '.json'), 4   # in a preference folder o
 LEFT = re.compile(r'\.(?:lock|tmp)$', re.I)   # another writer's lock or half-written file: never taken away
 USER_ONLY = re.compile(r'^(?:偏好文件夹\.json|备选ai\.json|外部工具[^/]*\.json|已装技能\.json|设置里选的规矩\.json|parallelism\.json|界面\.json|交片核对\.json|通用规矩\.md|默认项目\.json|生成预算\.json'
                        r'|approved_checks\.json|remote_secrets[^/]*|插件密钥/.+|飞书/.+|创作者偏好/.+|低完整性[^/]*\.json'
-                       r'|程序位置\.json|找程序记录\.json|允许的线路\.json)$', re.I)   # in the user's folder: what only the user sets
+                       r'|程序位置\.json|找程序记录\.json|允许的线路\.json|看已装的ai\.json)$', re.I)   # in the user's folder: what only the user sets
 BOOKS = re.compile(r'^(?:发布台账|生成台账|定时|答复|信箱|运行|后期验收|素材位置|统计|watchdog|未生效的改动)(?:/|$)', re.I)   # the software's own records: never put back
 # (putting them back undid money spent or publications counted: a member tripped the fence to clear the day's limits); a member
 # writing them is for the plugins' own checks and the system to stop, not for this

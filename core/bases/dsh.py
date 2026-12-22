@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted
+from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted, which
 
 # The harness's own ways to start other models, go online or load skills. Left on, a stuck model used them to call five
 # other models behind the software's back; models reach each other through the kit instead.
@@ -169,7 +169,7 @@ class Dsh(Base):
 
     def exe(self):
         """[program, ...] that runs dsh, for its probes and its turns alike (a wrapper resolved to what it starts, see base.command)."""
-        return command(shutil.which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
+        return command(which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
 
     def home(self, variable, folder):
         return Path(os.environ.get(variable) or Path.home() / folder)
@@ -274,7 +274,7 @@ class Dsh(Base):
     def package(self, name):
         """The folder of a dsh plugin package, or None."""
         pkg = '/'.join(name.split('/')[:2])
-        for root in (Path(shutil.which('dsh') or 'dsh').parent / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
+        for root in (Path(which('dsh') or 'dsh').parent / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
             if (root / pkg).is_dir():
                 return root / pkg
         return None
