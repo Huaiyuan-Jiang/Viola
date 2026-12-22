@@ -222,7 +222,7 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
 
     role = for_this_seat('Viola' if viola else '成员')
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`') for spec in plugins(enabled, has).values()]
+    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has).values() if (line := shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`'))]
     parts = [for_this_seat('软件'), role]
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))

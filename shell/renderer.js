@@ -911,6 +911,8 @@ function fillRequest(text){
   if(!draft.trim()){replyTo=null;setTalk(null);}
   putExample(draft.trim()?draft+'\n'+text:text);
 }
+// 白模预演成员先不能用（core/for_model/先收起.json）：空页不出这个例子，放开时改成 true
+const SCENE_EXAMPLE=false;
 function addSceneExample(host){
   const examples=host.querySelector('.start-ex');
   if(!examples||examples.querySelector('.start-scene'))return;
@@ -921,13 +923,13 @@ function addSceneExample(host){
 }
 function drawStart(){const host=$('empty');
   if(!host._sceneObserver&&typeof MutationObserver==='function'){
-    host._sceneObserver=new MutationObserver(()=>addSceneExample(host));
+    host._sceneObserver=new MutationObserver(()=>{if(SCENE_EXAMPLE)addSceneExample(host);});
     host._sceneObserver.observe(host,{childList:true});
   }
-  if(window.FilesStart){FilesStart.draw(host,{api:creator,folder:()=>snapshot?.folder||null,pick:()=>Drop.pick(),put:putExample});addSceneExample(host);return;}if(host.dataset.drawn==='1')return;host.dataset.drawn='1';host.replaceChildren();
+  if(window.FilesStart){FilesStart.draw(host,{api:creator,folder:()=>snapshot?.folder||null,pick:()=>Drop.pick(),put:putExample});if(SCENE_EXAMPLE)addSceneExample(host);return;}if(host.dataset.drawn==='1')return;host.dataset.drawn='1';host.replaceChildren();
   const add=el('button','btn accent','添加素材');add.type='button';add.id='start-add';add.onclick=()=>Drop.pick();
   const ex=el('div','start-ex');for(const t of EXAMPLES){const b=el('button','start-chip',t);b.type='button';b.onclick=()=>{const p=$('prompt');p.value=t;p.focus();p.dispatchEvent(new Event('input',{bubbles:true}));};ex.append(b);}
-  host.append(el('div','start-h','在下面说想怎么做。还没放素材的话，先点「添加素材」'),add,el('div','start-tip','录音、视频、图片、文稿、字幕都能加，可以一次选好几份，也可以直接拖进这个窗口'),ex);addSceneExample(host);}
+  host.append(el('div','start-h','在下面说想怎么做。还没放素材的话，先点「添加素材」'),add,el('div','start-tip','录音、视频、图片、文稿、字幕都能加，可以一次选好几份，也可以直接拖进这个窗口'),ex);if(SCENE_EXAMPLE)addSceneExample(host);}
 function drawMembers(){
   const key=snapshot.folder+'|'+convo.namesKey+'|'+seatStates().map(s=>s.seat+':'+s.base+':'+s.model+':'+(s.temp?'1':'0')+':'+(Boolean(s.read_only)?'1':'0')).join('\n');
   if(key!==memberKey){memberKey=key;}   // 工牌墙自己按内容比对着只改变了的那几张；这里的 key 只记「换了项目、换了称呼、换了席位」
