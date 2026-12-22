@@ -166,6 +166,9 @@ class Acp(Base):
             raise Stop(f'{self.title} 现在用不了：{why}。')
         self.secret = self.secret_values()
 
+    def kept_env(self):
+        return tuple(self.sheet.get('env', ())) + tuple(self.sheet.get('secrets', ()))
+
     def env(self):
         return {**self.sheet.get('env', {}), **(self.secret or {})}
 

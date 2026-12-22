@@ -26,6 +26,43 @@ PREFIX = 'creator-mcp/'   # 凭据管理器里软件自己的条目都以它开�
 CHUNKED = '__CHUNKED__:'
 LOGIN_REQUIRED = '请到「设置 > 外部工具（MCP）」登录或重新登录。'
 SENSITIVE_KEY = re.compile(r'KEY|TOKEN|SECRET|AUTH|COOKIE|PASSWORD|PASSWD|CREDENTIAL', re.I)
+MCP_DROP = frozenset(('CREATOR_KIT_TOKEN', 'CREATOR_KIT_PASS', 'CREATOR_SEAT', 'CREATOR_JOB', 'CREATOR_WINDOW_KEY', 'CREATOR_BROWSER'))
+MCP_VENDOR_DROP = frozenset((
+    'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+    'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_ORGANIZATION', 'OPENAI_PROJECT',
+    'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+    'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'CODE_ASSIST_ENDPOINT', 'CLOUD_SHELL',
+    'GEMINI_CLI_USE_COMPUTE_ADC', 'GEMINI_CLI_AUTH_OVERRIDE', 'AGY_ADC_AUTH',
+))
+
+
+def _codex_env_keys():
+    import tomllib
+    try:
+        path = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'config.toml'
+        cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        return frozenset()
+    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+    return frozenset(p['env_key'].upper() for p in providers.values() if isinstance(p, dict) and isinstance(p.get('env_key'), str) and p['env_key'])
+
+
+def clean_env(source, declared=None):
+    """Build an MCP subprocess environment: strip internal tokens, AI vendor endpoints, Codex custom keys, and ambient
+    sensitive env vars from `source`, then apply only variables explicitly declared in `declared`."""
+    declared = dict(declared or {})
+    explicit = {k.upper() for k in declared}
+    extra_drop = _codex_env_keys()
+    out = {}
+    for k, v in source.items():
+        ku = k.upper()
+        if ku in explicit:
+            continue
+        if ku in MCP_DROP or ku in MCP_VENDOR_DROP or ku in extra_drop or SENSITIVE_KEY.search(k):
+            continue
+        out[k] = v
+    out.update(declared)
+    return out
 
 
 class Problem(Exception):

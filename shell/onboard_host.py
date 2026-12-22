@@ -510,12 +510,21 @@ def login(pid):
         say(done=True, signedIn=False)
         return 1
     try:
-        from core.bases.base import spawn, kill_tree
+        from core.bases.base import spawn, kill_tree, clean_vendor_env
+        keep = ()
+        if pid == 'claude':
+            from core.bases.claude import Claude
+            keep = Claude().kept_env()
+        elif pid == 'codex':
+            from core.bases.codex import Codex
+            keep = Codex().kept_env()
+        login_env = clean_vendor_env(os.environ, keep=keep)
     except ImportError:
         spawn = lambda a, **kw: subprocess.Popen(a, creationflags=programs.HIDE, **kw)  # noqa: E731
         kill_tree = lambda p: p.kill()  # noqa: E731
+        login_env = None
     proc = spawn([*argv, *LOGIN[pid][0]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                 creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None)
+                 creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None, env=login_env)
     timer = threading.Timer(LOGIN_WAIT, lambda: kill_tree(proc))
     timer.daemon = True
     timer.start()

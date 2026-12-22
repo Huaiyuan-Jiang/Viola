@@ -372,7 +372,7 @@ def probe(program, signed=None, how=None, problem=None):
         if state is True:
             return dict(state='ok', ready=True, why=why or '')
         if state is False:
-            if 'API Key' in (why or '') or '云平台' in (why or ''):
+            if any(w in (why or '') for w in ('不再让', '软件不用', '软件不支持')):
                 return dict(state='blocked', ready=False, why=why)
             return dict(state='signed-out', ready=False, why=why or '', fix=dict(kind='login-outside', program=program))
         return dict(state='unknown', ready=False, why=why or '', fix=dict(kind='retry'))

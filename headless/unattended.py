@@ -12,6 +12,7 @@ stops the run. While it runs, the owner may still answer a waiting question or t
 import json
 import math
 import os
+from pathlib import Path
 import queue
 import shlex
 import sys
@@ -666,12 +667,18 @@ def auto_pick(engine, folder, seat, swapped):
         return None, W.say('swap.never')
     try:
         row = next((x for x in engine.state(normalize_folder(folder)).get('seats') or [] if x.get('seat') == seat), None) or {}
-        have = engine.bases().get('bases') or []
+        try:
+            have = engine.bases(fresh=True).get('bases') or []
+        except TypeError:
+            have = engine.bases().get('bases') or []
     except Exception as error:
         return None, W.say('swap.cannot_list')
     got, skipped = fb.pick(have, row.get('base') or '', prefs, tried=swapped)
     if got:
-        return got[0], None
+        chosen = got[0]
+        info = next((b for b in have if b.get('name') == chosen['base']), None) or {}
+        declared = set(prefs.get('subscription') or ())
+        return dict(chosen, allow_metered=prefs['metered'], billing=info.get('billing'), declared_sub=chosen['base'] in declared), None
     return None, W.say('swap.none') if not skipped else W.say('swap.none_with', 全部原因=' '.join(w for _, w in skipped))
 
 
@@ -715,6 +722,7 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
                 break
             seat = kw.get('to') or 'viola'
             cause = cause_words(got, seat)
+            require_sub = False
             if fallback:
                 base, model = fallback.pop(0)
                 old, new = seat_words(engine, folder, seat), f'{base} {model}'
@@ -726,10 +734,18 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
                         got['fallback_skipped'] = note
                     break
                 base, model = pick['base'], pick['model']
+                require_sub = (not pick.get('allow_metered')) and not (pick.get('declared_sub') and pick.get('billing') is None)
                 old, new = seat_words(engine, folder, seat), f'{pick["title"]} {model}'
             swapped.append(base)
             try:
                 engine.seat(folder, 'set', seat=seat, base=base, model=model)
+                if require_sub:
+                    from core import events as core_events
+                    pfile = Path(normalize_folder(folder)) / '.creator' / 'project.json'
+                    saved = core_events.load(pfile, None)
+                    if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
+                        saved['seats'][seat]['require_sub'] = True
+                        core_events.save(pfile, saved)
             except Exception as error:   # a named one that does not exist or is refused here: keep how the run ended, say why, try the next
                 from .server import scrub
                 note = f'{base}:{model} {scrub(error, 300) if isinstance(error, (ValueError, Conflict)) else safe_text(error)}'

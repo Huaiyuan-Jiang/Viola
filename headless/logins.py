@@ -79,10 +79,23 @@ def ais(bases, env=None):
         usable = b.get('usable')
         state = 'ok' if usable is True else 'missing' if usable is False else 'unknown'
         note = (b.get('fix') if usable is False else b.get('why')) or ''
-        if name == 'claude':   # the same login file the lines above read (preflight): two ways of asking must not give two answers
-            login = claude_login(env)
-            state = login['credentials'] if login['credentials'] in STATES else state
-            note = {'ok': W.say('login.note.claude_ok'), 'expired': W.say('login.note.claude_expired'), 'missing': W.say('login.note.claude_missing')}.get(login['credentials'], note or W.say('login.note.claude_unknown'))
+        if name == 'claude':
+            if usable is True:
+                if b.get('billing') == 'metered':
+                    state = 'ok'
+                    note = note or W.say('login.note.claude_ok')
+                else:
+                    login = claude_login(env)
+                    state = 'expired' if login['credentials'] == 'expired' else 'ok'
+                    note = W.say('login.note.claude_expired') if state == 'expired' else (note or W.say('login.note.claude_ok'))
+            elif usable is False:
+                login = claude_login(env)
+                state = 'expired' if login['credentials'] == 'expired' else 'missing'
+                note = W.say('login.note.claude_expired') if state == 'expired' else (note or W.say('login.note.claude_missing'))
+            else:
+                login = claude_login(env)
+                state = login['credentials'] if login['credentials'] in STATES else state
+                note = {'ok': W.say('login.note.claude_ok'), 'expired': W.say('login.note.claude_expired'), 'missing': W.say('login.note.claude_missing')}.get(login['credentials'], note or W.say('login.note.claude_unknown'))
         try:
             snap = limits_snapshot(name)
         except Exception:   # noqa: BLE001

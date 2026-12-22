@@ -143,11 +143,10 @@ def resolve(name, spec, reader=None):
 class Relay:
     def __init__(self, name, spec, given, project, reader=None):
         spec, env, headers, self.secrets, refresh = resolve(name, spec, reader)
-        child = {k: v for k, v in os.environ.items() if k not in DROP}
+        child = config.clean_env(os.environ, env)
         self.name, self.words = name, config.deny_words(given)
         self.timeout, self.limit = float(spec.get('timeout_s') or config.TIMEOUT_S), int(spec.get('max_chars') or config.MAX_CHARS)
         self.lists, self.calls, self.late, self.lock, self.out, self.closing = set(), {}, set(), threading.Lock(), sys.stdout.buffer, False
-        child = dict(child, **env)
         needed(spec, child, verify=False)   # npx、uvx 起的：直接用统一找法找到的那个文件起，只看文件、不查版本
         self.link = rpc.connect(spec, child, headers, project or os.getcwd(), self.upstream, refresh)
         threading.Thread(target=self.clock, daemon=True).start()
@@ -276,7 +275,7 @@ def probe(spec, given, reader=None, name=None):
     secrets, session, shown = [], None, {}
     try:
         spec, env, headers, secrets, refresh = resolve(name, spec, reader)
-        child = dict({k: v for k, v in os.environ.items() if k not in DROP}, **env)
+        child = config.clean_env(os.environ, env)
         need = needed(spec, child)
         if need:
             from shell import mcp_needs

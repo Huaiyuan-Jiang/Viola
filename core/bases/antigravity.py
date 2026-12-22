@@ -45,6 +45,7 @@ class Antigravity(Base):
     catalog_seen = None
 
     def __init__(self):
+        self.billing = None
         self._reset(None)
     def _reset(self, model):
         self.model, self.result, self.pending = model, {}, []
@@ -73,7 +74,9 @@ class Antigravity(Base):
         # 听音视频、换 AI、团队默认、接 AI 都要一个能听的型号（清单空了这几处都把 Antigravity 排除了）。
         login = signed_in()
         if login is False:
+            self.billing = None
             return (False, 'Antigravity 还没有登录。'), []
+        self.billing = 'subscription' if login is True else 'metered'
         state = (True, '已接好 Antigravity，使用你当前的 Antigravity 登录额度') if login else (None, '找到了 Antigravity CLI，能不能用要第一次干活时才知道。')
         return state, [dict(m) for m in MODELS]
 
@@ -87,6 +90,9 @@ class Antigravity(Base):
         ok, why = self.usable()
         if ok is False:
             raise Stop(f'{why}{self.fix}。' if '登录' in why or '没装' in why else why)   # what to do goes with it: the work log is where the user reads it
+    def kept_env(self):
+        return ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION')
+
     def env(self):   # its turns too (run_turn): every agy the software starts, never the software's own environment
         return dict(NO_UPDATE)
     def denied(self):

@@ -10,7 +10,7 @@
 一个文件夹就是一个项目，对话像微信群。你提要求后，Viola 分活，成员互相问和核对，做完回你一句。你看得到谁在做什么、在等谁，随时能按停，之后接着做。有活时关窗口，软件收进托盘继续干。多个项目能同时开，切走的接着跑。成员栏能加减成员、点一下换模型，也能选 AI 多说进度、照常或做完再说。这两项是新加的，还在验证。
 
 ### 用你已有的 AI 订阅
-第一次打开的引导里可以直接接入五家服务商，分别是 Kimi、MiniMax、智谱 GLM、DeepSeek 和腾讯的 WorkBuddy；如果你的电脑上已经登录了 Claude Code、Codex 或 Antigravity，引导会直接认出来，不用填 Key。加上其他可直接调用的工具，软件一共能指挥九个 AI 程序，分别是 Claude Code、Codex、Antigravity、Gemini CLI、Kimi Code、MiniMax Code、DeepSeek Harness、OpenCode 和 CodeBuddy Code。买好的会员和套餐直接用，按用量收费的 API Key 要在设置里明确同意才用。哪家额度用完或断线，软件自动换一家你登好的接着做。首次打开有引导，软件认出已有 AI 程序让你挑，缺的帮你装，还自带 Python 和 ffmpeg。这套引导是新加的，还在验证。
+第一次打开的引导里可以直接接入五家服务商，分别是 Kimi、MiniMax、智谱 GLM、DeepSeek 和腾讯的 WorkBuddy；如果你的电脑上已经登录了 Claude Code、Codex 或 Antigravity，引导会直接认出来，不用填 Key。加上其他可直接调用的工具，软件一共能指挥九个 AI 程序，分别是 Claude Code、Codex、Antigravity、Gemini CLI、Kimi Code、MiniMax Code、DeepSeek Harness、OpenCode 和 CodeBuddy Code。买好的会员、套餐或各命令行程序自己配好的登录方式都能直接用；软件自己托管的按量 API Key 要在设置里明确同意才用，无人值守自动换 AI 时也只在你允许后才会切到按量计费的账号。哪家额度用完或断线，软件自动换一家你登好的接着做。首次打开有引导，软件认出已有 AI 程序让你挑，缺的帮你装，还自带 Python 和 ffmpeg。这套引导是新加的，还在验证。
 
 ### 剪辑和看片
 剪辑页时间线照剪映专业版做，能播、能剪、能导出。导出成片会优先用显卡编码，NVIDIA、Intel 核显和 AMD 显卡都支持，速度很快，实测只有 Intel 核显的普通笔记本也能正常导出。如果电脑上一个能用的显卡编码都没有，也能导出成片，只是速度会慢很多，导出时电脑也会卡。这时你在剪辑页点导出，导出框会先提醒你只能用处理器导出，按钮也会改成用处理器导出，你点确认后才会开始；如果是 AI 替你导出，它也会先问你，得到同意后才改用处理器。需要注意，画讲解图形和动画、出白模预演小片、按句切分句素材包、把剪映认不了的片源转成剪映能用的，以及在软件里预览本来放不了的格式，这五样这一版只支持显卡编码，没有可用显卡编码时做不了，软件会直接告诉你做不了。AI 一条命令改时间线一处，你在剪辑页看得到它在剪，这项是新加的，还在验证。成片在对话里直接能播。你看片时放到哪一刻记一条，一次发给 Viola 改。你还能导出剪映草稿，在剪映里接着改。
@@ -39,7 +39,7 @@
 
 1. Windows 10 或 Windows 11（64 位）。
 2. 不用自己装 Python。发布包在 `runtime\python` 目录里自带了一份 Python，里面已经装好画字幕、图形和封面需要的库。就算你电脑上本来装过 Python，软件也一律用包里这一份。只有当你设置了环境变量 `CREATOR_PYTHON`，把它指向你自己的 3.11 或更新版本的 `python.exe` 时，软件才会改用你的 Python。
-3. 准备至少一家常用的 AI 订阅或账号。第一次打开软件时，引导里可以选接五家服务商：Kimi、MiniMax、智谱 GLM、DeepSeek 和 WorkBuddy，其中 WorkBuddy 是腾讯的套餐，软件通过 CodeBuddy Code 这个程序去接它。引导会自动从各家官方来源下载装好缺的程序，你填上对应服务商的 API Key 就行，Kimi Code 和 MiniMax Code 也支持直接网页登录。如果你这台电脑上已经登录了用 Claude 账号的 Claude Code、用 ChatGPT 账号的 Codex，或者用 Google 账号的 Antigravity，不用填 Key，引导会自动认出来直接用。除了引导里出现的这些，软件一共能指挥九个 AI 程序，完整名单是 Claude Code、Codex、Antigravity、Gemini CLI、Kimi Code、MiniMax Code、DeepSeek Harness、OpenCode 和 CodeBuddy Code。
+3. 准备至少一家常用的 AI 订阅或账号。第一次打开软件时，引导里可以选接五家服务商：Kimi、MiniMax、智谱 GLM、DeepSeek 和 WorkBuddy，其中 WorkBuddy 是腾讯的套餐，软件通过 CodeBuddy Code 这个程序去接它。引导会自动从各家官方来源下载装好缺的程序，你填上对应服务商的 API Key 就行，Kimi Code 和 MiniMax Code 也支持直接网页登录。如果你这台电脑上已经配好了 Claude Code（Claude 账号、API Key 或云平台）、Codex（ChatGPT 账号或 API Key）或 Antigravity（Google 账号或 API Key），不用另填 Key，引导会自动认出来直接用。除了引导里出现的这些，软件一共能指挥九个 AI 程序，完整名单是 Claude Code、Codex、Antigravity、Gemini CLI、Kimi Code、MiniMax Code、DeepSeek Harness、OpenCode 和 CodeBuddy Code。
 4. 不用自己装 ffmpeg。发布包里已经带着 ffmpeg 和 ffprobe，AI 看画面、导出成片，以及检查响度和静止画面都要用到它。第一次打开软件时，软件会把包里这一份装进自己的文件夹，过程不用联网，也不会改系统的 PATH。只有包里这一份损坏或不全时，软件才会在后台自动下载一份，大约 57 MB，下载完成以前纯文字的活照常能做。
 
 然后：

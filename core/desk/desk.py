@@ -448,6 +448,8 @@ class Desk:
                 driver = job.bases.get(candidate)
                 try:
                     if driver.usable()[0] is not False:
+                        if (candidate, selected) not in configured and getattr(driver, 'billing', None) != 'subscription':
+                            continue
                         driver.preflight(selected)
                         driver.ready_for(self.work)
                         hearing = job.bases.hears(candidate, selected)
@@ -501,9 +503,10 @@ class Desk:
             except FileExistsError:
                 raise model_kit.Bad(f'名字 {name} 已被占用，换一个名字。') from None
             shown_title, st, kit_st = (title or '').strip() or next(t for k in range(1, 99) if (t := HELPER[bool(hears)] + f' {k}' * (k > 1)) not in {i.get('title') for i in self.seats.values()}), os.lstat(made), os.lstat(kit)   # it, the kit it is in, and where it really is
+            auto_sub = ((base_name, model_name) in here and (base_name, model_name) not in configured) or (not (base or model) and base_name == viola_info['base'] and bool(viola_info.get('require_sub')))
             self.seats[name] = dict(base=base_name, model=model_name, session=None, title=shown_title, named=bool((title or '').strip()), about=str(about or '').strip(), trade=trade or ('听写' if hears else None), temp=True, parent=seat,
                                     parent_job=parent_job, owned_kit=[st.st_dev, st.st_ino, kit_st.st_dev, kit_st.st_ino, os.path.normcase(str(made.resolve()))],
-                                    since=self.count, mail=len(self.msgs))   # jobs and words for its name before this were another helper's: never told as its own (project.history, pending)
+                                    since=self.count, mail=len(self.msgs), **({'require_sub': True} if auto_sub else {}))   # jobs and words for its name before this were another helper's: never told as its own (project.history, pending)
             self.fit(name)
             self.called.add(name)
             self.lent.update({parent_job: driver.title} if (base_name, model_name) in here and (base_name, model_name) not in configured else {})   # the user is told whose quota it spent

@@ -86,12 +86,25 @@ def fitted(usual):
     from .. import bases
     if usual.get('from') != 'builtin':
         return usual
+    if time.time() - FIT_SEEN.get('at', 0) <= 60 and FIT_SEEN.get('found'):
+        cached = next(((f[0], f[2], FIT_SEEN['found'][f[0]]) for f in bases.FITS if FIT_SEEN['found'].get(f[0])), None)
+        if cached:
+            cname, cleast, _ = cached
+            try:
+                cdrv = bases.get(cname)
+                cok = cdrv.usable()[0]
+                if not ((cok is True or cok is cleast is None) and getattr(cdrv, 'billing', None) == 'subscription'):
+                    FIT_SEEN.clear()
+            except Exception:
+                FIT_SEEN.clear()
     if time.time() - FIT_SEEN.get('at', 0) > 60:
         found = {}
-        def look(name, model, least):   # True: surely logged in; None from one that says so only when a login record is there
+        def look(name, model, least):   # confirmed subscriptions only (billing == 'subscription'); never auto-fits a metered or unknown-billing CLI
             try:
-                if (ok := bases.get(name).usable()[0]) is True or ok is least is None:
-                    found[name] = model or (bases.get(name).models() or [{}])[0].get('id')
+                driver = bases.get(name)
+                ok = driver.usable()[0]
+                if (ok is True or ok is least is None) and getattr(driver, 'billing', None) == 'subscription':
+                    found[name] = model or (driver.models() or [{}])[0].get('id')
             except Exception:   # a program that cannot even be asked is not what the user has
                 pass
         looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in bases.FITS]
@@ -106,7 +119,8 @@ def fitted(usual):
         name, model = route[0], route[1]
         return dict(usual, viola=dict(usual['viola'], base=name, model=model), team={s: dict(i, base=name, model=model) for s, i in usual['team'].items()},
                     fitted=name, note=OWN_ROUTE.format(name=route[2]))
-    return dict(usual, viola=dict(usual['viola'], base=name, model=model), team={s: dict(i, base=name, model=model) for s, i in usual['team'].items()},
+    return dict(usual, viola=dict(usual['viola'], base=name, model=model, require_sub=True),
+                team={s: dict(i, base=name, model=model, require_sub=True) for s, i in usual['team'].items()},
                 fitted=name, note=FITTED.format(title=bases.get(name).title))
 
 
@@ -138,8 +152,10 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
     home, name, usual = home_of(folder), name if name is None else named(name), defaults()
     project = events.load(home / 'project.json', dict(seats={}))
     before = json.dumps(project, sort_keys=True)
+    auto_fitted = False
     if not base and 'viola' not in project['seats']:
         usual = fitted(usual)
+        auto_fitted = bool(usual['viola'].get('require_sub'))
         base, model, team, title, trade = usual['viola']['base'], usual['viola']['model'], team or usual['team'], title or usual['viola'].get('title'), trade or usual['viola'].get('trade')
         read_only = usual['viola'].get('read_only') if read_only is None else read_only
     if plugins is None and 'plugins' not in project:   # a project already set up keeps the plugins it has
@@ -149,11 +165,14 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
                                            trade=trade or old.get('trade'), session=old.get('session'))
     only(viola, read_only, old)
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
-        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'require_sub')]
         viola['session'] = None
+    if auto_fitted:
+        viola['require_sub'] = True
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
-        project['seats'][seat] = dict(base=info['base'], model=info['model'], session=None, title=info.get('title'), trade=info.get('trade'))
+        project['seats'][seat] = dict(base=info['base'], model=info['model'], session=None, title=info.get('title'), trade=info.get('trade'),
+                                      **({'require_sub': True} if info.get('require_sub') else {}))
         only(project['seats'][seat], info.get('read_only'), kept.get(seat, {}))
     for seat, info in project['seats'].items():
         if info.get('trade') and Path(info['trade']).name != info['trade']:
@@ -510,7 +529,7 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
                 desk.fit(seat)
             info.update({k: v for k, v in dict(base=base, model=model, title=title, trade=trade, about=about, read_only=read_only).items() if v is not None})
             if fresh:
-                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'require_sub')]
                 info['session'] = None
             out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
             if op == 'add':

@@ -17,7 +17,43 @@ from pathlib import Path
 
 from .. import old_folders
 
-HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # no child may open a console window of its own, whoever started us
+HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+# Known AI vendor credentials / endpoints stripped from child processes unless explicitly kept by the target harness.
+VENDOR_ENV = frozenset((
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+    'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+    'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
+    'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK',
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_ORGANIZATION', 'OPENAI_PROJECT',
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+    'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'CODE_ASSIST_ENDPOINT',
+    'CLOUD_SHELL', 'GEMINI_CLI_USE_COMPUTE_ADC', 'GEMINI_CLI_AUTH_OVERRIDE', 'AGY_ADC_AUTH',
+    'DEEPSEEK_API_KEY', 'KIMI_API_KEY', 'MOONSHOT_API_KEY', 'MINIMAX_API_KEY',
+    'ZHIPU_API_KEY', 'GLM_API_KEY', 'BIGMODEL_API_KEY', 'OPENROUTER_API_KEY',
+    'XAI_API_KEY', 'CURSOR_API_KEY', 'CODEBUDDY_API_KEY', 'TENCENT_API_KEY',
+    'ARK_API_KEY', 'DASHSCOPE_API_KEY', 'MIMO_API_KEY', 'ELEVENLABS_API_KEY',
+))
+
+
+def codex_custom_env_keys():
+    """Variable names declared under model_providers.*.env_key in ~/.codex/config.toml (names only, never values)."""
+    import tomllib
+    try:
+        path = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'config.toml'
+        cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        return frozenset()
+    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+    return frozenset(p['env_key'] for p in providers.values() if isinstance(p, dict) and isinstance(p.get('env_key'), str) and p['env_key'])
+
+
+def clean_vendor_env(source, keep=()):
+    """Copy `source` env without other vendors' credentials/endpoints; `keep` lists variable names belonging to the target process."""
+    blocked = {k.upper() for k in VENDOR_ENV} | {k.upper() for k in codex_custom_env_keys()}
+    allowed = {k.upper() for k in keep if isinstance(k, str) and k}
+    drop = blocked - allowed
+    return {k: v for k, v in source.items() if k.upper() not in drop}   # no child may open a console window of its own, whoever started us
 LOGIN = '登录和额度要第一次干活时才知道'   # what no harness lets the software see without a request or reading its keys
 VERDICTS = ('ok', 'quota', 'channel', 'cut', 'timeout', 'empty', 'blocked', 'looped')   # looped: stopped going round in circles, it goes on
 SAY = {'looped': '同一个办法连着几次没成，软件让它停下换个办法', 'quota': '额度用完了', 'channel': '和 AI 服务的连接出了问题', 'cut': '回复太长，没说完', 'timeout': '干的时间超过了上限，被软件停掉了',
@@ -425,6 +461,13 @@ class Base:
         """A harness that steers: has its turn ended, so that no more words can reach it in this turn?"""
         return True
 
+    billing = None   # 'subscription' | 'metered' | 'unknown' | None: set by usable()/auth()
+    require_sub = False   # True on auto-swapped seats without metered authorization: enforced in run_turn() before spawn
+
+    def kept_env(self):
+        """Ambient vendor env var names that belong to this harness and may be inherited."""
+        return ()
+
     def env(self):
         """Variables to set for its process; None removes one the software itself was started with."""
         return {}
@@ -620,6 +663,9 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
     started, awake = time.time(), Awake()
     try:
         base.before(work)
+        if getattr(base, 'require_sub', False) or os.environ.get('CREATOR_REQUIRE_SUBSCRIPTION') == '1' or (extra_env or {}).get('CREATOR_REQUIRE_SUBSCRIPTION') == '1':
+            if getattr(base, 'billed', True) and getattr(base, 'billing', None) != 'subscription':
+                raise Stop('当前登录不是确认的订阅账号，未开启按量计费授权，已停止启动。')
         base.preflight(model)   # the host's own look at the route, for every seat and every turn
         data, args = base.words(prompt), base.argv(prompt, session, model)
         if not base.stdin_prompt and too_long(args):   # never cut short: it is told the message is in the file, and the record says so
@@ -633,7 +679,8 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         return dict(session=session, verdict='blocked', detail=UNSENT, reply='')
     except Stop as why:   # the harness refuses before it starts (a login that bills by use): nothing is sent
         return dict(session=session, verdict='blocked' if why.resets is None else 'quota', detail=str(why), reply='', resets_at=why.resets or None)
-    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PWD=str(work), **base.env(), **(extra_env or {}))   # once its route is known (a key it takes goes to it alone)
+    env = dict(clean_vendor_env(os.environ, keep=base.kept_env()), PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PWD=str(work), **base.env(), **(extra_env or {}))   # once its route is known (a key it takes goes to it alone)
+    env.pop('CREATOR_REQUIRE_SUBSCRIPTION', None)
     try:
         proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k != 'CREATOR_WINDOW_KEY'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
                      stdin=subprocess.PIPE if base.stdin_prompt else subprocess.DEVNULL)

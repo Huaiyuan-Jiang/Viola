@@ -21,9 +21,29 @@ RUNS_MAX_BYTES = 400_000   # 记录文件超过这么大，只留最近的 RUNS_
 RUNS_KEEP = 1500
 CMD_SECONDS = 300
 NOT_FROM_HERE = ('CREATOR_SEAT', 'CREATOR_SEAT_TITLE', 'CREATOR_KIT_TOKEN', 'CREATOR_KIT_PASS', 'CREATOR_JOB')
-# 按量付费的 Key 和地址：软件起各家底座时都剥掉（core/bases 里的 PAID），定时起的子进程同样不带，这里也不让它们落到成员写的代码手里
-PAID = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
-        'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA')
+# 外部 API Key、OAuth 令牌与网关环境变量：定时起的子进程不带这些变量，防止它们落到成员写的代码手里
+PAID = frozenset((
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+    'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+    'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK',
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_ORGANIZATION', 'OPENAI_PROJECT',
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+    'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'CODE_ASSIST_ENDPOINT',
+    'CLOUD_SHELL', 'GEMINI_CLI_USE_COMPUTE_ADC', 'GEMINI_CLI_AUTH_OVERRIDE', 'AGY_ADC_AUTH',
+))
+SECRET_ENV = re.compile(r'KEY|TOKEN|SECRET|AUTH|COOKIE|PASSWORD|PASSWD|CREDENTIAL', re.I)
+
+
+def _codex_env_keys():
+    import tomllib
+    try:
+        path = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'config.toml'
+        cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        return frozenset()
+    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+    return frozenset(p['env_key'].upper() for p in providers.values() if isinstance(p, dict) and isinstance(p.get('env_key'), str) and p['env_key'])
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BOOT = r'''
 import importlib.util, json, sys
@@ -182,7 +202,10 @@ def run_command(work, argv, allowed=None, env=None):
         return 1, f'没有做：插件 {name} 不在。'
     payload = dict(plugins=str(plugins_dir()), name=name, args=argv[1:],
                    ctx=dict(work=str(work), scratch='.creator/scratch', max_width=1568, seat='timer', job=None, title='定时'))
-    env = {k: v for k, v in (os.environ if env is None else env).items() if k not in NOT_FROM_HERE and k not in PAID and not k.startswith('CREATOR_HEADLESS_')}
+    extra_drop = _codex_env_keys()
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if k not in NOT_FROM_HERE and k.upper() not in PAID and k.upper() not in extra_drop
+           and not k.startswith('CREATOR_HEADLESS_') and not SECRET_ENV.search(k)}
     env['PYTHONIOENCODING'] = 'utf-8'
     # 子进程不能在项目文件夹里起：python -c 会把当前文件夹放在 sys.path 最前面，项目根目录里成员放的 json.py、re.py 就会先于标准库被导入，
     # 在没有成员身份、带用户完整环境的子进程里跑；Windows 找 ffmpeg 这类程序也先找当前文件夹。所以 -P（不把当前文件夹放进 sys.path），

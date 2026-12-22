@@ -159,17 +159,26 @@ def quiet_env(argv):
     return QUIET.get(Path(first).stem.lower())
 
 
-def ask(argv, wait=None):
+def ask(argv, wait=None, keep=()):
     """跑一条不连模型的查询，回 (退出码, 输出) 或 None（起不来、等太久）。不弹窗口，不读标准输入，在系统临时文件夹里跑。
+    默认剥离各厂商凭据环境变量，仅在显式传 keep 时放行本家所需变量。
     它和它起的子进程绑在一起（核心的 spawn，Windows 的作业对象）：等太久时一起结束，不会因为孙进程还占着输出就一直等。"""
     try:
-        from core.bases.base import spawn, kill_tree, release
-    except ImportError:   # 核心不在时（单独测这个文件）：普通起法
-        spawn, kill_tree, release = None, (lambda p: p.kill()), (lambda p: None)
+        from core.bases.base import spawn, kill_tree, release, clean_vendor_env
+    except ImportError:   # 核心不在时（单独测这个文件）：普通起法且仍剥离常见厂商凭据
+        spawn, kill_tree, release, clean_vendor_env = None, (lambda p: p.kill()), (lambda p: None), None
     extra = quiet_env(argv)
+    keep_set = keep if keep is not None else ()
+    if clean_vendor_env is not None:
+        base_env = clean_vendor_env(os.environ, keep=keep_set)
+    else:
+        allowed = {k.upper() for k in keep_set if isinstance(k, str) and k}
+        drop_prefixes = ('ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'CODEX_', 'GEMINI_', 'GOOGLE_', 'AWS_', 'AGY_', 'DEEPSEEK_', 'KIMI_', 'MOONSHOT_', 'MINIMAX_')
+        base_env = {k: v for k, v in os.environ.items() if k.upper() in allowed or not any(k.upper().startswith(p) for p in drop_prefixes)}
+    run_env = {**base_env, **extra} if extra else base_env
     try:
         kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, cwd=os.environ.get('TEMP') or None,
-                  env={**os.environ, **extra} if extra else None)
+                  env=run_env)
         proc = spawn(argv, **kw) if spawn else subprocess.Popen(argv, **kw)
     except (OSError, ValueError):
         return None
@@ -218,7 +227,12 @@ def _minimax_login_file():
 def signed_in(pid, argv):
     """这个程序自己登录了没有：True、False，或者 None（不用登录，或者查不出来）。"""
     if pid == 'claude':
-        done = ask([*argv, 'auth', 'status'])
+        try:
+            from core.bases.claude import Claude
+            keep = Claude().kept_env()
+        except ImportError:
+            keep = None
+        done = ask([*argv, 'auth', 'status'], keep=keep)
         if not done:
             return None
         info = first_json(done[1])
@@ -247,8 +261,13 @@ def signed_in(pid, argv):
         if active.get('kind') == 'minimax-oauth':
             return _minimax_login_file()
         return active.get('hasApiKey') is True
-    if pid == 'gemini':   # 和核心一样只看 Google 登录记录在不在（core/bases/gemini.py 的 usable），不打开它
-        return (Path(os.environ.get('USERPROFILE') or Path.home()) / '.gemini' / 'oauth_creds.json').is_file()
+    if pid == 'gemini':   # 共用 core/bases/gemini.py 的 resolve_auth，只看配置类型名、环境变量存在性和登录文件，不读密钥值
+        home = Path(os.environ.get('GEMINI_CLI_HOME') or os.environ.get('USERPROFILE') or Path.home())
+        try:
+            from core.bases.gemini import resolve_auth as gemini_resolve_auth
+            return gemini_resolve_auth(home)[1]
+        except ImportError:
+            return (home / '.gemini' / 'oauth_creds.json').is_file() or bool((os.environ.get('GEMINI_API_KEY') or '').strip())
     return None   # dsh、opencode、codebuddy：程序本身不用登录，能不能用看这家的 API Key 存了没有
 
 
@@ -277,20 +296,59 @@ def kimi_login(argv):
     return dict(signedIn=None, how=None, problem='format')
 
 
+def _codex_env_or_custom():
+    """与 core/bases/codex.py 共用配置判定：自定义接口（requires_openai_auth=false 或带 env_key）及 CODEX_API_KEY（不读任何 Key 值）。"""
+    try:
+        home = Path(os.environ.get('CODEX_HOME') or Path(os.environ.get('USERPROFILE') or Path.home()) / '.codex')
+    except RuntimeError:
+        home = None
+    try:
+        from core.bases.codex import codex_config_mode
+        custom_mp, no_openai_auth, env_key = codex_config_mode(home=home)
+    except ImportError:
+        import tomllib
+        try:
+            cfg = tomllib.loads((home / 'config.toml').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, UnicodeError):
+            cfg = {}
+        mp = cfg.get('model_provider')
+        providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+        custom_mp = mp if isinstance(mp, str) and mp and mp != 'openai' else None
+        pinfo = providers.get(custom_mp) if custom_mp and isinstance(providers.get(custom_mp), dict) else {}
+        no_openai_auth = bool(custom_mp and pinfo.get('requires_openai_auth') is False)
+        env_key = pinfo.get('env_key') if custom_mp and isinstance(pinfo.get('env_key'), str) and pinfo.get('env_key') else None
+    if custom_mp and no_openai_auth:
+        return 'custom'
+    if custom_mp and env_key and (os.environ.get(env_key) or '').strip():
+        return 'key'
+    if not custom_mp and (os.environ.get('CODEX_API_KEY') or '').strip():
+        return 'key'
+    return None
+
+
 def codex_login(argv):
-    """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。核心的 Codex 底座只认 ChatGPT 账号登录（core/bases/codex.py 的 usable），
-    用 API Key 登录的软件不支持：这里也判成不能用（how=key），不再当成能用、到配团队时才报「程序还没装好」。
-    用 API Key 登录时它会打印打了码的 Key：只看开头那几个词，不留原文。"""
-    done = ask([*argv, 'login', 'status'])
+    """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。ChatGPT 账号、API Key 及自定义接口登录均支持（对齐 core/bases/codex.py）。
+    按 `codex exec` 实际生效顺序，先认自定义接口与 CODEX_API_KEY；用 API Key 登录时只看开头那几个词，不留原文。"""
+    try:
+        from core.bases.codex import Codex
+        keep = Codex().kept_env()
+    except ImportError:
+        keep = None
+    done = ask([*argv, 'login', 'status'], keep=keep)
     if not done:
         return dict(signedIn=None, how=None, problem='slow')
+    override = _codex_env_or_custom()
+    if override:
+        return dict(signedIn=True, how=override, problem=None)
     text = done[1]
     if 'Not logged in' in text:
         return dict(signedIn=False, how=None, problem=None)
     if 'ChatGPT' in text:
         return dict(signedIn=True, how='account', problem=None)
     if 'api key' in text.lower():
-        return dict(signedIn=False, how='key', problem=None)
+        return dict(signedIn=True, how='key', problem=None)
+    if 'logged in' in text.lower():
+        return dict(signedIn=True, how='account', problem=None)
     return dict(signedIn=None, how=None, problem='format' if done[0] == 0 else 'failed')
 
 

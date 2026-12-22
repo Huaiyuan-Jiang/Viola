@@ -49,7 +49,7 @@ class Registry(Mapping):
 
 
 ALL = Registry()
-FITS = (('claude', 'sonnet', True), ('codex', None, True), ('antigravity', None, True), ('gemini', 'auto', None))   # subscriptions that see pictures, and what usable() says when logged in: the first this user is logged in to takes the team that comes with the software; Gemini CLI last, it is only found by a login record and Google no longer lets personal accounts use it
+FITS = (('claude', 'sonnet', True), ('codex', None, True), ('antigravity', None, True), ('gemini', 'auto', None))   # built-in harnesses checked for auto-fit/auto-swap; only confirmed subscriptions (billing == 'subscription') are auto-selected; Gemini CLI last
 profile_for = lambda model: ""
 capabilities = lambda base, model: {}
 own_routes = lambda: []   # [(harness, model, name)] of the user's own subscriptions ready to run here, set at start (tools/runtime_boot.py)
@@ -119,19 +119,25 @@ def catalog(fresh=True):
         try:
             kept = json.loads(seen.read_text(encoding='utf-8'))
             if isinstance(kept, list) and [b.get('name') if isinstance(b, dict) else None for b in kept] == names and \
-                    all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept):
+                    all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept) and \
+                    all(b.get('billing') for b in kept if b.get('name') in ('claude', 'codex', 'gemini', 'antigravity') and b.get('usable') is not False):
                 return kept
         except (OSError, ValueError, TypeError):
             pass
 
     def one(name):
         base = get(name)
-        (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        try:
+            (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        except Exception as error:   # noqa: BLE001  a single broken harness config must never break the whole catalog
+            usable, why, models = False, f'检查 {base.title} 状态时出错（{type(error).__name__}）。', []
         for model in models or []:
             if caps := capabilities(name, model["id"]):
                 model["caps"] = caps
+        billing = getattr(base, 'billing', None)
         return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
-                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()))
+                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(),
+                    checked_at=int(time.time()), **({'billing': billing} if billing else {}))
     with ThreadPoolExecutor(max(len(names), 1)) as pool:
         out = list(pool.map(one, names))
     if quiet:
