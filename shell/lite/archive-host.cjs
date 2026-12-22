@@ -27,6 +27,7 @@
 // - 删不在 list 里做（打开归档看的时候不删眼前的行），在打开软件后和每小时一次的 sweep 里做；自动删掉的记在 swept，页面说一句后清掉（seen）。
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const safeJson = require('../safe-json.cjs');
 
 const FILE = 'archive.json', HOME = '.creator', BOOK = '外接片源.json', STAGE = '.删除中-', INTO = '素材/片源', MARK = '小薇建的.json';
 const SLACK_MS = 2000;                 // 文件系统记的建立时间有误差：比 .creator 早这么一点以内的，照样算之后出现的
@@ -43,17 +44,15 @@ const same = (a, b) => keyOf(a) === keyOf(b);
 // archive.json：{v, items: [{folder, name, at, record, putting?, noticed?, noticedMode?}], deleting: [{id, folder, name, mode, target, staged, links, step}],
 //   swept: [{name, at, mode}]（自动删掉、页面还没说的）, clock（见过的最晚时间）}。写先写临时文件再改名
 function store(file, f = fs) {
+  const validShape = v => !!v && typeof v === 'object' && !Array.isArray(v)
+    && (!('items' in v) || Array.isArray(v.items))
+    && (!('deleting' in v) || Array.isArray(v.deleting))
+    && (!('swept' in v) || Array.isArray(v.swept));
   function read(strict = false) {
-    let raw = null;
-    try { raw = f.readFileSync(file, 'utf8'); } catch (e) { if (!e || e.code !== 'ENOENT') { if (strict) throw Error('归档记录现在读不到，这次没有改，免得丢掉已归档的项目。'); } }
-    let v = null;
-    if (raw !== null) {
-      try { v = JSON.parse(raw); } catch { if (strict) throw Error('归档记录坏了，这次没有改，免得丢掉已归档的项目。'); v = null; }
-      if (strict && (!v || typeof v !== 'object' || Array.isArray(v)
-        || ('items' in v && !Array.isArray(v.items))
-        || ('deleting' in v && !Array.isArray(v.deleting))
-        || ('swept' in v && !Array.isArray(v.swept)))) throw Error('归档记录格式不对，这次没有改，免得丢掉已归档的项目。');
-    }
+    const got = safeJson.readJson(file, validShape, {f, delays: f === fs ? undefined : []});
+    if (strict && got.state === 'unreadable') throw Error(`归档记录（${file}）现在读不到或被其他程序占着，这次没有改，免得丢掉已归档的项目。等几秒再试。`);
+    if (strict && got.state === 'corrupt') throw Error(`归档记录（${file}）坏了或格式不对，这次没有改，免得丢掉已归档的项目。请先备份再检查或删除该文件。`);
+    const v = got.state === 'ok' ? got.value : null;
     const items = v && Array.isArray(v.items) ? v.items.filter(x => x && typeof x.folder === 'string' && x.folder) : [];
     const deleting = v && Array.isArray(v.deleting) ? v.deleting.filter(x => x && typeof x.folder === 'string' && typeof x.target === 'string' && typeof x.staged === 'string') : [];
     const swept = v && Array.isArray(v.swept) ? v.swept.filter(x => x && typeof x.name === 'string').slice(-20) : [];
@@ -61,10 +60,7 @@ function store(file, f = fs) {
     return {v: 1, items, deleting, swept, clock};
   }
   function write(data) {
-    f.mkdirSync(path.dirname(file), {recursive: true});
-    const tmp = file + '.' + process.pid + '.tmp';
-    f.writeFileSync(tmp, JSON.stringify(data));
-    f.renameSync(tmp, file);
+    safeJson.writeAtomic(file, JSON.stringify(data), f, f === fs ? undefined : []);
   }
   return {read, write, file};
 }

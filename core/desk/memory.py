@@ -155,14 +155,14 @@ class UserProfile:
         try: data = json.loads(events.patiently(lambda: self.pool_file.read_text(encoding='utf-8-sig')))
         except FileNotFoundError: return dict(next_id=1, items=[])
         except (OSError, ValueError, RecursionError):   # nested thousands deep reads as no pool, as one cut short does
-            if strict: raise ValueError('待确认偏好文件现在读不到或坏了，这次没有改，免得丢掉原来的记录。') from None
+            if strict: raise ValueError(f'待确认偏好文件（{self.pool_file}）现在读不到或坏了，这次没有改，免得丢掉原来的记录。若确认文件已损坏，可先备份再删除它。') from None
             return dict(next_id=1, items=[])
         if isinstance(data, dict) and isinstance(data.get('items'), list):   # an item that is no proposal (a number, one without its text
             data['items'] = [i for i in data['items'] if isinstance(i, dict) and isinstance(i.get('text'), str) and type(i.get('id')) is int   # or id)
                              and i.get('status') in ('pending', 'approved', 'rejected')]   # is left out, the rest read as they are
             data['next_id'] = max([data['next_id'] if type(data.get('next_id')) is int else 1, *(i['id'] + 1 for i in data['items'])])
             return data
-        if strict: raise ValueError('待确认偏好文件格式不对，这次没有改，免得丢掉原来的记录。')
+        if strict: raise ValueError(f'待确认偏好文件（{self.pool_file}）格式不对，这次没有改，免得丢掉原来的记录。若确认文件已损坏，可先备份再删除它。')
         return dict(next_id=1, items=[])
 
     def _save_pool(self, pool):
@@ -232,7 +232,7 @@ class UserProfile:
         except FileNotFoundError:
             body = '# 用户偏好\n这份档案存在本机用户目录里，不属于任何项目。只有用户点过头的条目才会写进来，也可以直接用记事本改。\n\n'
         except (OSError, UnicodeDecodeError):
-            raise ValueError('用户偏好文件现在读不到或不是 UTF-8 编码，这次没有改，免得覆盖原来的内容。') from None
+            raise ValueError(f'用户偏好文件（{self.file}）现在读不到或不是 UTF-8 编码，这次没有改，免得覆盖原来的内容。请检查该文件或另存为 UTF-8 后再试。') from None
         if line not in body.splitlines():
             _atomic(self.file, body.rstrip('\n') + '\n' + line + '\n')
         item['status'] = 'approved'

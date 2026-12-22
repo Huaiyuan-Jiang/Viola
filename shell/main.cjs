@@ -129,12 +129,17 @@ if(smoke||hiddenCheck||check.userData){
 let bgDown=new Set(),pageFolder=null,opening=0,win,bridge,closing=false,quitting=false,deciding=false,tray=null,exitCode=0,recents=[],currentFolder=null,knownFolders=new Set(),notifier=null,view={page:'home',folder:null},recentsAt=0;
 // 真退出：自查、启动器检查到点关，托盘里确认退出，都走这里；关窗口那一下照样停下自己的活（见 win.on('close')）
 function realQuit(){quitting=true;if(win&&!win.isDestroyed())win.close();else app.quit();}
+const safeJson=require('./safe-json.cjs');
 const recentFile=()=>path.join(app.getPath('userData'),'recent.json');
 // 窗口自己的设置（现在只有新项目放在哪）
 const settingsFile=()=>path.join(app.getPath('userData'),'shell-settings.json');
-function shellSettings(strict=false){let raw;try{raw=fs.readFileSync(settingsFile(),'utf8');}catch(e){if(e&&e.code==='ENOENT')return {};if(strict)throw Error('窗口设置文件现在读不到，这次没有改。');return {};}let v;try{v=JSON.parse(raw);}catch{v=null;}if(v&&typeof v==='object'&&!Array.isArray(v))return v;if(strict)throw Error('窗口设置文件坏了，这次没有改。');return {};}
-function saveShellSettings(v){fs.mkdirSync(app.getPath('userData'),{recursive:true});const f=settingsFile(),tmp=f+'.'+process.pid+'.tmp';try{fs.writeFileSync(tmp,JSON.stringify(v));fs.renameSync(tmp,f);}catch(e){try{fs.rmSync(tmp,{force:true});}catch{}throw e;}}
-function updateShellSettings(change){const s=shellSettings(true);if(change(s)===false)return;saveShellSettings(s);}
+const corruptNotices=[];let pageNotified=false;
+function queueNotice(message){console.warn('[设置恢复]',message);if(pageNotified&&win&&!win.isDestroyed()){try{win.webContents.send('creator:event',{type:'notice',message});return;}catch{}}if(!corruptNotices.includes(message))corruptNotices.push(message);}
+function flushNotices(){pageNotified=true;if(!win||win.isDestroyed())return;while(corruptNotices.length){const message=corruptNotices.shift();try{win.webContents.send('creator:event',{type:'notice',message});}catch{}}}
+const shellStore=safeJson.shellSettingsStore(settingsFile,{onNotice:queueNotice});
+function shellSettings(strict=false){return shellStore.read(strict);}
+function saveShellSettings(v){shellStore.save(v);}
+function updateShellSettings(change){shellStore.update(change);}
 // 「文档」在哪：系统要不到时（用户文件夹不全、被策略挡着，自查的假用户目录里也是这样）回 null，新项目照样放用户文件夹下、新建框照样能开，不让 getPath 抛错把框挡掉
 const docsDir=()=>{try{return app.getPath('documents');}catch(e){return null;}};
 const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(docsDir(),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
@@ -153,7 +158,8 @@ function taskbarIcon(w){if(process.platform!=='win32'||!w||!fs.existsSync(APP_IC
 function winTheme(){const t=shellSettings().windowTheme;return t==='dark'||t==='light'?t:require('electron').nativeTheme.shouldUseDarkColors?'dark':'light';}
 const {suggestName,shownRoot,createProject,madeStore}=require('./projects.cjs');const madeFolders=madeStore(path.join(app.getPath('userData'),'made-folders.json'));   // 新建项目：起名字的规矩（tests/projects.test.cjs）
 function showing(){const e=pageFolder&&bridge&&bridge.pool.entry(pageFolder);return e?e.folder:null;}
-let savedRecents='',recentsLoaded=true;function saveRecents(){if(!recentsLoaded)return;const s=JSON.stringify(recents);if(s===savedRecents)return;fs.mkdirSync(app.getPath('userData'),{recursive:true});const f=recentFile(),tmp=f+'.'+process.pid+'.tmp';try{fs.writeFileSync(tmp,s);fs.renameSync(tmp,f);savedRecents=s;}catch(e){try{fs.rmSync(tmp,{force:true});}catch{}throw e;}}   // 左栏每几秒查一次，没变就不写盘；启动没读通 recent.json 时不拿空列表覆盖原文件
+const recentStore=safeJson.recentsStore(recentFile,{onNotice:queueNotice});
+function saveRecents(){const r=recentStore.save(recents,(cur,disk)=>Nav.trim([...cur,...disk.filter(d=>d&&!cur.some(c=>c&&c.folder===d.folder))],MAX_RECENTS));recents=r.list;}   // 左栏每几秒查一次，没变就不写盘；暂时读不到时不拿空列表覆盖，解锁后自动合并落盘
 function recentFields(value){return {folder:value.folder,name:value.name,latest:value.latest?{group:value.latest.group,status:value.latest.status}:null,state:value.state,names:value.names,project:value.project,for_owner:value.for_owner,pendingOwnerCount:value.pendingOwnerCount};}
 // 打开过的项目都留在左栏（首页照旧只摆前三个）。
 // 多到 MAX_RECENTS 个才去掉最久没打开、手上没事的（projects-nav.js 的 trim，还在干活、在等你回复的不去掉）。
@@ -170,7 +176,7 @@ async function refreshRecents(first){
   let folders;if(first>0)folders=recents.slice(0,first).map(p=>p.folder);else{const r=Nav.toRead(recents,READ_HEAD,readAt,READ_MORE);folders=r.folders;readAt=r.at;}
   const states=[];for(let i=0;i<folders.length;i+=3)states.push(...await bridge.call('recentStates',{folders:folders.slice(i,i+3)}));if(!(first>0))recentsAt=Date.now();
   recents=recents.map(p=>Nav.merge(p,states.find(s=>s.folder===p.folder)));
-  saveRecents();
+  try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}
   // 后台项目的桥接停了：只给页面看（左栏标出了问题），不存盘
   // 系统通知只看这次刚查到的（不看存盘里旧的），名字取最近列表里的
   if(notifier)notifier.observe(states.map(s=>({...s,name:(recents.find(p=>p.folder===s.folder)||{}).name})));
@@ -213,8 +219,8 @@ app.whenReady().then(async()=>{
   protocol.handle('creator-thumb',req=>{let key='';try{key=new URL(req.url).pathname.slice(1);}catch{}const png=thumbs.png(key);
     return png?new Response(png,{headers:{'content-type':'image/png','cache-control':'private, max-age=3600'}}):new Response('',{status:404});});
   protocol.handle('creator-media',req=>{const f=showing();return preview.serve(f,req)||filesPlay.serve(f,req)||review.serve(f,req);});
-  if(smoke)recents=JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents;
-  else{try{const value=JSON.parse(fs.readFileSync(recentFile(),'utf8'));if(Array.isArray(value))recents=value;else if(value&&value.folder)recents=[value];else{recents=[];recentsLoaded=false;}}catch(e){recents=[];if(!e||e.code!=='ENOENT')recentsLoaded=false;}}
+  if(smoke)recents=recentStore.seed(JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents);
+  else{recents=recentStore.load();}
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
@@ -403,7 +409,7 @@ app.whenReady().then(async()=>{
   // legacy:false：页面只认 events，不要旧格式的整段文字（timeline）和这一次新来的又一份（timelineDelta），长项目头一份快照少传两遍历史
   onProject('creator:snapshot',async(f,force,known)=>{const value=await bridge.call('snapshot',{force:force===true,known:known||null,legacy:false,folder:f});const record=recents.find(p=>p.folder===value.folder);
     // 最近项目只在它的字段真变了才写盘，不每秒写一次。
-    if(record){const next=recentFields(value);if(JSON.stringify(next)!==JSON.stringify(recentFields(record))){Object.assign(record,next);saveRecents();}}
+    if(record){const next=recentFields(value);if(JSON.stringify(next)!==JSON.stringify(recentFields(record))){Object.assign(record,next);try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}}}
     value.queued=bridge.pool.gate.of(value.folder);return value;});   // 这个项目有话排着等开工：排第几个、排的是哪几句（parallel.cjs 的 of）
   onProject('creator:unqueue',f=>bridge.pool.gate.drop(f));   // 「不等了」：排着的话拿回来，页面放回说话框
   // 发话、回答、放行：页面给了发话时显示的项目就交给它（首页发话给的是选好的那个），没给就用页面现在显示的
@@ -491,6 +497,9 @@ app.whenReady().then(async()=>{
   const fbProbe=()=>feedback.asrProbeLog(require('./onboard-ipc.cjs').programsDir());
   const fbFinder=()=>feedback.finderLog(require('./onboard-ipc.cjs').coreUserDir());   // 认程序时找到什么、在哪找过，也跟着「最近的报错」带   // 本地转写的试转记录，勾了「最近的报错」才带；页面给的同名字段一概不认
   const fbRead=ud=>feedback.readSettings(ud,fs,{checking:feedback.checking(process.env)||smoke||hiddenCheck||!!check.userData});
+  const fbRetry=feedback.createAutoRetry({userData:()=>app.getPath('userData'),readSettings:()=>fbRead(app.getPath('userData')),
+    onResult:info=>{if(win&&!win.isDestroyed())win.webContents.send('creator:feedback-auto',info);}});
+  fbRetry.startup();
   ipcMain.handle('creator:feedback',async(_,op,o)=>{
     const ud=app.getPath('userData');
     if(op==='prepare'){let png=null,small=null;
@@ -504,16 +513,17 @@ app.whenReady().then(async()=>{
         shot:fbShot&&Date.now()-fbShot.at<30*60000?fbShot.png:null});
       const saved=feedback.save({userData:ud,words:o.words,parts});
       const submittedShot=fbShot;
-      // 回 state、code、id、shotDropped、tooBig 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
+      // 回 state、code、id、shotDropped、tooBig、reason 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
       const r=await feedback.deliver(saved.folder,fbRead(ud));
+      fbRetry.onSend(r);
       // 对话被单独拒收时仍在编辑同一份反馈。保留原截图和原期限，重发时重新检查勾选项。
       // 若用户已打开另一份反馈，不清掉后来拍的截图。
       if(fbShot===submittedShot&&!(inc.transcript===true&&r.reason==='conversation_too_large'))fbShot=null;
-      return Object.assign({folder:saved.folder,files:saved.files,pending:feedback.pending(ud).length},r);}
+      return Object.assign({folder:saved.folder,localId:saved.id,files:saved.files,pending:feedback.pending(ud).length},r);}
     // 点开「附带内容」看全文：和 send 里 pack 同一条路（路径、密钥、邮箱处理过的样子），每一样都给，不存盘不发送
     if(op==='preview'){o=o&&typeof o==='object'?o:{};const c=Object.assign({},o.context&&typeof o.context==='object'?o.context:{},{asrProbe:fbProbe(),finder:fbFinder()});
       return {files:feedback.preview({context:c,version:Object.assign(fbVersion(),{at:new Date().toISOString()}),redact})};}
-    if(op==='resend')return feedback.resend(ud,fbRead(ud));
+    if(op==='resend'){const out=await feedback.resend(ud,fbRead(ud));fbRetry.onResend(out);return out;}
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
     if(op==='settings')return Object.assign(fbSettings(),{root:feedback.root(ud),pending:feedback.pending(ud).length});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
@@ -566,7 +576,7 @@ app.whenReady().then(async()=>{
   // 关窗口：还有 AI 在干活就收进托盘，活接着跑；没活、或者这次是真退出，照原来停下自己的活再退出。
   // 停下自己的活（shutDown）：先停拖进来还在复制的文件，再让桥接经核心停掉本窗口起的活、关掉后台。
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
-  const shutDown=()=>{closing=true;const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const shutDown=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
@@ -597,6 +607,7 @@ app.whenReady().then(async()=>{
   // 首页小组件（lite/widgets-host.cjs）：读用户文件夹（核心的用户目录）里 小组件/ 的、装载前再查一遍，拦小组件框的导航；要在页面加载前装上
   require('./lite/widgets-host.cjs').install({ipcMain,isTrusted,protocol,win:()=>win,userDir:()=>require('./prefs.cjs').coreDir()});
   try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();}   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
+  flushNotices();
   if(probe){probe.mark('pageLoaded');setTimeout(()=>{clearInterval(probe.clock);try{fs.writeFileSync(process.env.CREATOR_LOOP_PROBE,JSON.stringify({marks:probe.marks,gapsOver30:probe.gaps,max:Math.max(0,...probe.gaps.map(g=>g[1]))}));}catch(e){console.error(e);}},5000);}
   if(!smoke&&check.shot)setTimeout(()=>win.webContents.capturePage().then(img=>fs.writeFileSync(check.shot,img.toPNG())).catch(e=>console.error(e)),3000);
   // 启动器自查要知道：这次用的是哪个用户目录、真底座开没开、头像包读没读上。不开项目，所以不会起模型。

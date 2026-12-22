@@ -877,7 +877,7 @@ class Desk:
                 msgs = self.take(seat, number, via='job')
                 try:
                     if not info.get('base') or info['base'] not in job.bases.ALL:
-                        raise events.Unreadable('项目设置里找不到这位成员的 AI 配置，且配置文件现在读不到或已损坏。请检查 .creator/project.json 后再试。')
+                        raise events.Unreadable('项目设置里找不到这位成员可用的 AI 配置（可能未配置、已下线或配置文件损坏）。请检查 .creator/project.json 后再试。')
                     if info.get('session') and job.bases.get(info['base']).lost(info['session']):   # going on with it would fail every time
                         info['lost'] = info.pop('session')
                         self.remember()
@@ -898,7 +898,8 @@ class Desk:
                     said = any(e['kind'] in job.GOT for e in log)
                     begun = any(e['kind'] == 'round.start' for e in log)
                     why = FAULT['after' if said else 'unsure' if begun else 'before'].format(step=step) + FAULT_REST.format(n=number)
-                    mine = isinstance(error, events.Unreadable) or type(error).__name__ == 'No'   # a file of the user's unreadable or bad project settings: named, with how to fix it
+                    from .project import No
+                    mine = isinstance(error, (events.Unreadable, No))   # a file of the user's unreadable or bad project settings: named, with how to fix it
                     why = str(error) if mine else why
                     self.emit(record, 'job.fault', error=repr(error), trace=traceback.format_exc()[-3000:])   # the raw error is kept, not shown
                     try:
@@ -918,12 +919,14 @@ class Desk:
                     self.retire_temp_seats(seat, reason=f'parent_{result["status"]}')
             except Exception:
                 traceback.print_exc()
-                fail_why = '成员已经处理完，但软件保存或回传答复时出错（项目设置或记录文件可能读不到或写不进去）。请检查项目文件夹和 .creator/project.json 后再试。'
+                fail_why = ('软件在开工准备或读取任务时出错，这句话还没处理完。请检查项目文件夹和 .creator/project.json 后再试。' if result is None else
+                            '成员已经处理完，但软件保存或回传答复时出错（项目设置或记录文件可能读不到或写不进去）。请检查项目文件夹和 .creator/project.json 后再试。')
                 fail_res = dict(result or {}, status='crashed', group=events.GROUP['crashed'], why=fail_why, seat=seat, record=str(record))
                 with self.lock:
                     asked = [m for m in self.msgs if m['to'] == seat and m['ask'] and not m['done'] and (m['got'] is not None or result is None)]
-                    self.last[seat] = fail_res
-                    self.results.update({m['id']: fail_res for m in asked})
+                    if asked:
+                        self.last[seat] = fail_res
+                        self.results.update({m['id']: fail_res for m in asked})
                 for m in asked if self.open else ():
                     try:
                         self.reply(m, 'desk', fail_why)

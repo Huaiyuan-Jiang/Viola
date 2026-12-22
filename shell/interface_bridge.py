@@ -645,8 +645,11 @@ class Bridge:
         if target is None: raise ValueError('先选项目文件夹。')
         target = target.resolve(strict=True)
         if not target.is_dir(): raise ValueError('项目路径不是文件夹。')
-        if not (target/'.creator'/'project.json').exists(): return None
-        return self.query('state', target)
+        home = target/'.creator'
+        has_cfg = (home/'project.json').exists()
+        if not has_cfg and not (home/'kit'/'box'/'alive').exists(): return None
+        got = self.query('state', target)
+        return got if has_cfg or (got and (got.get('desk') or {}).get('alive')) else None
 
     def recent_states(self, folders):
         if not isinstance(folders, list) or len(folders) > 3:
@@ -724,11 +727,13 @@ class Bridge:
                 # 不让页面整个变成出错、点不了「让它停下」。从没读到过才算真出错；配置暂时读不到时仍尽量补读对话时间线，免得答复卡在记录里。
                 if 'now' not in history: raise
                 now = history['now']
-                try:
-                    has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
-                    delta = self.timeline(history['cursor']) if has_log else dict(events=[], cursor=history['cursor'])
-                except (subprocess.TimeoutExpired, RuntimeError, ValueError):
-                    delta = dict(events=[], cursor=history['cursor'])
+                delta = dict(events=[], cursor=history['cursor'])
+                if isinstance(error, ValueError):
+                    try:
+                        has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
+                        if has_log: delta = self.timeline(history['cursor'])
+                    except (subprocess.TimeoutExpired, RuntimeError, ValueError):
+                        pass
                 why = str(error).strip() if isinstance(error, ValueError) else ''
                 stale = '状态暂时没更新，先显示上一次的。' if isinstance(error, (subprocess.TimeoutExpired, CoreSlow)) else (why or '没读到最新状态，先显示上一次的。')
             else:
@@ -1016,7 +1021,7 @@ class Bridge:
         out, home = [], home or self.home
         for path in (home/'kit'/'box'/'alive', home/'project.json', home/'events.jsonl', home/'jobs'):
             try: st = path.stat(); out.append((st.st_mtime_ns, st.st_size))
-            except FileNotFoundError: out.append(None)
+            except OSError: out.append(None)
         return tuple(out)
 
     def setup(self, name=None):
@@ -1406,11 +1411,12 @@ class Bridge:
         if not self.folder: raise ValueError('先选项目文件夹。')
         config = self.settings()
         if not config and (self.home/'kit'/'box'/'alive').exists():
-            try:
-                live = self.state()
-                if live and (live.get('desk') or {}).get('alive'): return
-            except Exception:
-                pass
+            try: live = self.state()
+            except Exception as error:
+                raise StepProject(people(error) or '项目还在运行，但暂时读不到项目设置，请等几秒再试。') from None
+            if live and (live.get('desk') or {}).get('alive'):
+                self.fake_only(dict(seats={s['seat']: s for s in live.get('seats', [])}))
+                return
         self.fake_only(config)
         if config and 'viola' not in config.get('seats', {}): raise ValueError('这个项目没有Viola，暂时不能开始做事。')
         if not config and self.real:

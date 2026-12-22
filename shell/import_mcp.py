@@ -55,7 +55,7 @@ def read(path, kind='json', strict=False):
         return _MISSING if strict else None
     except OSError:
         if strict:
-            raise config.Problem('外部工具配置文件现在读不到，这次没有改，免得丢掉原来的设置。') from None
+            raise config.Problem(f'外部工具配置文件（{path}）现在读不到或被其他程序占着，这次没有改，免得丢掉原来的设置。等几秒再试。') from None
         return None
     try:
         text = raw.decode('utf-8-sig')
@@ -64,13 +64,13 @@ def read(path, kind='json', strict=False):
             text = raw.decode('gb18030')
         except UnicodeDecodeError:
             if strict:
-                raise config.Problem('外部工具配置文件编码不对，这次没有改，免得丢掉原来的设置。') from None
+                raise config.Problem(f'外部工具配置文件（{path}）编码不对，这次没有改，免得丢掉原来的设置。请先备份并检查该文件。') from None
             return None
     try:
         return tomllib.loads(text) if kind == 'toml' else json.loads(strip_comments(text) if kind == 'jsonc' else text)
     except (ValueError, RecursionError, tomllib.TOMLDecodeError):   # nested thousands deep reads as unreadable
         if strict:
-            raise config.Problem('外部工具配置文件坏了，这次没有改，免得丢掉原来的设置。') from None
+            raise config.Problem(f'外部工具配置文件（{path}）坏了，这次没有改，免得丢掉原来的设置。请先备份并修复或删除该文件。') from None
         return None
 
 

@@ -971,14 +971,17 @@
     if (ticking) return ticking;   // 上一次还没回来（电脑忙）：不叠着再问
     return (ticking = tickOnce().then(function () { ticking = null; }, function () { ticking = null; }));
   }
+  var staleKey = '';
   function tickOnce() {
     if (document.hidden) return Promise.resolve();   // 窗口看不见（最小化、在剪辑页）时不轮询
-    if (!folder) { snap = null; events = []; var s0 = sig(); if (s0 !== lastSig) { lastSig = s0; paint(); } return Promise.resolve(); }
+    if (!folder) { snap = null; events = []; staleKey = ''; var s0 = sig(); if (s0 !== lastSig) { lastSig = s0; paint(); } return Promise.resolve(); }
     var asked = folder;
     return C.snapshot(false, feed.known()).then(function (s) {
       if (asked !== folder || !s) return;
       events = feed.apply(s); snap = Object.assign({}, s, {for_owner: s.for_owner || (s.state && s.state.for_owner) || []});
       if (!snap.project && s.state) snap.project = s.state.project;
+      if (!s.stale) staleKey = '';
+      else if (s.stale !== staleKey && !/状态暂时没更新/.test(s.stale)) { staleKey = s.stale; show(s.stale); }
       var open = {}; snap.for_owner.forEach(function (q) { open[q.id] = true; });
       Object.keys(answering).forEach(function (id) { if (!open[id]) delete answering[id]; });   // 答过的问题后台已经拿掉了
       var s1 = sig(); if (s1 !== lastSig) { lastSig = s1; paint(); }

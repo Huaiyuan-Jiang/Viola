@@ -162,10 +162,11 @@ _MISSING = object()
 def _approve(top, changes, whole=False):
     """Into the user's own table: {'项目/rel': sha256, or None to drop it} for the project folder `top`; whole: what it stands behind now."""
     with _held(user_dir() / 'approved_checks.lock'):
-        try: table = events.load(user_dir() / APPROVED, _MISSING)
+        path = user_dir() / APPROVED
+        try: table = events.load(path, _MISSING)
         except (OSError, ValueError): table = False
         if table is not _MISSING and not isinstance(table, dict):
-            raise ValueError(f'检查确认记录 {APPROVED} 现在读不到或格式不对，这次没有改，免得丢掉其他项目的确认记录。')
+            raise ValueError(f'检查确认记录（{path}）现在读不到或格式不对，这次没有改，免得丢掉其他项目的确认记录。若确认文件已损坏，可先备份再删除它。')
         table, key = ({} if table is _MISSING else table), str(Path(top).resolve())
         table[key] = {k: v for k, v in dict(table[key] if isinstance(table.get(key), dict) and not whole else {}, **changes).items() if v}
         facts.wrote(user_dir() / APPROVED, data := (json.dumps(table, ensure_ascii=False, indent=1) + '\n').encode('utf-8'))   # what the software leaves there

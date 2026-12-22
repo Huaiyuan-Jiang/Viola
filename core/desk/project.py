@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -37,11 +38,12 @@ def _sw_lock():
 
 
 def _read_switches(strict=False):
-    try: table = events.load(events._user_folder() / SWITCHES, _MISSING)
+    path = events._user_folder() / SWITCHES
+    try: table = events.load(path, _MISSING)
     except (OSError, ValueError): table = False
     if table is _MISSING: return dict(projects={})
     if isinstance(table, dict) and isinstance(table.get('projects'), dict): return table
-    if strict: raise No(f'外部工具开关文件 {SWITCHES} 现在读不到或格式不对，这次没有改，免得丢掉其他项目的设置。', 'bad_file')
+    if strict: raise No(f'外部工具开关文件（{path}）现在读不到或格式不对，这次没有改，免得丢掉其他项目的设置。若确认文件已损坏，可先备份再删除它。', 'bad_file')
     return {}
 
 
@@ -160,7 +162,15 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
     starts its new session, told what was done before. `title` (and "title" in a team entry) is the name the owner sees for that seat;
     `trade` picks the one rule sheet it is given. An existing project with nothing named is left exactly as it is."""
     home, name, usual = home_of(folder), name if name is None else named(name), defaults()
-    project = events.load(home / 'project.json', dict(seats={}))
+    try: project = events.load(home / 'project.json', _MISSING)
+    except OSError: raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+    except ValueError: raise No(BROKEN.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+    if project is _MISSING:
+        if events.alive(home / 'kit' / 'box' / 'alive'):
+            raise No('这个项目正在运行，但项目设置文件暂时不在，软件没有用默认成员覆盖。等几秒再试。', 'busy')
+        project = dict(seats={})
+    elif not (isinstance(project, dict) and isinstance(project.get('seats'), dict)):
+        raise No(BROKEN.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json')
     before = json.dumps(project, sort_keys=True)
     if not base and 'viola' not in project['seats']:
         usual = fitted(usual)
@@ -412,7 +422,8 @@ def open_desk(folder, hold=None, **settings):
         hold and events.let_go(hold)
         raise
     desk.owner_calls['state'] = lambda: state(folder, False, {desk.number_of(seat): seat for seat in list(desk.running)},
-                                              {n: dict(i) for n, i in list(desk.seats.items()) if i.get('temp')}, fallback=project)   # its temporary seats live only in it
+                                              {n: dict(i) for n, i in list(desk.seats.items()) if i.get('temp')},
+                                              fallback=dict(project, seats={n: dict(i) for n, i in list(project['seats'].items())}))   # its temporary seats live only in it
     desk.owner_calls['change'] = lambda text: apply(desk, project, **json.loads(text), mailbox=True)
     desk.owner_calls['waive'] = lambda check, reason, seat, rid: rules.waive(home, check, reason, seat or None, rid) and None
     desk.project = project
@@ -468,21 +479,27 @@ def keep(desk, project, change=None):
                 mine.update({k: seat[k] for k in SETTINGS if k in seat})
                 if 'session' in seat: mine.setdefault('session', seat['session'])
             project.update({k: v for k, v in now.items() if k != 'seats'})
-        snap, out = copy.deepcopy(project) if change else None, change() if change else None
+        snap = ({k: copy.deepcopy(v) for k, v in project.items() if k != 'seats'}, dict(project['seats']), {n: copy.deepcopy(s) for n, s in project['seats'].items()}) if change else None
+        out = change() if change else None
         if bad or (now is None and not change and (not desk.open or not desk.home.is_dir())): return out
         saved = dict(project, seats={n: {k: v for k, v in s.items() if not (n in no_model and k == 'model' and v is None)} for n, s in project['seats'].items() if not s.get('temp')})
         try: events.save(desk.home / 'project.json', saved)
-        except OSError:
-            if change:
-                seats = project['seats']; seats.clear(); seats.update(snap.pop('seats')); project.clear(); project.update(snap, seats=seats)
-                raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
+        except OSError as err:
+            if not change:
+                print(f'[project.keep] 暂存项目设置失败，保留内存设置：{err}', file=sys.stderr)
+                return out
+            top_snap, seat_refs, seat_vals = snap
+            seats = project['seats']; seats.clear()
+            for n, old in seat_refs.items(): old.clear(); old.update(seat_vals[n]); seats[n] = old
+            project.clear(); project.update(top_snap, seats=seats)
+            raise No(UNREADABLE.format(file=f'{HOME}/project.json'), 'bad_project', file=f'{HOME}/project.json') from None
         return out
 
 
 def change(folder, op, **args):
     """Add, change or remove a seat, or name the project: by the desk running for the folder (it keeps the seats in memory), else by one opened for this."""
     home = home_of(folder)
-    if not (home / 'project.json').exists():
+    if not (home / 'project.json').exists() and not events.alive(home / 'kit' / 'box' / 'alive'):
         raise No('这个文件夹还没建成项目。', 'no_project')
     answer, hold = take_over(folder, ['change', json.dumps(dict(args, op=op), ensure_ascii=False)])
     if answer:   # else no desk took it, so it is done here
@@ -505,15 +522,6 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
     def do():
         nonlocal seat
         seats, info, news = project['seats'], project['seats'].get(seat, {}), ''
-        if op == 'mcp':   # kept in the user's folder (the core goes by that); the copy in project.json is for the settings page that still shows it
-            with _sw_lock():
-                mine = mcp_switch(desk.work, project.get('mcp'), strict=True) or {}
-                enabled = mine.get('on') if isinstance(mine.get('on'), list) else defaults
-                disabled = mine.get('off') if isinstance(mine.get('off'), list) else []
-                names = [n for n in available if n != name and n in enabled and n not in disabled] + [name] * bool(on)
-                _keep_switch(desk.work, dict(on=names, off=[]))
-            project['mcp'] = dict(on=names, off=[])
-            return dict(ok=True, on=names)
         if op == 'rename':
             project['name'] = named(name)
             return dict(name=project['name'])
@@ -558,6 +566,15 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         [other.setdefault('news', []).append(news) for other in [o for n, o in seats.items() if news and n != seat and o.get('session')]]
         return out
     try:
+        if op == 'mcp':   # kept in the user's folder (the core goes by that); the copy in project.json is for the settings page that still shows it
+            with _sw_lock():
+                mine = mcp_switch(desk.work, project.get('mcp'), strict=True) or {}
+                enabled = mine.get('on') if isinstance(mine.get('on'), list) else defaults
+                disabled = mine.get('off') if isinstance(mine.get('off'), list) else []
+                names = [n for n in available if n != name and n in enabled and n not in disabled] + [name] * bool(on)
+                out = keep(desk, project, lambda: (project.__setitem__('mcp', dict(on=names, off=[])), dict(ok=True, on=names))[1])
+                _keep_switch(desk.work, dict(on=names, off=[]))
+                return out
         return keep(desk, project, do)
     except No as no:   # through the mailbox, a refusal is an answer like any other
         if not mailbox:
