@@ -7,15 +7,78 @@ from pathlib import Path
 ACCOUNTS = '发布账号.json'
 GRANT_FILES = ('不用问.md', '不用问的事.md')
 DEPTH = 3
-DENY = ('不能', '不要', '不许', '禁止', '不可', '不得', '不准', '先问', '除外', '暂不', '别发', '不发', '严禁', '暂停', '审核', '确认', '草稿', '手动',
-        '勿', '停止', '未经', '等我', '先让', '先给我', '不行', '取消', '关闭', '撤', '别',
+DENY = ('不能', '不要', '不许', '禁止', '不可', '不得', '不准', '先问', '要问', '除外', '暂不', '别发', '不发', '不投', '停发', '不想', '严禁', '暂停', '审核', '确认', '草稿', '手动',
+        '勿', '停止', '停在', '停下', '停掉', '先停', '已停', '中止', '终止', '关掉', '关了', '未经', '等我', '等等', '先让', '先给我', '要我', '不行', '取消', '关闭', '撤', '别', '算了',
+        '不同意', '不允许', '没同意', '没有同意', '未同意', '没允许', '没有允许', '未允许', '不答应', '没答应', '没有答应', '没批准', '没有批准', '未批准',
+        '没授权', '没有授权', '未授权', '没让你', '没有让你', '没叫你', '没有叫你', '不让', '由我来', '由我自己', '拒绝', '反对', '放弃',
+        '暂缓', '推迟', '延期', '搁置', '收回', '停用', '禁用', '废止', '失效', '已过期', '过期', '跳过', '作废', '不用了', '免了', '免掉', '还没', '尚未',
+        '先存着', '先放着', '先留着', '明天', '等会', '待会', '回头', '改天', '晚点', '稍后', '再说', '先不', '准备', '发布前', '发之前',
         # 带条件、范围、前提的话：软件认不出条件满没满足，认成「一直都可以」就比用户说的宽了，所以一律当作还要问
         '仅限', '只限', '只有', '只能', '除了', '除非', '之外', '但是', '但只', '但要', '但必', '前提', '必须', '需要', '须先', '须经', '得先', '条件', '才能',
         '如果', '要是', '若是', '只要', '假如', '倘若', '万一', '的话',   # 最常说的条件
-        '看过', '先看', '看一眼', '看一下')
+        '看过', '先看', '看一眼', '看一下', '看看', '检查', '吗', '？', '?')
 # 授权要正面说出来：只有「发布」和平台、账号名在一行不算，还得有下面这类明确放行的话。
 ALLOW = ('不用问', '不用再问', '不必问', '不必再问', '可以直接发', '直接发布', '可以发布', '允许发布', '自动发布', '同意发布', '可以公开发布', '允许直接')
-PER_DAY = re.compile(r'(?:每天|每日|一天|一日)\s*(?:最多|至多|不超过|上限)?\s*(\d+)\s*(?:条|个|次|期|支)')
+CLAUSES = re.compile(r'[！，？。、；,.!?;\r\n]+')
+# 先去掉授权本身里的「不用问/不必问」和限额里的「不超过 N 条」，再逐分句线性查否定；「没事」后接先/前/后（「没事先同意」）不去掉
+NOT_NEG = re.compile(
+    r'(?:不用|不必|无[需须])再?问(?:我)?|(?:每天|每日|一天|一日)\s*(?:不超过|不多于)\s*\d+\s*(?:条|个|次|期|支)'
+    r'|没(?:有)?问题|没(?:有)?毛病|没(?:有)?错|不错|没(?:有)?事(?![先前后])|没关系|发现(?!在)'
+)
+NEG_WORD = re.compile(
+    r'不|没|未|无[需须意权]|甭|并非|绝非|切莫|莫要|免得|避免|防止|切忌|我自己|亲自'
+    r'|(?i:(?<![A-Za-z])(?:don[\'’]?t|do\s+not|can[\'’]?t|cannot|won[\'’]?t|never|not|no)(?![A-Za-z]))'
+)
+GRANT_WORD = re.compile(r'(?<!头)发|投|允许|同意|直接|自动|授权')
+PUB_NEG_TARGET = re.compile(r'(?<!头)发|投|授权')
+QUOTED_ACC = re.compile(r'[「『]([^」』]+)[」』]')
+NON_ACC_QUOTE = ('发布', '投稿', '自动', '授权', '直接', '不用问', '账号', '平台')
+OTHER_ACTION = re.compile(r'发邮件|邮件|私信|飞书|微信|短信|下载|保存草稿|删(?:除)?文件|配音|生成|花钱|归档|网盘')
+FALLBACK_ASK = re.compile(r'(?:没写|未写|没列|未列|没提|未提|除此|其余|其他|别的|以外)[^！，？。、；\r\n]{0,12}(?:先问|要问|都要问|问我|确认)')
+GLOBAL_REVOKE = re.compile(r'撤回|撤销|作废|以上取消|停用|已停|收回|废止|失效|以后都要(?:先)?问|都要先问|^(?:暂停|停止|取消|关闭|算了)[。！!.\s]*$')
+HEADING_REVOKE = re.compile(r'撤回|撤销|作废|停用|已停|收回|废止|失效|暂停|禁止|严禁|不发|停发')
+PER_DAY = re.compile(r'(?:每天|每日|一天|一日)\s*(?:最多|至多|不超过|不多于|上限|限)?\s*(?:发|发布|投|投稿)?\s*(\d+)\s*(?:条|个|次|期|支)')
+MENTIONS_LIMIT = re.compile(r'每天|每日|一天|一日|上限')
+PLATFORMS_ALL = ('抖音', 'douyin', 'b站', 'b 站', 'bilibili', '哔哩', '小红书', '快手', '视频号', 'youtube', 'tiktok', '西瓜', '微博', '公众号', '知乎', '头条')
+
+
+def _clause_neg(text, target=GRANT_WORD):
+    return any(NEG_WORD.search(c) and target.search(c) for c in CLAUSES.split(NOT_NEG.sub('', text)) if c)
+
+
+def refuses(line, account=''):
+    """这一行有没有否定、条件、要先看或暂不放行的意思（先去掉账号名本身，避免「不二家」「未来视界」被误判）。"""
+    text = str(line or '')
+    if account:
+        text = text.replace(account, '')
+    return any(d in text for d in DENY) or _clause_neg(text)
+
+
+def _revokes(later, platform_aliases, account):
+    """这一行（含去掉 # 的标题行）是不是在撤回或禁止当前平台、当前账号的自动发布。"""
+    if FALLBACK_ASK.search(later):
+        return False
+    if not refuses(later, account):
+        return False
+    low = later.lower()
+    alias_low = {a.lower() for a in platform_aliases}
+    same_plat = any(a in low for a in alias_low)
+    other_plat = any(p in low for p in PLATFORMS_ALL if p not in alias_low)
+    if other_plat and not same_plat:
+        return False
+    if account in later:
+        return True
+    if OTHER_ACTION.search(later) and not same_plat and '发布' not in later and '投稿' not in later:
+        return False
+    # 若行内引号明确指向别的账号（排除「直接发布」「自动发布」这类动作引号），且当前平台未独立被撤回，则不误伤当前账号
+    other_quoted = [q for q in QUOTED_ACC.findall(later) if q != account and not any(k in q for k in NON_ACC_QUOTE)]
+    if other_quoted:
+        paired = any(re.search(re.escape(a) + r'\s*的?\s*[「『]' + re.escape(q) + r'[」』]', later, re.I) for a in platform_aliases for q in other_quoted)
+        if not same_plat or paired:
+            return False
+    if same_plat or GLOBAL_REVOKE.search(later):
+        return True
+    return any(w in later for w in ('发布', '投稿', '授权', '不发', '不投', '停发')) or _clause_neg(later, PUB_NEG_TARGET)
 
 
 def user_dir():
@@ -105,18 +168,65 @@ def grant(platform_aliases, account):
     if not files:
         where = prefs_folder()
         return dict(ok=False, why=f'用户的偏好文件夹（{where or "位置不明，软件没设 CREATOR_USER_DIR"}）里没有「不用问.md」，没有预先同意过任何对外发布。', file='', line='', per_day=None)
+    parsed = []
     for path in files:
         try:
             text = path.read_text(encoding='utf-8-sig')
         except (OSError, ValueError):
-            continue
+            return dict(ok=False, file=path.name, line='', per_day=None,
+                        why=f'「{path.name}」读不出来（可能不是 UTF-8 编码），为免漏掉里面的限制，不自动放行。')
+        rows = []
         for raw in text.splitlines():
-            line = raw.strip().lstrip('-*+ \t')
-            if not line or line.startswith('#'):
+            s = raw.strip()
+            if not s:
+                continue
+            heading = s.startswith('#')
+            line = s.lstrip('#').strip() if heading else s.lstrip('-*+ \t')
+            if line:
+                rows.append((heading, line))
+        parsed.append((path, rows))
+
+    # 每份文件单独计算：先收集跨文件任何明确撤回/否定行，以及当前平台/账号的所有每日上限（取最严）
+    revoked_in = [any(_revokes(line, platform_aliases, account) for _h, line in rows) for _p, rows in parsed]
+    alias_low = {a.lower() for a in platform_aliases}
+    caps = []
+    for _p, rows in parsed:
+        for h, line in rows:
+            if h:
                 continue
             low = line.lower()
-            if (account in line and '发布' in line and any(a.lower() in low for a in platform_aliases) and any(a in line for a in ALLOW) and not any(d in line for d in DENY)):
+            if any(a in low for a in alias_low) and (account in line or not QUOTED_ACC.findall(line)):
                 m = PER_DAY.search(line)
-                return dict(ok=True, line=line, per_day=int(m.group(1)) if m else None, file=path.name, why='')
+                if m:
+                    caps.append(int(m.group(1)))
+
+    for idx, (path, rows) in enumerate(parsed):
+        # 另一份「不用问」文件里有对当前平台/账号的明确否定或撤回，一律不放行
+        if any(r for j, r in enumerate(revoked_in) if j != idx):
+            continue
+        # 从后往前线性计算当前文件内这一行之后有没有撤回（含标题行）
+        revoked_after = [False] * len(rows)
+        seen_revoke = False
+        for i in range(len(rows) - 1, -1, -1):
+            revoked_after[i] = seen_revoke
+            if _revokes(rows[i][1], platform_aliases, account):
+                seen_revoke = True
+        in_revoked_section = False
+        for i, (heading, line) in enumerate(rows):
+            if heading:
+                # 标题本身写着「已作废/撤回/停用/暂停」时，它下面这一节的授权一律不放行，直到遇到下一个正常标题
+                in_revoked_section = bool(HEADING_REVOKE.search(line))
+                continue
+            if in_revoked_section or revoked_after[i]:
+                continue
+            low = line.lower()
+            if (account in line and '发布' in line and any(a in low for a in alias_low) and any(a in line for a in ALLOW) and not refuses(line, account)):
+                m = PER_DAY.search(line)
+                # 写了「每天/每日/上限」却读不出数字（如「每天最多两条」），宁可多问不退回无限额
+                if MENTIONS_LIMIT.search(line) and m is None:
+                    continue
+                own_cap = int(m.group(1)) if m else None
+                per_day = min([c for c in (*caps, own_cap) if c is not None], default=None)
+                return dict(ok=True, line=line, per_day=per_day, file=path.name, why='')
     return dict(ok=False, file=files[0].name, line='', per_day=None,
                 why=f'「{files[0].name}」里没有写到「{platform_aliases[0]}」「{account}」的发布（一行里要同时写平台名、账号名和「发布」，且没有「不能、先问」这类话）。')

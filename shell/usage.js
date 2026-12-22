@@ -6,8 +6,8 @@
 (function (root) {
   'use strict';
   // 给人看的家名。插件只给代号，没给名字，这张表是页面自己配的（列为要插件给的）；不在表里的家只好显示代号。
-  var NAMES = {'kimi-code': 'Kimi', minimax: 'MiniMax', 'volc-ark': '火山 Coding Plan', 'volc-agent': '火山 Agent Plan', codex: 'Codex（GPT）', cursor: 'Cursor',
-    'deepseek-official': 'DeepSeek', workbuddy: 'WorkBuddy', 'xiaomi-mimo': '小米 MiMo', 'xiaomi-mimo-plan': '小米 MiMo 套餐', claude: 'Claude 订阅',
+  var NAMES = {minimax: 'MiniMax', 'volc-ark': '火山 Coding Plan', 'volc-agent': '火山 Agent Plan', codex: 'Codex（GPT）', cursor: 'Cursor',
+    'deepseek-official': 'DeepSeek', 'xiaomi-mimo': '小米 MiMo', 'xiaomi-mimo-plan': '小米 MiMo 套餐', claude: 'Claude 订阅',
     'anthropic-api': 'Claude API', gemini: 'Gemini', qwen: '通义千问', zhipu: '智谱'};
   // 用自己的登录、花自己那份额度，软件却查不到额度的程序（插件不列它们：它们不给别的软件查）。项目里有成员用它（包括临时请来的帮手）时，
   // 照样列在「你的项目在用的」里，写读不到和去哪里看（听写帮手花的是 Antigravity 的额度，额度页上却没有它）。
@@ -103,8 +103,8 @@
     return list;
   }
 
-  // 某位成员吃哪几家的额度：先看插件有没有把这个模型列在某家下面；没有就按模型名的前缀（minimax/…、kimi-code/…）、和程序同名的家猜；
-  // 再没有就找名字是「程序名-…」的家（kimi → kimi-code）。这一族里只有一家读得到数就是它；
+  // 某位成员吃哪几家的额度：先看插件有没有把这个模型列在某家下面；没有就按模型名的前缀（minimax/…）、和程序同名的家猜；
+  // 再没有就找名字是「程序名-…」的家。这一族里只有一家读得到数就是它；
   // 几家都读得到，分不出这台电脑登的是哪份，都算用到的，宁可多列在上面也不藏进「不提醒」。
   // 核心和插件都没直接给「这位成员吃哪家的额度」，这是猜的，列为要核心或插件给的。
   function accountsFor(seat, accounts) {

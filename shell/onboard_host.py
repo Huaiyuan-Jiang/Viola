@@ -31,17 +31,16 @@ SIGNED = {'claude': 'Claude', 'codex': 'ChatGPT', 'agy': 'Gemini（Antigravity�
 EVERY = ('claude', 'codex', 'agy')   # scan 带 all:true 时一定列出的本机登录类程序（只有新界面带；引导页不带，列法和以前一样）
 # codex 开微软商店的 ChatGPT 应用（它自带 Codex，最省事；商店 ID 9PLM9XGG6VKS），agy 开 Antigravity 下载页（命令行版 agy 在那里）
 # 程序的官网（页面「去官网下载」）：只开这几个
-PAGES = {'kimi': 'https://www.kimi.com/code', 'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
+PAGES = {'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
          'dsh': 'https://github.com/deepseek-ai/deepseek-harness', 'opencode': 'https://opencode.ai/download',
          'codebuddy': 'https://www.codebuddy.cn/cli/', 'claude': 'https://code.claude.com/docs/en/setup',
          'codex': 'https://apps.microsoft.com/detail/9PLM9XGG6VKS', 'agy': 'https://antigravity.google/download',
          'gemini': 'https://github.com/google-gemini/gemini-cli', 'ffmpeg': 'https://ffmpeg.org/download.html'}
 # 网页登录：程序编号 -> (登录命令, 登录网址允许的域名, 它自己会不会开浏览器)。都不弹终端。
-# Kimi Code 自己开浏览器（它打印「Opening browser for Kimi device login: 网址」）；MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
-LOGIN = {'kimi': (['login', '--region', 'mainland-cn'], ('kimi.com', 'moonshot.cn'), True),
-         'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
+# MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
+LOGIN = {'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
 LOGIN_WAIT = 15 * 60
-OPS = ('scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
+OPS = ('home-key', 'scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
 OWN_PREFIX, CUSTOM_ID = 'own-', 'custom'   # 新界面：own-<程序> 装好、自己配好了的程序（排最前）；custom「其他」，自己填接口地址和 Key（和 tools/onboard.py 同名）
 HARNESS_PROGRAMS = ('opencode', 'dsh')   # tools/onboard.py 的 HARNESSES：认得出它自己配好了什么的程序
 FAIL = '这一步没做成，再试一次。'
@@ -188,7 +187,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
                 except Exception:   # noqa: BLE001
                     keyed = False
                 entry['keyed'] = bool(keyed)
-                # 程序自己设置里配的是 API Key（Kimi Code，可能按量花钱）：用户点过头才算能用，没点头时这一种付费方式带 ownKey，页面问一次
+                # 程序自己设置里配的是 API Key（可能按量花钱）：用户点过头才算能用，没点头时这一种付费方式带 ownKey，页面问一次
                 own = login == 'app' and have.get('signedIn') is True and have.get('how') == 'key'
                 if own and not agreed(core, prog):
                     entry['ownKey'] = True
@@ -205,7 +204,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
                 alt = next((x for x in bills if x is not e and (x.get('program') or {}).get('installed')), None)
                 if alt:
                     g['why']['alt'] = dict(billing=alt['kind'], name=alt['name'], program=alt['program']['title'])
-        if pid in seen:   # 这台电脑上装着、但接不了的桌面软件，靠这一家走通（WorkBuddy 靠 CodeBuddy Code，Zcode 靠智谱 GLM）
+        if pid in seen:   # 这台电脑上装着、但接不了的桌面软件，靠这一家走通（如 Zcode 靠智谱 GLM）
             row['seen'] = seen[pid]
         out.append(row)
     listed = {r['id'] for r in out}
@@ -282,11 +281,17 @@ def scan(payload):
     box = []
     with_net.start()
     # look=False：用户选了「不用看」。只认软件自己代装在 programs 下面的，不找、不起用户电脑上的任何程序
-    look = payload.get('look') is not False
+    inherit = payload.get('all') is True and 'look' not in payload
+    if inherit:
+        from core.bases.base import user_file
+        look = (user_file(programs.LOOKED, {}) or {}).get('look') is not False
+    else:
+        look = payload.get('look') is not False
     found = programs.scan() if look else programs.own_only()
     if look:
         programs.on_path()   # 刚找到的 ACP 程序（PATH 以外的），下面列接入单（acp_offers）时就找得到
-    programs.remember_look(look)   # 首页成员清单也照这个答案：不看就只查软件自己装的程序（core/bases/__init__.py 的 catalog）
+    if not inherit:
+        programs.remember_look(look)   # 首页成员清单也照这个答案：不看就只查软件自己装的程序（core/bases/__init__.py 的 catalog）
     # also：用户在选家那一屏点了 Claude、ChatGPT、Gemini 的卡，同意只看这一个程序（不让看全部时也算数）
     also = [p for p in (payload.get('also') or []) if p in SIGNED]
     for pid in also:
@@ -397,9 +402,9 @@ def url(payload):
 
 
 def own_key(payload):
-    """用户在引导里同意用这个程序自己设置里配的 API Key（Kimi Code）：交核心记进允许的线路。Key 本身不经过这里。"""
+    """用户在引导里同意用这个程序自己设置里配的 API Key：交核心记进允许的线路。Key 本身不经过这里。"""
     prog = payload.get('program')
-    if prog != 'kimi' and prog not in HARNESS_PROGRAMS:   # Kimi Code 自带的 Key；装好、自己配好了的程序（OpenCode、DeepSeek Harness）它问的那一个模型
+    if prog not in HARNESS_PROGRAMS:   # 装好、自己配好了的程序（OpenCode、DeepSeek Harness）它问的那一个模型
         raise ValueError('这个程序没有自己配的 API Key。')
     model = payload.get('model')
     if model is not None and not isinstance(model, str):
@@ -444,7 +449,7 @@ def where(payload):
 
 def probe(payload):
     """「当场试一下」：已装的程序现在能不能用、差哪一步，只用不花钱的办法。program 不给时是这台电脑上找得到的全部。
-    窗口这一半起程序问版本和登录（look），核心那一半看存的 Key、Kimi 的同意、自家登录（tools/onboard.py 的 probe）。
+    窗口这一半起程序问版本和登录（look），核心那一半看存的 Key、自家登录（tools/onboard.py 的 probe）。
     回 {programs: [{program, title, installed, version, state, ready, why, fix}]}；state 和 fix 的取值见 tools/onboard.py 的 probe，这里多两种：
     missing（没找到，fix install 或 pick）、broken（找到了起不来，fix pick）。"""
     from concurrent.futures import ThreadPoolExecutor
@@ -485,7 +490,7 @@ def try_free(payload):
     return core.try_free(model)
 
 
-WRITES = ('apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
+WRITES = ('home-key', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
 
 
 def handle(request):
@@ -494,6 +499,8 @@ def handle(request):
         raise TypeError
     if op in WRITES:   # 程序位置.json、找程序记录.json、允许的线路.json、默认项目.json：写之前留窗口的回执，成员干活时一轮结束也不被改回
         hand_key()
+    if op == 'home-key':
+        return engine().home_key(payload.get('key'))
     return dict(scan=scan, find=find, key=key, check=check, apply=apply, url=url, remember=remember, where=where, probe=probe, custom=custom,
                 **{'own-key': own_key, 'try-free': try_free})[op](payload)
 

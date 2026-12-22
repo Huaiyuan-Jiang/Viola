@@ -6,7 +6,7 @@ from core import bases
 from tools.routes_loader import model_info, profile_for
 
 MEMORY = Path(__file__).resolve().parents[1] / 'shell' / 'studio_memory.py'   # optional client memory in shell/studio_memory.py; may not be there
-ROUTED = ('claude_route', 'kimi_key', 'dsh_key', 'opencode_key', 'mcode_key', 'codebuddy_key')   # drivers on a key the user gave the software
+ROUTED = ('claude_route', 'dsh_key', 'opencode_key', 'mcode_key', 'codebuddy_key')   # drivers on a key the user gave the software
 
 
 def capabilities(base, model):
@@ -25,7 +25,7 @@ def domestic(base, model):
     return True if region == '国内' else False if region == '国外' else None
 
 
-BASE_OF = dict(claude_route='claude_route', opencode='opencode_key', dsh='dsh_key', kimi='kimi_key', mcode='mcode_key', codebuddy='codebuddy_key')
+BASE_OF = dict(claude_route='claude_route', opencode='opencode_key', dsh='dsh_key', mcode='mcode_key', codebuddy='codebuddy_key')
 
 
 def own_routes():

@@ -79,15 +79,9 @@
 .ob-pick .ob-card { padding: 12px 15px; }
 .ob-pick .ob-card-top { margin-bottom: 2px; }
 .ob-card-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
-.ob-recommend { grid-column: 1 / -1; }
-.ob-recommend:not(.on) { background: linear-gradient(105deg, var(--accent-soft), transparent 85%), var(--card); }
-.ob-recommend .ob-card-name { flex: none; }
-.ob-pick-badge { color: var(--accent-text); font-size: 12px; line-height: 20px; font-weight: 600; margin-right: auto;
-  padding: 0 8px; border-radius: 6px; background: var(--accent-soft); }
 .ob-run, .ob-run-note { font-size: 13px; line-height: 20px; text-wrap: pretty; color: var(--t2); }
 .ob-run { text-wrap: balance; }
 .ob-run.untested { color: var(--t2); }
-.ob-recommend .ob-run { color: var(--t1); font-weight: 500; }
 .ob-start-actions [role="alert"] { color: var(--danger-text, var(--t1)); }
 .ob-start-actions .ob-existing { color: var(--accent-text); font-weight: 500; }
 .ob-folder { width: min(584px, 94vw); max-height: calc(100vh - 72px); padding: 24px; background: var(--layer);
@@ -322,7 +316,7 @@
 .ob-row-warn { color: var(--caution-text, var(--t2)); }
 
 /* 认出来的已装 AI 程序。选家那一屏最上面一块（马上能用的「就用它」、程序里配了自己 Key 的问一次、看不出登录的说原因）
-   卡片上「检测到 WorkBuddy / Zcode，为什么接不了、怎么办」一行，卡片上看不出登录时的黄字 */
+   卡片上「检测到 Zcode 等桌面软件，为什么接不了、怎么办」一行，卡片上看不出登录时的黄字 */
 .ob-found { display: grid; gap: 8px; margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); }
 .ob-found-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; line-height: 20px; color: var(--t1); }
 .ob-found-row > span { flex: 1 1 240px; text-wrap: pretty; }

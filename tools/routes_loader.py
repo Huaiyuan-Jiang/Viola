@@ -13,7 +13,7 @@ CAPS = frozenset(('text', 'image', 'audio', 'video', 'tools', 'mcp_native', 'str
 # Each program a route runs on and the protocols it speaks to a vendor. claude_route: Claude Code taking the key from the software's
 # vault; the others take it in their own process environment only (tools/key_routes.py), never in their settings.
 CHANNELS = {'claude_route': {'anthropic'}, 'opencode': {'openai-chat', 'anthropic'}, 'dsh': {'openai-chat', 'anthropic'},
-            'kimi': {'kimi', 'openai-chat', 'anthropic'}, 'mcode': {'anthropic', 'openai-chat'}, 'codebuddy': {'codebuddy'}}
+            'mcode': {'anthropic', 'openai-chat'}, 'codebuddy': {'codebuddy'}}
 CHANNEL_FIELDS = {'harness', 'protocol', 'base_url', 'auth', 'env', 'source'}
 CHANNEL_MORE = {'provider', 'extra'}   # provider: the program's own name for this vendor (OpenCode's built-in one, dsh's line); extra: its settings for the line
 ENV_NAME = re.compile(r'[A-Z][A-Z0-9_]{1,40}\Z')

@@ -62,3 +62,20 @@
 .lm-sw i:nth-child(2) { right: 7px; top: 20px; width: 30px; background: var(--bubble-mine, var(--accent)); }
 .lm-sw i:nth-child(3) { left: 8px; bottom: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .lm-path { display: block; font-size: 12.5px; color: var(--ink2); overflow-wrap: anywhere; }
+/* 设置（lite/settings-host.js）：旧界面那页设置铺在左栏右边整块（盖住对话和右边的成员栏），左栏和标题栏照常在 */
+/* 框是替换元素：只写左右边距不会撑开（会按默认的 300 像素），宽度要写明；压过展开的成员栏（lite.css 的 .team.open 在 30） */
+.set-frame { position: absolute; top: 0; bottom: 0; left: var(--rail-w); width: calc(100% - var(--rail-w)); height: 100%; border: 0; z-index: 31; background: var(--ground); display: block; }
+.set-frame[hidden] { display: none; }
+.win > .main.bare .set-frame { left: 0; width: 100%; }
+/* 设置「头像动不动」选了停住：新界面自己的几处头像（输入框旁的小薇、成员栏、帮手）也停住，和旧界面一样认 html.xr-freeze */
+html.xr-freeze .peek img, html.xr-freeze .badge .fg, html.xr-freeze .helper .hf { animation: none !important; }
+/* 设置开着时左栏只亮「设置」：盖在下面的首页、项目那一格不再亮，和完整界面一样一次只亮一处 */
+.rail.set-open .sel:not(#gearBtn) { background: transparent; color: var(--ink2); }
+.rail.set-open .sel:not(#gearBtn) .ri-lb, .rail.set-open .sel:not(#gearBtn) .rp-lb { font-weight: 400; }
+/* 设置「对话宽度」（旧界面那一项，存在 creator-view）：窗口很宽时对话那一栏和输入框放宽，和旧界面 ui/settings.css 同样的宽度 */
+:root[data-chat-w="wide"] .col { max-width: 1152px; }
+:root[data-chat-w="wide"] .dock .in { max-width: 1080px; }
+:root[data-chat-w="full"] .col, :root[data-chat-w="full"] .dock .in { max-width: none; }
+/* 设置「消息动效」：不放 = 新消息出现时不升起；一直放 = 系统关了动画也放这一下 */
+:root[data-fx="off"] .blk.enter { animation: none !important; }
+:root[data-fx="on"] .blk.enter { animation: rise .38s cubic-bezier(.2, .7, .2, 1) both !important; }

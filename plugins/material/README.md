@@ -5,7 +5,7 @@
 ## 为什么要有它
 
 - 做视频的 AI 多半没法直接听声音、看画面。没有转成文字的材料，它对音质、画面的判断只能靠数削顶的采样点这类间接的量，说出来的结论没人真听过、看过；转成文字以后它读的是材料本身，转不了的照实说，不装作听过。
-- 两个底座的读文件工具一次只给一页：dsh 一次最多 2000 行、50KB，每行超过 2000 字截掉且翻页拿不回来；Kimi 一次最多约 10 万字符或 2.5 万 token。所以每段不超过 6000 字，每行不超过 200 字。
+- 底座的读文件工具一次只给一页：dsh 一次最多 2000 行、50KB，每行超过 2000 字截掉且翻页拿不回来。所以每段不超过 6000 字，每行不超过 200 字。
 
 ## 怎么敲
 
@@ -136,7 +136,7 @@ python {kit}/tool.py material 录音.mp3 --mode text      也可以写 --mode=te
 python {kit}/tool.py material sources                   两条轨道各用什么、缺什么
 ```
 
-每条轨道按顺序找命令，用第一个有内容的：timed 是环境变量 `CREATOR_TRANSCRIBE_TIMED_CMD`、插件文件夹里的 `转写命令_带时间.json`、环境变量 `CREATOR_TRANSCRIBE_CMD`、`转写命令.json`；text 是 `CREATOR_TRANSCRIBE_TEXT_CMD`、`转写命令_纯文字.json`、`CREATOR_TRANSCRIBE_CMD`、`转写命令.json`。一条轨道不会用另一条轨道自己的命令。命令起来时环境里多一个 `CREATOR_TRANSCRIBE_MODE`（timed 或 text），一条通用命令可以靠它知道这次要哪条。没写 `--mode` 时按调用方环境里的 `CREATOR_TRANSCRIBE_MODE` 选轨道，没有就是 timed。这条轨道没配命令就照实说没听过，并写明缺什么。带时间的结果要每一句都写明起止时间（json 的 `start`/`end` 秒或豆包的 `start_time`/`end_time` 毫秒，也认 `{"utterances": [...]}`），缺了不补 0，也不给剪辑点；纯文字轨永远不给剪辑点。
+每条轨道按顺序找命令，用第一个有内容的：timed 是环境变量 `CREATOR_TRANSCRIBE_TIMED_CMD`、插件文件夹里的 `转写命令_带时间.json`、环境变量 `CREATOR_TRANSCRIBE_CMD`、`转写命令.json`；text 是 `CREATOR_TRANSCRIBE_TEXT_CMD`、`转写命令_纯文字.json`、`CREATOR_TRANSCRIBE_CMD`、`转写命令.json`。一条轨道不会用另一条轨道自己的命令。命令起来时环境里多一个 `CREATOR_TRANSCRIBE_MODE`（timed 或 text），一条通用命令可以靠它知道这次要哪条。没写 `--mode` 时按调用方环境里的 `CREATOR_TRANSCRIBE_MODE` 选轨道，没有就是 timed。这条轨道没配命令就照实说没听过，并写明缺什么。带时间的结果要每一句都写明起止时间（json 的 `start`/`end` 秒或 `start_time`/`end_time` 毫秒，也认 `{"utterances": [...]}`），缺了不补 0，也不给剪辑点；纯文字轨永远不给剪辑点。
 
 有没有逐句毫秒时间戳按结果本身判断，不按轨道名字：每句都有起止时间，并且不是整段文字（json 条目带 `"granularity": "segment"` 就是整段）才算有。manifest.json 多了 `mode`、`has_ms_timestamps`、`timestamp_granularity`（`sentence`、`segment`、`none`）、`cache_key`、`command_source`（只写变量名或文件名，不写命令内容）、`command_is_own`；每个分段文件开头多一行轨道说明；回话正文第 2 行是给 AI 的轨道说明（没有逐句时间戳时写明不能据此定刀口，要精确时间码请用户同意后改用 `--mode timed`，不要自己另转一遍）。timed 沿用原来的缓存文件夹名，text 用「内容指纹加轨道名」再算一次，两个文件夹互不顶替，assets 照旧认得 timed 的那个。
 
@@ -149,7 +149,7 @@ python {kit}/tool.py material sources                   两条轨道各用什么
 转写命令_纯文字.json   ["python", "<这个文件夹>/asr_bridge_text.py", "{input}", "{output}"]
 ```
 
-- 外部转写脚本的位置由环境变量 `CREATOR_DOUBAO_ASR_SCRIPT`（带时间那条，脚本名 `asr_doubao.py`）和 `CREATOR_GPT_ASR_SCRIPT`（纯文字那条，脚本名 `asr_gpt.py`）给出；没设就找桥接脚本旁边；都没有就退出码 2，说明请用户把完整路径写进环境变量，不去别的地方猜，也不退回本机离线转写。
+- 外部转写脚本的位置由环境变量 `CREATOR_TIMED_ASR_SCRIPT`（带时间那条，脚本名 `asr_timed.py`）和 `CREATOR_GPT_ASR_SCRIPT`（纯文字那条，脚本名 `asr_gpt.py`）给出；没设就找桥接脚本旁边；都没有就退出码 2，说明请用户把完整路径写进环境变量，不去别的地方猜，也不退回本机离线转写。
 - 密钥由外部脚本自己按它的办法读，桥接脚本不读、不传、不写；报错原文里的密钥先抹掉再显示。子进程不弹窗。可选环境变量 `CREATOR_ASR_TIMEOUT_S`（默认 3600 秒）。
 - `asr_bridge_timed.py` 收到任何以 `--paygo` 开头的参数就拒绝，起外部脚本时只带录音和 `--out`，从不加 `--paygo`（按量计费要用户亲口点名）。`asr_bridge_text.py` 的 `--keywords`、`--prompt` 原样转给外部脚本，它出的是整段文字（每条标 `granularity: segment`），不算逐句时间戳。
 - 源码里没有任何人的路径、名字或密钥，`test_dual_transcribe` 里有一条测试扫源码查这件事。

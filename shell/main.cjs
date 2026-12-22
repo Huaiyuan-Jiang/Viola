@@ -129,15 +129,21 @@ if(smoke||hiddenCheck||check.userData){
 let bgDown=new Set(),pageFolder=null,opening=0,win,bridge,closing=false,quitting=false,deciding=false,tray=null,exitCode=0,recents=[],currentFolder=null,knownFolders=new Set(),notifier=null,view={page:'home',folder:null},recentsAt=0;
 // 真退出：自查、启动器检查到点关，托盘里确认退出，都走这里；关窗口那一下照样停下自己的活（见 win.on('close')）
 function realQuit(){quitting=true;if(win&&!win.isDestroyed())win.close();else app.quit();}
+const safeJson=require('./safe-json.cjs');
 const recentFile=()=>path.join(app.getPath('userData'),'recent.json');
 // 窗口自己的设置（现在只有新项目放在哪）
 const settingsFile=()=>path.join(app.getPath('userData'),'shell-settings.json');
-function shellSettings(){try{const v=JSON.parse(fs.readFileSync(settingsFile(),'utf8'));return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
-function saveShellSettings(v){fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(settingsFile(),JSON.stringify(v));}
+const corruptNotices=[];let pageNotified=false;
+function queueNotice(message){console.warn('[设置恢复]',message);if(pageNotified&&win&&!win.isDestroyed()){try{win.webContents.send('creator:event',{type:'notice',message});return;}catch{}}if(!corruptNotices.includes(message))corruptNotices.push(message);}
+function flushNotices(){pageNotified=true;if(!win||win.isDestroyed())return;while(corruptNotices.length){const message=corruptNotices.shift();try{win.webContents.send('creator:event',{type:'notice',message});}catch{}}}
+const shellStore=safeJson.shellSettingsStore(settingsFile,{onNotice:queueNotice});
+function shellSettings(strict=false){return shellStore.read(strict);}
+function saveShellSettings(v){shellStore.save(v);}
+function updateShellSettings(change){shellStore.update(change);}
 // 「文档」在哪：系统要不到时（用户文件夹不全、被策略挡着，自查的假用户目录里也是这样）回 null，新项目照样放用户文件夹下、新建框照样能开，不让 getPath 抛错把框挡掉
 const docsDir=()=>{try{return app.getPath('documents');}catch(e){return null;}};
 const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(docsDir(),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
-function resetProjectsDir(){const s=shellSettings();delete s.projectsDir;saveShellSettings(s);}
+function resetProjectsDir(){updateShellSettings(s=>{delete s.projectsDir;});}
 function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='string'&&path.isAbsolute(s)?s:defaultProjectsDir();}
 // 窗口原生底色（还没画出页面那一下看到的颜色）：页面每次定深浅色都告诉主进程（creator:window-theme），记在 shell-settings.json，下次开窗口照它；
 // 没记过跟系统。颜色是 ui/palettes.css 默认那套的 --mica（深色 --g1）
@@ -152,7 +158,8 @@ function taskbarIcon(w){if(process.platform!=='win32'||!w||!fs.existsSync(APP_IC
 function winTheme(){const t=shellSettings().windowTheme;return t==='dark'||t==='light'?t:require('electron').nativeTheme.shouldUseDarkColors?'dark':'light';}
 const {suggestName,shownRoot,createProject,madeStore}=require('./projects.cjs');const madeFolders=madeStore(path.join(app.getPath('userData'),'made-folders.json'));   // 新建项目：起名字的规矩（tests/projects.test.cjs）
 function showing(){const e=pageFolder&&bridge&&bridge.pool.entry(pageFolder);return e?e.folder:null;}
-let savedRecents='';function saveRecents(){const s=JSON.stringify(recents);if(s===savedRecents)return;fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(recentFile(),s);savedRecents=s;}   // 左栏每几秒查一次，没变就不写盘
+const recentStore=safeJson.recentsStore(recentFile,{onNotice:queueNotice});
+function saveRecents(){const r=recentStore.save(recents,(cur,disk)=>Nav.trim([...cur,...disk.filter(d=>d&&!cur.some(c=>c&&c.folder===d.folder))],MAX_RECENTS));recents=r.list;}   // 左栏每几秒查一次，没变就不写盘；暂时读不到时不拿空列表覆盖，解锁后自动合并落盘
 function recentFields(value){return {folder:value.folder,name:value.name,latest:value.latest?{group:value.latest.group,status:value.latest.status}:null,state:value.state,names:value.names,project:value.project,for_owner:value.for_owner,pendingOwnerCount:value.pendingOwnerCount};}
 // 打开过的项目都留在左栏（首页照旧只摆前三个）。
 // 多到 MAX_RECENTS 个才去掉最久没打开、手上没事的（projects-nav.js 的 trim，还在干活、在等你回复的不去掉）。
@@ -169,7 +176,7 @@ async function refreshRecents(first){
   let folders;if(first>0)folders=recents.slice(0,first).map(p=>p.folder);else{const r=Nav.toRead(recents,READ_HEAD,readAt,READ_MORE);folders=r.folders;readAt=r.at;}
   const states=[];for(let i=0;i<folders.length;i+=3)states.push(...await bridge.call('recentStates',{folders:folders.slice(i,i+3)}));if(!(first>0))recentsAt=Date.now();
   recents=recents.map(p=>Nav.merge(p,states.find(s=>s.folder===p.folder)));
-  saveRecents();
+  try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}
   // 后台项目的桥接停了：只给页面看（左栏标出了问题），不存盘
   // 系统通知只看这次刚查到的（不看存盘里旧的），名字取最近列表里的
   if(notifier)notifier.observe(states.map(s=>({...s,name:(recents.find(p=>p.folder===s.folder)||{}).name})));
@@ -212,8 +219,8 @@ app.whenReady().then(async()=>{
   protocol.handle('creator-thumb',req=>{let key='';try{key=new URL(req.url).pathname.slice(1);}catch{}const png=thumbs.png(key);
     return png?new Response(png,{headers:{'content-type':'image/png','cache-control':'private, max-age=3600'}}):new Response('',{status:404});});
   protocol.handle('creator-media',req=>{const f=showing();return preview.serve(f,req)||filesPlay.serve(f,req)||review.serve(f,req);});
-  if(smoke)recents=JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents;
-  else if(fs.existsSync(recentFile())){try{const value=JSON.parse(fs.readFileSync(recentFile(),'utf8'));recents=Array.isArray(value)?value:value.folder?[value]:[];}catch{recents=[];}}
+  if(smoke)recents=recentStore.seed(JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents);
+  else{recents=recentStore.load();}
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
@@ -231,7 +238,7 @@ app.whenReady().then(async()=>{
   taskbarIcon(win);
   // 画好第一帧才显示（深色时不先闪白底）；自查模式下 keepHidden 已把 show 换成只记一笔，这里也不去调它
   const firstShow=new Promise(ok=>{win.once('ready-to-show',()=>{if(!smoke&&!hiddenCheck)win.show();ok();});setTimeout(ok,15000);});
-  ipcMain.on('creator:window-theme',(_,t)=>{if(t!=='dark'&&t!=='light')return;const s=shellSettings();if(s.windowTheme!==t)saveShellSettings({...s,windowTheme:t});
+  ipcMain.on('creator:window-theme',(_,t)=>{if(t!=='dark'&&t!=='light')return;try{updateShellSettings(s=>{if(s.windowTheme===t)return false;s.windowTheme=t;});}catch{}
     for(const w of [win,talkWin])if(w&&!w.isDestroyed())w.setBackgroundColor(WIN_BG[t]);});
   // 软件自带的检查在页面上叫什么（check-names.cjs：只认 checks_templates 里的 title，核心也照它）：开窗口前读一次，preload 同步取走，页面一画出来就照它叫
   // studio 的输入守卫（studio-guard.js）：preload 开页面前同步问一次在不在，在的话 studio-loader 在 renderer.js 前面同步加上
@@ -402,7 +409,7 @@ app.whenReady().then(async()=>{
   // legacy:false：页面只认 events，不要旧格式的整段文字（timeline）和这一次新来的又一份（timelineDelta），长项目头一份快照少传两遍历史
   onProject('creator:snapshot',async(f,force,known)=>{const value=await bridge.call('snapshot',{force:force===true,known:known||null,legacy:false,folder:f});const record=recents.find(p=>p.folder===value.folder);
     // 最近项目只在它的字段真变了才写盘，不每秒写一次。
-    if(record){const next=recentFields(value);if(JSON.stringify(next)!==JSON.stringify(recentFields(record))){Object.assign(record,next);saveRecents();}}
+    if(record){const next=recentFields(value);if(JSON.stringify(next)!==JSON.stringify(recentFields(record))){Object.assign(record,next);try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}}}
     value.queued=bridge.pool.gate.of(value.folder);return value;});   // 这个项目有话排着等开工：排第几个、排的是哪几句（parallel.cjs 的 of）
   onProject('creator:unqueue',f=>bridge.pool.gate.drop(f));   // 「不等了」：排着的话拿回来，页面放回说话框
   // 发话、回答、放行：页面给了发话时显示的项目就交给它（首页发话给的是选好的那个），没给就用页面现在显示的
@@ -439,7 +446,7 @@ app.whenReady().then(async()=>{
   const mediaStart=()=>{const d=shellSettings().mediaDir;if(isDir(d))return d;const at=k=>{try{const v=app.getPath(k);return isDir(v)?v:null;}catch{return null;}};
     return require('./files/start-dir.cjs').pick(['desktop','downloads','videos','documents','music','pictures'].map(at),MEDIA_EXT,at('videos')||undefined);};
   onProject('creator:pick-media',async f=>{if(blockedInCheck('showOpenDialog:media'))return [];const picked=await dialog.showOpenDialog(win,{title:'选择要添加的素材',defaultPath:mediaStart(),properties:['openFile','multiSelections'],filters:[{name:'录音、视频、图片、文稿、字幕',extensions:MEDIA_EXT},{name:'所有文件',extensions:['*']}]});
-    if(!picked.canceled&&picked.filePaths.length)try{saveShellSettings({...shellSettings(),mediaDir:path.dirname(picked.filePaths[0])});}catch{}
+    if(!picked.canceled&&picked.filePaths.length)try{updateShellSettings(s=>{s.mediaDir=path.dirname(picked.filePaths[0]);});}catch{}
     return picked.canceled?[]:picked.filePaths;});
   onProject('creator:bring',async(f,e)=>{const job=dropped;dropped=null;
     if(bringing)throw Error('上一批还在复制。');if(!job||!job.files.length)throw Error('没有要复制的文件，重新拖一次。');if(job.folder!==f)throw Error('项目换了，重新拖一次。');
@@ -465,14 +472,14 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:projects-dir',async(_,op)=>{
     if(op==='pick-once'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;
       const root=picked.filePaths[0];pickedRoots.add(root);return {root,shown:shownRoot(root,docsDir()),custom:true,once:true,suggest:suggestName(root)};}
-    if(op==='pick'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;saveShellSettings({...shellSettings(),projectsDir:picked.filePaths[0]});}
+    if(op==='pick'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;updateShellSettings(s=>{s.projectsDir=picked.filePaths[0];});}
     else if(op==='reset')resetProjectsDir();
     else if(op!=='get')throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
     const root=projectsDir();return {root,shown:shownRoot(root,docsDir()),custom:root!==defaultProjectsDir(),suggest:suggestName(root)};});
   // 建的几步在 projects.cjs 的 createProject（哪一步没成都照实说，tests/projects.test.cjs）；madeFolders 记着这个窗口建了还没建完的文件夹
   // 命名（setup）带上刚选中的那个文件夹，桥接已经换到别的项目就不做
   ipcMain.handle('creator:new-project',(_,name,once,keep)=>{const root=typeof once==='string'&&pickedRoots.has(once)?once:projectsDir();
-    if(root===once&&keep===true)saveShellSettings({...shellSettings(),projectsDir:root});   // 勾了「以后新建的也放这里」
+    if(root===once&&keep===true)updateShellSettings(s=>{s.projectsDir=root;});   // 勾了「以后新建的也放这里」
     return createProject({name,root,made:madeFolders,...projectSteps});});
   // 反馈：prepare 在按下按钮、框还没画时拍窗口；send 存进用户目录的「反馈」，再按用户自己的设置交给外部命令；
   // resend 补发没发到的；open 打开放反馈的文件夹。发到哪只读用户目录里的 反馈设置.json，不读项目文件夹里的任何东西。
@@ -577,7 +584,7 @@ app.whenReady().then(async()=>{
     let timer;return Promise.race([bridge.pool.busy(SENDS),new Promise(ok=>{timer=setTimeout(()=>ok(true),3000);})]).finally(()=>clearTimeout(timer));};
   const toTray=async()=>{if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();win.hide();
     try{await tray.show();}catch(e){console.error(e);quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
-    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});saveShellSettings({...s,trayTold:true});}};
+    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
   win.on('close',e=>{if(closing)return;e.preventDefault();if(quitting)return shutDown();if(deciding)return;deciding=true;
     stillWorking().then(busy=>{deciding=false;if(closing)return;if(busy&&!quitting)toTray();else shutDown();});});
   win.on('show',()=>{if(tray)tray.hide();});
@@ -596,10 +603,11 @@ app.whenReady().then(async()=>{
   if(probe)probe.mark('windowCreated');
   // 两套界面（shell/lite/）：用户选的是哪套就开哪套，没选过（新用户）先开选择页；新界面坏了自动退回旧界面。旧界面（index.html 那一套）原样不动
   liteHost=require('./lite/lite-host.cjs').install({ipcMain,win:()=>win,userData:()=>app.getPath('userData'),coreDir:()=>require('./prefs.cjs').coreDir(),checking:smoke||hiddenCheck||!!check.userData,isTrusted,dir:__dirname,
-    bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
+    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
   // 首页小组件（lite/widgets-host.cjs）：读用户文件夹（核心的用户目录）里 小组件/ 的、装载前再查一遍，拦小组件框的导航；要在页面加载前装上
   require('./lite/widgets-host.cjs').install({ipcMain,isTrusted,protocol,win:()=>win,userDir:()=>require('./prefs.cjs').coreDir()});
   try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();}   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
+  flushNotices();
   if(probe){probe.mark('pageLoaded');setTimeout(()=>{clearInterval(probe.clock);try{fs.writeFileSync(process.env.CREATOR_LOOP_PROBE,JSON.stringify({marks:probe.marks,gapsOver30:probe.gaps,max:Math.max(0,...probe.gaps.map(g=>g[1]))}));}catch(e){console.error(e);}},5000);}
   if(!smoke&&check.shot)setTimeout(()=>win.webContents.capturePage().then(img=>fs.writeFileSync(check.shot,img.toPNG())).catch(e=>console.error(e)),3000);
   // 启动器自查要知道：这次用的是哪个用户目录、真底座开没开、头像包读没读上。不开项目，所以不会起模型。

@@ -36,13 +36,6 @@
         "text",
         "tools"
       ]
-    },
-    {
-      "id": "kimi-k3",
-      "caps": [
-        "text",
-        "tools"
-      ]
     }
   ],
   "sources": [
@@ -50,7 +43,7 @@
     "https://www.codebuddy.cn/docs/cli/headless",
     "https://www.codebuddy.cn/docs/cli/env-vars"
   ],
-  "notes": "WorkBuddy 和 CodeBuddy Code 是腾讯同一个团队的。软件用独立的 CodeBuddy Code 加你在 CodeBuddy 网页上拿的 API Key，不借用 WorkBuddy 的登录。用的是你 CodeBuddy 账号里的额度。",
+  "notes": "软件用独立的 CodeBuddy Code 加你在 CodeBuddy 网页上拿的 API Key。腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。",
   "quota": "",
   "errors": {},
   "key_prefixes": []
