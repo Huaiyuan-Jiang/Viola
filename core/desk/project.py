@@ -776,7 +776,7 @@ def said(e, called):
         return 'work', 'say', e['text'].strip() + (f'……（未说完：{e["why"].rstrip("。")}）' if e.get('why') else CUT)   # older records have no why
     if kind == 'tool' and e.get('canon') == 'write' and e.get('path'):
         return 'work', 'wrote', f'写了文件 {SHORT(e["path"])}' if SHORT(e['path']) else '写了一个中间文件'
-    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(' '.join(map(str, v)) if isinstance(v, list) else str(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
+    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(events.command_text(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
         said = [KIT.get(then if what == 'look' else what.lstrip('@'), '用了软件给的小工具') for what, then in calls]
         whom = '、'.join(called[n] for n in e.get('on') or [] if n not in YOU) or '同伴'   # whom a wait was for, as the desk had it then
 

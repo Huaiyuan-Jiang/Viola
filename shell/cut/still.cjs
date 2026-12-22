@@ -52,13 +52,14 @@ function graph(sample, size, info, texts, luts, cli = E.cliFor(99,0)) {   // cli
   return {args, script:g.script, files:g.files || []};
 }
 
-async function render({folder, doc, times, film}, dir, BrowserWindow) {
+async function render({folder, doc, times, film, full}, dir, BrowserWindow) {
   const normalized = M.normalize(doc);
   if (normalized.dropped.length) throw Error(normalized.dropped.join('。'));
   const cv = normalized.doc.canvas;
   const side = Math.min(cv.width, cv.height);
-  const {width:W,height:H} = E.outSize(cv, [1080,720,540,360].find(h => h < side) || side);
-  if (Math.max(W,H) > 4096 || W*H > 4500000) throw Error('画幅过大，请缩小画布后重试。');
+  const {width:W,height:H} = E.outSize(cv, full ? side : [1080,720,540,360].find(h => h < side) || side);   // full：cut still --save 存原尺寸那一张
+  if (Math.max(W,H) > 4096 || W*H > (full ? 4096*4096 : 4500000))   // full：4K 画布（横竖都是 3840×2160）照原尺寸出
+    throw Error(full ? '画布边长超过 4096，存不了原尺寸的那一张；不加 --save 能看缩小的预览。不要为了截图改画布。' : '画幅过大，请缩小画布后重试。');
   const info = new Map();
   const load = async rel => {
     const abs = checked(folder, rel);

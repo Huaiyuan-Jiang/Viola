@@ -341,6 +341,8 @@ def read_project(path, size_cap=60 * 1024 ** 2):
     sample = text[:20000]
     if sum(ch < ' ' and ch not in '\t\r\n' for ch in sample) > len(sample) // 100:   # 控制字符多就是二进制
         return None, '不是文字（二进制或加了密），认不出里面用了哪些素材'
+    if path.suffix.lower() == '.json' and path.parent.name == '时间线':
+        text = in_use(text)
     if not any(c in text for c in '%&\\'):   # 没有转义写法就不另做一份，大工程省内存
         return text, None
     plain = urllib.parse.unquote(html.unescape(text))   # FCPXML、XML 常把路径写成 file:///…%E7%B4%A0… 或 &amp;
@@ -354,9 +356,23 @@ PROJECT_EXT = {'.fcpxml', '.xml', '.edl', '.otio', '.kdenlive', '.mlt', '.osp', 
 PROJECT_HINT = re.compile(r'draft_content|draft_info|timeline|project|sequence|工程|草稿', re.I)
 
 
+def in_use(text):
+    """本软件的时间线只算轨道、画布、标记里现在还用着的：顶层 media 是读过的素材信息（删了片段也还留着），changes 是改动记录，
+    about 和 saved_presets 是说明和样板，都不算用到。不是这种格式就原样回。"""
+    try:
+        doc = json.loads(text.lstrip(chr(0xfeff)))
+    except ValueError:
+        return text
+    if not isinstance(doc, dict) or not isinstance(doc.get('tracks'), list):
+        return text
+    return json.dumps({k: v for k, v in doc.items() if k not in ('media', 'changes', 'about', 'saved_presets')}, ensure_ascii=False)
+
+
 def is_project(path):
     """像不像剪辑工程文件：按扩展名，json 和 xml 还要名字像工程。不按某一家软件写死。"""
     ext = path.suffix.lower()
+    if ext == '.json' and path.parent.name == '时间线':   # 本软件自己的剪辑：时间线/集名.json，集名随用户起，不一定像工程名
+        return True
     if ext in ('.json', '.xml', '.csv'):
         return bool(PROJECT_HINT.search(path.stem))
     return ext in PROJECT_EXT
