@@ -13,7 +13,7 @@ HELP = '''gfx：做视频里的图形。做好的文件都在 时间线/处理�
 - gfx chart bars|timeline|chain --data 表.json [--title 标题]：柱状图、时间轴、来源链。
 - gfx credit 集名 --film 片名 [--match 文件名里的字]：每个电影片段在画面上多久，左下角「*选自电影《片名》」就标多久。
 - gfx chapters 集名 --chapters "章名@秒,章名@秒,…"：贴底边的章节进度条，走到哪一章亮到哪一章。
-- gfx mark 素材 [--frame 帧] [--circle x,y,r] [--box x,y,w,h] [--find "图上的字"] [--arrow x1,y1,x2,y2] [--text x,y,字] [--grid]：定格加圈、框、箭头、字；要框图上的某几个字直接写 --find "那几个字"（软件认字定位，不用量坐标）；别的不知道坐标先只写 --grid，出一张带坐标格子的图。
+- gfx mark 素材 [--frame 帧] [--circle x,y,r] [--box x,y,w,h] [--find "图上的字"] [--arrow x1,y1,x2,y2] [--text x,y,字] [--grid]：定格加圈、框、箭头、字；要框图上的某几个字直接写 --find "那几个字"（软件认字定位，不用量坐标）；别的不知道坐标先只写 --grid，出一张带坐标格子的图。这是定格的一张图；要圈、箭头、名字跟着视频里走动的人，用 cut text 放「◯」「↙」和名字，再 post 跟住。
 - gfx find 素材 ["要找的字" …]：截图找字看原文、相似度和框图，多处命中核图后用 @2 指第二处。
 - gfx pair 左素材 右素材 [--left-from 帧] [--right-from 帧] [--frames 帧数] [--titles 左标题|右标题]：左右（或上下）并排对比，按帧对齐。
 - gfx overlay 图 集名 --at 秒 --dur 秒 [--pos 右下] [--height 像素] [--in 0.5] [--out 0.5]：叠一张带透明底的图（比如主持人形象），进出场缓动。
