@@ -54,8 +54,8 @@ async function sameBytes(a, b, size, {signal, read = () => {}} = {}) {
     x = await fs.promises.open(a, 'r'); y = await fs.promises.open(b, 'r');
     const N = 4 << 20, p = Buffer.allocUnsafe(N), q = Buffer.allocUnsafe(N);
     for (let i = 0; i < size; i += N) {
-      if (signal && signal.aborted) throw Object.assign(Error('停下了'), {name: 'AbortError'});
       const [m, n] = await Promise.all([x.read(p, 0, N, i), y.read(q, 0, N, i)]);
+      if (signal && signal.aborted) throw Object.assign(Error('停下了'), {name: 'AbortError'});   // 读着的时候点了停下也算，最后一块也一样
       if (m.bytesRead !== n.bytesRead || p.compare(q, 0, n.bytesRead, 0, m.bytesRead)) return false;
       read(m.bytesRead);
     }

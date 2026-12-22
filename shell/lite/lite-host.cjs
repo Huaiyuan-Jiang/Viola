@@ -318,7 +318,7 @@ function install(deps) {
         const ctl = new AbortController(); ctl.folder = f; copying = ctl;
         const tell = p => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', {folder: f, ...p}); };
         const placed = list => { for (const c of list || []) if (c && typeof c.rel === 'string') { rels.push(c.rel); took[c.from] = c.rel; } };
-        try { placed(await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})); }
+        try { placed(await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})); if (ctl.signal.aborted) cancelled = true; }   // 停下已经答应了，就算刚好都放好了也不发
         catch (e) {
           placed(e && e.done);   // 停下、出错之前已经复制好的照样算
           if (e && e.name === 'AbortError') cancelled = true; else copyError = clean(bring.told ? bring.told(e) : e);
