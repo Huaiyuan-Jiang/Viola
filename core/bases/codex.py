@@ -62,6 +62,8 @@ def shown(body):
 
 class Codex(Base):
     name, title = 'codex', 'Codex'
+    effort_how = 'flag'   # -c model_reasoning_effort, the levels each model takes as its own catalog lists them
+    model_now = None      # the model of the turn argv is making (flags reads its level)
     fix = 'Codex 要你自己登录一次（软件替你登录不了）。照 Codex 官网的说明装好它，用你的 ChatGPT 账号登录，不要选按量付费的 API Key，再回来选它；不想装，可以先换一个已经能用的 AI'
     own = ('~/.codex',)
     canon = dict(shell='shell', file_change='write', view_image='read_image')
@@ -146,6 +148,26 @@ class Codex(Base):
                 return None
         return [dict(id=m['slug'], title=m.get('display_name') or m['slug']) for m in Codex.catalog_seen]
 
+    def efforts(self, model):
+        """Its catalog's levels for `model` that do the work themselves: ultra hands work to helpers of its own (see flags), persistent keeps
+        going past the turn; [] when the catalog cannot be read."""
+        self.models()
+        found = next((m for m in Codex.catalog_seen or [] if m['slug'] == model), None)
+        given = [lv.get('effort') if isinstance(lv, dict) else lv for lv in (found or {}).get('supported_reasoning_levels') or []]
+        return [lv for lv in ('low', 'medium', 'high', 'xhigh', 'max') if lv in given]
+
+    def effort_now(self, model):
+        """config.toml's level (its ultra run as high), else the model's own default."""
+        try:
+            mine = self.config().get('model_reasoning_effort')
+        except Stop:
+            return None
+        if isinstance(mine, str) and mine:
+            return 'high' if mine == 'ultra' else mine if mine in self.efforts(model) else None
+        found = next((m for m in Codex.catalog_seen or [] if m['slug'] == model), None)
+        level = (found or {}).get('default_reasoning_level')
+        return level if level in self.efforts(model) else None
+
     def sees_images(self, model):
         self.models()
         found = next((m for m in Codex.catalog_seen or [] if m['slug'] == model), None)
@@ -187,16 +209,19 @@ class Codex(Base):
         out += ['-c', f'hooks.PreToolUse=[{{matcher=".*", hooks=[{{type="command", command={hook}, commandWindows={on_windows}, timeout=30}}]}}]',
                 '--dangerously-bypass-hook-trust', '--enable', 'hooks']   # its own config.toml may have hooks switched off
         mine = config.get('developer_instructions') if isinstance(config.get('developer_instructions'), str) else ''
-        if config.get('model_reasoning_effort') == 'ultra':   # its "ultra" hands work to helpers by itself
+        if level := self.effort_for(self.model_now):   # the seat's own level instead of config.toml's
+            out += ['-c', f'model_reasoning_effort="{level}"']
+        elif config.get('model_reasoning_effort') == 'ultra':   # its "ultra" hands work to helpers by itself
             out += ['-c', 'model_reasoning_effort="high"']
         return ['--disable', 'fast_mode', '--disable', 'ultrafast_mode', '-c', 'service_tier="default"', '-c', 'model_provider="openai"',
-                '-c', 'forced_login_method="chatgpt"', '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE) if p)), *out]
+                '-c', 'forced_login_method="chatgpt"', '-c', 'developer_instructions=' + toml('\n\n'.join(p for p in (mine, HERE, self.persona) if p)), *out]
 
     def argv(self, prompt, session, model):
         self.__init__()
         if session and (old := self.find(session, everywhere=True)):   # a resumed conversation goes on in the same record: only what comes now
             self.record, self.offset = old, old.stat().st_size
         resume = ['resume', session] if session else []
+        self.model_now = model
         return [*command(self.exe()), 'exec', *resume, '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-m', model, *self.flags(), '-']
 
     def parse(self, line):

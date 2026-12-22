@@ -86,7 +86,7 @@ svg { display: block; }
 /* 项目名：一行六个字，放不下就折行，最多三行（和旧界面左栏一样三行；自动起的名字最长 16 个字，三行放得下），再长的末尾省略，整名在鼠标悬停的提示里 */
 .rp-lb { max-width: calc(var(--rail-w) - 12px); font-size: 11px; line-height: 14px; overflow: hidden; text-align: center; text-wrap: balance; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .rp-item.sel .rp-lb { font-weight: 500; }
-.rp-item .dot { position: absolute; top: -5px; right: -6px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--rail); }
+.rp-item .dot { position: absolute; top: 5px; right: 4px; width: 10px; height: 10px; border-radius: 50%; }   /* 在项目格的右上角、小图外面（小图居中 32 宽，两边各空 18），不压小图 */
 .rp-add { width: 36px; height: 30px; margin-top: 2px; flex: none; border: 1px dashed rgba(var(--ink), .2); border-radius: 10px; color: var(--ink2); display: grid; place-items: center; }
 .rp-add:hover { background: rgba(var(--ink), .05); color: var(--text); border-style: solid; }
 .dot.wait { background: var(--limeEdge); }

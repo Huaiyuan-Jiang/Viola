@@ -17,7 +17,7 @@ from tools import relay_check
 from tools.routes_loader import MODEL, https_url, load_presets, read, require, user_url
 
 NAME = '线路.json'
-SUPPORTED = ('claude_route', 'opencode', 'dsh', 'kimi', 'mcode', 'codebuddy')   # every program a key can run on
+SUPPORTED = ('claude_route', 'opencode', 'dsh', 'mcode', 'codebuddy')   # every program a key can run on
 SETTINGS_PAGE = ('claude_route',)   # what the settings page adds for a preset; rows on the other programs come from the first-run guide (tools/onboard.py)
 CUSTOM = 'custom'
 ROW_FIELDS = {'id', 'name', 'preset_id', 'harness', 'base_url', 'model', 'enabled', 'metered_approved', 'endpoint', 'protocol', 'checked'}
@@ -27,10 +27,10 @@ INPUT_FIELDS = ROW_FIELDS - {'id', 'metered_approved', 'endpoint', 'checked'}   
 PROTOCOLS = ('openai-chat', 'anthropic', 'openai-responses')   # openai-responses: a relay that answers only OpenAI's Responses API
 PREFER = {'openai-chat': ('opencode', 'dsh', 'mcode'), 'anthropic': ('claude_route', 'opencode', 'dsh', 'mcode'),
           'openai-responses': ('opencode',)}   # any that is already here first, in this order; Responses: OpenAI's own package in OpenCode, tried on its 1.19.6
-PROGRAM = dict(claude_route='claude', opencode='opencode', dsh='dsh', kimi='kimi', mcode='mcode', codebuddy='codebuddy')   # harness -> program id
-INSTALLABLE = ('kimi', 'opencode', 'codebuddy', 'dsh', 'mcode')   # what shell/onboard_install.py installs
+PROGRAM = dict(claude_route='claude', opencode='opencode', dsh='dsh', mcode='mcode', codebuddy='codebuddy')   # harness -> program id
+INSTALLABLE = ('opencode', 'codebuddy', 'dsh', 'mcode')   # what shell/onboard_install.py installs
 CHECKED = ('', *relay_check.WHY)
-TITLES = dict(claude='Claude Code', opencode='OpenCode', dsh='DeepSeek Harness', kimi='Kimi Code', mcode='MiniMax Code', codebuddy='CodeBuddy Code')
+TITLES = dict(claude='Claude Code', opencode='OpenCode', dsh='DeepSeek Harness', mcode='MiniMax Code', codebuddy='CodeBuddy Code')
 
 
 def installed(program):
@@ -97,6 +97,9 @@ class RouteStore:
             require(isinstance(row, dict) and row.keys() == ROW_FIELDS)
             self._id(row['id'])
             require(row['id'] not in rows and type(row['metered_approved']) is bool)
+            # Retired preset or harness from an older version: skip it so the user's remaining routes keep working.
+            if (row['preset_id'] != CUSTOM and row['preset_id'] not in self.presets) or row['harness'] not in SUPPORTED:
+                continue
             require(self._fields({k: row[k] for k in INPUT_FIELDS}, choose=False) == {k: row[k] for k in INPUT_FIELDS})
             require(user_url(row['endpoint']) == row['endpoint'])
             rows[row['id']] = row
@@ -216,7 +219,7 @@ class RouteStore:
     @staticmethod
     def _moved(channel, row):
         """A preset's line at an address of the user's: the vendor's own protocol while the address is still the vendor's (same domain),
-        else what the address and the model say (an OpenAI relay pasted over a Kimi preset spoke Kimi to it)."""
+        else what the address and the model say."""
         domain = lambda url: '.'.join((urlsplit(url).hostname or '').split('.')[-2:])  # noqa: E731
         same = domain(row['base_url']) == domain(channel['base_url'])
         return dict(channel, base_url=row['base_url'], protocol=channel['protocol'] if same else (row.get('protocol') or guess_protocol(row['base_url'], row['model'])))

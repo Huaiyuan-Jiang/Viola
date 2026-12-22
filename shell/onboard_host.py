@@ -31,15 +31,14 @@ SIGNED = {'claude': 'Claude', 'codex': 'ChatGPT', 'agy': 'Gemini（Antigravity�
 EVERY = ('claude', 'codex', 'agy')   # scan 带 all:true 时一定列出的本机登录类程序（只有新界面带；引导页不带，列法和以前一样）
 # codex 开微软商店的 ChatGPT 应用（它自带 Codex，最省事；商店 ID 9PLM9XGG6VKS），agy 开 Antigravity 下载页（命令行版 agy 在那里）
 # 程序的官网（页面「去官网下载」）：只开这几个
-PAGES = {'kimi': 'https://www.kimi.com/code', 'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
+PAGES = {'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
          'dsh': 'https://github.com/deepseek-ai/deepseek-harness', 'opencode': 'https://opencode.ai/download',
          'codebuddy': 'https://www.codebuddy.cn/cli/', 'claude': 'https://code.claude.com/docs/en/setup',
          'codex': 'https://apps.microsoft.com/detail/9PLM9XGG6VKS', 'agy': 'https://antigravity.google/download',
          'gemini': 'https://github.com/google-gemini/gemini-cli', 'ffmpeg': 'https://ffmpeg.org/download.html'}
 # 网页登录：程序编号 -> (登录命令, 登录网址允许的域名, 它自己会不会开浏览器)。都不弹终端。
-# Kimi Code 自己开浏览器（它打印「Opening browser for Kimi device login: 网址」）；MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
-LOGIN = {'kimi': (['login', '--region', 'mainland-cn'], ('kimi.com', 'moonshot.cn'), True),
-         'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
+# MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
+LOGIN = {'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
 LOGIN_WAIT = 15 * 60
 OPS = ('home-key', 'scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
 OWN_PREFIX, CUSTOM_ID = 'own-', 'custom'   # 新界面：own-<程序> 装好、自己配好了的程序（排最前）；custom「其他」，自己填接口地址和 Key（和 tools/onboard.py 同名）
@@ -188,7 +187,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
                 except Exception:   # noqa: BLE001
                     keyed = False
                 entry['keyed'] = bool(keyed)
-                # 程序自己设置里配的是 API Key（Kimi Code，可能按量花钱）：用户点过头才算能用，没点头时这一种付费方式带 ownKey，页面问一次
+                # 程序自己设置里配的是 API Key（可能按量花钱）：用户点过头才算能用，没点头时这一种付费方式带 ownKey，页面问一次
                 own = login == 'app' and have.get('signedIn') is True and have.get('how') == 'key'
                 if own and not agreed(core, prog):
                     entry['ownKey'] = True
@@ -205,7 +204,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
                 alt = next((x for x in bills if x is not e and (x.get('program') or {}).get('installed')), None)
                 if alt:
                     g['why']['alt'] = dict(billing=alt['kind'], name=alt['name'], program=alt['program']['title'])
-        if pid in seen:   # 这台电脑上装着、但接不了的桌面软件，靠这一家走通（WorkBuddy 靠 CodeBuddy Code，Zcode 靠智谱 GLM）
+        if pid in seen:   # 这台电脑上装着、但接不了的桌面软件，靠这一家走通（如 Zcode 靠智谱 GLM）
             row['seen'] = seen[pid]
         out.append(row)
     listed = {r['id'] for r in out}
@@ -403,9 +402,9 @@ def url(payload):
 
 
 def own_key(payload):
-    """用户在引导里同意用这个程序自己设置里配的 API Key（Kimi Code）：交核心记进允许的线路。Key 本身不经过这里。"""
+    """用户在引导里同意用这个程序自己设置里配的 API Key：交核心记进允许的线路。Key 本身不经过这里。"""
     prog = payload.get('program')
-    if prog != 'kimi' and prog not in HARNESS_PROGRAMS:   # Kimi Code 自带的 Key；装好、自己配好了的程序（OpenCode、DeepSeek Harness）它问的那一个模型
+    if prog not in HARNESS_PROGRAMS:   # 装好、自己配好了的程序（OpenCode、DeepSeek Harness）它问的那一个模型
         raise ValueError('这个程序没有自己配的 API Key。')
     model = payload.get('model')
     if model is not None and not isinstance(model, str):
@@ -450,7 +449,7 @@ def where(payload):
 
 def probe(payload):
     """「当场试一下」：已装的程序现在能不能用、差哪一步，只用不花钱的办法。program 不给时是这台电脑上找得到的全部。
-    窗口这一半起程序问版本和登录（look），核心那一半看存的 Key、Kimi 的同意、自家登录（tools/onboard.py 的 probe）。
+    窗口这一半起程序问版本和登录（look），核心那一半看存的 Key、自家登录（tools/onboard.py 的 probe）。
     回 {programs: [{program, title, installed, version, state, ready, why, fix}]}；state 和 fix 的取值见 tools/onboard.py 的 probe，这里多两种：
     missing（没找到，fix install 或 pick）、broken（找到了起不来，fix pick）。"""
     from concurrent.futures import ThreadPoolExecutor

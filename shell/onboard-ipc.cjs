@@ -18,8 +18,8 @@ const FIELDS = {
   check: ['provider'], apply: ['providers', 'billings', 'route'], 'own-key': ['program', 'model'], pick: ['program'], where: [], probe: ['program'], 'try-free': ['model'],
   custom: ['base_url', 'key', 'model'],   // 新界面「其他」：自己填的接口地址、API Key、模型名，交 Python 试通了才存（Key 只经标准输入）
 };
-const INSTALLABLE = { kimi: 'Kimi Code', opencode: 'OpenCode', codebuddy: 'CodeBuddy Code', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', ffmpeg: '视频处理工具 ffmpeg', asr: '本地转写工具' };
-const LOGIN = { kimi: ['kimi.com', 'moonshot.cn'], mcode: ['minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'] };
+const INSTALLABLE = { opencode: 'OpenCode', codebuddy: 'CodeBuddy Code', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', ffmpeg: '视频处理工具 ffmpeg', asr: '本地转写工具' };
+const LOGIN = { mcode: ['minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'] };
 const ID = /^[a-z][a-z0-9-]{0,31}$/;
 const FAIL = '这一步没做成，再试一次。';
 const WAITS = { scan: 90_000, find: 60_000, key: 60_000, check: 60_000, apply: 90_000, url: 20_000, 'own-key': 30_000, remember: 40_000, where: 20_000, probe: 90_000, 'try-free': 150_000, custom: 120_000 };
@@ -33,7 +33,7 @@ function programsDir(env = process.env) {
   const base = env.LOCALAPPDATA || path.join(require('node:os').homedir(), 'AppData', 'Local');
   return path.join(base, APP, 'programs');
 }
-const PATH_DIRS = ['kimi', 'opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
+const PATH_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
 // 启动时调一次：把代装的几个文件夹追加在这个进程 PATH 的最后（只改软件自己的进程，不改用户的 PATH）。
 // 桥接、核心、底座都从这里继承，shutil.which 就能找到；用户自己装的排在前面，先用用户自己的。
 // 核心的用户目录（core/bases/base.py 的 user_dir、shell/program_finder.py 的 user_dir 同一个算法）：找程序的两份记录放这里，成员改不了
@@ -66,8 +66,8 @@ function windowed(file) {
     return pe.readUInt16LE(24 + 68) === 2;
   } catch { return true; } finally { if (fd !== null) try { fs.closeSync(fd); } catch {} }
 }
-// 文件夹里有和 AI 程序同名的桌面软件（kimi.exe 却是 Kimi 桌面版）：不进软件的 PATH（program_finder.has_windowed 同一个算法）
-const AI_NAMES = ['agy', 'cbc', 'claude', 'codebuddy', 'codex', 'dsh', 'kimi', 'mcode', 'opencode'];
+// 文件夹里有和 AI 程序同名的桌面软件：不进软件的 PATH（program_finder.has_windowed 同一个算法）
+const AI_NAMES = ['agy', 'cbc', 'claude', 'codebuddy', 'codex', 'dsh', 'mcode', 'opencode'];
 function hasWindowed(dir) { return AI_NAMES.some(n => windowed(path.join(dir, n + '.exe'))); }
 function foundDirs(env = process.env) {
   try {
@@ -441,7 +441,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
       case 'open': return open(p);
       case 'check': return request(root, python, 'check', p, WAITS.check);
       case 'apply': return request(root, python, 'apply', p, WAITS.apply);
-      // 用户同意用程序自己设置里配的 API Key（Kimi Code）：后端记进允许的线路，Key 本身不经过这里
+      // 用户同意用程序自己设置里配的 API Key：后端记进允许的线路，Key 本身不经过这里
       case 'own-key': return request(root, python, 'own-key', p, WAITS['own-key']);
       // 软件找不到、用户自己指一次程序在哪：路径只从系统的选文件窗口来，页面传不进路径；Python 那边核对名字、起一次查版本才记下
       case 'pick': return pick(event.sender, p.program);

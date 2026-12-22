@@ -48,11 +48,11 @@ def backgrounded(record):
         if e['kind'] == 'tool':
             calls[e.get('id')] = args
             if ASIDE_RUN.search(str(e.get('name') or '')) or args.get('run_in_background') is True:
-                out.append(' '.join(str(args.get('command') or e.get('name') or '').split())[:60])
+                out.append(' '.join(events.command_text(args.get('command') or e.get('name') or '').split())[:60])
         elif e['kind'] == 'tool_end':
             text, asked = str(e.get('text') or ''), calls.get(e.get('id')) or {}
             for task in YIELDED.findall(text):
-                pending[task] = ' '.join(str(asked.get('command') or task).split())[:60]
+                pending[task] = ' '.join(events.command_text(asked.get('command') or task).split())[:60]
             if asked.get('task_id') in pending and SETTLED.search(text):
                 pending.pop(asked['task_id'])
     return out + [said for said in pending.values() if said not in out]
@@ -140,7 +140,7 @@ CONTENT = re.compile(r'精华|集锦|金句|摘要|讲了什么|说了什么|(?:
 LIGHT = '请它听一遍照写，时间到半秒左右就够；剪开的地方要卡到零点几秒，拿到听写后自己用工具量，别叫它切小段、量音量、放慢重听（它每多走一步都要想一两分钟，用户在等）。录音超过 1 分钟时例外：先用 ffmpeg 切成 60 秒以内的小段，一段一段交给它，整段几分钟的声音交给它，会撑爆它的上下文、以连接断收场。'   # a hearer told 0.1 s spent 10 to 24 slow steps measuring
 HEAR_MATE = '软件查过：这台电脑没配转写，但同伴 {name} 能直接听音频。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先请它把讲话听写成带时间的文字：python {kit}/tool.py ask {name} "听 视频路径，按时间一句一句写出说的话"，不用问用户。' + LIGHT
 HEAR_SPAWN = '软件查过：这台电脑没配转写，但登录了能直接听音频的 {title}。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先叫一位能听的临时帮手：python {kit}/tool.py spawn hearer "听写讲话" --hears --title 听写帮手，再请它把讲话按时间一句一句写出来，不用问用户。' + LIGHT
-HEAR_VIOLA = ('软件查过：这台电脑没配转写，但登录了能直接听音频的 {title}，能叫它来当临时帮手的只有Viola。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先请Viola叫一位来听写：'
+HEAR_VIOLA = ('软件查过：这台电脑没配转写，但登录了能直接听音频的 {title}，能叫它来当临时帮手的只有小薇。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先请小薇叫一位来听写：'
              'python {kit}/tool.py ask {viola} "这件活要听视频里的讲话：请叫一位能听的临时帮手（spawn 加 --hears），把 视频路径 的讲话按时间一句一句写出来发给我，时间到半秒左右就够"，不用问用户。')
 NO_EARS = ('软件查过：这台电脑没配转写，也没有能直接听音频的 AI，听不出视频里说的话。要是这件活得按讲话内容挑片段或剪短（挑精华、剪掉废话这类），先凭画面和声音的起伏做完，'
            '回话里照实说一句这次没听到讲话；用不着听讲话的活照常做，回话里不提这件事。')
@@ -504,8 +504,8 @@ def record_films(work, names):
 MUSED = ('这是软件发回来的，不是新任务，活不用重做。你刚才给用户的回话里写进了你自己的思考过程（「让我想想」「等等」「我重新判断」这类），用户只要结果。'
          '把那段回话完整地重写一遍：只写做了什么、成品在哪、要用户定什么，怎么想、怎么权衡的都不写。')
 PLAINER = ('这是软件发回来的，不是新任务，活不用重做。你刚才给用户的回话里有用户读不懂的词：{words}。把那段回话完整地重说一遍，这些词换成大白话（声音大小、剪开的地方、画面和声音的格式这类），'
-           '量到的数值和单位不用报，只说对用户意味着什么（比如声音大小合适、手机上都能放）；别的照原样，用户点名要的原文（字幕、文案这一类）原样留着。')   # 成片约 -15.6 LUFS
-PLAINER_KIT = '没有发出去：这句话里有用户读不懂的词（{words}）。换成大白话再发，量到的数值和单位不用报，只说对用户意味着什么。'
+           '用户没问的数值和单位不用报，只说对用户意味着什么（比如声音大小合适、手机上都能放）；用户问到的数（多长、多大、一秒多少张画面）照样告诉用户，换成大白话的说法（一秒 24 张画面）；别的照原样，用户指定要原样保留的原文（字幕、文案这一类）一字不改。')   # 成片约 -15.6 LUFS
+PLAINER_KIT = '没有发出去：这句话里有用户读不懂的词（{words}）。换成大白话再发：用户没问的数值和单位不用报，只说对用户意味着什么；用户问到的数照样说，换个说法（一秒 24 张画面、画面 1280×720）。'
 OUTSIDE = '软件看到这件活碰过项目文件夹以外的地方（只看得到工具和命令里写明的路径）：'
 PROGRAM = re.compile(r'\.(?:exe|cmd|bat|ps1|com)$', re.I)   # a place a command names that is a program it runs
 GATE_FAULT = ('软件自己的检查程序出了错，这件活先停在这里。{how}，做出来的都留在文件夹里，只是软件没能检查。'
@@ -555,6 +555,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         base.chosen = mcp_switch(desk.work, events.peek(desk.home / 'project.json', {}).get('mcp'))
     read_only = bool(info.get('read_only'))   # one answer for the whole job: its tools, its events and its check never differ halfway
     base.dir, base.read_only = str(desk.work), read_only
+    base.persona = model_kit.persona() if seat == desk.viola else ''   # 小薇's card in its own system words, where the harness takes some
     refresh_mcp()
     if not info.get('session'):   # a new conversation: the opening goes out with `first`, and nothing is owed or measured yet
         info.pop('sent', None)
@@ -598,7 +599,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         log = [e for r in (earlier, record) if r for e in events.read(r)]   # the user's drop or a frame the window kept in between is not its doing
         ends = {e.get('id'): e['t'] for e in log if e['kind'] == 'tool_end'}
         runs = [(log[i - 1]['t'] if i else e['t'], ends.get(e.get('id'), time.time())) for i, e in enumerate(log) if e['kind'] == 'tool' and e.get('canon') not in ('read', 'read_image')]
-        every = every or turn.get('detail') == RO_WRITE or any(LOOSE.search(str(e.get('args', {}).get('command') or '')) for e in log if e['kind'] == 'tool')   # all may be its
+        every = every or turn.get('detail') == RO_WRITE or any(LOOSE.search(events.command_text(e.get('args', {}).get('command') or '')) for e in log if e['kind'] == 'tool')   # all may be its
 
         def when(rel):   # when it last came to be as it is (a copy keeps the time it was written, not when it was made); None when gone
             try:
@@ -624,8 +625,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     closing[0] = close_ro
 
     def more():   # what came for it while it works, as a tool's output would carry it; not what a kit command of its is waiting for
-        with desk.lock:
-            fresh = [] if seat in desk.idle else desk.take(seat, number, said=False)
+        with desk.lock:   # its thinking level changed since this turn started: the words wait for the next turn, which starts at the new level
+            fresh = [] if seat in desk.idle or info.get('effort') != base.effort else desk.take(seat, number, said=False)
         return (desk.render(fresh, True), lambda ok: desk.settle(fresh, number, ok)) if fresh else None
 
     circles, looped = loops.Watch(), [None]   # the same thing tried and failed again and again: told while the turn goes on, or the turn stopped and told
@@ -637,7 +638,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         if kind == 'tool':
             path = fields['args'].get('path') or fields['args'].get('file_path')
             canon = 'delegate' if fields['name'] in base.delegates else base.canon_of(fields['name'], fields['args'])
-            fields.update(canon=canon, path=facts.relkey(desk.work, path) if path else None, **({'on': desk.outstanding(seat)} if re.search(r'tool\.py\W+wait\b', str(fields['args'].get('command'))) else {}))   # whom its wait is for
+            fields.update(canon=canon, path=facts.relkey(desk.work, path) if path else None, **({'on': desk.outstanding(seat)} if re.search(r'tool\.py\W+wait\b', events.command_text(fields['args'].get('command'))) else {}))   # whom its wait is for
             if read_only and canon == 'write':
                 raise Stop(RO_WRITE)   # a harness that tells a tool once it has run: the file may be written by now
             if canon == 'read_image':
@@ -719,7 +720,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     message = '\n\n'.join([UNSENT + unsent] * bool(unsent) + parts)
     whole, opened = message, bool(first)   # the work as handed over: what a new conversation gets should the old one keep breaking; opened: it carries the opening and history
     plain = [m for m in msgs if m['ask'] and not m.get('card')]
-    started, spent, last_sign, pushbacks, rounds, again, card_sent, shown = time.time(), 0, None, [], 0, False, None, ''
+    started, spent, last_sign, pushbacks, rounds, again, card_sent, persona_sent, shown = time.time(), 0, None, [], 0, False, None, None, ''
     tier_at = parallelism()   # the 并行档 the job began under, kept in result.json for the test bench
     began_with, told_crossed = {m['id'] for m in msgs if m['ask']}, set()   # the questions it started on; crossed ones put before it once
     strictly = strict()   # read once a job: one switch for its whole handover (loose: one send-back)
@@ -756,8 +757,12 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message, info['told_parallel'] = '\n\n'.join((model_kit.parallel_now(tier), message)), tier
         if seat == desk.viola and info.get('session') and info.get('told_ui', 'classic') != (ui := interface()):   # the user switched faces mid-session
             message, info['told_ui'] = '\n\n'.join((model_kit.ui_now(ui), message)), ui
+        part = '人设卡' if seat == desk.viola else '成员版'
+        if info.get('session') and info.get('told_persona') != (mark := model_kit.persona_mark(part)):   # a session begun before this card (or an older one)
+            message, persona_sent = '\n\n'.join((model_kit.persona(part), message)), mark   # counted as told only once its harness answers (below)
         heard[0], fence[0] = False, None
-        emit('round.start', n=rounds)
+        base.effort = desk.levels[seat] = info.get('effort')   # the seat's thinking level as it is now: one the user changed mid-job counts from this turn on
+        emit('round.start', n=rounds, **({'effort': level} if (level := base.effort_for(info['model'])) else {}))   # the record shows the level each turn was handed
         began, waited = time.time(), desk.waited.get(seat, 0)   # time it waits for an answer inside a turn is not its working time
         refresh_mcp()
         sealed = unlocked(lambda: desk.seal_for(seat))   # every harness (a hook reads only the words of a call): what only the user sets, checked when the turn ends
@@ -788,7 +793,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         by = desk.stops.get(seat) if turn['verdict'] == 'blocked' and turn['detail'] == desk.stop_why(seat) else None   # killed by that stop
         if heard[0]:   # a turn its harness never answered delivered nothing: the card stays owed and the count stays
             info['card_hash'], info['turns_since_card'] = (card_sent, 0) if card_sent else (info.get('card_hash'), info.get('turns_since_card', 0) + 1)
-        card_sent = None
+            info['told_persona'] = persona_sent or info.get('told_persona')
+        card_sent = persona_sent = None
         flagged = read_issue(unlocked(lambda: facts.observe(desk.work, record, stopping))) if read_only else None   # before anything the turn said is taken in
         if seat == desk.viola and turn.get('reply') and turn['verdict'] == 'ok' and not flagged:   # words of a turn cut short, stopped or broken are no card
             found_goal = memory.GoalCard.find_in_reply(turn['reply'])
@@ -818,15 +824,18 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         if turn['verdict'] in ('quota', 'channel') and not tries['swap'] and not turn.get('tell') and seat not in desk.stops and (other := unlocked(lambda: swaps(info['base']))):
             tries['swap'] += 1   # once a job: still stopped on the next, it ends as it would have
             old, old_name, (name, model) = base.title, info['base'], other[0]
-            saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
-            if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
-                saved['seats'][seat].update(base=name, model=model)
-                events.save(desk.home / 'project.json', saved)
+            try:
+                saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
+                if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
+                    saved['seats'][seat].update(base=name, model=model)
+                    events.save(desk.home / 'project.json', saved)
+            except (OSError, ValueError):
+                break
             info.update(base=name, model=model, session=None)
             for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key'):
                 info.pop(key, None)
             base = bases.get(name)
-            base.dir, base.read_only = str(desk.work), read_only
+            base.dir, base.read_only, base.persona = str(desk.work), read_only, model_kit.persona() if seat == desk.viola else ''
             base.prepare(record)   # its own settings for this job (the external tools, the words that keep it to the software's ways)
             info.pop('blind', None)   # whether it sees pictures is the new one's to show
             tries.update(again=0, stream=0)   # the new one gets its own tries at a broken connection

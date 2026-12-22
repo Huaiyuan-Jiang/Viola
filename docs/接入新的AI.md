@@ -14,7 +14,7 @@
 
 ## 第一条路：会说 ACP 的程序，写一张接入单
 
-ACP 是 Zed 发起的开放协议（https://agentclientprotocol.com ，协议版本 1）。程序作为子进程运行，用标准输入输出收发一行一个的 JSON-RPC 消息。Gemini CLI、OpenCode、Kimi Code、MiniMax Code、Qwen Code、GitHub Copilot CLI、Goose 这些都自带 ACP；Claude Code 和 Codex 有官方维护的转接包。
+ACP 是 Zed 发起的开放协议（https://agentclientprotocol.com ，协议版本 1）。程序作为子进程运行，用标准输入输出收发一行一个的 JSON-RPC 消息。Gemini CLI、OpenCode、MiniMax Code、Qwen Code、GitHub Copilot CLI、Goose 这些都自带 ACP；Claude Code 和 Codex 有官方维护的转接包。
 
 ### 接入单写什么
 

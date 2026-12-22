@@ -1,0 +1,4 @@
+/* 新界面设置框（lite/settings.html）外面那圈：旧界面的 .app 是「左栏 + 标题栏 + 内容」的格子，这一页只有内容（左栏、标题栏是新界面自己的），
+   内容铺满整个框。设置页本身的样子全照旧界面的样式表，这里不碰。 */
+.app.lite-set { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.app.lite-set .content { grid-row: 1; grid-column: 1; }

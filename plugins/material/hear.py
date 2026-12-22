@@ -11,7 +11,7 @@
 输出位置，命令在那里写出 .srt、.vtt、.json（[{"start":秒,"end":秒,"text":"..."}]）或 .txt 之一。
 命令起来时环境里多一个 CREATOR_TRANSCRIBE_MODE（timed 或 text），一条通用命令可以靠它知道这次要哪条轨道。
 调用方没写 --mode 时，也按调用方环境里的 CREATOR_TRANSCRIBE_MODE 选轨道（default_mode），没有就是 timed。
-json 可以是条目列表，也可以是 {"segments": [...]} 或豆包常见的 {"utterances": [...]}（也认外面再包一层 "result"）。
+json 可以是条目列表，也可以是 {"segments": [...]} 或 {"utterances": [...]}（也认外面再包一层 "result"）。
 条目的时间写 "start"/"end"（秒）或 "start_time"/"end_time"（毫秒）；缺了就是没有，不当成 0。
 json 里的条目可以带 "granularity": "segment"，表示这是整段的文字，不是逐句的，这样的结果不会被当成有逐句时间戳。
 找不到这条轨道的命令就照实说缺什么、要用户怎么配，不退到别的转写办法；命令里不许带 --paygo（按量付费）。
@@ -488,7 +488,7 @@ GUESSED = '转写命令写出的结果没写明编码，是按{}猜着读的，�
 
 
 def _when(item, edge):
-    """一条的开始或结束（秒）：start/end 是秒，start_time/end_time 是毫秒（豆包的写法）。没写就是 None，从不补成 0。"""
+    """一条的开始或结束（秒）：start/end 是秒，start_time/end_time 是毫秒。没写就是 None，从不补成 0。"""
     if item.get(edge) is not None:
         return float(item[edge])
     if item.get(f'{edge}_time') is not None:
@@ -513,7 +513,7 @@ def parse_output_full(base):
             try:
                 items = json.loads(text)
                 whole = isinstance(items, dict) and str(items.get('granularity', '')).lower() == 'segment'
-                if isinstance(items, dict) and isinstance(items.get('result'), dict):   # 豆包有时外面再包一层 result
+                if isinstance(items, dict) and isinstance(items.get('result'), dict):   # 有些转写服务外面会再包一层 result
                     items = items['result']
                 items = next((items[k] for k in ('segments', 'utterances') if k in items), items) if isinstance(items, dict) else items
                 if not isinstance(items, list):

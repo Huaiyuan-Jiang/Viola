@@ -8,14 +8,13 @@
   var PAID = {'anthropic-api': '这条走 Claude API，每用一次都从 API 余额里扣钱，不走你的 Claude 订阅。'};
   // 收起那一行地方小，写短的；确认时写全的
   var PAID_SHORT = {'anthropic-api': '每用一次从 API 余额里扣钱，不走你的 Claude 订阅'};
-  // 加速档「通常更费额度」只写核实过的：Kimi Code 官方说高速版额度消耗约 2 到 3 倍。别家没核实就只写「更快」。
-  var FAST_COSTS_MORE = {'kimi-code': 1};
+  // 加速档「通常更费额度」只写核实过的；别家没核实就只写「更快」。
+  var FAST_COSTS_MORE = {};
   // 加速档：底座自己标了 fast，或者标识、名字里带 Highspeed。清点（model/name）和后台底座清单（id/title）两种写法都认
   function fastOf(m) { return Boolean(m && m.fast) || /highspeed/i.test(String((m && (m.id || m.model)) || '') + ' ' + String((m && (m.title || m.name)) || '')); }
-  // 线路名（清点里的 pool）或底座名（后台清单里的 name）都能查：Kimi 两种叫法都算核实过更费额度。
-  // 经别的底座转接的 Kimi（比如 dsh 下的 kimi-code/…-highspeed）按模型标识认；只查自己的键，不认 constructor 这类原型上的名字
-  function fastNoteOf(poolOrBase, modelId) {
-    return (Object.prototype.hasOwnProperty.call(FAST_COSTS_MORE, poolOrBase) || poolOrBase === 'kimi' || /^kimi(?:-code)?\//i.test(String(modelId || ''))) ? '更快，通常更费额度' : '更快';
+  // 线路名（清点里的 pool）或底座名（后台清单里的 name）都能查；只查自己的键，不认 constructor 这类原型上的名字
+  function fastNoteOf(poolOrBase) {
+    return Object.prototype.hasOwnProperty.call(FAST_COSTS_MORE, poolOrBase) ? '更快，通常更费额度' : '更快';
   }
   function key(base, model) { return String(base || '') + '|' + String(model || ''); }
   // 免费模型：只认底座在模型名后面写的 [免费]，不再看编号是不是 -free 结尾。

@@ -19,6 +19,12 @@ const TIMEOUT = {min: 10, max: 600, def: 150};
 const PKG = path.join(__dirname, '..');                       // 包目录：shell 的上一层，随包脚本在它的 tools/ 里
 const SENDER = ['tools', 'send_feedback.py'], SENDER_CONFIG = ['tools', 'feedback.json'];
 const AUTO_TIMEOUT = 90;                                       // 脚本自己等服务器 60 秒，这边多等一点
+const AUTO_RETRY_DELAYS = [2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000];   // 自动重试间隔：2 分钟、10 分钟、30 分钟，最多 3 次
+const STARTUP_RETRY_DELAY = 60 * 1000;                                        // 软件启动后有可自动重试的旧反馈，1 分钟后试一次
+const MAX_AUTO_TRIES = 3;                                                     // 每条反馈最多自动重试 3 次（跨重启也算数），不刷服务器
+const MAX_AUTO_PER_ROUND = 5;                                                 // 每轮自动补发最多处理 5 条，避免集中刷服务器
+const RATE_LIMIT_PAUSE_MS = 6 * 60 * 60 * 1000;                               // 触发当天上限（429）后暂停自动重试，不再打扰服务器
+const AUTO_RETRY_REASONS = new Set(['offline', 'cut', 'timeout', 'server']);  // noreply、cert、rate_limited 等不自动重试
 const CHECK_ENV = ['CREATOR_FAKE_ONLY', 'CREATOR_SMOKE', 'CREATOR_HIDDEN', 'CREATOR_CHECK_DIR'];
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -255,10 +261,11 @@ function killTree(child) {
   if (process.platform === 'win32' && child.pid) { try { cp.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true}); return; } catch (e) { /* 退回 kill */ } }
   try { child.kill(); } catch (e) { /* 已经结束 */ }
 }
-// 交出去一次（随包脚本或设置里的命令）。回 {to, state, code, id, shotDropped, tooBig, why}，state 是
+// 交出去一次（随包脚本或设置里的命令）。回 {to, state, code, id, shotDropped, tooBig, why, reason?}，state 是
 // 'local' 只存本机 | 'blocked' 测试模式不许发 | 'sent' 退出码 0 | 'kept' 去掉截图还超 5 MB | 'failed' 别的退出码或起不来 | 'unknown' 等满时限结束了它。
-// 除了 local 每次都记进 本机记录.json；why 是脚本或命令自己说的话，只给修的人看
-function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Date(), kill = killTree} = {}) {
+// 除了 local 每次都记进 本机记录.json；why 是脚本或命令自己说的话，只给修的人看。同一个文件夹同时只跑一次投递，发到过的不再重发
+const inFlight = new Map();
+function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Date(), kill = killTree, auto: autoTry = false, retryDelays = AUTO_RETRY_DELAYS} = {}) {
   const mode = settings && settings.mode, to = settings ? settings.name || '' : '';
   const shape = r => Object.assign({to, state: r.state, code: r.code === undefined ? null : r.code, id: r.id || null, shotDropped: r.shotDropped === true,
     tooBig: r.state === 'kept', why: r.why || ''}, r.meaning ? {meaning: r.meaning} : {}, r.reason ? {reason: r.reason} : {});
@@ -267,25 +274,52 @@ function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Da
   // 以后设置改回默认也不补发：当初说了不发）、随包脚本说服务器不收（退出码 4，rejected：补多少次都一样）
   const note = r => {
     const rec = readJson(path.join(folder, RECORD), f) || {tries: []}, at = now().toISOString();
-    const t = {at, state: r.state, code: r.code === undefined ? null : r.code, why: r.why || ''};
+    const t = {at, state: r.state, code: r.code === undefined ? null : r.code, why: r.why || '', mode};
     if (r.id) t.id = r.id;
     if (r.shotDropped) t.shotDropped = true;
+    if (r.reason) t.reason = r.reason;
+    if (autoTry) t.auto = true;
     rec.tries = (rec.tries || []).concat([t]).slice(-20);
+    delete rec.sendingAuto;
+    // 整包发出但没等到回应（noreply）或等满时限强停（unknown）：服务器可能已经收下，永久标成不再自动重发，防重复收
+    if (r.state === 'unknown' || r.reason === 'noreply') rec.noAutoRetry = true;
     if (r.state === 'sent') rec.sent = Object.assign({at, to: to || mode, id: r.id || null}, r.shotDropped ? {shotDropped: true} : {});
     if (r.state === 'kept') rec.kept = 'too-big';
     if (r.state === 'local') rec.kept = 'local';
     // 单独超限时用户可在当前面板修改后再发。保留被拒原包，不让批量补发夹带已撤下的对话。
-    if (r.reason === 'conversation_too_large') rec.needsEdit = r.reason;
-    else if (r.state === 'failed' && mode === 'auto' && r.code === 4) rec.kept = 'rejected';
-    try { writeJson(path.join(folder, RECORD), rec, f); } catch (e) { /* 记不下不改结果 */ }
+    if (mode === 'auto' && r.code === 4 && r.reason === 'conversation_too_large') rec.needsEdit = r.reason;
+    else { if (r.state === 'failed' && mode === 'auto' && r.code === 4) rec.kept = 'rejected'; }
+    // 按条维护下次自动重试时间：首次/手动失败排第 0 档（2 分钟），第 k 次自动重试失败排第 k 档（10 分钟、30 分钟），满上限或不可重试清掉
+    const used = Number(rec.autoTries) || 0;
+    if (mode === 'auto' && !rec.sent && !rec.kept && !rec.needsEdit && !rec.noAutoRetry && isAutoRetryableResult(r) && used < MAX_AUTO_TRIES && retryDelays.length) {
+      const delay = retryDelays[Math.min(used, retryDelays.length - 1)];
+      rec.nextRetryAt = now().getTime() + delay;
+    } else {
+      delete rec.nextRetryAt;
+    }
+    try { writeJson(path.join(folder, RECORD), rec, f); } catch (e) { /* 记不下不改结果；自动重试已先落盘 sendingAuto，不会再重发 */ }
   };
   if (mode !== 'command' && mode !== 'auto') { const r = {state: 'local', why: mode === 'bad' ? settings.why : ''}; note(r); return Promise.resolve(shape(r)); }
   if (mode === 'auto' && settings.blocked) {
     const r = {state: 'blocked', why: '测试模式下收件地址不是本机，没有起上传脚本。'};
     note(r); return Promise.resolve(shape(r));
   }
+  const key = path.resolve(folder);
+  if (inFlight.has(key)) return inFlight.get(key);
+  const existing = readJson(path.join(folder, RECORD), f);
+  if (existing && existing.sent) return Promise.resolve(shape({state: 'sent', code: 0, id: existing.sent.id || null, shotDropped: existing.sent.shotDropped === true, why: ''}));
+  if (autoTry) {
+    if (mode !== 'auto' || !canAutoRetry(existing)) {
+      return Promise.resolve(shape({state: 'failed', code: null, why: '不符合自动重试条件。', reason: 'skip_auto'}));
+    }
+    // 自动上传前先持久化本次尝试次数和发送中标记（write-ahead）：写盘失败不发；上传后写盘失败或中途退出，sendingAuto 仍在盘上，下次启动绝不重发
+    const pre = Object.assign({}, existing, {autoTries: (Number(existing.autoTries) || 0) + 1, sendingAuto: now().toISOString()});
+    delete pre.nextRetryAt;
+    try { writeJson(path.join(folder, RECORD), pre, f); }
+    catch (e) { return Promise.resolve(shape({state: 'failed', code: null, why: '写不了本机记录，取消本次自动重试。', reason: 'record_write_failed'})); }
+  }
   const args = settings.command.map(x => x === '{folder}' ? folder : x);
-  return new Promise(resolve => {
+  const run = new Promise(resolve => {
     const bufs = [], outs = []; let size = 0, outSize = 0, done = false, child, timer;   // timer 先声明：起不来时 finish 要清它
     const decode = b => { const u = b.toString('utf8'); if (!u.includes('�')) return u; try { return new TextDecoder('gbk').decode(b); } catch (e) { return u; } };
     const finish = r => {
@@ -301,7 +335,7 @@ function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Da
       if (r.reason === 'checking') return finish({state: 'blocked', code, why});
       if (mode === 'auto' && code === 4 && r.reason === 'conversation_too_large') return finish({state: 'failed', code, why, reason: r.reason});
       if (code === 4 && r.reason === 'too_big') return finish({state: 'kept', code, why});
-      finish({state: 'failed', code, shotDropped: r.shotDropped, why: why || (what + '说没成（退出码 ' + code + '）。')});
+      finish({state: 'failed', code, shotDropped: r.shotDropped, why: why || (what + '说没成（退出码 ' + code + '）。'), reason: r.reason});
     };
     try {
       // 命令是 Python 写的也让它按 UTF-8 打字（中文的原因才读得对）；读的时候 UTF-8 读不通再按 GBK 读
@@ -316,7 +350,27 @@ function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Da
     child.stderr && child.stderr.on('data', keep);
     child.on('error', e => finish({state: 'failed', why: '起不了' + what + '：' + e.message}));
     child.on('close', closed);
-  });
+  }).finally(() => inFlight.delete(key));
+  inFlight.set(key, run);
+  return run;
+}
+
+// 单次结果或一条 本机记录.json 能不能自动重试：只认内置上传脚本（mode=auto）的 offline、cut、timeout、server（排除退出码 3、4）；
+// 出现过 noreply / unknown、或上次自动上传中途异常（sendingAuto）的绝不自动重发；每条最多自动重试 MAX_AUTO_TRIES 次；历史无 mode 记录留给手动补发
+function isAutoRetryableResult(r) {
+  if (!r || r.state !== 'failed') return false;
+  if (r.code === 3 || r.code === 4) return false;
+  return AUTO_RETRY_REASONS.has(r.reason) || (r.code === 5 && !r.reason);
+}
+function canAutoRetry(rec) {
+  if (!rec || rec.sent || rec.kept || rec.needsEdit || rec.noAutoRetry || rec.sendingAuto) return false;
+  if ((Number(rec.autoTries) || 0) >= MAX_AUTO_TRIES) return false;
+  const tries = Array.isArray(rec.tries) ? rec.tries : [];
+  if (!tries.length) return false;
+  if (tries.some(t => t && (t.state === 'unknown' || t.reason === 'noreply'))) return false;
+  const last = tries[tries.length - 1];
+  if (!last || last.mode !== 'auto') return false;
+  return isAutoRetryableResult(last);
 }
 
 // 还没发到的：有 本机记录.json、没有 sent、也没有 kept（太大不发了、只存本机时存下的、服务器说不收的）的文件夹，新的在前
@@ -329,18 +383,50 @@ function pending(userData, f = fs) {
       return r && !r.sent && !r.kept;
     });
 }
+// 一次扫描同时拿到可自动重试的条目（带 folder、id、rec），避免反复读盘
+function scanAuto(userData, f = fs) {
+  let names; try { names = f.readdirSync(root(userData)); } catch (e) { return []; }
+  const out = [];
+  for (const n of names.sort()) {
+    const d = path.join(root(userData), n);
+    const r = readJson(path.join(d, RECORD), f);
+    if (canAutoRetry(r)) out.push({folder: d, id: (r && r.id) || n, rec: r});
+  }
+  return out;
+}
+function pendingAuto(userData, f = fs) {
+  return scanAuto(userData, f).map(x => x.folder);
+}
 
 // 补发：auto 和 command 都能补发；local、bad 不试（tried 0）；测试模式不许发时一条都不起，算 blocked。
 // 回 {mode, tried, sent, failed, unknown, blocked, kept, why, pending, codes}，codes 是没发成的各退出码各几条（起不来的记在 "null"）。
 // 随包脚本连不上、今天发太多、等满时限、被拦下时后面的不再试（一样会失败，每条还要等）。同一个用户目录同时只补发一轮，再按一次等这一轮的结果
 const resending = new Map();
+const autoResending = new Map();
 function resend(userData, settings, opts = {}) {
   if (resending.has(userData)) return resending.get(userData);
   const run = (async () => {
-    const s = settings || {}, f = opts.f || fs, list = pending(userData, f);
+    const s = settings || {}, f = opts.f || fs;
     const out = {mode: s.mode, tried: 0, sent: 0, failed: 0, unknown: 0, blocked: 0, kept: 0, why: '', codes: {}};
+    // 若与正在跑的自动重试重叠：先等它结束，并把这一轮已经试过的文件夹并进结果且跳过，绝不把刚报 noreply/unknown/限流的同一条立刻再发一遍
+    const skip = new Set();
+    let stopAfterAuto = false;
+    if (autoResending.has(userData)) {
+      const prev = await autoResending.get(userData).catch(() => null);
+      if (prev && prev.tried > 0) {
+        out.tried += prev.tried; out.sent += prev.sent; out.failed += prev.failed;
+        out.unknown += prev.unknown; out.blocked += prev.blocked; out.kept += prev.kept;
+        if (prev.why && !out.why) out.why = prev.why;
+        for (const [k, v] of Object.entries(prev.codes || {})) out.codes[k] = (out.codes[k] || 0) + v;
+        if (prev.triedFolders) for (const k of prev.triedFolders) skip.add(k);
+        if (s.mode === 'auto' && (prev.blocked > 0 || prev.unknown > 0 || (prev.codes && (prev.codes['2'] || prev.codes['3'])))) stopAfterAuto = true;
+      }
+    }
+    if (stopAfterAuto) { out.pending = pending(userData, f).length; return out; }
+    const list = pending(userData, f).filter(d => !skip.has(path.resolve(d)));
     if (s.mode === 'auto' && s.blocked) out.blocked = list.length;
     else if (s.mode === 'auto' || s.mode === 'command') for (const d of list) {
+      if (inFlight.has(path.resolve(d))) continue;
       const r = await deliver(d, s, opts); out.tried++;
       if (r.state === 'failed') { const k = r.code === null ? 'null' : String(r.code); out.codes[k] = (out.codes[k] || 0) + 1; out.failed++; }
       else if (r.state in out) out[r.state]++;
@@ -354,5 +440,142 @@ function resend(userData, settings, opts = {}) {
   return run;
 }
 
-module.exports = {TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, pending, said, reply, notIncluded, pack, preview, makeRedact,
-  RECORD, WORDS, SHOT, MAX_WORDS, AUTO_TIMEOUT};
+// 自动补发：只处理 mode=auto 且未拦下时的可自动重试项（offline / cut / timeout / server），按已试次数少→最早到期→较旧优先排序，避免旧条饿死；
+// 每轮最多 maxPerRound 条；遇连不上、限流、5xx、写盘失败、超时强停或退出信号立刻停这一轮，不刷服务器。已有手动或自动补发在跑时直接跳过
+function resendAuto(userData, settings, opts = {}) {
+  const s = settings || {}, f = opts.f || fs, now = opts.now || (() => new Date());
+  const shouldStop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
+  const dueOnly = opts.dueOnly === true;
+  const maxPerRound = Number.isInteger(opts.maxPerRound) && opts.maxPerRound > 0 ? opts.maxPerRound : MAX_AUTO_PER_ROUND;
+  if (resending.has(userData) || autoResending.has(userData)) {
+    return Promise.resolve({mode: s.mode, skipped: true, tried: 0, sent: 0, failed: 0, unknown: 0, blocked: 0, kept: 0, why: '', codes: {}, pending: pending(userData, f).length, sentIds: [], exhaustedIds: [], updated: {}, triedFolders: new Set()});
+  }
+  const run = (async () => {
+    const nowMs = now().getTime();
+    let items = scanAuto(userData, f);
+    if (dueOnly) items = items.filter(x => (Number(x.rec.nextRetryAt) || 0) <= nowMs);
+    items.sort((a, b) => (Number(a.rec.autoTries) || 0) - (Number(b.rec.autoTries) || 0) || (Number(a.rec.nextRetryAt) || 0) - (Number(b.rec.nextRetryAt) || 0));
+    const list = items.slice(0, maxPerRound);
+    const out = {mode: s.mode, tried: 0, sent: 0, failed: 0, unknown: 0, blocked: 0, kept: 0, why: '', codes: {}, sentIds: [], exhaustedIds: [], updated: {}, triedFolders: new Set()};
+    if (s.mode === 'auto' && s.blocked) out.blocked = list.length;
+    else if (s.mode === 'auto') for (const item of list) {
+      if (shouldStop()) break;
+      const key = path.resolve(item.folder);
+      if (inFlight.has(key)) continue;
+      out.triedFolders.add(key);
+      const r = await deliver(item.folder, s, Object.assign({}, opts, {auto: true, now}));
+      if (r.reason === 'skip_auto') continue;
+      out.tried++;
+      if (r.state === 'sent') out.sentIds.push(item.id);
+      if (r.state === 'failed') { const k = r.code === null ? 'null' : String(r.code); out.codes[k] = (out.codes[k] || 0) + 1; out.failed++; }
+      else if (r.state in out) out[r.state]++;
+      if (r.state !== 'sent' && !out.why) out.why = r.why;
+      const after = readJson(path.join(item.folder, RECORD), f);
+      const exhausted = !!(after && !after.sent && !after.kept && !after.noAutoRetry && !after.sendingAuto && (Number(after.autoTries) || 0) >= MAX_AUTO_TRIES && isAutoRetryableResult(r));
+      if (exhausted) out.exhaustedIds.push(item.id);
+      out.updated[item.id] = {state: r.state, code: r.code, reason: r.reason || '', exhausted};
+      if (r.reason === 'record_write_failed' || r.state === 'unknown' || r.state === 'blocked' || (r.state === 'failed' && (r.code === 2 || r.code === 3 || r.code === 5))) break;
+    }
+    out.pending = pending(userData, f).length;
+    return out;
+  })().finally(() => autoResending.delete(userData));
+  autoResending.set(userData, run);
+  return run;
+}
+
+// 自动重试调度器（主进程持有）：按每条反馈各自的 nextRetryAt 调度（2 分钟 → 10 分钟 → 30 分钟，最多 3 次），新增失败不重置旧条等待时间；
+// 遇错后整队列冷却一档避免刷服务器，但不会饿死其他待发条；遇 429 暂停自动重试；软件启动时 1 分钟后试一次到期项；退出时 stop() 停表并阻断后续启动
+function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUTO_RETRY_DELAYS, startupDelay = STARTUP_RETRY_DELAY,
+  setTimer = setTimeout, clearTimer = clearTimeout, now = () => new Date(), onResult = null, f = fs}) {
+  let timer = null, stopped = false, running = false, activeRun = null, cooldownUntil = 0, rateLimitedUntil = 0;
+  const ud = () => (typeof userData === 'function' ? userData() : userData);
+  const cancel = () => { if (timer !== null) { clearTimer(timer); timer = null; } };
+  const activeSettings = () => {
+    if (stopped) return null;
+    if (now().getTime() < rateLimitedUntil) return null;
+    const s = readSettings();
+    return s && s.mode === 'auto' && !s.blocked ? s : null;
+  };
+  const armNext = (minDelayMs = 0) => {
+    cancel();
+    const s = activeSettings();
+    if (!s || !delays.length) return false;
+    const items = scanAuto(ud(), f);
+    if (!items.length) return false;
+    const nowMs = now().getTime();
+    let earliest = Infinity;
+    for (const it of items) {
+      const t = Number(it.rec.nextRetryAt);
+      const due = Number.isFinite(t) && t > 0 ? t : (minDelayMs > 0 ? nowMs + minDelayMs : nowMs + delays[0]);
+      if (due < earliest) earliest = due;
+    }
+    const wakeAt = Math.max(nowMs + minDelayMs, cooldownUntil, earliest);
+    const delay = Math.max(0, wakeAt - nowMs);
+    timer = setTimer(() => {
+      timer = null;
+      run();
+    }, delay);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    return true;
+  };
+  const run = async () => {
+    if (stopped || running) return;
+    const s = activeSettings();
+    if (!s) return;
+    running = true;
+    let out = null;
+    try {
+      activeRun = resendAuto(ud(), s, Object.assign({f, now, retryDelays: delays, shouldStop: () => stopped, dueOnly: true}, deliverOpts));
+      out = await activeRun;
+    } finally {
+      activeRun = null;
+      running = false;
+    }
+    if (out && typeof onResult === 'function' && (out.tried > 0 || (out.sentIds && out.sentIds.length))) {
+      try { onResult({pending: out.pending, sent: out.sent, failed: out.failed, sentIds: out.sentIds, exhaustedIds: out.exhaustedIds, updated: out.updated}); } catch (e) { /* 通知页面失败不影响调度 */ }
+    }
+    if (stopped || !out) return;
+    const nowMs = now().getTime();
+    if (out.skipped) {
+      cooldownUntil = Math.max(cooldownUntil, nowMs + (delays[0] || 60000));
+      armNext();
+      return;
+    }
+    if (out.blocked > 0) return;
+    if (out.codes && out.codes['3']) {
+      rateLimitedUntil = nowMs + RATE_LIMIT_PAUSE_MS;
+      return;
+    }
+    if (out.failed > 0 || out.unknown > 0) {
+      cooldownUntil = Math.max(cooldownUntil, nowMs + (delays[0] || 120000));
+    }
+    armNext();
+  };
+  return {
+    startup() {
+      if (stopped || timer !== null || running) return false;
+      return armNext(startupDelay);
+    },
+    onSend(r) {
+      if (!r) return;
+      if (r.state === 'sent') { rateLimitedUntil = 0; cooldownUntil = 0; return; }
+      if (r.state === 'failed' && r.code === 3) { rateLimitedUntil = now().getTime() + RATE_LIMIT_PAUSE_MS; cancel(); return; }
+      if (isAutoRetryableResult(r) && !running) armNext();
+    },
+    onResend(out) {
+      if (!out) return;
+      if (out.sent > 0) { rateLimitedUntil = 0; cooldownUntil = 0; }
+      if (out.blocked > 0 || (out.codes && out.codes['3'])) {
+        if (out.codes && out.codes['3']) rateLimitedUntil = now().getTime() + RATE_LIMIT_PAUSE_MS;
+        cancel();
+        return;
+      }
+      if (!running) armNext();
+    },
+    stop() { stopped = true; cancel(); return activeRun; },
+    active() { return timer !== null || running; }
+  };
+}
+
+module.exports = {TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, resendAuto, pending, scanAuto, pendingAuto, canAutoRetry, isAutoRetryableResult, createAutoRetry, said, reply, notIncluded, pack, preview, makeRedact,
+  RECORD, WORDS, SHOT, MAX_WORDS, AUTO_TIMEOUT, AUTO_RETRY_DELAYS, STARTUP_RETRY_DELAY, MAX_AUTO_TRIES, MAX_AUTO_PER_ROUND, RATE_LIMIT_PAUSE_MS, AUTO_RETRY_REASONS};

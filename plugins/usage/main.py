@@ -21,15 +21,12 @@ def run(args, ctx):
         parser.add_argument('--env-file')
         parser.add_argument('--dsh-home')
         parser.add_argument('--codex-home')
-        parser.add_argument('--kimi-credentials')
-        parser.add_argument('--kimi-cache')
-        parser.add_argument('--kimi-monthly-stop', type=float, default=95)
         parser.add_argument('--offline', action='store_true')
         parser.add_argument('--live', action='store_true')
         parser.add_argument('--min-remaining', type=float, default=1)
         options = vars(parser.parse_args(args))
         # 文件参数以 ctx.work 为基准，CLI 的 work 是调用目录。
-        for key in ('input','snapshot','env_file','dsh_home','kimi_credentials','kimi_cache','codex_home'):
+        for key in ('input','snapshot','env_file','dsh_home','codex_home'):
             if options.get(key):
                 p = Path(options[key]).expanduser()
                 options[key] = str(p if p.is_absolute() else Path(ctx['work'])/p)
@@ -46,7 +43,7 @@ def run(args, ctx):
             data = json.loads(small(options['snapshot'], MAX_SNAPSHOT).read_text(encoding='utf-8-sig')) if options['snapshot'] else snapshot(options)
             if not 0 <= options['min_remaining'] <= 100:
                 raise ValueError('保留线应在 0 到 100 之间。')
-            result = advice(data, options['provider'], options['model'], min_remaining=options['min_remaining'], kimi_monthly_stop=options['kimi_monthly_stop'])
+            result = advice(data, options['provider'], options['model'], min_remaining=options['min_remaining'])
         return json.dumps(result, ensure_ascii=True, indent=2), 0
     except Exception as exc:
         # 不输出 traceback，也不把文件内容、URL 或请求头放进错误。

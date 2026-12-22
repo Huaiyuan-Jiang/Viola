@@ -1,4 +1,4 @@
-"""The AI programs run on an API key the user gave this software: OpenCode, DeepSeek Harness (dsh), Kimi Code, MiniMax Code, CodeBuddy Code.
+"""The AI programs run on an API key the user gave this software: OpenCode, DeepSeek Harness (dsh), MiniMax Code, CodeBuddy Code.
 
 Each is the program's own driver (core/bases) with one difference: before every turn the route (vendor, address, model) is looked up in
 the user's route store (shell/routes_store.py), the key is read from the Windows credential vault, and it goes into that turn's process
@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 from core.bases.base import Stop
 from core.bases.codebuddy import CodeBuddy
 from core.bases.dsh import Dsh
-from core.bases.kimi import Kimi
 from core.bases.mcode import Mcode
 from core.bases.opencode import OpenCode
 from shell.routes_store import RouteStore
@@ -229,24 +228,6 @@ class KeyRoute:
         return ['每轮开工前会查这家接好没有、API Key 存了没有。API Key 只交给这一轮的程序，不写进它自己的设置。', *super().conditions(work)]
 
 
-class KimiKey(KeyRoute, Kimi):
-    """Kimi Code on a key: its KIMI_MODEL_* variables make a model for this process alone. -m outranks them, so it is never passed."""
-    name, title, channel = 'kimi_key', 'Kimi Code（用 API Key）', 'kimi'
-    fix = '装好 Kimi Code，再在引导里填 Kimi 的 API Key'
-    TYPES = {'kimi': 'kimi', 'openai-chat': 'openai', 'anthropic': 'anthropic'}
-
-    def argv(self, prompt, session, model):
-        args = super().argv(prompt, session, self.link['model'])
-        if not session:   # [program, -m, model, --agent-file, file, -p, prompt, ...]: the -m pair is the first after the program
-            at = args.index('-m')
-            del args[at:at + 2]
-        return args
-
-    def key_env(self):
-        return dict(KIMI_MODEL_NAME=self.link['model'], KIMI_MODEL_API_KEY=self.secret, KIMI_MODEL_BASE_URL=self.address(),
-                    KIMI_MODEL_PROVIDER_TYPE=self.TYPES[self.line().get('protocol', 'kimi')])
-
-
 class DshKey(KeyRoute, Dsh):
     """dsh on a key: a patch that defines this one line (the key named by variable only) and picks its model."""
     name, title, channel = 'dsh_key', 'DeepSeek Harness（用 API Key）', 'dsh'
@@ -258,6 +239,18 @@ class DshKey(KeyRoute, Dsh):
 
     def argv(self, prompt, session, model):
         return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
+
+    def efforts(self, model):   # the seat names its route (<route id>/<model>); argv hands Dsh <provider>/<model>
+        if '/' in model and model.split('/', 1)[0] in self.EFFORTS:
+            return super().efforts(model)
+        try:
+            route = self.resolve_route(model)
+        except Stop:
+            return []
+        return list(self.EFFORTS.get((route.get('channel') or {}).get('provider') or '', ()))
+
+    def effort_now(self, model):   # its line as the software writes it, with no level: DeepSeek does not think (the request said thinking disabled)
+        return 'off' if self.efforts(model) else None
 
     def route(self, provider):   # Dsh.route: the line its headless profile lacks is this one, written here
         return self.line_patch() if self.link and provider == self.provider() else None
@@ -379,7 +372,7 @@ class McodeKey(KeyRoute, Mcode):
 
 class CodeBuddyKey(KeyRoute, CodeBuddy):
     """CodeBuddy Code on the user's CodeBuddy API key (CODEBUDDY_API_KEY, the China site), its settings and records in the software's
-    own folder (CODEBUDDY_CONFIG_DIR) so the user's own CodeBuddy and WorkBuddy stay as they are and nothing of theirs is reused."""
+    own folder (CODEBUDDY_CONFIG_DIR) so the user's own CodeBuddy stays as it is and nothing of theirs is reused."""
     name, title, channel = 'codebuddy_key', 'CodeBuddy Code（用 API Key）', 'codebuddy'
     fix = '装好 CodeBuddy Code，再在引导里填 CodeBuddy 的 API Key'
 
@@ -398,4 +391,4 @@ class CodeBuddyKey(KeyRoute, CodeBuddy):
         return env
 
 
-ROUTED = (KimiKey, DshKey, OpenCodeKey, McodeKey, CodeBuddyKey)
+ROUTED = (DshKey, OpenCodeKey, McodeKey, CodeBuddyKey)

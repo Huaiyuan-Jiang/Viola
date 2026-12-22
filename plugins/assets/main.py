@@ -56,6 +56,7 @@ def run(args, ctx):
 
 
 NOTE_MOST = 2000   # 一条备注最多多少字
+MADE = ('后期/', '导出/', '时间线/')   # 软件自己做出来、放在这几处的文件：assets unused 不把它们报成没用到的素材
 
 
 class Bad(Exception):
@@ -625,7 +626,14 @@ class Store:
     def projects(self, deadline=None):
         """[(工程位置, 不分大小写的文字或 None, 读不了的原因)]"""
         out = []
-        for key, e in self.index.items():
+        keys = list(self.index)
+        episodes = self.work / '时间线'   # 本软件自己的时间线：上次 scan 之后才建、改的也要读，不然刚剪的片子里的素材全算没用到
+        if episodes.is_dir() and not meta.linked(episodes):
+            for path in sorted(episodes.glob('*.json')):   # 按原路径认链接：self.key 会先 resolve，链接就认不出了
+                key = path.relative_to(self.work).as_posix()
+                if key not in self.index and not path.name.startswith(('.', '~$')) and not meta.linked(path) and path.is_file():
+                    keys.append(key)
+        for key in keys:
             path = Path(key) if Path(key).is_absolute() else self.work / key
             if meta.is_project(path) and not meta.linked(path) and meta.within(path, self.allowed):   # an old record of a place no longer allowed is not read
                 if deadline and time.monotonic() > deadline:
@@ -658,12 +666,12 @@ class Store:
             if unreadable:
                 lines.append('找到但读不了的工程：' + '、'.join(unreadable))
             return '\n'.join(lines), 0
-        used, unused, checked = {}, [], 0
+        used, unused, made, checked = {}, [], [], 0
         for key in media:
             if time.monotonic() > deadline:
                 break
             refs = self.used_by(key, projects)
-            (used.__setitem__(key, refs) if refs else unused.append(key))
+            (used.__setitem__(key, refs) if refs else made.append(key) if key.startswith(MADE) else unused.append(key))
             checked += 1
         lines = [f'查了 {len(readable)} 个能读的工程：{"、".join(readable)}。']
         if unreadable:
@@ -674,6 +682,9 @@ class Store:
         lines += [f'- {k}（{self.describe(self.index[k])}）' for k in unused[:100]]
         if len(unused) > 100:
             lines.append(f'只列了前 100 个，共 {len(unused)} 个。')
+        if made:   # 出片时换进去的后期成片、导出的成片、时间线下的备份：软件做出来的，不在轨道上也不是没用的素材
+            lines.append(f'另有 {len(made)} 个是软件做出来的文件（在 {"、".join(sorted({k.split("/")[0] + "/" for k in made}))} 里：后期做好的成片出片时会换进去，'
+                         '导出的是成片，时间线下面的是备份和处理过的素材），不算没用到的素材，不要当成能删的。')
         lines.append(f'被用到的 {len(used)} 个。' + self.LIMITS)
         return '\n'.join(lines), 0
 

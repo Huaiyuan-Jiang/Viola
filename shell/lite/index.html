@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: creator-pack: creator-thumb: creator-media: blob:; media-src creator-media:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src creator-widget:; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: creator-pack: creator-thumb: creator-media: blob:; media-src creator-media:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self' creator-widget:; object-src 'none'; base-uri 'none'">
 <title>小薇</title>
 <script src="../theme-boot.js"></script>
 <link rel="stylesheet" href="feedback.css">
+<link rel="stylesheet" href="members.css">
 <link rel="stylesheet" href="../ui/palettes.css">
 <link rel="stylesheet" href="lite.css">
 <link rel="stylesheet" href="lite-more.css">
-<link rel="stylesheet" href="../ui/phone-link.css">
 <link rel="stylesheet" href="top-switch.css">
 <link rel="stylesheet" href="archive.css">
 <link rel="stylesheet" href="presets.css">
@@ -66,7 +66,6 @@
 <button class="fb-fab" id="feedback-fab" type="button" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M4.5 4h11A1.5 1.5 0 0 1 17 5.5v7a1.5 1.5 0 0 1-1.5 1.5H10l-3.6 2.6a.4.4 0 0 1-.65-.32V14H4.5A1.5 1.5 0 0 1 3 12.5v-7A1.5 1.5 0 0 1 4.5 4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M7 8.2h6M7 10.6h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
 <script src="界面文字.js"></script>
 <script src="../ui/icons.js"></script>
-<script src="../ui/phone-link.js"></script>
 <script src="events.js"></script>
 <script src="say-loop.js"></script>
 <script src="ai-list.js"></script>
@@ -82,8 +81,10 @@
 <script src="../chat.js"></script>
 <script src="talk-view.js"></script>
 <script src="home-key.js"></script>
+<script src="members.js"></script>
 <script src="widgets.js"></script>
 <script src="presets.js"></script>
+<script src="settings-host.js"></script>
 <script src="lite.js"></script>
 <script src="archive.js"></script>
 </body>
