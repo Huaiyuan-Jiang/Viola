@@ -477,6 +477,214 @@ def _wild(said):
     return None
 
 
+DEEP = re.compile(r"""(?:^|[\s'"`])(?:/s|/e|/mir|-r(?!\s+\d)|-recurse)(?=$|[\s'"`])|robocopy|xcopy|\btar\s|compress-archive|\b(?:zip|7z)\s|\bfind\s+(?!/[a-z]\s|"[^"/:]*")|\bcp\s+-\w*[ra]|/\*\*|\*\*/""")   # a command that goes down through folders
+WALKS = re.compile(r"""\b(?:os\.walk|walk(?:sync)?|copytree|make_archive|i?glob|rglob|readdir(?:sync)?)\(""")   # a script's own call that may
+ASKED = re.compile(r"""(?:-(?:i?name|filter|include)\s+|(?:endswith|rglob)\(\s*|==\s*)['"`*/]*(?:cookies|partitions)(?=$|[\s'"`)/,;])""")
+
+
+MOVES = re.compile(r"""(?:^|[\s("'`])(?:cd|chdir|pushd|set-location|sl)(?=[\s(])|\bchdir\(""")   # the commands after it start there
+GIVEN_TO = re.compile(r"""(?:^|(?P<set>\bset\s+"?)|[\s"'({,;])(?P<ps>\$(?:script:|global:)?)?(?P<name>[^\W\d]\w*)(?:\s*:\s*[\w.\[\]| ]{1,60}?)?\s*(?P<more>[-+*/.%]|\|\||\?\?)?=(?![=>])""")   # a name given something, or something more
+BOUND = re.compile(r"""\bfor(?:each)?\b\s*\(?\s*(?:const\s|let\s|var\s)?\s*([$\w,\s\[\]()]{1,200}?)\s(?:in|of)\s|\b(?:def|function|param)\b\s*[\w:-]*\s*\(([^()]{0,400})|\blambda\s+([\w,\s*]{0,200}):|\(?([\w$,\s]{1,200})\)?\s*=>|\bas\s+(\w+)""")   # names a loop or a function holds for itself from there on
+FULL = re.compile(r"""(?:^|[\s'"`(=,])(?:[a-z]:|~)/""")   # a place of its own, wherever the command stands
+COPIES = re.compile(r"""\b(robocopy|xcopy|copy-item|cpi|cp|compress-archive|tar|zip|7z)\s""")   # what they write to is named beside what they read
+LOOKS = re.compile(r"""\b(?:dir|ls|gci|get-childitem|find|fd|where|where\.exe|tree|rg|e?grep|findstr|select-string|sls|forfiles|attrib|icacls|del|erase|rd|rmdir|rm|ri|remove-item|move-item|mv)\b(?!["'\w.]*\()""")   # commands that go through folders
+FED = re.compile(r"""\b(?:get-childitem|gci|ls|dir|find|copy-item|cpi|robocopy|tar|compress-archive|xargs)\b(?!\()|\$_|\{\}""")   # goes on from what the command before the | gave it
+AT = '[\ue000-\ue01f]'   # one letter stands for each place above the window's folder: a path with spaces in it stays one word, and what is joined to it is seen
+JOINS = re.compile(rf"""(?:\b(?:\w+\.)*(?:join|resolve|(?:pure)?(?:windows)?path)\(\s*['"]?({AT})['"]?\s*(?=,)|({AT})(['"]?\)*)\.joinpath\()""")   # os.path.join(a, …), Path(a, …), Path(a).joinpath(…)
+SLASH = re.compile(rf"""({AT})(['"]?\)*)((?:\s*/\s*['"][^'"]*['"]|\s*/\s+[^\W\d][\w.]*|(?<=[)\w])/[^\W\d][\w.]*(?=[)\s./,]|$))+)""")   # Path(a) / 'b' / c; never dir a /s
+ONTO = re.compile(rf"""({AT})(?:['"]?\s*\+\s*(?:['"]([^'"]*)['"]|[^\W\d][\w.]*)|(/[^\s'"`),;|&<>]+))""")   # a + '/b', $a/b
+CHILD = re.compile(rf"""\bjoin-path\s+(?:-path\s+)?['"(]*({AT})['")]*\s+(?:-childpath\s+)?(?:['"]([^'"]*)['"]|([^\s'"|;)]+))""")
+SAME = re.compile(r"""\.(?:resolve|absolute|expanduser|as_posix|tostring)\(\)|\b(?:os\.path\.\w+|os\.fspath|path\.(?:resolve|normalize)|(?:pathlib\.)?(?:pure)?(?:windows|posix)?path|str|string|new|resolve-path)\b(?=\s*[('"\ue000-\ue01f])""")   # says the same place another way
+
+
+def _exact(value):
+    """The letter of the place `value` is, when it is that and nothing else ('' when anything is joined to it, chosen from it or done with it)."""
+    bare = re.sub(r"""\s+(?:or\b|\?\?|\#).*$""", '', SAME.sub('', value), flags=re.S)
+    bare = re.sub(r"""\br(?=['"])|['"`()\s;:{}\[\]]""", '', bare)
+    return bare if re.fullmatch(AT, bare) else ''
+
+
+def _upto(text, at, most=2000):
+    """`text` from there to the comma or bracket that ends the argument or the value."""
+    depth, end, quote = 0, at, ''
+    while end < min(len(text), at + most):
+        c = text[end]
+        if quote:
+            quote = '' if c == quote else quote
+        elif c in '\'"' and c in text[end + 1:at + most]:
+            quote = c
+        elif c in '([{':
+            depth += 1
+        elif c in ')]}':
+            if not depth:
+                break
+            depth -= 1
+        elif c == ',' and not depth:
+            break
+        end += 1
+    return text[at:end]
+
+
+def _whole_lines(text):
+    """`text` with a line that goes on (a bracket not closed, a sign for it at the end, the next one starting with / or a dot) made one with the next."""
+    out, depth, joined = [], 0, 0
+    for line in text.split('\n'):
+        if out and joined < 40 and (depth > 0 or re.search(r'(?:\s/|[\^`])\s*$', out[-1]) or re.match(r'\s*(?:/\s|\.\w)', line)):
+            out[-1], joined = out[-1] + ' ' + line.strip(), joined + 1
+        else:
+            out.append(line)
+            depth = joined = 0
+        bare = re.sub(r"""'[^']*'|"[^"]*\"""", '', line)
+        depth = max(0, depth + sum(map(bare.count, '([')) - sum(map(bare.count, ')]')))
+    return '\n'.join(out)
+
+
+def _owner(text, at):
+    """The expression a method is called on, read back from its dot: (Path(a) / 'b c').rglob, Path(a).joinpath('b').rglob, p.rglob."""
+    j, least = at, max(0, at - 2000)
+    while j > least:
+        c = text[j - 1]
+        if c in ')]':
+            depth, j = 1, j - 1
+            while j > least and depth:
+                j -= 1
+                depth += (text[j] in ')]') - (text[j] in '([')
+        elif c in '\'"':
+            j = max(least, text.rfind(c, least, j - 1))
+        elif c.isalnum() or c in '_.$' or re.match(AT, c):
+            j -= 1
+        else:
+            break
+    return text[j:at]
+
+
+def _goes_down(step):
+    """(whether one step searches downward, where from as written): what a script's own call is given, or what a shell command reads (not what it writes to)."""
+    out, deep = [], False
+    for m in WALKS.finditer(step):
+        first = _upto(step, m.end())
+        on = _owner(step, m.start() - 1) if step[m.start() - 1:m.start()] == '.' else ''
+        if m.group(0) == 'rglob(':
+            out.append(on)
+        elif 'glob' in m.group(0) or 'readdir' in m.group(0):
+            if re.search(r'\*\*|recursive\s*[:=]\s*true', step[m.end():m.end() + 2000].split(')')[0] + first):
+                out += [first, on]
+        elif m.group(0) == 'make_archive(':
+            rest = step[m.end():m.end() + 2000].split(',')
+            out += rest[2:3]
+        else:
+            out.append(first)
+    if out or not DEEP.search(step):
+        return bool(out), out
+    text = re.sub(r"""\d?>+\s*(?:"[^"]*"|'[^']*'|\S+)""", ' ', step)   # the list it writes
+    if not (m := COPIES.search(text)):
+        return True, [text[m.end():]] if (m := LOOKS.search(text)) else [text] if re.match(r'\s*[^\s\'"]*\*\*', text) else []   # a search tool's own pattern and folder
+    name, rest = m.group(1), re.sub(r"""['",\[\]]""", ' ', text[m.end():])
+    if name == 'tar':
+        return True, [] if re.match(r"""\s*-?\w*x""", rest) else [re.sub(r"""^\s*-?\w*f\s+\S+|\s-\w*f\s+\S+|--file[=\s]\S+""", ' ', rest)]
+    words = [w for w in re.sub(r'-destinationpath\s+\S+|-destination\s+\S+', ' ', rest).split() if not re.fullmatch(r'-\S+|/\w+(?::\S*)?', w)]
+    if name in ('zip', '7z'):
+        return True, [' '.join(words[1 + (name == '7z'):])]   # the pack comes first
+    return True, [' '.join(words[:-1] or words) if name == 'cp' else words[0] if words else '']
+
+
+def _on_way(base, pieces):
+    """Whether base with these pieces joined to it (None: not written out) is still on the way down to the browser's logins, or below there."""
+    known = '/'.join(pieces[:pieces.index(None)] if None in pieces else pieces).strip('/')
+    first = known.split('**')[0].strip('/')   # what every folder below is looked for from
+    if not first:
+        return bool(known) or None not in pieces   # joined to a name nobody can read here: the user's own as likely as not
+    full = _place(base + '/' + first).split('/')
+    wants = [_place(str(d / 'Partitions')).split('/') for d in shell_dirs()]
+    return len(full) < len(base.split('/')) or any(all(fnmatch.fnmatchcase(w, g) for w, g in zip(want, full)) for want in wants)
+
+
+def _join(text, bases):
+    """`text` with every place and what is joined to it made one: the place's letter while still on the way to the logins, else the path as it comes to be."""
+    def one(sign, pieces, tail=''):
+        return (sign if _on_way(bases[sign], pieces) else '/'.join([bases[sign], *(x.strip('/') if x is not None else '_' for x in pieces)])) + tail
+    said = lambda words: [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in '\'"' else None for w in words]   # noqa: E731
+    text = re.sub(rf'\$?\{{({AT})\}}|\$\(({AT})\)', lambda m: m.group(1) or m.group(2), text)
+    for _ in range(5):
+        was, at = text, 0
+        while m := JOINS.search(text, at):
+            depth, end = 1, m.end()
+            while end < min(len(text), m.end() + 2000) and depth:
+                depth += {'(': 1, ')': -1}.get(text[end], 0)
+                end += 1
+            words = [w.strip() for w in text[m.end():end - (not depth)].split(',') if w.strip()]
+            text = text[:m.start()] + one(m.group(1) or m.group(2), said(words), m.group(3) or '') + text[end:]
+            at = max(0, m.start() - 200)
+        text = SLASH.sub(lambda m: one(m.group(1), said(re.findall(r"""['"][^'"]*['"]|[^\s/'"]+""", m.group(3))), m.group(2)), text)
+        text = CHILD.sub(lambda m: one(m.group(1), [m.group(2) if m.group(2) is not None else None if m.group(3).startswith('$') else m.group(3)]), text)
+        text = ONTO.sub(lambda m: one(m.group(1), [m.group(2) or m.group(3)]), text)
+        if text == was:
+            break
+    return text
+
+
+def _login_reach(said, here=None):
+    """What in `said` goes down through folders to the browser's logins without naming the window's folder, else None. From a place above that
+    folder any such search counts; a relative one only when it may start there (`here` unknown or above it, or moved to in a step before):
+    in the project, a folder called cookies or a part*.mp4 is the user's own. Step by step: a place only printed or written to is no search,
+    and one with some other folder joined to it (the user's fonts, another program's drafts) is that folder."""
+    home = _place(str(Path.home())) + '/'
+    above = sorted({p for d in shell_dirs() for p in (_place(str(up)) for up in list(d.parents)[:3]) if not p.endswith('/') and not home.startswith(p + '/')})
+    bases = {chr(0xe000 + n): p for n, p in enumerate(above)}
+    spots = {sign: re.compile(re.escape(p) + r"""(?:(?:/\**)+(?:cookies|partitions)?)?(?=$|[\s'"`)\],;|&}])""") for sign, p in bases.items()}
+    moved, kept, down = '', {}, False   # kept: a name -> (the place it holds and nothing else, how it is written where it is used)
+    for step in re.split(r'&&|\|\||[;\n]|(?<![<>&])&(?!&)', _whole_lines(re.sub(AT, ' ', said))):
+        fed = ''
+        for part in step.split('|'):
+            for sign, spot in spots.items():
+                part = spot.sub(sign, part)
+            if kept:
+                for m in BOUND.finditer(part):
+                    for name in re.findall(r'(?:^|[,\s$\[(])\$?([^\W\d]\w*)', next(g for g in m.groups() if g is not None)):
+                        kept.pop(name, None)
+            if kept:   # a name stands for the place kept in it
+                given = {m.start('name') for m in GIVEN_TO.finditer(part)}
+                ways = dict(set=r'%({})%|!({})!', ps=r'\$({})(?!\w)|\$\{{({})\}}', script=r"""\$\{{({})\}}|\$({})(?!\w)|(?<![\w./$%!'"-])({})(?!\w)""")
+                names = {w: '|'.join(re.escape(k) for k, v in kept.items() if v[1] == w) for w in ways}
+                part = re.sub('|'.join(ways[w].replace('{}', n) .replace('{{', '{').replace('}}', '}') for w, n in names.items() if n),
+                              lambda m: m.group(0) if m.start(m.lastindex) in given else kept[m.group(m.lastindex)][0], part)
+            part = _join(part, bases)
+            signs, goes_on = re.findall(AT, part), None
+            deep, starts = _goes_down(part)
+            down = down or deep
+            for start in starts:
+                if hit := _exact(start) or next((x for x in signs if re.search(rf"""(?:^|[\s'"]){x}(?=$|[\s'"])""", start)), '') * ('(' not in start):
+                    return bases[hit]
+                below = re.fullmatch(r"""\s*['"]?([^'"\s*?()]+)['"]?\s*""", start) or re.match(r"""\s*['"]?([^-/'"\s*?][^'"\s*?]*)""", start) if 'gci' in part or 'get-childitem' in part else re.fullmatch(r"""\s*['"]?([^'"\s*?()]+)['"]?\s*""", start)
+                if moved and below and not _on_way(bases[moved], [below.group(1)]):
+                    continue   # some other folder below the place moved to
+                if (moved or fed) and not FULL.search(start):
+                    goes_on = bool(FED.search(part)) if goes_on is None else goes_on
+                    if hit := moved or fed * goes_on:
+                        return bases[hit]
+            for m in GIVEN_TO.finditer(part):
+                kept.pop(m.group('name'), None)
+                if not m.group('more') and len(kept) < 200 and (sign := _exact(_upto(part, m.end()))):
+                    kept[m.group('name')] = sign, 'set' if m.group('set') else 'ps' if m.group('ps') else 'script'
+            fed = signs[0] if signs else fed
+            if re.search(r'\b(?:popd|pop-location)\b', part):
+                moved = ''
+            elif MOVES.search(part):   # the last place moved to; a folder below it is another place
+                into = re.sub(r"""['"()]""", ' ', part[MOVES.search(part).end():]).split()
+                into = next((w for w in into if not re.fullmatch(r'/d|-\w+', w)), '')
+                moved = signs[0] if signs else '' if FULL.search(part) or moved and into and not _on_way(bases[moved], [into]) else moved
+    if here and not moved and not any((_place(str(d)) + '/').startswith(_place(str(here)).rstrip('/') + '/') for d in shell_dirs()):
+        return None
+    if down and (m := ASKED.search(said)) or (m := re.search(r"""\.rglob\(['\"`]?(?:cookies|partitions)""", said)):
+        return m.group(0)
+    for word in (w for w in re.split(r"""[\s'"`(),;|&<>=\[\]{}]+""", said) if '*' in w or '?' in w):
+        parts = [(i, re.sub(r'[*?]', '', p), p) for i, p in enumerate(word.split('/'))]
+        fits = {n: [(i, '*' in p and len(bare) > 4) for i, bare, p in parts if bare and fnmatch.fnmatchcase(n, p)] for n in ('partitions', 'cookies')}
+        if any(a + 2 <= b for a, _ in fits['partitions'] for b, _ in fits['cookies']) or down and any(near for n in fits.values() for _, near in n):
+            return word
+    return None
+
+
 def _plain(text):
     text = re.sub(r'''\\?['"]\s*\+\s*\\?['"]''', '', ENV_CALL.sub(_env_call, text))   # '<folder>' + "/小薇" is one path, whichever quotes
     text = re.sub(r'/+', '/', ANY_VARS.sub(_var, text).replace('\\', '/'))
@@ -487,6 +695,8 @@ def _plain(text):
 
 def _var(m):
     name = m.group(1) or m.group(2) or (m.group(4) if m.re.groups > 3 else None) or (m.group(5) if m.re.groups > 4 else None) or ''
+    if name == '_':
+        return m.group(0)   # PowerShell's $_, whatever a unix shell keeps under that name
     return os.environ.get(name, os.path.expanduser('~') if m.group(3) else m.group(0))
 
 
@@ -1109,7 +1319,9 @@ def spoken(canon, args, here=None):
 def fenced(canon, args, here=None):
     """Why this tool call stops the turn on the spot, or None: it starts a search at a whole drive or a whole user folder (不准扫.json),
     or a command reaches for the credential manager, or the computer's own speech (spoken). Judging by wording cannot catch everything; a file in such a folder is reported afterwards."""
-    if hit := guarded(args, r'\.creator/+project\.json' if canon in ('read', 'grep', 'glob') else None):   # settings, keys, accounts
+    texts = ' '.join(_strings(args))
+    if hit := (guarded(args, r'\.creator/+project\.json' if canon in ('read', 'grep', 'glob') else None)   # settings, keys, accounts
+               or (canon != 'write' or any(SCRIPT_NAME.search(t) for t in _strings(args) if len(t) < 400)) and _login_reach(_plain(texts), here)):   # a script file may do it later; other text written only says it
         # and grants: the user's alone, read or written; the project's settings only written (its tool switches): read, as most models do
         # at the start, a turn was stopped for nothing
         return f'它刚才要碰{hit}，这类设置、账号、密钥、个人偏好和免确认清单只有用户本人能在软件里改。软件拦下了，没让它读也没让它改。'   # shown to the user word for word
@@ -1139,6 +1351,7 @@ PATTERN = re.compile(r'''((?:grep|egrep|fgrep|rg|findstr|sed|awk|Select-String|s
 DIVIDED = re.compile(r'''(?<=[\w).\]])[ \t]+/(?=[ \t]+[\w(.])''')   # d / 2 in a script
 VOICES = re.compile('|'.join(f'(?:{v})' for v in FENCE['voices']), re.I)
 EXT = r'\.(?:ps1|psm1|py|pyw|js|mjs|cjs|ts|vbs|vbe|wsf|jse|bat|cmd|sh|rb|pl|cs)'   # what a script is called (a .txt is the user's words, never read)
+SCRIPT_NAME = re.compile(rf'{EXT}\s*$', re.I)   # the file written is a script, not a note that speaks of one
 SCRIPT = re.compile(rf'''"([^"\n]+{EXT})"|'([^'\n]+{EXT})'|([^\s"'|;&<>()=,]+{EXT})(?![\w.])''', re.I)
 JOINED = re.compile(r'''["']\s*\+\s*["']|`(?=\w)|\^(?=\w)''')   # 'Sys'+'tem.Speech', Sys`tem, Sys^tem
 SCRIPT_MOST, SCRIPT_S = 3, 1.5   # script files read for one call, and the seconds they may take altogether
