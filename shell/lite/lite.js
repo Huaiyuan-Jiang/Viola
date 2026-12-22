@@ -1152,6 +1152,9 @@
     if (connected || (cb && cb.draft)) $('say').focus();
   }
   // 有问题等你回答（提议卡、问话卡）时，输入框里说的话就是回答最下面那一条（和旧界面一样）：交给问的那位，核心把这个问题拿掉，卡跟着收起
+  // aimed：晚一点才说没收、放回框里的那句，答的是哪一条（{folder, q}）。没发出去、没清空以前，再发还答那一条；那一条已经没了就当一句新话，不拿去答后来的问题
+  var aimed = null;
+  function answerTo() { return aimed && aimed.folder === folder ? qOf(aimed.q) || null : openQ(); }
   function openQ() { var qs = (folder && snap && snap.for_owner || []).filter(function (q) { return !answering[q.id]; }); return qs[qs.length - 1] || null; }
   // preset：说话框旁「预设」点的那一个（presets.js）。带着它发：对话里是「用预设「名字」开工。」，说话框里写的跟在后面，预设编号单独交给后台
   // toQ：点「复制」时带着当时要回答的那一条（没有就是 null），中间又有人问了别的也不会答错人
@@ -1173,7 +1176,7 @@
       noAiAsk = {text: text, words: preset ? t('preset.say', {name: preset.name}) + (words ? '\n' + words : '') : words, paths: paths.slice(), preset: preset || null, copyYes: !!copyYes, mine: mine, oq: startOq, quote: quoting};
       paint();
     };
-    var startFolder = folder, startOq = toQ !== undefined ? toQ : text && !preset ? openQ() : null, startAns = answering, seq = ++submitSeq;
+    var startFolder = folder, startOq = toQ !== undefined ? toQ : text && !preset ? answerTo() : null, startAns = answering, seq = ++submitSeq;
     var goSend = function () {
       noAiAsk = null;
       // 有问题在等你回答时这句话就是回答；startOq 是点发送那一刻对准的问题，q 是上面引用的那一句，两样分开
@@ -1191,6 +1194,7 @@
         var stay = !away && !!r && r.ok === false && !!r.error && origin === null && !!preset;   // 首页点的预设没交成：人留在首页，素材也留在首页；别的时候素材都跟着项目走
         settle(mine, r, sent, stay);
         if (sent && r.run) waitFor({run: r.run, folder: r.folder || origin, text: words, files: r.files || [], q: r.answered});
+        if (sent && aimed && aimed.folder === origin) aimed = null;
         if (sent) keepText(origin, '', origin, text);   // 发掉的那句从框里（或那个项目记着的草稿里）拿走；等的工夫又写了别的，新写的留着
         if (away) {   // 建项目、复制的工夫用户点去了别的项目或首页：不把人拽回来；没交出去的话跟着它的素材回原来那个项目
           if (r && r.created) readRecents();
@@ -1295,7 +1299,10 @@
   }
   function checkSends() {   // 快照的 sends：核心晚一点才回的那几句，按 run 认
     var got = snap && snap.sends || {}, before = awaiting.length;
-    awaiting = awaiting.filter(function (a) { var r = a.folder === folder && got[a.run]; if (!r) return true; if (r.status === 'blocked' || r.status === 'cancelled') { if (a.q != null) { delete answering[a.q]; delete picked[a.q]; } putBack({folder: a.folder, text: a.text, files: a.files, error: r.why}); } return false; });
+    awaiting = awaiting.filter(function (a) { var r = a.folder === folder && got[a.run]; if (!r) return true; if (r.status === 'blocked' || r.status === 'cancelled') { if (a.q != null) { delete answering[a.q]; delete picked[a.q]; }
+      var q = a.q != null && qOf(a.q);
+      if (a.card && q && (!a.own || !(typed[a.q] || '').trim())) { if (a.own) typed[a.q] = a.text; if (r.why) show(r.why); paint(); }   // 在问题卡里答的：回那张卡，按钮或写的字都在
+      else { putBack({folder: a.folder, text: a.text, files: a.files, error: r.why}); if (a.q != null) aimed = {folder: a.folder, q: a.q}; } } return false; });
     if (awaiting.length !== before) keepWait();
   }
   function paintStaged() {
@@ -1316,11 +1323,11 @@
   function qOf(id) { return (snap && snap.for_owner || []).filter(function (q) { return String(q.id) === String(id); })[0]; }
   // 答一句：答复交出去以前按钮灰着；交出去了等后台把这个问题从 for_owner 拿掉（tick 里清 answering）。中途换了项目，回来的结果只动当时那个项目的记录
   function reply(q, text, label) {
-    var ans = answering, pk = picked, tp = typed, f = folder;
+    var ans = answering, pk = picked, tp = typed, f = folder, own = (tp[q.id] || '').trim() === text;   // own：这句是在卡里自己写的，不是点的按钮
     ans[q.id] = true; if (label) pk[q.id] = label; paint();
     C.answer(q.id, text, f, q.sender).then(function (r) {
       if (r && (r.status === 'blocked' || r.status === 'cancelled')) throw Error(r.why || '');   // 核心没收：和报错一样，卡放回去
-      if (r && r.status === 'pending' && r.run) waitFor({run: r.run, folder: f, text: text, files: [], q: q.id});
+      if (r && r.status === 'pending' && r.run) waitFor({run: r.run, folder: f, text: text, files: [], q: q.id, card: true, own: own});
       if (label || (tp[q.id] || '').trim() === text) delete tp[q.id]; if (f === folder) tick();
     }).catch(function (e) { delete ans[q.id]; delete pk[q.id]; show(t('lite.fail') + why(e)); if (f === folder) paint(); });
   }
@@ -1361,7 +1368,7 @@
     choose: function (b) { var q = qOf(b.dataset.q); if (!q) return; var c = splitChoice(q.choices[+b.dataset.i]); reply(q, t('lite.pickAnswer', {name: c.name}), c.name); },
     qyes: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.yes') + '。' + QUOTE.exec(q.text)[0]); },
     qno: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.no') + '。'); },
-    qsend: function (b) { var q = qOf(b.dataset.q), i = document.querySelector('[data-qin="' + b.dataset.q + '"]'); if (q && i && i.value.trim()) reply(q, i.value.trim()); },
+    qsend: function (b) { var q = qOf(b.dataset.q), i = document.querySelector('[data-qin="' + b.dataset.q + '"]'); if (q && i && i.value.trim()) { typed[q.id] = i.value; reply(q, i.value.trim()); } },
     knkeep: function (b) { knPick(b.dataset.c, +b.dataset.i, 'keep'); },
     kndrop: function (b) { knPick(b.dataset.c, +b.dataset.i, 'drop'); },
     unqueue: function () { var f = folder; C.unqueue().then(function (texts) { var back = (texts || []).join('\n'), b = $('say'); if (f !== folder) { if (back) keepText(f, back); return; } if (back) { b.value = back + (b.value ? '\n' + b.value : ''); } tick(); }, function (e) { show(why(e)); }); },
@@ -1453,7 +1460,7 @@
     if (e.key === 'Enter' && e.target.id === 'keyIn') aiAct('key');
   });
   $('send').onclick = function () { var working = snap && snap.project && snap.project.code === 'working'; if (working && !$('say').value.trim() && !staging().length) C.cancel().catch(function (e) { show(why(e)); }); else submit(); };
-  $('say').addEventListener('input', function () { var ta = $('say'); ta.style.height = '42px'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; var w = snap && snap.project && snap.project.code === 'working'; paintSend(w); paintNudge(w); });
+  $('say').addEventListener('input', function () { var ta = $('say'); if (!ta.value.trim()) aimed = null; ta.style.height = '42px'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; var w = snap && snap.project && snap.project.code === 'working'; paintSend(w); paintNudge(w); });
   $('say').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
   // presetPending：点了预设、正在选素材。选好了带着预设发；选文件的框点了取消就什么都不发
   // now：选好就发（点了要素材的预设、首页卡的话已经写好按了回车）；别的都是先放到输入框上面，说完再一起发
