@@ -45,10 +45,17 @@ def user_dir():
     return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / '小薇')
 
 
-def read(path, kind='json'):
+_MISSING = object()
+
+
+def read(path, kind='json', strict=False):
     try:
         raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return _MISSING if strict else None
     except OSError:
+        if strict:
+            raise config.Problem(f'外部工具配置文件（{path}）现在读不到或被其他程序占着，这次没有改，免得丢掉原来的设置。等几秒再试。') from None
         return None
     try:
         text = raw.decode('utf-8-sig')
@@ -56,10 +63,14 @@ def read(path, kind='json'):
         try:
             text = raw.decode('gb18030')
         except UnicodeDecodeError:
+            if strict:
+                raise config.Problem(f'外部工具配置文件（{path}）编码不对，这次没有改，免得丢掉原来的设置。请先备份并检查该文件。') from None
             return None
     try:
         return tomllib.loads(text) if kind == 'toml' else json.loads(strip_comments(text) if kind == 'jsonc' else text)
     except (ValueError, RecursionError, tomllib.TOMLDecodeError):   # nested thousands deep reads as unreadable
+        if strict:
+            raise config.Problem(f'外部工具配置文件（{path}）坏了，这次没有改，免得丢掉原来的设置。请先备份并修复或删除该文件。') from None
         return None
 
 
@@ -268,8 +279,10 @@ def shown(item):
 
 # ---- 用户目录里的两份文件
 
-def load(directory=None):
-    given = read((directory or user_dir()) / config.TOOLS) or {}
+def load(directory=None, strict=False):
+    given = read((directory or user_dir()) / config.TOOLS, strict=strict)
+    if strict and given is not _MISSING and (not isinstance(given, dict) or ('servers' in given and not isinstance(given['servers'], dict))):
+        raise config.Problem('外部工具配置文件格式不对，这次没有改，免得丢掉原来的设置。')
     given = given if isinstance(given, dict) else {}
     given.setdefault('version', 1)
     given['servers'] = given.get('servers') if isinstance(given.get('servers'), dict) else {}
@@ -358,7 +371,7 @@ def do_import(names):
     for item in picked:
         if item['type'] != 'stdio':
             safe_url(item['url'])
-    given = load()
+    given = load(strict=True)
     for item in picked:
         given['servers'][item['name']] = saved_spec(item, item['name'])
         if item['type'] == 'stdio' and rpc.fetches(item['command']):   # npx、uvx 起的：第一次下载用国内源，存进它的环境变量；试通之前不交给 AI
@@ -418,7 +431,7 @@ def split_args(text):
 
 @settings_write
 def do_save(form):
-    return save(form, load())
+    return save(form, load(strict=True))
 
 
 def save(form, given, preset=None):
@@ -496,7 +509,7 @@ def install_preset(form):
     preset = next((p for p in read(CATALOG) or [] if p['id'] == form.get('id')), None)
     if preset is None:
         raise config.Problem('找不到这个推荐工具。')
-    given = load()
+    given = load(strict=True)
     name = next((n for n, spec in given['servers'].items() if spec.get('preset') == preset['id']), preset['id'])
     old = given['servers'].get(name) or {}
     values = form.get('values') if isinstance(form.get('values'), dict) else {}
@@ -538,7 +551,7 @@ def do_probe(name):
         safe_url(spec.get('url') or '')
     found = mcp_launch.probe(dict(spec), given, name=name)
     with mcp_oauth.locked(user_dir()):
-        given = load()
+        given = load(strict=True)
         current = given['servers'].get(name)
         if current and (current.get('url'), current.get('command')) == (spec.get('url'), spec.get('command')):
             current['probe'] = probe_status(found) if 'detail' in found else found
@@ -587,7 +600,7 @@ def do_probe_new(form):
 
 @settings_write
 def do_remove(name):
-    given = load()
+    given = load(strict=True)
     spec = given['servers'].pop(name, None)
     if spec is None:
         raise config.Problem(f'没有叫 {name} 的外部工具。')
@@ -599,7 +612,7 @@ def do_remove(name):
 
 @settings_write
 def do_default(name, on):
-    given = load()
+    given = load(strict=True)
     if name not in given['servers']:
         raise config.Problem(f'没有叫 {name} 的外部工具。')
     names = [n for n in given.get('default_on', list(given['servers'])) if n != name]
@@ -610,7 +623,7 @@ def do_default(name, on):
 
 @settings_write
 def do_strict(on):
-    given = load()
+    given = load(strict=True)
     given['strict'] = bool(on)
     store(given)
     return dict(ok=True, strict=bool(on))
@@ -697,10 +710,12 @@ def do_project_set(folder, name, on):
         raise config.Problem(error.out['error']) from None
 
 
+@settings_write
 def do_approve(folder, name):
-    owner_only()
     path = user_dir() / config.APPROVED
-    table = read(path) or {}
+    table = read(path, strict=True)
+    if table is not _MISSING and (not isinstance(table, dict) or ('projects' in table and not isinstance(table['projects'], dict))):
+        raise config.Problem('外部工具放行记录格式不对，这次没有改，免得丢掉原来的放行记录。')
     table = table if isinstance(table, dict) else {}
     projects = table.setdefault('projects', {})
     listed = projects.setdefault(config.project_key(folder), [])

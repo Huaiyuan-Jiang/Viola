@@ -240,6 +240,18 @@ class DshKey(KeyRoute, Dsh):
     def argv(self, prompt, session, model):
         return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
 
+    def efforts(self, model):   # the seat names its route (<route id>/<model>); argv hands Dsh <provider>/<model>
+        if '/' in model and model.split('/', 1)[0] in self.EFFORTS:
+            return super().efforts(model)
+        try:
+            route = self.resolve_route(model)
+        except Stop:
+            return []
+        return list(self.EFFORTS.get((route.get('channel') or {}).get('provider') or '', ()))
+
+    def effort_now(self, model):   # its line as the software writes it, with no level: DeepSeek does not think (the request said thinking disabled)
+        return 'off' if self.efforts(model) else None
+
     def route(self, provider):   # Dsh.route: the line its headless profile lacks is this one, written here
         return self.line_patch() if self.link and provider == self.provider() else None
 

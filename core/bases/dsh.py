@@ -129,9 +129,16 @@ class Dsh(Base):
     canon = dict(read='read', read_image='read_image', write='write', edit='write', pwsh='shell', bash='shell')
     blind_sign = 'does not declare image input'
     delegates = ('subagent', 'subagent_fork', 'workflow', 'send_message')
+    effort_how = 'flag'   # reasoningEffort in the model's patch
+    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): off, high and max go through (thinking disabled, or on with
+    # reasoning_effort), low is turned down for its chat address. Another vendor's levels are not known: none is given.
+    EFFORTS = {'deepseek': ('off', 'high', 'max')}
 
     def __init__(self):
         self.record, self.cache, self.t = None, {}, self.fresh()
+
+    def efforts(self, model):
+        return list(self.EFFORTS.get(spec(model)[0], ()))
 
     @staticmethod
     def fresh():
@@ -199,6 +206,7 @@ class Dsh(Base):
     def patches(self, model):
         """Write this model's patch (model choice, thinking level, the harness's own delegation tools off) and add its route."""
         provider, name, effort = spec(model)
+        effort = effort or self.effort_for(model)   # a level written in the model's name (provider/model@high) as before, else the seat's
         main, (python, launcher, names, _) = self.record / 'dsh_model.yml', self.mounts()   # its headless profile has no external tools of its own: strict changes nothing
         tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)
         main.write_text(f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'

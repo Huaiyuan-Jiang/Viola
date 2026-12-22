@@ -121,6 +121,11 @@
         {key: 'clock', name: '时间格式', words: '24 小时 12 小时 上午 下午 时间',
           desc: '对话里每条消息上面的时间。',
           control: seg('时间格式', [['24', '24 小时（' + clk('24') + '）'], ['12', '12 小时（' + clk('12') + '）']], view.clock, function (v) { setView('clock', v); draw(); })}]}];
+    // 打开软件时先到哪（prefs.cjs 的 liteStart，新界面打开那一下照它走）：新旧界面的设置一样，这一行两边都有
+    var start = await pref('liteStart');
+    if (start !== null) out[1].rows.push({key: 'lite-start', name: '打开软件时', words: '打开 启动 首页 最近的项目 新界面',
+      desc: '先到首页看进度，还是直接回最近的项目，只对新界面有效。',
+      control: seg('打开软件时', [['home', '首页'], ['recent', '最近的项目']], start === 'recent' ? 'recent' : 'home', function (v) { setPref('liteStart', v); })});
     var hs = helpSection(); if (hs) out.unshift(hs);
     var tr = await transcribeSection(); if (tr) out.push(tr);
     var iso = await isolationSection(); if (iso) out.push(iso);
