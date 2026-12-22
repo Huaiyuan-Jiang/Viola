@@ -160,7 +160,7 @@
     // 选完把焦点还给时间线（和逐帧按钮一样）：不然焦点留在下拉上，空格、Esc 这些快捷键都被当成在下拉里打字
     R.pq.value=S.pq;R.pq.onchange=()=>{setQuality(R.pq.value);focusTl();};
     // 画面尺寸那几个字点了在右栏下半看草稿参数（画布比例、帧率、底色）；属性不再常占右栏，没选片段时从这里进
-    R.ratio=btn('cut-ratio','','草稿参数');R.ratio.onclick=()=>{if(S.full)setFull(false);if(S.side==='props'&&S.draftOpen&&!S.sel.length&&!S.trans){S.draftOpen=false;drawSide();return;}S.sel=[];S.trans=null;if(S.tracks)S.tracks.select([]);S.draftOpen=true;if(!R.dock.state().layout.join)R.dock.show('props');setSide('props');drawTools();};
+    R.ratio=btn('cut-ratio','','草稿参数');R.ratio.onclick=()=>{if(S.full)setFull(false);if(S.side==='props'&&S.draftOpen&&!S.sel.length&&!S.trans&&!R.dock?.hidden('props')){S.draftOpen=false;drawSide();return;}S.sel=[];S.trans=null;if(S.tracks)S.tracks.select([]);S.draftOpen=true;if(!R.dock.state().layout.join)R.dock.show('props');setSide('props');drawTools();};
     const tcs=el('div','cut-tcs');tcs.append(R.tc,el('span','cut-sep','/'),R.tcAll);ctl.append(tcs,transport,R.review,el('div','cut-grow'),R.ratio,R.pq,R.full);
     const ph=el('div','cut-ph');R.here=el('span','cut-here');
     R.seekSound=btn('cut-locate hidden',W0('firstSound'));
@@ -200,7 +200,7 @@
     R.dock=root.CutDock.create({panels:{lib:R.lib,view:R.view,chat:R.side,tl:lower},sideLow:R.sideLow,upper,grip:R.grip,menuHost:h,top,
       visibility:(id,visible)=>{
         if(id==='view'){S.player.covered=!visible;if(visible){fitCanvas();S.player.kick();}}
-        if(id==='tl'){S.tracks.covered=!visible;if(visible){S.tracks.paint(true);S.tracks.placeHead();}}
+        if(id==='tl'){S.tracks.covered=!visible;if(visible){S.tracks.paint(true);S.tracks.placeHead();}refreshPins();}
       },
       liveTitle:root.CutLive?root.CutLive.w('D1'):'',onShowChat:()=>{if(R.chatList)R.chatList.scrollTop=R.chatList.scrollHeight;}});
     right.prepend(R.dock.button());
@@ -2630,7 +2630,7 @@
       if(!e.ats?.length||!stemOf(S.file)||!e.target.includes(stemOf(S.file)))return null;
     }
     const T=S.tracks;
-    if(!T?.pointAt||!S.host||!Number.isFinite(p.at)||p.at<0)return null;
+    if(T?.covered||!T?.pointAt||!S.host||!Number.isFinite(p.at)||p.at<0)return null;
     if(p.track&&T.rowEls&&!T.rowEls.has(p.track))return null;
     const q=T.pointAt(p.track,p.at);
     if(!q)return null;
@@ -2663,7 +2663,7 @@
     refreshPins();
   }
   // 只有成员真在查看这个素材、而且它在可见区时才有位置。
-  function cardOf(rel){if(!rel||!R.libBody)return null;const card=[...R.libBody.querySelectorAll('.cut-card')].find(c=>c.dataset.rel===rel);if(!card)return null;
+  function cardOf(rel){if(!rel||!R.libBody||R.dock?.hidden('lib'))return null;const card=[...R.libBody.querySelectorAll('.cut-card')].find(c=>c.dataset.rel===rel);if(!card)return null;
     const r=card.getBoundingClientRect(),v=R.libBody.getBoundingClientRect();if(r.bottom<v.top+8||r.top>v.bottom-8||!r.width)return null;const b=S.host.getBoundingClientRect();return {x:r.left-b.left+r.width*0.5,y:r.top-b.top+r.height*0.42,rect:r};}
   // 一步开演：光标换上这一步的说法，右栏那一行换字
   // 光标只给真在改这一集时间线的成员（原来审片员只是在看试看片，时间线上也冒出它的光标）：此刻登记在剪的，或者这一回锁上以来改过这一集、还是同一轮活的。只看片、等回话、写标题的成员不画光标，成员动态里照旧有它一行、刻度尺上照旧有它看的那几秒

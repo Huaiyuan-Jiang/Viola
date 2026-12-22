@@ -97,7 +97,11 @@
       for(const [id,p] of gone)this.drop(id,p);
       this.duration=M.duration(doc);
       if(this.range&&this.range.end>this.duration)this.pause();
-      if(this.t>this.duration)this.t=this.duration;this.kick();}
+      if(this.t>this.duration){
+        this.t=this.duration;
+        if(this.covered&&!this.playing)this.onTime(this.t);
+      }
+      this.kick();}
     // 新副本转好时让正在播的原片继续。副本读不了时则要立即换回原片。
     swap(media,ready=false){
       for(const [id,p] of this.pool)if(p.media===media&&p.kind==='video'){
@@ -243,7 +247,7 @@
         const p=this.pool.get(c.id);if(p&&!p.error&&(p.seeking||p.el.readyState<2))wait=true;}
       if(!wait){this.holdSince=0;return false;}if(!this.holdSince)this.holdSince=now;return now-this.holdSince<1000;}
     // 预览是不是已经画好 t 这一刻（素材都到位了），验收用
-    settled(){if(!this.doc)return false;if(this.playing||this.covered)return true;return !this.holding(this.displayTime(this.t))&&!this.dirty;}
+    settled(){if(!this.doc)return false;if(this.playing)return true;return !this.holding(this.displayTime(this.t))&&!this.dirty;}
     draw(t,ctx,size){
       if(this.covered&&!ctx)return;
       if(!ctx&&this.holding(t)){this.dirty=true;return;}

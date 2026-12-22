@@ -225,9 +225,27 @@
     if(HIDEABLE.has(id))items.push({name:WORDS.collapse,act:'hide'});
     if(!items.length)items.push({head:WORDS.hint});
     return items;}
-  function load(store){try{const raw=store&&store.getItem(KEY);if(!raw)return PRESETS.classic();return fix(JSON.parse(raw));}catch{return PRESETS.classic();}}
-  function save(store,L){try{store&&store.setItem(KEY,JSON.stringify(L));}catch{}}
-
+  // 旧版只认识单块面板，分开保存，退回旧版时仍能打开原来的排布。
+  const GROUP_KEY=KEY+'.groups';
+  function load(store){
+    for(const key of [GROUP_KEY,KEY])try{
+      const raw=store?.getItem(key);
+      if(raw){
+        const L=fix(JSON.parse(raw));
+        if(key===KEY||L.groups||L.restore)return L;
+      }
+    }catch{}
+    return PRESETS.classic();
+  }
+  function save(store,L){
+    try{
+      if(L.groups||L.restore)store?.setItem(GROUP_KEY,JSON.stringify(L));
+      else{
+        store?.setItem(KEY,JSON.stringify(L));
+        store?.removeItem?.(GROUP_KEY);
+      }
+    }catch{}
+  }
   // ---- 页面 ----
   // o: {panels:{lib,view,chat,tl}（chat 是右栏 .cut-side）, sideLow, upper, grip, store?, onChange?}
   function create(o){
@@ -607,7 +625,7 @@
       return {z:'top',i:0,side:'before'};
     }
     function show(id){
-      if(L.hide.includes(id))move(id,restoreTarget(L,id)||home(id));
+      if(L.hide.includes(id))commit(put(L,id,restoreTarget(L,id)||home(id)));
       activate(id);
       if(id==='chat')o.onShowChat?.();
     }
