@@ -194,7 +194,7 @@ def by_side(faces_lr, who, width):
     if who == 'right':
         return faces_lr[-1]
     if who == 'center':
-        return min(faces_lr, key=lambda f: abs(_center(f)[0] - width / 2))
+        return faces_lr[len(faces_lr) // 2]   # 从左到右数正中间的那个人，不是离画面中线最近的
     return max(faces_lr, key=lambda f: f[2] * f[3])
 
 

@@ -170,12 +170,14 @@ def start_job(host, work, a, info, source, where, what, name, note, time_mode='�
     """建一件活：回 cmd_new 填好的 out。where 是框的列表或 '全画面'。"""
     start = a.start if a.start != '' else f'{info["start"]:.6f}'
     end = a.end if a.end != '' else f'{info["start"] + info["duration"]:.6f}'
-    # --to 是「到第几秒为止」：post new 会收下正好在 --to 那一刻开始的一帧（--to 6 收 145 帧，带进第 6 秒起的下一个镜头），往前让半帧
+    # --to 是「到第几秒为止」：post new 会收下正好在 --to 那一刻开始的一帧（--to 6 收 145 帧，带进第 6 秒起的下一个镜头），往前让一点。
+    # 只让 6 毫秒（秒数写到两位小数的误差）：让半帧会把 --to 之前就开始的最后一帧也丢掉（25 帧的片子写 --to 1.01，第 1.00 秒那帧要留）
     step = host.media().fraction(info.get('fps'))
     if a.end != '' and step:
         s, e = host.seconds(start, '--from'), host.seconds(end, '--to')
-        if e - s > 0.5 / step:
-            end = f'{e - 0.5 / float(step):.6f}'
+        back = min(0.5 / float(step), 0.006)
+        if e - s > back:
+            end = f'{e - back:.6f}'
     argv = [Path(source).relative_to(Path(work).resolve()).as_posix(), '--from', start, '--to', end, '--what', what, '--name', name, '--note', note,
             '--time', time_mode, '--sound', sound]
     if where == '全画面':
