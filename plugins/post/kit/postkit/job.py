@@ -103,6 +103,13 @@ class Job:
     def _color(self, way):
         return f'scale={way}_color_matrix={self.matrix}:{way}_range={"pc" if self.range == "full" else "tv"}'
 
+    def _as_source(self):
+        """把原片的色彩标签放回画面：scale、overlay 会按自己的转换给画面写标签（新版 ffmpeg 连原片没写的也写上，或者改掉原片写的），编码器照着写进成片，
+        播放器就按另一套颜色放。原片写了什么就是什么，没写的写 unknown（成片里就没有这一项）。只改标签，不动像素。"""
+        t = {k: self.tags.get(k, 'unknown') for k in ('color_range', 'color_primaries', 'color_transfer', 'color_space')}
+        t['color_range'] = 'pc' if self.range == 'full' else t['color_range']   # yuvj420p 的原片只靠像素格式说自己是全范围
+        return f'setparams=range={t["color_range"]}:color_primaries={t["color_primaries"]}:color_trc={t["color_transfer"]}:colorspace={t["color_space"]}'
+
     def area(self, area='box', margin=16):
         """要读的那一块 [x, y, w, h]：'box' 是意图里的框（几个框取并起来）外加 margin 像素的边，'full' 是整张画面，也可以直接给 [x, y, w, h]。
         都按 2 像素对齐（4:2:0 的颜色两个像素一组），不超出画面。"""
@@ -238,10 +245,10 @@ class Job:
             # 底先按原片自己的范围转成 yuv420p 再叠：全范围的原片（yuvj420p，手机拍的多半是）让 overlay 自己转时，ffmpeg 6.1（软件自带的那份）会把它压成窄范围，
             # 成片却照旧标全范围，框外整片偏五六级、检查打回；8.0 以后不压，所以有的电脑上看不出来。改好的那块同理直接转成 overlay 收的 yuva420p，
             # 不让 6.1 再插一道转换把框里压成窄范围（黑位抬到 16、白位压到 235，去完水印留一个方块边）
-            # 改好的那块按原片的颜色矩阵转过，新的 ffmpeg（8.0 起）会把这个矩阵标到叠好的整帧上：原片没写颜色标签的，叠完照原片清掉
-            r = 'pc' if self.range == 'full' else 'tv'
-            graph = (f'[0:v:0]{self._select()},scale=in_range={r}:out_range={r},format=yuv420p[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuva420p[p];'
-                     f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall,setparams=colorspace={self.tags.get("color_space", "unknown")}[v]')
+            # 底那一道两头写同一套矩阵和范围：不写的话新版 ffmpeg 自己挑矩阵。叠完把原片的标签放回去（_as_source）
+            same = f'{self._color("in")}:{self._color("out").partition("=")[2]}'
+            graph = (f'[0:v:0]{self._select()},{same},format=yuv420p[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuva420p[p];'
+                     f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall,{self._as_source()}[v]')
         name, temp, cmd = self._encode(inputs, graph, audio_graph, extra, labels, restore_colour=full, retime=False)
         keep = [] if full else self._spans((cx, cy, cw, ch))
         proc = media.start(cmd, stdin=True)
