@@ -819,6 +819,9 @@ def show(box, wait_s=0):
 
 
 if __name__ == '__main__':
+    if not __package__:   # begin 按文件起后台，没有包名：补上，函数里的 from . import 才找得到同目录的模块
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        __package__ = 'plugins.cut'
     try:
         finish_slow(sys.argv[1])
     except Exception as error:   # 后台的：出错也要把 state 写成 done，交活时不白等
