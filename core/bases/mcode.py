@@ -56,11 +56,20 @@ class Mcode(Base):
             return None
         return done.stdout.decode('utf-8', 'replace') if done.returncode == 0 else None
 
+    record = None   # this job's record folder (prepare)
+
+    def prepare(self, record):
+        self.record = Path(record)
+
     def flags(self):
         exe = self.exe()
         if exe not in self.helped:
             self.helped[exe] = self.ask(['exec', '--help']) or ''
-        return [] if '--no-ptc' not in self.helped[exe] else ['--no-ptc']
+        out = [] if '--no-ptc' not in self.helped[exe] else ['--no-ptc']
+        if self.persona and self.record and '--append-system-prompt-file' in self.helped[exe]:   # a file: a .cmd stand-in would mangle these words on a command line
+            (extra := self.record / 'mcode_append.txt').write_text(self.persona, encoding='utf-8')
+            out += ['--append-system-prompt-file', str(extra)]
+        return out
 
     def usable(self):
         return (None, LOGIN) if self.exe() and self.ask(['--version']) else (False, '这台电脑上没装 MiniMax Code，或者它起不来')

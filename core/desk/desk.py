@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 from .. import events
 from ..events import owner_key
-from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, programs_dir, user_dir
+from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, launch_pattern, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
 from . import memory
@@ -86,13 +86,13 @@ WHY_WORDS = ('这条命令没有运行：--why 和 cut note 的那句话显示�
              '用用户的语言重写这一句再发；片名、人名、要放的原话可以照原样夹在里面。')
 PLAN_CAP = ('{name} 按账号的套餐算额度，一个项目里同时最多 {cap} 位用它的临时帮手（现在：{now}），再多会很快把用户这一周的额度用完。'
             '先等它们交回、撤回用完的，或者叫用别的 AI 的帮手（--base 和 --model）；交出去的活迟迟不交回，就撤回它自己做。')
-ABROAD = 'Viola用的是国产模型，这件活的帮手也只用国产模型：换一个项目里已有的国产模型（--base 和 --model），或者自己做。'
+ABROAD = '小薇用的是国产模型，这件活的帮手也只用国产模型：换一个项目里已有的国产模型（--base 和 --model），或者自己做。'
 ASK_BG = '已交给它，是 {n} 号。答复到了会跟着你下一条小工具命令的输出给你；手上没别的事时用 wait 等。'   # asked without waiting
 WITHDRAW = re.compile(r'^\W*(?:不用答了|不用回答|不用再答|撤回)')   # how 说明.md says a question to the user is taken back
 FOR_OWNER = ('没有发出去：{n} 号是你问用户的问题，答复只能用户自己给。你替用户写的答复不算用户同意，还会以你的名义出现在对话里。'
              '要撤回这个问题，写成 answer {n} "不用答了：原因"；要等用户，先做不靠这个答复的事。')
 LEFT = '问这个问题的成员已经不在项目里了，这个问题不用再答。'   # closes what one gone from the team asked and nobody took up
-ASKER_GONE = '问这个问题的成员已经不在项目里了，这句话没有交给谁。要接着做，直接对Viola说。'
+ASKER_GONE = '问这个问题的成员已经不在项目里了，这句话没有交给谁。要接着做，直接对小薇说。'
 
 
 def shown_why(args):
@@ -406,7 +406,9 @@ class Desk:
         """Compact <=450-char hard-rule reminder card for `seat`."""
         info = self.seats[seat]
         others = {n: o for n, o in self.seats.items() if n != seat}
-        return memory.build_sticky_card(seat, info.get('title') or ('Viola' if seat == self.viola else ''), self.kit_of(seat), '当前项目文件夹', others, (['只读成员：只能读文件和给建议，禁止新建、修改或删除项目里的任何文件'] if info.get('read_only') else []) + list(memory.chosen_rules()))
+        others = {n: dict(o, title=o.get('title') or '小薇') if n == self.viola else o for n, o in others.items()}   # a member's card names who leads as the user hears it
+        return memory.build_sticky_card(seat, info.get('title') or '', self.kit_of(seat), '当前项目文件夹', others, (['只读成员：只能读文件和给建议，禁止新建、修改或删除项目里的任何文件'] if info.get('read_only') else []) + list(memory.chosen_rules()),
+                                        persona=model_kit.persona('一句话版') if seat == self.viola else '')
 
     def quota_reset(self, base_name, is_quota=False, now=None):
         return quota_reset(base_name, is_quota=is_quota, now=now)
@@ -422,7 +424,7 @@ class Desk:
         """Viola-only creation of a controlled temporary seat (max MAX_TEMP_SEATS), inheriting workspace & no-spend rules.
         asked_in: the number of Viola's job its request came from; one from a job that ended creates nothing for the next."""
         if seat != self.viola:
-            raise model_kit.Bad('只有Viola能叫临时帮手。')
+            raise model_kit.Bad('只有小薇能叫临时帮手。')
         name = str(name or '').strip()
         made_up = not name.isascii()   # a name in the user's words (听写帮手): the title they see; its folder and commands get an English one
         title, name = (str(title or '').strip() or name, 'hearer' if hears else 'helper') if made_up else (title, name)
@@ -446,6 +448,8 @@ class Desk:
         if hears and not (base or model):
             choices = dict.fromkeys([(base_name, model_name), *sorted(configured), *here])
             for candidate, selected in sorted((r for r in choices if not (home and job.bases.domestic(*r) is False)), key=lambda route: not job.bases.hears(*route)):
+                if candidate not in job.bases.ALL:
+                    continue
                 driver = job.bases.get(candidate)
                 try:
                     if driver.usable()[0] is not False:
@@ -462,13 +466,15 @@ class Desk:
             raise model_kit.Bad(NO_EARS.format(kit=self.kit))
         if home and job.bases.domestic(base_name, model_name) is False:   # a domestic job's every helper domestic, not only the one that listens
             raise model_kit.Bad(ABROAD)
+        if base_name not in job.bases.ALL:
+            raise model_kit.Bad(f'这个 AI 程序（{base_name}）已不再内置，请到成员栏换一家。')
         # the host's own check, the same as for every seat's every turn: a route the user set up for a seat of the project, or listed
         if job.bases.ALL[base_name].billed and (base_name, model_name) not in configured and not allowed(base_name, model_name) and (base_name, model_name) not in here:
             raise model_kit.Bad(f'临时帮手只能用项目里用户已经给成员设好的底座和模型，{base_name} 的 {model_name} 不在其中，用户也没把它写进允许的线路。换一个项目里已有的模型。')
 
         def still(job_then=None):   # under the lock: Viola's job that asked is the one at work, not stopped and not handing back
             if seat not in self.running or seat in self.stops or self.over(seat) or job_then not in (None, self.number_of(seat)):
-                raise model_kit.Bad('Viola这件活已经结束或被停了，临时帮手没有叫来。')
+                raise model_kit.Bad('小薇这件活已经结束或被停了，临时帮手没有叫来。')
             return self.number_of(seat)
         with self.lock:
             parent_job = still(asked_in)
@@ -517,7 +523,7 @@ class Desk:
         to it are answered. Once its worker has finished its job and left, its kit folder goes and seat.retire is written (drop).
         Retired by Viola while it still owes others (owing), nothing is stopped: it finishes that first. A retire by the software or the user stops at once."""
         if by not in (self.viola, 'desk', 'owner'):
-            raise model_kit.Bad('只有Viola能撤回临时帮手。')
+            raise model_kit.Bad('只有小薇能撤回临时帮手。')
         with self.lock:
             info = self.seats.get(name)
             if not info or not info.get('temp'):
@@ -581,9 +587,10 @@ class Desk:
                                         for name, other in self.seats.items() if name != seat}
         named = events.meta(self.home / 'project.json').get('name')   # what the user calls the project, one short line with no placeholder in it (a member can write project.json)
         said = model_kit.brief(self.kit_of(seat), mates, self.owner, self.plugins, seat == self.viola, info.get('title'), info.get('about'),
-                               has=('mcp',) * job.bases.get(info['base']).mcp, parallel=(tier := job.parallelism()), ui=(face := job.interface()), project=re.sub(r'[\s{}`]+', ' ', named).strip()[:40] if isinstance(named, str) and named.strip() else self.work.name)   # a base that mounts the external tools itself is not told the plugin's way to them
+                               has=('mcp',) * (info['base'] in job.bases.ALL and bool(job.bases.get(info['base']).mcp)), parallel=(tier := job.parallelism()), ui=(face := job.interface()), project=re.sub(r'[\s{}`]+', ' ', named).strip()[:40] if isinstance(named, str) and named.strip() else self.work.name)   # a base that mounts the external tools itself is not told the plugin's way to them
         if card is None:   # the whole opening sent: the 并行档 this session was told, a change said with Viola's next job (job.run); a card sent again alone tells none
             info['told_parallel'], info['told_ui'] = tier, face
+            info['told_persona'] = model_kit.persona_mark('人设卡' if seat == self.viola else '成员版')
         from ..bases import lowbox
         base_parts = (said, self.rules(seat) if callable(self.rules) else self.rules, lowbox.told())   # told(): whether the isolation is on, for the member to say when it is what stops a job
         told, card = card is None, card or self.sticky_card(seat)
@@ -877,8 +884,10 @@ class Desk:
             try:   # whatever fails below, even taking messages or writing down that it failed, the seat stops reading as at work (last lines)
                 msgs = self.take(seat, number, via='job')
                 try:
-                    if not info.get('base') or info['base'] not in job.bases.ALL:
+                    if not info.get('base'):
                         raise events.Unreadable('项目设置里找不到这位成员可用的 AI 配置（可能未配置、已下线或配置文件损坏）。请检查 .creator/project.json 后再试。')
+                    if info['base'] not in job.bases.ALL:
+                        raise Stop(f'这位成员用的 AI 程序（{info["base"]}）已不再内置，请到成员栏换一家。')
                     if info.get('session') and job.bases.get(info['base']).lost(info['session']):   # going on with it would fail every time
                         info['lost'] = info.pop('session')
                         self.remember()
@@ -900,7 +909,7 @@ class Desk:
                     begun = any(e['kind'] == 'round.start' for e in log)
                     why = FAULT['after' if said else 'unsure' if begun else 'before'].format(step=step) + FAULT_REST.format(n=number)
                     from .project import No
-                    mine = isinstance(error, (events.Unreadable, No))   # a file of the user's unreadable or bad project settings: named, with how to fix it
+                    mine = isinstance(error, (events.Unreadable, No, Stop))   # a file of the user's unreadable, bad project settings, or a retired built-in harness: named, with how to fix it
                     why = str(error) if mine else why
                     self.emit(record, 'job.fault', error=repr(error), trace=traceback.format_exc()[-3000:])   # the raw error is kept, not shown
                     try:
@@ -1163,7 +1172,7 @@ class Desk:
             text = f'已提交到待确认偏好池（{item_id} 号），需用户确认后才会写入正式偏好档案。'
         elif action == 'later':
             with self.lock:   # one step, so a stop cannot fall between starting the command and the desk knowing about it
-                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or LAUNCH.search(events.command_text(args.command[:1])) or any(LAUNCH.search(a) for a in args.command):
+                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or (launch := launch_pattern()).search(events.command_text(args.command[:1])) or any(launch.search(a) for a in args.command):
                     raise model_kit.Bad('later 后面写一条要等的命令（渲染、测试这一类），只能在干活时用，也不能用它起 AI 程序：要别的模型帮忙就用 ask 找同伴。'
                                         + model_kit.later_names(self.plugins) + '。')
                 if len(args.command) == 2 and args.command[0] == 'wait' and any(str(n) == args.command[1] and who == seat for n, who in self.commands.items()):

@@ -28,7 +28,7 @@ ID = re.compile(r'[a-z0-9][a-z0-9-]{0,30}\Z')
 VAR = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}\Z')
 HIJACK = re.compile(r'(PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|APPDATA|LOCALAPPDATA|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|TEMP|TMP|PYTHON\w*|NODE_OPTIONS|NODE_PATH'
                     r'|LD_\w+|DYLD_\w+|PSMODULEPATH|CREATOR_\w*|PWD)\Z', re.I)   # what would swap the program, its interpreter, its home or ours (security)
-TAKEN = ('kimi', 'dsh', 'claude', 'codex', 'opencode', 'gemini', 'antigravity', 'mcode', 'codebuddy', 'fake')   # the built-in harnesses' names
+TAKEN = ('dsh', 'claude', 'codex', 'opencode', 'gemini', 'antigravity', 'mcode', 'codebuddy', 'fake')   # the built-in harnesses' names
 MAX_SHEET = 64 * 1024
 BRIDGE = Path(__file__).with_name('acp_bridge.py')
 STOPS = dict(max_tokens=('cut', '回复太长，没说完。'), refusal=('blocked', '它拒绝做这件事。'), cancelled=('blocked', '这一轮被取消了。'))

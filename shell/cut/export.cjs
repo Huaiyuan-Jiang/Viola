@@ -192,15 +192,23 @@ const LOUDNESS_CURVES=['in','out','in_out'];
 // 关键帧插值写成 ffmpeg 表达式（和 model.interp 一样：第一个之前取第一个、最后一个之后取最后一个、中间按这一段的曲线走）。
 // 匀速（没写曲线、写 linear）的那一段和以前一字不差。音量（prop 是 volume）的 in、out、in_out 段在分贝上插值（0 按 -60 dB），正好落在下一个关键帧上取它的倍数
 const dbOf=v=>20*Math.log10(Math.max(v,0.001));
-function interpExpr(k,U,prop){if(k.length===1)return fx(k[0][1]);let e=fx(k[k.length-1][1]);
-  for(let i=k.length-1;i>=1;i--){const [t0,v0,cv,p0,p1]=k[i-1],[t1,v1]=k[i];let seg;
-    if(!(t1-t0>EPS))seg=fx(v1);
-    else if(!cv||cv==='linear')seg=`${fx(v0)}+(${fx(v1-v0)})*(${U}-(${fx(t0)}))/${fx(t1-t0)}`;
-    else{const P=partExpr(cv,p0,p1,`(${U}-(${fx(t0)}))/${fx(t1-t0)}`);
-      if(prop==='volume'&&LOUDNESS_CURVES.includes(cv)){const L0=dbOf(v0),L1=dbOf(v1);seg=`if(lt(${U},${fx(t1)}),pow(10,(${fx(L0,9)}+(${fx(L1-L0,9)})*(${P}))/20),${fx(v1)})`;}
-      else seg=`${fx(v0)}+(${fx(v1-v0)})*(${P})`;}
-    e=`if(lte(${U},${fx(t1)}),${seg},${e})`;}
-  return `if(lte(${U},${fx(k[0][0])}),${fx(k[0][1])},${e})`;}
+// 关键帧多（跟踪、循环动画一条属性能有几百个）时一个 if 套一个，ffmpeg 的表达式只收约 100 层，整条导不出来：超过 CHAIN_KEYS 个就按时刻二分着套，层数只有 log2(个数)。
+// 不多的照旧一个接一个（和以前一字不差）
+const CHAIN_KEYS=24;
+function interpExpr(k,U,prop){if(k.length===1)return fx(k[0][1]);
+  const segOf=i=>{const [t0,v0,cv,p0,p1]=k[i-1],[t1,v1]=k[i];
+    if(!(t1-t0>EPS))return fx(v1);
+    if(!cv||cv==='linear')return `${fx(v0)}+(${fx(v1-v0)})*(${U}-(${fx(t0)}))/${fx(t1-t0)}`;
+    const P=partExpr(cv,p0,p1,`(${U}-(${fx(t0)}))/${fx(t1-t0)}`);
+    if(prop==='volume'&&LOUDNESS_CURVES.includes(cv)){const L0=dbOf(v0),L1=dbOf(v1);return `if(lt(${U},${fx(t1)}),pow(10,(${fx(L0,9)}+(${fx(L1-L0,9)})*(${P}))/20),${fx(v1)})`;}
+    return `${fx(v0)}+(${fx(v1-v0)})*(${P})`;};
+  const n=k.length;
+  if(n<=CHAIN_KEYS){let e=fx(k[n-1][1]);for(let i=n-1;i>=1;i--)e=`if(lte(${U},${fx(k[i][0])}),${segOf(i)},${e})`;
+    return `if(lte(${U},${fx(k[0][0])}),${fx(k[0][1])},${e})`;}
+  // 第 0 项：不晚于第一个关键帧；第 i 项（1..n-1）：不晚于第 i 个关键帧、落在第 i 段；第 n 项：最后一个关键帧以后。取第一个「不晚于」成立的那一项
+  const item=i=>i===0?fx(k[0][1]):i===n?fx(k[n-1][1]):segOf(i);
+  const pick=(lo,hi)=>{if(lo===hi)return item(lo);const mid=(lo+hi)>>1;return `if(lte(${U},${fx(k[mid][0])}),${pick(lo,mid)},${pick(mid+1,hi)})`;};
+  return pick(0,n);}
 const propExpr=(c,p,U)=>{const k=c.keys&&c.keys[p];return k&&k.length?interpExpr(k,U,p):fx(M.valueAt(c,p,c.start));};
 // 淡入、淡出的倍数写成表达式（照 model.js 的 rampIn、rampOut）。曲线是 linear、没有那一截时和以前一字不差
 function fadeInExpr(c,U){const fi=num(c.fade_in,0),from=num(c.fade_in_from,0),cv=c.fade_in_curve,p0=num(c.fade_in_part,0);

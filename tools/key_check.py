@@ -30,7 +30,7 @@ PUBLIC = urllib.request.build_opener(Stay())   # the rest through the proxy set 
 TIMEOUT = 15
 ONE = [dict(role='user', content='1')]
 GLM = 'https://open.bigmodel.cn/api'
-NAMES = {'zhipu-coding': '智谱', 'zhipu-api': '智谱', 'minimax-plan': 'MiniMax', 'minimax-api': 'MiniMax', 'kimi-code': 'Kimi', 'kimi-api': 'Kimi',
+NAMES = {'zhipu-coding': '智谱', 'zhipu-api': '智谱', 'minimax-plan': 'MiniMax', 'minimax-api': 'MiniMax',
          'deepseek-api': 'DeepSeek', 'codebuddy': 'CodeBuddy'}
 # What it may cost: GLM and MiniMax metered have no free way to see a balance, so one request with one word out (max_tokens 1) is sent.
 COST = {'zhipu-api': '一次约十几个计费单位（glm-5.3-flash），不到 0.001 元', 'minimax-api': '一次约十几个计费单位（MiniMax-M3.1-Flash），不到 0.001 元'}
@@ -171,28 +171,16 @@ def minimax(key, plan):
         raise Answer('no-balance')
 
 
-def kimi(key, plan):
-    mine, other = (('https://api.kimi.com/coding/v1/usages', 'https://api.moonshot.cn/v1/models') if plan else
-                   ('https://api.moonshot.cn/v1/users/me/balance', 'https://api.kimi.com/coding/v1/models'))
-    status, body = request('GET', mine, key)
-    if plan and status == 404:   # their usage page is not in the docs; the model list is the fallback
-        status, body = request('GET', 'https://api.kimi.com/coding/v1/models', key)
-    if status in (401, 403):   # one of the other kind: a member's key given as pay-as-you-go, or the reverse
-        raise Answer('wrong-kind' if request('GET', other, key)[0] == 200 else 'bad-key')
-    judged(status, body)
-    data = body.get('data') if isinstance(body.get('data'), dict) else {}
-    if not plan and isinstance(data.get('available_balance'), (int, float)) and data['available_balance'] <= 0:
-        raise Answer('no-balance')
-
-
 def deepseek(key, plan):
     status, body = judged(*request('GET', 'https://api.deepseek.com/user/balance', key))
-    if status == 200 and body.get('is_available') is False:
+    if status != 200 or not isinstance(body, dict) or type(body.get('is_available')) is not bool:
+        raise Answer('unreachable')
+    if not body['is_available']:
         raise Answer('no-balance')
 
 
 CHECKS = {'zhipu-coding': (glm, True), 'zhipu-api': (glm, False), 'minimax-plan': (minimax, True), 'minimax-api': (minimax, False),
-          'kimi-code': (kimi, True), 'kimi-api': (kimi, False), 'deepseek-api': (deepseek, False)}
+          'deepseek-api': (deepseek, False)}
 
 
 def say(code, preset_id, plan, resets=None):
@@ -201,9 +189,6 @@ def say(code, preset_id, plan, resets=None):
     if code == 'bad-key':
         return f'{head}说这个 API Key 不对，可能复制漏了几个字，或者已经删掉了。重新复制一个再试。'
     if code == 'wrong-kind':
-        if preset_id.startswith('kimi'):
-            return ('这是 Kimi 开放平台按量付费的 API Key。Kimi 会员要用 Kimi Code 控制台里新建的那个。' if plan else
-                    '这是 Kimi 会员（Kimi Code）的 API Key。按量付费要用 Kimi 开放平台的 API Key。')
         return '这是按量付费的 API Key，套餐要用套餐专用的那个。' if plan else '这是套餐专用的 API Key，按量付费要用普通的那个。'
     if code == 'no-balance':
         return (f'API Key 是对的，但这个账号现在没有能用的套餐，可能没买或者过期了。去{mid}网站买好再试。' if plan else

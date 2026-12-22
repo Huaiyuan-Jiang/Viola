@@ -434,7 +434,7 @@
     open: function (f) { C.openRecent(f).then(function () { use(f); }, function (err) { show(why(err)); }); },
     fill: function (text) { var ta = $('say'); ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); }, t: t
   }) : null;
-  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note]); }
+  function homeKey() { return JSON.stringify([recents.slice(0, 3).map(function (r) { return [r.folder, r.name, !!(covers[r.folder] && covers[r.folder].url)]; }), ai.note, ai.applying, !!ai.wait['deepseek:metered']]); }
   function homeHTML() {
     return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero" id="homeHero">' + heroHTML() + '</div></div>';
   }
@@ -444,7 +444,7 @@
     }).join('');
     return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
-      (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
+      homeKeyButton() + (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
       (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
   }
   function goHome() { use(null); paint(); $('say').focus(); }
@@ -695,6 +695,7 @@
     if (pick) {
       var w = pick.way || pick.it, nm = pick.it.group === 'custom' ? t('ai.other') : pick.it.title + (pick.way ? ' ' + pick.way.name : ''), act = w.action, kw = ai.warn[pick.id] || '', mine = ai.job && ai.job.chip === pick.id, wait = ai.wait[pick.id];
       d = '<div class="hl"><b>' + esc(nm) + '</b></div>';
+      if (pick.it.id === 'codebuddy') d += '<div class="keystate warn">' + esc(t('ai.codebuddyNote')) + '</div>';
       if (mine) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.job.text) + '</div><div class="row"><button class="btn soft sm" data-act="aicancel">' + esc(t(ai.job.kind === 'login' ? 'ai.cancelLogin' : 'ai.cancelInstall')) + '</button></div>';   // 装错了、不想等：停下，回到没装的样子
       else if (ai.applying || wait || ai.scans) d += '<div class="keystate"><span class="spin"></span>' + esc(ai.applying ? t('lite.aiApplying') : wait ? wait.text : ai.scanText) + '</div>';   // 写默认一组时整页等；这一家自己在等的先说这一家的
       else if (pick.it.group === 'custom') d += customHTML(pick.it);   // 「其他」：存好的几条和填地址、Key 的表
@@ -705,7 +706,7 @@
       else if (act === 'key') d += (w.program && w.program.installed ? '<div class="small" style="color:var(--text)">' + esc(t('ai.st.keyHave', {name: w.program.title || pick.it.title})) + '</div>' : '') + '<ol>' + (pick.way && pick.way.kind === 'plan' ? '<li>' + esc(t('ai.p1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.p2')) + '</li>' : '<li>' + esc(t('ai.k1', {name: pick.it.title})) + '</li><li>' + esc(t('ai.k2')) + '</li>') + '<li>' + esc(t('ai.k3')) + '</li></ol>' +
         '<div class="row"><button class="btn lime sm" data-act="getkey">' + I.open + esc(t(pick.way && pick.way.kind === 'plan' ? 'ai.getPlanKey' : 'ai.getKey', {name: pick.it.title})) + '</button></div>' +
         '<label class="keybox">' + I.lock + '<input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('connect.paste')) + '"></label><div class="row"><button class="btn soft sm" data-act="aikey">' + esc(t('lite.keySave')) + '</button></div>';
-      else if (act === 'install') {   // 装好以后要登录的（Kimi 会员）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
+      else if (act === 'install') {   // 装好以后要登录的（MiniMax 套餐）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
         var pn = (w.program && w.program.title) || pick.it.title, viaApp = w.login === 'app', broken = !!(w.program && w.program.why && w.program.why.code === 'broken');
         d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : 'ai.st.appKey', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
       }
@@ -725,7 +726,7 @@
   }
   function connectHTML() {
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
-    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + pickerHTML('tray') +
+    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + homeKeyButton() + pickerHTML('tray') +
       '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
   }
   // 再看一眼清单。几次一起在读时，最后点的那次说了算，先回来的旧结果不盖新的；quiet：这一页没在等的事（后台装好的 ffmpeg 这类）引起的，不转圈、不报错
@@ -824,6 +825,7 @@
     if (e.type === 'install' && e.stage === 'failed' && e.code === 'cancelled') return paint();   // 用户自己叫停的：页面叫停时已经收起了，不是出错、不画红字；也不动 job（叫停以后又点了同一家，那是新的一次）
     var job = ai.job, mine = !!(job && e.program === job.program);
     // 这一页没在等的程序（第一次打开时后台装的 ffmpeg、叫停以后才装完的那一家）：不动这一页的转圈和提示，装好了只静静地再看一眼清单
+    if (e.type === 'install' && !mine && e.program === 'dsh' && document.querySelector('dialog.home-key[open]')) return;
     if (e.type === 'install' && !mine) { if (e.stage === 'done' && !ai.scans) aiScan(null, null, true); return; }   // 用户点的那次还在读：不另读，免得把它找到的盖掉
     if (e.type === 'install' && e.stage === 'done') {
       ai.job = null;
@@ -1082,7 +1084,26 @@
       card.items.forEach(function (i) { if (d[i.id] === 'keep') i.status = 'approved'; }); paint();
     }).catch(function (e) { if (knDone[cid] === d) delete knDone[cid]; show(t('lite.fail') + why(e)); paint(); });
   }
+  function homeKeyButton() {
+    return '<button class="btn soft sm" data-act="homekey"' + (ai.applying || ai.wait['deepseek:metered'] ? ' disabled' : '') + '>' + I.lock + esc(t('home.key.title')) + '</button>';
+  }
   var ACT = {
+    homekey: function () {
+      if (ai.applying || ai.wait['deepseek:metered']) return;
+      window.openHomeKey({C: C, t: t, esc: esc, lock: I.lock,
+        cancelShared: function () { if (ai.job && ai.job.program === 'dsh') { ai.job = null; paint(); } },
+        connected: function (note, warning) {
+          onboardState = 'done';
+          ai.pick = 'deepseek:metered';
+          ai.warn[ai.pick] = warning;
+          delete ai.said[ai.pick];
+          ai.note = warning || note;
+          ai.noteBad = false;
+          paint();
+          ai.data = null;
+        }
+      });
+    },
     choose: function (b) { var q = qOf(b.dataset.q); if (!q) return; var c = splitChoice(q.choices[+b.dataset.i]); reply(q, t('lite.pickAnswer', {name: c.name}), c.name); },
     qyes: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.yes') + '。' + QUOTE.exec(q.text)[0]); },
     qno: function (b) { var q = qOf(b.dataset.q); if (q) reply(q, t('lite.no') + '。'); },

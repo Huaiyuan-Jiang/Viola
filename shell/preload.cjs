@@ -46,7 +46,7 @@ contextBridge.exposeInMainWorld('creator',{
   // 第一次打开时的引导（onboard-ipc.cjs）：onboard(op,payload) 只放行约定里那几个操作；
   // onOnboard 收后台推来的下载进度、登录好了、网断了又通了，返回的函数调一下就不再收
   onboard:(op,payload)=>{
-    if(!['status','mark','scan','install','cancel-install','key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
+    if(!['status','mark','scan','install','cancel-install','key','home-key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
     return inv('creator:onboard',op,payload);
   },
   onOnboard:listener=>{const handler=(_,e)=>listener(e);ipcRenderer.on('creator:onboard-event',handler);return()=>ipcRenderer.removeListener('creator:onboard-event',handler);},
