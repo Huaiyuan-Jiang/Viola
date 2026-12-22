@@ -8,7 +8,7 @@
    "names": ["本机配音", "配音", "朗读", "tts", "voice", "kokoro"],
    "for": "把文稿念成配音（中文男女声 100 种、英文 3 种），装好后在电脑上免费念，断网也能用",
    "mb": 165,
-   "minutes": "两三分钟",
+   "minutes": "两三分钟，国内一般要半小时左右，断了会接着下、不重来，不耽误用别的功能",
    "license": "sherpa-onnx：Apache-2.0；Kokoro-82M v1.1-zh 模型：Apache-2.0（中文数据由 LongMaoData 授权给模型作者）",
    "home": "https://github.com/k2-fsa/sherpa-onnx 、https://pypi.org/project/sherpa-onnx-core",
    "kind": "files",
