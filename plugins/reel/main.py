@@ -31,7 +31,7 @@ FOREGROUND = 45     # 前台建这么多秒，剩下的交给 later
 PARALLEL = 3
 STALE = 20          # 正在建的标记这么多秒没更新就当那条命令已经没了
 TILE_W, COLS, PER_SHEET = 256, 6, 36
-USAGE = ('用法：reel story plan 片源（先本机测速，查人物、台词和事件用 reel story help）；reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
+USAGE = ('配音配画、保留现场声、重排录音用 reel edit help。用法：reel story plan 片源（先本机测速，查人物、台词和事件用 reel story help）；reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
          'reel sheet 片子 [--range 3700..3800 | --around 1200,4500 --span 30]（从片库拼图，格子上是原片秒数）；'
          'reel sheet 素材/片源（每个片子一行，翻一遍全部片源）；'
          'reel find 关键词|关键词 [片子]（按台词找：要先用 material 转过台词，或者片子旁边有同名 .srt）；'
@@ -1265,6 +1265,10 @@ def review(work, a, ctx, shots):
 
 def run(args, ctx):
     work = Path(ctx['work']).resolve()
+    if args and args[0] == 'edit':
+        import sys
+        from . import edit
+        return edit.run(sys.modules[__name__], args[1:], ctx)
     if args and args[0] == 'story':
         import sys
         from . import story

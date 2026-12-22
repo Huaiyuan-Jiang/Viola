@@ -89,6 +89,15 @@ def _run(args, ctx):
         from . import handover
         return handover.card_check(work, work / ctx.get('scratch', '.creator/scratch'), args[1], ctx, args[2] if len(args) == 3 else '')
     if args[0] == 'edges':
+        if len(args) == 4 and args[2] == '--batch':
+            try:
+                src = own_file(work, args[1], root)
+                points = own_file(work, args[3], root)
+                if not src.is_file() or not points.is_file():
+                    return '缺少素材或切口清单。', 1
+                return edges.batch(src, points, ctx.get('stopping') or (lambda: False)), 0
+            except (ValueError, TypeError, KeyError, OSError, convert.Refuse):
+                return '请核对素材和切口表。', 1
         if len(args) not in (4, 5) or args[2] != '--range' or (len(args) == 5 and args[4] != '--center'):
             return '写法是 material edges 文件 --range 12.3..17.8 [--center]。', 1
         try:
@@ -894,25 +903,18 @@ def fix(work, root, args):
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or not isinstance(manifest, dict):
         return f'{args[0]} 的转写结果读不出来，什么都没改。这件事告诉用户，要不要重转由用户定。', 1
     try:
-        fixed, hits = hear.fix_rows(rows, pairs)
+        fixed, hits = hear.fix_rows(rows, pairs, replace_all=replace_all)
     except (ValueError, TypeError, KeyError, StopIteration) as error:
-        return f'未修改。{error}', 1
+        return f'未修改。{theirs(error)}', 1
     if not any(where for _w, _r, where in hits):
         return '这几处在转写里一处都没找到，什么都没改。错的那一边照 01.md 里转写的原样写（同音的字也要写对是哪个）。', 1
     table = convert._fenced(work, out / '口播表.tsv', root)
-    if not replace_all:
-        for word, _, positions in hits:
-            pattern = hear.correction(word)
-            if len(positions) > 1 or any(len(pattern.findall(str(rows[i-1].get('text','')))) > 1 for i in positions):
-                examples = '，'.join(f"第 {i} 句 {str(rows[i - 1].get('text', ''))[:65]}" for i in positions[:5])
-                return (f'「{word}」有多处，未改。{examples}。确认所有出现都要改才加 --all。'
-                        '只改某句字幕请用 material set 口播表.tsv 字幕 句号=新字幕。'), 1
     updated = None
     if table.is_file():
         try:
             updated = sheet.fixed_captions(table, rows, fixed)
         except (sheet.Bad, UnicodeDecodeError, ValueError, StopIteration) as error:
-            return f'口播表无法安全同步，未改转写。{error}', 1
+            return f'口播表无法安全同步，未改转写。{theirs(error)}', 1
     if not (job / 'transcript.orig.json').exists():
         _put(job / 'transcript.orig.json', json.dumps(rows, ensure_ascii=False))
     if updated is not None:
@@ -936,7 +938,7 @@ def fix(work, root, args):
     done = [f'「{w}」改成「{r}」{len(where)} 句（第 {"、".join(map(str, where[:12]))}{" 等" if len(where) > 12 else ""} 句）' for w, r, where in hits if where]
     miss = [f'「{w}」' for w, r, where in hits if not where]
     folder = _rel(out, work)
-    notice = '口播表中的对应字幕已同步。请重新 build 并更新成片字幕。\n' if updated is not None else ''
+    notice = '口播表中的对应字幕已同步。成片字幕尚未更新，是否用 material build 生成新字幕由用户定。\n' if updated is not None else ''
     return (notice + '改好了：' + '；'.join(done) + '。' + (f'没找到：{"、".join(miss)}（照 01.md 里的原样写）。' if miss else '')
             + f'\n{folder} 里的分段文字、逐词时间.tsv、重说.md、口播单子草稿.tsv 都换好了，cut words 出的字幕会用改好的字；'
             '原来的转写留在 _job/transcript.orig.json。'), 0

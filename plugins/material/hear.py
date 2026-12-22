@@ -1003,12 +1003,25 @@ def _correct_words(row, matches, right):
     return units
 
 
-def fix_rows(rows, pairs):
+def fix_rows(rows, pairs, *, replace_all=True):
     """Update the transcript and the timing track together. Report the one-based row numbers."""
     rows = json.loads(json.dumps(rows))
     hits = []
     for wrong, right in pairs:
         pattern = correction(wrong)
+        if not replace_all:
+            # Count against the working copy so earlier pairs can introduce new matches.
+            count, examples = 0, []
+            for i, row in enumerate(rows, 1):
+                text = str(row.get('text', ''))
+                n = sum(1 for _ in pattern.finditer(text))
+                count += n
+                if n and len(examples) < 5:
+                    examples.append(f'第 {i} 句 {text[:65]}')
+            if count > 1:
+                sample = theirs('，'.join(examples))
+                raise ValueError(f'「{theirs(wrong)}」共 {count} 处，加 --all 才会全部替换。{sample}。'
+                                 '只改某句字幕请用 material set 口播表.tsv 字幕 句号=新字幕。')
         where = []
         for i, row in enumerate(rows):
             text = str(row.get('text', ''))

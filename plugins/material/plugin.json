@@ -1,6 +1,7 @@
 {
   "name": "material",
-  "line": "录音、视频、Word、PDF、表格、网页、长文先转成分段文字再读；也可以给网址",
+  "line": "录音、视频、文档和网页转分段文字，声音切口用 material edges 查波形低谷",
+  "workflow_hint": "已有录音时间表可直接交 reel edit 配画。要删句先核对前后词和短答，再用 edges 查局部音量。",
   "usage": "python {kit}/tool.py material 文件",
   "later": "later.py",
   "evidence": "做视频的 AI 没有耳朵：先把音视频转成带时间的文字和口播原料，才能核对说了什么、找准剪辑点，判断音质也不只靠数削顶的采样点。",

@@ -56,7 +56,7 @@ def read(path, duration, *, ff='ffmpeg', center=False, timeout=25, offset=0.0):
             '-protocol_whitelist',
             'file',
             '-format_whitelist',
-            'wav,mp3,flac,aac,ogg,mov,matroska,avi,mpegts,aiff,asf,webm',
+            'wav,mp3,flac,aac,ogg,mov,matroska,avi,mpegts,mpeg,flv,aiff,asf,webm',
             *(['-ss', f'{offset+begin:.6f}'] if offset + begin else []),
             '-i',
             str(path),
@@ -219,3 +219,53 @@ def describe(path, start, end, center=False):
         out.append(f'{name} {point:.3f} 秒{level}。{hint}')
     out.append('低谷不能证明一句话说完了。请对词和前后句，再做短淡化。')
     return '\n'.join(out)
+
+
+def batch(source, path, stop):
+    """Measure only requested boundaries. A time limit never implies a good cut."""
+    import json
+    if path.stat().st_size > 256000:
+        raise ValueError('请将切口分批检查。')
+    request = json.loads(path.read_text('utf-8-sig'))
+    rows = request.get('points') if isinstance(request, dict) else None
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1500:
+        raise ValueError('每批核对 1 至 1500 个切口。')
+    duration = float(request['duration'])
+    if not 0 < duration <= 86400:
+        raise ValueError('请核对录音时长。')
+    entries = []
+    for i, row in enumerate(rows):
+        lo, hi, target = map(float, row)
+        if not 0 <= lo <= target <= hi <= duration or hi - lo > 2:
+            raise ValueError('每处用最早、最晚、目标三个秒数，范围不超过两秒。')
+        entries.append((lo, hi, target, i))
+    limits = []
+    for a, b, t, i in sorted(entries):
+        if limits and a < limits[-1][1] + 8 and b - limits[-1][0] < 110:
+            limits[-1][1] = max(limits[-1][1], min(duration, b + .55))
+            limits[-1][2].append((a, b, t, i))
+        else:
+            limits.append([max(0, a - .55), min(duration, b + .55), [(a, b, t, i)]])
+    until = time.monotonic() + 30
+    out = [[t, None] for _, _, t, _ in entries]
+    for start, end, points in limits:
+        if stop() or time.monotonic() >= until:
+            break
+        try:
+            levels = read(source, end - start, center=request.get('center') is True,
+                          offset=start, timeout=max(.1, until - time.monotonic()))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+        for lo, hi, target, i in points:
+            if hi - lo < 1 / HZ:
+                # A locked boundary still has a measurable level. Quantize the observation only.
+                sample = round((target - start) * HZ)
+                if 2 <= sample <= len(levels) - 2:
+                    peak = max(levels[sample - 2:sample + 2])
+                    if peak <= -45:
+                        out[i] = [target, round(peak, 1)]
+                continue
+            t, db = valley(levels, lo - start, hi - start, target - start, radius=.40)
+            if db is not None and lo - 1e-6 <= start + t <= hi + 1e-6:
+                out[i] = [max(lo, min(hi, round(t + start, 6))), db]
+    return json.dumps(out, separators=(',', ':'))

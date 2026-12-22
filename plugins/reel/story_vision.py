@@ -129,7 +129,7 @@ def rank(matrix, names, vector, threshold=0.45, margin=0.055):
     return (names[best] if score >= threshold and score - rival >= margin else None), round(score, 4)
 
 
-def decode(ff, path, info, start, length, rate, limit, faces=False):
+def decode(ff, path, info, start, length, rate, limit, faces=False, *, allow_empty_tail=False):
     require_libs()
     scale = min((640 if faces else 320) / max(info['w'], info['h']), 1.0)
     w, h = [max(2, int(info[k] * scale) // 2 * 2) for k in ('w', 'h')]
@@ -162,7 +162,7 @@ def decode(ff, path, info, start, length, rate, limit, faces=False):
         '-',
     ]
     r = subprocess.run(args, capture_output=True, creationflags=HIDE, timeout=limit)
-    if r.returncode or not r.stdout or len(r.stdout) % (w * h * 3):
+    if r.returncode or (not r.stdout and not allow_empty_tail) or len(r.stdout) % (w * h * 3):
         raise ValueError(f'第 {start:g} 秒取样失败，请用 look probe 检查片源。')
     return np.frombuffer(r.stdout, dtype=np.uint8).reshape(-1, h, w, 3)
 
