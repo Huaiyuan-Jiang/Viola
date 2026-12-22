@@ -28,7 +28,7 @@ class Bridges {
     this.pinned = null;         // 页面最后说它画着的那个项目（show）：和 activeKey 一样不回收
     this.extra = [];            // 每个新桥接起来以后要先办的事（比如转写轨道），见 onNew
     this.ticket = 0;            // 第几次打开项目：连点几个项目时只有最后点的那个算眼前这个
-    this.kept = new Map();      // 项目 → {id, sends}：回收掉的桥接记着的回执（核心晚一点才回的那几句收没收），再打开时并进快照的 sends
+    this.kept = new Map();      // 位置和项目身份 → 回收掉的桥接记着的回执（核心晚一点才回的那几句收没收），再打开时并进快照的 sends
     this.closing = new Map();   // 项目 → 正在关的旧桥接（回收时）：再打开这个项目先等它退出、放开项目锁
   }
   spawn(folder) {
@@ -53,6 +53,7 @@ class Bridges {
       const r = await e.transport.call('open', {...fields, folder});
       const real = r && r.folder ? keyOf(r.folder) : key;
       if (real !== key) { this.byKey.delete(key); e.folder = r.folder; this.byKey.set(real, e); }
+      this.know(e);
       // 先点的晚回来：不把后点的那个换回去（这一个照常开着，闲久了照样回收）
       if (ticket === this.ticket) this.activate(real); else if (real !== this.activeKey) e.idleSince = this.now();
       return r;
@@ -76,6 +77,7 @@ class Bridges {
       const r = await e.transport.call('open', {folder, rawEvents: false, legacy: false});
       const real = r && r.folder ? keyOf(r.folder) : key;
       if (real !== key) { this.byKey.delete(key); e.folder = r.folder; if (this.byKey.has(real) && !this.byKey.get(real).transport.dead) { e.transport.close().catch(() => {}); return this.byKey.get(real); } this.byKey.set(real, e); }
+      this.know(e);
       return e;
     } catch (err) {
       if (this.byKey.get(key) === e) this.byKey.delete(key);
@@ -113,11 +115,14 @@ class Bridges {
     let t; try { t = this.route(method, fields); } catch (err) { return Promise.reject(err); }
     return method === 'snapshot' ? t.call(method, fields).then(v => this.receipts(v)) : t.call(method, fields);
   }
-  who(folder) { return this.gate && this.gate.identify ? this.gate.identify(folder) : ''; }   // 项目身份（parallel.cjs 的 projectId）：认不出是 null
+  // 这个桥接管的是哪个项目（parallel.cjs 的 projectId，认不出是 null）：桥接开着时项目换不了，认出来一次就记住，回收那一刻盘不在也不用再查。
+  // 同一个位置先后放过几个项目，各记各的回执
+  // 位置用真实路径：这次从目录联接开、下次从真实路径开，是同一个项目
+  know(e) { if (e.slot == null) { const id = this.gate && this.gate.identify ? this.gate.identify(e.folder) : ''; if (id != null) e.slot = realKey(e.folder) + '|' + id; } return e.slot == null ? null : e.slot; }
   // 快照里的回执：回收掉的那个桥接记着的并进来；排队交出去的那几句也拿它对一遍（parallel.cjs 的 settle）
   receipts(v) {
     if (!v || typeof v.folder !== 'string') return v;
-    const old = this.kept.get(keyOf(v.folder)); if (old && old.id === this.who(v.folder)) v.sends = {...old.sends, ...v.sends};   // 同一个位置可能已经换成另一个项目：身份对得上才并
+    const e = this.entry(v.folder), old = e && this.kept.get(this.know(e)); if (old) v.sends = {...old, ...v.sends};
     if (this.gate && this.gate.settle) this.gate.settle(v.folder, v.sends);
     return v;
   }
@@ -169,8 +174,7 @@ class Bridges {
       if (busy) { e.idleSince = null; continue; }
       if (e.idleSince == null) { e.idleSince = this.now(); continue; }
       if (this.now() - e.idleSince < IDLE_CLOSE_MS) continue;
-      const id = sends && Object.keys(sends).length ? this.who(e.folder) : null, had = this.kept.get(key);
-      if (id !== null) this.kept.set(key, {id, sends: {...(had && had.id === id ? had.sends : {}), ...sends}});
+      const slot = sends && Object.keys(sends).length ? this.know(e) : null; if (slot) this.kept.set(slot, {...this.kept.get(slot), ...sends});
       this.byKey.delete(key); closed.push(e.folder);
       const done = e.transport.close().catch(() => {}).finally(() => { if (this.closing.get(key) === done) this.closing.delete(key); });
       this.closing.set(key, done);
