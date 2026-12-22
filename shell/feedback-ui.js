@@ -69,14 +69,22 @@
     bad: "已存到本机，没有发出去。反馈设置格式不对，可以去设置「通用」查看。",
     blocked: "当前是测试模式，这条已存到本机，没有发出去。",
     kept: "去掉截图后还是超过 5 MB，发不出去。这条已存到本机，以后不会补发。",
-    failed2: "连不上开发团队的服务器，这条已存到本机。网络恢复后再补发，软件不会自动发。",
+    failed2: "暂时没发给开发团队，已存到本机，可以稍后再补发。",
+    failedOffline: "暂时连不上服务器，已存到本机，过一会儿会自动重发。",
+    failedCut: "发送中途连接断了，已存到本机，过一会儿会自动重发。",
+    failedTimeout: "这次发送超时了，已存到本机，过一会儿会自动重发。",
+    failedNoreply: "反馈已发出，但没等到服务器确认，可能已经收到。已存到本机，不会自动重发，手动补发可能会重复。",
+    failedCert: "没能确认服务器身份，常见于代理或电脑时间不准。已存到本机，不会自动重发，检查后再补发。",
     failed3: "已存到本机。开发团队每天最多收 10 条，今天已经满了，明天打开反馈面板再补发。",
     failed4: "开发团队的服务器没收下这条反馈，也不会再补发。已存到本机，你不用处理。",
-    failed5: "开发团队的服务器刚才出错，不会自动补发，过一会儿手动补发。内容已存到本机。",
+    failed5: "开发团队的服务器刚才出错了，已存到本机，过一会儿会自动重发。",
+    autoSent: "反馈已自动补发，开发团队收到了。",
+    autoExhausted: "自动重发了 3 次还是没发出去，已存到本机，可以稍后手动补发。",
     failedOther: "这条没发给开发团队，已存到本机，可以再补发。",
     unknown: "等了一分半没结果，发送已停止，不确定开发团队有没有收到。已存到本机，补发的话那边可能收到两份。",
     savedAt: "保存位置：",
     pending: function (n) { return "本机现在共有 " + n + " 条没发出去，包括这一条。"; },
+    pendingUncertain: function (n) { return "本机现在共有 " + n + " 条还没确认收到，包括这一条。"; },
     resend: "补发",
     resendN: function (n) { return "补发 " + n + " 条"; },
     pendingShort: function (n) { return "补发 " + n + " 条"; },
@@ -113,7 +121,7 @@
   var TOLD = 'creator-feedback-told', TOLD_V = 'v1';   // 本机记下「按过一次发送」，存的是告知的版本：带走的东西变了就加版本，不是当前版本的都当没看过
   var MAX = 4000, COUNT_FROM = 3600, AUTO_MS = 4000, DOT_MS = 3000;
   // draft：收起时整份留着的那一块面板（写了一半的、发送中的、结果回来时面板收着的回执），下次打开原样挂回去，不重拍窗口、不重读成员和最近的事
-  var F = {api: null, current: null, errors: [], draft: null, opening: false, panel: null, hide: null, sending: false, dotTimer: null};
+  var F = {api: null, current: null, errors: [], draft: null, opening: false, panel: null, activeD: null, hide: null, sending: false, dotTimer: null, unsubAuto: null};
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function button(cls, text, on) { var b = el('button', cls, text); b.type = 'button'; if (on) b.onclick = on; return b; }
   function plain(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']*': /, '').replace(/^(Error: )+/, ''); }
@@ -206,13 +214,18 @@
   }
   // 有「没发到」「补发」这回事的：默认发给做软件的人（auto）、设了命令的（command）；只存本机的不算没发到
   function sends(mode) { return mode === 'auto' || mode === 'command'; }
-  // 发完那一句按 state 和 code 挑键（主进程回的 why 是脚本自己说的话，只记在本机记录里，不摆）
+  // 发完那一句按 state、reason 和 code 挑键（主进程回的 why 是脚本自己说的话，只记在本机记录里，不摆）
   var CODES = {'2': 'failed2', '3': 'failed3', '4': 'failed4', '5': 'failed5'};
+  var REASONS = {offline: 'failedOffline', cert: 'failedCert', cut: 'failedCut', timeout: 'failedTimeout', noreply: 'failedNoreply', server: 'failed5'};
   function stateKey(r, mode) {
     var s = r && r.state;
     if (s === 'sent' || s === 'blocked' || s === 'kept' || s === 'unknown') return s;
     if (s === 'local') return mode === 'bad' ? 'bad' : 'local';
-    if (s === 'failed') return CODES[String(r.code)] || 'failedOther';
+    if (s === 'failed') {
+      if (mode === 'command') return 'failedOther';
+      if (r.reason && REASONS[r.reason]) return REASONS[r.reason];
+      return CODES[String(r.code)] || 'failedOther';
+    }
     return 'failedOther';
   }
   // 回执第一行：每句话在说的那一刻是真的。设了自己命令的人给退出码配过一句话（meaning）的，没发成时用那句。
@@ -306,7 +319,7 @@
     function remove() {
       stopAuto();
       var had = inside(document.activeElement);
-      panel.remove(); if (F.panel === panel) { F.panel = null; F.hide = null; fabState(false); }
+      panel.remove(); if (F.panel === panel) { F.panel = null; F.activeD = null; F.hide = null; fabState(false); }
       var b = fab(); if (had && b && b.focus) b.focus();
     }
     // 收起：写着的、发送中的整份留着（发送中收起的，结果回来就换成回执，不能再发一遍）；回执看过就不留，下次打开重新拍
@@ -315,7 +328,7 @@
     function discard() { F.draft = null; remove(); }
     function quietFocus(n) { if (!n || !n.focus) return; quiet = true; try { n.focus(); } finally { quiet = false; } }
     D.show = function () {
-      F.draft = null; F.panel = panel; F.hide = close; hover = false; userFocus = false;
+      F.draft = null; F.panel = panel; F.activeD = D; F.hide = close; hover = false; userFocus = false;
       document.body.append(panel);   // 挂在 body 最后（按钮后面）：按 Tab 从按钮走进面板
       fabState(true); dot(null);
       if (D.phase === 'write') { typed(); words.focus(); }   // 字可能是别处直接填进去的：放弃、字数照现在的字摆
@@ -570,28 +583,36 @@
       done(r || {});
     }
     // 回执：第一行前一个状态图标（发到了对勾，别的提醒），还有几条没发到写一行（含刚没发成的这条）；底下一排小按钮：补发、打开文件夹、关闭
+    var rLine = null, rPend = null, rAgain = null, rLocalId = null, rUncertain = false;
     function done(r) {
       D.phase = 'done'; F.sending = false; good = r.state === 'sent'; userFocus = false;
+      rLocalId = r.localId || null;
+      rUncertain = r.state === 'unknown' || (r.state === 'failed' && r.reason === 'noreply');
       body.removeAttribute('inert'); body.replaceChildren(); body.hidden = true; panel.classList.add('done');
       if (hpend) { hpend.remove(); hpend = null; }
       var line = el('p', 'fb-r1');
       line.append(icon('fb-ic ' + (good ? 'ok' : 'warn'), good ? 'ok' : 'warn'), el('span', '', receipt(r, mode)[0]));
+      rLine = line;
       status.replaceChildren(line); sayKind = 'receipt';
       var n = sends(mode) ? r.pending || 0 : 0, pend = null;
       // 「本机现在共有 N 条没发出去，包括这一条」：只在这一条自己留在补发清单里时摆（没发成、不知道、测试拦下；服务器说不收的不算）
+      // noreply 和 unknown 不确定发没发到，改说「还没确认收到」，避免和第一行「可能已经收到」打架
       var mine = r.state === 'unknown' || r.state === 'blocked' || (r.state === 'failed' && !(mode === 'auto' && r.code === 4));
-      if (n > 0 && mine) { pend = el('p', 'fb-pend', TEXT.pending(n)); status.append(pend); }
+      if (n > 0 && mine) { pend = el('p', 'fb-pend', rUncertain ? TEXT.pendingUncertain(n) : TEXT.pending(n)); status.append(pend); }
+      rPend = pend;
       var row = el('div', 'fb-tail');
+      rAgain = null;
       if (canResend(r, mode, blocked)) {
         var again = button('btn sm fb-resend', TEXT.resendN(n), async function () {
           again.disabled = true;
-          if (!pend) { pend = el('p', 'fb-pend'); status.append(pend); }
+          if (!pend) { pend = el('p', 'fb-pend'); rPend = pend; status.append(pend); }
           try {
             var rr = await F.api.feedback('resend'); pend.textContent = resent(rr);
             if (rr && rr.pending > 0) { again.textContent = TEXT.resendN(rr.pending); again.disabled = false; }
-            else { if (document.activeElement === again) doneBtn.focus(); again.remove(); }
+            else { if (document.activeElement === again) doneBtn.focus(); again.remove(); rAgain = null; }
           } catch (e) { pend.textContent = TEXT.resendFailed; again.disabled = false; }
         });
+        rAgain = again;
         row.append(again);
       }
       doneBtn = button('btn sm fb-done', TEXT.closeAfter, close);
@@ -600,6 +621,42 @@
       if (on()) { quietFocus(doneBtn); if (good) arm(); }
       else { F.draft = D; dot(good ? 'ok' : 'caution'); }
     }
+    // 后台自动重试有结果时同步更新还开着或收在草稿里的面板（避免回执还挂着旧状态或点了「补发 0 条」）
+    D.onAuto = function (info) {
+      if (!info || mode !== 'auto' || blocked) return;
+      var left = typeof info.pending === 'number' ? info.pending : null;
+      if (D.phase === 'write' && hpend && left !== null) {
+        if (left > 0) hpend.textContent = TEXT.pendingShort(left);
+        else { if (document.activeElement === hpend) x.focus(); hpend.remove(); hpend = null; }
+        return;
+      }
+      if (D.phase !== 'done' || !rLine) return;
+      var upd = rLocalId && info.updated && info.updated[rLocalId];
+      if (upd) {
+        if (upd.state === 'sent') {
+          good = true; rUncertain = false;
+          rLine.replaceChildren(icon('fb-ic ok', 'ok'), el('span', '', TEXT.autoSent));
+          if (rPend && left === 0) { rPend.remove(); rPend = null; }
+        } else if (upd.exhausted) {
+          rLine.replaceChildren(icon('fb-ic warn', 'warn'), el('span', '', TEXT.autoExhausted));
+        } else {
+          rUncertain = upd.state === 'unknown' || (upd.state === 'failed' && upd.reason === 'noreply');
+          rLine.replaceChildren(icon('fb-ic warn', 'warn'), el('span', '', receipt(upd, mode)[0]));
+        }
+      }
+      if (left !== null) {
+        if (left > 0) {
+          if (rPend) {
+            if (good) { rPend.remove(); rPend = null; }
+            else rPend.textContent = rUncertain ? TEXT.pendingUncertain(left) : TEXT.pending(left);
+          }
+          if (rAgain) { rAgain.textContent = TEXT.resendN(left); rAgain.disabled = false; }
+        } else {
+          if (rPend) { rPend.remove(); rPend = null; }
+          if (rAgain) { if (document.activeElement === rAgain && doneBtn) doneBtn.focus(); rAgain.remove(); rAgain = null; }
+        }
+      }
+    };
     // 发成功的回执停 4 秒自己收起（收起时按钮上闪一下 ok）；鼠标停在面板上、用户自己把焦点放进面板时不收，移开以后重新等 4 秒
     function stopAuto() { if (auto) { clearTimeout(auto); auto = null; } }
     function arm() { stopAuto(); if (D.phase === 'done' && good && on()) auto = setTimeout(tick, AUTO_MS); }
@@ -648,8 +705,19 @@
     sec.append(queue(sends(mode) ? s.pending || 0 : 0, blocked));
     return sec;
   }
+  function onAutoUpdate(info) {
+    if (!info) return;
+    if (F.activeD && F.activeD.onAuto) F.activeD.onAuto(info);
+    if (F.draft && F.draft !== F.activeD && F.draft.onAuto) F.draft.onAuto(info);
+    if (!live() && typeof info.pending === 'number' && info.pending === 0) {
+      var b = fab();
+      if (b && b.classList.contains('dot-caution')) dot(info.sent > 0 ? 'ok' : null);
+    }
+  }
   function attach(o) {
     F.api = o.api; F.current = typeof o.current === 'function' ? o.current : null; watchErrors();
+    if (F.unsubAuto) { F.unsubAuto(); F.unsubAuto = null; }
+    if (o.api && typeof o.api.onFeedbackAuto === 'function') F.unsubAuto = o.api.onFeedbackAuto(onAutoUpdate);
     var b = fab();
     if (b) {
       b.setAttribute('aria-label', TEXT.fab); b.setAttribute('title', TEXT.fab); b.setAttribute('aria-expanded', 'false');

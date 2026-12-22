@@ -1193,7 +1193,7 @@ $('error-close').onclick=()=>clearError();
 {const ro=new ResizeObserver(()=>placeError());document.querySelectorAll('.dock').forEach(d=>ro.observe(d));window.addEventListener('resize',placeError);}
 $('retry').onclick=async()=>{try{clearError();const initial=await creator.bootstrap();recents=initial.recents;await loadRecentsSummary(true);drawRecents();drawOnboard();if(initial.project)drawSnapshot(initial.project);
   if(initial.more)creator.recents().then(r=>{recents=r;drawNav();},()=>{});}catch(e){fail(e);}};   // 左栏其余项目的状态随后补读，同打开软件时
-document.querySelectorAll('[data-window]').forEach(b=>b.onclick=()=>creator.windowControl(b.dataset.window));creator.onEvent(message=>{if(message.type==='error')fail(message.message);});
+document.querySelectorAll('[data-window]').forEach(b=>b.onclick=()=>creator.windowControl(b.dataset.window));creator.onEvent(message=>{if(message.type==='error')fail(message.message);else if(message.type==='notice')errorNote(message.message);});
 // 看来历这一栏关掉（和桥接的 ABOUT_OFF 一起改回来）；关着时文件栏不认来历，点生成的文件照旧提到说话框
 const ABOUT_ON=false;
 FilesPanel.attach({api:creator,folder:()=>snapshot?.folder||null,host:$('files'),note:$('file-note'),prompt:$('prompt'),menuHost:$('composer'),atButton:$('at-file'),
@@ -1222,9 +1222,9 @@ const badgeWallCallbacks={
     if(id==='viola'){const said='@'+(names.get(id)||id)+' ',v=prompt.value;prompt.value=(v&&!/\s$/.test(v)?v+' ':v)+said;setTalk(null);controls();}
     else{setTalk(id,badgeFolder(),memberLabel(id));replyTo=null;controls();}   // 其他成员走已有的「仅发给」，和 @ 单子里选成员一样
     prompt.focus();prompt.dispatchEvent(new Event('input',{bubbles:true}));},
-  onAddSeat:async p=>{const r=await creator.seat('add',{base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,folder:badgeFolder()});await refresh(true);return r;},
+  onAddSeat:async p=>{const r=await creator.seat('add',{base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,effort:p.effort,folder:badgeFolder()});await refresh(true);return r;},
   onUpdateSeat:async p=>{const cur=seatStates().find(x=>x.seat===p.seat),moved=!!cur&&(cur.base!==p.base||cur.model!==p.model||Boolean(cur.read_only)!==(p.read_only===true)),busy=!!cur&&cur.job!==null&&cur.job!==undefined;
-    const r=await creator.seat('set',{seat:p.seat,base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,stop:moved&&busy,folder:badgeFolder()});await refresh(true);return r;},
+    const r=await creator.seat('set',{seat:p.seat,base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,effort:p.effort,stop:moved&&busy,folder:badgeFolder()});await refresh(true);return r;},
   onRemoveSeat:async name=>{const cur=seatStates().find(x=>x.seat===name),busy=!!cur&&cur.job!==null&&cur.job!==undefined;
     await creator.seat('remove',{seat:name,stop:busy,folder:badgeFolder()});if(logSeat===name)closeLog();await refresh(true);},
   onStopSeat:name=>TeamUI.Stop.run(name,names.get(name)||name),

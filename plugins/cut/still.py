@@ -15,9 +15,11 @@ from .main import Bad
 USAGE = {
     'review': 'cut review 集名 --since 版本号 [--page 页码] 并排看改动，版本号用 cut history list 集名 查。',
     'peek': 'cut peek 集名 --at 3,9,15.5 [--from-film 成片] 核对片段号、素材名和素材秒。',
-    'still': 'cut still 集名 --at 0,1.5 按时间线秒看画面，不出视频。',
+    'still': 'cut still 集名 --at 0,1.5 按时间线秒看画面，不出视频；cut still 集名 --at 3 --save 导出/名字.png 把这一秒的整幅画面按画布原尺寸存成图交给用户。',
 }
 LIMIT = 24
+SAVE_HINT = ('这几张是给你看画面的预览小图。用户要某一秒的截图时，用 cut still 集名 --at 秒 --save 导出/名字.png 存一张画布原尺寸的整幅画面'
+             '（字幕、调色、叠的画面都在），不用自己写程序截图。')
 
 
 def total(doc):
@@ -86,7 +88,7 @@ def render(work, doc, points, ctx):
     with tempfile.TemporaryDirectory(prefix='cut-still-') as temp:
         box = word_files.root(Path(temp).absolute())
         env['CREATOR_STILL_DIR'] = str(box)
-        request = dict(folder=str(work), doc=doc, times=points, film=ctx.get("film"))
+        request = dict(folder=str(work), doc=doc, times=points, film=ctx.get("film"), full=bool(ctx.get('full')))
         with saved_review.pin(box), (box / 'request.json').open('xb') as stream:
             stream.write(json.dumps(request, allow_nan=False).encode())
         stop = ctx.get('stopping')
@@ -112,7 +114,7 @@ def render(work, doc, points, ctx):
         if reply.get('error'):
             raise Bad(str(reply['error']))
         w, h = reply['W'], reply['H']
-        if proc.returncode or not 0 < w*h <= 4500000 or len(reply['result']) != len(points):
+        if proc.returncode or not 0 < w*h <= (4096*4096 if ctx.get('full') else 4500000) or len(reply['result']) != len(points):   # --save：到 4K 的原尺寸
             raise Bad('画面不完整，请减少取图数量。')
         for i, row in enumerate(reply['result']):
             raw = word_files.read(box, f'{i}.rgb', w*h*3)
@@ -162,6 +164,8 @@ def execute(work, mode, given, options, ctx, expected=None):
         return result
     points = times(options['--at'], total(doc))
     notes = warnings(work, doc)
+    if options.get('--save'):
+        return keep(work, doc, points, options['--save'], ctx, notes)
     if mode == 'peek':
         from .still_sheet import peek
         images = peek(work, name, doc, points, options, ctx, notes)
@@ -178,6 +182,27 @@ def execute(work, mode, given, options, ctx, expected=None):
     if expected is not None:
         snapshot(work, given, expected)
     return '\n'.join(notes), images
+
+
+def keep(work, doc, points, rel, ctx, notes):
+    """cut still --save：一秒的整幅画面按画布原尺寸存进 导出/（预览小图不够大时用它，不用另外从原片截、丢了字幕）。不盖已有的文件。"""
+    rel = rel.replace('\\', '/').strip()
+    if len(points) != 1 or not rel.startswith('导出/') or not rel.lower().endswith('.png') or '..' in rel.split('/'):
+        raise Bad('--save 一次存一张：--at 只写一个秒数，存到 导出/名字.png。')
+    target = main.inside(work, rel)
+    if target.exists():
+        raise Bad(f'{rel} 已经有了，换个名字。')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for image, row in render(work, doc, points, dict(ctx, full=True)):
+        try:
+            with target.open('xb') as stream:
+                image.save(stream, format='PNG')
+        except BaseException:   # 存到一半（盘满、出错）不留半截文件，下次同名还能存
+            target.unlink(missing_ok=True)
+            raise
+        notes.append(f'存好了：{rel}（{image.width}×{image.height}，时间线第 {row["time"]:.9g} 秒的整幅画面）')
+        return '\n'.join(notes), [rel]
+    raise Bad('没有取到画面，请检查时间线。')
 
 
 def request(mode, given, options, ctx, expected=None):
@@ -213,9 +238,14 @@ def command(args, ctx):
         i = args.index('--from-film', 2)
         options['--from-film'] = args[i+1]
         args = args[:i] + args[i+2:]
+    if mode == 'still' and len(args) == 6 and args[4] == '--save':
+        options['--save'] = args[5]
+        args = args[:4]
     if len(args) != 4 or args[2] != '--at':
         return f'未核。请检查参数。{USAGE[mode]}', 1
     message, _, code = request(mode, args[1], {'--at':args[3], **options}, ctx)
+    if mode == 'still' and code == 0 and '--save' not in options:   # the preview is small: say how to save a full-size one
+        message = f'{SAVE_HINT}\n{message}'   # 放在前面：最后一段照旧是图的位置
     return message, code
 
 

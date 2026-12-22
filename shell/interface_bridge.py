@@ -106,7 +106,7 @@ OTHER_PROJECT = '项目已经换了，这次没有改动。'
 # 窗口认这句开头（renderer.js 的 FOLDER_GONE）：问用户要不要从最近的项目里去掉它。
 GONE_FOLDER = '找不到这个文件夹了，可能被改名、挪走或删掉了。'
 NO_RIGHT = '软件没有权限在这个文件夹里写东西，换一个文件夹试试。'
-SEAT_EXTRAS = ('resets_at', 'resets_text', 'resume_hint', 'temp', 'role', 'about', 'read_only')   # 额度重置、接着做的提示、临时成员、岗位：有就原样给页面
+SEAT_EXTRAS = ('resets_at', 'resets_text', 'resume_hint', 'temp', 'role', 'about', 'read_only', 'effort')   # 额度重置、接着做的提示、临时成员、岗位：有就原样给页面
 QUOTA_KEYS = ('resets_at', 'resets_text', 'resume_hint')
 # 打开项目前先核 .creator 里要读写的每一个路径：解析出来（跟着符号链接、目录联接走完）必须还在项目文件夹里，不然什么都不读不写
 META_ESCAPE = '项目里的 .creator 指到了项目文件夹外面（符号链接或目录联接），软件没有打开这个项目，也没有往里写任何东西。'
@@ -645,8 +645,11 @@ class Bridge:
         if target is None: raise ValueError('先选项目文件夹。')
         target = target.resolve(strict=True)
         if not target.is_dir(): raise ValueError('项目路径不是文件夹。')
-        if not (target/'.creator'/'project.json').exists(): return None
-        return self.query('state', target)
+        home = target/'.creator'
+        has_cfg = (home/'project.json').exists()
+        if not has_cfg and not (home/'kit'/'box'/'alive').exists(): return None
+        got = self.query('state', target)
+        return got if has_cfg or (got and (got.get('desk') or {}).get('alive')) else None
 
     def recent_states(self, folders):
         if not isinstance(folders, list) or len(folders) > 3:
@@ -717,13 +720,22 @@ class Bridge:
                 # 先问状态、再问记录：两次之间活可能干完。先问记录的话，会拿到「状态说空闲、回话还没读进来」，
                 # 页面上Viola空闲了、对话里却没有它的回话，要等下一秒。先问状态：状态说空闲，回话在这之前就记下了，后问的记录里一定有。
                 now = self.state()
-                delta = self.timeline(history['cursor']) if (self.home/'project.json').exists() else dict(events=[], cursor=None)
+                has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
+                delta = self.timeline(history['cursor']) if has_log else dict(events=[], cursor=None)
             except (subprocess.TimeoutExpired, RuntimeError, ValueError) as error:  # CoreSlow 是 RuntimeError
                 # 真模型干活时机器可能很忙，核心偶尔一秒答不上来：已经有上一次的状态就先给它，并如实说这一下没读到，下一秒再读；
-                # 不让页面整个变成出错、点不了「让它停下」。从没读到过才算真出错。
+                # 不让页面整个变成出错、点不了「让它停下」。从没读到过才算真出错；配置暂时读不到时仍尽量补读对话时间线，免得答复卡在记录里。
                 if 'now' not in history: raise
-                delta, now = dict(events=[], cursor=history['cursor']), history['now']
-                stale = '状态暂时没更新，先显示上一次的。' if isinstance(error, (subprocess.TimeoutExpired, CoreSlow)) else '没读到最新状态，先显示上一次的。'
+                now = history['now']
+                delta = dict(events=[], cursor=history['cursor'])
+                if isinstance(error, ValueError):
+                    try:
+                        has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
+                        if has_log: delta = self.timeline(history['cursor'])
+                    except (subprocess.TimeoutExpired, RuntimeError, ValueError):
+                        pass
+                why = str(error).strip() if isinstance(error, ValueError) else ''
+                stale = '状态暂时没更新，先显示上一次的。' if isinstance(error, (subprocess.TimeoutExpired, CoreSlow)) else (why or '没读到最新状态，先显示上一次的。')
             else:
                 history['mark'], history['now'] = mark, now
         fresh = new_events(delta['events'], history['ids'])
@@ -1009,7 +1021,7 @@ class Bridge:
         out, home = [], home or self.home
         for path in (home/'kit'/'box'/'alive', home/'project.json', home/'events.jsonl', home/'jobs'):
             try: st = path.stat(); out.append((st.st_mtime_ns, st.st_size))
-            except FileNotFoundError: out.append(None)
+            except OSError: out.append(None)
         return tuple(out)
 
     def setup(self, name=None):
@@ -1309,7 +1321,7 @@ class Bridge:
         for p in out: summary[kinds[p['pill']]] += 1
         return dict(ok=True, projects=out, summary=summary)
 
-    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None):
+    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None, effort=None):
         """加一位（add）、改一位的模型（set）、去掉一位（remove）。只交给核心；核心还没有这个命令时用替身或照实说还不能用。"""
         if not self.folder: raise ValueError('先选项目文件夹。')
         if op not in ('add', 'set', 'remove'): raise ValueError('软件出了问题，这一步没做成：' + RAW + '不认识的操作。')
@@ -1319,11 +1331,13 @@ class Bridge:
             if v is not None and (not isinstance(v, str) or len(v) > 200): raise ValueError('参数不对。')
         if about is not None and (not isinstance(about, str) or len(about) > 2000): raise ValueError('参数不对。')   # 空串是清掉
         if read_only is not None and not isinstance(read_only, bool): raise ValueError('参数不对。')
+        if effort is not None and not (isinstance(effort, str) and re.fullmatch(r'[a-z]{0,16}', effort)): raise ValueError('参数不对。')   # 思考档：空串是回到这家程序自己的设置，没给是不动
         if op != 'add' and not seat: raise ValueError('要说是哪一位。')
         if op == 'add' and not (base and model) or op == 'set' and base and not model: raise ValueError('要选一个模型。')
         args = ['seat', op, self.folder] + ([seat] if op != 'add' else []) + (['--base', base] if base and op != 'remove' else []) + (['--model', model] if model and op != 'remove' else [])
         args += (['--title', title] if title else []) + (['--trade', trade] if trade and op != 'remove' else []) + (['--about', about] if about is not None and op != 'remove' else [])
         args += ([] if read_only is None or op == 'remove' else ['--read-only'] if read_only else ['--writable'])
+        args += ([] if effort is None or op == 'remove' else ['--effort', effort or 'default'])
         args += (['--stop'] if stop else []) + ['--json']
         # 带 --stop 时核心最多等 60 秒让它停住再换，桥接等 90 秒
         out = self.core_new(*args, timeout=90 if stop else 30)
@@ -1385,7 +1399,7 @@ class Bridge:
         if str(ROOT) not in sys.path: sys.path.append(str(ROOT))   # 窗口进程平时不 import 核心
         from core.desk import legacy as renamed; renamed.upgrade(self.home)   # 旧版存的项目先转成现在的写法（唯一认旧名字的地方）
         try: value = load(self.home/'project.json')
-        except ValueError: value = False
+        except (OSError, ValueError): value = False
         seats = value.get('seats') if isinstance(value, dict) else None
         if value is None or isinstance(seats, dict) and all(isinstance(one, dict) for one in seats.values()): return value
         self.query('state', self.folder, timeout=60)
@@ -1398,6 +1412,13 @@ class Bridge:
     def prepare(self):
         if not self.folder: raise ValueError('先选项目文件夹。')
         config = self.settings()
+        if not config and (self.home/'kit'/'box'/'alive').exists():
+            try: live = self.state()
+            except Exception as error:
+                raise StepProject(people(error) or '项目还在运行，但暂时读不到项目设置，请等几秒再试。') from None
+            if live and (live.get('desk') or {}).get('alive'):
+                self.fake_only(dict(seats={s['seat']: s for s in live.get('seats', [])}))
+                return
         self.fake_only(config)
         if config and 'viola' not in config.get('seats', {}): raise ValueError('这个项目没有Viola，暂时不能开始做事。')
         if not config and self.real:
