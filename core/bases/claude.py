@@ -51,6 +51,9 @@ def folder_of(record):
         return None
 
 
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # what its --effort takes (claude --help, 2.1.325)
+
+
 class Claude(Base):
     name, title = 'claude', 'Claude Code'
     fix = 'Claude Code 要你自己登录一次（软件替你登录不了）。照 Claude Code 官网的说明装好它，用你的 Claude 订阅账号登录，不要选按量付费的 API Key，再回来选它；不想装，可以先换一个已经能用的 AI'
@@ -59,6 +62,7 @@ class Claude(Base):
     judges_first = True   # pre_tool(): core/gate/before.py as its PreToolUse hook
     stdin_prompt = steers = streams = mcp = True   # words that come while it works reach it at its next step (stream-json input), not when its turn is over
     delegates = ('Task', 'Agent', 'Workflow')
+    effort_how = 'flag'   # its --effort, sent on as the request's output_config.effort for every model (tried on 2.1.325 against a stand-in vendor)
     off = (*delegates, 'SendMessage', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'ListAgents',
            'EnterWorktree', 'ExitWorktree', 'PushNotification', 'SendToProject', 'SendToProjectContext', 'Monitor')   # Monitor: it waited on it for minutes; the kit's later does that
 
@@ -137,6 +141,9 @@ class Claude(Base):
     def sees_images(self, model):
         return True
 
+    def efforts(self, model):
+        return list(EFFORTS)
+
     def canon_of(self, name, args):
         canon = self.canon.get(name)
         return 'read_image' if canon == 'read' and str(args.get('file_path', '')).lower().endswith(IMAGES) else canon
@@ -180,6 +187,7 @@ class Claude(Base):
         if (mine := self.extra and self.extra.with_name('claude_mcp.json')) and names:
             mine.write_text(json.dumps(dict(mcpServers={n: dict(command=python, args=[*launcher, n]) for n in names}), ensure_ascii=False), encoding='utf-8')
         args += (['--mcp-config', str(mine)] if mine and names else []) + ['--strict-mcp-config'] * strict   # strict: its own and a project's .mcp.json left out
+        args += ['--effort', level] if (level := self.effort_for(model)) else []   # none set: nothing, its own setting as before
         return args + (['--append-system-prompt-file', str(self.extra)] if self.extra else []) + (['-r', session] if session else [])
 
     def parse(self, line):

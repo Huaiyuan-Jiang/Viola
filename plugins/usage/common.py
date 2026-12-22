@@ -56,7 +56,7 @@ def times(value):
     except (ValueError, OSError, OverflowError):
         return None
 
-# 只认这几个名字：DeepSeek 的 Key（~/.dsh/.env 里也只取它），和找 Claude、Codex、Kimi、软件用户文件夹要用的几个目录变量。
+# 只认这几个名字：DeepSeek 的 Key（~/.dsh/.env 里也只取它），和找 Claude、Codex、软件用户文件夹要用的几个目录变量。
 # 别的变量不读进来，也就不会被拿去查任何额度。
 KEY_NAME = 'DEEPSEEK_API_KEY'
 FOLDER_NAMES = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CREATOR_USER_DIR', 'DSH_HOME')

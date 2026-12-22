@@ -523,10 +523,9 @@ p, h1, h2, h3, .pg-line span, .field-note, .widget-lead { text-wrap: pretty; }
 .base-mark.b-claude { background: #c9683f; }
 .base-mark.b-codex { background: #1f2430; }
 .base-mark.b-gemini { background: linear-gradient(135deg, #4a7ae0, #9a6bd8); }
-.base-mark.b-kimi { background: #2b2f3a; }
 .base-mark.b-dsh { background: #4d6bfe; }
 .base-mark.b-opencode { background: #2ea3ad; }
-:root[data-theme="dark"] .base-mark.b-codex, :root[data-theme="dark"] .base-mark.b-kimi { background: #4a5060; }
+:root[data-theme="dark"] .base-mark.b-codex { background: #4a5060; }
 .base-row.off .base-mark { filter: grayscale(1); opacity: .45; }
 .base-main { flex: 1; min-width: 0; display: grid; }
 .base-main b { font-size: 15px; font-weight: 600; }

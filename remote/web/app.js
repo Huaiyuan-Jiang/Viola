@@ -13,12 +13,11 @@ export const BASE_LABELS = Object.freeze({
   claude: 'Claude',
   codex: 'Codex',
   gemini: 'Gemini',
-  kimi: 'Kimi',
   dsh: 'dsh',
   opencode: 'OpenCode',
   fake: '演示',
 });
-export const BASE_ORDER = Object.freeze(['antigravity', 'claude', 'codex', 'gemini', 'kimi', 'dsh', 'opencode', 'fake']);
+export const BASE_ORDER = Object.freeze(['antigravity', 'claude', 'codex', 'gemini', 'dsh', 'opencode', 'fake']);
 
 export function baseLabel(name) {
   const key = String(name || '').trim().toLowerCase();

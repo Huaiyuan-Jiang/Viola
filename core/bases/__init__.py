@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir, user_file
 
-CLASSES = dict(kimi='Kimi', dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
+CLASSES = dict(dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
 
 
 class Registry(Mapping):
@@ -97,6 +97,20 @@ LOOKED, QUIET = '看已装的AI.json', '你在引导里选了不查看电脑上�
 SEEN, SEEN_S = 'bases_seen.json', 600   # the list last asked for, in the user's folder: the window's first look takes it at once
 
 
+# How the rest set a thinking level, where it is no flag the software hands over (each harness's own help and settings): Gemini CLI reads it
+# only from its own settings. Every other: 'none' (Antigravity too: it is offered on its own default model only).
+EFFORT_HOW = dict(gemini='own_settings')
+
+
+def effort_of(base, model):
+    """What the window shows for a seat's thinking level: {efforts, effort_now} for a model it can be set for, else {}."""
+    try:
+        levels = base.efforts(model) or []
+        return dict(efforts=levels, **({'effort_now': now} if levels and (now := base.effort_now(model)) else {})) if levels else {}
+    except Exception:   # noqa: BLE001  a route or catalog that cannot be read now: the level is not offered, the list still comes
+        return {}
+
+
 def mine(base):   # the program this harness runs is one the software put in (programs_dir): asked even when the user said not to look at theirs
     try:
         return any(str(p).startswith(str(programs_dir())) for p in (lambda e: e if isinstance(e, list) else [e])(base.exe()))
@@ -130,8 +144,10 @@ def catalog(fresh=True):
         for model in models or []:
             if caps := capabilities(name, model["id"]):
                 model["caps"] = caps
+            model.update(effort_of(base, model["id"]))
         return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
-                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()))
+                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions(), checked_at=int(time.time()),
+                    effort_how=base.effort_how if base.effort_how != 'none' else EFFORT_HOW.get(name, 'none'))
     with ThreadPoolExecutor(max(len(names), 1)) as pool:
         out = list(pool.map(one, names))
     if quiet:

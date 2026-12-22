@@ -228,7 +228,7 @@
       (b.models || []).forEach(function (m) {
         // 加速档（底座标了 fast，或名字里带 Highspeed）：面板默认收起，按岗位加人时不挑它
         var isFast = root.CreatorModels.fastOf ? root.CreatorModels.fastOf(m) : Boolean(m && m.fast || /highspeed/i.test(String((m && m.id) || '') + ' ' + String((m && m.title) || '')));
-        var fastNote = isFast ? (root.CreatorModels.fastNoteOf ? root.CreatorModels.fastNoteOf(b.name, m.id) : (b.name === 'kimi' || /^kimi(?:-code)?\//i.test(String(m.id || '')) ? '更快，通常更费额度' : '更快')) : '';
+        var fastNote = isFast ? (root.CreatorModels.fastNoteOf ? root.CreatorModels.fastNoteOf(b.name, m.id) : '更快') : '';
         // 名字和工牌上一样写（原来面板和确认框里直接露「opencode/deepseek-v4-flash-free [免费]」这种程序标识，dsh 那组叫「dsh」）
         var BW = root.BadgeWall, label = BW ? BW.titleOfModel(m.title, m.id) : (m.title || m.id), group = (BW && BW.BASE_LABEL[String(b.name).toLowerCase()]) || b.title || b.name;
         // 来源（后台给 b.source；没给按底座名猜：带 _key 或 route 的是你填的 Key，其余是电脑上已有的程序）和「免费」的依据（verified_free：真发过一句、能用且不扣钱）

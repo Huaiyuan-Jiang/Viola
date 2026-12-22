@@ -46,7 +46,7 @@ CLAUDE_DIR_KEY = 'CLAUDE_CONFIG_DIR'   # which Claude Code login a Claude member
 KEEP_CLAUDE_DIR_KEY = 'CREATOR_KEEP_CLAUDE_CONFIG_DIR'   # 1: keep a CLAUDE_CONFIG_DIR that came with a Claude session (--keep-claude-config-dir)
 # Fake mode: no real transcriber and no real model program, whatever this machine has configured.
 FAKE_STRIP = ('CREATOR_TRANSCRIBE_CMD', 'CREATOR_TRANSCRIBE_TIMED_CMD', 'CREATOR_TRANSCRIBE_TEXT_CMD')
-FAKE_SENTINEL = ('CREATOR_CLAUDE', 'CREATOR_CODEX', 'CREATOR_OPENCODE', 'CREATOR_KIMI', 'CREATOR_DSH')
+FAKE_SENTINEL = ('CREATOR_CLAUDE', 'CREATOR_CODEX', 'CREATOR_OPENCODE', 'CREATOR_DSH')
 NOWHERE = str(ROOT / '.headless-fake-only' / 'no-such-program')
 FENCE_MARKS = (LINK_WHY, META_WHY, OUTSIDE_WHY, '指到了项目文件夹外面', '符号链接或目录联接', '链接或目录联接')
 RULES_MAX = 20 * 1024   # .creator/规矩.md written by --rules: at most this many bytes

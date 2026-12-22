@@ -1,6 +1,6 @@
 # mcp：给不能自己挂外部工具的成员用的桥接
 
-用户在软件的「设置 → 外部工具（MCP）」里导入或添加的外部工具，Claude Code、Codex、OpenCode、dsh 这几家底座由核心直接挂上（各家配置里只写「用 Python 运行 `tools/mcp_launch.py`，参数是工具名」）。挂不上的底座（现在是 Kimi Code、假底座，以后新接的也可能）走这个插件：
+用户在软件的「设置 → 外部工具（MCP）」里导入或添加的外部工具，Claude Code、Codex、OpenCode、dsh 这几家底座由核心直接挂上（各家配置里只写「用 Python 运行 `tools/mcp_launch.py`，参数是工具名」）。挂不上的底座（比如假底座，以后新接的也可能）走这个插件：
 
     python {kit}/tool.py mcp list [工具名]
     python {kit}/tool.py mcp call 工具名 函数名 '{"参数": "值"}'
