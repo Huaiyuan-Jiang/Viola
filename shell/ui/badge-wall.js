@@ -329,8 +329,15 @@
       var name = el(doc, 'div', 'bw-name'), ab = el(doc, 'p', 'bw-about');
       body.append(el(doc, 'span', 'bw-slot'), more, photo, name, ab);
       var foot = el(doc, 'footer', 'bw-bar');
-      var mEl = el(doc, 'b', 'bw-model'), bEl = el(doc, 'span', 'bw-base');
+      var mEl = el(doc, 'b', 'bw-model'), bEl = el(doc, 'span', 'bw-base'), lEl = el(doc, 'span', 'bw-lv');
       foot.append(mEl, el(doc, 'span', 'bw-sep', '·'), bEl);
+      // 写着模型的这一条点开就能换模型和思考档，不用先进齿轮里的编辑弹窗。页面没接 onQuickModel 时照旧只是一行字
+      if (typeof cb.onQuickModel === 'function') {
+        foot.append(lEl); foot.classList.add('is-pick'); foot.dataset.seat = id;
+        foot.setAttribute('role', 'button'); foot.setAttribute('tabindex', '0'); foot.tabIndex = 0; foot.setAttribute('aria-haspopup', 'dialog');
+        foot.addEventListener('click', function (ev) { ev.stopPropagation(); cb.onQuickModel(id, foot); });
+        foot.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); cb.onQuickModel(id, foot); } });
+      }
       var toast = el(doc, 'span', 'bw-toast'); toast.setAttribute('aria-live', 'polite');
       card.append(strap, body, foot, toast);
       card.addEventListener('click', function () { mention(seatById(id) || seat, card); });
@@ -340,13 +347,14 @@
         else if (ev.key === 'Enter' || ev.key === ' ') { if (ev.preventDefault) ev.preventDefault(); mention(seatById(id) || seat, card); }
       });
       card.addEventListener('contextmenu', function (ev) { if (ev.preventDefault) ev.preventDefault(); openEdit(id); });
-      return {el: card, more: more, avSlot: avSlot, dot: dot, stw: stw, name: name, about: ab, model: mEl, base: bEl, foot: foot, key: '', avKey: ''};
+      return {el: card, more: more, avSlot: avSlot, dot: dot, stw: stw, name: name, about: ab, model: mEl, base: bEl, lv: lEl, foot: foot, key: '', avKey: ''};
     }
     function patchCard(view, seat) {
       var id = idOf(seat), st = statusOf(seat), c = colorOf(id);
       var bar = formatModelBar(seat.base, seat.model, S.bases), title = titleOf(seat), about = String(seat.about || '').trim();
       var doing = st.busy ? String(seat.doing || '').trim() : '';
-      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
+      var eff = effortOf(S.bases, seat.base, seat.model), lv = eff.levels.indexOf(String(seat.effort || '')) >= 0 ? String(seat.effort) : eff.now;
+      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, lv, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
       var P0 = packOf(S.pack), avKey = [st.k, c.index, P0 ? 1 : 0, figure() ? 1 : 0, title, P0 ? characterOf(seat, P0, S.seatList) : ''].join('|');
       if (view.avKey !== avKey) { view.avSlot.replaceChildren(avatar(doc, seat, 96, {pack: S.pack, status: st, seats: S.seatList})); view.avKey = avKey; }
       if (view.key === key) return;
@@ -368,6 +376,8 @@
       view.about.textContent = about ? clip(about, ABOUT_SHOW) : isViola(seat) ? VIOLA_ABOUT : '未写分工';
       view.about.title = about;
       view.model.textContent = bar.modelLabel.replace(/ · /g, '\u00a0· '); drawBaseLabel(doc, view.base, bar.baseLabel); view.foot.title = bar.fullLabel;
+      view.lv.textContent = '思考档' + (lv ? '：' + EFFORT_WORD[lv] : '');
+      if (typeof cb.onQuickModel === 'function') view.foot.setAttribute('aria-label', title + '，' + bar.fullLabel + '，' + view.lv.textContent);
     }
 
     function buildAddCard() {

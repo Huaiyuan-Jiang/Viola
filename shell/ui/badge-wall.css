@@ -684,3 +684,15 @@ html.xr-freeze .bw-card, html.xr-freeze .bw-dot::after, html.xr-freeze .bw-mask,
 #members .bw-bar .bw-base, #members .bw-bar .bw-sep { display: none; }
 .side-h-row .side-add { margin-right: auto; margin-left: 4px; color: var(--accent-text); }
 :root[data-theme="dark"] .side-h-row .side-add { color: var(--accent); }
+/* 工牌底下那一条能点：模型一行，思考档一行带个小箭头；悬停时亮起来 */
+#members .bw-bar.is-pick { cursor: pointer; gap: 1px; padding: 7px 8px 7px; transition: background-color .15s; }
+#members .bw-bar .bw-lv { display: none; }
+#members .bw-bar.is-pick .bw-lv { display: inline-flex; align-items: center; gap: 4px; color: var(--t2); font-size: 11.5px; line-height: 16px; }
+#members .bw-bar.is-pick .bw-lv::after { content: ""; width: 5px; height: 5px; margin-bottom: 3px; border: solid currentColor; border-width: 0 1.4px 1.4px 0; transform: rotate(45deg); }
+#members .bw-bar.is-pick:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--bw-ring) 26%, var(--bw-bar-cur)); }
+#members .bw-bar.is-pick:is(:hover, [aria-expanded="true"]) :is(.bw-model, .bw-lv) { color: var(--t1); }
+#members .bw-bar.is-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* 窄窗口也排两列：一屏看得到更多位成员，不是一位一屏 */
+@container badgewall (max-width: 249px) { #members .bw-wall .bw-grid, #members .bw-wall.is-few .bw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #members .bw-wall { --bw-gap-x: 8px; --bw-photo: 64px; --bw-photo-r: 16px; } }
+@container badgewall (max-width: 199px) { #members .bw-wall .bw-grid, #members .bw-wall.is-few .bw-grid { grid-template-columns: minmax(0, 1fr); } }

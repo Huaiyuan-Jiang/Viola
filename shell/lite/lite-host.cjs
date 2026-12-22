@@ -150,11 +150,17 @@ function install(deps) {
       w.webContents.on('did-fail-load', (_e, code, desc, _url, main) => { if (main && code !== -3 && current && current !== 'classic') fallback('页面没加载成：' + desc); });
       // Ctrl+Shift+U：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
       w.webContents.on('before-input-event', (e, input) => {
-        if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); switchTo(current === 'lite' ? 'classic' : 'lite'); }
+        if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); if (current === 'lite') leaveLite(w); else switchTo('lite'); }
       });
     }
     await load(ui);
     return ui;
+  }
+  // 新界面里按快捷键：点它自己那颗「换回旧界面」，正开着哪个项目照样带过去；页面坏了、一秒没回话就直接换
+  function leaveLite(w) {
+    let left = null;
+    Promise.race([w.webContents.executeJavaScript("(()=>{const b=document.getElementById('classicBtn');if(!b||!b.onclick)return false;b.click();return true;})()"), new Promise(r => { left = setTimeout(() => r(false), 1000); })])
+      .catch(() => false).then(ok => { clearTimeout(left); if (!ok && current === 'lite') switchTo('classic'); });
   }
   // to：从新界面跳进来的人回新界面时去哪：'home' 是点了旧界面标题栏里的小房子，别的（「回到对话」、剪辑页白模页的返回）回刚才那个项目
   function switchTo(ui, to) {
@@ -247,16 +253,16 @@ function install(deps) {
   // 「没有项目也能直接开口」：用户说第一句话、或拖进第一个文件，没有项目就自己建一个，把话交给 Viola。有项目就直接交给那个项目。
   // 拖进来的路径先整理：只收绝对路径、按真实路径、最多 bring.MAX_ITEMS 个、只要文件；别的算「没放进来」
   function normalize(paths) {
-    const files = []; let skipped = Math.max(0, paths.length - bring.MAX_ITEMS);
+    const files = [], realOf = {}; let skipped = Math.max(0, paths.length - bring.MAX_ITEMS);
     const real = fsx.realpathSync && (fsx.realpathSync.native || fsx.realpathSync);
     for (const raw of paths.slice(0, bring.MAX_ITEMS)) {
       try {
         if (!path.isAbsolute(raw)) { skipped++; continue; }
         const p = real ? real(raw) : raw;
-        if (fsx.statSync(p).isFile()) files.push(p); else skipped++;
+        if (fsx.statSync(p).isFile()) { files.push(p); realOf[raw] = p; } else skipped++;
       } catch { skipped++; }
     }
-    return {files, skipped};
+    return {files, skipped, realOf};
   }
   async function newProject(text, paths) {
     const root = deps.projectsDir();
@@ -291,13 +297,13 @@ function install(deps) {
       } else throw Error('这个项目不在最近的项目里了，先选一个项目，或者不指定项目让软件新建一个。');
     }
     // 文件：项目里的直接引用，项目外的复制进项目（原文件不动）。项目外的加起来很大时先问用户（回 needConfirm，页面带 copy:'yes' 再说一遍），复制有进度（lite:copy-progress）、能取消（lite:cancel-copy）
-    const rels = []; let skipped = pre.skipped, copyError = null, cancelled = false;
+    const rels = [], took = {}; let skipped = pre.skipped, copyError = null, cancelled = false;   // took：真实路径 → 项目里的相对路径，重名改过名的也对得上
     if (paths.length) {
       const items = f ? bring.classify(f, usable) : usable.map(p => ({path: p, inside: false}));
       const outside = [];
       for (const i of items) {
         if (i.missing || i.dir) skipped++;
-        else if (i.inside) rels.push(i.rel);
+        else if (i.inside) { rels.push(i.rel); took[i.path] = i.rel; }
         else outside.push(i.path);
       }
       const refsLength = rels.concat(outside.map(p => (f ? bring.folderOf(f) : bring.FOLDER) + '/' + path.basename(p)))
@@ -311,9 +317,11 @@ function install(deps) {
       else if (outside.length) {
         const ctl = new AbortController(); ctl.folder = f; copying = ctl;
         const tell = p => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', {folder: f, ...p}); };
-        try { for (const c of await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})) rels.push(c.rel); }
+        const placed = list => { for (const c of list || []) if (c && typeof c.rel === 'string') { rels.push(c.rel); took[c.from] = c.rel; } };
+        try { placed(await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})); }
         catch (e) {
-          if (e && e.name === 'AbortError') { cancelled = true; for (const r of e.done || []) if (r && typeof r.rel === 'string') rels.push(r.rel); } else copyError = clean(bring.told ? bring.told(e) : e);
+          placed(e && e.done);   // 停下、出错之前已经复制好的照样算
+          if (e && e.name === 'AbortError') cancelled = true; else copyError = clean(bring.told ? bring.told(e) : e);
         }
         finally { copying = null; }
       }
@@ -328,7 +336,8 @@ function install(deps) {
     let body = said ? (refs ? said + '\n' + refs : said) : refs ? '这是我放进来的素材：' + refs : '';
     if (body.length > 16000 && preset && text) body = text + (refs ? '\n' + refs : '');
     if (body.length > 16000) throw Error('文字和素材路径合计超过 16000 个字，请缩短文字或分批添加素材。');
-    const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null};
+    const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null,
+      files: paths.map(p => ({path: p, rel: took[pre.realOf[p]] || null}))};   // rel 是空的：这一个没放进来，页面把它留在输入框上面
     if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
     if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
     // 有问题等用户回答时，输入框里的话就是回答（和旧界面一样）：交 answer，核心把问题拿掉，选项卡跟着收起。
@@ -339,7 +348,7 @@ function install(deps) {
       const gone = e => /没有等你回答|没有这个问题编号|这不是发给你回答的问题|没有发给你的 \d+ 号问题/.test(String(e && (e.why || e.message) || e || ''));
       try {
         const r = await bridge.call('answer', {question: q, text: body, folder: f, to: typeof o.to === 'string' && o.to ? o.to : null});
-        if (!(r && (r.status === 'blocked' || r.status === 'cancelled'))) { out.asked = true; out.answered = q; return out; }
+        if (!(r && (r.status === 'blocked' || r.status === 'cancelled'))) { out.asked = true; out.answered = q; if (r && r.status === 'pending') out.run = r.run; return out; }
         if (!gone(r)) { out.ok = false; out.error = clean(r.why || '没递到。'); return out; }
       } catch (e) { if (!gone(e)) { out.ok = false; out.error = clean(e); return out; } }
     }
@@ -356,19 +365,34 @@ function install(deps) {
         else if (preset && title && title.length <= 200) ask.shown = title;
       }
       const r = await bridge.call('ask', ask);
-      if (r && r.submitted === false) { out.ok = false; out.error = String(r.why || '这句话没有交出去。'); }
-      else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; }
+      if (r && (r.submitted === false || r.status === 'blocked' || r.status === 'cancelled')) { out.ok = false; out.error = clean(r.why || '这句话没有交出去。'); }
+      else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; if (r && r.status === 'pending') out.run = r.run; }   // pending：核心还没回话，结果晚一点在快照的 sends 里，页面按 run 对
     }
     catch (e) { out.ok = false; out.error = clean(e); }   // 项目已经建好了，话没交出去：把项目告诉页面，话由页面留着
     return out;
   }
-  function say(o) { const run = () => doSay(o || {}); const p = queue.then(run, run); queue = p.catch(() => {}); return p; }   // 连着说两句不会建两个项目
+  function say(o) {   // 排队做：连着说两句不会建两个项目
+    const run = () => doSay(o || {}), p = queue.then(run, run), page = liteLoads; queue = p.catch(() => {});
+    p.then(r => owe(o, r, page), e => owe(o, {ok: false, error: clean(e)}, page));
+    return p;
+  }
+  // 复制大文件的工夫用户去了剪辑页或旧界面：发话的那一页收不到结果了。没交出去的话和文件先记着，新界面回来画好了再还给它，不悄悄丢掉
+  const owed = [];
+  function owe(o, r, page) {
+    o = o || {};
+    if (page === liteLoads && current === 'lite') return;
+    const files = (r.files || (o.paths || []).map(p => ({path: p, rel: null}))).filter(x => r.ok === false || !x.rel);
+    if (r.ok !== false && !files.length) return;
+    owed.push({folder: r.folder || o.folder || null, text: r.ok === false ? String(o.text || '') : '', files, error: r.error || r.copyError || null, skipped: r.skipped || 0});
+    payBack();
+  }
+  function payBack() { const w = alive(); while (w && current === 'lite' && readyAt === token && owed.length) w.webContents.send('lite:copy-progress', {missed: owed.shift()}); }
 
   const guard = (fn) => (e, ...a) => { if (!isTrusted(e)) throw Error('不认识的来路。'); return fn(...a); };
   // back：从剪辑页、白模页回来时页面要回到哪（{folder, to:'chat'|'home'}），只给一次；launch：这次是不是打开软件后头一次加载新界面
   ipcMain.handle('lite:ui', guard(() => { const e = jumpError, b = current === 'lite' ? back : null; jumpError = null; if (b) back = null; return {ui: current, saved: mode.read(userData()).ui, jumpError: e, back: b, launch: liteLoads <= 1, fake: process.env.CREATOR_FAKE_ONLY === '1'}; }));
   ipcMain.handle('lite:set-ui', guard((ui, to) => switchTo(ui, to)));
-  ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); } return true; }));
+  ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); payBack(); } return true; }));
   ipcMain.handle('lite:fail', guard(why => { if (current === 'lite') fallback('页面自己报错：' + String(why || '').slice(0, 300)); return true; }));
   ipcMain.handle('lite:say', guard(o => say(o)));
   ipcMain.handle('lite:cancel-copy', guard(() => { if (copying) copying.abort(); return !!copying; }));

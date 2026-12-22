@@ -740,6 +740,10 @@
   }
   function nav() {
     var box = el('nav', 'set-nav'); box.setAttribute('aria-label', '设置的栏目');
+    box.onkeydown = function (ev) {   // 焦点在栏目上：上下键走到上一栏、下一栏，回车打开
+      var d = ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0, on = d && ev.target.closest && ev.target.closest('.set-tab'); if (!on) return;
+      var all = [].slice.call(box.querySelectorAll('.set-tab')), to = all[all.indexOf(on) + d]; ev.preventDefault(); if (to) to.focus();
+    };
     var find = el('label', 'set-find'); find.append(icon('search'));
     var q = el('input'); q.type = 'search'; q.placeholder = '搜索设置'; q.value = S.query; q.setAttribute('aria-label', '搜索设置'); q.id = 'set-query';
     // 打字时只换右边，搜索框本身不动（中文输入法拼到一半时不打断，选字以后 compositionend 再搜）
@@ -760,6 +764,7 @@
           parts.forEach(function (k, i) { sum.append(el('span', 'set-tab-k', k + (i < parts.length - 1 ? '、' : ''))); });
           words.append(sum);
         }
+        if (p.summary) b.title = p.summary;   // 一行放不下的那几个字，停一下就看得到全的
         b.append(p.iconEl ? p.iconEl.cloneNode(true) : icon(id), words); b.dataset.panel = id; if (on) b.setAttribute('aria-current', 'page');
         grp.append(b);
       });
@@ -846,6 +851,7 @@
     var box = H.box; if (!box) return;
     var token = ++S.token, keep = box.querySelector('.set-main'), y = keep ? keep.scrollTop : 0;
     var focus = doc.activeElement && box.contains(doc.activeElement) ? (doc.activeElement.id || (doc.activeElement.closest('.set-row') || {}).dataset) : null;
+    var tabWas = doc.activeElement && box.contains(doc.activeElement) && doc.activeElement.dataset ? doc.activeElement.dataset.panel : null;   // 焦点在左栏哪一栏上：整页重画以后还放回那一栏
     var focusKey = focus && typeof focus === 'object' ? focus.key : null, focusVal = doc.activeElement && doc.activeElement.dataset ? doc.activeElement.dataset.value : null;
     var q = S.query.trim().toLowerCase(), what = q ? 'search' : 'panel:' + S.panel, placed = false;
     var navNow = box.querySelector('.set-page > .set-nav'); if (navNow) markNav(navNow, q);
@@ -865,7 +871,8 @@
         }
       }
       if ((keepNav || placed) && oldNav && cur) { cur.replaceWith(main); markNav(oldNav, q); }
-      else { var page = el('div', 'set-page'); page.append(nav(), main); box.replaceChildren(page); }
+      else { var page = el('div', 'set-page'); page.append(nav(), main); box.replaceChildren(page);
+        var tabNow = tabWas && page.querySelector && page.querySelector('.set-tab[data-panel="' + tabWas + '"]'); if (tabNow && (!doc.activeElement || doc.activeElement === doc.body)) tabNow.focus({preventScroll: true}); }
       placed = true;
       main.scrollTop = at;
       if (!last) return true;
@@ -913,7 +920,27 @@
   // 打开设置时顺手把「这台电脑上装了哪些 AI 程序」先读起来（读过就不再读）：点到「AI 服务」时多半已经读好，「通用」里转写那一节也要用
   function open(back) { S.back = back && back !== 'settings' ? back : S.back; S.query = ''; S.confirm = false;
     var team = root.TeamUI && root.TeamUI.Team; if (team && typeof team.load === 'function') Promise.resolve().then(function () { return team.load(); }).catch(function () {});
-    return draw(true); }
+    return draw(true).then(function (v) { focusFind(); return v; }); }
+  // 打开设置就能直接打字找：光标先放在搜索框里。画的这会儿用户已经点了别处（光标在这一页的别的东西上）就不抢
+  function focusFind() {
+    var q = visible() && doc.getElementById('set-query'), a = doc.activeElement;
+    if (q && typeof q.focus === 'function' && (!a || a === doc.body || !H.box.contains(a))) q.focus({preventScroll: true});
+  }
+  function visible() { return !!H.box && typeof H.box.getClientRects === 'function' && H.box.getClientRects().length > 0; }
+  // Esc 收起设置，回到打开它之前的那一页。先收小的：正在搜就清掉搜索，正在问「恢复默认」就收起那一问；弹窗、教程开着，或在别的格子里打字时不管
+  function onEsc(ev) {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || !visible()) return;
+    var t = ev.target;
+    if (t && t.id !== 'set-query' && typeof t.matches === 'function' && t.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable="true"]')) return;
+    if (root.CreatorTour && root.CreatorTour.running && root.CreatorTour.running()) return;
+    var over = [].slice.call(doc.querySelectorAll('dialog[open], [aria-modal="true"], [role="menu"]')).some(function (n) { return n.getClientRects().length > 0; });
+    if (over) return;
+    ev.preventDefault();
+    if (S.query) { S.query = ''; draw(); return; }
+    if (S.confirm) { S.confirm = false; draw(); return; }
+    close();
+  }
+  if (typeof doc.addEventListener === 'function') doc.addEventListener('keydown', onEsc);
   function close() { S.confirm = false; if (H.page) H.page(S.back || 'home'); }
   function attach(o) {
     if (typeof parallelOff === 'function') parallelOff();
