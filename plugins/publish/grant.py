@@ -8,13 +8,14 @@ ACCOUNTS = '发布账号.json'
 GRANT_FILES = ('不用问.md', '不用问的事.md')
 DEPTH = 3
 DENY = ('不能', '不要', '不许', '禁止', '不可', '不得', '不准', '先问', '要问', '除外', '暂不', '别发', '不发', '不投', '停发', '不想', '严禁', '暂停', '审核', '确认', '草稿', '手动',
-        '勿', '停止', '停在', '停下', '停掉', '先停', '已停', '中止', '终止', '关掉', '关了', '未经', '等我', '等等', '先让', '先给我', '要我', '不行', '取消', '关闭', '撤', '别', '算了',
+        '勿', '停止', '停在', '停下', '停掉', '先停', '已停', '停一停', '停停', '停一下', '中止', '终止', '关掉', '关了', '打住', '住手', '叫停', '缓缓', '缓一缓', '缓一下', '先缓', '先放一放',
+        '未经', '等我', '等等', '等下', '等一下', '等一等', '等一会', '等通知', '等消息', '稍等', '慢着', '慢点', '先慢', '不急', '先让', '先给我', '要我', '不行', '取消', '关闭', '撤', '别', '算了',
         '不同意', '不允许', '没同意', '没有同意', '未同意', '没允许', '没有允许', '未允许', '不答应', '没答应', '没有答应', '没批准', '没有批准', '未批准',
         '没授权', '没有授权', '未授权', '没让你', '没有让你', '没叫你', '没有叫你', '不让', '由我来', '由我自己', '拒绝', '反对', '放弃',
         '暂缓', '推迟', '延期', '搁置', '收回', '停用', '禁用', '废止', '失效', '已过期', '过期', '跳过', '作废', '不用了', '免了', '免掉', '还没', '尚未',
-        '先存着', '先放着', '先留着', '明天', '等会', '待会', '回头', '改天', '晚点', '稍后', '再说', '先不', '准备', '发布前', '发之前',
+        '先存着', '先放着', '先留着', '先放', '放放', '搁一搁', '搁着', '明天', '等会', '待会', '回头', '改天', '过两天', '过几天', '过两日', '晚点', '稍后', '晚些', '再说', '再发', '再投', '再想想', '待定', '未定', '暂且', '先不', '准备', '发布前', '发之前',
         # 带条件、范围、前提的话：软件认不出条件满没满足，认成「一直都可以」就比用户说的宽了，所以一律当作还要问
-        '仅限', '只限', '只有', '只能', '除了', '除非', '之外', '但是', '但只', '但要', '但必', '前提', '必须', '需要', '须先', '须经', '得先', '条件', '才能',
+        '仅限', '只限', '只有', '只能', '工作日', '周末', '节假日', '除了', '除非', '之外', '但是', '但只', '但要', '但必', '前提', '必须', '需要', '须先', '须经', '得先', '条件', '才能',
         '如果', '要是', '若是', '只要', '假如', '倘若', '万一', '的话',   # 最常说的条件
         '看过', '先看', '看一眼', '看一下', '看看', '检查', '吗', '？', '?')
 # 授权要正面说出来：只有「发布」和平台、账号名在一行不算，还得有下面这类明确放行的话。
@@ -39,11 +40,18 @@ QUOTED_SPAN = re.compile(
 QUOTED_ACC = re.compile(r'[「『]([^」』]+)[」』]')
 NON_ACC_QUOTE = ('发布', '投稿', '自动', '授权', '直接', '不用问', '账号', '平台')
 OTHER_ACTION = re.compile(r'发邮件|邮件|私信|飞书|微信|短信|下载|保存草稿|删(?:除)?文件|配音|生成|花钱|归档|网盘')
+OTHER_LIMIT_ACTION = re.compile(r'语音|合成|出图|生图|剪辑|转写|抠像|打码|字幕|elevenlabs|minimax|libtv|即梦|jimeng', re.I)
+NON_PUB_UNIT = re.compile(r'(?:\d+|[一二两三四五六七八九十百千万]+)\s*(?:字符|字数?|个文件|文件|元|块|美元|积分|MB|GB|张图?)', re.I)
+WAIT_COND = re.compile(r'等.{0,6}(?:同意|回复|确认|批准|点头|通知|消息|审核|过审|通过|说|定|看|决定)')
 FALLBACK_ASK = re.compile(r'(?:没写|未写|没列|未列|没提|未提|除此|其余|其他|别的|以外)[^！，？。、；\r\n]{0,12}(?:先问|要问|都要问|问我|确认)')
 GLOBAL_REVOKE = re.compile(r'撤回|撤销|作废|以上取消|停用|已停|收回|废止|失效|以后都要(?:先)?问|都要先问|^(?:暂停|停止|取消|关闭|算了)[。！!.\s]*$')
-HEADING_REVOKE = re.compile(r'撤回|撤销|作废|停用|已停|收回|废止|失效|暂停|禁止|严禁|不发|停发')
-PER_DAY = re.compile(r'(?:每天|每日|一天|一日)\s*(?:最多|至多|不超过|不多于|上限|限)?\s*(?:发|发布|投|投稿)?\s*(\d+)\s*(?:条|个|次|期|支)')
-MENTIONS_LIMIT = re.compile(r'每天|每日|一天|一日|上限')
+HEADING_REVOKE = re.compile(r'撤回|撤销|作废|停用|已停|收回|废止|失效|暂停|禁止|严禁|不发|停发|等等|先停|暂缓')
+INCLUSIVE_OTHER = re.compile(r'也一样|同样|也是|也都|一起|一并|一样')
+OLD_PER_DAY = re.compile(r'(?:每天|每日|一天|一日)\s*(?:最多|至多|不超过|不多于|上限|限)?\s*(?:发|发布|投|投稿)?\s*(\d+)\s*(?:条|个|次|期|支)')
+OLD_MENTIONS_LIMIT = re.compile(r'每天|每日|一天|一日|上限')
+PER_DAY = re.compile(r'(?:每天|每日|一天|一日|单日)\s*(?:最多|至多|不超过|不多于|上限|限额|限)?\s*(?:发|发布|投|投稿)?\s*(\d+)\s*(?:条|个|次|期|支)')
+MENTIONS_LIMIT = re.compile(r'每天|每日|一天|一日|单日|每晚|每早|今[天日]|每周|一周|一星期|每月|每个月|一个月|每小时|每次|上限|限额|最多|至多|不超过|不多于|限发|限量|只发|只许|仅发|限\s*(?:\d|[一二两三四五六七八九十])')
+OTHER_LIMIT = re.compile(r'每晚|每早|今[天日]|每周|一周|一星期|每月|每个月|一个月|每小时|每次|间隔|周末|工作日|只许')
 PLATFORMS_ALL = ('抖音', 'douyin', 'b站', 'b 站', 'bilibili', '哔哩', '小红书', '快手', '视频号', 'youtube', 'tiktok', '西瓜', '微博', '公众号', '知乎', '头条')
 # 严格边界标点：不含连字符 -、点号 .、中点 ·、下划线 _、波浪 ~、斜杠 / 和空格（这些常出现在账号名内部）
 ACC_HARD_SEP = set(':：,，|。、;；!！?？[]【】「」『』《》"\'“”‘’`')
@@ -138,34 +146,61 @@ def refuses(line, account='', platform_aliases=()):
     text = str(line or '')
     if account:
         text = _strip_account(text, account, platform_aliases)
-    return any(d in text for d in DENY) or _clause_neg(text)
+    return any(d in text for d in DENY) or any(WAIT_COND.search(c) for c in CLAUSES.split(text) if c) or _clause_neg(text)
+
+
+def _for_other_target(line, platform_aliases, account, *, keep_fallback=False, for_limit=False):
+    """这一行是不是明确只指向别的平台、别的账号、别的非发布动作（如云端配音、自动下载），或未列出事项的兜底声明。
+    多句并列时以首句主题为准：「用 ElevenLabs 配音不用问，每次最多 3000 字符」首句是配音，不拦发布；
+    「先等等，配音还要改」「先等等，下载完再发」「先等等，视频号也一样」首句是暂停，不得跳过。"""
+    if not keep_fallback and FALLBACK_ASK.search(line):
+        return True
+    low = line.lower()
+    alias_low = {a.lower() for a in platform_aliases}
+    same_plat = any(a in low for a in alias_low)
+    other_plats = [p for p in PLATFORMS_ALL if p not in alias_low]
+    other_plat = any(p in low for p in other_plats)
+    clauses = [c.strip() for c in CLAUSES.split(line) if c.strip()]
+    first_clause = clauses[0] if clauses else line
+    if other_plat and not same_plat:
+        if not INCLUSIVE_OTHER.search(line) and any(p in first_clause.lower() for p in other_plats):
+            return True
+    if account and account in line:
+        return False
+    pub_words = ('发布', '投稿', '授权', '不发', '不投', '停发', '再发', '发出去')
+    if not same_plat and not any(w in line for w in pub_words) and not GLOBAL_REVOKE.search(line):
+        if OTHER_ACTION.search(first_clause):
+            return True
+        if for_limit and (OTHER_LIMIT_ACTION.search(first_clause)
+                          or (NON_PUB_UNIT.search(line) and not any(u in line for u in ('条', '期', '支', '视频')))):
+            return True
+    other_quoted = [q for q in QUOTED_ACC.findall(line) if q != account and not any(k in q for k in NON_ACC_QUOTE)]
+    if other_quoted:
+        paired = any(re.search(re.escape(a) + r'\s*的?\s*[「『]' + re.escape(q) + r'[」』]', line, re.I) for a in platform_aliases for q in other_quoted)
+        if not same_plat or paired:
+            return True
+    return False
 
 
 def _revokes(later, platform_aliases, account):
-    """这一行（含去掉 # 的标题行）是不是在撤回或禁止当前平台、当前账号的自动发布。"""
-    if FALLBACK_ASK.search(later):
+    """这一行（含去掉 # 的标题行）是不是在暂停、撤回或禁止当前平台、当前账号的自动发布。"""
+    if _for_other_target(later, platform_aliases, account):
         return False
-    if not refuses(later, account, platform_aliases):
-        return False
-    low = later.lower()
-    alias_low = {a.lower() for a in platform_aliases}
-    same_plat = any(a in low for a in alias_low)
-    other_plat = any(p in low for p in PLATFORMS_ALL if p not in alias_low)
-    if other_plat and not same_plat:
-        return False
-    if account in later:
-        return True
-    if OTHER_ACTION.search(later) and not same_plat and '发布' not in later and '投稿' not in later:
-        return False
-    # 若行内引号明确指向别的账号（排除「直接发布」「自动发布」这类动作引号），且当前平台未独立被撤回，则不误伤当前账号
-    other_quoted = [q for q in QUOTED_ACC.findall(later) if q != account and not any(k in q for k in NON_ACC_QUOTE)]
-    if other_quoted:
-        paired = any(re.search(re.escape(a) + r'\s*的?\s*[「『]' + re.escape(q) + r'[」』]', later, re.I) for a in platform_aliases for q in other_quoted)
-        if not same_plat or paired:
-            return False
-    if same_plat or GLOBAL_REVOKE.search(later):
-        return True
-    return any(w in later for w in ('发布', '投稿', '授权', '不发', '不投', '停发')) or _clause_neg(later, PUB_NEG_TARGET)
+    return refuses(later, account, platform_aliases)
+
+
+def _line_limit(line, platform_aliases, account):
+    """读取这一行对当前平台/账号的限额：先跳过完整命中的账号名（避免「今天吃什么」「今日随拍」被当成限额），再判读不明白的限制。"""
+    same_plat = any(a.lower() in line.lower() for a in platform_aliases)
+    if _for_other_target(line, platform_aliases, account, keep_fallback=same_plat, for_limit=True):
+        return 'none', None
+    text = _strip_account(line, account, platform_aliases) if account else line
+    if not MENTIONS_LIMIT.search(text):
+        return 'none', None
+    nums = PER_DAY.findall(text)
+    if not nums or OTHER_LIMIT.search(text):
+        return 'unknown', None
+    return 'cap', min(int(n) for n in nums)
 
 
 def user_dir():
@@ -273,19 +308,18 @@ def grant(platform_aliases, account):
                 rows.append((heading, line))
         parsed.append((path, rows))
 
-    # 每份文件单独计算：先收集跨文件任何明确撤回/否定行，以及当前平台/账号的所有每日上限（取最严）
+    # 每份文件单独计算：先收集跨文件任何明确撤回/否定行、当前平台/账号的所有每日上限（取最严）以及读不明白的限制行
     revoked_in = [any(_revokes(line, platform_aliases, account) for _h, line in rows) for _p, rows in parsed]
     alias_low = {a.lower() for a in platform_aliases}
     caps = []
-    for _p, rows in parsed:
-        for h, line in rows:
-            if h:
-                continue
-            low = line.lower()
-            if any(a in low for a in alias_low) and (account in line or not QUOTED_ACC.findall(line)):
-                m = PER_DAY.search(line)
-                if m:
-                    caps.append(int(m.group(1)))
+    for path, rows in parsed:
+        for _h, line in rows:
+            kind, val = _line_limit(line, platform_aliases, account)
+            if kind == 'unknown':
+                return dict(ok=False, file=path.name, line='', per_day=None,
+                            why=f'「{path.name}」里有读不明白的发布限制（{line}），先停下来问用户。')
+            if kind == 'cap':
+                caps.append(val)
 
     for idx, (path, rows) in enumerate(parsed):
         # 另一份「不用问」文件里有对当前平台/账号的明确否定或撤回，一律不放行
@@ -309,11 +343,12 @@ def grant(platform_aliases, account):
             low = line.lower()
             if (_has_account(line, account, platform_aliases) and '发布' in line and any(a in low for a in alias_low)
                     and any(a in line for a in ALLOW) and not refuses(line, account, platform_aliases)):
-                m = PER_DAY.search(line)
-                # 写了「每天/每日/上限」却读不出数字（如「每天最多两条」），宁可多问不退回无限额
-                if MENTIONS_LIMIT.search(line) and m is None:
+                # 保留旧版同行限额兜底，确保绝不放宽
+                if OLD_MENTIONS_LIMIT.search(line) and OLD_PER_DAY.search(line) is None:
                     continue
-                own_cap = int(m.group(1)) if m else None
+                kind, own_cap = _line_limit(line, platform_aliases, account)
+                if kind == 'unknown':
+                    continue
                 per_day = min([c for c in (*caps, own_cap) if c is not None], default=None)
                 return dict(ok=True, line=line, per_day=per_day, file=path.name, why='')
     return dict(ok=False, file=files[0].name, line='', per_day=None,

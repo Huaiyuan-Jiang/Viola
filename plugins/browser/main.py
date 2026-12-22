@@ -69,9 +69,57 @@ ASK_SAFE = re.compile(
 )
 ASK_DENY = tuple(w for w in DENY if w not in ('吗', '？', '?', '准备'))
 
+# 上面几样只会拦，下面这几样才放：一句话从头到尾都认得出是在叫现在就公开发布，才算用户说了要发。多出一个认不出的词就出确认卡：多点一次确认不要紧，发出去收不回来
+_PLAT = r'(?:抖音|小红书|快手|B站|哔哩哔哩|bilibili|(?:微信)?视频号|微博|知乎|今日头条|西瓜视频|youtube|油管|tiktok|instagram)'
+_TO = rf'(?:(?:到|去|上)?{_PLAT}(?:[和跟、]{_PLAT})*(?:上去|上|去)?)'
+_NOUN = r'(?:视频|成片|片子|短片|笔记|作品|稿子|帖子|图文)'
+_THIS = rf'(?:这一?[条个期篇支段版]{_NOUN}?)'
+_ADV = r'(?:现在|马上|立刻|立即|赶紧|赶快|直接|就|可以)'
+_VERB = r'(?:发布|投稿|发出去|发上去|发)'
+_ASK_ME = r'(?:(?:不用|不必|无需|无须)再?问我?了?)'
+_LEAD = rf'(?:好了|可以了|行了|不用改了|不改了|不等了|{_ASK_ME})?(?:那就)?(?:(?:请|麻烦)?你?就?(?:帮我|给我|替我)?|我?同意|我?确认)'
+_END = r'(?:一下)?[吧啊呀哦]?'
+SEND_NOW = re.compile(
+    rf'{_LEAD}{_ADV}*(?:[把将](?:{_THIS}|{_NOUN}))?{_ADV}*{_VERB}{_TO}?{_END}'          # 直接发布吧、帮我把这期视频发上去、把这条直接发布到抖音
+    rf'|{_LEAD}{_ADV}*(?:发布|投稿){_THIS}{_END}'                                         # 直接发布这条视频
+    rf'|{_LEAD}(?:{_THIS}|{_NOUN}){_ADV}+{_VERB}{_TO}?{_END}|{_THIS}{_VERB}(?:{_TO}|吧)'   # 这条直接发布到抖音、这条发吧
+    rf'|(?:{_THIS}|{_NOUN})?(?:现在)?可以(?:直接)?{_VERB}{_TO}?了', re.I)                    # 现在可以发布了
+_PART = r'(?:标题|封面|文案|简介|字幕|画面|配乐|音乐|视频|成片|片子|内容)'
+# 夹在旁边也不改变意思的分句：「标题没问题」「不用问我」「好的」
+BESIDE = re.compile(
+    rf'(?:{_PART}(?:[和跟、]{_PART})*|这[条期版个]|全部)?都?(?:没有?(?:问题|毛病)|不错|很好|挺好|可以了?|不用再?[改换调]了?)'
+    r'|好[的了]?|行了?|嗯+|ok|没(?:事|关系|意见|错)|不[改等]了|没有?发现错字|没有?错别?字'
+    rf'|{_ASK_ME}|就这样吧?|谢谢你?|辛苦了|麻烦你?了', re.I)
+# 「没问题就发布」「好了再发」说的是到那时候，「确认可以发布」是要人先核对
+UNTIL = re.compile(r'确认[^，,。;；\r\n]*可以|(?:好[的了]?|行了?|可以了?|没有?(?:问题|毛病|意见|事|错)|不错|满意|同意|确认|ok|不用再?[改换调]了?|了)[，,。;；、\r\n]*你?(?:就|再|才)', re.I)
+# 光是按钮或步骤的名字：用户在答别的问题（「这一步叫什么」）时，说的不一定是要发
+LABEL = re.compile(rf'(?:直接|现在|马上|立即|立刻|确认|可以)*(?:发布|投稿|发出去|发上去){_TO}?', re.I)
+SPLIT = re.compile(r'[！，？。,；.!?;~～…\r\n]+')
+# 匹配询问是否立即发布的问句；询问写文案、定时或步骤的不算
+_WHAT = rf'(?:[把将]?(?:{_THIS}|{_NOUN}|《[^《》]{{1,40}}》))'
+_ASKED = r'(?:现在|马上|立刻|立即|直接|就|这就|要不要|要|能不能|可不可以|是否|是不是|需要|帮你|给你|替你|确认|确定)'
+_WHERE = rf'(?:{_TO}(?:「[^「」]{{1,20}}」)?)'
+_OK = r'(?:好吗|可以吗|行吗|好不好|行不行|可不可以|可以么)'
+ASK_NOW = re.compile(
+    rf'那?我?{_ASKED}*{_WHAT}?{_ASKED}*点?(?:发布|投稿|发出去|发上去|发){_WHERE}?{_THIS}?(?:[吗么嘛吧]|{_OK})?'
+    rf'|那?(?:现在)?{_WHAT}?(?:现在)?(?:可以|能)(?:直接)?点?(?:发布|投稿|发出去|发上去){_WHERE}?了?[吗么嘛]', re.I)
+# 问句前对已填项或账号的说明可放行；带前提条件的不算
+_DONE = rf'(?:{_PART}|页面|话题|标签|账号|素材|{_PLAT})'
+TOLD = re.compile(
+    rf'(?:好的)?(?:{_DONE}(?:[和跟、]{_DONE})*)?(?:也|都|已经|全部)*(?:填|写|传|上传|选|设|设置|准备|检查|核对|改|加|放|弄)(?:好|过|完|上去)了?'
+    r'|(?:发布)?账号(?:是|用的是)?「?[^「」，]{1,20}」?|标题(?:是|用的是)?[「《][^「」《》]{1,40}[」》]|(?:现在)?还没点?发布?|好的?', re.I)
+ASK_LATER = re.compile(r'定时|预约|今[晚夜]|晚上|下午|中午|明[天早晚]|后天|到时|下[个周]|[\d一二两三四五六七八九十]+[点號号]')
+# 后来又说到发布的事，或者说要等谁、等到几点：「等客户同意再发布」「周五发」「等甲方回复」「下班后吧」。头发、发暗、「封面发我」这些不是发布
+PUB_AGAIN = re.compile(
+    rf'发布|投稿|发[出上]去|发[到给](?!我)|发(?=吧|了|{_PLAT}|{_NOUN}|{_THIS}|朋友圈|出来)|(?<![头沙出开理毛染洗长短卷假白黑金银启激爆])发(?=$|[，,。!！~～…\r\n])'
+    r'|(?:再|后|才|就|先|点|直接|可以)发(?![现生音光亮暗黑白灰黄闷糊虚型色质际飘抖])|投(?![影射屏])|上线|公开(?!课)|(?<![a-z])(?:publish|post)(?![a-z])'
+    r'|(?:^|[，,。!！~～…\r\n])(?:那|先|还是|再|你|得|要|就)*等(?![于级宽高距比分])'
+    r'|^(?:还是|那|就|改成|改到|放)*(?:今[晚夜]|晚上|下午|中午|明[早晚]|后天|周[一二三四五六日末]|下班)[\d一二两三四五六七八九十点半以之后吧]*[。!！~～…]*$', re.I)
+NO_UNDO = re.compile(r'(?:这一步)?(?:发出去|发布)?(?:了|后|以后)?就?(?:不能|无法|没法|不可|不可以)撤回')
+
 MSG = {
     'hold': '这一步是公开发布，用户还没说要发。已停在发布前，浏览器里出了确认卡。用 ask owner 问用户，或等用户回复',
-    'said': '未点发布：你引用的原话在这次对话里找不到，或带有「先别、等我、如果」这类保留意思。请核对原话，或先问用户确认',
+    'said': '未点发布：你引用的原话在这次对话里找不到，或带有「先别、等我、如果」这类保留意思，或不全是叫你现在就公开发布。不带这句原话再点一次，浏览器会出确认卡，由用户自己定',
     'gone': '浏览器要在软件窗口开着时才能用。先照常把其余工作做完，汇报时说明这一点',
     'user': '用户正在用浏览器，等用户点「还给 AI」后再继续',
     'busy': '{who}正在用浏览器，等对方用完再试',
@@ -150,6 +198,37 @@ def _ask_about_pub(asked):
     return bool(PUB_TOPIC.search(text)) or sends(text)
 
 
+def asks_now(asked):
+    """这个问题问的是不是「现在发布，行不行」：只有一问，问的那一句整句认得出，也没提别的时间。"""
+    text = ''.join(str(asked or '').replace('?', '？').split(' ')).strip()
+    before, mark, after = text.partition('？')
+    if not mark or '？' in after or ASK_LATER.search(text) or any(c and not NO_UNDO.fullmatch(c) for c in SPLIT.split(after)):
+        return False
+    parts = [c for c in SPLIT.split(before) if c] or ['']
+    if len(parts) > 1 and re.fullmatch(_OK, parts[-1]):   # 末尾独立确认语并入前一分句
+        parts[-2:] = [''.join(parts[-2:])]
+    return len(text) <= 200 and bool(ASK_NOW.fullmatch(parts[-1])) and all(TOLD.fullmatch(c) for c in parts[:-1])
+
+
+def says_now(said, asked=''):
+    """整句话从头到尾是不是都在叫现在就公开发布：每个分句都要认得出，其中至少有一句是要发。"""
+    text = ''.join(str(said or '').split(' ')).strip()
+    parts = [c for c in SPLIT.split(text) if c]
+    if len(text) > 80 or UNTIL.search(text) or not all(SEND_NOW.fullmatch(c) or BESIDE.fullmatch(c) for c in parts):
+        return False
+    if parts in (['发布'], ['投稿']) and not asks_now(asked):   # 光两个字，也可能是在说一件事的名字
+        return False
+    return any(SEND_NOW.fullmatch(c) for c in parts) and (not asked.strip() or asks_now(asked) or not all(LABEL.fullmatch(c) for c in parts))
+
+
+def puts_off(said, asked):
+    """这句说到了发布的事，又不是明确叫现在就发：前面说过的「直接发布」就不算了，出确认卡。只说封面、字幕的不算说到发布。"""
+    text = ''.join(said.split(' ')).strip()
+    if YES_FOLLOW.match(said.strip()) or YES.match(said.strip()):   # 只答了一个「好」：看问的是不是现在发布
+        return _ask_about_pub(asked) and not asks_now(asked)
+    return bool(PUB_AGAIN.search(text)) and not says_now(said)
+
+
 def heard_keys(quote, heard):
     """返回本次对话中与原话匹配且未被撤回的用户消息唯一编号列表（按整条用户消息与出现序号生成，同一条消息无论怎么截取都得到同一个编号）。"""
     q = (quote or '').strip()
@@ -163,7 +242,7 @@ def heard_keys(quote, heard):
         revoked_after[i] = seen_revoke
         later_said, later_asked = said_all[i]
         stripped = later_said.strip()
-        if refuses(later_said) or (YES_FOLLOW.match(stripped) and _ask_about_pub(later_asked) and refuses_ask(later_asked)):
+        if refuses(later_said) or puts_off(later_said, later_asked) or (YES_FOLLOW.match(stripped) and _ask_about_pub(later_asked) and refuses_ask(later_asked)):
             seen_revoke = True
     keys, counts = [], {}
     for i, (said, asked) in enumerate(said_all):
@@ -174,8 +253,8 @@ def heard_keys(quote, heard):
         if revoked_after[i] or refuses(said):
             continue
         whole = q == stripped
-        own = (len(q) >= 4 or whole) and _quote_sends(q, said)
-        answer = whole and YES.match(stripped) and sends(asked) and not refuses_ask(asked)
+        own = (len(q) >= 4 or whole) and _quote_sends(q, said) and says_now(said, asked)
+        answer = whole and YES.match(stripped) and sends(asked) and not refuses_ask(asked) and asks_now(asked)
         if own or answer:
             keys.append(f'{sig}#{occ}')
     return keys
@@ -183,9 +262,9 @@ def heard_keys(quote, heard):
 
 def heard_ok(quote, heard):
     """用户在这次对话里是不是明确说了要发：回对得上的那几句一共几句（0 是不算）。窗口那边同一条用户消息只放行一次。
-    算的两种：用户自己说的一句，成员带的原话一字不差在里面、原话对应原文的那一段本身就是要发的意思（四个字以上，或者就是整句）；
-    用户回答一个问要不要发布的问题，整句就是很短的肯定且问句本身不是否定或延期。两种都要这句里没有否定、条件、要先看的话；
-    这句之后用户又说过否定、短拒绝（「不」「不用」「不了」）、改口或对否定发布问句答「对/好」，前面的都不算。"""
+    算的两种：用户自己说的一句，整句从头到尾都是叫现在就公开发布（says_now），成员带的原话一字不差在里面、对应原文的那一段本身就是要发的意思（四个字以上，或者就是整句）；
+    用户回答一个问现在要不要发布的问题（asks_now），整句就是很短的肯定且问句本身不是否定或延期。两种都要这句里没有否定、条件、要先看的话；
+    这句之后用户又说过否定、短拒绝（「不」「不用」「不了」）、改口或对否定发布问句答「对/好」，或者说到发布又不是叫现在就发（puts_off），前面的都不算。"""
     return len(heard_keys(quote, heard))
 
 
