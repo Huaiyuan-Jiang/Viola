@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import build_map, collate, convert, cover, hear, keep, lint, sheet, spread, timing
+from . import build_map, collate, convert, cover, edges, hear, keep, lint, sheet, spread, timing
 from .bridge_common import pin_dir
 from .words import CHECK, HANDS_OFF, OWN_FIX, SCRUBBED, guard, theirs
 
@@ -38,8 +38,9 @@ JOB_ID = re.compile(r'[\w一-鿿.-]{1,80}-[0-9a-f]{10}')
 AV = ('audio', 'video')
 USAGE = ('中英文口播都先用 material 转写。用法：material 文件或网页链接（文件写相对工作目录的路径；项目外的文件要先用 sources add 接进项目）。\n'
          '  material job 编号 [--wait 秒]   领转写结果；录音加 --no-wait 就不当场等、回编号和大约多久，later @material job 编号 让它好了自己送来\n'
+         '  material edges 文件 --range 起秒..止秒 [--center]   只看两个切点附近的波形，找不侵入原句的低谷；有中置声道才加 --center\n'
          '  material sources               看这台电脑上能用哪些转写来源\n'
-         '  material fix 录音 错=对 [错=对 …]   转写里认错的字（人名、地名）一次改掉，01.md、逐词时间、重说、口播单子草稿一起换好\n'
+         '  material fix 录音 错=对 [错=对 …] [--all]   修改转写及未编辑的字幕。多处命中先看原句，确认全改才加 --all\n'
          '  material sheet 录音 [--script 逐字稿]   出口播表，有稿时按稿拆重录、选遍并列出差异\n'
          '  material compare 口播表.tsv 交付字幕.srt   对照逐字稿查成稿漏句、多句和异读\n'
          '  material build 口播表.tsv --ep 集名 [--put 空声音轨号] [--chars 每条字数]   首次加 --put 放口播，改后重算字幕、画面和来源映射.json\n'
@@ -87,6 +88,28 @@ def _run(args, ctx):
     if len(args) in (2, 3) and args[0] == '--card-check':
         from . import handover
         return handover.card_check(work, work / ctx.get('scratch', '.creator/scratch'), args[1], ctx, args[2] if len(args) == 3 else '')
+    if args[0] == 'edges':
+        if len(args) == 4 and args[2] == '--batch':
+            try:
+                src = own_file(work, args[1], root)
+                points = own_file(work, args[3], root)
+                if not src.is_file() or not points.is_file():
+                    return '缺少素材或切口清单。', 1
+                return edges.batch(src, points, ctx.get('stopping') or (lambda: False)), 0
+            except (ValueError, TypeError, KeyError, OSError, convert.Refuse):
+                return '请核对素材和切口表。', 1
+        if len(args) not in (4, 5) or args[2] != '--range' or (len(args) == 5 and args[4] != '--center'):
+            return '写法是 material edges 文件 --range 12.3..17.8 [--center]。', 1
+        try:
+            src = own_file(work, args[1], root)
+            if not src.is_file():
+                return '找不到要查的音视频文件。', 1
+            start, end = map(float, args[3].split('..'))
+            return edges.describe(src, start, end, len(args) == 5), 0
+        except (ValueError, convert.Refuse) as error:
+            return str(error), 1
+        except (OSError, subprocess.TimeoutExpired):
+            return '读取波形失败或超时。请检查本地音轨。', 1
     if args[0] == 'sources':
         found, missing = hear.available_tracks()
         lines = [f'能用：{n}。{d}' for n, d in found] or ['没有能用的转写来源，录音和视频里的声音转不成文字。']
@@ -851,12 +874,19 @@ def fix(work, root, args):
     重出逐词时间.tsv、下刀点.tsv、重说.md、口播单子草稿.tsv，01.md 这些分段文件里照样替换。cut words 读逐词时间.tsv，出的字幕也就跟着对了。"""
     if len(args) < 2:
         return FIX_HOW, 1
+    replace_all = '--all' in args[1:]
     pairs = []
     for given in args[1:]:
+        if given == '--all':
+            continue
+        if any(c in given for c in '\r\n\t'):
+            return FIX_HOW, 1
         wrong, sep, right = given.partition('=')
         if not sep or not hear._norm(wrong) or not hear._norm(right) or len(given) > 200:
             return f'「{given[:40]}」不是 错=对 的写法。{FIX_HOW}', 1
         pairs.append((wrong.strip(), right.strip()))
+    if not pairs:
+        return FIX_HOW, 1
     if len(pairs) > 50:
         return f'一次最多改 50 对。{FIX_HOW}', 1
     src = own_file(work, args[0], root)
@@ -872,11 +902,23 @@ def fix(work, root, args):
         return f'{args[0]} 还没有带逐词时间的转写结果。先运行 material {args[0]}，转好了再 fix。', 1
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or not isinstance(manifest, dict):
         return f'{args[0]} 的转写结果读不出来，什么都没改。这件事告诉用户，要不要重转由用户定。', 1
-    fixed, hits = hear.fix_rows(rows, pairs)
+    try:
+        fixed, hits = hear.fix_rows(rows, pairs, replace_all=replace_all)
+    except (ValueError, TypeError, KeyError, StopIteration) as error:
+        return f'未修改。{theirs(error)}', 1
     if not any(where for _w, _r, where in hits):
         return '这几处在转写里一处都没找到，什么都没改。错的那一边照 01.md 里转写的原样写（同音的字也要写对是哪个）。', 1
+    table = convert._fenced(work, out / '口播表.tsv', root)
+    updated = None
+    if table.is_file():
+        try:
+            updated = sheet.fixed_captions(table, rows, fixed)
+        except (sheet.Bad, UnicodeDecodeError, ValueError, StopIteration) as error:
+            return f'口播表无法安全同步，未改转写。{theirs(error)}', 1
     if not (job / 'transcript.orig.json').exists():
         _put(job / 'transcript.orig.json', json.dumps(rows, ensure_ascii=False))
+    if updated is not None:
+        _put(table, updated)
     _put(job / 'transcript.json', json.dumps(fixed, ensure_ascii=False))
     shown = str(manifest.get('source') or src.relative_to(work).as_posix())
     extras = hear.word_extras(base, [])
@@ -887,18 +929,17 @@ def fix(work, root, args):
         if convert.linked(part):
             continue
         text = part.read_text(encoding='utf-8')
-        for wrong, right in pairs:
-            if wrong.isascii():   # 英文按整词、不分大小写换（cat=dog 把 category 改成 dogegory）
-                text = re.sub(r'(?<![A-Za-z0-9_])' + re.escape(wrong) + r'(?![A-Za-z0-9_])', lambda _m: right, text, flags=re.I)
-            else:
-                text = text.replace(wrong, right)
+        for wrong, right, where in hits:
+            if where:
+                text = hear.correction(wrong).sub(lambda _: right, text)
         _put(part, text)
     manifest['fixes'] = list(manifest.get('fixes') or []) + [f'{w}={r}' for w, r, where in hits if where]
     _put(out / 'manifest.json', json.dumps(manifest, ensure_ascii=False, indent=1))
     done = [f'「{w}」改成「{r}」{len(where)} 句（第 {"、".join(map(str, where[:12]))}{" 等" if len(where) > 12 else ""} 句）' for w, r, where in hits if where]
     miss = [f'「{w}」' for w, r, where in hits if not where]
     folder = _rel(out, work)
-    return ('改好了：' + '；'.join(done) + '。' + (f'没找到：{"、".join(miss)}（照 01.md 里的原样写）。' if miss else '')
+    notice = '口播表中的对应字幕已同步。成片字幕尚未更新，是否用 material build 生成新字幕由用户定。\n' if updated is not None else ''
+    return (notice + '改好了：' + '；'.join(done) + '。' + (f'没找到：{"、".join(miss)}（照 01.md 里的原样写）。' if miss else '')
             + f'\n{folder} 里的分段文字、逐词时间.tsv、重说.md、口播单子草稿.tsv 都换好了，cut words 出的字幕会用改好的字；'
             '原来的转写留在 _job/transcript.orig.json。'), 0
 
@@ -963,11 +1004,11 @@ def compare_cmd(work, root, args):
         actual = collate.subtitles(sub.read_text(encoding='utf-8-sig'))
     except (OSError, UnicodeError):
         return '成稿字幕读不出来，请用 UTF-8 保存。', 1
-    error = collate.check(*ref, actual, '交付字幕')
+    error = collate.check(*ref, actual, '交付字幕', captions=True)
     if error:
         return error + '核对原词和口播表，修正后再出字幕。', 1
     issues = collate.describe(collate.differences(ref[0], actual))
-    return (f'交付字幕没有新增差异。与原稿仍有 {len(issues)} 处较长差异或重复，短缺口见对稿.txt。'
+    return (f'交付字幕没有新增差异。与原稿仍有 {len(issues)} 处用词差异或重复，短缺口见对稿.txt。'
             + ''.join(issues[:8])), 0
 
 
@@ -1152,7 +1193,7 @@ def set_cmd(work, root, args):
 
 
 def _lost(table):
-    """画面格写了图、可那几句全删了，成片里就看不到这张图（build 把它挪给下一句，下一句自己写了图就丢了）。"""
+    """所配句子全删后，图也随之移除。需要保留时显式配给仍保留的行。"""
     try:
         gone = spread.lost(sheet.read(table))
     except sheet.Bad:
@@ -1420,7 +1461,18 @@ def build_cmd(work, root, args, put_voice=None):
                 return f'口播表第 {lab[i]} 句（表里第 {e["line"]} 行）的起止（{e["start"]:g} 到 {e["end"]:g}）吸到词缝以后一个字都不剩，改大一点。', 1
             moved[i] = (a, b)
             start[i], end[i] = a, b
+    for i, label in enumerate(lab):
+        if not label.isdigit():   # a hand-split row already carries the editor's intentional endpoints
+            moved.setdefault(i, (start[i], end[i]))
     segs = sheet.segments(rows, kept, set(stops), pause, seconds, moved)
+    waveform_note = ''
+    if segs and shown:
+        try:
+            source = own_file(work, shown, root)
+            levels = edges.read(source, min(seconds or math.inf, segs[-1][3] + .4))
+            segs, waveform_note = edges.refine(levels, rows, segs, start, end, moved, seconds)
+        except (convert.Refuse, ValueError, OSError, OverflowError, edges.subprocess.TimeoutExpired):
+            waveform_note = '未能核对本地波形，按转写时间排。请用 look listen 复查接缝。\n'
     if ref:
         trel = _rel(table, work)
         labels = lint.labels_of(table.read_bytes().decode('utf-8-sig'))
@@ -1497,7 +1549,7 @@ def build_cmd(work, root, args, put_voice=None):
         spliced = cross_takes(segs, rows, by, lab, start, end, moved)
     except (KeyError, ValueError, TypeError, IndexError, AttributeError):   # 提示算不出不挡出单子
         spliced = []
-    warn_more += ''.join(x + '\n' for x in spliced[:4])
+    warn_more += waveform_note + ''.join(x + '\n' for x in spliced[:4])
     warn = ('' if not cuts else f'有 {len(cuts)} 处刀口落在字里（两句连着说、中间没停顿，剪开会吞一点字）：'
             + '、'.join(f'第 {k} 段{what}' for k, what, _w in cuts[:8]) + ('等' if len(cuts) > 8 else '')
             + '。要紧的话把那一句的起止往外改一点再 build；不用另外跑 cut words 查。\n')
@@ -1509,21 +1561,20 @@ def build_cmd(work, root, args, put_voice=None):
     if not target:
         spans = sheet.timeline_map(work, ep, shown)
     records, errors, warnings = build_map.map_rows(rows, by, lab, start, end, spans)
+    if waveform_note:
+        warnings.append(waveform_note.strip())
     if ref:
         error = collate.check(*ref, collate.heard(original, [(a,b) for a,b,_,_ in spans]), '时间线口播')
         if error:
             errors.append(error)
-    cues, shots, lost, last_end, carry, booms, holes = [], [], [], 0.0, None, [], []
-    pictures = {}
-    for i in sorted(by):
-        e = by[i]
-        if not e['keep']:
-            carry = carry or e['pic']
-        else:
-            pictures[i] = e['pic'] or carry
-            carry = None
+    cues, shots, lost, last_end, booms, holes = [], [], [], 0.0, [], []
+    pictures = {i: e['pic'] for i, e in by.items() if e['keep']}
+    skipped = [str(lab[i]) for i, e in by.items() if not e['keep'] and e['pic']]
+    if skipped:
+        warnings.append(f'删句的配画已搁置（第 {"、".join(skipped[:8])} 句）。要继续用请填到对应的保留句。')
     captions = build_map.caption_groups(records)
-    for i in sorted(pictures, key=lambda i: records[i].get('成片', [float('inf')])[0]):
+    ordered = sorted(pictures, key=lambda i: records[i].get('成片', [float('inf')])[0])
+    for i in ordered:
         e = by[i]
         ts, te = records[i].get("成片", (None, None))
         if ts is None or te is None or te <= ts:
@@ -1538,7 +1589,9 @@ def build_cmd(work, root, args, put_voice=None):
         pic = pictures[i]
         if pic:
             name, bar, when = pic.partition('|')   # 图|原录音第几秒：这句说到一半时换图
-            at = ts
+            # A lead-in before the very first line can use its picture. Never advance a later
+            # picture over an earlier retained line or override an explicitly timed change.
+            at = 0.0 if not bar and i == ordered[0] and ts <= e['stop'] + .1 else ts
             if bar:
                 try:
                     point = float(when)
@@ -1551,7 +1604,9 @@ def build_cmd(work, root, args, put_voice=None):
                 else:
                     at = mid
             if not (shots and not bar and shots[-1][0] == name.strip()):   # 连着几句写同一张图是接着用，不算又用了一次
-                shots.append((name.strip(), 0.0 if not shots else at, lab[i], e['text']))
+                shots.append((name.strip(), at, lab[i], e['text']))
+    if shots and shots[0][1] > 0.1:
+        warnings.append(f'首张配画按指定位置从 {shots[0][1]:.3f} 秒开始，请核对前面是否有原画。')
     srt = folder / '字幕.srt'
     count = len(cues)
     cues = sheet.tidy(cues)
@@ -1559,7 +1614,7 @@ def build_cmd(work, root, args, put_voice=None):
         errors.append(f'字幕缺口，{count-len(cues)} 条重叠或不足 0.05 秒，请合并短句。')
     if ref:
         cues = collate.join_short(cues, chars)
-        error = collate.check(*ref, collate.norm(''.join(t for _,_,t in cues)), '成稿字幕')
+        error = collate.check(*ref, collate.norm(''.join(t for _,_,t in cues)), '成稿字幕', captions=True)
         if error:
             errors.append(error)
 

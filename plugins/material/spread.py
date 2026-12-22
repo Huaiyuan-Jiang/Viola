@@ -71,14 +71,8 @@ def anchors(rows, layout, pages):
 
 
 def lost(rows):
-    """画面格写了图、但从这句到下一个写了图的句子之间一句留着的都没有：成片里看不到这张图。交回 [(句号, 图)]。"""
-    heads = [k for k, r in enumerate(rows) if r['pic'].strip()]
-    out = []
-    for k, h in enumerate(heads):
-        end = heads[k + 1] if k + 1 < len(heads) else len(rows)
-        if not any(r['keep'] for r in rows[h:end]):
-            out.append((rows[h]['n'], rows[h]['pic'].strip()))
-    return out
+    """A removed line takes its picture with it, even when the next kept line has no new picture."""
+    return [(r['n'], r['pic'].strip()) for r in rows if not r['keep'] and r['pic'].strip()]
 
 
 def lay(durs, n):

@@ -1,7 +1,15 @@
 {
   "name": "reel",
-  "line": "片库：长电影和一堆短片源先建一次小图索引，之后按秒数、按台词翻画面一两秒出图",
-  "usage": "python {kit}/tool.py reel sheet 素材/片源/电影.mkv --range 3700..3800",
+  "line": "配音配画、重排录音、插现场声用 reel edit prepare，长片查人物代称和情节用 story plan",
+  "workflow_hint": "已有录音和画面要剪成片，先用 reel edit help 读时间表，保留完整说话再选镜。长片另用 story 估时。",
+  "hands": [
+    {"as": "edit_edges", "to": "material", "argv": ["edges", "{name}", "--batch", "{file}"], "under": ".creator/scratch/reel", "types": [".json"]},
+    {"as": "edit_new", "to": "cut", "argv": ["new", "{name}", "--from", "{file}", "--why", "按片源尺寸和帧率建集"], "under": ".", "types": [".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts", ".m2ts", ".mts", ".wmv", ".m4v", ".mpg", ".mpeg", ".vob"]},
+    {"as": "edit_voice_track", "to": "cut", "argv": ["track", "{name}", "add", "audio", "--name", "口播"], "under": ".creator/scratch/reel", "types": [".json"]},
+    {"as": "edit_original_track", "to": "cut", "argv": ["track", "{name}", "add", "audio", "--name", "现场原声"], "under": ".creator/scratch/reel", "types": [".json"]},
+    {"as": "edit_rows", "to": "cut", "argv": ["add", "{name}", "--rows", "{file}"], "under": ".creator/scratch/reel", "types": [".json"]}
+  ],
+  "usage": "python {kit}/tool.py reel edit prepare 素材/片源.mp4 --voice 素材/旁白.wav",
   "evidence": "在长电影或一堆短片源里按文案找镜头时，逐段取帧、扫镜头要反复起进程、重新定位，耗时很长。每部片子先建一次小图索引、只解一次码，之后翻画面和查镜头从小图拼，一段一两秒出图。",
   "needs": ["ffmpeg", "ffprobe", "python:PIL", "python:cv2", "python:numpy"],
   "later": "later.py"
