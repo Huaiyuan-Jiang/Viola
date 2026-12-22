@@ -160,7 +160,7 @@
     // 选完把焦点还给时间线（和逐帧按钮一样）：不然焦点留在下拉上，空格、Esc 这些快捷键都被当成在下拉里打字
     R.pq.value=S.pq;R.pq.onchange=()=>{setQuality(R.pq.value);focusTl();};
     // 画面尺寸那几个字点了在右栏下半看草稿参数（画布比例、帧率、底色）；属性不再常占右栏，没选片段时从这里进
-    R.ratio=btn('cut-ratio','','草稿参数');R.ratio.onclick=()=>{if(S.full)setFull(false);if(S.side==='props'&&S.draftOpen&&!S.sel.length&&!S.trans){S.draftOpen=false;drawSide();return;}S.sel=[];S.trans=null;if(S.tracks)S.tracks.select([]);S.draftOpen=true;setSide('props');drawTools();};
+    R.ratio=btn('cut-ratio','','草稿参数');R.ratio.onclick=()=>{if(S.full)setFull(false);if(S.side==='props'&&S.draftOpen&&!S.sel.length&&!S.trans){S.draftOpen=false;drawSide();return;}S.sel=[];S.trans=null;if(S.tracks)S.tracks.select([]);S.draftOpen=true;if(!R.dock.state().layout.join)R.dock.show('props');setSide('props');drawTools();};
     const tcs=el('div','cut-tcs');tcs.append(R.tc,el('span','cut-sep','/'),R.tcAll);ctl.append(tcs,transport,R.review,el('div','cut-grow'),R.ratio,R.pq,R.full);
     const ph=el('div','cut-ph');R.here=el('span','cut-here');
     R.seekSound=btn('cut-locate hidden',W0('firstSound'));
@@ -197,14 +197,18 @@
     R.grip=el('div','cut-grip');R.grip.setAttribute('role','separator');R.grip.title='拖动改上下大小';
     R.loading=el('div','cut-loading hidden',W0('loadingMembers'));R.loading.setAttribute('role','status');
     // 面板排布（dock.js）：上半截、下半截、左右整栏、浮着的小窗都由它摆；默认那套和原来一样
-    R.dock=root.CutDock.create({panels:{lib:R.lib,view:R.view,chat:R.side,tl:lower},sideLow:R.sideLow,upper,grip:R.grip,menuHost:h,
+    R.dock=root.CutDock.create({panels:{lib:R.lib,view:R.view,chat:R.side,tl:lower},sideLow:R.sideLow,upper,grip:R.grip,menuHost:h,top,
+      visibility:(id,visible)=>{
+        if(id==='view'){S.player.covered=!visible;if(visible){fitCanvas();S.player.kick();}}
+        if(id==='tl'){S.tracks.covered=!visible;if(visible){S.tracks.paint(true);S.tracks.placeHead();}}
+      },
       liveTitle:root.CutLive?root.CutLive.w('D1'):'',onShowChat:()=>{if(R.chatList)R.chatList.scrollTop=R.chatList.scrollHeight;}});
     right.prepend(R.dock.button());
     h.append(top,R.bar,R.dock.body,R.loading);
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(S.player)S.player.swap(rel);},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(S.player)S.player.swap(rel);},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{if(p)R.dock?.show('view');previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
@@ -2138,7 +2142,7 @@
     if(R.sideLow){if(low){if(low.parentNode!==R.sideLow)R.sideLow.replaceChildren(low);R.sideLow.classList.remove('hidden');}else if(!R.sideLow.classList.contains('hidden')){R.sideLow.replaceChildren();R.sideLow.classList.add('hidden');}R.side.classList.toggle('has-low',!!low);}
     if(S.side==='live'&&R.liveX){R.liveX.title=backTip();R.liveX.setAttribute('aria-label',backTip());S.lv.paneKey='';}
     if(low&&low===S.inspector.host)S.inspector.show(S.doc,S.sel,S.trans?{trans:S.trans}:null);
-    drawLivePane();if(R.dock)R.dock.lowChanged();}
+    drawLivePane();if(R.dock){R.dock.lowChanged();R.dock.ping('props',S.trans||S.sel.join('|'));}}
   function timeLink(at,track){
     const tc=M.timecode(at,S.doc?.canvas?.fps||30);
     const b=btn('cut-locate',W0('viewTime')+' '+tc);
@@ -2425,7 +2429,7 @@
   // 全屏预览：整个播放器（预览加底下那排播放、画质、退出按钮）铺满窗口，再请主进程把窗口设成全屏（自查模式里主进程只记一笔、窗口不动）；Esc 或再点一下退出。
   // 不用元素全屏（requestFullscreen）：AI 发命令时没有用户手势会被拒，看不见的自查窗口里调它会让窗口露出来
   function fullscreen(){return setFull(!S.full);}
-  async function setFull(on){on=!!on;if(!R.stage)return;S.full=on;R.view.classList.toggle('cut-full',on);R.full.title=on?'退出全屏（Esc）':'全屏预览';R.full.setAttribute('aria-pressed',String(on));fitCanvas();
+  async function setFull(on){on=!!on;if(!R.stage)return;if(on)R.dock?.show('view');S.full=on;R.view.classList.toggle('cut-full',on);R.full.title=on?'退出全屏（Esc）':'全屏预览';R.full.setAttribute('aria-pressed',String(on));fitCanvas();
     let w=false;if(S.folder&&S.api)try{w=!!(await S.api.cut('preview-full',{folder:S.folder,on})).window;}catch{}
     if(S.full===on)S.pvWin=on&&w;}
   function setQuality(q){q=root.CutPreview&&root.CutPreview.quality(q);if(!q)return;S.pq=q;if(R.pq)R.pq.value=q;try{localStorage.setItem('viola.cut.previewQuality',q);}catch{}fitCanvas();}
@@ -2482,6 +2486,9 @@
     return false;
   }
   function keydown(e){
+    if(e.target?.closest?.('.cut-dk-menu'))return;
+    if(e.target?.closest?.('.cut-dk-head,.cut-dk-grip,.cut-dk-tab,.cut-float-btn')&&
+      ['ArrowLeft','ArrowRight','Home','End','ContextMenu','F10','Enter',' '].includes(e.key))return;
     const keys=root.CutShortcuts;
     // 用 Tab 走到画质下拉上时，Esc 也要能退出全屏（下拉收着时它自己不用 Esc）
     if(e.key==='Escape'&&S.full&&R.pq&&e.target===R.pq&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.defaultPrevented){setFull(false);e.preventDefault();e.stopPropagation();return;}
@@ -2504,6 +2511,10 @@
     e.preventDefault();e.stopPropagation();
     if(e.repeat&&!repeatKeys.has(id))return;
     if(ro()&&editingKeys.has(id))return nudge();
+    if(editingKeys.has(id)){
+      if(S.full&&R.dock?.hidden('tl'))setFull(false);
+      R.dock?.show('tl');
+    }
     keyActions[id]();
   }
   // ---- 实时剪辑：成员用 cut 命令改这一集时，把每一步演出来（stage.js），这期间只能看（live.js）----

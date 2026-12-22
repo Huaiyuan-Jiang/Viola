@@ -42,7 +42,7 @@
 .cut-dk-dragging,.cut-dk-dragging *{cursor:grabbing!important;user-select:none}
 .cut-dk-dragging .cut-float{pointer-events:none}
 /* 拖动时的落点（吸附到哪一边先亮出来）和跟着指针的名字 */
-.cut-dk-hint{position:absolute;z-index:40;box-sizing:border-box;border:2px solid var(--c-accent-text);border-radius:10px;background:color-mix(in srgb,var(--c-accent) 22%,transparent);pointer-events:none;display:flex;align-items:center;justify-content:center;color:var(--c-accent-text);font-weight:600;transition:left .08s,top .08s,width .08s,height .08s}
+.cut-dk-hint{position:absolute;z-index:40;box-sizing:border-box;border:2px solid var(--c-accent-text);border-radius:10px;background:color-mix(in srgb,var(--c-accent) 22%,transparent);pointer-events:none;display:flex;align-items:center;justify-content:center;color:var(--c-accent-text);font-weight:600}
 .cut-dk-hint.float{border-style:dashed;background:color-mix(in srgb,var(--c-accent) 10%,transparent)}
 .cut-dk-ghost{position:absolute;z-index:41;padding:5px 10px;border-radius:7px;background:var(--c-panel2);border:1px solid var(--c-line);box-shadow:0 8px 24px rgba(0,0,0,.35);pointer-events:none;font-weight:600;white-space:nowrap}
 /* 浮着的小窗：标题栏拖动，右下角拉大小 */
@@ -70,3 +70,42 @@
 .cut-dk-col .cut-lib-tab,.cut-float .cut-lib-tab{flex:none;white-space:nowrap}
 /* 对话落在窗口右下角时（最右一栏、时间线旁边、浮窗），发送按钮让开右下角那颗反馈圆钮（.fb-fab，右 16px、宽 40px） */
 .cut-rail.right .cut-chat-row,.cut-lowrow>.cut-dk-col:last-child .cut-chat-row,.cut-float .cut-chat-row{padding-right:52px}
+
+/* 没有下排时让上排占满。组内只切换同一批面板的可见性。 */
+.cut-main.cut-dk-single>.cut-upper{flex:1;max-height:none;height:auto!important;padding-bottom:6px}
+.cut-body .cut-lower.cut-dk-col,.cut-stack>.cut-lower,.cut-dk-group>.cut-lower{margin:0}
+.cut-dk-group{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0;border-radius:10px;background:var(--c-panel)}
+.cut-dk-group>:not(.cut-dk-head){min-width:0;min-height:0;border-top-left-radius:0;border-top-right-radius:0}
+.cut-dk-group>.cut-dk-behind{position:absolute!important;inset:34px 0 0;visibility:hidden;pointer-events:none}
+.cut-dk-group>.cut-view.cut-full{width:100vw!important}
+.cut-dk-group .cut-dk-grip:not(.cut-dk-whole),
+.cut-dk-group>.cut-props>.cut-props-hd,
+.cut-dk-group>.cut-view>.cut-ph>span:first-of-type,
+.cut-dk-group>.cut-side>.cut-chat>.cut-chat-hd>b,
+.cut-dk-group>.cut-side>.cut-chat>.cut-chat-hd:not(:has(button:not(.hidden):not(.cut-dk-grip))){display:none}
+.cut-dk-group>.cut-view>.cut-ph:not(:has(.cut-here:not(:empty),button:not(.hidden):not(.cut-dk-grip))){display:none}
+.cut-dk-head{display:flex;align-items:center;gap:3px;height:34px;flex:none;padding:0 6px 0 3px;min-width:0;touch-action:none}
+.cut-dk-group,.cut-dk-preview{--dk-track:var(--g4);--dk-active:var(--c-panel);--dk-ring:var(--g6)}
+[data-theme="dark"] .cut-dk-group,[data-theme="dark"] .cut-dk-preview{--dk-track:var(--g2);--dk-active:var(--g7);--dk-ring:transparent}
+.cut-dk-pages,.cut-dk-preview{display:flex;align-items:center;gap:3px;padding:2px;min-width:0;border-radius:9px;background:var(--dk-track)}
+.cut-dk-pages{overflow:hidden}
+.cut .cut-dk-page,.cut .cut-dk-more,.cut-dk-preview span{position:relative;min-width:0;height:26px;line-height:26px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:0 11px;border-radius:7px;border:0;background:transparent;color:var(--g10);cursor:grab;touch-action:none}
+.cut .cut-dk-page.on,.cut-dk-preview span.incoming{flex:none;background:var(--dk-active);color:var(--c-text);font-weight:600;box-shadow:0 0 0 1px var(--dk-ring)}
+.cut .cut-dk-more{flex:none;cursor:pointer;padding-inline:6px}
+.cut .cut-dk-page:hover,.cut .cut-dk-more:hover{color:var(--c-text)}
+.cut .cut-dk-head button:focus-visible{outline:2px solid var(--c-accent-text);outline-offset:-2px}
+.cut-dk-pages .ping::after{content:"";position:absolute;top:3px;right:2px;width:6px;height:6px;border-radius:50%;background:var(--c-accent)}
+.cut-dk-narrow{margin-left:auto;color:var(--c-dim)}
+.cut-dk-head .cut-float-btn{flex:none;margin-left:auto}
+.cut-float-hd[hidden],.cut-dk-head [hidden]{display:none!important}
+.cut-float>.cut-dk-group,.cut-float>.cut-side{min-width:0}
+.cut-float .cut-dk-head,.cut-ph,.cut-chat>.cut-chat-hd,.cut-props-hd{cursor:grab;touch-action:none}
+.cut-dk-held{opacity:.45}
+.cut-dk-strip{position:absolute;inset:3px 6px;z-index:42;display:grid;place-items:center;pointer-events:none;border:1px dashed var(--c-accent-text);border-radius:9px;color:var(--c-accent-text);background:color-mix(in srgb,var(--c-accent) 13%,var(--c-panel));font-weight:600}
+.cut-dk-strip.over{background:color-mix(in srgb,var(--c-accent) 30%,var(--c-panel))}
+.cut-dk-strip.blocked{color:var(--c-dim);background:var(--c-panel2);border-color:var(--c-dim)}
+.cut-dk-preview{position:absolute;top:1px;left:26px;right:4px;overflow:hidden;background:var(--c-panel2)}
+.cut-dk-preview span.incoming{flex:0 1 auto;border:1px dashed var(--c-accent-text)}
+.cut-dk-line{position:absolute;top:1px;width:3px;height:31px;background:var(--c-accent-text)}
+.cut-dk-tip{background:var(--c-panel);border-radius:7px;padding:5px 9px}
+.cut-dk-ghost small{display:block;color:var(--c-dim)}

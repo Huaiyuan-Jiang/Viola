@@ -103,7 +103,7 @@
       for(const t of this.order()){const r=this.rowEls.get(t.id);r.track=t;for(const [id,n] of r.drawn)if(gone.has(id)){n.remove();r.drawn.delete(id);}}
       this.empty.classList.toggle('hidden',this.doc.tracks.some(t=>t.clips.length));
       this.fitReadOnly();this.setWidth(this.width());this.paint(false);this.placeHead();if(this.o.laid)this.o.laid();}
-    setTime(t,follow){this.t=t;this.placeHead();if(follow&&!this.whole){const x=t*this.pps,v=this.scroll.scrollLeft,w=this.scroll.clientWidth-HEAD;if(x<v||x>v+w-40)this.scroll.scrollLeft=Math.max(0,x-w*0.15);}}
+    setTime(t,follow){this.t=t;if(this.covered)return;this.placeHead();if(follow&&!this.whole){const x=t*this.pps,v=this.scroll.scrollLeft,w=this.scroll.clientWidth-HEAD;if(x<v||x>v+w-40)this.scroll.scrollLeft=Math.max(0,x-w*0.15);}}
     // 已经比最小档还小（刚从整条模式出来）时下限就是现在这档：不会因为往小缩反而被放大
     setZoom(pps,anchorT){this.stopZoom();const old=this.pps;pps=Math.max(Math.min(this.minPps(),old),Math.min(600,pps));if(Math.abs(pps-old)<1e-6)return;const a=anchorT==null?this.t:anchorT;const off=a*old-this.scroll.scrollLeft;
       this.pps=pps;
@@ -162,6 +162,7 @@
       this.shapeKey=this.shape(doc);return true;}
     // 画看得见的那一段片段、刻度尺和波形
     paint(force,zoom=false){
+      if(this.covered)return;
       if(!this.doc)return;const v0=this.scroll.scrollLeft/this.pps,v1=(this.scroll.scrollLeft+this.scroll.clientWidth)/this.pps,pad=(v1-v0)*0.5;
       const a=this.whole?-1e9:v0-pad,b=this.whole?1e9:v1+pad;   /* 整条一屏时全部画上：缩小的过程中片段从右边滑进来，不在中间一下建出来 */
       const waves=[];
