@@ -106,7 +106,7 @@ OTHER_PROJECT = '项目已经换了，这次没有改动。'
 # 窗口认这句开头（renderer.js 的 FOLDER_GONE）：问用户要不要从最近的项目里去掉它。
 GONE_FOLDER = '找不到这个文件夹了，可能被改名、挪走或删掉了。'
 NO_RIGHT = '软件没有权限在这个文件夹里写东西，换一个文件夹试试。'
-SEAT_EXTRAS = ('resets_at', 'resets_text', 'resume_hint', 'temp', 'role', 'about', 'read_only')   # 额度重置、接着做的提示、临时成员、岗位：有就原样给页面
+SEAT_EXTRAS = ('resets_at', 'resets_text', 'resume_hint', 'temp', 'role', 'about', 'read_only', 'effort')   # 额度重置、接着做的提示、临时成员、岗位：有就原样给页面
 QUOTA_KEYS = ('resets_at', 'resets_text', 'resume_hint')
 # 打开项目前先核 .creator 里要读写的每一个路径：解析出来（跟着符号链接、目录联接走完）必须还在项目文件夹里，不然什么都不读不写
 META_ESCAPE = '项目里的 .creator 指到了项目文件夹外面（符号链接或目录联接），软件没有打开这个项目，也没有往里写任何东西。'
@@ -1321,7 +1321,7 @@ class Bridge:
         for p in out: summary[kinds[p['pill']]] += 1
         return dict(ok=True, projects=out, summary=summary)
 
-    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None):
+    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None, effort=None):
         """加一位（add）、改一位的模型（set）、去掉一位（remove）。只交给核心；核心还没有这个命令时用替身或照实说还不能用。"""
         if not self.folder: raise ValueError('先选项目文件夹。')
         if op not in ('add', 'set', 'remove'): raise ValueError('软件出了问题，这一步没做成：' + RAW + '不认识的操作。')
@@ -1331,11 +1331,13 @@ class Bridge:
             if v is not None and (not isinstance(v, str) or len(v) > 200): raise ValueError('参数不对。')
         if about is not None and (not isinstance(about, str) or len(about) > 2000): raise ValueError('参数不对。')   # 空串是清掉
         if read_only is not None and not isinstance(read_only, bool): raise ValueError('参数不对。')
+        if effort is not None and not (isinstance(effort, str) and re.fullmatch(r'[a-z]{0,16}', effort)): raise ValueError('参数不对。')   # 思考档：空串是回到这家程序自己的设置，没给是不动
         if op != 'add' and not seat: raise ValueError('要说是哪一位。')
         if op == 'add' and not (base and model) or op == 'set' and base and not model: raise ValueError('要选一个模型。')
         args = ['seat', op, self.folder] + ([seat] if op != 'add' else []) + (['--base', base] if base and op != 'remove' else []) + (['--model', model] if model and op != 'remove' else [])
         args += (['--title', title] if title else []) + (['--trade', trade] if trade and op != 'remove' else []) + (['--about', about] if about is not None and op != 'remove' else [])
         args += ([] if read_only is None or op == 'remove' else ['--read-only'] if read_only else ['--writable'])
+        args += ([] if effort is None or op == 'remove' else ['--effort', effort or 'default'])
         args += (['--stop'] if stop else []) + ['--json']
         # 带 --stop 时核心最多等 60 秒让它停住再换，桥接等 90 秒
         out = self.core_new(*args, timeout=90 if stop else 30)

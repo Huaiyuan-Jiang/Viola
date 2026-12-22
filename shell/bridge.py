@@ -142,7 +142,7 @@ def call(bridge, request):
     elif method == 'defaults': result = bridge.defaults()
     elif method == 'defaultsSet': result = bridge.defaults_set(request.get('data'))
     elif method == 'defaultsReset': result = bridge.defaults_reset()
-    elif method == 'seat': result = bridge.seat(request.get('op'), request.get('seat'), request.get('base'), request.get('model'), request.get('title'), request.get('stop') is True, request.get('trade'), request.get('about'), request.get('read_only'))
+    elif method == 'seat': result = bridge.seat(request.get('op'), request.get('seat'), request.get('base'), request.get('model'), request.get('title'), request.get('stop') is True, request.get('trade'), request.get('about'), request.get('read_only'), request.get('effort'))
     # 岗位预设、检查工坊、用户偏好、目标卡、素材来历、最近项目摘要
     elif method == 'presets': result = bridge.presets()
     elif method == 'presetApply': result = bridge.preset_apply(request.get('folder'), request.get('role_id'), request.get('base'), request.get('model'))

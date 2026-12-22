@@ -2,7 +2,7 @@
 
   python -m core project FOLDER [--name NAME] [--base NAME --model MODEL] [--team team.json] [--plugins a,b]
                                                     make FOLDER a project, or change who leads it and who can be asked
-  python -m core seat add FOLDER --base NAME --model MODEL [--title 名字] [--trade 工种] [--about 擅长什么] [--read-only|--writable]  |  seat set FOLDER SEAT
+  python -m core seat add FOLDER --base NAME --model MODEL [--title 名字] [--trade 工种] [--about 擅长什么] [--read-only|--writable] [--effort 思考档|default]  |  seat set FOLDER SEAT
                  [--base NAME --model MODEL] [--title 名字] [--trade 工种] [--stop]  |  seat remove FOLDER SEAT [--stop]  |  rename FOLDER NAME
   python -m core ask FOLDER "要它做的事" [--to SEAT] [--card card.json]     give an agent something to do (Viola by default)
   python -m core tell FOLDER SEAT "补一句话"          a note; it reaches the agent with the next thing it sees
@@ -30,7 +30,7 @@ from pathlib import Path
 from . import events
 from .desk import project
 
-FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'name')
+FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'name', 'effort')
 INTERNAL = '软件自己出了错，这次没有改动。错误已经记下。'
 PARTIAL = '软件自己出了错，可能只改了一部分，请打开设置看一眼。'
 
@@ -140,6 +140,7 @@ def main():
         if op != 'remove':   # a seat that only reads and advises; --writable takes it back
             p.add_argument('--read-only', dest='read_only', action='store_const', const=True, default=None)
             p.add_argument('--writable', dest='read_only', action='store_const', const=False, default=None)
+            p.add_argument('--effort', help='这位成员的思考档（这家程序认的那几档之一）；default 回到程序自己的设置')
     mine = sub.add_parser('defaults')
     mine.add_argument('op', nargs='?', choices=('show', 'set', 'reset'), default='show')
     mine.add_argument('--file', help='set 时：和软件自带的 默认项目.json 同样格式的一组')
