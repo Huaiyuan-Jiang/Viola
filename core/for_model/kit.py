@@ -5,6 +5,7 @@ The software does the work, so nothing in the workdir says where the software or
 """
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import json
 import re
@@ -96,16 +97,16 @@ class Parser(argparse.ArgumentParser):
         raise Bad(f'命令写得不对：{message}')
 
 
-def plugins(enabled, has=()):
-    """{name: spec} for the enabled plugin folders that exist, and those whose plugin.json says "always" whatever a project's own list says (lists
-    written out before such a plugin came carry no name of it); one whose for_bases_without names what this seat's base `has` (mcp) is not listed."""
+def plugins(enabled, has=(), brief=False):
+    """{name: spec} for the enabled plugin folders that exist, those whose plugin.json says "always" whatever a project's own list says (lists written out
+    before such a plugin came carry no name of it), and but for the `brief` those saying "on_call" (run when called, not listed); none whose for_bases_without names what `has`."""
     found = {}
     for name in [*enabled, *(p.name for p in (sorted(PLUGINS.iterdir()) if PLUGINS.is_dir() else []) if p.name not in enabled)]:
         if name in ('ask', 'tell', 'answer', 'wait', 'check', 'frame', 'later', 'cancel', 'spawn', 'retire', 'propose'):
             continue
         try:
             spec = json.loads((PLUGINS / name / 'plugin.json').read_text(encoding='utf-8'))
-            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True):
+            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True or spec.get('on_call') is True and not brief):
                 found[name] = spec
         except (OSError, ValueError):
             continue
@@ -203,6 +204,18 @@ def ui_now(ui):
     return '用户刚换回了完整界面，从这件活起，前面说的「用户当面交代新活先摆几种做法让他点」不再算：照平常的做法，只有几种明显不同的做法要用户挑时才问。'
 
 
+def persona(part='人设卡'):
+    """小薇's own words from 小薇.md: the whole card (人设卡) for the seat that leads, its one line for the sticky card (一句话版), and what a
+    member is told of the team it works in (成员版). Written apart from 说明.md, which keeps the ways of working."""
+    text = (HERE / '小薇.md').read_text(encoding='utf-8')
+    return dict(re.findall(r'^## (\S+)\n(.*?)(?=^## |\Z)', text, re.M | re.S)).get(part, '').strip()
+
+
+def persona_mark(part='人设卡'):
+    """Which card a session was told: one told an older card, or none (a session begun before there was one), gets this one with its next job."""
+    return hashlib.sha256(persona(part).encode('utf-8')).hexdigest()[:16]
+
+
 def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=(), project=None, parallel='normal', ui='classic'):
     """What a model is told when its session starts, from the sections of 说明.md: what this software is, its own part in the project,
     who else is here, its tools, what to do when stuck. Only what this seat can use. `mates` is {seat: its settings}. `project`: what the user calls it."""
@@ -217,13 +230,14 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
         return shelved(text='\n'.join(line[m.end():] if m else line for m, line in marked if not m or holds[m[1]]))   # before any user's words go in
 
     def listed(name, info):   # one teammate: the name to type, what it is called, what it is good at, whether it can read images
-        called = info.get('title') or ('Viola' if name == 'viola' else '')
+        called = info.get('title') or ('小薇' if name == 'viola' else '')
         return f'- `{name}`' + (f'，叫「{called}」' if called else '') + (f'。{info["about"]}' if info.get('about') else '') + ('。它读不了图' if info.get('blind') else '') + ('。能听音看片' if info.get('hears') else '。不能直接听音看片' if 'hears' in info else '') + (TEMP if info.get('temp') else '')
 
     role = for_this_seat('Viola' if viola else '成员')
+    role = role if viola else '\n'.join(p for p in (persona('成员版'), role) if p)   # a member knows whose team it is in, and that it is not 小薇 itself
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has).values() if (line := shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`'))]
-    parts = [for_this_seat('软件'), role]
+    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has, brief=True).values() if (line := shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`'))]
+    parts = [for_this_seat('软件')] + ([persona()] if viola else []) + [role]   # who it is, right after what the software is: the pointer to 说明.md stays near the top (test_keep); system words carry it too (base.persona)
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))
     if owner:

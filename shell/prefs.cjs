@@ -8,6 +8,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const {EventEmitter} = require('node:events');
 const {vouch} = require('./user_wrote.cjs');
+const safeJson = require('./safe-json.cjs');
 
 // 过程中同步进度的详细程度：AI 干活途中向用户说多少。默认 normal 不写任何话，和没有这一项时一模一样。
 // 不管哪一档，要用户拿主意的问题、做不下去的情况、最后的回话都照旧（核心的说明和卡里本来就这样要求，这里的话也再说一遍）。
@@ -26,7 +27,8 @@ const KEYS = {
   // 匿名用量统计（shell/telemetry-ipc.cjs 同步给 Python 那边）：keep 的项「恢复默认」不动，免得悄悄把用户关掉的统计又打开
   telemetryOn: {default: true, values: [true, false], keep: true},
   telemetryAsked: {default: false, values: [true, false], keep: true},
-  // 看过统计说明（上报只认它和 telemetryOn：没看过就不报，开关开着也不报）。telemetryAsked 只记「答过 / 动过开关」，分不出看没看过说明
+  // 旧说明没有安装编号。保留旧选择，旧版关闭过的人不再弹窗。
+  telemetryConsentV2: {default: null, values: [null, true, false], keep: true},
   telemetrySeen: {default: false, values: [true, false], keep: true},
   // 剪辑页预览用小份副本（可以打开的功能）：默认关，关着时剪辑页和没有这一项时一模一样（shell/cut/host.cjs 的 proxyOn）
   cutProxy: {default: false, values: [true, false]},
@@ -38,9 +40,18 @@ const FILE = 'prefs.json', RULES_FILE = '设置里选的规矩.json', PARALLEL_F
 const events = new EventEmitter();
 
 function known(key) { if (!Object.hasOwn(KEYS, key)) throw Error('设置里没有这一项。'); return KEYS[key]; }
-function readAll(ud) {
-  let v = null; try { v = JSON.parse(fs.readFileSync(path.join(ud, FILE), 'utf8').replace(/^\uFEFF/, '')); } catch { v = null; }
-  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+function readAll(ud, strict = false, quarantine = false) {
+  const file = path.join(ud, FILE);
+  const got = safeJson.readJson(file, safeJson.isPlainObject, {quarantine});
+  if (got.state === 'ok') return got.value;
+  if (got.state === 'missing') return {};
+  if (got.state === 'corrupt') {
+    if (quarantine) return {};
+    if (strict) throw Error(`软件设置文件（${file}）坏了，这次没有改。你可以修好它，或点「恢复默认」重新生成。`);
+    return {};
+  }
+  if (strict) throw Error(`软件设置文件（${file}）现在读不到或被其他程序占着，这次没有改。等几秒再试。`);
+  return {};
 }
 function pick(key, raw) { const k = known(key); return k.values.some(x => x === raw) ? raw : k.default; }
 function get(ud, key) { return pick(key, readAll(ud)[key]); }
@@ -53,11 +64,7 @@ function coreDir(env = process.env) {
 }
 function rulesOf(values) { return Object.keys(KEYS).map(key => KEYS[key].rule ? KEYS[key].rule(values[key]) : null).filter(Boolean); }
 // 先写旁边的临时文件再换名：写到一半断电，核心读到的也是完整的旧文件或新文件（核心读不通会停工并说清，见 base.py 的 user_file）
-function writeAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  const tmp = file + '.' + process.pid + '.tmp';
-  try { fs.writeFileSync(tmp, text, 'utf8'); fs.renameSync(tmp, file); } catch (e) { try { fs.rmSync(tmp, {force: true}); } catch {} throw e; }
-}
+function writeAtomic(file, text) { safeJson.writeAtomic(file, text); }
 // 先更新核心需要的文件，最后写窗口设置。任何一步失败，就按相反顺序还原先前写过的文件。
 // 并行档位是调度参数，不向每位成员的常驻规矩卡添加文字。
 function writeBoth(ud, dir, raw, keys, syncOnly = false) {
@@ -90,20 +97,27 @@ function checkCoreDir(given, own, fallback) {
 }
 // 核心那份和现在的设置对不上才写（启动时调一次：换过核心用户目录、或者文件被删了，都能补上）
 function syncRules(ud, dir = coreDir()) {
-  return rulesOf(writeBoth(ud, dir, readAll(ud), Object.keys(KEYS), true));
+  return rulesOf(writeBoth(ud, dir, readAll(ud, true), Object.keys(KEYS), true));
 }
 // 只在保存成功后通知各窗口。
 function set(ud, key, value, dir = coreDir()) {
   const k = known(key);
   if (!k.values.some(x => x === value)) throw Error('这一项没有这个选项。');
-  const next = {...readAll(ud), [key]: value};
+  const next = {...readAll(ud, true), [key]: value};
   writeBoth(ud, dir, next, [key]);
   events.emit('change', key, value);
   return value;
 }
+// 同一次写入同步旧开关，回退版本后仍尊重用户的选择。
+function setTelemetry(ud, consent, on, dir) {
+  const next = {...readAll(ud), telemetryConsentV2: consent, telemetryOn: on};
+  writeBoth(ud, dir, next, ['telemetryConsentV2', 'telemetryOn']);
+  events.emit('change', 'telemetryConsentV2', consent);
+}
+
 // 恢复默认：表里每一项都回默认（设置页的「恢复默认」调），一项一项发变了的通知；标了 keep 的（统计开关）保持原样
 function reset(ud, dir = coreDir()) {
-  const raw = readAll(ud), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
+  const raw = readAll(ud, true, true), before = valuesOf(raw), keys = Object.keys(KEYS).filter(key => !KEYS[key].keep);
   for (const key of keys) delete raw[key];
   const after = writeBoth(ud, dir, raw, keys);
   for (const key of keys) if (before[key] !== KEYS[key].default) events.emit('change', key, KEYS[key].default);
@@ -117,6 +131,7 @@ function register({ipcMain, app, BrowserWindow}) {
   ipcMain.handle('creator:pref', (_, op, key, value) => {
     if (op === 'get') return get(ud(), String(key || ''));
     if (op === 'all') return all(ud());
+    if (op === 'set' && String(key) === 'telemetryConsentV2') throw Error('请在隐私设置里选择。');
     if (op === 'set') return set(ud(), String(key || ''), value);
     if (op === 'reset') return reset(ud());
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
@@ -126,4 +141,4 @@ function register({ipcMain, app, BrowserWindow}) {
   });
 }
 
-module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};
+module.exports = {KEYS, PROGRESS_RULES, FILE, RULES_FILE, events, get, all, set, setTelemetry, reset, syncRules, coreDir, checkCoreDir, rulesOf, register};

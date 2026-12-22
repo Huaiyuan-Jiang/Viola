@@ -1,5 +1,5 @@
 // 首次引导：第一次打开软件时带用户接好 AI。先认出电脑上已有的 AI 程序（认出来的写在每一家的卡片上），选用哪几家（可多选），
-// 缺的程序马上从官网装，填 API Key（WorkBuddy 登录它自己的账号），装的那几分钟看新手教程（ui/tour.js），装好、测通就开第一个项目。
+// 缺的程序马上从官网装，填 API Key，装的那几分钟看新手教程（ui/tour.js），装好、测通就开第一个项目。
 // 和后端之间只走 creator.onboard(op, payload) 和 creator.onOnboard(listener)。
 // 后端还没接时没有 creator.onboard：不自动弹，首页那张卡照旧（renderer.js 的 drawOnboard）。测试和演示用 useBackend 换成假后端（tests/onboard-fake.cjs）。
 (function (root) {
@@ -38,7 +38,6 @@
     deskOther: '目前只支持在它自己的窗口里用，小薇暂时接不上。',
     desk: {
       'claude-desktop': '桌面聊天窗口没法直接连，装好 Claude Code 登录同一个 Claude 账号，再选上面的 Claude 卡片就行。',
-      'kimi-desktop': '桌面版只供日常对话使用，小薇接的是 Kimi Code。直接选上面的 Kimi 卡片，用同一个 Kimi 账号登录就行。',
       'minimax-desktop': '桌面窗口没法由外部调用，直接选上面的 MiniMax 卡片，小薇会改用它的命令行版来接。',
       'antigravity-ide': '编辑器本身只供写代码使用，小薇走的是它的命令行版。选上面的「Gemini（Antigravity）」卡片就能接上。',
       'cursor-ide': '编辑器窗口不能被外部程序调用。想用你的 Cursor 订阅，装上 Cursor 命令行版后再回到这里就能认出。',
@@ -47,10 +46,12 @@
       'qoder-ide': '小薇没法直接操作编辑器窗口，改装 Qoder 命令行版后就能接入。',
       'tongyi': '桌面客户端只供自己聊天使用，装好 Qwen Code 并用同一个账号登录后，小薇就能接上。',
       chatgpt: '它的聊天窗口接不进来，小薇连的是配套的 Codex。选上面的 ChatGPT 卡片，用 ChatGPT 账号登录就行。',
-      workbuddy: '桌面办公应用没法直接共享登录，选上面的 WorkBuddy 卡片，填入 CodeBuddy 的 API Key 就能接上。',
       zcode: '它存的 API Key 是加密的，小薇不会去读。选上面的智谱 GLM 卡片，填同一把 API Key 就行，共用同一份额度。'},
-    // 卡上多说的一句：Gemini CLI 能选，但 Google 不再让个人账号用它（core/bases/gemini.py），开工时才知道
-    cardNote: {gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，开工时才知道你的账号能不能用。能用 Antigravity 的话，优先选「Gemini（Antigravity）」那张卡片。'},
+    // 卡上多说的一句：Gemini CLI 能选，但 Google 不再让个人账号用它（core/bases/gemini.py），开工时才知道；CodeBuddy 提醒 Coding Plan 规则
+    cardNote: {
+      gemini: 'Google 已不再让个人账号使用 Gemini 命令行版，开工时才知道你的账号能不能用。能用 Antigravity 的话，优先选「Gemini（Antigravity）」那张卡片。',
+      codebuddy: '腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。',
+    },
     pickTitle: '想用哪几家的 AI？',
     // 选哪几家的引导语：写清点卡片就能选上、选一家就能开工、有哪家的账号就选哪家，钱直接付给那一家
     pickLead: '点卡片选上。选一家就能开始，以后在设置「通用」的「新手入门」里还能加。手上有哪家的账号或 API Key，就选哪家。钱直接付给那一家，不经过这个软件。',
@@ -77,7 +78,7 @@
     keyLater: '先存下了，联网以后再检查。',
     keyLaterUnreach: '先存下了。最后一步会再试一次这家能不能用。',
     keyUntested: '存好了。这家没法免费检查，第一次干活时才知道这个 API Key 能不能用。',
-    // 最后一屏（check 的回法）：unverified 是 Key 存好了、只有花钱才问得出，一次都没问；own-key 是 Kimi Code 里配的是你自己的 Key，要点头一次。
+    // 最后一屏（check 的回法）：unverified 是 Key 存好了、只有花钱才问得出，一次都没问；own-key 是程序里配的是你自己的 Key，要点头一次。
     // 保存以后、还没试过时的字
     doneUnverifiedChip: "已保存", ownKeyBtn: "去同意使用",
     // 付费方式只用来对上手里已有的那种：写清这里不收钱，也不替人买套餐
@@ -209,7 +210,6 @@
       whereNone: '还没找过，打开接入引导时软件会找一遍',
       via: {own: '你自己指定的位置', remembered: '你之前选过的位置', path: '软件直接能用的命令位置', login: '系统登记的命令位置', places: '官方默认安装位置', managers: '安装工具装出来的位置', registry: '系统已安装软件列表', 'start-menu': '开始菜单里的快捷方式', bundled: '软件替你装的那一份'},
       seen: {
-        workbuddy: '电脑上认出了 WorkBuddy，但它没有给别的软件接入的入口，借不了它的登录和额度。这一家实际连的是腾讯的 CodeBuddy Code，填 CodeBuddy 的 API Key 就能用。',
         zhipu: '电脑上认出了 Zcode，但它没有给别的软件接入的入口，存的 API Key 也是加密的，软件不会去读。Zcode 用的是你的智谱 API Key 或 GLM Coding Plan，填同一把 Key 就行，共用同一份额度。',
         codex: '电脑上认出了 ChatGPT 桌面版。它的聊天窗口接不了，软件用的是它带的 Codex，用 ChatGPT 账号登录就能用。'},
     },
@@ -311,7 +311,7 @@
   function whenAsked() { if (lookChoice()) askedDone(); return asked; }
   const providers = () => (S.scan && S.scan.providers) || [];
   const provider = id => providers().find(p => p.id === id) || null;
-  // 这一家现在选的付费方式（没选过是第一种）；付费方式可以带自己的 program 和 login（约定：智谱套餐和按量用的程序不同，Kimi 会员登录、按量填 Key）
+  // 这一家现在选的付费方式（没选过是第一种）；付费方式可以带自己的 program 和 login（约定：智谱套餐和按量用的程序不同，MiniMax 套餐登录、按量填 Key）
   const billingOf = p => { const list = (p && p.billing) || [], st = p && S.keys[p.id]; return list.find(b => st && b.kind === st.billing) || list[0] || null; };
   const progOf = p => { const b = billingOf(p); return (b && b.program) || (p && p.program) || {}; };
   const loginOf = p => { const b = billingOf(p); return (b && b.login) || (p && p.login) || 'key'; };
@@ -321,7 +321,6 @@
   const needsAction = p => p && !p.ready;
   const running = j => j.stage === 'queued' || j.stage === 'download' || j.stage === 'install';
   function installing() { return Object.values(S.installs).filter(running); }
-  // 这个程序是给哪几家用的：「WorkBuddy 用的程序」，比「CodeBuddy Code」好认（选的是 WorkBuddy，下面却在装 CodeBuddy Code，容易对不上）
   // 这个程序是给哪几家用的；每一行写程序名和给谁干活用（原来只写「MiniMax 用的程序」，看不出装的是什么，程序名只在鼠标提示里）
   function usedBy(program) { return S.picked.map(provider).filter(p => p && progOf(p).id === program).map(p => p.title).join('、'); }
   const label = j => { const who = usedBy(j.program); return who ? WORDS.rowName(j.title, who) : WORDS.rowNameOwn(j.title); };
@@ -480,7 +479,7 @@
     try { r = await call('key', Object.assign({provider: p.id, billing, key: k}, unverified ? {unverified: true} : {})); }
     catch (e) { r = {ok: false, code: 'unknown', why: human(e && e.message) || '没存下来，再试一次。'}; }
     if (r && r.ok) {
-      // 没测：是没网时用户自己选的先存下，还是后端说这家没有不花钱的测法（WorkBuddy 的 CodeBuddy Key），说法不一样
+      // 没测：是没网时用户自己选的先存下，还是后端说这家没有不花钱的测法，说法不一样
       st.state = 'ok'; st.msg = !r.unverified ? WORDS.keyOk : unverified ? (st.was === 'unreachable' ? WORDS.keyLaterUnreach : WORDS.keyLater) : WORDS.keyUntested; st.code = r.unverified ? 'later' : '';
       // Key 对、存好了，但后端还有话要说（套餐这段时间的额度用完了、几点恢复，code 是 used-up；账户没余额，code 是 no-balance）：照原话摆，黄色
       if (human(r.why)) { st.msg = human(r.why); st.code = r.code || 'note'; }
@@ -539,7 +538,7 @@
         // 没网、那边没回应：不是 Key 的错，只给「再试一次」（网通了自己再试）；别的让用户重填或重新登录
         // 没网、那边没回应：只给再试一次；程序没装好：重新下载；还没登录：重新登录；别的：重填 Key
         const code = r && r.code;
-        // own-key（Kimi Code 里配的是你自己的 API Key，要点头一次）：走「登录」那条路回到这一家那一屏，在那一屏问同意
+        // own-key（程序里配的是你自己的 API Key，要点头一次）：走「登录」那条路回到这一家那一屏，在那一屏问同意
         row.retry = code === 'offline' || code === 'unreachable' || code === 'quota-unknown' ? 'check' : code === 'no-program' ? 'install' : code === 'own-key' || code === 'signed-out' || (p && loginOf(p) === 'app' && code !== 'no-key') ? 'login' : 'key';
         if (row.retry === 'install') row.program = progOf(p).id;
       } catch (e) { row.state = 'failed'; row.why = human(e && e.message) || '试着用了一次，没成功。'; row.retry = 'check'; }
@@ -651,7 +650,7 @@
     if (loginOf(p) === 'custom') return (root.CreatorCustomRoute && root.CreatorCustomRoute.W.cardPay) || root.CreatorCustomRoute.W.lead;
     if (!list.length) return '用它自己的账号登录';
     if (kinds.includes('plan') && kinds.includes('metered')) return '套餐或按量付费';
-    // 只有一种：套餐写它的名字。名字不是这一家（WorkBuddy 要的是「CodeBuddy 账号」）时写清要的是哪家的 API Key（不认识这两个牌子的人对不上）
+    // 只有一种：套餐写它的名字。名字不是这一家时写清要的是哪家的 API Key
     if (kinds[0] !== 'plan') return '按量付费';
     const name = list[0].name || '套餐';
     return !name.includes(p.title) && (list[0].login || p.login) !== 'app' ? '用 ' + name + '的 API Key' : name;
@@ -689,7 +688,7 @@
       const r = h('p', 'ob-status ob-scanning'); r.setAttribute('role', 'status'); r.append(h('span', 'ob-spin'), h('span', null, WORDS.scanning)); col.append(r);
       // 找的时候先摆几张空卡占住位置，找完换成真卡片，下面的东西不跟着往下跳
       const ghost = h('div', 'ob-grid ob-ghost'); ghost.setAttribute('aria-hidden', 'true');
-      for (let i = 0; i < 5; i++) ghost.append(h('span', 'ob-card'));
+      for (let i = 0; i < 4; i++) ghost.append(h('span', 'ob-card'));
       col.append(ghost);
       const go = btn('btn accent', '下一步'); go.disabled = true; actsWith(col, WORDS.pickNone, go); return;
     }
@@ -707,16 +706,12 @@
       card.dataset.provider = p.id; card.setAttribute('role', 'checkbox'); card.setAttribute('aria-checked', String(on));
       const st = statusWords(p), top = h('span', 'ob-card-top');
       top.append(mono(p.title), h('span', 'ob-card-name', p.title));
-      if (p.id === 'deepseek') {
-        card.classList.add('ob-recommend');
-        top.append(h('span', 'ob-pick-badge', '推荐先选'));
-      }
       top.append(h('span', 'ob-check'));
       const meta = h('span', 'ob-card-meta');
       meta.append(h('span', 'ob-card-pay', payWords(p)), h('span', 'ob-card-st ' + st[0], st[1]));
       card.append(top, meta, h('span', 'ob-run' + (runs.has(p.id) ? '' : ' untested'), runs.get(p.id) || '整条剪片流程还没实测过。'));
       if (WORDS.cardNote[p.id]) card.append(h('span', 'ob-seen', WORDS.cardNote[p.id]));
-      // 这台电脑上装着、但接不了的桌面软件（WorkBuddy、Zcode），挂在能走通的这一家上，当场说为什么、怎么办
+      // 这台电脑上装着、但接不了的桌面软件（如 Zcode），挂在能走通的这一家上，当场说为什么、怎么办
       if ((p.seen || []).length && WORDS.found.seen[p.id]) card.append(h('span', 'ob-seen', WORDS.found.seen[p.id]));
       if (p.id === 'deepseek') card.append(h('span', 'ob-run-note', '实测不是保证，也会超时或剪错。交齐文件不代表质量，成片请自己看一遍。'));
       grid.append(card);
@@ -729,7 +724,7 @@
     go.disabled = !chosen.length;
     actsWith(col, pickNote(chosen, allReady), go);
   }
-  // 认出了但接不了的桌面软件：挂在卡上说过的（WorkBuddy、Zcode、ChatGPT 桌面版）不重复，其余列在这里，不装作没看见
+  // 认出了但接不了的桌面软件：挂在卡上说过的（Zcode、ChatGPT 桌面版）不重复，其余列在这里，不装作没看见
   function drawDesktop(col, cards) {
     const said = new Set(cards.filter(p => WORDS.found.seen[p.id]).flatMap(p => (p.seen || []).map(x => x.id)));
     const list = ((S.scan && S.scan.programs) || []).filter(x => x && x.usable === false && !said.has(x.id));
@@ -763,6 +758,7 @@
     if (app && (billingOf(p) || {}).ownKey) { drawOwnKey(col, p); withBack(col); return; }
     if (app) head(col, '登录 ' + p.title, WORDS.appLead(p.title, progOf(p).title || p.title)); else head(col, '填 ' + p.title + ' 的 API Key', WORDS.keyLead(p.title));
     payChooser(col, p, st);
+    if (p.id === 'codebuddy' && WORDS.cardNote.codebuddy) { const n = h('div', 'ob-note warn'); n.setAttribute('role', 'note'); n.append(h('span', null, WORDS.cardNote.codebuddy)); col.append(n); }
     if (app) drawLogin(col, p); else drawKeyField(col, p, st);
     pickRow(col, p);
     withBack(col);
@@ -770,7 +766,7 @@
   // 两种付费方式时让选；换了付费方式，它要的程序跟着换（ensureInstalls）
   function payChooser(col, p, st) {
     const one = (p.billing || []).length === 1 ? p.billing[0] : null;
-    // 只有一种付费方式、名字又不是这一家（WorkBuddy 要的是 CodeBuddy 账号）：说一句要的是哪家的 Key
+    // 只有一种付费方式、名字又不是这一家：说一句要的是哪家的 Key
     if (one && one.kind === 'plan' && one.name && !String(one.name).includes(p.title)) { col.append(h('p', 'ob-muted ob-pay-other', WORDS.payOther(p.title, one.name))); return; }
     if ((p.billing || []).length > 1) {
       const asks = loginOf(p) === 'app' && !st.useKey ? WORDS.payLabelApp : WORDS.payLabel;

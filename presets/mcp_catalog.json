@@ -23,7 +23,7 @@
   },
   {
     "id": "elevenlabs",
-    "title": "ElevenLabs 官方 MCP",
+    "title": "配音工具（elevenlabs-mcp）",
     "type": "stdio",
     "command": "uvx",
     "args": [
@@ -32,14 +32,14 @@
     "env_fields": [
       {
         "key": "ELEVENLABS_API_KEY",
-        "label": "ElevenLabs API Key",
+        "label": "API Key",
         "secret": true,
         "required": true
       }
     ],
     "timeout_s": 180,
-    "summary": "配音、音效、配乐、声音克隆与多语种配音，按用量扣你 ElevenLabs 账号的额度",
-    "needs": "装好 uv（一个装 Python 工具的小程序），再准备一个 ElevenLabs 的 API Key",
+    "summary": "配音、音效、配乐、声音克隆和多语种配音，按用量扣服务商账号的额度",
+    "needs": "装好 uv（一个装 Python 工具的小程序），再准备对应的 API Key",
     "writes_outside": false,
     "calls_models": true,
     "requires": {

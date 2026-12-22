@@ -1,7 +1,7 @@
 """跟着画面里的人或东西走的几条命令。量法在 follow_core.py，摆法用 reply_measure.layout（和剪辑页、导出同一套）。
 
 - cut face：认脸并逐帧跟踪，只量不改（给人打码用 post 打码 --face）。
-- cut follow：贴纸、文字跟着人脸或框住的东西走，写进它们的 x、y（和 scale）关键帧。
+- cut follow：收起来了，让字、贴纸跟着人走统一用 post 跟住；还敲 cut follow 只回一句指过去（以前做好的跟随就是普通关键帧，不受影响）。
 - cut camera：智能运镜，画面自己放大、平移，让人一直在画面中间，四边不露底。
 - cut reframe：智能横竖屏，另存一集换成竖屏（或别的画幅），主轨每段自己量主体、写好平移。
 全部只写现有字段（关键帧），剪辑页里能逐项改；每个时刻的框存在 .creator/scratch/跟踪/ 给人核对。"""
@@ -15,13 +15,11 @@ from .main import Bad
 
 USAGE = {
     'face': 'cut face 集名 片段编号 [--face 1|left|right|center|all] [--box x,y,w,h --at 秒]',
-    'follow': 'cut follow 集名 贴纸或文字片段… --to 被跟的画面片段 [--face 1|left|right] [--box x,y,w,h --at 秒] [--offset 右,上] [--size] [--fit] [--replace]',
     'camera': 'cut camera 集名 片段编号… [--zoom 1.3] [--size] [--face 1|left|right] [--box x,y,w,h --at 秒] [--replace]',
     'reframe': 'cut reframe 集名 [--frame 1080x1920] [--name 新集名] [--face 1|left|right]',
 }
 EXAMPLE = {
     'face': 'cut face 第1集 c_ab12',
-    'follow': 'cut follow 第1集 c_st01 --to c_ab12',
     'camera': 'cut camera 第1集 c_ab12',
     'reframe': 'cut reframe 第1集 --frame 1080x1920',
 }
@@ -29,9 +27,6 @@ HOW = {
     'face': ('cut face 认脸并逐帧跟踪：回话给认到几个人、每个人哪几秒在、每 0.5 秒的框（占画面的几成），全部时刻的框存在 .creator/scratch/跟踪/。'
              '不是脸用 --box x,y,w,h 框住它：先 cut still 集名 --at 秒 看那一刻的画面，框的中心和宽高按那张图（画布）的几成写，--at 写同一个时间线秒。'
              '给人打码用 post 打码 素材 --face（逐帧认脸、像素马赛克、做完自己查露脸），做好的新素材再换进时间线。'),
-    'follow': ('cut follow 让贴纸（画面轨上的图片）或文字跟着人脸走：先把贴纸、文字放到想要的位置（相对脸），软件照这个相对位置每一刻跟着脸挪，写成 x、y 关键帧。'
-               '没摆过（还在画布正中）时贴纸放头顶、文字放下巴下面。--offset 右,上 直接写离脸中心多少像素（向右、向上为正）；'
-               '--size 让大小跟着脸变（人走近变大）；--fit 把贴纸缩放到盖住整张脸（挡脸用）。不是脸用 --box 框住要跟的东西。'),
     'camera': ('cut camera 智能运镜：量这段里的人（或 --box 框住的东西），放大 --zoom 倍（默认 1.3）再逐刻平移，让人一直在画面中间、头顶留一点空，四边不露底；'
                '--size 让镜头跟着人推拉（人走远就推近，保持人在画面里一样大）。已经有位置、大小关键帧的要加 --replace。'
                '回话给改前改后人离画面中心多少像素、有几刻顶到边走不过去。'),
@@ -42,12 +37,13 @@ HOW = {
 
 
 def register(COMMANDS, USAGE_, EXAMPLE_, HOW_, HOW_OF, ALIAS, OP_WORDS):
-    for op, fn in (('face', cmd_face), ('follow', cmd_follow), ('camera', cmd_camera), ('reframe', cmd_reframe)):
+    for op, fn in (('face', cmd_face), ('camera', cmd_camera), ('reframe', cmd_reframe)):
         COMMANDS[op] = fn
         USAGE_[op], EXAMPLE_[op], HOW_[op] = USAGE[op], EXAMPLE[op], HOW[op]
         HOW_OF[op] = op
+    for word in FOLLOW_WORDS:   # 跟着人走统一用 post 跟住：这几个叫法回一句指过去，帮助里不再列
+        COMMANDS[word] = cmd_follow_moved
     for word, op in (('faces', 'face'), ('track_face', 'face'), ('facetrack', 'face'), ('人脸', 'face'),
-                     ('tracking', 'follow'), ('stick', 'follow'), ('attach', 'follow'), ('跟踪', 'follow'), ('贴纸跟踪', 'follow'), ('文字跟踪', 'follow'),
                      ('autocam', 'camera'), ('auto_follow', 'camera'), ('smart_camera', 'camera'), ('运镜', 'camera'), ('智能运镜', 'camera'),
                      ('reformat', 'reframe'), ('vertical', 'reframe'), ('portrait', 'reframe'), ('横转竖', 'reframe'), ('竖屏', 'reframe'), ('智能画幅', 'reframe')):
         ALIAS.setdefault(word, op)
@@ -218,178 +214,44 @@ def cmd_face(work, me, argv):
              + f'{who}认到 {tr.found} 个时刻（{pct(tr.found, len(tr.times))}），{where(tr, clip)}；平滑后的中心离每一刻实测最多 {tr.drift():.0f} 像素（素材原大的像素）。',
              f'每 0.5 秒的{who}框（中心横,竖,宽x高，占画面的几成，时间是时间线秒）：{table(tr, clip)}',
              f'全部时刻的框：{saved}。']
-    lines.append('只量没改时间线。要给人打码用 post 打码 素材 --face；要让贴纸、文字跟着走用 cut follow；要让画面跟着人走用 cut camera。')
+    lines.append('只量没改时间线。要给人打码用 post 打码 素材 --face；要让名字、贴纸、圆圈跟着人走用 post 跟住；要让画面跟着人走用 cut camera。')
     return '\n'.join(lines)
 
 
 # ---------- 画布上的位置 ----------
 
-def canvas_points(doc, base, tr, T):
-    """被跟的东西在时间线第 T 秒落在画布哪儿：(X, Y, 宽像素, 高像素)，Y 向下。"""
-    L = rm.layout(doc, base, T)
-    if L is None:
-        return None
-    u, v, w, h = tr.at(T - float(base['start']))
-    X, Y = rm.to_canvas(L, u, v)
-    return X, Y, w * L['w'], h * L['h']
+FOLLOW_WORDS = ('follow', 'tracking', 'stick', 'attach', '跟踪', '贴纸跟踪', '文字跟踪')
+LEFT_RIGHT = {'left': '左', 'right': '右', 'center': '中间', 'main': '最大', 'biggest': '最大'}
 
 
-def text_height(doc, c):
-    W, H, _ = rm.canvas_of(doc)
-    size = rm.num(c.get('size'), 7.2) or 7.2
-    lines = max(1, str(c.get('text') or '').count('\n') + 1)
-    return size / 7.2 * 54 * min(W, H) / 1080 * 1.25 * lines * rm.num(c.get('scale'), 1)
-
-
-def own_height(doc, t, c, T):
-    if t.get('kind') == 'text':
-        return text_height(doc, c)
-    L = rm.layout(doc, c, T)
-    return L['h'] if L else 0
-
-
-def cmd_follow(work, me, argv):
-    from . import ops
-    p = common('follow')
-    p.add_argument('--to', default='')
-    p.add_argument('--offset', default='')
-    p.add_argument('--size', action='store_true')
-    p.add_argument('--fit', action='store_true')
-    p.add_argument('--replace', action='store_true')
-    a = p.parse_args(argv)
-    if not a.ids:
-        raise Bad(f'写要跟着走的贴纸或文字片段编号。写法：{USAGE["follow"]}。例：{EXAMPLE["follow"]}')
-    if not a.to:
-        raise Bad(f'用 --to 写被跟的那段画面（人所在的视频片段编号）。例：{EXAMPLE["follow"]}')
-    if face_of(a.face) == 'all':
-        raise Bad('跟着走只能跟一个人：--face 写 1、2、left、right 或 center。')
-    off = None
-    if a.offset:
-        try:
-            off = tuple(float(x) for x in re.split(r'[,，]', a.offset))
-        except ValueError:
-            off = ()
-        if len(off) != 2:
-            raise Bad('--offset 写 右,上 两个数：离被跟的东西中心向右、向上各多少像素（画布像素，向左、向下写负数），比如 --offset 0,180。')
-    if a.fit and (a.offset or a.size):
-        raise Bad('--fit 是盖住整张脸（放在脸中间、大小跟着脸），不用再写 --offset、--size。')
-    name, doc = peek(work, a.episode)
-    bt, base = picture_clip(doc, a.to)
-    with_media(work, doc, base['media'])
-    movers = []
-    for cid in dict.fromkeys(a.ids):
-        if cid == base['id']:
-            raise Bad(f'{cid} 就是被跟的那段。要让画面自己跟着人走用 cut camera。')
-        t, c = ops.clip_of(doc, cid)
-        if t.get('kind') not in ('video', 'text'):
-            raise Bad(f'{cid} 是声音片段，没有位置可跟。')
-        if t.get('kind') == 'video' and c.get('media'):
-            with_media(work, doc, c['media'])
-        a0, a1 = max(float(c['start']), float(base['start'])), min(float(c['start']) + float(c['duration']), float(base['start']) + float(base['duration']))
-        if a1 - a0 < 0.05:
-            raise Bad(f'{cid}（{s2(c["start"])}–{s2(float(c["start"]) + float(c["duration"]))} 秒）和被跟的 {base["id"]}（{s2(base["start"])}–'
-                      f'{s2(float(base["start"]) + float(base["duration"]))} 秒）在时间线上没有重叠，跟不了。先把它挪到那段画面上面。')
-        if set(c.get('keys') or {}) & {'x', 'y'} and not a.replace:
-            raise Bad(f'{cid} 已经有位置关键帧了，要盖掉加 --replace。')
-        movers.append((t, c, a0, a1))
-    lo, hi = min(m[2] for m in movers), max(m[3] for m in movers)
-    tr = measure_clip(work, doc, base, a, span=(lo - float(base['start']), hi - float(base['start'])))
-    saved = core.save(work, name, base, tr)
-    W, H, _ = rm.canvas_of(doc)
-    who = '框住的东西' if tr.how == 'box' else '脸'
-    plans, report = [], []
-    for t, c, a0, a1 in movers:
-        Ts = [float(base['start']) + x for x in tr.times if a0 - 1e-6 <= float(base['start']) + x <= a1 + 1e-6] or [a0]
-        pts = [canvas_points(doc, base, tr, T) for T in Ts]
-        if any(q is None for q in pts):
-            raise Bad(f'{base["id"]} 的摆放算不出来（素材大小不知道），跟不了。')
-        X0, Y0, fw0, fh0 = pts[0]
-        kind = t.get('kind')
-        side = None   # 没摆过时：每一刻按那一刻的脸高放到头顶（贴纸）或下巴下面（字），脸变大字不压脸
-        if a.fit:
-            dx, dy = 0.0, 0.0
-        elif off is not None:
-            dx, dy = off[0], -off[1]
-        elif placed(c, a0, X0, Y0, fh0, W, H):
-            cx = W / 2 + rm.value_at(c, 'x', a0) * W / 2
-            cy = H / 2 - rm.value_at(c, 'y', a0) * H / 2
-            dx, dy = cx - X0, cy - Y0   # 照它现在离脸多远跟着走
+def cmd_follow_moved(work, me, argv):
+    """cut follow 收起来了：让字、贴纸跟着人走统一用 post 跟住。回一句人话，能照抄的话把写法换好。"""
+    name = argv[0] if argv and not argv[0].startswith('-') else '集名'
+    ids, to, face, boxed, i = [], '视频片段', '', False, 1
+    while i < len(argv):
+        x = argv[i]
+        nxt = argv[i + 1] if i + 1 < len(argv) else ''
+        if x == '--to' and nxt:
+            to, i = nxt, i + 2
+        elif x == '--face' and nxt and not nxt.startswith('-'):
+            face, i = nxt, i + 2
+        elif x.startswith('-'):
+            boxed = boxed or x == '--box'
+            i += 2 if nxt and not nxt.startswith('-') else 1
         else:
-            oh = own_height(doc, t, c, a0)
-            side = 1 if kind == 'text' else -1
-            dx, dy = 0.0, (fh0 / 2 + oh / 2 + 0.05 * fh0) * side
-        xs, ys, ss = [], [], []
-        base_scale = rm.value_at(c, 'scale', a0) or 1   # 有大小关键帧时按那一刻的大小，不按静态的 scale
-        if a.fit:
-            if kind == 'text':
-                raise Bad('--fit 是让贴纸盖住脸，文字用 --size。')
-            L = rm.layout(doc, c, a0)
-            if not L or L['w'] <= 0:
-                raise Bad(f'{c["id"]} 的大小算不出来。')
-            fit_w, fit_h = L['w'] / base_scale, L['h'] / base_scale   # scale 为 1 时贴纸多大
-        out_of = 0
-        for T, (X, Y, fw, fh) in zip(Ts, pts):
-            if side is not None:
-                grow = fw / max(1e-6, fw0) if a.size else 1.0   # --size 时字、贴纸跟着变大，离脸的距离也按变大后的高算
-                dy = (fh / 2 + oh * grow / 2 + 0.05 * fh) * side
-            xs.append((X + dx - W / 2) / (W / 2))
-            ys.append((H / 2 - (Y + dy)) / (H / 2))
-            if a.fit:   # 宽、高都要盖住：侧脸变窄时照高算，不缩小露出上下
-                ss.append(1.3 * max(fw / fit_w, fh / fit_h))
-            elif a.size:
-                ss.append(base_scale * fw / max(1e-6, fw0))
-            if not (0 <= X + dx <= W and 0 <= Y + dy <= H):
-                out_of += 1
-        dy = (fh0 / 2 + oh / 2 + 0.05 * fh0) * side if side is not None else dy
-        rel = [T - float(c['start']) for T in Ts]
-        kx, ex = core.keys_for(rel, xs, 1.5 / (W / 2))
-        ky, ey = core.keys_for(rel, ys, 1.5 / (H / 2))
-        keys = {'x': kx, 'y': ky}
-        if ss:
-            keys['scale'], _ = core.keys_for(rel, ss, 0.004)
-        plans.append((c['id'], keys, geometry(c)))
-        steps = [math.hypot((xs[k] - xs[k - 1]) * W / 2, (ys[k] - ys[k - 1]) * H / 2) for k in range(1, len(xs))]
-        report.append(f'{c["id"]}（{"文字" if kind == "text" else "贴纸"}）：离{who}中心 右 {round(dx)}、{"下" if dy >= 0 else "上"} {round(abs(dy))} 像素，'
-                      f'{s2(a0)}–{s2(a1)} 秒走了 {round(sum(steps))} 像素（横向 {round(min(xs) * W / 2)} 到 {round(max(xs) * W / 2)}），'
-                      f'写了 {len(kx)} 个 x、{len(ky)} 个 y 关键帧' + (f'、{len(keys["scale"])} 个大小关键帧' if ss else '')
-                      + f'，抽稀后和逐刻算的位置最多差 {s2(max(ex * W / 2, ey * H / 2))} 像素'
-                      + (f'；有 {out_of} 个时刻中心跑出了画布' if out_of else '') + '。')
+            ids.append(x)
+            i += 1
+    who = LEFT_RIGHT.get(face.lower(), '')   # 数字不搬：这里的数字按出现次数排，post 跟住 里是从左数第几个，意思不一样
+    put = ','.join(f'{c}@右' for c in ids) or '名字片段@右'
+    if boxed:
+        line = f'post 跟住 {name} {to} --box x,y,w,h@秒 --put {put}（post 里的 --box 按这段视频原尺寸的像素写，不是画面的几成）'
+    else:
+        line = f'post 跟住 {name} {to} --face{" " + who if who else ""} --put {put}'
+    return ('让字、贴纸、圆圈跟着画面里的人走，现在统一用 post 跟住，cut follow 不再用了。\n'
+            f'照这样写：{line}\n'
+            '画面里有几个人时，--face 后面写 左、右 或第几个（从左数）；@右 是把它挂在人的右边，也能写 @身上、@头上、@右上。'
+            '用 post 跟住 -h 看全部写法。以前用 cut follow 做好的跟随不受影响，照样能看、能导出。'), 1
 
-    def plan(d):
-        unchanged(d, base['id'], geometry(base))
-        touched = []
-        for cid, keys, snap in plans:
-            unchanged(d, cid, snap)
-            t2, _ = ops.clip_of(d, cid)
-            if t2.get('locked'):
-                raise Bad(f'{ops.label(t2)} {ops.lock_words(t2)}，改不了。')
-            touched.append(t2['id'])
-
-        def apply(d2):
-            for cid, keys, _ in plans:
-                _, c2 = ops.clip_of(d2, cid)
-                c2['keys'] = {k: v for k, v in (c2.get('keys') or {}).items() if k not in keys} | keys
-            return d2
-        return dict(what=f'让 {"、".join(x[0] for x in plans)} 跟着 {base["id"]} 里的{who}走', track=touched[0], clip=plans[0][0], tracks=list(dict.fromkeys(touched)),
-                    apply=apply, say=lambda d3: '跟上了。' + ops.rev(d3) + f'核对：cut still {name} --at {s2(lo)},{s2((lo + hi) / 2)},{s2(hi - 0.05)}。')
-    said = ops.step(work, me, name, 'follow', plan, a.why, a.force, near=dict(clip=plans[0][0]))
-    head = (tr.note + '\n' if tr.note else '') + f'{base["id"]} 里的{who}量了 {len(tr.times)} 个时刻，认到 {tr.found} 个（{pct(tr.found, len(tr.times))}），{where(tr, base)}；平滑后离实测最多 {tr.drift():.0f} 像素（素材像素）。逐刻的框：{saved}。'
-    return head + '\n' + '\n'.join(report) + '\n' + said
-
-
-def placed(c, a0, X0, Y0, fh0, W, H):
-    """贴纸、文字是不是已经照着脸摆过：有位置关键帧，或者摆在脸附近（离脸中心不超过三张脸高、也不超过画布高的 35%）。
-    字幕轨默认放在画面下部、剪辑页存过的默认位置都不算摆过，照没摆过放到头顶或下巴下面。"""
-    if (c.get('keys') or {}).get('x') or (c.get('keys') or {}).get('y'):
-        return True
-    if abs(rm.num(c.get('x'))) < 1e-6 and abs(rm.num(c.get('y'))) < 1e-6:
-        return False
-    cx = W / 2 + rm.value_at(c, 'x', a0) * W / 2
-    cy = H / 2 - rm.value_at(c, 'y', a0) * H / 2
-    return math.hypot(cx - X0, cy - Y0) <= min(3 * fh0, 0.35 * H)
-
-
-# ---------- 运镜和横竖屏共用 ----------
 
 def follow_cam(doc, c, tr, zoom, keep_size, W, H, target_y):
     """给画面片段 c 算一串 (片段秒, scale, x, y)：放大 zoom（在铺满画布的基础上）、让主体落在画布 (W/2, target_y·H)，每刻钳住不露底。

@@ -13,7 +13,7 @@
   },
   {
    "id": "elevenlabs",
-   "title": "ElevenLabs 配音配乐",
+   "title": "配音与音效",
    "order": 3
   },
   {
@@ -57,7 +57,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -103,7 +102,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -154,7 +152,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -219,7 +216,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -717,7 +713,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -835,7 +830,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -941,7 +935,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -1785,7 +1778,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -1849,7 +1841,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2289,7 +2280,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2355,7 +2345,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2401,7 +2390,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2452,7 +2440,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2503,7 +2490,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2704,7 +2690,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -2932,7 +2917,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3042,7 +3026,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3092,7 +3075,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3142,7 +3124,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3202,7 +3183,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3248,7 +3228,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3554,7 +3533,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -3602,7 +3580,7 @@
   },
   {
    "id": "dubbing",
-   "title": "ElevenLabs 跨语言配音",
+   "title": "跨语言配音",
    "summary": "把原有音频或视频配成另一种语言",
    "group": "elevenlabs",
    "install": "auto",
@@ -3619,14 +3597,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -3671,7 +3648,7 @@
   },
   {
    "id": "music",
-   "title": "ElevenLabs 音乐生成",
+   "title": "音乐生成",
    "summary": "按文字提示或分段方案生成配乐与歌曲",
    "group": "elevenlabs",
    "install": "auto",
@@ -3688,14 +3665,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -3740,8 +3716,8 @@
   },
   {
    "id": "onboarding",
-   "title": "ElevenLabs 初次接入",
-   "summary": "为新项目配置 ElevenLabs 并验证调用",
+   "title": "语音服务初次接入",
+   "summary": "为新项目配置语音服务并验证调用",
    "group": "elevenlabs",
    "install": "auto",
    "source": {
@@ -3757,14 +3733,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "需要 ElevenLabs 账号",
+    "需要对应服务商账号",
     "按用量计费"
    ],
    "risk": {
@@ -3796,7 +3771,7 @@
   },
   {
    "id": "setup-api-key",
-   "title": "ElevenLabs 密钥设置",
+   "title": "语音服务密钥设置",
    "summary": "配置或修复已有 API 密钥并检查是否能用",
    "group": "elevenlabs",
    "install": "auto",
@@ -3813,14 +3788,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "需要 ElevenLabs 账号",
+    "需要对应服务商账号",
     "按用量计费"
    ],
    "risk": {
@@ -3852,7 +3826,7 @@
   },
   {
    "id": "sound-effects",
-   "title": "ElevenLabs 音效生成",
+   "title": "音效生成",
    "summary": "根据文字描述生成环境声、拟音和特效",
    "group": "elevenlabs",
    "install": "auto",
@@ -3869,14 +3843,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -3916,7 +3889,7 @@
   },
   {
    "id": "speech-to-text",
-   "title": "ElevenLabs 语音转写",
+   "title": "语音转写",
    "summary": "用 Scribe 把录音转成文稿，可区分说话人",
    "group": "elevenlabs",
    "install": "auto",
@@ -3933,14 +3906,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -4006,7 +3978,7 @@
   },
   {
    "id": "text-to-speech",
-   "title": "ElevenLabs 文字配音",
+   "title": "文字配音",
    "summary": "选择声音和模型，把文字转成旁白或对白",
    "group": "elevenlabs",
    "install": "auto",
@@ -4023,14 +3995,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -4080,7 +4051,7 @@
   },
   {
    "id": "voice-changer",
-   "title": "ElevenLabs 声音变换",
+   "title": "声音变换",
    "summary": "替换录音的音色，保留说话节奏和情绪",
    "group": "elevenlabs",
    "install": "auto",
@@ -4097,14 +4068,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -4144,7 +4114,7 @@
   },
   {
    "id": "voice-isolator",
-   "title": "ElevenLabs 人声分离",
+   "title": "人声分离",
    "summary": "去除录音中的背景噪声，提取语音",
    "group": "elevenlabs",
    "install": "auto",
@@ -4161,14 +4131,13 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
     "dsh"
    ],
    "requires": [
-    "要有 ElevenLabs 账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里用 ElevenLabs 配音，到「设置」的「外部工具」里接入 ElevenLabs，在那里填 Key",
+    "要有对应服务商的账号和 API Key，软件现在没有地方替这个技能填 Key；想在这里配音，到「设置」的「外部工具」里接入语音配音工具，在那里填 Key",
     "按用量计费"
    ],
    "risk": {
@@ -4225,7 +4194,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -4285,7 +4253,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -4738,7 +4705,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -4784,7 +4750,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -4832,7 +4797,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -4935,7 +4899,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -5068,7 +5031,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -5148,7 +5110,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -5206,7 +5167,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",
@@ -5272,7 +5232,6 @@
    "programs": [
     "claude-code",
     "codex",
-    "kimi-code",
     "gemini-cli",
     "opencode",
     "antigravity",

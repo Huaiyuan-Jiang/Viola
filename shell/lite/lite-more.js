@@ -1,4 +1,4 @@
-// 新界面的「检查更新」「额度」「搬进来的设置」（新界面里也要有热更新按钮、旧界面设置里常用的搬进来、看得到额度）。
+// 新界面的「检查更新」「额度」，和深浅色、界面大小的读法（新界面里也要有热更新按钮、看得到额度；设置本身是旧界面那一页，见 lite/settings-host.js）。
 // 这里只把后台回的数据整理成要画的样子、拼成 HTML，不调接口、不存东西；接口和存储都是旧界面现有的那一套，接线在 lite.js。
 // 浏览器里是 window.LiteMore，Node 里 require（tests/lite-more.test.cjs 守着）。
 // 字一律用调用方给的 t(键, 变量) 取（键在 界面文字.js），这里不写给人看的字；后台、更新源、额度插件、项目记录回来的一切都当不可信，进 HTML 前全部转义。
@@ -8,7 +8,6 @@
   'use strict';
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
   function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
-  function own(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
 
   // 报错里能直接给人看的那一句：有汉字、不像程序报错（英文报错名、Traceback、本机路径）、不太长。不像的回空串，调用的地方换一句普通话。
   // 和旧界面设置页（ui/settings.js 的 reason）同一把尺
@@ -51,14 +50,6 @@
     if (u.err) return reason(u.err) ? t('upd.failedWhy', {why: reason(u.err)}) : t('upd.failed');
     // 点了检查、后台还没报进度时，状态还是上一次的（比如「已经是最新版本」），这时照「正在检查」说
     return look.code === 'checking' ? say({state: 'checking'}) : s ? say(s) : t('upd.reading');
-  }
-  function updateRow(u, t, say) {
-    var s = u.s && typeof u.s === 'object' ? u.s : null, look = updateLook(s, u.busy), line = updateLine(u, t, say);
-    var bad = !!u.err || !!(s && BAD.test(String(s.state)));
-    var notes = look.code === 'ready' && s && s.notes ? '<div class="lm-notes">' + esc(String(s.notes).slice(0, 2000)) + '</div>' : '';
-    var button = !s || s.hasSource !== false ? '<button class="btn soft sm" data-act="updcheck"' + (look.busy ? ' disabled' : '') + '>' + esc(look.busy ? updateButton(look, '', t) : t('upd.check')) + '</button>' : '';
-    var version = s && s.version ? t('upd.version', {v: Array.from(String(s.version)).slice(0, 40).join('')}) : '';
-    return {v: '<span class="lm-line' + (bad ? ' bad' : '') + '" data-upd-state="' + esc(u.err ? 'error' : s && s.state || '') + '">' + esc([version, line].filter(Boolean).join(t('set.sep'))) + '</span>' + notes, r: button};
   }
 
   // ── 额度（creator.usage 的输出经 usage.js 的 CreatorUsage.view 整理）──
@@ -120,58 +111,16 @@
     }).join('');
   }
 
-  // ── 搬进来的设置：存法和旧界面一样（深浅色、配色、界面大小在窗口本机存储，通知、新项目位置在主进程）──
+  // ── 深浅色、界面大小、对话宽度、时间格式：和旧界面同一份存储（设置那一页改，新界面照着读）──
   var SIZES = ['90', '100', '110', '125'];
-  // 界面大小：和旧界面同一份 creator-view（里面还有对话宽度、时间格式，新界面不用，原样留着）
+  // creator-view：界面大小、对话宽度、时间格式（旧界面 ui/settings.js 的 readView 存的那一份）
   function readView(store) {
     var v = null; try { v = JSON.parse(store && store.getItem('creator-view') || 'null'); } catch (e) { v = null; }
     return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
   }
   function sizeOf(store) { var v = readView(store); return SIZES.indexOf(String(v.size)) >= 0 ? String(v.size) : '100'; }
-  function setSize(store, size) {
-    if (SIZES.indexOf(String(size)) < 0) return false;
-    var v = readView(store); v.size = String(size);
-    try { store.setItem('creator-view', JSON.stringify(v)); } catch (e) { /* 存不下：这次照样起作用 */ }
-    return true;
-  }
   function themePref(store) { var v = null; try { v = store && store.getItem('creator-theme'); } catch (e) { v = null; } return v === 'light' || v === 'dark' ? v : 'system'; }
 
-  function seg(act, items, cur, label) {
-    return '<div class="lm-seg" role="radiogroup" aria-label="' + esc(label) + '">' + items.map(function (it) {
-      var on = it[0] === cur;
-      return '<button class="lm-opt' + (on ? ' sel' : '') + '" role="radio" aria-checked="' + on + '" data-act="' + act + '" data-v="' + esc(it[0]) + '">' + esc(it[1]) + '</button>';
-    }).join('') + '</div>';
-  }
-  function row(key, k, v, r, below) {
-    return '<div class="srow lm-row" data-key="' + key + '"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div>' + (r ? '<div class="r">' + r + '</div>' : '') + (below ? '<div class="lm-below">' + below + '</div>' : '') + '</div>';
-  }
-  // st：{upd, say, notify, notifyTried, theme, palettes [{id,name}], palette, size, dir, dirSaid}
-  function settingsRows(st, t) {
-    var out = [];
-    var u = updateRow(st.upd || {}, t, st.say);
-    out.push(row('update', t('set.update'), u.v, u.r));
-    var ns = st.notify;
-    if (ns && own(ns, 'mode')) {
-      var warn = ns.problem && ns.problem.kind === 'unsupported' ? t('set.notifyNo') : ns.problem && ns.problem.kind === 'failed' ? t('set.notifyBlocked') : '';
-      out.push(row('notify', t('set.notify'), esc(t('set.notifySub')) + (warn ? '<div class="lm-warn">' + esc(warn) + '</div>' : '') + (st.notifyTried ? '<div class="lm-said">' + esc(st.notifyTried) + '</div>' : ''),
-        '<button class="btn quiet sm" data-act="notifytest"' + (ns.mode === 'off' ? ' disabled' : '') + '>' + esc(t('set.notifyTest')) + '</button>',
-        seg('setnotify', [['all', t('set.notifyAll')], ['ask', t('set.notifyAsk')], ['off', t('set.notifyOff')]], String(ns.mode), t('set.notify'))));
-    }
-    out.push(row('theme', t('set.theme'), esc(t('set.themeSub')), '', seg('settheme', [['system', t('set.themeSystem')], ['light', t('set.themeLight')], ['dark', t('set.themeDark')]], st.theme, t('set.theme'))));
-    if (st.palettes && st.palettes.length) out.push(row('palette', t('set.palette'), esc(t('set.paletteSub')), '',
-      '<div class="lm-pals" role="radiogroup" aria-label="' + esc(t('set.palette')) + '">' + st.palettes.map(function (p) {
-        var on = p.id === st.palette;
-        return '<button class="lm-pal' + (on ? ' sel' : '') + '" role="radio" aria-checked="' + on + '" data-act="setpal" data-v="' + esc(p.id) + '"><span class="lm-sw" data-palette="' + esc(p.id) + '"><i></i><i></i><i></i></span><span>' + esc(p.name) + '</span></button>';
-      }).join('') + '</div>'));
-    out.push(row('size', t('set.size'), esc(t('set.sizeSub')), '', seg('setsize', SIZES.map(function (s) { return [s, s + '%']; }), st.size, t('set.size'))));
-    if (st.dir !== undefined) {
-      var d = st.dir && st.dir.root ? String(st.dir.root) : '';
-      out.push(row('projects-dir', t('set.dir'), d ? '<span class="lm-path" title="' + esc(d) + '">' + esc(d) + '</span>' + (st.dirSaid ? '<div class="lm-warn">' + esc(st.dirSaid) + '</div>' : '') : esc(t('set.dirNone')),
-        d ? '<button class="btn soft sm" data-act="dirpick">' + esc(t('set.dirPick')) + '</button>' + (st.dir.custom ? '<button class="btn quiet sm" data-act="dirreset">' + esc(t('set.dirReset')) + '</button>' : '') : ''));
-    }
-    return out.join('');
-  }
-
-  return {esc: esc, reason: reason, updateLook: updateLook, updateFlash: updateFlash, updateButton: updateButton, updateLine: updateLine, updateRow: updateRow, quota: quota, quotaPill: quotaPill, quotaPop: quotaPop,
-    SIZES: SIZES, readView: readView, sizeOf: sizeOf, setSize: setSize, themePref: themePref, settingsRows: settingsRows};
+  return {esc: esc, reason: reason, updateLook: updateLook, updateFlash: updateFlash, updateButton: updateButton, updateLine: updateLine, quota: quota, quotaPill: quotaPill, quotaPop: quotaPop,
+    SIZES: SIZES, readView: readView, sizeOf: sizeOf, themePref: themePref};
 });

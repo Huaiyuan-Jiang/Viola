@@ -454,7 +454,7 @@ body.still .blk.enter { animation: none; }
 .sheet .back { display: inline-flex; align-items: center; gap: 4px; color: var(--ink2); font-size: 14px; margin-right: 8px; }
 .sheet .back:hover { color: var(--text); }
 .sheet.wide { width: min(880px, 100%); }
-/* 匿名用量统计的说明（lite.js 的 tlPaint）：压在设置弹层上面；只有一个「知道了」 */
+/* 匿名用量统计的说明（lite.js 的 tlPaint）：压在设置弹层上面 */
 .scrim.tl-note { z-index: 1001; }   /* 压过反馈按钮（feedback.css 的 1000） */
 .tl-note .sheet { padding-bottom: 20px; }
 .tl-note .tl-p { margin: 10px 0 0; font-size: 14px; line-height: 1.65; color: var(--text); text-wrap: pretty; }
@@ -462,7 +462,7 @@ body.still .blk.enter { animation: none; }
 .tl-note .tl-off { color: var(--ink2); font-size: 13.5px; }
 .tl-note .tl-said { margin: 8px 0 0; min-height: 0; font-size: 13px; color: var(--pink); }
 .tl-note .tl-said:empty { display: none; }
-.tl-note .tl-act { display: flex; justify-content: flex-end; margin-top: 16px; }
+.tl-note .tl-act { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
 .tl-note h2:focus { outline: none; }
 
 /* ---------- v3: jump to the existing edit / previs page, unchanged ---------- */
@@ -713,3 +713,17 @@ body.still .blk.enter { animation: none; }
 .selmenu { position: fixed; z-index: 90; border: 0; border-radius: 10px; padding: 7px 14px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; box-shadow: var(--float); }
 .selmenu:hover { background: var(--surface2); }
 .selmenu[hidden] { display: none; }
+
+/* 首页和首次接入共用。对话框独立于会刷新和重画的首页。 */
+.pick [data-act="homekey"] { margin-bottom: 14px; }
+.home-key { margin: auto; width: min(432px, 94vw); border: 1px solid var(--g5); border-radius: 22px; padding: 26px; color: var(--text); background: var(--surface); box-shadow: 0 14px 60px #0002; }
+.home-key::backdrop { background: #10131a55; }
+.home-key h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.home-key p, .home-key [role=status] { font-size: 14px; line-height: 1.65; color: var(--ink2); overflow-wrap: anywhere; }
+.home-key p { margin: 10px 0 16px; }
+.home-key [role=status]:not(:empty) { margin-top: 10px; }
+.home-key [role=status].bad { color: var(--pink); }
+.home-key progress { width: 100%; height: 7px; margin-top: 16px; accent-color: var(--accent); }
+.home-key footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.home-key button:disabled { opacity: .55; cursor: default; }
+.home-key input::-ms-reveal { display: none; }

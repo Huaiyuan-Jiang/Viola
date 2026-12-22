@@ -509,7 +509,7 @@ def run(args, ctx):
 
     ffmpeg, ffprobe = os.environ.get('LOOK_FFMPEG') or shutil.which('ffmpeg'), os.environ.get('LOOK_FFPROBE') or shutil.which('ffprobe')
     if not ffmpeg or not ffprobe:
-        return '找不到 ffmpeg 或 ffprobe。装好 ffmpeg（或用环境变量 LOOK_FFMPEG、LOOK_FFPROBE 指定完整路径）再切。', 1
+        return 'ffmpeg 还没装好，暂时切不了。小薇打开后会在后台自动安装，过几分钟再试；还不行就请用户关掉小薇重新打开。', 1
     info = probe(ffprobe, film)
     if not info:
         return f'{a.film} 读不出来，可能还没出完或者坏了。等导出结束再切。', 1

@@ -120,7 +120,7 @@
     else if (!listed) top.append(el('div', 'set-desc', '还没接入外部工具。'));
     // 页面上只在这一句提一次「MCP」（别的软件、教程里都这么叫，照着找得到），标题和每一条不再带（满屏都是 MCP 反而难懂）
     // 「别的软件」举两个例子，说清是电脑上的软件还是网站；MCP 只说是教程里的叫法
-    var out = [{title: '', sub: '让项目里的 AI 用上别的软件和网站的本事，比如读 Figma 里的设计稿、用 ElevenLabs 配音。教程里管这类工具叫 MCP。', node: top}];
+    var out = [{title: '', sub: '让项目里的 AI 用上别的软件和网站的本事，比如读 Figma 里的设计稿、连接配音工具。教程里管这类工具叫 MCP。', node: top}];
     if (proj) out.push(proj);
     return out;
   }

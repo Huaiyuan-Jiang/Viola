@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld('creator',{
   prefs:()=>inv('creator:pref','all'),
   setPref:(key,value)=>inv('creator:pref','set',String(key||''),value),
   resetPrefs:()=>inv('creator:pref','reset'),
-  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、最近一条原文、待发几条；telemetry('choose',true|false) 记下选择；telemetry('clear') 清掉没发的
+  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、最近一条记录（编号已隐藏）、待发几条；telemetry('choose',true|false) 记下选择；telemetry('clear') 清掉没发的
   // 手机远控守护进程（remote-ipc.cjs）：remote('status'|'serve-start'|…)
   remote: (op, ...a) => inv('creator:remote:' + String(op || ''), ...a),
   telemetry:(op,value)=>inv('creator:telemetry',String(op||''),value),
@@ -46,7 +46,7 @@ contextBridge.exposeInMainWorld('creator',{
   // 第一次打开时的引导（onboard-ipc.cjs）：onboard(op,payload) 只放行约定里那几个操作；
   // onOnboard 收后台推来的下载进度、登录好了、网断了又通了，返回的函数调一下就不再收
   onboard:(op,payload)=>{
-    if(!['status','mark','scan','install','cancel-install','key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
+    if(!['status','mark','scan','install','cancel-install','key','home-key','login','open','check','apply','own-key','pick','where','probe','try-free','custom'].includes(op))return Promise.reject(Error('引导操作有误。'));
     return inv('creator:onboard',op,payload);
   },
   onOnboard:listener=>{const handler=(_,e)=>listener(e);ipcRenderer.on('creator:onboard-event',handler);return()=>ipcRenderer.removeListener('creator:onboard-event',handler);},
