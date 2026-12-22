@@ -1153,7 +1153,7 @@
   }
   // 有问题等你回答（提议卡、问话卡）时，输入框里说的话就是回答最下面那一条（和旧界面一样）：交给问的那位，核心把这个问题拿掉，卡跟着收起
   // aimed：没交成、放回框里的回答，每句答的是哪一条（项目 → [{q, text, alone}]）。再发还答那一条；那一条已经没了就当一句新话，不拿去答后来的问题。
-  // 框里正好是那一句才算；alone 是放回来时框里没有别的字，改几个字也还算。清空了就不记；和草稿一起跟着这次打开走
+  // 框里正好是那一句才算；alone 是放回来时框里没有别的字，改几个字也还算。清空了、全选换成别的话就不记；和草稿一起跟着这次打开走
   var AIM = 'lite-aimed', aimed = {};
   try { var aims = JSON.parse(sessionStorage.getItem(AIM) || '{}'); Object.keys(aims).forEach(function (k) { aimed[k] = aims[k].filter(function (a) { return a && typeof a.text === 'string'; }); }); } catch (e) { aimed = {}; }
   function near(a, b) {   // 改了几个字：行数一样，整句还在，或者头尾没动的加起来有一半
@@ -1468,6 +1468,7 @@
     if (e.key === 'Enter' && e.target.id === 'keyIn') aiAct('key');
   });
   $('send').onclick = function () { var working = snap && snap.project && snap.project.code === 'working'; if (working && !$('say').value.trim() && !staging().length) C.cancel().catch(function (e) { show(why(e)); }); else submit(); };
+  $('say').addEventListener('beforeinput', function () { var ta = $('say'); if (ta.value && ta.selectionStart === 0 && ta.selectionEnd === ta.value.length) delete aimed[folder || '']; });   // 全选以后打字、粘贴：整句换掉了
   $('say').addEventListener('input', function () { var ta = $('say'); if (!ta.value.trim()) delete aimed[folder || '']; ta.style.height = '42px'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; var w = snap && snap.project && snap.project.code === 'working'; paintSend(w); paintNudge(w); });
   $('say').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
   // presetPending：点了预设、正在选素材。选好了带着预设发；选文件的框点了取消就什么都不发
