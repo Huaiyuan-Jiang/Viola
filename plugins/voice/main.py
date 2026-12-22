@@ -1,6 +1,7 @@
 """voice：照文稿逐句配音。命令：合成、音色、额度。服务商是 p_*.py 小文件，加一家就加一个文件。"""
 import argparse
 import contextlib
+import filecmp
 import hashlib
 import importlib
 import json
@@ -8,10 +9,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import wave
 from pathlib import Path
 
-from . import net
+from . import allow, net
 from .net import Bad
 
 USAGE = ('用法：voice 合成 文稿 --voice 女声 [--provider local|elevenlabs|minimax] [--max-chars 最多字符] [--model 模型] [--project 项目名] [--out 文件夹]；'
@@ -183,12 +185,15 @@ GAP = 0.35   # 整段里句与句之间留的停顿（秒）
 
 
 def join_all(out, files, stem):
-    """每句都出好了：按顺序接成一份 <文稿名>_整段.wav（句间留 GAP 秒），用户要「一个音频文件」时直接给它。格式对不上就不接，回 None。"""
-    target = out / f'{stem}_整段.wav'
+    """每句都出好了：按顺序接成一份 <文稿名>_整段.wav（句间留 GAP 秒），用户要「一个音频文件」时直接给它。格式对不上就不接，回 None。
+    那个名字已经有了就一点都不动它（可能是用户修过、放上时间线的，或者他自己放的）：内容一样就用它，不一样，这次的叫 _整段_2、_整段_3。"""
+    part, n = None, 1
     try:
         with wave.open(str(files[0]), 'rb') as first:
             params = first.getparams()
-        part = target.with_name('.' + target.name)
+        hold, name = tempfile.mkstemp(prefix='.整段_', suffix='.wav', dir=out)   # 自己新建的一个，不碰用户的，也不和别的任务共用
+        os.close(hold)
+        part = Path(name)
         with wave.open(str(part), 'wb') as w:
             w.setparams(params)
             gap = bytes(int(params.framerate * GAP) * params.sampwidth * params.nchannels)   # 静音
@@ -197,10 +202,21 @@ def join_all(out, files, stem):
                     if (r.getframerate(), r.getsampwidth(), r.getnchannels()) != (params.framerate, params.sampwidth, params.nchannels):
                         raise ValueError
                     w.writeframes((gap if i else b'') + r.readframes(r.getnframes()))
-        os.replace(part, target)
-        return target
+        while True:
+            target = out / (f'{stem}_整段.wav' if n == 1 else f'{stem}_整段_{n}.wav')
+            if target.is_file() and filecmp.cmp(part, target, shallow=False):
+                return target
+            if not os.path.lexists(target):
+                with contextlib.suppress(FileExistsError):
+                    os.rename(part, target)   # 不用 replace：刚好这时有人放了同名的，也不盖
+                    return target
+            n += 1
     except (OSError, ValueError, EOFError, wave.Error):
         return None
+    finally:
+        if part is not None:
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
 
 
 def write_manifest(out, data):
@@ -226,7 +242,7 @@ def alone(out):
         path.unlink()
 
 
-def synthesize(a, work, user_dir):
+def synthesize(a, work, user_dir, ctx):
     mod, local = a.mod, getattr(a.mod, 'LOCAL', False)
     if local and not mod.ready():
         raise Bad(mod.NOT_READY)
@@ -276,6 +292,9 @@ def synthesize(a, work, user_dir):
             for it in todo.values():
                 it['cached'] = False
             return finish(work, out, sounds, items, mod, a, model, project, 0, made, f'还没念完：{why_not}' if why_not else '', why)
+    spend, words = allow.check(work, ctx, script.relative_to(work).as_posix(), mod.NAME, a.max_chars, need, [model, voice_id, *(it['spoken'] for it in items)]) if todo else (None, '')   # 项目开着 voice、成员填了上限，都不是用户的准许
+    if words:
+        return words, 1
     key = net.read_key(user_dir, mod.KEY_FILE, mod.NAME)
     call = lambda action: net.call(mod.NAME, key, action)
     used, made, failure = 0, 0, ''
@@ -283,6 +302,9 @@ def synthesize(a, work, user_dir):
         it['cached'] = it['file'].is_file()
         if it['cached']:
             continue
+        if not spend(mod.estimate(it['spoken'])):
+            failure = f'第 {it["index"]} 句没有送出去：用户准许的字数用完了，或者用掉多少没能记下来。再运行同一条命令看要不要再问他。'
+            break
         try:
             audio, ext, chars = mod.synth(key, call, a.voice, it['spoken'], model)
             raw = sounds / f'.{it["key"]}.{ext}'
@@ -317,13 +339,13 @@ def finish(work, out, sounds, items, mod, a, model, project, used, made, failure
         rows.append(dict(index=it['index'], text=it['text'], spoken=it['spoken'], file=it['file'].relative_to(work).as_posix(),
                          seconds=seconds_of(it['file']), cached=it['cached']))
     whole = join_all(out, [work / r['file'] for r in rows], Path(a.script).stem) if rows and len(rows) == len(items) and not failure else None
-    if not whole:   # 上一次拼的整段（可能是别的声音）不留着充当这一次的
-        with contextlib.suppress(OSError):
-            (out / f'{Path(a.script).stem}_整段.wav').unlink()
+    old = [] if whole else sorted(p.relative_to(work).as_posix() for p in out.glob('*.wav') if p.name.startswith(f'{Path(a.script).stem}_整段'))
     write_manifest(out, dict(provider=mod.NAME, voice=a.voice, model=model, project=project, used_chars=used, items=rows,
                              **({'whole': whole.relative_to(work).as_posix()} if whole else {})))
     manifest = (out / '清单.json').relative_to(work).as_posix()
     note = ('\n' + why) if why else ''
+    if old:   # 没拼成新的：以前那份留着，说清楚不是这次的
+        note += f'\n{"、".join(old)} 是以前的旧录音，不是这次出的，别当成品交给用户，也别删。'
     spent = '本机配音不花钱。' if local else f'这次实际用了 {used} 个字符（上限 {a.max_chars}）。'
     if failure:
         return (f'{failure}\n已停下，新出了 {made} 句' + ('' if local else f'，这次实际用了 {used} 个字符') +
@@ -351,7 +373,7 @@ def run(args, ctx):
         if not getattr(mod, 'LOCAL', False) and ctx.get('listed') is False:   # voice 没开的项目也能叫，但只给不花钱的本机配音
             raise Bad('这个项目没开 voice，只能用本机配音（不花钱，不写 --provider 就是它）。云端配音要花用户的钱，项目开着 voice 才能用；照实告诉用户。')
         if a.cmd == '合成':
-            return synthesize(a, work, user_dir)
+            return synthesize(a, work, user_dir, ctx)
         key = net.read_key(user_dir, mod.KEY_FILE, mod.NAME) if mod.KEY_FILE else None
         call = lambda action: net.call(mod.NAME, key, action)
         if a.cmd == '音色':

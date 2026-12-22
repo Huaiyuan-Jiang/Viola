@@ -1,5 +1,6 @@
 {
- "why": "导入外部工具时，按名字、命令或参数里出现的词（不分大小写）认出已知的两类风险，自动打上标记；用户也能在设置里手动标或去掉。writes_outside：会写项目文件夹以外的位置；calls_models：会叫醒或调用别的 AI，用的是那边的额度。打了标记的工具，每个项目第一次打开时要用户点「允许这个项目用」，确认记在用户目录，不记在项目里。",
+ "why": "导入外部工具时，按名字、命令或参数里出现的词（不分大小写）认出已知的两类风险，自动打上标记；用户也能在设置里手动标或去掉。writes_outside：会写项目文件夹以外的位置；calls_models：会叫醒或调用别的 AI，用的是那边的额度。打了标记的工具，每个项目第一次打开时要用户点「允许这个项目用」，确认记在用户目录，不记在项目里。paid：按量收费的服务，每次调会扣钱的函数前都要用户答应；不影响前两种标记。",
+ "paid": ["liblib.tv", "api.elevenlabs.io", "mcp.higgsfield.ai", "mcp.replicate.com", "replicate-mcp", "mcp.fal.ai", "fal.run", "minimax-mcp", "mcp.heygen.com", "heygen-mcp"],
  "writes_outside": [
   {"match": "jianying", "why": "写剪映的草稿文件夹"},
   {"match": "capcut", "why": "写剪映国际版的草稿文件夹"},

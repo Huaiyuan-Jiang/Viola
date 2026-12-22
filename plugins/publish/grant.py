@@ -31,6 +31,11 @@ NEG_WORD = re.compile(
 )
 GRANT_WORD = re.compile(r'(?<!头)发|投|允许|同意|直接|自动|授权')
 PUB_NEG_TARGET = re.compile(r'(?<!头)发|投|授权')
+QUOTED_SPAN = re.compile(
+    r'「([^」\r\n]+)」|『([^』\r\n]+)』|【([^】\r\n]+)】|《([^》\r\n]+)》'
+    r'|（([^）\r\n]+)）|\(([^)\r\n]+)\)|"([^"\r\n]+)"|\'([^\'\r\n]+)\''
+    r'|“([^”\r\n]+)”|‘([^’\r\n]+)’|`([^`\r\n]+)`'
+)
 QUOTED_ACC = re.compile(r'[「『]([^」』]+)[」』]')
 NON_ACC_QUOTE = ('发布', '投稿', '自动', '授权', '直接', '不用问', '账号', '平台')
 OTHER_ACTION = re.compile(r'发邮件|邮件|私信|飞书|微信|短信|下载|保存草稿|删(?:除)?文件|配音|生成|花钱|归档|网盘')
@@ -40,17 +45,99 @@ HEADING_REVOKE = re.compile(r'撤回|撤销|作废|停用|已停|收回|废止|�
 PER_DAY = re.compile(r'(?:每天|每日|一天|一日)\s*(?:最多|至多|不超过|不多于|上限|限)?\s*(?:发|发布|投|投稿)?\s*(\d+)\s*(?:条|个|次|期|支)')
 MENTIONS_LIMIT = re.compile(r'每天|每日|一天|一日|上限')
 PLATFORMS_ALL = ('抖音', 'douyin', 'b站', 'b 站', 'bilibili', '哔哩', '小红书', '快手', '视频号', 'youtube', 'tiktok', '西瓜', '微博', '公众号', '知乎', '头条')
+# 严格边界标点：不含连字符 -、点号 .、中点 ·、下划线 _、波浪 ~、斜杠 / 和空格（这些常出现在账号名内部）
+ACC_HARD_SEP = set(':：,，|。、;；!！?？[]【】「」『』《》"\'“”‘’`')
+ACC_LEFT_WORDS = ('账号', '账户', '帐号', '的', '到', '给', '为', '叫', '是')
+ACC_RIGHT_RE = re.compile(
+    r'^(?:的(?:发布|自动|直接|授权|许可|投稿)|(?:账号|账户|帐号)(?![0-9A-Za-z_\u4e00-\u9fff])'
+    r'|以后|今后|现在|目前|随时|默认|一直|长期|直接|可以|允许|同意|自动|不用|不必|无需|无须|发布|公开发布|投稿'
+    r'|每天|每日|一天|一日|每周|每月|上限|最多|至多|不能|不要|不许|禁止|不可|不得|不准|先问|要问|暂不|别|不发|不投|停发|不想|严禁|暂停|审核|确认|草稿|手动'
+    r'|停止|停掉|中止|终止|关掉|关了|撤|收回|停用|禁用|废止|失效|跳过|作废|免|还没|尚未|先不|先存|先放|先留|不|没|未)'
+)
+
+
+def _left_boundary_ok(before, alias_low):
+    s = before.rstrip(' \t')
+    if not s:
+        return True
+    if s[-1] in ACC_HARD_SEP:
+        return True
+    low = s.lower()
+    if any(low.endswith(a) for a in alias_low):
+        return True
+    return any(s.endswith(w) for w in ACC_LEFT_WORDS)
+
+
+def _right_boundary_ok(after):
+    if not after:
+        return True
+    # 句末点号（后接空白或结尾）视为句末标点；但「小雨.日常」中点号后接字不算分隔
+    if after[0] == '.' and (len(after) == 1 or after[1] in ' \t' or after[1] in ACC_HARD_SEP):
+        return True
+    if after[0] in ACC_HARD_SEP:
+        return True
+    s = after.lstrip(' \t')
+    if not s:
+        return True
+    if s[0] in ACC_HARD_SEP:
+        return True
+    return bool(ACC_RIGHT_RE.match(s))
+
+
+def _account_spans(line, account, platform_aliases=()):
+    """找出 line 中完整命中 account 的起止区间（不把「小雨日常」「小雨-日常」「小雨 生活」「小雨的作品集」「小雨日常（小雨）」误认成「小雨」）。"""
+    if not account or account not in line:
+        return []
+    spans = []
+    masked = list(line)
+    alias_low = tuple(a.lower() for a in platform_aliases if a)
+    # 带引号/括号的片段必须整段内容等于 account；圆括号附注（如「小雨日常（小雨）」）左边须是平台/分隔符而非另一账号名
+    for m in QUOTED_SPAN.finditer(line):
+        gid = m.lastindex
+        inner = m.group(gid).strip()
+        is_paren = m.group(0)[0] in ('（', '(')
+        if inner == account and (not is_paren or _left_boundary_ok(line[:m.start()], alias_low)):
+            spans.append((m.start(gid), m.end(gid)))
+        for idx in range(m.start(), m.end()):
+            masked[idx] = '\0'
+    plain = ''.join(masked)
+    n, start = len(account), 0
+    while (pos := plain.find(account, start)) >= 0:
+        before = plain[:pos]
+        after = plain[pos + n:]
+        if _left_boundary_ok(before, alias_low) and _right_boundary_ok(after):
+            spans.append((pos, pos + n))
+        start = pos + 1
+    return spans
+
+
+def _has_account(line, account, platform_aliases=()):
+    return bool(_account_spans(line, account, platform_aliases))
+
+
+def _strip_account(line, account, platform_aliases=()):
+    """只去掉完整命中的账号名本身，避免账号名里的否定字误触 DENY，同时不删掉正文里的否定词。"""
+    spans = _account_spans(line, account, platform_aliases)
+    if not spans:
+        return line
+    out, cur = [], 0
+    for s, e in sorted(spans):
+        if s >= cur:
+            out.append(line[cur:s])
+            cur = e
+    out.append(line[cur:])
+    return ''.join(out)
 
 
 def _clause_neg(text, target=GRANT_WORD):
     return any(NEG_WORD.search(c) and target.search(c) for c in CLAUSES.split(NOT_NEG.sub('', text)) if c)
 
 
-def refuses(line, account=''):
-    """这一行有没有否定、条件、要先看或暂不放行的意思（先去掉账号名本身，避免「不二家」「未来视界」被误判）。"""
+def refuses(line, account='', platform_aliases=()):
+    """这一行有没有否定、条件、要先看或暂不放行的意思（只去掉完整命中的账号名本身，避免账号名里的字被误判）。"""
     text = str(line or '')
     if account:
-        text = text.replace(account, '')
+        text = _strip_account(text, account, platform_aliases)
     return any(d in text for d in DENY) or _clause_neg(text)
 
 
@@ -58,7 +145,7 @@ def _revokes(later, platform_aliases, account):
     """这一行（含去掉 # 的标题行）是不是在撤回或禁止当前平台、当前账号的自动发布。"""
     if FALLBACK_ASK.search(later):
         return False
-    if not refuses(later, account):
+    if not refuses(later, account, platform_aliases):
         return False
     low = later.lower()
     alias_low = {a.lower() for a in platform_aliases}
@@ -220,7 +307,8 @@ def grant(platform_aliases, account):
             if in_revoked_section or revoked_after[i]:
                 continue
             low = line.lower()
-            if (account in line and '发布' in line and any(a in low for a in alias_low) and any(a in line for a in ALLOW) and not refuses(line, account)):
+            if (_has_account(line, account, platform_aliases) and '发布' in line and any(a in low for a in alias_low)
+                    and any(a in line for a in ALLOW) and not refuses(line, account, platform_aliases)):
                 m = PER_DAY.search(line)
                 # 写了「每天/每日/上限」却读不出数字（如「每天最多两条」），宁可多问不退回无限额
                 if MENTIONS_LIMIT.search(line) and m is None:

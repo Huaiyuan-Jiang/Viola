@@ -131,7 +131,6 @@ def probe(path):
                 tags={k: v[k] for k in ('color_space', 'color_primaries', 'color_transfer', 'color_range') if v.get(k) and v[k] != 'unknown'},
                 duration=float(info.get('format', {}).get('duration') or v.get('duration') or 0),
                 start=float(info.get('format', {}).get('start_time') or 0),
-                video_start=float(v.get('start_time') or info.get('format', {}).get('start_time') or 0),   # 画面自己的起点（可能比容器晚）
                 audio=dict(rate=int(a.get('sample_rate') or 48000), channels=int(a.get('channels') or 2)) if a else None)
 
 

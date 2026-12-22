@@ -1,6 +1,6 @@
 # voice：照文稿逐句配音
 
-给一份文稿，逐句出 48 kHz 的 wav，每句都出好时再接成一份整段的 `<文稿名>_整段.wav`（句间留 0.35 秒），另写一份清单（每句的文字、文件、时长）。现在有三家：本机（不写 --provider 时用它）、ElevenLabs 和 MiniMax。
+给一份文稿，逐句出 48 kHz 的 wav，每句都出好时再接成一份整段的 `<文稿名>_整段.wav`（句间留 0.35 秒；同名的已经有了、内容不一样，就在文件名末尾加序号如 `_2`，不盖、不删原来的），另写一份清单（每句的文字、文件、时长）。现在有三家：本机（不写 --provider 时用它）、ElevenLabs 和 MiniMax。
 
     python {kit}/tool.py voice 合成 稿.txt --voice 女声
     python {kit}/tool.py voice 合成 稿.txt --provider elevenlabs --voice 音色编号 --max-chars 3000
@@ -27,6 +27,15 @@
 - 读法表：项目里放 `配音/读法.json`，写成 `{"单于": "禅于"}`，合成前把词替换掉（同一位置取较长的词），清单里 `text` 是原文，`spoken` 是实际读出的。
 - 声音统一用 ffmpeg 转成 48 kHz 的 wav，清单里的时长用 ffprobe 量。要求这台电脑的 PATH 里有 ffmpeg 和 ffprobe。
 
+## 云端配音要用户准许
+
+ElevenLabs、MiniMax 花用户账号里的额度。成员来用时，稿子送出去以前软件核对用户的准许，项目开着 voice、成员自己填 `--max-chars` 都不算。两样都行：
+
+- 用户在这件活里答应软件给的那句问话（写明哪家、哪份稿子、字符上限，带一个核对码），问话和按钮要一字不差。一次答应只管那份稿子当时的内容和那么多字符，断了再运行同一条命令接着用；用完了、稿子或声音改了再问。
+- 用户预先在偏好文件夹的 `不用问.md` 里写一行，比如 `- 用 ElevenLabs 配音不用问，每次最多 3000 字符`。没写每次多少的、这一行或同一节里带了别的话的、别处又收回的，都还要问。
+
+用户这次点过「先不配」，或者说过「只用本机」「别配了」「不要扣费」，在他又明确答应以前，两样都不算。全部句子都有缓存时不花额度，也不用问。
+
 ## 本机配音
 
 在这台电脑上念：sherpa-onnx 的运行库加 Kokoro v1.1-zh 模型（中文女声 55 种、男声 45 种、英文女声 3 种），不联网、不花钱、不要 Key，项目里没开 voice 也能用（plugin.json 写了 on_call）。程序和模型不随安装包带（约 165 MB），第一次用时回话叫成员运行 `get 本机配音`，软件从官方地址（PyPI 上 sherpa-onnx 的发布、sherpa-onnx 在 GitHub 的模型发布页）下好、核对 SHA256，装在代装程序文件夹的 `voice-local/` 里，登记在 `shell/installables.json`。
@@ -52,6 +61,7 @@
 ## 读工作目录以外的位置
 
 - `用户文件夹/插件密钥/elevenlabs.txt` 和 `minimax.txt`：读用户自己的服务商 API Key（一行）。用户文件夹由软件写在 `CREATOR_USER_DIR` 里。只读，密钥不会出现在回话、清单和任何文件里。
+- `用户文件夹/答复/` 和偏好文件夹里的 `不用问.md`：读用户准许过没有，只读。`用户文件夹/配音_用掉的字数.json`：记每次准许用掉了多少字符。
 - `https://api.elevenlabs.io` 和 `https://api.minimax.io`：合成、列音色、查额度；密钥只放在请求头里。
 - 代装程序文件夹（核心放在 `CREATOR_PROGRAMS_DIR`）下的 `voice-local/`：本机配音的运行库和模型，只读。可用 `CREATOR_LOCAL_TTS_DIR` 改位置。
 - 系统临时文件夹下的 `creator-voice-locks/`：存放排队用的锁文件（只有一个字节，不含密钥，文件名里只有密钥的哈希前缀）。可用 `CREATOR_VOICE_LOCK_DIR` 改位置。

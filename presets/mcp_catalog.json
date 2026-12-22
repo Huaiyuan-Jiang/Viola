@@ -8,7 +8,8 @@
     "timeout_s": 1200,
     "summary": "在 LibTV 画布生成图片、视频、分镜与导出成片，按次扣你 LibTV 账号的积分",
     "writes_outside": false,
-    "calls_models": true
+    "calls_models": true,
+    "ask_each_call": true
   },
   {
     "id": "jimeng",
@@ -54,6 +55,11 @@
     "needs": "装好 uv（一个装 Python 工具的小程序），再准备对应的 API Key",
     "writes_outside": false,
     "calls_models": true,
+    "ask_each_call": true,
+    "free_calls": [
+      "play_audio",
+      "create_composition_plan"
+    ],
     "requires": {
       "uv": "0.4.23"
     },

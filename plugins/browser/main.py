@@ -150,14 +150,11 @@ def _ask_about_pub(asked):
     return bool(PUB_TOPIC.search(text)) or sends(text)
 
 
-def heard_ok(quote, heard):
-    """用户在这次对话里是不是明确说了要发：回对得上的那几句一共几句（0 是不算）。窗口那边同一句只放行这么多次。
-    算的两种：用户自己说的一句，成员带的原话一字不差在里面、原话对应原文的那一段本身就是要发的意思（四个字以上，或者就是整句）；
-    用户回答一个问要不要发布的问题，整句就是很短的肯定且问句本身不是否定或延期。两种都要这句里没有否定、条件、要先看的话；
-    这句之后用户又说过否定、短拒绝（「不」「不用」「不了」）、改口或对否定发布问句答「对/好」，前面的都不算。"""
+def heard_keys(quote, heard):
+    """返回本次对话中与原话匹配且未被撤回的用户消息唯一编号列表（按整条用户消息与出现序号生成，同一条消息无论怎么截取都得到同一个编号）。"""
     q = (quote or '').strip()
     if not q:
-        return 0
+        return []
     said_all = [(str(s or ''), str(a or '')) for s, a in heard or []]
     # 从后往前线性计算每句之后是否发生过否定或撤回
     revoked_after = [False] * len(said_all)
@@ -168,17 +165,28 @@ def heard_ok(quote, heard):
         stripped = later_said.strip()
         if refuses(later_said) or (YES_FOLLOW.match(stripped) and _ask_about_pub(later_asked) and refuses_ask(later_asked)):
             seen_revoke = True
-    hits = 0
+    keys, counts = [], {}
     for i, (said, asked) in enumerate(said_all):
+        stripped = said.strip()
+        sig = hashlib.sha256(f'{stripped}\0{asked.strip()}'.encode('utf-8')).hexdigest()[:32]
+        occ = counts.get(sig, 0) + 1
+        counts[sig] = occ
         if revoked_after[i] or refuses(said):
             continue
-        stripped = said.strip()
         whole = q == stripped
         own = (len(q) >= 4 or whole) and _quote_sends(q, said)
         answer = whole and YES.match(stripped) and sends(asked) and not refuses_ask(asked)
         if own or answer:
-            hits += 1
-    return hits
+            keys.append(f'{sig}#{occ}')
+    return keys
+
+
+def heard_ok(quote, heard):
+    """用户在这次对话里是不是明确说了要发：回对得上的那几句一共几句（0 是不算）。窗口那边同一条用户消息只放行一次。
+    算的两种：用户自己说的一句，成员带的原话一字不差在里面、原话对应原文的那一段本身就是要发的意思（四个字以上，或者就是整句）；
+    用户回答一个问要不要发布的问题，整句就是很短的肯定且问句本身不是否定或延期。两种都要这句里没有否定、条件、要先看的话；
+    这句之后用户又说过否定、短拒绝（「不」「不用」「不了」）、改口或对否定发布问句答「对/好」，前面的都不算。"""
+    return len(heard_keys(quote, heard))
 
 
 def ask(line, req, timeout=WAIT_S):
@@ -255,10 +263,10 @@ def run(args, ctx):
         said = rest[i + 1] if i + 1 < len(rest) else ''
         rest = rest[:i] + rest[i + 2:]
         heard = ctx.get('heard')
-        hits = heard_ok(said, heard() if callable(heard) else [])
-        if not hits:
+        keys = heard_keys(said, heard() if callable(heard) else [])
+        if not keys:
             return MSG['said'], 1
-        req.update(args=rest, allow=True, said=dict(key=hashlib.sha256(said.strip().encode('utf-8')).hexdigest()[:32], n=hits))
+        req.update(args=rest, allow=True, said=dict(key=keys[0], keys=keys, n=len(keys)))
     need = {'open': 1, 'click': 1, 'type': 1, 'upload': 2, 'key': 1, 'wait': 1}
     if op not in ('open', 'look', 'click', 'type', 'upload', 'key', 'scroll', 'wait', 'shot', 'back', 'status') or len(rest) < need.get(op, 0):
         return USAGE, 1

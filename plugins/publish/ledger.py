@@ -75,6 +75,46 @@ def write(work, row):
 
 
 STALE_LOCK_S = 3600   # 一次发布最长：传视频 25 分钟，等跳转 10 分钟，再多是进程已经死了
+ACCOUNT_LOCK_STALE_S = 60   # 同账号核对每日限额并登记发送的短锁，只包住毫秒级读数+落盘，不包上传
+
+
+@contextmanager
+def account_lock(work, platform, account, wait_s=15.0):
+    """同一平台同一账号的每日限额核对与占额锁：防止同日不同发布单并发各自读到未超限、各自点发布。"""
+    place = folder(work)
+    path, got = None, False
+    try:
+        if place is not None:
+            place.mkdir(parents=True, exist_ok=True)
+            if not grant._link(place):
+                tag = hashlib.sha256(f'{platform}\0{account}'.encode('utf-8')).hexdigest()[:24]
+                path = place / f'.acct_{tag}.lock'
+                deadline = time.monotonic() + max(0.1, wait_s)
+                while True:
+                    try:
+                        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                        got = True
+                        break
+                    except OSError:
+                        try:
+                            if time.time() - path.stat().st_mtime > ACCOUNT_LOCK_STALE_S:
+                                path.unlink(missing_ok=True)
+                                continue
+                        except OSError:
+                            pass
+                        if time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.02)
+    except OSError:
+        got = False
+    try:
+        yield got
+    finally:
+        if got and path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 @contextmanager

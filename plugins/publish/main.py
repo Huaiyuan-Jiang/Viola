@@ -10,6 +10,10 @@ from pathlib import Path
 from . import checks, grant, ledger, p_bilibili, p_douyin
 from .checks import Bad
 
+
+class Wait(Bad):
+    """Stop and wait for user approval (returns EXIT_WAIT)."""
+
 USAGE = ('用法：publish 准备 --platform douyin --account 账号名 --video 成片 --title 标题 [--desc 简介] [--topics 话题1,话题2] [--collection 合集名] '
          '--cover-h 横封面 --cover-v 竖封面 --ai yes|no [--at "2030-01-01 20:00"]；'
          'publish 发 发布单 --confirm-publish [--dry]；publish 状态 [发布单] [--platform douyin] [--live]。'
@@ -299,12 +303,26 @@ def send_now(a, work, ctx, sheet, mod, cfg, account, scratch, real):
     shots = scratch / 'shots'
 
     def before_click():
-        sent_at = checks.now().strftime('%Y-%m-%d %H:%M:%S')
-        # first in the user's folder: what the day's count and the resend check go by. 记不下就不点：点了以后没有「正在发」的记录，防重复和每天几条的数都靠不住
-        if not ledger.mark(work, sheet['id'], state='sending', sent_at=sent_at, time=sent_at):
-            raise Bad('没有点投稿：用户文件夹里的发布台账写不进去，记不下「正在发」，点了以后就没法防重复发。请用户查一下软件的用户文件夹（是不是只读，或被别的程序占着）。发布按钮没点过，什么都没发出去。')
-        sheet['state'], sheet['sent_at'] = 'sending', sent_at
-        keep(work, sheet)
+        with ledger.account_lock(work, sheet['platform'], account) as locked:
+            if not locked:
+                raise Bad('没有点投稿：同账号正在核对当日额度，或用户文件夹写不进去。发布按钮没点过，什么都没发出去。')
+            kept_now = (ledger.read(work, sheet['id']) or {}).get('state')
+            if kept_now in LIVE_STATES:
+                raise Bad(f'没有点投稿：发布单 {sheet["id"]} 的状态已经是「{kept_now}」，不会重发。发布按钮没点过，什么都没发出去。')
+            ok_now = grant.grant(mod.ALIASES, account)
+            if not ok_now['ok']:
+                raise Wait(f'没有点投稿，停在等用户：{ok_now["why"]}发布按钮没点过，什么都没发出去。')
+            if ok_now['per_day'] is not None:
+                used = today_count(work, sheet)
+                if used >= ok_now['per_day']:
+                    raise Wait(f'没有点投稿，停在等用户：文件「{ok_now["file"]}」里写的上限是每天 {ok_now["per_day"]} 条，今天这个账号已经发了 {used} 条（只数这个项目里发布单记下的）。'
+                               f'要多发请用户改上限或亲口同意。发布按钮没点过，什么都没发出去。')
+            sent_at = checks.now().strftime('%Y-%m-%d %H:%M:%S')
+            # first in the user's folder: what the day's count and the resend check go by. 记不下就不点：点了以后没有「正在发」的记录，防重复和每天几条的数都靠不住
+            if not ledger.mark(work, sheet['id'], state='sending', sent_at=sent_at, time=sent_at):
+                raise Bad('没有点投稿：用户文件夹里的发布台账写不进去，记不下「正在发」，点了以后就没法防重复发。请用户查一下软件的用户文件夹（是不是只读，或被别的程序占着）。发布按钮没点过，什么都没发出去。')
+            sheet['state'], sheet['sent_at'] = 'sending', sent_at
+            keep(work, sheet)
 
     try:
         result = mod.publish(cfg, sheet, files, shots, send=not a.dry, before_click=before_click)
@@ -411,6 +429,8 @@ def run(args, ctx):
         if a.cmd == '发':
             return send(a, work, ctx)
         return status(a, work, ctx)
+    except Wait as error:
+        return str(error), EXIT_WAIT
     except Bad as error:
         return str(error), 1
     except OSError as error:   # 文件只读、被占着、磁盘满了：没想到的读写错，不抛调用栈、不带本机路径

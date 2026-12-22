@@ -104,7 +104,8 @@ def call(name, function, raw, given, work, ctx):
     started = time.monotonic()
     link, secrets, timeout, limit = session(name, given, work)
     try:
-        if spend.each_call(given['servers'][name]) and (why := spend.check(name, function, work)):   # 按次扣积分又报不了价的：用户这次答应了才调
+        row = spend.paid(given['servers'][name])
+        if row is not None and (why := spend.check(name, function, work, row, arguments)):   # 会扣钱的：用户这次答应了才调
             return why, 1
         result = link.call(function, arguments, min(timeout, CALL_MAX_S) if timeout <= config.TIMEOUT_S else timeout)
     except rpc.Gone as gone:

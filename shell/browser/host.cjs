@@ -296,10 +296,12 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
         isPublish = !!t.unknown || (t.chains || []).some(c => publishAny(c, rules, host));
         button = t.unknown ? '回车' : (((t.chains || []).find(c => publishAny(c, rules, host)) || [])[0] || {}).name || '';
       }
-      // 放行：成员带的原话核对过（同一句只算它在对话里出现的次数），或者用户点过「发出去」后同一页紧跟着的一次
-      const key = said && typeof said.key === 'string' ? said.key : '';
+      // 放行：已核对的用户指令（同一条用户消息无论怎么截取都只放行一次），或者用户点过「发出去」后同一页紧跟着的一次
       const words = allow && trustWords();   // 设置里没开「对话里说了发就直接发」，原话一律不算，照样出卡
-      const byWords = isPublish && words && key && (usedSaid.get(key) || 0) < Math.max(0, Number(said.n) || 0);
+      const saidKeys = said && Array.isArray(said.keys) ? said.keys.filter(k => typeof k === 'string' && k) : null;
+      const key = said && typeof said.key === 'string' ? said.key : '';
+      const freshKey = saidKeys ? (saidKeys.find(k => !usedSaid.has(k)) || '') : '';
+      const byWords = isPublish && words && (saidKeys ? !!freshKey : (!!key && (usedSaid.get(key) || 0) < Math.max(0, Number(said.n) || 0)));
       // 用户同意过的那一次：同一页、时限内、点的是同意以后才冒出来的按钮（页面的二次确认）。原来就在的发布按钮、回车都不算
       // 认「是不是原来就在」看点下去牵动的整串（正中间那个和编号那个各自往外几层），有一个原来就在就不算；认不出也不算，照样出卡
       let byGrant = isPublish && !byWords && grant && grant.left > 0 && Date.now() < grant.until && grant.url === wc.getURL() && op === 'click' && !!grant.old && !grant.old.has(node);
@@ -314,7 +316,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
         push(); notifyHold(title);
         return {ok: false, code: 'hold', account, button};
       }
-      if (byWords) usedSaid.set(key, (usedSaid.get(key) || 0) + 1);
+      if (byWords) { if (saidKeys) usedSaid.set(freshKey, 1); else usedSaid.set(key, (usedSaid.get(key) || 0) + 1); }
       if (byGrant) grant.left -= 1;
       const old = byWords ? await drive.nodeIds().catch(() => null) : null;
       if (op === 'click') await drive.press(aim.objectId, aim); else await drive.key(args[0]);

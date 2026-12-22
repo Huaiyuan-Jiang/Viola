@@ -24,7 +24,7 @@ EASY = ('防抖', '抠像', '打码', '去水印', '降噪', 'stabilize', 'chrom
 FOLLOW = ('跟住', 'follow')
 AI_EASY = ('智能抠像', '抠人', 'matte', '消除', '消除笔', 'erase', 'inpaint')   # 要 AI 模型的一条命令（ai_easy.py）
 HELP = '''post：视频后期和特效。先看下面有没有一条命令能做完这件事：能做就直接用，不用写代码、不用读工具包；每条加 -h 看写法。
-一条命令做完整件活（建活、做、软件检查，检查过了软件自己把成片换进时间线上原片那一段、可撤回，不用自己写 做.py、不用自己放）：
+一条命令做完整件活（建活、做、软件检查、回话给放进时间线的命令，不用自己写 做.py）：
 - post 防抖 素材 [--from 秒 --to 秒] [--level 1-10]：画面抖得厉害时稳住，回话给抖动前后的像素数。
 - post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00]：绿幕蓝幕抠掉，换上 --bg；绿边默认去掉，人物的明暗、颜色默认跟着背景调。
 - post 打码 素材 --face：给人打码（给这个人打上马赛克、全程跟着他）一律用它，逐帧认脸跟着走；画面里不止一个人时，都遮写 --face 全部，只遮一个写 --face 左、--face 右。post 打码 素材 --box x,y,w,h [--follow]：只给不怎么动的东西（车牌、招牌）打码，跟丢的帧会说没打全。
@@ -452,7 +452,7 @@ def run(args, ctx):
             return cmd_list(work)
         if action in EASY:   # 一条命令的后期（防抖、抠像、打码、去水印、降噪）：在 easy.py
             from . import easy
-            return easy.run(action, work, rest, sys.modules[__name__], ctx)
+            return easy.run(action, work, rest, sys.modules[__name__])
         if action in FOLLOW:   # 跟住：跟到的位置写成叠层片段的关键帧，交给 cut（follow.py）
             from . import follow
             return follow.run(work, rest, sys.modules[__name__], ctx)

@@ -12,12 +12,10 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 import time
-from fractions import Fraction
 from pathlib import Path
 
-from . import layout, putback
+from . import layout
 from .checker import Unable, check as run_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -28,10 +26,6 @@ COLORS = {'黑': '000000', '白': 'ffffff', '灰': '808080', '红': 'e02020', '�
 SAMPLES = (0.2, 0.5, 0.8)   # 量画面时看这一段的 20%、50%、80% 处各一帧
 MIN_SHAKE = 0.5             # 抖动（像素，按 1280 宽算）低于它，这一段本来就稳，防抖没有意义
 LOST = 0.6                  # 跟踪的相似度低于它，这一帧当跟丢了（和 job.track 说明里一样）
-PUT = '''
-做完、软件检查过了，软件自己把成片换进时间线上放着这段原片的那一段（帧数对齐，存成一版，回话第一句给撤回命令）；项目里还没时间线就新建一集放整段原片再换。
---put 集名：好几集都放着这段原片时说放回哪一集。--put 不放：只在用户明说不要放进时间线时用。'''
-LAST = threading.local()   # 这一条命令建的活、是哪种后期、--put：run 跑完以后拿来放回时间线（核心可能同时替几位成员跑命令，按线程分开）
 BOX_RE = re.compile(r'\s*(\d+)\s*[,，]\s*(\d+)\s*[,，]\s*(\d+)\s*[,，]\s*(\d+)\s*')
 
 HELPS = {
@@ -41,8 +35,7 @@ HELPS = {
     '抠像': '''post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--match 开|关] [--from 秒] [--to 秒] [--name 短名]
 绿幕、蓝幕抠掉，换上 --bg（#223344、黑、素材/背景.png 或一段视频，视频从它的第 0 秒起垫）。成片是普通 mp4，带不了透明，所以一定要写 --bg。
 头发、衣服边上的绿边（幕布色反光）--spill 默认就去掉。背景是图片或视频时，人物的明暗和颜色默认跟着背景调，像在那个地方拍的（傍晚、夜景会压暗、偏冷）；不要就 --match 关。
---color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3）。
-抠好以后软件自己把成片换回时间线，接着用 cut 加转场、配乐就行，不用自己写代码合成。''',
+--color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3）。''',
     '打码': '''post 打码 素材 --face [左|右|中间|第几个|全部] [--box x,y,w,h --at 秒] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--name 短名]
 post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
 给人打码（给这个人打上马赛克、把脸挡住）一律用 --face，不要用 --box：人会走动、转身、走近走远，框跟不住。--box 只给不怎么动的东西（车牌、招牌、角标）。
@@ -60,7 +53,6 @@ post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style �
 压掉画面噪点（夜景、高感光的颗粒）。--level 越大压得越狠（默认 4），--how 快（默认）几倍实时，细 更干净但很慢。
 回话给降噪前后的噪点量，没压下去会直说。''',
 }
-HELPS = {k: v + PUT for k, v in HELPS.items()}
 
 
 def kit_module():
@@ -90,11 +82,8 @@ def parse(host, action, argv, add):
     p.add_argument('--from', dest='start', default='')
     p.add_argument('--to', dest='end', default='')
     p.add_argument('--name', default='')
-    p.add_argument('--put', default='')
     add(p)
-    a = p.parse_args(argv)
-    LAST.put = a.put.strip()
-    return a
+    return p.parse_args(argv)
 
 
 def level_of(host, text, what='--level', low=1, high=10, more='越大越强'):
@@ -171,11 +160,13 @@ def start_job(host, work, a, info, source, where, what, name, note, time_mode='�
     start = a.start if a.start != '' else f'{info["start"]:.6f}'
     end = a.end if a.end != '' else f'{info["start"] + info["duration"]:.6f}'
     # --to 是「到第几秒为止」：post new 会收下正好在 --to 那一刻开始的一帧（--to 6 收 145 帧，带进第 6 秒起的下一个镜头），往前让一点。
-    # 只让 6 毫秒（秒数写到两位小数的误差）：让半帧会把 --to 之前就开始的最后一帧也丢掉（25 帧的片子写 --to 1.01，第 1.00 秒那帧要留）
+    # 让多少看 --to 写得多细：写到毫秒（三位小数以上）的是准的，只让出 post new 自己放宽的那半毫秒再多半毫秒（四舍五入），--to 1.005 要留第 1.000 秒那帧；
+    # 只写到两位小数的可能是把切点四舍五入了（6.006 写成 6.01），让 6 毫秒，免得带进下一个镜头的第一帧
     step = host.media().fraction(info.get('fps'))
     if a.end != '' and step:
         s, e = host.seconds(start, '--from'), host.seconds(end, '--to')
-        back = min(0.5 / float(step), 0.006)
+        fine = len(str(a.end).strip().partition('.')[2]) >= 3
+        back = min(0.5 / float(step), 0.001 if fine else 0.006)
         if e - s > back:
             end = f'{e - back:.6f}'
     argv = [Path(source).relative_to(Path(work).resolve()).as_posix(), '--from', start, '--to', end, '--what', what, '--name', name, '--note', note,
@@ -233,7 +224,6 @@ def run_script(host, work, out, timeout=3600):
 def finish(host, work, out, label, lines, extra=()):
     """跑软件检查，拼回话：做了什么、量到的数、检查结论、对比图、放进时间线的命令。返回 (文字, 退出码)。"""
     number, job, spec = out['number'], out['job'], out['spec']
-    LAST.out, LAST.label = out, label
     rng = spec['range']
     try:
         result = run_check(work, number)
@@ -593,7 +583,7 @@ def do_chromakey(host, work, argv):
     if capped:
         blend = min(blend, room / 3)
         similarity = max(0.01, room - blend)
-    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '抠像'), f'抠像 幕布#{key} 背景{rel or bg}')
+    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '抠像'), f'抠像 幕布#{key} 背景{bg}')
     W, H = info['width'], info['height']
     # 去溢色只把绿（蓝）压到红、蓝（红、绿）两个的平均：mix 0.5、expand 0。原来 mix 0.6、expand 0.2 连中性灰也要扣掉约 8% 的绿，米白衣服、灰墙全偏粉
     despill = f',format=gbrap,despill=type={spill}:mix=0.5:expand=0' if (a.spill == '开' and spill) else ''
@@ -1210,80 +1200,17 @@ extra = dict(level={level}, how={a.how!r})'''
     return finish(host, work, out, '降噪', lines)
 
 
-# ---- 放回时间线 ----
-MANUAL = '放进时间线（把「集名」换成你的）'
-WEAK = ('还剩不少', '还有残留', '几乎没压下去', '没降下来', '被抠掉了')   # 一条命令自己量到效果不够时回话里说的（打码去水印、抠像、降噪、防抖）：检查过了也不自己放
-
-
-def after(host, work, ctx, text, code, out=None, label=None, want=None):
-    """一条命令跑完：成片做好、软件检查过了（退出码 0），软件自己把它换进时间线上原片那一段（putback.place，走 cut 的交接），
-    回话第一句说放到哪、给撤回命令，手动放的那行不再给；放不回就第一句说为什么，手动的命令照旧给。没过、没打全、--put 不放的不动时间线。
-    out、label、want 不给就用这一条命令刚建的那件活（LAST）。"""
-    out = out if out is not None else getattr(LAST, 'out', None)
-    label = label if label is not None else getattr(LAST, 'label', '')
-    want = want if want is not None else getattr(LAST, 'put', '')
-    if code or not out or want == '不放':
-        return text, code
-    weak = next((w for w in WEAK if w in text), '')
-    if weak:   # 检查只管没改坏，效果够不够是这条命令自己量的：不够的不换进时间线、不说「不用再自己放」
-        return '\n'.join([putback.first_line(dict(ok=False, why=f'这一版效果不够（下面量的数，「{weak}」），调好参数再做一次，过了软件会自己放回；用户就要这一版，照下面的命令手动放'), ''), text]), code
-    work = Path(work)
-    spec = out['spec']
-    rng, source = spec['range'], spec['source']['file']
-    film = f'{layout.HOME}/{out["job"]}/成片.mp4'
-    m = host.media()
-
-    def rate(info):
-        try:
-            return float(Fraction(str(info.get('fps') or 0)))
-        except (ValueError, ZeroDivisionError):
-            return 0.0
-    try:
-        info = m.probe(work / source) or {}
-    except m.PostError:
-        info = None
-    if not info:
-        return '\n'.join([putback.first_line(dict(ok=False, why=f'读不出原片 {source} 的帧率、开始时间，软件不自己动时间线'), source), text]), code
-    s0, v0 = float(info.get('start') or 0.0), float(info.get('video_start', info.get('start')) or 0.0)
-    if abs(v0 - s0) > 1e-3:   # 画面比容器晚（或早）开始：时间按容器算、cut 按画面数帧，放回会差几帧（0.08 秒差两帧）
-        return '\n'.join([putback.first_line(dict(ok=False, why=f'原片 {source} 的画面从 {v0:.3f} 秒起、容器从 {s0:.3f} 秒起，对不齐，自动放回会差几帧'), source), text]), code
-    frames = int(rng['frames'])
-    fps = rate(info) or round(1 / float(rng['frame_dur']), 6)
-    bg = None
-    got = re.search(r'背景(.+)$', spec.get('note') or '') if label in ('抠像', '智能抠像') else None
-    path = (work / got[1].strip()) if got else None
-    if path and path.is_file() and path.suffix.lower() not in IMAGES and path.resolve().is_relative_to(work.resolve()):   # 背景是一段视频（图片、颜色没有可换的那一段）
-        try:
-            b = m.probe(path) or {}
-        except m.PostError:
-            b = {}
-        if b.get('kind', 'video') == 'video' and rate(b):
-            bg = (path.resolve().relative_to(work.resolve()).as_posix(), rate(b), float(b.get('start') or 0.0), float(b.get('video_start', b.get('start')) or 0.0))
-    put = putback.place(work, putback.hands_of(ctx), source, film, float(rng['first']), frames, fps, s0=float(info.get('start') or 0.0),
-                        want=want, total=info.get('duration'), label=label, bg=bg)
-    lines = text.split('\n')
-    if put.get('ok'):
-        lines = [x for x in lines if not x.startswith(MANUAL)]
-    return '\n'.join([putback.first_line(put, source, bool(info.get('audio') or info.get('audio_streams'))), *lines]), code
-
-
 # ---- 入口 ----
-def run(action, work, argv, host, ctx=None):
-    """main.run 转来：action 是中文或英文命令名，返回 (回话, 退出码)。检查过了的成片由软件放回时间线（after）。"""
+def run(action, work, argv, host):
+    """main.run 转来：action 是中文或英文命令名，返回 (回话, 退出码)。"""
     action = NAMES.get(action, action)
     if argv[:1] in (['help'], ['-h'], ['--help']) or not argv:
         return HELPS[action], 0
     work = Path(work).resolve()
-    LAST.out, LAST.label, LAST.put = None, '', ''
     if action == '防抖':
-        text, code = do_stabilize(host, work, argv)
-    elif action == '抠像':
-        text, code = do_chromakey(host, work, argv)
-    elif action in ('打码', '去水印'):
-        text, code = do_cover(host, work, argv, action)
-    else:
-        text, code = do_denoise(host, work, argv)
-    text, code = after(host, work, ctx, text, code)
-    if code:
-        return text, code   # 没打全、没查成的那句本来就在最前面
-    return chr(10).join(sorted(text.split(chr(10)), key=lambda x: not x.startswith('注意：'))), code   # 还有人露着脸、有地方没法确认：这几句排在放回时间线那句前面
+        return do_stabilize(host, work, argv)
+    if action == '抠像':
+        return do_chromakey(host, work, argv)
+    if action in ('打码', '去水印'):
+        return do_cover(host, work, argv, action)
+    return do_denoise(host, work, argv)

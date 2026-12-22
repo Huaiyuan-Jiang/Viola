@@ -14,35 +14,6 @@
   "later": "later.py",
   "hands": [
     {
-      "as": "post_cut_new",
-      "to": "cut",
-      "argv": [
-        "new",
-        "{name}",
-        "--from",
-        "{file}",
-        "--why",
-        "后期：项目里还没有时间线，新建一集放整段原片"
-      ],
-      "under": "素材"
-    },
-    {
-      "as": "post_cut_put",
-      "to": "cut",
-      "argv": [
-        "add",
-        "{name}",
-        "--rows",
-        "{file}",
-        "--why",
-        "后期：检查过了的成片换进时间线上原片那一段"
-      ],
-      "under": ".creator/scratch/post",
-      "types": [
-        ".json"
-      ]
-    },
-    {
       "as": "post_follow",
       "to": "cut",
       "argv": ["add", "{name}", "--rows", "{file}"],

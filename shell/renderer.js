@@ -1578,7 +1578,7 @@ $('onboard-install').onclick=async()=>{if($('onboard-install').dataset.route){op
 if(window.CreatorTour)CreatorTour.attach({page:p=>page(p),current:()=>currentPage,project:()=>snapshot,changed:()=>drawTourTip()});
 if(window.CreatorOnboard)CreatorOnboard.attach({openExisting:openFolder,newProject:()=>{page('home');newProject();},changed:()=>drawOnboard(),refresh:()=>homeFresh(true),closed:async(state,verified)=>{
   routeAt=0;
-  const connected=!!verified||state==='done';
+  const connected=!!verified;
   const saved=connectDraft;connectDraft=null;
   const loadP=TeamUI.Team.load(true,true,{afterVerified:connected});
   basesReload=loadP;
@@ -1596,7 +1596,7 @@ if(window.CreatorOnboard)CreatorOnboard.attach({openExisting:openFolder,newProje
     if(input&&!input.value.trim()){input.value=saved.text;input.dispatchEvent(new Event('input',{bubbles:true}));}
     if(input)input.focus();
   }
-  loadP.then(()=>{drawOnboard();if(snapshot)drawChat(true,true);controls();if(connected&&snapshot)refresh(true);}).catch(()=>{});
+  loadP.then(()=>{if(noAiNote&&TeamUI.Team.info&&TeamUI.Team.info().usable>0){noAiNote=null;drawNoAiNote($('home-note'),false);}drawOnboard();if(snapshot)drawChat(true,true);controls();if(connected&&snapshot)refresh(true);}).catch(()=>{});
   drawOnboard();controls();
 }});
 $('onboard-x').onclick=()=>{try{localStorage.setItem('creator-onboard','off');}catch(e){}$('onboard').classList.add('hidden');};

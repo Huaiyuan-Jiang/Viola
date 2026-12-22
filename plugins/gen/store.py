@@ -602,9 +602,24 @@ def asked_about(row, q):
     return TAG.format(q['id']) in row['asked'] and q['model'] in row['asked']
 
 
+PIECE = re.compile(   # one stretch between punctuation that is nothing but agreeing: 「好的」「我同意」「可以扣积分」「那就出吧」「再出一张」「go」; 「行就出」「确认了再出」 are conditions
+    r'(?:[那就我也都]{0,3}(?:(?:可以|行|好|同意|确认|确定|没问题|就这样|嗯)(?:的|吧|啊|呀|啦|哦)?)+)?'
+    r'(?:(?:同意|确认)(?:了|这一?[次单笔])|(?:那就|^就)?(?:还是|直接|现在|马上|开始|继续|帮我|给我|[你快去])*'
+    r'(?:试试|试一下|(?:出图?|做|来|交|发|生成|提交|继续|开始|扣)(?:这一?[次单笔]的?)?(?:积分|费)?)(?:吧|啊|呀|啦)?)?'
+    r'|(?:(?:一模一样|还是|继续|直接|[那就])*再(?:(?:出|做|来|试|交|发|生成|提交)一[次版遍张条个份段首下]|[出来试]|试试)|可以再[出做来试发]一[次版遍张条个份段首])(?:吧|啊|呀|啦)?'
+    r'|是的?|对的?|ok(?:ay)?|yes|yeah|yep|sure|go|ahead|please|do|it|proceed|confirmed|agreed?|fine|good|great|i', re.I)
+
+
+CHECK = re.compile(r'好好(?!好*(?:$|[，,。.！!~～、；;👍👌]))|(?:确认|确定)(?:的|了|吧)?(?:好|行|可以|没问题)|(?:好|行|可以)的?(?:确认|确定)|(?:确认|确定|了).*再|(?:同意|没问题).*再(?!.{1,2}一)')   # 「好好确认」「确认好，再出一张」 ask for a check first
+
+
 def yes(said):
+    """Only an answer that agrees from end to end. One word left over (「没有同意」「拒绝」「出两张」「换竖屏」) may be a refusal or a condition: ask again."""
     said = ' '.join(str(said).split())
-    return bool(YES.search(said)) and not NO.search(said)
+    if NO.search(said) or not YES.search(said) or CHECK.search(said.replace(' ', '')):
+        return False
+    said = re.sub(r'^就按「(.*)」来。?$', r'\1', re.sub(r'（报价单 Q[0-9a-f]{10}）', ' ', said).strip())   # a choice clicked, the quote number the window adds
+    return len(said) <= 40 and all(PIECE.fullmatch(p) for p in re.split(r'[\s，,。.！!~～、；;👍👌]+', said))
 
 
 def approval(work, q, after=0, used=()):
