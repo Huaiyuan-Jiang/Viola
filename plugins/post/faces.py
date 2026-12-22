@@ -154,6 +154,50 @@ def pick(found, hint=None):
     return max(found, key=lambda f: f[2] * f[3])
 
 
+SIDES = {'左': 'left', '左边': 'left', 'left': 'left', '右': 'right', '右边': 'right', 'right': 'right',
+         '中间': 'center', '中': 'center', 'center': 'center', '最大': 'biggest', 'biggest': 'biggest',
+         '全部': 'all', '全都': 'all', '都': 'all', '所有人': 'all', '每个人': 'all', 'all': 'all'}
+
+
+def who_of(text):
+    """--face 后面写的是哪一个：回 'left'、'right'、'center'、'biggest'、'all'（画面里每个人）、从左数第几个（整数）；没写回 None；认不出回 False。"""
+    t = (text or '').strip().lower()
+    if not t:
+        return None
+    if t in SIDES:
+        return SIDES[t]
+    import re
+    m = re.fullmatch(r'第?\s*(\d+|[一二两三四五六七八九十])\s*[个位张]?', t)
+    if m:
+        n = int(m[1]) if m[1].isdigit() else '一二三四五六七八九十'.find(m[1].replace('两', '二')) + 1
+        return n if n >= 1 else False
+    return False
+
+
+def crowd(all_tracks, fps):
+    """几个人同时在画面里的那一刻：回 (帧号, [那一帧的脸，从左到右])；只算各自出现半秒以上的人；没有这种时刻回 None。"""
+    big = [t for t in all_tracks if len(t) >= max(3, fps / 2)]
+    best = None
+    for i in sorted(set().union(*big)) if len(big) > 1 else []:
+        here = [t[i] for t in big if i in t]
+        if len(here) >= 2 and (best is None or len(here) > len(best[1])):
+            best = (i, sorted(here, key=lambda f: _center(f)[0]))
+    return best
+
+
+def by_side(faces_lr, who, width):
+    """从左到右排好的几张脸里挑 who 说的那一张；没有那么多张回 None。"""
+    if isinstance(who, int):
+        return faces_lr[who - 1] if who <= len(faces_lr) else None
+    if who == 'left':
+        return faces_lr[0]
+    if who == 'right':
+        return faces_lr[-1]
+    if who == 'center':
+        return min(faces_lr, key=lambda f: abs(_center(f)[0] - width / 2))
+    return max(faces_lr, key=lambda f: f[2] * f[3])
+
+
 def tracks(found_per_frame, fps):
     """把每帧认到的脸连成一条条轨迹（同一个人）。每条轨迹按最近两次的位置推算这一帧该在哪（两人交错走过时不换人），
     这一帧所有「脸-轨迹」配对按离推算位置多近一起排，近的先配；离推算位置不超过两张脸宽（隔一秒最多放到四张半）、大小在一半到两倍之间才算。
@@ -210,15 +254,19 @@ def main_track(all_tracks, at=None, hint=None):
     return next(t for t in here if t[at] is face)
 
 
-def chosen(all_tracks, n, at=None, hint=None, fps=25):
+def chosen(all_tracks, n, at=None, hint=None, fps=25, everyone=False):
     """要打码的几串（每串每帧一张脸或 None）：他那条轨迹，加上所有和他不同时在画面里的轨迹（出画再回来、被挡一秒以上断开的那几段，
-    分不清是不是他就一起打上，宁可多打）。时间上不重叠的接成一串，重叠的另起一串。和他同时在画面里的是别人，不打。"""
+    分不清是不是他就一起打上，宁可多打）。时间上不重叠的接成一串，重叠的另起一串。和他同时在画面里的是别人，不打；everyone 时认到的每一张脸都打。"""
     t = main_track(all_tracks, at, hint)
     if t is None:
         return None
-    take = [t] + [o for o in all_tracks if o is not t and not any(k in t for k in range(min(o), max(o) + 1))]
+    return pack([t] + [o for o in all_tracks if o is not t and (everyone or not any(k in t for k in range(min(o), max(o) + 1)))], n)
+
+
+def pack(segs, n):
+    """几段轨迹排成几串（每串每帧一张脸或 None）：时间上不重叠的接成一串，重叠的另起一串。"""
     series = []
-    for seg in sorted(take, key=min):
+    for seg in sorted((s for s in segs if s), key=min):
         for one in series:
             if max(one) < min(seg):
                 one.update(seg)
@@ -237,6 +285,212 @@ def others(all_tracks, series):
             if id(f) not in mine:
                 out.setdefault(k, []).append(f)
     return out
+
+
+def look(rgb, found):
+    """这一帧的样子：(整幅缩成 48×27 的灰度, {id(脸): 脸那块缩成 16×16、减平均除标准差；太平的不记})。认镜头切换、认同一个人用。"""
+    cv2, np = libs()
+    whole = cv2.cvtColor(cv2.resize(np.ascontiguousarray(rgb[..., :3]), (48, 27), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    each = {}
+    for f in found:
+        x, y, w, h = (int(round(v)) for v in f[:4])
+        a = rgb[max(0, y):max(0, y + h), max(0, x):max(0, x + w), :3]
+        if a.shape[0] < 6 or a.shape[1] < 6:
+            continue
+        p = cv2.resize(cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGB2GRAY), (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+        if float(p.std()) >= 4.0:
+            each[id(f)] = (p - p.mean()) / p.std()
+    return whole, each
+
+
+class Scene:
+    """整段画面的样子：分镜头、判断两次认到的脸是不是同一个人。两个人的脸缩小以后也常有四五成像，所以只凭样子要很像才算；位置要几乎没动才算。
+    说不准一律当成两个人：顶多是提醒得勤、遮得宽，不会把一个人露着的那段算到别人头上。"""
+
+    def __init__(self, wholes, looks, fps):
+        self.wholes, self.looks, self.fps = wholes, looks, fps
+        self.shots = shots_of(wholes, fps)
+        self.breaks = [i for i in range(1, len(wholes)) if self._off(i - 1, i) > 6]
+
+    def _off(self, a, b):
+        _, np = libs()
+        return float(np.median(abs(self.wholes[a] - self.wholes[b])))
+
+    def changed(self, a, b):
+        """第 a 帧到第 b 帧之间画面整个变过、没变回来（可能是没分出来的切镜头：两个镜头亮度差不多）。"""
+        return any(a < x <= b for x in self.breaks) and self._off(a, b) > 6
+
+    def alike(self, f, g):
+        """两张脸长得多像（-1 到 1）；有一张太平、太小比不了回 None。"""
+        p, q = self.looks.get(id(f)), self.looks.get(id(g))
+        return None if p is None or q is None else float((p * q).mean())
+
+    def same(self, a, f, b, g):
+        """第 a 帧的脸 f 和后来第 b 帧的脸 g 敢不敢说是同一个人。"""
+        c, d = self.alike(f, g), apart(f, g)
+        if c is not None and c >= 0.8:
+            return True
+        if self.changed(a, b):
+            return False
+        if b - a <= max(1, 0.3 * self.fps):
+            return d <= min(1.0, 0.5 + 0.1 * (b - a))
+        return d <= 0.5 and (c is None or c >= 0.4) or d <= 4 and c is not None and c >= 0.7
+
+    def shot(self, i):
+        return next(x for x in self.shots if x[0] <= i < x[1])
+
+
+def apart(f, g):
+    """两张脸的中心隔几个脸宽。"""
+    return ((_center(f)[0] - _center(g)[0]) ** 2 + (_center(f)[1] - _center(g)[1]) ** 2) ** 0.5 / max(f[2], g[2], 1)
+
+
+def shots_of(wholes, fps, least=25.0):
+    """按镜头分段：[(起帧, 止帧的下一帧)]。整幅缩小图和上一帧平均差得多就是换了镜头；半秒里又变回原来的样子（闪光灯、打雷、舞台灯）不算。"""
+    cuts = [i for i in range(1, len(wholes)) if float(abs(wholes[i] - wholes[i - 1]).mean()) > least]
+    at, k = [0], 0
+    while k < len(cuts):
+        back = [m for m in range(k + 1, len(cuts)) if cuts[m] - cuts[k] <= max(1, fps / 2) and float(abs(wholes[cuts[m]] - wholes[cuts[k] - 1]).mean()) <= 12]
+        if back:
+            k = back[-1] + 1
+            continue
+        at.append(cuts[k])
+        k += 1
+    at.append(len(wholes))
+    return list(zip(at, at[1:]))
+
+
+def tracks_by_shot(found, scene):
+    """每个镜头里各跟各的，轨迹不跨镜头；轨迹里前后两次不敢说是同一个人的地方断开（旁边的人接着被认到，就不会当成他还在）。"""
+    out = []
+    for s, e in scene.shots:
+        for t in tracks(found[s:e], scene.fps):
+            ks = sorted(t)
+            part = {s + ks[0]: t[ks[0]]}
+            for a, b in zip(ks, ks[1:]):
+                if not scene.same(s + a, t[a], s + b, t[b]):
+                    out.append(part)
+                    part = {}
+                part[s + b] = t[b]
+            out.append(part)
+    return sorted(out, key=lambda t: (-len(t), -sum(f[2] * f[3] for f in t.values())))
+
+
+def people(segs, scene):
+    """断开的几段轨迹接回同一个人：同一个镜头里、时间不重叠、敢说是同一个人才接。回 [(镜头起, 镜头止, {帧号: 脸})]，一个人一份。"""
+    out = []
+    for seg in sorted((s for s in segs if s), key=min):
+        i = min(seg)
+        s, e = scene.shot(i)
+        best = None
+        for one in out:
+            if one[0] != s or one[2].keys() & seg.keys():
+                continue
+            before = sorted(k for k in one[2] if k < i)
+            if max(one[2]) > i:   # 两段时间上交错（一个人来回切机位）：要长得很像才算一个人
+                c = scene.alike(one[2][before[-1]], seg[i])
+                if c is not None and c >= 0.8 and (best is None or c > best[0]):
+                    best = (c, one)
+                continue
+            for k in before[:-13:-1]:   # 往回看他最近十来次：闪光灯那几帧的样子和前后都不像
+                if scene.same(k, one[2][k], i, seg[i]):
+                    c = scene.alike(one[2][k], seg[i]) or 0
+                    if best is None or c > best[0]:
+                        best = (c, one)
+                    break
+        if best:
+            best[1][2].update(seg)
+        else:
+            out.append((s, e, dict(seg)))
+    return out
+
+
+def sure_span(him, others, k0, scene):
+    """从挑人的那一帧往两头看，到哪一帧为止还敢说跟的是他：回 (起, 止)，不出这个镜头。
+    他的脸忽然变了样，或者和别人挨得很近时有一个没认到（两人交叉，出来时可能已经换了人），就到那里为止；前后长得很像、或者两个人都没动，不算。"""
+    ks = sorted(him)
+    s, e = scene.shot(k0)
+    lo, hi = s, e - 1
+    near = lambda k: min(ks, key=lambda x: abs(x - k))
+    doubt = []   # (他在这之前最后认到的帧, 之后头一次认到的帧)
+    for a, b in zip(ks, ks[1:]):
+        c = scene.alike(him[a], him[b])
+        if c is not None and c < 0.4:
+            doubt.append((a, b))
+        elif b - a > 1:
+            for o in others:
+                here = [k for k in o if a - 1 <= k <= b + 1]
+                if here and min(apart(him[x], o[k]) for x in (a, b) for k in here) <= 2.5:
+                    still = apart(him[a], him[b]) <= 0.3 and apart(o[min(here)], o[max(here)]) <= 0.3 and len(here) >= b - a
+                    if not still and not (c is not None and c >= 0.8):
+                        doubt.append((a, b))
+    for o in others:   # 别人在他旁边忽然没了、忽然冒出来
+        for k, edge in ((max(o), e - 1), (min(o), s)):
+            if k == edge or apart(him[near(k)], o[k]) > 1.5 or abs(near(k) - k) > scene.fps:
+                continue
+            w = max(1, round(0.3 * scene.fps))
+            a, b = near(k - w), near(k + w)
+            c = scene.alike(him[a], him[b])
+            if a < b and not (c is not None and c >= 0.8) and apart(him[a], him[b]) > 0.3:
+                doubt.append((a, b))
+    for o in others:   # 他在别人旁边没了、或者在别人旁边才冒出来，那个别人又走动过：走开的可能是他
+        for k, edge, a, b in ((ks[-1], e - 1, ks[-1], e), (ks[0], s, s - 1, ks[0])):
+            later = [x for x in o if (x > k if a == k else x < k)]
+            if k == edge or not later:
+                continue
+            x = min(o, key=lambda x: abs(x - k))
+            if abs(x - k) <= scene.fps and apart(him[k], o[x]) <= 2.5 and max(apart(o[x], o[y]) for y in later) > 1:
+                doubt.append((a, b))
+    for a, b in doubt:
+        if a >= k0:
+            hi = min(hi, a)
+        elif b <= k0:
+            lo = max(lo, b)
+        else:   # 挑人的那一刻正好挨在一起
+            lo, hi = max(lo, k0), min(hi, k0)
+    return lo, hi
+
+
+def blind_spans(one, fps, width, height):
+    """这个人在这个镜头里哪几段没认到脸、说不准盖没盖住：[(起帧, 止帧)]。零点三秒以内、前后离得不远的不算（前后一插就盖住了）；
+    认到的最后几下正往外走、已经有一截出了画面（从左右或者下面走出去），第一下是从那边走进来的，那一头不算。只是贴着边不算走了。"""
+    least = max(3, round(0.3 * fps))
+    seen = [i for i, f in enumerate(one) if f]
+
+    def out_of(i, back):
+        """第 i 帧有一截在画面外、而且是往外走（back：倒着看，刚走进来）。"""
+        x, y, w, h = one[i][:4]
+        span = [k for k in seen if (0 <= k - i if back else 0 <= i - k) and abs(k - i) <= max(3, fps / 2)]
+        x0, y0 = one[span[-1] if back else span[0]][:2]
+        return x <= 0 and x < x0 - 0.1 * w or x + w >= width and x > x0 + 0.1 * w or y + h >= height and y > y0 + 0.1 * h
+    out = []
+    for before, after in zip([None, *seen], [*seen, None]):
+        s, e = 0 if before is None else before + 1, len(one) - 1 if after is None else after - 1
+        far = before is not None and after is not None and apart(one[before], one[after]) > 1
+        if e >= s and (e - s + 1 >= least or far) and not ((before is None or out_of(before, False)) and (after is None or out_of(after, True))):
+            out.append((s, e))
+    return out
+
+
+def fewer(lines_all, scene):
+    """换过镜头时：(一张脸都没认到的帧, 认到的人比最多的那个镜头少的帧)。一闪而过的不算人数。"""
+    least = max(3, round(0.3 * scene.fps))
+    n = []
+    for s, e in scene.shots:
+        here = [t for t in lines_all if s <= min(t) < e and len(t) >= least]
+        n.append(max((sum(k in t for t in here) for k in range(s, e)), default=0))
+    most = max(n)
+    none = {k for (s, e), c in zip(scene.shots, n) if not c and e - s >= least for k in range(s, e) if len(scene.shots) > 1}
+    return none, {k for (s, e), c in zip(scene.shots, n) if 0 < c < most and e - s >= least for k in range(s, e)}
+
+
+def inside(f, box, least=0.9):
+    """这张脸有没有基本落在码框里。"""
+    if not box:
+        return False
+    w = min(f[0] + f[2], box[0] + box[2]) - max(f[0], box[0])
+    h = min(f[1] + f[3], box[1] + box[3]) - max(f[1], box[1])
+    return w > 0 and h > 0 and w * h >= least * f[2] * f[3]
 
 
 def cover_boxes(faces_per_frame, fps, width, height):
@@ -275,12 +529,12 @@ def cover_boxes(faces_per_frame, fps, width, height):
 
 
 def head_box(b, yaw, grow, width, height):
-    """脸框 b 换成盖整颗头的码框：比脸宽 GROW 倍、往上多盖到头顶；侧脸（yaw 不是 0）时往后脑那边加宽、挪过去。出了画面的部分切掉，太小回 None。"""
+    """脸框 b 换成盖整颗头的码框：比脸宽 GROW 倍、往上多盖到头顶；侧脸（yaw 不是 0）时往后脑那边加宽、挪过去。出了画面的部分切掉，整个在画面外回 None。脸再小码也不小于 12 像素。"""
     back = -1 if yaw > 0 else 1   # 鼻尖往右偏，后脑在左边
     extra = min(TURN * abs(yaw), 0.6) * b[3]
     cx = b[0] + b[2] / 2 + back * extra / 2
     cy = b[1] + b[3] / 2 - 0.15 * b[3]
-    w, h = b[2] * GROW[0] * grow + extra, b[3] * GROW[1] * grow   # 往后脑加宽的那部分不跟着空档放大（不然会盖到旁边的人）
+    w, h = max(12, b[2] * GROW[0] * grow + extra), max(12, b[3] * GROW[1] * grow)   # 往后脑加宽的那部分不跟着空档放大（不然会盖到旁边的人）
     x0, y0 = max(0, int(cx - w / 2)), max(0, int(cy - h / 2))
     x1, y1 = min(width, int(cx + w / 2 + 1)), min(height, int(cy + h / 2 + 1))
     return [x0, y0, x1 - x0, y1 - y0] if x1 - x0 >= 4 and y1 - y0 >= 4 else None
@@ -421,14 +675,17 @@ def showing(each, least=0.5, sure=0.8):
     return sum(v >= least for v in each) >= 2 or any(v >= sure for v in each)
 
 
-def still_showing(src_frames, out_frames, must, least=0.5):
+def still_showing(src_frames, out_frames, must, least=0.5, unsure=None):
     """做完以后自己查：must 是 {帧号: [该盖住的脸, ...]}（原片里认到的、不是旁人的每一张脸）。成片同一块的细纹理还和原片对得上（见 showing），
-    就是没盖住。回 (露脸的帧号, 成片读到几帧)。src_frames、out_frames 是两串灰度画面（一样大、一帧对一帧）。"""
+    就是没盖住。回 (露脸的帧号, 成片读到几帧)。脸太小、太糊、没有纹理可比的帧记进 unsure（给了列表才记）：这种说不出盖没盖住。src_frames、out_frames 是两串灰度画面（一样大、一帧对一帧）。"""
     bad, count = [], 0
     for i, (s, o) in enumerate(zip(src_frames, out_frames)):
         count += 1
         if s.shape != o.shape:
             return bad, -1
-        if any(showing(same_texture(s, o, f), least) for f in must.get(i, ())):
+        each = [same_texture(s, o, f) for f in must.get(i, ())]
+        if any(showing(e, least) for e in each):
             bad.append(i)
+        elif unsure is not None and not all(each):
+            unsure.append(i)
     return bad, count
