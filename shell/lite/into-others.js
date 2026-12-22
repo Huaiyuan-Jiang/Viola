@@ -30,6 +30,7 @@
     'oth.uninstall': '卸掉',
     'oth.retry': '试一下',
     'oth.manualSub': '复制后粘贴到 {name} 的外部工具设置。',
+    'oth.codebuddyNote': '腾讯云 Coding Plan 套餐规则不支持自动调用，用小薇时建议改用按量付费的 Key。',
     'oth.none': '没找到支持的 AI 软件，可在下面手动复制。',
     'oth.other': '别的 AI 软件',
     'oth.otherSub': '复制后粘贴到它的外部工具设置。',
@@ -123,7 +124,8 @@
       else if (h.installed) btns = '<span class="small">' + esc(t('oth.installed')) + '</span><button class="btn soft sm" data-act="othtry" data-v="' + esc(h.id) + '">' + esc(t('oth.retry')) + '</button><button class="btn quiet sm" data-act="othoff" data-v="' + esc(h.id) + '">' + esc(t('oth.uninstall')) + '</button>';
       else if (h.auto) btns = '<button class="btn lime sm" data-act="othon" data-v="' + esc(h.id) + '">' + esc(t('oth.install')) + '</button>';
       else btns = '<button class="btn soft sm" data-act="othcopy" data-v="' + esc(h.id) + '">' + esc(t('oth.copy')) + '</button>';   // 不能替他写文件的（Trae、CodeBuddy）：复制好，告诉他去哪填
-      return '<div class="srow" data-host="' + esc(h.id) + '"><div class="k">' + esc(h.title) + '</div>' + (h.stuck ? '<div class="v keystate bad">' + esc(t('oth.stuck')) + '</div>' : '') + (!h.stuck && !h.installed && !h.auto ? '<div class="v">' + esc(t('oth.manualSub', {name: h.title})) + '</div>' : '') + '<div class="r">' + btns + '</div></div>';
+      return '<div class="srow" data-host="' + esc(h.id) + '"><div class="k">' + esc(h.title) + '</div>' + (h.stuck ? '<div class="v keystate bad">' + esc(t('oth.stuck')) + '</div>' : '') + (!h.stuck && !h.installed && !h.auto ? '<div class="v">' + esc(t('oth.manualSub', {name: h.title})) + '</div>' : '') +
+        (h.id === 'codebuddy' ? '<div class="v" data-note="codebuddy">' + esc(t('oth.codebuddyNote')) + '</div>' : '') + '<div class="r">' + btns + '</div></div>';
     }
     function sheetHTML(head) {
       var rows = st.status ? st.status.hosts.filter(function (h) { return h.found || h.installed || h.stuck; }) : null;
