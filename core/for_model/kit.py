@@ -97,16 +97,16 @@ class Parser(argparse.ArgumentParser):
         raise Bad(f'命令写得不对：{message}')
 
 
-def plugins(enabled, has=()):
-    """{name: spec} for the enabled plugin folders that exist, and those whose plugin.json says "always" whatever a project's own list says (lists
-    written out before such a plugin came carry no name of it); one whose for_bases_without names what this seat's base `has` (mcp) is not listed."""
+def plugins(enabled, has=(), brief=False):
+    """{name: spec} for the enabled plugin folders that exist, those whose plugin.json says "always" whatever a project's own list says (lists written out
+    before such a plugin came carry no name of it), and but for the `brief` those saying "on_call" (run when called, not listed); none whose for_bases_without names what `has`."""
     found = {}
     for name in [*enabled, *(p.name for p in (sorted(PLUGINS.iterdir()) if PLUGINS.is_dir() else []) if p.name not in enabled)]:
         if name in ('ask', 'tell', 'answer', 'wait', 'check', 'frame', 'later', 'cancel', 'spawn', 'retire', 'propose'):
             continue
         try:
             spec = json.loads((PLUGINS / name / 'plugin.json').read_text(encoding='utf-8'))
-            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True):
+            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True or spec.get('on_call') is True and not brief):
                 found[name] = spec
         except (OSError, ValueError):
             continue
@@ -139,7 +139,7 @@ def shelved(argv=None, text=None, work='.'):
 def asks(rule, words):
     """Whether a command does what a deny rule names; each key the rule has must hold: "cmd" the plugin, "sub" its subcommand, "opt" an option written,
     "arg"/"is" the n-th plain word once options and their values are left out ("flags": options taking no value), "field" a property set to anything but off."""
-    sub, rest = (words + [''])[1].lower(), words[2:]
+    sub, rest = (words := [*filter('--'.__ne__, words), ''])[1].lower(), words[2:-1]   # a bare -- only ends the options
     plain = [w for i, w in enumerate(rest) if not w.startswith('--') and not (i and rest[i - 1].startswith('--') and '=' not in rest[i - 1] and rest[i - 1].lower() not in rule.get('flags', ()))]
     return (words[0] == rule.get('cmd') and sub in rule.get('sub', [sub]) and ('opt' not in rule or any(w.lower().partition('=')[0] in rule['opt'] for w in rest))
             and ('arg' not in rule or len(plain) > rule['arg'] and plain[rule['arg']].lower() in rule['is'])
@@ -236,7 +236,7 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
     role = for_this_seat('Viola' if viola else '成员')
     role = role if viola else '\n'.join(p for p in (persona('成员版'), role) if p)   # a member knows whose team it is in, and that it is not 小薇 itself
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`') for spec in plugins(enabled, has).values()]
+    tools = [for_this_seat('工具')] + [line for spec in plugins(enabled, has, brief=True).values() if (line := shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`'))]
     parts = [for_this_seat('软件')] + ([persona()] if viola else []) + [role]   # who it is, right after what the software is: the pointer to 说明.md stays near the top (test_keep); system words carry it too (base.persona)
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))

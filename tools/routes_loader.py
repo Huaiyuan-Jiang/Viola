@@ -76,7 +76,7 @@ def plain(value, depth=0):
     return type(value) in (bool, int) or isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._-]{0,64}', value) is not None
 
 
-def validate_preset(item):
+def validate_preset(item, *, channels=CHANNELS):
     require(isinstance(item, dict) and item.keys() == PRESET_FIELDS and type(item['version']) is int and item['version'] == 1)
     require(isinstance(item['id'], str) and IDENT.fullmatch(item['id']))
     require(all(isinstance(item[k], str) for k in ('title', 'billing', 'prefer', 'notes', 'quota')) and item['title'].strip())
@@ -93,7 +93,7 @@ def validate_preset(item):
     for channel in item['channels']:
         require(isinstance(channel, dict) and CHANNEL_FIELDS <= channel.keys() <= CHANNEL_FIELDS | CHANNEL_MORE)
         protocol, harness = channel['protocol'], channel['harness']
-        require(isinstance(protocol, str) and isinstance(harness, str) and protocol in CHANNELS.get(harness, ())
+        require(isinstance(protocol, str) and isinstance(harness, str) and protocol in channels.get(harness, ())
                 and harness not in seen and channel['source'] in item['sources'])
         require(channel['auth'] in (('bearer', 'x-api-key') if protocol == 'anthropic' else ('bearer',)))
         if harness == 'claude_route':
@@ -121,10 +121,28 @@ def read(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
+def _retired_preset(raw, stem):
+    """A full, valid preset file left behind from an older version whose own preferred harness and self-named protocol were removed."""
+    if not isinstance(raw, dict):
+        return False
+    prefer = raw.get('prefer')
+    channels = raw.get('channels')
+    if not (isinstance(prefer, str) and IDENT.fullmatch(prefer) and prefer not in CHANNELS and isinstance(channels, list)):
+        return False
+    if not any(isinstance(c, dict) and c.get('harness') == prefer and c.get('protocol') == prefer for c in channels):
+        return False
+    validate_preset(raw, channels={**CHANNELS, prefer: {prefer}})
+    require(stem == raw['id'])
+    return True
+
+
 def load_presets(root=PRESETS):
     result = {}
     for path in sorted((root / 'routes').glob('*.json')):
-        item = validate_preset(read(path))
+        raw = read(path)
+        if _retired_preset(raw, path.stem):
+            continue
+        item = validate_preset(raw)
         require(path.stem == item['id'])
         result[item['id']] = item
     return result

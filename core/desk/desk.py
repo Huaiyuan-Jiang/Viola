@@ -1082,7 +1082,7 @@ class Desk:
             else:
                 text, code = self.serve(who, argv, request['cwd'], request.get('card') if who == 'owner' else None, str(request.get('job', '')))
         except model_kit.Bad as problem:   # turned down; or the user's, by a desk closing down: whoever sent it does it then (see project.hand)
-            text, code = str(problem), SHUT if request['seat'] == 'owner' and not self.open else 1
+            text, code = str(problem) if who == 'owner' else model_kit.shelved(text=str(problem)), SHUT if request['seat'] == 'owner' and not self.open else 1
         except Exception as error:
             text, code = f'小工具的 {" ".join(request["argv"][:1])} 命令自己出了错，不是你的问题：{type(error).__name__}：{error}。照常把活做完，在回报里提一句。', 0
             if request['seat'] == 'owner':   # the user's command line: an error is never handed over as an answer
@@ -1191,7 +1191,7 @@ class Desk:
                 raise model_kit.Bad('这件活正在被停下，这条命令没有运行。')
             context = dict(work=str(self.work), scratch=events.meta(Path(record) / 'job.json').get('scratch') or job.SCRATCH if record else job.SCRATCH,
                            max_width=self.image_width(seat), emit=lambda kind, **f: record and events.emit(record, f'{action}.{kind}', **f))
-            context.update(seat=seat, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
+            context.update(seat=seat, listed=action in self.plugins, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window

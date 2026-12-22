@@ -1,7 +1,8 @@
 # voice：照文稿逐句配音
 
-给一份文稿，用服务商里的声音逐句出 48 kHz 的 wav，另写一份清单（每句的文字、文件、时长）。现在接了两家：ElevenLabs 和 MiniMax。
+给一份文稿，逐句出 48 kHz 的 wav，每句都出好时再接成一份整段的 `<文稿名>_整段.wav`（句间留 0.35 秒），另写一份清单（每句的文字、文件、时长）。现在有三家：本机（不写 --provider 时用它）、ElevenLabs 和 MiniMax。
 
+    python {kit}/tool.py voice 合成 稿.txt --voice 女声
     python {kit}/tool.py voice 合成 稿.txt --provider elevenlabs --voice 音色编号 --max-chars 3000
     python {kit}/tool.py voice 音色 --provider minimax
     python {kit}/tool.py voice 额度 --provider elevenlabs
@@ -26,6 +27,15 @@
 - 读法表：项目里放 `配音/读法.json`，写成 `{"单于": "禅于"}`，合成前把词替换掉（同一位置取较长的词），清单里 `text` 是原文，`spoken` 是实际读出的。
 - 声音统一用 ffmpeg 转成 48 kHz 的 wav，清单里的时长用 ffprobe 量。要求这台电脑的 PATH 里有 ffmpeg 和 ffprobe。
 
+## 本机配音
+
+在这台电脑上念：sherpa-onnx 的运行库加 Kokoro v1.1-zh 模型（中文女声 55 种、男声 45 种、英文女声 3 种），不联网、不花钱、不要 Key，项目里没开 voice 也能用（plugin.json 写了 on_call）。程序和模型不随安装包带（约 165 MB），第一次用时回话叫成员运行 `get 本机配音`，软件从官方地址（PyPI 上 sherpa-onnx 的发布、sherpa-onnx 在 GitHub 的模型发布页）下好、核对 SHA256，装在代装程序文件夹的 `voice-local/` 里，登记在 `shell/installables.json`。
+
+- 音色写 `女声`（zf_001）、`男声`（zm_009），或者 `zf_001`、`zm_009` 这类名字，或者 0 到 102 的编号；`voice 音色` 列出全部。
+- 不用 `--max-chars`，也不查音色表（本机的音色是模型自带的，不是谁的克隆声音）。缓存规矩和别家一样。
+- 念的是 `tts_local.py`，在子进程里跑，一批句子只载入一次模型。一条命令最多念 100 秒，没念完的回话会说，再运行同一条命令接着念，念好的不重念。这件活被停下时它也停。
+- 许可：sherpa-onnx Apache-2.0，ONNX Runtime MIT，Kokoro-82M-v1.1-zh Apache-2.0（模型卡写明中文数据由 LongMaoData 授权给模型作者）。
+
 ## 克隆声音要用户自己做
 
 这个插件不克隆任何人的声音。要用克隆的声音，请用户自己在服务商那里完成（取得声音本人的同意并在服务商网站或应用里做好），再用 `音色` 命令确认它出现在账号里，把它登记进音色表。
@@ -43,6 +53,7 @@
 
 - `用户文件夹/插件密钥/elevenlabs.txt` 和 `minimax.txt`：读用户自己的服务商 API Key（一行）。用户文件夹由软件写在 `CREATOR_USER_DIR` 里。只读，密钥不会出现在回话、清单和任何文件里。
 - `https://api.elevenlabs.io` 和 `https://api.minimax.io`：合成、列音色、查额度；密钥只放在请求头里。
+- 代装程序文件夹（核心放在 `CREATOR_PROGRAMS_DIR`）下的 `voice-local/`：本机配音的运行库和模型，只读。可用 `CREATOR_LOCAL_TTS_DIR` 改位置。
 - 系统临时文件夹下的 `creator-voice-locks/`：存放排队用的锁文件（只有一个字节，不含密钥，文件名里只有密钥的哈希前缀）。可用 `CREATOR_VOICE_LOCK_DIR` 改位置。
 
 两家的接口写法都是照官方文档写的，还没对真接口调过，第一次真用时请先用一句短文稿和很小的 `--max-chars` 试。
