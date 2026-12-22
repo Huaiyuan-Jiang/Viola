@@ -203,8 +203,10 @@ function controls(){
   // 说话框上方只说没递到：还没确认、说不准的只标在那条气泡上（「还没确认收到」），这里不再说一遍；pending、unsure 这几条还留着，用来等结果
   sentNote=notes.filter(n=>n.kind==='bad'&&n.folder===snapshot?.folder).pop()||null;
   if(homeHeld&&(homeHeld.folder!==snapshot?.folder||!$('prompt').value.trim()))homeHeld=null;
+  if(noAiNote&&noAiNote.page==='project'&&noAiNote.folder!==snapshot?.folder)noAiNote=null;
   const shownNote=sentNote||homeHeld;
-  $('sent-note').textContent=shownNote?shownNote.text:'';$('sent-note').classList.toggle('hidden',!shownNote);$('sent-note').classList.toggle('bad',shownNote?.kind==='bad');
+  if(!shownNote&&noAiNote&&noAiNote.page==='project'){drawNoAiNote($('sent-note'),true);}
+  else{$('sent-note').classList.remove('noai');$('sent-note').textContent=shownNote?shownNote.text:'';$('sent-note').classList.toggle('hidden',!shownNote);$('sent-note').classList.toggle('bad',shownNote?.kind==='bad');}
   // 忙时不另说什么时候看得到
   $('prompt').placeholder=live?'发给 '+memberLabel(talkTo)+'…':q?'写下你的回复':snapshot?.initialized?'跟'+(names.get('viola')||'')+'说要做什么':'发第一条消息，开始这个项目';
   // 贴的图、拖进来的文件还在存或复制时也不能发：不然话先发出去，图后到、落进已经清空的框。
@@ -314,6 +316,12 @@ async function pickHomeFolder(){
 }
 async function homeSend(){
   const text=$('home-prompt').value;if(homeBusy||booting||!homeTarget()||!text.trim())return;
+  homeBusy=true;homeControls();
+  const blocked=await checkNoAiBeforeSend('viola',!!(noAiNote&&noAiNote.page==='home'));
+  homeBusy=false;homeControls();
+  if(!homeTarget())return;
+  if(blocked){noAiNote={page:'home',folder:homeTarget()?.folder||null};drawNoAiNote($('home-note'),true);return;}
+  if(noAiNote&&noAiNote.page==='home'){noAiNote=null;drawNoAiNote($('home-note'),false);}
   homeBusy=true;homeControls();
   try{
     let t=homeTarget(),folder=t&&t.folder;
@@ -434,7 +442,7 @@ function placeMessages(host,list){
   let cur=host.firstChild;for(const n of list){if(n===cur){cur=cur.nextSibling;continue;}host.insertBefore(n,cur);}
   while(cur){const next=cur.nextSibling;cur.remove();cur=next;}
 }
-function msgSig(m,f,eager){const s=liveSource(m,eager);return JSON.stringify([m,m.check&&chatRounds.get(m.check),f?f.state:'',f?f.still!==false:true,!!eager,s?[s.job,s.part]:null]);}
+function msgSig(m,f,eager){const s=liveSource(m,eager);return JSON.stringify([m,m.check&&chatRounds.get(m.check),f?f.state:'',f?f.still!==false:true,!!eager,s?[s.job,s.part]:null,m&&m.seat==='viola'&&Chat.noAiReply(m.text)?noAiNow('viola'):false]);}
 function ownerText(text){
   if(!String(text||'').trimStart().startsWith('@「'))return FilesPanel.textWithRefs(text);
   const refs=FilesPanel.refsIn?.(text)||[];
@@ -472,14 +480,23 @@ function message(m,f,eager){
   const text=el('div','mt');
   if((m.how==='ask'||m.how==='tell')&&m.to&&m.to.seat!=='owner'&&!(m.seat==='owner'&&m.to.seat==='viola'))text.append(el('span','at','@'+m.to.name+' '));
   const out=m.seat!=='owner'?Chat.splitOutside(m.text):null;
-  // 只有 AI 说的话画 Markdown（md.js）；软件自己写的提示、末尾那段项目外路径的说明、用户自己打的字一个字符都不动。@「路径」照旧画成引用。
-  const source=liveSource(m,eager);
-  text.append(ai?CreatorMd.renderWithUi4a(document,Chat.localLinks(out?out.main:m.text),{
-    folder:snapshot.folder,messageId:box._k,onSend:sendUi4a,streamEnded:true,
-    fromLive:source&&{seat:m.seat,turn:JSON.stringify([source.job,source.part])},
-    textWithRefs:value=>FilesPanel.textWithRefs(value),
-  }):m.seat==='owner'?ownerText(m.text):FilesPanel.textWithRefs(m.text));bubble.append(text);
-  PreviewUI.links(text,ai?m.files:null);   // 话里写到的项目里的文件变成能点的链接（preview-ui.js；字一个不动，只是包上）
+  const forYou=ai&&Chat.toOwner(m)!==false,noAiMsg=forYou&&m.seat==='viola'&&Chat.noAiReply(m.text)&&noAiNow('viola');
+  if(noAiMsg){
+    const w=Chat.NO_AI_WORDS;
+    text.append(el('div','noai-title',w.title),el('div','noai-hint',w.hint));
+    const det=el('details','err-raw'),sum=el('summary','','看细节'),raw=el('div','err-raw-text',m.text);
+    det.append(sum,raw);text.append(det);
+  }else{
+    // 只有 AI 说的话画 Markdown（md.js）；软件自己写的提示、末尾那段项目外路径的说明、用户自己打的字一个字符都不动。@「路径」照旧画成引用。
+    const source=liveSource(m,eager);
+    text.append(ai?CreatorMd.renderWithUi4a(document,Chat.localLinks(out?out.main:m.text),{
+      folder:snapshot.folder,messageId:box._k,onSend:sendUi4a,streamEnded:true,
+      fromLive:source&&{seat:m.seat,turn:JSON.stringify([source.job,source.part])},
+      textWithRefs:value=>FilesPanel.textWithRefs(value),
+    }):m.seat==='owner'?ownerText(m.text):FilesPanel.textWithRefs(m.text));
+  }
+  bubble.append(text);
+  if(!noAiMsg)PreviewUI.links(text,ai?m.files:null);   // 话里写到的项目里的文件变成能点的链接（preview-ui.js；字一个不动，只是包上）
   // 核心加在答复最后的「碰过项目文件夹以外的地方」：收成一行，点开看（chat.js 的 splitOutside）。答复本身照常在上面，这段话不占地方。
   const outSaid=out&&Chat.outsideSummary(out);   // 只读了、只提到项目外的路径时不说；真改了外面的文件才说
   if(outSaid){const d=el('details','outside'),s=el('summary','',outSaid);d.append(s);
@@ -493,7 +510,7 @@ function message(m,f,eager){
   // 成片卡放哪一个（v1、v2 都在改动里时，按名字排拿第一个会放成 v1，而交的是 v2）：
   // 先认核心标的交付（这条回话带的 delivered）里第一个视频；老记录没有时：只有一个视频就是它；好几个时回话里只点了一个名的就是那个；
   // 不然按修改时间取最新导出的那个（问一次文件栏，先占位，问到了再放卡）。不按名字先后
-  const forYou=ai&&Chat.toOwner(m)!==false,vids=forYou&&!Chat.failedReply(m.text)?Chat.videosOf(m.files):[];
+  const vids=forYou&&!Chat.failedReply(m.text)?Chat.videosOf(m.files):[];
   const made=Chat.deliveredVideo(m.delivered,vids)||(vids.length===1?vids[0]:Chat.namedVideo(vids,m.text)),slot=!made&&vids.length>1?el('div','deliver-slot'):null;
   if(forYou&&Chat.failedReply(m.text))box.classList.add('not-done');
   if(made){box.classList.add('delivered');bubble.append(deliverCard(made,box._k));}else if(slot)bubble.append(slot);
@@ -559,6 +576,7 @@ function message(m,f,eager){
   // 问的是转写（没配转写又要按讲话加字幕）：旁边直接给「打开转写设置」，不用自己去找；这次没做成是因为它用的 AI 登录失效或订阅过期：旁边给「换一个 AI」（和工牌上的齿轮是同一个换法）
   if(m.pending&&Chat.transcribeQuestion(m.text)){const b=el('button','btn sm reply','打开转写设置');b.type='button';b.onclick=()=>openTranscribeSettings().catch(fail);bubble.append(b);}
   if(ai&&forYou&&Chat.loginLost(m.text)){const b=el('button','btn sm reply','给'+m.name+'换模型');b.type='button';b.title='把'+m.name+'用的模型换成一个能用的';b.onclick=()=>TeamUI.Team.change(m.seat);bubble.append(b);}
+  if(noAiMsg){const b=el('button','btn sm accent reply',Chat.NO_AI_WORDS.btn);b.type='button';b.dataset.act='connect-ai';b.onclick=()=>openConnectAi($('prompt').value.trim()||lastOwnerText());bubble.append(b);}
   body.append(bubble);box.append(av,body);return box;
 }
 // 谁在剪哪一集：有成员在干活、时间线开着时，隔几秒问一次剪辑那条 IPC：episodes 列出各集，live 回这一集谁在剪（cutting，
@@ -1048,6 +1066,49 @@ async function openRecent(folder){
   try{const value=await opened(creator.openRecent(folder));if(value)await selected(value);}catch(e){if(plainError(e).startsWith(FOLDER_GONE))askForget(folder);else fail(e);}
   finally{if(switching&&switching.folder===folder){switching=null;if(snapshot&&snapshot.folder!==folder)$('project-name').textContent=snapshot.name;controls();}}}
 $('composer').onsubmit=e=>{e.preventDefault();submitComposer();};
+let noAiNote=null,connectDraft=null,basesReload=null,focusBasesAt=0;
+function noAiNow(seat){
+  const info=TeamUI.Team.info?TeamUI.Team.info():null;
+  if(!info||!info.ready)return false;
+  const s=seatStates().find(x=>x.seat===(seat||'viola'));
+  return Chat.noAiBases(TeamUI.Team.raw?TeamUI.Team.raw():[],s&&s.base);
+}
+async function checkNoAiBeforeSend(seat,recheck){
+  const info=TeamUI.Team.info?TeamUI.Team.info():null;
+  const loadedAt=TeamUI.Team.loadedAt?TeamUI.Team.loadedAt():0;
+  const stale=loadedAt>0&&Date.now()-loadedAt>=10000;
+  const wait=p=>Promise.race([Promise.resolve(p).catch(()=>{}),new Promise(r=>setTimeout(r,3000))]);
+  if(basesReload){await wait(basesReload);}
+  const ready=!!(TeamUI.Team.info&&TeamUI.Team.info().ready);
+  if(!ready){await wait(TeamUI.Team.load(false,false));}
+  else if(recheck||(noAiNow(seat)&&stale)){await wait(TeamUI.Team.load(true,true));}
+  return noAiNow(seat);
+}
+window.addEventListener('focus',()=>{
+  if(noAiNow('viola')&&Date.now()-focusBasesAt>3000){focusBasesAt=Date.now();basesReload=TeamUI.Team.load(true,true).then(()=>{drawOnboard();if(snapshot)drawChat(true,true);controls();}).catch(()=>{});}
+});
+function lastOwnerText(){
+  for(let i=items.length-1;i>=0;i--){const m=items[i];if(m&&m.type==='msg'&&m.seat==='owner'&&String(m.text||'').trim())return String(m.text).trim();}
+  return '';
+}
+function openConnectAi(savedText){
+  const box=currentPage==='home'?$('home-prompt'):$('prompt');
+  const folder=currentPage==='home'?(homeTarget()?.folder||null):(snapshot?.folder||null);
+  connectDraft={page:currentPage,folder,text:String(savedText||(box&&box.value)||'').trim(),fromNoAi:true};
+  if(guideReady()){CreatorOnboard.open({from:currentPage==='project'?'project':'home'});return;}
+  $('nav-settings').click();
+}
+function drawNoAiNote(box,on){
+  if(!box)return;
+  if(!on){box.classList.remove('noai','bad');box.classList.add('hidden');box.replaceChildren();return;}
+  if(box.classList.contains('noai')&&!box.classList.contains('hidden'))return;
+  const w=Chat.NO_AI_WORDS;
+  box.classList.remove('hidden','bad');box.classList.add('noai');
+  const txt=el('span','noai-text',w.title+' '+w.hint),b=el('button','btn sm accent',w.btn);
+  b.type='button';b.dataset.act='connect-ai';
+  b.onclick=()=>openConnectAi(box.id==='home-note'?$('home-prompt').value:$('prompt').value);
+  box.replaceChildren(txt,b);
+}
 // 发出说话框里的话：项目页按发送、首页发话都走这里。
 // 看片页发记的条目也走这里（given 是拼好的那段话）：一律发给Viola、不当成回复谁，说话框里写了一半的字不动。回 {ok, unconfirmed, why} 给看片页。
 // shown：按钮替你发的长请求在对话里只显示这一句短话，AI 照样收到整段（核心 ask 的 --shown；交付检查页「让Viola写完这条检查」用）
@@ -1056,6 +1117,16 @@ async function submitComposer(given,stay,shown){const own=typeof given==='string
   if(!own&&switching)return;
   if(!snapshot||answeringHere()||!text.trim())return own?{ok:false,why:answeringHere()?'上一句还在发，等它发完再发。':'没有打开的项目。'}:undefined;
   if(!own&&talkTo&&!talkLive())return;   // 只对它说的那位不在这个项目里了：标签上写着，点 × 才改发给Viola
+  const how0=Chat.route(own?null:replyTo,questions(),own?null:talkTo);
+  if(!own){
+    const checkFolder=snapshot.folder;
+    answering.add(checkFolder);controls();
+    const blocked=await checkNoAiBeforeSend(how0.to,!!(noAiNote&&noAiNote.page==='project'&&noAiNote.folder===checkFolder));
+    answering.delete(checkFolder);
+    if(!snapshot||snapshot.folder!==checkFolder){controls();return;}
+    if(blocked){noAiNote={page:'project',folder:checkFolder};controls();return;}
+    if(noAiNote&&noAiNote.page==='project'){noAiNote=null;}
+  }
   homeHeld=null;answering.add(snapshot.folder);controls();
   const how=Chat.route(own?null:replyTo,questions(),own?null:talkTo),target=how.to;
   // 答的是哪一条：马上记成答过、放开对准，等的工夫用户新对准的问题不被后面清掉（原来 await 回来以后才清 replyTo，把新对准的也清了）
@@ -1503,7 +1574,29 @@ $('onboard-install').onclick=async()=>{if($('onboard-install').dataset.route){op
   const mode=$('onboard-install').dataset.mode;if(mode==='found'){useFound();return;}if(mode==='try-free'){tryFreeNow();return;}if(mode==='missing'){CreatorOnboard.recheck();return;}if(mode==='idle'){CreatorOnboard.open({from:'home',check:true});return;}if(guideReady()){CreatorOnboard.open({from:'home'});return;}try{await creator.settings('install-opencode');}catch(e){fail(e);}};
 // 首次引导和新手教程要用页面的几样：换页、现在在哪一页、开着的项目、新建项目；引导走完或跳过后重读一次接好了哪些（首页那张卡跟着变）
 if(window.CreatorTour)CreatorTour.attach({page:p=>page(p),current:()=>currentPage,project:()=>snapshot,changed:()=>drawTourTip()});
-if(window.CreatorOnboard)CreatorOnboard.attach({openExisting:openFolder,newProject:()=>{page('home');newProject();},changed:()=>drawOnboard(),refresh:()=>homeFresh(true),closed:(_state,verified)=>{routeAt=0;TeamUI.Team.load(true,true,{afterVerified:verified}).then(()=>drawOnboard()).catch(()=>{});drawOnboard();}});
+if(window.CreatorOnboard)CreatorOnboard.attach({openExisting:openFolder,newProject:()=>{page('home');newProject();},changed:()=>drawOnboard(),refresh:()=>homeFresh(true),closed:async(state,verified)=>{
+  routeAt=0;
+  const connected=!!verified||state==='done';
+  const saved=connectDraft;connectDraft=null;
+  const loadP=TeamUI.Team.load(true,true,{afterVerified:connected});
+  basesReload=loadP;
+  if(connected){
+    noAiNote=null;drawNoAiNote($('home-note'),false);
+    if(saved&&saved.fromNoAi&&saved.folder&&creator.lite&&typeof creator.lite.aiUse==='function'){
+      try{
+        const r=await creator.lite.aiUse(saved.folder);
+        if(r&&r.ok===false)errorNote(Error(r.error||'当前项目暂时没换上新接好的 AI。'));
+      }catch(e){errorNote(e);}
+    }
+  }
+  if(saved&&saved.text){
+    const input=saved.page==='home'?$('home-prompt'):$('prompt');
+    if(input&&!input.value.trim()){input.value=saved.text;input.dispatchEvent(new Event('input',{bubbles:true}));}
+    if(input)input.focus();
+  }
+  loadP.then(()=>{drawOnboard();if(snapshot)drawChat(true,true);controls();if(connected&&snapshot)refresh(true);}).catch(()=>{});
+  drawOnboard();controls();
+}});
 $('onboard-x').onclick=()=>{try{localStorage.setItem('creator-onboard','off');}catch(e){}$('onboard').classList.add('hidden');};
 beatEvery(2000,()=>{if(planMode==='top')drawPlan();else if(planMode==='home'&&currentPage==='home')drawPlanHome();
   if(usageAt&&!usageFixed&&Date.now()-usageAt>600000)loadUsage();});

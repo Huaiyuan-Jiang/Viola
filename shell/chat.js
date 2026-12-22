@@ -522,6 +522,29 @@
   // 二是这次没做成、原因是它用的 AI 账号登录失效或订阅过期：那句话旁放「换一个 AI」。
   function transcribeQuestion(text){const t=String(text||'');return /听不懂视频里说的话/.test(t)||/转写/.test(t)&&/设置|接好|配好|配置|没配|没装|转写程序/.test(t);}
   function loginLost(text){return failedReply(text)&&/登录失效或订阅过期/.test(String(text||''));}
+  // 只有「没有可用的 AI」（电脑上没装对应 AI 程序）走这条提示；未登录、额度、状态未查清、其他拦截一律不匹配。
+  const NO_AI_WHY=/这台电脑上(?:找不到[^。\n]{1,40}的程序|没装[^。\n]{1,40}|没找到[^。\n]{1,40})|(?:^|[：:]\s*)未安装\s*[^\s。\n]{1,30}|(?:^|[：:，,。\s])没找到这个程序/;
+  const NO_AI_NOT=/登录失效|订阅过期|没登录|未登录|还没有登录|还没登录|没有用[^\n。]{0,12}登录|查不到登录|额度用完|撞额度|额度不够|余额不足/;
+  const NO_AI_WORDS={title:'还没接上 AI，现在没法干活。',hint:'先接上一家 AI。接好后，刚才那句话还在。',btn:'去接 AI'};
+  function noAiReply(text){
+    const s=String(text||'');
+    if(!/^\s*没有做成[（(]被拦[）)]\s*[：:]?/.test(s))return false;
+    const why=s.replace(/^\s*没有做成[（(]被拦[）)]\s*[：:]?\s*/,'');
+    return NO_AI_WHY.test(why)&&!NO_AI_NOT.test(why);
+  }
+  function isFakeBases(bases){
+    return Array.isArray(bases)&&bases.some(b=>b&&(b.name==='fake'||/离线测试/.test(String(b.why||''))));
+  }
+  // 底座清单里全部明确因未安装而不可用时才判「没接 AI」：假底座/离线测试、有可用、有未查清（usable 为 null）、有已装未登录或需确认的一律返回 false。
+  function noAiBases(bases,seatBase){
+    if(seatBase==='fake'||!Array.isArray(bases)||!bases.length)return false;
+    if(bases.some(b=>!b)||isFakeBases(bases))return false;
+    return bases.every(b=>{
+      if(b.usable!==false)return false;
+      const w=String(b.why||'');
+      return /(?:没装|未安装|没找到|找不到)/.test(w)&&!/登录|API Key|按量计费|查不到登录|尚未确认|没在软件里确认/.test(w);
+    });
+  }
   // 干活记录里一行字（核心写的）：不露「退出码」，不露本机完整路径和软件自己的 .creator 路径（用户点开成员的干活记录就看得到）。
   const WORK_CREATOR=/(?:\.[\\/])?\.creator(?![\w])(?:[\\/]((?:[^\s，。；：:"'`<>|\\/]+[\\/])*)([^\s，。；：:"'`<>|\\/]*))?/g;
   function workWords(text){
@@ -586,6 +609,6 @@
     return {count:rows.length, text:rows.join('\n\n')};
   }
 
-  root.CreatorChat={transcript,copyWords,setUserLang,userLangOf,foreignAside,codeAside,workSay,liveHidden,forAi,workWords,transcribeQuestion,loginLost,localLinks,plainDoing,deliverable,videosOf,namedVideo,deliveredVideo,failedReply,doingLine,handedAt,newReply,setClock,clock,plainError,rawOf,errorFlow,ownerSent,mergeLive,speech,heldDrafts,replyTarget,talkState,route,restoreFailed,untoldEnds,youStopped,sameSend,unsure,people,parse,build,tidy,audit,count,faces,typing,toOwner,stateToken,endTold,start,extend,mark,sideLabel,sideWho,settle,splitOutside,outsideSummary,seatLine,quotaHint,quotaPaused,homeStrip,OUTSIDE,OUTSIDE_SHORT,OUTSIDE_HEAD};
+  root.CreatorChat={transcript,copyWords,setUserLang,userLangOf,foreignAside,codeAside,workSay,liveHidden,forAi,workWords,transcribeQuestion,loginLost,noAiReply,isFakeBases,noAiBases,NO_AI_WORDS,localLinks,plainDoing,deliverable,videosOf,namedVideo,deliveredVideo,failedReply,doingLine,handedAt,newReply,setClock,clock,plainError,rawOf,errorFlow,ownerSent,mergeLive,speech,heldDrafts,replyTarget,talkState,route,restoreFailed,untoldEnds,youStopped,sameSend,unsure,people,parse,build,tidy,audit,count,faces,typing,toOwner,stateToken,endTold,start,extend,mark,sideLabel,sideWho,settle,splitOutside,outsideSummary,seatLine,quotaHint,quotaPaused,homeStrip,OUTSIDE,OUTSIDE_SHORT,OUTSIDE_HEAD};
   if(typeof module!=='undefined')module.exports=root.CreatorChat;
 })(typeof window==='undefined'?globalThis:window);

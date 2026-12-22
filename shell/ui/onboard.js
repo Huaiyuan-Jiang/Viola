@@ -111,6 +111,7 @@
     doneTitle: '可以开工了',
     doneLead: n => '已接好【数量】家 AI，可以新建项目，也能打开已有素材的文件夹。'.replace('【数量】', String(n)),
     openExisting: '打开已有文件夹', opening: '正在处理文件夹，稍等一下。', finishHint: '手上有素材就打开已有文件夹，从零开始就新建项目。',
+    backToChat: '回到对话', backToChatHint: '接好后回到刚才的对话，刚才那句话还在。',
     folderExpired: '刚才选的文件夹失效了，请重新选一次。', checking: '正在检查，试完就能新建或打开。',
     noneTitle: '还没有能用的 AI',
     // 一家都没用上时，最后一屏说清每一家差哪一步、给去做那一步的按钮
@@ -1135,7 +1136,8 @@
     if (d.applyError) col.append(h('p', 'ob-status bad', d.applyError));
     const par = parBlock(); if (par) col.append(par);
     const asr = asrBlock(); if (asr) col.append(asr);
-    const go = btn('btn accent', '新建项目', () => { close('done'); if (hooks.newProject) hooks.newProject(); });
+    const home = btn(S.from === 'project' ? 'btn accent' : 'btn', S.from === 'project' ? WORDS.backToChat : '回首页', () => close('done'));
+    const go = btn(S.from === 'project' ? 'btn' : 'btn accent', '新建项目', () => { close('done'); if (hooks.newProject) hooks.newProject(); });
     const existing = btn('btn ob-existing', WORDS.openExisting, async () => {
       if (d.opening || d.checking || !hooks.openExisting) return;
       d.opening = true; d.openError = ''; draw();
@@ -1148,13 +1150,12 @@
         if (S.open && S.done === d) { S.focus = '.ob-existing'; draw(); }
       }
     });
-    const home = btn('btn', '回首页', () => close('done'));
-    home.disabled = !!d.opening;
+    home.disabled = !!(d.opening || (S.from === 'project' && d.checking));
     go.disabled = existing.disabled = !!(d.checking || d.opening);
     const asrJob = S.installs.asr;
     const note = d.openError || (d.opening ? WORDS.opening : d.checking ? WORDS.checking
-      : asrJob && running(asrJob) ? WORDS.asrBackground : WORDS.finishHint);
-    const bar = actsWith(col, note, go, home, existing);
+      : asrJob && running(asrJob) ? WORDS.asrBackground : S.from === 'project' ? WORDS.backToChatHint : WORDS.finishHint);
+    const bar = S.from === 'project' ? actsWith(col, note, home, go, existing) : actsWith(col, note, go, home, existing);
     bar.classList.add('ob-start-actions');
     const status = bar.querySelector('.ob-acts-note');
     status.setAttribute('role', d.openError ? 'alert' : 'status');

@@ -54,11 +54,19 @@
     });
     return {text: keep.join('\n').replace(/\n{3,}/g, '\n\n').trim(), raw: raw.join('\n')};
   }
-  function kindOf(text, group) {
+  var NO_AI_WHY = /这台电脑上(?:找不到[^。\n]{1,40}的程序|没装[^。\n]{1,40}|没找到[^。\n]{1,40})|(?:^|[：:]\s*)未安装\s*[^\s。\n]{1,30}|(?:^|[：:，,。\s])没找到这个程序/;
+  var NO_AI_NOT = /登录失效|订阅过期|没登录|未登录|还没有登录|还没登录|没有用[^\n。]{0,12}登录|查不到登录|额度用完|撞额度|额度不够|余额不足/;
+  function isNoAiReply(text, why) {
+    var c = chat();
+    if (c && typeof c.noAiReply === 'function') return c.noAiReply(text);
+    return NO_AI_WHY.test(why) && !NO_AI_NOT.test(why);
+  }
+  function kindOf(text, group, opts) {
     var why = String(text).replace(FAIL, '');
     if (STOPPED.test(why)) return 'stopped';
     if (GROUP[group] === 'quota') return 'quota';
     for (var i = 0; i < KINDS.length; i++) if (KINDS[i][1].test(text)) return KINDS[i][0];
+    if (GROUP[group] === 'blocked' && !(opts && opts.noAi === false) && isNoAiReply(text, why)) return 'noai';
     return GROUP[group] || 'broken';
   }
 
@@ -69,10 +77,10 @@
     var outside = out && c.outsideSummary ? c.outsideSummary(out) : '';
     outside = outside ? {summary: outside, list: out.raw.slice(out.intro.length)} : null;
     var f = FAIL.exec(body);
-    if (f) return {err: kindOf(body, f[1]), detail: src.trim(), main: '', raw: '', outside: null};
+    if (f) return {err: kindOf(body, f[1], opts), detail: src.trim(), main: '', raw: '', outside: null};
     var pulled = pullRaw(body);
     // 整条都是报错原文（旧历史里成员直接甩出来的英文报错）：当报错看；本来就没有字（只交回文件、只剩项目外路径）不是报错
-    if (pulled.raw && (!pulled.text || !CJK.test(pulled.text))) return {err: kindOf(body, ''), detail: src.trim(), main: '', raw: '', outside: null};
+    if (pulled.raw && (!pulled.text || !CJK.test(pulled.text))) return {err: kindOf(body, '', opts), detail: src.trim(), main: '', raw: '', outside: null};
     return {err: null, main: names(localLinks(pulled.text), viola), raw: pulled.raw, outside: outside, detail: ''};
   }
 

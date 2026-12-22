@@ -350,7 +350,7 @@ function install(deps) {
 
   const guard = (fn) => (e, ...a) => { if (!isTrusted(e)) throw Error('不认识的来路。'); return fn(...a); };
   // back：从剪辑页、白模页回来时页面要回到哪（{folder, to:'chat'|'home'}），只给一次；launch：这次是不是打开软件后头一次加载新界面
-  ipcMain.handle('lite:ui', guard(() => { const e = jumpError, b = current === 'lite' ? back : null; jumpError = null; if (b) back = null; return {ui: current, saved: mode.read(userData()).ui, jumpError: e, back: b, launch: liteLoads <= 1}; }));
+  ipcMain.handle('lite:ui', guard(() => { const e = jumpError, b = current === 'lite' ? back : null; jumpError = null; if (b) back = null; return {ui: current, saved: mode.read(userData()).ui, jumpError: e, back: b, launch: liteLoads <= 1, fake: process.env.CREATOR_FAKE_ONLY === '1'}; }));
   ipcMain.handle('lite:set-ui', guard((ui, to) => switchTo(ui, to)));
   ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); } return true; }));
   ipcMain.handle('lite:fail', guard(why => { if (current === 'lite') fallback('页面自己报错：' + String(why || '').slice(0, 300)); return true; }));

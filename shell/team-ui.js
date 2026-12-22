@@ -267,6 +267,7 @@
         T.bases = []; T.why = plain(e); T.raw = [];
       }
       T.loaded = !!(r && r.ok && Array.isArray(r.bases) && !T.why);
+      T.loadedAt = T.loaded ? Date.now() : 0;
       if (request === T.request) Promise.resolve().then(loadedNow);
       return T.bases;
     })();
@@ -699,7 +700,7 @@
     Waiting: {attach: attachWaiting, draw: drawWaiting, sent: sent, clear: clearSent, dots: dots},
     Stop: {run: stopSeat, stopping: stopping, phase: phaseOf},
     NewProject: {attach: function (o) { N.hooks = o; }, open: openNewProject},
-    Team: {attach: attachTeam, ability: ability, chip: modelChip, change: changeModel, add: addSeat, remove: removeSeat, load: loadBases, name: modelName, canAdd: canAdd, NOT_YET: NOT_YET, info: info, presets: loadPresets, presetModel: presetModel, forget: forgetDialogs,
+    Team: {attach: attachTeam, ability: ability, chip: modelChip, change: changeModel, add: addSeat, remove: removeSeat, load: loadBases, name: modelName, canAdd: canAdd, NOT_YET: NOT_YET, info: info, raw: function () { return T.raw || []; }, loadedAt: function () { return T.loadedAt || 0; }, presets: loadPresets, presetModel: presetModel, forget: forgetDialogs,
       switched: function (folder, seat, clear) { var k = folder + '|' + seat, on = !!T.switched[k]; if (clear) delete T.switched[k]; return on; }},
     Settings: {draw: function () { return root.CreatorSettings ? root.CreatorSettings.draw() : null; }, caption: caption, defaults: defaultsView, connections: connections, hearers: hearers}};
 })(typeof window === 'undefined' ? globalThis : window);

@@ -109,5 +109,17 @@
       current: current || null
     };
   }
-  return {FEATURED: FEATURED, describe: describe, list: list};
+  // 确认电脑上一个可用的 AI 程序都没装：已装未登录、登录状态未查清、自有配置或已有可用一律返回 false
+  function noAi(data) {
+    if (!data || !Array.isArray(data.items) || !data.items.length) return false;
+    if (Array.isArray(data.usable) && data.usable.length) return false;
+    return data.items.every(function (it) {
+      if (!it || it.ready) return false;
+      if (it.group === 'program') return it.state === 'missing';
+      if (it.group === 'key') return Array.isArray(it.ways) && it.ways.length > 0 && it.ways.every(function (w) { return w && !w.ready && w.state === 'need-install' && w.program && w.program.installed === false; });
+      if (it.group === 'custom') return !!(it.program && it.program.installed === false) && !(Array.isArray(it.routes) && it.routes.some(function (r) { return r && r.usable; }));
+      return false;
+    });
+  }
+  return {FEATURED: FEATURED, describe: describe, list: list, noAi: noAi};
 });
