@@ -76,7 +76,7 @@ GLOBAL_FLAGS = (('--json', dict(action='store_true', help='结果输出成 JSON'
                 ('--token-file', dict(help='从文件读口令')),
                 ('--state-file', dict(help='serve：写下地址和口令的文件；其他命令：从这个文件读地址和口令（口令只发给这个文件里的地址）')),
                 ('--allow-insecure-remote', dict(action='store_true', help='允许用明文 HTTP 把口令发给不是本机的 --server')),
-                ('--telemetry', dict(choices=('on', 'off'), help='使用统计：无头模式默认 off（这里没有弹窗问你），写 on 才开')),
+                ('--telemetry', dict(choices=('on-with-id', 'on', 'off'), help='默认不发。用 on-with-id 同意发送用量和随机安装编号。旧参数 on 不再发送。')),
                 ('--keep-claude-config-dir', dict(action='store_true', help=SAY['help_keep_claude_dir'])))
 WAITING = ('run', 'ask', 'tell', 'answer', 'resume')
 STARTS_WORK = WAITING + ('serve', 'batch')   # the commands that may start models: they say first which bases, export program and login they use
@@ -800,8 +800,8 @@ def doctor(args):
 
 
 def telemetry_of(args):
-    """Usage statistics: off unless the owner wrote --telemetry on (headless has no window to ask in)."""
-    return flag(args, 'telemetry') == 'on'
+    # Existing scripts did not consent to a persistent identifier.
+    return 'on-with-id' if flag(args, 'telemetry') == 'on-with-id' else False
 
 
 def say(args, value, out=sys.stdout):

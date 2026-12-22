@@ -6034,68 +6034,121 @@ def word_cues(doc, t, clips, table, most, chars=None):
     return cues, edges, used, twice, pauses
 
 
+def literal(text):
+    """逐字比用：去掉断句的标点和空白。问号、英文词间的空格、大小写（只放过句首那个词）和跟数字连着的标点都留着：
+    「可以退款。」和「可以退款？」、5 和 -5、1、2 号线和 12 号线、mW 和 MW 都不是同一句。"""
+    text = re.sub(r'[！-～]', lambda m: chr(ord(m[0]) - 0xfee0), str(text or '')).strip()   # 全角的字母、数字、标点换成半角
+    text = re.sub(r'^[A-Z](?=[a-z]*\b)', lambda m: m[0].lower(), text)
+    text = re.sub(r'(?<!\d)[，、；！：…。,;:!"“”‘’\x27（）()《》「」【】]+|[，、；！：…。,;:!"“”‘’\x27（）()《》「」【】]+(?!\s*\d)', ' ', text)
+    text = re.sub(r'\.(?!\s*\d)', ' ', text)
+    return re.sub(r'(?<![!-~])\s+|\s+(?![!-~])', '', re.sub(r'\s+', ' ', text)).strip()
+
+
+UNFINISHED = re.compile(r'(?:(?<![目真])的|因为|所以|如果|虽然|但是|而且|以及|或者|为了|关于|\b(?:to|the|an|and|because))[，、。,.…\s]*$', re.I)   # 「温和」「服从」「一把」这类整词的尾字和别的字分不清，不收
+
+
+def sure_retake(first, second):
+    """有把握的：两遍一字不差，或者前一遍停在「的、因为、to」这类没说完的词上、后一遍从头说全了。
+    前一遍自己是完整的话就不算（「可以退款。」和「可以退款吗？」、去上海和去上海南站），长得像也不算（黄色的票、蓝色的票）。"""
+    a, b = literal(first), literal(second)
+    if not a or a == b:
+        return bool(a)
+    if re.search(r'[是会挺够].*的\W*$', str(first)):   # 「这本是我的」「他会来的」是说完了的话
+        return False
+    return bool(UNFINISHED.search(str(first))) and b.startswith(a) and not re.match(r'[A-Za-z0-9]{2}', b[len(a) - 1:])
+
+
+def twice_pairs(sents, spans):
+    """相邻几句里说了两遍的，回 (有把握的, 只是像的)。先配有把握的，免得黄、蓝、蓝三句先把黄和蓝配走。切进了词里的句子听不准说的是什么，只算像的。"""
+    from .proof import retake_pairs, weight, RETAKE_GAP, RETAKE_LEN
+    sure = []
+    for i, s in enumerate(sents):
+        for o in sents[i + 1:i + 4]:
+            if o['start'] - s['end'] > RETAKE_GAP:
+                break
+            if not s.get('cut') and not o.get('cut') and weight(s['text']) >= RETAKE_LEN and sure_retake(s['text'], o['text']):
+                sure.append((s, o))
+                break
+    gone = {id(s) for s, _ in sure}
+    return sure, retake_pairs([s for s in sents if id(s) not in gone], spans)
+
+
 def said_twice(name, clips, table):
     """口播轨上同一句话出现了两次，录音里却是两段不同的时间（「同一段录音用了两次」查不出来）。
-    按逐词时间把每段说的句子换到时间线上，用交片前听整片的同一套规则（proof.retake_pairs）比相邻几句。
-    每处回一句：哪两段、各在时间线第几秒、这句在录音里出现在哪几秒，和一条照抄就能去掉多的那遍的命令（默认留后一遍，前一遍更完整就留前一遍）。"""
-    from .proof import flat, restarted, retake_pairs, weight, RETAKE_SAME
+    按逐词时间把每段说的句子换到时间线上比相邻几句（twice_pairs）。回 (有把握的, 只是像的)。
+    有把握的每处回一句：哪两段、各在时间线第几秒、这句在录音里出现在哪几秒，和一条照抄就能去掉前一遍的命令；从后往前排，一段一次只给一处，前面做了不影响后面的秒数。
+    只是像的只说在哪、各说了什么，不给命令、不给片段编号：可能是排比、对照的好话，要听过再定。"""
     sents, spans = [], []
     for n, c in enumerate(clips, 1):
         inn, speed, start = float(c.get('in', 0) or 0), float(c.get('speed', 1) or 1), float(c['start'])
         end_src = inn + float(c['duration']) * speed
         spans.append((start, start + float(c['duration'])))
-        cur = None
+        cur, here = None, []
         for sent, ws, we, w in table[c['media'].replace('\\', '/')]:
-            if ws < inn - WORD_EDGE or we > end_src + WORD_EDGE:
+            if we <= inn + WORD_EDGE or ws >= end_src - WORD_EDGE:
                 continue
-            t0, t1 = start + (ws - inn) / speed, start + (we - inn) / speed
+            t0, t1 = start + (max(ws, inn) - inn) / speed, start + (min(we, end_src) - inn) / speed
             if cur is None or cur['sent'] != sent or t0 - cur['end'] > WORD_GAP:
-                cur = dict(n=n, clip=c, sent=sent, start=t0, end=t1, text='', words=[])
-                sents.append(cur)
+                cur = dict(n=n, clip=c, sent=sent, start=t0, end=t1, said=[], words=[], cut=False)
+                here.append(cur)
             cur['end'] = t1
-            cur['text'] += w
-            cur['words'].append((ws, we))
+            cur['said'].append(w)
+            if ws < inn - WORD_EDGE or we > end_src + WORD_EDGE:
+                cur['cut'] = True
+            else:
+                cur['words'].append((ws, we))
+        sents += [dict(s, text=join_words(s['said'])) for s in here if s['words']]
     by_clip = {}
     for s in sents:
         by_clip.setdefault(s['n'], []).append(s)
+    sure, like = twice_pairs(sents, spans)
+    alike = []
+    for s, o in like[:4]:
+        a, b = s['text'].strip(), o['text'].strip()
+        at = max(0, len(os.path.commonprefix([a, b])) - 15)   # 长句从不一样的地方附近截，不然两句看着一样
+        a, b = (('…' if at else '') + x[at:at + 30] for x in (a, b))
+        alike.append(f'时间线 {sec(round(s["start"], 2))} 秒「{a}」和 {sec(round(o["start"], 2))} 秒「{b}」')
+    one = {}   # 一段一次只给一处，先给在段头段尾的：剪过一处，这一段里别处的秒数就变了
+    for s, o in reversed(sure):
+        mine = by_clip[s['n']]
+        if s['n'] not in one or (s is mine[0] or s is mine[-1]) > one[s['n']][2]:
+            one[s['n']] = (s, o, s is mine[0] or s is mine[-1])
     out = []
-    for s, o in retake_pairs(sents, spans)[:4]:
-        drop, keep = (o, s) if weight(s['text']) > weight(o['text']) + 1 else (s, o)
-        c, inn, speed = drop['clip'], float(drop['clip'].get('in', 0) or 0), float(drop['clip'].get('speed', 1) or 1)
-        mine = by_clip[drop['n']]
-        k = mine.index(drop)
+    for s, o, _ in list(one.values())[:4]:
+        c, inn, speed = s['clip'], float(s['clip'].get('in', 0) or 0), float(s['clip'].get('speed', 1) or 1)
+        mine = by_clip[s['n']]
+        k = mine.index(s)
         before = mine[k - 1]['words'][-1][1] if k else None
         after = mine[k + 1]['words'][0][0] if k + 1 < len(mine) else None
-        first, last = drop['words'][0][0], drop['words'][-1][1]
-        cid = c.get('id') or f'第 {drop["n"]} 段'
+        first, last = s['words'][0][0], s['words'][-1][1]
+        cid = c.get('id') or f'第 {s["n"]} 段'
         tight = [x for x in ((before, first), (last, after)) if x[0] is not None and x[1] is not None and x[1] - x[0] < CUT_PAUSE]
         if before is None and after is None:
-            fix = f'第 {drop["n"]} 段只说了这一句，整段删掉：cut rm {name} {cid} --ripple'
-        elif tight:   # 剪口两边的字连着说、零停顿：不给秒数（落在两个连着说的字之间的剪口，会带进半个字）
-            fix = (f'这句在第 {drop["n"]} 段里和前后的字连着说、中间没有停顿，软件不给剪口秒数，免得切进前后的字。'
-                   f'先听这一段，整段只留一遍：要么删掉第 {drop["n"]} 段（cut rm {name} {cid} --ripple）、把第 {keep["n"]} 段那一遍留全，'
-                   f'要么照口播表换一遍整句留')
+            fix = f'第 {s["n"]} 段只说了这一句，整段删掉：cut rm {name} {cid} --ripple（会先停下让你核对）'
+        elif tight:   # 剪口两边的字连着说、零停顿：不给秒数（落在两个连着说的字之间的剪口，会带进半个字），也不叫删整段（段里还有别的话）
+            fix = (f'这句在第 {s["n"]} 段里和前后的字连着说、中间没有停顿，软件不给剪口秒数，免得切进前后的字。'
+                   f'先听这一段，再照口播表重新选范围，这句只留一遍，段里别的话要留住')
         elif after is None:
-            fix = f'把第 {drop["n"]} 段收到这句前面：cut trim {name} {cid} --dur {sec(round(((before + first) / 2 - inn) / speed, 3))} --ripple --confirm-voice'
+            fix = f'把第 {s["n"]} 段收到这句前面：cut trim {name} {cid} --dur {sec(round(((before + first) / 2 - inn) / speed, 3))} --ripple --confirm-voice'
         elif before is None:
-            fix = f'把第 {drop["n"]} 段开头这句剪掉：cut trim {name} {cid} --head {sec(round(((last + after) / 2 - inn) / speed, 3))} --ripple --confirm-voice'
+            fix = f'把第 {s["n"]} 段开头这句剪掉：cut trim {name} {cid} --head {sec(round(((last + after) / 2 - inn) / speed, 3))} --ripple --confirm-voice'
         else:
             a = c['start'] + ((before + first) / 2 - inn) / speed
             b = c['start'] + ((last + after) / 2 - inn) / speed
-            fix = (f'这句在第 {drop["n"]} 段中间：在时间线第 {sec(round(a, 3))} 秒和第 {sec(round(b, 3))} 秒各切一刀（cut split {name} {cid} --at 秒），'
+            fix = (f'这句在第 {s["n"]} 段中间：在时间线第 {sec(round(a, 3))} 秒和第 {sec(round(b, 3))} 秒各切一刀（cut split {name} {cid} --at 秒），先切靠后的那刀，'
                    f'再删掉中间那段（cut rm {name} 新编号 --ripple）')
-        text, media = flat(drop['text']), c['media'].replace('\\', '/')
-        heard = {}
-        for sent, ws, we, w in table[media]:
-            heard.setdefault(sent, [ws, ''])[1] += w
-        where = [ws for ws, said in heard.values() if (f := flat(said)) and (text in f or restarted(f, text)
-                 or difflib.SequenceMatcher(None, f, text, autojunk=False).ratio() >= RETAKE_SAME)]
+        text, heard = literal(s['text']), {}
+        for sent, ws, we, w in table[c['media'].replace('\\', '/')]:
+            heard.setdefault(sent, [ws, []])[1].append(w)
+        where = [ws for ws, said in heard.values() if literal(join_words(said)) == text]
         shown = '、'.join(sec(round(x, 2)) for x in sorted(where)[:8]) + (' 等' if len(where) > 8 else '')
         pair = (f'第 {s["n"]} 段里先后两遍（时间线 {sec(round(s["start"], 2))} 秒和 {sec(round(o["start"], 2))} 秒）' if s['n'] == o['n'] else
                 f'第 {s["n"]} 段（时间线 {sec(round(s["start"], 2))} 秒）和第 {o["n"]} 段（时间线 {sec(round(o["start"], 2))} 秒）')
-        out.append(pair + f'说的是同一句「{drop["text"].strip()[:30]}」' + (f'，录音里第 {shown} 秒都说过' if len(where) > 1 else '')
-                   + (f'。留{"后" if keep is o else "前"}一遍，{fix}。' if s['n'] == o['n'] else f'。留第 {keep["n"]} 段那遍，{fix}。'))
-    return out
+        out.append(pair + f'说的是同一句「{s["text"].strip()[:30]}」' + (f'，录音里第 {shown} 秒都说过' if len(where) > 1 else '')
+                   + (f'。留后一遍，{fix}。' if s['n'] == o['n'] else f'。留第 {o["n"]} 段那遍，{fix}。'))
+    if len(sure) > 1:
+        out.append(f'一共 {len(sure)} 处，这里先给 {len(out)} 处，照着从上往下做，做完再出一次字幕，看还剩几处。')
+    return out, alike
 
 
 SUB_TRACK = re.compile(r'字幕|subtitles?|captions?', re.I)
@@ -6449,8 +6502,10 @@ def cmd_words(work, me, argv, heard=None):
         checks.append(f'有 {len(edges)} 处剪开的地方切进了词里：{shown}' + (f' 等' if len(edges) > 6 else '') + '。照逐词时间把这几段的入点、出点挪到词外面（cut set 或 cut trim）。')
     if twice:
         checks.append('同一段录音用了两次，会听到同一句两遍：' + '；'.join(twice[:4]) + '。删掉其中一段（要后面跟着挪就加 --ripple）。')
-    if again:
-        checks.append('同一句话在口播轨上说了两遍（录音里是两次不同的说法）：' + ' '.join(again) + '有意重复的（排比、副歌、先引原话再评论）不用管。')
+    if again and again[0]:
+        checks.append('同一句话在口播轨上说了两遍（录音里是两次不同的说法）：' + ' '.join(again[0]) + '有意重复的（排比、副歌、先引原话再评论）不用管。')
+    if again and again[1]:
+        checks.append('这几处两句像，先听：' + '；'.join(again[1]) + '。可能是排比、对照的好话，字不一样就多半两句都要留。听过确认是说错重来的，才去掉说错的那遍。')
     if again is None:
         checks.append('同一句话有没有说两遍没查成，未核。')
     if pauses:

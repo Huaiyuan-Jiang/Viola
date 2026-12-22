@@ -199,9 +199,8 @@
   font-family: var(--mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tl-fold > .tl-code { margin: 0 12px 12px; }
 .tl-sheet { width: min(520px, 100%); }
-/* 统计说明只有一个「知道了」（告知，不是二选一） */
 .tl-ok { min-width: 96px; }
-/* 说明从标题栏下沿开始盖，标题栏的最小化、最大化、关窗口照常能点（不点「知道了」也能关软件） */
+/* 说明从标题栏下沿开始盖，标题栏的最小化、最大化、关窗口照常能点（不选择也能关软件） */
 #tl-ask.mp-host { top: 40px; }
 .tl-act { margin-top: 8px; }
 .tl-body .mp-cp { text-wrap: pretty; }
