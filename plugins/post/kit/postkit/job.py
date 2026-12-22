@@ -151,7 +151,6 @@ class Job:
         if k != self.n:
             raise PostError(f'从原片读出 {k} 帧，这一段应该是 {self.n} 帧。{err.strip()[:200]}')
 
-    # ---- 声音 ----
     def _audio(self, first_extra, af=None, source_input=0):
         """(额外的输入, 声音那一段滤镜, 出来的标签)。照意图：不变是原片这一段（原片有几条音轨就留几条），换成是说好的文件，静音是静音。"""
         sound, dur = self.intent.get('sound', {'mode': '不变'}), float(self.duration)
@@ -159,13 +158,18 @@ class Job:
         if af and mode == '不变':
             raise PostError('意图里写的是声音不变，却给了 af（会改声音）。要改声音就重新 post new，--sound 写 任意 或 换成。')
         tail = f',{af}' if af else ''
+        speed = self._speed()
+        if speed != 1 and af and re.fullmatch(r'atempo=\d*\.?\d+(?:,atempo=\d*\.?\d+)*', af):
+            if not math.isclose(math.prod(float(f[7:]) for f in af.split(',')), speed, rel_tol=1e-6):
+                raise PostError('atempo 的总倍数与声明的变速倍数不一致。')
+            tail += f',apad=whole_dur={dur / speed:.9f},atrim=duration={dur / speed:.9f}'
         if mode == '换成':
             at = float(sound.get('at', 0))
             graph = (f'[{first_extra}:a:0]atrim=start={at:.6f}:duration={dur:.6f},asetpts=PTS-STARTPTS,apad=whole_dur={dur:.6f},'
                      f'afade=t=in:d=0.01,afade=t=out:st={max(0.0, dur - 0.01):.6f}:d=0.01{tail}[{AUDIO}]')
             return ['-i', str(self._inside(sound['file'], '换成的声音'))], graph, [AUDIO]
         if mode == '静音':
-            return [], f'anullsrc=r=48000:cl=stereo,atrim=duration={dur:.6f}[{AUDIO}]', [AUDIO]
+            return [], f'anullsrc=r=48000:cl=stereo,atrim=duration={dur / speed:.6f}[{AUDIO}]', [AUDIO]
         if not self.has_audio:
             return [], None, []
         labels = [AUDIO] + [f'{AUDIO}{k}' for k in range(1, self.audio_streams)]
@@ -173,11 +177,10 @@ class Job:
                          for k, label in enumerate(labels))
         return [], graph, labels
 
-    def _last_frame_seconds(self):
-        """成片里一帧该有多长（秒）：原片一帧的时长，变速 x 倍时除以 x。"""
+    def _speed(self):
         t = self.intent.get('time') or {}
         x = float(t.get('x', 1)) if t.get('mode') == '变速' else 1.0
-        return float(1 / self.fps) / (x if x > 0 else 1.0)
+        return x if x > 0 else 1.0
 
     def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=(AUDIO,), restore_colour=False, retime=True):
         name, args = media.encoder(self.width, self.height)
@@ -185,15 +188,12 @@ class Job:
         if temp.resolve() == self.source.resolve() or self.output.resolve() == self.source.resolve():
             raise PostError('成片的位置和原片是同一个文件，软件不会覆盖原片。')
         self.output.parent.mkdir(parents=True, exist_ok=True)
-        # retime：最后按原片帧率重排一次。滤镜里变速以后只靠输出端的 -r，ffmpeg 会按最后一帧原来的时长多补一两帧。
-        # fps 滤镜在 ffmpeg 6.1（软件自己装的就是 6.1.1）上按「画面在哪儿结束」截尾。overlay、hstack 这类两路合一路的滤镜
-        # 收尾时报的是最后一帧的开头，不是结尾，fps 就把最后一帧整个丢了，成片比这一段少一帧。
-        # 8.0 按每帧的时长算，多数图不丢，但 overlay 带 shortest=1（抠像叠在更长的底上、叠别的帧率的小窗）在 8.0.1 上照样丢。
-        # 所以 fps 前先看一眼：收尾的时间和最后一帧的开头一样，就把收尾往后挪一帧的时长（变速时按变速后的时长）；
-        # 收尾本来就对的（只调色、只变速）不动。不按意图的帧数截断：说了变速却没变速，帧数照样不对，检查照样打回。
-        # 逐帧改（each）出的帧本来就是按原片帧率一帧接一帧，不重排。
-        filters = [f"setpts='if(eq(PTS,PREV_INPTS),PTS+{self._last_frame_seconds():.6f}/TB,PTS)'",
-                   f'fps={self.fps.numerator}/{self.fps.denominator}'] if retime else []
+        # 旧抠像图交给 fps 的结束时间可能停在末帧开头（6.1），或串用另一路时间基（8.0.1）。
+        filters = []
+        if retime:
+            step = float(1 / self.fps) / self._speed()
+            gap = max(60 if (self.intent.get('time') or {}).get('mode') == '任意' else 1, float(self.duration), self.n * step)
+            filters = [f"settb=AVTB,setpts='if(lte(PTS,PREV_INPTS)+gt(T-PREV_INT,{gap:.9f}),PREV_INPTS+{step:.9f}/TB,PTS)',fps={self.fps}"]
         tags = self.tags
         if restore_colour:
             # RGB filters can return full-range RGB. Restore the source matrix,

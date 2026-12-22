@@ -508,13 +508,13 @@ def do_chromakey(host, work, argv):
     W, H = info['width'], info['height']
     despill = f',format=gbrap,despill=type={spill}:mix=0.6:expand=0.2' if (a.spill == '开' and spill) else ''
     if kind == 'color':
-        bgchain = f"color=c=0x{color}:s={W}x{H}:r={{fps}}:d={{dur}},setsar=1[bgv]"
+        bgchain = f"color=c=0x{color}:s={W}x{H}:r={{fps}}:d={{dur}},setsar=1,settb=AVTB[bgv]"
         inputs = '[]'
     else:
         fit = f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1'
         pre = 'loop=loop=-1:size=1,' if kind == 'image' else ''
         post = '' if kind == 'image' else ',tpad=stop_mode=clone:stop_duration={dur}'
-        bgchain = f"[1:v]{pre}{fit},fps={{fps}}{post},trim=duration={{dur}},setpts=PTS-STARTPTS[bgv]"
+        bgchain = f"[1:v]{pre}{fit},fps={{fps}}{post},trim=duration={{dur}},setpts=PTS-STARTPTS,settb=AVTB[bgv]"
         inputs = f'[{rel!r}]'
     body = f'''FPS, DUR = f'{{job.fps.numerator}}/{{job.fps.denominator}}', float(job.duration)
 KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
