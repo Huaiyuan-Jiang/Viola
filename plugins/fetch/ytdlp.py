@@ -10,6 +10,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -37,12 +38,20 @@ class Unknown(Bad):
     """yt-dlp 不认这个网址。"""
 
 
+NOT_INSTALLED = ('还没装下视频用的 yt-dlp（约 3 MB）。先运行小工具命令 get yt-dlp 自动装好，再运行这条命令接着下。'
+                 '不要自己用 pip、winget 或别的地址装，也不要叫用户自己装。')
+
+
 def program():
-    """yt-dlp 的命令（列表）；没装时 Bad。测试把它换成假的。"""
+    """yt-dlp 的命令（列表）：PATH 上的（用户自己装的）优先，再是软件代装的那份（get yt-dlp 装在代装程序文件夹的 yt-dlp/ 里）；都没有时 Bad。测试把它换成假的。"""
     found = shutil.which('yt-dlp')
-    if not found:
-        raise Bad('这台电脑上没有 yt-dlp（PATH 里找不到）。请用户装好 yt-dlp（pip install yt-dlp）再用，或自己下好放进 素材/。')
-    return [found]
+    base = os.environ.get('CREATOR_PROGRAMS_DIR', '').strip()
+    mine = Path(base) / 'yt-dlp' / 'yt-dlp.pyz' if base else None   # yt-dlp 官方发布的纯 Python 版：用软件自己的 Python 跑，不用打包成 exe 的那份（杀毒软件常把它当可疑程序删掉）
+    if found:
+        return [found]
+    if mine is not None and mine.is_file():
+        return [sys.executable, '-s', '-X', 'utf8', str(mine)]   # -X utf8：不加的话它按系统代码页回中文标题和路径（-I 会把 PYTHONUTF8 一起关掉）；-s：不读用户自己装的包
+    raise Bad(NOT_INSTALLED)
 
 
 def known(url):
@@ -132,10 +141,10 @@ def download(url, work, audio=False, timeout=None, approved=False):
 
 
 def _run(argv, stage, timeout):
-    process = subprocess.Popen(argv, cwd=stage, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    try:
+        process = subprocess.Popen(argv, cwd=stage, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'},   # 中文路径和标题按 UTF-8 回来
                                creationflags=HIDE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0), start_new_session=os.name != 'nt')
-    try:
         out, err = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_tree(process)
@@ -148,6 +157,7 @@ def _run(argv, stage, timeout):
 def _download(url, work, temporary, audio, timeout, approved):
     top = Path(work).absolute()
     stage = checked_folder(top, temporary, create=False)
+    program()   # 没装就在这里说，先别复制登录资料
     process, out, err = _run(argv_for(url, stage, audio, approved, _cookies_copy(url, stage)), stage, timeout)
     if out is None:
         return None, [], ''
@@ -190,9 +200,9 @@ def probe(url, work, timeout=60):
     folder = checked_folder(work, OUT)
     with tempfile.TemporaryDirectory(prefix='.fetch-', dir=folder) as temporary:
         stage = Path(temporary)
-        youtube = is_youtube(url)
+        youtube, exe = is_youtube(url), program()   # 没装就在这里说，先别复制登录资料
         cookies = _cookies_copy(url, stage)
-        argv = [*program(), '--ignore-config', '--no-cache-dir', '--no-playlist', '--skip-download', '--no-warnings', '-J',
+        argv = [*exe, '--ignore-config', '--no-cache-dir', '--no-playlist', '--skip-download', '--no-warnings', '-J',
                 *(['--extractor-args', YOUTUBE] if youtube else []), *(['--cookies', str(cookies)] if cookies else []), url]
         process, out, err = _run(argv, stage, timeout)
     if out is None:
@@ -268,8 +278,9 @@ def explain(said, url=''):
         return '视频打不开（下架、私密或地区限制）。先在浏览器里确认链接能看。'
     if re.search(r'Unsupported URL', said):
         return 'yt-dlp 不认这个链接，换成视频页面本身的地址再试。'
-    tail = [line for line in said.strip().splitlines() if 'ERROR' in line][-1:] or said.strip().splitlines()[-1:]
-    return 'yt-dlp 没下成：' + (re.sub(r'https?://\S+', lambda m: safe_url(m.group()), tail[0])[:300] if tail else '没有说原因') + '。检查链接和网络后再试。'
+    lines = [line for line in said.strip().splitlines() if line.strip() and not line.startswith(INFO)]   # 片子信息那行不是原因
+    tail = [line for line in lines if 'ERROR' in line][-1:] or lines[-1:]
+    return 'yt-dlp 没下成：' + (re.sub(r'https?://\S+', lambda m: safe_url(m.group()), tail[0])[:300] if tail else '下载程序没说原因就退出了，可能被系统或杀毒软件拦了') + '。检查链接和网络后再试。'
 
 
 def unsupported(said):

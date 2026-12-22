@@ -869,8 +869,8 @@ def said(e, called):
         return 'work', 'pushback', f'交的东西没通过检查，被打回重做（第 {e["n"]} 次）：{e["why"]}'
     if kind == 'material.preparing':   # the first transcription on this computer: the software gets the local transcription ready by itself, in the background
         return 'work', 'preparing', f'第一次转写：软件在后台把本机转写工具（约 {e.get("mb") or 240} MB 的文件，只这一次）拿到这台电脑上，拿好自己接着转，你不用做什么'
-    if kind == 'anim.downloading':   # the first animation on this computer: the software downloads its animation tools in the background
-        return 'work', 'preparing', f'第一次做动画：软件在后台下载动画工具（{e.get("what") or "动画生成组件"}，约 {e.get("mb") or 22} MB，只这一次），下好自己接着做，你不用动手。'
+    if kind.endswith('.downloading'):   # the first use of a tool on this computer (an animation, a voice, a downloader): the software fetches what it needs in the background
+        return 'work', 'preparing', f'{e.get("lead") or "第一次做动画"}：正在后台下载{e.get("tool") or "动画工具"}（{e.get("what") or "动画生成组件"}，约 {e.get("mb") or 22} MB{e.get("took") or ""}，只这一次），下好自动继续，你不用动手。'
     if kind == 'wait':
         return 'work', 'wait', waiting([old_on(n) for n in e['on']], called)
     if kind == 'quiet':

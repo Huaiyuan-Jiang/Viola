@@ -1182,7 +1182,7 @@ class Desk:
                 raise model_kit.Bad('这件活正在被停下，这条命令没有运行。')
             context = dict(work=str(self.work), scratch=events.meta(Path(record) / 'job.json').get('scratch') or job.SCRATCH if record else job.SCRATCH,
                            max_width=self.image_width(seat), emit=lambda kind, **f: record and events.emit(record, f'{action}.{kind}', **f))
-            context.update(seat=seat, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
+            context.update(seat=seat, listed=action in self.plugins, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window

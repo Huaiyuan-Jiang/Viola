@@ -1,7 +1,8 @@
 {
   "name": "voice",
-  "line": "照文稿逐句配音：ElevenLabs、MiniMax，带缓存和字符上限",
-  "usage": "python {kit}/tool.py voice 合成 文稿 --provider elevenlabs --voice 音色 --max-chars 3000",
-  "evidence": "配音常见的问题：同账号并发把登录弄丢、一集超字符额度、专属音色被串用、生僻人名读错。",
-  "needs": []
+  "line": "照文稿配音：本机念不花钱，也能用 ElevenLabs、MiniMax",
+  "usage": "python {kit}/tool.py voice 合成 文稿 --voice 女声（不写 --provider 就用本机）",
+  "evidence": "配音常见的问题：同账号并发把登录弄丢、一集超字符额度、专属音色被串用、生僻人名读错；新手要配音时软件没带配音的东西，成员回「没有这个功能」。",
+  "needs": [],
+  "on_call": true
 }

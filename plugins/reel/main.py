@@ -146,7 +146,7 @@ def tools():
     ff = os.environ.get('LOOK_FFMPEG') or shutil.which('ffmpeg')
     fp = os.environ.get('LOOK_FFPROBE') or shutil.which('ffprobe')
     if not ff or not fp:
-        raise Bad('这台电脑上找不到 ffmpeg 或 ffprobe，片库建不了。请用户装好 ffmpeg 再试。')
+        raise Bad('ffmpeg 还没装好，片库暂时建不了。小薇打开后会在后台自动安装，过几分钟再试；还不行就请用户关掉小薇重新打开。')
     return ff, fp
 
 

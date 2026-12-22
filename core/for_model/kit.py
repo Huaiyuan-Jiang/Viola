@@ -96,16 +96,16 @@ class Parser(argparse.ArgumentParser):
         raise Bad(f'命令写得不对：{message}')
 
 
-def plugins(enabled, has=()):
-    """{name: spec} for the enabled plugin folders that exist, and those whose plugin.json says "always" whatever a project's own list says (lists
-    written out before such a plugin came carry no name of it); one whose for_bases_without names what this seat's base `has` (mcp) is not listed."""
+def plugins(enabled, has=(), brief=False):
+    """{name: spec} for the enabled plugin folders that exist, those whose plugin.json says "always" whatever a project's own list says (lists written out
+    before such a plugin came carry no name of it), and but for the `brief` those saying "on_call" (run when called, not listed); none whose for_bases_without names what `has`."""
     found = {}
     for name in [*enabled, *(p.name for p in (sorted(PLUGINS.iterdir()) if PLUGINS.is_dir() else []) if p.name not in enabled)]:
         if name in ('ask', 'tell', 'answer', 'wait', 'check', 'frame', 'later', 'cancel', 'spawn', 'retire', 'propose'):
             continue
         try:
             spec = json.loads((PLUGINS / name / 'plugin.json').read_text(encoding='utf-8'))
-            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True):
+            if isinstance(spec, dict) and all(isinstance(spec.get(k), str) and spec[k] for k in ('name', 'line', 'usage')) and (name in enabled or spec.get('always') is True or spec.get('on_call') is True and not brief):
                 found[name] = spec
         except (OSError, ValueError):
             continue
@@ -222,7 +222,7 @@ def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=()
 
     role = for_this_seat('Viola' if viola else '成员')
     role = role.replace('{title}', f'，在这里叫「{title}」' if title else '').replace('{about}', f'项目里这样介绍你：{about}。' if about else '')
-    tools = [for_this_seat('工具')] + [shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`') for spec in plugins(enabled, has).values()]
+    tools = [for_this_seat('工具')] + [shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`') for spec in plugins(enabled, has, brief=True).values()]
     parts = [for_this_seat('软件'), role]
     if mates:
         parts.append(for_this_seat('同伴').replace('{mates}', '\n'.join(listed(name, info) for name, info in mates.items())))
