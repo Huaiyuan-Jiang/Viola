@@ -379,9 +379,6 @@
     $('classicHint').hidden = m === 'connect' || hintSeen() || tl.state === 'open';
   }
   // ── 匿名用量统计的说明：选好 AI（新界面的新手引导）走完以后、或者以前跳过了引导，告知一次 ──
-  // 只有「知道了」，没有「不同意」，也不放去设置的链接。点了经 telemetry('seen') 只记下看过，开关不动；旧界面看过的这里不再弹。
-  // 自查窗口（checking）不弹；开关关着不弹（说明写的是「会发」），在设置里打开时再看；状态读不到这次就不弹，下次打开再看。
-  // 一屏只出一个弹层：设置、选 AI、额度小卡、反馈面板、别的模态框开着时等，关掉以后连着两次（约 1.4 秒）都空着才弹
   var tl = {state: 'idle', said: '', busy: false, timer: null};
   function tlBlocked() {
     if (sheet || quota.open || mode() === 'connect' || (window.LiteSettings && window.LiteSettings.isOpen())) return true;
@@ -391,7 +388,7 @@
     if (tl.state !== 'idle' || (onboardState !== 'done' && onboardState !== 'skipped') || !C.telemetry) return;
     tl.state = 'asking';
     C.telemetry('status').then(function (s) {
-      if (!s || s.asked || s.on === false || s.checking) { tl.state = 'done'; return; }
+      if (!s || s.asked || s.checking) { tl.state = 'done'; return; }
       tl.state = 'ready'; var calm = 0;
       clearInterval(tl.timer);
       tl.timer = setInterval(function () {
@@ -399,7 +396,7 @@
         calm = tlBlocked() ? 0 : calm + 1;
         if (calm < 2) return;
         clearInterval(tl.timer); tl.state = 'asking';   // 等的时候可能在设置里关掉了：弹之前再问一次
-        C.telemetry('status').then(function (s2) { tl.state = s2 && !s2.asked && s2.on !== false ? 'open' : 'done'; tlPaint(); paint(); }, function () { tl.state = 'done'; });
+        C.telemetry('status').then(function (s2) { tl.state = s2 && !s2.asked ? 'open' : 'done'; tlPaint(); paint(); }, function () { tl.state = 'done'; });
       }, 700);
     }, function () { tl.state = 'done'; });
   }
@@ -414,14 +411,15 @@
       n = document.createElement('div'); n.id = 'tlNote'; n.className = 'scrim show tl-note';
       n.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="tlNoteT"><div class="hd"><h2 id="tlNoteT" tabindex="-1">' + esc(t('tl.title')) + '</h2></div>' +
         '<p class="tl-p">' + esc(t('tl.what')) + '</p><p class="tl-p tl-not">' + esc(t('tl.not')) + '</p><p class="tl-p tl-off">' + esc(t('tl.off')) + '</p>' +
-        '<p class="tl-said" id="tlSaid" role="alert"></p><div class="tl-act"><button class="btn lime sm" data-act="tlok" id="tlOk">' + esc(t('tl.ok')) + '</button></div></div>';
+        '<p class="tl-said" id="tlSaid" role="alert"></p><div class="tl-act"><button class="btn sm" data-act="tlno" id="tlNo">' + esc(t('tl.no')) + '</button><button class="btn lime sm" data-act="tlok" id="tlOk">' + esc(t('tl.ok')) + '</button></div></div>';
       document.body.appendChild(n); tlInert(true); $('tlNoteT').focus();
     }
-    $('tlSaid').textContent = tl.said; $('tlOk').disabled = tl.busy;
+    $('tlSaid').textContent = tl.said; $('tlNo').disabled = $('tlOk').disabled = tl.busy;
   }
-  function tlSeen() {
+  function tlChoose(on) {
+    if (tl.busy) return;
     tl.busy = true; tl.said = ''; tlPaint();
-    C.telemetry('seen').then(function () { tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
+    C.telemetry('choose', on).then(function () { tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
   }
   // ── 主页：上面留给小组件，中间大字「小薇帮你办」（「小薇」用配色里的紫、带一个绿点），下面是输入框、里面轮播几句能说的话；
   // 旧界面首页上用得着的（最近的项目、打开文件夹）在大字下面。小组件以后加在 #homeWidgets 里 ──
@@ -1132,7 +1130,8 @@
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); },
     closeset: function () { sheet = ''; paint(); },
-    tlok: function () { tlSeen(); },
+    tlok: function () { tlChoose(true); },
+    tlno: function () { tlChoose(false); },
     acpset: function () { sheet = ''; paint(); openSettings('acp'); },   // ACP 程序要确认启动命令：在新界面的设置里「ACP 程序」那一栏确认，不跳旧界面
     postuse: function (b) { postDecide(b.dataset.id, '用'); }, postback: function (b) { postDecide(b.dataset.id, '退回'); },
     pubgo: function () { pubAct('card-send'); }, pubno: function () { pubAct('card-hold'); }, pubpeek: function () { C.browser('open'); }, pubopen: function () { C.browser('open'); }, loginopen: function () { C.browser('open'); },

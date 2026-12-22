@@ -22,15 +22,52 @@ WAIT_S = 100   # 窗口那边每个动作自己最多等 60 秒，这里多给�
 
 # 用户明确要发的词组。单字「发」不算：「发现标题有错字」「发给我看看」都不是要发布
 SAY_SEND = ('发布', '发出去', '发上去', '直接发', '可以发', '发吧', '投稿')
-# 「发布」当名词、定语用的说法先去掉再认：「发布页」「发布前」「发布的标题」不是要发
-NOUN = re.compile(r'发布(?:页面|页|界面|按钮|时间|设置|会|前|后|的|区|栏|框|流程|规则|记录)')
-# 用户回答「要发布吗」这类问题时，很短的肯定回答
+# 名词/定语用法和非公开发布的「发」词组先占位去掉再认：「发布页」「投稿链接」「发布状态」「请直接发给我」「可以发现」都不是要发布
+NOUN = re.compile(
+    r'(?:发布|投稿)(?:页面|页|界面|按钮|时间|设置|会|前|后|的|区|栏|框|流程|规则|记录|状态|链接|地址|入口|管理|中心|列表|详情|日志|通知|说明|规范|指南|平台|账号|渠道|权限|计划|方式|草稿)'
+    r'|发现(?!在)|发表|发给我|发我|发给|发来|发过来|发回'
+)
+# 分句分隔符：逐分句线性检查，避免正则在长文本上回溯
+CLAUSES = re.compile(r'[！，？。、；,.!?;\r\n]+')
+# 先去掉再查否定的肯定、免问与不用改短语，避免把正面表达误认成否定；
+# 只去掉「发现」本身（不去「没发现」），「没事」后接先/前/后时不去掉，避免消掉真正的否定
+NOT_NEG = re.compile(
+    r'(?:不用|不必|无[需须])再?问(?:我)?|(?:不用|不必|无[需须]|不)再?(?:改|调|修|换|等)(?:了)?'
+    r'|没(?:有)?问题|没(?:有)?毛病|没(?:有)?错|不错|没(?:有)?意见|没(?:有)?事(?![先前后])|没关系|发现(?!在)'
+)
+# 同分句内的否定词和发/投动作词（两样在同一分句同时出现即判否定，线性时间；英文边界用 ASCII 字母避免汉字被 \w 吃掉）
+NEG_WORD = re.compile(
+    r'不|没|未|无[需须意权]|甭|并非|绝非|切莫|莫要|免得|避免|防止|切忌|我自己|亲自'
+    r'|(?i:(?<![A-Za-z])(?:don[\'’]?t|do\s+not|can[\'’]?t|cannot|won[\'’]?t|never|not|no)(?![A-Za-z]))'
+)
+SEND_CHAR = re.compile(r'(?<!头)发|投|(?i:(?<![A-Za-z])(?:publish|post)(?![A-Za-z]))')
+PUB_TOPIC = re.compile(r'发布|投稿|发出去|发上去|直接发|可以发|不发|别发|不投|别投|(?i:(?<![A-Za-z])(?:publish|post)(?![A-Za-z]))')
+# 用户回答「要发布吗」这类问题时，很短的肯定回答；YES_FOLLOW 仅用于识别用户对否定发布问句的确认答复（撤回旧授权，不放宽授权）
 YES = re.compile(r'^(好|好的|好啊|可以|行|发|发吧|嗯|嗯嗯|是|是的|对|没问题|ok|OK|Ok|确定|发布|发出去)[。！!.~～\s]*$')
+YES_FOLLOW = re.compile(r'^(?:好|好的|好啊|好吧|好呀|可以|可以的|行|行吧|行啊|嗯+|是|是的|对|对的|没错|没问题|ok|okay|yes|yeah|sure|嗯[，,\s]*对|对[，,\s]*嗯)[。！!.~～\s]*$', re.I)
+# 单分句或整句的短否定/叫停（既用于单句内「直接发布，不用」「投稿这期，不了」，也用于后续改口）
+SHORT_NO = re.compile(
+    r'^(?:不+|不了|不用了?|不必了?|不要了?|不行了?|不好|不对|不是(?:的)?|不需要|没必要|不合适|免了?|算了|算啦|别|没|没有|停+|停一下|等+|等下|等一下|等一等|打住|住手|缓缓|叫停|中止|终止|先放一放'
+    r'|(?i:no(?:\s+thanks?)?|nope|don[\'’]?t|do\s+not|can[\'’]?t|cannot|won[\'’]?t|not\s+now|never|stop|cancel|wait|hold\s+on))[啦了啊呀吧呢哦嘛…\s]*$'
+)
 # 否定、带条件、要人先看的话，和「以后再发」这类不是现在的话：有一个就不算同意（大半照 plugins/publish/grant.py 的 DENY）
-DENY = ('不能', '不要', '不许', '禁止', '不可', '不得', '不准', '先问', '除外', '暂不', '别', '不发', '严禁', '暂停', '审核', '草稿', '手动',
-        '勿', '停止', '停在', '停下', '未经', '等我', '先让', '先给我', '不行', '取消', '撤', '算了', '仅限', '只限', '除了', '除非', '但是', '前提', '必须', '须先', '得先', '条件', '才能',
-        '如果', '要是', '若是', '只要', '假如', '倘若', '万一', '的话', '看过', '先看', '看一眼', '看一下', '检查', '以后', '之后', '明天', '等会', '待会', '回头', '改天', '先不', '准备',
+DENY = ('不能', '不要', '不许', '禁止', '不可', '不得', '不准', '先问', '除外', '暂不', '别', '不发', '不投', '不想', '严禁', '暂停', '审核', '草稿', '手动',
+        '勿', '停止', '停在', '停下', '停掉', '先停', '停一停', '停一下', '停住', '中止', '终止', '关掉', '打住', '住手', '叫停', '缓缓', '先放一放',
+        '未经', '等我', '等你', '等等', '等下', '等一下', '等一等', '稍等', '慢着', '先让', '先给我', '要我', '不行', '取消', '撤', '算了',
+        '不同意', '不允许', '没同意', '没有同意', '未同意', '没允许', '没有允许', '未允许', '不答应', '没答应', '没有答应', '没批准', '没有批准', '未批准',
+        '没授权', '没有授权', '未授权', '没让你', '没有让你', '没叫你', '没有叫你', '谁让你', '谁叫你', '谁要你', '谁说', '哪有', '何必',
+        '由我来', '由我自己', '我来发', '我来投', '拒绝', '反对', '放弃', '暂缓', '推迟', '延期', '搁置', '收回', '停用', '禁用', '跳过',
+        '改主意', '反悔', '后悔', '说错了', '当我没说', '作废', '不用了', '免了', '免掉', '不急', '改完再', '看完再',
+        '还没', '尚未', '先存着', '先放着', '先留着', '晚点', '稍后', '再说', '下周',
+        '仅限', '只限', '除了', '除非', '但是', '前提', '必须', '须先', '得先', '条件', '才能',
+        '如果', '要是', '若是', '只要', '假如', '倘若', '万一', '的话', '看过', '看完', '先看', '看一眼', '看一下', '看看', '检查', '以后', '之后', '明天', '等会', '待会', '回头', '改天', '先不', '准备',
         '吗', '？', '?')
+# 提问里的中性正反问和已做完/不可撤回提示先去掉再查问句是否带否定或延期，不误拦常见确认问句
+ASK_SAFE = re.compile(
+    r'要不要|好不好|行不行|可不可以|能不能|不能撤回|无法撤回|没法撤回|不可撤回'
+    r'|已经?检查过了?|检查过了?|还没点发布[，,\s]*(?=(?:现在|要|可以|直接)(?:发|投))'
+)
+ASK_DENY = tuple(w for w in DENY if w not in ('吗', '？', '?', '准备'))
 
 MSG = {
     'hold': '这一步是公开发布，用户还没说要发。已停在发布前，浏览器里出了确认卡。用 ask owner 问用户，或等用户回复',
@@ -61,28 +98,86 @@ KIND = {'button': '按钮', 'link': '链接', 'input': '输入框', 'password': 
         'file': '选文件', 'tab': '标签页', 'option': '选项', 'menuitem': '菜单项', 'combobox': '下拉框', 'switch': '开关', 'clickable': '可点'}
 
 
+def _mask_noun(text):
+    """把名词和非发布用法原位替换成等长空字符，保持字符下标和原文一一对应。"""
+    return NOUN.sub(lambda m: '\0' * len(m.group(0)), str(text or ''))
+
+
 def sends(text):
-    """这句话里有没有「要发出去」的意思（去掉「发布页」这类名词用法以后，还有要发的词组）。"""
-    return any(p in NOUN.sub('', str(text or '')) for p in SAY_SEND)
+    """这句话里有没有「要发出去」的意思（去掉「发布页」「投稿链接」「发现」这类非发布用法以后，还有要发的词组）。"""
+    cleaned = _mask_noun(text)
+    return any(p in cleaned for p in SAY_SEND)
+
+
+def _quote_sends(quote, said):
+    """quote 在 said 里按原位出现的那一段本身就是要发的意思，防止从「投稿页面」截断成「投稿」却借同句别处的词蒙混。"""
+    cleaned = _mask_noun(said)
+    start = 0
+    while (pos := said.find(quote, start)) >= 0:
+        span = cleaned[pos:pos + len(quote)]
+        if any(p in span for p in SAY_SEND):
+            return True
+        start = pos + 1
+    return False
+
+
+def _clause_neg(text):
+    """逐分句线性检查：去掉名词用法与无害短语后，同一分句内同时出现否定词与发/投即判否定。"""
+    masked = _mask_noun(NOT_NEG.sub('', text))
+    return any(NEG_WORD.search(c) and SEND_CHAR.search(c) for c in CLAUSES.split(masked) if c)
+
+
+def _short_no_clause(text):
+    """整句或任一分句本身就是短否定/叫停（「直接发布，不用」「投稿这期，不了」「不」「no thanks」）。"""
+    return any(SHORT_NO.match(c.strip()) for c in CLAUSES.split(text) if c.strip())
+
+
+def refuses(said):
+    """这句话里有没有否定、条件、要先看的意思：DENY 里的词、任一分句短否定，或者同分句里对发布/投稿的否定说法。"""
+    text = str(said or '')
+    return any(w in text for w in DENY) or _short_no_clause(text) or _clause_neg(text)
+
+
+def refuses_ask(asked):
+    """问句本身是不是在确认不发、存草稿、延期或跳过：这种问句答「好/对」不算同意立即发布。"""
+    text = ASK_SAFE.sub('', str(asked or ''))
+    return any(w in text for w in ASK_DENY) or _short_no_clause(text) or _clause_neg(text)
+
+
+def _ask_about_pub(asked):
+    """问句本身是否涉及发布/投稿（避免无关问答如「标题用特别的一天可以吗？」撤回已有的发布同意）。"""
+    text = str(asked or '')
+    return bool(PUB_TOPIC.search(text)) or sends(text)
 
 
 def heard_ok(quote, heard):
     """用户在这次对话里是不是明确说了要发：回对得上的那几句一共几句（0 是不算）。窗口那边同一句只放行这么多次。
-    算的两种：用户自己说的一句，成员带的原话一字不差在里面、原话本身就是要发的意思（四个字以上，或者就是整句）；
-    用户回答一个问要不要发布的问题，整句就是很短的肯定。两种都要这句里没有否定、条件、要先看的话；
-    这句之后用户又说过否定或改口的话（「算了先别发」），前面的都不算。"""
+    算的两种：用户自己说的一句，成员带的原话一字不差在里面、原话对应原文的那一段本身就是要发的意思（四个字以上，或者就是整句）；
+    用户回答一个问要不要发布的问题，整句就是很短的肯定且问句本身不是否定或延期。两种都要这句里没有否定、条件、要先看的话；
+    这句之后用户又说过否定、短拒绝（「不」「不用」「不了」）、改口或对否定发布问句答「对/好」，前面的都不算。"""
     q = (quote or '').strip()
+    if not q:
+        return 0
     said_all = [(str(s or ''), str(a or '')) for s, a in heard or []]
+    # 从后往前线性计算每句之后是否发生过否定或撤回
+    revoked_after = [False] * len(said_all)
+    seen_revoke = False
+    for i in range(len(said_all) - 1, -1, -1):
+        revoked_after[i] = seen_revoke
+        later_said, later_asked = said_all[i]
+        stripped = later_said.strip()
+        if refuses(later_said) or (YES_FOLLOW.match(stripped) and _ask_about_pub(later_asked) and refuses_ask(later_asked)):
+            seen_revoke = True
     hits = 0
     for i, (said, asked) in enumerate(said_all):
-        whole = q == said.strip()
-        own = q in said and sends(q) and (len(q) >= 4 or whole)
-        answer = whole and YES.match(said.strip()) and sends(asked)
-        if not q or not (own or answer) or any(w in said for w in DENY):
+        if revoked_after[i] or refuses(said):
             continue
-        if any(any(w in later for w in DENY) for later, _ in said_all[i + 1:]):
-            continue
-        hits += 1
+        stripped = said.strip()
+        whole = q == stripped
+        own = (len(q) >= 4 or whole) and _quote_sends(q, said)
+        answer = whole and YES.match(stripped) and sends(asked) and not refuses_ask(asked)
+        if own or answer:
+            hits += 1
     return hits
 
 
