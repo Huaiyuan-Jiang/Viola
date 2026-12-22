@@ -101,27 +101,47 @@ HANDOFF = ('这是一个新对话：这位成员原来用的 AI（{old}）停下
            '先看项目里已经做好的文件和上一位留下的东西，做好的留着，从停下的地方接着做，不要从头重做。')   # the AI's words, not the user's
 
 
-def swaps(current):
-    """Other AIs a seat whose own stopped on its quota or its connection may go on with, in the window as in a headless run (headless/fallback.py
-    is that run's own; CREATOR_SWAP_AI=0 turns this one off there): the subscriptions of bases.FITS this user is surely logged in to here
-    (usable() True), of another family, in that order. Never one that may bill per use (FITS holds subscriptions only), never from or to a
-    stand-in, none when the user's 备选AI.json says never or cannot be read. Its "order" (["base", "base:model"]) comes first when
-    written, a name the user did not list after it; a name there that is no subscription of FITS is never taken. Asks no model."""
-    if current == 'fake' or os.environ.get('CREATOR_SWAP_AI') == '0' or os.environ.get('CREATOR_FAKE_ONLY') or os.environ.get('CREATOR_SMOKE'):
-        return []
+def _swap_prefs():
     try:
         prefs = user_file('备选AI.json', {})
     except Stop:
+        return None
+    if not isinstance(prefs, dict):
+        return None
+    if 'never' in prefs and prefs.get('never') is not False:   # anything but a plain false keeps the user's AI
+        return None
+    if 'metered' in prefs and not isinstance(prefs.get('metered'), bool):
+        return None
+    return prefs
+
+
+def swaps(current):
+    """Other AIs a seat whose own stopped on its quota or its connection may go on with, in the window as in a headless run (headless/fallback.py
+    is that run's own; CREATOR_SWAP_AI=0 turns this one off there): confirmed subscriptions of bases.FITS (billing == 'subscription') unless
+    备选AI.json explicitly sets metered=true, of another family, in that order. Never from or to a stand-in, none when 备选AI.json says never
+    or cannot be read. Asks no model."""
+    if current == 'fake' or os.environ.get('CREATOR_SWAP_AI') == '0' or os.environ.get('CREATOR_FAKE_ONLY') or os.environ.get('CREATOR_SMOKE'):
         return []
-    if not isinstance(prefs, dict) or prefs.get('never') is not False and 'never' in prefs:   # anything but a plain false keeps the user's AI
+    prefs = _swap_prefs()
+    if prefs is None:
         return []
+    allow_metered = prefs.get('metered') is True
+    declared = {x for x in prefs.get('subscription') or [] if isinstance(x, str)} if isinstance(prefs.get('subscription'), list) else set()
     fits = {name: model for name, model, _ in bases.FITS}
     order = [str(x).partition(':') for x in prefs.get('order') or [] if isinstance(x, str)] if isinstance(prefs.get('order'), list) else []
     wanted = [(n, m or fits[n]) for n, _, m in order if n in fits] + [(n, m) for n, m in fits.items() if n not in {o[0] for o in order}]
     out = []
     for name, model in wanted:
+        if name.split('_')[0] == str(current).split('_')[0]:
+            continue
         try:
-            if name.split('_')[0] != str(current).split('_')[0] and bases.get(name).usable()[0] is True and (model := model or (bases.get(name).models() or [{}])[0].get('id')):
+            driver = bases.get(name)
+            if driver.usable()[0] is not True:
+                continue
+            billing = getattr(driver, 'billing', None)
+            if billing != 'subscription' and not allow_metered and not (billing is None and name in declared):
+                continue
+            if model := model or (driver.models() or [{}])[0].get('id'):
                 out.append((name, model))
         except Exception:   # a program that cannot even be asked is not one to go on with
             continue
@@ -184,10 +204,15 @@ def ear(name):
 
 
 def hearers():
-    """Those of them on this computer that are not surely unusable (installed, a login found, not refused for this account). One whose
-    login was really checked comes before one with only a login record."""
-    here = {n: bases.get(n).usable()[0] for n in listeners()}
-    return sorted((n for n in here if here[n] is not False and ear(n)), key=lambda n: here[n] is not True)
+    """Those of them on this computer that are confirmed subscriptions and not surely unusable (installed, logged in, not refused).
+    Never auto-picks a metered or unknown-billing harness."""
+    here = {}
+    for n in listeners():
+        driver = bases.get(n)
+        ok = driver.usable()[0]
+        if ok is not False and getattr(driver, 'billing', None) == 'subscription':
+            here[n] = ok
+    return sorted((n for n in here if ear(n)), key=lambda n: here[n] is not True)
 
 
 def hearers_for(desk):
@@ -763,6 +788,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         sealed = unlocked(lambda: desk.seal_for(seat))   # every harness (a hook reads only the words of a call): what only the user sets, checked when the turn ends
         unlocked(lambda: desk.originals_for(seat, record))   # and the user's originals: noted and held now, before its harness starts, until the turn ends
         try:
+            saved_seat = (events.peek(desk.home / 'project.json', {}).get('seats') or {}).get(seat) or {}
+            base.require_sub = bool(info.get('require_sub') or saved_seat.get('require_sub'))
             turn = base.turn(message, info.get('session'), info['model'], desk.work, emit, desk.limit_s - spent,
                              stop=lambda: desk.stop_why(seat), waited=lambda: desk.waited.get(seat, 0) - waited,
                              more=more, extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
@@ -816,29 +843,45 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                 message = AFRESH + SPLIT + '\n\n' + whole if fresh_talk else SPLIT
             continue
         if turn['verdict'] in ('quota', 'channel') and not tries['swap'] and not turn.get('tell') and seat not in desk.stops and (other := unlocked(lambda: swaps(info['base']))):
-            tries['swap'] += 1   # once a job: still stopped on the next, it ends as it would have
-            old, old_name, (name, model) = base.title, info['base'], other[0]
-            saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
-            if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
-                saved['seats'][seat].update(base=name, model=model)
-                events.save(desk.home / 'project.json', saved)
-            info.update(base=name, model=model, session=None)
-            for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key'):
-                info.pop(key, None)
-            base = bases.get(name)
-            base.dir, base.read_only = str(desk.work), read_only
-            base.prepare(record)   # its own settings for this job (the external tools, the words that keep it to the software's ways)
-            info.pop('blind', None)   # whether it sees pictures is the new one's to show
-            tries.update(again=0, stream=0)   # the new one gets its own tries at a broken connection
-            job.update(base=name, model=model, reads_visible=base.reads_visible)
-            events.save(record / 'job.json', job)
-            desk.remember()
-            emit('swap', old=old, new=base.title, base=name, model=model, why=turn['verdict'])
-            same = [bases.get(n).title if n in bases.ALL else n for n in same_family(old_name)]
-            emit('condition', text=SWAPPED[turn['verdict']].format(old=old, new=base.title) + (SAME_FAMILY.format(names='、'.join(same)) if same else ''), live=True)
-            whole = whole if opened else '\n\n'.join(p for p in (desk.opening(seat), desk.history(seat, number)) if p) + '\n\n' + whole
-            opened, message = True, HANDOFF.format(old=old) + '\n\n' + whole
-            continue
+            prefs = _swap_prefs()
+            allow_metered = bool(prefs and prefs.get('metered') is True)
+            declared = set(prefs.get('subscription') or ()) if prefs else set()
+            chosen = None
+            for cand_name, cand_model in other:
+                cand_base = bases.get(cand_name)
+                try:
+                    ok_now = unlocked(lambda b=cand_base: b.usable()[0])
+                except Exception:
+                    continue
+                cand_billing = getattr(cand_base, 'billing', None)
+                if ok_now is True and (cand_billing == 'subscription' or allow_metered or (cand_billing is None and cand_name in declared)):
+                    chosen = (cand_name, cand_model, cand_base)
+                    break
+            if chosen:
+                tries['swap'] += 1   # once a job: still stopped on the next, it ends as it would have
+                old, old_name, (name, model, next_base) = base.title, info['base'], chosen
+                require_sub = (not allow_metered) and not (getattr(next_base, 'billing', None) is None and name in declared)
+                saved = events.load(desk.home / 'project.json', None)   # the seat stays on it (the desk takes a seat's settings from the file); the gear changes it back
+                if isinstance(saved, dict) and isinstance(saved.get('seats'), dict) and isinstance(saved['seats'].get(seat), dict):
+                    saved['seats'][seat].update(base=name, model=model, require_sub=require_sub)
+                    events.save(desk.home / 'project.json', saved)
+                info.update(base=name, model=model, session=None, require_sub=require_sub)
+                for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key'):
+                    info.pop(key, None)
+                base = next_base
+                base.dir, base.read_only, base.require_sub = str(desk.work), read_only, require_sub
+                base.prepare(record)   # its own settings for this job (the external tools, the words that keep it to the software's ways)
+                info.pop('blind', None)   # whether it sees pictures is the new one's to show
+                tries.update(again=0, stream=0)   # the new one gets its own tries at a broken connection
+                job.update(base=name, model=model, reads_visible=base.reads_visible)
+                events.save(record / 'job.json', job)
+                desk.remember()
+                emit('swap', old=old, new=base.title, base=name, model=model, why=turn['verdict'])
+                same = [bases.get(n).title if n in bases.ALL else n for n in same_family(old_name)]
+                emit('condition', text=SWAPPED[turn['verdict']].format(old=old, new=base.title) + (SAME_FAMILY.format(names='、'.join(same)) if same else ''), live=True)
+                whole = whole if opened else '\n\n'.join(p for p in (desk.opening(seat), desk.history(seat, number)) if p) + '\n\n' + whole
+                opened, message = True, HANDOFF.format(old=old) + '\n\n' + whole
+                continue
         if detour:
             fence[1] += 1
             message = (facts.VOICE_BACK if fence[0] == facts.VOICE_WHY else FENCE_BACK.format(why=fence[0])) + ('' if info.get('session') else '\n\n' + message)

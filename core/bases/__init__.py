@@ -49,7 +49,7 @@ class Registry(Mapping):
 
 
 ALL = Registry()
-FITS = (('claude', 'sonnet', True), ('codex', None, True), ('antigravity', None, True), ('gemini', 'auto', None))   # subscriptions that see pictures, and what usable() says when logged in: the first this user is logged in to takes the team that comes with the software; Gemini CLI last, it is only found by a login record and Google no longer lets personal accounts use it
+FITS = (('claude', 'sonnet', True), ('codex', None, True), ('antigravity', None, True), ('gemini', 'auto', None))   # built-in harnesses checked for auto-fit/auto-swap; only confirmed subscriptions (billing == 'subscription') are auto-selected; Gemini CLI last
 profile_for = lambda model: ""
 capabilities = lambda base, model: {}
 own_routes = lambda: []   # [(harness, model, name)] of the user's own subscriptions ready to run here, set at start (tools/runtime_boot.py)
@@ -127,7 +127,10 @@ def catalog(fresh=True):
 
     def one(name):
         base = get(name)
-        (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        try:
+            (usable, why), models = (base.usable(), base.models()) if not quiet or mine(base) else ((None, QUIET), [])
+        except Exception as error:   # noqa: BLE001  a single broken harness config must never break the whole catalog
+            usable, why, models = False, f'检查 {base.title} 状态时出错（{type(error).__name__}）。', []
         for model in models or []:
             if caps := capabilities(name, model["id"]):
                 model["caps"] = caps

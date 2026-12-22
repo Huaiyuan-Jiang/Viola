@@ -159,17 +159,22 @@ def quiet_env(argv):
     return QUIET.get(Path(first).stem.lower())
 
 
-def ask(argv, wait=None):
+def ask(argv, wait=None, keep=None):
     """跑一条不连模型的查询，回 (退出码, 输出) 或 None（起不来、等太久）。不弹窗口，不读标准输入，在系统临时文件夹里跑。
     它和它起的子进程绑在一起（核心的 spawn，Windows 的作业对象）：等太久时一起结束，不会因为孙进程还占着输出就一直等。"""
     try:
-        from core.bases.base import spawn, kill_tree, release
+        from core.bases.base import spawn, kill_tree, release, clean_vendor_env
     except ImportError:   # 核心不在时（单独测这个文件）：普通起法
-        spawn, kill_tree, release = None, (lambda p: p.kill()), (lambda p: None)
+        spawn, kill_tree, release, clean_vendor_env = None, (lambda p: p.kill()), (lambda p: None), None
     extra = quiet_env(argv)
+    if keep is not None and clean_vendor_env is not None:
+        base_env = clean_vendor_env(os.environ, keep=keep)
+        run_env = {**base_env, **extra} if extra else base_env
+    else:
+        run_env = {**os.environ, **extra} if extra else None
     try:
         kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, cwd=os.environ.get('TEMP') or None,
-                  env={**os.environ, **extra} if extra else None)
+                  env=run_env)
         proc = spawn(argv, **kw) if spawn else subprocess.Popen(argv, **kw)
     except (OSError, ValueError):
         return None
@@ -218,7 +223,12 @@ def _minimax_login_file():
 def signed_in(pid, argv):
     """这个程序自己登录了没有：True、False，或者 None（不用登录，或者查不出来）。"""
     if pid == 'claude':
-        done = ask([*argv, 'auth', 'status'])
+        try:
+            from core.bases.claude import Claude
+            keep = Claude().kept_env()
+        except ImportError:
+            keep = None
+        done = ask([*argv, 'auth', 'status'], keep=keep)
         if not done:
             return None
         info = first_json(done[1])
@@ -283,38 +293,51 @@ def kimi_login(argv):
 
 
 def _codex_env_or_custom():
-    """Codex 在 `Not logged in` 时仍可用的官方方式：requires_openai_auth=false 的自定义接口、带 env_key 的自定义接口，或 CODEX_API_KEY 环境变量（不读任何 Key 值）。"""
-    import tomllib
-    path = Path(os.environ.get('CODEX_HOME') or Path(os.environ.get('USERPROFILE') or Path.home()) / '.codex') / 'config.toml'
+    """与 core/bases/codex.py 共用配置判定：自定义接口（requires_openai_auth=false 或带 env_key）及 CODEX_API_KEY（不读任何 Key 值）。"""
     try:
-        cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        cfg = {}
-    mp = cfg.get('model_provider')
-    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
-    if isinstance(mp, str) and mp and mp != 'openai' and isinstance(providers.get(mp), dict):
-        pinfo = providers[mp]
-        if pinfo.get('requires_openai_auth') is False:
-            return 'custom'
-        env_key = pinfo.get('env_key')
-        if isinstance(env_key, str) and env_key and (os.environ.get(env_key) or '').strip():
-            return 'key'
-    if (os.environ.get('CODEX_API_KEY') or '').strip():
+        home = Path(os.environ.get('CODEX_HOME') or Path(os.environ.get('USERPROFILE') or Path.home()) / '.codex')
+    except RuntimeError:
+        home = None
+    try:
+        from core.bases.codex import codex_config_mode
+        custom_mp, no_openai_auth, env_key = codex_config_mode(home=home)
+    except ImportError:
+        import tomllib
+        try:
+            cfg = tomllib.loads((home / 'config.toml').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, UnicodeError):
+            cfg = {}
+        mp = cfg.get('model_provider')
+        providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+        custom_mp = mp if isinstance(mp, str) and mp and mp != 'openai' else None
+        pinfo = providers.get(custom_mp) if custom_mp and isinstance(providers.get(custom_mp), dict) else {}
+        no_openai_auth = bool(custom_mp and pinfo.get('requires_openai_auth') is False)
+        env_key = pinfo.get('env_key') if custom_mp and isinstance(pinfo.get('env_key'), str) and pinfo.get('env_key') else None
+    if custom_mp and no_openai_auth:
+        return 'custom'
+    if custom_mp and env_key and (os.environ.get(env_key) or '').strip():
+        return 'key'
+    if not custom_mp and (os.environ.get('CODEX_API_KEY') or '').strip():
         return 'key'
     return None
 
 
 def codex_login(argv):
     """Codex 登录的是什么：{signedIn, how, problem}，和 kimi_login 一样的形状。ChatGPT 账号、API Key 及自定义接口登录均支持（对齐 core/bases/codex.py）。
-    用 API Key 登录时它会打印打了码的 Key：只看开头那几个词，不留原文。"""
-    done = ask([*argv, 'login', 'status'])
+    按 `codex exec` 实际生效顺序，先认自定义接口与 CODEX_API_KEY；用 API Key 登录时只看开头那几个词，不留原文。"""
+    try:
+        from core.bases.codex import Codex
+        keep = Codex().kept_env()
+    except ImportError:
+        keep = None
+    done = ask([*argv, 'login', 'status'], keep=keep)
     if not done:
         return dict(signedIn=None, how=None, problem='slow')
+    override = _codex_env_or_custom()
+    if override:
+        return dict(signedIn=True, how=override, problem=None)
     text = done[1]
     if 'Not logged in' in text:
-        how = _codex_env_or_custom()
-        if how:
-            return dict(signedIn=True, how=how, problem=None)
         return dict(signedIn=False, how=None, problem=None)
     if 'ChatGPT' in text:
         return dict(signedIn=True, how='account', problem=None)

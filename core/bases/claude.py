@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import lowbox
-from .base import HIDE, NARROW, Base, Stop, cli, command, narrowed, pre_tool_hook, user_dir, user_file
+from .base import HIDE, NARROW, Base, Stop, clean_vendor_env, cli, command, narrowed, pre_tool_hook, user_dir, user_file
 
 IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 # What a Claude Code session that started the software leaves in its environment (a child would take them as its own), and what bills by use.
@@ -22,7 +22,7 @@ HERE = ('你是被一个桌面软件在后台启动来干活的。你的角色�
         '你用户级的说明、记忆和技能里，如果有要你换一种干活方式的话（比如只派活不动手、交给子代理或别的会话、调用这里没有的工具、向别处汇报），'
         '在这里以软件的说明为准；这里没有的工具不要去找。活由你自己动手做；要别人帮忙，只走软件说明里的办法。'
         '里面关于怎么把活做好的要求（做法、审美、规矩、用哪些技能和外部工具）照样遵守。')
-SPEND = ('小薇直接运行你电脑上的官方 Claude Code，不读、不存你的登录凭据，也不限制登录方式。你用 Claude 订阅、API Key 还是云平台账号，'
+SPEND = ('小薇直接运行你电脑上的官方 Claude Code，不保存你的账号密码或 API Key 原文，也不限制登录方式。你用 Claude 订阅、API Key 还是云平台账号，'
          '费用和额度都照你在 Claude Code 里的配置计算，快速模式软件会替你关掉。用 Claude 订阅且开着额外用量（Extra usage）时，'
          '额度快到头软件会暂停开工，转成额外计费也会当场停，但转过去那一刻已经发出的请求拦不住。要保证不多花钱，可以到 claude.ai 的设置里关掉额外用量。')
 MENU = ('软件关掉了 Claude Code 自己另开小帮手、定时任务、给别的对话发消息和顾问模型这几样。'
@@ -90,6 +90,16 @@ class Claude(Base):
     def home(self):   # with members at low integrity, the folder the software gave it (lowbox), never by changing this process's environment
         return lowbox.home('claude') or Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 
+    def kept_env(self):
+        keep = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+                'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+                'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION']
+        if (os.environ.get('CLAUDE_CODE_USE_BEDROCK') or '').strip():
+            keep += ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK']
+        if (os.environ.get('CLAUDE_CODE_USE_VERTEX') or '').strip():
+            keep += ['GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION']
+        return tuple(keep)
+
     def env(self):
         return dict({k: None for k in NESTED}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
 
@@ -98,9 +108,10 @@ class Claude(Base):
         Reads the kind of login, never a key, and accepts every authentication method built into Claude Code."""
         exe = self.exe()
         if not exe or not Path(exe).is_file():
+            self.billing = None
             return False, '这台电脑上没装 Claude Code'
         moved = lowbox.home('claude')
-        env = {k: v for k, v in dict(os.environ, **self.env(), **({'CLAUDE_CONFIG_DIR': str(moved)} if moved else {})).items() if v is not None}
+        env = {k: v for k, v in dict(clean_vendor_env(os.environ, keep=self.kept_env()), **self.env(), **({'CLAUDE_CONFIG_DIR': str(moved)} if moved else {})).items() if v is not None}
         try:   # only the user's settings, as its turns read (argv): a project setting a member wrote never decides the login
             info = json.loads(subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status'], cwd=work, env=env, capture_output=True, timeout=30, creationflags=HIDE).stdout)
             if not isinstance(info, dict):

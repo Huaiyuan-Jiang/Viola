@@ -11,10 +11,9 @@ computer lists as usable now (engine.bases) and the owner's own file 备选AI.js
 
 Default order: harnesses that are not of the same family as the one that stopped (another quota pool) first, in the order the
 computer lists them; subscription ones before metered ones. A harness counts as a subscription one only when the computer's own list
-reports `billing: subscription/plan` (Claude, Codex, Antigravity and Gemini report `metered` when configured with an API key, cloud
-provider or usage-based plan), when a legacy entry without `billing` is in SUBSCRIPTION, or when listed under "subscription".
-Anything else may be reached with a key that bills per use, so it is never taken without `metered`: that is the owner's money, the
-run then stops and says so. A file that is there but unreadable stops the swap and says so (never taken as no file).
+explicitly reports `billing: subscription/plan`, or when listed under "subscription". Anything else (metered, unknown, or missing
+billing) may bill per use, so it is never taken without `metered`: that is the owner's money, the run then stops and says so.
+A file that is there but unreadable stops the swap and says so (never taken as no file).
 """
 import json
 import time
@@ -23,7 +22,6 @@ from . import words as W
 
 FILE = '备选AI.json'
 MAX_SWAPS = 3
-SUBSCRIPTION = ('claude', 'codex', 'antigravity', 'gemini')   # fallback when legacy info has no billing; real catalog() sets billing='subscription' or 'metered'
 PLAN_BILLING = ('subscription', 'plan')
 
 
@@ -32,16 +30,17 @@ def family(name):
 
 
 def metered(name, info=None, declared=()):
-    """True unless this harness is known to be reached with a plan login: a name in SUBSCRIPTION, a `billing` of subscription/plan in
-    what the computer lists, or one the owner wrote under "subscription". A name ending in _key, claude_route and any harness not known
-    are metered (they may bill per use), whatever else they say."""
+    """True unless this harness is explicitly known to use a subscription login: `billing` of subscription/plan in what the computer
+    lists, or listed under "subscription" (when billing is not explicitly 'metered'/'unknown'). Never infers subscription from name alone."""
     name = str(name)
     if name.endswith('_key') or name == 'claude_route':
         return True
     billing = str((info or {}).get('billing') or '').lower()
-    if billing == 'metered':
+    if billing in ('metered', 'unknown'):
         return True
-    return not (name in SUBSCRIPTION or name in declared or billing in PLAN_BILLING)
+    if billing in PLAN_BILLING:
+        return False
+    return name not in declared
 
 
 def read_prefs(user_dir):

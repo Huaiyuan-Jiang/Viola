@@ -11,6 +11,9 @@ class RouteBase:
     def preflight(self, model):
         self.route = self.resolve_route(model)
 
+    def kept_env(self):
+        return ()
+
     def env(self):
         return {**super().env(), **self.route_env()}
 

@@ -8,13 +8,13 @@ import time
 import tomllib
 from pathlib import Path
 
-from .base import HIDE, NARROW, Base, Stop, cli, command, narrowed, pre_tool_hook, user_dir, windows_hook
+from .base import HIDE, NARROW, Base, Stop, clean_vendor_env, cli, command, narrowed, pre_tool_hook, user_dir, windows_hook
 
 HERE = ('你是被一个桌面软件在后台启动来干活的。你的角色、能找谁、怎么交活，以它发给你的第一条消息为准。'
         '你用户级的说明和记忆（AGENTS.md 之类）是为别的用法写的：里面要你只派活不动手、交给子代理或别的线程、调用某个派活或编排工具、'
         '定时汇报、查看用量这类要求，在这里都不适用。不要用 spawn_agent 之类起子代理的工具，用了软件会把这件活停掉。活由你自己动手做；'
         '要别人帮忙，只走软件说明里的办法。里面关于怎么把活做好的要求（做法、审美、规矩、用哪些技能和外部工具）照样遵守。')
-SPEND = ('小薇直接运行你电脑上的官方 Codex，不读、不存你的登录凭据，也不限制登录方式。你用 ChatGPT 账号、API Key 还是自定义接口，'
+SPEND = ('小薇直接运行你电脑上的官方 Codex，不保存你的账号密码或 API Key 原文，也不限制登录方式。你用 ChatGPT 账号、API Key 还是自定义接口，'
          '费用和额度都照你在 Codex 里的配置计算，快速模式会自动关闭。用 ChatGPT 订阅且账号里有 Codex credits 时，'
          '订阅额度快用完会暂停启动，中途触发扣 credits 也会立刻停止，但已经发出的请求无法撤回。')
 MENU = ('你在 Codex 里配置的插件和技能会照常生效。它另开小帮手的工具没法提前关掉，但一用就会停下这件活。'
@@ -58,6 +58,22 @@ def shown(body):
     return [path] if isinstance(path, str) and path else []
 
 
+def codex_config_mode(cfg=None, home=None):
+    """Return (custom_mp, requires_openai_auth_false, env_key_name) from Codex config.toml (names only, never secret values)."""
+    if cfg is None:
+        try:
+            path = (Path(home) if home else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')) / 'config.toml'
+            cfg = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, UnicodeError, RuntimeError):
+            cfg = {}
+    mp = cfg.get('model_provider')
+    providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
+    custom_mp = mp if isinstance(mp, str) and mp and mp != 'openai' else None
+    pinfo = providers.get(custom_mp) if custom_mp and isinstance(providers.get(custom_mp), dict) else {}
+    env_key = pinfo.get('env_key') if custom_mp and isinstance(pinfo.get('env_key'), str) and pinfo.get('env_key') else None
+    return custom_mp, bool(custom_mp and pinfo.get('requires_openai_auth') is False), env_key
+
+
 class Codex(Base):
     name, title = 'codex', 'Codex'
     fix = 'Codex 需要你自己先登录一次（小薇替你登录不了）。按 Codex 官网说明装好它，用你的 ChatGPT 账号或 API Key 登录后再回来选它；不想装的话，可以先换一个已经能用的 AI'
@@ -83,8 +99,15 @@ class Codex(Base):
     def home(self):
         return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
 
-    def env(self):
-        return {}
+    def kept_env(self):
+        keep = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_ORGANIZATION', 'OPENAI_PROJECT']
+        try:
+            _, _, env_key = codex_config_mode(home=self.home())
+        except RuntimeError:
+            env_key = None
+        if env_key:
+            keep.append(env_key)
+        return tuple(keep)
 
     def config(self):
         """The few settings of config.toml the software needs (never its servers' environments): missing is empty, unreadable stops the work."""
@@ -93,16 +116,17 @@ class Codex(Base):
             return tomllib.loads(path.read_text(encoding='utf-8-sig'))
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, UnicodeError) as error:
             raise Stop(f'无法读取配置文件 {path}（{str(error)[:120]}），任务未启动。') from error
 
     def run(self, *args, work=None):
-        env = {k: v for k, v in dict(os.environ, **self.env()).items() if v is not None}
+        env = {k: v for k, v in dict(clean_vendor_env(os.environ, keep=self.kept_env()), **self.env()).items() if v is not None}
         done = subprocess.run([*command(self.exe()), *args], cwd=work, env=env, capture_output=True, timeout=60, creationflags=HIDE)
         return (done.stdout + done.stderr).decode('utf-8', 'replace')
 
     def auth(self, work=None):
-        """`codex login status` in the folder its turns run in. Reads the kind of login, never a key (it prints a masked one for a key login)."""
+        """`codex login status` in the folder its turns run in. Reads the kind of login, never a key (it prints a masked one for a key login).
+        Matches `codex exec` precedence: custom provider and CODEX_API_KEY take effect even when `codex login status` prints ChatGPT."""
         if not self.exe() or not Path(self.exe()).is_file():
             self.billing = None
             return False, '未安装 Codex'
@@ -112,22 +136,18 @@ class Codex(Base):
             self.billing = None
             return False, '无法启动 Codex，查不到登录状态'
         cfg = self.config()
-        mp = cfg.get('model_provider')
-        providers = cfg.get('model_providers') if isinstance(cfg.get('model_providers'), dict) else {}
-        custom_mp = mp if isinstance(mp, str) and mp and mp != 'openai' else None
-        pinfo = providers.get(custom_mp) if custom_mp and isinstance(providers.get(custom_mp), dict) else {}
+        custom_mp, no_openai_auth, env_key = codex_config_mode(cfg)
         self.native_provider = custom_mp is None
+        if custom_mp and no_openai_auth:
+            self.login_kind, self.is_sub, self.billing = 'custom', False, 'metered'
+            return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}）'
+        if custom_mp and env_key and (os.environ.get(env_key) or '').strip():
+            self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
+            return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}，按使用量计费）'
+        if not custom_mp and (os.environ.get('CODEX_API_KEY') or '').strip():
+            self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
+            return True, '使用环境变量提供的 Codex API Key（按使用量计费）'
         if 'Not logged in' in said:
-            if custom_mp and pinfo.get('requires_openai_auth') is False:
-                self.login_kind, self.is_sub, self.billing = 'custom', False, 'metered'
-                return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}）'
-            env_key = pinfo.get('env_key') if custom_mp else None
-            if isinstance(env_key, str) and env_key and (os.environ.get(env_key) or '').strip():
-                self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
-                return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}，按使用量计费）'
-            if (os.environ.get('CODEX_API_KEY') or '').strip():
-                self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
-                return True, '使用环境变量提供的 Codex API Key（按使用量计费）'
             self.login_kind, self.billing = None, None
             return False, 'Codex 还没登录'
         if 'ChatGPT' in said:
@@ -135,11 +155,14 @@ class Codex(Base):
             if custom_mp:
                 self.is_sub, self.billing = False, 'metered'
                 return True, f'使用你当前在 Codex 里配好的自定义接口（{custom_mp}）'
-            if 'usage_based' in str(plan):
+            if plan and 'usage_based' in str(plan).lower():
                 self.is_sub, self.billing = False, 'metered'
                 return True, f'使用你的 ChatGPT 账号（{plan}，按使用量计费）'
-            self.is_sub, self.billing = True, 'subscription'
-            return True, f'使用你的 ChatGPT 订阅额度（{plan or "首次使用时确认档位"}）'
+            if plan and str(plan).lower() not in ('unknown', 'none', 'api_key', 'apikey'):
+                self.is_sub, self.billing = True, 'subscription'
+                return True, f'使用你的 ChatGPT 订阅额度（{plan}）'
+            self.is_sub, self.billing = True, 'unknown'
+            return True, '使用你的 ChatGPT 账号（首次使用时确认订阅档位）'
         if 'api key' in said.lower():
             self.login_kind, self.is_sub, self.billing = 'api_key', False, 'metered'
             return True, '使用你当前在 Codex 里配好的 API Key（按使用量计费）'
@@ -155,10 +178,20 @@ class Codex(Base):
         except Stop as why:
             return False, str(why)
 
+    def _auth_mtime(self):
+        """Metadata mtime of ~/.codex/auth.json only (never opens or reads the file)."""
+        try:
+            return (self.home() / 'auth.json').stat().st_mtime
+        except OSError:
+            return 0
+
     def last_limits(self):
-        """Its limits as last reported: what this process saw, or its newest session record (also the user's own use elsewhere), whichever is newer."""
+        """Its limits as last reported for the current login: ignores rollout records older than auth.json's mtime."""
+        auth_at = self._auth_mtime()
+        seen = self.window_seen if self.window_seen.get('_at', 0) >= auth_at else {}
         for path in sorted(self.home().glob('sessions/*/*/*/rollout-*.jsonl'), key=lambda p: p.stat().st_mtime)[-1:]:
-            if path.stat().st_mtime <= self.window_seen.get('_at', 0):
+            st_mtime = path.stat().st_mtime
+            if st_mtime < auth_at or st_mtime <= seen.get('_at', 0):
                 break
             with path.open('rb') as stream:
                 stream.seek(max(0, path.stat().st_size - 200000))
@@ -168,8 +201,8 @@ class Codex(Base):
                     except (ValueError, AttributeError):
                         continue
                     if isinstance(found, dict):   # a request reported without limits says nothing about them
-                        return dict(found, _at=path.stat().st_mtime)
-        return self.window_seen
+                        return dict(found, _at=st_mtime)
+        return seen
 
     def models(self):
         """Its own catalog, as `codex debug models` lists it (no request): the ones it shows, never a version written here."""

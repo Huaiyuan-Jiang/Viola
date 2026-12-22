@@ -46,8 +46,8 @@ def session(name, given, work):
     if config.risky(spec) and not config.approved(name, work):
         raise config.Problem(f'{name} 会写项目文件夹以外的位置或调用别的 AI，用户还没有给这个项目放行它，软件不启动它。要用的话先 ask owner。')
     env, headers, secrets = config.resolve(spec)
-    try:   # a member's key to the desk never goes to the tool
-        link = rpc.Session(spec, dict({k: v for k, v in os.environ.items() if k not in ('CREATOR_KIT_TOKEN', 'CREATOR_KIT_PASS', 'CREATOR_SEAT', 'CREATOR_JOB')}, **env), headers, str(work))
+    try:   # a member's key and ambient vendor credentials never go to the tool unless explicitly declared in spec
+        link = rpc.Session(spec, config.clean_env(os.environ, env), headers, str(work))
         try:
             link.open(OPEN_S)
         except rpc.Gone:

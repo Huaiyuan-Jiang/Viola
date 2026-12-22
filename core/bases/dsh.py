@@ -211,6 +211,9 @@ class Dsh(Base):
         return [*self.exe(), '--profile', 'headless', *[a for p in self.patches(model) for a in ('--patch', str(p))], '--json',
                 *(['--session-id', session] if session else []), '-']
 
+    def kept_env(self):
+        return ('DEEPSEEK_API_KEY', 'ARK_API_KEY', 'MIMO_API_KEY')
+
     def env(self, argv=None):
         # Nobody can approve in headless mode: like every other base here it runs with approvals and its sandbox off.
         try:   # argv: what is started, when already known (ask); a turn starts self.exe()

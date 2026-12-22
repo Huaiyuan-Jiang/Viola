@@ -207,9 +207,10 @@ def claude_login(env=None, now=None):
         folder = Path(given).expanduser() if given else Path.home() / '.claude'   # the rule of core/bases/claude.py home()
     except RuntimeError:   # no home folder known to this process
         folder = None
+    env_auth = any((env.get(k) or '').strip() for k in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'))
     out = dict(config_dir=str(folder) if folder else '', source='env' if given else 'default', dropped=dropped, exists=bool(folder and folder.is_dir()),
-               credentials='unknown', expires_at=None, session_marks=session_marks(env), token_env=bool(env.get('CLAUDE_CODE_OAUTH_TOKEN')))
-    if out['token_env'] or sys.platform == 'darwin' or folder is None:
+               credentials='ok' if env_auth else 'unknown', expires_at=None, session_marks=session_marks(env), token_env=bool(env.get('CLAUDE_CODE_OAUTH_TOKEN')))
+    if env_auth or out['token_env'] or sys.platform == 'darwin' or folder is None:
         return out
     try:
         data = json.loads((folder / '.credentials.json').read_text(encoding='utf-8'))

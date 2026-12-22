@@ -13,7 +13,8 @@ from .base import Base, Stop, command, pre_tool_hook, user_dir, windows_hook
 HOME_ENV_ALLOW = frozenset((
     'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
     'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_GEMINI_BASE_URL',
-    'GOOGLE_VERTEX_BASE_URL', 'GOOGLE_APPLICATION_CREDENTIALS', 'GEMINI_CLI_USE_COMPUTE_ADC', 'CLOUD_SHELL',
+    'GOOGLE_VERTEX_BASE_URL', 'GOOGLE_APPLICATION_CREDENTIALS', 'GEMINI_CLI_USE_COMPUTE_ADC',
+    'CLOUD_SHELL', 'GEMINI_CLI_AUTH_OVERRIDE',
 ))
 ENV_LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$')
 IMAGE = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif')
@@ -29,8 +30,9 @@ SAY = f'这位成员用的 Gemini CLI 现在用不了：Google 不再让个人�
 
 
 def _env_keys(path):
-    """Variable names in a user home .env file (never stores or returns values), plus whether any auth key is defined."""
-    names, bad = set(), []
+    """Variable flags from a single user home .env file (never stores or returns secret values).
+    Returns ({key: 'true'|'set'|''|override_name}, [bad_keys])."""
+    flags, bad = {}, []
     for raw in path.read_text(encoding='utf-8-sig').splitlines():
         line = raw.strip()
         if not line or line.startswith('#'):
@@ -42,15 +44,27 @@ def _env_keys(path):
         key, val = m.group(1), m.group(2).strip().strip('"\'')
         if key not in HOME_ENV_ALLOW:
             bad.append(key)
-        elif val:
-            names.add((key, val == 'true'))
-    return names, bad
+        elif key == 'GEMINI_CLI_AUTH_OVERRIDE':
+            flags[key] = val
+        else:
+            flags[key] = 'true' if val == 'true' else ('set' if val else '')
+    return flags, bad
+
+
+def _effective_flag(key, env_file_flags):
+    """Process os.environ always wins over .env file (matches dotenv / Gemini CLI 0.64 settings.ts)."""
+    if key in os.environ:
+        raw = os.environ[key]
+        if key == 'GEMINI_CLI_AUTH_OVERRIDE':
+            return raw.strip()
+        return 'true' if raw == 'true' else ('set' if raw.strip() else '')
+    return (env_file_flags or {}).get(key, '')
 
 
 def auth_type_from_env(extra=None):
-    """Matches Gemini CLI 0.64's getAuthTypeFromEnv() + validateAuthMethod() precedence without reading secrets."""
-    has = lambda k: bool((os.environ.get(k) or '').strip()) or bool(extra and any(n == k for n, _ in extra))   # noqa: E731
-    is_true = lambda k: os.environ.get(k) == 'true' or bool(extra and (k, True) in extra)   # noqa: E731
+    """Matches Gemini CLI 0.64's getAuthTypeFromEnv() + validateAuthMethod() precedence without storing secrets."""
+    has = lambda k: bool(_effective_flag(k, extra))   # noqa: E731
+    is_true = lambda k: _effective_flag(k, extra) == 'true'   # noqa: E731
     if is_true('GOOGLE_GENAI_USE_GCA'):
         return 'oauth-personal'
     if is_true('GOOGLE_GENAI_USE_VERTEXAI'):
@@ -72,29 +86,41 @@ def configured_auth_type(home):
         data = json.loads((Path(home) / '.gemini' / 'settings.json').read_text(encoding='utf-8-sig'))
         selected = ((data.get('security') or {}).get('auth') or {}).get('selectedType') if isinstance(data, dict) else None
         return selected.strip() if isinstance(selected, str) and selected.strip() else None
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, UnicodeError):
         return None
 
 
-def resolve_auth(home):
-    """Effective Gemini CLI auth type and whether it looks configured: (kind, ready).
-    Matches Gemini CLI precedence: configured selectedType || getAuthTypeFromEnv()."""
+def _pick_home_env(home):
+    """Gemini CLI 0.64 findEnvFile() loads at most ONE home .env: ~/.gemini/.env first, else ~/.env."""
     home = Path(home)
-    home_vars = set()
-    for candidate in (home / '.gemini' / '.env', home / '.env'):
+    for label, candidate in (('~/.gemini/.env', home / '.gemini' / '.env'), ('~/.env', home / '.env')):
         if candidate.is_file():
-            try:
-                keys, _ = _env_keys(candidate)
-                home_vars |= keys
-            except OSError:
-                pass
-    kind = configured_auth_type(home) or auth_type_from_env(home_vars)
+            return label, candidate
+    return None, None
+
+
+def resolve_auth(home):
+    """Effective Gemini CLI auth type, readiness, and billing: (kind, ready, billing_or_err).
+    Matches Gemini CLI 0.64: GEMINI_CLI_AUTH_OVERRIDE || settings.selectedType || getAuthTypeFromEnv()."""
+    home = Path(home)
+    home_flags = {}
+    label, chosen = _pick_home_env(home)
+    if chosen is not None:
+        try:
+            home_flags, _ = _env_keys(chosen)
+        except UnicodeError:
+            return 'bad-env', False, f'无法按 UTF-8 读取 {label}，请改为 UTF-8 编码后再试。'
+        except OSError:
+            pass
+    override = _effective_flag('GEMINI_CLI_AUTH_OVERRIDE', home_flags)
+    kind = override or configured_auth_type(home) or auth_type_from_env(home_flags)
     has_oauth = (home / '.gemini' / 'oauth_creds.json').is_file()
     if kind is None:
-        return ('oauth-personal', True) if has_oauth else (None, False)
+        return ('oauth-implicit', True, 'unknown') if has_oauth else (None, False, None)
     if kind == 'oauth-personal':
-        return 'oauth-personal', has_oauth or os.environ.get('GOOGLE_GENAI_USE_GCA') == 'true' or ('GOOGLE_GENAI_USE_GCA', True) in home_vars
-    return kind, True
+        ok = has_oauth or _effective_flag('GOOGLE_GENAI_USE_GCA', home_flags) == 'true'
+        return 'oauth-personal', ok, ('subscription' if ok else None)
+    return kind, True, 'metered'
 
 
 class Gemini(Base):
@@ -124,12 +150,15 @@ class Gemini(Base):
         if not (exe := self.exe()) or os.path.isabs(exe) and not os.path.exists(exe):   # a path given for it that leads nowhere is no program
             self.billing = None
             return False, '这台电脑上没装 Gemini CLI。'
-        kind, ready = resolve_auth(self.home())
+        kind, ready, bill = resolve_auth(self.home())
+        if kind == 'bad-env':
+            self.billing = None
+            return False, bill
         if not ready:
             self.billing = None
             return False, 'Gemini CLI 还没有登录或配置 API Key。'
-        if kind == 'oauth-personal':
-            self.billing = 'subscription'
+        if kind in ('oauth-personal', 'oauth-implicit'):
+            self.billing = bill
             if self.refused():
                 self.fix = f'{SWITCH}。'
                 return False, GONE
@@ -190,10 +219,15 @@ class Gemini(Base):
                 continue
             try:
                 _, bad = _env_keys(env_file)
+            except UnicodeError as error:
+                raise Stop(f'无法按 UTF-8 读取 {label}，请改为 UTF-8 编码后再试。') from error
             except OSError as error:
                 raise Stop(f'无法读取 {label}（{str(error)[:80]}），请检查后再试。') from error
             if bad:
                 raise Stop(f'发现 {label} 里包含登录以外的配置项（{", ".join(bad[:3])}），请先移走或注释后再试。')
+
+    def kept_env(self):
+        return tuple(HOME_ENV_ALLOW)
 
     def canon_of(self, name, args):
         if name == 'read_file' and str(args.get('file_path', '')).lower().endswith(IMAGE):

@@ -448,6 +448,8 @@ class Desk:
                 driver = job.bases.get(candidate)
                 try:
                     if driver.usable()[0] is not False:
+                        if (candidate, selected) not in configured and getattr(driver, 'billing', None) != 'subscription':
+                            continue
                         driver.preflight(selected)
                         driver.ready_for(self.work)
                         hearing = job.bases.hears(candidate, selected)

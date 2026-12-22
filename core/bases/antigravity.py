@@ -90,6 +90,9 @@ class Antigravity(Base):
         ok, why = self.usable()
         if ok is False:
             raise Stop(f'{why}{self.fix}。' if '登录' in why or '没装' in why else why)   # what to do goes with it: the work log is where the user reads it
+    def kept_env(self):
+        return ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION')
+
     def env(self):   # its turns too (run_turn): every agy the software starts, never the software's own environment
         return dict(NO_UPDATE)
     def denied(self):

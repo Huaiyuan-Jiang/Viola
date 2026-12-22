@@ -88,10 +88,12 @@ def fitted(usual):
         return usual
     if time.time() - FIT_SEEN.get('at', 0) > 60:
         found = {}
-        def look(name, model, least):   # True: surely logged in; None from one that says so only when a login record is there
+        def look(name, model, least):   # confirmed subscriptions only (billing == 'subscription'); never auto-fits a metered or unknown-billing CLI
             try:
-                if (ok := bases.get(name).usable()[0]) is True or ok is least is None:
-                    found[name] = model or (bases.get(name).models() or [{}])[0].get('id')
+                driver = bases.get(name)
+                ok = driver.usable()[0]
+                if (ok is True or ok is least is None) and getattr(driver, 'billing', None) == 'subscription':
+                    found[name] = model or (driver.models() or [{}])[0].get('id')
             except Exception:   # a program that cannot even be asked is not what the user has
                 pass
         looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in bases.FITS]
@@ -149,7 +151,7 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
                                            trade=trade or old.get('trade'), session=old.get('session'))
     only(viola, read_only, old)
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
-        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'require_sub')]
         viola['session'] = None
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
@@ -510,7 +512,7 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
                 desk.fit(seat)
             info.update({k: v for k, v in dict(base=base, model=model, title=title, trade=trade, about=about, read_only=read_only).items() if v is not None})
             if fresh:
-                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'require_sub')]
                 info['session'] = None
             out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
             if op == 'add':
