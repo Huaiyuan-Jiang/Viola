@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld('creator',{
   bases:fresh=>inv('creator:bases',fresh===true),
   // 反馈：feedback('prepare') 按下那一刻拍窗口；('send',{words,include,context}) 存下再交给设置里的命令；('resend') 补发；('open') 打开放反馈的文件夹；('settings') 发到哪
   feedback:(op,o)=>inv('creator:feedback',String(op||''),o),
+  onFeedbackAuto:listener=>{const handler=(_,info)=>listener(info&&typeof info==='object'?info:null);ipcRenderer.on('creator:feedback-auto',handler);return()=>ipcRenderer.removeListener('creator:feedback-auto',handler);},
   seat:(op,o)=>inv('creator:seat',op,o),
   // 核心有哪些新命令：{seat, bases, defaults, rename}，没有的界面上写还不能用
   caps:()=>inv('creator:caps'),

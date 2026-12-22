@@ -494,6 +494,9 @@ app.whenReady().then(async()=>{
   const fbProbe=()=>feedback.asrProbeLog(require('./onboard-ipc.cjs').programsDir());
   const fbFinder=()=>feedback.finderLog(require('./onboard-ipc.cjs').coreUserDir());   // 认程序时找到什么、在哪找过，也跟着「最近的报错」带   // 本地转写的试转记录，勾了「最近的报错」才带；页面给的同名字段一概不认
   const fbRead=ud=>feedback.readSettings(ud,fs,{checking:feedback.checking(process.env)||smoke||hiddenCheck||!!check.userData});
+  const fbRetry=feedback.createAutoRetry({userData:()=>app.getPath('userData'),readSettings:()=>fbRead(app.getPath('userData')),
+    onResult:info=>{if(win&&!win.isDestroyed())win.webContents.send('creator:feedback-auto',info);}});
+  fbRetry.startup();
   ipcMain.handle('creator:feedback',async(_,op,o)=>{
     const ud=app.getPath('userData');
     if(op==='prepare'){let png=null,small=null;
@@ -507,16 +510,17 @@ app.whenReady().then(async()=>{
         shot:fbShot&&Date.now()-fbShot.at<30*60000?fbShot.png:null});
       const saved=feedback.save({userData:ud,words:o.words,parts});
       const submittedShot=fbShot;
-      // 回 state、code、id、shotDropped、tooBig 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
+      // 回 state、code、id、shotDropped、tooBig、reason 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
       const r=await feedback.deliver(saved.folder,fbRead(ud));
+      fbRetry.onSend(r);
       // 对话被单独拒收时仍在编辑同一份反馈。保留原截图和原期限，重发时重新检查勾选项。
       // 若用户已打开另一份反馈，不清掉后来拍的截图。
       if(fbShot===submittedShot&&!(inc.transcript===true&&r.reason==='conversation_too_large'))fbShot=null;
-      return Object.assign({folder:saved.folder,files:saved.files,pending:feedback.pending(ud).length},r);}
+      return Object.assign({folder:saved.folder,localId:saved.id,files:saved.files,pending:feedback.pending(ud).length},r);}
     // 点开「附带内容」看全文：和 send 里 pack 同一条路（路径、密钥、邮箱处理过的样子），每一样都给，不存盘不发送
     if(op==='preview'){o=o&&typeof o==='object'?o:{};const c=Object.assign({},o.context&&typeof o.context==='object'?o.context:{},{asrProbe:fbProbe(),finder:fbFinder()});
       return {files:feedback.preview({context:c,version:Object.assign(fbVersion(),{at:new Date().toISOString()}),redact})};}
-    if(op==='resend')return feedback.resend(ud,fbRead(ud));
+    if(op==='resend'){const out=await feedback.resend(ud,fbRead(ud));fbRetry.onResend(out);return out;}
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
     if(op==='settings')return Object.assign(fbSettings(),{root:feedback.root(ud),pending:feedback.pending(ud).length});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
@@ -569,7 +573,7 @@ app.whenReady().then(async()=>{
   // 关窗口：还有 AI 在干活就收进托盘，活接着跑；没活、或者这次是真退出，照原来停下自己的活再退出。
   // 停下自己的活（shutDown）：先停拖进来还在复制的文件，再让桥接经核心停掉本窗口起的活、关掉后台。
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
-  const shutDown=()=>{closing=true;const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const shutDown=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
