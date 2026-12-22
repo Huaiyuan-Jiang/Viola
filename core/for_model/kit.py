@@ -253,7 +253,7 @@ def plugin_line(spec):
     return shelved(text=f'- {spec["line"].rstrip("。")}：`{spec["usage"]}`{tail}')
 
 
-WORDS = {'ask': {'--deliver': '*', '--shown': 1, '--bg': 0, '--choice': 1}, 'tell': {'--fixes': 1, '--shown': 1}, 'answer': {}}   # commands that carry words, their options
+WORDS = {'ask': {'--deliver': '*', '--shown': 1, '--bg': 0, '--choice': 1, '--confirm': 0}, 'tell': {'--fixes': 1, '--shown': 1}, 'answer': {}}   # commands that carry words, their options
 
 
 def words_first(argv):
@@ -293,6 +293,7 @@ def parse(argv, enabled=()):
         a.add_argument('--shown', default='')   # the user's only (the window's buttons): what the conversation shows instead of the whole text
         if name == 'ask':
             a.add_argument('--bg', action='store_true')   # back at once with its number, not waiting for the answer
+            a.add_argument('--confirm', action='store_true')   # with --choice: a confirmation to pick among these buttons (delete or keep), not a way to cut: no 「我推荐」, the first one is the safe default
             a.add_argument('--choice', action='append', default=[])   # to the user only: one way to do it per --choice,「叫法：一句说明」, shown as buttons
     sub.add_parser('later').add_argument('command', nargs=argparse.REMAINDER)
     sub.add_parser('cancel').add_argument('name')

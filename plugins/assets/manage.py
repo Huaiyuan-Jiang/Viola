@@ -588,7 +588,7 @@ YES = re.compile(r'^\s*(?:就按「删掉文件」来|删掉文件|就按「删�
 NO = re.compile(r'不要|不用|不能|不许|不必|先别|暂时不|暂不|别|不删|留着|保留|留下|算了|等等')
 CONSENT = ('删素材文件要用户在对话里确认，这一步什么都没删。用户说「把某个片子删掉」一般是从时间线上拿掉（cut rm 集名 片段编号），素材文件留着；'
            '不要为了能删文件去另存副本、cut swap 换进时间线。用户明说要删文件本身时，原样用这一句问他（路径照这次要删的写全，用顿号隔开）：'
-           'ask owner "' + ASK + '{paths}" --choice "留着" --choice "' + PICK + '"（留着放前面：界面把第一个标成推荐）。他选了删掉，再运行一次这条 assets delete … --yes。')
+           'ask owner "' + ASK + '{paths}" --choice "留着" --choice "' + PICK + '" --confirm（留着一定放第一个，不然他点了也不算数；--confirm 表示这是在确认删不删）。他选了删掉，再运行一次这条 assets delete … --yes。')
 IN_USE = ('用户说把这个片子删掉，多半是要它从这一集里消失：用 cut rm 集名 片段编号 把那几段拿掉（编号用 cut show 看），素材文件留着不动。'
           '不要为了能删文件去另存副本、cut swap 换进时间线。用户明说要删文件本身，先把这几段从时间线上拿掉，再照 assets delete 给的那句问用户。')
 
@@ -630,6 +630,23 @@ def _spent(work):
         return set()
 
 
+KEEP = re.compile(r'(?:这些|这几[个条]|它们?|全部|暂时|先|都|全|还是|就)*(?:留着|保留|留下|不删除?|别删除?|不要删除?|不动|别动)(?:这些|这几[个条]|原|全部)?(?:文件|素材|原片|视频|它们?)?(?:[，,]?(?:留着|保留|不删|不动))?[吧了。]?')   # 不动手的那一项，整个叫法就是这个意思（「保留副本，删除原文件」不是）
+
+
+def _unsafe_first(asked):
+    """带编号选项的问话，第一项不是「留着」这类认得的：第一个按钮最显眼、最容易随手点上，不能是删，也不能是看不出删不删的。
+    按钮是软件接在问话最后面的那几行（core/desk/desk.py 的 --choice），从末尾往前认；正文里自己写的编号不算，只有正文里有编号、后面没有按钮的，分不清，也不认。
+    软件这一层守，不靠说明叫成员排对；成员排错了就不认，让它照 CONSENT 重问。没带选项、用户自己打字答的照旧。"""
+    rows, first = asked.rstrip().split('\n')[1:], None
+    for i, row in enumerate(reversed(rows)):
+        if not (m := re.fullmatch(r'(\d)\. (.+)', row.strip())):
+            break
+        if m.group(1) == '1':
+            first = re.split(r'[：:]', m.group(2), maxsplit=1)[0].strip() if i else None   # 只有一项的不是按钮
+            break
+    return not KEEP.fullmatch(first) if first else any(re.match(r'\s*\d\. ', row) for row in rows)
+
+
 def consented(heard, targets, work='', job=None):
     """用户在这件活里有没有确认删这几个路径：有的话给出这条确认的编号（删前交给 spend），没有给 None。heard 是 [(用户的话, 它回答的问题)]，
     targets 是相对项目的路径（素材/a.mp4、素材/某分组）。只认：问话第一行照 ASK 写、列出的路径里有每一个 target，用户回的是 YES 那几种、
@@ -639,7 +656,7 @@ def consented(heard, targets, work='', job=None):
     for i, (said, asked) in enumerate(said_all):
         seen[said, asked] = n = seen.get((said, asked), -1) + 1
         first = asked.split('\n', 1)[0].strip()
-        if not _asked(first) or not YES.match(said) or NO.search(said):
+        if not _asked(first) or _unsafe_first(asked.strip()) or not YES.match(said) or NO.search(said):   # 带选项的，第一项还得是「留着」这类
             continue
         key = hashlib.sha1(json.dumps([str(job), said, asked, n], ensure_ascii=False).encode('utf-8')).hexdigest()
         if want <= _paths_in(first) and not any(f'{key} {t}' in spent for t in want) and not any(NO.search(later) for later, _ in said_all[i + 1:]):

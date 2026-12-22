@@ -130,17 +130,22 @@
     var lines = String(e.text || '').split('\n'), list = [];
     for (var i = lines.length - 1; i >= 0; i--) { var m = /^(\d)\. (.+)$/.exec(lines[i]); if (!m) break; list.unshift({n: +m[1], c: m[2]}); }
     if (list.length < 2 || list.length > 4 || list.some(function (x, j) { return x.n !== j + 1; }) || list.length === lines.length) return null;
-    return {id: e.msg, sender: e.seat, text: e.text, lead: lines.slice(0, lines.length - list.length).join('\n'), choices: list.map(function (x) { return x.c; })};
+    return {id: e.msg, sender: e.seat, text: e.text, confirm: e.confirm, lead: lines.slice(0, lines.length - list.length).join('\n'), choices: list.map(function (x) { return x.c; })};
   }
   function splitChoice(c) { var i = c.search(/[：:]/); return i > 0 ? {name: c.slice(0, i).trim(), desc: c.slice(i + 1).trim()} : {name: c, desc: ''}; }
   // chosen：点了的那种叫法；' ' 是没点选项就答了（输入框里直接回的话）或不再等了，选项整组收掉，只留问话
+  // 确认卡（成员照插件给的命令用 ask owner --confirm 问的，比如删不删文件；没写 --confirm、看得出在问删文件的也算）：只在这几个按钮里选，
+  // 不是在问怎么剪，哪个都不标「我推荐」、底下不写「都不是？…」；主按钮只给明说不动手的那一项（「留着」），没有就哪个都不突出。
+  // 按钮上写着删（GONE）、又不是在说剪掉哪一句哪一段（CUTS）的，也是在问删文件。焦点一概不动：用户可能正接着打字，回车、空格会直接答了卡
+  var DELETING = /(?:删|清空|移除)[^。？?\n]{0,12}(?:文件|素材|原片|项目)|(?:文件|素材|原片|项目)[^。？?\n]{0,12}(?:删|清空|移除)/, KEEPS = /^(?:这些|这几[个条]|它们?|全部|暂时|先|都|全|还是|就)*(?:留着|保留|留下|不删除?|别删除?|不要删除?|不动|别动)(?:这些|这几[个条]|原|全部)?(?:文件|素材|原片|视频|它们?)?(?:[，,]?(?:留着|保留|不删|不动))?[吧了。]?$/, GONE = /删|清空|移除|丢掉/, CUTS = /句|段|秒|遍|开头|结尾|片头|片尾|口头禅|停顿|字幕|镜头|画面|音乐|重复|废话|气口|嘴瓢|空白/;
   function propHTML(q, chosen) {
-    var list = q.choices.map(splitChoice), lead = '<div class="said">' + mdHTML(viewOf(q.lead || q.text).main) + '</div>';
+    var plain = q.confirm === true || DELETING.test(String(q.lead || q.text || '').split('\n')[0]) || q.choices.some(function (c) { var n = splitChoice(c).name; return !CUTS.test(n) && !KEEPS.test(n) && (DELETING.test(c) || GONE.test(n)); });
+    var list = q.choices.map(splitChoice), main = plain ? list.map(function (c) { return KEEPS.test(c.name); }).indexOf(true) : 0, lead = '<div class="said">' + mdHTML(viewOf(q.lead || q.text).main) + '</div>';
     if (chosen === ' ') return vi(q.sender, 'idle', lead);
-    return vi(q.sender, 'idle', lead + '<div class="card flush"><div class="prop ' + (chosen ? 'chosen' : '') + '">' + list.map(function (c, i) {
-      return '<button class="popt ' + (i === 0 ? 'main' : '') + (chosen === c.name ? ' picked' : '') + '" data-act="choose" data-q="' + q.id + '" data-i="' + i + '"' + (chosen ? ' disabled' : '') + '>' +
-        '<span class="nm">' + esc(flat(c.name)) + (i === 0 ? '<span class="tag">' + esc(t('prop.kou.tag')) + '</span>' : '') + '</span><span class="ds">' + esc(flat(c.desc)) + '</span><span class="go">' + I.arrow + '</span></button>';
-    }).join('') + (chosen ? '' : '<div class="foot small">' + esc(t('prop.foot')) + '</div>') + '</div></div>');
+    return vi(q.sender, 'idle', lead + '<div class="card flush"><div class="prop ' + (chosen ? 'chosen' : '') + (plain ? ' plain' : '') + '">' + list.map(function (c, i) {
+      return '<button class="popt ' + (i === main ? 'main' : '') + (chosen === c.name ? ' picked' : '') + '" data-act="choose" data-q="' + q.id + '" data-i="' + i + '"' + (chosen ? ' disabled' : '') + '>' +
+        '<span class="nm">' + esc(flat(c.name)) + (i === 0 && !plain ? '<span class="tag">' + esc(t('prop.kou.tag')) + '</span>' : '') + '</span><span class="ds">' + esc(flat(c.desc)) + '</span><span class="go">' + I.arrow + '</span></button>';
+    }).join('') + (chosen || plain ? '' : '<div class="foot small">' + esc(t('prop.foot')) + '</div>') + '</div></div>');
   }
   function questionHTML(q) {
     var gen = window.LiteHome && LiteHome.questionCard(q, !!answering[q.id]);   // 成员问要接哪家生成平台：换成接入卡（home-modes.js）

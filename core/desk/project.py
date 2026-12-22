@@ -777,7 +777,7 @@ def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
         seats.append(dict(seat, text=text, line=line))
     beat = home / 'kit' / 'box' / 'alive'   # a live desk keeps it fresh and writes its process id in it
     pid = events.owner(beat)   # one read: alive and its process id never disagree
-    asks = [dict(id=m['id'], sender=m['sender'], text=m['text'], t=m['t'], **{k: v for k, v in (m.get('card') or {}).items() if k in ('choices', 'lead')}) for m in msgs if m['to'] == 'owner' and m['ask'] and m['id'] not in answered
+    asks = [dict(id=m['id'], sender=m['sender'], text=m['text'], t=m['t'], **{k: v for k, v in (m.get('card') or {}).items() if k in ('choices', 'lead', 'confirm')}) for m in msgs if m['to'] == 'owner' and m['ask'] and m['id'] not in answered
             and (m['sender'] in team or pid is not None)]   # with no desk a helper is gone (it lives in one), as is one removed: the next desk closes their questions
     code = 'working' if any(s['code'] not in ('idle', 'waiting') for s in seats) else 'needs_you' if asks else 'idle'
     quota_seats = [s for s in seats if (s['last'] or {}).get('status') == 'quota']
@@ -950,7 +950,7 @@ def timeline(folder, after=None):
             item = dict(id=f'{key}:{offset}', t=e['t'], seq=e.get('seq', 0), layer=words[0], kind=words[1], text=words[2],
                         seat=seat or e.get('sender') or e.get('seat'), job=int(key) if seat else None, **({'audience': e['audience']} if e.get('audience') else {}), **({'tool': e['name']} if e['kind'] == 'tool' else {}))
             if e['kind'] == 'msg':
-                item.update(to=e['to'], re=e['re'], msg=e['id'], files=e.get('files') or [], delivered=e.get('delivered') or [], fixes=e.get('fixes'), cut=e.get('cut'), covers=e.get('covers') or ([e['re']] if e['re'] else []),
+                item.update(to=e['to'], re=e['re'], msg=e['id'], **({'confirm': True} if (e.get('card') or {}).get('confirm') else {}), files=e.get('files') or [], delivered=e.get('delivered') or [], fixes=e.get('fixes'), cut=e.get('cut'), covers=e.get('covers') or ([e['re']] if e['re'] else []),
                             audience='owner' if 'owner' in (e['sender'], e['to']) else 'team')
             elif words[1] == 'end':
                 item.update(code=events.ENDING[e['status']], status=e['status'])
