@@ -235,8 +235,13 @@ class Job:
             graph = '[0:v]null[v]'   # 转回原片的颜色、像素格式和标签在 _encode 里统一做（restore_colour），和 job.filter 一样
         else:
             inputs = [*self._src(), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{bw}x{bh}', '-framerate', str(self.fps), '-i', '-']
-            graph = (f'[0:v:0]{self._select()}[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuv420p[p];'
-                     f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall[v]')
+            # 底先按原片自己的范围转成 yuv420p 再叠：全范围的原片（yuvj420p，手机拍的多半是）让 overlay 自己转时，ffmpeg 6.1（软件自带的那份）会把它压成窄范围，
+            # 成片却照旧标全范围，框外整片偏五六级、检查打回；8.0 以后不压，所以有的电脑上看不出来。改好的那块同理直接转成 overlay 收的 yuva420p，
+            # 不让 6.1 再插一道转换把框里压成窄范围（黑位抬到 16、白位压到 235，去完水印留一个方块边）
+            # 改好的那块按原片的颜色矩阵转过，新的 ffmpeg（8.0 起）会把这个矩阵标到叠好的整帧上：原片没写颜色标签的，叠完照原片清掉
+            r = 'pc' if self.range == 'full' else 'tv'
+            graph = (f'[0:v:0]{self._select()},scale=in_range={r}:out_range={r},format=yuv420p[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuva420p[p];'
+                     f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall,setparams=colorspace={self.tags.get("color_space", "unknown")}[v]')
         name, temp, cmd = self._encode(inputs, graph, audio_graph, extra, labels, restore_colour=full, retime=False)
         keep = [] if full else self._spans((cx, cy, cw, ch))
         proc = media.start(cmd, stdin=True)

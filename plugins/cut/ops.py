@@ -4452,7 +4452,17 @@ def cmd_split(work, me, argv, *, batch=None):
                 raise Bad(f'{a.clip} 是倒放的，按素材帧号切会弄反，--at 改写成时间线上的秒。')
             g = frames_ok(work, c['media'], (known(doc, c['media']) or {}).get('kind') or media_kind(c['media']), a.at, '--at')
             speed, inn = c.get('speed', 1), c.get('in', 0)
-            u = (in_point(g, a.at, '--at') - inn) / speed
+            # 切口放在时间线上第 N 帧开始的那一刻，入点为读对帧多垫的 FRAME_PAD 不算进切口：片段入点在某一帧开头（含垫的那 2 毫秒）时，
+            # 按差几帧算，切口正好落在时间线的帧线上；入点在一帧中间、或在画面起点之前的，按第 N 帧真正开始的时刻算。
+            # 后一段的入点照 piece 接着前一段算，切开前后每一帧都不变（垫过的片段切出来仍垫着，没垫的仍没垫）。
+            # 原来切口跟着垫了 2 毫秒，入点是第 0 帧（不垫）的片段切出来晚 2 毫秒，时间线那一帧还算前一段；后一段再 cut swap 成
+            # 从头放的成片，换上去的画面就整段晚一帧（前面多一帧原片，后面少一帧）。
+            m = frame_of(g, inn)
+            aligned = 0 <= inn - frame_at(g, m) <= FRAME_PAD + 1e-6
+            u = (nth - m) * g['den'] / g['num'] / speed if aligned else (frame_at(g, nth) - inn) / speed
+            pad = inn - frame_at(g, m)   # 前一段入点离它那一帧开头多远：垫过的是 FRAME_PAD，没垫的是 0（入点存到微秒，差一点按整的算）
+            pad = FRAME_PAD if abs(pad - FRAME_PAD) < 1e-5 else 0.0 if abs(pad) < 1e-5 else pad
+            right_in = r6(frame_at(g, nth) + pad) if aligned else None   # 和 piece 算的一样，只是不带入点存到微秒的小数误差
             if not EPS * 1000 < u < c['duration'] - EPS * 1000:
                 last = max(frame_of(g, inn), frame_of(g, inn + c['duration'] * speed - 2 * FRAME_PAD))
                 raise Bad(f'素材第 {nth} 帧不在 {a.clip} 中间：它用的是 {c["media"]} 第 {frame_of(g, inn)} 到第 {last} 帧，切不了'
@@ -4463,6 +4473,8 @@ def cmd_split(work, me, argv, *, batch=None):
             raise Bad(f'{a.clip} 在 {sec(c["start"])} 到 {sec(c["start"] + c["duration"])} 秒，--at {sec(here)} 不在它中间，切不了。')
         cid = new_id(doc)
         left, right = piece(c, 0, u, keep_transition=False), dict(piece(c, u, c['duration'], keep_transition=True), id=cid)
+        if nth is not None and right_in is not None:
+            right['in'] = right_in
 
         def apply(d):
             tt, cc = clip_of(d, a.clip)

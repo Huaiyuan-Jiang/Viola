@@ -20,6 +20,7 @@ HELPS = {
 --box 自动 让软件自己找一直不动的角标、水印；--box 自动:右下（左上、右上、左下）只在那个角找。东西会动的（路人）框要盖住它走过的地方。
 --steady 压住框里逐帧补出来不一样的闪（默认 5，背景不动时多参考上一帧）。回话给原来图案还剩多少、补出来的纹理和四周比、框里和四周的闪动。''',
 }
+HELPS = {k: v + easy.PUT for k, v in HELPS.items()}
 BG_BLUR = ('虚化', '模糊', 'blur')
 
 
@@ -106,7 +107,7 @@ def do_matte(host, work, argv, ctx):
     need = ensure('matte', '智能抠像', argv, ctx)
     if need:
         return need
-    out = easy.start_job(host, work, a, info, source, '全画面', '任意', easy.clean(a.name, '抠像'), f'智能抠像 背景{bg}')
+    out = easy.start_job(host, work, a, info, source, '全画面', '任意', easy.clean(a.name, '抠像'), f'智能抠像 背景{val if kind in ("image", "video") else bg}')
     copy_helpers(out)
     body = HEAD + f'''session, device = M.session(ort, M.model_path('matte'))
 KIND, VAL, SOFT, STEADY = {kind!r}, {json.dumps(val, ensure_ascii=False)}, {soft}, {steady / 10:.2f}   # 背景、边缘柔化、压闪动
@@ -237,7 +238,9 @@ def run(action, work, argv, host, ctx):
     name = NAMES[action]
     if argv[:1] in (['help'], ['-h'], ['--help']) or not argv:
         return HELPS[name], 0 if argv else 1
+    easy.LAST.out, easy.LAST.label, easy.LAST.put = None, '', ''
     try:
-        return (do_matte if name == 'matte' else do_erase)(host, work, argv, ctx)
+        text, code = (do_matte if name == 'matte' else do_erase)(host, work, argv, ctx)
     except easy.Unable as error:
         raise host.Bad(str(error))
+    return easy.after(host, Path(work).resolve(), ctx, text, code)   # 检查过了的成片由软件放回时间线
