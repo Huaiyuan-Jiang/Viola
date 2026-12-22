@@ -138,7 +138,7 @@ def shelved(argv=None, text=None, work='.'):
 def asks(rule, words):
     """Whether a command does what a deny rule names; each key the rule has must hold: "cmd" the plugin, "sub" its subcommand, "opt" an option written,
     "arg"/"is" the n-th plain word once options and their values are left out ("flags": options taking no value), "field" a property set to anything but off."""
-    sub, rest = (words + [''])[1].lower(), words[2:]
+    sub, rest = (words := [*filter('--'.__ne__, words), ''])[1].lower(), words[2:-1]   # a bare -- only ends the options
     plain = [w for i, w in enumerate(rest) if not w.startswith('--') and not (i and rest[i - 1].startswith('--') and '=' not in rest[i - 1] and rest[i - 1].lower() not in rule.get('flags', ()))]
     return (words[0] == rule.get('cmd') and sub in rule.get('sub', [sub]) and ('opt' not in rule or any(w.lower().partition('=')[0] in rule['opt'] for w in rest))
             and ('arg' not in rule or len(plain) > rule['arg'] and plain[rule['arg']].lower() in rule['is'])

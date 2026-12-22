@@ -26,7 +26,11 @@ SAY = {'looped': '同一个办法连着几次没成，软件让它停下换个�
 # Command lines that start a model of their own. A stuck model once typed one into its shell to bring in another model
 # on another channel; only the plain form, at the start of a command, can be told from the text.
 AGENT_CLIS = ('dsh', 'kimi', 'claude', 'codex', 'opencode', 'gemini', 'qwen', 'codebuddy', 'agy', 'antigravity')
-LAUNCH = re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?["']?(?:[^\s"';|&]*[\\/])?(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(AGENT_CLIS), re.I | re.M)
+# Match a quoted directory as a unit. A parenthesized folder in an argument (such as
+# "(x86)") must not start a second command halfway through the path.
+LAUNCH = re.compile(r"""(?:^|[;|&({])\s*(?:&\s*)?"""
+                    r"""(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|["']?(?:(?:[^\s"';|&()]|\([^()\s"';|&]*\))*[\\/])?)"""
+                    r"""(%s)(?:\.(?:cmd|exe|ps1))?(?=["'\s]|$)""" % '|'.join(AGENT_CLIS), re.I | re.M)
 UNSENT = '要发给它的话里有残缺的字符（多半是被截断的表情或符号），软件发不出去，这一轮没有开始。'
 NOT_SENT = '要发给它的话没能发完，软件把这一轮停掉了。'
 SILENT = 'stream stalled: no output for {n} minutes'   # for the record and the job's retry, which tells the model to write in small pieces
@@ -329,6 +333,8 @@ def _command(found, native=None):
 def launches(base, name, args):
     """The agent command line a shell call starts, or None."""
     command = args.get('command') if base.canon.get(name) == 'shell' and isinstance(args, dict) else None
+    if isinstance(command, list):
+        command = subprocess.list2cmdline(list(map(str, command)))
     found = LAUNCH.search(command) if isinstance(command, str) else None
     return found.group(1).lower() if found else None
 
@@ -369,6 +375,21 @@ class Base:
     may_hear = False       # some of its models take audio though not all (which ones: bases.hears); one that hears at all has hears
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
+    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none, as before
+    effort_how = 'none'    # how its thinking level is set: 'flag' per seat (efforts() lists them), 'model' in the model's own name,
+    # 'own_settings' only in the harness's own settings, 'none' not by the software (the window says so and shows no control)
+
+    def efforts(self, model):
+        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none."""
+        return []
+
+    def effort_now(self, model):
+        """The level a seat with none set runs at, when measured; None when it is the user's own setting in the harness."""
+        return None
+
+    def effort_for(self, model):
+        """The seat's level when `model` takes it, else None: what was said for another model is never handed on (a turn it would fail)."""
+        return self.effort if self.effort and self.effort in self.efforts(model) else None
 
     def turn(self, *args, **kwargs):
         return run_turn(self, *args, **kwargs)

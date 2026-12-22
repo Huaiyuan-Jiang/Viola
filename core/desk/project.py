@@ -110,7 +110,7 @@ def fitted(usual):
                 fitted=name, note=FITTED.format(title=bases.get(name).title))
 
 
-SETTINGS = ('base', 'model', 'title', 'trade', 'about', 'read_only')   # what the user sets for a seat; the rest of its entry (session and the like) is the desk's
+SETTINGS = ('base', 'model', 'title', 'trade', 'about', 'read_only', 'effort')   # what the user sets for a seat; the rest of its entry (session and the like) is the desk's
 CHECKED = dict(passed='已通过', failed='没通过', broken='检查出错', skipped='已跳过', waived='已放行', later='没查完', stopped='已停止', unconfirmed='待同意运行')   # the window's words (shell/check-ui.js STATE)
 WAIVED = '已放行，下次交付时这条检查没通过或出错会自动跳过一次。已经结束的任务不会自动重来，需要它重新提交就在对话里说一声。'
 SHORT = lambda path: '' if path.startswith('.creator/') else path   # noqa: E731  the software's own folder (a sheet of frames, a scratch file) is no place the user needs to know
@@ -149,7 +149,7 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
                                            trade=trade or old.get('trade'), session=old.get('session'))
     only(viola, read_only, old)
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
-        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # a thinking level was said for the old model
         viola['session'] = None
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
@@ -461,7 +461,7 @@ def change(folder, op, **args):
         desk.run()
 
 
-def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None):
+def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None, effort=None):
     """One change, checked first; a seat at work is stopped first if the user said so. Seats in a conversation are told it next time (not in the timeline)."""
     from .. import bases
     def do():
@@ -492,6 +492,9 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         if usable is False:
             raise No(f'{bases.get(base).title} 现在用不了：{why}。{title or title_of(info, seat) or "新的一位"}加不上。{bases.get(base).fix}。', 'base_unavailable', base=base)
         fresh = op != 'add' and (op == 'remove' or (base or info['base'], model or info['model']) != (info['base'], info['model']))   # a new harness or model: a new conversation
+        level = None if effort in (None, '', 'default') else effort   # the thinking level '' or default takes it away, None leaves it
+        if level and op != 'remove' and level not in bases.get(base or info['base']).efforts(model or info['model']):
+            raise No(f'{bases.get(base or info["base"]).title} 的这个模型不支持「{level}」这一档。', 'bad_input')
         flipped = op == 'set' and read_only is not None and bool(read_only) != bool(info.get('read_only'))   # the rule changes mid-job: the old job stops first
         stopped = free(desk, seat, title_of(info, seat), stop, '去掉' if op == 'remove' else '换' if fresh else '改只读') if fresh or flipped else None
         if op == 'remove':
@@ -510,9 +513,12 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
                 desk.fit(seat)
             info.update({k: v for k, v in dict(base=base, model=model, title=title, trade=trade, about=about, read_only=read_only).items() if v is not None})
             if fresh:
-                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind')]
+                [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # one said for the old model is not the new one's
                 info['session'] = None
-            out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
+            if effort is not None:   # taken up from the next turn on; the turn at work goes on as it was (no stop)
+                info.pop('effort', None)
+                info.update({'effort': level} if level else {})
+            out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'effort': info['effort']} if info.get('effort') else {}), **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
             if op == 'add':
                 news = f'项目里新加了一位：{info["title"]}（{seat}），用的是 {bases.get(base).title}。要它帮忙就用 ask {seat}。'
                 desk.emit(desk.home, 'seat.add', sender='owner', seat=seat, title=info['title'], base=base, model=model)
@@ -676,7 +682,7 @@ def state(folder, ask_desk=True, live={}, temps={}):
     called.update({n: title_of(dict(i, temp=True), n) for n, i in temps.items()})
     from .. import bases   # here, not at the top: the bases do not load with every project read
     for name, info in team.items():
-        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')),
+        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')), **({'effort': info['effort']} if info.get('effort') else {}),
                     **({'parent': info.get('parent'), 'retiring': True} if info.get('retiring') else {'parent': info.get('parent')} if info.get('temp') else {}),
                     sees_images=False if info.get('blind') else None, code='idle', job=None, round=0, doing='', act='', waiting_on=[], pushbacks=[],
                     quiet_s=0, last=None)
@@ -770,7 +776,7 @@ def said(e, called):
         return 'work', 'say', e['text'].strip() + (f'……（未说完：{e["why"].rstrip("。")}）' if e.get('why') else CUT)   # older records have no why
     if kind == 'tool' and e.get('canon') == 'write' and e.get('path'):
         return 'work', 'wrote', f'写了文件 {SHORT(e["path"])}' if SHORT(e['path']) else '写了一个中间文件'
-    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(' '.join(map(str, v)) if isinstance(v, list) else str(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
+    if kind == 'tool' and (calls := e.get('canon') == 'shell' and KIT_CALL.findall(' '.join(events.command_text(v) for v in (e.get('args') or {}).values()))):   # a command running the kit: what it did, never its file name
         said = [KIT.get(then if what == 'look' else what.lstrip('@'), '用了软件给的小工具') for what, then in calls]
         whom = '、'.join(called[n] for n in e.get('on') or [] if n not in YOU) or '同伴'   # whom a wait was for, as the desk had it then
 

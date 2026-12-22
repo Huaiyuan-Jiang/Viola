@@ -158,6 +158,7 @@ class Desk:
         # last: seat -> its latest result; stops: seat -> why its job is being stopped; commands: `later` message number -> its seat (None: must die)
         # waited: seat -> seconds it has spent waiting for answers, which do not use up its job's time
         self.last, self.deadlines, self.stops, self.commands, self.waited, self.owner_calls = {}, {}, {}, {}, {}, dict(cancel=self.cancel)
+        self.levels = {}   # seat -> the thinking level its turn at work started with (job.py); changed since, the user's words wait for its next turn
         self.asked_at = {}   # number of a question to a teammate -> when it was asked: one not answered within PATIENCE gets its asker told to go on
         self.home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault('CREATOR_USER_DIR', str(user_dir()))   # plugins and the commands members hand over find the user's folder by this name
@@ -1039,7 +1040,8 @@ class Desk:
         """When words the user says now reach this agent, by the harness it runs on; the window tells the user so."""
         if name in self.seats and not self.running.get(name):
             return 'now' if action == 'ask' else 'next_job'   # an ask starts its work; a note waits for the next one
-        return name in self.seats and ('next_step' if name in self.idle or job.bases.get(self.seats[name]['base']).steers else 'turn_end')
+        steers = job.bases.get(self.seats[name]['base']).steers and self.seats[name].get('effort') == self.levels.get(name) if name in self.seats else False
+        return name in self.seats and ('next_step' if name in self.idle or steers else 'turn_end')
 
     def answer_request(self, path, request):
         reach, argv, who = None, request.get('argv') or [''], self.sender(request, Path(path).stem)
@@ -1053,7 +1055,7 @@ class Desk:
             else:
                 text, code = self.serve(who, argv, request['cwd'], request.get('card') if who == 'owner' else None, str(request.get('job', '')))
         except model_kit.Bad as problem:   # turned down; or the user's, by a desk closing down: whoever sent it does it then (see project.hand)
-            text, code = str(problem), SHUT if request['seat'] == 'owner' and not self.open else 1
+            text, code = str(problem) if who == 'owner' else model_kit.shelved(text=str(problem)), SHUT if request['seat'] == 'owner' and not self.open else 1
         except Exception as error:
             text, code = f'小工具的 {" ".join(request["argv"][:1])} 命令自己出了错，不是你的问题：{type(error).__name__}：{error}。照常把活做完，在回报里提一句。', 0
             if request['seat'] == 'owner':   # the user's command line: an error is never handed over as an answer
@@ -1143,7 +1145,7 @@ class Desk:
             text = f'已提交到待确认偏好池（{item_id} 号），需用户确认后才会写入正式偏好档案。'
         elif action == 'later':
             with self.lock:   # one step, so a stop cannot fall between starting the command and the desk knowing about it
-                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or any(LAUNCH.search(a) for a in args.command):
+                if not record or self.running.get(seat) != record or seat in self.stops or not args.command or LAUNCH.search(events.command_text(args.command[:1])) or any(LAUNCH.search(a) for a in args.command):
                     raise model_kit.Bad('later 后面写一条要等的命令（渲染、测试这一类），只能在干活时用，也不能用它起 AI 程序：要别的模型帮忙就用 ask 找同伴。'
                                         + model_kit.later_names(self.plugins) + '。')
                 if len(args.command) == 2 and args.command[0] == 'wait' and any(str(n) == args.command[1] and who == seat for n, who in self.commands.items()):
@@ -1153,7 +1155,7 @@ class Desk:
                                                  CREATOR_SEAT_TITLE=str(title_of(self.seats.get(seat, {}), seat)),   # a plugin's own waiter learns who sent it, as ctx tells a plugin
                                                  CREATOR_LAUNCH_ID=str(number),   # the background job's number, for a plugin to keep beside what it starts (cut: its export's number)
                                                  CREATOR_LATER_PROGRESS=str(Path(record) / f'later-{number}.txt')))   # one line a plugin's waiter writes on how far it is (see progress)
-                asked = self.post(seat, 'desk', ' '.join(args.command), ask=True)
+                asked = self.post(seat, 'desk', events.command_text(args.command), ask=True)
                 self.commands[asked['id']] = seat
                 self.originals_for(f'later:{asked["id"]}', record)   # it goes on after the member's turn: what it changes in the originals is said when it ends
             threading.Thread(target=self.watch, args=(asked, proc, log, record, Path(record) / f'later-{number}.txt'), daemon=True).start()
