@@ -1193,7 +1193,7 @@ $('error-close').onclick=()=>clearError();
 {const ro=new ResizeObserver(()=>placeError());document.querySelectorAll('.dock').forEach(d=>ro.observe(d));window.addEventListener('resize',placeError);}
 $('retry').onclick=async()=>{try{clearError();const initial=await creator.bootstrap();recents=initial.recents;await loadRecentsSummary(true);drawRecents();drawOnboard();if(initial.project)drawSnapshot(initial.project);
   if(initial.more)creator.recents().then(r=>{recents=r;drawNav();},()=>{});}catch(e){fail(e);}};   // 左栏其余项目的状态随后补读，同打开软件时
-document.querySelectorAll('[data-window]').forEach(b=>b.onclick=()=>creator.windowControl(b.dataset.window));creator.onEvent(message=>{if(message.type==='error')fail(message.message);});
+document.querySelectorAll('[data-window]').forEach(b=>b.onclick=()=>creator.windowControl(b.dataset.window));creator.onEvent(message=>{if(message.type==='error')fail(message.message);else if(message.type==='notice')errorNote(message.message);});
 // 看来历这一栏关掉（和桥接的 ABOUT_OFF 一起改回来）；关着时文件栏不认来历，点生成的文件照旧提到说话框
 const ABOUT_ON=false;
 FilesPanel.attach({api:creator,folder:()=>snapshot?.folder||null,host:$('files'),note:$('file-note'),prompt:$('prompt'),menuHost:$('composer'),atButton:$('at-file'),

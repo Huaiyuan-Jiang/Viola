@@ -645,8 +645,11 @@ class Bridge:
         if target is None: raise ValueError('先选项目文件夹。')
         target = target.resolve(strict=True)
         if not target.is_dir(): raise ValueError('项目路径不是文件夹。')
-        if not (target/'.creator'/'project.json').exists(): return None
-        return self.query('state', target)
+        home = target/'.creator'
+        has_cfg = (home/'project.json').exists()
+        if not has_cfg and not (home/'kit'/'box'/'alive').exists(): return None
+        got = self.query('state', target)
+        return got if has_cfg or (got and (got.get('desk') or {}).get('alive')) else None
 
     def recent_states(self, folders):
         if not isinstance(folders, list) or len(folders) > 3:
@@ -717,13 +720,22 @@ class Bridge:
                 # 先问状态、再问记录：两次之间活可能干完。先问记录的话，会拿到「状态说空闲、回话还没读进来」，
                 # 页面上Viola空闲了、对话里却没有它的回话，要等下一秒。先问状态：状态说空闲，回话在这之前就记下了，后问的记录里一定有。
                 now = self.state()
-                delta = self.timeline(history['cursor']) if (self.home/'project.json').exists() else dict(events=[], cursor=None)
+                has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
+                delta = self.timeline(history['cursor']) if has_log else dict(events=[], cursor=None)
             except (subprocess.TimeoutExpired, RuntimeError, ValueError) as error:  # CoreSlow 是 RuntimeError
                 # 真模型干活时机器可能很忙，核心偶尔一秒答不上来：已经有上一次的状态就先给它，并如实说这一下没读到，下一秒再读；
-                # 不让页面整个变成出错、点不了「让它停下」。从没读到过才算真出错。
+                # 不让页面整个变成出错、点不了「让它停下」。从没读到过才算真出错；配置暂时读不到时仍尽量补读对话时间线，免得答复卡在记录里。
                 if 'now' not in history: raise
-                delta, now = dict(events=[], cursor=history['cursor']), history['now']
-                stale = '状态暂时没更新，先显示上一次的。' if isinstance(error, (subprocess.TimeoutExpired, CoreSlow)) else '没读到最新状态，先显示上一次的。'
+                now = history['now']
+                delta = dict(events=[], cursor=history['cursor'])
+                if isinstance(error, ValueError):
+                    try:
+                        has_log = (self.home/'project.json').exists() or (self.home/'events.jsonl').exists()
+                        if has_log: delta = self.timeline(history['cursor'])
+                    except (subprocess.TimeoutExpired, RuntimeError, ValueError):
+                        pass
+                why = str(error).strip() if isinstance(error, ValueError) else ''
+                stale = '状态暂时没更新，先显示上一次的。' if isinstance(error, (subprocess.TimeoutExpired, CoreSlow)) else (why or '没读到最新状态，先显示上一次的。')
             else:
                 history['mark'], history['now'] = mark, now
         fresh = new_events(delta['events'], history['ids'])
@@ -1009,7 +1021,7 @@ class Bridge:
         out, home = [], home or self.home
         for path in (home/'kit'/'box'/'alive', home/'project.json', home/'events.jsonl', home/'jobs'):
             try: st = path.stat(); out.append((st.st_mtime_ns, st.st_size))
-            except FileNotFoundError: out.append(None)
+            except OSError: out.append(None)
         return tuple(out)
 
     def setup(self, name=None):
@@ -1387,7 +1399,7 @@ class Bridge:
         if str(ROOT) not in sys.path: sys.path.append(str(ROOT))   # 窗口进程平时不 import 核心
         from core.desk import legacy as renamed; renamed.upgrade(self.home)   # 旧版存的项目先转成现在的写法（唯一认旧名字的地方）
         try: value = load(self.home/'project.json')
-        except ValueError: value = False
+        except (OSError, ValueError): value = False
         seats = value.get('seats') if isinstance(value, dict) else None
         if value is None or isinstance(seats, dict) and all(isinstance(one, dict) for one in seats.values()): return value
         self.query('state', self.folder, timeout=60)
@@ -1400,6 +1412,13 @@ class Bridge:
     def prepare(self):
         if not self.folder: raise ValueError('先选项目文件夹。')
         config = self.settings()
+        if not config and (self.home/'kit'/'box'/'alive').exists():
+            try: live = self.state()
+            except Exception as error:
+                raise StepProject(people(error) or '项目还在运行，但暂时读不到项目设置，请等几秒再试。') from None
+            if live and (live.get('desk') or {}).get('alive'):
+                self.fake_only(dict(seats={s['seat']: s for s in live.get('seats', [])}))
+                return
         self.fake_only(config)
         if config and 'viola' not in config.get('seats', {}): raise ValueError('这个项目没有Viola，暂时不能开始做事。')
         if not config and self.real:

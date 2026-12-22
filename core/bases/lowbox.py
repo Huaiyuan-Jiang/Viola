@@ -28,7 +28,7 @@ LABELS = dict(keep_out=KEEP_OUT, let_write=LET_WRITE, shut='S:(ML;;NW;;;ME)', le
 # Claude Code runs a whole turn this way; the root files it cannot write (policy and remote settings caches) it does without.
 LAYOUT = dict(claude=(('projects', 'sessions', 'session-env', 'shell-snapshots', 'plugins', 'backups', 'cache', 'debug', 'file-history', 'ide',
                        'paste-cache', 'teams', 'todos', 'statsig', 'telemetry', 'tasks', 'image-cache', 'uploads'), ('.claude.json',)))
-HOMES = dict(claude='CLAUDE_CONFIG_DIR', codex='CODEX_HOME', gemini='GEMINI_CLI_HOME', codebuddy='CODEBUDDY_CONFIG_DIR', kimi='KIMI_CODE_HOME',
+HOMES = dict(claude='CLAUDE_CONFIG_DIR', codex='CODEX_HOME', gemini='GEMINI_CLI_HOME', codebuddy='CODEBUDDY_CONFIG_DIR',
              dsh='DSH_HOME', fake='FAKE_HOME')   # the variable that moves each harness's own settings folder (core/bases/<name>.py home())
 SAFE = (*LAYOUT, 'fake')   # started at low integrity only where its settings folder is shut at the root; fake: the tests' script
 WHERE = '「设置 → 通用 → 安全隔离」'   # where the user turns it off (shell/ui/settings.js isolationSection)
@@ -47,7 +47,7 @@ IN_ON = ('【安全隔离：开着】你现在跑在 Windows 的「低完整性�
          '不要自己想办法绕开隔离，也不要劝用户关掉它去做用不着关的事。')
 IN_OFF = ('【安全隔离：关着】严格的安全隔离现在是关着的：你能直接读到这台电脑上当前 Windows 账号能读的文件，不限于当前项目。软件的设置、密钥、发布账号和用户的「不用问」，'
           '你要碰时软件会先拦下、每轮结束再核对。用户问起安全或隐私，照实说这个；用户想要更严的隔离，告诉他在软件' + WHERE + '可以打开，'
-          '打开以后只有 Claude Code 的成员能用，其他家的 AI 成员（DeepSeek、Kimi、MiniMax、Codex 等）在隔离里起不来，要另外登录。')
+          '打开以后只有 Claude Code 的成员能用，其他家的 AI 成员（DeepSeek、MiniMax、Codex 等）在隔离里起不来，要另外登录。')
 IN_BAD = '【安全隔离：读不出来】软件读不出安全隔离的开关，这一轮当作不确定；不要替用户判断，让用户到' + WHERE + '看一眼。'
 _lock, _on, NOTICES = threading.Lock(), [None], []   # NOTICES: what the user is to be told (the switch or the list was not the software's)
 

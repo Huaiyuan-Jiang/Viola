@@ -44,6 +44,19 @@ def identity(pid):
         return None
 
 
+def put(temp, target, tries=20):
+    """Put a fully written file in place. On Windows the swap is refused while another process has the target open to read it
+    (the worker reading its request as the submitter writes the pid in, a fetch reading it): wait a moment and try again."""
+    tries = max(1, tries) if os.name == 'nt' else 1   # elsewhere a file open to read never stops the swap: a refusal there is real
+    for n in range(tries):
+        try:
+            return temp.replace(target)
+        except PermissionError:
+            if n == tries - 1:
+                raise
+            time.sleep(.05)
+
+
 @contextmanager
 def admission(folder):
     """操作系统释放文件锁；提交命令崩溃也不会留下永久占用的锁。"""
@@ -160,16 +173,16 @@ def start(args, ctx, work, scratch, wait):
         request = dict(args=args,ctx=context,expires=time.time()+MAX_SECONDS)
         first = root/'request.part'   # written whole, then put in place: a stop half way leaves no cut record
         first.write_text(json.dumps(request),encoding='utf-8')
-        first.replace(root/'request.json')
+        put(first, root/'request.json')
         with (root/'worker.log').open('wb') as log:
             process = subprocess.Popen([sys.executable,'-B',str(Path(__file__).resolve()),str(root)],
                                        cwd=work,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         request.update(pid=process.pid,identity=identity(process.pid))
-        # worker 先读取参数即可；领取和其他提交在锁释放后才读取进程身份。
+        # worker 只要参数；补写进程身份以后才把任务编号交出去，别的提交由文件锁一个个来。
         temp = root/'request.part'
         temp.write_text(json.dumps(request),encoding='utf-8')
-        temp.replace(root/'request.json')
+        put(temp, root/'request.json')
         ACTIVE[job] = process
     if callable(ctx.get('emit')):
         ctx['emit']('started',job=job,pid=process.pid)
@@ -215,7 +228,7 @@ def worker(root):
             text,code = f'后台取证失败（{said[:300]}）。检查文件和媒体程序后重新提交；还是这样就换一种写法，回话里照实说。',1
     temp = root/'response.part'
     temp.write_text(json.dumps(dict(text=text,code=code,evidence=evidence),ensure_ascii=False),encoding='utf-8')
-    temp.replace(root/'response.json')
+    put(temp, root/'response.json')
 
 
 if __name__ == '__main__':

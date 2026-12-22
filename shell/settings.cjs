@@ -128,7 +128,7 @@ function trackOf(value) {
   if (!TRANSCRIBE.includes(track)) throw Error('没有这一条轨道。');
   return track;
 }
-// .py 认两种写法：像 asr_doubao.py、asr_gpt.py 那样收 --out 参数的，走插件自带的桥接脚本；其余当成「输入 输出」两个参数的脚本
+// .py 认两种写法：收 --out 参数的外部转写脚本走插件自带的桥接脚本；其余当成「输入 输出」两个参数的脚本
 function outStyle(text) { return /["']--out["']/.test(text.replace(/#[^\n]*/g, '')); }   // 注释里写着的 --out 不算
 function commandFor(track, file, dir) {
   const ext = path.extname(file).toLowerCase();
@@ -265,7 +265,7 @@ function register({ipcMain, app, dialog, win, blockedInCheck, running, notifier,
 }
 
 // 代装文件夹里的程序：只认已知的那几个名字（.staging、.partial、logs 这些软件自己的不列），各占多大（兆，数不完就不写）
-const PROGRAM_DIRS = ['kimi', 'opencode', 'codebuddy', 'dsh', 'mcode', 'node', 'ffmpeg', 'asr'];
+const PROGRAM_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'node', 'ffmpeg', 'asr'];
 function programsInfo(dir, f = fs) {
   const size = p => { let n = 0, left = 20000; const walk = d => { for (const e of f.readdirSync(d, {withFileTypes: true})) { if (--left < 0) throw Error('多'); const q = path.join(d, e.name); if (e.isDirectory()) walk(q); else n += f.statSync(q).size; } }; try { walk(p); return Math.round(n / 1048576); } catch (e) { return null; } };
   let names = [];

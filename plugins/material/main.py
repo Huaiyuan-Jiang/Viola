@@ -24,7 +24,7 @@ from .bridge_common import pin_dir
 from .words import CHECK, HANDS_OFF, OWN_FIX, SCRUBBED, guard, theirs
 
 VERSION = 3   # 2：录音文稿的时间从整秒改成毫秒，旧的整秒结果不再沿用；3：录音、视频分 timed 和 text 两条轨道，旧结果没写轨道，不再沿用
-SEGMENT = 6000      # 一段的字数上限：dsh 一次读 50KB、Kimi 一次约 2.5 万 token，中文 6000 字两边都一次读得完
+SEGMENT = 6000      # 一段的字数上限：dsh 一次读 50KB，中文 6000 字一次读得完
 LINE = 200          # 一行的字数上限：dsh 每行超过 2000 字会截掉，翻页也拿不回来
 WAIT = 90           # 转写最多当场等这么久，再久就给编号
 NAT64 = ipaddress.ip_network('64:ff9b::/96')

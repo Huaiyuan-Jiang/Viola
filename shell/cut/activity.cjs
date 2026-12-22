@@ -12,7 +12,6 @@
 //   Codex              shell {command 字符串或数组，外面常包一层 powershell -Command、bash -lc}；view_image、file_change {path}；web_search；mcp__…
 //   dsh                bash、pwsh {command, description, cwd}；read、read_image、write、edit {file_path}；glob、grep {pattern, path}；job_output…
 //   Gemini CLI         run_shell_command {command, description, directory}；read_file {file_path 或 absolute_path}；glob；search_file_content；list_directory
-//   Kimi               Bash {command}；Read、ReadMediaFile、Write、Edit {path}；Glob、Grep；TaskOutput
 //   MiniMax Code       bash {command, description}；read {path}；edit {file_path}；glob、grep（canon 是 read）；task_output
 //   OpenCode           bash {command, description}；read、write、edit {filePath，核心补上 path}；glob、grep、list；webfetch
 //   Antigravity        run_command {CommandLine，核心补上 command; explanation}；view_file {AbsolutePath → path}；list_dir、find_by_name、grep_search
@@ -444,7 +443,7 @@ function shellCall(folder,command,called,e,seen){const a=e&&e.args&&typeof e.arg
   return commandCall(folder,unwrap(segments(commandText(command))),called,e,seen,cwd);}
 
 // ---------- 不是 shell 的那些工具 ----------
-// 文件路径在哪个参数里：file_path（Claude、dsh、Gemini）、path（Codex、Kimi、MiniMax，OpenCode、Antigravity 核心补上的）、filePath（OpenCode）、
+// 文件路径在哪个参数里：file_path（Claude、dsh、Gemini）、path（Codex、MiniMax，OpenCode、Antigravity 核心补上的）、filePath（OpenCode）、
 // absolute_path（老版 Gemini）、notebook_path、AbsolutePath、TargetFile。先用参数原样（核心记的 path 是转成小写的），没有再用核心记的
 const PATH_KEYS=['file_path','path','filePath','absolute_path','notebook_path','AbsolutePath','TargetFile','Path'];
 const pathOf=(e,args)=>{for(const k of PATH_KEYS)if(typeof args[k]==='string'&&args[k].trim())return args[k];return typeof e.path==='string'?e.path:'';};

@@ -2,7 +2,7 @@
 import time
 from .common import account, number, request, times, window
 
-# Claude、Codex 的读数在 subscriptions.py，Kimi 在 kimi.py；只配了推理线路、没有只读额度接口的家不列（列出来也只有一句「读不到」）
+# Claude、Codex 的读数在 subscriptions.py；只配了推理线路、没有只读额度接口的家不列（列出来也只有一句「读不到」）
 PROVIDERS = ('deepseek-official',)
 
 

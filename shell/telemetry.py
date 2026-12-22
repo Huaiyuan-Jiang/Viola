@@ -52,13 +52,13 @@ for _k in ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_to
 # 模型名：认得出家族、每一截都是公开的型号写法（数字、版本、opus/flash/pro 这类）才原样发；
 # 自己起的别名、网关线路名（可能带人名、客户名）一律写成 custom/<家族>，家族也认不出就写 custom
 FAMILIES = [('claude', r'claude'), ('gpt', r'gpt|chatgpt|codex|o\d'), ('gemini', r'gemini'), ('deepseek', r'deepseek'), ('glm', r'glm|chatglm'),
-            ('kimi', r'kimi|moonshot|k\d'), ('qwen', r'qwen|qwq'), ('minimax', r'minimax|abab'), ('doubao', r'doubao'), ('mimo', r'mimo'),
+            ('qwen', r'qwen|qwq'), ('minimax', r'minimax|abab'), ('mimo', r'mimo'),
             ('longcat', r'longcat'), ('grok', r'grok'), ('sensenova', r'sensenova|sensechat'), ('llama', r'llama'), ('mistral', r'mistral|codestral')]
 GENERIC = set('opus sonnet haiku fable flash pro mini nano turbo free preview latest instruct chat coder code max plus lite air highspeed thinking '
               'reasoner reasoning economy terra sol luna neon hydrogen exp experimental fast high low medium xhigh vl vision omni long context '
-              'beta alpha base large small ultra think nothink online search agent turbo m codex cli argon carbon orchestrator oss seed'.split())   # seed：doubao-seed-1-6
-VENDORS = set('opencode anthropic openai google gemini zhipu zai bigmodel deepseek moonshot moonshotai kimi kimi-code minimax qwen alibaba dashscope '
-              'volc volcengine ark doubao xiaomi mimo meituan longcat tencent sensetime openrouter'.split())
+              'beta alpha base large small ultra think nothink online search agent turbo m codex cli argon carbon orchestrator oss seed'.split())
+VENDORS = set('opencode anthropic openai google gemini zhipu zai bigmodel deepseek minimax qwen alibaba dashscope '
+              'volc volcengine ark xiaomi mimo meituan longcat tencent sensetime openrouter'.split())
 
 
 def platform_name(p=None):

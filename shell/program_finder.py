@@ -355,7 +355,7 @@ def forget_cache():
 
 
 def windowed(path):
-    """True：带窗口的桌面软件（Kimi 桌面版也叫 Kimi.exe），或者读不了的 .exe（商店应用的别名）：不算找到，也不起它。
+    """True：带窗口的桌面软件，或者读不了的 .exe（商店应用的别名）：不算找到，也不起它。
     规矩在 core/bases/base.py 的 windowed（核心起程序时也挡），这里只是转一下。"""
     from core.bases.base import windowed as core_windowed
     return core_windowed(path)
@@ -367,7 +367,7 @@ def ai_names():
 
 
 def has_windowed(folder):
-    """这个文件夹里有没有和 AI 程序同名的桌面软件（kimi.exe 却是 Kimi 桌面版）：有就不进软件的 PATH。
+    """这个文件夹里有没有和 AI 程序同名的桌面软件：有就不进软件的 PATH。
     旧版的 找程序记录.json 可能已经记了这种文件夹，读记录时也挡（onboard_programs.path_dirs、onboard-ipc.cjs 的 foundDirs 同一个算法）。"""
     return any(windowed(Path(folder) / (n + '.exe')) for n in ai_names() if (Path(folder) / (n + '.exe')).is_file())
 
@@ -461,7 +461,7 @@ def candidates(pid, spec=None):
         if fresh(p):
             yield 'login', p
     for place in spec.get('places', ()):
-        if fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA|KIMI_\w+|MCODE_\w+)\}', place):
+        if fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA|MCODE_\w+)\}', place):
             continue   # 测试里不看系统级的官方位置（Program Files、C:/ffmpeg 这类），免得认到这台电脑真装的
         for p in place_files(place):
             if fresh(p):
