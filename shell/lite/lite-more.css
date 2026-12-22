@@ -1,5 +1,9 @@
 /* 新界面的「检查更新」「额度」两个标题栏按钮、额度按钮下面的小卡，设置里搬进来的几行（lite/lite-more.js 画，lite.js 接线）。
    颜色只用 lite.css 里接好软件配色的变量，换配色、换深浅跟着变。 */
+/* 标题栏右边的「额度」「检查更新」：小字、一行、和左上「换回旧界面」一样高（lite.css 里没有 .tbbtn 的底样式，这两颗只靠这里） */
+.tbbtn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 24px; padding: 0 10px; border-radius: 12px; font-size: 12px; line-height: 16px; white-space: nowrap; color: var(--ink2); background: var(--surface2); }
+.tbbtn:hover { background: var(--sunk); color: var(--text); }
+.tbbtn .ic { width: 14px; height: 14px; }
 .tbbtn.lm-q, .tbbtn.lm-u { margin-left: 0; margin-right: 8px; }
 .tbbtn.lm-q[hidden], .tbbtn.lm-u[hidden] { display: none; }
 .tbbtn.lm-q i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); flex: none; }
