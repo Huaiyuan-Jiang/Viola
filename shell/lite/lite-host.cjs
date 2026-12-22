@@ -382,8 +382,10 @@ function install(deps) {
     o = o || {};
     if (page === liteLoads && current === 'lite') return;
     const files = (r.files || (o.paths || []).map(p => ({path: p, rel: null}))).filter(x => r.ok === false || !x.rel);
-    if (r.ok !== false && !files.length) return;
-    owed.push({folder: r.folder || o.folder || null, text: r.ok === false ? String(o.text || '') : '', files, error: r.error || r.copyError || null, skipped: r.skipped || 0});
+    // 核心还没回话的那一句：页面走了就没人记着它，交给回来的那一页接着等结果
+    const wait = r.ok !== false && r.run ? {run: r.run, folder: r.folder, text: String(o.text || ''), files: r.files || [], q: r.answered} : null;
+    if (r.ok !== false && !files.length && !wait) return;
+    owed.push({wait, folder: r.folder || o.folder || null, text: r.ok === false ? String(o.text || '') : '', files, error: r.error || r.copyError || null, skipped: r.skipped || 0});
     payBack();
   }
   function payBack() { const w = alive(); while (w && current === 'lite' && readyAt === token && owed.length) w.webContents.send('lite:copy-progress', {missed: owed.shift()}); }

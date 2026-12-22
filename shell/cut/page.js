@@ -2221,7 +2221,7 @@
   // ---- 分集 ----
   function hideTop(m,b){if(!m||m.classList.contains('hidden'))return;m.classList.add('hidden');b.setAttribute('aria-expanded','false');}
   function toggleEpMenu(){hideTop(R.outMenu,R.moreBtn);const hidden=R.epMenu.classList.contains('hidden');if(hidden){drawEpMenu();refreshEps();}R.epMenu.classList.toggle('hidden',!hidden);R.epBtn.setAttribute('aria-expanded',String(hidden));}
-  function drawEpMenu(){const m=R.epMenu,on=m.contains?.(document.activeElement)?document.activeElement:null,was=on&&(on.dataset.ep||on.textContent);   // 后台的清单晚一点到、整个重画：焦点放回原来那一集
+  function drawEpMenu(){const m=R.epMenu,on=m.contains?.(document.activeElement)?document.activeElement:null,was=on&&(on.dataset.ep||on.textContent),open=!!on&&!!m.querySelector('details[open]');   // 后台的清单晚一点到、整个重画：焦点放回原来那一集
     m.replaceChildren();m.append(el('div','cut-menu-h','这个项目里的几集'));
     const main=S.eps.filter(e=>!e.backup),other=S.eps.filter(e=>e.backup);
     const row=e=>{const b=btn('cut-menu-row'+(S.ep&&S.ep.id===e.id?' on':''),'');b.setAttribute('role','menuitem');
@@ -2246,7 +2246,8 @@
     replace.disabled=keep.disabled;
     replace.onclick=()=>{m.classList.add('hidden');R.epBtn.setAttribute('aria-expanded','false');replaceRows();};
     m.append(keep,still,points,replace);
-    if(was)[...m.querySelectorAll('button')].find(b=>(b.dataset.ep||b.textContent)===was)?.focus();}
+    if(open&&other.length)m.querySelector('details').open=true;
+    if(was){[...m.querySelectorAll('button,summary')].find(b=>(b.dataset.ep||b.textContent)===was)?.focus();if(!m.contains(document.activeElement))R.epBtn.focus();}}   // 原来那一项没了：焦点回按钮，不掉到底下的时间线上
   async function stillDialog(){
     const {folder,gen,ep,doc}=S;
     S.player.pause();
@@ -2528,11 +2529,13 @@
       if(m.contains(e.target)||b.contains(e.target))return;   // 焦点在菜单里：Delete、字母键都不落到底下选中的片段上
     }
     if((k===' '||k==='Enter')&&[R.epBtn,R.moreBtn].some(b=>b&&b===e.target))return;   // 走到带下拉的按钮上按空格、回车是打开它
+    const inMenu=!!S.menu?.contains?.(e.target);   // 焦点在右键菜单、回看菜单里：删除这些改片子的键不落到底下选中的片段上
     if(S.menu?.classList.contains('cut-review-menu')){
       if(k==='Escape'){closeMenu();R.review.focus();e.preventDefault();e.stopPropagation();return;}
       if(['ArrowUp','ArrowDown','Tab','Enter'].includes(k)||k===' '&&!sh)return;
+      if(inMenu&&editingKeys.has(keys.lookup(e)))return;
       closeMenu();
-    }
+    }else if(inMenu&&k!=='Escape')return;
     if(k==='Escape'&&S.full&&!S.menu&&!e.ctrlKey&&!e.metaKey&&!e.altKey){setFull(false);e.preventDefault();e.stopPropagation();return;}
     if(k==='Escape'&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
       if(S.menu)closeMenu();

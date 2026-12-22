@@ -206,7 +206,7 @@ class Gate {
         try {
           for (const q of pick.mine) {
             if (!bad) {
-              try { const r = await this.forward(q.key, q.method, q.fields); if (r && r.submitted === false) bad = r.why || '没交出去。'; }
+              try { const r = await this.forward(q.key, q.method, q.fields); if (r && (r.submitted === false || r.status === 'blocked' || r.status === 'cancelled')) bad = r.why || '没交出去。'; }
               catch (e) { bad = String(e && e.message || e); }
             }
             // 交成一句就马上从存的文件里去掉：后面那句交到一半软件没了，下次只重交没交成的

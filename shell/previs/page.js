@@ -569,6 +569,7 @@
   // ---------- 键盘 ----------
   function keydown(e){if(!visible||!built||o.host.classList.contains('hidden'))return;const tg=e.target;if(tg&&(tg.tagName==='INPUT'||tg.tagName==='SELECT'||tg.tagName==='TEXTAREA'||tg.isContentEditable))return;
     if(e.key==='Escape'&&(!R.menu.classList.contains('hidden')||!R.addMenu.classList.contains('hidden'))){const b=R.menu.classList.contains('hidden')?R.addBtn:R.pick;R.menu.classList.add('hidden');R.addMenu.classList.add('hidden');b.focus({preventScroll:true});e.preventDefault();return;}
+    if([[R.menu,R.pick],[R.addMenu,R.addBtn]].some(([m,b])=>!m.classList.contains('hidden')&&[m,b].some(x=>x&&x.contains(tg))))return;   // 焦点在展开的下拉里：Delete、空格、字母键都不落到底下的场景上
     if(e.key==='Escape'&&!R.presets.classList.contains('hidden')&&!R.root.querySelector('.bm-ask')){closePresets();e.preventDefault();return;}   // 预设库停在边上不挡画面，开着时快捷键照常
     if(!R.keys.classList.contains('hidden')||!R.sheet.classList.contains('hidden')||R.root.querySelector('.bm-ask')){if(e.key==='Escape'){closePresets();R.keys.classList.add('hidden');R.sheet.classList.add('hidden');e.preventDefault();}return;}
     const k=e.key,c=e.code,ctrl=e.ctrlKey||e.metaKey;let done=true;
