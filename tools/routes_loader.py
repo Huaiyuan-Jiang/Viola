@@ -79,12 +79,27 @@ def plain(value, depth=0):
 LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')   # a thinking level a user may pick, low to high; none of them turns thinking off
 
 
+SAYS = ('opencode', 'dsh')
+
+
+def said_to(said, program):
+    """The words a preset has for asking this program's requests to think: True (the program's own), those its vendor writes, or None."""
+    say = (said or {}).get('say')
+    return say.get(program) if isinstance(say, dict) else say
+
+
 def thinking_said(value):
     """What a preset says of a model's thinking: False (the model has none, so nothing about it is ever sent), or {levels: the ones its vendor
     takes, default: the one it uses when none is named ('' when it has no levels), say: true where a request that says nothing about
-    thinking gets none (or its vendor does not write what it gets), so it is always asked for}."""
+    thinking gets none (or its vendor does not write what it gets), so it is always asked for; or {program: words}, the very ones its vendor writes
+    for that program, and nothing on any other (SAYS: the programs that can be told them; dsh sends no more than the type)}."""
     if value is False:
         return True
+    if isinstance(value, dict) and isinstance(say := value.get('say'), dict):
+        if not say or not all(p in SAYS and isinstance(w, dict) and w.get('type') in ('enabled', 'adaptive') and w.keys() <= {'type', 'budgetTokens'}
+                              and type(w.get('budgetTokens', 1)) is int and w.get('budgetTokens', 1) > 0 and (p != 'dsh' or w == dict(type='enabled')) for p, w in say.items()):
+            return False
+        value = dict(value, say=True)
     return (isinstance(value, dict) and {'levels', 'default'} <= value.keys() <= {'levels', 'default', 'say'} and value.get('say', True) is True
             and isinstance(value['levels'], list) and value['levels'] == [lv for lv in LEVELS if lv in value['levels']]
             and (value['default'] in value['levels'] if value['levels'] else value['default'] == ''))

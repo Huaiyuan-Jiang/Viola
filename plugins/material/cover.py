@@ -13,29 +13,28 @@ HALF = 0.5   # 录音或文稿对上的比例低于一半：范围不明，要�
 TAG = re.compile(r'^\s*[\[【]([^\]】]{1,8})[\]】]\s*(.*)$')
 
 
+# Unknown tags may be a person's name, even when only the guest is labelled.
+DIRECTION = re.compile(r'(?:画面|画面说明|镜头|镜头说明|字幕|表情|音效|转场|配乐|BGM|SFX)(?:[ 0-9]+)?', re.I)
+
+
 def spoken(text):
-    """文稿里要念的字：去掉开头的 YAML 头（--- 到 ---）、HTML 注释、代码块、markdown 标题行，以及成批出现的「[画面] …」「[字幕] …」这类标注行。
-    标注行的认法不靠词表：同一个方括号标签出现两次以上、而且稿里另有不带标签的正文行时，这个标签那几行整行不念；
-    每行都带标签的（「[旁白] 今天…」这种说话人标签）只去掉标签留下话。
-    分镜稿常带 YAML 头、大段注释和每镜的 [画面]、[字幕]、[表情] 行，真正念的只占一小部分，
-    不去掉的话对稿会判成「差别太大」。"""
+    """只排除明确的制作说明。说话人标签可以只写在部分发言前，保留标签后的对白。"""
     text = text.replace('\r\n', '\n').replace('\r', '\n')
     text = re.sub(r'\A﻿?\s*---\n.*?\n---[ \t]*\n', '\n', text, flags=re.S)   # YAML 头
     text = re.sub(r'<!--.*?-->', '\n', text, flags=re.S)
     text = re.sub(r'^```.*?^```[ \t]*$', '\n', text, flags=re.S | re.M)
     lines = [l for l in text.split('\n') if not re.match(r'^\s*#{1,6}\s', l)]
-    tags = {}
-    for l in lines:
-        m = TAG.match(l)
-        if m:
-            tags[m.group(1)] = tags.get(m.group(1), 0) + 1
-    plain = any(l.strip() and not TAG.match(l) for l in lines)
+    marked = [(line, TAG.match(line)) for line in lines]
+    # A file consisting solely of caption labels may itself be a transcript.
+    has_dialogue = any(
+        (tag.group(2).strip() and not DIRECTION.fullmatch(tag.group(1).strip())) if tag else line.strip()
+        for line, tag in marked
+    )
     out = []
-    for l in lines:
-        m = TAG.match(l)
-        if m and plain and tags[m.group(1)] >= 2:
-            continue   # 成批的标注行：画面、字幕、表情、音效……不念
-        out.append(m.group(2) if m and not plain else l)
+    for line, tag in marked:
+        if tag and has_dialogue and DIRECTION.fullmatch(tag.group(1).strip()):
+            continue
+        out.append(tag.group(2) if tag else line)
     return '\n'.join(out)
 
 

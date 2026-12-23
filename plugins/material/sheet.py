@@ -57,17 +57,21 @@ def _rows(folder):
 
 
 def make(rows):
-    """口播表的文字：每句一行，留不留先照重说.md 的候选填好（同一句的前几遍、只有语气词杂音的填「删」），字幕先填原话。"""
+    """每句一行，只有同一人紧邻的原句重录预填删，其他候选保留待核。"""
     groups, inside, noise, text, start, end = hear._finds(rows)
-    note = {k: f'和第 {g[-1] + 1} 句说的是同一句，留后一遍' for g in groups for k in g[:-1]}
-    note.update({k: '只有语气词或杂音' for k in noise if k not in note})
-    drop = set(note)
+    spots = hear.slips(rows)
+    drop, told = hear.settled(rows, groups, spots, text, start, end)
+    note = {k: f'和第 {g[-1] + 1} 句相似，先留。核对说话人、否定词和数值' for g in groups for k in g[:-1]}
+    note.update({k: '可能是回答或语气词，先留' for k in noise})
+    note.update(drop)
+    for i, word in told.items():
+        note[i] = (note[i] + '；' if i in note else '') + word
     for i, chars, (a, b, size) in inside:
         unit = ''.join(c for c, _ in chars[a:a + size])
         where = f'，在句首就把起改成 {chars[b][1]:.3f}' if a == 0 and chars[b][1] is not None else ''
         note[i] = (note.get(i, '') + '；' if i in note else '') + f'「{unit}」说了两遍，可能是结巴也可能是故意的，是结巴就在字幕里删掉前一遍{where}'
     out = ['# 口播表（material 照转写排的）：一句一行。' + HOW,
-           '# 留 先照重说.md 填好了，核对一遍。改好以后运行 material build 这个文件。',
+           '# 近似、短答、语气词先保留。请核对删句和重说.md。改好以后运行 material build 这个文件。',
            '\t'.join(HEAD)]
     for i, r in enumerate(rows):
         words = re.sub(r'\s+', ' ', str(r.get('text', ''))).strip().replace('\t', ' ')
@@ -168,6 +172,18 @@ def read(path, problems=None):
     return got
 
 
+def speech_bounds(rows, start, end):
+    """Preserve the original words, including speech trimmed off the adjacent row."""
+    left, right = list(start), list(end)
+    for i, row in enumerate(rows):
+        left[i] = min(left[i], float(row.get('start', left[i])))
+        right[i] = max(right[i], float(row.get('end', right[i])))
+        for a, b in word_spans(row):
+            left[i] = min(left[i], a)
+            right[i] = max(right[i], b)
+    return left, right
+
+
 def segments(rows, kept, stops, pause, duration, spans=None):
     """要留的句子排成一段段（和口播单子草稿一样的入点出点）：[(第一句, 最后一句, 入点, 出点)]；stops 里的句子前面单独断开。
     spans 是 {第几句（从 0 数）: (起, 止)}：口播表里改过起止的句子照表里的（剪掉句首重说的半截、句尾多出的半截）。"""
@@ -175,6 +191,7 @@ def segments(rows, kept, stops, pause, duration, spans=None):
     start, end = list(start), list(end)
     for i, (a, b) in (spans or {}).items():
         start[i], end[i] = a, b
+    left, right = speech_bounds(rows, start, end)
     cut_at = []
     for r in rows:
         c = r.get('cut') if isinstance(r.get('cut'), dict) else {}
@@ -184,25 +201,26 @@ def segments(rows, kept, stops, pause, duration, spans=None):
             cut_at.append(None)
     groups = []
     for i in sorted(kept):
-        if groups and groups[-1][1] == i - 1 and i not in stops and start[i] - end[i - 1] <= pause:
+        manual_gap = (i in (spans or {}) or i - 1 in (spans or {})) and i and start[i] > end[i - 1] + .001
+        if groups and groups[-1][1] == i - 1 and i not in stops and not manual_gap and start[i] - end[i - 1] <= pause:
             groups[-1][1] = i
         else:
             groups.append([i, i])
     out = []
     for a, b in groups:
-        inn = start[a] - hear.LEAD
+        inn = left[a] - hear.LEAD
         if a > 0:
-            inn = max([inn, end[a - 1] + 0.01] + ([cut_at[a - 1]] if a - 1 in kept and cut_at[a - 1] is not None and cut_at[a - 1] <= start[a] else []))
-            inn = min(inn, start[a])   # 前一句和这一句连着（转写的起止重叠）时，入点不越过这一句第一个字
-        out_at = end[b] + max(pause - hear.LEAD, 0.02)
+            inn = max([inn, right[a - 1] + 0.01] + ([cut_at[a - 1]] if a - 1 in kept and cut_at[a - 1] is not None and cut_at[a - 1] <= left[a] else []))
+            inn = min(inn, left[a])   # 前一句和这一句连着（转写的起止重叠）时，入点不越过这一句第一个字
+        out_at = right[b] + max(pause - hear.LEAD, 0.02)
         if b + 1 < len(rows):
-            out_at = min([out_at, start[b + 1] - 0.01] + ([cut_at[b]] if cut_at[b] is not None and cut_at[b] >= end[b] else []))
+            out_at = min([out_at, left[b + 1] - 0.01] + ([cut_at[b]] if cut_at[b] is not None and cut_at[b] >= right[b] else []))
         # 后一句紧挨着（且删了）时不再多留 0.02 秒：多留会把下一句第一个字的头带进来，切进词里
-        out_at = max(out_at, min(end[b] + 0.02, start[b + 1]) if b + 1 < len(rows) else end[b] + 0.02, end[b])
+        out_at = max(out_at, min(right[b] + 0.02, left[b + 1]) if b + 1 < len(rows) else right[b] + 0.02, right[b])
         if duration is not None:
             out_at = min(out_at, duration)
         elif b + 1 == len(rows):
-            out_at = end[b]
+            out_at = right[b]
         if a in (spans or {}):   # 改过起的：刚剪掉的半截重说就在前面，不再往前多留，免得带进半个字
             inn = start[a]
         if b in (spans or {}):   # 改过止的：后面那半截紧挨着，出点就停在最后一个字结束的地方
@@ -813,3 +831,34 @@ def set_cells(text, changes, words_of=None):
             changed += 1
         lines[i] = '\t'.join(cells) + end
     return ''.join(lines), split_said + said, changed + len(split_said)
+
+
+def fixed_captions(table, before, after):
+    """Change only unedited captions. Preserve cuts, switches, omissions, comments and line endings."""
+    def caption(row):
+        return re.sub(r'\s+', ' ', str(row.get('text', ''))).strip().rstrip(TAIL_PUNCT)
+
+    changes = {i: (caption(a), caption(b)) for i, (a, b) in enumerate(zip(before, after), 1)
+               if caption(a) != caption(b)}
+    if not changes:
+        return None
+    entries = read(table)
+    lines = table.read_bytes().decode('utf-8').splitlines(keepends=True)
+    header = next(line.lstrip('\ufeff') for line in lines if line.lstrip('\ufeff').strip()
+                  and not line.lstrip('\ufeff').lstrip().startswith('#'))
+    column = [h.strip() for h in header.split('\t')].index('字幕')
+    by_number = {}
+    for entry in entries:
+        by_number.setdefault(entry['n'], []).append(entry['line'] - 1)
+    for n, (old, new) in changes.items():
+        locations = by_number.get(n, [])
+        if len(locations) != 1:
+            raise Bad(f'口播表第 {n} 句已拆分或找不到。请用 material set 按行改字幕，保留选遍和刀口。')
+        j = locations[0]
+        line = lines[j].rstrip('\n\r')
+        cells = line.split('\t')
+        if column >= len(cells) or cells[column].strip() not in (old, new):
+            raise Bad(f'口播表第 {n} 句的字幕另有改动。请用 material set 按行核对后再改。')
+        cells[column] = new
+        lines[j] = '\t'.join(cells) + lines[j][len(line):]
+    return ''.join(lines)

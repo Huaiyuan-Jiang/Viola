@@ -5,8 +5,10 @@ import hashlib
 import json
 import math
 import re
+import shutil
 
 from . import build
+from . import lottie as LOT
 from . import plate as PL
 from . import templates as T
 from . import work as W
@@ -21,14 +23,15 @@ HELP = '''anim：做一段动画（MG 文字、数字、图表动画；3D 见 an
 最快：anim make 名字 模板 --title "大标题" [--sub "副标题"] [--like 集名]：建好、渲好，回话给放进时间线的命令。
 一步步：
 - anim list：有哪些模板、每个要写什么。
-- anim new 名字 [--like 集名 | --size 1080x1920] [--fps 30] [--overlay]：建一个动画（画面大小照那一集）。--overlay 是叠在实拍上的透明叠加层：每场不铺底色，标题卡、图表、人名条按 --place 摆在画面一角或正中，全规格出带透明的 .mov，anim put 放到实拍上面一条轨，底下的实拍照常看得见。
-- anim add 名字 模板 [--dur 秒] [--title 字] [--sub 字] [--items "a|b|c"] [--value 数] [--unit 字] [--label 字] [--quote 字] [--source 字] [--bars "甲=1,乙=2"] [--text 键=值] [--color 8b6cff] [--bg 11131f] [--over 场号] [--place 左|右|上|下|中|左上|右上|左下|右下]：加一场。模板写「手写」就给你一个空的场景文件自己写。
+- anim new 名字 [--like 集名 | --size 1080x1920] [--fps 30] [--overlay]：建一个动画（画面大小照那一集）。--overlay 是叠在实拍上的透明叠加层：每场不铺底色，标题卡、图表、人名条按 --place 摆在画面一角或正中（图形动画的底也是透明的），全规格出带透明的 .mov，anim put 放到实拍上面一条轨，底下的实拍照常看得见。
+- anim new 名字 --plate 素材 [--from 秒] [--to 秒]：拿一段实拍当参照做叠加层（实拍上加标题卡、图表用它）：画面大小、帧率照那一集（没有集就照这段实拍），第一场不写 --dur 就和这段一样长。
+- anim add 名字 模板 [--dur 秒] [--title 字] [--sub 字] [--items "a|b|c"] [--value 数] [--unit 字] [--label 字] [--quote 字] [--source 字] [--bars "甲=1,乙=2"] [--text 键=值] [--color 8b6cff] [--bg 11131f] [--over 场号] [--place 左|右|上|下|中|左上|右上|左下|右下]：加一场。模板写「手写」就给你一个空的场景文件自己写；写「图形动画」是线条一笔画出来、框和圈、字一个一个出来（--text graphic=图形/01.json，图形说明没写就先放一份例子给你改）。
 - anim set 名字 场号 [同上的参数，--over 除外]：改一场；anim rm 名字 场号：删一场；anim status 名字：每场写好没有、渲到哪了。
 - 叠层：anim add 名字 模板 … --over 场号：这一场和第几场同时放、叠在它上面（底透明），最长和底下那场一样长；图形字默认放左边、垫半透明深色，--place 右/上/下/中 换位置，别挡住 3D 主体（3D 模板的主体多半在中间偏右，字放左边最稳）。3D 场上叠图形字（要点、数字、标题），或图形场上叠 3D 物体，都这样做；讲原理、做科普时常用：3D 演过程，上面叠要点。
 - anim check 名字：装配并检查，不渲。
 - anim render 名字：先出草稿看效果（动画/名字/草稿.mp4，15 帧/秒，只渲改过的场，快）；12 秒以内的叠加层直接出全规格，另给一张叠好的看样图，看好了 anim put 不再渲。改好几处再一起渲，别改一处渲一次；渲得久会给你一条 later 命令，等着别重渲。第一次用要先下渲染组件，命令会先告诉你多大。
 - anim render 名字 --full：出全规格（照分镜的帧率，放进时间线的就是它；也只渲改过的场）。一般不用单独跑，anim put 会自己出。
-- anim put 名字 集名 [--at 秒|end] [--track 轨] [--x 数 --y 数 --scale 数]：把全规格放进时间线；全规格和现在的样子对不上就先补渲改过的场。草稿别拿去 cut add。叠加层不写 --at 就从第 0 秒放，自己找实拍上面空着的一条轨（都占着就新开一条）；--x、--y、--scale 和 cut set 的一样，整层挪动、缩放。
+- anim put 名字 集名 [--at 秒|end] [--track 轨] [--x 数 --y 数 --scale 数] [--push 倍数] [--no-plate]：把全规格放进时间线；全规格和现在的样子对不上就先补渲改过的场。草稿别拿去 cut add。叠加层不写 --at 就从第 0 秒放，自己找实拍上面空着的一条轨（都占着就新开一条）；--x、--y、--scale 和 cut set 的一样，整层挪动、缩放。--plate 做的：实拍那段一起放进主轨（不写 --at 接在主轨末尾，已经自己放好了加 --no-plate），叠加层放它上面；--push 1.08 整幅画面连叠加层一起缓缓推近，不错位。
 - anim prepare [--download]：单独下动画工具（3D 建模说要先下载、或者说渲染用的浏览器起不来时用；--browser 只下备用浏览器）。不加 --download 只说要下什么、多大。
 手写一场时一场一个文件、写短一点（场景/场号.html），动画最后写 scene(tl, "场号")，写完 anim check；断了只重写那一场。'''
 
@@ -50,6 +53,9 @@ def parser(sub):
         p.add_argument('--size', default='')
         p.add_argument('--fps', default='')
         p.add_argument('--overlay', action='store_true')
+        p.add_argument('--plate', default='')   # 拿来当参照的实拍（plate.py）
+        p.add_argument('--from', dest='plate_from', default=None)
+        p.add_argument('--to', dest='plate_to', default=None)
     if sub in ('add', 'make'):
         p.add_argument('template')
     if sub in ('set', 'rm'):
@@ -75,6 +81,8 @@ def parser(sub):
         p.add_argument('--track', default='')
         for k in ('x', 'y', 'scale'):
             p.add_argument(f'--{k}', default=None)
+        p.add_argument('--push', default=None)   # 实拍和叠加层一起推近到几倍（plate.py 交给 cut motion --from --to）
+        p.add_argument('--no-plate', dest='no_plate', action='store_true')
     return p
 
 
@@ -85,9 +93,11 @@ def run(args, ctx):
     if sub not in COMMANDS:
         if sub == '3d-标题' and three is not None:
             return three.TITLE_HELP, 0   # 立体标题有自己一段说明
-        if sub in T.MG or sub == T.HAND or (three is not None and sub in (getattr(three, 'TEMPLATES', None) or {})):
+        if sub in T.MG or sub == T.HAND or sub == LOT.TEMPLATE or (three is not None and sub in (getattr(three, 'TEMPLATES', None) or {})):
             # 把模板名当成了命令：直接说怎么用这个模板，不然会改去手写
-            return f'{sub} 是模板，不是命令。先 anim new 名字，再 anim add 名字 {sub} …（要写的字段见 anim list），加完 anim render 名字。', 1
+            how = (f'anim add 名字 {sub} --text graphic=图形/01.json（图形说明没写就先放一份例子给你改）' if sub == LOT.TEMPLATE
+                   else f'anim add 名字 {sub} …（要写的字段见 anim list）')
+            return f'{sub} 是模板，不是命令。先 anim new 名字，再 {how}，加完 anim render 名字。', 1
         return f'anim 没有 {sub} 这条命令。\n{HELP}', 1
     try:
         if sub == '3d':
@@ -104,7 +114,7 @@ def run(args, ctx):
             return render.prepare(ctx['work'], ctx, download='--download' in rest, browser='--browser' in rest, wait_only='--wait' in rest)
         if rest[:1] in (['help'], ['-h'], ['--help']) or not rest:
             usage = [x for x in HELP.splitlines() if x.startswith((f'- anim {sub} ', f'最快：anim {sub} ', f'- anim {sub}：'))]
-            return ('\n'.join(usage) if usage else HELP), 0 if rest else 1
+            return ('\n'.join(usage) if usage else HELP), 0 if rest else 1   # anim new 有两行（--plate 那一行别藏掉）
         a = parser(sub).parse_args(rest)
         work = ctx['work']
         if sub == 'new':
@@ -136,6 +146,12 @@ def listing():
     for name, (line, fields, dur) in T.MG.items():
         lines.append(f'- {name}：{line}。要写 {fields}，默认 {dur:g} 秒。')
     lines.append(f'- {T.HAND}：给你一个空的场景文件自己写（anime.js v4，一场一个小文件）。')
+    lines.append(f'- {LOT.TEMPLATE}：{LOT.LINE}。图形说明没写就先放一份例子，照着改。写法和剪辑页时间线一样：')
+    lines.append('  {"items": [片段, ...]}，排在后面的画在上面。每段 start、duration（本场里的秒），x、y（-1 到 1，0 在中间，y 往上），scale、rotation、opacity，'
+                 'alpha_in、alpha_out（渐显渐隐秒数），keys（{属性: [[秒, 值, 曲线], ...]}，曲线 linear、in、out、in_out、power_up、power_down 或 bezier:a:b）。')
+    lines.append('  文字段：text、size、color、bold、align、stroke_color、stroke_width、line_width，reveal {"by": "char" 或 "word", "from": 秒, "to": 秒}：一个字一个字出来。')
+    lines.append('  形状段：shape 写 {"path": [[x, y], ...]}、{"rect": [宽, 高], "round": 圆角} 或 {"ellipse": [宽, 高]}，stroke_color、stroke_width、fill_color；'
+                 '线一笔画出来就给 keys 里的 trim_end 从 0 打到 1（trim_start、trim_offset 同理）。')
     if three is not None and getattr(three, 'TEMPLATES', None):
         lines += ['三维（有厚度、有光影，不是平面花字）：', f'- 3d-标题：{three.TEMPLATES["3d-标题"]}']
         lines.append('3D 模板（字段用 --text 键=值，anim 3d help 看每个要什么）：')
@@ -146,7 +162,8 @@ def listing():
     return '\n'.join(lines)
 
 
-def canvas(work, a):
+def canvas(work, a, seen=None):
+    """seen：--plate 那段实拍量到的大小和帧率（没有集、没写 --size 时照它）。"""
     if a.size:
         size, fps, said = W.size_of(a.size), 30.0, ''
     else:
@@ -154,6 +171,9 @@ def canvas(work, a):
         if ep:
             w, h, fps = W.episode_canvas(work, ep)
             size, said = [w, h], f'画面照 {ep}：{w}×{h}'
+        elif seen and seen.get('width') and seen.get('height'):
+            size, fps, note = PL.canvas_of(seen)
+            said = f'画面照参照的实拍：{size[0]}×{size[1]}{note}'
         else:
             size, fps, said = [1920, 1080], 30.0, '项目里还没有集（或有好几集没指定），先按横屏 1920×1080 做；要竖屏写 --size 1080x1920 或 --like 集名'
     if a.fps:
@@ -170,12 +190,13 @@ def new(work, a, ctx):
     folder, rel = W.anim_dir(work, a.name, must=False)
     if (folder / W.PLAN).is_file():
         raise Bad(f'已经有叫 {a.name} 的动画了。接着加场用 anim add {a.name} …，看现状用 anim status {a.name}；要重来换个名字。')
-    size, fps, said = canvas(work, a)
+    plate, seen = PL.of(work, a)
+    size, fps, said = canvas(work, a, seen)
     W.folder(work, f'{rel}/{W.SCENES}')
-    overlay = bool(getattr(a, 'overlay', False))
-    W.save_plan(folder, {'kind': 'mg', 'size': size, 'fps': fps, 'scenes': [], **({'overlay': True} if overlay else {})})
+    overlay = bool(getattr(a, 'overlay', False) or plate)   # 有参照的实拍：一定是叠在它上面的叠加层
+    W.save_plan(folder, {'kind': 'mg', 'size': size, 'fps': fps, 'scenes': [], **({'overlay': True} if overlay else {}), **({'plate': plate} if plate else {})})
     emit(ctx, 'new', name=a.name, size=size, fps=fps)
-    lay = ('这是叠加层：每场不铺底色，加场时用 --place 左|右|上|下|中|左上|右上|左下|右下 摆位置，全规格出带透明的 .mov，anim put 放到实拍上面一条轨。' if overlay else '')
+    lay = PL.said_new(a.name, plate) if plate else ('这是叠加层：每场不铺底色，加场时用 --place 左|右|上|下|中|左上|右上|左下|右下 摆位置，全规格出带透明的 .mov，anim put 放到实拍上面一条轨。' if overlay else '')
     return f'建好了 {rel}/（{said or f"{size[0]}×{size[1]}"}，{fps:g} 帧/秒）。{lay}下一步 anim add {a.name} 模板 …（anim list 看模板）。'
 
 
@@ -215,6 +236,16 @@ def write_scene(work, folder, plan, scene, a):
             W.write_text(path, T.hand_skeleton(scene['id'], scene['dur']))
         return (f'第 {scene["id"]} 场是手写场：把这一场写进 {W.HOME}/{folder.name}/{W.SCENES}/{scene["id"]}.html（只这一场，写短一点），写完 anim check {folder.name}。'
                 + (f'这一场叠在第 {scene["over"]} 场上，别铺满屏的背景色，不然盖住底下那场。' if scene.get('over') else ''))
+    if tpl == LOT.TEMPLATE:
+        assets = W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}')
+        W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}/thorvg')   # 逐层查链接、目录联接
+        bg = None if scene.get('over') or plan.get('overlay') else (T.color(scene.get('bg'), '--bg') or T.DEFAULT_BG)   # 叠层、叠加层底透明；单独一场铺 MG 同款渐变
+        css = f'radial-gradient(ellipse at 50% 50%, {bg} 0%, {T.shade(bg, -0.45)} 100%)' if bg else None
+        try:   # 加场、改场时图形说明还不在就放一份例子；检查、渲染时（a 是 None）不在就照实说
+            return LOT.scene_files(scene.get('text') or {}, plan['size'], plan.get('fps') or 30, scene['dur'], path, assets, css,
+                                   allow_example=a is not None)
+        except (ValueError, TypeError) as error:
+            raise Bad(str(error) if isinstance(error, ValueError) else f'图形说明里有一项写的类型不对（{error}），对照 anim list 里的写法改。')
     if tpl in T.MG:
         W.write_text(path, T.make(tpl, scene['id'], plan['size'], scene['dur'], scene.get('text') or {}, scene.get('bg'), scene.get('color'),
                                   clear=bool(scene.get('over') or plan.get('overlay')), place=scene.get('place')))   # 叠加层：不铺底色，字框按 --place 摆
@@ -243,15 +274,24 @@ def write_scene(work, folder, plan, scene, a):
 def refresh(work, name, write=True):
     """3d-场景 那一场是照场景说明 JSON 生成的。加完又改了 JSON（或直接改了分镜里这一场的时长、颜色）的，检查、渲染前照现在的样子重新生成，渲出来才是改过的样子；
     都没变就不重写，成员手改过的生成文件留着，只查一遍（模型删了之类照样报）。
+    图形动画 那一场照图形说明 JSON 生成（生成的场景文件只有接线，成员不手改）：检查、渲染前每次都照现在的图形说明重新生成；图形说明丢了照实报。
     回 (有问题的那几场「第 xx 场：…」, 要告诉成员的话)。看状态时 write=False：只查不写，渲染进行中也不动正在渲的文件，JSON 坏了照样看得到进度。"""
     folder, _ = W.anim_dir(work, name)
     plan = W.load_plan(folder)
     problems, notes = [], []
     for s in plan['scenes']:
-        if s.get('template') != '3d-场景':
+        if s.get('template') not in ('3d-场景', LOT.TEMPLATE):
             continue
         try:
-            if write and stale(folder, plan, s):
+            if s.get('template') == LOT.TEMPLATE:   # 图形动画：检查、渲染前照现在的图形说明重新生成；只查时只读不写
+                if write:
+                    write_scene(work, folder, plan, s, None)
+                else:
+                    doc = LOT.read_graphic(s.get('text') or {}, folder)[1]
+                    if doc is None:
+                        raise ValueError(f'找不到图形说明 {(s.get("text") or {}).get("graphic")}：是不是改名或删掉了？')
+                    LOT.validate(doc, float(s['dur']))
+            elif write and stale(folder, plan, s):
                 said = write_scene(work, folder, plan, s, None)
                 notes += [f'第 {s["id"]} 场：{x}' for x in said.split('。')[1:] if x.strip()]   # 第一句是「3D 场 xx：几个物体」，后面的是要成员知道的
             elif three is not None and hasattr(three, 'tpl_custom'):
@@ -341,8 +381,8 @@ def stale(folder, plan, s):
     return not out.is_file() or not r or r.get('in') != scene_key(folder, plan, s)
 
 
-PLACE_ONLY_MG = ('--place 只管图形模板（标题、要点、数字、金句、柱状）的字框放哪，和叠层（--over）。3D 场整层用 anim put 名字 集名 --x --y --scale 挪动、缩放，'
-                 '3D 物体自己的位置写在场景说明 JSON 里。')
+PLACE_ONLY_MG = ('--place 只管图形模板（标题、要点、数字、金句、柱状）的字框放哪，和叠层（--over）。3D 场、图形动画整层用 anim put 名字 集名 --x --y --scale 挪动、缩放，'
+                 '3D 物体自己的位置写在场景说明 JSON 里，图形动画写在图形说明里。')
 
 
 def place_of(a):
@@ -353,7 +393,7 @@ def place_of(a):
 
 
 def template_of(name):
-    if name in T.MG or name == T.HAND:
+    if name in T.MG or name == T.HAND or name == LOT.TEMPLATE:
         return name
     if str(name).startswith('3d-') and three is not None and name in (getattr(three, 'TEMPLATES', None) or {}):
         return name
@@ -367,6 +407,8 @@ def add(work, a, ctx):
         raise Bad(f'{a.name} 已经有 {W.MAX_SCENES} 场了，再多就分成两个动画。')
     tpl = template_of(a.template)
     default = T.MG[tpl][2] if tpl in T.MG else 4.0
+    if plan.get('plate') and not plan['scenes'] and not getattr(a, 'over', ''):
+        default = min(30.0, PL.length(plan['plate']))   # 第一场和参照的实拍一样长
     scene = {'id': W.next_id(plan), 'dur': duration(a.dur, default), 'template': tpl, 'text': text_of(a)}
     over = getattr(a, 'over', '')
     if over:
@@ -463,7 +505,7 @@ def status(work, name, problems=()):
 
 def checked(work, name, problems=(), notes=()):
     folder, plan, bad, warn = build.check(work, name, three)
-    bad, warn = list(problems) + bad, list(notes) + warn
+    bad, warn = list(problems) + bad, list(notes) + warn + LOT.warnings(folder, plan)   # 图形动画：缺字、被截掉的片段、WebGL 的场太多
     if bad:
         return '还渲不了，先改这些（只改点到的那几场）：\n' + '\n'.join(f'- {x}' for x in bad) + ''.join(f'\n提醒：{x}' for x in warn), 1
     build.assemble(folder, plan)
@@ -477,13 +519,22 @@ def checked(work, name, problems=(), notes=()):
 
 def make(work, a, ctx):
     """一条命令：没有就建、加这一场、渲。"""
+    W.check_name(a.name)
+    where = W.Path(work) / W.HOME / a.name
+    fresh = not where.exists() or not any(where.iterdir())   # 下一行就会把文件夹建出来，先看里面有没有东西
     folder, _ = W.anim_dir(work, a.name, must=False)
     said = []
     if getattr(a, 'overlay', False) and (folder / W.PLAN).is_file() and not W.load_plan(folder).get('overlay'):
         raise Bad(f'已经有叫 {a.name} 的动画了，它不是叠加层（铺底色、出 .mp4）。要叠在实拍上换个名字：anim make 新名字 … --overlay。')
-    if not (folder / W.PLAN).is_file():
-        said.append(new(work, a, ctx).split('下一步')[0].strip())
-    said += [x for i, x in enumerate(add(work, a, ctx).split('\n')) if i == 0 or x.startswith('这一场在这个动画的第')]
+    try:
+        if not (folder / W.PLAN).is_file():
+            said.append(new(work, a, ctx).split('下一步')[0].strip())
+        lines = add(work, a, ctx).split('\n')
+    except Exception:
+        if fresh:   # 这一次才建的，没建成或者这一场没加成：不留一个空动画占着名字
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    said += [x for i, x in enumerate(lines) if i == 0 or x.startswith('这一场在这个动画的第')]
     from . import render
     text, code = render.render(work, a.name, ctx, download=a.download, full=True)   # 一条命令做到能放进时间线：直接出全规格
     return '\n'.join(said + [text]), code
@@ -492,6 +543,7 @@ def make(work, a, ctx):
 def put(work, a, ctx):
     from . import render
     a.episode = W.episode_name(a.episode)
+    PL.check(a, W.load_plan(W.anim_dir(work, a.name)[0]))   # --push、--at 写错了先说，别等全规格渲完
     plan = W.load_plan(W.anim_dir(work, a.name)[0])
     overlay = bool(plan.get('overlay'))
     sets = []
@@ -505,7 +557,12 @@ def put(work, a, ctx):
             if not math.isfinite(f) or k == 'scale' and f <= 0:
                 raise Bad(f'--{k} 写一个' + ('大于 0 的数，比如 --scale 0.5' if k == 'scale' else f'有限的数，比如 --{k} 0.3') + f'。你写的是 {v!r}。')
             sets.append(f'{k}={v}')
-    if overlay:   # 叠加层不写 --at：分镜里记了从成片第几秒起（照讲话取字的卡片会记）就放那一秒，没记就从第 0 秒
+    use_plate = bool(plan.get('plate') and not a.no_plate or a.push not in (None, ''))   # 带实拍那段一起放、一起推近
+    if use_plate:   # 带实拍那段一起放：秒数由 PL.rows 定（不写 --at 接在主轨末尾），这里不改写 --at
+        if a.at == 'end':
+            raise Bad(f'{a.name} 带着参照的实拍一起放：不写 --at 就接在主轨末尾，--at 写秒数（比如 --at 4）放在那一秒。')
+        at = a.at or ''
+    elif overlay:   # 叠加层不写 --at：分镜里记了从成片第几秒起（照讲话取字的卡片会记）就放那一秒，没记就从第 0 秒
         if a.at == 'end':
             raise Bad(f'{a.name} 是叠加层，叠在实拍的某几秒上，--at 写秒数（比如 --at 4），不能接在最后；不写 --at 从第 0 秒。')
         at = PL.num(PL.seconds(a.at, '--at')) if a.at else (f'{float(plan["at"]):g}' if isinstance(plan.get('at'), (int, float)) and plan['at'] >= 0 else '0')
@@ -524,11 +581,13 @@ def put(work, a, ctx):
         return f'{a.name} 放不进去，全规格没渲成：{text}', 1
     if render.read_state(W.anim_dir(work, a.name)[0]).get('state') in ('running', 'starting'):
         again = (f'anim put {a.name} {episode_arg(a.episode)}' + (f' --at {at}' if at not in ('end', '') else '') + (f' --track {a.track}' if a.track else '')
-                 + ''.join(f' --{k} {getattr(a, k)}' for k in ('x', 'y', 'scale') if getattr(a, k, None) not in (None, '')))
+                 + ''.join(f' --{k} {getattr(a, k)}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, ''))
+                 + (' --no-plate' if a.no_plate else ''))
         return f'{a.name} 要先出全规格才能放进时间线，正在渲：\n{text}\n渲好以后再运行一次 {again}。', 0
     if not done:
         return f'{a.name} 这次没放：渲的时候一直有人在改，补渲了几次都赶不上最新的样子。等改完，再运行一次 anim put。', 1
     why = f'放{"叠加层" if overlay else "动画"} {a.name}'
+    placed = None
     episode_file = W.Path(work) / W.EPISODES / f'{a.episode}.json'
     seen = hashlib.sha256(episode_file.read_bytes()).hexdigest() if episode_file.is_file() else ''   # 下面放哪条轨、哪一秒都照这一刻算，存之前 cut 再核一次没人改过
     old = [] if a.at or a.track else placed_before(work, a.episode, a.name, done)
@@ -536,6 +595,8 @@ def put(work, a, ctx):
         rows, command = swap_rows(work, a, done, old, render.length(work, a.name))
         if rows is None:
             return command, 0
+    elif use_plate:
+        rows, command, *placed = PL.rows(work, a, plan, done, sets, episode_arg)
     elif overlay and not a.track:
         # 叠加层放到实拍上面：那几秒有画面的轨里最上面那条再往上，第一条没锁、没隐藏的画面轨；没有就在最上面新加一条（同一次保存里加轨再放）
         lane, fresh = overlay_lane(work, a.episode, float(at), render.length(work, a.name))
@@ -564,17 +625,17 @@ def put(work, a, ctx):
         return f'没放进去：{text}\n也可以自己用：{command}', code
     emit(ctx, 'put', name=a.name, episode=a.episode, file=done)
     if old:
-        unused = [f'--{k}' for k in ('x', 'y', 'scale') if getattr(a, k, None) not in (None, '')]
+        unused = [f'--{k}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, '')]
         return (f'{a.name} 换成了新渲的一版（{done}）：{a.episode} 里原来那段的位置、大小、推近都照旧。\n{text}'
                 + (f'\n这次写的 {"、".join(unused)} 没用上：已经放过的只换素材。要改位置先 cut set 改那段，推近过的再 cut motion … --replace 重推；'
-                   f'要整段重放，先 cut rm 那段，再 anim put {a.name} {episode_arg(a.episode)} --at 秒。' if unused else '')), 0
+                   f'要整段重放，先 cut rm 那段（连一起放的实拍），再 anim put {a.name} {episode_arg(a.episode)} --at 秒。' if unused else '')), 0
     now = ''
-    if overlay and len(plan['scenes']) > 1:   # 几场的叠加层：时间线上各在第几秒，和用户说的对一对
+    if overlay and not placed and len(plan['scenes']) > 1:   # 几场的叠加层：时间线上各在第几秒，和用户说的对一对
         try:
             now = f'\n在时间线上：{W.when(plan, float(at))}。和用户说的时刻对一对：差了、或者该同时在的没同时在，就拆成几个动画各放各的（一样东西一个，anim put 写各自的 --at）。'
         except ValueError:
             pass
-    return f'{a.name} 放进了 {a.episode}。\n{text}{now}', 0
+    return f'{a.name} 放进了 {a.episode}。\n{text}{now}' + (f'\n{PL.look(a, episode_arg, *placed)}' if placed else ''), 0
 
 
 def placed_before(work, episode, name, done):
@@ -610,7 +671,7 @@ def swap_rows(work, a, done, old, length):
         before = (PL.probe(W.Path(work) / media) or {}).get('duration')
         if length and before and abs(float(before) - length) > 0.05:
             raise Bad(f'{a.episode} 里已经有 {a.name} 的旧版（片段 {cid}，从第 {start:g} 秒起），旧版 {float(before):g} 秒、这一版 {length:g} 秒，长度变了换不了。'
-                      f'先 cut rm {ep} {cid}，再 anim put {a.name} {ep} --at {start:g} 重新放。')
+                      f'先 cut rm {ep} {cid}（当初连实拍一起放的，那段实拍也删掉），再 anim put {a.name} {ep} --at {start:g} 重新放。')
     rows = [['swap', cid, done, '--in', f'{inn:g}', '--why', f'{a.name} 重渲了，换成新的一版'] for cid, _, inn, _ in fresh]
     return rows, '；'.join(f'cut swap {ep} {cid} {done} --in {inn:g}' for cid, _, inn, _ in fresh)
 

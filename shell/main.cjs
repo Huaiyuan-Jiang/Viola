@@ -531,7 +531,7 @@ app.whenReady().then(async()=>{
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
     if(op==='settings')return Object.assign(fbSettings(),{root:feedback.root(ud),pending:feedback.pending(ud).length});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
-  ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true}));
+  ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true,folder:showing()}));
   ipcMain.handle('creator:seat',(_,op,o)=>bridge.call('seat',ARGS.seat(op,o)));
   // 看片记条：每次都带上页面打开时的项目文件夹，和现在的不一样就不做（不会记到别的项目里去）；一次只做一件，读写记录不会撞。
   let reviewing=Promise.resolve();

@@ -1120,11 +1120,13 @@ class Bridge:
             raise ValueError(said) if for_people(said) else CoreFailed(said)   # 核心把程序报错原文放进 error 时，不原样给人看
         return out
 
-    def bases(self, fresh=False):
+    def bases(self, fresh=False, folder=None):
         """能选的底座和模型（核心 bases --json）：ok=False 时 why 照实说为什么列不出来。
         核心存着一份清单；fresh=True 时加 --fresh 让它重查（起底座自己的命令，一两秒，这期间桥接不接别的请求）。"""
         # 核心界面命令第 1 版每次现查、没有 --fresh（带了会被当成不认识的参数）：核心说有才带
-        out = self.core_new('bases', '--json', *(['--fresh'] if fresh and self.caps().get('fresh') else []))
+        more, mine = ['--fresh'] if fresh and self.caps().get('fresh') else [], ['--folder', folder] if isinstance(folder, str) and folder else []   # folder：现在打开的项目，它自己的设置也算进去
+        out = self.core_new('bases', '--json', *more, *mine)
+        if out is None and mine: out = self.core_new('bases', '--json', *more)   # 老核心不认 --folder
         if out is None and TEAM_STUB and os.environ.get('CREATOR_BASES_STUB'):
             out = load(Path(os.environ['CREATOR_BASES_STUB'])) or []
         if out is None: return dict(ok=False, bases=[], why='还读不到可选的模型。')

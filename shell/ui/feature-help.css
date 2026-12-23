@@ -55,6 +55,23 @@
 .at-main > .fh-in { margin:8px 32px 14px; }
 /* 地方窄、字放不下时在小卡里滚，「知道了」一直看得见 */
 .fh-in > .fh-note-foot { position:sticky; bottom:-14px; margin-bottom:-14px; padding-bottom:14px; background:var(--card-solid); }
+/* 剪辑页右栏矮、整张放不下时（feature-help.js 的 fit）：收成标题加一句话，「知道了」提到标题那一行，叉和它是同一个作用就不摆。
+   点小箭头看全文；全文放不下时在小卡里滚，不往下推说话框 */
+.fh-note .fh-more { display:none; }
+.fh-note.fh-short { display:grid; grid-template:auto auto minmax(0,1fr) / auto minmax(0,1fr) auto auto; align-items:center; column-gap:8px; padding:8px 10px 9px 12px; border-radius:12px; overflow:hidden; }
+.fh-short > .fh-note-head, .fh-short > .fh-note-foot { display:contents; }
+.fh-note.fh-short .fh-mark { width:24px; height:24px; }
+.fh-note.fh-short .fh-close { display:none; }
+.fh-note.fh-short .fh-more { display:grid; place-items:center; width:28px; height:28px; color:var(--t2); }
+.fh-note.fh-short .fh-more:hover { color:var(--t1); background:var(--g3); }
+.fh-more .fh-icon { width:16px; height:16px; }
+.fh-open .fh-more .fh-icon { transform:rotate(180deg); }
+.fh-note.fh-short .fh-done { grid-area:1 / 4; padding:4px 12px; }
+.fh-note.fh-short > p { grid-column:1 / -1; }
+.fh-note.fh-short > .fh-note-lead { margin-top:5px; }
+.fh-note.fh-short > .fh-copy { align-self:stretch; min-height:0; overflow:auto; }
+.fh-note.fh-short:not(.fh-open) > .fh-copy { display:none; }
+.fh-copy:focus-visible { outline:2px solid var(--accent-text); outline-offset:-2px; border-radius:4px; }
 /* 选中片段以后右栏要给属性用，对话只剩一小条 */
 .cut-side.has-low .fh-in { display:none; }
 /* 同一处还有出错条时先看出错条，两样摞在一起会把说话框顶出窗口 */

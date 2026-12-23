@@ -1,6 +1,6 @@
 ---
 name: storyboard
-description: 把故事拆成能拍的镜头和逐镜提示词。
+description: 用户选了预设「短片分镜」，或说有故事，要拆成一个个镜头、只要文字时用。
 ---
 # 短片分镜
 

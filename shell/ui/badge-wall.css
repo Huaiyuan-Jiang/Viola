@@ -171,6 +171,7 @@
 /* 右上角齿轮：悬停、聚焦、触屏才出现 */
 .bw-more {
   position: absolute;
+  z-index: 1;   /* 窗口窄、工牌也窄时头像伸到齿轮底下，齿轮要叠在上面，不然点正中点到的是头像 */
   top: 8px; left: 8px;   /* 右上角是状态小圆点，齿轮放左上角，平时看得见又不叠在一起 */
   width: 28px; height: 28px;
   display: grid; place-items: center;

@@ -47,7 +47,7 @@ setTimeout(() => { result.fatal = result.fatal || '页面 40 秒还没加载完'
     await page.goto(pathToFileURL(path.resolve(index)).href, { waitUntil: 'load', timeout: 30000 });
     result.loaded = true;
     await new Promise((r) => setTimeout(r, 800));   // 3D 场、字体之类异步起来的再等一下
-    await page.evaluate(() => Promise.race([Promise.allSettled(Object.values((window.__hf && window.__hf.buildReady) || {})), new Promise((r) => setTimeout(r, 15000))]).then(() => 0));   // 模型读完，读不出来的报错才在
+    result.settled = await page.evaluate(() => Promise.race([Promise.allSettled(Object.values((window.__hf && window.__hf.buildReady) || {})).then(() => true), new Promise((r) => setTimeout(() => r(false), 15000))]));   // 模型读完，读不出来的报错才在
     const walked = await page.evaluate(() => {
       const errs = [];
       const list = window.__hfAnime || [];

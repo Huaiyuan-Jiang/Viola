@@ -43,18 +43,20 @@
 - 只用显卡编码；没有能用的显卡编码时直接说渲不了，不退回处理器。
 - 每场的时间从 0 算：装配页的 `scene(对象, "场号")`（场号一定要写，渲染时内联脚本会被挪位置）把全局时间减掉本场起点再交给 anime 时间线（或任何有 `seek(毫秒)` 的对象，3D 用这个）。登记时先走到末尾再退回 0，还没开始的元素先摆到起始样子。
 - 渲到 `动画/<名字>/.出片/`，成了再挪进成品文件夹；软件的进度、结果文件读完就删，素材里只出现成品。
+- 「图形动画」模板（`lottie.py`）：成员写一份图形说明 JSON（和剪辑页时间线同一套写法），翻成 Lottie，交给 ThorVG 网页版（gl 版，WebGL）画。线条一笔画出来用修剪路径，字一个一个出来用逐行蒙版（ThorVG 1.1.4 的文字范围选择器不按字分开）。中文字体只能嵌进 Lottie，随插件带截成常用字的 Noto Sans SC。
 - 渲染浏览器加 `--force_high_performance_gpu`（`shell/anim_offline.cjs`）：笔记本上有核显又有独立显卡时，不加 WebGL、WebGPU 都落在核显上。
 
 ## 读工作目录以外的位置
 
 - `shell/anim_engine.py`（程序文件夹里，或环境变量 `CREATOR_ANIM_ENGINE` 指的那一份）：运行它来检查、下载、渲染。下载的东西由它写进软件自己的程序数据目录，按签过名的清单核 sha256，对不上不运行；插件自己不写那里。
-- 本插件文件夹里的 `vendor/anime.umd.min.js`：只读，拷进工程的 `素材/`。
+- 本插件文件夹里的 `vendor/anime.umd.min.js`、`vendor/thorvg/`：只读，拷进工程的 `素材/`（图形动画只拷用到的那份字体）。
 
 ## 依赖和许可
 
 - anime.js 4.5.0（MIT，`vendor/LICENSE-animejs.md`），随插件带，渲染时不联网。
+- ThorVG 网页版 1.1.4（MIT，`vendor/thorvg/LICENSE-thorvg.txt`；wasm 里带 JerryScript，Apache-2.0，`vendor/thorvg/LICENSE-jerryscript-Apache-2.0.txt`）、lottie-player.js 里打包的 Lit（BSD-3-Clause，`vendor/thorvg/LICENSE-lit.txt`）和 Noto Sans SC（OFL 1.1，`vendor/thorvg/LICENSE-NotoSansSC-OFL.txt`，用 `tools/make_anim_fonts.py` 截成常用字，另出一份字宽表），随插件带。
 - HyperFrames（Apache-2.0）、渲染浏览器、Sculta（GPL-3.0）由软件第一次用时下载，许可放在「关于」里。
 
 ## 测试
 
-`python -B -m unittest plugins.anim.test_main`：用一个假的渲染程序走完检查、下载、渲染、校验对不上、没有显卡编码、交给 later、放进时间线，不联网、不花额度，不真渲。
+`python -B -m unittest plugins.anim.test_main plugins.anim.test_lottie`：用一个假的渲染程序走完检查、下载、渲染、校验对不上、没有显卡编码、交给 later、放进时间线，不联网、不花额度，不真渲。

@@ -50,13 +50,14 @@
     if (cur.ask) h += '<div class="mp-ask" role="alert"><p>' + esc(t('mp.busy', {name: name})) + '</p><div class="mp-acts"><button class="btn lime sm" data-act="mpstop">' + esc(t('mp.stop')) + '</button><button class="btn soft sm" data-act="mpkeep">' + esc(t('mp.keep')) + '</button></div></div>';
     // 选着「默认」时把它现在等于哪一档直接写在旁边（原来要停在按钮上才看得到），和名片上写的档对得上
     var nowLv = !(cur.want != null ? cur.want : n.set) && n.e.how === 'flag' && n.e.now ? '<span class="mp-now">' + esc(t('member.effortDefaultNow', {lv: word(n.e.now)})) + '</span>' : '';
+    var by = !(cur.want != null ? cur.want : n.set) && n.e.by ? '<p class="mp-note" ' + (X.cards ? 'title' : 'data-tip') + '="' + esc(n.e.by[1]) + '">' + esc(n.e.by[0]) + '</p>' : '';   // 没选档、思考也不是小薇打开的：照实说（旧界面没有 data-tip 那套悬停提示，用 title）
     h += '<div class="mp-sec"><div class="mp-k" id="mpEffK">' + esc(t('member.effort')) + nowLv + '</div>';
     if (n.e.how === 'flag') {
       h += '<div class="mp-seg" role="radiogroup" aria-labelledby="mpEffK">' + [''].concat(n.e.levels).map(function (lv) {
         var on = (cur.want != null ? cur.want : n.set) === lv, lb = lv ? word(lv) : t('member.effortDefault');   // want：点了、还没回来（或刚存好、快照还没到）的那一档
         return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' aria-disabled="true"' : '') + (lv ? '' : ' data-tip="' + esc(n.e.now ? t('member.effortDefaultNow', {lv: word(n.e.now)}) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
-      }).join('') + '</div><p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
-    } else h += '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'cannot' ? 'member.effortCannot' : n.e.how === 'on' ? 'member.effortOn' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel, model: n.model.modelLabel})) + '</p>';
+      }).join('') + '</div>' + by + '<p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
+    } else h += by || '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'cannot' ? 'member.effortCannot' : n.e.how === 'on' ? 'member.effortOn' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel, model: n.model.modelLabel})) + '</p>';
     h += '</div><p class="mp-said' + (cur.bad ? ' bad' : '') + '" role="status" aria-live="polite">' + (cur.said ? (cur.bad ? '' : CHECK) + '<span>' + esc(cur.said) + '</span>' : '') + '</p>';
     return h;
   }

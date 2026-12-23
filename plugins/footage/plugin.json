@@ -1,6 +1,6 @@
 {
   "name": "footage",
-  "line": "稿中有时间码或页码时批量对图，也核口播稿主体和实交片段",
+  "line": "用户的稿里有时间码或页码、要批量对图，或核对稿子和实交片段时用",
   "usage": "python {kit}/tool.py footage --auto --text 稿件",
   "evidence": "稿件可能写错时间和页码，单看拼图也会漏掉没对上的一侧。核对页从原片重新取帧，配上当前稿句和静图，逐侧记录核对结果。片段交付还要按实际文件测时长。",
   "needs": ["ffmpeg", "ffprobe", "python:PIL"]

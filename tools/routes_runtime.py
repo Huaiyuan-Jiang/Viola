@@ -106,6 +106,11 @@ class ClaudeRoute(RouteBase, Claude):
     def effort_default(self, model):
         return (self.declared(model) or {}).get('default') or None
 
+    def thinking_by(self, model):
+        route = self.resolve_route(model)
+        said = self.preset_says(route) if self.at_vendor(route) else None
+        return 'us' if self.declared(model) else 'vendor' if said and not said.get('say') else 'route'
+
     def elsewhere(self):   # Claude.mind and Claude.env then say nothing: Claude Code alone decides what it sends there, as before
         return not self.route or self.declared(self.route['model']) is None
 

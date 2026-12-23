@@ -1,6 +1,6 @@
 ---
 name: vocal-remove-bgm
-description: 成片去配乐与提取干声：用 audiofix split 人声分离并校准响度、无损封回原视频流与抽听核验；缺少运行组件或模型时如实说明，不用伪滤镜凑数。
+description: 用户要去掉成片里的配乐、分离人声、只留干声时用。
 ---
 # 成片去配乐与提取干声的做法
 

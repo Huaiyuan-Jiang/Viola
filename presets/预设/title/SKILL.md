@@ -1,6 +1,6 @@
 ---
 name: title
-description: 给开头叠加可读的动态片名。
+description: 用户选了预设「弹出大标题」，或说要在开头弹出片名时用。
 ---
 # 弹出大标题
 

@@ -1,6 +1,6 @@
 ---
 name: illustrate
-description: 沿用口播，在难懂的地方配上图示或动画。
+description: 用户选了预设「口播配图解」，或口播有难懂的地方，要配图示或动画时用。
 ---
 # 口播配图解
 

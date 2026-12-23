@@ -1,0 +1,87 @@
+{
+ "version": 1,
+ "id": "minimax-h3",
+ "number": 27,
+ "name": "MiniMax H3 提示词",
+ "en": "MiniMax H3 prompts",
+ "line": "要用海螺又不想自己写英文，这里只给文字，不生成视频",
+ "input": "想法、时长，可选开头的图、结尾的图、参考素材和台词",
+ "output": "可复制的 MiniMax H3 英文提示词，直接贴进海螺",
+ "not": "只写提示词时，不上传素材、不生成视频、不花钱。要出片就照常走生成，花钱前先问，这份只管提示词怎么写。用别的视频工具，选「写视频提示词」。",
+ "skills": [],
+ "params": [
+  {
+   "key": "seconds",
+   "label": "没说时长时按几秒写",
+   "value": 8,
+   "unit": "秒",
+   "range": [
+    4,
+    15
+   ],
+   "kind": "默认"
+  }
+ ],
+ "practice": {
+  "mode": "gen",
+  "boundary": "只写提示词时，不上传素材、不生成视频、不花钱。要出片就照常走生成，花钱前先问，这份只管提示词怎么写。用别的视频工具，选「写视频提示词」。",
+  "needs": [
+   "提示词",
+   "提示语",
+   "prompt",
+   "写法",
+   "integrated_multimodal_description",
+   "subject_definitions",
+   "retention_analysis",
+   "参考素材职责"
+  ],
+  "avoid": [
+   "不要提示词",
+   "不写提示词",
+   "海螺配音",
+   "海螺语音",
+   "minimax 配音",
+   "minimax配音"
+  ],
+  "steps": [
+   {
+    "name": "选写法",
+    "when": [
+     "minimax h3",
+     "minimax-h3",
+     "minimaxh3",
+     "minimax 视频",
+     "minimax视频",
+     "minimax 提示词",
+     "minimax提示词",
+     "minimax的提示词",
+     "海螺",
+     "用海螺",
+     "海螺提示词",
+     "海螺的提示词",
+     "海螺视频",
+     "hailuo"
+    ],
+    "how": "只有想法、首帧、首尾帧、尾帧用三个字段，有人物、场景、视频、声音参考，或要改、要接长原片，用六个字段。整套写法用 skills read preset-minimax-h3 读。"
+   },
+   {
+    "name": "照抄格式",
+    "when": [
+     "integrated_multimodal_description",
+     "subject_definitions",
+     "retention_analysis"
+    ],
+    "how": "字段名、固定句、标签和先后不改。正文写英文，台词和画面上的字留原文。切镜时间越来越晚，都早于片尾。"
+   }
+  ]
+ },
+ "scope": "task",
+ "deliver": [
+  {
+   "key": "writing",
+   "label": "可复制的 MiniMax H3 提示词",
+   "kind": "writing",
+   "how": "按要求在对话交文字或另存文稿。无需生成图片或视频。"
+  }
+ ]
+}

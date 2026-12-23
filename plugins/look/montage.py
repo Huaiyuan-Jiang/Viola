@@ -515,7 +515,7 @@ def frames(film, lo, hi):
         raise media.LookError(f'{film.name} 没有画面。')
     size = PW * PH
     last = ''
-    for head in ([] if str(film) in _NO_CUDA else [['-hwaccel', 'cuda']]) + [[]]:
+    for head in ([] if str(film) in _NO_CUDA or info['video'].get('codec') == 'av1' else [['-hwaccel', 'cuda']]) + [[]]:   # AV1 只用处理器解，缘由见 main.py 的 cut_times
         cmd = [media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *head, '-ss', f'{lo:.3f}', '-i', str(film),
                '-t', f'{hi - lo:.3f}', '-an', '-vf', f'fps={FPS},scale={PW}:{PH},format=gray', '-f', 'rawvideo', '-']
         code, out, err = media.run(cmd, timeout=1800, binary=True)

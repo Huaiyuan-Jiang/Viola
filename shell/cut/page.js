@@ -217,7 +217,7 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),joint:rel=>(alphas.get(rel)||{}).copy||null,mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),joint:rel=>(alphas.get(rel)||{}).copy||null,mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
@@ -244,10 +244,16 @@
   function focusTl(){S.tracks&&S.tracks.scroll.focus({preventScroll:true});}
   // 素材地址带上项目的记号，主进程只认当前项目的；换项目以后旧地址读不到别的项目的同名文件
   function mediaUrl(rel){return 'creator-cut://m/'+M.folderKey(S.folder||'')+'/'+String(rel).split('/').map(encodeURIComponent).join('/');}
-  // 播放器的画面元素放小份副本（设置里的「预览用小份副本」，默认关；主进程 media.cjs 的 proxy）。关着时一直放原片，和没有这一项时一样；
-  // 开着时第一次用到某份视频去要，转好以前和转不了的放原片，转好了播放器换上（swap）。声音、图片、小图条、量时长照旧用原片；换项目时清掉。
-  // 开没开在每次进剪辑页时问一次（open），中途改了设置下次进来才算
-  const proxies=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
+  // 播放器的画面元素放哪一份：第一次用到某份视频就问主进程要不要换（host.cjs 的 proxy）。开了「预览用小份副本」给小份的；没开时只有颜色标签没写全的
+  // 换一份补全标签的（预览颜色才和导出一样），别的一直放原片。换好以前和换不了的放原片，好了播放器换上（swap）。声音、图片、小图条、量时长照旧用原片；换项目时清掉
+  // 每份视频取帧的余量（秒，和导出同一个数，主进程按素材的时间单位和帧率算，见 export.cjs 的 slackOf）：问一次记住，没问到时按 0
+  const slacks=new Map();
+  // 没量到（文件还在拷、ffprobe 一时失败）不记成 0，过 5 秒再问
+  function frameSlack(rel){if(!rel)return 0;const v=slacks.get(rel);if(typeof v==='number')return v;
+    if((v===undefined||v&&v.until<=Date.now())&&S.folder&&S.api){slacks.set(rel,null);const folder=S.folder;const later=()=>{if(folder===S.folder)slacks.set(rel,{until:Date.now()+5000});};
+      S.api.cut('frame-slack',{folder,rel}).then(r=>{if(folder!==S.folder)return;if(typeof r!=='number'||!(r>=0))return later();slacks.set(rel,r);if(S.player)S.player.kick();},later);}
+    return 0;}
+  const proxies=new Map(),asked=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
   // 带透明、浏览器放不了的层（叠在实拍上的动画、三维、抠出来的人物）：播放器说放不了就来要一份能合回透明的副本（media.cjs 的 alphaCopy），好了换上。
   // alphas 里每份记 {copy, at, busy}：copy 是副本（没有就是 null，那一层预览里没有，导出照常），at 是上次问的时刻
   const alphas=new Map(),ALPHA_AGAIN=10000;
@@ -259,10 +265,11 @@
       mine.busy=false;mine.copy=copy;if(changed&&S.player)S.player.swap(rel);
       if(r&&r.clear&&S.visible&&(!old||bad))toast(root.CutLive?root.CutLive.w('alphaNone',{名字:String(rel).split('/').pop()}):'');};
     S.api.cut('alpha-copy',{folder,rel,bad:bad===true}).then(got,()=>got(null));}
-  function playUrl(rel,kind){const a=kind==='video'&&alphas.get(rel);if(a&&a.copy)return a.copy.url;
-    if(!S.proxyOn||kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
-    if(v===undefined&&S.folder&&S.api){proxies.set(rel,false);const folder=S.folder;
-      S.api.cut('proxy',{folder,rel}).then(r=>{if(folder!==S.folder||!S.proxyOn||!r||typeof r.url!=='string')return;proxies.set(rel,r.url);if(S.player&&S.player.swap)S.player.swap(rel,true);},()=>{});}
+  function playUrl(rel,kind){const a=kind==='video'&&alphas.get(rel);
+    if(a&&a.copy)return a.copy.url;
+    if(kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
+    if(v===undefined&&S.folder&&S.api){proxies.set(rel,false);const folder=S.folder,mine={};asked.set(rel,mine);
+      S.api.cut('proxy',{folder,rel}).then(r=>{if(folder!==S.folder||asked.get(rel)!==mine)return;asked.delete(rel);if(!r||typeof r.url!=='string')return;proxies.set(rel,r.url);if(S.player&&S.player.swap)S.player.swap(rel,true);},()=>{});}
     return mediaUrl(rel);}
   function snapFrame(t){const f=S.doc?S.doc.canvas.fps:30;return Math.round(t*f)/f;}
   function dragGrip(){R.grip.addEventListener('pointerdown',e=>{const y0=e.clientY,h0=R.upper.getBoundingClientRect().height;R.grip.setPointerCapture(e.pointerId);
@@ -344,7 +351,7 @@
     try{
     o.show();S.visible=true;
     if(R.dropTarget)root.Drop.cutTarget(R.dropTarget);
-    S.proxyOn=false;S.api.cut('proxy-on',{folder}).then(v=>{if(S.folder===folder&&S.visible)S.proxyOn=v===true;},()=>{});pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
+    pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
     const gen=++S.gen, active=()=>visit===S.visit&&S.visible&&S.folder===folder&&o.folder()===folder;
     try{const r=await S.api.cut('episodes',{folder});if(!active()||gen!==S.gen)return;S.eps=r.items||[];}
     catch(e){if(!active()||gen!==S.gen)return;S.eps=[];say('bad','读不到这个项目里有哪几集：'+plain(e));}
@@ -502,7 +509,17 @@
     if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
     // 真有变化才记一步、存盘：比整份文档（只去掉第几版、谁什么时候改的、改动记录这几项），这一集「用原片」、草稿「先不换」这类不在轨道上的改动也算
     if(sameContent(before,d)){setDoc(d);return;}
-    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();}
+    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();
+    // 这一步刚把一处转场盖住了（在上面放了一段满屏的画面，或在盖着的地方加转场）：当场说，不等导出来才发现没有转场
+    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);}
+  // 盖住的那段是 mov、png 这类时先问一句带不带透明，带的、读不出的不算；同一个转场的前后两半合起来看，比改之前多盖住了才说
+  async function seamHidden(before,after){const folder=S.folder,ep=S.ep,asked=new Map();
+    const clear=rel=>{if(!asked.has(rel))asked.set(rel,S.api.cut('see-through',{folder,rel}).then(v=>v!==false,()=>true));return asked.get(rel);};
+    const halves=async list=>{const m=new Map();for(const x of list)if(!x.maybe||!await clear(x.maybe)){const h=m.get(x.seam)||{at:x.at,head:false,tail:false};if(x.part!=='tail')h.head=true;if(x.part!=='head')h.tail=true;m.set(x.seam,h);}return m;};
+    const was=await halves(before),now=await halves(after);
+    if(folder!==S.folder||ep!==S.ep||!S.doc)return;const still=await halves(M.coveredSeams(S.doc));if(folder!==S.folder||ep!==S.ep)return;   // 问的时候又改过、撤销过：照现在盖着的说
+    for(const [seam,h] of now){const o=was.get(seam),l=still.get(seam);if(!l||l.head!==h.head||l.tail!==h.tail||o&&(o.head||!h.head)&&(o.tail||!h.tail))continue;
+      return toast(root.CutLive?root.CutLive.w(h.head&&h.tail?'seamCovered':h.head?'seamHeadCovered':'seamTailCovered',{秒:+h.at.toFixed(1)}):'');}}
   // 两边都改了、还没选的时候：你这边的每一步都存进同一份备份（时间线/备份/），关软件、换集也不丢
   function keepMine(){const c=S.conflict;if(!c)return Promise.resolve(null);const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];
     c.mineJob=S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>{c.mineFile=b.file;return b;},()=>{stash(folder,keys,doc);return null;});return c.mineJob;}
@@ -3062,7 +3079,7 @@
   function leave(){if(!S.visible)return;if(S.full)setFull(false);S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}flush();}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
   function forget(folder){if(S.folder===folder)return;if(root.CutExport)root.CutExport.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
-    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();alphas.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
+    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();asked.clear();alphas.clear();slacks.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
   // 验收用：页面里的状态
   function state(){return {visible:S.visible,on:!!S.on,ep:S.ep&&{id:S.ep.id,name:S.ep.name,kind:S.ep.kind},file:S.file,hash:S.hash,eps:S.eps.map(e=>({id:e.id,name:e.name,kind:e.kind,backup:!!e.backup})),
     doc:S.doc,sel:S.sel.slice(),time:S.player?S.player.time:0,playing:!!(S.player&&S.player.playing),conflict:!!S.conflict,bar:R.bar&&!R.bar.classList.contains('hidden')?R.bar.textContent:'',saved:R.saved?R.saved.textContent:'',

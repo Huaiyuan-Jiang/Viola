@@ -1,6 +1,7 @@
 {
   "name": "material",
-  "line": "录音、视频、Word、PDF、表格、网页、长文先转成分段文字再读；也可以给网址",
+  "line": "要把录音、视频、文档、网页转成文字时用，找切口用 material edges",
+  "workflow_hint": "一条录音配一部片子，转写后交给 reel edit。删句先核对前后词和短答，再用 edges 查音量。",
   "usage": "python {kit}/tool.py material 文件",
   "later": "later.py",
   "evidence": "做视频的 AI 没有耳朵：先把音视频转成带时间的文字和口播原料，才能核对说了什么、找准剪辑点，判断音质也不只靠数削顶的采样点。",
@@ -14,6 +15,6 @@
     }
   ],
   "needs": [
-    "python:pypdf"
+    "python:pypdf", "python:numpy"
   ]
 }

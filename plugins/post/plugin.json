@@ -1,6 +1,6 @@
 {
   "name": "post",
-  "line": "后期：打码（跟着人脸走）、防抖、抠像、去水印一条命令；跟住（标签圆圈跟着人走）；修补、调色",
+  "line": "要打码、防抖、抠像、去水印、调色、修补，或让标签跟着人走时用",
   "usage": "python {kit}/tool.py post",
   "evidence": "AI 自己写程序逐帧擦掉画错的小东西，常自报零残留，实际还有残留。",
   "needs": [
@@ -19,6 +19,22 @@
       "argv": ["add", "{name}", "--rows", "{file}"],
       "under": "时间线/处理过的素材/跟踪",
       "types": [".json"]
+    },
+    {
+      "as": "post_cut_layer",
+      "to": "cut",
+      "argv": [
+        "add",
+        "{name}",
+        "--rows",
+        "{file}",
+        "--why",
+        "后期：抠出来的人物层叠到实拍上面一条轨"
+      ],
+      "under": ".creator/scratch/post",
+      "types": [
+        ".json"
+      ]
     }
   ]
 }

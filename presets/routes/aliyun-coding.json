@@ -102,11 +102,7 @@
       "caps": [
         "text",
         "tools"
-      ],
-      "thinking": {
-        "levels": [],
-        "default": ""
-      }
+      ]
     }
   ],
   "sources": [

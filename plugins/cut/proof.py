@@ -10,8 +10,10 @@
 结果写进出片草稿区的 proof.json。后台查出来的（SLOW 里那三样）全部只提醒，不标 must，交活时不退回：排比听着像重说，配乐进来像人声变响，
 画面的边框像台标，软件分不出来，逼着成员改会把对的片子改坏。
 没查成的照实说：哪一样没核、为什么，写进 notes，名字记进 unchecked。`cut proof 编号` 随时看这一份。
+其中本来能查、是没跑成的（没启动、出错、中途没了）另记进 broke，交片时由软件对用户说一句（handover.py）；一开始就写满，查成一样去掉一样。
+因为没装本机转写而没听的不算这几样，broke 里只记一个 asr：同一个项目只对用户说一次。
 
-proof.json：{"state": "listening" | "done", "film": 成片相对路径, "length": 秒, "findings": [{kind, at, to, say, must}], "notes": [...], "unchecked": [没核成的几样],
+proof.json：{"state": "listening" | "done", "film": 成片相对路径, "length": 秒, "findings": [{kind, at, to, say, must}], "notes": [...], "unchecked": [没核成的几样], "broke": [没跑成的几样],
 "frames": {素材: 看台标时真读到了几格画面}}。
 proof.pid：后台那个进程的进程号，看它还在不在用。
 """
@@ -41,6 +43,8 @@ RETAKE_GAP, RETAKE_SAME, RETAKE_LEN = 4.0, 0.8, 5   # 两句隔多少秒以内�
 LISTEN_MOST = 1800    # 成片超过这么长（秒）不在后台听
 SMALL = 100_000   # 比这还小的成片文件不起后台
 SLOW = dict(retake='有没有同一句话说了两遍', level='前后声音大小差得多不多', mark='四个角有没有台标水印')   # 后台查的三样，没核成时这样说
+TALK = '第{}到{}秒，主画面上的人在说话，这些话后台没听。'   # 没有单独口播轨、主画面上有人说话的几秒：没有听
+NO_ASR = '这台电脑没装本机转写工具。'
 NO_PID = 60   # 记录写着在听、却没有进程号，过了这么多秒就当后台没起来
 
 
@@ -522,7 +526,7 @@ def listen(film, box):
     """本机转写整片（material 的 local_asr.py，录音不出这台电脑）；没装或出错抛 Missed。"""
     script, folder = Path(__file__).resolve().parents[1] / 'material' / 'local_asr.py', asr_dir()
     if not script.is_file() or not folder or not (folder / 'silero_vad.onnx').is_file():
-        raise Missed('这台电脑没装本机转写工具。')
+        raise Missed(NO_ASR)
     why = '转写没完成，可能是转写工具没装全，或者成片正被别的程序占着。'
     prefix = Path(box) / 'proof_asr'
     try:
@@ -611,11 +615,12 @@ def joined(spans):
     return out
 
 
-def marks(film, doc, most=30, lost=None, read=None):
+def marks(film, doc, most=30, lost=None, read=None, failed=None):
     """哪几段画面角上挂着原片的台标、水印：按时间线上的画面片段，同一份视频素材的几段合起来取 6 格看（台标跟着素材走）。
     图片、定格（不动的画面分不出台标）和不到 1 秒的片段不取格。最多看 30 份素材，先看用得最长的。
-    lost 给一个列表，没看成的、没取格的那几份素材各记一句：哪一份、哪几秒、为什么。read 给一个字典，记每份素材真读到了几格。"""
-    lost, read = [] if lost is None else lost, {} if read is None else read
+    lost 给一个列表，没看成的、没取格的那几份素材各记一句：哪一份、哪几秒、为什么。read 给一个字典，记每份素材真读到了几格。
+    failed 给一个列表，记去读了、画面却读不出来的那几份（图片、定格、短片段本来就不读，不算）。"""
+    lost, read, failed = [] if lost is None else lost, {} if read is None else read, [] if failed is None else failed
     by, skipped = {}, {}
     image = lambda media: Path(media).suffix.lower() in IMAGE
     for t in (doc or {}).get('tracks') or []:
@@ -640,6 +645,7 @@ def marks(film, doc, most=30, lost=None, read=None):
             except Missed as e:
                 why = str(e)
         read[media] = len(frames)
+        failed += [media] * bool(why)
         if len(frames) < FRAMES_LEAST:
             lost.append(f'第 {short(spans[0][0])} 到 {short(spans[0][1])} 秒（素材 {Path(media).name[:30]}）' + (f'只读到 {len(frames)} 格画面，看不准。' if frames else '一格画面都没读到。') + why)
         elif corners := corner_marks(frames):
@@ -705,7 +711,7 @@ def specs(film, doc):
 def begin(work, box, film_rel, doc, total, size, ep=''):
     """出片回话写好以前调：快的两样当场算好写进 proof.json，慢的两样交给后台。回 (要加进出片回话的几行, 快的结果)。"""
     found = quick(doc, work, total, ep)
-    data = dict(state='listening', film=film_rel, length=round(total or 0, 2), size=list(size), findings=found, notes=[], unchecked=list(SLOW), started=time.time(),
+    data = dict(state='listening', film=film_rel, length=round(total or 0, 2), size=list(size), findings=found, notes=[], unchecked=list(SLOW), broke=list(SLOW), started=time.time(),
                 specs=specs(Path(work) / film_rel, doc))
     from . import saved_review
     data['exportIdentity'] = saved_review.capture(work, box, film_rel)
@@ -736,6 +742,24 @@ def begin(work, box, film_rel, doc, total, size, ep=''):
     return head + lines + ([tail] if tail else []), found
 
 
+def talk_on_picture(work, doc):
+    """没有单独口播轨时，主画面轨上自己出声、转写过而且转写里有话的几段：[(起, 止)]。没转写过的、转写里没话的不算。"""
+    from . import audible, ops
+    out = []
+    try:
+        main = [t for t in doc['tracks'] if t.get('kind') == 'video' and t.get('main') and not t.get('hidden')]
+        table = ops.word_table(work, [c for t in main for c in t['clips'] if c.get('media')])[0]
+        for t in main if table else []:
+            for c in t['clips']:   # 当成口播轨来问：出不出声、说了哪些词，和真口播轨同一套算法
+                one = dict(doc, tracks=[dict(t, kind='audio', name='口播', clips=[c])])
+                _, spans, unknown, _ = audible.scan(one)
+                if (spans or unknown) and ops.spoken(one, table):
+                    out.append((spans or unknown)[0][:2])
+    except Exception:   # 只是提醒：转写读不出来当没转写过
+        return []
+    return joined(out)
+
+
 def finish_slow(box):
     """后台那一半：听口播找重录，看画面找台标；写回 proof.json。"""
     box = Path(box)
@@ -744,11 +768,12 @@ def finish_slow(box):
     film = (work / data['film']).resolve() if work and data.get('film') else None
     if film is not None and not film.is_relative_to(work.resolve()):   # 只量项目里的成片：写成绝对路径、往上跳出、链接指出去的都不碰
         film = None
-    found, notes, left, read = list(data.get('findings') or []), [], [], {}
+    found, notes, left, broke, read = list(data.get('findings') or []), [], [], [], {}
 
-    def lost(names, why, word='这次没查'):
+    def lost(names, why, word='这次没查', ran=False):   # ran：不是没跑成，是本来就不查、或者只没查全，不用专门对用户说
         notes.append(missed(names, why, word))
         left.extend(names)
+        broke.extend([] if ran else names)
     sound = ('retake', 'level')
     try:
         doc = json.loads((box / 'timeline.json').read_text(encoding='utf-8-sig'))
@@ -763,38 +788,45 @@ def finish_slow(box):
     else:
         from . import audible
         try:
-            spans = audible.scan(doc)[1]
+            voiced, spans, unknown, _ = audible.scan(doc)
+            if not voiced and (talk := talk_on_picture(work, doc)):
+                lost(sound, ''.join(TALK.format(short(a), short(b)) for a, b in talk[:5]) + (f'另外还有 {len(talk) - 5} 处。' if len(talk) > 5 else ''), ran=True)
         except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
-            spans = []
+            spans = unknown = []
             lost(sound, '没认出口播在哪几秒。')
         if spans and (data.get('length') or 0) > LISTEN_MOST:
-            lost(sound, f'成片超过 {LISTEN_MOST // 60} 分钟，后台不听。')
+            lost(sound, f'成片超过 {LISTEN_MOST // 60} 分钟，后台不听。', ran=True)
         elif spans:
             try:
                 heard = listen(film, box)
             except Missed as e:
-                lost(sound, str(e))
+                lost(sound, str(e), ran=str(e) == NO_ASR)
+                broke += ['asr'] * (str(e) == NO_ASR)
             else:
                 found += retakes(heard, spans)
                 try:
                     found += levels(pcm(film), heard, spans)
                 except Missed as e:
                     lost(('level',), str(e))
-        dark = []
+        if unknown and (rest := [n for n in sound if n not in left]):   # 算不出能不能出声的几段没有听；能听的听过了就是没查全
+            lost(rest, ''.join(audible.unclear(*u) for u in unknown[:5]) + (f'另外还有 {len(unknown) - 5} 处。' if len(unknown) > 5 else ''), '这次没查全' if spans else '这次没查', ran=True)
+        dark, failed, whole = [], [], True
         try:
-            found += marks(film, doc, lost=dark, read=read)
+            found += marks(film, doc, lost=dark, read=read, failed=failed)
         except Exception as error:
             dark.append(f'中途出错了（{type(error).__name__}）。')
+            whole = False
         if not dark and not any(read.values()):   # 不管为什么，一格都没取到就不能说没量出毛病
             dark.append('一格画面都没读到。')
         if dark:
             lost(('mark',), ''.join(dark[:5]) + (f'另外还有 {len(dark) - 5} 处。' if len(dark) > 5 else ''),
-                 '这次没查全' if any(read.values()) else '这次没查')   # 一格画面都没读到，不能说成只是没查全
+                 '这次没查全' if any(read.values()) else '这次没查',   # 一格画面都没读到，不能说成只是没查全
+                 ran=whole and (any(read.values()) or not failed))
     try:   # 这期间审片员可能用 cut review 记了结论：照最新那份留着，不盖掉
         latest = json.loads((box / 'proof.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         latest = data
-    save(box, dict(latest, state='done', findings=found, notes=notes, unchecked=left, frames=read, finished=time.time()))
+    save(box, dict(latest, state='done', findings=found, notes=notes, unchecked=left, broke=broke, frames=read, finished=time.time()))
 
 
 VERDICTS = {'pass': '审片通过', 'fix': '要改', 'unsure': '拿不准'}
@@ -908,7 +940,7 @@ def settled(box, data):
     if data.get('state') != 'listening':
         return data
     notes = data.get('notes')
-    return dict(data, state='done', unchecked=list(SLOW), notes=[*(notes if isinstance(notes, list) else []), missed(SLOW, '后台没查完就停了。')])
+    return dict(data, state='done', unchecked=list(SLOW), broke=list(SLOW), notes=[*(notes if isinstance(notes, list) else []), missed(SLOW, '后台没查完就停了。')])
 
 
 def show(box, wait_s=0):

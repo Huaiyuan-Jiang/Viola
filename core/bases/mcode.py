@@ -81,9 +81,9 @@ class Mcode(Base):
         """A login of its own on this computer, as far as its files show (the token itself is not read)."""
         return any(self.home().glob('auth/*/*/*/auth.json'))
 
-    def thinking_off(self):
+    def thinking_off(self, only=True):
         """The model its own settings pick, when they pick it with its thinking switched off: defaultModelVariant none-thinking or an empty text
-        (how its own windows keep it), or …#none-thinking at the end of the name. None otherwise."""
+        (how its own windows keep it), or …#none-thinking at the end of the name. None otherwise; only=False: the model they pick, thinking or not."""
         try:
             text = (self.home() / 'config.yaml').read_text(encoding='utf-8-sig')
         except (OSError, ValueError):
@@ -93,7 +93,10 @@ class Mcode(Base):
         model, variant = said('defaultModel'), said('defaultModelVariant')
         off = variant is not None and variant.strip().lower() in ('', 'none-thinking')
         plain = re.fullmatch(r'[^\s\'"\\&!>|*]+/[^\s\'"\\&!>|*]+', OFF.sub('', model or ''))   # YAML's own signs in it: not read as YAML reads it, so left to the program
-        return model if plain and (OFF.search(model) or off and '#' not in model) else None
+        return model if plain and (not only or OFF.search(model) or off and '#' not in model) else None
+
+    def thinking_by(self, model):   # argv() keeps the thinking of MiniMax's own on; another maker's, or none named in its settings, runs as the user has it
+        return 'us' if THINKS.match((self.thinking_off(only=False) if model == 'default' else model) or '') else 'program'
 
     def models(self):   # the model its own settings pick; a key's routes list theirs (tools/key_routes.py)
         return [dict(id='default', title='MiniMax Code 设置里的默认模型')]

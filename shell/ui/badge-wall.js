@@ -62,17 +62,23 @@
     }).filter(function (m) { return m.id; });
   }
   // 思考档：核心 bases --json 每家报 effort_how（flag 能按成员调；own_settings 只能在它自己的设置里调；
-  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）；没有档的带 thinks：true 知道它在思考，false 它本来就不会，不带是没确认。
+  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）；thinks：false 是它本来就不会思考。thinking_by 是没选档时谁让它思考，核心照真送出去的判（core/bases/base.py），不带是没确认。
   // 思考不给关：没有「不思考」这一项，以前存着的 off 不在清单里，当没选过，走默认。
-  // 返回 how：flag 给选择；on 在思考、没有档可选；unverified 没确认这个模型思考没有、有哪几档；cannot 这个模型不会思考；own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说。
+  // 返回 how：flag 给选择；on 在思考、没有档可选；unverified 没确认这个模型思考没有、有哪几档；cannot 这个模型不会思考；own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说；vendor、route、program 不是小薇打开的，by 是该说的两句。
   var EFFORT_WORD = {low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
+  var THINKING_BY = {   // [摆出来的短句, 鼠标停上去看的长说明]，新旧界面同一份
+    vendor: ['厂商默认打开思考，小薇没替你设档', '这条线路的思考由厂商默认打开，小薇没有替你设档。'],
+    route: ['小薇没替你开思考，去中转或厂商看', '小薇没替你打开思考。请去中转或厂商那边看这个型号怎么开，或改用 DeepSeek 官方、智谱按量的 Key。'],
+    program: ['小薇没替你开思考，去程序设置里开', '小薇没替你打开思考。请去那个程序自己的设置里开；如果卡片上有档位可选，直接选「高」。']
+  };
   function effortOf(bases, base, model) {
     var b = findBase(bases, base), m = null;
     ((b && b.models) || []).forEach(function (x) { if (x && typeof x === 'object' && String(x.id || x.model || '') === String(model || '')) m = x; });
     var levels = (m && Array.isArray(m.efforts) ? m.efforts : []).filter(function (e) { return typeof e === 'string' && EFFORT_WORD[e]; });
     var how = b && typeof b.effort_how === 'string' ? b.effort_how : '';
-    return {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : m && m.thinks === true ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
-      levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
+    var who = (m || b || {}).thinking_by, by = THINKING_BY.hasOwnProperty(who) ? THINKING_BY[who] : null;
+    return {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : by ? who : who === 'us' ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
+      by: by, levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
   }
   function formatModelBar(base, model, bases) {
     var b = String(base || '').trim(), id = String(model || '').trim();
@@ -505,16 +511,17 @@
         opts[0].value = '';
         info.levels.forEach(function (e) { var o = el(doc, 'option', '', EFFORT_WORD[e]); o.value = e; opts.push(o); });
         sel.replaceChildren.apply(sel, opts); sel.value = val;
-        note.textContent = info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
+        var can = info.how === 'flag', by = can && val ? null : info.by;   // 选了档就是小薇送的，不说没替他开
+        note.title = by ? by[1] : '';
+        note.textContent = by ? by[0] : info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
           : info.how === 'on' ? '这个模型思考一直开着，只是不分档。'
           : info.how === 'unverified' ? '小薇没关这个模型的思考，但确认不了它开没开、有几档。'
           : info.how === 'cannot' ? formatModelBar(pm.base, pm.model, S.bases).modelLabel + ' 本来就不支持思考，照样能干活。'
           : info.how === 'none' ? name + ' 不支持在小薇里调档，思考开没开、开多少都照它自己的设置。' : '';
-        var can = info.how === 'flag';
         wrap.classList.toggle('hidden', info.how === 'unknown');
-        sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', can);
+        sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', !note.textContent);
       }
-      sel.addEventListener('change', function () { val = sel.value; touched = true; });
+      sel.addEventListener('change', function () { val = sel.value; touched = true; draw(); });
       wrap.append(el(doc, 'span', 'bw-label', '思考档'), sel, note, hint);
       draw();
       return {node: wrap, sel: sel, redraw: draw, value: function () { return info.how === 'flag' && touched ? val : null; }};

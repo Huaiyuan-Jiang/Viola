@@ -1,6 +1,6 @@
 ---
 name: audio
-description: 给一段或几段录音，出精剪音频、字幕和修改说明，不出画面。按它开工用 preset start，这次的参数值看 preset show。
+description: 用户选了预设「一键剪音频」，或说只要把录音剪干净、不要画面时用。按它开工用 preset start，这次的参数值看 preset show。
 ---
 # 一键剪音频：开工后照这个做
 

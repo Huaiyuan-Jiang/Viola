@@ -45,7 +45,7 @@ function graph(sample, size, info, texts, luts, cli = E.cliFor(99,0)) {   // cli
     return {...s, z, kind, m, text};
   });
   if (layers.length > E.LIMIT.inputs) throw Error('同一帧图层太多，请先隐藏不用的轨。');
-  const g = E.videoGraph(sample.frame, sample.frame+1, layers, {...size, fr:sample.fr, rgbStill:true, luts});
+  const g = E.videoGraph(sample.frame, sample.frame+1, layers, {...size, fr:sample.fr, rgbStill:true, luts, lost:cli.lost});
   const args = ['-hide_banner','-nostdin','-v','error','-filter_complex_threads','1',
     ...g.inputs.flat(),cli.script,'frame.txt','-map','[vout]',
     '-an','-sn','-dn','-frames:v','1','-threads','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1'];

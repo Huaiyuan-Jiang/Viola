@@ -55,7 +55,7 @@ def for_window(args):
             from . import bases
             given = os.environ.get('CREATOR_BASES_FILE')
             try:
-                return show(bases.catalog(fresh=args.fresh))
+                return show(bases.catalog(fresh=args.fresh, folder=args.opened))
             except (OSError, ValueError) as error:
                 raise project.No(f'底座清单文件读不出来：{given}', 'bad_file') if given else error from error
         if args.action == 'defaults':
@@ -132,7 +132,8 @@ def main():
     run.add_argument('--kit', default='creator_kit')
     run.add_argument('--limit', type=int, default=None, help='整件活的时间上限，秒（不写：4 小时，或环境变量 CREATOR_JOB_LIMIT_S）')
     sub.add_parser('status').add_argument('record')
-    sub.add_parser('bases').add_argument('--fresh', action='store_true', help='不拿十分钟内查过的那份，现在重查每个 AI 程序')
+    [listing.add_argument(arg, **more) for listing in [sub.add_parser('bases')] for arg, more in (
+        ('--fresh', dict(action='store_true', help='不拿十分钟内查过的那份，现在重查每个 AI 程序')), ('--folder', dict(dest='opened', help='现在打开的项目：它文件夹里自己的设置也算进去')))]
     how = sub.add_parser('seat').add_subparsers(dest='op', required=True)
     for op, more in (('add', ['--base', '--model', '--title', '--trade', '--about']), ('set', ['seat', '--stop', '--base', '--model', '--title', '--trade', '--about']), ('remove', ['seat', '--stop'])):
         p = how.add_parser(op)

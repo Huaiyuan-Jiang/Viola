@@ -319,6 +319,8 @@ def overview(src, info, work, every, max_width, max_height=None):
     ways = [] if v.get("rotation") else [("cuda", [*keys, "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
                                           f"{step},scale_cuda={tile_w}:{tile_h}:format=nv12,hwdownload,format=nv12")]
     ways += [("cuda", [*keys, "-hwaccel", "cuda"], f"{step},scale={tile_w}:{tile_h}"), ("cpu", keys, f"{step},scale={tile_w}:{tile_h}")]
+    if v.get("codec") == "av1":   # 只用处理器解，缘由见 main.py 的 cut_times
+        ways = ways[-1:]
     last = ""
     for decoder, head, chain in ways:
         for labelled in ((True, False) if font else (False,)):

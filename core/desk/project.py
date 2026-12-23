@@ -884,7 +884,7 @@ def said(e, called):
             (f'。{rules.held_why(held)}' if held else '') + (f'。这次改了哪些文件没能完全检测到（{e["unseen"]}），只检查了检测到的部分' if e.get('unseen') else '')
     if kind == 'checks.changed':
         return 'chat', 'checks_changed', e['text']
-    if kind == 'originals.moved' and e.get('text'):   # the user's originals changed while they could not be held: told in the chat, not only in the work
+    if kind in ('originals.moved', 'originals.held', 'film.unchecked') and e.get('text'):   # the user's originals changed while they could not be held, a film's own look that never ran: told in the chat, not only in the work
         return 'chat', 'originals', e['text']
     if kind == 'waive':
         return 'chat', 'waive', f'放行了一次检查「{e["check"]}」' + (f'（仅限{e["seat"]}）' if e.get('seat') else '') + (f'：{e["reason"]}' if e['reason'] else '')

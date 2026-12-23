@@ -361,7 +361,7 @@ def draw(doc, name, lo, hi, samples, lanes, mix_env, cuts, marks, silent, hot):
             if b <= a:
                 continue
             col = palette[tr['kind']] if not c.get('adjust') else (150, 90, 170)
-            d.rectangle([X(a), y, X(b) - 1, y + lane_h], fill=col + ((90,) if c.get('hidden') or tr.get('hidden') else (200,)))
+            d.rectangle([X(a), y, max(X(a), X(b) - 1), y + lane_h], fill=col + ((90,) if c.get('hidden') or tr.get('hidden') else (200,)))
             label = str(c.get('text') or c.get('shot') or Path(str(c.get('media') or '')).name or ('调节' if c.get('adjust') else c.get('solid') or ''))
             room = int((X(b) - X(a)) / 12)
             if room >= 2:

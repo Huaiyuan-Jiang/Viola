@@ -1,6 +1,6 @@
 ---
 name: aigen
-description: 先定分镜、再挑画面、最后生成视频，每步确认后再往下，竖屏居多。按它开工用 preset start，这次的参数值看 preset show。
+description: 用户选了预设「AI 生成短片」，或说要用 AI 出画面、出视频做短片时用。按它开工用 preset start，这次的参数值看 preset show。
 ---
 # AI 生成短片：开工后照这个做
 

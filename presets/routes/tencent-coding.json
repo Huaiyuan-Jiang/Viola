@@ -40,13 +40,24 @@
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": "",
+        "say": {
+          "opencode": {
+            "type": "enabled",
+            "budgetTokens": 8192
+          }
+        }
+      }
     }
   ],
   "sources": [
     "https://cloud.tencent.com/document/product/1823/130097",
     "https://cloud.tencent.com/document/product/1823/130095",
-    "https://cloud.tencent.com/document/product/1823/130092"
+    "https://cloud.tencent.com/document/product/1823/130092",
+    "https://cloud.tencent.com/document/product/1823/130096"
   ],
   "notes": "使用腾讯云 Coding Plan 专用 Key。",
   "quota": "",

@@ -32,6 +32,9 @@ def explain(result):
     elif result.get('noProbe') is True:   # ffmpeg 在、配套的 ffprobe 哪里都找不到，读不了素材
         note = ('这台电脑的 ffmpeg 旁边没有 ffprobe，别处也没找到，读不了素材，没有出片，素材本身没坏。'
                 '出路：告诉用户退出软件再打开，软件会在后台装上自带的完整 ffmpeg（带 ffprobe），装好再出一次；不要去改素材或时间线。')
+    elif result.get('noAv1') is True:   # 挑中的 ffmpeg 没有处理器解 AV1 的解码器，又没有软件自带的那份可换
+        note = ('这台电脑用的 ffmpeg 解不了 AV1 视频，没有开始出片，素材本身没坏。'
+                '出路：告诉用户换一个完整版的 ffmpeg（带 libdav1d 或 libaom），换好后退出软件再打开，再出一次；急着要就先把 AV1 的素材从时间线拿掉，或换成别的编码的。')
     elif isinstance(why, str) and why.startswith(('画字没画成：', '倒放副本没做成：')):
         note = why.split('：', 1)[0] + '，具体原因未核。'
     else:

@@ -24,6 +24,7 @@ class CodeBuddy(Base):
     stdin_prompt = True
     delegates = ('Agent', 'Task')
     helped = {}   # program path: what its --help lists, asked once
+    mute = set()   # the ones that said nothing in time for the list of models: not waited for again there
 
     def __init__(self):
         self.result, self.error, self.calls, self.said = None, None, {}, False
@@ -49,33 +50,50 @@ class CodeBuddy(Base):
 
     def elsewhere(self):
         """Did the user give it an address or models of their own (CODEBUDDY_BASE_URL, models.json)? What those take is not known here: it runs as they set it."""
-        said = os.environ.get('CODEBUDDY_BASE_URL', '')
-        for folder in (self.home(), *([Path(self.dir) / '.codebuddy'] if self.dir else [])):
-            for name in ('settings.json', 'settings.local.json'):
-                try:
-                    said += 'CODEBUDDY_BASE_URL' * ('CODEBUDDY_BASE_URL' in (folder / name).read_text(encoding='utf-8-sig'))
-                except FileNotFoundError:
-                    pass
-                except (OSError, ValueError):
-                    said += name
-            said += str((folder / 'models.json').is_file() or '')
-        return bool(said)
+        return bool(os.environ.get('CODEBUDDY_BASE_URL')) or self.redirects(self.home()) or bool(self.dir) and self.away(self.dir)
+
+    def away(self, folder):
+        return self.redirects(Path(folder) / '.codebuddy')
+
+    @staticmethod
+    def redirects(folder):
+        for name in ('settings.json', 'settings.local.json'):
+            try:
+                if 'CODEBUDDY_BASE_URL' in (folder / name).read_text(encoding='utf-8-sig'):
+                    return True
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                return True
+        return (folder / 'models.json').is_file()
+
+    def thinking_by(self, model):   # flags() below
+        if self.elsewhere():
+            return 'program'
+        if (takes := self.takes_settings(8)) is None:
+            raise Stop('CodeBuddy Code 没说清它认哪些参数')   # effort_of(): not known now
+        return 'us' if takes else 'program'
+
+    def takes_settings(self, wait=60):
+        """Does its --help list --settings? None when it could not say, and the next turn asks again."""
+        if (exe := self.exe()) not in self.helped:
+            if wait < 60 and exe in self.mute:
+                return None
+            try:
+                done = subprocess.run([*command(exe), '--help'], capture_output=True, stdin=subprocess.DEVNULL, timeout=wait, creationflags=HIDE,
+                                      env={k: v for k, v in {**os.environ, 'DISABLE_AUTOUPDATER': '1', **self.env()}.items() if v is not None})
+                if done.returncode or not done.stdout.strip():
+                    raise Stop('CodeBuddy Code 没答上来')
+                self.helped[exe] = done.stdout.decode('utf-8', 'replace')
+            except (OSError, subprocess.SubprocessError, Stop):
+                self.mute.add(exe)
+                return None
+        return bool(re.search(r'(?<![\w-])--settings(?=[\s,=<]|$)', self.helped[exe]))
 
     def flags(self):
         """Its thinking on for this turn, over a user's or a project's settings file that has it off (2.191.3; a model without it is sent nothing).
         Off for one conversation is kept in its running process alone, so a resumed one has none."""
-        if self.elsewhere():
-            return []
-        if (exe := self.exe()) not in self.helped:
-            try:
-                done = subprocess.run([*command(exe), '--help'], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, creationflags=HIDE,
-                                      env={k: v for k, v in {**os.environ, 'DISABLE_AUTOUPDATER': '1', **self.env()}.items() if v is not None})
-                if done.returncode or not done.stdout.strip():
-                    return []   # it could not say: nothing is added, and the next turn asks again
-                self.helped[exe] = done.stdout.decode('utf-8', 'replace')
-            except (OSError, subprocess.SubprocessError, Stop):
-                return []
-        return ['--settings', '{"alwaysThinkingEnabled": true}'] if re.search(r'(?<![\w-])--settings(?=[\s,=<]|$)', self.helped[exe]) else []
+        return ['--settings', '{"alwaysThinkingEnabled": true}'] if not self.elsewhere() and self.takes_settings() else []
 
     def argv(self, prompt, session, model):
         self.result, self.error, self.calls, self.said = None, None, {}, False

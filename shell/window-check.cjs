@@ -662,6 +662,12 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
       const card=await js(`(()=>{const c=document.querySelector('.fh-note');if(!c)return null;const over=['#submit','#prompt','#at-file','#feedback-fab','#stops .stop','#log-back'].filter(q=>{const e=document.querySelector(q);if(!e||!e.getClientRects().length)return false;const r=e.getBoundingClientRect(),t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !t||!(t===e||e.contains(t));});return {size:[innerWidth,innerHeight],feature:c.dataset.feature,over};})()`);
       assert(card&&!card.over.length,'第一次用到时的小卡压住了常用的按钮：'+JSON.stringify(card));}
     win.setContentSize(1280,900);await pause(300);await js("window.CreatorFeatureHelp.cancel()");}
+  // 软件的话里让人「点工牌上的齿轮」：窗口窄、工牌也窄时，齿轮正中点到的要是它自己，不是头像
+  const gearHit=[];
+  for(const w of [960,1024,1100,1200,1280]){win.setContentSize(w,w<1100?650:900);await pause(300);
+    gearHit.push(...await js(`[...document.querySelectorAll('#members .bw-card[data-seat] .bw-more')].map(b=>{b.scrollIntoView({block:'nearest'});const r=b.getBoundingClientRect(),t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return {w:innerWidth,seat:b.closest('.bw-card').dataset.seat,ok:!!t&&b.contains(t),top:t?(t.id||String(t.className)||t.tagName):null};})`));}
+  assert(gearHit.length>=5&&gearHit.every(x=>x.ok),'工牌上的齿轮，正中被别的东西盖着点不到：'+JSON.stringify(gearHit));
+  win.setContentSize(1280,900);await pause(300);
   const errorBar=[];
   const errorProbe=`(()=>{const e=document.querySelector('#error'),er=e.getBoundingClientRect();
     const hit=b=>{const r=b.getBoundingClientRect();if(!r.width||!r.height)return {name:b.id||b.textContent.trim(),ok:false,why:'没画出来'};const t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);

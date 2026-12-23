@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import layout
+from . import layout, put_layer
 from .checker import Unable, check as run_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -32,10 +32,15 @@ HELPS = {
     '防抖': '''post 防抖 素材 [--from 秒] [--to 秒] [--level 1-10] [--edge 放大|黑边] [--name 短名]
 画面抖得厉害时稳住（只纠上下左右的平移，不纠转动）。--level 越大越稳（默认 5，相当于把前后半秒内的晃动抹平），--edge 放大（默认）是放大一点盖住边上的黑边，黑边是不放大、出画的地方留黑。
 这一段本来就稳时会直接说不用做。不写 --from --to 就整条素材。做完自动跑 post check，回话给抖动前后的像素数。''',
-    '抠像': '''post 抠像 素材 --bg 颜色或图片或视频 [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--match 开|关] [--from 秒] [--to 秒] [--name 短名]
-绿幕、蓝幕抠掉，换上 --bg（#223344、黑、素材/背景.png 或一段视频，视频从它的第 0 秒起垫）。成片是普通 mp4，带不了透明，所以一定要写 --bg。
-头发、衣服边上的绿边（幕布色反光）--spill 默认就去掉。背景是图片或视频时，人物的明暗和颜色默认跟着背景调，像在那个地方拍的（傍晚、夜景会压暗、偏冷）；不要就 --match 关。
---color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3）。''',
+    '抠像': '''post 抠像 素材 [--over 实拍的片段编号或素材 [--at 秒] [--side 左|中|右] [--tall 百分比] [--put 集名]] [--match 开|关] [--color 自动|#00ff00] [--level 1-10] [--soft 0-10] [--spill 开|关] [--from 秒] [--to 秒] [--name 短名]
+post 抠像 素材 --bg 颜色或图片或视频 [--match 开|关] [同上的参数]
+绿幕、蓝幕抠掉。不写 --bg：出带透明的人物层 后期/<编号>/人物层.mov（ProRes 4444），当一层叠在实拍上面，下面那条轨上的转场、换背景、调色照常。
+--over 写要叠在哪段实拍上（时间线上那一段的片段编号，或它用的素材路径，cut show 集名 看）：做完、检查过了，软件自己把人物层放到那段实拍上面一条轨；--at 写从时间线第几秒起（不写就从那段实拍开头），
+--side 左 是人站在画面左边，--tall 60 是人的个头占画面高的 60%（软件量过人在哪、多高再算，脚底照原片落在画面下边）；要自己摆就写 --x、--y、--scale，和 cut set 的一样。下面的实拍换镜头、加转场，人都一直在。
+好几集都放着它时加 --put 集名，--put 不放 只出人物层。不写 --over 就只出人物层，回话给放进时间线的命令。成片.mp4 是这一层叠在灰底上，只给检查和看抠得干不干净。
+写 --bg（#223344、黑、素材/背景.png 或一段视频，视频从它的第 0 秒起垫）：出换好背景的普通 mp4。
+背景是图片或视频、或者写了 --over 时，人物的明暗和颜色默认跟着背景（那段实拍）调，像在那个地方拍的（傍晚、夜景会压暗、偏冷）；不要就 --match 关。
+头发、衣服边上的绿边（幕布色反光）--spill 默认就去掉。--color 默认自动：在画面里找最大的一块纯色幕布，找不到会说。--level 越大抠得越狠（默认 5），--soft 是边缘柔化（默认 3）。''',
     '打码': '''post 打码 素材 --face [左|右|中间|第几个|全部] [--box x,y,w,h --at 秒] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--name 短名]
 post 打码 素材 --box x,y,w,h [--box ...] [--from 秒] [--to 秒] [--style 马赛克|模糊] [--size 像素] [--follow [--range 像素]] [--name 短名]
 给人打码（给这个人打上马赛克、把脸挡住）一律用 --face，不要用 --box：人会走动、转身、走近走远，框跟不住。--box 只给不怎么动的东西（车牌、招牌、角标）。
@@ -137,11 +142,15 @@ def ff(host, args, timeout=300, cwd=None):
     return done.returncode, done.stdout, done.stderr.decode('utf-8', 'replace')
 
 
-def grab(host, path, at, w, h, fmt='rgb24', scale=None, fill=False):
-    """一帧原始像素：(宽, 高, 字节)。at 是这个文件自己的时间。scale=(w, h) 时缩小再取；fill 时先按比例铺满再裁掉多的。"""
+def grab(host, path, at, w, h, fmt='rgb24', scale=None, fill=False, crop=None):
+    """一帧原始像素：(宽, 高, 字节)。at 是这个文件自己的时间。scale=(w, h) 时缩小再取；fill 时先按比例铺满再裁掉多的；
+    crop=(左, 上, 右, 下) 时先裁掉每边这几成（时间线上那一段的裁剪）。"""
     vf = f'scale={scale[0]}:{scale[1]}:flags=area,' if scale else ''
     if scale and fill:
         vf = f'scale={scale[0]}:{scale[1]}:flags=area:force_original_aspect_ratio=increase,crop={scale[0]}:{scale[1]},'
+    if crop and any(crop):
+        l, t, r, b = crop
+        vf = f'crop=iw*{1 - l - r:.4f}:ih*{1 - t - b:.4f}:iw*{l:.4f}:ih*{t:.4f},{vf}'
     ow, oh = scale or (w, h)
     code, raw, err = ff(host, ['-ss', f'{max(at, 0):.4f}', '-i', path, '-frames:v', '1', '-vf', f'{vf}format={fmt}', '-f', 'rawvideo', '-'])
     size = ow * oh * (3 if fmt == 'rgb24' else 1)
@@ -221,24 +230,25 @@ def run_script(host, work, out, timeout=3600):
     return json.loads(got.read_text(encoding='utf-8')) if got.is_file() else {}
 
 
-def finish(host, work, out, label, lines, extra=()):
-    """跑软件检查，拼回话：做了什么、量到的数、检查结论、对比图、放进时间线的命令。返回 (文字, 退出码)。"""
+def finish(host, work, out, label, lines, extra=(), put=None, made=None):
+    """跑软件检查，拼回话：做了什么、量到的数、检查结论、对比图、放进时间线的命令（put 给了就用它）。返回 (文字, 退出码)。
+    made 给了（人物层这类）：第一句先点它，成片.mp4 只说是给检查看的。"""
     number, job, spec = out['number'], out['job'], out['spec']
     rng = spec['range']
     try:
         result = run_check(work, number)
     except Unable as error:
-        return '\n'.join([f'{label}做好了：{layout.HOME}/{job}/成片.mp4。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
+        return '\n'.join([f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
     seconds = rng['duration']
-    head = f'{label}做好了：{layout.HOME}/{job}/成片.mp4（原片 {spec["source"]["file"]} 从 {rng["first"]:.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'
+    head = f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {spec["source"]["file"]} 从 {rng["first"]:.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
     kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
     if result['passed']:
         verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
     else:
         verdict = f'软件检查（post check {number}）没过，{len(result["problems"])} 处要改：\n' + '\n'.join(f'{i}. {p}' for i, p in enumerate(result['problems'], 1))
     pics = [f'对比图：{layout.HOME}/{job}/{e["image"]}（用读文件工具打开看）' for e in result['evidence']]
-    put = (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
-           f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。')
+    put = put or (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
+                  f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。')
     return '\n'.join([head, *lines, verdict, *pics, *extra, put]), 0 if result['passed'] else 1
 
 
@@ -487,7 +497,7 @@ def find_screen(host, numpy, source, times, info):
     return '%02x%02x%02x' % tuple(int(round(c)) for c in mean), hue, float(share)
 
 
-def match_gains(host, numpy, bg_path, kind, source, times, W, H, hue):
+def match_gains(host, numpy, bg_path, kind, source, times, W, H, hue, bg_at=0.5, crop=None):
     """人物（原片里不是幕布的地方）往背景那边调：回 ((红, 绿, 蓝) 的倍数, 没调时的原因)。
     明暗调一半，限在 0.7 到 1.25，提亮时不让人物最亮的地方冲到 255；颜色只调很少一点，绿色不往上提（免得绿边回来）。"""
     def luma(c):
@@ -502,8 +512,8 @@ def match_gains(host, numpy, bg_path, kind, source, times, W, H, hue):
             if (~screen).sum() > 50:
                 person.append(px[~screen].astype('float64'))
         # 背景和成片一样先铺满画面再裁，量的就是成片里看到的那块
-        _, _, raw = grab(host, str(bg_path), 0.5 if kind == 'video' else 0, W, H,
-                         scale=(192, max(2, round(192 * H / W / 2) * 2)), fill=True)
+        size = (192, max(2, round(192 * H / W / 2) * 2))
+        _, _, raw = grab(host, str(bg_path), bg_at if kind == 'video' else 0, W, H, scale=size, fill=crop is None, crop=crop)
         back = numpy.frombuffer(raw, dtype='uint8').reshape(-1, 3).astype('float64').mean(axis=0)
     except Exception:   # noqa: BLE001  量不出就不调，抠像照做
         return None, '背景读不出来，人物没调色（抠像照做了）。'
@@ -528,9 +538,52 @@ def match_gains(host, numpy, bg_path, kind, source, times, W, H, hue):
     return tuple(float(g) for g in gains), ''
 
 
-def do_chromakey(host, work, argv):
+def despill_chain(spill):
+    """去溢色：把绿（蓝）压到另外两个颜色的平均和较大那个的正中间（两种偏法各去一遍，取留得多的）。
+    只压到平均，米白、浅黄的衣服本来绿就比平均高，会被压成粉的；只压到较大那个，反光重的地方还发绿。"""
+    one = f'despill=type={spill}:green={-1 if spill == "green" else 0}:blue={0 if spill == "green" else -1}:expand=0:mix='   # 不写明减哪个颜色，蓝幕也会去减绿
+    return f',format=gbrap,split[da][db];[da]{one}0.75[dc];[db]{one}0.25[dd];[dc][dd]blend=all_mode=lighten'
+
+
+def placing(host, a):
+    """--at、--side、--tall、--x、--y、--scale：抠之前先核是能用的，别等抠完才说写错。回 (第几秒或 None, ['x=0.3', …], 站哪边, 个头占几成)。"""
+    given = {k: str(getattr(a, k, '') or '').strip() for k in ('at', 'x', 'y', 'scale')}
+    side, tall = str(getattr(a, 'side', '') or '').strip(), str(getattr(a, 'tall', '') or '').strip().rstrip('%％')
+    if (any(given.values()) or side or tall) and not a.over.strip():
+        raise host.Bad('--at、--side、--tall、--x、--y、--scale 是说人物层在实拍上从第几秒起、站在哪、多大，要和 --over 实拍的片段编号 一起写。')
+    if side and side not in put_layer.SIDES:
+        raise host.Bad(f'--side 写人站在画面哪边：左、中、右。你写的是 {side!r}。')
+    if tall:
+        try:
+            tall = float(tall)
+        except ValueError:
+            tall = 0.0
+        if not 5 <= tall <= 300:
+            raise host.Bad('--tall 写人的个头占画面高的百分之几，5 到 300，比如 --tall 60。')
+    if (side or tall) and any(given[k] for k in ('x', 'y', 'scale')):
+        raise host.Bad('--side、--tall 是软件替你算位置，--x、--y、--scale 是自己写位置，只用一种。')
+    out = {}
+    for k, v in given.items():
+        if not v:
+            continue
+        try:
+            out[k] = float(v.rstrip('s秒') if k == 'at' else v)
+        except ValueError:
+            raise host.Bad(f'--{k} 写一个数，你写的是 {v!r}。') from None
+        low, high, say = {'at': (0, 1e6, '不小于 0 的秒数'), 'scale': (0.01, put_layer.MOST, f'0.01 到 {put_layer.MOST:g} 之间的数'), 'x': (-50, 50, '-50 到 50 之间的数'), 'y': (-50, 50, '-50 到 50 之间的数')}[k]   # 和 cut set 收的范围一样
+        if not math.isfinite(out[k]) or not low <= out[k] <= high:
+            raise host.Bad(f'--{k} 写{say}，你写的是 {v!r}。')
+    return out.get('at'), [f'{k}={out[k]:g}' for k in ('x', 'y', 'scale') if k in out], side, (tall or 0) / 100
+
+
+def do_chromakey(host, work, argv, ctx=None):
     def add(p):
         p.add_argument('--bg', default='')
+        p.add_argument('--over', default='')
+        p.add_argument('--put', default='')
+        p.add_argument('--at', default='')
+        for k in ('x', 'y', 'scale', 'side', 'tall'):
+            p.add_argument(f'--{k}', default='')
         p.add_argument('--color', default='自动')
         p.add_argument('--level', default='5')
         p.add_argument('--soft', default='3')
@@ -538,9 +591,12 @@ def do_chromakey(host, work, argv):
         p.add_argument('--match', default='开')
     a = parse(host, '抠像', argv, add)
     numpy = numpy_or_say(host)
-    if not a.bg.strip():
-        raise host.Bad('抠完以后成片还是一个普通的 mp4（带不了透明），所以要说背景换成什么：--bg 颜色（#223344、黑）、图片或视频，比如 --bg 素材/背景.png。'
-                       '要保留透明做叠加，这条命令做不到。')
+    if a.bg.strip() and a.over.strip():
+        raise host.Bad('--over 是把抠出来的人当一层叠到那段实拍上面，只在不写 --bg 时用；写了 --bg 出的是换好背景的整段画面。'
+                       '要叠层就去掉 --bg，要换背景就去掉 --over。')
+    if a.put.strip() not in ('', '不放') and not a.over.strip():
+        raise host.Bad('--put 集名 配 --over 用：说人物层叠到哪一集的那段实拍上面。不写 --over 就只出人物层，回话给放进时间线的命令。')
+    spot = placing(host, a)
     level, soft = level_of(host, a.level), level_of(host, a.soft, '--soft', 0, 10)
     if a.spill not in ('开', '关'):
         raise host.Bad('--spill 写 开 或 关。')
@@ -551,7 +607,9 @@ def do_chromakey(host, work, argv):
     top = Path(work).resolve()
     bg = a.bg.strip()
     hexa = re.fullmatch(r'#?([0-9a-fA-F]{6})', bg)
-    if hexa or bg in COLORS:
+    if not bg:
+        kind, rel, color = 'layer', None, None
+    elif hexa or bg in COLORS:
         kind, rel, color = 'color', None, (hexa.group(1) if hexa else COLORS[bg])
     else:
         path = host.inside(work, bg, '背景')
@@ -583,10 +641,22 @@ def do_chromakey(host, work, argv):
     if capped:
         blend = min(blend, room / 3)
         similarity = max(0.01, room - blend)
-    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '抠像'), f'抠像 幕布#{key} 背景{bg}')
+    out = start_job(host, work, a, info, source, '全画面', '任意', clean(a.name, '抠像'), f'抠像 幕布#{key} ' + (f'背景{bg}' if bg else '透明人物层'))
     W, H = info['width'], info['height']
-    # 去溢色只把绿（蓝）压到红、蓝（红、绿）两个的平均：mix 0.5、expand 0。原来 mix 0.6、expand 0.2 连中性灰也要扣掉约 8% 的绿，米白衣服、灰墙全偏粉
-    despill = f',format=gbrap,despill=type={spill}:mix=0.5:expand=0' if (a.spill == '开' and spill) else ''
+    despill = despill_chain(spill) if (a.spill == '开' and spill) else ''
+    if kind == 'layer':
+        tone = ''
+        under = put_layer.under(work, a.over.strip(), a.put.strip(), spot[0], dur) if a.over.strip() and a.match == '开' else []
+        graded = put_layer.shots(under)   # 取色照的是哪几份底片（连文件的样子一起记）：放的时候核没被换过
+        if under:   # 叠到实拍上：人物的明暗、颜色往底下的实拍调一半，像在那儿拍的；底下换了镜头就几段按时长平均
+            got = [(match_gains(host, numpy, path, 'image' if path.suffix.lower() in IMAGES else 'video', source, times, W, H, hue, at, crop), secs) for path, at, secs, crop in under]
+            tone = next((x[0][1] for x in got if x[0][1]), '')
+            red, green, blue = (sum((g[0] or (1.0, 1.0, 1.0))[i] * secs for g, secs in got) / sum(secs for _, secs in got) for i in range(3))
+            gains = (red, min(1.0, max(green, (red + blue) / 2)), blue)   # 绿比红、蓝都低就是发粉
+            if max(abs(g - 1) for g in gains) > 0.03:
+                despill += ',format=gbrap,colorchannelmixer=rr={:.3f}:gg={:.3f}:bb={:.3f}'.format(*gains)
+                tone = '人物的明暗、颜色按底下那段实拍调了（红 ×{:.2f}、绿 ×{:.2f}、蓝 ×{:.2f}）；不要就加 --match 关。'.format(*gains)
+        return chroma_layer(host, work, a, out, info, numpy, how, key, hue, similarity, blend, despill, ctx, spot, tone, graded, dur)
     match, match_line = '', ''
     if kind != 'color' and a.match == '开':   # 人物的明暗、颜色往背景那边调一半（傍晚、夜景压暗偏冷），像在那儿拍的
         gains, match_line = match_gains(host, numpy, work / rel, kind, source, times, W, H, hue)
@@ -640,6 +710,120 @@ extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND)'''
         lines.append(f'幕布里暗一些的地方（阴影、褶子）最多有 {max(left) * 100:.0f}% 没抠掉，还有残留：'
                      + ('调大 --level 再做一次。' if not capped else '这块幕布颜色不够艳，再抠狠会连黑白灰的衣服一起抠掉，补光拍得更匀或换一段幕布更艳的素材。'))
     return finish(host, work, out, '抠像', lines)
+
+
+LAYER = '人物层.mov'
+
+
+def layer_facts(host, path):
+    """带透明那一层的编码、像素格式、帧数（数包，不解码）。读不出回空 dict。"""
+    try:
+        done = subprocess.run([host.media().tool('ffprobe'), '-v', 'error', '-count_packets', '-select_streams', 'v:0', '-show_entries',
+                               'stream=codec_name,pix_fmt,nb_read_packets', '-of', 'json', str(path)], capture_output=True, timeout=300,
+                              stdin=subprocess.DEVNULL, creationflags=HIDE)
+        got = (json.loads(done.stdout or b'{}').get('streams') or [{}])[0]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    return got
+
+
+def person_box(host, numpy, path, dur):
+    """人在这一层里占哪一块（0 到 1 的左、上、右、下）：匀着取十几帧（带上量透明那三帧），不透明的地方合起来；零星几个点不算。量不出回 None。"""
+    w, h = 192, 108
+    seen = numpy.zeros((h, w), dtype='int32')
+    for k in sorted({(i + 0.5) / 12 for i in range(12)} | set(SAMPLES)):
+        code, raw, _ = ff(host, ['-ss', f'{dur * k:.4f}', '-i', str(path), '-frames:v', '1', '-vf', f'scale={w}:{h}:flags=area,format=rgba', '-f', 'rawvideo', '-'])
+        if code or len(raw) != w * h * 4:
+            continue
+        seen += (numpy.frombuffer(raw, dtype='uint8').reshape(h, w, 4)[:, :, 3] > 128).astype('int32')
+    cols, rows = numpy.flatnonzero((seen > 0).sum(axis=0) >= 2), numpy.flatnonzero((seen > 0).sum(axis=1) >= 2)
+    if not len(cols) or not len(rows):
+        return None
+    return float(cols[0] / w), float(rows[0] / h), float((cols[-1] + 1) / w), float((rows[-1] + 1) / h)
+
+
+def chroma_layer(host, work, a, out, info, numpy, how, key, hue, similarity, blend, despill, ctx, spot=(None, (), '', 0), tone='', graded=(), secs=0.0):
+    """抠像不写 --bg：出带透明的人物层（job.layer：ProRes 4444 加一份叠在灰底上的 成片.mp4 给检查），量透明和残留；
+    检查过了、写了 --over，就交给 cut 放到那段实拍上面一条轨（put_layer，走插件交接 post_cut_layer）。"""
+    body = f'''KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
+if not hasattr(job, 'layer'):
+    raise SystemExit('这个项目的后期工具包是改过的旧版，没有 job.layer（出带透明的一层）。用 post reset 换回软件自带的再做。')
+graph = f'[seg]chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}{despill}[v]'
+report = job.layer(complex=graph, name={LAYER!r})   # {LAYER} 带透明（ProRes 4444）；成片.mp4 是它叠在灰底上，给检查看
+extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND, layer=report.get('layer'))'''
+    write_script(work, out, f'抠像：{how}，抠掉后出带透明的人物层 {LAYER}。', body)
+    rng = out['spec']['range']
+    run_script(host, work, out, timeout=max(3600, int(rng['frames']) // 5 + 600))   # 处理器编 ProRes 4444 慢：按每秒至少 5 帧给时间
+    job = out['job']
+    rel = f'{layout.HOME}/{job}/{LAYER}'
+    path = Path(out['folder']) / LAYER
+    made = put_layer.stamp(path)   # 下面量的、检查的是这一份；放进时间线前后都核它没被换过
+    facts = layer_facts(host, path)
+    frames, fps = int(rng['frames']), float(host.media().fraction(info['fps']))
+    clear, solid, left = [], [], []
+    for tr in [rng['duration'] * k for k in SAMPLES]:
+        code, raw, err = ff(host, ['-ss', f'{max(tr, 0):.4f}', '-i', str(path), '-frames:v', '1', '-vf', 'scale=192:108:flags=area,format=rgba', '-f', 'rawvideo', '-'])
+        if code or len(raw) != 192 * 108 * 4:
+            raise host.Bad(f'量人物层时读不出 {rel} 在 {tr:.2f} 秒的一帧：{err.strip()[:160]}')
+        px = numpy.frombuffer(raw, dtype='uint8').reshape(-1, 4)
+        alpha = px[:, 3]
+        opaque = alpha > 200
+        clear.append(float((alpha < 16).mean()))
+        solid.append(float(opaque.mean()))
+        left.append(float(key_like(numpy, px[opaque, :3], hue).mean()) if opaque.any() else 0.0)
+    c, o, r = (sum(x) / len(x) for x in (clear, solid, left))
+    count = int(facts.get('nb_read_packets') or 0)
+    lines = [f'幕布色：{how}。人物层：{rel}（{facts.get("codec_name") or "读不出编码"}、{facts.get("pix_fmt") or "读不出像素格式"}，带透明，{count} 帧，'
+             f'这一段 {frames} 帧）。抽第 20%、50%、80% 处三帧量：透明的（幕布抠掉的）占 {c * 100:.1f}%，不透明的（人）占 {o * 100:.1f}%，'
+             f'不透明的像素里还带幕布色的占 {r * 100:.2f}%' + ('（残留很少）。' if r < 0.01 else '，还有残留：调大 --level，或打开 --spill。')]
+    trouble = []
+    if count != frames:
+        trouble.append(f'人物层有 {count} 帧，这一段是 {frames} 帧，对不上')
+    if not str(facts.get('pix_fmt') or '').startswith('yuva'):
+        trouble.append(f'人物层的像素格式是 {facts.get("pix_fmt") or "读不出"}，不带透明')
+    if o < 0.005:
+        trouble.append('人物层几乎全透明：幕布色可能找错了，或者 --level 太大，把人也抠掉了')
+    if c < 0.05:
+        trouble.append('人物层几乎没有透明的地方：幕布没抠掉，看看 --color 对不对、--level 调大')
+    if tone:
+        lines.append(tone)
+    at, sets, side, tall = spot
+    stand = None
+    box = person_box(host, numpy, path, rng['duration'])
+    if box:
+        lines.append(f'人在这一层里：左右从 {box[0] * 100:.0f}% 到 {box[2] * 100:.0f}%，上下从 {box[1] * 100:.0f}% 到 {box[3] * 100:.0f}%，个头占这一层高的 {(box[3] - box[1]) * 100:.0f}%（走动都算在内）。')
+        if side or tall:
+            stand = lambda board: put_layer.arrange(board or (info['width'], info['height']), (info['width'], info['height']), box, side, tall)   # noqa: E731
+            sets = stand(put_layer.canvas(work, a.over.strip(), a.put.strip()))
+            if tall and abs(float(sets[2].partition('=')[2]) - put_layer.MOST) < 1e-6:
+                lines.append(f'人在原片里太小，最多放大 {put_layer.MOST:g} 倍，到不了画面高的 {tall * 100:.0f}%。')
+            lines.append('照' + '、'.join(([f'站{side}边' if side != '中' else '站中间'] if side else []) + ([f'个头占画面高 {tall * 100:.0f}%'] if tall else []))
+                         + f' 算好了位置：{" ".join(sets)}；要微调用 cut set 集名 片段编号 改这几个数。')
+    lines += [f'人物层没做好：{t}。' for t in trouble]
+    manual = put_layer.manual(rel, a.over.strip() or '实拍的片段编号', at, sets)
+    notes = [('人物层带着原片这一段的声音，叠上去会和下面实拍的声音一起响；不要就 cut set 集名 片段 volume=0。' if info.get('audio') or info.get('audio_streams') else '')
+             + '剪辑页预览和导出都认它的透明；头一次打开剪辑页时软件要花几秒准备预览。']
+    text, code = finish(host, work, out, '抠像', lines, extra=notes, put=manual, made=rel)
+    if trouble and code == 0:
+        code = 1
+    if not a.over.strip() or a.put.strip() == '不放':
+        return text, code
+    if code:
+        return '没放进时间线：人物层没做好或软件检查没过，先照下面改好再做。\n' + text, code
+    if r >= 0.01:   # 效果是这条命令自己量的，不够就不自己放
+        return ('没放进时间线：人身上还带幕布色（下面量的数），调大 --level 或打开 --spill 再做一次，过了软件会自己放；'
+                '用户就要这一版，照下面的命令手动放。\n' + text), code
+    if (side or tall) and not box:
+        return ('没放进时间线：量不出人在这一层的哪儿，站哪边、个头多高算不出来。看一眼 ' + rel + '（人是不是只露了一下），要放就照下面的命令手动放、自己写 x、y、scale。\n' + text), code
+    want = a.put.strip()
+    put = put_layer.place(work, put_layer.hand_of(ctx), rel, frames, fps, a.over.strip(), want=want, at=at, sets=stand or sets,
+                          later=bool((ctx or {}).get('later')), made=made, graded=graded, secs=secs)
+    if put.get('sets') and list(put['sets']) != list(sets):   # 软件检查的这会儿画幅被改过：位置照放的那一刻重算过，回话里的数跟着换
+        text = text.replace(' '.join(sets), ' '.join(put['sets']))
+    body = text.split('\n')
+    if put.get('ok') or put.get('nohand') or put.get('changed') or put.get('again'):   # 放好了、已经改了时间线、或者原样照抄会放错的，都不再给那条手动命令
+        body = [x for x in body if not x.startswith('放进时间线（')]
+    return '\n'.join([put_layer.first_line(put), *body]), (1 if put.get('changed') or put.get('again') else 0)
 
 
 # ---- 打码、去水印 ----
@@ -1201,7 +1385,7 @@ extra = dict(level={level}, how={a.how!r})'''
 
 
 # ---- 入口 ----
-def run(action, work, argv, host):
+def run(action, work, argv, host, ctx=None):
     """main.run 转来：action 是中文或英文命令名，返回 (回话, 退出码)。"""
     action = NAMES.get(action, action)
     if argv[:1] in (['help'], ['-h'], ['--help']) or not argv:
@@ -1210,7 +1394,7 @@ def run(action, work, argv, host):
     if action == '防抖':
         return do_stabilize(host, work, argv)
     if action == '抠像':
-        return do_chromakey(host, work, argv)
+        return do_chromakey(host, work, argv, ctx)
     if action in ('打码', '去水印'):
         return do_cover(host, work, argv, action)
     return do_denoise(host, work, argv)

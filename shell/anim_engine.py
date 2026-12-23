@@ -48,6 +48,7 @@ QUALITY = ('draft', 'standard', 'high')
 STALL = 900   # 渲染这么多秒没有任何进展就当卡死，停掉（电脑上别的渲染排队时 ffmpeg 可能被冻住好几分钟，5 分钟太短）
 CPU_RETRIES = 2   # HyperFrames 自己探显卡编码偶尔超时、要退回处理器编码时，停掉重来几次
 FLAKY, FLAKY_RETRIES = 'render_cancelled_parent_exited', 1   # HyperFrames 偶发自己停下的那句话；碰到重来几次
+LOST_MODEL = '模型出不来：'   # 三维场的播放器（plugins/anim/three/player.js）说有模型、贴图没画出来：听到就停，不把缺了东西的片子当成渲好了
 PAGE_ERROR, PAGE_ERROR_GRACE = '[Browser:PAGEERROR]', 60   # HyperFrames 打出页面脚本报错的那行；报错以后这么多秒还一帧没截、它也这么久一行没说，就停下照实说
 # （只看报错后多久会误停：只能用处理器画 3D 的电脑光准备就四五十秒，页面上一个不碍事的报错不该让它渲不成；准备时它一直有输出，卡死时一声不出）
 BUSY, BUSY_RETRIES = re.compile(r'EBUSY|resource busy or locked|browser is already running for|EPERM, Permission denied'), 1   # 临时文件、浏览器配置被占；碰到收干净重来几次
@@ -916,7 +917,7 @@ def sidecars(out):
 def follow(child, side, log):
     """跟着一次渲染：读进度写 progress.json；被叫停、卡住、要退回处理器编码时按进程号停掉它（连浏览器）。回 (状态, 最后几行输出)。"""
     state = dict(last=time.monotonic(), cancelled=False, stalled=False, cpu=False, flaky=False, page_error='', page_error_at=0.0, captured=False, script=False,
-                 begun=time.monotonic(), nofirst=False, browser=[], busy=False, step='', gpu=False)
+                 begun=time.monotonic(), nofirst=False, browser=[], busy=False, step='', gpu=False, lost='')
 
     def watch():
         while child.poll() is None:
@@ -961,6 +962,9 @@ def follow(child, side, log):
                                                   total=p.get('total') or 0, say={'capture': '正在生成画面', 'encode': '正在合成视频'}.get(stage, '正在准备渲染')))
             except (ValueError, TypeError, AttributeError):
                 pass
+        if LOST_MODEL in line and not state['lost']:
+            state['lost'] = line.split(LOST_MODEL, 1)[1].strip()[:300]
+            kill_tree(child.pid)
         if BUSY.search(line):
             state['busy'] = True
         if line.startswith('[Browser:'):
@@ -1193,7 +1197,7 @@ def cmd_render(args):
             write_json(side['pid'], dict(engine=os.getpid(), child=child.pid))
             state, tail = follow(child, side, log)
             busy_left = state['busy'] and busy_tries < BUSY_RETRIES
-            if state['cancelled'] or state['stalled'] or state['script'] or (state['nofirst'] and not busy_left):   # 一帧没截却是浏览器配置被占：走下面被占重来
+            if state['cancelled'] or state['stalled'] or state['script'] or state['lost'] or (state['nofirst'] and not busy_left):   # 一帧没截却是浏览器配置被占：走下面被占重来
                 break
             if state['gpu']:
                 if gpu_tries >= GPU_RETRIES:
@@ -1257,6 +1261,9 @@ def cmd_render(args):
     if state['gpu']:
         tmp_out.unlink(missing_ok=True)
         return finish(RENDER_FAILED, '渲染用的浏览器两次都没有回应，动画页面还没开始渲，和场景怎么写没有关系。过一两分钟再渲一次；还是这样就重启电脑再试。')
+    if state['lost']:
+        tmp_out.unlink(missing_ok=True)
+        return finish(RENDER_FAILED, f'三维场里有东西没画出来，没有出片：{state["lost"]}。换一份完好的 glb，或者用建模软件把贴图打包进去重新导出，再加一次。')
     if state['script']:
         tmp_out.unlink(missing_ok=True)
         return finish(RENDER_FAILED, f'动画页面的脚本出错，渲染停在准备阶段、一帧都没画出来。浏览器报的是：{state["page_error"]}。'

@@ -90,7 +90,8 @@ async function scan(folder){
     const m=ID.exec(d);if(!m)continue;if(++n%4===0)await yieldNow();const dir='后期/'+d;
     const t=readSmall(folder,dir+'/活.json',1<<20);const j=t==null?null:readJob(t);
     if(!j||j.out!==dir+'/成片.mp4'||!postLine().ID.test(d))continue;
-    const spec=postLine().cleanSpec(json(t),d);if(!spec)continue;
+    const raw=json(t);if(raw&&/透明人物层$/.test(String(raw.note||'')))continue;   // 抠像不写 --bg 出的透明人物层：成片.mp4 只是灰底预览，不拿它换原片（人物层由 post 叠到实拍上面）
+    const spec=postLine().cleanSpec(raw,d);if(!spec)continue;
     const dd=decs[d];jobs.push({id:d,name:m[2]||m[1],...j,time:spec.intent.time.mode,sound:spec.intent.sound.mode,dec:dd||null,children:[]});
   }
   // 原片（或接着做的那份成片）在项目里找不到：按真实路径不在项目里的也在这里，这件当不存在；用户点过「用」的才说一声。

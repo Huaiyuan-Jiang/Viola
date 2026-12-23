@@ -7,6 +7,10 @@
   const POOL=6;
   const M=root.CutModel,T=root.CutText;
   const PRELOAD=2.5,DRIFT=0.2;
+  // 停着时 video 定位到哪：这一刻要的素材时刻再往后一点。导出取「时刻不晚于它的最后一帧」，容差 TEPS（2 微秒，按时间线算）加每份素材的 SLACK
+  // （export.cjs：帧时刻按容器的时间单位取整，mkv 是半毫秒，mp4 几乎是 0）；预览照同一个规矩，停的帧才和导出一样。
+  // 不往后挪时，浏览器把 currentTime 按微秒往下截断（2/30 秒存成 66666 微秒，素材第 2 帧在 66667 微秒），停在前一帧上：30 帧每秒每三帧错一帧。
+  const TEPS=2e-6;
   const BLUR_K=root.CutFx?root.CutFx.BLUR_K:0.05;
   // 蒙版用片段局部坐标。每一层先单独乘透明度，不能把下方轨道一并擦掉。
   // 带羽化、转角、线性、镜面的蒙版画成一张透明度图（ar 是这一层的宽高比，转角按像素转）；没羽化的椭圆、矩形直接用裁剪路径
@@ -71,7 +75,7 @@
   }
   class Player{
     constructor(canvas,o){
-      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
+      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.slack=o.slack||null;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
       this.src=null;this.doc=null;this.posts=[];this.mediaDur=o.mediaDur||null;this.t=0;this.playing=false;this.rate=1;this.range=null;this.wall0=0;this.t0=0;this.pool=new Map();this.images=new Map();this.audio=null;this.raf=0;this.dirty=true;this.missing=new Set();this.volume=1;
       this.scrubbing=false;this.scrubSample=null;
       this.loop=()=>{this.raf=0;this.tick();if(this.playing||this.dirty||this.waiting())this.raf=requestAnimationFrame(this.loop);};
@@ -180,8 +184,9 @@
           if(old.track!==track||(old.until>t&&old.start-t<PRELOAD)||old.media!==c.media||old.kind!==kind||old.url!==url||
              !old.ready||old.error||old.seeking||!old.el.paused||old.el.seeking||old.el.ended||old.el.readyState<2)continue;
           if(at==null)at=M.sourceTime(c,t);
-          if(old.el.currentTime!==at){old.el.currentTime=at;old.seeking=true;}
-          old.reverseReady=false;
+          const goal=this.playing?at:this.aim(c,at);   // 停着时直接定到要停的那一帧（和 sync 一样），不先定到前一帧再定一次
+          if(old.el.currentTime!==goal){old.el.currentTime=goal;old.seeking=true;}
+          old.reverseReady=false;old.aimed=this.playing?null:goal;
           this.pool.delete(id);
           this.pool.set(c.id,old);
           p=old;
@@ -198,6 +203,9 @@
       p.track=track;p.start=c.start;p.until=c.start+c.duration;return p;}
     imageFor(media){let im=this.images.get(media);if(!im){im=new Image();im.crossOrigin='anonymous';im.onload=()=>this.kick();im.onerror=()=>{this.missing.add(media);this.kick();};im.src=this.url(media);this.images.set(media,im);}return im;}
     isImage(c){if(c.solid||c.adjust)return true;const m=this.doc.media[c.media];return c.freeze&&m&&m.kind==='image'||/\.(jpe?g|png|gif|webp|bmp|avif|jfif)$/i.test(c.media);}
+    // 停着时要 video 定位到的时刻（素材的秒）：和导出同一个「不晚于」的余量
+    // 2 微秒按素材的秒算、至少 2 微秒：慢放（0.1 倍）时 TEPS×变速 只有 0.2 微秒，盖不住浏览器的微秒截断。导出 export.cjs 同一个算法
+    aim(c,want){const s=this.slack?+this.slack(c.media)||0:0;return want+TEPS*Math.max(1,c.freeze?1:(c.speed||1))+(s>0?s:0);}
     // 让素材元素对上时间 t：放着的跟着放，停着的跳到那一帧
     sync(p,c,t,track){const want=M.sourceTime(c,t);const el=p.el;
       if(p.gain)p.gain.gain.value=track.muted?0:Math.max(0,M.gainAt(c,t));
@@ -210,9 +218,12 @@
       const speed=c.freeze?1:Math.min(16,Math.max(.0625,c.speed*(this.rate>0?this.rate:1)));
       if(el.playbackRate!==speed)el.playbackRate=speed;
       const keep=c.keep_pitch!==false;if(el.preservesPitch!==keep)el.preservesPitch=keep;   // 变速时变调（keep_pitch=false）和导出一样
-      if(this.playing&&this.rate>0&&!c.freeze){if(el.paused){if(Math.abs(el.currentTime-want)>0.05){el.currentTime=want;p.seeking=true;}const pr=el.play();if(pr&&pr.catch)pr.catch(()=>{});}
+      if(this.playing&&this.rate>0&&!c.freeze){p.aimed=null;if(el.paused){if(Math.abs(el.currentTime-want)>0.05){el.currentTime=want;p.seeking=true;}const pr=el.play();if(pr&&pr.catch)pr.catch(()=>{});}
         else if(Math.abs(el.currentTime-want)>(this.wrapped ? 0.01 : DRIFT)){el.currentTime=want;p.seeking=true;}}
-      else{if(!el.paused)el.pause();if(Math.abs(el.currentTime-want)>0.01&&!p.seeking){el.currentTime=want;p.seeking=true;}}}
+      // 停着：要的时刻一变就重新定位（原来只在差 10 毫秒以上才定位，120 帧每秒逐帧走一步不到 10 毫秒，预览不动）；
+      // 时刻没变就不再定位（定在素材结尾外、浏览器夹回结尾时不会一直重定位）。放过、预载、换片段时 aimed 清掉，回来再定一次
+      else{if(!el.paused)el.pause();const goal=p.kind==='audio'?want:this.aim(c,want);   // 声音没有帧，不用问余量
+        if(!p.seeking&&(p.aimed==null||Math.abs(p.aimed-goal)>1e-7)){el.currentTime=goal;p.aimed=goal;p.seeking=true;}}}
     // 片尾是最后一帧之后的剪点。画面取最后一帧，时间码、剪点和粘贴仍取完整时长。
     displayTime(t){
       if(!this.duration||t<this.duration-M.EPS)return t;
@@ -244,7 +255,8 @@
         // 下一个片段提前建好、跳到入点，切过去时不卡
         const next=preloadClip(track.clips,t);
         if(next&&!next.hidden&&!(track.kind==='video'&&this.isImage(next))){const p=this.elFor(next,track.kind,track,t,next.in);used.add(next.id);if(!p.el.paused)p.el.pause();if(p.gain)p.gain.gain.value=0;
-          if(!p.seeking&&Math.abs(p.el.currentTime-next.in)>0.05){p.el.currentTime=next.in;p.seeking=true;}}}
+          const goal=this.playing||p.kind==='audio'?next.in:this.aim(next,next.in);   // 停着时预载就定到要停的那一帧，切过去不用再定一次
+          if(!p.seeking&&Math.abs(p.el.currentTime-goal)>0.05){p.el.currentTime=goal;p.seeking=true;p.aimed=this.playing||p.kind==='audio'?null:goal;}}}
       for(const [id,p] of this.pool)if(!used.has(id)){if(!p.el.paused)p.el.pause();if(p.gain)p.gain.gain.value=0;}
       // 不用的元素留着太多会占内存：只留最近用过的 POOL 个
       if(this.pool.size>POOL)for(const [id,p] of this.pool){if(this.pool.size<=POOL)break;if(!used.has(id))this.drop(id,p);}

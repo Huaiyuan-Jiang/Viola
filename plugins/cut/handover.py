@@ -10,6 +10,7 @@ What is held against the film itself, since a reviewer can miss it:
 - a retake left in near the start (proof.json, kind retake).
 """
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -22,16 +23,22 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
 
-from . import audible, delivery_facts, reply_files, under_voice
+from . import audible, delivery_facts, noticed, reply_files, under_voice
 
 DRAFT_FILES = 8
 from .grouping import group as combine
 from .delivery_facts import AddedCheck, NeedsEvidence, SureCheck
+from .proof import SLOW
 
 chars = delivery_facts.chars
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FILMS = ('.mp4', '.mov', '.mkv', '.webm', '.m4v')
+TELL = dict(noticed=True, proof_reminder=True, proof_lost=True, cut_unavailable=True, proof_unheard='once')   # 软件自己在对话里对用户说的，几种拼成一段；once：同一个项目只说一次（job.py 看对话里说过没有，所以这一句里不写成片名）
+NOT_RUN = '{films} 到交片时，软件在后台没查成：{what}。{ending}'   # 后台自查没跑成
+ENDINGS = {(True, False): '请自己听一下。', (False, True): '请自己看一眼。', (True, True): '请自己听一下、看一眼。'}   # (缺了听的, 缺了看的)
+NO_ASR = ('这台电脑没装转写工具，软件没有听成片里的口播，没查有没有同一句话说了两遍、前后声音大小差得多不多。'
+          '打开「设置」，在「通用」的「转写」里找到「本地转写工具」点「下载安装」，以后出片就能听。')   # 没装转写
 WAIT_S = 150   # cut's look at the film in the background (listening for retakes) may still be going when the answer comes: wait this long at most
 
 N = r'(\d+(?:\.\d+)?)'
@@ -459,6 +466,20 @@ def counted(work, started, films, scratch, task, reply):
     return out
 
 
+NO_BLACK = re.compile(r'没有[^，。；]{0,12}黑屏|无黑屏|不黑屏|no black', re.I)
+
+
+def black_denied(film, got):
+    """回话说没有黑屏时，这条成片的实测（main.measured_film）撑不撑得住。撑得住回空，撑不住回该改什么。"""
+    from .main import spans
+    black, mostly = (got or {}).get('black'), (got or {}).get('mostly_black')
+    if black is None or mostly is None:   # 没有记录、量的不是这个文件，或者有一遍没量成
+        return f'未核。缺 {film.name} 的同版黑屏实测。'
+    if black:
+        return f'{film.name} 有黑屏，请核对并说明时段。'
+    return f'{film.name} {"、".join(map(spans, mostly))}大部分是黑的，请核对并说明时段。' if mostly else ''
+
+
 def draft(args, ctx):
     """在交付前读回话草稿，不启动交片，不运行用户的检查程序。"""
     if len(args) != 1:
@@ -481,17 +502,13 @@ def draft(args, ctx):
     foreign, jargon, musing, overclaimed, unlogged = ctx['reply_tests']
     gate = ctx.get('reply_gate') or {}
     films = handed(root, 0, reply)
-    lengths, issues, black = {}, [], {}
+    from .main import measured_film
+    lengths, issues, measured = {}, [], {}
     for film in films:
         lengths[film] = delivery_facts.probe_length(film, length)[0]
         if not lengths[film]:
             issues.append(f'未核。{film.name} 没读到片长，请核对实际文件。')
-        box, _ = proof_of(root, ctx['scratch'], film, 0)
-        try:
-            result = delivery_facts.box_data(box, 'result.json') if box else {}
-            black[film] = (result.get('measured') or {}).get('black')
-        except (OSError, ValueError, RecursionError):
-            black[film] = None
+        measured[film] = measured_film(root, ctx['scratch'], film)
     # 已有实查必须属于刚才点名的文件，且此后没有再覆盖。
     if not films or any(f.relative_to(root).as_posix() not in (gate.get('looked') or [])
                         or f.stat().st_mtime > gate.get('t', 0) for f in films):
@@ -522,12 +539,8 @@ def draft(args, ctx):
                 wrong.append(f'未核。「{raw}」可能对应多版，请把片名和总时长写在同一行。')
             elif named and (actual := lengths[named[0]]) and abs(actual-seconds_) > max(2, .04*actual):
                 wrong.append(f'{named[0].name} 实长 {clock(actual)}，请更正「{raw}」。')
-        if re.search(r'没有[^，。；]{0,12}黑屏|无黑屏|不黑屏|no black', line, re.I):
-            for f in named:
-                if black[f] is None:
-                    wrong.append(f'未核。缺 {f.name} 的同版黑屏实测。')
-                elif black[f]:
-                    wrong.append(f'{f.name} 有黑屏，请核对并说明时段。')
+        if NO_BLACK.search(line):
+            wrong.extend(filter(None, (black_denied(f, measured[f]) for f in named)))
         checks = delivery_facts.checked_claims(rel, line, gate, [f.relative_to(root).as_posix() for f in named])
         if checks:
             wrong.extend(x.replace(f'{rel.name} 第 1 行「{line}」', '') for x in checks)
@@ -562,10 +575,23 @@ def overhang_fix(box, snap, total):
             f'只多最后一段就 cut trim {name} 片段 --dur 秒 收短。改好再出一版。片尾确实要留画面，出片时加 --allow-tail 确认留空，交片就不再退回。')
 
 
+def not_run(proof):
+    """后台自查没跑成的几样（proof.py 的 SLOW，没装转写的是 asr）：没写成记录、到交片还没查完的三样都算；查完了的照它自己记的，以前的记录没有这一项就不说。"""
+    broke = list(SLOW) if not proof or proof.get('state') != 'done' else proof.get('broke', [])
+    return tuple(n for n in (*SLOW, 'asr') if (n in broke if isinstance(broke, list) else n in SLOW))
+
+
+def not_run_said(films, kinds):
+    """没查成的那一句。结尾按缺的是哪几样：说了两遍、声音大小要听，台标要看，出片时量的和对着原片核的两样都要。"""
+    ending = ENDINGS[any(n != 'mark' for n in kinds), any(n not in ('retake', 'level') for n in kinds)]
+    return NOT_RUN.format(films='、'.join(films), what='、'.join(SLOW.get(n, n) for n in kinds), ending=ending)
+
+
 def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False):
     """What is wrong with the films this job hands over that the answer does not tell the user: [sentence]."""
     from . import review_log
     notices, dismissed, reminders = [], set(), []   # reminders：后台自查的提醒，两档都不退回成员
+    seen, unrun, unheard = {}, {}, []   # 软件自己对用户说的：成片名 -> 还在的几处（noticed.py）；没跑成的几样 -> 哪几条成片；没装转写
     out = review_log.warnings(work, scratch, started, notices=notices, dismissed=dismissed)
 
     # Only the review ledger and the review copy in proof.json follow this switch.
@@ -576,12 +602,14 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
 
     def grouped(messages):
         results = group(messages)
-        for reason, lines in (('review_advisory', advisory), ('review_disagreement', notices), ('proof_reminder', reminders)):
+        unrun_said = [not_run_said(names, kinds) for kinds, names in unrun.items()]
+        listed = noticed.listed(seen)
+        for reason, lines in (('noticed', [listed] * bool(listed)), ('review_advisory', advisory), ('review_disagreement', notices), ('proof_reminder', reminders), ('proof_lost', unrun_said), ('proof_unheard', unheard)):
             for message in lines:
                 if delivery_facts.TRACE is not None and hasattr(delivery_facts, 'unavailable'):
                     delivery_facts.unavailable(reason, message)
                 else:
-                    results.append(dict(said=message, fixable=False))
+                    results.append(dict(said=message, fixable=False, **({'tell': TELL[reason]} if reason in TELL else {})))
         return results
 
     films = handed(work, started, reply)
@@ -599,15 +627,26 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
 
     if not films:
         return grouped(out + notes())
+    # 直接交片的回话说没有黑屏，和 check --reply 用同一个判断。量到整幅黑的由核心逐段退回（core/desk/job.py 的 black_denied），这里不重复
+    for film in dict.fromkeys(f for line in (reply or '').splitlines() if NO_BLACK.search(line) for f in ([f for f in films if f.name in line] or films)):
+        from .main import measured_film
+        if (got := measured_film(work, scratch, film)) and not got['black']:
+            out += filter(None, [black_denied(film, got)])
     asked, claims, said, wish = asked_lengths(task), claimed_lengths(reply), times_said(reply), sound_wish(task)
-    lengths = {}
+    lengths, until = {}, time.time() + wait_s   # 几条成片一共等这么久：各等各的会超过 job.py 给的时间，整个核对被停掉，什么都说不出来
     for film in films:
         lengths[film], sound = delivery_facts.probe_length(film, length)
         total = lengths[film]
         if total:
             delivery_facts.used(film)
-        box, proof = proof_of(work, scratch, film, wait_s)
+        box, proof = proof_of(work, scratch, film, max(0.0, until - time.time()))
         exports[film] = box, total
+        kinds = not_run(proof) if box else ()
+        note, lame = noticed.film(work, scratch, box, proof, total, wish['整片无声']) if box else ([], [])
+        seen[film.name] = note
+        if known := (*(n for n in kinds if n in SLOW), *lame):
+            unrun.setdefault(known, []).append(film.name)
+        unheard += [NO_ASR] * ('asr' in kinds and not unheard)
         if total and not wish['整片无声'] and wish['人声'] != '去掉':
             required = bool(re.search('口播|配音|旁白|人声解说', task or ''))
             try:
@@ -622,13 +661,20 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                     elif isinstance(issue, audible.Overhang) and (fix := overhang_fix(box, snap, total)):
                         # 一定要带的（sure）：写法照 SureCheck。
                         out.append(SureCheck(f'{film.name} {issue}{fix}'))
+                        if noticed.bare(snap, *issue.at[0]):   # 上面只看了口播轨、字幕轨和盖住一半以上的配乐：画面自带的原声、别的字也没有才对用户说
+                            note[:] = noticed.tail(note, *issue.at[0])
                     else:
                         out.append(AddedCheck(f'{film.name} {issue}'))
+                        if not isinstance(issue, audible.Overhang):   # 片尾留空是出片时确认过的，不说；放着原声、对白的那几秒有人说话，也不说
+                            note += [noticed.row('unspoken', a, b) for a, b in issue.at if b - a >= noticed.UNSPOKEN_LEAST - 1e-6 and noticed.bare(snap, a, b, talk=True)]
             if snap is not None:   # original sound still heard under the narration, sent back whatever the strict switch
-                out += under_voice.said(work, snap, film.name, reply, wish['原声'] == '保留')
+                under = under_voice.said(work, snap, film.name, reply, wish['原声'] == '保留')
+                out += under
+                note += [noticed.row('under', a, b) for s in under for a, b in s.spans]
         if total and asked and not any(lo <= total <= hi for lo, hi, _ in asked):
             out.append(f'{film.name} 长 {clock(total)}，用户要的是「{"」「".join(dict.fromkeys(w for _, _, w in asked))}」。把成片剪到这个长度再出一版；'
                        '实在做不到，回话第一句就告诉用户差多少、为什么。')
+            note.append((math.inf, noticed.LONG.format(length=clock(total).split('（')[0], asked='」「'.join(dict.fromkeys(w for _, _, w in asked)))))
         out += wrong_shape(film, task) + named_done(film, reply)
         named = NAMED_LENGTH.search(film.stem)
         if total and named and abs(total - float(named.group(1))) > max(3.0, float(named.group(1)) * 0.15):
@@ -637,6 +683,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         bare = NO_TEXT.search(task or '') and (not BARE_TOO.search(task or '') or BARE_NAME.search(film.stem))
         if bare and box is not None and (words := texts_in(box)):
             where = '；'.join(f'第 {short(s)} 秒「{t[:20]}」' for s, t in words[:4]) + (f' 等 {len(words)} 处' if len(words) > 4 else '')
+            # 这一条和下面要无声那一条只退回成员，不对用户说：用户只提了片子里某一部分、后来改了口，软件都认不准
             out.append(f'用户说了不要字幕、不要出字，{film.name} 画面上还有字：{where}。去掉这些文字片段再出一版。')
         if wish['整片无声'] and sound and (box is None or silent(box) is not True):   # an all-silent track passes: the user hears nothing
             out.append(f'用户要无声的成片，{film.name} 带着有声音的音轨。出片时加 --without 声音轨，或去掉音轨再出一版。')
@@ -656,7 +703,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                         (rel, digest, i.get('at'), i.get('say'), rv.get('by')) not in dismissed]
         wish_mark = mark_wish(task) if proof else None
         left = (proof or {}).get('unchecked', [])   # 以前的记录没有这一项；坏了只当角标没核成，别的意见照退
-        if wish_mark in ('去掉', '说不准') and ((proof or {}).get('state') != 'done' or not isinstance(left, list) or 'mark' in left):
+        if wish_mark in ('去掉', '说不准') and 'mark' not in kinds and ((proof or {}).get('state') != 'done' or not isinstance(left, list) or 'mark' in left):
             reminders.append(f'请看一眼，四个角有没有台标、水印，软件没查成（{film.name}）。')
         for f in [*found, *(dict(x, must=True, kind='review') for x in must if isinstance(x, dict) and 'at' in x)]:
             if not isinstance(f, dict) or not isinstance(f.get('kind', ''), str):
@@ -665,13 +712,15 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 continue
             if f.get('kind') == 'mark' and wish_mark in ('去掉', '说不准'):
                 where = f'请看一眼第{short(f.get("at") or 0)}到{short(f.get("to") or 0)}秒，{film.name}画面角上一直有不动的东西，不确定是不是'
-                reminders.append(where + ('你要去掉的台标、水印。' if wish_mark == '去掉' else '台标、水印，没认准你要不要去。'))
+                reminders.append(where + ('你要去掉的台标、水印。' if wish_mark == '去掉' else '台标、水印，也没认准你要不要去掉。'))
             elif f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡全程静止、字卡和字幕几乎重复，审片员说了，回话里没跟用户说
-                said = f'{film.name}：{f.get("say")}'
-                out.append(AddedCheck(said) if f.get('kind') == 'boxed' else said)   # 是推断（意译、同音字都会对不上），宽档只提示
+                line = f'{film.name}：{f.get("say")}'
+                out.append(AddedCheck(line) if f.get('kind') == 'boxed' else line)   # 是推断（意译、同音字都会对不上），宽档只提示
             elif f.get('kind') == 'review' and f.get('must') and not any(float(f.get('at') or 0) - 3 <= s <= float(f.get('to') or 0) + 3 for s in said):
                 target = advisory if strict is not True else out
                 target.append(f'{film.name}：{f.get("say")}')
+                say = str(f.get('say') or '').strip()[:40]
+                note.append((math.inf, noticed.WHAT['review'].format(say=say)) if f.get('at') is None else noticed.row('review', f['at'], f.get('to'), say=say))   # 没写第几秒的不挂秒数
     out += notes()
     idle = [m for m in mates if isinstance(m, dict) and not m.get('asked') and REVIEW.search(f'{m.get("trade") or ""} {m.get("title") or ""}')]
     if idle:   # 交了整片，审片员一次没被问过
@@ -697,11 +746,11 @@ if __name__ == '__main__':   # core/desk/job.py runs it this way (core never imp
         if delivery_facts.TRACE is None:
             raise
         delivery_facts.TRACE['error'] = type(exc).__name__
-        delivery_facts.unavailable('cut_unavailable', '成片没核，原因是核对程序无法完成读取。')
+        delivery_facts.unavailable('cut_unavailable', '软件没有查过这条成片，请自己看一遍。')
         said = []
     trace = delivery_facts.receipt(said)
     # 只读标准输出。能补的意见仍用原句，不能补的只告知用户，不重复发送逐条明细。
-    notices = [dict(said=row['message'], fixable=False) for row in trace['unchecked'] if not row['actionable']]
+    notices = [dict(said=row['message'], fixable=False, **({'tell': TELL[row['reason']]} if row['reason'] in TELL else {})) for row in trace['unchecked'] if not row['actionable']]   # tell：软件自己在对话里对用户说
     if not trace['strict']:
         trace['advisories'] = [str(s) for s in said if isinstance(s, AddedCheck) and not getattr(s, 'run', '') and not isinstance(s, SureCheck)]
         said = [dict(said=str(s), fixable=True, sure=True) if isinstance(s, SureCheck) else dict(said=str(s), fixable=False)

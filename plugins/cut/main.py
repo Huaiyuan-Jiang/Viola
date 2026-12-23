@@ -47,7 +47,7 @@ def holds_slot():
 
 
 def state_line(text, code):
-    """出片回话第一行写明状态，给机器认：已出完 / 还在出片 / 没出成或没核实。"""
+    """出片回话第一行写明状态，给机器认：已出完 / 还在出片 / 成片已经写好还在量 / 没出成或没核实。"""
     if text.startswith(STATE):
         return text, code
     head = '已出完。' if code == 0 else '没出成或没核实。'
@@ -1143,7 +1143,7 @@ def request_stop(ctx, scratch, job):
         def ended(state):
             if state == 'stopped':
                 return f'编号 {job} 的导出已停止。时间线和已保存的文件都保留了。', 0
-            if state in ('done', 'failed', 'measuring'):
+            if state in ('done', 'failed'):
                 return f'编号 {job} 的导出已经结束，未再请求停止。' + follow, 1
             return None
 
@@ -1153,7 +1153,7 @@ def request_stop(ctx, scratch, job):
             return reply
         pid = int(checked.read(box / 'pid.txt', 32))
         unclear = '没有确认这次导出仍在运行，未发停止请求。' + follow
-        if (result.get('state') not in ('starting', 'reverse', 'texts', 'running')
+        if (result.get('state') not in ('starting', 'reverse', 'texts', 'running', 'measuring')   # measuring：成片放好了，还在读它来量
                 or not 0 < pid <= 0xffffffff or result.get('pid') != pid or not alive(pid)):
             raise Bad(unclear)
         began = started(pid)
@@ -1213,12 +1213,15 @@ def _wait(work, box, req, version, pid, proc, stopping):
     job = box.name
     deadline = time.monotonic() + WAIT_NOW.get()
     estimate = VideoEstimate()
-    misses = 0
+    misses = torn = 0
     while True:
+        result, when, wrong = {}, 0, None
         try:
             result, when = status.result_for(box, pid)
         except (PermissionError, FileNotFoundError, json.JSONDecodeError):
-            result, when = {}, 0  # 文件正在换名，退出前再读几次。
+            pass  # 文件正在换名或被别的程序占着，出片还在跑就接着等，退出前再读几次。
+        except status.ERRORS as e:   # 出片程序每隔一会儿换一次进度文件，正好读在换的那一下，读前读后就不是同一个文件
+            wrong = e
         if result.get('state') in END:
             reap(proc)
             if status.record(work, box) != (req, version) or status.process(box) != pid:
@@ -1244,15 +1247,33 @@ def _wait(work, box, req, version, pid, proc, stopping):
                 return summary, code
             if '（名称已隐藏）' in summary or status.SENSITIVE.search(req['file']):
                 return status.UNKNOWN, 1
-            text, rc = finish(work, box, result)
+            try:
+                text, rc = finish(work, box, result)
+            except (Bad, RecursionError):
+                raise
+            except Exception:   # 成片上面已经核过，在那里了。说明没写成就少说几句，不能把出好的片说成状态未知
+                text, rc = report(None)[0], 0
             return text + '\n' + summary, rc or code
-        live = proc.poll() is None if proc else (
-            alive(pid) and status.matches(box, pid, started) and result.get('state') in status.ACTIVE)
-        if live and stopping and stopping():
-            status.guard(box)
-            stop(work, box, pid, proc)
-            return '这件活被停下了，出片也一起停了。请用 cut wait 核对各版结果。', 1
-        if not live:
+        # 每一次（读对了、读错了要重试、读错太多次要放弃）都先看有没有要停。只停确实是这次出片的那个进程，不只凭进程号
+        running = proc.poll() is None if proc else alive(pid) and status.matches(box, pid, started)
+        if running and stopping and stopping():
+            try:
+                status.guard(box)
+            except status.ERRORS as e:   # 也可能正好撞上换文件，再试
+                wrong = e
+            else:
+                stop(work, box, pid, proc)
+                return '这件活被停下了，出片也一起停了。请用 cut wait 核对各版结果。', 1
+        if wrong:   # 连着几次都读不对才算真有问题
+            torn += 1
+            if torn >= 9:
+                if running and proc is not None and stopping:   # 它还在出：接着看着，这件活被停下时照样停得掉
+                    threading.Thread(target=watch, args=(work, box, pid, proc, stopping), daemon=True).start()
+                raise wrong
+            time.sleep(0.25)
+            continue
+        torn = 0
+        if not (running and (proc or result.get('state') in status.ACTIVE)):
             misses += 1
             if misses >= 9:
                 if proc is not None:
@@ -1274,6 +1295,11 @@ def _wait(work, box, req, version, pid, proc, stopping):
         threading.Thread(target=watch, args=(work, box, pid, proc, stopping), daemon=True).start()
     remaining = '多版或多段的总耗时未核。' if any(req.get(k) for k in ('ranges', 'also', 'variants')) else estimate.hint(now)
     cpu = ''.join(cpu_said(result, running=True))
+    if result.get('state') == 'measuring' and not req.get('also') and not req.get('ranges'):   # 成片放好了，还在读它来量。一次出几版的，后面几版还没出，照旧说还在出片
+        read, total = result.get('done'), result.get('total')
+        far = f'，量了 {min(99, read * 100 // total)}%' if type(read) is int and type(total) is int and 0 < read <= total else ''
+        return (STATE + '成片已经写好，还在量黑屏，没量完。\n' + f'正在量（编号 {job}{far}）。快照 {version[:12]}。等量完的结果，别重出。'
+                + cpu + remaining + wait_hint(job), int(IN_LATER.get()))
     return (STATE + '还在出片，没出完。\n' + f'还在出片（编号 {job}{done}）。快照 {version[:12]}。成片还没写完，现在去拿到的是半个文件，不要当成出好了。'
             + cpu + remaining + wait_hint(job), int(IN_LATER.get()))
 
@@ -1779,23 +1805,128 @@ def spans(x):
     return f'{short(float(x["from"]))} 到 {short(float(x["to"]))} 秒'
 
 
+def span_ok(a, b, lo=0.0, hi=math.inf):
+    """一段的起止说得通：都是正常的数，止比起晚，没跑出 lo 到 hi（两头容半秒）。"""
+    return all(type(v) in (int, float) and math.isfinite(v) for v in (a, b)) and max(0, lo - .5) <= a < b <= hi + .5
+
+
+def stretches(got, lo=0.0, hi=math.inf, placed=False):
+    """量到的那几段原样回。placed：整幅黑和静音，每段还得写明时间线上那里空没空（timeline，空的那几截在 empty）。
+    缺了哪样、哪段说不通，整份都回 None，当没量成，不当成零段。"""
+    if not isinstance(got, list):
+        return None
+    for x in got:
+        if not isinstance(x, dict) or not span_ok(x.get('from'), x.get('to'), lo, hi):
+            return None
+        if placed:
+            kind = x.get('timeline')
+            holes = x.get('empty', None if kind == 'mixed' else [])
+            if (kind not in ('empty', 'content', 'mixed') or not isinstance(holes, list) or kind == 'mixed' and not holes
+                    or not all(isinstance(p, list) and len(p) == 2 and span_ok(*p, x['from'], x['to']) for p in holes)):
+                return None
+    return got
+
+
+def loudness_ok(loud):
+    """整体响度那一项写全了、数也正常。"""
+    return (isinstance(loud, dict) and 'i' in loud and type(loud.get('ok')) is bool and type(loud.get('silent', False)) is bool
+            and (loud['i'] is None and not loud['ok'] or type(loud['i']) in (int, float) and math.isfinite(loud['i'])))
+
+
+def checked_measure(m, lo=0.0, hi=math.inf):
+    """出片程序写的那份实测，一样一样核过再用：整幅黑、静音、响度、大部分是黑的，哪一样缺了、坏了，哪一样就是 None（没量成），别的照用。
+    大部分是黑的（mostly_black）是后来才量的。认得出是以前的记录（没有它，也没有 format）才放过，回空列表。
+    整幅一个颜色的（one_colour）和它是同一遍量的，更晚才有：记录里没有这一项就不说。"""
+    old = 'format' not in m and 'mostly_black' not in m
+    return dict(m, black=stretches(m.get('black'), lo, hi, True), silence=stretches(m.get('silence'), lo, hi, True),
+                loudness=m.get('loudness') if loudness_ok(m.get('loudness')) else None,
+                mostly_black=[] if old else stretches(m.get('mostly_black'), lo, hi),
+                one_colour=stretches(m.get('one_colour', []), lo, hi))
+
+
+SWAPPED = '量的记录和现在这条成片对不上'
+
+
+def measured_of(work, item, job, when=None):
+    """result.json 里这一版（主版，或者 more 里的一版）的实测，核过再回；没有这一项回 None。
+    量的得是现在这个文件：出片时记下的文件编号、大小、修改时间、任务编号（stamp）都对得上，对不上就整份算没量，片子出没出好不归这里说。
+    以前的记录没有 stamp，只核成片不比记录新（when 是写记录的时刻）。"""
+    m = item.get('measured')
+    new = 'stamp' in item or isinstance(m, dict) and ('format' in m or 'mostly_black' in m)
+    if not isinstance(m, dict):
+        return None
+    try:
+        st, stamp = (Path(work) / item['file']).stat(), item.get('stamp')
+        same = (isinstance(stamp, dict) and (stamp.get('job'), stamp.get('size'), stamp.get('mtime')) == (job, str(st.st_size), str(st.st_mtime_ns))
+                and (stamp.get('id') == str(st.st_ino) or st.st_ino >> 64 != 0)) if new else when is None or st.st_mtime <= when + 1   # 超过 64 位的编号（ReFS）出片那边读不全，只核另外几样
+    except (OSError, KeyError, TypeError, ValueError):
+        same = False
+    if not same:
+        return checked_measure(dict(error=SWAPPED, mostly_black=None))
+    part, fr, frames, lo, hi = item.get('range'), item.get('fps'), item.get('frames'), 0.0, math.inf
+    if isinstance(part, dict) and span_ok(part.get('from'), part.get('to')):
+        lo, hi = part['from'], part['to']
+    elif not part and isinstance(fr, list) and len(fr) == 2 and all(type(v) in (int, float) and v > 0 for v in (*fr, frames)):
+        hi = frames * fr[1] / fr[0]
+    return checked_measure({**({'mostly_black': None} if new else {}), **m}, lo, hi)
+
+
+def measured_film(work, scratch, film):
+    """这条成片的实测，主版、副版都找。几次出片都写着这个名字时，取量的就是现在这个文件的那一次。没有记录回 None。"""
+    from . import delivery_facts
+    rel, hits = Path(film).relative_to(work).as_posix(), []
+    for box in (Path(work) / scratch / 'cut').glob('*'):
+        try:
+            result, when = delivery_facts.box_data(box, 'result.json'), (box / 'result.json').stat().st_mtime
+            for item in [result, *(result.get('more') or [])]:
+                if not isinstance(item, dict) or item.get('file') != rel:
+                    continue
+                got = measured_of(work, item, box.name, when)
+                if got is None and item.get('stamp'):   # 一次编出两版的第二版没有单独量：有出片记录，算没量成
+                    got = checked_measure(dict(mostly_black=None))
+                if got is not None:
+                    hits.append((got.get('error') != SWAPPED, when, got))
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            continue
+    return max(hits, key=lambda h: h[:2])[2] if hits else None
+
+
+def black_said(black, mostly):
+    """整幅黑（black）和大部分是黑的（mostly）是分开量的两遍，各说各的：None 是这一遍没量成，不说成一处也没有。两遍都量成、都没量到时回空。"""
+    if black is not None and mostly is not None and not mostly:
+        return '、'.join(map(spans, black))
+    whole = '整幅黑的没量成' if black is None else f'整幅黑的 {"、".join(map(spans, black)) or "0 段"}'
+    return whole + '；' + ('大部分是黑的没量成' if mostly is None else f'{"、".join(map(spans, mostly))}大部分是黑的，请看一眼' if mostly else '大部分是黑的 0 段')
+
+
+ONE_COLOUR = '这几秒整幅画面是一个颜色，请看一眼是不是你要的。'   # 多半是显卡解码出错，也可能是自己的底色、绿幕：只请人看，不说成坏了
+
+
 def report(m, sound=False):
     """出片后软件自己量的黑屏、静音、整体响度（出片的程序写在结果的 measured 里，见 shell/cut/export.cjs 的 inspect）写成给成员看的几行。
     时间都是时间线上的秒；有问题的单独列，说清时间线上那一段是空的还是有内容、下一步做什么。"""
     if not isinstance(m, dict):
-        return ['这次出片的程序没有量黑屏、静音和响度，回话前自己抽帧、听一遍确认，不要直接说没有黑屏。']
+        return ['这次出片的程序没量黑屏、静音和响度，回话前自己抽帧、听一遍确认，没确认的照实说没量成。']
+    m = checked_measure(m)
+    black, silence, loud = m['black'], m['silence'], m['loudness'] or {}
+    mostly = m['mostly_black']   # 压着字幕、角标的黑，也可能是黑底的卡、片尾：请人看，不说成黑屏
+    plain = [f'- {spans(x)}：{ONE_COLOUR}' for x in m['one_colour'] or []]
     if m.get('error'):
-        return [f'出片后自己量黑屏、静音、响度没量成（{m["error"]}），回话前自己抽帧、听一遍确认，不要直接说没有黑屏。']
-    black, silence, loud = m.get('black') or [], m.get('silence') or [], m.get('loudness') or {}
+        return [f'出片后软件量黑屏、静音、响度没量成（{m["error"]}），回话前自己抽帧、听一遍确认，没确认的照实说没量成。',
+                *(f'- {spans(x)}：这几秒大部分是黑的，请看一眼。' for x in mostly or []), *plain]
+    lost = [] if sound else [f'- {what}没量成，回话前自己抽帧确认。' for what, got in (('整幅黑屏', black), ('大部分是黑的画面', mostly), ('整幅纯色画面', m['one_colour']))
+                             if got is None]   # 哪一遍没量成就说哪一遍，另一遍照说
+    lost += ['- 长静音没量成，回话前自己听一遍确认。'] if silence is None else []
+    black, silence, mostly = black or [], silence or [], mostly or []
     # 时间线上一个出声的片段都没有（白模预演小片这类）：做成无声的，不是坏片（cut export 把无声预演当成坏片）
     mute = bool(loud.get('silent') and silence and all(isinstance(x, dict) and x.get('timeline') == 'empty' for x in silence))
     silence = [] if mute else silence
     head = f'出片后软件自己量过（多花 {m.get("seconds")} 秒，时间都是时间线上的秒）：'
-    if not black and not silence and loud.get('ok'):
+    if not black and not mostly and not plain and not lost and not silence and loud.get('ok'):
         return [head + ('' if sound else '没有 0.25 秒以上的黑屏，') + f'没有 1.5 秒以上的静音，整体响度 {loud.get("i")} LUFS。这几个数是给你核对的，对用户只说' + ('' if sound else '没有黑屏、') + '没有长静音、声音大小合适，不报数。']
-    if mute and not black:
+    if mute and not black and not mostly and not plain and not lost:
         return [head + MUTE_FILM]
-    out = [head + '下面这几处要处理或确认。回话里照实说，量出来有黑屏、静音的，不能说没有。']
+    out = [head + '下面这几处要处理或确认。回话里照实说' + ('。' if lost else '，量出来有黑屏、静音的，不能说没有。'), *lost]
     for x in black:
         if x.get('timeline') == 'empty':
             out.append(f'- 黑屏 {spans(x)}：时间线上这一段是空的，画面轨、文字轨都没有看得见的片段。补一段画面，或者把后面的片段往前挪接上，再重新出片。')
@@ -1804,6 +1935,8 @@ def report(m, sound=False):
         else:
             gaps = '、'.join(f'{short(a)} 到 {short(b)} 秒' for a, b in x.get('empty') or [])
             out.append(f'- 黑屏 {spans(x)}：其中 {gaps} 时间线上是空的，先补上；其余部分有内容但画面是黑的，确认是不是故意的。')
+    out.extend(f'- {spans(x)}：这几秒大部分是黑的，请看一眼。' for x in mostly)
+    out.extend(plain)
     for x in silence:
         if x.get('timeline') == 'empty':
             out.append(f'- 静音 {spans(x)}：时间线上这一段没有出声的片段（声音轨、画面里的原声都没有）。该有口播、原声或配乐的话补上；本来就要停这么久，回话里说一句。')
@@ -1957,10 +2090,12 @@ def measure_note(work, box, doc, file, result, total):
         work = Path(work)
         tracks = [t for t in (doc or {}).get('tracks') or [] if isinstance(t, dict)]
         m = result.get('measured') if isinstance(result.get('measured'), dict) else {}
-        loud = m.get('loudness') if isinstance(m.get('loudness'), dict) else {}
+        lost, m = not m or bool(m.get('error')), checked_measure(m)   # 出错时也是一份非空的记录，不能当成量过
+        loud = m['loudness'] or {}
         fr = result.get('fps')
         fps = f'{short(fr[0] / fr[1])} 帧/秒' if isinstance(fr, list) and len(fr) == 2 and fr[1] else '帧率没读到'
-        spans = lambda xs: '、'.join(f'{short(float(x["from"]))} 到 {short(float(x["to"]))} 秒' for x in xs) or '没有'   # noqa: E731
+        quiet = '没量成' if m['silence'] is None else '、'.join(map(spans, m['silence'])) or '没有'
+        black = black_said(m['black'], None if lost and not m['mostly_black'] else m['mostly_black']) or '没有'
         stem = Path(file).stem
         from . import delivery_facts
         srt = delivery_facts.subtitle_of(work / file)
@@ -1974,8 +2109,9 @@ def measure_note(work, box, doc, file, result, total):
                  None if sound else f'- 画幅和帧率：{result.get("width")}×{result.get("height")}，{fps}，{result.get("frames")} 帧',
                  None if sound else f'- 编码：{result.get("encoder")}' + (f'，画面码率约 {result["rate"] / 1e6:g} Mbps' if isinstance(result.get('rate'), (int, float)) and result['rate'] > 0 else ''),
                  f'- 整体响度：{loud.get("i")} LUFS' if loud.get('i') is not None and not loud.get('silent') else '- 整体响度：这次没量到',
-                 None if sound else f'- 黑屏（0.25 秒以上）：{spans(m.get("black") or [])}' if m else '- 黑屏、静音：这次没量到',
-                 f'- 静音（1.5 秒以上）：{spans(m.get("silence") or [])}' if m else '',
+                 None if sound else f'- 黑屏（0.25 秒以上）：{black}',
+                 None if sound or m['one_colour'] == [] else '- 整幅纯色画面（0.5 秒以上）：' + ('没量成，请看一眼成片。' if m['one_colour'] is None else f'{"、".join(map(spans, m["one_colour"]))}，请看一眼是不是你要的。'),
+                 f'- 静音（1.5 秒以上）：{quiet}',
                  f'- 字幕：{len(cues)} 条，最长一行 {size} 字（第 {number} 条），字幕文件 {srt.relative_to(work).as_posix()}' if cues
                  else f'- 字幕：时间线有 {len(subs)} 条，没读到这条成片的字幕文件。',
                  '- 各轨：' + '；'.join(f'{t.get("id")}「{t.get("name") or ""}」{len([c for c in t.get("clips") or [] if isinstance(c, dict)])} 段' for t in tracks if t.get('clips')),
@@ -2303,6 +2439,9 @@ def finish(work, box, result):
     from . import export_status as status
     if not result.get('ok'):
         return '没出成片：' + explain(result) + f'用 cut wait {box.name} 核对这次记录。', 1
+    # 各版的实测先核一遍：量的是不是现在这个文件、记录全不全。下面说到黑屏、静音、响度都只用核过的
+    result = dict(result, measured=measured_of(work, result, box.name),
+                  more=[dict(v, measured=measured_of(work, v, box.name)) if isinstance(v, dict) else v for v in result.get('more') or []])
     request = load(box / 'request.json') or {}
     if request.get('variants') or request.get('ranges'):
         items = [result, *(result.get('more') or [])]
@@ -2385,6 +2524,9 @@ def finish(work, box, result):
         lines.extend(wrap_report(doc))   # 字幕折成三行以上的列出来
         lines.extend(tail_report(doc, film_length(result, doc)))
         lines.extend(layout_report(doc))
+        if not request.get('without'):
+            from . import quiet_film
+            lines.extend(quiet_film.recheck(work, '.creator/scratch', Path(request.get('file') or '').stem, doc))
         lines.extend(contrast_report(work, doc, file, Path(request.get('file') or '').stem))
         lines.extend(proof_lines(work, box, file, doc, film_length(result, doc), result, Path(request.get('file') or '').stem))
     lines.extend(report(result.get('measured'), bool(request.get('sound'))))

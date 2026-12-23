@@ -16,6 +16,7 @@ json 可以是条目列表，也可以是 {"segments": [...]} 或 {"utterances":
 json 里的条目可以带 "granularity": "segment"，表示这是整段的文字，不是逐句的，这样的结果不会被当成有逐句时间戳。
 找不到这条轨道的命令就照实说缺什么、要用户怎么配，不退到别的转写办法；命令里不许带 --paygo（按量付费）。
 """
+import array
 import json
 import math
 import os
@@ -26,10 +27,11 @@ import sys
 import threading
 import time
 from collections import namedtuple
+from operator import mul
 from pathlib import Path
 
 from . import convert, keeper
-from .bridge_common import TreeBoundError, child_env, redact, run_tree
+from .bridge_common import NOWIN, TreeBoundError, child_env, redact, run_tree
 from .words import KEEP_OFF, theirs
 try:   # 本机转写是插件里单独的一份文件；拿掉它（或者只拷了一部分文件的测试包），插件照旧能用，只是没有这条路
     from . import local_asr
@@ -629,13 +631,14 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
         has_ms, grain = judge(lines, coarse, mode)
         if mode == 'timed' and not has_ms:
             notes.append('带时间的轨道没有拿到逐句毫秒时间戳（结果只有文字、只有整段，或有的句子没写起止时间）')
+        unsaid = _mark_unheard(src, base, deadline) if mode == 'timed' and has_ms else []
         extras = word_extras(base, lines) if mode == 'timed' and has_ms else {}
         if found.service == 'local':
-            notes += _local_notes(base)
+            notes += _local_notes(base) + unsaid
             return dict(lines=lines, source=LOCAL_USED, gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=True,
                         extras=extras)
         if found.service == DS_TITLE:
-            notes += _tight_note(base) if mode == 'timed' and has_ms else []
+            notes += _tight_note(base) + unsaid if mode == 'timed' and has_ms else []
             later = '；软件同时在后台准备本机转写，下一次起就不用把录音发出去、也不收费了' if prepared_later else ''
             return dict(lines=lines, source=DS_USED + _ds_bill(base) + later, gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=True,
                         extras=word_extras(base, lines) if mode == 'timed' and has_ms else {})
@@ -644,7 +647,7 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
             return dict(lines=lines, source=SERVICE_USED, gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=True)
         if not found.own:
             notes.append(f'{mode} 轨没有自己的转写命令，用的是通用命令（{found.where}）')
-        return dict(lines=lines, source='用户配置的转写命令', gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=found.own,
+        return dict(lines=lines, source='用户配置的转写命令', gaps=notes + unsaid, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=found.own,
                     extras=extras)
 
 
@@ -690,6 +693,121 @@ def _local_notes(base):
     return out
 
 
+def _listen(src, deadline):
+    """整份录音混成一路、每秒 4000 个采样，只留嗓子的低音（70 到 700 赫兹），哨声、鸟叫、掌声的嘶声先压下去。返回 (采样, 每 10 毫秒的音量)；读不出来两样都是空的。"""
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-i', os.path.abspath(src), '-vn', '-map', '0:a:0', '-af', 'highpass=f=70,lowpass=f=700,lowpass=f=700', '-ac', '1', '-ar', '4000', '-f', 's16le', '-']
+    raw = b''
+    for _ in range(2):   # 半路断了的那一半不能当成整份：再读一次，还不行就当没读到
+        try:
+            raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN,
+                                 timeout=max(1, deadline - time.monotonic()), check=True).stdout
+            break
+        except (OSError, subprocess.SubprocessError):
+            continue
+    x = array.array('h', raw[:len(raw) // 80 * 80])
+    return x, [10 * math.log10(sum(map(mul, s, s)) / 40 / 32768 ** 2 + 1e-10) for s in (x[i:i + 40] for i in range(0, len(x), 40))]
+
+
+def _pitched(x, i):
+    """第 i 格（10 毫秒一格）有多像嗓子发出来的声：和自己错开 1.5 到 12.5 毫秒（人说话的音高）比，0 到 1。"""
+    a = max(0, i * 40 - 60)
+    s = x[a:a + 160]
+    power, best = sum(map(mul, s, s)), 0
+    for lag in range(6, 51) if power else ():
+        t = x[a + lag:a + lag + 160]
+        if len(t) == 160:
+            best = max(best, sum(map(mul, s, t)) / math.sqrt(power * (sum(map(mul, t, t)) or 1)))
+    return best
+
+
+def _one_breath(word, text):
+    """这个词念出来是不是只有一个音节，中间不会自己静一下：单独一个汉字或假名，或者只有一串元音的英文词。
+    数字、缩写（AI、GPU、usb）、didn't 这类带撇号的、日文句子里的汉字都可能好几个音节，一律不算。"""
+    raw = re.sub(r"[^\w'’]", '', str(word))
+    if re.fullmatch(r'[぀-ヿ]', raw) or re.fullmatch(r'[一-鿿]', raw) and not re.search(r'[぀-ヿ]', str(text)):
+        return True
+    return len(raw) > 3 and raw[1:].islower() and re.fullmatch(r'[b-df-hj-np-tv-xz]*[aeiouy]+[b-df-hj-np-tv-xz]*(?<!sm)(?<!thm)', raw.lower()) is not None
+
+
+def unheard(x, db, rows):
+    """下刀点两边有声音、转写却没认出字的地方：{前一句的句号（0 是第一句前面）: (起, 止)}。只摆事实，不改转写也不挪下刀点。
+    两种：两句之间空着的那段里有像嗓子发出来的声；前一句最后一个词只有一个音节、已经静下来，下刀点之前又出了这样的声（多半是下一句已经开口）。
+    只看有逐词时间的句子：只有句子时间的（DeepSeek 那条路），起止是按字数估的，拿来比会把认出来的字说成没认出。
+    宁可漏也不乱报：一直响着的音乐和人群、掌声、短到 0.1 秒以内的都不报，所以没列出来不等于一定干净。"""
+    level = lambda a, b, q=0.8: (lambda v: v[int(len(v) * q)] if v else -99.0)(sorted(db[max(a, 0):max(b, 0)]))  # noqa: E731
+    out = {}
+    for k, r in enumerate(rows):
+        try:
+            words = [(round(float(w['s']) * 100), round(float(w['e']) * 100)) for w in r['words'][:3]]
+            n, last, cut, short = round(float(r['start']) * 100), None, None, False
+            if k:
+                prev = rows[k - 1]
+                e = round(float(prev['end']) * 100)
+                last, short = (round(float(prev['words'][-1]['s']) * 100), e), _one_breath(prev['words'][-1]['w'], prev.get('text', ''))
+                cut = round(float((prev.get('cut') or {}).get('at', r['start'])) * 100)
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError, AttributeError):
+            continue
+        if not words or not 0 <= n < len(db):
+            continue
+        s, e = last or (0, 0)
+        cut = n if cut is None else cut
+        after = level(n, max(words[-1][1], n + 10))
+        loud = max(after, level(s, e + 1)) - 18 if last else after - 18
+        sounds, hits = [], []
+        for a, b in [(max(e + 3, n - 50), n)] + ([(max(e + 3, cut - 30), cut + 30)] if n - cut > 50 else []):
+            run = []
+            for i in range(max(a, 0), min(b, len(db)) + 6):   # 多走 6 格，把最后一串收掉
+                p = _pitched(x, i) if i < min(b, len(db)) and db[i] >= loud else 0
+                if p >= 0.6:
+                    run.append((i, p))
+                elif run and i - run[-1][0] > 5:
+                    sounds.append(run)
+                    run = []
+        for run in sounds:
+            a, b = run[0][0], run[-1][0] + 1
+            if len(run) >= 10 and max(p for _, p in run) >= 0.9 and sum(p for _, p in run) / len(run) >= 0.77 and level(a, b) - level(a - 100, b + 100, 0.2) >= 10:
+                while a > e and max(db[max(a - 5, 0):a], default=-99) >= loud:   # 往两头接到真静下来：开头的气声、清辅音没有音高
+                    a -= 1
+                while b < n and max(db[b:b + 5], default=-99) >= loud:
+                    b += 1
+                if a > e or b > cut - 5 or not last:   # 只是前一句的尾音拖得长、下刀点之前就静了：那一刀本来就对
+                    hits.append((max(a, e), min(b, n)))
+        if short and n - e <= 12 and e - s >= 20:
+            back = cut
+            while back > max(s, cut - 51) and max(db[max(back - 5, 0):back], default=-99) >= loud:
+                back -= 1
+            if 10 <= cut - back <= 50 and back - s >= 16 and level(s, back - 8) >= loud and sum(_pitched(x, i) >= 0.65 for i in range(back, cut)) >= 4:
+                hits.append((back, cut))
+        if hits:
+            out[k] = (min(a for a, _ in hits) / 100, max(b for _, b in hits) / 100)
+    return out
+
+
+def _unsaid(a, b):
+    return f'第 {a:.2f} 秒到第 {b:.2f} 秒还有声音、没认出字，分不清是不是人说话，请先听一遍再下刀'
+
+
+def _mark_unheard(src, base, deadline):
+    """把 unheard 找到的记进转写结果旁边的 notes.json（word_extras 和 material fix 重出下刀点.tsv 时都从那里读），返回给 AI 看的那一句。"""
+    path = Path(str(base) + '.notes.json')
+    try:
+        rows = json.loads(Path(str(base) + '.json').read_text(encoding='utf-8'))
+        if not isinstance(rows, list) or not any(isinstance(r, dict) and r.get('words') for r in rows):
+            return []
+        x, db = _listen(src, deadline)
+        if len(db) < 100 * float(rows[-1].get('end') or 0) - 50:
+            return ['下刀点两边有没有没认出字的声音，这次没查成（声音没读全）']
+        found = unheard(x, db, rows)
+        notes = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        if not found or not isinstance(notes, dict):
+            return []
+        path.write_text(json.dumps({**notes, 'unheard': found}, ensure_ascii=False), encoding='utf-8')
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError):   # 量不成不能连累转好的结果
+        return []
+    where = '；'.join((f'第 {k} 句和第 {k + 1} 句之间' if k else '第 1 句前面') + _unsaid(*found[k]) for k in list(found)[:20])
+    return [where + (f'；一共 {len(found)} 处，都写在下刀点.tsv 里' if len(found) > 20 else '')]
+
+
 def word_extras(base, lines):
     """转写结果里带逐词时间的（本机转写，或者写了 words 的转写命令）：给口播精剪用的三份原料。
     {文件名: 内容}：逐词时间.tsv（句号、开始秒、结束秒、词）、下刀点.tsv（这一句和下一句之间最安全的下刀点和那里的音量）、
@@ -703,7 +821,14 @@ def word_extras(base, lines):
     has_words = any(isinstance(r, dict) and isinstance(r.get('words'), list) and r['words'] for r in rows)
     if not has_words and not any(isinstance(r, dict) and isinstance(r.get('cut'), dict) and r['cut'].get('at') is not None for r in rows):
         return {}   # 逐词时间和下刀点都没有（MiniMax 套餐那条路）：没有原料可出
-    words, cuts = ['句\t开始\t结束\t词'], ['句\t下一句\t下刀点\t那里的音量（dB）\t两句之间空着的秒数']
+    try:
+        notes = json.loads(Path(str(base) + '.notes.json').read_text(encoding='utf-8'))
+        found = {int(k): _unsaid(float(a), float(b)) for k, (a, b) in (notes.get('unheard') or {}).items()}
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        found = {}
+    words, cuts = ['句\t开始\t结束\t词'], ['句\t下一句\t下刀点\t那里的音量（dB）\t两句之间空着的秒数' + ('\t先听一遍' if found else '')]
+    if 0 in found:   # 第一句前面没有下刀点，单给一行
+        cuts.append('0\t1\t\t\t\t' + found[0])
     for i, r in enumerate(rows, 1):
         for w in r.get('words') or []:
             try:
@@ -713,7 +838,7 @@ def word_extras(base, lines):
         if i < len(rows) and isinstance(r.get('cut'), dict) and r['cut'].get('at') is not None:
             gap = float(rows[i].get('start', 0)) - float(r.get('end', 0))
             db = r['cut'].get('db')
-            cuts.append(f'{i}\t{i + 1}\t{float(r["cut"]["at"]):.3f}\t{"" if db is None else db}\t{max(gap, 0):.3f}')
+            cuts.append(f'{i}\t{i + 1}\t{float(r["cut"]["at"]):.3f}\t{"" if db is None else db}\t{max(gap, 0):.3f}' + ('\t' + found[i] if i in found else ''))
     try:   # 本机转写记下的录音时长：草稿的出点不越过它
         seconds = float(json.loads(Path(str(base) + '.notes.json').read_text(encoding='utf-8')).get('seconds'))
         seconds = seconds if math.isfinite(seconds) and seconds > 0 else None
@@ -730,7 +855,6 @@ def _norm(text):
 
 
 HESITATE = set('嗯呃额唔')        # 只有这几个字的一句多半是犹豫或杂音；讲故事的「哎」「嘿」是故意的，不列
-KANA = re.compile(r'[\u3040-\u30ff]')   # 中文录音转出日文假名，多半是清嗓、吸气这类杂音
 
 
 def _covered(a, b):
@@ -778,6 +902,69 @@ def _cut(a, b):
     return f'删原录音 {_stamp(a)}–{_stamp(b)}'
 
 
+CLAUSE = re.compile(r'[^，,。．.！!？?；;、：:…\s]+')
+SLIP = re.compile(r'[嗯呃啊哦哎]*(?:(?:不是|不对|不){2,4}|不是|不对|错了|我?(?:刚才|刚刚)?(?:说|讲|念|读)(?:的|得)?(?:不太对|不对|错|反)|口误|更正(?:一下)?'
+                  r'|我?重(?:新)?(?:说|讲|来|录)(?:一遍|一下|一次)?吧?|我?再(?:说|讲|录)一(?:遍|次)吧?)[了啊呀]*')   # 一小句整句就是这类话才算
+
+
+def slips(rows):
+    """说到一半又说「不是」「不对」「我重说一遍」的地方：[(从第几句, 到第几句, 那句话在第几句, 它前面那小句在第几句, 那句话)]，前后各带上一小句正文。
+    可能是说错了当场改口，也可能是在回答：文字上分不清，只摆出来给人看，不据此删哪句。"""
+    said = [(i, m[0]) for i, r in enumerate(rows) for m in CLAUSE.finditer(str(r.get('text', ''))) if _norm(m[0])]
+    size = lambda k: len(_norm(said[k][1]))   # noqa: E731
+    hit = [bool(SLIP.fullmatch(_norm(t))) for _, t in said]
+    out, k = [], 0
+    while k < len(said):
+        if not hit[k] or not k:
+            k += 1
+            continue
+        a, j = k - 1, k
+        while j + 1 < len(said) and (hit[j + 1] or j + 2 < len(said) and hit[j + 2] and size(j + 1) < 3):   # 不对，不对；说错了，嗯，我重说一遍：并成一处
+            j += 1
+        while a and size(a) < 3 and k - a < 3:   # 嗯、其实这种垫的话不算正文，再往外带一句
+            a -= 1
+        b = min(j + 1, len(said) - 1)
+        while b + 1 < len(said) and size(b) < 3 and b - j < 3:
+            b += 1
+        out.append((said[a][0], said[b][0], said[k][0], said[k - 1][0], '、'.join(said[x][1] for x in range(k, j + 1) if hit[x])))
+        k = j + 1
+    return out
+
+
+def unsure(group, spots):
+    """同一句说了几遍、最后一遍后面又紧接着说「不是」：回那句话，这时不能只说「留后一遍」，它自己可能就说错了。没有就空。"""
+    return next((word for a, _, _, before, word in spots if a <= group[-1] <= before), '')
+
+
+def again(groups, spots):
+    """同一句的前几遍先不要的缘由：{第几句: 话}。草稿、口播表共用。"""
+    out = {}
+    for g in groups:
+        word = unsure(g, spots)
+        out.update({k: f'和第 {g[-1] + 1} 句说的是同一句，' + (f'那句后面又说了「{word}」，它自己对不对看重说.md 最后一段' if word else '留后一遍') for k in g[:-1]})
+    return out
+
+
+def slip_notes(spots, text, drop):
+    """草稿和口播表那一格里写的话：{第几句: 话}。写在「不是」前面那句正文上，照单子放的时候看得见。"""
+    out = {}
+    for a, _, at, _, word in spots:
+        k = max([x for x in range(a, at) if x not in drop and not set(text[x]) <= HESITATE] or [at])
+        out[k] = f'第 {k + 1} 句{"里" if k == at else "后面紧接着"}说了「{word}」，是说错了改口还是在回答，看重说.md 最后一段再定'
+    return out
+
+
+def settled(rows, groups, spots, text, start, end):
+    """草稿和口播表共用：(替人先删的 {第几句: 缘由}, 留着但要提醒的 {第几句: 话})。只删同一人紧接着原样重录的前一遍；
+    前几遍没删、最后一遍后面又说了「不是」的，也写上去核对哪一句。"""
+    said = again(groups, spots)
+    drop = {k: said.get(k, why) for k, why in safe_retakes(rows, groups, text, start, end).items()}
+    told = slip_notes(spots, text, drop)
+    for k in (k for g in groups if unsure(g, spots) for k in g[:-1] if k not in drop):
+        told[k] = said[k] + ('；' + told[k] if k in told else '')
+    return drop, told
+
+
 def _finds(rows, window=8, span=90.0):
     """retakes() 和口播单子草稿共用：(同一句几遍的组, 一句里两遍, 只有语气词杂音的句子, 每句的字, 起, 止)。"""
     import difflib
@@ -819,16 +1006,36 @@ def _finds(rows, window=8, span=90.0):
         hit = _twice(''.join(c for c, _ in chars))
         if hit:
             inside.append((i, chars, hit))
-    noise = [i for i, t in enumerate(text) if t and (KANA.search(str(rows[i].get('text', ''))) or set(t) <= HESITATE)]
+    noise = [i for i, t in enumerate(text) if t and (set(t) <= HESITATE or t == 'うん')]
     return groups, inside, noise, text, start, end
 
 
+def safe_retakes(rows, groups, text, start, end):
+    """只预选紧邻、同一说话人的原句重录。短答、近似、改口、多人对话都需要听证据。"""
+    drops = {}
+    for group in groups:
+        for i, j in zip(group, group[1:]):
+            if j != i + 1 or not 0 <= start[j] - end[i] <= 2 or len(text[i]) < 6:
+                continue
+            a, b = rows[i], rows[j]
+            speakers = [r.get('speaker', r.get('speaker_id')) for r in (a, b)]
+            if (not isinstance(speakers[0], (str, int)) or isinstance(speakers[0], bool)
+                    or str(speakers[0]).strip().casefold() in ('', '-1', 'unknown', '未知', 'none')
+                    or type(speakers[0]) is not type(speakers[1]) or speakers[0] != speakers[1]):
+                continue
+            # Compare literal text to preserve number signs, decimal points and punctuation.
+            if str(a.get('text', '')).strip() == str(b.get('text', '')).strip():
+                drops[i] = f'和第 {j + 1} 句说的是同一句，留后一遍'
+    return drops
+
+
 def retakes(rows, window=8, span=90.0):
-    """口播里说错重来的候选，三种：同一句说了几遍（往后看 8 句、90 秒以内，文字很像；或者前一句说了半句就停、后面一两句把整句说完），
-    一句里紧挨着把同一段说了两遍，只有语气词或杂音的句子。每处写上「留后一遍要删原录音哪几秒」。
+    """口播里说错重来的候选，四种：同一句说了几遍（往后看 8 句、90 秒以内，文字很像；或者前一句说了半句就停、后面一两句把整句说完），
+    一句里紧挨着把同一段说了两遍，只有语气词或杂音的句子，说到一半又说「不是」「不对」的地方。前三种写上「留后一遍要删原录音哪几秒」，最后一种只把原话摆出来。
     只是给 AI 的候选，要它对着文字和时间自己定留哪一遍。"""
     groups, inside, noise, text, start, end = _finds(rows, window, span)
-    if not (groups or inside or noise):
+    spots = slips(rows)
+    if not (groups or inside or noise or spots):
         return '没有找到同一句说了几遍的地方，也没有一句里说两遍、只有语气词或杂音的句子。\n'
     line = lambda k: f'- 第 {k + 1} 句 [{_stamp(start[k])}–{_stamp(end[k])}] {rows[k].get("text", "")}'
     out = ['# 同一句说了几遍（候选，按文字像不像找的，留哪一遍要对着原话和时间自己定）', '']
@@ -840,7 +1047,8 @@ def retakes(rows, window=8, span=90.0):
                 spans[-1][1] = start[k + 1]
             else:
                 spans.append([start[k], start[k + 1]])
-        out += [f'- 留最后一遍的话，{"、".join(_cut(a, b) for a, b in spans)}。', '']
+        gone, word = '、'.join(_cut(a, b) for a, b in spans), unsure(g, spots)
+        out += [f'- 前面说过的先去掉：{gone}。第 {g[-1] + 1} 句后面又说了「{word}」，它自己可能就说错了，对不对看最后「说到一半又说」那一段。' if word else f'- 留最后一遍的话，{gone}。', '']
     if not groups:
         out += ['没有找到。', '']
     if inside:
@@ -854,8 +1062,17 @@ def retakes(rows, window=8, span=90.0):
                 out.append(f'- 「{unit}」说了两遍；这份转写没有逐词时间，下刀的秒数要自己量。')
             out.append('')
     if noise:
-        out += ['# 只有语气词或杂音的句子（候选：「嗯」「呃」，或者转写成了日文假名的，多半是清嗓、吸气、杂音）', '']
+        out += ['# 语气词候选（「嗯」「呃」也可能是回答，默认保留）', '']
         out += [line(i) + f'（要删就{_cut(start[i], end[i])}）' for i in noise] + ['']
+    if spots:
+        out += ['# 说到一半又说「不是」「不对」的地方（可能是说错了当场改口，也可能是在回答；软件只看得到文字，分不清）',
+                '每处连起来读一遍再定。这里列的不是同一句的两遍，不是每处都要剪。',
+                '是在回答、反问，或者先说别人的看法再推翻：一句都不剪。',
+                '是改口：留后面改过来的说法；前面那句只剪说错的那几个字，说对的留着；中间的「不是」也剪掉。接起来要是一句通顺的话。',
+                '字读不通多半是转写听错了，别急着改字：改的是文字，录音里说错的还在。',
+                '定不下来就几句都留着，交片时告诉用户是原录音第几秒，请用户听一下。', '']
+        for n, (a, b, _, _, word) in enumerate(spots, 1):
+            out += [f'## 第 {n} 处：「{word}」'] + [line(k) for k in range(a, b + 1)] + ['']
     return '\n'.join(out) + '\n'
 
 
@@ -866,16 +1083,16 @@ LEAD = 0.05         # 入点比第一个字早多少（规矩：入点放在这�
 
 def draft(rows, pause=PAUSE, duration=None):
     """口播单子草稿.tsv：照 cut add --rows 的格式（素材、从第几秒、用几秒、放在第几秒、为什么），一行一段。
-    重说.md 里同一句的前几遍、只有语气词或杂音的句子先删掉；句间空得比 pause 长的在那里剪开，入点比第一个字早 0.05 秒、
-    出点让两段合起来留 pause 秒的停顿，不越过下刀点；空得不长的连着放在一段里。一句里说两遍的只在「为什么」里点出来，不替它删。
+    只预选能确认的同人连续重录，其余候选留给人核对。句间停顿超过 pause 才切开，入点比第一个字早 0.05 秒、
+    出点让两段合起来留 pause 秒的停顿，不越过下刀点；空得不长的连着放在一段里。一句里说两遍的、后面跟着又说「不是」的只在「为什么」里点出来，不替它删。
     只是草稿：放之前 AI 要对着原话核对，哪行不对改哪行。
     duration 是录音有多长（秒）：出点不越过它（最后一句贴着文件尾时，多留的停顿会超出录音，cut add --rows 整张单子都不放）；
     不知道多长时，最后一段出点就停在最后一个字结束的地方。"""
     if not rows:
         return ''
     groups, inside, noise, text, start, end = _finds(rows)
-    drop = {k: f'和第 {g[-1] + 1} 句说的是同一句，留后一遍' for g in groups for k in g[:-1]}
-    drop.update({k: '只有语气词或杂音' for k in noise if k not in drop})
+    spots = slips(rows)
+    drop, told = settled(rows, groups, spots, text, start, end)
     twice = {i: (''.join(c for c, _ in chars[a:a + size]), chars[a][1], chars[b][1]) for i, chars, (a, b, size) in inside}
     keep = [i for i in range(len(rows)) if i not in drop and text[i]]
     cut_at = []
@@ -920,103 +1137,103 @@ def draft(rows, pause=PAUSE, duration=None):
                 unit, s1, s2 = twice[k]
                 where = f'，要删就把这一行在 {_stamp(s1)}–{_stamp(s2)} 拆开' if s1 is not None and s2 is not None else ''
                 why += f'。第 {k + 1} 句里「{unit}」说了两遍，可能是结巴也可能是故意叠着说{where}'
+            if k in told:
+                why += f'。{told[k]}'
         lines.append(f'{MEDIA}\t{inn:.3f}\t{out_at - inn:.3f}\t\t{why.replace(chr(9), " ")}')
         total += out_at - inn
     head = ['# 口播单子草稿（material 照转写排的，只是草稿）：每行一段，依次是素材、从第几秒、用几秒、放在第几秒（空着就接在上一段后面）、为什么。',
-            f'# 已经删掉重说.md 里同一句的前几遍和只有语气词或杂音的句子，句间停顿压到 {pause:g} 秒；一句里说了两遍的没删，写在那一行的为什么里。',
+            f'# 只预删同一人紧接着原样重录的长句，共 {len(drop)} 句。近似句、短答和语气词保留，请对照重说.md 核对。句间停顿最多留约 {pause:g} 秒；一句里说了两遍的没删，写在那一行的为什么里。' + (f'说到一半又说「不是」「不对」的 {len(spots)} 处软件没有定，也写在为什么里，放之前逐处看。' if spots else ''),
             f'# 共 {len(segs)} 段，合计 {total:.1f} 秒；原录音从第 {start[0]:.1f} 秒说到第 {end[-1]:.1f} 秒。',
-            '# 放之前对着原话核对，哪行不对改哪行，为什么那一格可以改写成这段讲了什么；核对好用 cut add 集名 --rows 这个文件 --track 口播轨 一次放上。',
+            '# 放之前对着原话核对，哪行不对改哪行，为什么那一格可以改写成这段讲了什么；核对好用 cut add 集名 --rows 这个文件 --track 口播轨 一次放上。一条解说录音配一部片子的用 reel edit，不用这份。',
             '# 先用 audiofix 清理、调过响度的（时长不变），把素材那一列整列换成处理过的那份（放在 时间线/处理过的素材/ 里），秒数照用。',
             '素材\t从第几秒\t用几秒\t放在第几秒\t为什么']
     return '\n'.join(head + lines) + '\n'
 
 
 PUNCT = '，。、；：？！,.;:?!…—-·「」『』“”‘’"\'()（）《》【】[] '
-WORDISH = re.compile(r"[A-Za-z0-9'][A-Za-z0-9'\-]*")
+TOKEN = re.compile(r"[+\-−]?\d+(?:\.\d+)?|[A-Za-z'][A-Za-z0-9'\-]*|\S")
 
 
-def _units(row):
-    """一句的词拆成 [字或英文词, 起, 止, 后面跟的标点]：中文一个字一个（一个词几个字平分它的时长），英文、数字一个词一个。读不了回 None。"""
-    out = []
-    for w in row.get('words') or []:
-        try:
-            text, s, e = str(w['w']), float(w['s']), float(w['e'])
-        except (KeyError, TypeError, ValueError):
-            return None
-        core = text.strip()
-        if core and all(c in PUNCT for c in core):   # 单独一个标点的词照原样留着，也不让改字跨过它
-            out.append(['', s, e, core])
-            continue
-        if WORDISH.fullmatch(core.rstrip(PUNCT)):
-            out.append([core.rstrip(PUNCT), s, e, core[len(core.rstrip(PUNCT)):]])
-            continue
-        chars = [c for c in core if c not in PUNCT]
-        k = 0
-        for c in core:
-            if c in PUNCT:
-                if out:
-                    out[-1][3] += c
-                continue
-            out.append([c, s + (e - s) * k / len(chars), s + (e - s) * (k + 1) / len(chars), ''])
-            k += 1
-    return out
+def correction(text):
+    """Match literal text, never the unsigned part of a number, a fraction or half a word."""
+    left = r'(?<![A-Za-z0-9_])' if re.match(r'[A-Za-z0-9_]', text) else ''
+    right = r'(?![A-Za-z0-9_])' if re.search(r'[A-Za-z0-9_]$', text) else ''
+    if text[0].isdigit():
+        left += r'(?<![+\-−.])'
+    if text[-1].isdigit():
+        right += r'(?!\.\d)'
+    return re.compile(left + re.escape(text) + right, re.I)
 
 
-def _joined(units):
-    text, before = '', False
-    for t, _s, _e, tail in units:
-        word = bool(WORDISH.fullmatch(t))
-        text += (' ' if text and word and before else '') + t + tail
-        before = word
-    return text
+def _pieces(text, start, end):
+    """Keep punctuation on the preceding word. Preserve signs, decimals and hyphenated words."""
+    tokens = []
+    for token in TOKEN.findall(text):
+        if tokens and token in PUNCT:
+            tokens[-1] += token
+        else:
+            tokens.append(token)
+    step = (end - start) / max(1, len(tokens))
+    return [dict(w=t, s=round(start + i * step, 3), e=round(start + (i + 1) * step, 3))
+            for i, t in enumerate(tokens)]
 
 
-TOKEN = re.compile(r"[A-Za-z0-9'][A-Za-z0-9'\-]*|\S")
+def _correct_words(row, matches, right):
+    """Use the text matches for the word track too, with exact timed boundaries or no write."""
+    units = []
+    for w in row['words']:
+        units.extend(_pieces(str(w['w']), float(w['s']), float(w['e'])))
+    raw = ''.join(w['w'] for w in units)
+    text = str(row['text'])
+    compact = ''.join(text.split())
+    if raw.casefold() != compact.casefold() or len(raw) != len(compact):
+        raise ValueError('逐词记录与正文不一致，请核对原音并用 material set 按行改字幕。')
+    spans, cursor = [], 0
+    for w in units:
+        spans.append((cursor, cursor + len(w['w'])))
+        cursor += len(w['w'])
+    for m in reversed(matches):
+        start = len(''.join(text[:m.start()].split()))
+        end = start + len(''.join(m.group().split()))
+        lo = next(i for i, (a, b) in enumerate(spans) if a <= start < b)
+        hi = next(i for i, (a, b) in enumerate(spans) if a < end <= b)
+        # Two replacements must not affect the same timed atom.
+        if spans[lo][0] != start or raw[end:spans[hi][1]].strip(PUNCT):
+            raise ValueError('校正会切开原来的一个词，请写完整词或用 material set 按行改字幕。')
+        tail = raw[end:spans[hi][1]]
+        units[lo:hi + 1] = _pieces(right + tail, units[lo]['s'], units[hi]['e'])
+    return units
 
 
-def _tokens(text):
-    """和 _units 同一套切法：英文、数字连着的算一个词，别的一个字一个，标点和空白不算（中改英拆成单个字母、中英混排找不到）。"""
-    return [t for t in TOKEN.findall(str(text)) if t not in PUNCT]
-
-
-def fix_rows(rows, pairs):
-    """转写里认错的字一次改掉：pairs 是 [(错, 对)]。中文按字找，英文按整词找（不分大小写），只在一句里面找；
-    改过的那几个字或词平分原来那几个的起止时间，后面跟的标点留在最后一个上。回 (改好的 rows, [(错, 对, [第几句…])])。"""
+def fix_rows(rows, pairs, *, replace_all=True):
+    """Update the transcript and the timing track together. Report the one-based row numbers."""
     rows = json.loads(json.dumps(rows))
     hits = []
     for wrong, right in pairs:
-        want = [_norm(x) for x in _tokens(wrong)]
-        put = _tokens(right)
+        pattern = correction(wrong)
+        if not replace_all:
+            # Count against the working copy so earlier pairs can introduce new matches.
+            count, examples = 0, []
+            for i, row in enumerate(rows, 1):
+                text = str(row.get('text', ''))
+                n = sum(1 for _ in pattern.finditer(text))
+                count += n
+                if n and len(examples) < 5:
+                    examples.append(f'第 {i} 句 {text[:65]}')
+            if count > 1:
+                sample = theirs('，'.join(examples))
+                raise ValueError(f'「{theirs(wrong)}」共 {count} 处，加 --all 才会全部替换。{sample}。'
+                                 '只改某句字幕请用 material set 口播表.tsv 字幕 句号=新字幕。')
         where = []
         for i, row in enumerate(rows):
-            if not row.get('words') and want and put and row.get('text'):   # 只有句子时间的转写（DeepSeek 那条路）：直接改这一句的字，起止不动
-                text = str(row['text'])
-                if wrong.isascii():
-                    new, n = re.subn(r'(?<![A-Za-z0-9_])' + re.escape(wrong) + r'(?![A-Za-z0-9_])', lambda _m: right, text, flags=re.I)
-                else:
-                    new, n = text.replace(wrong, right), text.count(wrong)
-                if n:
-                    row['text'] = new
-                    where.append(i + 1)
+            text = str(row.get('text', ''))
+            matches = list(pattern.finditer(text))
+            if not matches:
                 continue
-            units = _units(row)
-            if not units or not want or not put:
-                continue
-            got, n, k = [], 0, 0
-            while k < len(units):
-                if [_norm(u[0]) for u in units[k:k + len(want)]] == want:
-                    a, b, tail = units[k][1], units[k + len(want) - 1][2], units[k + len(want) - 1][3]
-                    step = (b - a) / len(put)
-                    got += [[p, a + step * j, a + step * (j + 1), tail if j == len(put) - 1 else ''] for j, p in enumerate(put)]
-                    k, n = k + len(want), n + 1
-                else:
-                    got.append(units[k])
-                    k += 1
-            if n:
-                row['words'] = [dict(w=t + tail, s=round(s, 3), e=round(e, 3)) for t, s, e, tail in got]
-                text = str(row.get('text', ''))
-                row['text'] = text.replace(wrong, right) if text.count(wrong) == n else _joined(got)
-                where.append(i + 1)
+            if row.get('words'):
+                row['words'] = _correct_words(row, matches, right)
+            row['text'] = pattern.sub(lambda _: right, text)
+            where.append(i + 1)
         hits.append((wrong, right, where))
     return rows, hits
 

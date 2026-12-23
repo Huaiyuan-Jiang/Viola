@@ -1,6 +1,6 @@
 {
   "name": "sfx",
-  "line": "自带合成音效，不联网不要密钥；有 Freesound 密钥时再多搜实录",
+  "line": "要加音效时用，自带的不联网，有 Freesound 密钥能多搜实录",
   "usage": "python {kit}/tool.py sfx search 转场 或 sfx get sfx:whoosh-mid",
   "evidence": "没配 Freesound 密钥时，成员找不到来源清楚的音效，成片配不上；用程序合成的噪声顶替真实录音，听起来会有杂音。",
   "needs": ["python:numpy"],

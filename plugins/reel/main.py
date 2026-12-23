@@ -31,7 +31,7 @@ FOREGROUND = 45     # 前台建这么多秒，剩下的交给 later
 PARALLEL = 3
 STALE = 20          # 正在建的标记这么多秒没更新就当那条命令已经没了
 TILE_W, COLS, PER_SHEET = 256, 6, 36
-USAGE = ('用法：reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
+USAGE = ('配音配画、保留现场声、重排录音用 reel edit help。用法：reel story plan 片源（先本机测速，查人物、台词和事件用 reel story help）；reel index [素材/片源]（建片库，长片只取关键帧，短片每秒一格；建不完会给一条 later 命令接着建）；'
          'reel sheet 片子 [--range 3700..3800 | --around 1200,4500 --span 30]（从片库拼图，格子上是原片秒数）；'
          'reel sheet 素材/片源（每个片子一行，翻一遍全部片源）；'
          'reel find 关键词|关键词 [片子]（按台词找：要先用 material 转过台词，或者片子旁边有同名 .srt）；'
@@ -162,7 +162,7 @@ def probe(fp, path):
         return None
     if not (math.isfinite(dur) and dur > 0 and v.get('width')):
         return None
-    return dict(dur=dur, start=start if math.isfinite(start) else 0.0, w=int(v['width']), h=int(v['height']))
+    return dict(dur=dur, start=start if math.isfinite(start) else 0.0, w=int(v['width']), h=int(v['height']), codec=str(v.get('codec_name') or ''))
 
 
 # ---------- 一部片子的片库 ----------
@@ -213,7 +213,8 @@ class Film:
         os.replace(tmp, self.dir / 'meta.json')
 
     def done(self):
-        return bool(self.meta().get('done'))
+        m = self.meta()
+        return bool(m.get('done')) and (self.info.get('codec') != 'av1' or m.get('way') == 'cpu')   # 以前用显卡建的 AV1 小图不算，重建
 
     def segs(self):
         return sorted(p for p in self.dir.glob('seg_*') if p.is_dir() and not is_link(p))
@@ -269,7 +270,7 @@ class Job:
 
     def __init__(self, ff, f):
         self.ff, self.f = ff, f
-        self.way = f.meta().get('way') or WAYS[0]
+        self.way = 'cpu' if f.info.get('codec') == 'av1' else f.meta().get('way') or WAYS[0]   # AV1 只用处理器解：剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿（见 shell/cut/export.cjs 的 HW_CODECS）
         self.start_seg()
 
     def start_seg(self):
@@ -336,15 +337,17 @@ def known_info(work, lib, film):
         if not isinstance(m, dict):
             return None
         info = dict(dur=float(m['dur']), start=float(m['start']), w=int(m['w']), h=int(m['h']))
+        codec = str(m['codec'])   # 以前建的没记编码：films_for 问一次、补上
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
-    return info if all(math.isfinite(v) for v in info.values()) and info['dur'] > 0 else None
+    return dict(info, codec=codec) if all(math.isfinite(v) for v in info.values()) and info['dur'] > 0 else None
 
 
 def films_for(work, lib, fp, given):
     out, bad = [], []
     for film in given:
-        info = known_info(work, lib, film) or probe(fp, film)
+        known = known_info(work, lib, film)
+        info = known or probe(fp, film)
         if not info:
             bad.append(rel(work, film))
             continue
@@ -352,6 +355,14 @@ def films_for(work, lib, fp, given):
         f.dir.mkdir(exist_ok=True)
         if is_link(f.dir):
             raise Bad(f'{rel(work, f.dir)} 是链接，片库不往里写。')
+        m = {} if known else f.meta()
+        if m and not f.busy():   # 以前建的没记编码：问到了补进去，下次不再问。几条命令可能同时头一次看：只读一次、只补编码，临时文件各用各的
+            tmp = f.dir / f'meta.json.{os.getpid()}.tmp'
+            try:
+                tmp.write_text(json.dumps(dict(m, **f.info), ensure_ascii=False), encoding='utf-8')
+                os.replace(tmp, f.dir / 'meta.json')
+            except OSError:   # 别人正开着这份记录，换不上：不留半截的，下次再补
+                tmp.unlink(missing_ok=True)
         out.append(f)
     return out, bad
 
@@ -525,7 +536,7 @@ MIN_TILE = 150   # 格子再窄就看不清人了
 
 
 def layout(ctx, cols):
-    """照核心给的 max_width 定一张拼图几列、格子多宽、最多几格、最多多高。
+    """照核心给的 max_width 定一张拼图几列、格子多宽、最多几格、整张图的高度上限。
     MiniMax 的 max_width 是 640：上下文里的图越大，之后每次调用都要多等好几秒
     所以宽度窄的模型一张图格子少、整张不过 0.5 兆像素左右；宽的模型照旧 6 列 36 格。"""
     max_width = int(ctx.get('max_width') or 1600)
@@ -778,8 +789,8 @@ def finite(x):
     return v if math.isfinite(v) else None
 
 
-def shots_of_timeline(work, given, track):
-    """时间线主轨（或 --track 那条）上的每一镜：(时间线起点, 素材, 入点, 用几秒)。"""
+def timeline_track(work, given, track):
+    """Return a named or primary track, using the same project fence for boards and spot checks."""
     name = str(given).replace('\\', '/').strip().strip('/')
     name = name[len('时间线/'):] if name.startswith('时间线/') else name
     name = name[:-5] if name.lower().endswith('.json') else name
@@ -796,6 +807,12 @@ def shots_of_timeline(work, given, track):
     t = next((t for t in tracks if t.get('id') == track), None) if track else next((t for t in tracks if t.get('kind') == 'video' and t.get('clips')), None)
     if not t:
         raise Bad(f'这一集没有{"编号 " + track + " 的轨" if track else "放了画面的轨"}。')
+    return t
+
+
+def shots_of_timeline(work, given, track):
+    """时间线主轨（或 --track 那条）上的每一镜：(时间线起点, 素材, 入点, 用几秒)。"""
+    t = timeline_track(work, given, track)
     out = []
     for c in t.get('clips') or []:
         if not isinstance(c, dict) or not c.get('media'):
@@ -1259,6 +1276,14 @@ def review(work, a, ctx, shots):
 
 def run(args, ctx):
     work = Path(ctx['work']).resolve()
+    if args and args[0] == 'edit':
+        import sys
+        from . import edit
+        return edit.run(sys.modules[__name__], args[1:], ctx)
+    if args and args[0] == 'story':
+        import sys
+        from . import story
+        return story.run(sys.modules[__name__], args[1:], ctx)
     if not args or args[0] in ('-h', '--help', 'help'):
         return USAGE, 0 if args else 1
     if any(x in ('-h', '--help') for x in args[1:]) or args[1:] == ['help']:   # find help 素材/a.mp4 是找「help」这个词

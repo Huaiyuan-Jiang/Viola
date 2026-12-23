@@ -282,7 +282,7 @@ def start(work, preset, rest=(), *, job=None, scoped=(), materials=(), overrides
         write_rules_mark(work, preset)
     got = ('素材：' + '、'.join(files)) if files else '用户没给素材：先看 素材/ 里有什么，对不上就问用户要。'
     saved = '参数只在当前任务生效。' if job else f'参数已存到 {CHOSEN}，项目规矩里也记了一句。'
-    if not files and preset.get('id') in ('aigen', 'storyboard', 'character', 'prompt'):
+    if not files and preset.get('id') in ('aigen', 'storyboard', 'character', 'prompt', 'seedance', 'minimax-h3'):
         got = '先用这次给的文字，确实缺必要资料再问。'
     head = f'这件活照预设「{preset["name"]}」做。{got}\n{saved}{check_say}\n\n'
     return head + text

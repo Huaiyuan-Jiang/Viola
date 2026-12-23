@@ -181,6 +181,9 @@ class Claude(Base):
         except (OSError, ValueError, AttributeError, RecursionError):   # not known: left alone
             return True
 
+    def thinking_by(self, model):   # mind() below
+        return 'program' if self.elsewhere() else 'us'
+
     def mind(self, level=None):
         """Settings for the turn that keep its thinking on, whatever the user's own Claude Code is set to, at the level picked here, else at
         its model's own: a CLAUDE_CODE_EFFORT_LEVEL of theirs goes before --effort, so it is always said. Empty is as if it were not there (seen in

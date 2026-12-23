@@ -111,6 +111,21 @@ def readings(logs, audio, duration):
     return result
 
 
+def black_said(root, box, name, whole):
+    """Black under captions, a logo or a small figure was looked for when this very film (`name`, the main version or another) was made; it is read
+    from that record, never measured here, so nothing wrong with it touches the readings above. '' when it was looked for and there is none: 黑场
+    then stands as measured."""
+    try:
+        result = saved.obj(saved.read(box / 'result.json'))
+        item = next(v for v in [result, *(result.get('more') or [])] if isinstance(v, dict) and v.get('file') == name)
+        mostly = main.measured_of(root, item, box.name)['mostly_black'] if 'mostly_black' in item['measured'] else None
+    except (*ERRORS, StopIteration, KeyError):
+        mostly = None
+    if mostly == [] and whole is not None:
+        return ''
+    return main.black_said(None if whole is None else [{'from': a, 'to': b} for a, b in whole], mostly)
+
+
 def frame(film, at, timeout):
     # Input seeks are approximate. The receipt records requested times separately from exact reads.
     exe = shutil.which('ffmpeg')
@@ -198,6 +213,7 @@ def collect(root, scratch, a, ctx):
         found[NAMES[0]] = dict(shots=rows, pages=samples)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         missing[NAMES[0]] = str(exc) if isinstance(exc, ValueError) else '取帧失败，请用 look frames 分段核对。'
+    black = black_said(root, box, name, found.get('黑场'))
     cues = main.subtitle_cues(doc)
     found['字幕'] = dict(count=len(cues), max_chars=a.max_chars,
                        outside=[dict(line=n, text=text, start=start, end=start+dur)
@@ -224,17 +240,19 @@ def collect(root, scratch, a, ctx):
         pass
     missing.setdefault('字层压住', f'缺本版字层范围，请用 look layout "{a.episode}"。')
     missing.setdefault('逐字差异', '缺定稿，请加 --script 文稿。')
-    missing = {k: missing.get(k, '没有完整测量结果，请检查成片音画。') for k in NAMES if k not in found}
+    missing = {k: missing.get(k, '没量成，请检查成片音画。') for k in NAMES if k not in found}
     if saved.capture(root, box, name) != data['exportIdentity'] or review_log.sha(root / rel) != sha:
         raise ValueError('取证时文件已变，请重新选择版本。')
     report = dict(film=name, export=data['exportIdentity'], timeline=sha, script=a.script, script_sha256=script_sha, measured=found,
-                  missing=missing, findings=data.get('findings', []), notes=data.get('notes', []))
+                  black=black, missing=missing, findings=data.get('findings', []), notes=data.get('notes', []))
     path = folder / 'report.json'
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), 'utf8')
     lines = [f'共 {len(NAMES)} 项，已量 {len(found)} 项。取证表在 {path.relative_to(root).as_posix()}。']
     lines.extend(f'未核。{label}。{why}' for label, why in missing.items())
+    if black:
+        lines.append(f'黑场。{black}。')
     for k in NAMES[1:]:
-        if k in found:
+        if k in found and not (k == '黑场' and black):
             lines.append(f'{k}。' + json.dumps(found[k], ensure_ascii=False)[:360])
     if NAMES[0] in found:
         lines.extend(p['path'] + '，按行从左到右约在第 ' + '、'.join(f'{t:g}' for t in p['approx']) + ' 秒。' for p in samples)

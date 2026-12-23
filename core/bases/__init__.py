@@ -112,13 +112,13 @@ EFFORT_HOW = dict(gemini='own_settings')
 
 
 def effort_of(base, model):
-    """What the window shows for a seat's thinking level: {efforts, effort_now} for a model it can be set for, {thinks: True or False} for one
-    with no levels that is known to think or to have no thinking, else {}."""
+    """What the window shows for a seat's thinking level: {thinks: False} for a model known to have no thinking, else {thinking_by} (Base.thinking_by),
+    with {efforts, effort_now} where it can be set; {} where that cannot be read."""
     try:
-        thinks, levels = base.thinks(model), base.efforts(model) or []
-        if thinks is False or thinks and not levels:
-            return dict(thinks=thinks)
-        return dict(efforts=levels, **({'effort_now': now} if levels and (now := base.effort_now(model)) else {})) if levels else {}
+        if base.thinks(model) is False:
+            return dict(thinks=False)
+        levels = base.efforts(model) or []
+        return dict(thinking_by=base.thinking_by(model), **({'efforts': levels} if levels else {}), **({'effort_now': now} if levels and (now := base.effort_now(model)) else {}))
     except Exception:   # noqa: BLE001  a route or catalog that cannot be read now: the level is not offered, the list still comes
         return {}
 
@@ -132,7 +132,14 @@ def mine(base):   # the program this harness runs is one the software put in (pr
         return False
 
 
-def catalog(fresh=True):
+def here(listed, folder):   # the list as it is for the project in `folder` (Base.away)
+    for b in listed if folder else []:
+        if any(m.get('thinking_by') == 'us' for m in b['models']) and get(b['name']).away(folder):
+            [m.update(thinking_by='program') for m in b['models'] if m.get('thinking_by') == 'us']
+    return listed
+
+
+def catalog(fresh=True, folder=None):
     """What `bases --json` answers: each real harness, can it be used here, the models to pick from. A file named by CREATOR_BASES_FILE
     stands in for all of it (tests, screenshots of the window): nothing is started and no harness's settings are read then.
     Every harness is asked at once, not one after another (the window's 加成员 list was slow, slower still from
@@ -150,7 +157,7 @@ def catalog(fresh=True):
             kept = json.loads(seen.read_text(encoding='utf-8'))
             if isinstance(kept, list) and [b.get('name') if isinstance(b, dict) else None for b in kept] == names and \
                     all(0 <= time.time() - (b.get('checked_at') or 0) < SEEN_S for b in kept):
-                return kept
+                return here(kept, folder)
         except (OSError, ValueError, TypeError):
             pass
 
@@ -163,16 +170,16 @@ def catalog(fresh=True):
                 model["caps"] = caps
             model.update(effort_of(base, model["id"]))
         return dict(name=name, title=base.title, usable=usable, why=why, fix='' if usable else base.fix, models=models or [],
-                    free_model=models is None, streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions() if seen else [], checked_at=int(time.time()),
+                    free_model=models is None, **(effort_of(base, '') if models is None else {}), streams=base.streams, steers=base.steers, hears=base.hears, mcp=base.mcp, notes=base.conditions() if seen else [], checked_at=int(time.time()),
                     effort_how=base.effort_how if base.effort_how != 'none' else EFFORT_HOW.get(name, 'none'), **({} if seen else {'unseen': 'saved' if saved else True}))
     with ThreadPoolExecutor(max(len(names), 1)) as pool:
         out = list(pool.map(one, names))
     if quiet:
-        return out   # not kept: once the user lets it look, the next first look asks them all
+        return here(out, folder)   # not kept: once the user lets it look, the next first look asks them all
     try:
         seen.parent.mkdir(parents=True, exist_ok=True)
         (tmp := seen.with_name(f'{SEEN}.{os.getpid()}.tmp')).write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
         os.replace(tmp, seen)
     except OSError:
         pass   # only the next first look is slower
-    return out
+    return here(out, folder)

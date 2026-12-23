@@ -1,0 +1,83 @@
+{
+ "version": 1,
+ "id": "seedance",
+ "number": 26,
+ "name": "Seedance 提示词",
+ "en": "Seedance prompts",
+ "line": "去即梦做视频前想先备好中文提示词，只出文字不出片",
+ "input": "想法、想用的版本，可选开头的图、开头和结尾两张图、参考素材和台词",
+ "output": "可复制的 Seedance 中文提示词，直接贴进即梦",
+ "not": "只写提示词时，不上传素材、不生成视频、不花钱。要出片就照常走生成，花钱前先问，这份只管提示词怎么写。用别的视频工具，选「写视频提示词」。",
+ "skills": [],
+ "params": [
+  {
+   "key": "seedance_version",
+   "label": "按哪个版本写",
+   "value": "Seedance 2.5",
+   "kind": "默认",
+   "choices": [
+    "Seedance 2.5",
+    "Seedance 2.0"
+   ]
+  }
+ ],
+ "practice": {
+  "mode": "gen",
+  "boundary": "只写提示词时，不上传素材、不生成视频、不花钱。要出片就照常走生成，花钱前先问，这份只管提示词怎么写。用别的视频工具，选「写视频提示词」。",
+  "needs": [
+   "提示词",
+   "提示语",
+   "prompt",
+   "写法",
+   "integrated_multimodal_description",
+   "subject_definitions",
+   "retention_analysis",
+   "参考素材职责"
+  ],
+  "avoid": [
+   "不要提示词",
+   "不写提示词",
+   "即梦出图",
+   "即梦图片",
+   "seedream"
+  ],
+  "steps": [
+   {
+    "name": "选写法",
+    "when": [
+     "seedance",
+     "seedance2.0",
+     "seedance 2.0",
+     "seedance2.5",
+     "seedance 2.5",
+     "即梦",
+     "用即梦",
+     "即梦提示词",
+     "即梦的提示词",
+     "即梦视频",
+     "dreamina"
+    ],
+    "how": "先分清是 2.0 还是 2.5，手上是只有想法、首帧、首尾帧、几份参考，还是要改现成视频。整套写法用 skills read preset-seedance 读。"
+   },
+   {
+    "name": "指派素材",
+    "when": [
+     "@图片1",
+     "@视频1",
+     "@音频1",
+     "参考素材职责"
+    ],
+    "how": "按上传顺序编号，一份素材一行，写清取什么、不取什么。2.5 的首帧和尾帧各占一行。台词放花括号，音效放尖括号。"
+   }
+  ]
+ },
+ "scope": "task",
+ "deliver": [
+  {
+   "key": "writing",
+   "label": "可复制的 Seedance 提示词",
+   "kind": "writing",
+   "how": "按要求在对话交文字或另存文稿。无需生成图片或视频。"
+  }
+ ]
+}

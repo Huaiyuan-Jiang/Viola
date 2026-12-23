@@ -35,7 +35,8 @@
     key:'M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2zM16 7h.1',
     notify:'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0',
     book:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
-    close:'M6 6l12 12M18 6 6 18'
+    close:'M6 6l12 12M18 6 6 18',
+    more:'M6 9l6 6 6-6'
   };
   const seen=new Set(), prefix='creator.featureHelp.v1.';
   let current=null, note=null;
@@ -178,10 +179,21 @@
       n.on=null;return false;
     }
     const [at,before]=spot(n.parent);
-    if(n.on===at && n.box.isConnected!==false) return true;
+    if(n.on===at && n.box.isConnected!==false) { fit(n);return true; }
     n.on=at;n.box.classList.toggle('fh-in',at!==doc.body);
     keepEnd(()=>at.insertBefore(n.box,before||null));
+    fit(n);
     return true;
+  }
+  // 剪辑页右栏矮的时候，整张小卡会把对话挤没。量一下对话还剩多高：露不全最新一句（很长的按三行算），就收成标题加一句话（.fh-short），点小箭头看全文。
+  // 收了就不来回变，窗口大小变了才重新量。别处的小卡不收；选中片段、小卡先让开的时候（offsetParent 是 null）不量，不然属性收走以后它就一直收着
+  function fit(n) {
+    const list=n.on.classList?.contains('cut-chat')?n.on.querySelector('.cut-chat-list'):null, c=n.box.classList, size=list?win.innerWidth+'x'+win.innerHeight:'';
+    const tight=()=>{const m=[...list.querySelectorAll('.cut-msg')].pop();return list.clientHeight<Math.min(m?m.offsetHeight:58,102)+12;};
+    if(list && n.box.offsetParent===null) return;
+    if(n.size===size && (!list || c.contains('fh-short') || !tight())) return;
+    n.size=size;
+    keepEnd(()=>{c.remove('fh-short');if(list && tight()) c.add('fh-short');});
   }
   function tell(key,parent) {
     if(taken() || current || win.CreatorTour?.running() || win.CreatorOnboard?.busy()) return;
@@ -191,10 +203,14 @@
     mark.append(icon(key));
     const close=button('fh-close',null,()=>endNote(true),'close');
     close.title=ui.close;close.setAttribute('aria-label',ui.close);
-    head.append(mark,el('b','fh-note-title',f.name),close);
+    // 收起来的小卡才看得见的小箭头：看全文、收回去。全文自己会滚，键盘也要能停上去
+    const copy=el('p','fh-copy',f.result), more=button('fh-more',null,()=>keepEnd(()=>open(!box.classList.contains('fh-open'))),'more');
+    const open=on=>{box.classList.toggle('fh-open',on);more.title=on?ui.less:ui.more;more.setAttribute('aria-label',more.title);more.setAttribute('aria-expanded',String(on));if(on) copy.setAttribute('tabindex','0');else copy.removeAttribute('tabindex');};
+    open(false);
+    head.append(mark,el('b','fh-note-title',f.name),more,close);
     const foot=el('div','fh-note-foot');foot.append(button('fh-done',ui.ack,()=>endNote(true)));
     box.setAttribute('role','status');box.dataset.feature=key;
-    box.append(head,el('p','fh-note-lead',f.purpose),el('p','fh-copy',f.result),foot);
+    box.append(head,el('p','fh-note-lead',f.purpose),copy,foot);
     const n=note={box,key,parent,shown:0,left:20000};   // shown：露在外面多少毫秒了
     n.timer=setInterval(()=>{
       if(taken()) { if(note===n) endNote(false); return; }

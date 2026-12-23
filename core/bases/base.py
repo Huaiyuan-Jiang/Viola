@@ -421,6 +421,16 @@ class Base:
         None when not known, and then the window says that too."""
         return None
 
+    def thinking_by(self, model):
+        """Who turns the thinking of a seat with no level set on, as its turns are really sent: 'us', or, with nothing sent, 'vendor' (documented as on),
+        'route' (left to the address: a relay the user typed in, a vendor that does not say) or 'program' (the harness's own settings)."""
+        return 'us' if self.effort_for(model) else 'program'
+
+    def away(self, folder):
+        """Do files in this project's own folder send its turns to an address of the user's, so that nothing about thinking is sent there? The list of
+        models is one for every project: catalog() asks this for the one on screen."""
+        return False
+
     def effort_default(self, model):
         """The level handed over when the user set none: its vendor's own default, for a harness that left alone would turn thinking off
         or send another level; None where the harness sends the vendor's default by itself."""

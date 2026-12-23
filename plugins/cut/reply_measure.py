@@ -4,7 +4,6 @@
 这里按和剪辑页、导出同一套摆法（shell/cut/model.js 的 layout、maskAlpha，text.js 的 measure）算出画面、蒙版、字块落在画布的哪几个像素、
 有没有出画、画布有没有露底；能读素材时再量一帧：字底下那块画面有多亮、转场切点前后两帧亮度差多少、声音最响多少分贝。
 只在 step 改成以后、放开锁以后调，量不出就不说，不拦命令；过了 LIMIT 秒就不再开始读素材，每次读的超时取 WALL 剩下的时间。"""
-import json
 import math
 import re
 import shutil
@@ -15,9 +14,6 @@ from copy import deepcopy
 from pathlib import Path
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-ALPHA_EXT = re.compile(r'\.(mov|webm|mkv|avi|png|webp|gif|apng|tiff?)$', re.I)   # 这些格式可能带透明
-ALPHA_FMT = re.compile(r'yuva|rgba|argb|bgra|abgr|gbrap|^ya|pal8')
-_ALPHA = {}
 LIMIT = 0.8          # 读素材的量法开工前已经用掉这么多秒就不读了
 WALL = 1.0           # 一条命令的核对量最多花这么多秒：每次读素材的超时取剩下的时间，慢盘上也不会拖到好几秒
 _deadline = [None]
@@ -28,7 +24,7 @@ TEXTY = ('text', 'size', 'font', 'bold', 'italic', 'x', 'y', 'scale', 'rotation'
          'bg_color', 'bg_alpha', 'shadow', 'start', 'duration')
 KEYED = ('x', 'y', 'scale', 'rotation', 'opacity')
 DEF = dict(x=0.0, y=0.0, scale=1.0, rotation=0.0, opacity=1.0, volume=1.0)
-SNAP = set(GEO + TEXTY + ('volume', 'transition', 'keys', 'fade_in', 'fade_out', 'in', 'speed', 'reverse'))   # 改之前要记下来比的键
+SNAP = set(GEO + TEXTY + ('volume', 'transition', 'keys', 'fade_in', 'fade_out', 'in', 'speed', 'reverse', 'hidden', 'blend', 'alpha_in', 'alpha_out'))   # 改之前要记下来比的键
 VIS_OPS = {'set', 'add', 'key', 'copy', 'move', 'motion', 'preset', 'paste', 'curve', 'keymove', 'canvas', 'text', 'subs', 'find', 'freeze'}
 
 
@@ -59,7 +55,8 @@ def snapshot(doc):
         for c in t.get('clips') or []:
             if isinstance(c, dict) and c.get('id'):
                 out[c['id']] = (t.get('id'), {k: deepcopy(c.get(k)) for k in SNAP})   # 深拷：apply 原地改关键帧时也比得出来
-    return dict(clips=out, canvas=dict((doc or {}).get('canvas') or {}), markers=deepcopy((doc or {}).get('markers') or []))
+    hid = {t.get('id'): bool(t.get('hidden')) for t in (doc or {}).get('tracks') or [] if isinstance(t, dict)}
+    return dict(clips=out, canvas=dict((doc or {}).get('canvas') or {}), markers=deepcopy((doc or {}).get('markers') or []), hidden=hid)
 
 
 def changed(before, doc):
@@ -79,6 +76,8 @@ def changed(before, doc):
             keys = {k for k, v in was[1].items() if c.get(k) != v}
             if was[0] != t.get('id'):
                 keys.add('track')
+            if bool(t.get('hidden')) != ((before or {}).get('hidden') or {}).get(t.get('id'), bool(t.get('hidden'))):
+                keys.add('hidden')   # 整轨藏起来或显示出来：这条轨上每段都算改了显隐
             if keys:
                 out.append((t, c, False, keys))
     return out
@@ -253,36 +252,9 @@ def sec_(t):
     return f'{t:.2f}'.rstrip('0').rstrip('.')
 
 
-def see_through(work, doc, c):
-    """上层这段素材可能带透明：带透明就挡不住下面，不报。mp4 这类不带；mov、webm、png 这类问 ffprobe，问不出当带透明。"""
-    if c.get('solid'):
-        return False
-    rel = str(c.get('media') or '')
-    if not ALPHA_EXT.search(rel):
-        return False
-    path = media_path(work, rel) if work else None
-    exe = shutil.which('ffprobe')
-    if path is None or not exe:
-        return True
-    try:
-        key = (str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return True
-    if key not in _ALPHA:
-        try:
-            done = subprocess.run([exe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'json', str(path)],
-                                  capture_output=True, timeout=room(2), creationflags=HIDE, stdin=subprocess.DEVNULL)
-            fmt = str(((json.loads(done.stdout.decode('utf-8', 'replace') or '{}').get('streams') or [{}])[0]).get('pix_fmt') or '')
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError, AttributeError):
-            return True
-        if not fmt:
-            return True
-        _ALPHA[key] = bool(ALPHA_FMT.search(fmt))
-    return _ALPHA[key]
-
-
 def picture(doc, name, tr, c, t, *, short=False, work=None):
     """一段画面在第 t 秒的核对句；short 时只给框、盖住几成和毛病（关键帧逐刻列）。work 给了才看素材带不带透明（带的挡不住下面）。"""
+    from .seam_cover import see_through
     thin = lambda x: work is not None and see_through(work, doc, x)   # noqa: E731
     clear = thin(c)
     W, H, bg = canvas_of(doc)
@@ -795,30 +767,93 @@ def mark_note(work, doc, before, budget):
 VOICE_NAME = re.compile(r'口播|人声|旁白|配音|对白|voice|vo\b|narr', re.I)
 
 
-def duck_note(work, doc, hits, budget):
-    """cut duck 以后：挑一段口播正在说的时候（最多量 2 秒），量口播和压低后的音乐各多响，差多少分贝。"""
+def ducked_runs(music):
+    """音乐片段压到底的那几段（时间线秒）：相邻两个音量关键帧都落在最低值、又比没压时低的地方。直接按关键帧算，长配乐、几百个关键帧也快。没压的回 []。"""
+    from .ops import kt
+    keys = (music.get('keys') or {}).get('volume') if isinstance(music.get('keys'), dict) else None
+    if not isinstance(keys, list) or len(keys) < 2:
+        return []
+    try:
+        ks = [kt(k) for k in keys]
+        vals = [num(k[1], 1) for k in ks]
+    except (TypeError, IndexError):
+        return []
+    low, top = min(vals), max(vals)
+    if top - low < 1e-6:
+        return []
+    m0, m1 = num(music.get('start')), num(music.get('start')) + num(music.get('duration'))
+    flat = lambda v: v <= low * 1.01 + 1e-9   # noqa: E731
+    out = []
+    if flat(vals[0]):
+        out.append([m0, m0 + num(ks[0][0])])
+    for k0, k1, v0, v1 in zip(ks, ks[1:], vals, vals[1:]):
+        if flat(v0) and flat(v1):
+            a, b = m0 + num(k0[0]), m0 + num(k1[0])
+            if out and abs(out[-1][1] - a) < 1e-6:
+                out[-1][1] = b
+            else:
+                out.append([a, b])
+    if flat(vals[-1]):
+        a = m0 + num(ks[-1][0])
+        if out and abs(out[-1][1] - a) < 1e-6:
+            out[-1][1] = m1
+        else:
+            out.append([a, m1])
+    return [(max(m0, x), min(m1, y)) for x, y in out if min(m1, y) - max(m0, x) > 1e-6]
+
+
+def spoken_low(work, voice, music):
+    """口播这一段转写过的：[(从, 到)…]，音乐压到底、又照逐词表真在说话的时候。没有逐词表回 None。"""
+    from . import ops
+    media = str(voice.get('media')).replace('\\', '/')
+    rows = ops.talk_words(work, [media]).get(media)
+    if not rows or voice.get('reverse'):
+        return None
+    talk = []
+    for a, b in sorted(ops.talk_times(voice, rows)):
+        if talk and a - talk[-1][1] < 0.3:   # 词和词之间
+            talk[-1][1] = max(talk[-1][1], b)
+        else:
+            talk.append([a, b])
+    return [(max(a, x), min(b, y)) for a, b in talk for x, y in ducked_runs(music) if min(b, y) > max(a, x)]
+
+
+def duck_note(work, doc, hits, budget, name=''):
+    """cut duck 以后：挑一段口播正在说、音乐压到底的时候（最多量 2 秒），量口播和压低后的音乐各多响，差多少分贝。
+    口播只认这一刻真出声的片段：音量 0（静音的原声）、静音轨上的不算；量的那几秒落在音乐压低的那段里，不去量没压的地方。
+    口播转写过的，再挑照逐词表真在说话的那一段。"""
+    from . import ops
     if not can_read() or not budget():
         return ''
     moved = {c.get('id') for _, c, _, keys in hits if 'keys' in keys}
     for tr, music, _, keys in hits:
         if 'keys' not in keys or not has_sound(doc, music):
             continue
-        m0, m1 = num(music.get('start')), num(music.get('start')) + num(music.get('duration'))
+        runs = ducked_runs(music) or [(num(music.get('start')), num(music.get('start')) + num(music.get('duration')))]
         voices = []
         for vt in doc.get('tracks') or []:
             if not isinstance(vt, dict) or vt.get('kind') == 'text' or vt is tr or vt.get('muted') is True:
                 continue
             for v in vt.get('clips') or []:
-                if not isinstance(v, dict) or v.get('id') in moved or v.get('muted') is True or not has_sound(doc, v):
-                    continue
-                a, b = max(m0, num(v.get('start'))), min(m1, num(v.get('start')) + num(v.get('duration')))
-                if b - a >= 0.3:
-                    voices.append((0 if VOICE_NAME.search(str(vt.get('name') or '')) else 1, -(b - a), vt, v, a, b))
+                if not isinstance(v, dict) or v.get('id') in moved or not ops.audible(doc, vt, v) or not has_sound(doc, v) or source_time(doc, v, num(v.get('start'))) is None:
+                    continue   # 和 cut duck 认口播同一个口径：静音、音量 0、定格、图片都不算出声
+                for r0, r1 in runs:
+                    a, b = max(r0, num(v.get('start'))), min(r1, num(v.get('start')) + num(v.get('duration')))
+                    if b - a >= 0.3 and value_at(v, 'volume', (a + b) / 2) > 1e-3:
+                        voices.append((0 if ops.VOICE.search(str(vt.get('name') or '')) else 1, -(b - a), vt, v, a, b))
         if not voices:
             continue
-        _, _, vt, voice, a, b = min(voices, key=lambda x: (x[0], x[1]))
+        for _, _, vt, voice, a, b in sorted(voices, key=lambda x: (x[0], x[1])):
+            span = min(2.0, b - a - 0.6) if b - a > 1.2 else b - a
+            low = spoken_low(work, voice, music)
+            if low is not None:
+                a, b = max(low, key=lambda x: x[1] - x[0], default=(0, 0))
+                span = min(2.0, b - a)
+            if span >= 0.1:
+                break
+        else:
+            continue
         mid = (a + b) / 2
-        span = min(2.0, b - a - 0.6) if b - a > 1.2 else b - a
         t0 = mid - span / 2
         got_m = levels(work, music['media'], source_time(doc, music, t0), span * (num(music.get('speed'), 1) or 1))
         got_v = levels(work, voice['media'], source_time(doc, voice, t0), span * (num(voice.get('speed'), 1) or 1)) if budget() else None
@@ -827,11 +862,16 @@ def duck_note(work, doc, hits, budget):
         gm = 20 * math.log10(max(value_at(music, 'volume', mid), 1e-3))
         gv = 20 * math.log10(max(value_at(voice, 'volume', mid), 1e-3))
         lm, lv = got_m[0] + gm, got_v[0] + gv
-        said = (f'核对 {music.get("id")}：第 {sec_(t0)} 到 {sec_(t0 + span)} 秒 {vt.get("id")} 的 {voice.get("id")} 在出声，实测平均：'
-                f'{voice.get("id")} 约 {lv:.1f} dB，压低后的 {music.get("id")} 约 {lm:.1f} dB，音乐比它低 {lv - lm:.1f} dB')
-        if lv - lm < 6:
-            said += '，两边差不多响，口播会被盖住：--db 写得更低（比如 -20）加 --replace 再压一次'
-        return said + '。'
+        head = (f'核对 {music.get("id")}：第 {sec_(t0)} 到 {sec_(t0 + span)} 秒音乐压低了，{vt.get("id")} 的 {voice.get("id")} 在出声，实测平均：'
+                f'{voice.get("id")} 约 {lv:.1f} dB，压低后的 {music.get("id")} 约 {lm:.1f} dB，')
+        if got_v[1] <= QUIET:
+            return head + f'这几秒 {voice.get("id")} 的素材本身几乎没声音（最响 {got_v[1]:.0f} dB），比不出口播和音乐谁响；要核就用 cut mix {name or "集名"} --voice {vt.get("id")} 量说话的地方。'
+        gap = lv - lm
+        if gap >= 6:
+            return head + f'音乐比它低 {gap:.1f} dB。'
+        if gap >= 0:
+            return head + f'音乐只比它低 {gap:.1f} dB，两边差不多响，口播会被盖住：--db 写得更低（比如 -20）加 --replace 再压一次。'
+        return head + f'音乐反而比它响 {-gap:.1f} dB，口播会被盖住：--db 写得更低（比如 -20）加 --replace 再压一次。'
     return ''
 
 
@@ -993,6 +1033,11 @@ def after(work, op, before, doc, text, name=''):
         note = notes(work, op, before, doc, name or str(doc.get('name') or ''), lambda: time.perf_counter() - t0 < LIMIT, text)
     except Exception:   # noqa: BLE001  核对量是附加的，算错了也不能让改好的一步报失败
         note = ''
+    try:   # 这一步动过的片段牵涉到被上层整个盖住的转场：提醒，给换进这一层的命令
+        from . import seam_cover
+        note = '\n'.join(x for x in (note, seam_cover.reply(work, doc, changed(before, doc), name or str(doc.get('name') or ''))) if x)
+    except Exception:   # noqa: BLE001
+        pass
     finally:
         _deadline[0] = None
     return text + ('\n' + note if note else '')
@@ -1026,7 +1071,7 @@ def notes(work, op, before, doc, name, budget, text=''):
     if op == 'rm':
         return join_note(work, doc, before, hits, budget)
     if op == 'duck':
-        return duck_note(work, doc, hits, budget)
+        return duck_note(work, doc, hits, budget, name)
     if op in ('split', 'trim'):
         cuts = [h for h in hits if h[0].get('kind') in ('video', 'audio') and (h[2] if op == 'split' else not h[2] and h[3] & {'in', 'duration'})]   # 先挑刀口，被连带挪的不占名额
         cuts.sort(key=lambda h: (text or '').find(str(h[1].get('id'))) % 10 ** 9)   # 回话先点名的（命令改的那段）先量，连带剪短的排后

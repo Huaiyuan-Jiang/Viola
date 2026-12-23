@@ -553,6 +553,23 @@
   // 分割点上能不能放转场：同一条画面轨上首尾相接的两段
   function transitionAt(doc,trackId,t){const tr=doc.tracks.find(x=>x.id===trackId);if(!tr||tr.kind!=='video')return null;
     for(let i=0;i+1<tr.clips.length;i++){const a=tr.clips[i],b=tr.clips[i+1];if(Math.abs(end(a)-t)<1e-3&&Math.abs(b.start-end(a))<1e-3)return {a,b,index:i};}return null;}
+  // 被上层画面整个盖住、成片里看不全的转场：[{key:'前一段编号|盖住它的那段编号', seam:前一段编号, at:切点秒, part:'all'|'head'|'tail', maybe:素材}, …]。只照摆法算，不读画面：
+  // 上层那段在转场的前半或后半一直在、不透明、没蒙版没混合、四边都盖到画布边；part 是盖住了整个、前半还是后半。
+  // mov、webm、png 这类有的带透明有的不带：maybe 写上它的素材，页面问过像素格式再说（和 plugins/cut/seam_cover.py 同一个意思，那边逐点细算）
+  const MAYBE_CLEAR=/\.(mov|webm|mkv|avi|png|webp|gif|apng|tiff?)$/i;
+  function wholeCover(doc,c,from,to){const W=doc.canvas.width,H=doc.canvas.height;
+    if(c.start>from+1e-3||end(c)<to-1e-3||c.adjust||c.blend||maskOf(c))return false;
+    const m=doc.media[c.media]||{},mw=c.solid?W:m.width||W,mh=c.solid?H:m.height||H;
+    return [.1,.5,.9].every(k=>{const L=layout(c,mw,mh,W,H,from+(to-from)*k);
+      return L.opacity>=.999&&Math.abs(L.rotation%180)<1e-3&&L.cx-L.w/2<=1&&L.cx+L.w/2>=W-1&&L.cy-L.h/2<=1&&L.cy+L.h/2>=H-1;});}
+  function coveredSeams(doc){const out=[];
+    doc.tracks.forEach((tr,i)=>{if(tr.kind!=='video'||tr.hidden)return;const cs=tr.clips.filter(c=>!c.hidden);
+      cs.forEach((a,k)=>{const b=cs[k+1],t=end(a);if(!a.transition||!b||Math.abs(b.start-t)>1e-3)return;
+        const d=Math.min(a.transition.duration,a.duration,b.duration)/2;if(d<=.01)return;
+        for(const up of doc.tracks.slice(i+1)){if(up.kind!=='video'||up.hidden)continue;
+          for(const c of up.clips){if(c.hidden)continue;const head=wholeCover(doc,c,t-d,t),tail=wholeCover(doc,c,t,t+d);if(!head&&!tail)continue;
+            out.push({key:a.id+'|'+c.id,seam:a.id,at:t,part:head&&tail?'all':head?'head':'tail',maybe:!c.solid&&MAYBE_CLEAR.test(c.media||'')?c.media:null});}}});});
+    return out;}
   function setTransition(doc,clipId,kind,dur,o){const d=clone(doc),f=find(d,clipId);if(!f||f.track.locked||f.track.kind!=='video')return doc;
     if(kind)f.clip.transition={kind,duration:r6(clamp(dur||0.5,0.1,5))};else delete f.clip.transition;return tidy(d,o);}
   // 分割点：所有片段的开始和结束，排好去重（↑ ↓ 跳上一个、下一个）
@@ -583,7 +600,7 @@
     const clips=items.map(x=>Object.assign({start:x.start,duration:x.duration,text:x.text,size:7.2,color:'#ffffff',stroke_color:'#000000',stroke_width:0.35,y:-0.8},style||{}));
     d.tracks.push({kind:'text',name:'字幕',clips});const n=normalize(d).doc;return Object.assign(n,{source:d.source});}
   function folderKey(folder){return (root.CreatorMedia || require('../media-url.js')).key(folder);}
-  const api={MOVES,fxOf,fillOf,fillScale,FILL_OVER,maskOf,maskAlpha,maskAt,maskKeyed,MASK_KEYS,MASKS,BLENDS,CURVES,handles,curve,part,keyAt,keySpan,setKeyCurve,folderKey,parseSrt,addSubtitles,FORMAT,VERSION,ABOUT,LIMITS,EPS,KEYABLE,TRANS,uid,normalize,duration,clipAt,sourceTime,layout,textPx,gainAt,valueAt,alphaAt,cropBox,adjustCss,interp,cutKeys,piece,setValue,toggleKey,hasKey,flatten,link,setReverse,reverseNeeds,group,ungroup,groupOf,moveMany,transitionAt,setTransition,find,split,trimTo,remove,move,resize,shrinkToMedia,setProps,setTrack,add,detachAudio,cuts,snap,snapPoints,History,timecode,emptyDoc,clone,end,pack,r6};
+  const api={MOVES,fxOf,fillOf,fillScale,FILL_OVER,maskOf,maskAlpha,maskAt,maskKeyed,MASK_KEYS,MASKS,BLENDS,CURVES,handles,curve,part,keyAt,keySpan,setKeyCurve,folderKey,parseSrt,addSubtitles,FORMAT,VERSION,ABOUT,LIMITS,EPS,KEYABLE,TRANS,uid,normalize,duration,clipAt,sourceTime,layout,textPx,gainAt,valueAt,alphaAt,cropBox,adjustCss,interp,cutKeys,piece,setValue,toggleKey,hasKey,flatten,link,setReverse,reverseNeeds,group,ungroup,groupOf,moveMany,transitionAt,coveredSeams,setTransition,find,split,trimTo,remove,move,resize,shrinkToMedia,setProps,setTrack,add,detachAudio,cuts,snap,snapPoints,History,timecode,emptyDoc,clone,end,pack,r6};
   api.LABELS=LABELS;
   root.CutModel=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window==='undefined'?globalThis:window);

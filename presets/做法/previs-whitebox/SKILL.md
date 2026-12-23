@@ -1,6 +1,6 @@
 ---
 name: previs-whitebox
-description: 用 previs quick 排白模走位、机位和无声预演。要按镜头放进剪辑，前台加 --timeline。
+description: 用户还没有画面，想先用白模看人物走位和机位怎么摆、要无声预演时用。
 ---
 # 白模预演
 

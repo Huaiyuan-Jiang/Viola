@@ -5,7 +5,7 @@ import json
 import re
 from copy import deepcopy
 
-from . import ops as o
+from . import ops as o, quiet_film
 
 
 def check_log(work, name):
@@ -174,6 +174,9 @@ def commit(work, me, a, ctx, sets, name, doc, original, rel, raw, todo, gaps, re
     summary = o.rows_summary(work, name, draft, todo, gaps, ids, spans, sides, soft, cleared, doc['revision'] + 1, sheet)
     if effects:
         summary += '\n' + effects
+    if a.replace:
+        summary += quiet_film.reset(name, doc, draft, lanes)
+    summary += quiet_film.told(name, quiet_film.together(draft, set(ids)))
     if 'rows_producer' not in ctx and a.producer_exit is None:
         summary += '\n制表脚本退出码未核。串接命令时只在制表成功后运行 cut add。'
 

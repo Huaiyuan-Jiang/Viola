@@ -1,6 +1,6 @@
 ---
 name: imageprompt
-description: 根据参考图设计一段能接上首帧的运动。
+description: 用户选了预设「参考图运镜」，或说有一张参考图，要写让它动起来的提示词时用。
 ---
 # 参考图运镜
 

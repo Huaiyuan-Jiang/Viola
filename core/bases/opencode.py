@@ -162,7 +162,7 @@ class OpenCode(Base):
 
     @staticmethod
     def fresh():
-        return dict(lines=0, steps=0, said=False, acted=False, reason=None, error=None, cost=0.0, tokens=0, session=None)
+        return dict(lines=0, steps=0, said=False, acted=False, reason=None, error=None, status=None, cost=0.0, tokens=0, session=None)
 
     def env(self):
         """Its built-in task tool denied before it starts (OPENCODE_PERMISSION, merged by opencode over its own config; read from the
@@ -497,6 +497,7 @@ class OpenCode(Base):
                         or (error.get('message') if isinstance(error, dict) else None)
                         or (error.get('name') if isinstance(error, dict) else None)
                         or error)
+            t['status'] = obj(data).get('statusCode') or obj(error).get('status')
             t['error'] = (f"{error['type']}: " if isinstance(error, dict) and error.get('type') else '') + str(msg_text)   # 2.x: provider.quota and the like
         elif kind == 'retry':   # 2.x retries a 429 for minutes, a used-up plan among them: its words tell
             error = msg.get('error')

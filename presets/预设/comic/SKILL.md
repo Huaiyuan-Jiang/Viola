@@ -1,6 +1,6 @@
 ---
 name: comic
-description: 给口播配上漫画页或图文，按分镜一镜一格，出横屏成片。按它开工用 preset start，这次的参数值看 preset show。
+description: 用户选了预设「漫画图文解说」，或说要给口播配漫画页或图文时用。按它开工用 preset start，这次的参数值看 preset show。
 ---
 # 漫画图文解说：开工后照这个做
 

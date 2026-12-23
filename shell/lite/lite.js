@@ -1572,7 +1572,7 @@
     tipT = setTimeout(function () {
       tip.textContent = el.dataset.tip || t(el.dataset.tipK); var r = el.getBoundingClientRect(), inRail = el.closest('.rail');
       tip.style.left = (inRail ? r.right + 8 : Math.min(innerWidth - 270, Math.max(8, r.left))) + 'px';
-      tip.style.top = (inRail ? r.top + r.height / 2 - 14 : (r.bottom + 8 > innerHeight - 40 ? r.top - 34 : r.bottom + 8)) + 'px';
+      var h = tip.offsetHeight; tip.style.top = (inRail ? r.top + r.height / 2 - 14 : (r.bottom + 18 + h > innerHeight ? r.top - 4 - h : r.bottom + 8)) + 'px';   // 几行就量几行高：下面放不下整条就摆到上面
       tip.classList.add('show');
     }, 600);
   });

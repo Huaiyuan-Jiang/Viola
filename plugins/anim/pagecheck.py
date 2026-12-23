@@ -12,6 +12,7 @@ from . import templates as T
 from . import work as W
 
 RECORD = '.页面检查.json'
+MODEL = '模型出不来：'   # 播放器（three/player.js）读不出 glb 时在 console 里说的
 SECTION = re.compile(r'<section id="s([^"]+)"')
 AT = re.compile(r'index\.html:(\d+):(\d+)')
 
@@ -60,7 +61,8 @@ def check(work, name):
     """回要拦下的话（[「第 xx 场：…」]）；没有手写场、查不了、页面没毛病都回 []。在 build.assemble 之后调。"""
     folder, _ = W.anim_dir(work, name)
     plan = W.load_plan(folder)
-    if not any(s.get('template') == T.HAND for s in plan['scenes']):
+    hand = any(s.get('template') == T.HAND for s in plan['scenes'])
+    if not hand and not any(_model(folder, s) for s in plan['scenes']):
         return []
     index = folder / 'index.html'
     try:
@@ -79,13 +81,25 @@ def check(work, name):
         return []
     if not got.get('loaded') and not any(isinstance(e, dict) and e.get('kind') in ('pageerror', 'console') for e in got.get('errors') or []):
         return []   # 页面没加载完、也没报错（浏览器的事，或加载时死循环：渲染的看门狗会停）；加载时已经报了脚本错的照样拦
+    if not hand:
+        got['errors'] = [e for e in got.get('errors') or [] if isinstance(e, dict) and str(e.get('message') or '').startswith(MODEL)]
     bad = said(folder, plan, page.decode('utf-8', 'replace').splitlines(), got)
-    if got.get('walked') and not got.get('fatal'):   # 查完整了才记（超时、走动画卡住的那次下回再查，不把半截的结论留下）
+    if got.get('walked') and not got.get('fatal') and got.get('settled', True):   # 查完整了才记（模型 15 秒没读完的也不记，正式渲染时还会听）（超时、走动画卡住的那次下回再查，不把半截的结论留下）
         try:
             W.write_text(folder / RECORD, json.dumps({'key': key, 'bad': bad}, ensure_ascii=False))
         except OSError:
             pass
     return bad
+
+
+def _model(folder, scene):
+    """这一场是不是用了 glb 模型（three 写的场景片段这时才载入读模型的那份脚本）。"""
+    if not str(scene.get('template') or '').startswith('3d-'):
+        return False
+    try:
+        return 'three-loaders.js' in build.scene_path(folder, str(scene['id'])).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
 
 
 def said(folder, plan, index_lines, got):
@@ -97,6 +111,12 @@ def said(folder, plan, index_lines, got):
         if e.get('kind') == 'missing':
             url = str(e.get('url') or '')
             words = f'页面要的文件找不到：{url.split("/" + W.HOME + "/")[-1] if "/" + W.HOME + "/" in url else url}。文件先放进这个动画的 素材/，路径写成 素材/文件名。'
+            if words not in seen:
+                seen.add(words)
+                out.append(words)
+            continue
+        if msg.startswith(MODEL):
+            words = f'{msg}。换一份完好的 glb，或者用建模软件把贴图打包进去重新导出，再加一次。'
             if words not in seen:
                 seen.add(words)
                 out.append(words)
