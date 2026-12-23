@@ -1,4 +1,4 @@
-"""First-class headless control of the plugins (material, gen, assets, usage, look, why, wc, cut) without touching core.
+"""First-class headless control of the plugins (material, gen, assets, usage, look, why, wc, cut, anim, gfx, ...) without touching core.
 
 Each call runs the plugin's own main.py `run(args, ctx)` in a child Python, started suspended in its own kill-on-close job, with the
 owner's environment (no member identity, the fake/real decision explicit, the user's folder named). The child gets its script on
@@ -7,7 +7,8 @@ plugin's own: gen still checks the owner's recorded answer (store.approval) befo
 
 Fake mode (no real bases allowed) also keeps the plugins off real backends: material fetches no web page and runs no configured
 transcriber, gen sees only the services named in CREATOR_GEN_SERVICES (never its built-in providers) and never executes a job, and
-usage never asks a service live."""
+usage never asks a service live, and anim downloads none of its parts (what it renders, it renders on this computer: a hidden browser and
+ffmpeg, offline, as an export does)."""
 import json
 import os
 import re
@@ -17,12 +18,14 @@ import threading
 from pathlib import Path
 
 from core.for_model.kit import MAX_WIDTH   # the width a plugin that makes pictures is told: the one the desk hands a member's call
-from .common import (ROOT, Conflict, NotFound, assert_owner_caller, child_env, close_guard, effective_user_dir, fenced_gen_path,
+from .common import (GENERIC_PLUGINS, OWN_PLUGINS, ROOT, Conflict, NotFound, assert_owner_caller, child_env, close_guard, effective_user_dir, fenced_gen_path,
                      fenced_meta_path, job_active, _withheld, linked, normalize_folder, resolve_real_mode, start_contained)
 
 PLUGINS = ROOT / 'plugins'
-ALLOWED = ('material', 'gen', 'assets', 'usage', 'look', 'why', 'wc', 'draftcheck', 'sfx', 'fetch', 'netdisk', 'cut', 'timer')
-GENERIC = ('look', 'why', 'wc', 'draftcheck', 'sfx', 'fetch', 'netdisk', 'cut', 'timer')
+GENERIC = GENERIC_PLUGINS
+ALLOWED = OWN_PLUGINS + GENERIC
+IN_PROJECT = ('cut', 'anim', 'gfx')   # they read and write the project's own files: never run without a folder
+HANDING = ('anim', 'gfx')   # what their plugin.json hands to another plugin's command is handed here too (the desk's Desk.hand, for a member's call)
 NETWORKED = ('sfx', 'fetch', 'netdisk')   # they reach a real service on every call: never in fake mode
 REAP_EVERY = 30   # seconds between two looks at the background plugin work kept alive (a guard whose work ended is closed)
 DRAIN_SECONDS = 5   # after a plugin child is ended, at most this long to collect what its pipes still hold
@@ -54,13 +57,30 @@ sys.stdout = sys.stderr   # whatever a plugin prints never breaks the one JSON a
 events = []
 def emit(kind, **fields):
     events.append(dict(fields, kind=kind))
-try:
-    from pathlib import Path
-    folder = Path(p['plugins']) / p['name']
-    spec = importlib.util.spec_from_file_location('creator_plugin_' + p['name'], folder / 'main.py', submodule_search_locations=[str(folder)])
+def load(name):
+    folder = Path(p['plugins']) / name
+    spec = importlib.util.spec_from_file_location('creator_plugin_' + name, folder / 'main.py', submodule_search_locations=[str(folder)])
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    return spec, module
+def hand(entry):   # a file this plugin wrote, given to another plugin's command (Desk.hand): only one in the folder its plugin.json names, no link on the way
+    def go(name, file):
+        work, rel = Path(p['ctx']['work']), Path(str(file).replace(chr(92), '/'))
+        full, under = work / rel, work / entry['under'].strip('/')
+        if (not str(name).strip() or rel.is_absolute() or rel.drive or '..' in rel.parts or rel.suffix.lower() not in entry['types']
+                or not full.resolve().is_relative_to(under.resolve()) or full.resolve() != work.resolve() / rel or not full.is_file()):
+            return '交接的文件不在约定的文件夹里，没有交出去。', 1
+        out = load(entry['to'])[1].run([a.replace('{name}', str(name)).replace('{file}', rel.as_posix()) for a in entry['argv']], dict(p['ctx'], scratch=entry['scratch'], emit=emit))
+        text, code = out if isinstance(out, tuple) else (str(out), 0)
+        if entry['as'] == 'check_card' and code == 2 and text.startswith('{'):
+            # a member is sent back once and may send the same command again to keep its words; nobody is there to be sent back here: the card is made, what differs is said with it
+            text, code = json.dumps(dict(notice='differs', message=json.loads(text).get('note', '')), ensure_ascii=False), 0
+        return text, code
+    return go
+try:
+    from pathlib import Path
+    spec, module = load(p['name'])
     for name, value in (p.get('set') or {}).items():   # a module setting for this one call (cut: how long export and wait wait)
         setattr(module, name, value)
     if p.get('fake'):   # no real backend in fake mode, whatever this machine has configured
@@ -78,7 +98,7 @@ try:
                     _store.HERE = saved
                 return {k: v for k, v in good.items() if v.get('test_double') is True}, bad
             store.services = own_only
-    out = module.run(p['args'], dict(p['ctx'], emit=emit))
+    out = module.run(p['args'], dict(p['ctx'], emit=emit, **{h['as']: hand(h) for h in p.get('hands') or []}))
     text, code = out if isinstance(out, tuple) else (str(out), 0)
     result = dict(text=str(text), code=int(code), events=events)
 except BaseException as error:
@@ -223,11 +243,22 @@ class PluginsController:
         cut = name == 'cut'
         if cut and folder is None:
             raise ValueError('跑剪辑插件 cut 时没有传 folder。剪辑要读写项目时间线，请在请求里加上 folder，填项目文件夹路径。')   # shown to the user word for word
+        if name in IN_PROJECT and folder is None:
+            raise ValueError(f'跑插件 {name} 时没有传 folder。它要读写项目里的文件，请在请求里加上 folder，填项目文件夹路径。')
+        if name == 'anim' and not self.real and any(a.split('=', 1)[0].startswith('--d') and '--download'.startswith(a.split('=', 1)[0]) for a in args):
+            raise ValueError(FAKE_PLUGIN + '不能下载动画工具，使用 --download 需要真底座模式。')
         if folder is not None:
             fenced_meta_path(work, *(('scratch',) if cut else ('headless', 'scratch')))
+            if name == 'anim':   # what it renders is put on the timeline by cut, in cut's own scratch
+                fenced_meta_path(work, 'scratch')
         payload = dict(plugins=str(PLUGINS), name=name, args=args, ctx=dict(work=str(work), scratch=CUT_SCRATCH if cut else SCRATCH, max_width=MAX_WIDTH),
                        fake=not self.real, nowhere=str(ROOT / '.headless-fake-only'))
         payload['ctx'].update(more or {})
+        if name == 'anim':   # no `later` here to hand a render over to: it is waited for to its end, and a call out of time ends it with everything it started
+            payload['ctx']['wait_s'] = TIMEOUT_MAX
+        if name in HANDING:
+            payload['hands'] = [dict(h, scratch=CUT_SCRATCH if h['to'] == 'cut' else SCRATCH) for h in json.loads((here / 'plugin.json').read_text(encoding='utf-8')).get('hands') or []
+                                if h.get('to') in ALLOWED and (PLUGINS / h['to'] / 'main.py').is_file()]
         if cut and args[:1] and args[0] in CUT_WAITING:
             payload['set'] = dict(WAIT=max(5, int(timeout) - CUT_MARGIN))
         script = BOOT.replace('__PAYLOAD__', repr(json.dumps(payload, ensure_ascii=False)))

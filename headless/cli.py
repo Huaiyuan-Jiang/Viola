@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from . import words as W
-from .common import (KEEP_CLAUDE_DIR_KEY, ExitCode, NotFound, VERSION, assert_owner_caller, claude_login, fenced_words, find_cut_app, mode_reason,
+from .common import (GENERIC_PLUGINS, KEEP_CLAUDE_DIR_KEY, ExitCode, NotFound, VERSION, assert_owner_caller, claude_login, fenced_words, find_cut_app, mode_reason,
                      protected, read_rules_file, resolve_real_mode, same_process)
 
 PING_SECONDS = 15   # the server's SSE heartbeat (server.PING_SECONDS)
@@ -43,7 +43,7 @@ SAY = dict(
     mcp_failed='{name} 没试通，AI 暂时用不到。{why}',
     mcp_none='当前没有需要试通的外部工具，什么也没做。',
     help_keep_claude_dir='在别的 Claude 会话里运行时继续用那个会话的登录文件夹，默认用平时打开软件的那份',
-    help_plugin_timeout='最多等多少秒，导出成片 export 和 wait 默认 3600 秒，其他插件默认 120 秒',
+    help_plugin_timeout='最多等多少秒，导出成片（cut export、cut wait）和做动画（anim）默认 3600 秒，其他插件默认 120 秒',
     help_timeout='最多等多少秒，默认 21600 秒即 6 小时，写 0 等到做完。本机运行时超时、Ctrl+C 或关终端会停掉任务；连 serve 时超时只退出命令，任务继续',
     help_resume='接着做上次中途停下的任务，比如额度用完、超时、被停或连接断开，已经做好的不重做',
     help_run_resume='接着做上次中途停下的任务，已经做好的不重做，可附一句给 AI 的话，不写就用默认的',
@@ -82,7 +82,7 @@ WAITING = ('run', 'ask', 'tell', 'answer', 'resume')
 STARTS_WORK = WAITING + ('serve', 'batch')   # the commands that may start models: they say first which bases, export program and login they use
 PLUGIN_TIMEOUT = 120    # seconds a plugin command may take
 WAIT_DEFAULT, WAIT_MAX = 21600, 2_000_000   # run, ask, tell, answer, resume: how long they follow the work (unattended.WAIT_DEFAULT); 0: no limit
-CUT_TIMEOUT = 3600      # cut export and cut wait: an export takes about as long as the cut runs
+CUT_TIMEOUT = 3600      # cut export and cut wait: an export takes about as long as the cut runs; anim: a render is waited for to its end
 PLUGIN_COMMANDS = ('material', 'gen', 'assets', 'usage', 'plugin')
 SEND_FAILED = ('blocked', 'crashed', 'unconfirmed', 'failed')
 BLOCKED_CODES = ('fence', 'checks', 'send')   # server error codes that mean "blocked" (exit 4)
@@ -295,7 +295,7 @@ def build_parser():
     u.add_argument('args', nargs=argparse.REMAINDER)
     pl = add('plugin')
     pl.add_argument('--timeout', type=int, default=0, help=SAY['help_plugin_timeout'])
-    pl.add_argument('name', choices=('look', 'why', 'wc', 'draftcheck', 'sfx', 'fetch', 'netdisk', 'cut', 'timer'))
+    pl.add_argument('name', choices=GENERIC_PLUGINS)
     pl.add_argument('folder')
     pl.add_argument('args', nargs=argparse.REMAINDER)
 
@@ -679,12 +679,12 @@ def mode_of(args):
 
 
 def plugin_timeout(args):
-    """Seconds a plugin command may take: --timeout when given, else an hour for cut export and cut wait, else PLUGIN_TIMEOUT."""
+    """Seconds a plugin command may take: --timeout when given, else an hour for cut export, cut wait and anim, else PLUGIN_TIMEOUT."""
     if flag(args, 'timeout'):
         if args.timeout < 1:
             raise ValueError('跑插件时 --timeout 不能写 0 或负数。请改成 1 及以上的整数，单位是秒。')   # shown to the user word for word
         return args.timeout
-    return CUT_TIMEOUT if args.name == 'cut' and args.args[:1] in (['export'], ['wait']) else PLUGIN_TIMEOUT
+    return CUT_TIMEOUT if args.name == 'anim' or args.name == 'cut' and args.args[:1] in (['export'], ['wait']) else PLUGIN_TIMEOUT
 
 
 def preflight(args, env=None):

@@ -13,7 +13,7 @@ from .ops import project_entry
 UNSAFE = '请使用项目里的普通文件和文件夹。'
 
 
-def _plain(path, directory):
+def _plain(path, directory, names=False):
     info = path.lstat()
     if (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or stat.S_ISLNK(info.st_mode) or junction_or_link(path)):
@@ -21,6 +21,8 @@ def _plain(path, directory):
     if directory:
         if not stat.S_ISDIR(info.st_mode):
             raise Bad(UNSAFE)
+    elif names and stat.S_ISREG(info.st_mode):
+        return info
     elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
         from .link_words import two_names
         raise Bad(two_names(path.name))
@@ -38,7 +40,8 @@ def root(work):
     return work
 
 
-def checked(work, rel, directory=False):
+def checked(work, rel, directory=False, names=False):
+    """names：这份文件在电脑上有别的名字（硬链接）也行。只给看素材画面用，和 cut add、cut export 收的一样；要写的文件、时间线和记录一律不行。"""
     parts = str(rel).replace('\\', '/').split('/')
     here = root(work)
     for i, name in enumerate(parts):
@@ -47,7 +50,7 @@ def checked(work, rel, directory=False):
                                 name.split('.')[0].rstrip(' '))):
             raise Bad(UNSAFE)
         here /= name
-        info = _plain(here, directory or i < len(parts) - 1)
+        info = _plain(here, directory or i < len(parts) - 1, names)
     if project_entry(work, here.relative_to(work)) != here:
         raise Bad(UNSAFE)
     return here, info

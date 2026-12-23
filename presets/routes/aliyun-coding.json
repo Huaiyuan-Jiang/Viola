@@ -60,22 +60,6 @@
       }
     },
     {
-      "id": "qwen3-coder-plus",
-      "caps": [
-        "text",
-        "tools"
-      ],
-      "thinking": false
-    },
-    {
-      "id": "qwen3-coder-next",
-      "caps": [
-        "text",
-        "tools"
-      ],
-      "thinking": false
-    },
-    {
       "id": "MiniMax-M2.5",
       "caps": [
         "text",
@@ -96,13 +80,6 @@
         "levels": [],
         "default": ""
       }
-    },
-    {
-      "id": "glm-4.7",
-      "caps": [
-        "text",
-        "tools"
-      ]
     }
   ],
   "sources": [

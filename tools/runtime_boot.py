@@ -93,6 +93,8 @@ def install():
     acp_seats.install()   # programs that speak ACP, from the sheets (core/bases/acp.py), able to read their keys and the user's confirmation
     from tools import prefs_folder
     prefs_folder.install()   # the user's own preference folder, after the software's own rules (tools/prefs_folder.py)
+    from tools import old_checks
+    old_checks.install()   # the software's own checks kept from before an update never hold a project (tools/old_checks.py)
     from tools import memory_line
     memory_line.install()   # what the user confirmed to remember, the card after a finished video (tools/memory_line.py)
     from core.desk import project

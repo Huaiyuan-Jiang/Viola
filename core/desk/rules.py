@@ -323,7 +323,8 @@ def judged(work, record, stop=None, kit=False, said=''):
             issues.append(dict(code='rule', where=f'检查「{c.get("title", c["name"])}」', problem=problem + '。', fix=c['tell'] + f'（量到的：{seen}）' * bool(seen),
                                **({'parts': [p.rstrip('。') + '。' for p in c['problems']]} if len(c['problems']) > 1 else {}), sign=f'rule{c["name"]}{problem}{seen}'))   # the numbers are in the evidence: one that moved is something new
     broken, later, held = ([c for c in checks if c['state'] == s] for s in ('broken', 'later', HELD))
-    notes = [f'检查「{c.get("title", c["name"])}」{"出错了" if c in broken else ""}（{c["why"]}），不是你的问题。' for c in broken + later] + [
+    shut = lambda c: ('出错了' if c in broken else '', c['why'])   # noqa: E731   the checks one reason kept from running are named together, the reason once
+    notes = ['检查' + '、'.join(f'「{c.get("title", c["name"])}」' for c in broken + later if shut(c) == (state, why)) + f'{state}（{why}），不是你的问题。' for state, why in dict.fromkeys(map(shut, broken + later))] + [
         HELD_NOTE.format(names='、'.join(f'「{c.get("title", c["name"])}」' for c in held), why=held_why(held))] * bool(held) + [   # one note for them all, the reason once
         f'检查「{c.get("title", c["name"])}」这次跳过了：{c["why"]}。跟用户说到它时照这个原因说。' for c in checks if c['state'] == 'skipped' and c.get('why')]   # the reason is passed on, so the reply never says no reason was given
     return dict(result, passed=not issues and not broken and not later and not held, issues=issues, checks=checks, broken=broken, unconfirmed=held,   # not run through is not passed
@@ -404,15 +405,15 @@ def run(work, record, changed, deliver, seat, stop=None, kit=False, matched=None
         out.append(dict(fault, why='检查文件在你确认之后又变了，和交这件活时确认的那一版对不上，这次没有按它检查；请重新核对检查清单再确认'))
     bad, checks = taken.get(UNSURE, b'').decode('utf-8').split('\n'), sorted(listed(taken).items()) if BIG not in taken else []
     earlier = [str(Path(work) / rel) for rel in before(work, record) if rel not in files] if checks else []   # for a check that tells pieces from material (成片大小)
-    if any(b.endswith(GONE) for b in bad) and BIG not in taken and all(source == '用户' for _, (source, _) in checks):   # said even with no check left
+    if any(b.endswith(GONE) for b in bad) and BIG not in taken and LINKED not in taken and all(source == '用户' for _, (source, _) in checks):   # said even with no check left; nothing can be confirmed until a link is gone
         out.append(dict(fault, name='项目里的检查', state=HELD, why=''))
     try:
         for label, (source, name) in checks:
             # never started when not every file of the project's is what the user stood behind; the user's own of the same name still runs
-            got = dict(fault, source=source, state=HELD, why='') if (
+            got = dict(fault, source=source, why=LINK_WHY) if source != '用户' and LINKED in taken else dict(fault, source=source, state=HELD, why='') if (
                 source != '用户' and UNSURE in taken) else one(work, record, places[source], name, source, files, seat, stop, end, earlier, matched)
             got.update(name=label, title=got.get('title', title_of(name)) + label[len(name):])
-            if not kit and got['state'] in ('failed', 'broken') and (used := waiver(home, label, seat, Path(record).name)):
+            if not kit and got['state'] in ('failed', 'broken') and got['why'] != LINK_WHY and (used := waiver(home, label, seat, Path(record).name)):
                 got.update(state='waived', why=f'{got["why"] or "；".join(got["problems"])}；你放行了这一次' + (f'：{used["reason"]}' if used['reason'] else ''))
             out.append(got)
     finally:

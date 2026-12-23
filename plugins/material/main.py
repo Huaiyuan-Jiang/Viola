@@ -1667,7 +1667,8 @@ def build_cmd(work, root, args, put_voice=None):
             msg, code = build_cmd(work, root, args[:k] + args[k+2:])
         except (sheet.Bad, convert.Refuse) as error:
             msg, code = str(error), 1
-        return f'口播已放到 {target}。' + (f'重算未完成，修好再运行 {retry}。' if code else '') + '\n' + msg, code
+        left = ''.join('\n' + x for x in str(reply).splitlines() if '放了，紧接着的' in x or x.startswith('这样的一共'))   # cut 说的「前句放了、改口以后那句没放」（cut 的 slip_rows.note）：带出来，别吞掉
+        return f'口播已放到 {target}。' + (f'重算未完成，修好再运行 {retry}。' if code else '') + left + '\n' + msg, code
     change = build_map.report(folder, ep, shown, records, errors, warnings, _put, cuts_actual)
     if errors:
         say = [f'未核，待确认明细见 {_rel(folder / "待确认.json", work)}。核对「留」和「字幕」两格，再运行 material build "{trel}" --ep "{ep}"。']

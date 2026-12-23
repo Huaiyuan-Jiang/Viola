@@ -67,7 +67,7 @@ def validate(work, doc):
                 errors.append(f'{c["id"]} 倒放未核，请改看成片')
             if c.get('media'):
                 try:
-                    word_files.checked(work, c['media'])
+                    word_files.checked(work, c['media'], names=True)
                 except (Bad, OSError):
                     errors.append(f'{c["id"]} 的 {c["media"]} 缺失或含链接，请换成项目内独立文件')
     if errors:

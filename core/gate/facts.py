@@ -1139,7 +1139,7 @@ PATTERN = re.compile(r'''((?:grep|egrep|fgrep|rg|findstr|sed|awk|Select-String|s
 DIVIDED = re.compile(r'''(?<=[\w).\]])[ \t]+/(?=[ \t]+[\w(.])''')   # d / 2 in a script
 VOICES = re.compile('|'.join(f'(?:{v})' for v in FENCE['voices']), re.I)
 EXT = r'\.(?:ps1|psm1|py|pyw|js|mjs|cjs|ts|vbs|vbe|wsf|jse|bat|cmd|sh|rb|pl|cs)'   # what a script is called (a .txt is the user's words, never read)
-SCRIPT = re.compile(rf'''"([^"\n]+{EXT})"|'([^'\n]+{EXT})'|([^\s"'|;&<>()=,]+{EXT})(?![\w.])''', re.I)
+SCRIPT = re.compile(rf'''"([^"\n]+{EXT})"|'([^'\n]+{EXT})'|(?<![^\s"'|;&<>()=,])([^\s"'|;&<>()=,]+{EXT})(?![\w.])''', re.I)   # a bare name is read from where its word starts: tried from each letter of it, 60,000 letters without a space took over ten seconds
 JOINED = re.compile(r'''["']\s*\+\s*["']|`(?=\w)|\^(?=\w)''')   # 'Sys'+'tem.Speech', Sys`tem, Sys^tem
 SCRIPT_MOST, SCRIPT_S = 3, 1.5   # script files read for one call, and the seconds they may take altogether
 ENCODED = re.compile(r'''(?i)(?:^|\s)[-/]e(?:c|n\w*)?\s+["']?([A-Za-z0-9+/]{16,}={0,2})(?=["']?(?:\s|$))''')   # powershell -EncodedCommand, -enc, -e

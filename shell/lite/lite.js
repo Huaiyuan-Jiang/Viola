@@ -134,17 +134,38 @@
     var lines = String(e.text || '').split('\n'), list = [];
     for (var i = lines.length - 1; i >= 0; i--) { var m = /^(\d)\. (.+)$/.exec(lines[i]); if (!m) break; list.unshift({n: +m[1], c: m[2]}); }
     if (list.length < 2 || list.length > 4 || list.some(function (x, j) { return x.n !== j + 1; }) || list.length === lines.length) return null;
-    return {id: e.msg, sender: e.seat, text: e.text, lead: lines.slice(0, lines.length - list.length).join('\n'), choices: list.map(function (x) { return x.c; })};
+    return {id: e.msg, sender: e.seat, text: e.text, confirm: e.confirm, lead: lines.slice(0, lines.length - list.length).join('\n'), choices: list.map(function (x) { return x.c; })};
   }
   function splitChoice(c) { var i = c.search(/[：:]/); return i > 0 ? {name: c.slice(0, i).trim(), desc: c.slice(i + 1).trim()} : {name: c, desc: ''}; }
   // chosen：点了的那种叫法；' ' 是没点选项就答了（输入框里直接回的话）或不再等了，选项整组收掉，只留问话
+  // 确认卡：只在这几个按钮里选，不是在问怎么剪，哪个都不标「我推荐」、底下不写「都不是？…」；主按钮只给明说不动手的那一项（「留着」），没有就哪个都不突出。
+  // 算确认卡的：成员用 ask owner --confirm 问的；照删素材命令给的那句（ASKS，plugins/assets/manage.py 的 ASK 和改字以前那句）问的；有一个按钮是删东西的（dropsFile）。
+  // 别的都照旧按问怎么剪画。焦点一概不动：用户可能正接着打字，回车、空格会直接答了卡
+  var ASKS = /^要(?:从项目里删掉文件|把这几个文件从项目里删掉)吗/, KEEPS = /^(?:(?:这些|这几[个条]|它们?|全部|暂时|先|都|全|还是|就)*(?:文件|素材|原片|视频)?(?:先|都|全|就)*(?:留着|保留|留下|放着|不删除?|不用删除?|别删除?|不要删除?|不动|别动)(?:这些|这几[个条]|原|全部)?(?:文件|素材|原片|视频|它们?)?(?:[，,]?(?:留着|保留|不删|不动))?[吧了。]?|取消|算了|以后再说|先不处理|留着备用|否|不用了?|不了)[吧了。]?$/;
+  var DROP = /删(?!减|节)|清理|清掉|清空|扔|移除|丢掉/, SURE = /^(?:是的?|好的?|可以|确认|确定|行|嗯)[吧了。！!]?$/;
+  var OF_FILE = /文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份|\.[a-z0-9]{2,4}(?![a-z0-9])/i;
+  // 片子里的一截：开头、口头禅、第几段这些。后面紧跟着文件叫法的不算（片头素材、配乐文件）
+  var CUT_FILE = /(?:开头|结尾|开场白?|片头|片尾|中间|口头禅|停顿|嘴瓢|口误|废话|水印|杂音|气口|黑屏|咳嗽|空白|字幕|配乐|音乐|声音|画面|镜头|节奏)的?(?:文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份)/g;
+  var OF_CUT = /开头|结尾|开场白?|片头|片尾|中间|口头禅|停顿|嘴瓢|口误|废话|水印|杂音|气口|黑屏|咳嗽|空白|字幕|配乐|音乐|声音|画面|镜头|节奏|重复的?(?:句|话|段|内容|地方)|[这那两几]一?句|[这那]一?段(?!文件夹?|素材|原片|视频|成片|旧片|旧版|图片|照片|录音|音频|片子|草稿|小样|导出|备份)|第\s*\S{1,3}\s*[段句遍]|秒|狠|(?:原片|视频|片子|录音|成片)[里中]/;
+  // 文件名里的字不算（素材/片头.mp4）
+  var NAMES = /(?:素材|时间线|导出|交付)\/[^\s，、。？；?！!「」]+|[^\s，、。？；?：！!「」\/]+\.[a-z0-9]{2,4}(?![a-z0-9])/ig;
+  function ofCut(s) { return OF_CUT.test(String(s).replace(NAMES, '').replace(CUT_FILE, '')); }
+  // 有删字的按钮先当成删文件，说的是片子里的一截才照旧推荐：认漏了，剪辑的卡只是少一个「我推荐」，不会反过来推荐用户删文件。
+  // 先看按钮自己说的是什么，没说清的看标题。标题在问删、按钮只是「是」「确认」的一样
+  function dropsFile(name, lead) {
+    if (KEEPS.test(name)) return false;
+    if (!DROP.test(name)) return SURE.test(name) && DROP.test(lead) && !ofCut(lead);
+    return !ofCut(name) && (OF_FILE.test(name) || !ofCut(lead));
+  }
   function propHTML(q, chosen) {
-    var list = q.choices.map(splitChoice), lead = '<div class="said">' + mdHTML(viewOf(q.lead || q.text).main) + '</div>';
+    var names = q.choices.map(function (c) { return splitChoice(c).name; }), asked = String(q.lead || q.text || '');
+    var plain = q.confirm === true || ASKS.test(asked) || names.some(function (n) { return dropsFile(n, asked); });
+    var list = q.choices.map(splitChoice), main = plain ? list.map(function (c) { return KEEPS.test(c.name); }).indexOf(true) : 0, lead = '<div class="said">' + mdHTML(viewOf(q.lead || q.text).main) + '</div>';
     if (chosen === ' ') return vi(q.sender, 'idle', lead);
-    return vi(q.sender, 'idle', lead + '<div class="card flush"><div class="prop ' + (chosen ? 'chosen' : '') + '">' + list.map(function (c, i) {
-      return '<button class="popt ' + (i === 0 ? 'main' : '') + (chosen === c.name ? ' picked' : '') + '" data-act="choose" data-q="' + q.id + '" data-i="' + i + '"' + (chosen ? ' disabled' : '') + '>' +
-        '<span class="nm">' + esc(flat(c.name)) + (i === 0 ? '<span class="tag">' + esc(t('prop.kou.tag')) + '</span>' : '') + '</span><span class="ds">' + esc(flat(c.desc)) + '</span><span class="go">' + I.arrow + '</span></button>';
-    }).join('') + (chosen ? '' : '<div class="foot small">' + esc(t('prop.foot')) + '</div>') + '</div></div>');
+    return vi(q.sender, 'idle', lead + '<div class="card flush"><div class="prop ' + (chosen ? 'chosen' : '') + (plain ? ' plain' : '') + '">' + list.map(function (c, i) {
+      return '<button class="popt ' + (i === main ? 'main' : '') + (chosen === c.name ? ' picked' : '') + '" data-act="choose" data-q="' + q.id + '" data-i="' + i + '"' + (chosen ? ' disabled' : '') + '>' +
+        '<span class="nm">' + esc(flat(c.name)) + (i === 0 && !plain ? '<span class="tag">' + esc(t('prop.kou.tag')) + '</span>' : '') + '</span><span class="ds">' + esc(flat(c.desc)) + '</span><span class="go">' + I.arrow + '</span></button>';
+    }).join('') + (chosen || plain ? '' : '<div class="foot small">' + esc(t('prop.foot')) + '</div>') + '</div></div>');
   }
   function questionHTML(q) {
     var gen = window.LiteHome && LiteHome.questionCard(q, !!answering[q.id]);   // 成员问要接哪家生成平台：换成接入卡（home-modes.js）

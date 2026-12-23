@@ -26,7 +26,7 @@ export function renderSkill() {
     return '- ' + tick + module + tick + ' 提供 ' + names + (details ? '。' + details : '') + '。';
   }).join('\n');
   return [
-    '---', 'name: ui4a', 'description: 在小薇的对话里生成可操作的表单、比较卡或计算图，或把界面保存为项目画布。', '---', '',
+    '---', 'name: ui4a', 'description: 用户要挑选、试算、填信息，或要看比较卡、计算图时用。要留着以后再用的存成项目画布。', '---', '',
     '# 生成交互界面', '',
     '当用户需要选择、试算或填写信息时，用界面。单纯汇报结论、列文件或回答一个问题，用文字。', '',
     '## 行内和画布', '',

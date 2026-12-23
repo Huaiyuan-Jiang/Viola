@@ -71,14 +71,21 @@
     route: ['小薇没替你开思考，去中转或厂商看', '小薇没替你打开思考。请去中转或厂商那边看这个型号怎么开，或改用 DeepSeek 官方、智谱按量的 Key。'],
     program: ['小薇没替你开思考，去程序设置里开', '小薇没替你打开思考。请去那个程序自己的设置里开；如果卡片上有档位可选，直接选「高」。']
   };
+  // 中转（thinking_by 是 asked，又有档位）：小薇只说得上请求了哪一档，中转照没照做看不到，不写成「现在是高」。
+  // 字已定稿，新旧界面都用这一份。lv 是工牌上那个档，now 是下拉里「默认」那一项，tip 是停上去的说明
+  var ASKED = {lv: '请求{lv}', now: '默认（请求{lv}，看中转）', tip: '软件会向中转请求打开思考，档位是{lv}，中转照不照做软件看不出来。'};
+  function effortSaid(info, kind, word, plain) { return info.asked ? info.asked[kind].replace('{lv}', word) : plain; }   // plain：不是中转时照旧写什么
   function effortOf(bases, base, model) {
     var b = findBase(bases, base), m = null;
     ((b && b.models) || []).forEach(function (x) { if (x && typeof x === 'object' && String(x.id || x.model || '') === String(model || '')) m = x; });
     var levels = (m && Array.isArray(m.efforts) ? m.efforts : []).filter(function (e) { return typeof e === 'string' && EFFORT_WORD[e]; });
     var how = b && typeof b.effort_how === 'string' ? b.effort_how : '';
     var who = (m || b || {}).thinking_by, by = THINKING_BY.hasOwnProperty(who) ? THINKING_BY[who] : null;
-    return {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : by ? who : who === 'us' ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
+    var asked = levels.length > 0 && who === 'asked';
+    var out = {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : by ? who : who === 'us' ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
       by: by, levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
+    if (asked) out.asked = ASKED;
+    return out;
   }
   function formatModelBar(base, model, bases) {
     var b = String(base || '').trim(), id = String(model || '').trim();
@@ -361,7 +368,7 @@
       var bar = formatModelBar(seat.base, seat.model, S.bases), title = titleOf(seat), about = String(seat.about || '').trim();
       var doing = st.busy ? String(seat.doing || '').trim() : '';
       var eff = effortOf(S.bases, seat.base, seat.model), lv = eff.levels.indexOf(String(seat.effort || '')) >= 0 ? String(seat.effort) : eff.now;
-      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, lv, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
+      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, lv, !!eff.asked, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
       var P0 = packOf(S.pack), avKey = [st.k, c.index, P0 ? 1 : 0, figure() ? 1 : 0, title, P0 ? characterOf(seat, P0, S.seatList) : ''].join('|');
       if (view.avKey !== avKey) { view.avSlot.replaceChildren(avatar(doc, seat, 96, {pack: S.pack, status: st, seats: S.seatList})); view.avKey = avKey; }
       if (view.key === key) return;
@@ -383,7 +390,8 @@
       view.about.textContent = about ? clip(about, ABOUT_SHOW) : isViola(seat) ? VIOLA_ABOUT : '未写分工';
       view.about.title = about;
       view.model.textContent = bar.modelLabel.replace(/ · /g, '\u00a0· '); drawBaseLabel(doc, view.base, bar.baseLabel); view.foot.title = bar.fullLabel;
-      view.lv.textContent = '思考档' + (lv ? '：' + EFFORT_WORD[lv] : '');
+      view.lv.textContent = '思考档' + (lv ? '：' + effortSaid(eff, 'lv', EFFORT_WORD[lv], EFFORT_WORD[lv]) : '');
+      view.lv.title = lv ? effortSaid(eff, 'tip', EFFORT_WORD[lv], '') : '';
       if (typeof cb.onQuickModel === 'function') view.foot.setAttribute('aria-label', title + '，' + bar.fullLabel + '，' + view.lv.textContent);
     }
 
@@ -507,11 +515,12 @@
         var key = pm.base + '\n' + pm.model; if (first === null) first = key;
         if (!touched) val = key === first ? orig : '';   // 换了程序或模型：从默认开始，不把上一个的档带过去；清单晚到时存着的档不丢
         if (info.how === 'flag' && info.levels.indexOf(val) < 0) val = '';
-        var opts = [el(doc, 'option', '', info.now ? '默认（现在：' + EFFORT_WORD[info.now] + '）' : '默认（用 ' + name + ' 自己的设置）')];
+        var opts = [el(doc, 'option', '', info.now ? effortSaid(info, 'now', EFFORT_WORD[info.now], '默认（现在：' + EFFORT_WORD[info.now] + '）') : '默认（用 ' + name + ' 自己的设置）')];
         opts[0].value = '';
         info.levels.forEach(function (e) { var o = el(doc, 'option', '', EFFORT_WORD[e]); o.value = e; opts.push(o); });
         sel.replaceChildren.apply(sel, opts); sel.value = val;
         var can = info.how === 'flag', by = can && val ? null : info.by;   // 选了档就是小薇送的，不说没替他开
+        sel.title = val || info.now ? effortSaid(info, 'tip', EFFORT_WORD[val || info.now], '') : '';
         note.title = by ? by[1] : '';
         note.textContent = by ? by[0] : info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
           : info.how === 'on' ? '这个模型思考一直开着，只是不分档。'
@@ -717,7 +726,7 @@
 
   var BadgeWall = {
     mount: mount,
-    formatModelBar: formatModelBar, titleOfModel: titleOfModel, effortOf: effortOf, EFFORT_WORD: EFFORT_WORD,
+    formatModelBar: formatModelBar, titleOfModel: titleOfModel, effortOf: effortOf, effortSaid: effortSaid, EFFORT_WORD: EFFORT_WORD,
     pickSeatColor: pickSeatColor,
     seatColors: seatColors,
     characterOf: characterOf,

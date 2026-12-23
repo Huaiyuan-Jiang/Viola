@@ -55,9 +55,8 @@ def entries(dump):
 
 
 def persona_prefix(dump):
-    """The words dsh's own system prompt opens with (its system-prompt entry's personaPrefix) as the dump prints them, plain, quoted or
-    a | or |- block; None when the profile has none or writes it some other way (folded, a quote over several lines), and then nothing of
-    its prompt is touched: the card is at the front of the opening all the same."""
+    """The words dsh's own system prompt opens with (its system-prompt entry's personaPrefix) as the dump prints them, plain, quoted or a | or |- block. None when
+    the profile has none or writes it some other way: nothing of its prompt is touched then, and the card is at the front of the opening all the same."""
     m = re.search(r'^- id: system-prompt\n(?:  .*\n)*?    personaPrefix: ?(.*)\n((?:(?:      .*)?(?:\n|$))*)', dump, re.M)
     if not m:
         return None
@@ -147,7 +146,9 @@ AFRESH = '这个对话里可能有对方不收的思考内容，软件换一个�
 CAUSE = re.compile(r'\b(?:401|402|429)\b|RATE_LIMIT|unauthori|未登录|api.?key|密钥|令牌|rate.?limit|too many requests|限流|频繁|quota|usage.?(?:limit|cap|exceed)|资源包|限额|balance|credits'
                    r'|余额|额度|欠费|充值|\bnetwork\b|网络|unable to connect|connection|socket|fetch failed|ECONN|ENOTFOUND|timed? ?out', re.I)
 ABOUT = re.compile(r'(?<!-)(?:thinking|reasoning)|budget.?tokens|思考|推理(?:强度|档|参数|模式|内容)|without finish_reason', re.I)
-SAID = re.compile(r"""reasoning|thinking|compat|\bapi:|baseURL:(?! *['"]?https://api\.deepseek\.com(?:/v1)?/?['"]? *$)""", re.I | re.M)
+AS_WORDS = '        compat:\n          requiresThinkingAsText: true\n          requiresReasoningContentOnAssistantMessages: false'   # on a line of theirs with no compat (SAID)
+RELAY = re.compile(r"""baseURL:(?! *['"]?https://api\.deepseek\.com(?:/v1)?/?['"]? *$)""", re.I | re.M)
+SAID = re.compile(r"""reasoning|thinking|compat|\bapi:(?! *['"]?openai-completions\b)""", re.I)
 
 
 class Dsh(Base):
@@ -158,11 +159,9 @@ class Dsh(Base):
     blind_sign = 'does not declare image input'
     delegates = ('subagent', 'subagent_fork', 'workflow', 'send_message')
     effort_how = 'flag'   # reasoningEffort in the model's patch
-    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): high and max go through, low is turned down for its chat address.
-    # Another vendor's levels are not known: none is given, and none is named that was not picked, since dsh starts no turn on a level its line
-    # does not take. A line on a key is written by this software and names its own (tools/key_routes.py).
+    # In dsh 0.2.1 DeepSeek's line takes these, not low. Another vendor's are not known: none is given or named, since dsh starts no turn on one its line does not take.
     EFFORTS = {'deepseek': ('high', 'max')}
-    bare, shy, did = False, 0, False   # bare: asked as 0.1.19 asked it; shy: over after work or for a reason nobody can tell, so the desk's own going on asks for no thinking; did: as in key_routes
+    bare, shy, did, plain = False, 0, False, False   # bare: asked as 0.1.19 asked it; shy: over after work or for a reason nobody can tell, so the desk's own going on asks for no thinking; did, plain: as in key_routes
 
     def __init__(self):
         self.record, self.cache, self.t = None, {}, self.fresh()
@@ -171,36 +170,36 @@ class Dsh(Base):
         return list(self.EFFORTS.get(spec(model)[0], ()))
 
     def effort_for(self, model):
-        """A level written in the model's name (provider/model@high) as before, else the seat's. The card offers no "off" any more, but one an older version
-        kept is still handed on as it is, on the DeepSeek line that took it: without it dsh goes by the line's own default level, which this model may
-        refuse, and then starts no turn. Never on a key (dsh_key): that line is written here and always thinks."""
-        given = spec(model)[2]
-        if given:
+        """A level written in the model's name (provider/model@high), else the seat's; an "off" an older version kept too, on the DeepSeek line that took it, never on a key."""
+        if given := spec(model)[2]:
             return given
         if self.effort == 'off' and self.name == 'dsh' and spec(model)[0] in self.EFFORTS:
             return 'off'
         return super().effort_for(model)
 
     def effort_default(self, model):
-        """High on DeepSeek's line as dsh itself has it, given a key by the user and no more (SAID): told no level, dsh writes thinking off there (0.2.1).
-        For the two models dsh lists there alone: with a level named, it starts no turn on another."""
+        """High on DeepSeek's line, whatever its address, where the user said nothing of thinking (SAID): told no level, dsh writes it off (0.2.1). For the two models it lists alone."""
         text = '' if self.bare or spec(model)[:2] not in (('deepseek', 'deepseek-v4-pro'), ('deepseek', 'deepseek-flash')) or os.environ.get('CREATOR_DSH_ROUTES') else self.dump()[0]
         line, kept = providers(text).get('deepseek'), re.search(r'^- id: agent-default-model\n(?:  .*\n)*?    reasoningEffort:', text, re.M)
         return 'high' if line and not kept and not SAID.search('\n'.join(line)) else None
 
+    def thinking_by(self, model):   # what a relay makes of the level it is asked for is not known here
+        line = providers(self.dump()[0]).get(spec(model)[0]) or ()
+        return 'asked' if RELAY.search('\n'.join(line)) and self.effort_for(model) else super().thinking_by(model)
+
     def turn(self, prompt, session, model, work, emit, limit_s, *rest, **kw):
-        """One turn. Where the high above was named and it was over before any work: at once the same words without, once."""
+        """One turn. Where the high above was named and it was over before any work: at once the same words without, then with the old thinking as plain words."""
         run = super().turn
         if self.name != 'dsh':   # a key's line has its own (tools/key_routes.py)
             return run(prompt, session, model, work, emit, limit_s, *rest, **kw)
 
-        def ask(bare, limit):
-            self.bare = bare
-            bare and emit('condition', text=ONCE_WITHOUT, live=True)
+        def ask(bare, limit, plain):
+            self.bare, self.plain = bare, plain
+            bare and (not plain or shy > 1) and emit('condition', text=ONCE_WITHOUT, live=True)
             try:
                 result = run(prompt, session, model, work, emit, limit, *rest, **kw)
             finally:
-                self.bare = False
+                self.bare = self.plain = False
             error = (self.t['ended'] or {}).get('error') or self.t['error'] or ''
             wrong = f"{error.get('code')} {error.get('message')}" if isinstance(error, dict) else str(error)
             failed = result['verdict'] in ('channel', 'cut', 'empty', *['quota'] * bool(ABOUT.search(wrong))) and not CAUSE.search(wrong)
@@ -208,7 +207,7 @@ class Dsh(Base):
             self.did |= worked
             return result, failed, worked, wrong
         shy = self.shy
-        (first, failed, worked, wrong), stop = ask(bool(shy), limit_s), kw.get('stop')
+        (first, failed, worked, wrong), stop = ask(bool(shy), limit_s, shy > 1), kw.get('stop')
         if not failed or spec(model)[2] or self.effort in ('off', *self.efforts(model)) or not self.effort_default(model) or stop and stop():   # or no high was named here
             return first
         known = not wrong or ABOUT.search(wrong) or re.search('（AUTH）|forbidden', first['detail'], re.I)   # the last two: where the desk would not go on by itself
@@ -216,9 +215,11 @@ class Dsh(Base):
             self.shy = shy + 1
             return first
         out, spent, self.shy = first, first.get('worked') or 0, max(shy, 1)
-        if not shy:
-            second, failed, worked, wrong = ask(True, limit_s - spent)
-            out = dict(first if failed and not worked else second, session=second.get('session'), worked=spent + (second.get('worked') or 0))
+        for plain in (*[False] * (not shy), *[True] * bool(session and shy < 2)):
+            if failed and not worked and (not plain or ABOUT.search(wrong)):
+                again, failed, worked, wrong = ask(True, limit_s - spent, plain)
+                spent, self.shy = spent + (again.get('worked') or 0), 1 + plain
+                out = dict(first if failed and not worked else again, session=again.get('session'), worked=spent)
         if failed and not self.did and session and not re.search(r'\b5\d\d\b', wrong):   # an old conversation may hold thinking its vendor does not take
             out = dict(out, session=None, detail=f"{out.get('detail') or ''} {AFRESH}")
         return out
@@ -263,16 +264,16 @@ class Dsh(Base):
         return [dict(id=f'{name}/{m.group(1)}', title=f'{name}/{m.group(1)}') for name, m in found if m] or None
 
     def route(self, provider):
-        """A patch that defines a provider the headless profile lacks (it replaces the whole provider list, so it carries only that one):
-        the user's own file `$CREATOR_DSH_ROUTES/<provider>.yml` if there is one, otherwise the provider's block as another profile of
-        the same dsh home defines it. Only environment variable names appear in such blocks, never keys."""
+        """A patch that defines a provider the headless profile lacks (it replaces the whole provider list, so it carries only that one): the user's own file
+        `$CREATOR_DSH_ROUTES/<provider>.yml`, else its block in another profile of the same dsh home. Such blocks name environment variables, never keys."""
         mine = Path(os.environ.get('CREATOR_DSH_ROUTES', '')) / f'{provider}.yml'
         if os.environ.get('CREATOR_DSH_ROUTES') and mine.is_file():
             return mine
-        if provider in providers(self.dump()[0]) or self.record is None:
+        own = providers(self.dump()[0]).get(provider)
+        if own and not self.plain or self.record is None:
             return None
         for folder in sorted(f for f in (self.home('DSH_HOME', '.dsh') / 'profiles').glob('*') if f.is_dir()):
-            lines = providers(self.dump(folder.name)[0]).get(provider) if folder.name not in ('headless', 'node_modules') else None
+            lines = [*own, AS_WORDS] if own else providers(self.dump(folder.name)[0]).get(provider) if folder.name not in ('headless', 'node_modules') else None
             if lines:
                 path = self.record / f'dsh_route_{provider}.yml'
                 path.write_text('- id: llm-pi-ai\n  config:\n    providers:\n' + '\n'.join(lines) + '\n', encoding='utf-8')
@@ -414,8 +415,7 @@ class Dsh(Base):
         return [dict(kind='sessions', others=others)] if others else []
 
     def audit(self):
-        """What changed in dsh since the tool list was reviewed, read without a model: a name we turn off that is gone, a tool-giving
-        plugin nobody reviewed, a new dsh version (a tool added inside a plugin we already know shows only at run time)."""
+        """What changed in dsh since its tools were reviewed, read without a model: a name we turn off that is gone, a tool-giving plugin nobody reviewed, a new version."""
         text = self.dump()[0]
         if not text:
             return ['没能运行 dsh --dump-config，不知道它的工具有没有关好。']

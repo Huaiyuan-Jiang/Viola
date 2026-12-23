@@ -253,6 +253,8 @@ const alphaDecoder=m=>m&&m.alpha==='vp9'?['-c:v','libvpx-vp9']:m&&m.alpha==='vp8
 // 带透明的、4:2:2 和 4:4:4、显卡不认的编码照旧处理器解。AV1 也用处理器解：不重新编码剪短过的 AV1，软件自带的 ffmpeg 6.1.1 用显卡从开头解，
 // 到下一个关键帧之前会是整片绿（cuda），或者是被剪掉的那段画面（d3d11va），处理器解是对的
 const HW_CODECS=new Set(['h264','hevc','vp9','mpeg2video','vc1']),HW_PIX=new Set(['yuv420p','yuv420p10le']);
+// 10 位以上的 4:2:0、4:2:2（还有 nv12 这类两色交错的）从奇数像素开始裁，ffmpeg 的 crop 会把色度从半个样本处读起，整段变品红、绿色（显卡、处理器解的都一样）：先铺成 4:4:4 再裁
+const cropFix=(m,p)=>!(p.x%2)||!m||m.hdr?'':/^yuva?4[12]\dp\d/.test(m.pix)?`format=${m.pix.replace(/4\d\d/,'444')},`:/^(nv|p[024])\d/.test(m.pix)?'format=yuv444p16le,':'';
 const hwFor=(m,ctx)=>ctx.hwdec&&ctx.hwdec.length&&m&&!m.alpha&&HW_CODECS.has(m.codec)&&HW_PIX.has(m.pix)?ctx.hwdec:null;
 // 从素材第 S0 秒起读 len 秒。画面停住很久的（录屏、手机拍的），停着的那张比 S0 早；只用 -ss 会把它丢掉，后面取格时就拿下一张顶上。
 // -noaccurate_seek 把 S0 之前解出来的也留下，长度改由 trim 管（这时 -t 是从更早的完整帧数起，会截早）；end_frame=1 是不管怎样都留下读到的第一张，不出黑（声音先开始、画面晚几秒才有的也靠它）。不多解：本来就要从那个完整帧解起。
@@ -272,6 +274,15 @@ const readIn=(m,S0,len,lost)=>{if(m.steady)return {args:['-ss',fx(S0),'-t',fx(le
   const leap=m.leaps&&m.leaps.filter(([at,on])=>at<=S0&&on<=S0).pop(),want=m.mpeg?Math.max(0,S0-EARLY):m.leaps?(leap?leap[0]:0):S0,way=wayIn(m,'v',want);
   const from=way==='head'?0:want,back=S0-(way==='head'?m.early.late.v:from);
   return {args:[...((m.leaps||m.mpeg)&&!from?[]:['-noaccurate_seek',...seekTo(m,from,way&&lost)]),'-i',m.abs],head:(back?`settb=1/1000000000,setpts=PTS${back>0?'-':'+'}${fx(Math.abs(back))}/TB,`:'')+`trim=end=${fx(len)}:end_frame=1,`};};
+// 显卡偶尔会把一帧只解出上半截，剩下的没写进去（亮度 16 上下、两个色度都是 0，看着是一片绿），后面的帧照着它推，一直错到下一个关键帧。
+// 这时 ffmpeg 一句错都不报，退出码也是 0（真的出过一条）。所以自己看：显卡解的每一路，用到的每一帧抽 96×54 个点，
+// 两个色度都在 8 以下的点超过百分之一就记一行。正常的画面不会有这种点：色度两样都这么低，换成红绿蓝已经超出范围。
+// 只看不改，画面还是原来那一路；记录是空的就是没事。认得出的只有「没写进去」这一种：那块要是留着更早的画面，或者坏的是贴着底边不到十行的一条，看不出来
+const TORN={low:8,part:0.01};
+const tornTap=(k,file)=>`split=2[w${k}a][w${k}b];[w${k}b]scale=w=96:h=54:flags=neighbor,format=yuv444p,geq=lum='if(lt(max(cb(X,Y),cr(X,Y)),${TORN.low}),0,255)':cb=128:cr=128,`+
+  `signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:value=${fx(255*(1-TORN.part),2)}:function=less:file=${file},nullsink;[w${k}a]null`;
+// 重做的那一遍用处理器解，用不着看，旁路也拿掉：万一是旁路自己在哪台电脑上跑不起来，也不会连着坏两遍
+const noTap=(script,taps)=>taps.reduce((s,x)=>s.replace(x.graph+',',()=>''),script);
 const decIn=(m,ctx,k,S0,len)=>{const hw=hwFor(m,ctx),r=readIn(m,S0,len,ctx.lost);return {input:['-threads','2',...(hw||[]),...alphaDecoder(m),...r.args],src:`[${k}:v]`+r.head+(hw?`format=${m.pix},`:'')};};
 // 换画幅时文字放进安全区：四边各留 5%，放不下就等比缩小，再挪进来（不转的字；转了角度的照原样）
 const SAFE=0.05;
@@ -335,7 +346,8 @@ function layerGraph(L,F0,F1,k,ctx){const {W,H,fr}=ctx;const c=L.clip;const a=Mat
   const putMask=(w,h,sub)=>{if(!mask)return;if(maskDyn){if(still)loop();parts.push(maskFilterDyn(c,mask,w,h,sub,L.z,T0));}else parts.push(maskFilter(mask,w,h,sub,L.z));};
   const scaleTo=(p,w,h)=>{const mat=L.m&&L.m.hdr?':in_color_matrix=bt709':L.m&&L.m.matrix?':in_color_matrix='+L.m.matrix:'';
     if(L.kind==='solid'){parts.push(`color=c=0x${c.solid.slice(1)}:s=${w}x${h}:r=${fr.num}/${fr.den},trim=end_frame=1,format=gbrap`);return;}
-    parts.push(src);if(L.m&&L.m.hdr)parts.push(hdrChain(L.m.hdr));if(!p.full)parts.push(`crop=w=${p.w}:h=${p.h}:x=${p.x}:y=${p.y}:exact=1`);parts.push(`scale=w=${w}:h=${h}:flags=bicubic+accurate_rnd+full_chroma_int${mat}`,'format=gbrap','setsar=1');};
+    parts.push(src);if(ctx.taps&&L.kind!=='image'&&L.kind!=='text'&&hwFor(L.m,ctx)){const file=ctx.taps.name+'.w'+k,graph=tornTap(k,file);ctx.taps.list.push({file,graph});parts.push(graph);}
+    if(L.m&&L.m.hdr)parts.push(hdrChain(L.m.hdr));if(!p.full)parts.push(cropFix(L.m,p)+`crop=w=${p.w}:h=${p.h}:x=${p.x}:y=${p.y}:exact=1`);parts.push(`scale=w=${w}:h=${h}:flags=bicubic+accurate_rnd+full_chroma_int${mat}`,'format=gbrap','setsar=1');};
   if(!geoDyn){const p=placeStatic(L,L.kind==='text'&&ctx.safe?safeBox(shapeAt(L,tOf(a),W,H),W,H):shapeAt(L,tOf(pinned?L.a:a),W,H),W,H);if(!p)return null;
     scaleTo(p.src,p.w,p.h);if(L.blur)parts.push(`gblur=sigma=${fx(L.blur*H,3)}`);if(L.kind!=='text'&&!gradeLate)parts.push(...tone(p.w,p.h));putBlur(p.h);putMask(p.w,p.h,p.src);if(p.fh)parts.push('hflip');if(p.fv)parts.push('vflip');
     if(p.rot)parts.push(`rotate=a=${fx(p.rot*Math.PI/180,9)}:ow=${p.bw}:oh=${p.bh}:c=none`);loop();if(gradeLate)parts.push(...tone(p.bw||p.w,p.bh||p.h));x=p.x;y=p.y;ow=p.bw;oh=p.bh;
@@ -546,14 +558,14 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
     ctx.branches=branches;
   }
   const video=sound?[]:chunks(layers,Fb,LIMIT.inputs,LIMIT.videos,Math.max(1,Math.round(LIMIT.chunkSec*fr.num/fr.den)),Fa).map(([F0,F1],i)=>{
-    const name='v'+String(i+1).padStart(4,'0'),g=videoGraph(F0,F1,layers,{...ctx,bdName:name+'.bd'});
+    const name='v'+String(i+1).padStart(4,'0'),taps={name,list:[]},g=videoGraph(F0,F1,layers,{...ctx,bdName:name+'.bd',taps});
     const args=['-hide_banner','-nostdin','-loglevel','error','-progress','pipe:2','-nostats','-y',...g.inputs.flat(),cli.script,name+'.txt',
       '-map','[vout]','-frames:v',String(F1-F0),...cli.fps,...enco,'-an','-sn','-dn',name+'.mp4','-map','[bd]','-frames:v',String(F1-F0),'-f','null','-'];
     for(const v of branches?.slice(1)||[]){
       args.push('-map','[vout'+v.id+']','-frames:v',String(F1-F0),...cli.fps,
         ...encoderArgs(enc,v.kind==='预览480'?'small':quality,fr,v.rate),'-an','-sn','-dn',name+'_'+v.id+'.mp4');
     }
-    return {name,...(branches?{captionDrawn:!!g.captionDrawn}:{}),from:F0,frames:F1-F0,inputs:g.inputs.length,videoInputs:g.inputs.filter(x=>x[0]==='-threads'&&x[1]==='2').length,hw:g.inputs.some(x=>x.includes('-hwaccel')),script:g.script,args,layers:g.layers,...(g.files.length?{files:g.files}:{})};});
+    return {name,...(branches?{captionDrawn:!!g.captionDrawn}:{}),from:F0,frames:F1-F0,inputs:g.inputs.length,videoInputs:g.inputs.filter(x=>x[0]==='-threads'&&x[1]==='2').length,hw:g.inputs.some(x=>x.includes('-hwaccel')),taps:taps.list,script:g.script,args,layers:g.layers,...(g.files.length?{files:g.files}:{})};});
   // 声音：muted 的轨不出声；隐藏的画面轨照样出声（预览就是这样）；定格、图片、纯色没有声音
   if(branches&&!video.some(v=>v.captionDrawn))
     throw Error('未核。没有可见的字幕画面，请检查字幕时长和透明度。');
@@ -739,11 +751,11 @@ async function retryNow(){if(cur)return probe();const before=reason();retry();
   if((before==='ffmpeg'||!media.ffprobe())&&installer&&!installing&&!media.ownFfmpeg()){let started=false;try{installing=true;started=!!(await installer(()=>{installing=false;retry();}));}catch{started=false;}
     if(!started)installing=false;}
   return probe();}
-function _reset(){retry();installing=false;installer=null;hwOff=readsOff=false;reads.clear();}
+function _reset(){retry();installing=false;installer=null;hwOff=tornBefore=readsOff=false;reads.clear();}
 // 显卡解码用哪个接口：用 N 卡编码（h264_nvenc）时用 cuda，别的 Windows 电脑用 d3d11va（A 卡、核显也有），苹果用 videotoolbox，别的系统照旧处理器解；
 // CREATOR_CUT_HWDEC=0 关掉，写成下面认得的接口名就用那一个（几块显卡时指定、测试里造「起不来」）。这次运行里显卡解码起不来过一次（那一段已经换处理器解码重做），以后就不再试。
 // 量过（2160×1080 HEVC 剪成 30 秒）：画面那条 ffmpeg 处理器解码 23.9 到 29.0 秒，cuda 6.1 到 10.1 秒，d3d11va 8.0 到 13.0 秒，三种逐帧画面和编出来的码流都一样
-let hwOff=false;const HW_API=['cuda','d3d11va','dxva2','qsv','vaapi','vulkan','videotoolbox'];
+let hwOff=false,tornBefore=false;const HW_API=['cuda','d3d11va','dxva2','qsv','vaapi','vulkan','videotoolbox'];
 const hwDec=enc=>{const e=String(process.env.CREATOR_CUT_HWDEC||'');if(hwOff||e==='0')return null;if(HW_API.includes(e))return ['-hwaccel',e];
   return enc==='h264_nvenc'?['-hwaccel','cuda']:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:null;};
 const noHw=args=>{const a=[];for(let i=0;i<args.length;i++){if(args[i]==='-hwaccel'){i++;continue;}a.push(args[i]);}return a;};
@@ -962,10 +974,11 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
       fs.writeFileSync(T(v.name+'.txt'),pp?pp.script:v.script);for(const [f,b] of v.files||[])fs.writeFileSync(T(f),b);let got=-1;const go=args=>exec(j,args,f=>{got=f;j.cur=Math.min(f,v.frames);},keep=pp?[]:null);
       // 只有一段画面：这一条直接出成片（带上做好的声音；要拉响度时在这一条里拉、顺手量），后面不再合成
       const args=pp?pp.args:pl.direct?pl.direct(j.loud?['-i','loud.wav']:['-f','concat','-safe','0','-i','a.ffconcat']):v.args;
-      try{await go(args);}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches)throw e;
-        // 显卡解码起不来（驱动坏了、显卡被别的程序占满、被关掉）：这一段换处理器解码重做一遍，编码照旧用显卡；滤镜图里的 format 在处理器解码时什么都不做，
-        // 出的画面和显卡解的一样。以后这次运行不再试显卡解码，结果里 decoder 照实写 cpu
-        hwOff=true;j.cpuDecoded=true;got=-1;j.cur=0;await go(noHw(args));}
+      const torn=()=>v.hw&&v.taps.some(x=>fs.statSync(T(x.file),{throwIfNoEntry:false})?.size>0);
+      try{await go(args);if(torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn)throw e;
+        // 显卡解码起不来（驱动坏了、显卡被别的程序占满、被关掉），或者解出来的画面缺了一块：这一段换处理器解码重做一遍，编码照旧用显卡；滤镜图里的 format 在处理器解码时什么都不做，
+        // 出的画面和显卡解的一样。起不来的，以后这次运行不再试显卡解码；缺一块的可能只是碰巧那一下，下次照旧用显卡（每次都有旁路看着），再缺一次才不试了。结果里 decoder 照实写 cpu
+        if(!e.torn||tornBefore)hwOff=true;else tornBefore=true;j.cpuDecoded=true;got=-1;j.cur=0;fs.writeFileSync(T(v.name+'.txt'),noTap(pp?pp.script:v.script,v.taps));await go(noHw(args));}
       // 每一段的帧数必须一帧不差，差了说明算错了，不能悄悄交一份跑偏的成片
       if(got>=0&&got!==v.frames)throw Object.assign(Error('帧数不对'),{detail:`${v.name} 应为 ${v.frames} 帧，实际 ${got} 帧`});j.framesDone+=v.frames;j.cur=0;
       if(pp){j.heard=keep;j.heardSec=(Date.now()-t0)/1000;}}};

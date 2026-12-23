@@ -258,7 +258,7 @@ ROUTES = {
     ('POST', '/v1/plugins/gen'): lambda e, p, c: e.gen(F(p), _args(p), _bool(p, 'execute'), _int(p, 'wait_timeout', 180)),
     ('POST', '/v1/plugins/assets'): lambda e, p, c: e.assets(F(p), _args(p), _int(p, 'timeout', 180)),
     ('POST', '/v1/plugins/usage'): lambda e, p, c: e.usage(_args(p), _int(p, 'timeout', 120)),
-    ('POST', '/v1/plugins/run'): lambda e, p, c: e.plugin(_need(p, 'plugin'), F(p), _args(p), _int(p, 'timeout', 120)),
+    ('POST', '/v1/plugins/run'): lambda e, p, c: e.plugin(_need(p, 'plugin'), F(p), _args(p), _int(p, 'timeout', 3600 if p.get('plugin') == 'anim' else 120)),
     ('POST', '/v1/shutdown'): _shutdown,
 }
 

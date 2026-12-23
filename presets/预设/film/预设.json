@@ -4,7 +4,7 @@
  "number": 3,
  "name": "影视与素材解说",
  "en": "Film and footage commentary",
- "line": "给口播配上影视、综艺、截图或录屏画面，出横屏解说成片",
+ "line": "口播剪好了，要把片段、截图或录屏配上去，出横屏成片",
  "input": "精剪好的口播；素材片源或素材包；可选文案（常带画面提示）；可选参考成片",
  "output": "成片、字幕、剪辑说明（含素材出处和过审风险清单）、剪映草稿、预览",
  "deliver": [{"key": "film", "label": "成片", "kind": "film", "how": "放进 导出/，文件名带版本号"}, {"key": "srt", "label": "字幕文件（.srt）", "kind": "srt", "how": "放进 导出/字幕/ 或 交付/", "unless": {"subtitles": "不要字幕"}}, {"key": "notes", "label": "剪辑说明（含素材出处和过审风险清单）", "kind": "notes", "how": "写一页剪辑说明（含素材出处和过审风险清单）放进 导出/ 或 交付/，文件名里带「说明」"}, {"key": "small", "label": "480p 低清预览（单个不超过 30 MB）", "kind": "small", "how": "cut export 集名 --name 成片名_v1_480p --height 480，响度和成片一样"}, {"key": "draft", "label": "剪映草稿", "kind": "draft", "how": "draftout 集名（默认放在 导出/剪映草稿/集名/），备好就行，不用发"}],

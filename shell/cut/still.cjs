@@ -29,7 +29,7 @@ function samples(flat, times, fr=E.rational(flat.canvas.fps)) {
 
 function checked(folder, rel) {
   const hit = guard.resolve(folder, rel);
-  if (!guard.plain(folder, hit) || !media.kindOf(rel))   // 硬链接不认，项目登记过的引用素材除外
+  if (!hit || !hit.st.isFile() || !media.kindOf(rel))   // 链接、目录联接 resolve 已经不认。有两个名字的（硬链接）照收，和放进时间线、导出同一个口径：那两处都收，只在这里拦挡不住什么
     throw Error('请把素材换成项目里的普通文件。' + rel);
   return hit.abs;
 }
@@ -151,4 +151,4 @@ function start() {
   app.whenReady().then(()=>render(JSON.parse(fs.readFileSync(req.abs,'utf8')),
     dir,BrowserWindow)).then(finish,e=>finish({error:String(e.message || e).slice(0,500)}));
 }
-module.exports = {start,samples,graph,render};
+module.exports = {checked, start,samples,graph,render};

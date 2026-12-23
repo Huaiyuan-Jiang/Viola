@@ -14,6 +14,10 @@ HANDOFF*.md
 .gitattributes
 .gitignore
 
+# 公开主页和它用的图：只在 GitHub 上看。包里看的是 完整说明.md
+README.md
+docs/images/*
+
 # 开发用的文档、界面部分的内部接口说明
 docs/features/*
 界面接口.md

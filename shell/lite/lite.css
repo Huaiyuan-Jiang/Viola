@@ -169,6 +169,8 @@ svg { display: block; }
 .btn.quiet:hover { color: var(--text); background: var(--surface2); }
 .btn.sm { height: 36px; padding: 0 16px; font-size: 14px; }
 .btn.big { height: 52px; padding: 0 30px; font-size: 16px; }
+.fb-act { flex-wrap: wrap; justify-content: flex-end; }   /* 反馈面板只有 360 宽：确认那一步底栏有三个按钮，用上面那个大小会把「确认发送」挤出面板 */
+.fb-act .btn { height: 36px; padding: 0 14px; font-size: 14px; }
 .btn[disabled] { opacity: .5; pointer-events: none; }
 .link { color: var(--violet); font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -513,7 +515,7 @@ body.still .blk.enter { animation: none; }
 .sheet .back:hover { color: var(--text); }
 .sheet.wide { width: min(880px, 100%); }
 /* 匿名用量统计的说明（lite.js 的 tlPaint）：压在设置弹层上面 */
-.scrim.tl-note { z-index: 1001; }   /* 压过反馈按钮（feedback.css 的 1000） */
+.scrim.tl-note { z-index: 999; }   /* 压过设置弹层和别的层，让开反馈按钮（feedback.css 的 1000）：它在哪一页、哪个弹层上都要点得到 */
 .tl-note .sheet { padding-bottom: 20px; }
 .tl-note .tl-p { margin: 10px 0 0; font-size: 14px; line-height: 1.65; color: var(--text); text-wrap: pretty; }
 .tl-note .tl-not { font-weight: 500; }

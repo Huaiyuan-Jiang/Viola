@@ -1108,9 +1108,10 @@ def export(work, scratch, a, stopping=None, piece=None):
         with status.safe.pin(box):
             proc = subprocess.Popen([*app, '--creator-cut-export'], env=env, cwd=str(box), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, creationflags=HIDE)
-    except OSError:
-        status.note_exit(box, launchFailed=True)
-        return f'编号 {job} 启动失败，具体原因未核。请用 cut wait 核对。', 1
+    except OSError as error:
+        from .export_error import NO_LAUNCH, launch_why
+        status.note_exit(box, launchFailed=True, launchWhy=launch_why(error))
+        return f'编号 {job} ' + NO_LAUNCH.format(why=launch_why(error)), 1
     status.write(box, 'pid.txt', str(proc.pid).encode())
     RUNNING[:] = [p for p in RUNNING if p.poll() is None] + [proc]
     text, code = wait(work, scratch, job, proc, stopping)
@@ -1235,7 +1236,7 @@ def _wait(work, box, req, version, pid, proc, stopping):
                 if result.get('ok'):
                     raise ValueError
                 if proc is not None and proc.poll() is not None:
-                    status.note_exit(box, exitCode=proc.poll())
+                    status.note_exit(box, exitCode=proc.poll(), made=status.made(box))
                     result.setdefault('exitCode', proc.poll())
                 text, code = finish(work, box, result)
                 return f'编号 {job}，快照 {version[:12]}。' + text, code
@@ -1277,10 +1278,11 @@ def _wait(work, box, req, version, pid, proc, stopping):
             misses += 1
             if misses >= 9:
                 if proc is not None:
-                    status.note_exit(box, exitCode=proc.poll())
+                    status.note_exit(box, exitCode=proc.poll(), made=status.made(box))
                     shutil.rmtree(box / 'profile', ignore_errors=True)
                     leftovers(work)
-                return status.describe(work, box, alive, started)[0].rstrip('。') + '。先用 cut wait 核对，别重复出片。', 1
+                text = status.describe(work, box, alive, started)[0].rstrip('。') + '。'
+                return text + '先用 cut wait 核对，别重复出片。' * (not status.never_up(box)), 1   # 没启动起来的，那句话里写了下一步，再出一次不会重复
             time.sleep(0.25)
             continue
         misses = 0
@@ -1719,7 +1721,7 @@ def running_same(work, scratch, data, now, want, *, confirmed=False):
                 continue
             status.record(work, b)
             if status.optional(b / 'exit.json'):
-                if status.safe.obj(status.safe.read(b / 'exit.json')).get('launchFailed') is True:
+                if status.safe.obj(status.safe.read(b / 'exit.json')).get('launchFailed') is True or status.never_up(b):
                     continue
             pid = status.process(b)
             if alive(pid):

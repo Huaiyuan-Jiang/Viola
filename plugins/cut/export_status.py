@@ -6,13 +6,14 @@ from pathlib import Path
 
 from . import saved_review as safe
 from .delivery_facts import subtitle_file
-from .export_error import explain, exit_note
+from .export_error import NO_LAUNCH, NOT_UP, code_said, explain, exit_note
 
 ERRORS = safe.ERRORS
 LIMIT = 64 * safe.LIMIT
 JOB = re.compile('[0-9a-f]{8}')
 ACTIVE = ('starting', 'reverse', 'texts', 'running', 'measuring')
 UNKNOWN = '状态未知（未核），请核对项目、快照和结果。先用 cut wait 查记录，别重复出片。'
+LAUNCH_WHYS = ('程序文件找不到了', '没有权限，或者被安全软件拦下了', '没有给出原因')
 SENSITIVE = re.compile(r'(?i)token|secret|password|bearer|cookie|api[_-]?key|sk-|[a-z0-9_-]{32,}')
 
 
@@ -182,6 +183,26 @@ def parts(root, box, req, result, when):
             yield title + '缺少结果，未核', None
 
 
+def made(box):
+    """这次请求以后导出/（试看在自己的文件夹）里有没有多出这一片。只在出片程序刚退的时候看，以后再看会把后来出好的算进来。拿不准就当有。"""
+    try:
+        req = safe.obj(safe.read(box / 'request.json'))
+        began, places = safe.check(box / 'request.json').st_mtime, [Path(str(req.get('folder'))) / '导出', box / '试看']
+        return any(f.is_file() and f.name.startswith(str(req.get('name') or '')) and f.stat().st_mtime >= began - 1 for p in places if p.is_dir() for f in p.iterdir())
+    except ERRORS:
+        return True
+
+
+def never_up(box):
+    """出片程序没启动起来：起它的那次亲眼看着它带着错误码退了，一个字的进度都没写过（它第一件事就是写进度），导出/ 里也没多出这一片，所以没有成片，可以再出。
+    以 0 退出的不算：那多半是出好了、进度没写成，照旧说状态未知。"""
+    if not optional(box / 'exit.json') or optional(box / 'result.json') or optional(box / 'done.txt') or any(box.glob('result.json.*.tmp')):
+        return False
+    data = safe.obj(safe.read(box / 'exit.json'))
+    code = data.get('exitCode')
+    return data.get('made') is False and type(code) is int and code != 0 and -2**31 <= code < 2**32
+
+
 def describe(root, box, alive, started, read=None):
     req, version = record(root, box)
     title = label(req['file']) + ' ' + version[:12] + '（' + current(root, req, version) + '）'
@@ -201,7 +222,7 @@ def describe(root, box, alive, started, read=None):
     if optional(box / 'exit.json'):
         data = safe.obj(safe.read(box / 'exit.json'))
         if data.get('launchFailed') is True:
-            return title + ' 失败，出片程序未能启动。', False
+            return title + ' ' + NO_LAUNCH.format(why=data.get('launchWhy') if data.get('launchWhy') in LAUNCH_WHYS or re.fullmatch(r'错误码是 \d{1,10}', str(data.get('launchWhy'))) else '没有给出原因'), False
     if not optional(box / 'pid.txt'):
         owner = req.get('queuedBy')
         age = time.time() - safe.check(box / 'request.json').st_mtime
@@ -220,6 +241,8 @@ def describe(root, box, alive, started, read=None):
     if state in ACTIVE and alive(pid) and matches(box, pid, started):
         return title + f" 运行中。还没交给软件等待时，只运行一次 later '@cut' wait {box.name}。", False
     code = data.get('exitCode')
+    if not result and never_up(box):
+        return title + ' ' + NOT_UP.format(code=code_said(code)), False
     return title + ' 状态未知（未核），缺少最终结果或无法确认进程。' + exit_note(code), False
 
 

@@ -21,6 +21,25 @@ def exit_note(code):
     return '进程退出码未核。'
 
 
+AGAIN = '你的素材和时间线都还在，没有被改动。请先完全退出软件，重新打开后再导出一次；如果还是不行，请点软件右下角的「反馈」，把这段话发给开发团队。'
+NOT_UP = '这次没能导出成片，因为导出程序刚启动就退出了，退出码是 {code}。' + AGAIN
+NO_LAUNCH = '这次没能导出成片，因为 Windows 没能打开导出程序（{why}）。' + AGAIN
+
+
+def code_said(code):
+    """退出码说给人听。Windows 自己的错误码（很大或是负数）再写一遍十六进制，查得到是什么。"""
+    return f'{code}' + (f'（0x{code % 2**32:08X}）' if not 0 <= code < 2**31 else '')
+
+
+def launch_why(error):
+    if isinstance(error, FileNotFoundError):
+        return '程序文件找不到了'
+    if isinstance(error, PermissionError):
+        return '没有权限，或者被安全软件拦下了'
+    number = getattr(error, 'winerror', None) or error.errno
+    return f'错误码是 {number}' if number else '没有给出原因'
+
+
 def explain(result):
     if result.get('state') == 'stopped':
         return '出片已停止。'

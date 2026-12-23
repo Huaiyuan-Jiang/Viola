@@ -164,7 +164,7 @@ import json, sys
 op, a = sys.argv[1], json.loads(sys.argv[2])
 def go():
     if op == 'checks.list':
-        from core.desk import rules; state = rules.approval_state(a[0]); return dict(templates=rules.list_templates(a[0]), unapproved=state['unapproved'], approval_version=state['version'])
+        from core.desk import rules; from tools import old_checks; old_checks.install(); state = rules.approval_state(a[0]); return dict(templates=rules.list_templates(a[0]), unapproved=state['unapproved'], approval_version=state['version'])
     if op == 'checks.approve':
         from core.desk import rules; return rules.approve_checks(a[0], expected=a[1])
     if op == 'checks.toggle':

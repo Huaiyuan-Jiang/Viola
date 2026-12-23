@@ -1138,7 +1138,7 @@ class Desk:
                                     '交活的回报不用 ask：你这一轮最后说的话就是给用户的回报，这件活期间项目里变了哪些文件，软件会自己附上。')
             with self.lock:   # it waits from the moment it asks: the one asked does not find it at work
                 asked = self.post(seat, args.name, args.text, ask=True, card=card or (dict(deliver={p: None for p in args.deliver}) if args.deliver else None)
-                                  or (dict(choices=args.choice, lead=args.lead) if args.choice else None), shown=args.shown)
+                                  or (dict(choices=args.choice, lead=args.lead, **({'confirm': True} if getattr(args, 'confirm', False) else {})) if args.choice else None), shown=args.shown)
                 self.idle.add(seat) if not args.bg else None
             if args.bg and seat != 'owner':   # back at once with its number; the answer comes with a later kit command, a wait, or its next round
                 return ASK_BG.format(n=asked['id']), 0

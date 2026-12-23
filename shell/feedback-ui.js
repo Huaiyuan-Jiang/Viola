@@ -490,7 +490,7 @@
     var status = el('div', 'fb-said'), sayKind = ''; status.setAttribute('role', 'status');
     function say(text, kind) { sayKind = text ? kind || 'note' : ''; status.replaceChildren(); if (text) status.append(el('p', '', text)); }
     var act = el('div', 'fb-act'), goes = el('p', 'fb-where');
-    function goWhere() { goes.textContent = where(prep, firstNow(), inc.shot); }
+    function goWhere() { goes.textContent = asking ? '' : where(prep, firstNow(), inc.shot); }   // 确认那一步不写：状态行说了发给谁，三个按钮也占满了这一行
     var no = button('btn fb-no', TEXT.discard, discard);
     var send = button('btn accent fb-send', TEXT.send, go);
     act.append(goes, send); foot.append(status, act);
@@ -521,7 +521,7 @@
     var asking = false, back = null, directBox = null;
     function needConfirm() { return mode === 'auto' && !blocked && !direct(); }
     function enterConfirm() {
-      asking = true; att.open = true; views.forEach(function (v) { v(true); });
+      asking = true; goWhere(); att.open = true; views.forEach(function (v) { v(true); });
       say(TEXT.confirmSay, 'confirm'); send.textContent = TEXT.confirmBtn;
       back = button('btn fb-back', TEXT.backBtn, leaveConfirm); act.insertBefore(back, send);
       directBox = el('label', 'fb-direct'); var dc = el('input'); dc.type = 'checkbox'; dc.checked = direct(); dc.onchange = function () { setDirect(dc.checked); };
@@ -529,7 +529,7 @@
       if (send.focus) send.focus();
     }
     function leaveConfirm() {
-      asking = false; say(''); send.textContent = TEXT.send;
+      asking = false; goWhere(); say(''); send.textContent = TEXT.send;
       if (back) { back.remove(); back = null; } if (directBox) { directBox.remove(); directBox = null; }
       words.focus();
     }

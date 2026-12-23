@@ -9,7 +9,7 @@
 | `headless/common.py` | 退出码、真假底座的判定、找导出程序、看 Claude 用哪份登录、路径围栏（不跟符号链接和目录联接）、给子进程的环境、载入桌面桥接 |
 | `headless/engine.py` | `HeadlessEngine`：同时开多个项目，每个项目一个 `ProjectSession`（自己的桥接、`owner.lock`、事件和环境） |
 | `headless/unattended.py` | `run_task`：无人值守跑一件事，结束后按核心的记录分类 |
-| `headless/plugins_ctl.py` | `PluginsController`：在子进程里跑 material、gen、assets、usage、look、why、wc、draftcheck、sfx、fetch、netdisk、cut、timer（sfx、fetch、netdisk 每次都连真实服务，假底座模式下不跑） |
+| `headless/plugins_ctl.py` | `PluginsController`：在子进程里跑 material、gen、assets、usage、look、why、wc、draftcheck、sfx、fetch、netdisk、cut、timer、anim、gfx（sfx、fetch、netdisk 每次都连真实服务，假底座模式下不跑）。能跑哪些只写在 `headless/common.py` 的 `GENERIC_PLUGINS`，命令行和这里共用。anim 渲染会等到做完，默认最多 3600 秒，超时就连渲染程序和浏览器一起停掉；假底座模式下不下载动画工具，渲染照旧在本机做。gfx 的字和稿子不一致时照做，回话里写明。 |
 | `headless/server.py` | `HeadlessServer`：本机 HTTP + SSE；路由表 `ROUTES` 同时给命令行用 |
 | `headless/cli.py`、`headless/__main__.py` | `python -m headless …` |
 

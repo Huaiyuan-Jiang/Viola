@@ -4,7 +4,7 @@
  "number": 6,
  "name": "按反馈改版",
  "en": "Revise from feedback",
- "line": "照修改意见，在上一版上只改点到的地方，其余不动",
+ "line": "上一版收到修改意见，只动点到的地方，其余保持原样",
  "input": "上一版的工程和成片；反馈原话（文字、语音转写、批注、截图）；之前的反馈记录",
  "output": "新一版成片、改动说明、改动处的前后对比、反馈记录更新",
  "deliver": [{"key": "film", "label": "成片", "kind": "film", "how": "放进 导出/，文件名带版本号"}, {"key": "notes", "label": "改动说明", "kind": "notes", "how": "写一页改动说明放进 导出/ 或 交付/，文件名里带「说明」"}, {"key": "compare", "label": "改动处前后对比", "kind": "compare", "how": "图或短视频都行，文件名里带「对比」"}, {"key": "feedback", "label": "反馈记录更新", "kind": "feedback", "how": "文件名里带「反馈记录」"}, {"key": "small", "label": "480p 低清预览（单个不超过 30 MB）", "kind": "small", "how": "cut export 集名 --name 成片名_v1_480p --height 480，响度和成片一样"}],

@@ -383,7 +383,7 @@ def told(ctx, line, seen):
 def wait(work, name, folder, ctx, limit=None, prep=False, proc=None):
     """等渲染（prep=True 是等 anim prepare 的下载）结束。回 (话, 码)：0 好了、1 失败、2 还在跑（前台等够了）。"""
     given = ctx.get('foreground_s')
-    limit = limit if limit is not None else 6 * 3600 if ctx.get('background') else WAIT if not given else max(10, min(WAIT, given - 5))
+    limit = limit if limit is not None else ctx['wait_s'] if ctx.get('wait_s') else 6 * 3600 if ctx.get('background') else WAIT if not given else max(10, min(WAIT, given - 5))
     end = time.monotonic() + limit
     stopping, seen = ctx.get('stopping'), [None]
     if ctx.get('background'):   # later 里等着：记下自己，被软件停掉时后台那一步跟着停

@@ -19,6 +19,8 @@
   function modelsOf(b) { return ((b && b.models) || []).map(function (m) { return typeof m === 'string' ? {id: m, title: ''} : {id: String(m.id || m.model || ''), title: String(m.title || m.name || '')}; }).filter(function (m) { return m.id; }); }
   function label(base, model) { return BW() ? BW().formatModelBar(base, model, X.bases()) : {modelLabel: model, baseLabel: base, fullLabel: model}; }
   function word(lv) { return t('effort.' + lv); }
+  function said(e, kind, lv, plain) { return BW() ? BW().effortSaid(e, kind, word(lv), plain) : plain; }   // 中转只说得上请求了哪一档，照没照做看不出来（字在 badge-wall.js 的 ASKED）
+  function nowText(e) { return said(e, 'now', e.now, t('member.effortDefaultNow', {lv: word(e.now)})); }
   // 一位成员现在的样子：模型名、思考档（设了的档；没设时这个模型实际跑的档，量过才有）
   function now(s) {
     var e = BW() ? BW().effortOf(X.bases(), s.base, s.model) : {how: 'unknown', levels: [], now: ''};
@@ -26,7 +28,11 @@
     return {model: label(s.base, s.model), e: e, set: set, lv: set || e.now || ''};
   }
   // 工牌底下那一行（lite.js 画工牌时用）：text 是整句（悬停提示、读屏用），model 和 lv 分开画，模型名太长只缩模型名，思考档一直看得到
-  function line(s) { var n = now(s); return {text: n.lv ? t('mp.badgeLine', {model: n.model.modelLabel, lv: word(n.lv)}) : n.model.modelLabel, model: n.model.modelLabel, lv: n.lv ? word(n.lv) : ''}; }
+  function line(s) {
+    var n = now(s), lv = n.lv ? said(n.e, 'lv', n.lv, word(n.lv)) : '', tip = n.lv ? said(n.e, 'tip', n.lv, '') : '';
+    var text = lv ? t('mp.badgeLine', {model: n.model.modelLabel, lv: lv}) : n.model.modelLabel;
+    return {text: tip ? text + '。' + tip : text, model: n.model.modelLabel, lv: lv};
+  }
   function busyNow(s) { var st = X.state(s); return st === 'work' || st === 'peer'; }
 
   function html(s) {
@@ -49,13 +55,13 @@
     h += '<p class="mp-note">' + esc(t('mp.newTalk')) + '</p></div>';
     if (cur.ask) h += '<div class="mp-ask" role="alert"><p>' + esc(t('mp.busy', {name: name})) + '</p><div class="mp-acts"><button class="btn lime sm" data-act="mpstop">' + esc(t('mp.stop')) + '</button><button class="btn soft sm" data-act="mpkeep">' + esc(t('mp.keep')) + '</button></div></div>';
     // 选着「默认」时把它现在等于哪一档直接写在旁边（原来要停在按钮上才看得到），和名片上写的档对得上
-    var nowLv = !(cur.want != null ? cur.want : n.set) && n.e.how === 'flag' && n.e.now ? '<span class="mp-now">' + esc(t('member.effortDefaultNow', {lv: word(n.e.now)})) + '</span>' : '';
+    var nowLv = !(cur.want != null ? cur.want : n.set) && n.e.how === 'flag' && n.e.now ? '<span class="mp-now">' + esc(nowText(n.e)) + '</span>' : '';
     var by = !(cur.want != null ? cur.want : n.set) && n.e.by ? '<p class="mp-note" ' + (X.cards ? 'title' : 'data-tip') + '="' + esc(n.e.by[1]) + '">' + esc(n.e.by[0]) + '</p>' : '';   // 没选档、思考也不是小薇打开的：照实说（旧界面没有 data-tip 那套悬停提示，用 title）
     h += '<div class="mp-sec"><div class="mp-k" id="mpEffK">' + esc(t('member.effort')) + nowLv + '</div>';
     if (n.e.how === 'flag') {
       h += '<div class="mp-seg" role="radiogroup" aria-labelledby="mpEffK">' + [''].concat(n.e.levels).map(function (lv) {
         var on = (cur.want != null ? cur.want : n.set) === lv, lb = lv ? word(lv) : t('member.effortDefault');   // want：点了、还没回来（或刚存好、快照还没到）的那一档
-        return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' aria-disabled="true"' : '') + (lv ? '' : ' data-tip="' + esc(n.e.now ? t('member.effortDefaultNow', {lv: word(n.e.now)}) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
+        return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' aria-disabled="true"' : '') + (n.e.asked && (lv || n.e.now) ? ' ' + (X.cards ? 'title' : 'data-tip') + '="' + esc(said(n.e, 'tip', lv || n.e.now, '')) + '"' : lv ? '' : ' data-tip="' + esc(n.e.now ? nowText(n.e) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
       }).join('') + '</div>' + by + '<p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
     } else h += by || '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'cannot' ? 'member.effortCannot' : n.e.how === 'on' ? 'member.effortOn' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel, model: n.model.modelLabel})) + '</p>';
     h += '</div><p class="mp-said' + (cur.bad ? ' bad' : '') + '" role="status" aria-live="polite">' + (cur.said ? (cur.bad ? '' : CHECK) + '<span>' + esc(cur.said) + '</span>' : '') + '</p>';

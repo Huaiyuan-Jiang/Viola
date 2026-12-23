@@ -18,6 +18,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = '0.1.0-headless'
+# The plugins headless runs, one list for the command line and the controller: OWN have a command of their own, GENERIC go through `plugin`.
+OWN_PLUGINS = ('material', 'gen', 'assets', 'usage')
+GENERIC_PLUGINS = ('look', 'why', 'wc', 'draftcheck', 'sfx', 'fetch', 'netdisk', 'cut', 'timer', 'anim', 'gfx')
 QUOTE_TAG = re.compile(r'（报价单 (Q[0-9a-f]{10})）')   # the same pattern as plugins/gen/store.py TAG_FOUND
 USER_DIR_NAME = '小薇'   # the same folder name core/bases/base.py user_dir uses
 FAKE_ONLY_WHY = '测试/自查保护模式下（CREATOR_FAKE_ONLY 或 CREATOR_SMOKE）禁止启用真实模型底座。'

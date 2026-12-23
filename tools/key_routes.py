@@ -105,6 +105,7 @@ class KeyRoute:
     bare = False   # set for that second one: this line is asked to the letter as 0.1.19 asked it, not a word about thinking
     shy = 0   # how often it went wrong after work, or for a reason nobody can tell: not sent again here, but as the desk goes on with these same words, no thinking is asked for
     did = False   # has anything been said or done yet for this piece of work: its conversation is then never left for a new one, where it might all be done again
+    plain = False   # is this one asked with the old thinking in its conversation handed back as plain words (DshKey.relayed)
     says_words = False   # can it be told to put a vendor's own word for thinking into its requests (asked_by)
 
     def __init__(self, store=None):
@@ -198,20 +199,20 @@ class KeyRoute:
         told = []
         hear = lambda kind, **f: (told.append((kind, str(f.get('text') or '').strip())), emit(kind, **f))[1]   # noqa: E731
 
-        def ask(bare, limit):
+        def ask(bare, limit, plain=False, say=True):
             told.clear()
-            self.bare = bare
-            bare and emit('condition', text=ONCE_WITHOUT, live=True)
+            self.bare, self.plain = bare, plain and self.relayed(self.selector())
+            bare and say and emit('condition', text=ONCE_WITHOUT, live=True)
             try:
                 return run(prompt, session, model, work, hear, limit, *rest, **kw)
             finally:
-                self.bare = False
+                self.bare = self.plain = False
 
         def failed(result):   # what a program takes for a used-up plan is one, unless it is the thinking that is named
             wrong = self.wrong()
             return result['verdict'] in ('channel', 'cut', 'empty', *['quota'] * bool(ABOUT.search(wrong))) and not CAUSE.search(wrong)
         shy = self.shy
-        first, stop = ask(bool(shy), limit_s), kw.get('stop')
+        first, stop = ask(bool(shy), limit_s, shy > 1), kw.get('stop')
         self.did = self.did or bool(self.worked(told))
         if not self.link or not self.minds() or not failed(first) or stop and stop():
             return first
@@ -222,12 +223,19 @@ class KeyRoute:
         second = first if shy else ask(True, limit_s - (first.get('worked') or 0))
         spent = 0 if shy else second.get('worked') or 0
         self.did, self.shy = self.did or bool(self.worked(told)), max(shy, 1)
+        if session and shy < 2 and self.relayed(self.selector()) and failed(second) and not self.worked(told) and ABOUT.search(self.wrong()):
+            second = ask(True, limit_s - (first.get('worked') or 0) - spent, True, False)   # the old thinking itself is not taken: the conversation is kept, with it as words
+            spent, self.did, self.shy = spent + (second.get('worked') or 0), self.did or bool(self.worked(told)), 2
         if not failed(second) or self.worked(told):
             return dict(second, worked=(first.get('worked') or 0) + spent)
         out = dict(first, session=second.get('session'), worked=(first.get('worked') or 0) + spent)   # no better without: the first answer is the one to tell
         if session and not self.did and not re.search(r'\b5\d\d\b', self.wrong()):   # an old conversation may hold thinking its vendor does not take
             out.update(session=None, detail=f"{out.get('detail') or ''} {AFRESH}")
         return out
+
+    def relayed(self, model):
+        """Is this one a relay that may send thinking and yet take none back in its conversation (DshKey)?"""
+        return False
 
     def worked(self, told):
         """Did this turn say or do anything? What a program says of its own failure as if it were its answer (CodeBuddy) is not a word said."""
@@ -383,8 +391,31 @@ class DshKey(KeyRoute, Dsh):
             return False
         return not self.bare and (link.get('channel') or {}).get('provider') == 'deepseek' and not self._store().at_vendor(link['preset_id'], self.channel, link['endpoint'])
 
+    def opened(self, model):
+        """Is this a relay for DeepSeek (relayed) with no level picked and not switched off? There alone a relay is asked to think, in DeepSeek's own words:
+        told nothing, dsh writes thinking off on a line named deepseek, whatever its address (0.2.1), and the user is left without it unawares. A relay
+        that does not take the words turns the turn down, and it goes again as 0.1.19 asked it (once_more)."""
+        return not self.bare and self.relayed(model) and self.effort not in ('off', *self.efforts(model))
+
+    def relayed(self, model):   # a DeepSeek model at an address the user typed in
+        try:
+            link = self.link or self.resolve_route(model)
+        except Stop:
+            return False
+        return (link.get('channel') or {}).get('protocol') == 'openai-chat' and model_info(link['model'])['family'] == 'deepseek' \
+            and not self._store().at_vendor(link['preset_id'], self.channel, link['endpoint'])
+
+    def asked_on(self):
+        return super().asked_on() or 'thinking' * self.opened(self.selector())
+
+    def effort_default(self, model):
+        return super().effort_default(model) or ('high' if self.opened(model) else None)
+
+    def thinking_by(self, model):   # what a relay makes of it is not known here
+        return 'asked' if self.opened(model) else super().thinking_by(model)
+
     def minds(self):
-        return not self.moved(self.selector()) and super().minds()
+        return self.opened(self.selector()) or not self.moved(self.selector()) and super().minds()
 
     def worked(self, told):   # a second step, or a first one with no word of how it ended (the program gone): what was done may not have been told
         return super().worked(told) or self.t['steps'] > 1 or self.t['steps'] and self.t['ended'] is None
@@ -409,6 +440,12 @@ class DshKey(KeyRoute, Dsh):
                 line['compat'] = dict(line.get('compat') or {}, forceAdaptiveThinking=True)
             elif not levels:   # thinking: enabled (or enable_thinking: true), and no level its vendor does not take
                 line['compat'] = dict(line.get('compat') or {}, thinkingFormat='qwen' if self.asked_on() == 'enable_thinking' else 'deepseek', supportsReasoningEffort=False)
+                if self.opened(self.selector()):
+                    # As dsh has it on its own deepseek line: the level named, every answer handed back with its thinking, or with an empty one, and the system's words
+                    # sent as "system". Of a line it does not know that thinks, it would make them "developer", which DeepSeek turns down without a word of thinking.
+                    line['compat'].update(supportsReasoningEffort=True, requiresReasoningContentOnAssistantMessages=True, supportsDeveloperRole=False)
+        if self.plain:
+            line['compat'] = dict(line.get('compat') or {}, requiresThinkingAsText=True, requiresReasoningContentOnAssistantMessages=False)
         if not self.line().get('provider'):
             line['api'] = self.APIS[self.line()['protocol']]
         path = self.record / 'dsh_key_line.yml'
