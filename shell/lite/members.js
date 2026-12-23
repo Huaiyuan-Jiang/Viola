@@ -56,7 +56,7 @@
         var on = (cur.want != null ? cur.want : n.set) === lv, lb = lv ? word(lv) : t('member.effortDefault');   // want：点了、还没回来（或刚存好、快照还没到）的那一档
         return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' aria-disabled="true"' : '') + (lv ? '' : ' data-tip="' + esc(n.e.now ? t('member.effortDefaultNow', {lv: word(n.e.now)}) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
       }).join('') + '</div><p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
-    } else h += '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel})) + '</p>';
+    } else h += '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'cannot' ? 'member.effortCannot' : n.e.how === 'on' ? 'member.effortOn' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel, model: n.model.modelLabel})) + '</p>';
     h += '</div><p class="mp-said' + (cur.bad ? ' bad' : '') + '" role="status" aria-live="polite">' + (cur.said ? (cur.bad ? '' : CHECK) + '<span>' + esc(cur.said) + '</span>' : '') + '</p>';
     return h;
   }

@@ -36,14 +36,22 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "glm-5.3",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "glm-5.3-flash",
@@ -51,7 +59,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     }
   ],
   "sources": [

@@ -40,14 +40,22 @@
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "mimo-v2.6-flash",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     }
   ],
   "sources": [
@@ -57,5 +65,8 @@
   "notes": "中国区。请使用套餐专用 Key。",
   "quota": "",
   "errors": {},
-  "key_prefixes": ["tp-","ttp-"]
+  "key_prefixes": [
+    "tp-",
+    "ttp-"
+  ]
 }

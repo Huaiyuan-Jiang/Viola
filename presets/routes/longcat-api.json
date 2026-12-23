@@ -41,7 +41,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     }
   ],
   "sources": [

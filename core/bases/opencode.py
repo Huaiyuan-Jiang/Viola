@@ -38,6 +38,8 @@ from .. import bases
 from . import consent
 from .base import HIDE, Base, Stop, allowed, command, ended, kill_tree, programs_dir, release, run_turn, spawn, unlisted, user_dir, which
 
+BUDGET, OUTPUT = 10000, 21000   # tokens: a budget where OpenCode has none to give, and the output beside it (32000 together, what it asks for with no limit known)
+LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')
 FREE = 'opencode/deepseek-v4.1-flash-free'   # the model this software offers first: built in, offered as free
 TRIED, TRIED_S = 'opencode_free.json', 7 * 86400   # in the user's folder: which free models answered here, and when; older than this is asked again
 NOT_TRIED = 'OpenCode 列出的免费模型还没在这台电脑上真跑过一句，试过才知道不登录能不能用。'
@@ -53,9 +55,47 @@ def obj(value):   # a part of its lines or its catalog written as anything but a
 
 
 def split(model):
-    """"provider/model[@variant]" -> (provider/model, variant or ''); the model id itself has no @ in it today."""
+    """"provider/model[@variant]", or "provider/model[#variant]" as 2.x writes it -> (provider/model, variant or ''); the model id itself
+    has neither sign in it today."""
     head, _, variant = model.rpartition('@')
-    return (head, variant) if head else (model, '')
+    plain, _, given = (head or model).partition('#')
+    return plain, (variant if head else '') or given
+
+
+OFFS = ('none', 'off', 'disabled', 'none-thinking')
+INSIDE = ('thinking', 'thinkingConfig', 'reasoning', 'reasoningConfig', 'chat_template_kwargs')   # the settings about thinking that are objects
+
+
+def turned_on(options, inside=False):
+    """Every setting in here that switches thinking off, turned the other way; {} when none does."""
+    out = {}
+    for key, v in obj(options).items():
+        if isinstance(v, dict):
+            new = key in INSIDE and turned_on(v, key)
+        elif isinstance(v, bool):
+            new = not v and (key in ('thinking', 'enable_thinking', 'enableThinking') or bool(inside) and key == 'enabled')
+        elif isinstance(v, str):
+            new = v.lower() in OFFS and ('enabled' if inside and key == 'type' else 'high' if key in ('reasoningEffort', 'reasoning_effort', 'effort', 'thinkingLevel') else None)
+        else:   # a budget of nothing, or one below it (OpenCode's own sum for a model given no limit); -1 is Google's word for as much as it needs
+            google = inside == 'thinkingConfig'
+            new = isinstance(v, (int, float)) and key in ('budgetTokens', 'budget_tokens', 'thinkingBudget', 'thinking_budget') and (v == 0 or v < 0 and not google) and (-1 if google else BUDGET)
+        if new:
+            out[key] = new
+    return out
+
+
+def lay(*parts):
+    """Settings laid over one another as OpenCode does it: objects key by key, the last word wins."""
+    out = {}
+    for part in parts:
+        for k, v in obj(part).items():
+            out[k] = lay(out.get(k), v) if isinstance(v, dict) else v
+    return out
+
+
+def stops_thinking(name, options):
+    """Does this level switch thinking off, or ask for a budget of nothing: by its name, or by what the catalog or the user's own settings have it send?"""
+    return str(name).lower() in OFFS or obj(options).get('disabled') is True or bool(turned_on(options))
 
 
 def free(model):
@@ -111,11 +151,14 @@ class OpenCode(Base):
     seen_version = {}   # program path: its major version, asked once
     told = False        # the user asked for this very run (try_free)
     mcp = True
+    effort_how = 'flag'   # its --variant (2.x: after a #); with none it sends nothing about thinking, which leaves its vendor's own default on
 
     def __init__(self):
         self.t = self.fresh()
         self.catalog_seen = None   # what `opencode models --verbose` said, kept so each look starts no new process
-        self.theirs = None         # the external tools (MCP) the user's own opencode config names, read when strict first needs them
+        self.own_seen = None       # the user's own settings, read when first needed (own_config)
+        self.theirs = None         # the external tools (MCP) they name, read when strict first needs them
+        self.forced = {}           # {model: what this turn's settings add to it so that it thinks} (argv, env)
 
     @staticmethod
     def fresh():
@@ -129,15 +172,13 @@ class OpenCode(Base):
         OPENCODE_CONFIG_CONTENT, which opencode merges over the user's own config: strict turns every server of that config off."""
         python, launcher, names, strict = self.mounts()
         if self.theirs is None and strict:   # what the user's own config names, read once, in the temporary folder
-            done = self.ask(['debug', 'config', *self.alone()]) or ('', 1)
-            try:
-                self.theirs = list(json.loads(done[0]).get('mcp') or {}) if done[1] == 0 else []
-            except (ValueError, AttributeError, TypeError):
-                self.theirs = []
+            self.theirs = list(obj(self.own_config().get('mcp')))
         ts = self.mount_timeouts()
         tools = dict({n: dict(enabled=False) for n in self.theirs or [] if strict and n not in names},
                      **{n: dict(type='local', command=[python, *launcher, n], enabled=True, timeout=(ts[n] + 10) * 1000 if ts.get(n, 0) > 100 else 30000) for n in names})
-        given = dict(**({'mcp': tools} if tools else {}), **({'permission': dict(subagent='deny', question='deny')} if self.alone() else {}))
+        # on a key, its own small request that names a conversation nobody sees goes out at a low level: left out (1.x; tried on 1.19.3)
+        given = dict(**({'mcp': tools} if tools else {}), **({'permission': dict(subagent='deny', question='deny')} if self.alone() else dict(agent=dict(title=dict(disable=True))) if self.untitled() else {}),
+                     **({'provider': {p: dict(models={m: more}) for (p, _, m), more in ((k.partition('/'), v) for k, v in self.forced.items())}} if self.forced else {}))
         more = dict(OPENCODE_DISABLE_PROJECT_CONFIG='1', **({'OPENCODE_CONFIG_CONTENT': json.dumps(given, ensure_ascii=False)} if given else {}))
         try:
             given = json.loads(os.environ.get('OPENCODE_PERMISSION') or '{}')
@@ -281,9 +322,99 @@ class OpenCode(Base):
         image = takes.get('image')
         return bool(image) if isinstance(image, bool) else None
 
+    def listed(self, model):
+        """What its catalog says of a model; {} while it may not be run on it (preflight: no yes from the user, a line they did not let the software
+        use): the program is never started just to look."""
+        if self.catalog_seen is None:
+            try:
+                self.preflight(model)
+            except Stop:
+                return {}
+        return obj(self.catalog().get(split(model)[0]))
+
+    def variants(self, model):
+        """The settings behind a model's levels: {level: what it sends}, from its catalog; 2.x lists none, so from the user's own settings there."""
+        plain = split(model)[0]
+        found = obj(self.listed(model).get('variants'))
+        if found or self.catalog_seen is None or not self.alone():
+            return found
+        return obj(self.own_model(plain).get('variants'))
+
+    def own_config(self):
+        """The user's own settings of it (`debug config`, which starts no model), read once; {} when they cannot be read."""
+        if self.own_seen is None:
+            done = self.ask(['debug', 'config', *self.alone()]) or ('', 1)
+            try:
+                self.own_seen = obj(json.loads(done[0])) if done[1] == 0 else {}
+            except (ValueError, RecursionError):
+                self.own_seen = {}
+        return self.own_seen
+
+    def own_model(self, plain):
+        provider, _, name = plain.partition('/')
+        return obj(obj(obj(obj(self.own_config().get('provider')).get(provider)).get('models')).get(name))
+
+    def has_config(self):
+        """Did the user write settings for it at all: where they did not, it is not started to read them."""
+        homes = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'opencode', Path.home() / '.opencode'
+        return any(os.environ.get(k) for k in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT')) \
+            or any(next(h.glob(g), None) for h in homes for g in ('opencode.json*', 'config.json*', 'agent*', 'mode*'))
+
+    def turn_on(self, plain, picked):
+        """The level this turn names, and in `forced` what makes it think: all that is still off, or a budget of nothing, once the user's settings
+        lie over one another as OpenCode lays them (the model's, the agent's, the level's). Nothing picked: the level the user gave the
+        agent for this model stays theirs, and no other level's settings come along (a level of a name nobody uses carries the switch)."""
+        self.forced, given, levels = {}, self.variants(plain), self.efforts(plain)
+        if self.thinks(plain) is False:
+            return ''
+        config = self.own_config() if self.has_config() else {}
+        mine = self.own_model(plain) if config else {}
+        agent, known = obj(obj(config.get('agent')).get(config.get('default_agent') or 'build')), given or obj(mine.get('variants'))
+        theirs = agent.get('variant') if agent.get('model') == plain and agent.get('variant') in list(known) else ''
+        variant = picked or theirs or self.effort_default(plain) or ''
+        sent = lay(mine.get('options'), agent, agent.get('options'), known.get(variant))
+        off, limit = turned_on(sent), lay(self.listed(plain).get('limit'), mine.get('limit'))
+        empty = not levels and 'thinking' not in sent and any(obj(obj(v).get('thinking')).get('type') == 'enabled' for v in given.values())
+        if not (off or empty) or not variant and self.alone():   # a level of the software's own was only tried on 1.x
+            return variant
+        if not variant:
+            level = obj(given.get('high' if 'high' in levels else levels[-1] if levels else ''))
+            off.update({k: level[k] for k in off if isinstance(level.get(k), str)})   # a word this model takes
+            variant = next(n for n in ('xw-think', *(f'xw-think{i}' for i in range(2, 99))) if n not in {**known, **obj(mine.get('variants'))})
+        if empty or isinstance(off.get('thinking'), dict):
+            off['thinking'] = lay(off.get('thinking'), self.thinking_word(plain))
+        bare = 'budgetTokens' in obj(off.get('thinking')) and not limit.get('output')
+        self.forced[plain] = dict(variants={variant: off}, **(dict(limit=dict(context=limit.get('context') or 0, output=OUTPUT)) if bare else {}))
+        return variant
+
+    def untitled(self):   # the user's own line keeps its small request for a title
+        return self.name != 'opencode'
+
+    def thinking_word(self, plain):
+        """How this model's line is asked to think: Anthropic's way needs a budget."""
+        room = obj(self.listed(plain).get('limit')).get('output') or 2 * BUDGET + 2
+        return dict(type='enabled', **(dict(budgetTokens=min(BUDGET, room // 2 - 1)) if 'anthropic' in str(obj(self.listed(plain).get('api')).get('npm')) else {}))
+
+    def thinks(self, model):   # 2.x lists no model's abilities: there only the user's own settings say it has none
+        if obj(self.listed(model).get('capabilities')).get('reasoning') is False:
+            return False
+        return False if self.catalog_seen is not None and self.alone() and self.own_model(split(model)[0]).get('reasoning') is False else None
+
+    def efforts(self, model):
+        given = self.variants(model)
+        return [lv for lv in LEVELS if lv in given and not stops_thinking(lv, given[lv])]
+
     def argv(self, prompt, session, model):
         self.t, self.returncode = self.fresh(), None
         plain, variant = split(model)
+        picked = self.effort if not variant and self.effort and self.effort in self.efforts(plain) and self.thinks(plain) is not False else ''
+        if self.name == 'opencode':   # a line of the user's own runs as they set it, a level in the model's name handed on as it is written, whatever it is: what
+            head, _, given = model.rpartition('@')   # the line takes is not known here, and a turn it refuses is worse than one that does not think
+            plain, variant = (head, given) if head else (model, picked)
+        else:
+            if variant and (stops_thinking(variant, self.variants(plain).get(variant)) or self.thinks(plain) is False):
+                variant = ''   # thinking is never switched off here, nor asked of a model without it
+            variant = self.turn_on(plain, variant or picked)
         if alone := self.alone():   # 2.x: the level after a #, the folder only as its working folder
             return [*command(self.exe(), self.native(self.exe())), 'run', *alone, '--format', 'json', '-m', plain + (f'#{variant}' if variant else ''),
                     *(['-s', session] if session else []), '--', prompt]
@@ -294,7 +425,7 @@ class OpenCode(Base):
         """Its free built-in models need no login and cost nothing; any other model goes through the user's own provider, which may
         bill by use, so it runs only when the user listed it."""
         plain = split(model)[0]
-        if not free(plain) and not allowed(self.name, plain):
+        if not free(plain) and not any(allowed(self.name, m) for m in (plain, model.rpartition('@')[0] or model)):   # the second: a model whose own id has a # in it
             raise Stop(unlisted(self.title, plain, '不是 OpenCode 内置的免费模型'))
         if self.unasked(plain):
             raise Stop(bases.NOT_YET)

@@ -76,6 +76,20 @@ def plain(value, depth=0):
     return type(value) in (bool, int) or isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._-]{0,64}', value) is not None
 
 
+LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')   # a thinking level a user may pick, low to high; none of them turns thinking off
+
+
+def thinking_said(value):
+    """What a preset says of a model's thinking: False (the model has none, so nothing about it is ever sent), or {levels: the ones its vendor
+    takes, default: the one it uses when none is named ('' when it has no levels), say: true where a request that says nothing about
+    thinking gets none (or its vendor does not write what it gets), so it is always asked for}."""
+    if value is False:
+        return True
+    return (isinstance(value, dict) and {'levels', 'default'} <= value.keys() <= {'levels', 'default', 'say'} and value.get('say', True) is True
+            and isinstance(value['levels'], list) and value['levels'] == [lv for lv in LEVELS if lv in value['levels']]
+            and (value['default'] in value['levels'] if value['levels'] else value['default'] == ''))
+
+
 def validate_preset(item, *, channels=CHANNELS):
     require(isinstance(item, dict) and item.keys() == PRESET_FIELDS and type(item['version']) is int and item['version'] == 1)
     require(isinstance(item['id'], str) and IDENT.fullmatch(item['id']))
@@ -109,7 +123,7 @@ def validate_preset(item, *, channels=CHANNELS):
     require(item['prefer'] in seen and isinstance(item['models'], list) and item['models'])
     seen.clear()
     for model in item['models']:
-        require(isinstance(model, dict) and model.keys() == {'id', 'caps'})
+        require(isinstance(model, dict) and {'id', 'caps'} <= model.keys() <= {'id', 'caps', 'thinking'} and thinking_said(model.get('thinking', False)))
         name, caps = model['id'], model['caps']
         require(isinstance(name, str) and MODEL.fullmatch(name) and name.casefold() not in seen)
         require(isinstance(caps, list) and all(isinstance(c, str) and c in CAPS for c in caps) and 'text' in caps)
@@ -179,6 +193,25 @@ def model_info(model, *, preset=None, root=PRESETS):
     if declared:
         caps.update({key: key in declared['caps'] for key in ('text', 'image', 'audio', 'video', 'tools')})
     return dict(family=family, profile=info['profile'], caps=caps, context_hint=info['context_hint'], region=info.get('region'))   # region: 国内、国外 or None (unknown)
+
+
+# Models that do not think unless told to, in the words their vendor takes, by its address (its documents). For a line the user typed in.
+# Only the two addresses and the names their pages list (help.aliyun.com/zh/model-studio: deep-thinking, kimi-api): not the -character ones, nor the dated ones older than the first the pattern takes.
+QUIET_MODELS = ((re.compile(r'dashscope(?:-intl)?\.aliyuncs\.com'),
+                 re.compile(r'kimi-k2\.[56]|qwen-plus(?:-latest|-2025-(?:04-(?:2[89]|30)|0[5-9]-\d\d|1[0-2]-\d\d)|-202[6-9]-\d\d-\d\d)?'
+                            r'|qwen-flash(?:-2025-(?:07-(?:2[89]|3[01])|0[89]-\d\d|1[0-2]-\d\d)|-202[6-9]-\d\d-\d\d)?', re.I), 'enable_thinking'),)
+
+
+def asked_by(address, model):
+    """The word that switches this model's thinking on at this address, or '' when the vendor needs none or is not known."""
+    host = urlsplit(str(address)).hostname or ''
+    return next((word for where, models, word in QUIET_MODELS if where.fullmatch(host) and models.fullmatch(str(model))), '')
+
+
+def thinking_of(model, preset):
+    """What this vendor's preset says of the model's thinking (thinking_said); None for a model it does not name (a relay of the user's)."""
+    name = str(model or '').casefold()
+    return next((m.get('thinking') for m in (preset or {}).get('models', []) if m['id'].casefold() == name), None)
 
 
 def profile_for(model, *, root=PRESETS):

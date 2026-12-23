@@ -7,9 +7,11 @@ errors_info[].category) and an error line say what happened.
 """
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 
-from .base import LOGIN, Base, command, which
+from .base import HIDE, LOGIN, Base, Stop, command, which
 
 IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
@@ -21,6 +23,7 @@ class CodeBuddy(Base):
     canon = dict(Read='read', Write='write', Edit='write', MultiEdit='write', NotebookEdit='write', Bash='shell', PowerShell='shell')
     stdin_prompt = True
     delegates = ('Agent', 'Task')
+    helped = {}   # program path: what its --help lists, asked once
 
     def __init__(self):
         self.result, self.error, self.calls, self.said = None, None, {}, False
@@ -44,9 +47,39 @@ class CodeBuddy(Base):
         canon = self.canon.get(name)
         return 'read_image' if canon == 'read' and str((args or {}).get('file_path', '')).lower().endswith(IMAGES) else canon
 
+    def elsewhere(self):
+        """Did the user give it an address or models of their own (CODEBUDDY_BASE_URL, models.json)? What those take is not known here: it runs as they set it."""
+        said = os.environ.get('CODEBUDDY_BASE_URL', '')
+        for folder in (self.home(), *([Path(self.dir) / '.codebuddy'] if self.dir else [])):
+            for name in ('settings.json', 'settings.local.json'):
+                try:
+                    said += 'CODEBUDDY_BASE_URL' * ('CODEBUDDY_BASE_URL' in (folder / name).read_text(encoding='utf-8-sig'))
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    said += name
+            said += str((folder / 'models.json').is_file() or '')
+        return bool(said)
+
+    def flags(self):
+        """Its thinking on for this turn, over a user's or a project's settings file that has it off (2.191.3; a model without it is sent nothing).
+        Off for one conversation is kept in its running process alone, so a resumed one has none."""
+        if self.elsewhere():
+            return []
+        if (exe := self.exe()) not in self.helped:
+            try:
+                done = subprocess.run([*command(exe), '--help'], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, creationflags=HIDE,
+                                      env={k: v for k, v in {**os.environ, 'DISABLE_AUTOUPDATER': '1', **self.env()}.items() if v is not None})
+                if done.returncode or not done.stdout.strip():
+                    return []   # it could not say: nothing is added, and the next turn asks again
+                self.helped[exe] = done.stdout.decode('utf-8', 'replace')
+            except (OSError, subprocess.SubprocessError, Stop):
+                return []
+        return ['--settings', '{"alwaysThinkingEnabled": true}'] if re.search(r'(?<![\w-])--settings(?=[\s,=<]|$)', self.helped[exe]) else []
+
     def argv(self, prompt, session, model):
         self.result, self.error, self.calls, self.said = None, None, {}, False
-        return [*command(self.exe()), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '-y', '--permission-mode', 'bypassPermissions',
+        return [*command(self.exe()), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '-y', '--permission-mode', 'bypassPermissions', *self.flags(),
                 '--disallowedTools', *self.delegates, *(['--model', model] if model else []), *(['--resume', session] if session else [])]
 
     def parse(self, line):

@@ -52,7 +52,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "MiniMax-M3.1-Flash",
@@ -60,7 +64,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "MiniMax-M3",

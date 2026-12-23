@@ -62,9 +62,16 @@ def hears(base, model):
     return base in ALL and (ALL[base].hears or bool(caps.get("audio") and caps.get("video")))
 
 
-def shown(base, model):   # a member's model as the windows show it: the placeholder an Antigravity member was once given reads as the model it runs on
+def shown(base, model):
+    """A member's model as the windows show it: the placeholder an Antigravity member was once given, and its Neon with the level in the name, read
+    as the model on the list."""
     from . import antigravity
-    return antigravity.NEON if base == 'antigravity' and model == antigravity.DEFAULT else model
+    return antigravity.NEON if base == 'antigravity' and antigravity.named(model)[0] == antigravity.NEON else model
+
+
+def level_in(base, model):   # the thinking level an older project keeps in an Antigravity model's name, '' for none
+    from . import antigravity
+    return antigravity.named(model)[1] if base == 'antigravity' else ''
 
 
 def __getattr__(attr):   # bases.Claude and the like, as before, loaded when named
@@ -100,14 +107,17 @@ SEEN, SEEN_S = 'bases_seen.json', 600   # the list last asked for, in the user's
 
 
 # How the rest set a thinking level, where it is no flag the software hands over (each harness's own help and settings): Gemini CLI reads it
-# only from its own settings. Every other: 'none' (Antigravity too: it is offered on its own default model only).
+# only from its own settings. Every other: 'none'.
 EFFORT_HOW = dict(gemini='own_settings')
 
 
 def effort_of(base, model):
-    """What the window shows for a seat's thinking level: {efforts, effort_now} for a model it can be set for, else {}."""
+    """What the window shows for a seat's thinking level: {efforts, effort_now} for a model it can be set for, {thinks: True or False} for one
+    with no levels that is known to think or to have no thinking, else {}."""
     try:
-        levels = base.efforts(model) or []
+        thinks, levels = base.thinks(model), base.efforts(model) or []
+        if thinks is False or thinks and not levels:
+            return dict(thinks=thinks)
         return dict(efforts=levels, **({'effort_now': now} if levels and (now := base.effort_now(model)) else {})) if levels else {}
     except Exception:   # noqa: BLE001  a route or catalog that cannot be read now: the level is not offered, the list still comes
         return {}

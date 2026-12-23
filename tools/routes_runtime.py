@@ -13,7 +13,7 @@ from core.bases.claude import Claude
 from core.bases.claude_route import RouteBase
 from shell.routes_store import RouteStore
 from tools.key_helper import KeyPipe, handed_by, key_digest, process_table
-from tools.routes_loader import model_info
+from tools.routes_loader import model_info, thinking_of
 
 HELPER = Path(__file__).resolve().with_name('key_helper.py')
 HELPER_TTL = str(24 * 3600 * 1000)   # ms Claude Code keeps what its apiKeyHelper gave: longer than any turn
@@ -22,9 +22,9 @@ REMOVE = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_C
 PREFIXES = ('ANTHROPIC_', 'CLAUDE_CODE_', 'CLAUDECODE')
 KEEP = ('CLAUDE_CODE_DISABLE_ADVISOR_TOOL', 'CLAUDE_CODE_DISABLE_FAST_MODE')
 # Claude Code hands its --effort on to whatever address it is given (output_config.effort, tried against a stand-in vendor), and with none
-# it sends high. Only a vendor known to take a level gets it: DeepSeek's Anthropic address takes low, high and max (the list in its own
-# harness, dsh-llm-deepseek, for that address); another vendor's is not known, so its seats are given none.
-VENDOR_EFFORTS = {'deepseek-api': ('low', 'high', 'max')}
+# it sends high, thinking on. The levels are those the vendor's preset names, and its own default is named when that is not high. An address
+# the user typed in is told nothing here, and no level is offered for it: nobody said which it takes.
+SAID_AT = ('deepseek-api',)   # the vendors whose Anthropic address has really been asked with these words and answered
 
 
 def helper_command(vault, slot, nonce, digest, pipe=None):
@@ -83,11 +83,31 @@ class ClaudeRoute(RouteBase, Claude):
         except Stop:
             return None
 
-    def efforts(self, model):
-        return list(VENDOR_EFFORTS.get((self.routed(model) or {}).get('preset_id'), ()))
+    def declared(self, model):
+        """What the vendor's preset says of this model's thinking, where its Anthropic address is known to take the words (SAID_AT); None for any other
+        and for an address the user typed in, in the preset's place too."""
+        route = self.routed(model)
+        return self.preset_says(route) if route and route['preset_id'] in SAID_AT and self.at_vendor(route) else None
 
-    def effort_now(self, model):
-        return 'high' if self.efforts(model) else None
+    def at_vendor(self, route):
+        return self._store().at_vendor(route['preset_id'], self.name, route['endpoint'])
+
+    def preset_says(self, route):
+        return thinking_of(route['model'], self._store().presets.get(route['preset_id']))
+
+    def thinks(self, model):
+        said = self.preset_says(route) if (route := self.routed(model)) and self.at_vendor(route) else None
+        return None if said is None else said is not False
+
+    def efforts(self, model):
+        route = self.routed(model)   # whatever its address: one picked is handed on there too, as before
+        return list(((route and route['preset_id'] in SAID_AT and self.preset_says(route)) or {}).get('levels') or ())
+
+    def effort_default(self, model):
+        return (self.declared(model) or {}).get('default') or None
+
+    def elsewhere(self):   # Claude.mind and Claude.env then say nothing: Claude Code alone decides what it sends there, as before
+        return not self.route or self.declared(self.route['model']) is None
 
     def preflight(self, model):
         super().preflight(model)
@@ -151,7 +171,8 @@ class ClaudeRoute(RouteBase, Claude):
             self.close_pipe()
             self.pipe = KeyPipe(self.secret, self.handed)
         helper = helper_command(self._store().vault, route['slot'], nonce, key_digest(nonce, self.secret), self.pipe and self.pipe.name)
-        settings = dict(env=env, apiKeyHelper=helper, **json.loads(self.pre_tool()))   # only the software's own hook: --setting-sources '' keeps the user's out
+        mind = self.mind(self.effort_for(model))
+        settings = {**json.loads(self.pre_tool()), **mind, 'env': {**mind.get('env', {}), **env}, 'apiKeyHelper': helper}   # only the software's own hook: --setting-sources '' keeps the user's out
         strict = [] if '--strict-mcp-config' in args else ['--strict-mcp-config']
         return ['--setting-sources', '', '--settings', json.dumps(settings), *strict]
 

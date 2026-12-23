@@ -40,7 +40,11 @@
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "qwen3.5-plus",
@@ -48,7 +52,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     }
   ],
   "sources": [

@@ -40,14 +40,22 @@
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "mimo-v2.6-flash",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     }
   ],
   "sources": [

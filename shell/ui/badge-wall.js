@@ -62,15 +62,16 @@
     }).filter(function (m) { return m.id; });
   }
   // 思考档：核心 bases --json 每家报 effort_how（flag 能按成员调；own_settings 只能在它自己的设置里调；
-  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）。
-  // 返回 how：flag 给选择；unverified 这家能调但这个模型没验过；model、own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说。
-  var EFFORT_WORD = {off: '不思考', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
+  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）；没有档的带 thinks：true 知道它在思考，false 它本来就不会，不带是没确认。
+  // 思考不给关：没有「不思考」这一项，以前存着的 off 不在清单里，当没选过，走默认。
+  // 返回 how：flag 给选择；on 在思考、没有档可选；unverified 没确认这个模型思考没有、有哪几档；cannot 这个模型不会思考；own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说。
+  var EFFORT_WORD = {low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
   function effortOf(bases, base, model) {
     var b = findBase(bases, base), m = null;
     ((b && b.models) || []).forEach(function (x) { if (x && typeof x === 'object' && String(x.id || x.model || '') === String(model || '')) m = x; });
     var levels = (m && Array.isArray(m.efforts) ? m.efforts : []).filter(function (e) { return typeof e === 'string' && EFFORT_WORD[e]; });
     var how = b && typeof b.effort_how === 'string' ? b.effort_how : '';
-    return {how: levels.length ? 'flag' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
+    return {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : m && m.thinks === true ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
       levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
   }
   function formatModelBar(base, model, bases) {
@@ -505,8 +506,10 @@
         info.levels.forEach(function (e) { var o = el(doc, 'option', '', EFFORT_WORD[e]); o.value = e; opts.push(o); });
         sel.replaceChildren.apply(sel, opts); sel.value = val;
         note.textContent = info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
-          : info.how === 'unverified' ? '小薇还没验过这个模型能不能调思考档，先用它自己的设置。'
-          : info.how === 'none' ? '这个 AI 程序的思考档小薇调不了，会用它自己的设置。' : '';
+          : info.how === 'on' ? '这个模型思考一直开着，只是不分档。'
+          : info.how === 'unverified' ? '小薇没关这个模型的思考，但确认不了它开没开、有几档。'
+          : info.how === 'cannot' ? formatModelBar(pm.base, pm.model, S.bases).modelLabel + ' 本来就不支持思考，照样能干活。'
+          : info.how === 'none' ? name + ' 不支持在小薇里调档，思考开没开、开多少都照它自己的设置。' : '';
         var can = info.how === 'flag';
         wrap.classList.toggle('hidden', info.how === 'unknown');
         sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', can);

@@ -407,21 +407,33 @@ class Base:
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
     persona = ''           # 小薇's card for the seat that leads (kit.persona), set by the job before prepare: a harness that takes system words of its own adds it there
-    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none, as before
+    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none
     effort_how = 'none'    # how its thinking level is set: 'flag' per seat (efforts() lists them), 'model' in the model's own name,
     # 'own_settings' only in the harness's own settings, 'none' not by the software (the window says so and shows no control)
 
     def efforts(self, model):
-        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none."""
+        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none. Never one that
+        turns thinking off: no model works here with its thinking off."""
         return []
+
+    def thinks(self, model):
+        """False when `model` is known to have no thinking (nothing about it is sent, the window says so), True when it is known to think here;
+        None when not known, and then the window says that too."""
+        return None
+
+    def effort_default(self, model):
+        """The level handed over when the user set none: its vendor's own default, for a harness that left alone would turn thinking off
+        or send another level; None where the harness sends the vendor's default by itself."""
+        return None
 
     def effort_now(self, model):
         """The level a seat with none set runs at, when measured; None when it is the user's own setting in the harness."""
-        return None
+        return self.effort_default(model)
 
     def effort_for(self, model):
-        """The seat's level when `model` takes it, else None: what was said for another model is never handed on (a turn it would fail)."""
-        return self.effort if self.effort and self.effort in self.efforts(model) else None
+        """The seat's level when `model` takes it, else the default: what was said for another model is never handed on (a turn it would
+        fail), nor the "off" an older version of this software kept."""
+        return self.effort if self.effort and self.effort in self.efforts(model) else self.effort_default(model)
 
     def turn(self, *args, **kwargs):
         return run_turn(self, *args, **kwargs)
@@ -679,7 +691,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
             Path(spill).write_text(prompt, encoding='utf-8')
             shown = Path(os.path.relpath(spill, work)).as_posix() if Path(spill).resolve().is_relative_to(Path(work).resolve()) else Path(spill).name
             emit('condition', text=SPILLED.format(n=len(prompt), path=shown))
-            note = '\n'.join(filter(None, (base.persona, LONG.format(path=shown), spill_note)))
+            note = '\n\n'.join(filter(None, (base.persona, '\n'.join(filter(None, (LONG.format(path=shown), spill_note))))))
             args = base.argv(note, session, model)
         if (why := stop() if stop else None) or awake() - waited() > limit_s:   # its checks may take a while: nothing starts after a stop
             return dict(session=session, verdict='blocked' if why else 'timeout', detail=why or '', reply='')

@@ -52,6 +52,9 @@ def folder_of(record):
 
 
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')   # what its --effort takes (claude --help, 2.1.325)
+# What switches its thinking off: these two variables (in the environment or in the user's settings file) and the setting alwaysThinkingEnabled.
+# The turn's own --settings come after the user's file: empty values and true there put it back on (tried on 2.1.325 against a stand-in vendor).
+STOPS_THINKING = ('MAX_THINKING_TOKENS', 'CLAUDE_CODE_DISABLE_THINKING')
 
 
 class Claude(Base):
@@ -96,7 +99,7 @@ class Claude(Base):
         return lowbox.home('claude') or Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 
     def env(self):
-        return dict({k: None for k in NESTED + PAID}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
+        return dict({k: None for k in NESTED + PAID + (() if self.elsewhere() else STOPS_THINKING)}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
 
     def auth(self, work=None):
         """`claude auth status` with the environment and in the folder its turns get, so a key from its settings there counts too.
@@ -169,6 +172,21 @@ class Claude(Base):
     def lost(self, session):
         return session.replace('-', '').isalnum() and not any(self.home().glob(f'projects/*/{session}.jsonl'))
 
+    def elsewhere(self):
+        """Did the user point it at an address of their own in its settings file? What that one takes is not known here: it runs as they set it."""
+        try:
+            return bool((json.loads((self.home() / 'settings.json').read_text(encoding='utf-8-sig')).get('env') or {}).get('ANTHROPIC_BASE_URL'))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, AttributeError, RecursionError):   # not known: left alone
+            return True
+
+    def mind(self, level=None):
+        """Settings for the turn that keep its thinking on, whatever the user's own Claude Code is set to, at the level picked here, else at
+        its model's own: a CLAUDE_CODE_EFFORT_LEVEL of theirs goes before --effort, so it is always said. Empty is as if it were not there (seen in
+        the requests of 2.1.325); auto is not: an organization's limit on the level is skipped with it."""
+        return {} if self.elsewhere() else dict(alwaysThinkingEnabled=True, env=dict(dict.fromkeys(STOPS_THINKING, ''), CLAUDE_CODE_EFFORT_LEVEL=level or ''))
+
     def pre_tool(self):
         """Settings for the turn: core/gate/before.py as its PreToolUse hook, so the fence turns a call down before it runs (a quick write or
         command used to be done before the desk, seeing the call, could stop the turn)."""
@@ -179,7 +197,7 @@ class Claude(Base):
     def argv(self, prompt, session, model):
         self.result, self.limit = None, None
         args = [*command(self.exe()), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', model, '--permission-mode', 'bypassPermissions',
-                '--settings', self.pre_tool(), '--setting-sources', 'user', '--disallowed-tools', *self.off, *narrowed(self.name)]   # no project or local settings:
+                '--settings', json.dumps(dict(json.loads(self.pre_tool()), **self.mind(self.effort_for(model))), ensure_ascii=False), '--setting-sources', 'user', '--disallowed-tools', *self.off, *narrowed(self.name)]   # no project or local settings:
         # a .claude/settings.local.json a member writes in the project with disableAllHooks dropped the hook (tried on claude 2.1.325)
         args += ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] if getattr(self, 'read_only', False) else []   # a read-only seat: the file tools off too
         python, launcher, names, strict = self.mounts()   # the user's external tools through the launcher, in a file of this job's record
@@ -187,7 +205,7 @@ class Claude(Base):
         if (mine := self.extra and self.extra.with_name('claude_mcp.json')) and names:
             mine.write_text(json.dumps(dict(mcpServers={n: dict(command=python, args=[*launcher, n]) for n in names}), ensure_ascii=False), encoding='utf-8')
         args += (['--mcp-config', str(mine)] if mine and names else []) + ['--strict-mcp-config'] * strict   # strict: its own and a project's .mcp.json left out
-        args += ['--effort', level] if (level := self.effort_for(model)) else []   # none set: nothing, its own setting as before
+        args += ['--effort', level] if (level := self.effort_for(model)) else []   # none set and no default to name: nothing, it sends its own
         return args + (['--append-system-prompt-file', str(self.extra)] if self.extra else []) + (['-r', session] if session else [])
 
     def parse(self, line):

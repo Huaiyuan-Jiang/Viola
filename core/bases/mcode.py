@@ -21,6 +21,10 @@ SERVER = re.compile(r'\berror:\s*5\d\d\b', re.I)   # the vendor's own server fai
 SPOILED = '服务端出错的对话.json'   # in the user's folder: the last 50 conversations that ended so, kept across desks (each message may start one)
 
 
+OFF = re.compile(r'#(?:none-thinking)?\s*$', re.I)   # a model's name that asks for no thinking
+THINKS = re.compile(r'minimax/MiniMax-M(?:[3-9]|\d\d)')
+
+
 class Mcode(Base):
     name, title = 'mcode', 'MiniMax Code'
     fix = '装好 MiniMax Code，再登录你的 MiniMax 账号，或者在引导里填 MiniMax 的 API Key'
@@ -77,11 +81,28 @@ class Mcode(Base):
         """A login of its own on this computer, as far as its files show (the token itself is not read)."""
         return any(self.home().glob('auth/*/*/*/auth.json'))
 
+    def thinking_off(self):
+        """The model its own settings pick, when they pick it with its thinking switched off: defaultModelVariant none-thinking or an empty text
+        (how its own windows keep it), or …#none-thinking at the end of the name. None otherwise."""
+        try:
+            text = (self.home() / 'config.yaml').read_text(encoding='utf-8-sig')
+        except (OSError, ValueError):
+            return None
+        said = lambda key: next((next((v for v in m.groups() if v is not None), None) for m in re.finditer(   # noqa: E731
+            rf'^[\'"]?{key}[\'"]?[ \t]*:(?:[ \t]+(?:"([^"\n]*)"|\'([^\'\n]*)\'|([^\s#\'"][^\n]*?)))?[ \t]*(?:[ \t]#.*)?$', text, re.M)), None)
+        model, variant = said('defaultModel'), said('defaultModelVariant')
+        off = variant is not None and variant.strip().lower() in ('', 'none-thinking')
+        plain = re.fullmatch(r'[^\s\'"\\&!>|*]+/[^\s\'"\\&!>|*]+', OFF.sub('', model or ''))   # YAML's own signs in it: not read as YAML reads it, so left to the program
+        return model if plain and (OFF.search(model) or off and '#' not in model) else None
+
     def models(self):   # the model its own settings pick; a key's routes list theirs (tools/key_routes.py)
         return [dict(id='default', title='MiniMax Code 设置里的默认模型')]
 
     def argv(self, prompt, session, model):
         self.t = self.fresh()
+        kept = self.thinking_off() if not model or model == 'default' else model if OFF.search(model) else None
+        if kept and THINKS.match(kept):   # MiniMax's own that it lists with this switch. An older one or another maker's may not know the word, and then starts no turn: left as the user set it
+            model = OFF.sub('', kept) + '#thinking'
         return [*command(self.exe()), 'exec', '--output-format', 'stream-json', '--permission', 'full', *self.flags(),
                 *(['--cwd', self.dir] if self.dir else []), *(['--model', model] if model and model != 'default' else []),
                 *(['--session', session] if session else []), '--input', '-']

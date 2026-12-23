@@ -150,15 +150,27 @@ class Dsh(Base):
     blind_sign = 'does not declare image input'
     delegates = ('subagent', 'subagent_fork', 'workflow', 'send_message')
     effort_how = 'flag'   # reasoningEffort in the model's patch
-    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): off, high and max go through (thinking disabled, or on with
-    # reasoning_effort), low is turned down for its chat address. Another vendor's levels are not known: none is given.
-    EFFORTS = {'deepseek': ('off', 'high', 'max')}
+    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): high and max go through, low is turned down for its chat address.
+    # Another vendor's levels are not known: none is given, and none is named that was not picked, since dsh starts no turn on a level its line
+    # does not take. A line on a key is written by this software and names its own (tools/key_routes.py).
+    EFFORTS = {'deepseek': ('high', 'max')}
 
     def __init__(self):
         self.record, self.cache, self.t = None, {}, self.fresh()
 
     def efforts(self, model):
         return list(self.EFFORTS.get(spec(model)[0], ()))
+
+    def effort_for(self, model):
+        """A level written in the model's name (provider/model@high) as before, else the seat's. The card offers no "off" any more, but one an older version
+        kept is still handed on as it is, on the DeepSeek line that took it: without it dsh goes by the line's own default level, which this model may
+        refuse, and then starts no turn. Never on a key (dsh_key): that line is written here and always thinks."""
+        given = spec(model)[2]
+        if given:
+            return given
+        if self.effort == 'off' and self.name == 'dsh' and spec(model)[0] in self.EFFORTS:
+            return 'off'
+        return super().effort_for(model)
 
     @staticmethod
     def fresh():
@@ -225,8 +237,7 @@ class Dsh(Base):
 
     def patches(self, model):
         """Write this model's patch (model choice, thinking level, the harness's own delegation tools off) and add its route."""
-        provider, name, effort = spec(model)
-        effort = effort or self.effort_for(model)   # a level written in the model's name (provider/model@high) as before, else the seat's
+        (provider, name, _), effort = spec(model), self.effort_for(model)
         main, (python, launcher, names, _) = self.record / 'dsh_model.yml', self.mounts()   # its headless profile has no external tools of its own: strict changes nothing
         tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)
         main.write_text(f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'

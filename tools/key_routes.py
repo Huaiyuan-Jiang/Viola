@@ -19,7 +19,7 @@ from core.bases.dsh import Dsh
 from core.bases.mcode import Mcode
 from core.bases.opencode import OpenCode
 from shell.routes_store import RouteStore
-from tools.routes_loader import model_info, near
+from tools.routes_loader import asked_by, model_info, near, thinking_of
 
 KEY = 'CREATOR_ROUTE_KEY'   # the variable a program that names its key by variable (dsh, a custom OpenCode line) reads it from
 GONE = '请先在引导里接好这家，再选这位成员的模型。'
@@ -79,6 +79,7 @@ NO_RESPONSES = '这家服务商只支持 Responses 接口，暂时用不了，�
 
 class KeyRoute:
     channel = ''   # the program's name in a preset's channels and in the route store
+    says_words = False   # can it be told to put a vendor's own word for thinking into its requests (asked_by)
 
     def __init__(self, store=None):
         super().__init__()
@@ -224,6 +225,49 @@ class KeyRoute:
     def sees_images(self, model):
         return (self.model_capabilities(model) or {}).get('image')
 
+    def declared(self, model):
+        """What the vendor's preset says of this model's thinking (routes_loader.thinking_said); None for one it does not name, and where the user
+        changed the preset's address for one of their own. A seat names its
+        route (<route id>/<model>); the program's own spelling of a model, as argv hands it on, is the one the turn at work runs on."""
+        try:
+            link = self.resolve_route(model)
+        except Stop:
+            link = self.link
+        return thinking_of(link['model'], self._store().presets.get(link['preset_id'])) if link and self._store().at_vendor(link['preset_id'], self.channel, link['endpoint']) else None
+
+    def thinks(self, model):
+        """None for a line the user typed in: whether it thinks is its vendor's to say, unless the software knows the word for it."""
+        said = self.declared(model)
+        if said is not None:
+            return said is not False
+        try:
+            link = self.resolve_route(model)
+        except Stop:
+            link = self.link
+        chat = link and (link.get('channel') or {}).get('protocol') == 'openai-chat'
+        return True if chat and self.says_words and asked_by(link['endpoint'], link['model']) else None
+
+    def efforts(self, model):
+        return list((self.declared(model) or {}).get('levels', ()))
+
+    def effort_default(self, model):
+        return (self.declared(model) or {}).get('default') or None
+
+    def asked_on(self):
+        """The word that asks for thinking where it must be said and there is no level to name, else '': where the vendor gives none unless asked. Never
+        on a relay of the user's own, whichever way it speaks: one that does not take the word turns every request down, and no turn gets done."""
+        said = self.declared(self.selector())
+        if said is None:
+            return asked_by(self.address(), self.link['model']) if self.line().get('protocol') == 'openai-chat' else ''
+        return 'thinking' if (said or {}).get('say') else ''
+
+    def minds(self):
+        """Is anything about thinking said on this line at all? Where not, its turn is put together as if the software knew nothing of thinking."""
+        return bool(self.asked_on() or self.efforts(self.selector()))
+
+    def selector(self):
+        return f"{self.link['id']}/{self.link['model']}"
+
     def conditions(self, work=None):
         return ['每轮开工前会查这家接好没有、API Key 存了没有。API Key 只交给这一轮的程序，不写进它自己的设置。', *super().conditions(work)]
 
@@ -231,6 +275,7 @@ class KeyRoute:
 class DshKey(KeyRoute, Dsh):
     """dsh on a key: a patch that defines this one line (the key named by variable only) and picks its model."""
     name, title, channel = 'dsh_key', 'DeepSeek Harness（用 API Key）', 'dsh'
+    says_words = True
     fix = '装好 DeepSeek Harness，再在引导里填 API Key'
     APIS = {'openai-chat': 'openai-completions', 'anthropic': 'anthropic-messages'}
 
@@ -238,19 +283,10 @@ class DshKey(KeyRoute, Dsh):
         return self.line().get('provider') or f"creator-{self.link['preset_id']}"
 
     def argv(self, prompt, session, model):
-        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
+        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}" + '@high' * (bool(self.asked_on()) and not self.efforts(self.selector())))
 
-    def efforts(self, model):   # the seat names its route (<route id>/<model>); argv hands Dsh <provider>/<model>
-        if '/' in model and model.split('/', 1)[0] in self.EFFORTS:
-            return super().efforts(model)
-        try:
-            route = self.resolve_route(model)
-        except Stop:
-            return []
-        return list(self.EFFORTS.get((route.get('channel') or {}).get('provider') or '', ()))
-
-    def effort_now(self, model):   # its line as the software writes it, with no level: DeepSeek does not think (the request said thinking disabled)
-        return 'off' if self.efforts(model) else None
+    def effort_for(self, model):   # the @high argv adds stands: this line is written here, so what it takes is known (Dsh.effort_for goes by dsh's own list)
+        return 'high' if model.endswith('@high') and self.asked_on() and not self.efforts(self.selector()) else super().effort_for(model)
 
     def route(self, provider):   # Dsh.route: the line its headless profile lacks is this one, written here
         return self.line_patch() if self.link and provider == self.provider() else None
@@ -259,14 +295,20 @@ class DshKey(KeyRoute, Dsh):
         model = self.link['model']
         entry = dict(id=model, input=['text', 'image'] if (self.model_capabilities(self.selector()) or {}).get('image') else ['text'])
         line = dict(apiKeyEnv=KEY, baseURL=self.address(), models=[entry], **self.line().get('extra', {}))
+        levels = self.efforts(self.selector())
+        if not self.minds() and 'compat' in line:   # the word for a level belongs to the vendor's own address
+            line['compat'] = {k: v for k, v in line['compat'].items() if k != 'supportsReasoningEffort'}
+        if levels or self.asked_on():   # its levels declared with no "off" among them: dsh then has no way to write thinking off into the request
+            entry['reasoningEfforts'] = {lv: lv for lv in levels or ['high']}
+            if self.line().get('protocol') == 'anthropic':
+                line['compat'] = dict(line.get('compat') or {}, forceAdaptiveThinking=True)
+            elif not levels:   # thinking: enabled (or enable_thinking: true), and no level its vendor does not take
+                line['compat'] = dict(line.get('compat') or {}, thinkingFormat='qwen' if self.asked_on() == 'enable_thinking' else 'deepseek', supportsReasoningEffort=False)
         if not self.line().get('provider'):
             line['api'] = self.APIS[self.line()['protocol']]
         path = self.record / 'dsh_key_line.yml'
         path.write_text('- id: llm-pi-ai\n  config:\n    providers:\n      ' + json.dumps(self.provider()) + ': ' + json.dumps(line) + '\n', encoding='utf-8')
         return path
-
-    def selector(self):
-        return f"{self.link['id']}/{self.link['model']}"
 
     def key_env(self):
         return {KEY: self.secret}
@@ -276,6 +318,7 @@ class OpenCodeKey(KeyRoute, OpenCode):
     """OpenCode on a key: its own provider for this vendor, given the key in its process environment (OPENCODE_AUTH_CONTENT, which
     it reads instead of its key file, and the provider's own variable), the address pinned in OPENCODE_CONFIG_CONTENT."""
     name, title, channel = 'opencode_key', 'OpenCode（用 API Key）', 'opencode'
+    says_words = True
     fix = '装好 OpenCode，再在引导里填 API Key'
     # openai-responses: OpenAI's own package, which talks Responses to the address given (tried on OpenCode 1.19.6 against a relay that
     # answers only /v1/responses); the compatible one only ever asks /chat/completions
@@ -288,7 +331,7 @@ class OpenCodeKey(KeyRoute, OpenCode):
         return self.line().get('base_url') or super().address()
 
     def argv(self, prompt, session, model):
-        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}")
+        return super().argv(prompt, session, f"{self.provider()}/{self.link['model']}" + (f'@{level}' if (level := self.effort_for(self.selector())) else ''))
 
     def key_env(self):
         name, line = self.provider(), self.line()
@@ -305,10 +348,32 @@ class OpenCodeKey(KeyRoute, OpenCode):
             out['OPENCODE_CONFIG_CONTENT'] = json.dumps(config, ensure_ascii=False)
         return out
 
+    def variants(self, model):   # its levels are the preset's (efforts), written into this turn's settings by mind(): no look at its catalog
+        return {}
+
+    def turn_on(self, plain, picked):   # a line nothing is said on: not what the user's own settings switch off either
+        self.forced = {}
+        return super().turn_on(plain, picked) if self.untitled() else ''
+
+    def untitled(self):   # on an address the user typed in the one word asked_by knows is all that is added
+        return self.minds() and self.declared(self.selector()) is not None
+
+    def thinking_word(self, plain):
+        return dict(type='adaptive' if self.line()['protocol'] == 'anthropic' else 'enabled')
+
+    def mind(self):
+        """The model's thinking as OpenCode is told of it: its levels as variants, and thinking asked for where that must be said."""
+        levels, anthropic, word = self.efforts(self.selector()), self.line()['protocol'] == 'anthropic', self.asked_on()
+        variants = {lv: dict(effort=lv) if anthropic else dict(reasoningEffort=lv) for lv in levels}
+        for level, on in self.forced.get(f"{self.provider()}/{self.link['model']}", {}).get('variants', {}).items():   # what the user's own settings switch off (turn_on)
+            variants[level] = {**on, **variants.get(level, {})}
+        return dict(**(dict(reasoning=True) if levels or word else {}), **(dict(variants=variants) if variants else {}),
+                    **(dict(options=dict(enable_thinking=True) if word == 'enable_thinking' else dict(thinking=self.thinking_word(self.selector()))) if word else {}))
+
     def provider_config(self):   # a model its catalog does not know is taken as text only unless told it sees pictures
         line, model = self.line(), self.link['model']
         sees = bool((self.model_capabilities(f"{self.link['id']}/{model}") or {}).get('image'))
-        given = dict(options=dict(baseURL=self.address()), models={model: dict(attachment=True, modalities=dict(input=['text', 'image'], output=['text'])) if sees else {}})
+        given = dict(options=dict(baseURL=self.address()), models={model: dict(**(dict(attachment=True, modalities=dict(input=['text', 'image'], output=['text'])) if sees else {}), **self.mind())})
         if not line.get('provider'):
             given.update(npm=self.NPM[line['protocol']], name=self.preset().get('title', self.provider()))
             given['options']['apiKey'] = '{env:%s}' % KEY
@@ -320,6 +385,8 @@ class McodeKey(KeyRoute, Mcode):
     settings file of this job's record handed over with --config, the key in it only as ${CREATOR_ROUTE_KEY}, read from the process
     environment. `mcode provider add` and `set-minimax-key` would write the key itself into its settings, so they are never used."""
     name, title, channel = 'mcode_key', 'MiniMax Code（用 API Key）', 'mcode'
+    effort_how = 'flag'   # its --effort, for a model its settings file declares levels for (tried on 0.6.12 and 0.8.5)
+    says_words = True   # a model's compat.thinkingFormat "qwen" is enable_thinking: true in its requests (both of them too)
     # Its own sub-agents (the task tool, features.delegation), web search and built-in agent tools are left out when it starts, so the model
     # never reaches for one: the software cannot see a helper of its own and stops the turn when one shows up. Its shell tool still moves
     # a long command to the background (task_output reads it), which is no helper. The names are those its 0.8.5 settings take (its own
@@ -348,9 +415,13 @@ class McodeKey(KeyRoute, Mcode):
     def settings(self):
         model = self.link['model']
         sees = bool((self.model_capabilities(f"{self.link['id']}/{model}") or {}).get('image'))   # else it hands a picture over as words
+        levels, level = self.efforts(self.selector()), self.effort_for(self.selector())   # a model with levels thinks at the one named here; one it is only told "reasons" thinks on a budget
+        mind = dict(reasoning=True, thinking=dict(effortOptions=levels, defaultEffort=level)) if levels else dict(reasoning=True) if (word := self.asked_on()) else {}
+        if not levels and word == 'enable_thinking':
+            mind['compat'] = dict(thinkingFormat='qwen', supportsReasoningEffort=False)
         line = dict(name='creator', kind='custom', enabled=True, api=self.APIS[self.line()['protocol']],
                     options=dict(apiKey='${%s}' % KEY, baseURL=self.address(), authMode='api-key'),
-                    models={model: dict(modalities=dict(input=['text', 'image']), attachment=True, limit=dict(output=self.OUTPUT)) if sees else dict(limit=dict(output=self.OUTPUT))})
+                    models={model: dict(**(dict(modalities=dict(input=['text', 'image']), attachment=True) if sees else {}), limit=dict(output=self.OUTPUT), **mind)})
         path = Path(self.record or self.home()) / 'mcode_settings.yaml'   # JSON is YAML too
         path.write_text(json.dumps(dict(defaultModel=f'custom_provider:creator/{model}', dataContribution=dict(enabled=False),
                                         custom_provider=dict(creator=line), agents=dict(default=dict(self.AGENT, persona=dict(enabled=False))), **self.MINIMAL),
@@ -359,8 +430,9 @@ class McodeKey(KeyRoute, Mcode):
 
     def argv(self, prompt, session, model):
         args = super().argv(prompt, session, f"custom_provider:creator/{self.link['model']}")
-        at = args.index('exec') + 1
-        return args[:at] + ['--config', str(self.settings())] + args[at:]
+        at, level = args.index('exec') + 1, self.effort_for(self.selector())
+        named = ['--effort', level] if level and '--effort' in self.helped.get(self.exe(), '') else []   # flags() asked its help
+        return args[:at] + ['--config', str(self.settings()), *named] + args[at:]
 
     def prepare(self, record):
         self.record = Path(record)
@@ -374,13 +446,24 @@ class CodeBuddyKey(KeyRoute, CodeBuddy):
     """CodeBuddy Code on the user's CodeBuddy API key (CODEBUDDY_API_KEY, the China site), its settings and records in the software's
     own folder (CODEBUDDY_CONFIG_DIR) so the user's own CodeBuddy stays as it is and nothing of theirs is reused."""
     name, title, channel = 'codebuddy_key', 'CodeBuddy Code（用 API Key）', 'codebuddy'
+    effort_how = 'flag'   # its --effort; with none it sends a level of its own for each model (2.191.3 against a stand-in: glm-5.3 medium, deepseek high)
     fix = '装好 CodeBuddy Code，再在引导里填 CodeBuddy 的 API Key'
 
     def home(self):
         return self._store().folder / '运行' / 'CodeBuddy Code'
 
     def argv(self, prompt, session, model):
-        return super().argv(prompt, session, self.link['model'])
+        level = self.effort_for(self.selector())
+        return super().argv(prompt, session, self.link['model']) + (['--effort', level] if level else [])
+
+    def elsewhere(self):
+        return not self._store().at_vendor(self.link['preset_id'], self.channel, self.link['endpoint']) or super().elsewhere()
+
+    def effort_default(self, model):   # none is handed over: its own is the vendor's
+        return None
+
+    def effort_now(self, model):
+        return super().effort_default(model)
 
     def key_env(self):
         self.home().mkdir(parents=True, exist_ok=True)
