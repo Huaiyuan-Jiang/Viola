@@ -24,7 +24,7 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
 
-from . import audible, cut_words, delivery_facts, noticed, reply_files, under_voice
+from . import audible, cut_words, delivery_facts, noticed, raw_kept, reply_files, under_voice
 
 DRAFT_FILES = 8
 from .grouping import group as combine
@@ -35,7 +35,7 @@ chars = delivery_facts.chars
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FILMS = ('.mp4', '.mov', '.mkv', '.webm', '.m4v')
-TELL = dict(noticed=True, proof_reminder=True, proof_lost=True, cut_unavailable=True, proof_unheard='once')   # 软件自己在对话里对用户说的，几种拼成一段；once：同一个项目只说一次（job.py 看对话里说过没有，所以这一句里不写成片名）
+TELL = dict(raw_kept=True, noticed=True, proof_reminder=True, proof_lost=True, cut_unavailable=True, proof_unheard='once')   # 软件自己在对话里对用户说的，几种拼成一段；once：同一个项目只说一次（job.py 看对话里说过没有，所以这一句里不写成片名）
 NOT_RUN = '{films} 到交片时，软件在后台没查成：{what}。{ending}'   # 后台自查没跑成
 ENDINGS = {(True, False): '请自己听一下。', (False, True): '请自己看一眼。', (True, True): '请自己听一下、看一眼。'}   # (缺了听的, 缺了看的)
 NO_ASR = ('这台电脑没装转写工具，软件没有听成片里的口播，没查有没有同一句话说了两遍、前后声音大小差得多不多。'
@@ -647,7 +647,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         results = group(messages)
         unrun_said = [not_run_said(names, kinds) for kinds, names in unrun.items()]
         listed = noticed.listed(seen)
-        for reason, lines in (('noticed', [listed] * bool(listed)), ('review_advisory', advisory), ('review_disagreement', notices), ('proof_reminder', reminders), ('proof_lost', unrun_said), ('proof_unheard', unheard)):
+        for reason, lines in (('raw_kept', list(filter(None, [raw_kept.tells(work, started, reply)]))), ('noticed', [listed] * bool(listed)), ('review_advisory', advisory), ('review_disagreement', notices), ('proof_reminder', reminders), ('proof_lost', unrun_said), ('proof_unheard', unheard)):
             for message in lines:
                 if delivery_facts.TRACE is not None and hasattr(delivery_facts, 'unavailable'):
                     delivery_facts.unavailable(reason, message)

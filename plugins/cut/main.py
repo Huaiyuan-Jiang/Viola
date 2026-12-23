@@ -151,6 +151,7 @@ def parser():
     e.add_argument('--again', action='store_true')   # 这件活里同一集同样画幅已经整片出过 3 次，确实还要整片出
     e.add_argument('--cpu', action='store_true')   # 旧写法，留着不报错：显卡编码都用不了时出片的程序自动改用处理器，不用再加
     e.add_argument('--without', default='')   # 这一版不出的轨：t1 或 t1,a2
+    e.add_argument('--keep-raw', default='')   # 有几秒该是处理过的画面、现在露着原画面，看过没问题或者用户就要原画面：写一句原因照出，交片时原样给用户看（raw_kept.py）
     w = sub.add_parser('wait', allow_abbrev=False)
     w.add_argument('job', nargs='?')
     w.add_argument('--stop', action='store_true')
@@ -1090,6 +1091,8 @@ def export(work, scratch, a, stopping=None, piece=None):
             request[key] = want[key]
     if a.draft or a.fast:
         request['still'] = True
+    if a.keep_raw.strip():
+        request['keepRaw'] = ' '.join(a.keep_raw.split())
     if want.get('bitrate'):
         request['bitrate'] = want['bitrate']
     if getattr(a, 'codec', 'h264') in ('hevc', 'h265'):   # 多版、只出声音不支持，前面 export_codec 已拦
@@ -2504,6 +2507,7 @@ def finish(work, box, result):
             from .delivery_facts import subtitle_file
             plain_export_path(work, subtitle_file(result['file']), optional=True)
             plain_export_path(work, Path(result['file']).with_suffix('.srt'), optional=True)
+    from . import raw_kept
     data = (box / 'timeline.json').read_bytes()
     file = str(result.get('file') or '')
     stem = Path(file).stem
@@ -2515,6 +2519,7 @@ def finish(work, box, result):
             f'试看片（不是成片）：{file}（{where}{result.get("width")}×{result.get("height")}，{per}{result.get("frames")} 帧，{result.get("seconds")} 秒出完）。',
             *[f'另有试看 {v["range"]["from"]:g} 到 {v["range"]["to"]:g} 秒，{v["file"]}。'
               for v in result.get('more', []) if request.get('ranges') and v.get('ok')],
+            *dict.fromkeys(s for v in [result, *(result.get('more') or [])] if isinstance(v, dict) for s in raw_kept.said(v.get('rawKept'), trial=True)),
             *motion_said(result, request), *cpu_said(result),
             '它在这件活的草稿区，不在「导出」里，不算交出去的文件；自己看效果用，回话里不要把它当成片提，也不用删。用户看不到它，跟用户说进度时不提试看片，说「我先自己看了一遍」就行。看完觉得行，再不带 --draft 整片导出。',
             *report(result.get('measured'))])
@@ -2526,7 +2531,7 @@ def finish(work, box, result):
             f'只导了时间线第 {short(float(part.get("from") or 0))} 到 {short(float(part.get("to") or 0))} 秒这一段（整集 {short(float(part.get("of") or 0))} 秒）：{file}'
             f'（{result.get("width")}×{result.get("height")}，{per}{result.get("frames")} 帧，{result.get("seconds")} 秒出完）。',
             '这一段从 0 秒开始，每一帧画面、混出来的声音和整片导出时同一位置的一样（响度是按这一段单独拉的，和整片的会差一点），给审片、预览用；'
-            '它不是成片，不要当成片交给用户。交付的成片要整片导出（不写 --from、--to）。', *motion_said(result, request), *cpu_said(result), *report(result.get('measured'))])
+            '它不是成片，不要当成片交给用户。交付的成片要整片导出（不写 --from、--to）。', *raw_kept.said(result.get('rawKept')), *motion_said(result, request), *cpu_said(result), *report(result.get('measured'))])
         status.write(box, 'done.txt', text.encode())
         return text, 0
     kept = keep(work, request.get('file') or 'x.json', data, f'成片_{stem}')
@@ -2557,6 +2562,7 @@ def finish(work, box, result):
     lines.extend(words)
     if not request.get('sound') and isinstance(doc, dict):
         lines.extend(stacked_subtitles(work, doc))
+    lines.extend(raw_kept.said(result.get('rawKept')))
     lines.extend(naming(result))
     lines.extend(reframed(result))
     lines.extend(measure_note(work, box, doc, file, result, film_length(result, doc)))
@@ -2574,6 +2580,7 @@ def finish(work, box, result):
     for more in result.get('more') or []:   # --also 多出的几版
         if more.get('ok'):
             lines.append(f'另一版：{more.get("file")}（{more.get("width")}×{more.get("height")}，{more.get("frames")} 帧，{more.get("seconds")} 秒出完）。')
+            lines.extend(raw_kept.said(more.get('rawKept')))
             lines.extend(naming(more))
             lines.extend(reframed(more))
             lines.extend(report(more.get('measured')))

@@ -144,7 +144,9 @@ function noteFile(folder){return path.join(userDir(),'后期决定',projectKey(f
 function remembered(folder){try{const d=json(fs.readFileSync(noteFile(folder),'utf8'));return obj(d)?d:{};}catch{return {};}}
 function remember(folder,jobs,times){
   try{const was=remembered(folder),now={...was};
-    for(const j of jobs)if(times.has(j.id)&&!/^后期\//.test(j.chain[0].src))now[j.id]={id:j.id,name:j.name,src:j.chain[0].src,sha:j.chain[0].srcSha,size:j.chain[0].srcSize,from:times.get(j.id),duration:r9(j.frames*j.fd),frame:j.fd,sound:j.sound,below:j.chain.slice(0,-1).map(x=>x.id).reverse()};
+    // 接着别的成片做的：自己的要求没变、下面哪一件的要求和记着的不一样了、又不是每一件都选用着，就留着旧的。那是用户点头时的那几秒
+    const lows=j=>Object.fromEntries(j.chain.slice(0,-1).map(x=>[x.id,x.specSha])),keepOld=j=>{const o=was[j.id];return !!o&&o.spec===j.specSha&&j.chain.length>1&&!j.chain.every(x=>x.state==='用')&&JSON.stringify(o.lows)!==JSON.stringify(lows(j));};
+    for(const j of jobs)if(times.has(j.id)&&!/^后期\//.test(j.chain[0].src)&&!keepOld(j))now[j.id]={id:j.id,name:j.name,src:j.chain[0].src,sha:j.chain[0].srcSha,size:j.chain[0].srcSize,from:times.get(j.id),duration:r9(j.frames*j.fd),frame:j.fd,sound:j.sound,spec:j.specSha,lows:lows(j),below:j.chain.slice(0,-1).map(x=>x.id).reverse()};
     const text=JSON.stringify(now);if(text!==JSON.stringify(was)){const f=noteFile(folder),tmp=f+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,text);fs.renameSync(tmp,f);}}catch{}}
 
 // 这件的成片：正常就是 成片.mp4；它不见了、用户又点过「用」，看看同一个文件夹里是不是给改了名（指纹要和点「用」时的一样）

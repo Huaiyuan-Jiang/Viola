@@ -886,7 +886,7 @@ async function start(o,ctx){if(cur)throw Error('上一个还在导出。');
     await pool(rels,4,async rel=>{if(me.stopped)return;const hit=inside.parts(rel)&&media.kindOf(rel)?(guard?guard.source(rel):inside.stat(folder,rel)):null;const m=hit&&hit.st.isFile()?await probeMedia(hit,me):null;if(m)info[rel]=m;else bad.push(rel);});
     if(bad.length)throw Error('这些素材在项目外、不存在或读不出来，没有开始导出：'+names(bad.sort()));
     // 用户点过「用这一版」的地方还露着没处理过的原片：不出片，说清楚（窗口和后台都走这里）
-    await require('./post-guard.cjs').check(folder,doc,{sound:opts.sound,from:opts.from,to:opts.to,window:!!ctx.editor});
+    if(!ctx.guarded)await require('./post-guard.cjs').check(folder,doc,{sound:opts.sound,from:opts.from,to:opts.to,window:!!ctx.editor});   // guarded：headless.cjs 自己已经过了，带着成员写的原因
     if(me.stopped)throw STOP;
     // 试显卡编码可能要等几分钟（机器忙），这期间按停照样马上停
     // 只出声音不编画面，不用试显卡编码
@@ -1055,7 +1055,7 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
     if(result[0]==='export-failed'&&(e&&e.stage||j.stage)==='video'&&j.ffmpegId&&encoderBroke(result[1].detail))forget(j.ffmpegId,j.encoder);}
   finally{clearInterval(tick);
     try{await fs.promises.rm(j.guard?j.guard.temp(j.tmp):j.tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}
-    if(cur===j)cur=null;send(...result);}}
+    if(cur===j)cur=null;if(result[0]==='export-done'&&!ctx.guarded)require('./post-guard.cjs').note(ctx.folder,'film',result[1].file,[]);send(...result);}}   // 用户自己在窗口里又出了一次同名的：成员以前那条不再说
 function killAll(j){if(j.run)j.run.kill();for(const r of j.runs||[])r.kill();}
 async function stop(id){const j=cur;if(!j||id&&j.id!==id)return {stopped:false};j.stopped=true;killAll(j);if(j.wake)j.wake();await j.finished;return {stopped:true};}
 function stopAll(){const j=cur;if(!j)return Promise.resolve();j.stopped=true;killAll(j);if(j.wake)j.wake();return j.finished;}
