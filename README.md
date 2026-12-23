@@ -182,7 +182,7 @@
 
 - **暂时接不了。** iFlow CLI 已于 2026-04-17 关停，官方建议迁到 Qoder CLI；Trae 没查到官方 ACP，字节系模型可先走火山方舟 Key；硅基流动、OpenRouter、OpenAI API Key、Anthropic API Key 还没写预设。
 - **接入其他 AI。** 只要程序支持 ACP 协议，照 [docs/接入新的AI.md](docs/接入新的AI.md) 写一张接入单就能接。
-- **思考档位。** 默认开思考的有官方登录的 Claude Code、Codex、Antigravity、CodeBuddy，登录 MiniMax Code 的 M3 及更新型号，填 Key 的 DeepSeek 官方、智谱按量、CodeBuddy，以及在 DeepSeek Harness 里自己配的 DeepSeek 官方线路，只限 deepseek-v4-pro 和 deepseek-flash。腾讯套餐、火山套餐和部分 MiniMax 按量 M3 会请求打开，实际开没开确认不了；开了思考会变慢、多耗额度，成员卡片上有档位时可以调，但关不掉。自己填中转地址、用 DeepSeek Harness 接 DeepSeek 的默认关着，要在成员卡片上选一档，其余线路照厂商或你自己的设置。
+- **思考档位。** 默认开思考的有官方登录的 Claude Code、Codex、Antigravity、CodeBuddy，登录 MiniMax Code 的 M3 及更新型号，填 Key 的 DeepSeek 官方、智谱按量、CodeBuddy，以及在 DeepSeek Harness 里自己配的 DeepSeek 官方线路，只限 deepseek-v4-pro 和 deepseek-flash。腾讯套餐、火山套餐和部分 MiniMax 按量 M3 会请求打开，实际开没开确认不了；开了思考会变慢、多耗额度，成员卡片上有档位时可以调，但关不掉。自己填中转地址、用 DeepSeek Harness 接 DeepSeek 的，没选过档位时默认向中转请求打开思考，档位是高，只限 DeepSeek 的型号，中转照不照做软件看不出来；自己选过档位的照选的来；其余线路照厂商或你自己的设置。
 
 </details>
 
