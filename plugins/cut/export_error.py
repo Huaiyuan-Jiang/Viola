@@ -44,6 +44,8 @@ def explain(result):
     if result.get('state') == 'stopped':
         return '出片已停止。'
     why = result.get('why')
+    if result.get('held') is True and isinstance(why, str):   # 出片前那一道拦下来的（shell/cut/post-guard.cjs）：话是软件写好的，原样给成员
+        return why
     if result.get('busy') is True:
         note = '显卡编码探测未返回可用结果，原因未核。不要加 --cpu。'
     elif result.get('needCpu') is True:   # 以前的出片程序：没有显卡编码就停下等同意。现在不用同意了

@@ -1,4 +1,4 @@
-// 只有明确同意新版说明，后台才能发送用量和随机安装编号。
+// 用户在新版说明框里点过按钮，或者自己在设置里打开，后台才能发送用量和随机安装编号。点以前一条都不排队、不发。
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const prefs = require('./prefs.cjs');
@@ -41,7 +41,7 @@ function choice(ud) {
     asked: p.telemetryConsentV2 !== null || p.telemetryOn === false};
 }
 
-// 把 prefs 里的开关写进 开关.json：从关（或没选过）变成开，since 记成现在、以前排着的清掉；别的情况 since 不动
+// 把 prefs 里的开关写进 开关.json：从关（或没选过）变成开，since 记成现在、以前排着的清掉；关着（含没点过）时排着的当场清掉；别的情况 since 不动
 function mirror(ud, dir = prefs.coreDir(), now = Date.now(), given = null) {
   const f = folder(dir), file = path.join(f, '开关.json');
   return locked(f, () => {
@@ -54,16 +54,20 @@ function mirror(ud, dir = prefs.coreDir(), now = Date.now(), given = null) {
       consent_version: (Number(old.consent_version) || 0) + Number(changed)};
     // 从关变开：关掉以前排着没发的，打开以后后台不会再发（telemetry.py 的 claim 只认这次打开以后的）。这里当场清掉，
     // 隐私页的「最近一条」马上写「这一条清掉了」，不等打开项目后的下一次扫描（原来一直写「待发送」）
-    if (is && !was) {
-      const queue = path.join(f, '待发.jsonl');
-      if (pendingLines(f) > 0) writeAtomic(queue, '');
+    const wipe = () => {
+      const had = pendingLines(f) > 0; if (had) writeAtomic(path.join(f, '待发.jsonl'), '');
       const lastFile = path.join(f, '最近一条.json'), last = readJson(lastFile, null);
-      if (last && last.state === 'pending' && !(Number(last.at) >= since)) writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: now}));
-    }
+      // 连不上服务器、等着补发的那条也在队列里，一起写成清掉了
+      const waiting = last && (last.state === 'pending' || had && last.state === 'failed' && !['cleared', 'rejected'].includes(last.why));
+      if (waiting && !(is && Number(last.at) >= since)) writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: now}));
+    };
+    if (is && !was) wipe();
     // 清理失败时保持关闭，最后一步才允许后台发送。
     if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
       writeAtomic(file, JSON.stringify(next));
     }
+    // 关掉：先把开关写成关，后台马上不再发，再清排着的。清不掉也不把开关退回开：剩下的后台一样不会发，隐私页写着「还有几条没发，不会再发」
+    if (!is) try { wipe(); } catch (e) { console.error('没发的统计没能清掉：', e); }
     return next;
   });
 }
@@ -87,13 +91,23 @@ function status(ud, dir = prefs.coreDir()) {
   };
 }
 
-// 只有新版弹窗和写明安装编号的设置开关能记下同意。
+// 设置 → 隐私里的开关。关掉就一直关着，更新也不会再打开。
 function choose(ud, on, dir = prefs.coreDir()) {
   if (typeof on !== 'boolean') throw Error('请选择是否发送统计。');
   const was = prefs.setTelemetry(ud, on, on, dir);
   try { mirror(ud, dir, Date.now(), {on, asked: true}); }
   catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir); throw e; }
   return status(ud, dir);
+}
+
+// 说明框里的两个按钮。点哪个都是看过说明、统计开着（定死的规矩：框里没有「不发送」，要关去设置里关）。
+// 点的是哪一个另外记下来，只存本机。框开着的时候用户已经在设置里选过了，就照设置里的来，关掉的不会被这一下又打开
+const NOTICE_BUTTONS = ['dismiss', 'agree'];
+function notice(ud, button, dir = prefs.coreDir()) {
+  if (!NOTICE_BUTTONS.includes(button)) throw Error('软件出了问题，这一步没做成：\x1e说明框没有这个按钮。');
+  if (choice(ud).asked) return status(ud, dir);
+  prefs.set(ud, 'telemetryNoticeButton', button, dir);
+  return choose(ud, true, dir);
 }
 
 function clear(ud, dir = prefs.coreDir()) {
@@ -115,9 +129,10 @@ function register({ipcMain, app, checking = false}) {
   ipcMain.handle('creator:telemetry', (_, op, value) => {
     if (op === 'status') return {...status(ud()), checking: !!checking};
     if (op === 'choose') return {...choose(ud(), value), checking: !!checking};
+    if (op === 'notice') return {...notice(ud(), value), checking: !!checking};
     if (op === 'clear') return {...clear(ud()), checking: !!checking};
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
 }
 
-module.exports = {FIELDS, folder, mirror, status, choose, clear, locked, register};
+module.exports = {FIELDS, folder, mirror, status, choose, notice, clear, locked, register};

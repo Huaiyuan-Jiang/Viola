@@ -475,13 +475,13 @@
         box.append(actions);
       }
       const del=el('button','ci-reset','删除转场');del.type='button';del.onclick=()=>this.o.commit(M.setTransition(this.doc,c.id,null),'删了转场');body.append(del);}
-    // 视频后期修过的段：这一段用修过的还是用原片（只改这一集，后期页的决定不动）
+    // 视频后期修过的段：这一段用修过的还是用原片（只管选中的这一段，后期页的决定不动）
     drawPost(body,c){const ps=(this.o.posts()||[]).filter(p=>p.kind==='replace'&&p.media===c.media&&p.from<c.in+c.duration*c.speed&&p.from+p.duration>c.in);if(!ps.length)return;
-      const s=this.section(body,'视频后期');const off=new Set(this.doc.post_off||[]);
+      const s=this.section(body,'视频后期');const off=new Set([...(this.doc.post_off||[]),...(c.post_off||[])]);
       for(const p of ps){const row=el('div','ci-post');const name=el('div','ci-post-name',p.name||p.id);
-        const st=!p.usable?(p.why||'这一段不换'):c.reverse?'倒放时用不上修过的这段（取消倒放才用得上）':off.has(p.id)?'这一集用原片':'用修过的';row.append(name,el('div','ci-post-st'+(p.usable&&!off.has(p.id)&&!c.reverse?' on':''),st));
+        const st=!p.usable?(p.why||'这一段不换'):off.has(p.id)?'这一段用原片':'用修过的';row.append(name,el('div','ci-post-st'+(p.usable&&!off.has(p.id)?' on':''),st));
         if(p.usable){const b=el('button','ci-btn',off.has(p.id)?'用修过的':'用原片');b.type='button';
-          b.onclick=()=>{const d=M.clone(this.doc);d.post_off=off.has(p.id)?d.post_off.filter(x=>x!==p.id):(d.post_off||[]).concat([p.id]);this.o.commit(d,off.has(p.id)?'这一段换回修过的':'这一段改用原片');};row.append(b);}
+          b.onclick=()=>this.o.setRaw([c.id],[p.id],!off.has(p.id));row.append(b);}
         s.append(row);}}
     // 什么都没选：草稿参数（画布比例、分辨率、帧率、背景），同剪映
     drawDraft(doc){const h=this.host;h.append(this.header(['草稿参数']));const body=el('div','ci-body');h.append(body);

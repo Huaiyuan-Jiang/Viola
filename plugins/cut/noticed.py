@@ -24,7 +24,7 @@ TIMES = 6          # 同一种情况最多写出几处的秒数，再多写「�
 WHAT = dict(black='整幅画面是黑的', mostly_black='画面大部分是黑的', one_colour='整幅画面是一个颜色', silence='没有声音（这里没放声音片段，不是说话停顿）',
             retake='听着像同一句话说了两遍', level='声音突然变大或变小', under='原片的声音和解说一起响', unspoken='有字幕，没有说话声', tail='只有画面，没有声音和字幕',
             still='画面一直停着没动', echo='字卡上的字和字幕几乎一样', boxed='图上框出来的字和这时说的话对不上',
-            mark='画面{corners}一直有不动的东西，可能是台标或水印', review='审片时提过「{say}」')
+            mark='画面{corners}一直有不动的东西，可能是台标或水印', cutoff='字幕上有「{words}」，声音里没有', slip='原片这里改过口，留下的可能是说错的那遍', review='审片时提过「{say}」')
 LONG = '全片长{length}，你要的是「{asked}」'   # 不挂在哪一秒上的
 NOTED = '软件查到下面情况，请看一眼，也可能本来就该这样：{rows}。'
 COUNTED = dict(wrong='处要改', unsure='处说不准', left='段画面没看')

@@ -119,6 +119,9 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     // 视频后期修好的段（post.cjs，只读 后期/ 下的东西）。没装好时当没有
     // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份
     if(op==='reverse'){const r=load('./reverse.cjs');if(!r)throw Error('倒放还没装好。');return r.make(f,{media:String(o.media||''),from:o.from,len:o.len});}
+    // 出片前那一道（post-guard.cjs）拦下来以后，窗口来问是哪几段；post-raw 是用户在窗口里选了「这段用原片」
+    if(op==='post-left')return {list:await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};
+    if(op==='post-raw'){load('./post.cjs').rawOk(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');

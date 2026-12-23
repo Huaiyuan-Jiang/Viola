@@ -307,6 +307,8 @@ def clip_counts(work, started, task):
                     return [f'没核，{place} 不是项目内的普通目录。']
         else:
             folders = list(candidates(root, started))
+            if root / '导出' in folders:   # 同一轮又出了一版，软件会把上一版从 导出 挪进 导出/旧版，那不是另外交的；用户自己要的「旧版」夹，导出 里不会同时放着这一轮的片子
+                folders = [d for d in folders if d != root / '导出' / '旧版']
             named = [d for d in folders if re.search(r'片段|切片|clips?', d.name, re.I)]
             if not folders and not (assigned or bounded or clips):
                 return []

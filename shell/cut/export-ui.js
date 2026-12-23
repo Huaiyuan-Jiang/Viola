@@ -27,6 +27,9 @@
     "done": "这次用处理器出片耗时较长，花了【用时】。换到显卡能用的电脑通常会更快。"
 };
   // 显卡用不上时那一句旁边的按钮：让软件重新检测一遍；那一句本身由主进程按原因给（export.cjs 的 ENC_WORDS）
+  // 出片前拦下来以后，每一段后面的按钮和点了以后的话（post-guard-say.js 是上面那段话）
+  const heldText={back:'换回处理画面',backDone:'这一段已换回处理过的画面，再点一次「导出」就行。',
+    page:'去后期页看看',raw:'这段用原片',rawDone:'这一段已改用原画面，再点一次「导出」就行。'};
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -202,7 +205,7 @@
       checking=false;again.disabled=false;if(d.isConnected&&!job.started)sum();};
     const warn=el('div','cut-ex-warn hidden');form.append(warn);
     const prog=el('div','cut-ex-prog hidden');const bar=el('div','cut-ex-bar');const fill=el('i');bar.append(fill);const state=el('div','cut-ex-state');state.setAttribute('role','status');
-    const during=el('div','cut-ex-during hidden');prog.append(bar,state,during);d.append(prog);
+    const during=el('div','cut-ex-during hidden'),heldBox=el('div','hidden');prog.append(bar,state,during,heldBox);d.append(prog);
     const foot=el('div','cut-ex-foot');const cancel=el('button','cut-ex-cancel','取消');cancel.type='button';const go=el('button','cut-ex-go','导出');go.type='button';foot.append(cancel,go);d.append(foot);
     function sum(){
       const [w,h]=outSize(W,H,st.height),audio=choices.audio();
@@ -276,10 +279,25 @@
             state.textContent=job.prefix+'正在导出「'+r.file+'」…';
             if(job.stopped)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id}).catch(()=>{});
             if(job.early)job.event(...job.early);
-          }catch(e){finish(job.stopped?'stopped':'failed',plain(e));}
+          }catch(e){finish(job.stopped?'stopped':'failed',plain(e));
+            // 出片前那一道拦下来的（post-guard.cjs）：问清是哪几段，在每一段后面给能走的路
+            if(!job.stopped&&plain(e).includes('「'+heldText.raw+'」')){const held=await ctx.api.cut('post-left',{folder:ctx.folder,doc:flat,opts:{sound:opts.sound,from:opts.from,to:opts.to}}).catch(()=>null);
+              if(held&&held.list&&job.over&&d.open)drawHeld(held.list);}}
         };
         await job.next();
       }catch(e){finish(job.stopped?'stopped':'failed',plain(e));}};
+    // 拦下来以后：每一段后面都有能走通的路。选完要再点一次导出
+    function drawHeld(list){heldBox.replaceChildren();heldBox.classList.remove('hidden');const many=list.length>1,seen=new Set();
+      for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
+        const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
+        const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
+        // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
+        const change=async(on,said)=>{if(ctx.current()!==doc&&ctx.current()!==ctx.doc||!ctx.isCurrent())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
+          if(!await ctx.setRaw([x.clip],x.ids||[x.id],on)){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;};
+        if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
+        else if(x.page&&ctx.openPost)add(heldText.page,()=>{d.close();ctx.openPost(x.id);});
+        add(heldText.raw,()=>change(true,heldText.rawDone));
+        heldBox.append(row);}}
     function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
     function finish(kind,why){if(!job)return;job.over=true;job.next=null;job.early=null;
       const saved=job.files.length?' 已存到项目里：'+job.files.join('、')+'。':'';
@@ -288,7 +306,7 @@
       if(kind==='done'){fill.style.width='100%';job.file=job.files[0];state.textContent='导出好了：'+job.files.join('、')+(job.cpu?' '+cpuText.done.split('【用时】').join(took(job.seconds)):'')+(job.quiet?' '+job.quiet:'');go.textContent=job.choice.opts.sound?'打开音频':job.files.length>1?'打开主版本':'打开成片';go.dataset.open='1';go.disabled=!ctx.api.openFile;if(ctx.hasProject())ctx.toast('导出好了：'+job.file);}
       else if(kind==='stopped'){state.textContent='已停止导出。'+saved;go.textContent='重新导出';delete go.dataset.open;job.file=null;
         go.onclick=()=>{d.close();open(ctx);};}
-      else{state.classList.add('bad');state.textContent='没导出来：'+(why||'不知道哪里出了错')+saved;go.textContent='重新导出';delete go.dataset.open;go.onclick=()=>{d.close();open(ctx);};}}
+      else{state.classList.add('bad');state.textContent='没导出来：'+(why||'不知道哪里出了错').split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola')+saved;go.textContent='重新导出';delete go.dataset.open;go.onclick=()=>{d.close();open(ctx);};}}
     const job={dialog:d,over:true};jobs.set(ctx.folder,job);visible=job;
     // 主进程发来的进度
     job.event=(type,data)=>{if(!data||job.over)return;
@@ -365,5 +383,5 @@
     const job=jobs.get(folder);if(job?.dialog.open)job.dialog.close();if(visible===job)visible=null;}
   // 验收用
   function state(){const job=visible;return job?{over:!!job.over,id:job.id||null,file:job.file||null,text:job.dialog&&job.dialog.querySelector('.cut-ex-state')?job.dialog.querySelector('.cut-ex-state').textContent:''}:null;}
-  root.CutExport={open,handoff,event,leave,state,outSize,cpuText,retryText};
+  root.CutExport={open,handoff,event,leave,state,outSize,cpuText,retryText,heldText};
 })(window);

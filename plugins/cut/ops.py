@@ -103,7 +103,7 @@ USAGE = {
     'trim': 'cut trim 集名 片段 [--pair 后条编号 分界秒 前条新字 后条新字] [--dur 秒|几帧f] [--head 秒|几帧f] [--tail 秒|几帧f] [--ripple 或 --sync] [--preview] [--why 为什么]（--sync 只带动本句画面和字幕，--preview 只看刀口，确认改短口播加 --confirm-voice）',
     'move': 'cut move 集名 片段 [更多片段 …] [--at 秒|end] [--track 轨] [--magnet] [--linked] [--auto-track] [--why 为什么]（第一段移到指定位置。--magnet 主轨磁吸，--linked 联动字幕和声音。重叠时想自动换轨，加 --auto-track）',
     'rm': 'cut rm 集名 片段 [更多编号 …] [--magnet [--linked] 或 --ripple] [--why 为什么]（默认留空隙。--magnet 合拢主轨，--linked 同时删除挂在这些画面上的片段。--ripple 只接收一个片段）',
-    'text': 'cut text 集名 "字" [--dur 秒] [--track 轨] [--at 秒|end] [键=值 …] [--why 为什么]（要字、贴纸跟着画面里的人走，不用自己逐帧打关键帧：放好以后 post 跟住 集名 画面片段 --face 左 --put 字片段@右）',
+    'text': 'cut text 集名 "字" [--dur 秒] [--track 轨] [--at 秒|end] [键=值 …] [--why 为什么]（要点卡、金句卡要照那几秒讲的话出字、带弹出动画，用 anim make 名字 要点 --says 集名@起-止 --overlay --place 下。要字、贴纸跟着画面里的人走，不用自己逐帧打关键帧：放好以后 post 跟住 集名 画面片段 --face 左 --put 字片段@右）',
     'subs': 'cut subs 集名 字幕.srt [--chars 每行字数] [--track 轨 | --new-track] [--offset 秒] [--first 从第几句起] [--last 到第几句止] [--replace] [键=值 …] [--why 为什么]',
     'set': 'cut set 集名 片段或轨 键=值 … [--why 为什么]（蒙版用 mask=ellipse、rect、linear（线性）或 mirror（镜面），加 angle=30 斜着，可写 mask=ellipse,x=0.5,y=0.5,w=0.8,h=0.8,feather=0.1,invert=false，去掉用 mask=none。crop=auto 自己量黑边、裁净后按画幅铺满；裁剪写 crop=t0.1,b0.06，左 l 上 t 右 r 下 b 各裁几成，不写 JSON 大括号：PowerShell 里会报语法错。文字模板、花字是渐变字的，color 改上半截，gradient=#rrggbb 改下半截，gradient=none 去掉渐变）',
     'track': 'cut track 集名 add video|audio|text [--name 名] [--why 为什么]；cut track 集名 rename 轨 名 [--why 为什么]；cut track 集名 mute|unmute 轨 [--why 为什么]（整条轨的声音关掉或开回来，画面轨就是关原声）；cut track 集名 hide|show 轨（整条画面或文字轨隐藏或显示，原声不变）',
@@ -3056,6 +3056,9 @@ def cmd_text(work, me, argv, *, batch=None):
             doc = load_doc(path, rel)
             found = clip_of(doc, made[-1])
             note = faces_under(work, doc, found[1], name) if found and found[1] else ''
+            if found and found[1]:   # 字卡（不是字幕）：把那几秒讲的原话列出来
+                from .said import card_note
+                note += card_note(work, doc, name, found[0], found[1])
         except (Bad, OSError, ValueError, KeyError, TypeError):
             note = ''
         if note:
@@ -7692,6 +7695,8 @@ from . import ui_ops   # noqa: E402  剪辑页上才有的几样补成命令
 from . import bilingual_subs   # noqa: E402  cut bilingual 双语字幕放成两条轨上的两行字
 from . import batch4   # noqa: E402  cut template 成片模板和片头片尾、cut quick 一键成片、cut sticker 贴纸库、cut fav 收藏
 batch4.register(COMMANDS, USAGE, EXAMPLE, HOW, HOW_OF, ALIAS, OP_WORDS)
+from . import said   # noqa: E402  cut said：时间线上某几秒说了什么（anim 的要点卡片照它填字）
+COMMANDS['said'], USAGE['said'], EXAMPLE['said'], HOW['said'], HOW_OF['said'] = said.command, said.USAGE, said.EXAMPLE, said.HOW, 'said'
 
 
 def lost(op):

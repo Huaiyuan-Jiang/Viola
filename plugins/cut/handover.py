@@ -24,7 +24,7 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
 
-from . import audible, delivery_facts, noticed, reply_files, under_voice
+from . import audible, cut_words, delivery_facts, noticed, reply_files, under_voice
 
 DRAFT_FILES = 8
 from .grouping import group as combine
@@ -715,6 +715,9 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 under = under_voice.said(work, snap, film.name, reply, wish['原声'] == '保留')
                 out += under
                 note += [noticed.row('under', a, b) for s in under for a, b in s.spans]
+                cut = cut_words.said(work, snap, film.name)   # words on screen that the recording was cut before, a slip kept instead of its correction
+                out += cut_words.back_to_member(cut, film.name)
+                note += [noticed.row(s.kind, *s.at, words=s.words) for s in cut]
         if total and asked and not any(lo <= total <= hi for lo, hi, _ in asked):
             out.append(f'{film.name} 长 {clock(total)}，用户要的是「{"」「".join(dict.fromkeys(w for _, _, w in asked))}」。把成片剪到这个长度再出一版；'
                        '实在做不到，回话第一句就告诉用户差多少、为什么。')

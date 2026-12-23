@@ -121,16 +121,16 @@ async function run(req,write,BrowserWindow){
     }
   }
   exporter.sweepCopies();   // 以前哪次没删掉的副本
-  const needs=M.reverseNeeds(doc);
+  let posts=[];try{posts=((await require('./post.cjs').scan(folder))||{}).pieces||[];}
+  catch(e){if(strict)throw Error('未核。后期记录读取失败，请检查后期目录。');}
+  const needs=M.reverseNeeds(doc,posts);
   if(strict&&needs.length)throw Error('未核。请先在剪辑页做好倒放副本，再导出。');
   if(needs.length){const reverse=require('./reverse.cjs');let i=0;
     for(const w of needs){write({state:'reverse',done:i++,total:needs.length});let r;
       try{r=await reverse.make(folder,{media:w.media,from:w.from,len:w.len});}
       catch(e){const why=String(e&&e.message||e);return {state:'failed',ok:false,why:'倒放副本没做成：'+why,noEncoder:e?.code==='NOENC'};}
       const m=doc.media[w.media]||(doc.media[w.media]={kind:'video',width:0,height:0,duration:0,has_audio:true});
-      m.reversed=(m.reversed||[]).filter(x=>x.file!==r.file).concat([{from:r.from,len:r.len,file:r.file}]);}}
-  let posts=[];try{posts=((await require('./post.cjs').scan(folder))||{}).pieces||[];}
-  catch(e){if(strict)throw Error('未核。后期记录读取失败，请检查后期目录。');}
+      M.keepReversed(m,r,w);}}
   const dur={},clear=new Set();   // clear：带透明的素材
   for(const t of doc.tracks)for(const c of t.clips)if(c.media&&!(c.media in dur)){const m=await exporter.mediaInfo(folder,c.media).catch(()=>null);dur[c.media]=m?m.duration:0;if(exporter.seeThrough(m))clear.add(c.media);}
   const flat=M.flatten(doc,{posts,mediaDur:rel=>dur[rel]||0});
@@ -176,7 +176,7 @@ async function run(req,write,BrowserWindow){
     if(span)[opts.from,opts.to]=span;
     if(halted||strict&&cancelled())return stopped();
     exporter.handle('export-start',{doc:flat,opts,texts},{folder,send,changed,cancelled,job:path.basename(path.dirname(String(req.result||'')))}).then(r=>{encoder=r&&r.encoder||null;})
-      .catch(e=>resolve({state:'failed',ok:false,why:String(e&&e.message||e),noEncoder:!!(e&&e.noEncoder),noProbe:e?.code==='NOPROBE',noAv1:e?.code==='NOAV1',busy:!!(e&&e.busy),encoders:e?.encoders}));});
+      .catch(e=>resolve({state:'failed',ok:false,why:String(e&&e.message||e),noEncoder:!!(e&&e.noEncoder),noProbe:e?.code==='NOPROBE',noAv1:e?.code==='NOAV1',held:e?.code==='HELD',busy:!!(e&&e.busy),encoders:e?.encoders}));});
   if(changed){
     const drafts=[];
     for(const span of req.ranges){

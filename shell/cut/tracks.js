@@ -219,12 +219,11 @@
       // 关键帧：片段底下一排小菱形（同剪映）
       if(c.keys){const ts=new Set();for(const k of Object.values(c.keys))for(const e of k)ts.add(e[0]);for(const t of ts){const m=el('i','ct-key');m._t=t;m.title='点一下跳到这颗关键帧，左右拖动改时间';m.style.left=t*this.pps+'px';n.append(m);}}
       // 视频后期修过的段：片段顶上一条绿边；这一集改用原片的是灰条，有问题换不进来的是黄条
-      if(track.kind==='video'&&!c.solid&&this.o.posts){const off=new Set(this.doc.post_off||[]);
+      if(track.kind==='video'&&!c.solid&&this.o.posts){const off=new Set([...(this.doc.post_off||[]),...(c.post_off||[])]);
         for(const p of this.o.posts()){if(p.kind!=='replace'||p.media!==c.media)continue;const s0=c.freeze?c.in:Math.max(c.in,p.from),s1=c.freeze?c.in:Math.min(c.in+c.duration*c.speed,p.from+p.duration);
-          if(c.freeze?!(c.in>=p.from&&c.in<p.from+p.duration):s1<=s0)continue;const a=c.freeze?0:(s0-c.in)/c.speed,b=c.freeze?c.duration:(s1-c.in)/c.speed;
-          // 倒放的片段放的是倒放副本，用不上修过的这段（预览、导出都是），画成灰条，不画绿条
-          const band=el('i','ct-post'+(!p.usable?' bad':off.has(p.id)||c.reverse?' off':''));if(c.reverse)band.title='倒放时用不上视频后期修过的这一段';band._a=a;band._b=b;band.style.left=a*this.pps+'px';band.style.width=Math.max(2,(b-a)*this.pps)+'px';n.append(band);
-          n.title+='\n视频后期「'+(p.name||p.id)+'」：'+(!p.usable?(p.why||'这一段不换'):off.has(p.id)?'这一集用原片':'用修过的');}}
+          if(c.freeze?!(c.in>=p.from&&c.in<p.from+p.duration):s1<=s0)continue;const end=c.in+c.duration*c.speed,a=c.freeze?0:(c.reverse?end-s1:s0-c.in)/c.speed,b=c.freeze?c.duration:(c.reverse?end-s0:s1-c.in)/c.speed;   // 倒放的从素材结尾画起
+          const band=el('i','ct-post'+(!p.usable?' bad':off.has(p.id)?' off':''));band._a=a;band._b=b;band.style.left=a*this.pps+'px';band.style.width=Math.max(2,(b-a)*this.pps)+'px';n.append(band);
+          n.title+='\n视频后期「'+(p.name||p.id)+'」：'+(!p.usable?(p.why||'这一段不换'):off.has(p.id)?'这一段用原片':'用修过的');}}
       if(track.kind==='video'&&!missing&&!c.solid&&!c.adjust)this.stripFor(n,c);
       if(c.adjust){label.textContent='调节';n.title='调节：这段时间它下面的画面一起调色\n'+n.title;n.classList.add('adjust');n.style.background='linear-gradient(90deg,#5b4a8a,#8a5b7a)';}   // 调节片段
       if(c.solid){n.style.background=c.solid;n.classList.add('solid');}

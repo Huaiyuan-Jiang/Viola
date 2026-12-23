@@ -30,6 +30,8 @@ const KEYS = {
   // 旧说明没有安装编号。保留旧选择，旧版关闭过的人不再弹窗。
   telemetryConsentV2: {default: null, values: [null, true, false], keep: true},
   telemetrySeen: {default: false, values: [true, false], keep: true},
+  // 说明框里点的是哪个按钮：dismiss「不再显示」、agree「同意」。只存本机，不进统计、不进反馈；两个都是统计开着
+  telemetryNoticeButton: {default: null, values: [null, 'dismiss', 'agree'], keep: true},
   // 剪辑页预览用小份副本（可以打开的功能）：默认关，关着时剪辑页和没有这一项时一模一样（shell/cut/host.cjs 的 proxyOn）
   cutProxy: {default: false, values: [true, false]},
   // 新界面打开软件时先到哪：home 首页（能看到所有项目的进度），recent 直接回最近的项目对话。只管新界面打开软件那一下（lite/lite.js），旧界面不看它

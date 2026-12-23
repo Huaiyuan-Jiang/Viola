@@ -310,7 +310,7 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-ex-cancel{border:1px solid var(--c-line);background:transparent;color:var(--c-dim)}
 .cut-ex-go{border:0;background:var(--c-accent);color:var(--c-accent-ink)!important}.cut-ex-go:disabled{opacity:.5;cursor:default}
 .cut-ex-bar{height:8px;border-radius:4px;background:var(--c-panel);overflow:hidden;margin:16px 0 8px}.cut-ex-bar i{display:block;height:100%;width:0;background:var(--c-accent);transition:width .3s}
-.cut-ex-state{color:var(--c-dim);line-height:1.6;word-break:break-all}
+.cut-ex-state{color:var(--c-dim);line-height:1.6;word-break:break-all;white-space:pre-line}
 .cut-ex-state.bad{color:var(--c-bad)}
 .cut-ex-cpu{margin:10px 0 0;padding:8px 11px;border-radius:8px;border:1px solid var(--c-line);color:var(--c-dim);line-height:1.6}
 .cut-ex-during{margin-top:6px;color:var(--c-dim);line-height:1.6}

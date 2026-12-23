@@ -885,6 +885,8 @@ async function start(o,ctx){if(cur)throw Error('上一个还在导出。');
     if(bad.length)throw Error('这些素材不在项目里、不存在或含有链接，没有开始导出：'+names(bad.sort()));
     await pool(rels,4,async rel=>{if(me.stopped)return;const hit=inside.parts(rel)&&media.kindOf(rel)?(guard?guard.source(rel):inside.stat(folder,rel)):null;const m=hit&&hit.st.isFile()?await probeMedia(hit,me):null;if(m)info[rel]=m;else bad.push(rel);});
     if(bad.length)throw Error('这些素材在项目外、不存在或读不出来，没有开始导出：'+names(bad.sort()));
+    // 用户点过「用这一版」的地方还露着没处理过的原片：不出片，说清楚（窗口和后台都走这里）
+    await require('./post-guard.cjs').check(folder,doc,{sound:opts.sound,from:opts.from,to:opts.to,window:!!ctx.editor});
     if(me.stopped)throw STOP;
     // 试显卡编码可能要等几分钟（机器忙），这期间按停照样马上停
     // 只出声音不编画面，不用试显卡编码

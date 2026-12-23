@@ -192,7 +192,8 @@
   function verdictFor(j) { return verdict && !verdict.running && !verdict.error && verdict.output_sha256 === (j && j.output_sha256) ? verdict : null; }
 
   async function decide(state, sure) {
-    if (!cur || deciding || !cur.output_sha256 || cur.gone) return;
+    // 成片没了的只能退回（选过「用」才有得退），别的都要有成片才能定
+    if (!cur || deciding || (!cur.output_sha256 || cur.gone) && !(state === '退回' && cur.chose === '用')) return;
     var v = verdictFor(cur);
     if (state === '用' && !sure && !(v && v.passed)) { confirmUse = true; drawDecide(); return; }
     var at = cur, f = folder; deciding = true; confirmUse = false; say(''); drawDecide();
@@ -200,7 +201,7 @@
       var j = await api.post('decide', {folder: f, id: at.id, state: state, seen: at.output_sha256, seen_spec: at.spec_sha256});
       // 回执回来时项目已经换了：这是上一个项目的，不往现在的清单里合（两个项目可能都有 001）
       if (folder !== f || (opt.folder && opt.folder() !== f)) return;
-      if (cur === at && j && j.id === at.id) { cur.state = j.state; cur.redo = j.redo; cur.decision = j.decision; }
+      if (cur === at && j && j.id === at.id) { cur.state = j.state; cur.redo = j.redo; cur.decision = j.decision; cur.chose = j.chose; }
       jobs = jobs.map(function (x) { return x.id === at.id && j ? Object.assign({}, x, {state: j.state, redo: j.redo, decision: j.decision}) : x; });
     } catch (e) { if (cur === at) { say(e); tick(); } }
     finally { deciding = false; if (cur === at) { drawDecide(); drawJobs(); } drawEntry(); }
@@ -247,7 +248,7 @@
       // 打开另一件出错：错写在这一页上，原来那件照旧显示
       var tg = tag(j), b = button('pp-job' + (cur && j.id === cur.id ? ' sel' : ''), null, function () { if (!cur || j.id !== cur.id) load(j.id).catch(say); });
       if (cur && j.id === cur.id) b.setAttribute('aria-current', 'true');
-      b.append(el('span', 'pp-job-n', title(j)), el('span', 'pp-tag ' + tg.cls, tg.text)); nav.append(b);
+      b.append(el('span', 'pp-job-n', (j.name && jobs.filter(function (k) { return title(k) === title(j); }).length > 1 ? j.number + ' ' : '') + title(j)), el('span', 'pp-tag ' + tg.cls, tg.text)); nav.append(b);
     });
   }
   // 右上角：用这一版、退回原片；定过的写定了什么，旁边一个改主意的按钮
@@ -269,7 +270,7 @@
     if (cur.redo && !noOut) box.append(el('span', 'pp-redo', REDO[cur.redo] || REDO.output));
     var no = button('btn sm pp-return', '退回原片', function () { decide('退回'); }, '不用这一版，剪辑照原片用；原片从来没被改过');
     var yes = button('btn sm accent pp-use', '用这一版', function () { decide('用'); }, checking ? '检查完才能选' : '剪辑时这一段换成修后的样子；原片不会被改');
-    no.disabled = noOut || deciding; yes.disabled = noOut || deciding || checking;
+    no.disabled = noOut && cur.chose !== '用' || deciding; yes.disabled = noOut || deciding || checking;
     box.append(no, yes);
   }
   function side() {

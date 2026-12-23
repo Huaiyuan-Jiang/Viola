@@ -85,8 +85,8 @@ async function job(folder,id){
   const redo=decisionRedo(decision,outSha,specSha,srcSha,spec.source.sha256);
   const current=!!decision&&!!outSha&&!redo;
   // 状态：还没成片、等你定（没定过，或者定的那一刻以后有东西变了）、用了、退回了
-  const state=!outOk?'none':current?(decision.state==='用'?'used':'returned'):'waiting';
-  return {...spec,spec_sha256:specSha,state,redo,decision:current?decision:null,
+  const state=decision&&decision.state==='退回'&&(!outOk||redo==='source')?'returned':!outOk?'none':current?(decision.state==='用'?'used':'returned'):'waiting';
+  return {...spec,spec_sha256:specSha,state,redo,chose:decision?decision.state:'',decision:current?decision:null,
     source_url:srcOk?review.mediaUrl(src.rel,src.st,folder):null,source_missing:!srcOk,source_version:srcOk?ver(src.st):null,
     output_url:outOk?review.mediaUrl(out.rel,out.st,folder):null,output_sha256:outSha};
 }
@@ -174,13 +174,18 @@ function localIso(d){const z=-d.getTimezoneOffset(),p=n=>String(Math.floor(Math.
 async function decide(folder,id,state,seen,seenSpec){
   if(state!=='用'&&state!=='退回')throw Error('不认识的决定。');
   const j=await job(folder,id);if(!j)throw Error('这件后期活找不到了。');
+  // 选过「用」、现在成片或原片不在了：还能退回。用户不要处理过的那一版了，用不着再对一遍文件，三个指纹照上次记的
+  const last=state==='退回'?cleanDecision(store.read(folder,id)):null;
+  if(last&&last.state==='用'&&(!j.output_sha256||j.redo==='source'))return record(folder,id,{kind:'creator.post.decision',version:1,job:id,...last,state,at:localIso(new Date()),checked:false});
   if(!j.output_sha256)throw Error('还没有成片，没法定。');
   const out=await sha(folder,j.output,true),spec=await sha(folder,HOME+'/'+id+'/'+SPEC,true);
   if(seen!==out||seenSpec!==spec)throw Error('成片或这件活说要改的地方刚刚又换了，先看看新的再定。');
   const src=j.source_missing?null:await sha(folder,j.source.file,true);
   if(!src||src!==j.source.sha256)throw Error('原片不在了，或者和这件活记的不一样了：这件后期对不上原片，要让 AI 重新做。');
   const v=await known(folder,j);
-  const data={kind:'creator.post.decision',version:1,job:id,state,output_sha256:out,spec_sha256:spec,source_sha256:src,at:localIso(new Date()),checked:!!(v&&v.passed===true&&v.output_sha256===out)};
+  return record(folder,id,{kind:'creator.post.decision',version:1,job:id,state,output_sha256:out,spec_sha256:spec,source_sha256:src,at:localIso(new Date()),checked:!!(v&&v.passed===true&&v.output_sha256===out)});
+}
+async function record(folder,id,data){
   // 先写项目里的副本（供查看），再写用户文件夹里算数的那份；后一份写不进去就把副本换回原样，两边不各说各的
   const rel=HOME+'/'+id+'/'+MINE,prev=inside.readCapped(folder,rel,MAX_DECISION);
   inside.write(folder,rel,JSON.stringify(data,null,1));

@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld('creator',{
   prefs:()=>inv('creator:pref','all'),
   setPref:(key,value)=>inv('creator:pref','set',String(key||''),value),
   resetPrefs:()=>inv('creator:pref','reset'),
-  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、最近一条记录（编号已隐藏）、待发几条；telemetry('choose',true|false) 记下选择；telemetry('clear') 清掉没发的
+  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、最近一条记录（编号已隐藏）、待发几条；telemetry('notice','dismiss'|'agree') 说明框里点了哪个按钮（都是开着）；telemetry('choose',true|false) 设置里的开关；telemetry('clear') 清掉没发的
   // 手机远控守护进程（remote-ipc.cjs）：remote('status'|'serve-start'|…)
   remote: (op, ...a) => inv('creator:remote:' + String(op || ''), ...a),
   telemetry:(op,value)=>inv('creator:telemetry',String(op||''),value),

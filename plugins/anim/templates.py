@@ -11,7 +11,7 @@ from .work import Bad
 MG = {
     '标题': ('大标题弹出、副标题跟上，开场或段落标题用', 'title [sub]', 3.0),
     '要点': ('一个标题加 2 到 6 条要点，一条一条出现', 'title items', 5.0),
-    '数字': ('一个数字从 0 涨到目标值，带单位和说明，讲数据时用', 'value [unit] [label]', 3.0),
+    '数字': ('一个数字从 0 涨到目标值，带单位和说明，讲数据时用；放进时间线时照口播，说到这个数以前就停稳', 'value [unit] [label]', 3.0),
     '金句': ('一句话逐字出现，下面带出处，引用、观点用', 'quote [source]', 4.0),
     '柱状': ('1 到 6 根柱子长出来、数字跟着涨，比大小用；写百分号（甲=68%）就按满格 100 算，只有一个占比就写一根', 'bars [title]', 4.5),
 }
@@ -132,8 +132,22 @@ def shade(hexcolor, k):
     return '#' + ''.join(f'{max(0, min(255, f(c))):02x}' for c in (r, g, b))
 
 
-def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左'):
-    """模板名 → 场景片段文字。text 是字段字典（title、sub、items、value、unit、label、quote、source、bars）。"""
+def figures_in(roll):
+    """柱状图上的数什么时候出来：一根接一根淡入（第 k 根在 1.1 + 0.14k 秒全看得见）。roll 是每根最晚第几毫秒要看得见（口播说到它的那一刻），比这早就提前出；来不及淡入的，一开始就在。"""
+    if roll is None:
+        return 'tl.add(R+" .num",{opacity:[0,1],y:[16,0],duration:400,delay:anime.stagger(140)},700);'
+    out = ''
+    for k, last in enumerate(roll):
+        ready = 1100 + 140 * k if last is None else min(1100 + 140 * k, max(0, int(last)))
+        fade = min(400, ready)
+        out += (f'tl.add(R+" .c:nth-child({k + 1}) .num",{{opacity:[0,1],y:[16,0],duration:{fade}}},{ready - fade});' if fade >= 100
+                else f'tl.add(R+" .c:nth-child({k + 1}) .num",{{opacity:[1,1],y:[0,0],duration:1}},0);')
+    return out
+
+
+def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左', roll=None):
+    """模板名 → 场景片段文字。text 是字段字典（title、sub、items、value、unit、label、quote、source、bars）。
+    roll 见 lands.py：数字卡滚多少毫秒（0 是不滚），柱状图每根柱子的数最晚第几毫秒要看得见；None 是以前做的，照以前的样子出。"""
     bg, accent = color(bg, '--bg') or DEFAULT_BG, color(accent, '--color') or DEFAULT_COLOR
     ms = int(dur * 1000)
     if template == '标题':
@@ -164,11 +178,14 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         style = (f'ROOT .n{{font-size:calc(16*Upx);font-weight:900;font-variant-numeric:tabular-nums;color:{accent};line-height:1}}'
                  f'ROOT .u{{font-size:calc(6*Upx);margin-left:calc(1*Upx);color:#fff}}ROOT .l{{font-size:calc(4*Upx);margin-top:calc(3*Upx);opacity:.85}}')
         run = max(min(ms - 600, 1800), int(ms * 0.6), 1)   # 涨多久（毫秒）：一般 1.8 秒；很短的场（0.5 秒起）也留出时间，不会除以 0 或负数
-        script = ('tl.add(R+" .n",{scale:[0.7,1],opacity:[0,1],duration:450,ease:"outBack(1.8)"},0);'
+        if roll is not None:   # 说到这个数以前就停稳（lands.py）
+            run = max(0, min(int(roll), int(ms * 0.6)))
+        fade = '[0,1]' if run else '[1,1]'   # 来不及滚的，也来不及淡入：数字和卡一起出来
+        script = (f'tl.add(R+" .n",{{scale:[0.7,1],opacity:{fade},duration:450,ease:"outBack(1.8)"}},0);'
                   + ('tl.add(R+" .l",{y:[20,0],opacity:[0,0.85],duration:450},350);' if label else '') +
                   # 数字自己按时间算，不靠回调：每一帧都一样
                   f'var v=document.querySelector(R+" .v"),T={json.dumps(float(value))},P={places};'
-                  f'scene({{seek:function(ms){{var k=Math.max(0,Math.min(1,ms/{run}));k=1-Math.pow(1-k,3);'
+                  f'scene({{seek:function(ms){{var k={f"Math.max(0,Math.min(1,ms/{run}))" if run else "1"};k=1-Math.pow(1-k,3);'
                   f'v.textContent=(T*k).toLocaleString("zh-CN",{{minimumFractionDigits:P,maximumFractionDigits:P}})}},pause:function(){{}}}},"{sid}");')
     elif template == '金句':
         quote, source = need(text, 'quote', '金句', 40), (text.get('source') or '').strip()[:30]
@@ -197,7 +214,7 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
                  f'ROOT .num{{font-size:calc({num}*Upx);font-weight:700;margin-bottom:calc(1.2*Upx)}}ROOT .lb{{font-size:calc({lab}*Upx);margin-top:calc(1.6*Upx);opacity:.9;text-align:center}}')
         script = (('tl.add(R+" .t",{y:[-30,0],opacity:[0,1],duration:450},0);' if title else '') +
                   'tl.add(R+" .b",{scaleY:[0,1],duration:900,delay:anime.stagger(140),ease:"outExpo"},250);'
-                  'tl.add(R+" .num",{opacity:[0,1],y:[16,0],duration:400,delay:anime.stagger(140)},700);'
+                  + figures_in(roll) +
                   'tl.add(R+" .lb",{opacity:[0,0.9],duration:400,delay:anime.stagger(140)},250);')
     else:
         raise Bad(f'没有叫 {template} 的模板。用 anim list 看有哪些。')

@@ -205,13 +205,13 @@
   font-family: var(--mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tl-fold > .tl-code { margin: 0 12px 12px; }
 .tl-sheet { width: min(520px, 100%); }
-.tl-ok { min-width: 96px; }
+/* 说明框的两个按钮：「不再显示」大、是主按钮，「同意」小（定死的，别对调） */
+.btn.tl-hide { height: 40px; min-width: 168px; font-size: 15px; font-weight: 600; }
 /* 说明从标题栏下沿开始盖，标题栏的最小化、最大化、关窗口照常能点（不选择也能关软件） */
 #tl-ask.mp-host { top: 40px; }
-.tl-act { margin-top: 8px; }
+.tl-act { margin-top: 8px; align-items: center; gap: 12px; }
 .tl-body .mp-cp { text-wrap: pretty; }
-.tl-body .tl-safe { color: var(--t1); font-weight: 500; }
-.tl-body .tl-later { color: var(--t2); font-size: 13px; }
+.tl-body .tl-both { color: var(--t1); font-weight: 600; }
 .tl-body .tl-fold > .mp-cp { margin: 0 12px 10px; }
 #tl-ask-title:focus { outline: none; }
 .tl-once { font-size: 11.5px; color: var(--t3); }

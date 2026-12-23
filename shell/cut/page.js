@@ -233,7 +233,7 @@
     S.tracks.corner.append(R.addLane);
     S.tracks.empty.textContent='把左边的素材拖到这里';
     S.inspector=new root.CutInspector(el('div'),{effect,demos,spreadTransition,singleKey,autoCrop,changeCanvas,pause:()=>S.player.pause(),speedRamp,
-      speedShapes:()=>S.api.cut('preset',{folder:S.folder,edit:{style:'speedShapes'}}),live:d=>live(d),commit:(d,label)=>commit(d,label),magnet:()=>S.magnet,time:()=>S.player.time,posts:()=>S.posts});
+      speedShapes:()=>S.api.cut('preset',{folder:S.folder,edit:{style:'speedShapes'}}),live:d=>live(d),commit:(d,label)=>commit(d,label),magnet:()=>S.magnet,time:()=>S.player.time,posts:()=>S.posts,setRaw});
     buildLib();buildChat();R.side.append(R.chat,R.sideLow);
     // 谁在剪：顶栏右边「成员动态」那个小按钮（有人在剪时亮点），点开在右栏下半看每位一张卡；顶栏下面不再单占一整行
     if(root.CutLive)buildLivePane();
@@ -518,9 +518,18 @@
     if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
     // 真有变化才记一步、存盘：比整份文档（只去掉第几版、谁什么时候改的、改动记录这几项），这一集「用原片」、草稿「先不换」这类不在轨道上的改动也算
     if(sameContent(before,d)){setDoc(d);return;}
-    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();
+    keepRaw(before,d);
+    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();fillReversed();
     // 这一步刚把一处转场盖住了（在上面放了一段满屏的画面，或在盖着的地方加转场）：当场说，不等导出来才发现没有转场
     const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);}
+  // 「这段用原片」：只管点到的那几段。只有用户在窗口里点的才算数，软件另记一份（时间线文件成员也写得到）；记好了再改时间线
+  async function setRaw(clips,ids,on){const folder=S.folder,ep=S.ep,label=on?'这一段改用原片':'这一段换回修过的';
+    if(on){const segs=M.rawSegs(M.useRaw(S.doc,clips,ids,true,S.posts)).filter(x=>clips.includes(x.clip)&&ids.includes(x.id)).map(x=>[x.id,x.from,x.to]);
+      try{await S.api.cut('post-raw',{folder,segs});}catch(e){say('bad',plain(e));return false;}S.raw=(S.raw||[]).concat(segs);}
+    if(folder!==S.folder||ep!==S.ep||!S.doc)return false;commit(M.useRaw(S.doc,clips,ids,on,S.posts),label);return true;}
+  // 选过用原片的那一段，用户自己又拉长、切开、复制了：多出来的几秒也算他选的。成员写的、用户没选过的不会因此变成用户选的
+  function keepRaw(before,d){const key=x=>JSON.stringify([x.id,x.from,x.to]),was=new Set(M.rawSegs(before).map(key)),near=x=>(S.raw||[]).some(r=>r===x.id||Array.isArray(r)&&r[0]===x.id&&r[1]<x.to+.05&&r[2]>x.from-.05);
+    const segs=M.rawSegs(d).filter(x=>!was.has(key(x))&&near(x)).map(x=>[x.id,x.from,x.to]);if(!segs.length)return;S.raw=(S.raw||[]).concat(segs);S.api.cut('post-raw',{folder:S.folder,segs}).catch(()=>{});}
   // 盖住的那段是 mov、png 这类时先问一句带不带透明，带的、读不出的不算；同一个转场的前后两半合起来看，比改之前多盖住了才说
   async function seamHidden(before,after){const folder=S.folder,ep=S.ep,asked=new Map();
     const clear=rel=>{if(!asked.has(rel))asked.set(rel,S.api.cut('see-through',{folder,rel}).then(v=>v!==false,()=>true));return asked.get(rel);};
@@ -533,8 +542,10 @@
   function keepMine(){const c=S.conflict;if(!c)return Promise.resolve(null);const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];
     c.mineJob=S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>{c.mineFile=b.file;return b;},()=>{stash(folder,keys,doc);return null;});return c.mineJob;}
   function stampChange(d,label){d=M.clone(d);d.updated_by='用户';d.updated_at=new Date().toISOString();d.changes=(d.changes||[]).concat([{at:d.updated_at,by:'用户',what:label||'改了时间线'}]).slice(-50);return d;}
-  function undo(){if(ro())return nudge();const r=S.hist.undo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'撤销：'+r.label));toast('已撤销：'+r.label);save();}
-  function redo(){if(ro())return nudge();const r=S.hist.redo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'恢复：'+r.label));toast('已恢复：'+r.label);save();}
+  // 改过、撤销、恢复以后，有倒放的片段缺副本就补（换用原片、换回处理过的、拉长都会缺）
+  function fillReversed(){if(S.doc&&S.doc.tracks.some(t=>t.clips.some(c=>c.reverse)))makeReversed();}
+  function undo(){if(ro())return nudge();const r=S.hist.undo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'撤销：'+r.label));toast('已撤销：'+r.label);save();fillReversed();}
+  function redo(){if(ro())return nudge();const r=S.hist.redo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'恢复：'+r.label));toast('已恢复：'+r.label);save();fillReversed();}
   // ---- 存盘 ----
   // 改一步就马上发一次存（整份），不等上一次回来：主进程按收到的顺序一份份存，所以换集、换项目、关软件前发出去的改动都会存完，不会被后来的事挡掉。
   // 每一集带一个记号（key）：这一集还没有时间线文件时，紧跟着的几次存会进同一个新文件。存不上过 3 秒再试。
@@ -1314,13 +1325,15 @@
   function reverse(){const ids=videoSel().filter(id=>{const c=M.find(S.doc,id).clip;return c.media&&!c.freeze;});if(!ids.length)return toast('先选有素材的画面片段（图片和定格不能倒放）');
     const on=!ids.every(id=>M.find(S.doc,id).clip.reverse);commit(M.setReverse(S.doc,ids,on,{magnet:S.magnet}),on?'倒放':'取消倒放');makeReversed();}
   // 文件里要倒放、还没有副本的段（用户刚点的，或者 AI 在文件里写了 reverse）：一段一段做，做好记进 media[素材].reversed
-  async function makeReversed(){if(S.reversing||!S.doc||ro())return;const folder=S.folder,ep=S.ep;let needs=M.reverseNeeds(S.doc);if(!needs.length)return;S.reversing=true;
+  async function makeReversed(){if(S.reversing||!S.doc||ro())return;const folder=S.folder,ep=S.ep;let needs=M.reverseNeeds(S.doc,S.posts);if(!needs.length)return;S.reversing=true;
     try{while(needs.length&&folder===S.folder&&ep===S.ep){const w=needs[0];R.stageNote.textContent='正在做倒放…';R.stageNote.classList.remove('hidden');
         // 显卡编码都用不了时 reverse.cjs 自己改用处理器做，不再问用户；连处理器编码也没有才做不成，照它的原因说
         let r;try{r=await S.api.cut('reverse',{folder,media:w.media,from:w.from,len:w.len});}
         catch(e){say('bad','倒放没做成：'+plain(e));break;}
         if(folder!==S.folder||ep!==S.ep)break;const d=M.clone(S.doc);const m=d.media[w.media]||(d.media[w.media]={kind:'video',width:0,height:0,duration:mediaDuration(w.media),has_audio:true});
-        m.reversed=(m.reversed||[]).filter(x=>x.file!==r.file).concat([{from:r.from,len:r.len,file:r.file}]);S.doc=d;setDoc(d);save();needs=M.reverseNeeds(S.doc);}}
+        M.keepReversed(m,r,w);S.doc=d;setDoc(d);save();needs=M.reverseNeeds(S.doc,S.posts);
+        if(needs.length&&needs[0].media===w.media&&Math.abs(needs[0].from-w.from)<1e-3&&Math.abs(needs[0].len-w.len)<1e-3){say('bad','倒放没做成：没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。');break;}}}   // 同一段做过还缺，再做也一样
+
     finally{S.reversing=false;R.stageNote.classList.add('hidden');}}
   // 替换素材（同剪映「替换片段」）：位置、长短、变速和样子都不变，换成项目里另一个素材，从它开头用起；新素材不够长时不动原来的片段
   function replaceMedia(id,kind){if(!S.mediaItems)return toast('还在找项目里的素材，过一会儿再试');
@@ -1499,8 +1512,8 @@
       if(k!=='text'&&!c.solid&&S.sel.length===1)item('替换素材…','',()=>replaceMedia(c.id,k));
       if(k==='video'&&c.media&&(c.shot_source||c.shot)&&S.sel.length===1)item('按镜号更新画面…','',()=>updateShots(c),f.track.locked);
       if(k==='video'&&!c.solid){const ps=S.posts.filter(p=>p.usable&&p.kind==='replace'&&p.media===c.media&&p.from<c.in+c.duration*c.speed&&p.from+p.duration>c.in);
-        if(ps.length){const off=new Set(S.doc.post_off||[]);const allOff=ps.every(p=>off.has(p.id));hr();
-          item(allOff?'这段用修过的':'这段用原片','',()=>{const d=M.clone(S.doc);const ids=ps.map(p=>p.id);d.post_off=allOff?d.post_off.filter(x=>!ids.includes(x)):[...new Set((d.post_off||[]).concat(ids))];commit(d,allOff?'这一段换回修过的':'这一段改用原片');});}}}
+        if(ps.length){const off=new Set([...(S.doc.post_off||[]),...(c.post_off||[])]);const allOff=ps.every(p=>off.has(p.id));hr();
+          item(allOff?'这段用修过的':'这段用原片','',()=>setRaw([c.id],ps.map(p=>p.id),!allOff));}}}
     else{item('粘贴',keyLabel('paste'),()=>{S.player.seek(snapFrame(t));paste();},!S.clip.length);item('添加标记',keyLabel('mark'),()=>{S.player.seek(snapFrame(t));addMarker();});}
     S.host.append(m);const r=m.getBoundingClientRect();m.style.left=Math.min(x,innerWidth-r.width-6)+'px';m.style.top=Math.min(y,innerHeight-r.height-6)+'px';
     setTimeout(()=>document.addEventListener('pointerdown',menuAway,true),0);S.menu=m;}
@@ -1508,9 +1521,9 @@
   function closeMenu(){if(S.menu){S.menu.remove();S.menu=null;}document.removeEventListener('pointerdown',menuAway,true);}
   // 视频后期那边修好的段（post.cjs）：每 5 秒读一次（没变的文件它不重算），变了就重画片段上的标记、重放预览
   async function loadPosts(force){if(!S.folder||!S.visible)return;if(!force&&Date.now()-S.postAt<5000)return;S.postAt=Date.now();const folder=S.folder;
-    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];
+    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];S.raw=(r&&r.raw)||[];
     const key=JSON.stringify(list.map(p=>[p.id,p.media,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
-    S.player.setPosts(list);S.tracks.build();drawSide();if(S.libTab==='media')drawLib();
+    S.player.setPosts(list);S.tracks.build();makeReversed();drawSide();if(S.libTab==='media')drawLib();
     const clash=list.filter(p=>p.conflict&&p.conflict.length);if(clash.length)say('warn','视频后期里有几段修的是同一段画面（'+clash.map(p=>p.name||p.id).join('、')+'），时间线不知道用哪一段，都先用原片。到后期页退回其中一段就好。');}
   function groupSel(){return selectionEdit('group');}
   function ungroupSel(){return selectionEdit('ungroup');}
@@ -2520,7 +2533,8 @@
     catch{}finally{pvBusy=false;}}
   function openExport(){if(!S.doc)return;if(!M.duration(S.doc))return toast('时间线上还没有东西');S.player.pause();
     const folder=S.folder,gen=S.gen;
-    root.CutExport.open({reviewIn:S.reviewIn,reviewOut:S.reviewOut,host:S.host,api:S.api,folder,doc:S.doc,viola:violaName,hasProject:()=>S.visible&&o.folder()===folder,isCurrent:()=>S.visible&&o.folder()===folder&&S.gen===gen,current:()=>S.doc,flush,posts:()=>S.posts,mediaDur:rel=>mediaDuration(rel),toast});}
+    root.CutExport.open({reviewIn:S.reviewIn,reviewOut:S.reviewOut,host:S.host,api:S.api,folder,doc:S.doc,viola:violaName,hasProject:()=>S.visible&&o.folder()===folder,isCurrent:()=>S.visible&&o.folder()===folder&&S.gen===gen,current:()=>S.doc,flush,posts:()=>S.posts,mediaDur:rel=>mediaDuration(rel),toast,
+      setRaw,openPost:id=>root.PostUI&&root.PostUI.open(folder,id)});}
   // ---- 快捷键（只在时间线页开着、没在打字时） ----
   const keyActions={
     split,left:()=>trim('left'),right:()=>trim('right'),del,ripple:rippleDelete,

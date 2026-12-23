@@ -434,6 +434,8 @@
     $('classicHint').hidden = m === 'connect' || hintSeen() || tl.state === 'open';
   }
   // ── 匿名用量统计的说明：选好 AI（新界面的新手引导）走完以后、或者以前跳过了引导，告知一次 ──
+  // 规矩是定死的，别顺手改，telemetry-notice.test.cjs 守着：只有「不再显示」（大，主按钮）和「同意」（小），
+  // 点哪个统计都是开着的，没有「不发送」；要关只能自己去设置里关，框里写清位置，只写字，不放链接和跳转
   var tl = {state: 'idle', said: '', busy: false, timer: null};
   function tlBlocked() {
     if (sheet || quota.open || mode() === 'connect' || (window.LiteSettings && window.LiteSettings.isOpen())) return true;
@@ -455,7 +457,7 @@
       }, 700);
     }, function () { tl.state = 'done'; });
   }
-  // 说明开着时后面的界面点不到、Tab 也跳不过去；标题栏只留最小化、最大化、关窗口（不点「知道了」也能关软件，下次打开再弹）
+  // 说明开着时后面的界面点不到、Tab 也跳不过去；标题栏只留最小化、最大化、关窗口（不点按钮也能关软件，下次打开再弹）
   function tlInert(on) {
     [$('main'), $('feedback-fab')].concat([].slice.call(document.querySelectorAll('.titlebar > button:not(.winbtn)'))).forEach(function (n) { if (n) n.inert = on; });
   }
@@ -465,16 +467,16 @@
     if (!n) {
       n = document.createElement('div'); n.id = 'tlNote'; n.className = 'scrim show tl-note';
       n.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="tlNoteT"><div class="hd"><h2 id="tlNoteT" tabindex="-1">' + esc(t('tl.title')) + '</h2></div>' +
-        '<p class="tl-p">' + esc(t('tl.what')) + '</p><p class="tl-p tl-not">' + esc(t('tl.not')) + '</p><p class="tl-p tl-off">' + esc(t('tl.off')) + '</p>' +
-        '<p class="tl-said" id="tlSaid" role="alert"></p><div class="tl-act"><button class="btn sm" data-act="tlno" id="tlNo">' + esc(t('tl.no')) + '</button><button class="btn lime sm" data-act="tlok" id="tlOk">' + esc(t('tl.ok')) + '</button></div></div>';
+        '<p class="tl-p">' + esc(t('tl.what')) + '</p><p class="tl-p">' + esc(t('tl.not')) + '</p><p class="tl-p">' + esc(t('tl.off')) + '</p>' +
+        '<p class="tl-p tl-both">' + esc(t('tl.both')) + '</p><div class="tl-act"><button class="btn soft sm" data-act="tlagree" id="tlAgree">' + esc(t('tl.agree')) + '</button><button class="btn lime" data-act="tlhide" id="tlHide">' + esc(t('tl.hide')) + '</button></div><p class="tl-said" id="tlSaid" role="alert"></p></div>';
       document.body.appendChild(n); tlInert(true); $('tlNoteT').focus();
     }
-    $('tlSaid').textContent = tl.said; $('tlNo').disabled = $('tlOk').disabled = tl.busy;
+    $('tlSaid').textContent = tl.said; $('tlHide').disabled = $('tlAgree').disabled = tl.busy;
   }
-  function tlChoose(on) {
+  function tlPick(which) {
     if (tl.busy) return;
     tl.busy = true; tl.said = ''; tlPaint();
-    C.telemetry('choose', on).then(function () { tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
+    C.telemetry('notice', which).then(function () { tl.busy = false; tl.state = 'done'; tlPaint(); paint(); }, function (e) { tl.busy = false; tl.said = t('tl.fail') + why(e); tlPaint(); });
   }
   // ── 主页：上面留给小组件，中间大字「小薇帮你办」（「小薇」用配色里的紫、带一个绿点），下面是输入框、里面轮播几句能说的话；
   // 旧界面首页上用得着的（最近的项目、打开文件夹）在大字下面。小组件以后加在 #homeWidgets 里 ──
@@ -1464,8 +1466,8 @@
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); },
     closeset: function () { sheet = ''; paint(); },
-    tlok: function () { tlChoose(true); },
-    tlno: function () { tlChoose(false); },
+    tlhide: function () { tlPick('dismiss'); },
+    tlagree: function () { tlPick('agree'); },
     acpset: function () { sheet = ''; paint(); openSettings('acp'); },   // ACP 程序要确认启动命令：在新界面的设置里「ACP 程序」那一栏确认，不跳旧界面
     postuse: function (b) { postDecide(b.dataset.id, '用'); }, postback: function (b) { postDecide(b.dataset.id, '退回'); },
     pubgo: function () { pubAct('card-send'); }, pubno: function () { pubAct('card-hold'); }, pubpeek: function () { C.browser('open'); }, pubopen: function () { C.browser('open'); }, loginopen: function () { C.browser('open'); },
