@@ -42,10 +42,10 @@ class NeedsEvidence(AddedCheck):
         return item
 
 
-def unavailable(reason, message):
+def unavailable(reason, message, **meta):
     """程序自身没核到的项目只进回执，不占成员的退回名额。"""
     if TRACE is not None:
-        item = dict(actionable=False, reason=reason, message=message)
+        item = dict(actionable=False, reason=reason, message=message, **{k: v for k, v in meta.items() if v is not None})
         items = TRACE.setdefault('unchecked', [])
         if item not in items:
             items.append(item)

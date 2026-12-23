@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+HANDOVER_LABEL = '文稿核对'
+
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = Path(__file__).resolve().parent.name
@@ -33,8 +35,9 @@ def handed(work, started):
 
 
 def handover(given):
-    root, out, guessed = Path(given['work']).resolve(), [], []   # sure ones, only told ones
+    out, guessed = [], []   # sure ones, only told ones
     try:
+        root = Path(given['work']).resolve()
         for p in handed(root, float(given['started'])):
             rel, text = p.relative_to(root).as_posix(), p.read_text(encoding='utf-8-sig', errors='replace')
             for said, sure in refs.checked(root, rel, text, given.get('task') or '', since=float(given['started'])):   # 只认这一轮交出的文件定义的编号
@@ -42,7 +45,7 @@ def handover(given):
             for said, hard in dates.checked(rel, text, float(given['started']), given.get('task') or ''):   # 说成今天、写在日报日期栏的才退，别的只提示
                 (out if hard else guessed).append(said)
     except (OSError, ValueError, KeyError, TypeError):
-        out, guessed = [], []
+        return [dict(said='文稿核对没查完（程序出错）', fixable=False, kind='incomplete', step='文稿核对')]
     # 严档都退回。宽档：对着这份交付自己的文件和页核出的编号、页码也退回，并进那一次；别的编号和日期拿不准，只告诉用户，不因为猜错把活退回
     if given.get('strict') is True:
         return out + guessed

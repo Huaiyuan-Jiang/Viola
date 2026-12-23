@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+HANDOVER_LABEL = '预设清单核对'
+
 SKIP_TOP = {'.creator', '素材', '时间线'}   # 用户的素材和做到一半的东西不算交出去的
 MOST_FILES, MOST_DEPTH = 5000, 6
 VIDEO = ('.mp4', '.mov', '.mkv', '.webm')
@@ -160,7 +162,7 @@ def handover(given):
         what = '；'.join(f'{x["label"]}（{x["how"]}）' if x.get('how') else x['label'] for x in lacking)
         out.append(dict(said=f'预设「{spec.get("name", "")}」答应交的东西里，这一轮没看到：{what}。补上；补不了的，在回话里写明缺哪样、为什么，不要悄悄少交。', fixable=True, sure=True))
     if said:
-        out.append(dict(said=f'预设「{spec.get("name", "")}」答应交的这几样这一轮没交，成员在回话里说明了：' + '、'.join(x['label'] for x in said) + '。', fixable=False))
+        out.append(dict(said=f'预设「{spec.get("name", "")}」答应交的这几样这一轮没交，成员在回话里说明了：' + '、'.join(x['label'] for x in said) + '。', fixable=False, kind='disclosed'))
     if given.get('strict') is True:
         return [x['said'] for x in out if x['fixable']] + [x for x in out if not x['fixable']]
     return out
@@ -170,5 +172,5 @@ if __name__ == '__main__':
     try:
         answer = handover(json.loads(sys.stdin.buffer.read().decode('utf-8')))
     except (OSError, ValueError, KeyError, TypeError):
-        answer = []
+        answer = [dict(said='预设清单核对没查完（程序出错）', fixable=False, kind='incomplete', step='预设清单核对')]
     sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False).encode('utf-8'))

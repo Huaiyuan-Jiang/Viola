@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+HANDOVER_LABEL = '审片记录核对'
+
 FILMS = {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.ts', '.mxf'}
 AUDIO = {'.wav', '.m4a', '.mp3', '.flac', '.ogg', '.aac'}
 
