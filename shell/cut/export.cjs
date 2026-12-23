@@ -232,8 +232,9 @@ function slowPush(c){const ps=['x','y','scale','rotation'].filter(p=>c.keys&&c.k
 const alphaDecoder=m=>m&&m.alpha==='vp9'?['-c:v','libvpx-vp9']:m&&m.alpha==='vp8'?['-c:v','libvpx']:[];
 // 显卡解码：常见的 4:2:0 视频交给显卡解（ctx.hwdec，比如 ['-hwaccel','d3d11va']），解完下载回内存，马上 format 成素材原来的像素格式，
 // 后面的裁剪、缩放、合成一个字都不改：解出来的像素和处理器解的逐字节一样（HEVC、H.264 的解码是标准定死的），所以成片一帧不变。
-// 带透明的、4:2:2 和 4:4:4、显卡不认的编码照旧处理器解
-const HW_CODECS=new Set(['h264','hevc','vp9','av1','mpeg2video','vc1']),HW_PIX=new Set(['yuv420p','yuv420p10le']);
+// 带透明的、4:2:2 和 4:4:4、显卡不认的编码照旧处理器解。AV1 也用处理器解：不重新编码剪短过的 AV1，软件自带的 ffmpeg 6.1.1 用显卡从开头解，
+// 到下一个关键帧之前会是整片绿（cuda），或者是被剪掉的那段画面（d3d11va），处理器解是对的
+const HW_CODECS=new Set(['h264','hevc','vp9','mpeg2video','vc1']),HW_PIX=new Set(['yuv420p','yuv420p10le']);
 const hwFor=(m,ctx)=>ctx.hwdec&&ctx.hwdec.length&&m&&!m.alpha&&HW_CODECS.has(m.codec)&&HW_PIX.has(m.pix)?ctx.hwdec:null;
 const decIn=(m,ctx,k)=>{const hw=hwFor(m,ctx);return {args:hw?[...hw]:[],src:`[${k}:v]`+(hw?`format=${m.pix},`:'')};};
 // 换画幅时文字放进安全区：四边各留 5%，放不下就等比缩小，再挪进来（不转的字；转了角度的照原样）

@@ -188,7 +188,9 @@ function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','
   // 一个线程、少留几帧（-extra_hw_frames、-surfaces、不往前看）：峰值内存小一截，CPU 时间也不多花
   if(how==='cuda')return [...head,'-threads','1','-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','2','-i',abs,'-filter_threads','1','-vf','scale_cuda=-2:540:format=nv12',
     '-c:v',enc,'-preset','p1','-rc-lookahead','0','-surfaces','4','-delay','0',...tail];
-  return [...head,...hwDec(),'-i',abs,'-vf','scale=-2:540,format=nv12','-c:v',enc,...tail];}
+  return [...head,...(how==='cpu'?[]:hwDec()),'-i',abs,'-vf','scale=-2:540,format=nv12','-c:v',enc,...tail];}
+// 先后试哪几种解码。AV1 只用处理器解（缘由见 export.cjs 的 HW_CODECS），编码照旧用显卡
+const proxyWays=(enc,info)=>/Stream #[^\n]*?Video: av1\b/i.test(info)?['cpu']:enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain'];
 // 要不要转：不是 H.264（或比 1080p 大）、起点是 0
 function wantProxy(info){const v=/Stream #[^\n]*?Video: (\w+)[^\n]*?, (\d{2,5})x(\d{2,5})/.exec(info);if(!v)return false;const s=/start: (-?[\d.]+)/.exec(info);if(s&&Math.abs(Number(s[1]))>0.001)return false;
   return v[1].toLowerCase()!=='h264'||Number(v[2])*Number(v[3])>1920*1088;}
@@ -198,7 +200,7 @@ function turned(info){const m=/rotation of (-?[\d.]+) degrees/.exec(info)||/rota
 function probeInfo(abs){const lines=[];return run(['-hide_banner','-nostdin','-i',abs],{mode:'lines',onLine:l=>{if(lines.length<300)lines.push(l);}}).promise.then(()=>lines.join('\n'),()=>'');}
 const sizeOf=f=>{try{return fs.statSync(f).size;}catch{return 0;}};
 async function makeProxy(abs,file,start){const info=await start(()=>probeInfo(abs));if(typeof info!=='string'||!wantProxy(info))return false;fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
-  for(const enc of proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain']){
+  for(const enc of proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of proxyWays(enc,info)){
     const r=await start(()=>run(proxyArgs(enc,how,abs,tmp),{max:1e6}).promise);
     if(r.code===0&&sizeOf(tmp)>0){fs.renameSync(tmp,file);proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
     try{fs.unlinkSync(tmp);}catch{}if(r.killed)return false;}
@@ -206,7 +208,8 @@ async function makeProxy(abs,file,start){const info=await start(()=>probeInfo(ab
   return false;}
 // 回 {url}（转好了），或 null（不用转、转不了，放原片）。同一份片子同时只转一次
 function proxy(folder,rel){if(noFfmpeg()||!proxyDir||proxyEnc===null)return Promise.resolve(null);const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video')return Promise.resolve(null);
-  const key='p'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs].join('|')).digest('hex').slice(0,20),file=path.join(proxyDir,key+'.mp4'),tag=tags.key(folder);
+  // 末一项是转法：以前用显卡解 AV1 转坏的那几份不再认
+  const key='p'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs,'av1-cpu'].join('|')).digest('hex').slice(0,20),file=path.join(proxyDir,key+'.mp4'),tag=tags.key(folder);
   const done=()=>{proxyOk.set(tag+'/'+key,file);const now=new Date();try{fs.utimesSync(file,now,now);}catch{}return {url:'creator-cut://p/'+tag+'/'+key};};
   if(sizeOf(file)>0)return Promise.resolve(done());
   if(proxyJobs.has(key))return proxyJobs.get(key).then(ok=>ok?done():null);
@@ -266,4 +269,4 @@ function list(folder,ls){
   return out;
 }
 const url=(folder,rel)=>'creator-cut://m/'+tags.key(folder)+'/'+String(rel).split('/').map(encodeURIComponent).join('/');
-module.exports={absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,wave,proxy,_wantProxy:wantProxy,_turned:turned,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};
+module.exports={absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,wave,proxy,_wantProxy:wantProxy,_turned:turned,_proxyWays:proxyWays,_proxyArgs:proxyArgs,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};
