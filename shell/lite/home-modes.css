@@ -1,8 +1,8 @@
 /* 首页四个模式和预设卡（lite/home-modes.js）。颜色只用 lite.css 和 ui/palettes.css 的变量；只写 .hm-* 和首页大字那块的间距 */
 
 /* 大字上面：四个模式。一整条浅底，选中的那格抬成卡片色，和左栏、说话框一样的圆角语言 */
-.home .hero.hm-on { align-self: stretch; justify-content: center; padding-top: 4px; }
-.hm-top { display: flex; flex-direction: column; align-items: center; margin-bottom: 18px; }
+/* 在首页的次序：大字、输入框、四个模式（左边页签、右边一句这个模式管什么）、这个模式的卡（lite.css 的 .stage.ishome 按 order 排） */
+.hm-top { order: 4; width: var(--homeW, 100%); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; margin: 26px 0 12px; }
 .hm-modes { display: inline-flex; gap: 2px; padding: 4px; border-radius: 16px; background: rgba(var(--ink), .055); }
 .hm-tab { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px 0 13px; border-radius: 12px; color: var(--ink2); font-size: 14px; font-weight: 500; white-space: nowrap; transition: background-color .15s, color .15s; }
 .hm-tab .ic { width: 17px; height: 17px; }
@@ -10,15 +10,15 @@
 .hm-tab.on { background: var(--surface); color: var(--accent-text); }
 :root[data-theme="dark"] .hm-tab.on { color: var(--accent); background: var(--surface2); }
 .hm-tab:focus-visible, .hm-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.hm-line { margin: 8px 0 0; font-size: 13px; color: var(--ink2); min-height: 1.6em; }
+.hm-line { margin: 0 2px 0 0; font-size: 13px; color: var(--ink2); }
 
 .home .hero.hm-on h1 { font-size: 48px; }
 
 /* 大字下面：这一组预设卡。一行最多六张，每张一样宽；少于六张的居中，宽度不变 */
-.hm-below { width: min(1000px, 100%); margin: 22px auto 0; }
+.hm-below { order: 5; width: var(--homeW, 100%); }
 .hm-panel { display: flex; flex-direction: column; align-items: center; }
-.hm-grid { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; justify-content: center; gap: 12px; }
-.hm-grid > li { flex: 0 0 calc((100% - 60px) / 6); min-width: 0; }
+.hm-grid { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; gap: 12px; }
+.hm-grid > li { flex: 1 1 0; max-width: 214px; min-width: 0; }   /* 五张、六张都正好铺满，两边和输入框对齐；只有三张时靠左 */
 .hm-card { width: 100%; display: flex; flex-direction: column; gap: 7px; padding: 0; border-radius: 14px; text-align: left; color: var(--ink2); }
 .hm-cv { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--hm-ground, var(--surface2)); }
 .hm-cv img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .25s cubic-bezier(.2,.7,.2,1); }
@@ -32,7 +32,7 @@
 .hm-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 
 /* 窄的时候一行三张 */
-@media (max-width: 900px) { .hm-grid { flex-wrap: wrap; } .hm-grid > li { flex-basis: calc((100% - 24px) / 3); } .hm-below { width: min(620px, 100%); } }
+@media (max-width: 760px) { .hm-grid { flex-wrap: wrap; } .hm-grid > li { flex: 0 0 calc((100% - 24px) / 3); } }
 
 /* 鼠标停在卡上的详细说明：浮在卡上方，是这一页唯一带阴影的东西 */
 .hm-detail { position: fixed; z-index: 40; width: 264px; padding: 12px 14px 11px; border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: var(--float); pointer-events: none; animation: hmIn .14s cubic-bezier(.2,.7,.2,1) both; }
@@ -46,7 +46,7 @@
 @keyframes hmIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* 停 20 秒没动作：卡片从左到右各抬一下（只一遍），下面淡淡出一句；一动就收 */
-.hm-idle { margin: 12px 0 0; min-height: 1.6em; font-size: 13px; color: var(--ink2); text-align: center; opacity: 0; transition: opacity .6s; }
+.hm-idle { margin: 8px 0 0; min-height: 1.6em; font-size: 13px; color: var(--ink2); text-align: center; opacity: 0; transition: opacity .6s; }
 .hm-idle.on { opacity: 1; }
 .hm-wave > li { animation: hmLift .9s cubic-bezier(.3,.7,.3,1) both; }
 .hm-wave > li:nth-child(2) { animation-delay: .08s; } .hm-wave > li:nth-child(3) { animation-delay: .16s; }
@@ -67,7 +67,8 @@
 .hm-inchat .hm-ctext { margin-bottom: 10px; }
 
 /* 矮窗口：大字收小、上下间距收紧，六张卡和说话框都留在一屏里 */
-@media (max-height: 820px) { .home .hero.hm-on h1 { font-size: 40px; } .hm-top { margin-bottom: 12px; } .hm-below { margin-top: 16px; } .home .hero.hm-on .hacts { margin-top: 16px; } }
+@media (max-height: 820px) { .home .hero.hm-on h1 { font-size: 42px; } .hm-top { margin-top: 22px; } .hm-below ~ .hacts { margin-top: 10px; } }
+@media (max-height: 680px) { .home .hero.hm-on h1 { font-size: 36px; } .hm-top { margin: 14px 0 10px; } .hm-tab { height: 32px; } .hm-idle { margin-top: 2px; } .hm-below ~ .hacts { margin-top: 2px; } }
 
 @media (prefers-reduced-motion: reduce) {
   .hm-wave > li { animation: none; }

@@ -42,6 +42,13 @@ textarea:focus-visible, input:focus-visible { outline: 1.5px solid var(--edge-on
 svg { display: block; }
 .ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
+/* 滚动条和旧界面同一种：细、圆头、没有上下箭头，平时淡，鼠标放上去才深 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: rgba(var(--ink), .18) padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(var(--ink), .36) padding-box; }
+
 /* ---------- window ---------- */
 .win { height: 100vh; display: grid; grid-template-rows: 40px 1fr; }
 /* 标题栏和左栏的尺寸、logo、字照旧界面来（两边 logo 在同一个地方、用同一个图，大小相近）：旧界面是 ui/base.css、ui/skin.css、ui/projects-nav.css 那几条，
@@ -105,19 +112,31 @@ svg { display: block; }
 .win > .main.home { grid-template-columns: var(--rail-w) 1fr !important; }
 .main.home .team, .stage.ishome .head { display: none; }
 /* 只管主页那一块（#body 里的 .home）：#main 在主页时也带 .home，原来这条把整个 #main 变成居中的竖排，左栏浮在左边中间 */
-.stage .home { min-height: 100%; display: flex; flex-direction: column; align-items: center; padding: 28px 36px 12px; }
-.home .widgets { flex: none; width: min(760px, 100%); height: 168px; }
-.home .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 12px 0 24px; }
+/* 首页从上到下：进度、大字、输入框、四个模式和它的卡、打开文件夹这一排。输入框紧跟在大字下面（最常做的事就是说一句），不再远远地贴在窗口底。
+   输入框（.dock）和首页那一块（#body）在页面里是两棵：中间几层都不当盒子（display: contents），各块直接在 .stage 里按 order 排；
+   所有块同一个宽度、左右两边对齐。放得下时整组上下居中，放不下就整页滚 */
+.stage.ishome { --homeW: min(880px, 100%); align-items: center; gap: 0; padding: 14px 36px 22px; overflow-x: hidden; overflow-y: auto; }
+.stage.ishome > .scroll, .stage.ishome #body, .stage.ishome .home, .stage.ishome .home .hero, .stage.ishome > .hfoot { display: contents; }
+.hfoot[hidden], .stage:not(.ishome) > .hfoot { display: none; }
+.stage.ishome > .dock { order: 3; flex: none; width: var(--homeW); padding: 0; }
+.stage.ishome > .dock .in { max-width: none; }
+.stage.ishome .home .widgets { order: 0; flex: none; width: calc(var(--homeW) + 8px); max-width: calc(100% + 8px); height: 136px; }
+.stage.ishome .home h1 { order: 2; margin: auto 0 20px; padding-top: 18px; }
+.stage.ishome .hacts { order: 6; margin-bottom: auto; }
+.stage.ishome > .hfoot .note { order: 7; }
+.stage.ishome .pp-pop { top: calc(100% + 10px); bottom: auto; }   /* 输入框在上面了：预设单子往下开 */
+@media (min-width: 1700px) { .stage.ishome { --homeW: min(960px, 100%); } }
 .home h1 { margin: 0; font-size: 56px; line-height: 1.15; font-weight: 600; letter-spacing: .02em; color: var(--text); }
 .home h1 .who { color: var(--accent-text); }
 .home h1 .dot { display: inline-block; width: 13px; height: 13px; margin-left: 8px; border-radius: 50%; background: var(--homeDot); vertical-align: 0.08em; }
-.home .hacts { margin-top: 26px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; }
+.home .hacts { width: var(--homeW); margin-top: 26px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.home .hacts .btn.sm { height: 34px; padding: 0 14px; font-size: 13px; }
 .home .hacts .ic { width: 16px; height: 16px; }
-.home .rl { font-size: 13px; color: var(--ink3); margin-left: 10px; }
-.home .recent { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-.rchip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 4px; border-radius: 18px; background: var(--surface); color: var(--text); font-size: 13px; max-width: 220px; }
+.home .rl { font-size: 13px; color: var(--ink3); margin-left: auto; padding-left: 12px; }
+.home .recent { display: flex; gap: 8px; flex-wrap: wrap; }
+.rchip { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 4px; border-radius: 17px; background: var(--surface); color: var(--text); font-size: 13px; max-width: 220px; }
 .rchip:hover { background: var(--surface2); }
-.rchip .rp-tile { width: 28px; height: 28px; border-radius: 14px; font-size: 13px; overflow: hidden; }
+.rchip .rp-tile { width: 26px; height: 26px; border-radius: 13px; font-size: 13px; overflow: hidden; }
 .rchip .nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pickdlg { width: min(520px, 92vw); border: 0; border-radius: 18px; padding: 22px 22px 16px; background: var(--surface); color: var(--text); box-shadow: var(--float); }
 .pickdlg::backdrop { background: var(--scrim); }
@@ -127,7 +146,7 @@ svg { display: block; }
 .pickdlg .popt { width: 100%; margin-bottom: 10px; }
 .pickdlg .acts { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
 .pickdlg .acts .st { flex: 1; font-size: 13px; color: var(--ink2); }
-@media (max-height: 680px) { .home .widgets { height: 96px; } .home h1 { font-size: 44px; } }
+@media (max-height: 680px) { .stage.ishome .home .widgets { height: 92px; } .home h1 { font-size: 44px; } .stage.ishome { padding-top: 8px; padding-bottom: 14px; } .stage.ishome .home h1 { padding-top: 8px; margin-bottom: 14px; } }
 
 /* ---------- centre trays (empty / connect / choose) ---------- */
 .centre { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 132px 36px 40px; }
@@ -232,6 +251,8 @@ svg { display: block; }
 .card.ask, .card[data-kind="question"], .card.flush:has(> .prop:not(.chosen)) { --tone: var(--spark); }
 #col .oops, .card.ask, .card[data-kind="question"], .card.flush:has(> .prop:not(.chosen)) {   /* #col：要盖过后面 .oops 的灰底 */
   background: color-mix(in srgb, var(--tone) 8%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, var(--edge)); }
+/* 选项卡自己有好几格，外面再铺底色就成了一大片黄绿：底用卡片的底，只留那圈边 */
+#col .card.flush:has(> .prop:not(.chosen)) { background: var(--surface); }
 
 /* proposals */
 .prop { display: flex; flex-direction: column; gap: 6px; }
@@ -335,14 +356,18 @@ svg { display: block; }
 .send.stop .ic { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 .composer.off { opacity: .55; }
 
-.peek { position: absolute; left: 12px; bottom: calc(100% - 14px); width: 84px; height: 84px; z-index: 1; pointer-events: none; transition: transform .35s cubic-bezier(.2,.7,.2,1), opacity .3s; }
-.peek img { width: 100%; height: 100%; }
+/* 头像在输入框上沿，状态气泡和快捷按钮跟它同一行，排在对话下面、输入框上面，不盖住对话 */
+.perch { display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+.perch:not(:has(.peek:not(.hide), .say:not(.hide), .nchip)) { display: none; }
+.peek { flex: none; align-self: flex-end; width: 56px; height: 46px; pointer-events: none; }
+.peek img { display: block; width: 56px; height: 56px; }   /* 图比这一格高 10：脚底那一点落在输入框后面，看着是坐在上沿 */
 /* 小薇的大小图（输入框上沿、空状态和选 AI 页的大图、拖文件进来、选界面页）：头像包没读到、或缺这张图，整张藏起来，不露浏览器的空框 */
 .peek img:not([src]), .peek img[data-bad], .sit img:not([src]), .sit img[data-bad], .drag img:not([src]), .drag img[data-bad], .choose .face:not([src]), .choose .face[data-bad] { visibility: hidden; }
-.peek.hide { opacity: 0; transform: translateY(24px); }
+.peek.hide, .say.hide { display: none; }
 .peek.work img { animation: bob 2.4s ease-in-out infinite; }
-.say { position: absolute; left: 100px; bottom: calc(100% + 30px); z-index: 1; font-size: 13px; color: var(--ink2); background: var(--surface); padding: 5px 12px; border-radius: 12px 12px 12px 4px; white-space: nowrap; transition: opacity .3s; display: flex; align-items: center; gap: 8px; }
-.say.hide { opacity: 0; }
+.say { flex: 0 1 auto; min-width: 0; font-size: 13px; line-height: 20px; color: var(--ink2); background: var(--surface); padding: 4px 12px; border-radius: 12px; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+.say #now { overflow: hidden; text-overflow: ellipsis; }
+.say .d { flex: none; }
 .say .d { width: 7px; height: 7px; border-radius: 50%; background: var(--violet); }
 .say.wait { background: var(--lime); color: var(--limeInk); font-weight: 500; }
 .say.wait .d { background: var(--limeInk); }
@@ -411,19 +436,44 @@ body.still .blk.enter { animation: none; }
 .note .link { margin-left: 4px; font-size: 13.5px; }
 
 /* ---------- v2: AI picker ---------- */
-.tray.pick { width: min(880px, 100%); text-align: left; padding: 58px 40px 26px; }
-.tray.pick .sit { width: 128px; height: 128px; top: -74px; }
-.tray.pick h1 { font-size: 26px; margin-bottom: 6px; }
-.centre.pickc { padding-top: 92px; padding-bottom: 20px; }
-.tray.pick h1, .tray.pick p.sub { text-align: center; }
-.tray.pick p.sub, .tray.connect p.sub { max-width: 34em; text-wrap: balance; }
-.aiask { margin-top: 18px; background: var(--surface2); border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.tray.pick { width: min(980px, 100%); text-align: left; padding: 26px 32px 22px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 392px); column-gap: 28px; align-items: start; }
+.tray.pick > * { grid-column: 1; min-width: 0; }
+.tray.pick > .sit { grid-column: auto; grid-row: auto; left: 28px; top: 14px; width: 84px; height: 84px; transform: none; }   /* 不占格子：按整张卡的左上角放，不压到标题 */
+.centre.pickc { display: flex; flex-direction: column; justify-content: safe center; min-height: calc(100vh - 40px); padding-bottom: 5vh; }   /* 窗口高的时候整张卡在中间偏上，不贴着顶 */
+.tray.pick h1 { grid-column: 1 / -1; grid-row: 1; padding: 0 240px 0 98px; margin: 4px 0 2px; font-size: 25px; }
+.tray.pick p.sub { grid-column: 1 / -1; grid-row: 2; padding: 0 240px 0 98px; margin: 0 0 26px; }
+.tray.pick [data-act="homekey"] { grid-column: 2; grid-row: 1 / span 2; justify-self: end; align-self: center; margin: 0; z-index: 1; }
+.tray.pick .aidetail, .tray.pick .keystate:not(.aidetail .keystate) { margin-top: 0; }
+.tray.pick .aidetail { grid-column: 2; grid-row: 3 / span 6; min-height: 100%; padding: 18px 20px 20px; gap: 12px; }
+.tray.pick .aigroup:not(.aigroup ~ .aigroup) { margin-top: 2px; }
+.tray.pick .skiprow { grid-column: 1; align-self: end; }
+/* 窗口窄了放不下两栏：回到上下排，步骤接在选项下面 */
+@media (max-width: 880px) { .tray.pick { grid-template-columns: minmax(0, 1fr); } .tray.pick .aidetail { grid-column: 1; grid-row: auto; min-height: 0; margin-top: 14px; } .tray.pick [data-act="homekey"] { grid-column: 1; grid-row: auto; justify-self: start; } .tray.pick h1, .tray.pick p.sub { padding-right: 0; } }
+.centre.pickc { padding-top: 20px; padding-bottom: 20px; }
+.tray.pick h1, .tray.pick p.sub { text-align: left; }
+/* 一家的那几步里主按钮只亮一颗：还没填 Key 时是「去官网拿」，框里有字了就换成「检查并保存」 */
+/* 能点、能填的都带一圈细边：浅色里底色和卡片几乎一样，没有边就看不出哪里能点、往哪儿填 */
+.tray.pick .aichip:not(.on) { background: var(--field); box-shadow: inset 0 0 0 1px var(--edge); }
+.tray.pick .aichip:not(.on):hover { background: var(--sunk); }
+.tray.pick .aidetail { background: var(--field); }
+.tray.pick .aidetail .keybox { box-shadow: inset 0 0 0 1.5px var(--edge); }
+.tray.pick .aidetail .keybox:focus-within { box-shadow: inset 0 0 0 1.5px var(--violet); }
+.tray.pick [data-act="homekey"] { background: var(--field); box-shadow: inset 0 0 0 1px var(--edge); }
+.aidetail .btn[data-act="aikey"] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--edge); }
+.aidetail:has(#keyIn:not(:placeholder-shown)) .btn[data-act="aikey"] { box-shadow: none; }
+.aidetail:has(#keyIn:not(:placeholder-shown)) .btn[data-act="aikey"] { background: var(--lime); color: var(--limeInk); }
+.aidetail:has(#keyIn:not(:placeholder-shown)) .btn[data-act="aikey"]:hover { background: var(--limeHover); }
+.aidetail:has(#keyIn:not(:placeholder-shown)) .btn[data-act="getkey"] { background: var(--sunk); color: var(--text); }
+.tray.pick p.sub { max-width: none; }
+.tray.connect p.sub { max-width: 34em; text-wrap: balance; }
+.tray.pick .aiask { grid-column: 1 / -1; }   /* 还没答过让不让看：两个选择占整张卡，下面没有选项和步骤 */
+.aiask { background: var(--field); border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .askways { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .askway { display: flex; flex-direction: column; gap: 6px; text-align: center; }
 .askway .btn { width: 100%; justify-content: center; }
-.aiask .btn.soft { background: var(--g4); box-shadow: inset 0 0 0 1px var(--g8); }   /* 两个选择都要一眼看得出是按钮 */
+.aiask .btn.soft { background: var(--surface); box-shadow: inset 0 0 0 1px var(--edge); }   /* 两个选择都要一眼看得出是按钮 */
 .aiask .btn.soft:hover { background: var(--sunk); }
-.asklater { margin-top: 12px; }
+.asklater { margin-bottom: 14px; }
 .asklater .link { font-size: 13.5px; }
 .aigroup { margin-top: 18px; }
 .aigroup .gl { font-size: 13px; color: var(--ink2); margin: 0 0 8px 2px; }
@@ -504,7 +554,6 @@ body.still .blk.enter { animation: none; }
 .vi .av { width: 46px; height: 46px; border-radius: 0; background-color: transparent; background-size: contain; background-repeat: no-repeat; background-position: center bottom; margin-top: -10px; }
 .helper .hf { width: 34px; height: 34px; border-radius: 0; background-color: transparent; background-size: contain; background-repeat: no-repeat; background-position: center bottom; }
 .col { padding-bottom: 28px; }
-.dock.haspeek { padding-top: 72px; }   /* 小人整个在输入框上面这一条里，不伸进对话区挡字 */
 .hand { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); padding-left: 58px; }
 .hand .hf2 { width: 28px; height: 28px; flex: none; background-size: contain; background-repeat: no-repeat; background-position: center bottom; }
 .hand .ic { width: 14px; height: 14px; color: var(--ink3); }
@@ -517,14 +566,12 @@ body.still .blk.enter { animation: none; }
 .team .th span { font-size: 12.5px; color: var(--ink3); }
 .team .tclose, .team .topen { display: none; }
 .team .sub { font-size: 12px; color: var(--ink3); padding: 2px 4px 0; }
-.team .list { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; display: flex; flex-direction: column; gap: 34px; padding: 40px 2px 8px; }
-.badge { position: relative; flex: none; background: var(--surface); border-radius: 18px; padding: 12px 10px 0 96px; box-shadow: inset 0 0 0 1.5px transparent; transition: box-shadow .2s; }
-.badge::before { content: ""; position: absolute; top: -6px; right: 22px; width: 28px; height: 10px; border-radius: 4px; background: var(--sunk); box-shadow: inset 0 0 0 1.5px var(--surface2); }
-.badge::after { content: ""; position: absolute; top: -40px; right: 34px; width: 4px; height: 35px; border-radius: 2px; background: var(--surface2); }
+.team .list { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 0 8px; }
+.badge { position: relative; flex: none; background: var(--surface); border-radius: 16px; padding: 12px 12px 0 86px; box-shadow: inset 0 0 0 1.5px transparent; transition: box-shadow .2s; }
 .badge.work { box-shadow: inset 0 0 0 1.5px var(--violet); }
 .badge.you { box-shadow: inset 0 0 0 1.5px var(--limeEdge); }
 .badge.stuck { box-shadow: inset 0 0 0 1.5px var(--pink); }
-.badge .fg { position: absolute; left: -6px; bottom: 8px; width: 100px; height: 100px; background-size: contain; background-repeat: no-repeat; background-position: center bottom; pointer-events: none; }
+.badge .fg { position: absolute; left: 6px; top: 10px; width: 74px; height: 74px; background-size: contain; background-repeat: no-repeat; background-position: center bottom; pointer-events: none; }
 .badge.work .fg { animation: bob 2.4s ease-in-out infinite; }
 .badge.idle .fg { opacity: .9; }
 .badge .sd { display: none; }
@@ -537,9 +584,9 @@ body.still .blk.enter { animation: none; }
 .chip.you { background: var(--lime); color: var(--limeInk); }
 .chip.stuck { background: var(--pinkSoft); color: var(--pink); }
 .chip.idle { color: var(--ink3); }
-.badge .dg { font-size: 12.5px; color: var(--ink2); line-height: 1.45; margin: 6px 0 8px; min-height: 18px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.badge .dg { font-size: 12.5px; color: var(--ink2); line-height: 1.45; margin: 5px 0 9px; min-height: 18px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .badge .fr { font-size: 11.5px; color: var(--ink3); line-height: 1.4; margin: -3px 0 9px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.badge .md { margin: 0 -10px 0 -96px; padding: 6px 12px 7px 96px; border-top: 1px solid var(--surface2); font-size: 11.5px; color: var(--ink3); text-align: center; }   /* the line runs under the figure; the words start right of it (.fg ends 94px in), or the figure covers the start of the model name */
+.badge .md { margin: 0 -12px 0 -86px; padding: 7px 10px 8px 14px; border-top: 1px solid var(--edge); font-size: 12px; line-height: 18px; color: var(--ink2); }   /* 整张卡宽的一行：模型名不用再缩成「Claude O…」 */
 .badge.new { animation: rise .45s cubic-bezier(.2,.7,.2,1) both; }
 
 /* narrow window: the team folds into a strip of figures; one click opens the badges over the chat */
@@ -551,28 +598,31 @@ body.still .blk.enter { animation: none; }
   .team .topen:hover { background: var(--surface2); color: var(--text); }
   .team .list { gap: 10px; padding: 10px 0 4px; align-items: center; }
   .badge { width: 54px; height: 54px; padding: 0; background: none; box-shadow: none !important; }
-  .badge::before, .badge::after, .badge .nm, .badge .chip, .badge .dg, .badge .fr, .badge .md { display: none; }
-  .badge .fg { left: 0; bottom: 0; width: 54px; height: 54px; }
+  .badge .nm, .badge .chip, .badge .dg, .badge .fr, .badge .md { display: none; }
+  .badge .fg { left: 0; top: 0; width: 54px; height: 54px; }
   .badge .sd { display: block; position: absolute; right: 0; top: 2px; width: 13px; height: 13px; border-radius: 50%; border: 2.5px solid var(--rail); background: var(--ink3); }
   .badge.work .sd { background: transparent; border: 2.5px solid var(--violet); border-right-color: transparent; animation: spin 1.1s linear infinite; }
   .badge.you .sd { background: var(--limeEdge); }
   .badge.done .sd { background: var(--violet); }
   .badge.stuck .sd { background: var(--pink); }
-  .team.open { position: absolute; right: 0; top: 0; bottom: 0; width: 268px; z-index: 30; padding: 14px 14px 10px; align-items: stretch; box-shadow: var(--float); }
+  /* 收成一排小人时名字写在脚下：四个小人长得一样，没有名字分不出谁是谁 */
+  .team:not(.open) .badge { height: 71px; }
+  .team:not(.open) .badge .nm { display: block; position: absolute; top: 55px; left: -5px; right: -5px; font-size: 11px; line-height: 16px; font-weight: 500; text-align: center; color: var(--ink2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .team:not(.open) .badge .nm .role { display: none; }
+  .team.open { position: absolute; right: 0; top: 0; bottom: 0; width: 268px; z-index: 30; padding: 14px 14px 10px; align-items: stretch; box-shadow: -1px 0 0 var(--edge), -28px 0 60px rgba(0,0,0,.34); }
   .team.open .th { display: flex; }
   .team.open .tclose { display: inline-flex; margin-left: auto; font-size: 13px; color: var(--ink2); padding: 2px 8px; border-radius: 8px; }
   .team.open .tclose:hover { background: var(--surface2); color: var(--text); }
   .team.open .topen { display: none; }
-  .team.open .list { gap: 34px; padding: 40px 2px 8px; align-items: stretch; }
-  .team.open .badge { width: auto; height: auto; padding: 12px 10px 0 96px; background: var(--surface); }
+  .team.open .list { gap: 10px; padding: 12px 0 8px; align-items: stretch; }
+  .team.open .badge { width: auto; height: auto; padding: 12px 12px 0 86px; background: var(--surface); }
   .team.open .badge.work { box-shadow: inset 0 0 0 1.5px var(--violet) !important; }
   .team.open .badge.you { box-shadow: inset 0 0 0 1.5px var(--limeEdge) !important; }
-  .team.open .badge::before, .team.open .badge::after, .team.open .badge .chip { display: block; }
   .team.open .badge .chip { display: inline-flex; }
   .team.open .badge .nm { display: flex; }
   .team.open .badge .dg, .team.open .badge .fr { display: -webkit-box; }
   .team.open .badge .md { display: block; }
-  .team.open .badge .fg { left: -6px; bottom: 8px; width: 100px; height: 100px; }
+  .team.open .badge .fg { left: 6px; top: 10px; bottom: auto; width: 74px; height: 74px; }
   .team.open .badge .sd { display: none; }
 }
 
@@ -588,15 +638,13 @@ body.still .blk.enter { animation: none; }
   .choose h1 { font-size: 26px; margin-bottom: 14px; }
   .opt .pic { height: 96px; }
   .choose .go { margin-top: 16px; }
-  .peek { width: 72px; height: 72px; }
-  .say { left: 88px; }
-  .tray.pick .sit { display: none; }
-  .tray.pick { padding-top: 24px; }
-  .centre.pickc { padding-top: 14px; padding-bottom: 14px; }
+  .centre.pickc { padding-top: 12px; padding-bottom: 12px; }
   .aigroup { margin-top: 12px; }
   .aidetail { margin-top: 12px; padding: 12px 16px; gap: 8px; }
-  .tray.pick { padding: 18px 34px 18px; }
-  .tray.pick h1 { font-size: 24px; margin-bottom: 2px; }
+  .tray.pick { padding: 18px 26px 16px; }
+  .tray.pick .sit { top: 10px; width: 72px; height: 72px; }
+  .tray.pick h1 { font-size: 23px; margin: 0; }
+  .tray.pick p.sub { margin-bottom: 18px; }
   .aichip { height: 38px; }
   .aigroup .gl { margin-bottom: 6px; }
 }
@@ -627,7 +675,7 @@ body.still .blk.enter { animation: none; }
 .qbox input::placeholder { color: var(--ink3); }
 .qbox input:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--edge-on); }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.filechip .fthumb.plain { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--ground); color: var(--ink2); }
+.filechip .fthumb.plain { display: grid; place-items: center; padding: 0; width: 36px; height: 36px; border-radius: 10px; background: var(--ground); color: var(--ink2); }
 .filechip .fthumb.plain svg { width: 18px; height: 18px; }
 .composer textarea { scrollbar-width: none; }
 .composer textarea::-webkit-scrollbar { width: 0; height: 0; }
@@ -710,12 +758,23 @@ body.still .blk.enter { animation: none; }
 .quote .qx { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink3); cursor: pointer; }
 .quote .qx:hover { background: var(--surface2); color: var(--text); }
 .quote .qx .ic { width: 15px; height: 15px; }
-.nudge { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0 0 8px; }
+/* 加进来、还没发的素材：一排小条，点 × 就不带它；多了自己滚两排 */
+.staged { display: flex; flex-wrap: wrap; gap: 6px; max-height: 88px; overflow-y: auto; margin: 0 0 8px; padding: 0 8px; }
+.staged[hidden] { display: none; }
+.sfile { display: inline-flex; align-items: center; gap: 8px; max-width: 240px; height: 38px; padding: 0 4px 0 5px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--edge); font-size: 13px; animation: pop .16s cubic-bezier(.2,.7,.2,1) both; }
+.sfile img, .sfile .fi { flex: none; width: 28px; height: 28px; border-radius: 8px; object-fit: cover; }
+.sfile .fi { display: grid; place-items: center; background: var(--violetSoft); color: var(--violet); }
+.sfile .fi .ic { width: 16px; height: 16px; }
+.sfile .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sfile .fx { flex: none; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--ink3); }
+.sfile .fx:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
+.sfile .fx .ic { width: 14px; height: 14px; }
+.sfile .fx:disabled { opacity: .4; cursor: default; }
+.nudge { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0 0 0 auto; padding: 4px 0; }
 .nudge:empty { display: none; }
-.nchip { border: 0; border-radius: 999px; padding: 6px 14px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; box-shadow: inset 0 0 0 1px var(--edge, var(--sunk)); }
+.nchip { border: 0; border-radius: 999px; padding: 4px 13px; line-height: 22px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; box-shadow: inset 0 0 0 1px var(--edge, var(--sunk)); }
 .nchip:hover { background: var(--surface2); }
 .nchip:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
-.dock.haspeek .quote { margin-left: 100px; }
 .me .b .md-q { border-left-color: var(--edge-on, var(--sunk)); }   /* 灰线，不用紫（--edge-on 没定义时退回 --sunk） */
 /* 选中字以后右键出来的「复制」（新界面没有系统的右键菜单） */
 .selmenu { position: fixed; z-index: 90; border: 0; border-radius: 10px; padding: 7px 14px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; box-shadow: var(--float); }
@@ -723,7 +782,6 @@ body.still .blk.enter { animation: none; }
 .selmenu[hidden] { display: none; }
 
 /* 首页和首次接入共用。对话框独立于会刷新和重画的首页。 */
-.pick [data-act="homekey"] { margin-bottom: 14px; }
 .home-key { margin: auto; width: min(432px, 94vw); border: 1px solid var(--g5); border-radius: 22px; padding: 26px; color: var(--text); background: var(--surface); box-shadow: 0 14px 60px #0002; }
 .home-key::backdrop { background: #10131a55; }
 .home-key h2 { margin: 0; font-size: 20px; font-weight: 600; }

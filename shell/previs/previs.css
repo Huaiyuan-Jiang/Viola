@@ -142,7 +142,7 @@
 .bm-kmark{position:absolute;top:50%;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;transform:rotate(45deg);background:#d9b45a;border:1px solid #1d1d1d;border-radius:2px;cursor:ew-resize;touch-action:none}
 .bm-kmark:hover{filter:brightness(1.15)}.bm-kmark.on{background:#ff8a1f;box-shadow:0 0 0 2px rgba(255,138,31,.35)}.bm-kmark.drag{opacity:.8}
 /* 预设库：停在左边的一栏，不盖住画面，里面的东西能拖进画面 */
-.bm-drawer{position:absolute;left:0;top:44px;bottom:206px;width:340px;z-index:30;display:flex;background:var(--p-panel);border-right:1px solid var(--p-line);box-shadow:8px 0 24px rgba(0,0,0,.35)}
+.bm-drawer{position:absolute;left:6px;top:50px;bottom:calc(var(--bm-foot,206px) + 12px);width:340px;z-index:30;display:flex;background:var(--p-panel);border:1px solid var(--p-line);border-radius:12px;overflow:hidden;box-shadow:8px 0 24px rgba(0,0,0,.35)}
 .bm-drawer .bm-pr-card{width:100%;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none;padding:12px}
 .bm-drawer .bm-tabs{flex-wrap:wrap}
 .bm-pr-item.bm-drag{cursor:grab}.bm-pr-item.bm-drag:active{cursor:grabbing}
@@ -177,3 +177,36 @@
 /* 「正在看镜头」那条原来在画面上方正中，拍近景时正好压在人物头顶和脸上。
    挪到画面左下角（从镜头看出去时左下角的操作提示是藏起来的），能折行，窄窗口不挤出画面 */
 .bm-looking{top:auto;bottom:8px;left:10px;transform:none;max-width:60%;white-space:normal;line-height:1.5}
+/* ---- 和剪辑页一样：几张圆角卡片，中间留缝，层次靠底色不靠满屏的线 ---- */
+.bm-top{padding:0 10px 0 16px}
+.bm-main{gap:6px;padding:6px 6px 0}
+.bm-left,.bm-right{border:0;border-radius:10px}
+.bm-stage{border-radius:10px;overflow:hidden}
+.bm-foot{height:var(--bm-foot,206px);margin:6px;border:0;border-radius:10px;overflow:hidden}
+.bm-foot-hd{height:40px;border-bottom-color:color-mix(in srgb,var(--p-text) 7%,transparent)}
+.bm-foot-title{color:var(--p-text);font-weight:600}
+.bm-krow{border-bottom:0;padding-top:4px}
+.bm-shotprops{border-left:0;background:color-mix(in srgb,var(--p-text) 4%,var(--p-panel))}
+.bm-list-hd{font-weight:600}
+.bm-row{height:28px;border-radius:7px}
+/* 顶栏：工具不描边，要出的东西才像按钮；小片是这一页的终点，和剪辑页的「导出」同一个位置、同一个样子 */
+.bm-top>.bm-btn:not(.bm-out){background:transparent;border-color:transparent;color:var(--p-dim)}
+.bm-top>.bm-btn:not(.bm-out):hover:not(:disabled){background:var(--p-hover);color:var(--p-text)}
+.bm-top>.bm-out{margin-left:2px}
+.bm-top>.bm-btn.bm-primary:hover:not(:disabled){background:var(--accent-hover,var(--p-accent));color:var(--p-accent-ink)}
+.bm-render{max-width:34%}
+/* 属性里一小节一小节分开：底色浅一级的圆角块，不用横线 */
+.bm-right .bm-sub{margin-top:2px;padding:10px;border-top:0;border-radius:10px;background:color-mix(in srgb,var(--p-text) 5%,var(--p-panel))}
+.bm-right .bm-sub-t{color:var(--p-text)}
+/* 还没有白模时只留怎么开始：空的左右栏、镜头串和按不动的按钮先不出来，建了第一场就都在 */
+.bm:has(.bm-first:not(.hidden)) :is(.bm-left,.bm-right,.bm-foot,.bm-tools,.bm-hint),
+.bm:has(.bm-first:not(.hidden)) .bm-top>:is(.bm-pickwrap,.bm-btn,.bm-icon:disabled){display:none}
+.bm:has(.bm-first:not(.hidden)) .bm-main{padding-bottom:6px}
+.bm-first{gap:12px;background:var(--p-panel)}
+.bm-first h2{font-size:20px;font-weight:600}
+.bm-first p{font-size:13px;line-height:1.75;text-wrap:balance}
+.bm-first .bm-empty-row{gap:10px;margin-top:10px}
+.bm-first .bm-btn{height:36px;padding:0 18px;font-size:13px;border-radius:10px}
+/* 窄窗口里画面只剩三百多宽：工具条收紧一点，两头的按钮不被切掉 */
+.bm-stage{container-type:inline-size}
+@container (max-width:430px){.bm-tools{gap:0}.bm-tools .bm-tool{width:26px}.bm-tools .bm-sep{margin:0 2px}}

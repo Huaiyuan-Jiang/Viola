@@ -70,3 +70,9 @@
 .eps > .ep.pair > .pair-open { border-top: 1px dashed var(--ctl-strong); }
 .eps > .ep.pair .oi { width: 36px; height: 36px; }
 .eps > .ep.pair .pair-sub { font-size: 12px; line-height: 17px; font-weight: 400; color: var(--t2); }
+/* 说话框和上面的项目卡左右对齐 */
+#home-page .home-dock { padding-inline: 40px; }
+#home-page .home-dock > .ask { max-width: clamp(900px, 62vw, 1320px); }
+/* 卡是按钮，被旁边那一格撑高时里面的东西会居中、顶上空一截：从顶上排起，多出来的高度给图 */
+.eps > .ep:not(.pair):not(.other) { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; text-align: left; }
+.eps > .ep:not(.pair):not(.other) .cv { flex: 1 0 auto; }

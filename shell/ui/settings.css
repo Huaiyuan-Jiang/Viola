@@ -6,7 +6,7 @@
 .set-nav { display: flex; flex-direction: column; gap: 14px; padding: 16px 12px 16px; overflow-y: auto; border-right: 1px solid var(--divider);
   background: color-mix(in srgb, var(--mica) 55%, var(--layer)); }
 .set-find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: var(--r-md); background: var(--ctl); border: 1px solid var(--ctl-stroke); color: var(--t3); }
-.set-find:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.set-find:focus-within { border-color: color-mix(in srgb, var(--accent) 65%, transparent); }   /* 一打开光标就在这里：边亮一点够看见，不用一整圈粗的 */
 .set-find input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--t1); font-size: 13px; user-select: text; }
 .set-find input::placeholder { color: var(--t3); }
 .set-find input::-webkit-search-cancel-button { display: none; }
@@ -156,15 +156,21 @@
 }
 @media (prefers-reduced-motion: reduce) { .set-tab { transition: none; } }
 
-/* 左边栏目两行：名字下面一行小字列出这一栏里有什么 */
-.set-tab { height: auto; min-height: 34px; padding: 7px 10px; align-items: flex-start; }
+/* 左边栏目两行：名字下面一行小字列出这一栏里有什么。小字只占一行，放不下的省略（停一下看全的）：
+   所有栏目在一屏里排得下，找一项不用先滚左边；窗口再矮就只留名字 */
+.set-page { container: set-page / size; }
+.set-nav { gap: 10px; padding: 12px; scrollbar-width: thin; overflow-x: hidden; }
+.set-grp { gap: 1px; }
+.set-grp-h { padding: 2px 10px 3px; }
+.set-find { flex: none; }
+.set-tab { flex: none; height: auto; min-height: 32px; padding: 5px 10px; align-items: flex-start; }
 .set-tab .set-ic { margin-top: 1px; }
-.set-tab-w { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.set-tab-t { line-height: 20px; }
-.set-tab-s { font-size: 11.5px; line-height: 15px; color: var(--t3); font-weight: 400; white-space: normal; }
-.set-tab-k { white-space: nowrap; }
+.set-tab-w { display: flex; flex-direction: column; gap: 0; min-width: 0; flex: 1; }
+.set-tab-t { line-height: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-tab-s { font-size: 11.5px; line-height: 14px; color: var(--t3); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .set-tab.sel .set-tab-s { color: var(--accent-text); }
 :root[data-theme="dark"] .set-tab.sel .set-tab-s { color: var(--accent); }
+@container set-page (max-height: 735px) { .set-tab-s { display: none; } .set-tab { padding: 6px 10px; } }
 
 /* 配色（ui/palette.js 的 picker）：每套一个小样加名字。小样标着 data-palette，里面的颜色就地是那一套自己的（ui/palettes.css），
    所以和真换上去的一样；底是那套的内容底，一条别人的气泡、一条你说的话、一个主色圆点（发送）。选中的那个外面描一圈它的主色 */

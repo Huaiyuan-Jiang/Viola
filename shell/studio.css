@@ -58,7 +58,7 @@
 .ck-standards .ck-field { margin-top:8px; user-select:text; }
 
 /* 预演底栏。机位点按钮独占一行，给右下角的浮动入口留出空间。 */
-#previs-page .bm-foot { height:202px; }
+#previs-page { --bm-foot:202px; }
 #previs-page .scene-output { margin-inline-start:8px; color:var(--p-dim); font-size:12px; line-height:16px; text-wrap:balance; }
 #previs-page .bm-foot-hd:has(.scene-output) .bm-grow { flex:0 1 12px; }
 #previs-page .bm-foot-hd:has(.scene-output) .bm-scrub { max-width:none; }
@@ -81,7 +81,7 @@
 #previs-page .bm-shot { min-width:112px; padding:10px 12px; gap:6px; }
 #previs-page .bm-shot-sub { white-space:normal; overflow-wrap:anywhere; line-height:16px; }
 @media (max-width:900px) {
-  #previs-page .bm-foot { height:222px; }
+  #previs-page { --bm-foot:222px; }
   #previs-page .bm-shotprops { width:min(392px,58%); column-gap:7px; }
   #previs-page .bm-shotprops .bm-acts { display:grid; grid-template-columns:1fr 1fr; gap:4px; }
   #previs-page .bm-shotprops .bm-small { min-height:25px; }
@@ -130,6 +130,8 @@
 .talk .members .member:has(.mstate.busy) { background:var(--accent-soft); }
 .talk .members .member:has(.mstate.wait) { background:var(--caution-bg); }
 @container su-talk (max-width:740px) {
+  .su-launch { flex-wrap:nowrap; gap:0; }
+  .su-launch .su-link:not(.su-enqueue) .su-icon { display:none; }   /* 窄了先去图标、留字：六个小图标排一起认不出谁是谁 */
   .talk .talk-hd { padding:8px 12px; gap:4px; }
   .talk .talk-hd .ai-toggle { padding:3px 6px; }
   .talk .dock { padding:4px 14px 12px; }
@@ -325,7 +327,7 @@
 #studio-inbox { padding:0; border:0; display:flex; gap:3px; background:transparent; flex-direction:column; font-weight:400; }
 #studio-inbox:hover { background:var(--subtle-hover); }
 #studio-inbox .su-icon { width:21px; height:21px; }
-.su-launch .sd-launch { color:var(--accent-text); font-weight:550; }
+.su-launch .sd-launch { color:var(--t2); }   /* 和旁边几样同级，不单独用主色 */
 .su-tabs { overflow-y:auto; overscroll-behavior:contain; }
 .su-tabs>* { flex:none; }
 .su-tabs:has([data-panel=lanes]) { padding-block:13px; gap:2px; }

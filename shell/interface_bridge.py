@@ -1679,8 +1679,9 @@ class Bridge:
 
     def busy(self):
         # 关窗口时先问一句：本窗口起的活还有没有在跑。有就收进托盘接着跑，没有才照原来退出
+        # sends：晚一点才知道收没收的那几句。窗口回收这个桥接以前留一份（bridges.cjs 的 reap）
         self.poll()
-        return dict(busy=bool(self.runs))
+        return dict(busy=bool(self.runs), **(dict(sends=dict(self.sends)) if self.sends else {}))
 
     def stop(self):
         self.worker.close()

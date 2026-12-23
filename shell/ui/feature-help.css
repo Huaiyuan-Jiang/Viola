@@ -43,3 +43,24 @@
   .fh-dialog .fh-topic { min-height:37px; padding:6px 8px; }
   .fh-dialog[data-feature=catalog] .fh-label { margin-top:12px; }
 }
+/* 第一次走到一处的小卡：右下角，让开反馈按钮，不盖遮罩 */
+.fh-note { position:fixed; right:calc(16px + 40px + 12px); bottom:16px; z-index:900; box-sizing:border-box; width:min(328px,calc(100vw - 96px)); max-height:calc(100vh - 80px); overflow:auto;
+  padding:14px 16px; border:1px solid var(--g6); border-radius:16px; background:var(--card-solid); color:var(--t1); font:400 13px/1.65 var(--font);
+  box-shadow:0 12px 40px #00000040,0 2px 8px #00000018; -webkit-app-region:no-drag; animation:fh-note-in .22s ease-out; }
+.fh-note-head { display:flex; align-items:center; gap:10px; }
+.fh-note .fh-mark { width:30px; height:30px; border-radius:9px; }
+.fh-note .fh-mark .fh-icon { width:18px; height:18px; }
+.fh-note-title { font:600 15px/1.4 var(--font-display); }
+.fh-note p { margin:0; overflow-wrap:anywhere; }
+.fh-note .fh-note-lead { margin-top:10px; font-weight:500; }
+.fh-note .fh-copy { margin-top:4px; font-size:13px; line-height:1.7; }
+.fh-note-foot { display:flex; justify-content:flex-end; margin-top:10px; }
+.fh-note button { margin:0; border:0; background:transparent; padding:0; color:inherit; font:500 13px/1.45 var(--font); cursor:pointer; border-radius:8px; }
+.fh-note .fh-close { margin-left:auto; width:28px; height:28px; color:var(--t3); display:grid; place-items:center; }
+.fh-note .fh-close .fh-icon { width:16px; height:16px; }
+.fh-note .fh-close:hover { color:var(--t1); background:var(--g3); }
+.fh-note .fh-done { background:var(--accent-soft); color:var(--accent-text); padding:6px 16px; }
+.fh-note .fh-done:hover { background:var(--accent); color:var(--on-accent); }
+.fh-note button:focus-visible { outline:2px solid var(--accent-text); outline-offset:2px; }
+@keyframes fh-note-in { from { opacity:0; transform:translateY(8px); } }
+@media(prefers-reduced-motion:reduce) { .fh-note { animation:none; } }

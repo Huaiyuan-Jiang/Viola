@@ -10,6 +10,7 @@ const path = require('node:path');
 const {Drive, publishAny} = require('./drive.cjs');
 const card = require('./card.cjs');
 
+const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
 const PIPE = '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex');
 const KEY = crypto.randomBytes(32).toString('hex');
@@ -124,7 +125,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
   }
   function make() {
     if (win && !win.isDestroyed()) return;
-    win = new BrowserWindow({width: 1180, height: 820, minWidth: 640, minHeight: 480, show: false, title: '浏览器', autoHideMenuBar: true,
+    win = new BrowserWindow({width: 1180, height: 820, minWidth: 640, minHeight: 480, show: false, title: '浏览器', autoHideMenuBar: true, icon: ICON,
       webPreferences: {preload: path.join(__dirname, 'preload-bar.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: false}});
     if (keepHidden) keepHidden(win, 'browser');
     win.setMenu(null);

@@ -292,12 +292,13 @@
     R.undo=btn('bm-icon','',W('undo_tip'));R.undo.innerHTML=I.undo;R.undo.onclick=undo;
     R.redo=btn('bm-icon','',W('redo_tip'));R.redo.innerHTML=I.redo;R.redo.onclick=redo;
     R.presetsBtn=btn('bm-btn',W('presets'));R.presetsBtn.onclick=()=>openPresets();
-    R.lookOut=btn('bm-btn',W('render_look'),W('render_look_tip'));R.lookOut.onclick=()=>render('look').catch(fail);R.filmOut=btn('bm-btn',W('render_film'),W('render_film_tip'));R.filmOut.onclick=()=>render('film').catch(fail);
+    R.lookOut=btn('bm-btn bm-out',W('render_look'),W('render_look_tip'));R.lookOut.onclick=()=>render('look').catch(fail);R.filmOut=btn('bm-btn bm-out bm-primary',W('render_film'),W('render_film_tip'));R.filmOut.onclick=()=>render('film').catch(fail);
     R.renderLine=el('span','bm-render hidden');R.renderLine.setAttribute('aria-live','polite');
     R.grow=el('span','bm-grow');R.act=el('span','bm-act');R.act.setAttribute('aria-live','polite');R.save=el('span','bm-save');
     R.keysBtn=btn('bm-icon','',W('keys_tip'));R.keysBtn.innerHTML=I.keys;R.keysBtn.onclick=()=>toggleKeys();
     const pickWrap=el('div','bm-pickwrap');pickWrap.append(R.pick,R.menu);
-    top.append(R.back,R.title,pickWrap,R.newBtn,R.undo,R.redo,R.presetsBtn,R.lookOut,R.filmOut,R.renderLine,R.grow,R.act,R.save,R.keysBtn);
+    // 和剪辑页同一个顺序：左边是这一场和存没存好，右边是工具，出片在最右
+    top.append(R.back,R.title,pickWrap,R.newBtn,R.save,R.act,R.grow,R.renderLine,R.undo,R.redo,R.presetsBtn,R.keysBtn,R.lookOut,R.filmOut);
     // 中间三块
     const main=el('div','bm-main');
     const left=el('aside','bm-left');R.addBtn=btn('bm-btn bm-add','',null);R.addBtn.innerHTML=I.plus;R.addBtn.append(el('span',null,W('add')));R.addBtn.setAttribute('aria-haspopup','menu');R.addBtn.onclick=()=>toggleAdd();
@@ -318,7 +319,7 @@
     R.frameBtn=btn('bm-tool','',W('view_frame_tip'));R.frameBtn.innerHTML=I.frame;R.frameBtn.onclick=()=>view&&view.frame(S.sel);
     R.lookBtn=btn('bm-tool','',W('view_cam_tip'));R.lookBtn.innerHTML=I.cam;R.lookBtn.onclick=lookOrSay;tools.append(R.frameBtn,R.lookBtn);
     R.hint=el('div','bm-hint',W('nav_hint2'));R.looking=el('div','bm-looking hidden');R.notice=el('div','bm-notice hidden');R.notice.setAttribute('role','status');
-    R.empty=el('div','bm-empty hidden');R.emptyT=el('h2',null,W('empty_title'));R.emptyB=el('p',null,W('empty_body'));const er=el('div','bm-empty-row');
+    R.empty=el('div','bm-empty bm-first hidden');R.emptyT=el('h2',null,W('empty_title'));R.emptyB=el('p',null,W('empty_body'));const er=el('div','bm-empty-row');
     R.emptyNew=btn('bm-btn bm-primary',W('empty_new'));R.emptyNew.onclick=()=>newScene().catch(fail);R.emptyPre=btn('bm-btn',W('empty_preset'));R.emptyPre.onclick=async()=>{await newScene();if(S.doc)openPresets('scenes');};
     er.append(R.emptyNew,R.emptyPre);R.empty.append(R.emptyT,R.emptyB,er);
     R.nogl=el('div','bm-empty hidden');
@@ -343,6 +344,10 @@
     h.append(top,main,foot,R.keys,R.presets,R.sheet);
     try{view=root.PrevisView.create(R.gl,{camAt,loadModel:readModel,onPick:(id,add)=>{if(S.playing)return;select(id?[id]:[],add);},onJoint:(id,joint,deg)=>commit(M.setJoint(S.doc,id,joint,deg,S.t)),onTransform:transform});}
     catch(e){view=null;R.nogl.append(el('h2',null,W('open_failed')));R.nogl.classList.remove('hidden');}
+    // 场次和「添加」两个下拉：点别处就收，不用再点一次原来的按钮
+    // 键盘走出去（焦点到了别处）也一样，两个下拉不会同时开着
+    const shutMenus=e=>{if(!R.menu.classList.contains('hidden')&&!pickWrap.contains(e.target))R.menu.classList.add('hidden');if(!R.addMenu.classList.contains('hidden')&&!addWrap.contains(e.target))R.addMenu.classList.add('hidden');};
+    h.addEventListener('pointerdown',shutMenus,true);h.addEventListener('focusin',shutMenus);
     setMode('translate');}
   function setMode(m){S.mode=m;if(view)view.setMode(m);for(const [k,b] of Object.entries(R.tools||{})){b.classList.toggle('on',k===m);b.setAttribute('aria-pressed',String(k===m));}}
   function toggleMenu(){if(!R.menu.classList.contains('hidden')){R.menu.classList.add('hidden');return;}R.menu.replaceChildren();
@@ -559,10 +564,12 @@
   // 快捷键一览
   const KEYS=[['k_orbit','左键拖'],['k_pan','右键 / 中键拖'],['k_zoom','滚轮'],['k_select','点 / Shift + 点'],['k_move','G'],['k_rotate','R'],['k_scale','S'],['k_dup','Shift + D'],['k_del','Delete / X'],['k_group','Ctrl + G'],['k_ungroup','Ctrl + Shift + G'],
     ['k_undo','Ctrl + Z'],['k_redo','Ctrl + Shift + Z / Ctrl + Y'],['k_frame','F'],['k_views','Num 7 / 1 / 3'],['k_cam','Num 0'],['k_cam_here','Ctrl + Alt + Num 0'],['k_play','Space'],['k_esc','Esc']];
-  function toggleKeys(){const K=R.keys;if(!K.classList.contains('hidden')){K.classList.add('hidden');return;}K.replaceChildren();const card=el('div','bm-keys-card');const hd=el('div','bm-pr-hd');hd.append(el('h2',null,W('keys_title')));const x=btn('bm-btn',W('close'));x.onclick=()=>K.classList.add('hidden');hd.append(x);
+  function toggleKeys(){const K=R.keys;if(!K.classList.contains('hidden')){K.classList.add('hidden');return;}R.menu.classList.add('hidden');R.addMenu.classList.add('hidden');K.replaceChildren();const card=el('div','bm-keys-card');const hd=el('div','bm-pr-hd');hd.append(el('h2',null,W('keys_title')));const x=btn('bm-btn',W('close'));x.onclick=()=>K.classList.add('hidden');hd.append(x);
     const tb=el('div','bm-keys-list');for(const [k,key] of KEYS){tb.append(el('kbd',null,key),el('span',null,W(k)));}card.append(hd,tb);K.append(card);K.classList.remove('hidden');}
   // ---------- 键盘 ----------
   function keydown(e){if(!visible||!built||o.host.classList.contains('hidden'))return;const tg=e.target;if(tg&&(tg.tagName==='INPUT'||tg.tagName==='SELECT'||tg.tagName==='TEXTAREA'||tg.isContentEditable))return;
+    if(e.key==='Escape'&&(!R.menu.classList.contains('hidden')||!R.addMenu.classList.contains('hidden'))){const b=R.menu.classList.contains('hidden')?R.addBtn:R.pick;R.menu.classList.add('hidden');R.addMenu.classList.add('hidden');b.focus({preventScroll:true});e.preventDefault();return;}
+    if([[R.menu,R.pick],[R.addMenu,R.addBtn]].some(([m,b])=>!m.classList.contains('hidden')&&[m,b].some(x=>x&&x.contains(tg))))return;   // 焦点在展开的下拉里：Delete、空格、字母键都不落到底下的场景上
     if(e.key==='Escape'&&!R.presets.classList.contains('hidden')&&!R.root.querySelector('.bm-ask')){closePresets();e.preventDefault();return;}   // 预设库停在边上不挡画面，开着时快捷键照常
     if(!R.keys.classList.contains('hidden')||!R.sheet.classList.contains('hidden')||R.root.querySelector('.bm-ask')){if(e.key==='Escape'){closePresets();R.keys.classList.add('hidden');R.sheet.classList.add('hidden');e.preventDefault();}return;}
     const k=e.key,c=e.code,ctrl=e.ctrlKey||e.metaKey;let done=true;

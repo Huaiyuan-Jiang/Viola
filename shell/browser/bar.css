@@ -24,9 +24,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/
 .banner .said{display:flex;align-items:center;gap:8px;min-width:0}
 #banner-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mark{display:inline-flex;align-items:center;gap:5px;flex:none;font-weight:600;color:var(--accent-text,var(--accent))}
-.mark svg{width:16px;height:16px}
-.mark rect{fill:var(--accent)}
-.mark path{fill:var(--on-accent)}
+.mark img{width:18px;height:18px}
 .notice{position:absolute;inset:84px 0 0 0;display:grid;place-items:center;color:var(--sub);padding:24px;text-align:center}
 .card{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:14px 18px;box-shadow:0 -6px 20px rgba(0,0,0,.08)}
 .card h2{margin:0 0 2px;font-size:15px}
