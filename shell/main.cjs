@@ -149,7 +149,8 @@ function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='st
 // 没记过跟系统。颜色是 ui/palettes.css 默认那套的 --mica（深色 --g1）
 const WIN_BG={dark:'#181818',light:'#f3f3f6'};
 // 软件图标（小薇头像，紫底）：窗口、任务栏、托盘都用它；启动器 exe 编译时也带上同一个（make_launcher.py）
-const APP_ICON=path.join(__dirname,'icon','viola.ico');
+// viola-2.ico 和 viola.ico 是同一张图。Windows 按路径记住图标，同一个文件名换了内容，任务栏还画旧的；以后再换图，这里的文件名也要跟着换
+const APP_ICON=path.join(__dirname,'icon','viola-2.ico');
 // 任务栏上的图标：窗口设了 icon 仍会被按程序标识归组、显示 electron.exe 自带的原子图标。给窗口写上任务栏用的图标和重开命令，任务栏就用小薇的图标
 // 重开命令是固定到任务栏以后再点它时起的：发布包里（shell 在「程序文件…」里、上一层有启动器）写启动器，它先把自带的 Python 交给 Electron
 // （CREATOR_PYTHON、PATH）；直接起 electron.exe 就没有这些，干净电脑上后台起不来。从源码检出时照旧起 Electron
