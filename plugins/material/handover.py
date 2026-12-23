@@ -822,7 +822,7 @@ def inspect(work, scratch, started, reply, task=''):
             ref = main._match(work, root, convert._fenced(work, table), table.parent)
             if ref:
                 actual = collate.subtitles(read(work, subtitles[0]))
-                issue = collate.check(*ref, actual, '交付字幕')
+                issue = collate.check(*ref, actual, '交付字幕', captions=True)
                 if issue:
                     result.append(dict(位置=subtitles[0].name, 屏上='', 结果='成稿改变', 出处=table.name, 原句=issue))
         except (*BAD, sheet.Bad):

@@ -40,7 +40,7 @@ PAGES = {'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
 # MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
 LOGIN = {'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
 LOGIN_WAIT = 15 * 60
-OPS = ('home-key', 'scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
+OPS = ('home-key', 'look', 'scan', 'find', 'key', 'check', 'apply', 'url', 'own-key', 'remember', 'where', 'probe', 'try-free', 'custom')
 OWN_PREFIX, CUSTOM_ID = 'own-', 'custom'   # 新界面：own-<程序> 装好、自己配好了的程序（排最前）；custom「其他」，自己填接口地址和 Key（和 tools/onboard.py 同名）
 HARNESS_PROGRAMS = ('opencode', 'dsh')   # tools/onboard.py 的 HARNESSES：认得出它自己配好了什么的程序
 FAIL = '这一步没做成，再试一次。'
@@ -61,8 +61,36 @@ def card(pid, found):
 
 
 def quick():
-    """只找文件、不起任何程序的快速版（存 Key、试用、配团队时选程序用）：{编号: {signedIn: None}}。"""
-    return {pid: dict(signedIn=None) for pid in programs.PROGRAMS if programs.locate(pid)}
+    """只找文件、不起任何程序的快速版（存 Key、试用、配团队时选程序用）：{编号: {signedIn: None}}。和页面清单看得见的是同一批（visible），
+    不会换成页面上没说过的、用户自己装的另一个。"""
+    return {pid: dict(signedIn=None) for pid in visible()[0]}
+
+
+def visible():
+    """(能认的程序编号, 其中能起它问它自己登录的)：点过头是电脑上找得到的全部；没点头只有用户指过的、软件代装的和正在用的那几家，能问登录的只有直接用它自己登录的。"""
+    from core.bases import consent
+    if consent.answer():
+        return ([pid for pid in programs.PROGRAMS if programs.locate(pid)],) * 2
+    used, own = in_use()
+    ours = programs.own_only()
+    return [pid for pid in programs.PROGRAMS if pid in ours or pid in used and programs.locate(pid)], own
+
+
+def keep_ours(prog):
+    """没点头的人接这一家，用的就是页面上说的那一份：记下来，以后起的也是它（core/bases/consent.py 的 copy_for），不换成 PATH 上他自己装的另一份。"""
+    if prog not in in_use()[0]:
+        programs.keep_bundled(prog)
+
+
+def let_use(pid, got):
+    """没点头的人点了只看这一家，看到了（got 带 path、via）：记成他指过的，之后认得，起的也是它（PATH 上没有的不记就找不到）。记不下来（文件在项目里之类）回 False，不能说它能用。"""
+    from core.bases import consent
+    from shell import program_finder
+    if consent.answer() or got['via'] in ('own', 'remembered', 'bundled') or pid in in_use()[0]:
+        return True
+    kept = program_finder.remember(pid, got['path'])
+    program_finder.forget_cache()
+    return bool(kept.get('ok'))
 
 
 def installed_map(found):
@@ -156,7 +184,7 @@ def broken_of(found):
     return [pid for pid, v in found.items() if pid in programs.PROGRAMS and v.get('version') is None and v.get('failed')]
 
 
-def providers(core, found, failed=(), look=True, also=(), every=False):
+def providers(core, found, failed=(), look=True, also=(), every=False, own_programs=()):
     out = []
     broken = broken_of(found)
     mine = {pid: v for pid, v in installed_map(found).items() if pid not in broken}
@@ -226,7 +254,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
             out.append(dict(id=pid, title=title, ready=True, login='app', billing=[], program=card(pid, found)))
             continue
         if have or not look or pid in also or pid in seen or (every and pid in EVERY):   # every：新界面要把 Claude、ChatGPT（Codex）、Gemini（AGY）都列出来，没找到的也列，说没找到
-            state = ('unseen' if not have and not look and pid not in also else 'missing' if not have else 'broken' if pid in broken
+            state = ('unseen' if (not have or have.get('unseen')) and not look and pid not in also else 'missing' if not have else 'broken' if pid in broken
                      else 'api-key' if have.get('how') == 'key' else 'signed-out' if have.get('signedIn') is False else 'unknown')
             row = dict(id=pid, title=title, ready=False, login='app', billing=[], program=card(pid, found), look=state)
             if state != 'unseen':   # 没认出来、认出来用不了时：找了什么、在哪找、结果（页面「为什么没认出来？」）
@@ -238,7 +266,7 @@ def providers(core, found, failed=(), look=True, also=(), every=False):
                 row['seen'] = seen[pid]
             out.append(row)
     if every:   # 只有新界面带：最前面那一组（装好、自己配好了的程序）和按量那一行最右边的「其他」
-        out += (own_rows(core, found, broken) if look else []) + [custom_row(core, {k: v for k, v in found.items() if k not in broken})]   # 起不来的 OpenCode 不算装好（「其他」要先装好它）；用户选了「不用看」：不起他电脑上的程序去问配了什么
+        out += own_rows(core, found if look else {k: v for k, v in found.items() if k in own_programs}, broken) + [custom_row(core, {k: v for k, v in found.items() if k not in broken})]   # 起不来的 OpenCode 不算装好（「其他」要先装好它）；用户没点头让看：不起他电脑上的程序去问配了什么，只问他已经在用自己配置的那几个（own_programs）
     return out
 
 
@@ -275,37 +303,57 @@ def custom_row(core, found):
                 routes=[{k: r.get(k) for k in ('id', 'name', 'model', 'host', 'usable', 'why')} for r in routes])
 
 
+# 核心的底座名 -> 引导里的程序编号：用户已经在小薇里接好、正在用的那几家，没点头也照常认（只认这几个）
+SEAT_PROGRAMS = {'antigravity': 'agy', 'claude_route': 'claude', 'dsh_key': 'dsh', 'opencode_key': 'opencode', 'mcode_key': 'mcode', 'codebuddy_key': 'codebuddy'}
+
+
+def in_use():
+    """(正在用的程序编号, 其中直接用它自己登录和配置的)：接的是用户填的 Key 的（xxx_key、claude_route）只在第一份里，不许拿它去问他自己登录了没有。"""
+    from tools import runtime_boot
+    names = runtime_boot.looks().using().start
+    ids = {SEAT_PROGRAMS.get(name, name) for name in names}
+    return [pid for pid in programs.PROGRAMS if pid in ids], [pid for pid in programs.PROGRAMS if pid in {'agy' if name == 'antigravity' else name for name in names}]
+
+
+def look(payload):
+    """用户答了「看不看电脑上已装的 AI」（引导、选 AI 那一页、设置里的开关）：只记下来，不找。"""
+    yes = payload.get('look')
+    if not isinstance(yes, bool):
+        raise TypeError
+    programs.remember_look(yes)
+    return dict(look=yes)
+
+
 def scan(payload):
     failed = [p for p in (payload.get('failed') or []) if isinstance(p, str)]
     with_net = threading.Thread(target=lambda: box.append(online()), daemon=True)
     box = []
     with_net.start()
-    # look=False：用户选了「不用看」。只认软件自己代装在 programs 下面的，不找、不起用户电脑上的任何程序
-    inherit = payload.get('all') is True and 'look' not in payload
-    if inherit:
-        from core.bases.base import user_file
-        look = (user_file(programs.LOOKED, {}) or {}).get('look') is not False
-    else:
-        look = payload.get('look') is not False
-    found = programs.scan() if look else programs.own_only()
-    if look:
+    # 照用户记下的那个回答（op look）：答了让看才找。没答、答了不看：只认软件自己代装在 programs 下面的和正在用的那几家，别的不找、不起
+    from core.bases import consent
+    see = consent.answer() is True and payload.get('look') is not False
+    found, own = programs.scan() if see else programs.own_only(), ()
+    if see:
         programs.on_path()   # 刚找到的 ACP 程序（PATH 以外的），下面列接入单（acp_offers）时就找得到
-    if not inherit:
-        programs.remember_look(look)   # 首页成员清单也照这个答案：不看就只查软件自己装的程序（core/bases/__init__.py 的 catalog）
+    else:
+        used, own = in_use()
+        for pid in used:
+            if got := programs.look(pid) if pid in own else programs.seen_only(pid):
+                found[pid] = got
     # also：用户在选家那一屏点了 Claude、ChatGPT、Gemini 的卡，同意只看这一个程序（不让看全部时也算数）
     also = [p for p in (payload.get('also') or []) if p in SIGNED]
     for pid in also:
         got = programs.look(pid)
-        if got:
+        if got and (got['version'] is None or let_use(pid, got)):   # 起不来的照样列出来说为什么
             found[pid] = got
         else:
             found.pop(pid, None)
     try:
-        rows = providers(engine(), found, failed, look, also, every=payload.get('all') is True)
+        rows = providers(engine(), found, failed, see, also, every=payload.get('all') is True, own_programs=own)
     except ImportError:
         rows = []   # 核心那一半还没装上：只列程序，页面会说没有能用的
     with_net.join(6)
-    return dict(online=box[0] if box else None,
+    return dict(online=box[0] if box else None, saved=not consent.answer() and consent.settled(),   # saved：没点头，软件里却存着他的东西（哪怕认不准）：页面不说「还没接上 AI」；点过头的照找到的说
                 programs=[dict(id=v['id'], title=v['title'], signedIn=v['signedIn'], version=v['version'],
                                **{k: v[k] for k in ('how', 'problem', 'usable', 'why', 'instead') if v.get(k) is not None}) for v in found.values()],
                 providers=rows, asr=dict(installed=programs.asr_ready(), sizeMB=SIZE_MB['asr']))
@@ -326,7 +374,14 @@ def find(payload):
         return dict(installed=all(v['path'] for v in found.values()), installable=True)
     if pid not in programs.PROGRAMS:
         raise ValueError('没有这个程序。')
-    got = program_finder.find(pid, verify=True)   # 起得来才算有：电脑上那份起不来（scan 说 broken）时点「安装」要真的另装一份，不能回「已经有了」
+    from core.bases import consent
+    # 没点头让看电脑上的 AI：只认他指过的、软件代装的，和正在用的那一家，不去翻、不去起他自己装的。页面上写明了先看有没有、他点了的（look）照看，
+    # 找到的记成他指过的，之后认得、起的也是它；记不下来就当没有，另装一份
+    yes = consent.answer() is True
+    see = yes or payload.get('look') is True or pid in in_use()[0]
+    got = program_finder.find(pid, verify=True, **({} if see else {'sources': ('own', 'remembered', 'bundled')}))   # 起得来才算有：电脑上那份起不来（scan 说 broken）时点「安装」要真的另装一份，不能回「已经有了」
+    if got['path'] and not let_use(pid, got):
+        got = dict(got, path=None)
     out = dict(installed=bool(got['path']), installable=pid in INSTALLABLE)
     if got['path'] and got['via'] != 'bundled':   # 在用户电脑上找到的（不是软件以前代装的）：页面写「在你电脑上找到了」和在哪
         out['where'] = short_folder(got['path'])
@@ -346,6 +401,7 @@ def key(payload):
     if not isinstance(provider, str) or not isinstance(billing, str) or not isinstance(secret, str):
         raise ValueError('先把 API Key 贴进来。')
     _, prog = chosen(core, provider, quick(), billing)
+    keep_ours(prog)
     return core.save_key(provider, billing, secret, unverified=payload.get('unverified') is True, program=prog)
 
 
@@ -354,12 +410,7 @@ def check(payload):
     provider = payload.get('provider')
     if not isinstance(provider, str):
         raise ValueError('没有这一家。')
-    found = quick()
-    kind, prog = chosen(core, provider, found, payload.get('billing'))
-    if prog in found and prog in programs.PROGRAMS:
-        have = programs.look(prog)   # 只认这一个程序（登录了没有），不整份重认
-        if have:
-            found[prog] = have
+    kind, prog = chosen(core, provider, quick(), payload.get('billing'))
     return core.check(provider, kind, prog)
 
 
@@ -376,6 +427,8 @@ def apply(payload):
         kind, prog = chosen(core, provider, found, billings.get(provider))
         choices.append(dict(provider=provider, billing=kind, program=prog, **({'route': route} if provider == CUSTOM_ID and isinstance(route, str) else {})))
     hand_key()
+    for c in choices:
+        keep_ours(c['program'])
     return core.apply(choices)
 
 
@@ -417,7 +470,12 @@ def custom(payload):
     url_, secret, model = payload.get('base_url'), payload.get('key'), payload.get('model') or ''
     if not isinstance(url_, str) or not url_.strip() or not isinstance(secret, str) or not secret.strip() or not isinstance(model, str):
         raise ValueError('先把接口地址和 API Key 填上。')
-    got = engine().save_custom(url_, secret, model)
+    if 'opencode' in quick():   # 页面上认得的那一份；没点头、电脑上另有他自己装的，页面还没说过要用它，照没装算（核心回 no-program，页面带他装或者找）
+        keep_ours('opencode')
+        got = engine().save_custom(url_, secret, model)
+    else:
+        from tools.onboard import SAY
+        got = dict(ok=False, code='no-program', why=SAY['no-program'].format(title='OpenCode'), models=[])
     return {k: got.get(k) for k in ('ok', 'code', 'why', 'models', 'route', 'name', 'model', 'usable') if k in got}
 
 
@@ -456,18 +514,21 @@ def probe(payload):
     pid = payload.get('program')
     if pid is not None and pid not in programs.PROGRAMS:
         raise ValueError('没有这个程序。')
-    pids = [pid] if pid else [p for p in programs.PROGRAMS if programs.locate(p)]
+    pids, ask = ([pid], [pid]) if pid else visible()   # 没点头：只试页面上看得见的，问登录的只有直接用它自己登录的那几家
     core = engine()
 
     def one(p):
         head = dict(program=p, title=programs.PROGRAMS[p]['title'])
-        have = programs.look(p)
+        have = programs.look(p) if p in ask else programs.seen_only(p)
         if have is None:
             return dict(head, installed=False, version=None, state='missing', ready=False, fix=dict(kind='install' if p in INSTALLABLE else 'pick', program=p))
         if have.get('version') is None and have.get('failed'):
             return dict(head, installed=True, version=None, state='broken', ready=False, fix=dict(kind='pick', program=p))
         try:
-            verdict = core.probe(p, have.get('signedIn'), have.get('how'), have.get('problem')) if hasattr(core, 'probe') else dict(state='unknown', ready=False)
+            if p not in ask:   # 只查存的 Key 能不能用，不问他自己的登录
+                verdict = core.key_verdict(core.store(), p) or dict(state='unknown', ready=False)
+            else:
+                verdict = core.probe(p, have.get('signedIn'), have.get('how'), have.get('problem')) if hasattr(core, 'probe') else dict(state='unknown', ready=False)
         except Exception:   # noqa: BLE001  查不出来照实说，不把程序原文交给页面
             verdict = dict(state='unknown', ready=False, fix=dict(kind='retry'))
         verdict = {k: v for k, v in verdict.items() if k in ('state', 'ready', 'why', 'fix', 'resets_at')}
@@ -490,7 +551,7 @@ def try_free(payload):
     return core.try_free(model)
 
 
-WRITES = ('home-key', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
+WRITES = ('home-key', 'look', 'apply', 'remember', 'own-key', 'scan', 'find', 'probe')   # 会写核心用户目录里只有用户能改的文件的请求：主进程起它们时带窗口的钥匙（onboard-ipc.cjs）
 
 
 def handle(request):
@@ -500,8 +561,9 @@ def handle(request):
     if op in WRITES:   # 程序位置.json、找程序记录.json、允许的线路.json、默认项目.json：写之前留窗口的回执，成员干活时一轮结束也不被改回
         hand_key()
     if op == 'home-key':
+        keep_ours('dsh')
         return engine().home_key(payload.get('key'))
-    return dict(scan=scan, find=find, key=key, check=check, apply=apply, url=url, remember=remember, where=where, probe=probe, custom=custom,
+    return dict(look=look, scan=scan, find=find, key=key, check=check, apply=apply, url=url, remember=remember, where=where, probe=probe, custom=custom,
                 **{'own-key': own_key, 'try-free': try_free})[op](payload)
 
 
@@ -572,6 +634,8 @@ def main(argv=None):
         result = dict(ok=True, value=handle(request))
     except (TypeError, KeyError, RecursionError, json.JSONDecodeError, UnicodeError):
         result = dict(ok=False, error=FAIL)
+    except OSError:
+        result = dict(ok=False, error='没记下来，再试一次。' if request.get('op') == 'look' else FAIL)
     except ValueError as error:   # 核心和这里都只把给人看的话放进 ValueError
         text = str(error)
         result = dict(ok=False, error=text if re.search(r'[一-鿿]', text) else FAIL)

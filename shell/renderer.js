@@ -183,7 +183,7 @@ function featurePage(which,key=which) {
   page(which);
   window.CreatorFeatureHelp?.visit(key);
 }
-function page(which){if(which!==currentPage)window.CreatorFeatureHelp?.cancel();const fromCut=currentPage==='cut';if(currentPage==='cut'&&which!=='cut')cutLeftAt=Date.now();if(which!=='project')canvasUi.close(false);else pollLively=Date.now();if(currentPage==='project'&&which!=='project'&&snapshot)chatStash={folder:snapshot.folder,scroll:$('chat').scrollTop,atEnd:nearBottom()};currentPage=which;$('home-page').classList.toggle('hidden',which!=='home');$('project-page').classList.toggle('hidden',which!=='project');$('review-page').classList.toggle('hidden',which!=='review');if(which!=='review')ReviewUI.leave();$('post-page').classList.toggle('hidden',which!=='post');if(which!=='post')PostUI.leave();$('timer-page').classList.toggle('hidden',which!=='timer');$('cut-page').classList.toggle('hidden',which!=='cut');if(which!=='cut')CutPage.leave();$('previs-page')?.classList.toggle('hidden',which!=='previs');if(which!=='previs')Previs.leave();$('check-page').classList.toggle('hidden',which!=='check');$('nav-home').classList.toggle('sel',which==='home');$('nav-project').classList.toggle('sel',which==='project'||which==='review'||which==='check'||which==='post'||which==='timer'||which==='cut'||which==='previs');$('usage-page').classList.toggle('hidden',which!=='usage');$('nav-usage').classList.toggle('sel',which==='usage');$('settings-page').classList.toggle('hidden',which!=='settings');$('nav-settings').classList.toggle('sel',which==='settings');if(which==='project'){const st=!backScroll&&chatStash&&snapshot&&chatStash.folder===snapshot.folder&&!chatStash.atEnd?chatStash.scroll:null;toBottom();if(backScroll!=null){$('chat').scrollTop=backScroll;backScroll=null;}else if(st!=null)$('chat').scrollTop=st;else if(fromCut)focusAfterCut();}else FilesPanel.pauseAll();controls();drawTyping();placeError();creator.viewing(which,snapshot?.folder||null);if(which!=='project')PreviewUI.forget();drawNav();window.CreatorMemory?.pageChanged?.(which);if(which==='home'&&window.pageReady===true)homeFresh();}
+function page(which){if(which!==currentPage){window.CreatorFeatureHelp?.cancel();window.LiteMembers?.close?.();}const fromCut=currentPage==='cut';if(currentPage==='cut'&&which!=='cut')cutLeftAt=Date.now();if(which!=='project')canvasUi.close(false);else pollLively=Date.now();if(currentPage==='project'&&which!=='project'&&snapshot)chatStash={folder:snapshot.folder,scroll:$('chat').scrollTop,atEnd:nearBottom()};currentPage=which;$('home-page').classList.toggle('hidden',which!=='home');$('project-page').classList.toggle('hidden',which!=='project');$('review-page').classList.toggle('hidden',which!=='review');if(which!=='review')ReviewUI.leave();$('post-page').classList.toggle('hidden',which!=='post');if(which!=='post')PostUI.leave();$('timer-page').classList.toggle('hidden',which!=='timer');$('cut-page').classList.toggle('hidden',which!=='cut');if(which!=='cut')CutPage.leave();$('previs-page')?.classList.toggle('hidden',which!=='previs');if(which!=='previs')Previs.leave();$('check-page').classList.toggle('hidden',which!=='check');$('nav-home').classList.toggle('sel',which==='home');$('nav-project').classList.toggle('sel',which==='project'||which==='review'||which==='check'||which==='post'||which==='timer'||which==='cut'||which==='previs');$('usage-page').classList.toggle('hidden',which!=='usage');$('nav-usage').classList.toggle('sel',which==='usage');$('settings-page').classList.toggle('hidden',which!=='settings');$('nav-settings').classList.toggle('sel',which==='settings');if(which==='project'){const st=!backScroll&&chatStash&&snapshot&&chatStash.folder===snapshot.folder&&!chatStash.atEnd?chatStash.scroll:null;toBottom();if(backScroll!=null){$('chat').scrollTop=backScroll;backScroll=null;}else if(st!=null)$('chat').scrollTop=st;else if(fromCut)focusAfterCut();}else FilesPanel.pauseAll();controls();drawTyping();placeError();creator.viewing(which,snapshot?.folder||null);if(which!=='project')PreviewUI.forget();drawNav();window.CreatorMemory?.pageChanged?.(which);if(which==='home'&&window.pageReady===true)homeFresh();}
 
 // 底部只有一个说话的框。有人问你事情时，默认就是回复那条消息；点叉改成发新消息。
 function controls(){
@@ -704,7 +704,7 @@ function reviewWords(p){const r=p.review||{},f=(p.findings||[]).map(x=>Object.as
   const rMust=(r.must||[]).map(said),rTips=(r.suggest||[]).map(said),rev=rMust.concat(rTips);
   const must=rMust.concat(f.filter(x=>x.must&&!near(x,rev))),tips=rTips.concat(f.filter(x=>!x.must&&!near(x,rev))),ask=(r.confirm||[]).map(said);
   const parts=[['必须改的',must],['请你自己确认的',ask],['建议',tips]];
-  const pending=p.state==='listening'?'（软件还在听整片，过一会儿会补上）':'';
+  const pending=p.state==='listening'?'（软件还在听整片，过一会儿会补上）':p.state==='stopped'?'（软件没查完整片就停了）':'';
   if(!p.review){
     const line=[projectCopy.notReviewed,must.length&&projectCopy.mustSoftware.replace('【数量】',must.length),
       tips.length&&projectCopy.tipsSoftware.replace('【数量】',tips.length)].filter(Boolean).join(' ');
@@ -996,6 +996,7 @@ function drawSnapshot(value){
   if(leaving)CreatorNav.keep(leaving,{draft:sw?sw.draft:typed,talk:talkTo?[talkTo,talkFolder,talkName]:null,reply:replyTo,dismissed,showAi,showAll,...($('chat').clientHeight?{scroll:$('chat').scrollTop,atEnd:nearBottom()}:chatStash&&chatStash.folder===leaving?chatStash:{atEnd:true})});
   // 换项目时工牌墙的齿轮弹窗也关掉（原来开着，点保存改到新项目里同一个席位）
   if(snapshot?.folder!==value.folder&&badgeWallCtrl&&badgeWallCtrl.close)badgeWallCtrl.close();
+  if(snapshot?.folder!==value.folder)window.LiteMembers?.close?.();   // 点工牌弹出的成员面板也一样
   // 拖文件那一条跟着项目走（drop.js 的 forget）；别家工具配置的黄条是上一个项目的，也收起
   if(snapshot?.folder!==value.folder){resetChatCopy();Drop.forget(value.folder);document.querySelector('.mcp-banner')?.remove();PreviewUI.forget();CutPage.forget(value.folder);if(currentPage==='cut')page('project');Previs.forget(value.folder);if(currentPage==='previs')page('project');PostUI.forget(value.folder);if(currentPage==='post')page('project');TimerUI.forget(value.folder);if(currentPage==='timer')page('project');GenUI.About.hide();TeamUI.Team.forget(value.folder);ReviewUI.forget(value.folder);if(currentPage==='review')page('project');CheckUI.forget();if(currentPage==='check')page('project');replyTo=null;dismissed=new Set();showAll=false;showAi=false;logSeat=null;logKey='';$('log-rows').replaceChildren();$('log-rows').win=null;$('log-rows').classList.remove('windowed');}
   // 小人按项目席位顺序固定每位的颜色和头顶配件
@@ -1253,7 +1254,7 @@ TeamUI.Waiting.attach({after:()=>{drawTyping();if(snapshot)drawStops();},box:$('
 TeamUI.NewProject.attach({api:creator,fail,opened:newProjectOpened});
 TeamUI.Team.attach({api:creator,seatState:s=>seatStates().find(x=>x.seat===s),seatStates:()=>seatStates(),name:s=>names.get(s)||s,refresh:()=>refresh(true),back:closeLog,tidy:t=>Chat.tidy(t,names),folder:()=>snapshot&&snapshot.folder});
 // 设置页（ui/settings.js）。retime：时间格式换了，对话按新格式重排一遍（时间是排的时候写进去的）
-CreatorSettings.attach({box:$('settings-page'),api:creator,theme,themePref,motion:()=>!document.documentElement.classList.contains('xr-freeze'),setMotion:figureMotion,notifyModes:()=>NOTIFY_MODES,onNotify:st=>notifyTitle(st),fail,page,
+CreatorSettings.attach({box:$('settings-page'),api:creator,theme,themePref,motion:()=>!document.documentElement.classList.contains('xr-freeze'),setMotion:figureMotion,notifyModes:()=>NOTIFY_MODES,onNotify:st=>notifyTitle(st),fail,page:to=>{const off=to==='cut'&&!CutPage.state().on,again=snapshot&&(to==='cut'&&!off?CutPage:to==='previs'?Previs:null);if(again)Promise.resolve(again.open()).catch(fail);else page(off?'project':to);},   // 从设置回剪辑页、预演页：走它们自己的打开，不然画面回来了，快捷键和刷新还停着
   retime:()=>{chatKey='';logKey='';if(snapshot)drawSnapshot(snapshot);}});
 const afterAsk=()=>window.CreatorOnboard&&typeof CreatorOnboard.whenAsked==='function'?CreatorOnboard.whenAsked():Promise.resolve();   // 第一次打开、用户答「看不看电脑上的 AI」之前，不去问那些程序（onboard.js 的 whenAsked）
 afterAsk().then(()=>TeamUI.Team.load()).then(()=>{if(snapshot){controls();drawLog();}drawOnboard();});   // 模型清单到了：打开着的那一位头上的模型名从「换模型」换成真名字（drawLogTools 的 key 带着显示的名字）
@@ -1288,8 +1289,19 @@ function syncBadgeWall(){
   if(!badgeWallCtrl)badgeWallCtrl=window.BadgeWall.mount(host,badgeWallCallbacks);
   if(!badgeBasesAsked&&creator.bases){badgeBasesAsked=true;askBadgeBases(false).catch(()=>{badgeBasesAsked=false;});}
   badgeWallCtrl.update({seats:badgeSeats(),bases:badgeBases,basesLoading:badgeBasesAsking>0,pack:window.CREATOR_FIGURE_PACK,activeSeat:logSeat||talkTo||'',theme:document.documentElement.dataset.theme});
+  window.LiteMembers?.refresh?.();   // 面板开着：勾和思考档跟着新的状态换
+}
+// 点工牌底下写着模型的那一条：就地弹出和新界面同一张成员面板（lite/members.js），点了马上存，不用再进编辑弹窗按「保存」。面板上的字也用新界面那一份
+if(window.LiteMembers&&window.LITE_TEXT){
+  const words=window.LITE_TEXT;
+  window.LiteMembers.attach({cards:'#members .bw-bar',api:()=>creator,t:(k,v)=>String(words[k]||'').replace(/\{(\w+)\}/g,(m,n)=>v&&v[n]!=null?v[n]:m),
+    esc:s=>String(s==null?'':s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),
+    seats:()=>badgeSeats().map(s=>({...s,name:s.title})),nameOf:id=>names.get(id)||id,face:()=>'',folder:badgeFolder,
+    bases:()=>badgeBases,setBases:b=>{badgeBases=b;syncBadgeWall();},
+    state:s=>s.job!==null&&s.job!==undefined?'work':'idle',changed:()=>refresh(true)});
 }
 const badgeWallCallbacks={
+  onQuickModel:window.LiteMembers&&window.LITE_TEXT?(id,bar)=>window.LiteMembers.open(id,bar):null,
   onMention:seat=>{const id=String(seat&&(seat.seat||seat.name)||seat||'');if(!id)return;const prompt=$('prompt');
     // Viola不 @ 也是给它的，只放字；之前点过别的成员（只发给它）的收起，和 @ 单子里选Viola一样（原来话还是只发给前一位）
     if(id==='viola'){const said='@'+(names.get(id)||id)+' ',v=prompt.value;prompt.value=(v&&!/\s$/.test(v)?v+' ':v)+said;setTalk(null);controls();}
@@ -1392,10 +1404,12 @@ Drop.attach({api:creator,bar:$('bring'),page:$('project-page'),form:$('composer'
     grip.onpointerup=u=>{set(page.getBoundingClientRect().right-u.clientX);grip.onpointermove=grip.onpointerup=null;grip.classList.remove('drag');try{localStorage.setItem(KEY,parseInt(page.style.getPropertyValue('--side-w'))||'');}catch(e){}};};
   grip.ondblclick=()=>{set(0);try{localStorage.removeItem(KEY);}catch(e){}};})();
 drawRecents();$('home-prompt').placeholder='正在打开上次的项目…';$('home-target-name').textContent='';
+// 从新界面的一个项目里点「换回旧界面」过来的：接着开那个项目，不用回首页再找一遍。新界面换之前记下是哪一个（lite.js 的 classicBtn），用一次就删
+function fromLite(){try{const k='creator-switch-folder',v=JSON.parse(localStorage.getItem(k)||'null');localStorage.removeItem(k);return v&&Date.now()-v.at<60000?v.folder:null;}catch(e){return null;}}
 // 上次的项目没打开（文件夹还在、别的原因）：只说这一件，不当成后台断了
 // 首页画好以后左栏其余项目的状态再读（main.cjs 的 creator:bootstrap 只先读了首页三张卡要的）
 (async()=>{try{await usePack();const quick=typeof creator.bootRecents==='function'?await creator.bootRecents().catch(()=>null):null;if(quick&&Array.isArray(quick.recents)){recents=quick.recents;booting=false;drawRecents();page('home');homeControls();window.homeReady=true;}   // 首页先画出来、能点：上次的项目在后面接着开
-    const mine=opens,initial=await creator.bootstrap();recents=initial.recents;booting=false;await loadRecentsSummary(true);drawRecents();if(initial.project&&(!quick||mine===opens&&!snapshot))drawSnapshot(initial.project);if(!quick||currentPage==='home')page('home');afterAsk().then(loadUsage);drawOnboard();drawTourTip();if(window.CreatorOnboard)CreatorOnboard.boot();if(initial.restoreError&&(!quick||mine===opens))errorNote(Error(initial.restoreError));
+    const mine=opens,came=fromLite(),initial=await creator.bootstrap();recents=initial.recents;booting=false;await loadRecentsSummary(true);drawRecents();if(initial.project&&(!quick||mine===opens&&!snapshot))drawSnapshot(initial.project);if(!quick||currentPage==='home')page('home');if(came&&mine===opens&&currentPage==='home'&&recents.some(p=>sameFolder(p.folder,came)))await gotoNotice({folder:came}).catch(fail);afterAsk().then(loadUsage);drawOnboard();drawTourTip();if(window.CreatorOnboard)CreatorOnboard.boot();if(initial.restoreError&&(!quick||mine===opens))errorNote(Error(initial.restoreError));
     if(initial.more)creator.recents().then(r=>{recents=r;drawNav();},()=>{});}
   catch(e){booting=false;drawRecents();fail(e);}finally{booting=false;homeControls();window.pageReady=true;}})();
 // 每秒取一次快照；没有成员在干活、30 秒里快照没变过、一分钟里没发过话、也没在等回复或报着错时，三秒取一次（空闲时桥接和主进程每秒白忙一次）

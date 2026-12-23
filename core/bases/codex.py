@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 from .base import HIDE, NARROW, Base, Stop, cli, command, narrowed, pre_tool_hook, user_dir, windows_hook
@@ -143,10 +144,10 @@ class Codex(Base):
         if Codex.catalog_seen is None:
             try:
                 listed = json.loads(self.run('debug', 'models')).get('models')
-                Codex.catalog_seen = [m for m in listed if isinstance(m, dict) and m.get('visibility') == 'list' and m.get('slug')]
+                Codex.catalog_seen = [m for m in listed if isinstance(m, dict) and m.get('slug')]   # also one it does not show, for the levels it takes
             except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError, Stop):
                 return None
-        return [dict(id=m['slug'], title=m.get('display_name') or m['slug']) for m in Codex.catalog_seen]
+        return [dict(id=m['slug'], title=m.get('display_name') or m['slug']) for m in Codex.catalog_seen if m.get('visibility') == 'list']
 
     def efforts(self, model):
         """Its catalog's levels for `model` that do the work themselves: ultra hands work to helpers of its own (see flags), persistent keeps
@@ -157,16 +158,44 @@ class Codex(Base):
         return [lv for lv in ('low', 'medium', 'high', 'xhigh', 'max') if lv in given]
 
     def effort_now(self, model):
-        """config.toml's level (its ultra run as high), else the model's own default."""
+        """config.toml's level (its ultra run as high) when the model takes it, else the model's own default, or its middle one where that is "none". None
+        for one it takes that is not offered here (minimal), and for a model not in its catalog, but medium where a config.toml says none (0.177.3 hands it on)."""
+        levels = self.efforts(model)   # first: it reads the catalog
+        found = next((m for m in Codex.catalog_seen or [] if m['slug'] == model), None)
         try:
             mine = self.config().get('model_reasoning_effort')
         except Stop:
             return None
-        if isinstance(mine, str) and mine:
-            return 'high' if mine == 'ultra' else mine if mine in self.efforts(model) else None
+        if mine in levels or mine == 'ultra' and ('high' in levels or not levels):
+            return 'high' if mine == 'ultra' else mine
+        given = [lv.get('effort') if isinstance(lv, dict) else lv for lv in (found or {}).get('supported_reasoning_levels') or []]
+        if (not found or mine in given and mine != 'ultra') and not self.says_none() or self.says_none() and self.elsewhere():
+            return None
+        level = found.get('default_reasoning_level') if found else 'medium'
+        return level if level in levels or not found else 'medium' if 'medium' in levels else next(iter(levels), None)
+
+    def written(self, key):
+        """What the config.toml files Codex may read for this turn (the user's, the computer's, a .codex one in its folder or above) say of `key`."""
+        out, here = [], [Path(self.dir).resolve() / 'x'] if self.dir else []
+        for folder in (self.home(), Path(os.environ.get('ProgramData') or '/etc') / ('OpenAI/Codex' if os.name == 'nt' else 'codex'), *(p / '.codex' for h in here for p in h.parents)):
+            with suppress(OSError, ValueError, RecursionError):
+                out.append(str(tomllib.loads((folder / 'config.toml').read_text(encoding='utf-8-sig')).get(key) or '').strip())
+        return out
+
+    def says_none(self):   # however it is spelled: Codex hands the word on as it is
+        return any(said.lower() in ('none', 'off', 'disabled') for said in self.written('model_reasoning_effort'))
+
+    def elsewhere(self):   # an address of the user's own: what it takes is not known here, it runs as they set it
+        return any(self.written('openai_base_url'))
+
+    def effort_default(self, model):
+        """Always named, as it is worked out above: a config.toml in the project's folder goes before the user's and may say none."""
+        return None if self.elsewhere() else self.effort_now(model)
+
+    def thinks(self, model):
+        self.models()
         found = next((m for m in Codex.catalog_seen or [] if m['slug'] == model), None)
-        level = (found or {}).get('default_reasoning_level')
-        return level if level in self.efforts(model) else None
+        return False if found and 'supported_reasoning_levels' in found and not self.efforts(model) else None
 
     def sees_images(self, model):
         self.models()

@@ -9,7 +9,7 @@ def snapshot(options):
     options = dict(options)
     if options.get('offline'):
         options['live'] = False
-    env = secrets(options.get('env_file'))
+    env = secrets(options.get('env_file'), options.pop('_key', None), options.get('_may'))
     selected = options.get('provider')
     wanted = groups.resolve(selected, ADAPTERS) if selected else []   # claude-code、opencode 这类名字先对到额度家
     accounts = []
@@ -43,7 +43,7 @@ def snapshot(options):
         accounts.append(account(selected))
     return clean({'schema_version': 1, 'kind': 'status', 'generated_at': times(time.time()), 'accounts': accounts}, secret_values(env))
 
-def session(provider, path, env_file=None):
+def session(provider, path, env_file=None, may=None):
     p = Path(path)
     if p.is_dir():
         files = sorted(p.rglob('session.v4.jsonl*'))
@@ -73,7 +73,7 @@ def session(provider, path, env_file=None):
               'turns':sum(s['turns'] for s in summaries), 'model_calls':sum(s['model_calls'] for s in summaries),
               'cost':None, 'quota_percent':None, 'reason':'记录没有可靠单价或套餐换算规则，不从 token 推算花费或套餐百分比。',
               'complete':all(s['ended'] for s in summaries), 'details':summaries}
-    return clean(result, secret_values(secrets(env_file)))
+    return clean(result, secret_values(secrets(env_file, may=may)))
 
 def advice(data, provider, model, now=None, min_remaining=1):
     """provider 可以写额度家的本名，也可以写底座、档位的名字（见 groups.py）。输出的 provider 照调用方写的，quota_group 写对到的额度家。"""

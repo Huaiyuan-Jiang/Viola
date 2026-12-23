@@ -97,14 +97,14 @@ def verdict(info):
 
 
 def args_for(enc, how, src, out):
-    """和 media.cjs 的 proxyArgs 一样的参数。how：cuda（N 卡全程在显卡上）或 plain。"""
+    """和 media.cjs 的 proxyArgs 一样的参数。how：cuda（N 卡全程在显卡上）、plain，或 cpu（AV1 只用处理器解，编码照旧用显卡）。"""
     tail = ['-map', '0:v:0', '-map', '0:a:0?', '-g', '15', '-bf', '0', '-b:v', '1500k', '-maxrate', '3000k', '-bufsize', '3000k',
             '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', '-y', str(out)]
     head = ['-hide_banner', '-nostdin', '-loglevel', 'error']
     if how == 'cuda':
         return [*head, '-threads', '1', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '2', '-i', str(src), '-filter_threads', '1',
                 '-vf', 'scale_cuda=-2:540:format=nv12', '-c:v', enc, '-preset', 'p1', '-rc-lookahead', '0', '-surfaces', '4', '-delay', '0', *tail]
-    return [*head, '-hwaccel', 'd3d11va', '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
+    return [*head, *([] if how == 'cpu' else ['-hwaccel', 'd3d11va']), '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
 
 
 def try_encoder(ffmpeg, enc, timeout=TRY):
@@ -129,10 +129,16 @@ def videos_in(work):
     return sorted(found)
 
 
-def target_of(work, rel, src):
-    """副本名里带路径、大小、修改时间（到纳秒）的指纹：不同文件夹里的同名文件、同一秒落盘的文件不会认成同一份。"""
+def ways(enc, info):
+    """先后试哪几种解码。AV1 只用处理器解：没有再编码、只剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 shell/cut/export.cjs 的 HW_CODECS）。"""
+    return ['cpu'] if info['codec'] == 'av1' else ['cuda', 'plain'] if enc == 'h264_nvenc' and not info['turned'] else ['plain']
+
+
+def target_of(work, rel, src, codec=''):
+    """副本名里带路径、大小、修改时间（到纳秒）的指纹：不同文件夹里的同名文件、同一秒落盘的文件不会认成同一份。
+    AV1 多记一笔转法：以前用显卡解坏的那几份不再认。"""
     st = src.stat()
-    stamp = hashlib.sha1(f'{rel}|{st.st_size}|{st.st_mtime_ns}'.encode('utf-8')).hexdigest()[:14]
+    stamp = hashlib.sha1((f'{rel}|{st.st_size}|{st.st_mtime_ns}' + ('|av1-cpu' if codec == 'av1' else '')).encode('utf-8')).hexdigest()[:14]
     return work / FOLDER / f'{Path(rel).stem[:50]}_{stamp}_540p.mp4'
 
 
@@ -184,7 +190,7 @@ def run(rest, work, ctx=None):
         tested = {}   # 编码器 → True/False，这条命令里每个只试一次
         order = list(ENCODERS)   # 转成功过的排到最前面（和剪辑页一样：用过哪个就一直用哪个）
         for rel, path, info, why in todo:
-            out = target_of(work, rel, path)
+            out = target_of(work, rel, path, info['codec'])
             if out.is_file() and out.stat().st_size > 0:
                 made.append((rel, out, info, path.stat().st_size, out.stat().st_size, 0.0, '已有'))
                 continue
@@ -202,7 +208,7 @@ def run(rest, work, ctx=None):
                     busy = True
                 if not tested[enc]:
                     continue
-                for how in (['cuda', 'plain'] if enc == 'h264_nvenc' and not info['turned'] else ['plain']):
+                for how in ways(enc, info):
                     remain = left_time()
                     if remain is not None and remain < 2:
                         timed_out = True

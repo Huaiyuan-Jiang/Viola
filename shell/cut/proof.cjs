@@ -10,8 +10,13 @@ const say=v=>typeof v==='string'?v.replace(/\s+/g,' ').trim().slice(0,SAY):'';
 function item(x,kind){if(!x||typeof x!=='object')return null;const s=say(x.say);if(!s)return null;const at=num(x.at),to=num(x.to);
   return {kind:typeof (x.kind||kind)==='string'?String(x.kind||kind).slice(0,20):'',at,to:at!=null&&to!=null&&to>=at?to:null,say:s,must:x.must===true};}
 const items=(a,kind)=>(Array.isArray(a)?a:[]).slice(0,LIST).map(x=>item(x,kind)).filter(Boolean);
-function clean(d){const r=d.review&&typeof d.review==='object'?d.review:null;
-  return {state:d.state==='listening'?'listening':'done',length:num(d.length),findings:items(d.findings),
+// 记录还写着在听、后台那个进程却已经不在了：回 stopped，页面写没查完，不一直说还在听（插件那边是 proof.py 的 gone）。没记下进程号的，过一分钟就算没起来
+function stopped(d,dir){if(d.state!=='listening')return false;
+  let pid=0;try{pid=+fs.readFileSync(path.join(dir,'proof.pid'),'utf8');}catch{}
+  if(!Number.isInteger(pid)||pid<=0)return typeof d.started==='number'&&Date.now()/1000-d.started>60;
+  try{process.kill(pid,0);return false;}catch(e){return e.code!=='EPERM';}}
+function clean(d,dead){const r=d.review&&typeof d.review==='object'?d.review:null;
+  return {state:dead?'stopped':d.state==='listening'?'listening':'done',length:num(d.length),findings:items(d.findings).map(x=>({...x,must:false})),   // 软件量到的都只是提醒，以前的记录标着 must 的也一样
     review:r?{verdict:['pass','fix','unsure'].includes(r.verdict)?r.verdict:null,by:typeof r.by==='string'?r.by.slice(0,40):'',must:items(r.must,'must'),suggest:items(r.suggest,'suggest'),confirm:items(r.confirm,'confirm')}:null};}
 // film：成片在项目里的相对路径（比如 导出/第一集.mp4）。.creator 是点开头的文件夹，inside.parts 不认，这里自己按真实路径守：
 // 草稿区那一层和每份 proof.json 的真实路径都要在项目里面（链接到项目外的不读）
@@ -24,6 +29,6 @@ function read(folder,film){
   for(const n of names.slice(-500)){let real,st;try{real=fs.realpathSync.native(path.join(dir,n,'proof.json'));st=fs.statSync(real);}catch{continue;}
     if(!inside.within(base,real)||!st.isFile()||st.size>MAX||(best&&st.mtimeMs<=best.at))continue;
     let d;try{d=JSON.parse(fs.readFileSync(real,'utf8'));}catch{continue;}
-    if(d&&typeof d==='object'&&d.film===film)best={at:st.mtimeMs,d};}
-  return best?clean(best.d):null;}
+    if(d&&typeof d==='object'&&d.film===film)best={at:st.mtimeMs,d,dir:path.dirname(real)};}
+  return best?clean(best.d,stopped(best.d,best.dir)):null;}
 module.exports={read,clean};

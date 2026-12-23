@@ -1,6 +1,6 @@
 ---
 name: character
-description: 为同一角色整理能跨镜头沿用的设定。
+description: 用户选了预设「角色设定」，或说要让同一个角色每个镜头都长一样时用。
 ---
 # 角色设定
 

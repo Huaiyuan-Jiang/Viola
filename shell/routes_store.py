@@ -231,6 +231,21 @@ class RouteStore:
         channel = next((c for c in preset.get('channels', []) if c['harness'] == harness), None)
         return channel is not None and endpoint == https_url(channel['base_url'])
 
+    def saved(self):
+        """Every row as it is kept, with has_key. Only looks: no program is looked for, nothing is moved or written."""
+        return [dict(row, has_key=self.vault.exists(self._slot(row))) for row in self._load().values()]
+
+    def empty(self):
+        """Is no row kept here at all, one of an older version included?"""
+        return not self._load_all()[1][0]
+
+    def vendor_key(self, preset_id):
+        """The key kept for this vendor on its own address, or None. Only looks: no other row is read, no program is looked for, nothing is moved or written."""
+        for row in self._load().values():
+            if row['preset_id'] == preset_id and row['endpoint'] == self._destination(row)[0] and self.at_vendor(preset_id, row['harness'], row['endpoint']) and self.vault.exists(self._slot(row)):
+                return self.vault.read(self._slot(row))
+        return None
+
     @staticmethod
     def _moved(channel, row):
         """A preset's line at an address of the user's: the vendor's own protocol while the address is still the vendor's (same domain),

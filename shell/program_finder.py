@@ -434,8 +434,8 @@ def on_path(names, value):
                     break
 
 
-def candidates(pid, spec=None):
-    """按 SOURCES 的顺序给出 (哪一处, 路径)，同一个文件只给一次。只看文件在不在。"""
+def candidates(pid, spec=None, sources=SOURCES):
+    """按 SOURCES 的顺序给出 (哪一处, 路径)，同一个文件只给一次。只看文件在不在；sources 以外的地方（PATH、注册表、开始菜单……）一眼都不看。"""
     spec = spec or spec_of(pid)
     names = tuple(spec['names'])
     files = {n + e for n in names for e in EXTS}
@@ -454,13 +454,14 @@ def candidates(pid, spec=None):
     mine = remembered().get(pid)
     if mine and Path(mine).is_file() and not member_reachable(mine) and fresh(mine):   # 读的时候也挡：以后多了别的写法也不会把成员能写的地方当成用户指的
         yield 'remembered', Path(mine)
-    for p in on_path(names, os.environ.get('PATH', '')):
+    elsewhere = not set(sources) <= {'own', 'remembered', 'bundled'}
+    for p in on_path(names, os.environ.get('PATH', '')) if elsewhere else ():
         if fresh(p):
             yield 'path', p
-    for p in on_path(names, os.pathsep.join(login_path())):
+    for p in on_path(names, os.pathsep.join(login_path())) if elsewhere else ():
         if fresh(p):
             yield 'login', p
-    for place in spec.get('places', ()):
+    for place in spec.get('places', ()) if elsewhere else ():
         if fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA|MCODE_\w+)\}', place):
             continue   # 测试里不看系统级的官方位置（Program Files、C:/ffmpeg 这类），免得认到这台电脑真装的
         for p in place_files(place):
@@ -468,15 +469,15 @@ def candidates(pid, spec=None):
                 yield 'places', p
     try:
         from core.bases.base import carried
-        for _, p in carried(pid) if not pid.startswith('acp-') and pid not in TOOLS else ():
+        for _, p in carried(pid) if elsewhere and not pid.startswith('acp-') and pid not in TOOLS else ():
             if fresh(p):
                 yield 'carried', p
     except ImportError:   # 核心不在时（单独测这个文件）：少这一处
         pass
-    for p in _in_dirs(names, manager_dirs()):
+    for p in _in_dirs(names, manager_dirs()) if elsewhere else ():
         if fresh(p):
             yield 'managers', p
-    reg = _registry_index(_env_key())
+    reg = _registry_index(_env_key()) if elsewhere else {}
     for f in files:
         for p in reg.get(f, ()):
             if p.is_file() and fresh(p):
@@ -490,7 +491,7 @@ def candidates(pid, spec=None):
         for p in _in_dirs(names, [Path(r) / sub for r in roots]):
             if fresh(p):
                 yield 'registry', p
-    menu = _start_menu_index(_env_key())
+    menu = _start_menu_index(_env_key()) if elsewhere else {}
     for f in files:
         for p in menu.get(f, ()):
             if p.is_file() and fresh(p):
@@ -539,7 +540,7 @@ def find(pid, verify=False, spec=None, sources=SOURCES):
     verify=False 只看文件（快，选程序、存 Key 时用）；verify=True 逐个起一次查版本，起得来的第一个算数，起不来的记进 failed。"""
     spec = spec or spec_of(pid)
     failed = []
-    for via, path in candidates(pid, spec):
+    for via, path in candidates(pid, spec, sources):
         if via not in sources:
             continue
         if not verify:

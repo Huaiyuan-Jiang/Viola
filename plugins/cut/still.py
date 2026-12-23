@@ -139,9 +139,15 @@ def save(work, directory, index, image):
     return file.relative_to(work).as_posix()
 
 
-def warnings(work, doc):
+def warnings(work, doc, name=None):
     notes = []
     if any(c.get('transition') for t in doc['tracks'] for c in t['clips']):
+        if name:   # 被上层整个盖住、成片里看不到的转场照摆法算得出，先说
+            from . import seam_cover
+            try:
+                notes += seam_cover.lines(work, doc, name)
+            except Exception:   # noqa: BLE001  提醒是附加的，算不出不挡取图
+                pass
         notes.append('跨段转场未核，请复查切点两侧。')
     try:
         word_files.checked(work, '后期', True)
@@ -163,7 +169,7 @@ def execute(work, mode, given, options, ctx, expected=None):
             snapshot(work, given, expected)
         return result
     points = times(options['--at'], total(doc))
-    notes = warnings(work, doc)
+    notes = warnings(work, doc, name)
     if options.get('--save'):
         return keep(work, doc, points, options['--save'], ctx, notes)
     if mode == 'peek':

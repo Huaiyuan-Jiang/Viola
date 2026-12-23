@@ -138,7 +138,7 @@ def call(bridge, request):
     elif method == 'exists': result = bridge.exists(request.get('path',''))
     elif method == 'setup': result = bridge.setup(request.get('name') if isinstance(request.get('name'), str) else None)
     elif method == 'modePlugins': result = bridge.mode_plugins(request.get('add'))
-    elif method == 'bases': result = bridge.bases(request.get('fresh') is True)
+    elif method == 'bases': result = bridge.bases(request.get('fresh') is True, request.get('folder'))
     elif method == 'caps': result = asked_caps(bridge)
     elif method == 'defaults': result = bridge.defaults()
     elif method == 'defaultsSet': result = bridge.defaults_set(request.get('data'))

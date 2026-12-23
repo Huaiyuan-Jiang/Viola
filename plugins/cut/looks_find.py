@@ -79,6 +79,8 @@ def search(words, kind=''):
 
 
 def say_search(words, kind='', limit=20, starred=()):
+    from . import three_hint
+    three = three_hint.say(words, kind=kind)   # 搜三维的：先指到 anim 的三维模板（加了 --kind 入场、转场这些时不提）
     found = search(words, kind)
     if starred:   # 收藏的（favs.py）排最前面、带 ★
         star = set(starred)
@@ -86,9 +88,9 @@ def say_search(words, kind='', limit=20, starred=()):
         found = [(sc, p, ('★ ' if n in star else '') + n, *rest) for sc, p, n, *rest in found]
     what = ' '.join(words) + (f'（只看 {kind}）' if kind else '')
     if not found:
-        return (f'没搜到「{what}」。换个说法（比如用途：价格、人名、片头；样子：发光、立体、霓虹；调子：综艺、温柔、科技），'
-                '或者 cut style list 看各类全表。')
-    out = [f'搜「{what}」找到 {len(found)} 种，最贴的排前面：']
+        return (three + '\n' if three else '') + (f'没搜到「{what}」的花字和转场。换个说法（比如用途：价格、人名、片头；样子：发光、立体、霓虹；调子：综艺、温柔、科技），'
+                                                    '或者 cut style list 看各类全表。')
+    out = ([three, ''] if three else []) + [f'搜「{what}」找到 {len(found)} 种{"平面的花字和转场" if three else ""}，最贴的排前面：']
     for score, part, n, label, group, desc in found[:limit]:
         where = PART_WORD[part] + (f'·{group}' if group else '')
         out.append(f'- {n} {label}（{where}）：{desc}')

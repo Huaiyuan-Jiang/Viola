@@ -523,7 +523,7 @@
   function transcribeQuestion(text){const t=String(text||'');return /听不懂视频里说的话/.test(t)||/转写/.test(t)&&/设置|接好|配好|配置|没配|没装|转写程序/.test(t);}
   function loginLost(text){return failedReply(text)&&/登录失效或订阅过期/.test(String(text||''));}
   // 只有「没有可用的 AI」（电脑上没装对应 AI 程序）走这条提示；未登录、额度、状态未查清、其他拦截一律不匹配。
-  const NO_AI_WHY=/这台电脑上(?:找不到[^。\n]{1,40}的程序|没装[^。\n]{1,40}|没找到[^。\n]{1,40})|(?:^|[：:]\s*)未安装\s*[^\s。\n]{1,30}|(?:^|[：:，,。\s])没找到这个程序/;
+  const NO_AI_WHY=/这台电脑上(?:找不到[^。\n]{1,40}的程序|没装[^。\n]{1,40}|没找到[^。\n]{1,40})|(?:^|[：:]\s*)未安装\s*[^\s。\n]{1,30}|(?:^|[：:，,。\s])没找到这个程序|还没接上任何 AI/;
   const NO_AI_NOT=/登录失效|订阅过期|没登录|未登录|还没有登录|还没登录|没有用[^\n。]{0,12}登录|查不到登录|额度用完|撞额度|额度不够|余额不足/;
   const NO_AI_WORDS={title:'还没接上 AI，现在没法干活。',hint:'先接上一家 AI。接好后，刚才那句话还在。',btn:'去接 AI'};
   function noAiReply(text){
@@ -539,7 +539,9 @@
   function noAiBases(bases,seatBase){
     if(seatBase==='fake'||!Array.isArray(bases)||!bases.length)return false;
     if(bases.some(b=>!b)||isFakeBases(bases))return false;
+    const own=!!seatBase&&seatBase!=='opencode';
     return bases.every(b=>{
+      if(b.unseen)return b.unseen===true&&!own;   // 用户没点头让看电脑上的 AI、软件里也没存过他的东西：和没接一样，先去接（存过、认不准接的是哪家的是 'saved'，不拦）；这个项目自己定了用哪家的不拦，照发，真用不了后台会说
       if(b.usable!==false)return false;
       const w=String(b.why||'');
       return /(?:没装|未安装|没找到|找不到)/.test(w)&&!/登录|API Key|按量计费|查不到登录|尚未确认|没在软件里确认/.test(w);

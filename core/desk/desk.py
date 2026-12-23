@@ -28,7 +28,8 @@ LIVE_S = 0.1   # how often at most the words being said are written out for the 
 # hear either and end up judging by the transcript alone. Named for listening counts as asked to listen.
 EARS_NAMED = re.compile(r'听写|听音|听录音|听声|听讲话')
 NO_EARS = ('这台电脑上没有能直接听声音的 AI，听写帮手没有叫来。录音先用 material 插件转成文字（python {kit}/tool.py material 录音文件；装了本地转写工具就在这台电脑上转，'
-           '不花额度），再拿文字去核对。要听语气、配乐这类文字里没有的，照实告诉用户这一处没人听过，请用户自己听一下。')
+           '不花额度），再拿文字去核对。要听语气、配乐这类文字里没有的，照实告诉用户这一处没人听过，请用户自己听一下。'
+           '前后两句定不下来该留哪句，就两句都留着，交片时告诉用户在第几秒，请用户听一下再定。')
 MADE_UNCHECKED = ('这件活没有交付卡，项目里也没打开交付检查，所以 check 这次一个文件都没查（不是查了没通过）。这件活里插件做出来的：{files}。'
                   '这只说明文件出来了、不是空的，没人看过画面、听过声音。回话里不提检查（不说检查过了，也不说没通过、没检查），照常交，请用户自己看一眼。')   # 「没过」会被读成查了失败；回话规矩不说内部怎么检查
 TOLD_OWNER = '已经发到对话里，用户看得到。这不是问题，不用等回答，接着做。'
@@ -1121,7 +1122,7 @@ class Desk:
             if args.name == 'owner' and action != 'cancel' and (words := self.jargon(args.text)):
                 raise model_kit.Bad(job.PLAINER_KIT.format(words='、'.join(words)))
             if args.name == 'owner' and action == 'tell' and not args.fixes and (before := self.told_before(seat, args.text)):   # the same plan twice, long apart
-                raise model_kit.Bad(f'没有发出去：这句和你前面发给用户的 {before["id"]} 号几乎一样，用户已经看到了。没有新进展就不用再说；有新进展只说新的那部分（做完了第几步、剪掉了什么、片子多长）。')
+                raise model_kit.Bad(f'没有发出去：这句和你前面发给用户的 {before["id"]} 号说的一模一样（只差标点或空格也算），用户已经看到了。没有新进展就不用再说；有新进展只说新的那部分（做完了第几步、剪掉了什么、片子多长）。')
             if args.name == 'owner' and action != 'cancel' and self.foreign(args.text):
                 raise model_kit.Bad('没有发出去：对用户说的话要用用户说话的语言，也不提软件小工具的名字（用户没见过它们）。用用户的语言把这句话重写一遍再发；用户点名要的别种语言的内容（译文、字幕、文案这一类）原样留着，长的放进文件。')
         if seat != 'owner' and isinstance(args, list) and any(map(self.foreign, shown_why(args))):   # what the user watches beside its place in the cut
@@ -1224,15 +1225,15 @@ class Desk:
         text = text if seat == 'owner' else model_kit.shelved(text=text)
         return text + self.said_again(seat, record) + ('\n\n' + self.render(fresh, True) if fresh else ''), code
 
-    def told_before(self, seat, text, alike=0.8):
-        """An earlier message of this seat's to the user that says nearly the same: its words compared with punctuation and spaces
-        left out. A plan sent twice comes well above `alike`; step reports compared with one another, far below it."""
-        import difflib
-        bare = lambda s: re.sub(r'[\s，。、：:；;！!？?（）()"“”‘’「」\-]', '', str(s or ''))   # noqa: E731
+    def told_before(self, seat, text):
+        """An earlier message of this seat's to the user that says the very same, punctuation and spaces aside; one word or number different is news.
+        A mark between two digits and a minus before one belong to the number: 1.5 is not 15, nor 1、2 the same as 12."""
+        marks = r'(?:[\s，。、,.：:；;！!？?（）()《》【】"“”‘’「」…—~]|-(?!\d))++'
+        bare = lambda s: re.sub(rf'(?<!\d){marks}|{marks}(?!\d)', '', str(s or ''))   # noqa: E731
         said = bare(text)
         with self.lock:
             earlier = [m for m in self.msgs if m['sender'] == seat and m['to'] == 'owner' and not m.get('re') and not m.get('withdrawn')][-20:]
-        return next((m for m in reversed(earlier) if said and difflib.SequenceMatcher(None, said, bare(m['text'])).ratio() >= alike), None)
+        return next((m for m in reversed(earlier) if said and bare(m['text']) == said), None)
 
     def seal_for(self, seat):
         """The seal a turn starting now is checked against. Taken afresh only while no other seat of this desk is at work (the user's own

@@ -1,6 +1,6 @@
 {
   "name": "look",
-  "line": "取图分原帧和标注图，查声音、认硬字幕，混拼用 look compose",
+  "line": "要看画面、听声音、认硬字幕时用，几张拼一起用 look compose",
   "usage": "python {kit}/tool.py look frames 文件 --at 1.5,4 [--sheet]` 或 `python {kit}/tool.py look listen 文件 --range 0..10`；整部片子找镜头先看一张总览图：`python {kit}/tool.py look overview 文件`；一堆图片（漫画页、候选封面）先拼成带号码的总览：`python {kit}/tool.py look gallery 文件夹`；读硬字幕并拼图，识别失败只出图：`python {kit}/tool.py look ocr 视频 --range 起..止",
   "evidence": "不凭猜测下结论：真看画面、听声音、量时间线，帮着找出黑场、静帧、刀口、声道和响度这类问题。",
   "needs": [

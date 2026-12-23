@@ -4,22 +4,28 @@ import json
 import re
 from copy import deepcopy
 
-from . import atomic_rows, ops as o
+from . import atomic_rows, ops as o, quiet_film
 
-ACTIONS = ('add', 'text', 'set', 'move', 'trim', 'rm', 'swap', 'split')
+ACTIONS = ('add', 'text', 'set', 'move', 'trim', 'rm', 'swap', 'split', 'motion', 'track')   # motion：anim put 带实拍放好后几层一起推近；track 只在混合编辑里加轨用（track add video …）
 EXAMPLE = '例如 [["add","素材/图.png","--dur","3"],["set","@1","x=0.1"]]。'
 
 
-def parse(raw):
+def parse(raw, original=None):
+    """清单是一个数组；别的插件交来的可以写成 {"timeline": 算这张清单时那份时间线文件的 SHA-256, "rows": [...]}，和现在的对不上就整批不存。"""
+    handed = False
     try:
         rows = json.loads(raw.decode('utf-8-sig'))
     except json.JSONDecodeError as error:
         raise o.Bad(f'编辑清单第 {error.lineno} 行第 {error.colno} 列读不懂。' + EXAMPLE) from None
     except (UnicodeError, RecursionError, ValueError):
         raise o.Bad('请用 UTF-8 的 JSON 数组，每项写动作和参数。' + EXAMPLE) from None
+    if isinstance(rows, dict) and set(rows) == {'timeline', 'rows'}:
+        if original is not None and rows['timeline'] != hashlib.sha256(original).hexdigest():
+            raise o.Bad('算这张清单以后，这一集被改过，整批没有保存。照现在的时间线再做一次。')
+        rows, handed = rows['rows'], True
     if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
         raise o.Bad('一次写 1 到 500 项编辑。' + EXAMPLE)
-    return rows
+    return rows, handed
 
 
 class Draft:
@@ -62,9 +68,11 @@ class Draft:
         op, *args = row
         if op not in ACTIONS:
             raise o.Bad('动作只支持 ' + '、'.join(ACTIONS) + '。' + EXAMPLE)
+        if op == 'track' and (args[:1] != ['add'] or args[1:2] not in (['video'], ['audio'], ['text'])):
+            raise o.Bad('清单里轨道只支持加一条：["track","add","video","--name","叠加层"]；锁轨、改名、显隐单独用 cut track。')
         if any(x.partition('=')[0] in ('--rows', '--preview', '--force') for x in args):
             raise o.Bad('一项只写一次实际修改，不要嵌套清单、预览或强制操作。')
-        if op not in ('add', 'text') and re.fullmatch(r'@[0-9]+', args[0]):
+        if op not in ('add', 'text', 'track') and re.fullmatch(r'@[0-9]+', args[0]):
             source = int(args[0][1:]) if len(args[0]) <= 4 else None
             if source in self.failed:
                 # 引用失败项的操作也不能提供新片段。沿整条引用链只报最初的原因。
@@ -75,13 +83,29 @@ class Draft:
             if not target:
                 raise o.Bad(f'{args[0]} 没有对应的新片段，请写前面新增片段的行号或已有编号。')
             args[0] = target
+        if op == 'motion' and '--clips' in args[:-1]:   # 一起推近只推清单里新放的几段：--clips @1,@2 换成它们的编号
+            at = args.index('--clips') + 1
+            ids = []
+            for ref in args[at].replace('，', ',').split(','):
+                ref = ref.strip()
+                if re.fullmatch(r'@[0-9]{1,3}', ref):
+                    source = int(ref[1:])
+                    if source in self.failed:
+                        self.failed.add(index)
+                        self.dependent += 1
+                        return
+                    if not self.new.get(source):
+                        raise o.Bad(f'{ref} 没有对应的新片段，请写前面新增片段的行号或已有编号。')
+                    ref = self.new[source]
+                ids.append(ref)
+            args[at] = ','.join(ids)
         o.COMMANDS[op](self.work, me, [self.name, *args], batch=self)
 
 
 def commit(work, me, a, ctx, name, doc, original, timeline):
     rel, raw = atomic_rows.snapshot(work, a.rows, mixed=True)
     atomic_rows.verify(a, ctx, rel, raw, timeline, original)
-    actions = parse(raw)
+    actions, handed = parse(raw, original)
     draft = Draft(work, name, doc)
     problems = []
     stopping = ctx.get('stopping')
@@ -125,9 +149,11 @@ def commit(work, me, a, ctx, name, doc, original, timeline):
 
     def say(saved):
         notes = [f'已将 {len(actions)} 项修改一起保存为第 {saved["revision"]} 版。']
+        if handed and draft.new:   # 交单子的插件拿它认自己放的是哪一段，不去猜
+            notes.append('新片段：' + '、'.join(f'@{i} 是 {cid}' for i, cid in sorted(draft.new.items())) + '。')
         if 'rows_producer' not in ctx and a.producer_exit is None:
             notes.append('制表脚本退出码未核。若由脚本生成，请带上 --producer-exit 和本次退出码。')
-        return '\n'.join(notes)
+        return '\n'.join(notes) + quiet_film.told(name, quiet_film.together(draft.doc, set(draft.new.values())))
 
     def plan(current):
         atomic_rows.check_log(work, name)

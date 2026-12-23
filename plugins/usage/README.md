@@ -17,13 +17,15 @@
 
 ## 列哪几家：只列这位用户自己配了的
 
-`status` 不带 `--provider` 时，只列这台电脑上找得到登录或凭据的家，一家都没配就是空列表，不列一排「读不到」。怎么算配了，只看本机文件和环境变量，不联网：
+`status` 不带 `--provider` 时，只列这台电脑上找得到登录或凭据的家，一家都没配就是空列表，不列一排「读不到」。怎么算配了，只看本机文件和环境变量，不联网。
+
+能看哪几家，插件自己不判断，由起它的那一边告诉它（`ctx` 的 `may`：`'*'` 是都能看，一份底座名单是只看这几家，没给就一家都不看）。窗口和成员那边都照 `core/bases/consent.py`：用户点过头让软件看电脑上的 AI 是都能看，没点头只看他已经在软件里用着的。用户自己在命令行里敲的都能看。窗口和无界面起它时只带 `env.json` 里列的环境变量，别家的密钥进不了这个进程。
 
 | 家 | 算配了的条件 |
 | --- | --- |
 | `claude` | 软件里的 Claude 成员报过额度（用户文件夹里有 `额度_claude.json`），或者 Claude Code 的目录在（`CLAUDE_CONFIG_DIR` 或 `~/.claude`） |
 | `codex` | Codex 的目录在（`--codex-home`、`CODEX_HOME` 或 `~/.codex`） |
-| `deepseek-official` | 有 `DEEPSEEK_API_KEY`（环境变量，或者 DeepSeek Harness 的 `.env` 里写了） |
+| `deepseek-official` | 有 `DEEPSEEK_API_KEY`（环境变量，或者 DeepSeek Harness 的 `.env` 里写了），并且让看 `dsh` 这一家；用户在软件里填过 DeepSeek Key 的，窗口查额度用那一把 |
 
 只有这三家。别的程序的登录文件、密钥和网页 Cookie，这个插件一概不读，也不会连它们的主机。用 `--provider` 点名要一家这里没有的名字，按不认得的名字处理，回一条 `unknown`，不报错。用 `--provider` 点名要上面三家里还没配的一家，照样回这一家，`status` 是 `unknown`，`reason` 写「这台电脑上没找到这一家的登录或凭据」。只配了推理线路、没有只读额度接口的家（比如只用 API Key 的各家模型线路）不列，列出来也只有一句读不到。
 

@@ -1,6 +1,6 @@
 {
   "name": "preset",
-  "line": "用 preset search 找做法，用户明确选中才启用整套预设",
+  "line": "想找现成做法时用 preset search，用户明确选中才启用整套预设",
   "usage": "python {kit}/tool.py preset search 任务描述；preset reference 名字 [步骤名] 只借步骤；preset guide mix|cut|anim|gen；选中后 preset show 名字 查看本次参数",
   "evidence": "用户每次剪口播都要一句句交代同一套要求（响度、气口、同一句用最后一遍、字幕不要底框），漏说一条成片就返工；反复要的那套做法没有一键能用的东西，AI 也没法按名字调出来照着干。",
   "needs": [],

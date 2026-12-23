@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted
+from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted, which
 
 # The harness's own ways to start other models, go online or load skills. Left on, a stuck model used them to call five
 # other models behind the software's back; models reach each other through the kit instead.
@@ -128,8 +128,7 @@ def reset_time(message, epoch=False):
 
 
 def explain(error):
-    """A failed turn's error -> (verdict, sentence). Judged by the code dsh gives and the vendor's words, never by digits like 429
-    that also turn up inside request ids."""
+    """A failed turn's error -> (verdict, sentence), by the code dsh gives and the vendor's words, never by digits like 429 (request ids have them too)."""
     code, message = error.get('code'), str(error.get('message') or '')
     said = f'原话：{message[:400]}'
     if code == 'QUOTA':
@@ -142,6 +141,15 @@ def explain(error):
     return 'channel', f'{CODES.get(code, "AI 服务报错")}（{code}）。{said}'
 
 
+# As on a key's line (tools/key_routes.py once_more, the same words and rule; one day one). SAID: what makes a user's own deepseek line theirs.
+ONCE_WITHOUT = '对方没接下这一次，软件去掉思考又发了一次。'   # 占位，等定稿
+AFRESH = '这个对话里可能有对方不收的思考内容，软件换一个新对话接着做。（stream broken）'   # 占位，等定稿；英文两个词要留着
+CAUSE = re.compile(r'\b(?:401|402|429)\b|RATE_LIMIT|unauthori|未登录|api.?key|密钥|令牌|rate.?limit|too many requests|限流|频繁|quota|usage.?(?:limit|cap|exceed)|资源包|限额|balance|credits'
+                   r'|余额|额度|欠费|充值|\bnetwork\b|网络|unable to connect|connection|socket|fetch failed|ECONN|ENOTFOUND|timed? ?out', re.I)
+ABOUT = re.compile(r'(?<!-)(?:thinking|reasoning)|budget.?tokens|思考|推理(?:强度|档|参数|模式|内容)|without finish_reason', re.I)
+SAID = re.compile(r"""reasoning|thinking|compat|\bapi:|baseURL:(?! *['"]?https://api\.deepseek\.com(?:/v1)?/?['"]? *$)""", re.I | re.M)
+
+
 class Dsh(Base):
     name, title, fix = 'dsh', 'dsh', '装好 dsh 并登录一次'
     stdin_prompt = mcp = True
@@ -150,15 +158,70 @@ class Dsh(Base):
     blind_sign = 'does not declare image input'
     delegates = ('subagent', 'subagent_fork', 'workflow', 'send_message')
     effort_how = 'flag'   # reasoningEffort in the model's patch
-    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): off, high and max go through (thinking disabled, or on with
-    # reasoning_effort), low is turned down for its chat address. Another vendor's levels are not known: none is given.
-    EFFORTS = {'deepseek': ('off', 'high', 'max')}
+    # DeepSeek's line in dsh 0.2.1 (real dsh against a stand-in vendor): high and max go through, low is turned down for its chat address.
+    # Another vendor's levels are not known: none is given, and none is named that was not picked, since dsh starts no turn on a level its line
+    # does not take. A line on a key is written by this software and names its own (tools/key_routes.py).
+    EFFORTS = {'deepseek': ('high', 'max')}
+    bare, shy, did = False, 0, False   # bare: asked as 0.1.19 asked it; shy: over after work or for a reason nobody can tell, so the desk's own going on asks for no thinking; did: as in key_routes
 
     def __init__(self):
         self.record, self.cache, self.t = None, {}, self.fresh()
 
     def efforts(self, model):
         return list(self.EFFORTS.get(spec(model)[0], ()))
+
+    def effort_for(self, model):
+        """A level written in the model's name (provider/model@high) as before, else the seat's. The card offers no "off" any more, but one an older version
+        kept is still handed on as it is, on the DeepSeek line that took it: without it dsh goes by the line's own default level, which this model may
+        refuse, and then starts no turn. Never on a key (dsh_key): that line is written here and always thinks."""
+        given = spec(model)[2]
+        if given:
+            return given
+        if self.effort == 'off' and self.name == 'dsh' and spec(model)[0] in self.EFFORTS:
+            return 'off'
+        return super().effort_for(model)
+
+    def effort_default(self, model):
+        """High on DeepSeek's line as dsh itself has it, given a key by the user and no more (SAID): told no level, dsh writes thinking off there (0.2.1).
+        For the two models dsh lists there alone: with a level named, it starts no turn on another."""
+        text = '' if self.bare or spec(model)[:2] not in (('deepseek', 'deepseek-v4-pro'), ('deepseek', 'deepseek-flash')) or os.environ.get('CREATOR_DSH_ROUTES') else self.dump()[0]
+        line, kept = providers(text).get('deepseek'), re.search(r'^- id: agent-default-model\n(?:  .*\n)*?    reasoningEffort:', text, re.M)
+        return 'high' if line and not kept and not SAID.search('\n'.join(line)) else None
+
+    def turn(self, prompt, session, model, work, emit, limit_s, *rest, **kw):
+        """One turn. Where the high above was named and it was over before any work: at once the same words without, once."""
+        run = super().turn
+        if self.name != 'dsh':   # a key's line has its own (tools/key_routes.py)
+            return run(prompt, session, model, work, emit, limit_s, *rest, **kw)
+
+        def ask(bare, limit):
+            self.bare = bare
+            bare and emit('condition', text=ONCE_WITHOUT, live=True)
+            try:
+                result = run(prompt, session, model, work, emit, limit, *rest, **kw)
+            finally:
+                self.bare = False
+            error = (self.t['ended'] or {}).get('error') or self.t['error'] or ''
+            wrong = f"{error.get('code')} {error.get('message')}" if isinstance(error, dict) else str(error)
+            failed = result['verdict'] in ('channel', 'cut', 'empty', *['quota'] * bool(ABOUT.search(wrong))) and not CAUSE.search(wrong)
+            worked = bool(self.t['said'] or self.t['acted'] or self.t['steps'] > 1 or self.t['steps'] and self.t['ended'] is None)
+            self.did |= worked
+            return result, failed, worked, wrong
+        shy = self.shy
+        (first, failed, worked, wrong), stop = ask(bool(shy), limit_s), kw.get('stop')
+        if not failed or spec(model)[2] or self.effort in ('off', *self.efforts(model)) or not self.effort_default(model) or stop and stop():   # or no high was named here
+            return first
+        known = not wrong or ABOUT.search(wrong) or re.search('（AUTH）|forbidden', first['detail'], re.I)   # the last two: where the desk would not go on by itself
+        if worked or not known and shy < 2 and first['verdict'] == 'channel':   # nothing more is sent here: the desk's own going on asks without
+            self.shy = shy + 1
+            return first
+        out, spent, self.shy = first, first.get('worked') or 0, max(shy, 1)
+        if not shy:
+            second, failed, worked, wrong = ask(True, limit_s - spent)
+            out = dict(first if failed and not worked else second, session=second.get('session'), worked=spent + (second.get('worked') or 0))
+        if failed and not self.did and session and not re.search(r'\b5\d\d\b', wrong):   # an old conversation may hold thinking its vendor does not take
+            out = dict(out, session=None, detail=f"{out.get('detail') or ''} {AFRESH}")
+        return out
 
     @staticmethod
     def fresh():
@@ -169,7 +232,7 @@ class Dsh(Base):
 
     def exe(self):
         """[program, ...] that runs dsh, for its probes and its turns alike (a wrapper resolved to what it starts, see base.command)."""
-        return command(shutil.which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
+        return command(which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
 
     def home(self, variable, folder):
         return Path(os.environ.get(variable) or Path.home() / folder)
@@ -225,8 +288,7 @@ class Dsh(Base):
 
     def patches(self, model):
         """Write this model's patch (model choice, thinking level, the harness's own delegation tools off) and add its route."""
-        provider, name, effort = spec(model)
-        effort = effort or self.effort_for(model)   # a level written in the model's name (provider/model@high) as before, else the seat's
+        (provider, name, _), effort = spec(model), self.effort_for(model)
         main, (python, launcher, names, _) = self.record / 'dsh_model.yml', self.mounts()   # its headless profile has no external tools of its own: strict changes nothing
         tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)
         main.write_text(f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'
@@ -274,7 +336,7 @@ class Dsh(Base):
     def package(self, name):
         """The folder of a dsh plugin package, or None."""
         pkg = '/'.join(name.split('/')[:2])
-        for root in (Path(shutil.which('dsh') or 'dsh').parent / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
+        for root in (Path(which('dsh') or 'dsh').parent / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
             if (root / pkg).is_dir():
                 return root / pkg
         return None
@@ -376,6 +438,6 @@ class Dsh(Base):
 
     def conditions(self, work=None):
         out = ['这个底座在无界面模式下没有人能批准操作，软件和别的底座一样让它用完全访问模式跑：命令不受沙箱限制。',
-               '思考档：不设就用线路自己的默认档。模型名后面加 @档位（例如 线路/模型@high）就能按任务设；模型不支持那一档时这一轮立刻报错，不花额度。',
+               '思考档：不设就用线路自己的默认档，DeepSeek 官方那条没设就点高。模型名后面加 @档位（例如 线路/模型@high）就能按任务设；模型不支持那一档时这一轮立刻报错，不花额度。',
                'dsh 会把全局和项目里的 AGENTS.md、CLAUDE.md 这类说明文件带进会话，软件管不了。', *self.audit()]
         return out

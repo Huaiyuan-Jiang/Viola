@@ -1,6 +1,6 @@
 ---
 name: keyword
-description: 说到指定词时只标亮这些词。
+description: 用户选了预设「重点词标亮」，或说要在说到某个词时把它标亮时用。
 ---
 # 重点词标亮
 

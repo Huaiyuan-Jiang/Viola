@@ -29,6 +29,8 @@
     check: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     up: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
     stop: '<svg class="ic" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2"/></svg>',
+    note: '<svg class="ic" viewBox="0 0 24 24"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>',
+    file: '<svg class="ic" viewBox="0 0 24 24"><path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5zM13.5 3.5v5h5"/></svg>',
     folder: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2h8.8A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
     x: '<svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     open: '<svg class="ic" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
@@ -46,12 +48,14 @@
   // ── 状态 ──
   var folder = null, snap = null, events = [], feed = window.LiteEvents.feed(), lastSig = '', sending = false, pending = null, pendingFiles = 0;
   var memCards = [], postJobs = [], pubCard = null, pubLogin = null, pubSite = '', recents = [], pills = {}, covers = {}, pack = null, bases = [], onboardState = null;
-  var roleSeen = {}, sheet = '', teamOpen = false, quitAsk = null, copyAsk = null, copyProg = null, workHit = null, knDone = {}, choiceSeen = {}, picked = {}, answering = {}, typed = {};
+  var roleSeen = {}, sheet = '', teamOpen = false, quitAsk = null, copyAsk = null, copyProg = null, workHit = null, knDone = {}, choiceSeen = {}, picked = {}, answering = {}, typed = {}, typedBy = {};
   var fakeOnly = false, noAiAsk = null, connectBack = null, connectOpen = false, basesAt = 0, basesWait = null, focusCheckAt = 0, drafts = {}, submitSeq = 0, checkingNoAi = false;
   // job：页面上点了安装或登录、还在等的那一家（{chip, kind: 'install'|'login', program, text}）。转圈只画在那一家的卡下面，换一家照常看、能接着选。
   // 每一家各记各的（键是卡的 id）：wait 这一家点了存 Key、试地址这类几秒的事还在等（{text}，按这一次认），said 这一家最近一次的结果（{text, bad}），
   // warn Key 存好了但没余额那句。scans 在读清单的次数（大于 0 整页转圈），applying 在写默认一组；note 是整页的话（读清单出错、跳过没记上、接好了）
-  var ai = {data: null, dataAt: 0, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, form: {url: '', key: '', model: ''}, models: []};
+  // look：用户答的「看不看电脑上已装的 AI」（true、false，没答过是 null；status 和旧界面、设置读的是同一份）。没点「帮我找找」之前这一页不找；asking 是正在存这个回答
+  // also：没点头的人这次打开以后点过「只看看」的那几家，之后重读清单照样只看它们；改了主意就清掉
+  var ai = {look: null, also: [], asking: false, data: null, dataAt: 0, pick: null, scans: 0, scanSeq: 0, scanGot: 0, applying: false, job: null, wait: {}, said: {}, warn: {}, note: '', noteBad: false, form: {url: '', key: '', model: ''}, models: []};
   // 检查更新、额度（lite/lite-more.js 画）：upd 更新的状态，quota 额度
   var M = window.LiteMore, upd = {s: null, busy: false, err: null, flash: '', flashT: 0, at: 0};
   var quota = {data: null, err: false, busy: false, at: 0, open: false, def: null};
@@ -344,11 +348,25 @@
   }
 
   // ── 画 ──
-  var pinUntil = 0;
+  var pinUntil = 0, atEnd = true, handAt = 0;
+  $('scroll').addEventListener('scroll', function () { atEnd = this.scrollHeight - this.scrollTop - this.clientHeight < 160; }, {passive: true});
+  // 正看着最新一条时，后来才长高的内容（进度多出一行、成片画面载入）也跟着露出来，不压在输入框后面；窗口缩小、输入框上面多出一条引用也一样。
+  // 往回翻着看、或刚自己点开了一块时不动
+  function followEnd(col, sc) {
+    if (!window.ResizeObserver) return;
+    var h = col.offsetHeight, v = sc.clientHeight; atEnd = true;
+    col.addEventListener('pointerdown', function () { handAt = Date.now(); });
+    var ro = new ResizeObserver(function () {
+      if (!col.isConnected) { ro.disconnect(); return; }
+      var grew = col.offsetHeight > h && Date.now() - handAt > 800, less = sc.clientHeight < v; h = col.offsetHeight; v = sc.clientHeight;
+      if ((grew || less) && atEnd && Date.now() > pinUntil) sc.scrollTop = sc.scrollHeight;
+    });
+    ro.observe(col); ro.observe(sc);
+  }
   function paintChat() {
     var body = $('body'), sc = $('scroll');
     var near = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
-    if (body.dataset.mode !== 'chat') { body.innerHTML = '<div class="col" id="col"></div>'; body.dataset.mode = 'chat'; near = true; }
+    if (body.dataset.mode !== 'chat') { body.innerHTML = '<div class="col" id="col"></div>'; body.dataset.mode = 'chat'; near = true; followEnd($('col'), sc); }
     var col = $('col'), have = {}, keep = {}, prev = null, added = false;
     var ae = document.activeElement, qFocus = ae && ae.dataset && ae.dataset.qin ? {id: ae.dataset.qin, at: ae.selectionStart || 0} : null;   // 正在提问卡里打字
     Array.prototype.forEach.call(col.children, function (n) { have[n.dataset.id] = n; });
@@ -398,15 +416,17 @@
     if (m === 'connect') { if (body.dataset.mode !== 'connect' || body._sig !== aiSig()) { var kv = $('keyIn') && $('keyIn').value, kp = body._pick; formKeep(); body.innerHTML = connectHTML(); body._sig = aiSig(); formBack(); body._pick = ai.pick; if (kv && $('keyIn') && kp === ai.pick) $('keyIn').value = kv; } body.dataset.mode = 'connect'; }   // 别家装好、清单刷新时整页重画：还在同一家就把刚贴还没存的 Key 放回去（只在这个页面的内存里）
     else if (m === 'empty' && !started) { if (body.dataset.mode !== 'boot') body.innerHTML = ''; body.dataset.mode = 'boot'; }
     else if (home) {
-      // 最近的项目变了只重画中间那块，上面的小组件位置不动
+      // 最近的项目变了只重画中间那块和输入框下面那块，上面的小组件位置不动
       var hk = homeKey();
       if (body.dataset.mode !== 'home') { body.innerHTML = homeHTML(); body._sig = hk; } else if (body._sig !== hk) { $('homeHero').innerHTML = heroHTML(); body._sig = hk; }
+      var ft = $('homeFoot'); if (ft && ft._sig !== hk) { ft.innerHTML = footHTML(); ft._sig = hk; ft.hidden = false; }
       body.dataset.mode = 'home';
       if (window.LiteHome) LiteHome.mount();
     }
     else if (m === 'empty') { if (body.dataset.mode !== 'empty') body.innerHTML = emptyHTML(); body.dataset.mode = 'empty'; }
     else paintChat();
     if (widgets) { widgets.mount(home ? $('homeWidgets') : null); if (home) widgets.push(); }
+    if (!home && $('homeFoot') && !$('homeFoot').hidden) { $('homeFoot').hidden = true; $('homeFoot').innerHTML = ''; $('homeFoot')._sig = ''; }
     if (window.LiteHome) LiteHome.home(home || (!folder && (sending || copyAsk)));
     paintRail(); paintTeam(); paintPeek(working); paintSend(working); paintNudge(working); paintQuote(); paintSheet(); paintUpd(); paintQuota(); tlCheck();
     $('classicHint').hidden = m === 'connect' || hintSeen() || tl.state === 'open';
@@ -469,18 +489,20 @@
   function homeHTML() {
     return '<div class="home"><section class="widgets" id="homeWidgets" aria-label="' + esc(t('home.widgets')) + '"></section><div class="hero' + (window.LiteHome ? ' hm-on' : '') + '" id="homeHero">' + heroHTML() + '</div></div>';
   }
-  function heroHTML() {
+  function heroHTML() { return '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>'; }
+  // 输入框下面那一块（index.html 的 #homeFoot，写在输入框后面）：四个模式、这个模式的预设卡（home-modes.js，两块都是空槽位，由 LiteHome.mount() 画）、打开文件夹那一排。
+  // 页面里的次序和画面一样，按 Tab 从输入框接着就到它们
+  function footHTML() {
     var rec = recents.slice(0, 3).map(function (r) {
       return '<button class="rchip" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name) + '">' + tileOf(r) + '<span class="nm">' + esc(r.name) + '</span></button>';
     }).join('');
-    // 有首页四个模式（home-modes.js）时：大字上面是模式，下面是这个模式的预设卡，两块都是空槽位，由 LiteHome.mount() 画
-    return (window.LiteHome ? '<div class="hm-top" id="hmTop"></div>' : '') + '<h1><span class="who">' + esc(t('home.titleWho')) + '</span>' + esc(t('home.titleRest')) + '<span class="dot" aria-hidden="true"></span></h1>' +
-      (window.LiteHome ? '<div class="hm-below" id="hmBelow"></div>' : '') +
+    return (window.LiteHome ? '<div class="hm-top" id="hmTop"></div><div class="hm-below" id="hmBelow"></div>' : '') +
       '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
       homeKeyButton() + (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
       (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
   }
-  function goHome() { noAiAsk = null; use(null); paint(); $('say').focus(); }
+  function goHome() { noAiAsk = null; use(null); leaveConnect(); paint(); $('say').focus(); }
+  function leaveConnect() { connectOpen = false; connectBack = null; }   // 从接 AI 那一页去了别处：话和素材留在原来那个项目里，接好了也不替用户接着发
   // 选一个文件夹打开：回 true 开好了、false 没选（取消）；开不了就抛错，调用的地方照实说（和旧界面 renderer.js 的 openFolder 同样回法，接入引导里「打开已有文件夹」等它）
   function pickFolder() {
     return C.selectProject().then(function (v) { return v && v.folderChoice ? folderChoice(v.folderChoice) : v; }).then(function (v) {
@@ -562,7 +584,7 @@
   // 出错了给「接着做」；成片交回了给常见的改法和「下一步做什么」；别的时候给「下一步做什么」（让 Viola 给几种做法，用户点就行）
   var NUDGE = {go: ['nudge.go', 'nudge.goSay'], shorter: ['nudge.shorter', 'nudge.shorterSay'], subs: ['nudge.subs', 'nudge.subsSay'], next: ['nudge.next', 'nudge.nextSay']};
   function nudges(working) {
-    if (mode() !== 'chat' || !folder || !snap || working || sending || pending || noAiAsk || quoting || $('say').value.trim() || (snap.for_owner || []).length || copyAsk || copyProg || quitAsk || pubCard || posts().length) return [];
+    if (mode() !== 'chat' || !folder || !snap || working || sending || pending || noAiAsk || quoting || $('say').value.trim() || staging().length || (snap.for_owner || []).length || copyAsk || copyProg || quitAsk || pubCard || posts().length) return [];
     var last = null; events.forEach(function (e) { if (e.layer === 'chat' && e.audience !== 'team') last = e; });
     if (!last || last.seat === 'owner') return [];
     var err = viewOf(last.text, last.seat).err;
@@ -585,7 +607,7 @@
   }
   function said(id) { return events.filter(function (e) { return String(e.id) === String(id); })[0]; }
   function paintSend(working) {
-    var send = $('send'), has = !!$('say').value.trim();
+    var send = $('send'), has = !!$('say').value.trim() || !!staging().length; paintStaged();
     if (!isHome() || !sayList().length) $('say').placeholder = working ? t('composer.placeholderWork') : t('composer.placeholder');
     else sayTick();   // 一进主页就是轮播的话，不先露出对话里那句
     var key = working && !has ? 'stop' : has ? 'go' : 'idle';
@@ -632,6 +654,8 @@
     if (mode() === 'connect') { el.innerHTML = ''; el._key = ''; return; }
     var list = folder && snap ? teamModel() : [], key = JSON.stringify(list) + '|' + teamOpen + '|' + !!pack;
     if (el._key === key) return; el._key = key;
+    // 整栏重画：焦点在哪张工牌、哪颗按钮上，画完放回去；展开、收起时那颗按钮没了，落到「收起」或「展开」上
+    var had = document.activeElement, inTeam = !!had && had !== el && !!el.contains && el.contains(had), badge = inTeam && had.dataset.seat, act = inTeam && had.dataset.act;
     el.classList.toggle('open', teamOpen);
     el.innerHTML = '<div class="th"><b>' + esc(t('team.title')) + '</b><span>' + esc(t('team.count', {n: list.length})) + '</span><button class="tclose" data-act="teamclose">' + esc(t('team.close')) + '</button></div>' +
       (folder ? '' : '<div class="sub">' + esc(t('team.defaultSub')) + '</div>') +
@@ -645,6 +669,7 @@
           '<div class="dg">' + esc(x.doing) + '</div>' + (x.from ? '<div class="fr">' + esc(t('team.fromPlain', {who: nameOf(x.from.who)})) + '</div>' : '') +
           '<div class="md"><span class="mn">' + esc(x.mdl) + '</span>' + (x.lv ? '<span class="lv">' + esc(x.lv) + '</span>' : '') + (x.can ? I.chev : '') + '</div></div>';
       }).join('') + '</div>';
+    if (inTeam) { var back = badge ? Array.prototype.filter.call(el.querySelectorAll('.badge'), function (b) { return b.dataset.seat === badge; })[0] : el.querySelector(teamOpen ? '.tclose' : act === 'teamclose' ? '.topen' : '[data-act="' + act + '"]'); if (back) back.focus({preventScroll: true}); }
     if (window.LiteMembers) window.LiteMembers.refresh();
   }
 
@@ -668,11 +693,12 @@
     return String(cur.base).toLowerCase().indexOf(c.it.id) >= 0;
   }
   function pickedChip(cs) { return cs.all.filter(function (c) { return c.id === ai.pick; })[0] || cs.all.filter(function (c) { return (c.way || c.it).state === 'ready'; })[0] || cs.keys.filter(function (c) { return c.it.id === 'deepseek'; })[0] || cs.all[0]; }
-  function aiSig() { return JSON.stringify([ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.whyOpen, ai.models]); }
+  function aiSig() { return JSON.stringify([ai.look, ai.asking, ai.data && ai.data.items, ai.pick, ai.scans > 0, ai.scanText, ai.applying, ai.job, ai.wait, ai.said, ai.warn, ai.note, ai.noteBad, ai.whyOpen, ai.models]); }
   // 本机 AI（Claude、ChatGPT、Gemini）没认出来或用不了时那一块：一句为什么（按实际情况）、一个补上的按钮和「再看一眼」、一块收起的「为什么没认出来？」
   // （软件找的是哪个程序、按顺序找过哪些地方、各处的结果、几条常见情况）。数据是 scan 回的 diag（shell/onboard_host.py 的 diag）
   var AI_SOURCES = ['own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled'];
   function aiWhy(it) {
+    if (it.state === 'unseen') return '<div class="small" style="color:var(--text)">' + esc(t('ai.why.unseen', {name: it.title})) + '</div><div class="row"><button class="btn lime" data-act="ailook">' + esc(t('ai.lookOne', {name: it.title})) + '</button></div>';   // 用户没点头让找：点了只看这一家
     var g = it.diag || {}, prog = g.title || it.title, seen = (g.seen || [])[0], bad = (g.failed || [])[0], st = it.state, fix = it.id;
     var say = st === 'broken' ? t('ai.why.broken', {program: prog, why: bad ? bad.why : ''}) : st === 'signed-out' ? t('ai.why.login', {program: prog, where: t('ai.where.' + fix)})
       : st === 'api-key' ? t('ai.why.apiKey') : st === 'unknown' ? t('ai.why.unknown', {program: prog, where: t('ai.where.' + fix)})
@@ -701,7 +727,7 @@
       h += r.usable ? '<div class="row customrow"><span class="small" style="color:var(--text)">' + esc(label) + '</span><button class="btn lime sm" data-act="aiuseroute" data-v="' + esc(r.id) + '">' + esc(t('ai.useNow', {name: r.host})) + '</button></div>'
         : '<div class="row customrow"><span class="small">' + esc(label) + '</span><span class="small">' + esc(r.why || '') + '</span></div>';
     });
-    h += '<div class="small" style="color:var(--text)">' + esc(t('ai.custom.intro')) + '</div>' + (prog.installed === false ? '<div class="small">' + esc(t('ai.custom.install', {mb: prog.sizeMB || ''})) + '</div>' : '');
+    h += '<div class="small" style="color:var(--text)">' + esc(t('ai.custom.intro')) + '</div>' + (prog.installed === false ? '<div class="small">' + esc(ai.look === true ? t('ai.custom.install', {mb: prog.sizeMB || ''}) : t('ai.st.appKeyUnseen', {name: 'OpenCode'})) + '</div>' : '');
     h += '<label class="keybox"><input id="customUrl" type="url" autocomplete="off" spellcheck="false" placeholder="' + esc(t('ai.custom.url')) + '" value="' + esc(ai.form.url) + '"></label>' +
       '<label class="keybox">' + I.lock + '<input id="customKey" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('ai.custom.key')) + '"></label>' +
       '<label class="keybox"><input id="customModel" type="text" autocomplete="off" spellcheck="false" list="customModels" placeholder="' + esc(t('ai.custom.model')) + '" value="' + esc(ai.form.model) + '"></label>' +
@@ -716,7 +742,28 @@
     else if (ai.form.keyUrl && ai.form.url.trim() !== ai.form.keyUrl) { ai.form.key = ''; ai.form.keyUrl = ''; ai.models = []; if (key) key.value = ''; }
   }
   function formBack() { var key = $('customKey'); if (key && ai.form.key) key.value = ai.form.key; }
+  // 用户还没答过让不让看电脑上装的 AI：先给两个选择，点了才找
+  function askHTML() {
+    function way(act, cls, name, tip) { return '<div class="askway"><button class="btn ' + cls + '" data-act="' + act + '"' + (ai.asking ? ' disabled' : '') + '>' + esc(t(name)) + '</button><span class="small">' + esc(t(tip)) + '</span></div>'; }
+    return '<div class="aiask"><div class="small" style="color:var(--text)">' + esc(t('ai.ask.say')) + '</div><div class="askways">' + way('aifind', 'lime', 'ai.ask.find', 'ai.ask.findTip') + way('aiself', 'soft', 'ai.ask.key', 'ai.ask.keyTip') + '</div>' +
+      (ai.note && ai.noteBad ? '<div class="keystate bad" role="alert">' + esc(ai.note) + '</div>' : '') + '</div>';
+  }
+  function aiAnswer(yes) {
+    if (ai.asking) return;
+    ai.asking = true; ai.note = ''; ai.noteBad = false; paint();
+    return C.onboard('look', {look: yes}).then(function () {
+      ai.asking = false; ai.look = yes; ai.also = []; ai.pick = yes ? null : 'deepseek:metered';
+      refreshBases(); quotaLoad();   // 成员能选的 AI、额度都照新的回答重查
+      return aiScan();
+    }, function () { ai.asking = false; ai.note = t('ai.ask.fail'); ai.noteBad = true; paint(); });
+  }
+  // 接没接过、答没答过，一起从后台读
+  function readStatus() { return C.onboard('status').then(function (st) { onboardState = st && st.state; var was = ai.look; ai.look = st && typeof st.look === 'boolean' ? st.look : null; if (was !== ai.look) ai.also = []; }, function () {}); }
   function pickerHTML(ctx) {
+    if (ai.look === null && ctx === 'tray') return askHTML();
+    return (ai.look === null ? askHTML() : ai.look === false ? '<div class="asklater"><button class="link" data-act="aifind"' + (ai.asking ? ' disabled' : '') + '>' + esc(t('ai.ask.later')) + '</button></div>' : '') + listHTML(ctx);
+  }
+  function listHTML(ctx) {
     if (!ai.data && !ai.scans && ai.noteBad) return '<div class="keystate bad">' + esc(ai.note) + '</div><div class="row"><button class="btn soft sm" data-act="aiscan">' + esc(t('ai.lookAgain')) + '</button></div>';   // 读清单出错：照实说，给一个再看一眼
     if (!ai.data) return '<div class="keystate"><span class="spin"></span>' + esc(t('lite.aiFinding')) + '</div>';
     var cs = chips(), pick = pickedChip(cs);
@@ -743,7 +790,7 @@
         '<label class="keybox">' + I.lock + '<input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="' + esc(t('connect.paste')) + '"></label><div class="row"><button class="btn soft sm" data-act="aikey">' + esc(t('lite.keySave')) + '</button></div>';
       else if (act === 'install') {   // 装好以后要登录的（MiniMax 套餐）和要填 Key 的（DeepSeek、MiniMax、智谱…）说法不同；电脑上那份起不来的照实说
         var pn = (w.program && w.program.title) || pick.it.title, viaApp = w.login === 'app', broken = !!(w.program && w.program.why && w.program.why.code === 'broken');
-        d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : 'ai.st.appKey', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
+        d += '<div class="small" style="color:var(--text)">' + esc(t(broken ? 'ai.st.fix' : viaApp ? 'ai.st.app' : ai.look === true ? 'ai.st.appKey' : 'ai.st.appKeyUnseen', {name: pn})) + '</div><div class="row"><button class="btn lime" data-act="aigo">' + esc(t(viaApp ? 'ai.install' : 'ai.installKey', {name: pn})) + '</button></div>';
       }
       else if (act === 'login') d += '<div class="row"><button class="btn lime" data-act="aigo">' + esc(t('ai.login', {name: pick.it.title})) + '</button></div>';
       else if (pick.it.group === 'program' && (act === 'open' || act === 'look')) d += aiWhy(pick.it);   // 本机 AI 没认出来、用不了：说清为什么、一步补上、找过哪
@@ -761,13 +808,14 @@
   }
   function connectHTML() {
     // 最下面「先跳过」：不接 AI 也能先进去看看（以后在设置里「换一家 AI」接），装着的照常在后台装
-    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + homeKeyButton() + pickerHTML('tray') +
+    return '<div class="centre pickc"><div class="tray pick"><div class="sit">' + faceImg(face('viola', 'you', 'b')) + '</div><h1>' + esc(t('connect.title')) + '</h1><p class="sub">' + esc(t('ai.sub')) + '</p>' + (ai.look === null ? '' : homeKeyButton()) + pickerHTML('tray') +
       '<div class="skiprow"><button class="link" data-act="aiskip"' + (ai.applying ? ' disabled' : '') + '>' + esc(t('connect.skip')) + '</button><span class="small">' + esc(t('connect.skipSub')) + '</span></div></div></div>';
   }
   // 再看一眼清单。几次一起在读时，最后点的那次说了算，先回来的旧结果不盖新的；quiet：这一页没在等的事（后台装好的 ffmpeg 这类）引起的，不转圈、不报错
   function aiScan(also, text, quiet) {
     var n = ++ai.scanSeq; if (!quiet) { ai.scans++; ai.scanText = text || t('lite.aiFinding'); paint(); }
-    var ask = {all: true}; if (also) ask.also = [also];
+    if (also && ai.also.indexOf(also) < 0) ai.also.push(also);
+    var ask = {all: true}; if (ai.also.length) ask.also = ai.also.slice();
     return Promise.all([C.onboard('scan', ask), L.aiCurrent(folder)]).then(function (r) { if (n > ai.scanGot) { ai.scanGot = n; ai.data = window.LiteAiList.list(r[0], r[1]); ai.dataAt = Date.now(); lastSig = ''; } }, function (e) { if (!quiet) { ai.note = why(e); ai.noteBad = true; } }).then(function () { if (!quiet) ai.scans--; paint(); });
   }
   // 一家的几秒钟的事（存 Key、试地址）：开始时记下这一次，回来时还是这一次才收起转圈、把结果记在这一家名下
@@ -792,15 +840,15 @@
       return C.onboard('key', {provider: it.id, billing: c.way ? c.way.kind : 'metered', key: key}).then(function (r) {
         if (r && r.ok === false) throw Error(r.why || t('ai.bad'));
         if (r && r.why) ai.warn[id] = r.why; else delete ai.warn[id];
-        opEnd(id, op, r && r.why ? '' : t('lite.keySaved')); return aiScan();
+        opEnd(id, op, r && r.why ? '' : t('lite.keySaved')); return aiScan().then(function () { if (!(r && r.why)) aiGoOn(id); });
       }).catch(function (e) { if (opEnd(id, op, why(e && e.message ? e : t('ai.bad')), true)) paint(); });
     }
     if (w.action === 'use') {
       ai.applying = true; paint();   // 写默认一组：整页转圈，写完前不接别的「就用」和跳过，免得先点的那家后写完盖掉后点的
       var ask = {providers: [it.id]}; if (c.way) { ask.billings = {}; ask.billings[it.id] = c.way.kind; }
       if (route) ask.route = route;
-      var wasConnect = mode() === 'connect';
-      return C.onboard('apply', ask).then(function (a) { if (a && a.ok === false) throw Error(a.why || t('lite.fail')); return L.aiUse(folder); }).then(function (r) {
+      var wasConnect = mode() === 'connect', useAt = folder;   // 换的是点「就用」时开着的那个项目；写完以前去了别的项目，不把别的项目也换掉
+      return C.onboard('apply', ask).then(function (a) { if (a && a.ok === false) throw Error(a.why || t('lite.fail')); return L.aiUse(useAt); }).then(function (r) {
         var name = route ? routeName : it.title + (c.way ? ' ' + c.way.name : '');
         return C.onboard('mark', {state: 'done'}).catch(function () {}).then(function () {
           ai.applying = false; onboardState = 'done';
@@ -815,7 +863,7 @@
       if (ai.job && ai.job.program !== prog) cancelJob();
       ai.custom = false;   // 这一次不是「其他」在等 OpenCode：装好不接着替「其他」提交表单（两家可能共用 OpenCode）
       var job = ai.job = {chip: id, kind: 'install', program: prog, text: t(w.login === 'app' ? 'ai.installing' : 'ai.installingKey', {name: (w.program && w.program.title) || it.title})}; paint();
-      return C.onboard('install', {program: prog}).then(function (r) { if (r && r.already) { settle(prog); return aiScan(); } if (r && r.started === false) { stop(job); paint(); } }, function (e) { var j = settle(prog); if (j) sayAt(j.chip, why(e), true); });   // 已经有、出错：后台对同一家的几次请求是同一个结果，这一家都收起；叫停了才只收这一次
+      return C.onboard('install', Object.assign({program: prog}, ai.look === true || w.login === 'app' ? {} : {look: true})).then(function (r) { if (r && r.already) { settle(prog); return aiScan(); } if (r && r.started === false) { stop(job); paint(); } }, function (e) { var j = settle(prog); if (j) sayAt(j.chip, why(e), true); });   // 已经有、出错：后台对同一家的几次请求是同一个结果，这一家都收起；叫停了才只收这一次
     }
     if (w.action === 'login') { if (ai.job && ai.job.kind === 'install' && ai.job.program !== prog) cancelJob(); var lj = ai.job = {chip: id, kind: 'login', program: prog, text: t('ai.loggingIn')}; paint(); return C.onboard('login', {program: prog}).catch(function (e) { if (ai.job === lj) { ai.job = null; fail(e); } }); }
     if (w.action === 'open') return C.onboard('open', {program: prog}).catch(fail);
@@ -834,7 +882,7 @@
       var job = ai.job = {chip: id, kind: 'install', program: 'opencode', text: t('ai.custom.installing')}; paint();
       var endJob = function () { if (ai.job !== job) return false; ai.custom = false; ai.job = null; return true; };   // 只收这一次：叫停以后又点了，后来那次不被这次的回音收掉
       var want = ai.custom;
-      return C.onboard('install', {program: 'opencode'}).then(function (r) { if (r && r.already) { if (endJob()) return customGoOn(want); return; } if (r && r.started === false) { endJob(); paint(); } }, function (e) { if (endJob()) sayAt(id, why(e), true); });
+      return C.onboard('install', Object.assign({program: 'opencode'}, ai.look === true ? {} : {look: true})).then(function (r) { if (r && r.already) { if (endJob()) return customGoOn(want); return; } if (r && r.started === false) { endJob(); paint(); } }, function (e) { if (endJob()) sayAt(id, why(e), true); });
     }
     var ask = {base_url: f.url.trim(), key: f.key.trim()}; if (f.model.trim()) ask.model = f.model.trim();   // 先定好交出去的，再重画（重画会再收一遍表）
     ai.form.keyUrl = ask.base_url;   // 这把 Key 交给了这个地址：之后地址改了就不再跟过去（没回、报错也一样）
@@ -849,6 +897,13 @@
   function customGoOn(want) {
     return aiScan().then(function () { var n = pickedChip(chips()); formKeep(); var f = ai.form;
       if (want && [f.url.trim(), f.key.trim(), f.model.trim()].join('\n') === want && n && n.it.group === 'custom' && !(n.it.program && n.it.program.installed === false)) customSave(n); });
+  }
+  // 第一次接 AI：Key 查过没问题、或者登录好了，就直接用这一家往下走，不用再点一次「就用」。
+  // 只在第一次那一页；Key 有话要说（没余额、套餐用完）、页面上已经换去看别家、别的事还在等时都不替用户决定，照旧留着「就用」那颗按钮
+  function aiGoOn(id) {
+    if (mode() !== 'connect' || ai.applying || ai.job || Object.keys(ai.wait).length) return;
+    var c = ai.data && pickedChip(chips()); if (!c || c.id !== id || c.it.group === 'custom' || (c.way || c.it).action !== 'use') return;
+    aiAct('use');
   }
   // 叫正在装（或等登录）的那一家停下：安装交后台停（停下载、删掉下了一半的）；登录没有停的操作，页面不再等它，登好了照样会接上
   function cancelJob() {
@@ -869,7 +924,7 @@
       return aiScan();
     }
     if (e.type === 'install' && e.stage === 'failed') { ai.job = null; ai.custom = false; return sayAt(job.chip, e.why || t('lite.fail'), true); }   // 装失败：只记在装的那一家名下，用户可能正在别家存 Key，不动别家
-    if (e.type === 'login') { if (mine) ai.job = null; aiScan(); }   // 登好了（叫停等待以后才登好的也算）：再看一眼
+    if (e.type === 'login') { var lit = mine ? job.chip : ''; if (mine) ai.job = null; aiScan().then(function () { if (lit) aiGoOn(lit); }); }   // 登好了（叫停等待以后才登好的也算）：再看一眼；是这一页在等的那家，直接接着用
   });
 
   // ── 检查更新：走旧界面「关于」里同一个 creator.update（shell/update/ipc.cjs），状态话用那边的 UpdateSettings.text ──
@@ -915,13 +970,14 @@
     return n && n !== s.base ? n : b && b.baseLabel || s.base;
   }
   function quotaLoad() {
-    if (!C.usage || quota.busy) return;
+    if (!C.usage) return;
+    if (quota.busy) { quota.again = true; return; }   // 正在查的那次可能是照旧的回答、旧的默认成员查的：回来以后再查一次
     quota.busy = true; paintQuota();
     // 默认一组这次没读到（defaultsError，电脑忙）：留着上次读到的；一次都没读到过又没开项目，就说额度没查到（有「再查一次」），不说「还没选 AI」
     var defBad = false;
     var def = L.aiCurrent ? L.aiCurrent(null).then(function (r) { if (r && r.defaultsError) { defBad = true; return; } quota.def = r && r.defaults || null; }, function () {}) : null;
     Promise.all([C.usage('live').then(function (d) { quota.data = d && Array.isArray(d.accounts) ? d : {accounts: []}; quota.err = false; }, function () { quota.err = true; }), def])
-      .then(function () { if (defBad && !quota.def && !folder) quota.err = true; quota.busy = false; quota.at = Date.now(); paint(); });
+      .then(function () { if (defBad && !quota.def && !folder) quota.err = true; quota.busy = false; quota.at = Date.now(); paint(); if (quota.again) { quota.again = false; quotaLoad(); } });
   }
   function quotaNow() { return M.quota({data: quota.data, err: quota.err, busy: quota.busy}, quotaSeats(), Date.now() / 1000, window.CreatorUsage, quotaLabel); }
   function paintQuota() {
@@ -977,8 +1033,9 @@
   });
   // 首次接入页（mode 是 connect）从设置回来：设置里可能已经接好了（比如确认了 ACP 程序），先重读接入状态；还在接入就重看一遍清单（选中的那家不变），看完把焦点交给它
   function backToConnect() {
-    C.onboard('status').then(function (st) { onboardState = st && st.state; }, function () {}).then(function () {
+    readStatus().then(function () {
       if (!connectOpen && mode() !== 'connect') return afterConnect(onboardState === 'done');
+      if (ai.look === null) return paint();
       return aiScan().then(function () { var b = document.querySelector('#body .aichip.on') || document.querySelector('#body [data-act=aiscan]') || document.querySelector('#body .aichip'); if (b) b.focus({preventScroll: true}); });
     });
   }
@@ -992,7 +1049,7 @@
       applyMotion(); applySize(); applyView(); if (tl.state === 'done') tl.state = 'idle'; ai.data = null; readRecents().then(paint);
       // 在「AI 服务」里换了新项目的默认模型：额度小卡说的是默认那一位，换了就重查一次（没换不查，查额度要问各家插件）
       if (L.aiCurrent) L.aiCurrent(null).then(function (r) { var d = r && !r.defaultsError ? r.defaults || null : quota.def; if (JSON.stringify(d) !== JSON.stringify(quota.def || null)) { quota.def = d; quotaLoad(); } }, function () {});
-      if (mode() === 'connect') backToConnect();
+      if (mode() === 'connect') backToConnect(); else { var was = ai.look; readStatus().then(function () { if (was !== ai.look) { quotaLoad(); paint(); } }); }   // 设置里改了让不让看：额度照新的查
     }});
   // ── 「换一家 AI」的弹层（报错卡、选好 AI 以后那句话里点「换」时开）──
   function sheetHTML() {
@@ -1038,6 +1095,7 @@
       else if (s.stale !== staleKey && !/状态暂时没更新/.test(s.stale)) { staleKey = s.stale; show(s.stale); }
       var open = {}; snap.for_owner.forEach(function (q) { open[q.id] = true; });
       Object.keys(answering).forEach(function (id) { if (!open[id]) delete answering[id]; });   // 答过的问题后台已经拿掉了
+      checkSends();
       var s1 = sig(); if (s1 !== lastSig) { lastSig = s1; paint(); }
     }, function (e) { show(why(e)); });
   }
@@ -1065,15 +1123,18 @@
       var s = sig(); if (s !== lastSig) { lastSig = s; paint(); }   // 数据没变就不重画
     });
   }
+  // 说话框里没发出去的字也按项目各记各的（drafts，首页记在空名下）；keepSay：刚发完话跟着进新建的那个项目，框里的不动。
+  // submitSeq：每换一次项目、每发一次加一，发话、复制的工夫用户走开过没有看它变没变
   function use(f, keepSay) {
+    if (connectOpen && f) { leaveConnect(); if (f === folder) paint(); }
     if (f === folder) return;
     if (!keepSay) drafts[folder || ''] = $('say').value;
-    submitSeq++;
+    submitSeq++; connectBack = null;
     if (checkingNoAi) { checkingNoAi = false; sending = false; }
     // 换项目：按消息号记的东西（点过哪种做法、正在答、打了一半的答复、记忆卡点过的）都是上一个项目的，消息号每个项目都从 1 数起，全清掉
     if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice();
-    folder = f; feed.reset(); snap = null; events = []; workHit = null; memCards = []; postJobs = []; pending = null; noAiAsk = null; copyAsk = null; lastSig = '';
-    knDone = {}; choiceSeen = {}; picked = {}; answering = {}; typed = {}; roleSeen = {}; quoting = null;
+    folder = f; feed.reset(); snap = null; events = []; workHit = null; memCards = []; postJobs = []; pending = null; noAiAsk = null; copyAsk = null; copyProg = null; lastSig = '';
+    knDone = {}; choiceSeen = {}; picked = {}; answering = {}; typed = typedBy[f || ''] = typedBy[f || ''] || {}; roleSeen = {}; quoting = null;
     if (!keepSay) { $('say').value = drafts[f || ''] || ''; $('say').style.height = ''; }
     // 没开项目（新界面的空对话、主页）也告诉主进程：不然它还当你看着上一个项目，那个项目的系统通知在窗口在前面时就不弹了
     C.showing(f || null); C.viewing(f ? 'project' : 'home', f || null);
@@ -1083,7 +1144,7 @@
   // ── 说话、拖文件 ──
   function loadBases(fresh) {
     if (!C.bases) return Promise.resolve();
-    if (fresh) { bases = []; basesAt = 0; ai.data = null; ai.dataAt = 0; }
+    if (fresh) { bases = []; basesAt = 0; if (mode() !== 'connect' && sheet !== 'ai') { ai.data = null; ai.dataAt = 0; } }   // 选 AI 那一页开着时留着它的清单：这里只重读成员清单，清掉了没人补，会一直转圈
     var p = C.bases(!!fresh).then(function (r) {
       if (r && r.ok && Array.isArray(r.bases)) { bases = r.bases; basesAt = Date.now(); $('team')._key = ''; lastSig = ''; paint(); }
     }, function () {}).then(function () { if (basesWait === p) basesWait = null; });
@@ -1111,9 +1172,9 @@
   function noAiNow() {
     if (isFakeBase()) return false;
     var v = folder && snap ? seatsList().filter(function (s) { return s.viola || s.seat === 'viola'; })[0] : null;
-    if (ai.data && ai.dataAt >= basesAt) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data));
+    if (ai.data && ai.dataAt >= basesAt) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data, v && v.base));
     if (Array.isArray(bases) && bases.length) return !!(window.CreatorChat && window.CreatorChat.noAiBases && window.CreatorChat.noAiBases(bases, v && v.base));
-    if (ai.data) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data));
+    if (ai.data) return !!(window.LiteAiList && window.LiteAiList.noAi && window.LiteAiList.noAi(ai.data, v && v.base));
     return false;
   }
   function freshNoAi(force) {
@@ -1124,58 +1185,90 @@
   function afterConnect(connected) {
     var cb = connectBack;
     connectBack = null;
+    // 接好就接着发的，只能是用户点过发送的那一句：后来改了字、又加了素材、换了引用，或者要回答的那个问题已经没了、已经另外答了，都留在框里等他自己发
+    var same = cb && cb.asked === $('say').value.trim() && staging().every(function (x) { return cb.mine.indexOf(x) >= 0; }) && (cb.quote || null) === (quoting || null) && (!cb.oq || !!qOf(cb.oq.id) && !answering[cb.oq.id]);
     if (connected) { noAiAsk = null; ai.data = null; ai.dataAt = 0; refreshBases(); }
     if (cb && cb.draft && !$('say').value.trim()) {
       $('say').value = cb.draft;
       $('say').dispatchEvent(new Event('input'));
     }
     paint();
-    if (connected && cb && ((cb.paths && cb.paths.length) || cb.preset)) {
-      submit(cb.paths, cb.copyYes, cb.preset);
+    if (connected && same && cb.at === folder && ((cb.paths && cb.paths.length) || cb.preset)) {
+      submit(cb.paths, cb.copyYes, cb.preset, cb.oq || null);
       return;
     }
     if (connected || (cb && cb.draft)) $('say').focus();
   }
   // 有问题等你回答（提议卡、问话卡）时，输入框里说的话就是回答最下面那一条（和旧界面一样）：交给问的那位，核心把这个问题拿掉，卡跟着收起
+  // aimed：没交成、放回框里的回答，每句答的是哪一条（项目 → [{q, text, alone}]）。再发还答那一条；那一条已经没了就当一句新话，不拿去答后来的问题。
+  // 框里正好是那一句才算；alone 是放回来时框里没有别的字，改几个字也还算。清空了、全选换成别的话就不记；和草稿一起跟着这次打开走
+  var AIM = 'lite-aimed', aimed = {};
+  try { var aims = JSON.parse(sessionStorage.getItem(AIM) || '{}'); Object.keys(aims).forEach(function (k) { aimed[k] = aims[k].filter(function (a) { return a && typeof a.text === 'string'; }); }); } catch (e) { aimed = {}; }
+  function near(a, b) {   // 改了几个字：行数一样，整句还在，或者头尾没动的加起来有一半
+    if (a.split('\n').length !== b.split('\n').length) return false;
+    if (b.indexOf(a) >= 0) return true;
+    var n = Math.min(a.length, b.length), i = 0, j = 0; while (i < n && a[i] === b[i]) i++; while (j < n - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++; return (i + j) * 2 >= a.length;
+  }
+  function aimOf(text) { var l = aimed[folder || ''] || []; return l.filter(function (a) { return a.text === text; }).pop() || l.filter(function (a) { return a.alone && near(a.text, text); }).pop() || null; }
+  function aimAt(k, text, q, alone) { text = text.trim(); aimed[k] = (aimed[k] || []).filter(function (a) { return a.text !== text; }).concat({q: q, text: text, alone: alone}); }
   function openQ() { var qs = (folder && snap && snap.for_owner || []).filter(function (q) { return !answering[q.id]; }); return qs[qs.length - 1] || null; }
   // preset：说话框旁「预设」点的那一个（presets.js）。带着它发：对话里是「用预设「名字」开工。」，说话框里写的跟在后面，预设编号单独交给后台
-  function submit(paths, copyYes, preset) {
-    var text = $('say').value.trim(); paths = paths || [];
+  // toQ：点「复制」时带着当时要回答的那一条（没有就是 null），中间又有人问了别的也不会答错人
+  function submit(paths, copyYes, preset, toQ) {
+    var text = $('say').value.trim(), held = staging(), given = paths || [];
+    // 输入框上面放着的素材跟着这句话一起走，点名的那几个接在后面；答应了整份复制的只发当时问过大小的那几个。mine：这次带走的，交出去了才收起
+    paths = copyYes ? given.slice() : held.map(function (x) { return x.path; }).concat(given.filter(function (p) { return !held.some(function (x) { return x.path === p; }); }));
+    var mine = held.filter(function (x) { return paths.indexOf(x.path) >= 0; });
     if (sending || (!text && !paths.length && !preset)) return;
     if (!folder && !preset && window.LiteHome) {
       var pickedCard = LiteHome.choice && LiteHome.choice();
       if (!paths.length && LiteHome.takeFiles()) { pickFiles(pickedCard); return; }
       preset = pickedCard || null;
     }   // 首页点的卡要素材：补完话按回车先选素材，选好连同这句话一起发（取消了再按回车就只发话）
-    var startFolder = folder, startOq = text && !preset ? openQ() : null, startAns = answering, seq = ++submitSeq;
     // 引用了一句：那一句写在话的前面（Markdown 的引用块），和话一起交给 Viola，她看得到引的是哪一句；对话里也画成引用
     var q = text && quoting, words = q ? '> ' + t('quote.head', {name: q.name}) + '\n> ' + q.text.replace(/\n/g, '\n> ') + '\n\n' + text : text;
     var stopNoAi = function () {
       hintDone(); show('');
-      noAiAsk = {text: text, words: preset ? t('preset.say', {name: preset.name}) + (words ? '\n' + words : '') : words, paths: paths.slice(), preset: preset || null, copyYes: !!copyYes};
+      noAiAsk = {text: text, words: preset ? t('preset.say', {name: preset.name}) + (words ? '\n' + words : '') : words, paths: paths.slice(), preset: preset || null, copyYes: !!copyYes, mine: mine, oq: startOq, quote: quoting};
       paint();
     };
+    var startFolder = folder, aim = toQ === undefined && text && !preset ? aimOf(text) : null, startOq = toQ !== undefined ? toQ : aim ? qOf(aim.q) || null : text && !preset ? openQ() : null, startAns = answering, seq = ++submitSeq;
     var goSend = function () {
       noAiAsk = null;
       // 有问题在等你回答时这句话就是回答；startOq 是点发送那一刻对准的问题，q 是上面引用的那一句，两样分开
       var oq = startOq, ans = startAns, drop = function () { if (oq) delete ans[oq.id]; };   // 没交成回答：放回去，卡照旧能点
       var origin = startFolder, originMode = !startFolder && window.LiteHome ? LiteHome.mode() : undefined;
-      hintDone(); sending = true; pending = preset ? t('preset.say', {name: preset.name}) + (words ? ' ' + words : '') : words || null; pendingFiles = paths.length; if (oq) ans[oq.id] = true; show(''); paint();
+      // 没交成、人还在这：等的工夫框里换成了别的话，原来那句放回它前面；框里还是那句就不动。引用条还在的不再把引用写一遍
+      var giveBack = function (to) { if (text && $('say').value.indexOf(text) < 0) keepText(to, q && quoting === q ? text : words, origin, text, oq && oq.id); else if (text && oq) aimAt(to || '', text, oq.id, $('say').value.trim() === text); };
+      hintDone(); sending = true; pending = preset ? t('preset.say', {name: preset.name}) + (words ? ' ' + words : '') : words || null; pendingFiles = paths.length; if (oq) ans[oq.id] = true; show('');
+      sendSeq = seq; flight = {from: origin, typed: text}; mine.forEach(function (x) { x.going = true; }); keepStage(); paint();   // 在路上的不记进 sessionStorage：去剪辑页再回来不会又带一遍；没交成的主进程会还回来
       L.say({text: words, paths: paths, folder: startFolder, copy: copyYes ? 'yes' : undefined, answer: oq ? oq.id : undefined, to: oq ? oq.sender : undefined, preset: preset ? preset.id : undefined, mode: originMode}).then(function (r) {
         if (!(r && r.answered)) drop();
-        if (r && r.needConfirm) { copyAsk = {origin: origin, mode: originMode, originalText: text, paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
-        var clearInput = !(r && r.ok === false && r.error) && !(r && r.asked === false);
-        if (r && r.folder && folder && folder !== r.folder) { if (clearInput) delete drafts[startFolder || '']; if (r.created) readRecents(); return; }   // 建项目、复制的工夫用户点去了别的项目：不把人拽回来，也不清那边框里的字（话已经交给原来那个项目）
-        if (r && r.ok === false && r.error && !folder && preset) {
-          if (r.created) readRecents();
-          show(r.error); return;
+        if (r && r.needConfirm && seq !== submitSeq) { keepText(origin, words, origin, text, oq && oq.id); return; }   // 问大小的工夫走开了：不在别的项目里弹这张卡，话和素材都留在原来那边
+        if (r && r.needConfirm) { copyAsk = {oq: oq, quote: quoting, origin: origin, mode: originMode, originalText: text, mine: mine, paths: paths, preset: preset || null, bytes: r.needConfirm.bytes, free: r.needConfirm.free}; return; }
+        var away = seq !== submitSeq, sent = !!r && r.ok !== false && r.asked !== false;
+        var stay = !away && !!r && r.ok === false && !!r.error && origin === null && !!preset;   // 首页点的预设没交成：人留在首页，素材也留在首页；别的时候素材都跟着项目走
+        settle(mine, r, sent, stay);
+        if (sent && r.run) waitFor({run: r.run, folder: r.folder || origin, text: words, files: r.files || [], q: r.answered});
+        if (sent && aim && aimed[origin]) aimed[origin] = aimed[origin].filter(function (a) { return a !== aim; });
+        if (sent) keepText(origin, '', origin, text);   // 发掉的那句从框里（或那个项目记着的草稿里）拿走；等的工夫又写了别的，新写的留着
+        if (away) {   // 建项目、复制的工夫用户点去了别的项目或首页：不把人拽回来；没交出去的话跟着它的素材回原来那个项目
+          if (r && r.created) readRecents();
+          if (!sent) keepText((r && r.folder) || origin, words, origin, text, oq && oq.id);
+          if (r && (r.error || r.copyError)) show(r.error || r.copyError);
+          return;
         }
-        if (clearInput) { delete drafts[startFolder || '']; if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); $('say').value = ''; $('say').style.height = ''; if (q && quoting === q) quoting = null; }
-        if (r && r.folder) { if (r.created) readRecents(); use(r.folder, !clearInput); }
+        if (stay) {
+          if (r.created) readRecents();
+          giveBack(origin); show(r.error); return;
+        }
+        if (r && r.folder) { if (r.created) readRecents(); if (r.folder !== origin) delete drafts[origin || '']; use(r.folder, true); }
+        if (!sent) giveBack(folder);
         if (r && r.ok === false && r.error) { show(r.error); return; }
         if (r && r.skipped) show(t('lite.skipped', {n: r.skipped}));
         if (r && r.copyError) show(r.copyError);
-      }, function (e) { drop(); show(t('lite.fail') + why(e)); }).then(function () { sending = false; pending = null; pendingFiles = 0; copyProg = null; tick(); paint(); });
+        if (!(r && r.asked === false)) { if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); if (q && quoting === q) quoting = null; }
+      }, function (e) { drop(); show(t('lite.fail') + why(e)); if (seq !== submitSeq) keepText(origin, words, origin, text, oq && oq.id); else giveBack(origin); }).then(function () { sending = false; mine.forEach(function (x) { x.going = false; }); keepStage(); pending = null; pendingFiles = 0; copyProg = null; tick(); paint(); });
     };
     if (!isFakeBase() && C.bases) {
       var age = Math.max(ai.dataAt, basesAt), stale = age > 0 && Date.now() - age >= 10000;
@@ -1184,9 +1277,9 @@
         if (noAiNow()) { stopNoAi(); return; }
         goSend(); return;
       }
-      checkingNoAi = true; sending = true;
+      checkingNoAi = true; sending = true; paint();
       freshNoAi(age > 0).then(function () {
-        if (seq !== submitSeq || folder !== startFolder) return;
+        if (seq !== submitSeq || folder !== startFolder) return;   // 问的工夫用户点去了别的项目：话和素材都留在原来那边，不发到换到的项目里
         checkingNoAi = false; sending = false;
         if (noAiNow()) { stopNoAi(); return; }
         goSend();
@@ -1196,7 +1289,91 @@
     if (noAiNow()) { stopNoAi(); return; }
     goSend();
   }
-  L.onCopyProgress(function (p) { copyProg = p && !p.done ? p : null; paint(); });
+  // 加素材、拖进来的文件先放在输入框上面一排，不马上发：说清楚想做什么，再和那句话一起交给 Viola（只要素材、不想说话的，直接点发送）。
+  // 按项目各记各的（首页记在空名下）；放在这里只是记着在哪，原文件一个都不动，点 × 就是不带它
+  // 记在这次打开的 sessionStorage 里：去剪辑页、旧界面再回来还在，关了软件就清
+  var STAGE = 'lite-staged', stageBy = {}, PIC = /\.(png|jpe?g|webp|gif|bmp)$/i;
+  try { var was = JSON.parse(sessionStorage.getItem(STAGE) || '{}'); Object.keys(was).forEach(function (k) { stageBy[k] = was[k].filter(function (x) { return x && typeof x.path === 'string'; }).map(function (x) { return {path: x.path, name: fileName(x.path), pic: ''}; }); }); } catch (e) { stageBy = {}; }
+  function keepStage() { try { var o = {}; Object.keys(stageBy).forEach(function (k) { var l = stageBy[k].filter(function (x) { return !x.going; }); if (l.length) o[k] = l.map(function (x) { return {path: x.path}; }); }); sessionStorage.setItem(STAGE, JSON.stringify(o)); } catch (e) { /* 记不下：这一页里照样在 */ } }
+  function staging() { return stageBy[folder || ''] || []; }
+  function fileName(p) { return String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop(); }
+  function stageFiles(list) {   // list：选好的、拖进来的那几个 File；同一个文件加两回只放一个
+    var k = folder || '', had = stageBy[k] = stageBy[k] || [], raw = Array.prototype.slice.call(list || []), paths = C.pathsOf(raw), same = paths.length === raw.length;
+    paths.forEach(function (p, i) {
+      if (had.some(function (x) { return x.path === p; })) return;
+      had.push({path: p, name: fileName(p), pic: same && PIC.test(p) ? URL.createObjectURL(raw[i]) : ''});
+    });
+    if (!paths.length) return; keepStage(); hintDone(); paint(); $('say').focus();
+  }
+  function unstage(gone) {
+    gone.slice().forEach(function (x) { if (x.pic) URL.revokeObjectURL(x.pic); });
+    Object.keys(stageBy).forEach(function (k) { stageBy[k] = stageBy[k].filter(function (x) { return gone.indexOf(x) < 0; }); }); keepStage();
+  }
+  // 发完一次，这次带走的每一个文件都按后台的回执对账（r.files：原来的路径 → 项目里那一份，没放进来的是空的）：
+  // 话交出去了、文件也放进去了的才收起；别的留在输入框上面，跟到那个项目名下，已经复制进去的指到项目里那一份，再点一次发送就行
+  function settle(list, r, sent, stay) {
+    var at = {}; (r && r.files || []).forEach(function (x) { if (x.rel) at[x.path] = x.rel; });
+    var left = sent && r.files ? list.filter(function (x) { return !at[x.path]; }) : sent ? [] : list;
+    if (sent) unstage(list.filter(function (x) { return left.indexOf(x) < 0; }));
+    if (!left.length || !r || !r.folder || stay) return;
+    left.forEach(function (x) { if (at[x.path]) x.path = inProject(r.folder, at[x.path]); });
+    Object.keys(stageBy).forEach(function (k) { stageBy[k] = stageBy[k].filter(function (x) { return left.indexOf(x) < 0; }); });
+    stageBy[r.folder] = left.concat(stageBy[r.folder] || []); keepStage();
+  }
+  function inProject(f, rel) { return String(f).replace(/[\\/]+$/, '') + '\\' + rel.replace(/\//g, '\\'); }
+  // 一句话（words）放回 to 那个项目：正开着它就放进框里，不然记进它的草稿，和那边已经写着的接在一起。from、typed：它原来在哪个项目的框里、那时写的是什么，先从那里拿走
+  var awaiting = [], sendSeq = -1, flight = null;   // flight：正在交的那一句，从哪个项目的框里来、写的是什么
+  // 核心还没回话的那几句也跟着这次打开走：去了剪辑页、换到旧界面才说没收，回来照样还得回去
+  var WAIT = 'lite-awaiting';
+  try { awaiting = JSON.parse(sessionStorage.getItem(WAIT) || '[]').filter(function (a) { return a && typeof a.run === 'string' && typeof a.folder === 'string' && typeof a.text === 'string'; }); } catch (e) { awaiting = []; }
+  function keepWait() { try { sessionStorage.setItem(WAIT, JSON.stringify(awaiting)); } catch (e) { /* 记不下：这一页里照样在 */ } }
+  function waitFor(a) { if (awaiting.some(function (x) { return x.run === a.run; })) return; awaiting = awaiting.concat(a); keepWait(); }
+  function keepText(to, words, from, typed, q) {   // q：这句是在答哪一条，放回来以后还认得
+    var b = $('say'), k = to || '', at = folder || '', was = from || '';
+    if (typed) { if ((drafts[was] || '').trim() === typed) delete drafts[was]; if (at === was && b.value.trim() === typed) { b.value = ''; b.style.height = ''; } }
+    if (!words) { if (typed && !(at === was ? b.value : drafts[was] || '').trim()) delete aimed[was]; return; }
+    var had = !!(k === at ? b.value : drafts[k] || '').trim(); if (had) (aimed[k] || []).forEach(function (a) { a.alone = false; });
+    if (q != null) aimAt(k, words, q, !had);
+    if (k === at) { b.value = words + (b.value ? '\n' + b.value : ''); b.dispatchEvent(new Event('input')); } else drafts[k] = words + (drafts[k] ? '\n' + drafts[k] : '');
+  }
+  // 去剪辑页、换到旧界面：框里和各个项目没发出去的字跟着这次打开走，回来还在；正在发的那一句不记（没交成主进程会还回来）
+  var DRAFT = 'lite-drafts';
+  try { var kept = JSON.parse(sessionStorage.getItem(DRAFT) || '{}'); Object.keys(kept).forEach(function (k) { if (typeof kept[k] === 'string') drafts[k] = kept[k]; }); if (drafts['']) $('say').value = drafts['']; } catch (e) { drafts = {}; }
+  // 问题卡里打了一半的答复：按项目记着，去别的项目、换页再回来都还在那张卡里；交成了才清
+  var TYPED = 'lite-typed';
+  try { var half = JSON.parse(sessionStorage.getItem(TYPED) || '{}'); Object.keys(half).forEach(function (k) { if (half[k] && typeof half[k] === 'object') typedBy[k] = half[k]; }); } catch (e) { typedBy = {}; }
+  typed = typedBy[folder || ''] = typedBy[folder || ''] || {};
+  window.addEventListener('pagehide', function () {
+    drafts[folder || ''] = $('say').value;
+    if (sending && !checkingNoAi && flight && (drafts[flight.from || ''] || '').trim() === flight.typed) delete drafts[flight.from || ''];
+    Object.keys(aimed).forEach(function (k) { if (!(drafts[k] || '').trim()) delete aimed[k]; });
+    try { sessionStorage.setItem(AIM, JSON.stringify(aimed)); sessionStorage.setItem(DRAFT, JSON.stringify(drafts)); sessionStorage.setItem(TYPED, JSON.stringify(typedBy)); } catch (e) { /* 记不下：这一页里照样在 */ }
+  });
+  // 后台还回来的（发话的那一页已经走了，或者核心晚一点才说没收）：文件回到那个项目的输入框上面，话回到框里，原因说一句
+  function putBack(m) {
+    var k = m.folder || '', had = stageBy[k] = stageBy[k] || [];
+    (m.files || []).forEach(function (x) { var p = x.rel && k ? inProject(k, x.rel) : x.path; if (!had.some(function (y) { return y.path === p; })) had.push({path: p, name: fileName(p), pic: ''}); });
+    if (m.text) keepText(k, m.text, undefined, undefined, m.q);
+    keepStage(); if (m.error) show(m.error); else if (m.skipped) show(t('lite.skipped', {n: m.skipped})); paint();
+  }
+  function checkSends() {   // 快照的 sends：核心晚一点才回的那几句，按 run 认
+    var got = snap && snap.sends || {}, before = awaiting.length;
+    awaiting = awaiting.filter(function (a) { var r = a.folder === folder && got[a.run]; if (!r) return true; if (r.status === 'blocked' || r.status === 'cancelled') { if (a.q != null) { delete answering[a.q]; delete picked[a.q]; } putBack({folder: a.folder, text: a.text, files: a.files, error: r.why, q: a.q}); } return false; });
+    if (awaiting.length !== before) keepWait();
+  }
+  function paintStaged() {
+    var box = $('staged'); if (!box) return; var list = staging(), key = list.map(function (x) { return x.path; }).join('\n') + (sending ? '|s' : '');
+    if (box._key === key) return; box._key = key; box.hidden = !list.length;
+    box.innerHTML = list.map(function (x, i) {
+      return '<span class="sfile" data-tip="' + esc(x.name) + '">' + (x.pic ? '<img src="' + esc(x.pic) + '" alt="">' : '<span class="fi">' + (VIDEO.test(x.path) ? I.film : AUDIO.test(x.path) ? I.note : I.file) + '</span>') + '<span class="nm">' + esc(x.name) + '</span>' +
+        '<button class="fx" data-act="unstage" data-i="' + i + '" aria-label="' + esc(t('home.pickCancel') + ' ' + x.name) + '"' + (sending ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>';
+    }).join('');
+  }
+  // 复制到哪了：done 是已经复制的字节数。只在它自己那个项目里（首页刚发的那一句，就在首页）画，别的项目里不冒出来
+  L.onCopyProgress(function (p) {
+    if (p && p.missed) { if (p.missed.wait) waitFor(p.missed.wait); putBack(p.missed); return; }
+    copyProg = p && p.done < p.total && (folder ? p.folder === folder : sending && sendSeq === submitSeq) ? p : null; paint();
+  });
 
   // ── 点击 ──
   function qOf(id) { return (snap && snap.for_owner || []).filter(function (q) { return String(q.id) === String(id); })[0]; }
@@ -1204,7 +1381,11 @@
   function reply(q, text, label) {
     var ans = answering, pk = picked, tp = typed, f = folder;
     ans[q.id] = true; if (label) pk[q.id] = label; paint();
-    C.answer(q.id, text, f, q.sender).then(function () { delete tp[q.id]; if (f === folder) tick(); }, function (e) { delete ans[q.id]; delete pk[q.id]; if (f === folder) { show(t('lite.fail') + why(e)); paint(); } });
+    C.answer(q.id, text, f, q.sender).then(function (r) {
+      if (r && (r.status === 'blocked' || r.status === 'cancelled')) throw Error(r.why || '');   // 核心没收：和报错一样，卡放回去
+      if (r && r.status === 'pending' && r.run) waitFor({run: r.run, folder: f, text: text, files: [], q: q.id});
+      if (label || (tp[q.id] || '').trim() === text) delete tp[q.id]; if (f === folder) tick();
+    }).catch(function (e) { delete ans[q.id]; delete pk[q.id]; show(t('lite.fail') + why(e)); if (f === folder) paint(); });
   }
   function knPick(cid, iid, how) {
     var card = memCards.filter(function (c) { return String(c.id) === String(cid); })[0]; if (!card) return;
@@ -1246,13 +1427,14 @@
     qsend: function (b) { var q = qOf(b.dataset.q), i = document.querySelector('[data-qin="' + b.dataset.q + '"]'); if (q && i && i.value.trim()) reply(q, i.value.trim()); },
     knkeep: function (b) { knPick(b.dataset.c, +b.dataset.i, 'keep'); },
     kndrop: function (b) { knPick(b.dataset.c, +b.dataset.i, 'drop'); },
-    unqueue: function () { var f = folder; C.unqueue().then(function (texts) { if (f !== folder) return; var back = (texts || []).join('\n'), b = $('say'); if (back) { b.value = back + (b.value ? '\n' + b.value : ''); } tick(); }, function (e) { show(why(e)); }); },
+    unqueue: function () { var f = folder; C.unqueue().then(function (texts) { var back = (texts || []).join('\n'), b = $('say'); if (f !== folder) { if (back) keepText(f, back); return; } if (back) { b.value = back + (b.value ? '\n' + b.value : ''); } tick(); }, function (e) { show(why(e)); }); },
     goedit: function () { if (folder) L.openClassic({page: 'cut', folder: folder}).catch(function (e) { show(t('lite.fail') + why(e)); }); },
     gopv: function () { if (folder) L.openClassic({page: 'previs', folder: folder}).catch(function (e) { show(t('lite.fail') + why(e)); }); },
     // 成片卡的「打开所在文件夹」：交给预览那条「在资源管理器中显示」，打开文件夹并选中这条成片；文件已经不在了只说这一件。
     // 项目路径用后台快照里的写法（和主进程认的项目一致），没有快照时用页面记的
     reveal: function (b) { C.preview('reveal', {folder: (snap && snap.folder) || folder, rel: b.dataset.rel}).catch(function (e) { show(why(e)); }); },
     pickfiles: function () { pickFiles(); },
+    unstage: function (b) { var x = staging()[+b.dataset.i]; if (x && !sending) { unstage([x]); paint(); $('say').focus(); } },
     openfolder: function () { openFolder(); },
     teamopen: function () { teamOpen = true; paint(); }, teamclose: function () { teamOpen = false; paint(); },
     member: function (b) { if (window.LiteMembers) window.LiteMembers.open(b.dataset.seat, b); },
@@ -1263,15 +1445,16 @@
     aiskip: function () { if (ai.applying) return; C.onboard('mark', {state: 'skipped'}).then(function () { onboardState = 'skipped'; connectOpen = false; ai.note = ''; ai.noteBad = false; afterConnect(false); }, function (e) { ai.note = why(e); ai.noteBad = true; paint(); }); },
     goconnect: function () {
       var typed = $('say').value.trim();
-      connectBack = noAiAsk ? {draft: typed || noAiAsk.text || '', paths: (noAiAsk.paths || []).slice(), preset: noAiAsk.preset || null, copyYes: !!noAiAsk.copyYes}
-        : {draft: typed || lastOwnerText() || '', paths: [], preset: null, copyYes: false};
+      connectBack = noAiAsk ? {at: folder, draft: typed || noAiAsk.text || '', paths: (noAiAsk.paths || []).filter(function (p) { return !(noAiAsk.mine || []).some(function (x) { return x.path === p && staging().indexOf(x) < 0; }); }), preset: noAiAsk.preset || null, copyYes: !!noAiAsk.copyYes, asked: noAiAsk.text || '', mine: noAiAsk.mine || [], oq: noAiAsk.oq || null, quote: noAiAsk.quote || null}
+        : {at: folder, draft: typed || lastOwnerText() || '', paths: [], preset: null, copyYes: false, asked: null, mine: [], oq: null};
       connectOpen = true; sheet = ''; ai.note = ''; ai.noteBad = false;
       aiScan(); paint();
     },
     aipick: function () {   // 装在别处的（终端里能用的那份）：系统选文件窗口选它，后台核对名字、起得来、不在项目里才记住（program_finder.remember），再只看这一家
       var c = pickedChip(chips()); if (!c) return;
       C.onboard('pick', {program: c.it.id}).then(function (r) { if (!r || r.cancelled) return; if (r.ok === false) return sayAt(c.id, r.why || t('lite.fail'), true); return aiScan(c.it.id); }, function (e) { sayAt(c.id, why(e), true); });   // 没认上的原因记在这一家名下
-    }, aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
+    }, aifind: function () { aiAnswer(true); }, aiself: function () { aiAnswer(false); },
+    aiscan: function () { ai.note = ''; ai.noteBad = false; aiScan(); }, getkey: function () { aiAct('getkey'); }, aikey: function () { aiAct('key'); },
     aicustom: function () { aiAct('custom'); }, aiuseroute: function (b) { aiAct('use', b.dataset.v); },
     aisheet: function () { openSheet('ai'); },
     closeset: function () { sheet = ''; paint(); },
@@ -1282,8 +1465,8 @@
     pubgo: function () { pubAct('card-send'); }, pubno: function () { pubAct('card-hold'); }, pubpeek: function () { C.browser('open'); }, pubopen: function () { C.browser('open'); }, loginopen: function () { C.browser('open'); },
     copyyes: function () {
       var a = copyAsk; copyAsk = null;
-      if (!a || a.origin !== folder || a.originalText !== $('say').value.trim() || (a.mode && a.mode !== LiteHome.mode())) { show(t('preset.changed')); paint(); return; }
-      submit(a.paths, true, a.preset);
+      if (!a || a.origin !== folder || a.originalText !== $('say').value.trim() || (a.mine || []).some(function (x) { return staging().indexOf(x) < 0; }) || (a.mode && a.mode !== LiteHome.mode()) || (a.quote || null) !== (quoting || null) || (a.oq && (!qOf(a.oq.id) || answering[a.oq.id]))) { show(t('preset.changed')); paint(); return; }
+      submit(a.paths, true, a.preset, a.oq || null);
     }, copyno: function () { copyAsk = null; paint(); }, copystop: function () { L.cancelCopy(); },
     quitstop: function () { C.quit(); }, quitstay: function () { quitAsk = null; paint(); },
     updcheck: function () { updCheck(); },
@@ -1302,6 +1485,8 @@
   document.addEventListener('click', function (e) {
     // 标题栏额度那张小卡：点到卡和按钮以外的地方就收起
     if (quota.open && !e.target.closest('#quotaPop, #quotaBtn')) { quota.open = false; paintQuota(); }
+    // 窄窗口里展开的成员栏盖在对话上：点它外面任何一处就收起，不用去找「收起」
+    if (teamOpen && !e.target.closest('#team, #memberPop')) { teamOpen = false; paintTeam(); }
     var b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act] && !b.disabled) { e.preventDefault(); ACT[b.dataset.act](b); return; }
     var p = e.target.closest('[data-proj]'); if (p) { var f = p.dataset.proj; C.openRecent(f).then(function () { use(f); }, function (err) { show(why(err)); }); return; }
     if (e.target === $('scrim')) { sheet = ''; paint(); }
@@ -1323,29 +1508,33 @@
   window.addEventListener('blur', selHide); $('scroll').addEventListener('scroll', selHide);
   document.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === ',' && !$('gearBtn').closest('.bare')) { e.preventDefault(); openSettings(); return; }   // 和旧界面一样 Ctrl+, 打开设置
+    if (e.key === 'Escape' && !e.defaultPrevented && window.LiteSettings && window.LiteSettings.isOpen()) { window.LiteSettings.close(); return; }   // 焦点还在左栏时按 Esc 也收起设置（焦点在设置里由设置自己收）
     if (e.key === 'Escape' && sheet) { sheet = ''; paint(); }
+    else if (e.key === 'Escape' && teamOpen) { teamOpen = false; paintTeam(); var tb = document.querySelector('#team .topen'); if (tb) tb.focus({preventScroll: true}); }
     else if (e.key === 'Escape' && quoting && e.target.id === 'say') { quoting = null; paint(); }
     if (e.key === 'Escape' && quota.open) { quota.open = false; paint(); }
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target.dataset && e.target.dataset.qin) { var b = document.querySelector('[data-act="qsend"][data-q="' + e.target.dataset.qin + '"]'); if (b) b.click(); }
     if (e.key === 'Enter' && e.target.id === 'keyIn') aiAct('key');
   });
-  $('send').onclick = function () { var working = snap && snap.project && snap.project.code === 'working'; if (working && !$('say').value.trim()) C.cancel().catch(function (e) { show(why(e)); }); else submit(); };
-  $('say').addEventListener('input', function () { var ta = $('say'); ta.style.height = '42px'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; var w = snap && snap.project && snap.project.code === 'working'; paintSend(w); paintNudge(w); });
+  $('send').onclick = function () { var working = snap && snap.project && snap.project.code === 'working'; if (working && !$('say').value.trim() && !staging().length) C.cancel().catch(function (e) { show(why(e)); }); else submit(); };
+  $('say').addEventListener('beforeinput', function () { var ta = $('say'); if (ta.value && ta.selectionStart === 0 && ta.selectionEnd === ta.value.length) delete aimed[folder || '']; });   // 全选以后打字、粘贴：整句换掉了
+  $('say').addEventListener('input', function () { var ta = $('say'); if (!ta.value.trim()) delete aimed[folder || '']; ta.style.height = '42px'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; var w = snap && snap.project && snap.project.code === 'working'; paintSend(w); paintNudge(w); });
   $('say').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
   // presetPending：点了预设、正在选素材。选好了带着预设发；选文件的框点了取消就什么都不发
+  // now：选好就发（点了要素材的预设、首页卡的话已经写好按了回车）；别的都是先放到输入框上面，说完再一起发
   var presetPending = null;
-  function pickFiles(p) { presetPending = {preset: p || null, folder: folder, mode: !folder && window.LiteHome && LiteHome.mode()}; $('files').click(); }   // 开选文件的框都走这里：不是点预设开的就不带上一回没用掉的预设
+  function pickFiles(p, now) { presetPending = {preset: p || null, now: !!(p || now), folder: folder, mode: !folder && window.LiteHome && LiteHome.mode()}; $('files').click(); }   // 开选文件的框都走这里：不是点预设开的就不带上一回没用掉的预设
   $('addBtn').onclick = function () { pickFiles(); };
-  $('files').onchange = function () { var paths = C.pathsOf(Array.prototype.slice.call(this.files || [])), p = presetPending; presetPending = null; this.value = ''; if (!paths.length) return;
+  $('files').onchange = function () { var list = Array.prototype.slice.call(this.files || []), p = presetPending; presetPending = null; this.value = ''; if (!list.length) return;
     if (p && (p.folder !== folder || p.mode && p.mode !== LiteHome.mode())) { show(t('preset.changed')); return; }
-    submit(paths, false, p && p.preset);
+    stageFiles(list); if (p && p.now) submit([], false, p.preset);   // 选好就发的也先放在输入框上面再发：等你答应复制、没交成、中途走开，选过的都还在
   };
-  $('files').addEventListener('cancel', function () { presetPending = null; if (window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); });
+  $('files').addEventListener('cancel', function () { var p = presetPending; presetPending = null; if (p && p.now && window.LiteHome && LiteHome.clearChoice) LiteHome.clearChoice(); });   // 只是加素材时取消：首页点好的那张卡还算数
   // 说话框旁「预设」（presets.js）：在项目里点一个就直接开工，用项目里的素材（没有的话 preset 插件让 Viola 先看 素材/、对不上再问）；
   // 首页说话框空着才先选素材，选好就开工；首页写了话（比如 AI 生成短片只有文字脚本）就直接开工，项目名取这句话。
   // whole（预设.json 写了 whole_project，比如一键整理素材）：照整个项目的素材做，在项目里点了直接发、不带素材；
   // 首页没有项目可整理：说一句，打开「打开文件夹」那个选框，项目开了再点一次（不自动发：选来的文件夹不一定把素材放在 素材/ 里）
-  function presetNeedsFiles() { return !folder && !$('say').value.trim(); }
+  function presetNeedsFiles() { return !folder && !$('say').value.trim() && !staging().length; }
   $('presetPop').setAttribute('aria-label', t('preset.title'));
   if (window.LitePresets) window.LitePresets.attach({api: C, t: t, button: $('presetBtn'), pop: $('presetPop'),
     hint: function () { return t(presetNeedsFiles() ? 'preset.hintPick' : folder ? 'preset.hintChat' : 'preset.hintText'); },
@@ -1355,7 +1544,7 @@
   if (window.LiteHome) LiteHome.attach({t: t, esc: esc, api: C, home: isHome, folder: function () { return folder; }, reply: reply, qOf: qOf, repaint: paint,
     // 说话框里有用户自己打的字（不是上一张卡填的）：卡上的话接在后面，不覆盖
     fill: function (s, last) { var ta = $('say'), v = ta.value.replace(/\s+$/, ''); s = v && v !== last ? v + '\n' + s : s; ta.value = s; ta.dispatchEvent(new Event('input')); ta.focus(); try { ta.setSelectionRange(s.length, s.length); } catch (e) {} },
-    pickFiles: function () { pickFiles(LiteHome.choice()); },
+    pickFiles: function () { pickFiles(LiteHome.choice(), true); },
     preset: function (id) {
       var f = folder, activeMode = LiteHome.mode();   // 读预设单子的工夫换了项目：不往换到的项目里发
       Promise.resolve().then(function () { return C.jobPresets(); }).then(function (list) {
@@ -1377,16 +1566,19 @@
     quota.open = !quota.open;
     if (quota.open && !quota.busy && (!quota.at || Date.now() - quota.at > 120000 || quota.err)) quotaLoad(); else paint();
   };
-  $('classicBtn').onclick = function () { hintDone(); L.setUi('classic').catch(function (e) { show(why(e)); }); };
+  $('classicBtn').onclick = function () { hintDone();
+    try { if (folder) localStorage.setItem('creator-switch-folder', JSON.stringify({folder: folder, at: Date.now()})); else localStorage.removeItem('creator-switch-folder'); } catch (e) { /* 记不下：旧界面照旧先到首页 */ }   // 正开着一个项目：换过去也接着开它
+    L.setUi('classic').catch(function (e) { show(why(e)); }); };
   $('classicHintOk').onclick = hintDone;
   // 反馈：用旧界面那个右下角按钮和面板（feedback-ui.js），发送走同一条 creator.feedback
   if (window.CreatorFeedback) window.CreatorFeedback.attach({api: C, current: function () { return {page: 'lite', folder: folder || null, name: snap && snap.project && snap.project.name || null, transcript: null}; }});
   $('cut-go').onclick = function () { ACT.goedit(); };
   $('previs-go').onclick = function () { ACT.gopv(); };
   Array.prototype.forEach.call(document.querySelectorAll('[data-window]'), function (b) { b.onclick = function () { C.windowControl(b.getAttribute('data-window')); }; });
-  document.addEventListener('dragover', function (e) { e.preventDefault(); $('drag').classList.add('show'); });
+  // 接 AI 那一页没有输入框，拖进来的文件没处放：不收，也不亮那层提示
+  document.addEventListener('dragover', function (e) { e.preventDefault(); if (mode() !== 'connect') $('drag').classList.add('show'); });
   document.addEventListener('dragleave', function (e) { if (!e.relatedTarget) $('drag').classList.remove('show'); });
-  document.addEventListener('drop', function (e) { e.preventDefault(); $('drag').classList.remove('show'); var paths = C.pathsOf(e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : []); if (paths.length) submit(paths); });
+  document.addEventListener('drop', function (e) { e.preventDefault(); $('drag').classList.remove('show'); if (mode() !== 'connect') stageFiles(e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : []); });
   // 托盘里点退出、还有活在干：设置开着就先收起（不然退出确认被盖在下面），焦点放在「先不退」上，一按回车不会误退
   C.onQuitAsk(function (w) {
     quitAsk = w || {}; if (window.LiteSettings && window.LiteSettings.isOpen()) window.LiteSettings.close();
@@ -1401,7 +1593,7 @@
     tipT = setTimeout(function () {
       tip.textContent = el.dataset.tip || t(el.dataset.tipK); var r = el.getBoundingClientRect(), inRail = el.closest('.rail');
       tip.style.left = (inRail ? r.right + 8 : Math.min(innerWidth - 270, Math.max(8, r.left))) + 'px';
-      tip.style.top = (inRail ? r.top + r.height / 2 - 14 : (r.bottom + 8 > innerHeight - 40 ? r.top - 34 : r.bottom + 8)) + 'px';
+      var h = tip.offsetHeight; tip.style.top = (inRail ? r.top + r.height / 2 - 14 : (r.bottom + 18 + h > innerHeight ? r.top - 4 - h : r.bottom + 8)) + 'px';   // 几行就量几行高：下面放不下整条就摆到上面
       tip.classList.add('show');
     }, 600);
   });
@@ -1446,7 +1638,7 @@
     updRead().then(paint);
     setInterval(function () { if (!document.hidden && !upd.busy && Date.now() - upd.at > 60000) updRead().then(paintUpd); if (!document.hidden && quota.at && Date.now() - quota.at > 600000) quotaLoad(); }, 5000);
     setTimeout(quotaLoad, 2500);
-    C.onboard('status').then(function (st) { onboardState = st && st.state; if (onboardState === 'new') aiScan(); else paint(); }, function () {});
+    readStatus().then(function () { if (onboardState === 'new' && ai.look !== null) aiScan(); else paint(); });
     C.pack().then(function (p) {
       pack = p && p.manifest && p.manifest.characters ? p : null; window.CREATOR_FIGURE_PACK = pack;
       if (pack) $('dragImg').src = face('viola', 'you', 'b');
@@ -1465,12 +1657,13 @@
     cards: function () { return Array.prototype.map.call(document.querySelectorAll('#col [data-kind]'), function (n) { return n.dataset.kind; }).concat(document.querySelector('#col .prop:not(.chosen)') ? ['proposal'] : []); },
     hands: function () { return Array.prototype.map.call(document.querySelectorAll('#col .hand .tx'), function (n) { return n.textContent; }); },
     team: function () { return Array.prototype.map.call(document.querySelectorAll('#team .badge'), function (n) { return {seat: n.dataset.seat, st: n.className.replace('badge', '').trim(), name: n.querySelector('.nm').firstChild.textContent, doing: n.querySelector('.dg').textContent, from: n.querySelector('.fr') ? n.querySelector('.fr').textContent : '', fig: n.querySelector('.fg').style.backgroundImage}; }); },
-    snap: function () { return snap; },
+    snap: function () { return snap; }, tick: tick,
     blocks: function () { var sc = $('scroll').getBoundingClientRect(); return Array.prototype.map.call(document.querySelectorAll('#col .blk'), function (n) { var r = n.getBoundingClientRect(); return [n.dataset.id, getComputedStyle(n).opacity, Math.round(r.top - sc.top), Math.round(r.height)]; }); },
     widgets: function () { return widgets ? widgets.shown() : []; },
     widgetsRefresh: function () { return widgets ? widgets.refresh().then(function () { return true; }) : false; },
     quoting: function () { return quoting; },
     clock: function (h, m) { return clockOf(new Date(2000, 0, 1, h, m)); },   // 现在照哪种时间格式说钟点（设置「时间格式」改了马上跟着变）
+    stage: function (list) { stageFiles(list); }, staged: function () { return staging().map(function (x) { return x.name; }); },
     drop: function (paths) { submit(paths); }   // 自查不能真拖文件：和拖进窗口走同一条路
   };
 })();

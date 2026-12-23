@@ -1,6 +1,6 @@
 {
   "name": "memory",
-  "line": "按范围记偏好，只有通用于所有项目的偏好才记作个人偏好",
+  "line": "用户说「记住」「以后都这样」时用，通用于所有项目的才记作个人偏好",
   "usage": "python {kit}/tool.py memory remember \"要记住的话\" --topic 画幅 [--scope 个人|项目|客户|系列|素材] [--series 系列名] [--asset 项目内路径] [--said]",
   "evidence": "用户每开一个新项目都要把画幅、字幕和声音的要求重说一遍，说过的习惯软件记不住。",
   "needs": [],

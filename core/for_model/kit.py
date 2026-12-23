@@ -133,6 +133,7 @@ def shelved(argv=None, text=None, work='.'):
         if commands and commands[0][0] == 'cut' and key == '--rows' and given.strip().lower().endswith('.json'):
             with contextlib.suppress(OSError, ValueError, RecursionError), open(Path(work) / given.replace('\\', '/').strip(), 'rb') as f:
                 rows = json.loads(f.read(5 * 2**20 + 1).decode('utf-8-sig'))
+                rows = rows.get('rows') if isinstance(rows, dict) else rows   # the list may come with the timeline it was made for (cut mixed_rows)
                 commands += [['cut', str(r[0]), '集', *map(str, r[1:])] for r in rows if isinstance(r, list) and r] if isinstance(rows, list) else []
     return any(asks(rule, c) for c in commands for e in shelf for rule in e.get('deny', []) if isinstance(rule, dict))
 

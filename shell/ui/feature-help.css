@@ -43,3 +43,53 @@
   .fh-dialog .fh-topic { min-height:37px; padding:6px 8px; }
   .fh-dialog[data-feature=catalog] .fh-label { margin-top:12px; }
 }
+/* 第一次走到一处的小卡：摆进眼前那一处，占自己的位置（.fh-in），不压住能按的东西；没有地方摆的窗口才浮在右下角 */
+.fh-note { position:fixed; right:calc(16px + 40px + 12px); bottom:16px; z-index:900; box-sizing:border-box; width:min(328px,calc(100vw - 96px)); max-height:calc(100vh - 80px); overflow:auto;
+  padding:14px 16px; border:1px solid var(--g6); border-radius:16px; background:var(--card-solid); color:var(--t1); font:400 13px/1.65 var(--font);
+  box-shadow:0 12px 40px #00000040,0 2px 8px #00000018; -webkit-app-region:no-drag; animation:fh-note-in .22s ease-out; }
+.fh-note.fh-in { position:static; flex:0 1 auto; width:auto; min-height:0; max-height:34vh; margin:0 0 8px; box-shadow:none; }
+.dock > .fh-in { max-width:820px; margin:0 auto 8px; }
+.content > .fh-in { margin:8px 68px 12px 16px; }
+.cut-chat > .fh-in { margin:0 10px 8px; }
+.su-main > .fh-in, .fx-card > .fh-in { margin:8px 16px 14px; }
+.at-main > .fh-in { margin:8px 32px 14px; }
+/* 地方窄、字放不下时在小卡里滚，「知道了」一直看得见 */
+.fh-in > .fh-note-foot { position:sticky; bottom:-14px; margin-bottom:-14px; padding-bottom:14px; background:var(--card-solid); }
+/* 剪辑页右栏矮、整张放不下时（feature-help.js 的 fit）：收成标题加一句话，「知道了」提到标题那一行，叉和它是同一个作用就不摆。
+   点小箭头看全文；全文放不下时在小卡里滚，不往下推说话框 */
+.fh-note .fh-more { display:none; }
+.fh-note.fh-short { display:grid; grid-template:auto auto minmax(0,1fr) / auto minmax(0,1fr) auto auto; align-items:center; column-gap:8px; padding:8px 10px 9px 12px; border-radius:12px; overflow:hidden; }
+.fh-short > .fh-note-head, .fh-short > .fh-note-foot { display:contents; }
+.fh-note.fh-short .fh-mark { width:24px; height:24px; }
+.fh-note.fh-short .fh-close { display:none; }
+.fh-note.fh-short .fh-more { display:grid; place-items:center; width:28px; height:28px; color:var(--t2); }
+.fh-note.fh-short .fh-more:hover { color:var(--t1); background:var(--g3); }
+.fh-more .fh-icon { width:16px; height:16px; }
+.fh-open .fh-more .fh-icon { transform:rotate(180deg); }
+.fh-note.fh-short .fh-done { grid-area:1 / 4; padding:4px 12px; }
+.fh-note.fh-short > p { grid-column:1 / -1; }
+.fh-note.fh-short > .fh-note-lead { margin-top:5px; }
+.fh-note.fh-short > .fh-copy { align-self:stretch; min-height:0; overflow:auto; }
+.fh-note.fh-short:not(.fh-open) > .fh-copy { display:none; }
+.fh-copy:focus-visible { outline:2px solid var(--accent-text); outline-offset:-2px; border-radius:4px; }
+/* 选中片段以后右栏要给属性用，对话只剩一小条 */
+.cut-side.has-low .fh-in { display:none; }
+/* 同一处还有出错条时先看出错条，两样摞在一起会把说话框顶出窗口 */
+#error:not(.hidden) ~ .fh-in { display:none; }
+.fh-note-head { display:flex; align-items:center; gap:10px; }
+.fh-note .fh-mark { width:30px; height:30px; border-radius:9px; }
+.fh-note .fh-mark .fh-icon { width:18px; height:18px; }
+.fh-note-title { font:600 15px/1.4 var(--font-display); }
+.fh-note p { margin:0; overflow-wrap:anywhere; }
+.fh-note .fh-note-lead { margin-top:10px; font-weight:500; }
+.fh-note .fh-copy { margin-top:4px; font-size:13px; line-height:1.7; }
+.fh-note-foot { display:flex; justify-content:flex-end; margin-top:10px; }
+.fh-note button { margin:0; border:0; background:transparent; padding:0; color:inherit; font:500 13px/1.45 var(--font); cursor:pointer; border-radius:8px; }
+.fh-note .fh-close { margin-left:auto; width:28px; height:28px; color:var(--t3); display:grid; place-items:center; }
+.fh-note .fh-close .fh-icon { width:16px; height:16px; }
+.fh-note .fh-close:hover { color:var(--t1); background:var(--g3); }
+.fh-note .fh-done { background:var(--accent-soft); color:var(--accent-text); padding:6px 16px; }
+.fh-note .fh-done:hover { background:var(--accent); color:var(--on-accent); }
+.fh-note button:focus-visible { outline:2px solid var(--accent-text); outline-offset:2px; }
+@keyframes fh-note-in { from { opacity:0; transform:translateY(8px); } }
+@media(prefers-reduced-motion:reduce) { .fh-note { animation:none; } }

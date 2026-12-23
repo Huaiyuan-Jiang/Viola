@@ -1,6 +1,6 @@
 ---
 name: sticker
-description: 在指定位置放一个有入场动作的贴纸。
+description: 用户选了预设「贴纸飞入」，或说要在画面上飞进来一个贴纸时用。
 ---
 # 贴纸飞入
 

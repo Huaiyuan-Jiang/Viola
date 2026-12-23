@@ -149,7 +149,8 @@ function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='st
 // 没记过跟系统。颜色是 ui/palettes.css 默认那套的 --mica（深色 --g1）
 const WIN_BG={dark:'#181818',light:'#f3f3f6'};
 // 软件图标（小薇头像，紫底）：窗口、任务栏、托盘都用它；启动器 exe 编译时也带上同一个（make_launcher.py）
-const APP_ICON=path.join(__dirname,'icon','viola.ico');
+// viola-2.ico 和 viola.ico 是同一张图。Windows 按路径记住图标，同一个文件名换了内容，任务栏还画旧的；以后再换图，这里的文件名也要跟着换
+const APP_ICON=path.join(__dirname,'icon','viola-2.ico');
 // 任务栏上的图标：窗口设了 icon 仍会被按程序标识归组、显示 electron.exe 自带的原子图标。给窗口写上任务栏用的图标和重开命令，任务栏就用小薇的图标
 // 重开命令是固定到任务栏以后再点它时起的：发布包里（shell 在「程序文件…」里、上一层有启动器）写启动器，它先把自带的 Python 交给 Electron
 // （CREATOR_PYTHON、PATH）；直接起 electron.exe 就没有这些，干净电脑上后台起不来。从源码检出时照旧起 Electron
@@ -221,6 +222,8 @@ app.whenReady().then(async()=>{
   protocol.handle('creator-media',req=>{const f=showing();return preview.serve(f,req)||filesPlay.serve(f,req)||review.serve(f,req);});
   if(smoke)recents=recentStore.seed(JSON.parse(fs.readFileSync(path.join(process.env.CREATOR_CHECK_DIR,'fixtures.json'),'utf8')).recents);
   else{recents=recentStore.load();}
+  // 最近项目的清单在哪，告诉后台（core/bases/consent.py 的 projects）：用户没点头让看电脑上的 AI 时，只照常查他项目里正在用的那几家。要在下面起桥接之前
+  process.env.CREATOR_RECENTS=recentFile();
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
@@ -322,7 +325,7 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:recents',()=>refreshRecents());   // 不把 IPC 的事件对象当成 first 传进去：页面要的都是全部
   // 计划视图样张的首页那一版（默认关，页面打开样张时才调）：只给最近列表里的项目
   ipcMain.handle('creator:plan-peek',(_,folders)=>bridge.call('planPeek',{folders:(Array.isArray(folders)?folders:[]).filter(f=>recents.some(p=>p.folder===f)).slice(0,3)}));
-  // 额度页：只读查各家额度（plugins.usage status --live，不起模型、不续登录）。不经桥接：桥接一次只办一件事，查额度要等几秒网络。
+  // 额度页：只读查各家额度（shell/usage_host.py 起 plugins.usage status --live，不起模型、不续登录；用户没点头时不读 DeepSeek Harness 的 Key）。不经桥接：桥接一次只办一件事，查额度要等几秒网络。
   // 单独起一个不显示窗口的 Python，最多等 60 秒；同一时刻只查一次（页面也只排一个）。
   // 自查、截图、测试（CREATOR_SMOKE、CREATOR_HIDDEN、启动器自查的单独用户目录）一律不联网：给了 CREATOR_USAGE_FIXTURE 就读那份，没给就当一家都没读到；
   // 只有同时设 CREATOR_USAGE_LIVE=1 才真查。返回里的 spawned 说这次有没有真起插件，窗口验证用它查「自查时没联网」。
@@ -331,11 +334,12 @@ app.whenReady().then(async()=>{
     if((smoke||hiddenCheck||check.userData)&&process.env.CREATOR_USAGE_LIVE!=='1'){
       const f=process.env.CREATOR_USAGE_FIXTURE;const value=f?JSON.parse(fs.readFileSync(f,'utf8')):{kind:'status',accounts:[]};return {...value,spawned:false};}
     if(usageRunning)return usageRunning;
-    usageRunning=new Promise((ok,bad)=>{
-      require('node:child_process').execFile(process.env.CREATOR_PYTHON||'python',['-B','-m','plugins.usage','status','--live',...(mode==='offline'?['--offline']:[])],
-        {cwd:path.join(__dirname,'..'),windowsHide:true,timeout:60000,maxBuffer:4e6,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'}},
-        (error,out)=>{let value=null;try{value=JSON.parse(out);}catch{}if(value&&value.kind==='status'&&Array.isArray(value.accounts))ok({...value,spawned:true});else bad(Error('这次没查到额度。'));});
-    }).finally(()=>{usageRunning=null;});
+    const {usageEnv}=require('./onboard-ipc.cjs');
+    const ask=allow=>new Promise((ok,bad)=>{
+      require('node:child_process').execFile(process.env.CREATOR_PYTHON||'python',['-B','-m','shell.usage_host','status','--live',...(mode==='offline'?['--offline']:[])],
+        {cwd:path.join(__dirname,'..'),windowsHide:true,timeout:60000,maxBuffer:4e6,encoding:'utf8',env:usageEnv(allow)},
+        (error,out)=>{let value=null;try{value=JSON.parse(out);}catch{}if(value&&value.kind==='need-key'&&!allow)ok(ask(true));else if(value&&value.kind==='status'&&Array.isArray(value.accounts))ok({...value,spawned:true});else bad(Error('这次没查到额度。'));});});
+    usageRunning=ask(false).finally(()=>{usageRunning=null;});
     return usageRunning;});
   // 额度页算「项目里用到的」几家：最近项目里每位成员用的程序和模型（只读，核心的 state）。
   // 用户用过的都算（原来只看最近 3 个，用过听写帮手的项目被新建的空项目挤出前 3，额度页就不列 Antigravity）：
@@ -527,7 +531,7 @@ app.whenReady().then(async()=>{
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
     if(op==='settings')return Object.assign(fbSettings(),{root:feedback.root(ud),pending:feedback.pending(ud).length});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
-  ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true}));
+  ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true,folder:showing()}));
   ipcMain.handle('creator:seat',(_,op,o)=>bridge.call('seat',ARGS.seat(op,o)));
   // 看片记条：每次都带上页面打开时的项目文件夹，和现在的不一样就不做（不会记到别的项目里去）；一次只做一件，读写记录不会撞。
   let reviewing=Promise.resolve();

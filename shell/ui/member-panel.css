@@ -1,0 +1,60 @@
+/* 旧界面的成员面板：和新界面（lite/members.css）同一个面板、同一套尺寸，只把颜色接到旧界面的变量上。
+   旧界面别处也有 .mp-* 这些名字（选模型那张单子），这里每条都挂在 #memberPop 下面，互不影响。 */
+#memberPop { --surface: var(--card-solid); --surface2: var(--g3); --text: var(--t1); --ink2: var(--t2); --ink3: var(--t3); --edge: var(--divider);
+  --violet: var(--accent-text); --violetSoft: var(--accent-soft); --float: 0 16px 48px rgba(0,0,0,.34), 0 0 0 1px var(--card-stroke); --warnBg: var(--caution-bg); --warnInk: var(--caution-text); --pink: var(--crit); }
+#memberPop button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+#memberPop .ic { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#memberPop :is(.mp-hd, .mp-sec, .mp-x, .mp-note) { margin: 0; border-radius: 0; gap: 0; }
+#memberPop .mp-sec { display: block; }
+#memberPop .mp-fg:not([style]) { display: none; }
+#memberPop .mp-hd { justify-content: space-between; }
+#memberPop { position: fixed; z-index: 42; width: 300px; max-height: calc(100vh - 56px); overflow: auto; padding: 14px 14px 10px; border-radius: 18px;
+  background: var(--surface); color: var(--text); box-shadow: var(--float); font-size: 13.5px; line-height: 20px; animation: mp-in .16s cubic-bezier(.2,.7,.2,1) both; }
+#memberPop[hidden] { display: none; }
+@keyframes mp-in { from { opacity: 0; transform: translateX(6px); } }
+#memberPop .mp-hd { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
+#memberPop .mp-fg { width: 40px; height: 40px; flex: none; border-radius: 12px; background-color: var(--surface2); background-size: 170%; background-position: 50% 18%; background-repeat: no-repeat; }
+#memberPop .mp-who { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+#memberPop .mp-who b { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#memberPop .mp-who span { font-size: 12px; color: var(--ink3); }
+#memberPop .mp-x { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--ink2); flex: none; }
+#memberPop .mp-x:hover { background: var(--surface2); color: var(--text); }
+#memberPop .mp-x .ic { width: 16px; height: 16px; }
+#memberPop .mp-sec { border-top: 1px solid var(--edge); padding: 10px 2px 8px; }
+#memberPop .mp-k { font-size: 12px; font-weight: 600; color: var(--ink3); margin: 0 0 6px 2px; }
+#memberPop .mp-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
+#memberPop .mp-opt { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px 6px 6px; border-radius: 10px; text-align: left; color: var(--text); font-size: 13.5px; }
+#memberPop .mp-opt:hover:not([aria-disabled=true]) { background: var(--surface2); }
+#memberPop .mp-opt.on { background: var(--violetSoft); font-weight: 600; }
+#memberPop .mp-opt[aria-disabled=true] { opacity: .55; cursor: default; }
+#memberPop .mp-ck { width: 20px; height: 20px; flex: none; display: grid; place-items: center; color: var(--violet); }
+#memberPop .mp-ck .ic { width: 16px; height: 16px; stroke-width: 2.2; }
+#memberPop .mp-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#memberPop .mp-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--violet); border-right-color: transparent; animation: spin 1s linear infinite; flex: none; }
+#memberPop .mp-more { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; padding: 6px 8px; border-radius: 10px; color: var(--ink2); font-size: 13px; }
+#memberPop .mp-more:hover { background: var(--surface2); color: var(--text); }
+#memberPop .mp-more .ic { width: 14px; height: 14px; transition: transform .15s; }
+#memberPop .mp-more[aria-expanded="true"] .ic { transform: rotate(90deg); }
+#memberPop .mp-sub { font-size: 12px; color: var(--ink3); margin: 8px 0 2px 8px; }
+#memberPop .mp-note { margin: 6px 2px 0; font-size: 12px; line-height: 17px; color: var(--ink3); }
+#memberPop .mp-seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: var(--surface2); }
+#memberPop .mp-seg button { flex: 1 0 auto; min-width: 44px; height: 30px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--ink2); }
+#memberPop .mp-seg button:hover { color: var(--text); }
+#memberPop .mp-seg button.on { background: var(--violetSoft); color: var(--violet); font-weight: 600; }   /* 和上面选中的模型同一种颜色；深色下原来的深灰底几乎看不出选了哪一档 */
+#memberPop .mp-ask { margin: 0 2px 8px; padding: 10px 12px; border-radius: 12px; background: var(--warnBg); color: var(--warnInk); }
+#memberPop .mp-ask p { margin: 0 0 8px; font-size: 12.5px; line-height: 18px; }
+#memberPop .mp-acts { display: flex; gap: 8px; }
+#memberPop .mp-said { display: flex; align-items: center; gap: 6px; min-height: 20px; margin: 2px 2px 0; font-size: 12.5px; color: var(--ink2); }
+#memberPop .mp-said .ic { width: 15px; height: 15px; color: var(--violet); stroke-width: 2.2; }
+#memberPop .mp-said.bad { color: var(--pink); }
+#memberPop .mp-said:empty { display: none; }
+@media (prefers-reduced-motion: reduce) { #memberPop { animation: none; } }
+#memberPop .mp-x { margin-left: auto; background: none; line-height: 1; }
+#memberPop .mp-note { margin: 6px 2px 0; padding: 0; background: none; border: 0; }
+#memberPop .btn { height: 30px; padding: 0 14px; border-radius: 9px; font-size: 13px; }
+#memberPop .btn.lime { background: var(--accent); color: var(--on-accent); }
+#memberPop .btn.soft { background: var(--ctl); color: var(--t1); }
+#memberPop .mp-opt.on, #memberPop .mp-seg button.on { background: var(--violetSoft); }
+#memberPop button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#memberPop .mp-k:has(>.mp-now) { display: flex; justify-content: space-between; gap: 8px; }
+#memberPop .mp-now { font-weight: 400; }

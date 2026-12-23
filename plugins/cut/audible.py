@@ -7,7 +7,16 @@ from .delivery_facts import NeedsEvidence
 OVERHANG = 1.5   # 片尾画面比声音长出这么多秒以上，算画面排长了，成员能改；出片时的片尾确认（tail_check）用同一个数，确认过的交片不再退回
 
 
-class Overhang(str):
+class Gap(str):
+    """有字幕却没有说话声的那几秒，at 是成片里一截截的 (从第几秒, 到第几秒)：没改掉时软件照它在对话里对用户说。"""
+    at = ()
+
+    def on(self, *at):
+        self.at = at
+        return self
+
+
+class Overhang(Gap):
     """片尾无声是因为画面比口播排得长，不是原声不够：口播在前面已经说完，片尾空段里没有字幕、没有别的声音。成员能把画面收到口播结尾。"""
 
 
@@ -37,6 +46,17 @@ def gaps(spans, end):
         yield left, end
 
 
+def shown(lost, a, b):
+    """a 到 b 秒的空档里真有字幕的那几截；中间断开不到一秒的是在换句，并成一截。"""
+    out = []
+    for x, y in union((max(a, x), min(b, y)) for x, y, _ in lost):
+        if out and x - out[-1][1] < 1:
+            out[-1] = out[-1][0], y
+        else:
+            out.append((x, y))
+    return out
+
+
 def number(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ValueError
@@ -53,6 +73,11 @@ def bounds(c):
 
 def interval(a, b):
     return f'{a:.3f} 到 {b:.3f} 秒'
+
+
+def unclear(a, b, name):
+    """这一段口播算不出能不能出声（带音量关键帧、效果，或者没有音源）。交活时和后台自查说的是同一句。"""
+    return f'{interval(a, b)} 的「{name}」算不出能不能出声，请检查音量关键帧、效果和音源。'
 
 
 def scan(doc):
@@ -128,15 +153,16 @@ def evaluate(doc, total, required=False):
         return [], [NeedsEvidence('voice_track_missing', '未核。未认出口播轨，请标明口播轨名再核。')]
     problems = []
     for a, b, name in unknown:
-        problems.append(NeedsEvidence('voice_effect_unknown', f'未核。{interval(a, b)} 的「{name}」算不出能不能出声，请检查音量关键帧、效果和音源。'))
+        problems.append(NeedsEvidence('voice_effect_unknown', '未核。' + unclear(a, b, name)))
     for a, b in gaps(spans + [(a, b) for a, b, _ in unknown], end):
         # 排除帧舍入、句间换气和字幕稍早出现。整句落空时不设最低句长。
-        lost = [s for x, y, s in captions if min(b, y)-max(a, x) >= min(.35, (y-x)*.95)]
+        lost = [(x, y, s) for x, y, s in captions if min(b, y)-max(a, x) >= min(.35, (y-x)*.95)]
         edge = '片头' if a == 0 else '片尾' if b == end else ''
         if lost or (edge and b-a >= .25):
             if edge == '片尾' and spans and a > 0 and not lost and b - a >= OVERHANG and not other_sound(doc, a, b):
-                problems.append(Overhang(f'片尾{interval(a, b)}（{b - a:.3f} 秒）只有画面没有口播：口播在第 {a:.3f} 秒就说完了，画面比口播长 {b - a:.3f} 秒。'))
+                problems.append(Overhang(f'片尾{interval(a, b)}（{b - a:.3f} 秒）只有画面没有口播：口播在第 {a:.3f} 秒就说完了，画面比口播长 {b - a:.3f} 秒。').on((a, b)))
                 continue
-            detail = '，有字幕「' + '」「'.join(lost) + '」' if lost else ''
-            problems.append(f'{edge}{interval(a, b)} 没有可出声的口播片段{detail}。请恢复对应原声、打开音量或剪去空段，再导出。')
+            detail = '，有字幕「' + '」「'.join(s for _, _, s in lost) + '」' if lost else ''
+            said = Gap(f'{edge}{interval(a, b)} 没有可出声的口播片段{detail}。请恢复对应原声、打开音量或剪去空段，再导出。')
+            problems.append(said.on(*shown(lost, a, b)))
     return spans, problems

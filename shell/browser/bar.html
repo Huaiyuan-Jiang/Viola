@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'">
 <title>浏览器</title><script src="../theme-boot.js"></script><link rel="stylesheet" href="../ui/palettes.css"><link rel="stylesheet" href="bar.css"></head>
 <body>
 <header class="bar">
@@ -12,7 +12,7 @@
   <span id="dl-ask" class="dl hidden"><span id="dl-ask-name"></span><button id="dl-yes" class="link" type="button">下载</button><button id="dl-no" class="link" type="button">不要</button></span>
   <span id="dl" class="dl hidden"><span id="dl-name"></span><button id="dl-folder" class="link" type="button">打开文件夹</button></span>
 </header>
-<div id="banner" class="banner hidden"><span class="said"><span id="banner-mark" class="mark hidden"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="3.5"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z"/></svg>小薇</span><span id="banner-text"></span></span><button id="banner-btn" class="btn" type="button"></button></div>
+<div id="banner" class="banner hidden"><span class="said"><span id="banner-mark" class="mark hidden"><img src="../icon/mark-18.png" srcset="../icon/mark-23.png 1.25x, ../icon/mark-27.png 1.5x, ../icon/mark-36.png 2x, ../icon/mark-54.png 3x" width="18" height="18" alt="" draggable="false">小薇</span><span id="banner-text"></span></span><button id="banner-btn" class="btn" type="button"></button></div>
 <main id="notice" class="notice hidden"><p id="notice-text"></p></main>
 <section id="card" class="card hidden" aria-live="polite">
   <div id="card-ask">

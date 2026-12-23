@@ -97,18 +97,30 @@ def process(box):
     return pid
 
 
-def result_for(box, pid):
+def result_for(box, pid, times=5):
     # Windows 换名失败时最后的回执仍在同一进程的临时文件里。
-    values = []
-    for path in (box / 'result.json', box / f'result.json.{pid}.tmp'):
-        if optional(path):
-            result = safe.obj(safe.read(path, 8 * safe.LIMIT))
-            safe.require(result.get('pid') == pid and type(result['pid']) is int)
-            when = safe.check(path).st_mtime_ns
-            safe.require(when >= safe.check(box / 'request.json').st_mtime_ns)
-            values.append((result, when))
-    return next((v for v in values if v[0].get('state') in ('done', 'failed', 'stopped')),
-                values[-1] if values else ({}, 0))
+    # 导出器每半秒换一次 result.json，读的那一下正好被换掉不算记录坏了：隔 50 毫秒重读，五次（times）都不行才照旧抛出。
+    for left in range(times - 1, -1, -1):
+        try:
+            values = []
+            for path in (box / 'result.json', box / f'result.json.{pid}.tmp'):
+                if optional(path):
+                    try:
+                        result = safe.obj(safe.read(path, 8 * safe.LIMIT))
+                    except ERRORS:
+                        if values:   # 临时文件正写到一半，已经有一份读得好的进度，用那一份
+                            continue
+                        raise
+                    safe.require(result.get('pid') == pid and type(result['pid']) is int)
+                    when = safe.check(path).st_mtime_ns
+                    safe.require(when >= safe.check(box / 'request.json').st_mtime_ns)
+                    values.append((result, when))
+            return next((v for v in values if v[0].get('state') in ('done', 'failed', 'stopped')),
+                        values[-1] if values else ({}, 0))
+        except ERRORS:
+            if not left:
+                raise
+            time.sleep(0.05)
 
 
 def output(root, box, req, result, when, name):
@@ -170,7 +182,7 @@ def parts(root, box, req, result, when):
             yield title + '缺少结果，未核', None
 
 
-def describe(root, box, alive, started):
+def describe(root, box, alive, started, read=None):
     req, version = record(root, box)
     title = label(req['file']) + ' ' + version[:12] + '（' + current(root, req, version) + '）'
     if req.get('sound'):
@@ -198,7 +210,7 @@ def describe(root, box, alive, started):
             return title + ' 排队中，等待出片程序启动。', False
         return title + ' 状态未知（未核），缺少进程号。', False
     pid = process(box)
-    result, when = result_for(box, pid)
+    result, when = (read or result_for)(box, pid)
     state = result.get('state')
     if state == 'failed' and 'exitCode' in data:
         result.setdefault('exitCode', data['exitCode'])
@@ -214,6 +226,14 @@ def describe(root, box, alive, started):
 def listing(root, scratch):
     from .main import alive, started
     rows = []
+
+    def running(box):
+        try:
+            pid = process(box)
+            return alive(pid) and matches(box, pid, started)
+        except ERRORS:
+            return False
+
     try:
         base = folder(root, scratch)
         if optional(base, True):
@@ -222,7 +242,15 @@ def listing(root, scratch):
                     continue
                 try:
                     at = safe.check(box, True).st_mtime_ns
-                    line, _ = describe(root, box, alive, started)
+                    live = running(box)   # 只有还在出的那份会正好读在换进度文件的那一下，隔一会儿再读；早就停了的读一次就算，不然几十份旧记录要等很久，按停也听不见
+                    for again in (1, 1, 0) if live else (0,):
+                        try:
+                            line, _ = describe(root, box, alive, started, None if live else lambda b, pid: result_for(b, pid, 1))
+                            break
+                        except ERRORS:
+                            if not again:
+                                raise
+                            time.sleep(.2)
                     rows.append((at, f'{box.name} {line}'))
                 except ERRORS:
                     rows.append((0, f'{box.name} 项目、快照或回执未核，状态未知。'))

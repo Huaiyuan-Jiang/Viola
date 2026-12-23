@@ -25,7 +25,8 @@
       "source": "https://docs.bigmodel.cn/cn/guide/develop/http/introduction",
       "extra": {
         "compat": {
-          "thinkingFormat": "zai"
+          "thinkingFormat": "zai",
+          "supportsReasoningEffort": true
         }
       }
     },
@@ -49,14 +50,30 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "max"
+      }
     },
     {
       "id": "glm-5.3",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "max"
+      }
     },
     {
       "id": "glm-5.3-flash",
@@ -64,7 +81,14 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [
+          "high",
+          "max"
+        ],
+        "default": "max"
+      }
     }
   ],
   "sources": [

@@ -3,8 +3,8 @@
 #team .badge[data-act="member"]:hover { background: var(--surface2); }
 #team .badge[data-act="member"][aria-expanded="true"] { box-shadow: inset 0 0 0 1.5px var(--violet); }
 #team .badge[data-act="member"]:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
-/* 工牌底下的模型那一行像一个能点开的选择：字和小箭头一起居中 */
-#team .badge .md, #team.open .badge .md { display: flex; align-items: center; justify-content: center; gap: 4px; }   /* 窄窗口展开的抽屉里 lite.css 把它设回 block，要压过去，不然小箭头掉到下一行 */
+/* 工牌底下的模型那一行像一个能点开的选择：左边模型名、思考档，小箭头靠右 */
+#team .badge .md, #team.open .badge .md { display: flex; align-items: center; gap: 6px; }   /* 窄窗口展开的抽屉里 lite.css 把它设回 block，要压过去，不然小箭头掉到下一行 */
 @media (max-width: 1100px) { #team:not(.open) .badge .md { display: none; } }
 .badge .md .mn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* 思考档：一个不缩的小标签，模型名再长也看得到是哪一档 */
@@ -12,8 +12,9 @@
 /* 名字长时分工换到下一行，不被挤成一列竖字 */
 .badge .nm { flex-wrap: wrap; row-gap: 0; }
 .badge .role { white-space: nowrap; }
-.badge .md .chev { width: 14px; height: 14px; stroke-width: 2; opacity: .7; }
+.badge .md .chev { width: 14px; height: 14px; stroke-width: 2; opacity: .7; margin-left: auto; }
 #team .badge[data-act="member"]:hover .md { color: var(--text); }
+#team .badge[data-act="member"]:hover .md .lv { background: var(--sunk); }
 
 .mp { position: fixed; z-index: 42; width: 300px; max-height: calc(100vh - 56px); overflow: auto; padding: 14px 14px 10px; border-radius: 18px;
   background: var(--surface); color: var(--text); box-shadow: var(--float); font-size: 13.5px; line-height: 20px; animation: mp-in .16s cubic-bezier(.2,.7,.2,1) both; }
@@ -31,9 +32,9 @@
 .mp-k { font-size: 12px; font-weight: 600; color: var(--ink3); margin: 0 0 6px 2px; }
 .mp-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
 .mp-opt { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px 6px 6px; border-radius: 10px; text-align: left; color: var(--text); font-size: 13.5px; }
-.mp-opt:hover:not(:disabled) { background: var(--surface2); }
+.mp-opt:hover:not([aria-disabled=true]) { background: var(--surface2); }
 .mp-opt.on { background: var(--violetSoft); font-weight: 600; }
-.mp-opt:disabled { opacity: .55; cursor: default; }
+.mp-opt[aria-disabled=true] { opacity: .55; cursor: default; }
 .mp-ck { width: 20px; height: 20px; flex: none; display: grid; place-items: center; color: var(--violet); }
 .mp-ck .ic { width: 16px; height: 16px; stroke-width: 2.2; }
 .mp-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -47,7 +48,7 @@
 .mp-seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: var(--surface2); }
 .mp-seg button { flex: 1 0 auto; min-width: 44px; height: 30px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--ink2); }
 .mp-seg button:hover { color: var(--text); }
-.mp-seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.mp-seg button.on { background: var(--violetSoft); color: var(--violet); font-weight: 600; }   /* 和上面选中的模型同一种颜色；深色下原来的深灰底几乎看不出选了哪一档 */
 .mp-ask { margin: 0 2px 8px; padding: 10px 12px; border-radius: 12px; background: var(--warnBg); color: var(--warnInk); }
 .mp-ask p { margin: 0 0 8px; font-size: 12.5px; line-height: 18px; }
 .mp-acts { display: flex; gap: 8px; }
@@ -59,3 +60,5 @@
 
 /* 右下角常驻的反馈圆按钮（离边 16、高 40，顶边离窗口底 56）：工牌列表在它上面就结束，哪一张工牌、滚到哪儿都不会落到按钮底下 */
 #team .list { margin-bottom: 50px; }   /* 加上 .team 底下的 10，列表停在离窗口底 60 处 */
+#memberPop .mp-k:has(>.mp-now) { display: flex; justify-content: space-between; gap: 8px; }
+#memberPop .mp-now { font-weight: 400; }

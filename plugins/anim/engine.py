@@ -23,6 +23,10 @@ class Failed(Exception):
     """渲染没成，带一句给用户看的中文原因。"""
 
 
+class Mismatch(Failed):
+    """要接的几段编码参数对不上（软件 concat 退出码 15），不能只复制码流接。"""
+
+
 def entry():
     given = os.environ.get('CREATOR_ANIM_ENGINE')
     if given:
@@ -125,9 +129,14 @@ def prepare(progress, stopping=lambda: False, only=None):
     return last   # done 那一行；带 skipped 时是 3D 建模组件没下成，别的都好了
 
 
-def render(folder, out, plan, progress, stopping=lambda: False):
-    """前台跑软件的 render，同时把它的进度文件转成 progress(阶段, 百分比)。回 result.json 的内容。"""
-    cmd = argv('render', folder, out, '--fps', f'{float(plan.get("fps") or 30):g}')
+def render(folder, out, plan, progress, stopping=lambda: False, fps=None, quality=None, start=None, end=None, composition=None, keyframes_at=None, alpha=False):
+    """前台跑软件的 render，同时把它的进度文件转成 progress(阶段, 百分比)。回 result.json 的内容。
+    fps、quality 不写照分镜的帧率、标准质量；start、end 只渲成片里的那一段（秒），出来的片段从 0 秒起；
+    composition 只渲工程文件夹里的这一页（分场渲时每段单独装的一页）；keyframes_at 在这几帧（帧号）放关键帧，渲完好按段切开（split）。"""
+    extra = (['--quality', quality] if quality else []) + (['--start', f'{start:.6f}'] if start is not None else []) + (['--end', f'{end:.6f}'] if end is not None else []) \
+        + (['--composition', composition] if composition else []) + (['--keyframes-at', ','.join(map(str, keyframes_at))] if keyframes_at else []) \
+        + (['--alpha'] if alpha else [])   # 透明叠加层：出带透明的 .mov
+    cmd = argv('render', folder, out, '--fps', f'{float(fps or plan.get("fps") or 30):g}', *extra)
     if cmd is None:
         raise Failed('这一版软件还没带渲染组件')
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -163,12 +172,60 @@ def render(folder, out, plan, progress, stopping=lambda: False):
     except (OSError, ValueError):
         got = {'ok': False, 'code': proc.returncode}
     finally:
-        for p in (prog, result, Path(str(out) + '.pid')) + ((Path(str(out) + '.log'),) if proc.returncode == 0 else ()):
+        for p in (prog, result, Path(str(out) + '.pid')):
             try:
                 p.unlink()
+            except OSError:
+                pass
+        if proc.returncode == 0:   # 渲成了：日志改名留着（插件把它和渲好的那一段放在一起，看每段的准备、抓帧、编码各花多久）
+            try:
+                os.replace(str(out) + '.log', str(out) + '.done.log')
             except OSError:
                 pass
     if not got.get('ok') or proc.returncode:
         code = got.get('code', proc.returncode)
         raise Failed(str(got.get('why') or WHY.get(code) or f'渲染程序退出了（{code}），没说原因'))
     return got
+
+
+def probe(folder):
+    """把装配好的页面在渲染用的浏览器里加载一遍（软件 probe）：回 {loaded, registered, errors, fatal}；查不了（工具没下、浏览器起不来）回 None，不挡检查。"""
+    cmd = argv('probe', folder)
+    if cmd is None:
+        return None
+    try:
+        got = subprocess.run(cmd, capture_output=True, timeout=120, creationflags=HIDE, stdin=subprocess.DEVNULL, env=env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    said = last_json(got.stdout)
+    if got.returncode != 0 or 'skipped' in said or 'errors' not in said:
+        return None
+    return said
+
+
+def concat(out, parts):
+    """按顺序接起几段片段（软件的 concat：只复制码流，几秒就好）。不成抛 Failed。"""
+    cmd = argv('concat', out, *parts)
+    if cmd is None:
+        raise Failed('这一版软件还没带渲染组件')
+    try:
+        got = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=HIDE, stdin=subprocess.DEVNULL, env=env())
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Failed(f'接片段没成（{error.__class__.__name__}）')
+    if got.returncode != 0 or not Path(out).is_file():
+        said = got.stdout.decode('utf-8', 'replace').strip().splitlines()
+        raise (Mismatch if got.returncode == 15 else Failed)((said[-1] if said else '') or '接片段没成')
+
+
+def split(src, cuts, outs):
+    """把整段在这几帧（帧号）切开存成几段（软件的 split：只复制码流；切点不是关键帧、帧数对不上就一段都不出）。不成抛 Failed。"""
+    cmd = argv('split', src, '--at', ','.join(map(str, cuts)), *outs)
+    if cmd is None:
+        raise Failed('这一版软件还没带渲染组件')
+    try:
+        got = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=HIDE, stdin=subprocess.DEVNULL, env=env())
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Failed(f'切片段没成（{error.__class__.__name__}）')
+    if got.returncode != 0 or not all(Path(o).is_file() for o in outs):
+        said = got.stdout.decode('utf-8', 'replace').strip().splitlines()
+        raise Failed((said[-1] if said else '') or '切片段没成')

@@ -1,6 +1,6 @@
 {
   "name": "draftcheck",
-  "line": "出片前查时间线剪辑点，交剪映草稿前查文件夹或包",
+  "line": "要出片、要交剪映草稿以前，查剪辑点和草稿包时用",
   "usage": "python {kit}/tool.py draftcheck --ep 集名 或 draftcheck 草稿文件夹或草稿包.zip [片源文件]",
   "evidence": "软件说草稿逐条核对过，用剪映打开验收时却对不上：素材路径、时间线编号、素材登记都有错。",
   "needs": []

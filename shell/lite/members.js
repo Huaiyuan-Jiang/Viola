@@ -1,14 +1,16 @@
 // 成员面板：点右边的工牌，在它旁边弹出这一位的模型和思考档，点了马上存（creator.seat set），下一句起就用新的。
 // 模型、思考档能选哪些看核心的 bases 清单（BadgeWall.effortOf，和旧界面编辑成员同一套）；换模型会给这一位开新对话（核心 seat set 的规矩），
 // 它手上有活时先问要不要停下（和旧界面「停下并保存」同一个 stop）。思考档不打断正在干的这件，下一轮起按新档。
+// 旧界面也用这一个：点工牌底下写着模型的那一条打开（renderer.js 的 onQuickModel），attach 时给 cards（那一条的选择器）。
 // lite.js 只挂钩：attach 给它取数据的口子，工牌上的 data-act="member" 调 open，每次画工牌调 refresh。
 (function () {
   'use strict';
-  var X = null, pop = null, cur = {seat: '', anchor: null, other: false, ask: null, busy: '', said: '', bad: false, want: null, chain: null}, sig = '';
+  var X = null, pop = null, cur = {seat: '', folder: null, anchor: null, other: false, ask: null, busy: '', said: '', bad: false, want: null, chain: null}, sig = '';
   var CHECK = '<svg class="ic" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
   var CLOSE = '<svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   var MORE = '<svg class="ic" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
 
+  function cards() { return X && X.cards || '#team .badge'; }   // 面板贴着哪种元素弹出来
   function t(k, v) { return X.t(k, v); }
   function esc(s) { return X.esc(s); }
   function BW() { return window.BadgeWall; }
@@ -33,7 +35,7 @@
     var others = X.bases().filter(function (x) { return x && x.name !== s.base && x.name !== 'fake' && x.usable !== false && modelsOf(x).length; });
     function row(base, m) {
       var on = base === s.base && m.id === s.model, lb = label(base, m.id).modelLabel, wait = cur.busy === base + '\n' + m.id;
-      return '<button class="mp-opt' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" data-act="mpmodel" data-base="' + esc(base) + '" data-model="' + esc(m.id) + '"' + (cur.busy ? ' disabled' : '') + '>' +
+      return '<button class="mp-opt' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" data-act="mpmodel" data-base="' + esc(base) + '" data-model="' + esc(m.id) + '"' + (cur.busy ? ' aria-disabled="true"' : '') + '>' +
         '<span class="mp-ck">' + (on ? CHECK : '') + '</span><span class="mp-nm">' + esc(lb) + '</span>' + (wait ? '<span class="mp-spin" aria-hidden="true"></span>' : '') + '</button>';
     }
     var h = '<div class="mp-hd"><span class="mp-fg"' + (X.face(s.seat) ? ' style="background-image:url(' + esc(X.face(s.seat)) + ')"' : '') + '></span>' +
@@ -46,20 +48,23 @@
     }
     h += '<p class="mp-note">' + esc(t('mp.newTalk')) + '</p></div>';
     if (cur.ask) h += '<div class="mp-ask" role="alert"><p>' + esc(t('mp.busy', {name: name})) + '</p><div class="mp-acts"><button class="btn lime sm" data-act="mpstop">' + esc(t('mp.stop')) + '</button><button class="btn soft sm" data-act="mpkeep">' + esc(t('mp.keep')) + '</button></div></div>';
-    h += '<div class="mp-sec"><div class="mp-k" id="mpEffK">' + esc(t('member.effort')) + '</div>';
+    // 选着「默认」时把它现在等于哪一档直接写在旁边（原来要停在按钮上才看得到），和名片上写的档对得上
+    var nowLv = !(cur.want != null ? cur.want : n.set) && n.e.how === 'flag' && n.e.now ? '<span class="mp-now">' + esc(t('member.effortDefaultNow', {lv: word(n.e.now)})) + '</span>' : '';
+    var by = !(cur.want != null ? cur.want : n.set) && n.e.by ? '<p class="mp-note" ' + (X.cards ? 'title' : 'data-tip') + '="' + esc(n.e.by[1]) + '">' + esc(n.e.by[0]) + '</p>' : '';   // 没选档、思考也不是小薇打开的：照实说（旧界面没有 data-tip 那套悬停提示，用 title）
+    h += '<div class="mp-sec"><div class="mp-k" id="mpEffK">' + esc(t('member.effort')) + nowLv + '</div>';
     if (n.e.how === 'flag') {
       h += '<div class="mp-seg" role="radiogroup" aria-labelledby="mpEffK">' + [''].concat(n.e.levels).map(function (lv) {
         var on = (cur.want != null ? cur.want : n.set) === lv, lb = lv ? word(lv) : t('member.effortDefault');   // want：点了、还没回来（或刚存好、快照还没到）的那一档
-        return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' disabled' : '') + (lv ? '' : ' data-tip="' + esc(n.e.now ? t('member.effortDefaultNow', {lv: word(n.e.now)}) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
-      }).join('') + '</div><p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
-    } else h += '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel})) + '</p>';
+        return '<button role="radio" aria-checked="' + on + '" class="' + (on ? 'on' : '') + '" data-act="mpeffort" data-effort="' + lv + '"' + (cur.busy ? ' aria-disabled="true"' : '') + (lv ? '' : ' data-tip="' + esc(n.e.now ? t('member.effortDefaultNow', {lv: word(n.e.now)}) : t('member.effortDefault')) + '"') + '>' + esc(lb) + '</button>';
+      }).join('') + '</div>' + by + '<p class="mp-note">' + esc(t('member.effortHint')) + '</p>';
+    } else h += by || '<p class="mp-note">' + esc(t(n.e.how === 'own_settings' ? 'member.effortOwn' : n.e.how === 'unverified' ? 'member.effortUnverified' : n.e.how === 'cannot' ? 'member.effortCannot' : n.e.how === 'on' ? 'member.effortOn' : n.e.how === 'none' ? 'member.effortNone' : 'member.effortLoading', {name: n.model.baseLabel, model: n.model.modelLabel})) + '</p>';
     h += '</div><p class="mp-said' + (cur.bad ? ' bad' : '') + '" role="status" aria-live="polite">' + (cur.said ? (cur.bad ? '' : CHECK) + '<span>' + esc(cur.said) + '</span>' : '') + '</p>';
     return h;
   }
 
   // 工牌重画以后原来那个元素没了：按成员找回现在的那一张
   function anchor() {
-    if (!cur.anchor || !document.body.contains(cur.anchor)) cur.anchor = Array.prototype.filter.call(document.querySelectorAll('#team .badge'), function (b) { return b.dataset.seat === cur.seat; })[0] || null;
+    if (!cur.anchor || !document.body.contains(cur.anchor)) cur.anchor = Array.prototype.filter.call(document.querySelectorAll(cards()), function (b) { return b.dataset.seat === cur.seat; })[0] || null;
     return cur.anchor;
   }
   function place() {
@@ -71,12 +76,12 @@
     pop.style.top = Math.round(Math.max(top, Math.min(innerHeight - h - 8, y))) + 'px';
   }
   function draw() {
-    var s = seatOf(cur.seat); if (!s) return close();
+    var s = X.folder() === cur.folder && seatOf(cur.seat); if (!s) return close();   // 换了项目：同一个席位名是另一位，面板收起
     var keep = document.activeElement && pop.contains(document.activeElement) ? document.activeElement : null;
     var key = keep ? (keep.dataset.act || '') + '|' + (keep.dataset.base || '') + '|' + (keep.dataset.model || '') + '|' + (keep.dataset.effort != null ? keep.dataset.effort : '') : '';
     var next = html(s); if (next === sig) return place(); sig = next;
     pop.innerHTML = next; pop.setAttribute('aria-label', t('mp.open', {name: s.name || X.nameOf(s.seat)}));
-    if (key) { var again = Array.prototype.filter.call(pop.querySelectorAll('[data-act]'), function (b) { return (b.dataset.act || '') + '|' + (b.dataset.base || '') + '|' + (b.dataset.model || '') + '|' + (b.dataset.effort != null ? b.dataset.effort : '') === key; })[0]; if (again) again.focus(); }
+    if (key) { var again = Array.prototype.filter.call(pop.querySelectorAll('[data-act]'), function (b) { return (b.dataset.act || '') + '|' + (b.dataset.base || '') + '|' + (b.dataset.model || '') + '|' + (b.dataset.effort != null ? b.dataset.effort : '') === key; })[0] || pop.querySelector('.mp-opt.on') || pop.querySelector('[data-act]'); if (again) again.focus(); }   // 原来那颗按钮没了（「先不换」这类）：焦点落到现在用着的模型上
     place();
   }
   function say(text, bad) { cur.said = text || ''; cur.bad = !!bad; draw(); }
@@ -87,7 +92,7 @@
   function open(seat, anchor) {
     if (!X || !seatOf(seat)) return;
     if (pop && !pop.hidden && cur.seat === seat) return close();
-    cur = {seat: seat, anchor: anchor, other: false, ask: null, busy: '', said: '', bad: false, want: null, chain: null}; sig = '';
+    cur = {seat: seat, folder: X.folder(), anchor: anchor, other: false, ask: null, busy: '', said: '', bad: false, want: null, chain: null}; sig = '';
     pop.hidden = false; draw(); fresh();
     var first = pop.querySelector('.mp-opt.on') || pop.querySelector('[data-act]'); if (first) first.focus();
     if (anchor) anchor.setAttribute('aria-expanded', 'true');
@@ -97,13 +102,14 @@
     var a = anchor(); pop.hidden = true; pop.innerHTML = ''; sig = ''; cur.seat = '';
     if (a) { a.setAttribute('aria-expanded', 'false'); if (back && document.body.contains(a)) a.focus(); }
   }
-  function send(args, done, failed, who) {   // who：排着队晚一点才发的，发给点的时候那一位
-    var C = X.api(), seat = who || cur.seat, f = X.folder(); if (!seat || !C.seat) return;
+  function send(args, done, failed, at) {   // at：点的时候那一位（席位和项目）；排着队晚一点才发的、发之前换了项目的，都照点的时候算
+    var C = X.api(), st = cur, seat = at.seat, f = at.folder, here = function () { return cur === st && cur.seat === seat; }; if (!seat || !C.seat) return;
     return C.seat('set', Object.assign({seat: seat, folder: f}, args)).then(function (r) {
       if (r && r.ok === false) throw new Error(r.why || t('lite.fail'));
-      X.changed(); if (cur.seat === seat) done();
+      var got = X.changed(); if (here()) done();
+      Promise.resolve(got).then(function () { if (here()) draw(); }, function () {});   // 新的状态读回来了再画一遍，勾和思考档跟着换
     }).then(null, function (e) {
-      if (cur.seat !== seat) return; var text = String(e && e.message || e || ''); cur.busy = '';
+      if (!here()) return; var text = String(e && e.message || e || ''); cur.busy = '';
       if (failed && failed(text)) return;
       say(t('mp.fail', {why: text}), true);
     });
@@ -116,15 +122,15 @@
       function (text) {   // 工牌上还看不出它在干活、核心 seat set 却以 busy 拒了（报错里带「手上有活」）：一样问要不要停下
         if (stop || text.indexOf('手上有活') < 0) return false;
         cur.ask = {base: base, model: model}; cur.said = ''; draw(); return true;
-      });
+      }, {seat: cur.seat, folder: cur.folder});
   }
   // 连着点几档：一档一档依次存，和上一次点的比（不和还没刷新的快照比），最后点的那一档就是存下的那一档
   function pickEffort(v) {
     var s = seatOf(cur.seat), st = cur; if (!s || (st.want != null ? st.want : now(s).set) === v) return;
-    st.want = v; say(t('mp.saving'));
+    var at = {seat: s.seat, folder: st.folder}; st.want = v; say(t('mp.saving'));
     st.chain = (st.chain || Promise.resolve()).then(function () {
       return send({effort: v}, function () { if (st.want === v) say(t('mp.savedEffort', {lv: v ? word(v) : t('member.effortDefault')})); },
-        function () { if (st.want === v) st.want = null; return false; }, s.seat);   // 没存成：按钮回到存着的那一档，下面报原因
+        function () { if (st.want === v) st.want = null; return false; }, at);   // 没存成：按钮回到存着的那一档，下面报原因
     });
   }
 
@@ -139,9 +145,9 @@
   function attach(ctx) {
     X = ctx;
     pop = document.createElement('div'); pop.className = 'mp'; pop.id = 'memberPop'; pop.setAttribute('role', 'dialog'); pop.hidden = true; document.body.appendChild(pop);
-    pop.addEventListener('click', function (e) { var b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act] && !b.disabled) { e.preventDefault(); e.stopPropagation(); ACT[b.dataset.act](b); } });
+    pop.addEventListener('click', function (e) { var b = e.target.closest('[data-act]'); if (b && cur.busy && (b.dataset.act === 'mpmodel' || b.dataset.act === 'mpeffort')) { e.preventDefault(); e.stopPropagation(); return; } if (b && ACT[b.dataset.act] && !b.disabled) { e.preventDefault(); e.stopPropagation(); ACT[b.dataset.act](b); } });
     // 点面板和工牌以外的地方就收起；Esc 收起、焦点回工牌
-    document.addEventListener('mousedown', function (e) { if (!pop.hidden && !pop.contains(e.target) && !(e.target.closest && e.target.closest('#team .badge'))) close(false); }, true);
+    document.addEventListener('mousedown', function (e) { if (!pop.hidden && !pop.contains(e.target) && !(e.target.closest && e.target.closest(cards()))) close(false); }, true);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && !pop.hidden) { e.stopPropagation(); close(true); return; }
       var b = e.target.closest && e.target.closest('#team .badge[data-act=member]');

@@ -45,14 +45,30 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      }
     },
     {
       "id": "deepseek-v4-pro",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default": "high"
+      }
     }
   ],
   "sources": [

@@ -1,6 +1,6 @@
 ---
 name: bilingual
-description: 对齐原声和两种语言的字幕。
+description: 用户选了预设「中英双语字幕」，或说要同时显示两种语言的字幕时用。
 ---
 # 中英双语字幕
 

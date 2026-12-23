@@ -72,7 +72,7 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='proof'){
       const P=load('./proof.cjs');
       const data=P&&review&&await review(f,{action:'card',film:o.film});
-      return data?P.clean(data):null;
+      return data?P.clean(data,data.stopped===true):null;
     }
     if(op==='delivery-review')return serial(()=>{
       if(showing()!==f||!['list','read','save','watch'].includes(o.action))throw Error('请重新选择项目和成片。');
@@ -92,9 +92,19 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
       media.preview(o.playing);return true;
     }
     if(op==='strip')return media.strip(f,String(o.rel||''),o);
-    // 预览用的小份副本（设置里的 cutProxy，默认关）：剪辑页打开时先问开没开，关着就一直放原片，不再来要；开着时第一次用到某份视频来要
-    if(op==='proxy-on')return proxyOn();
-    if(op==='proxy')return proxyOn()?media.proxy(f,String(o.rel||'')):null;
+    // 预览停着时取帧的余量（秒）：和导出同一个数（export.cjs 的 slackOf，按素材的时间单位和帧率算）
+    // 只认视频；自查设了 CREATOR_CUT_NO_FFMPEG 不起 ffprobe；和字幕文件同一道关（guard）：项目里只有一个名字的普通文件或登记过的引用素材。量不到回 null，页面过一会儿再问
+    if(op==='frame-slack'){if(process.env.CREATOR_CUT_NO_FFMPEG==='1')return 0;const rel=String(o.rel||'');if(media.kindOf(rel)!=='video')return 0;
+      if(!guard.plain(f,guard.resolve(f,rel)))return 0;
+      exporter=exporter||load('./export.cjs');if(!exporter)return 0;const m=await exporter.mediaInfo(f,rel).catch(()=>null);return m?(m.slack>0?m.slack:0):null;}
+    // 播放器第一次用到某份视频就来问要不要换一份放：开了小份副本（设置里的 cutProxy，默认关）给小份的；没开时只有颜色标签没写全的才换，别的回 null 放原片
+    if(op==='proxy'){const rel=String(o.rel||'');if(o.bad===true)return media.dropCopy(f,rel);const at=media.stampOf(f,rel),small=proxyOn()?await media.proxy(f,rel):null;if(small||process.env.CREATOR_CUT_NO_FFMPEG==='1'||!guard.plain(f,guard.resolve(f,rel)))return small;
+      exporter=exporter||load('./export.cjs');const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m&&m.retag?media.tagCopy(f,rel,m.retag,at):null;}   // 颜色标签没写全的：换一份补全标签的，预览颜色才和导出一样
+    // 带透明、浏览器放不了的视频（叠在实拍上的动画、三维、抠出来的人物）：转一份播放器能合回透明的副本，不看上面那个设置
+    // 这份素材挡不挡得住下面的画面（盖住转场的提醒用）：mov、png 这类有的带透明有的不带，看像素格式；读不出回 null
+    if(op==='see-through'){const rel=String(o.rel||'');if(!guard.plain(f,guard.resolve(f,rel)))return null;exporter=exporter||load('./export.cjs');
+      const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m?!!m.alpha||/^(yuva|rgba|bgra|argb|abgr|gbrap|ya|pal8)/.test(m.pix||''):null;}
+    if(op==='alpha-copy')return media.alphaCopy(f,String(o.rel||''),o.bad===true);
     if(op==='wave'){const w=await media.wave(f,String(o.rel||''));return w?{rate:w.rate,peaks:w.peaks}:null;}
     // 视频后期修好的段（post.cjs，只读 后期/ 下的东西）。没装好时当没有
     // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份

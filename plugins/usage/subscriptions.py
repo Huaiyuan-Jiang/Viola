@@ -3,15 +3,11 @@ import json
 import os
 import time
 from pathlib import Path
-from .common import account, small, times, window
+from .common import account, allowed, small, times, user_folder, window
 from . import groups
 PROVIDERS = (groups.CLAUDE, 'codex')
 MAX_FILE, TAIL = 4_000_000, 2_000_000   # a quota snapshot or a login file is a few KB; of a Codex session only its last 2 MB is read
 LIMITS = '额度_claude.json'   # what the software's Claude members last heard, in the user's folder
-
-
-def user_folder(env):
-    return Path(env.get('CREATOR_USER_DIR') or os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home()/'.config')/'小薇')
 
 
 def codex_home(env, options):
@@ -19,11 +15,12 @@ def codex_home(env, options):
 
 
 def configured(provider, env, options):
-    """这位用户装没装、登没登过这一家：Claude 看软件里的 Claude 成员报过额度、或者 Claude Code 的目录在；Codex 看它的目录。"""
+    """这位用户装没装、登没登过这一家：Claude 看软件里的 Claude 成员报过额度、或者 Claude Code 的目录在；Codex 看它的目录。不让看的那家一律当没有（common.allowed）。"""
+    may = allowed(options.get('_may'))
     if provider == groups.CLAUDE:
         home = Path(env.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
-        return (user_folder(env)/LIMITS).is_file() or home.is_dir()
-    return codex_home(env, options).is_dir()
+        return may('claude') and ((user_folder(env)/LIMITS).is_file() or home.is_dir())
+    return bool(options.get('codex_home') or may('codex')) and codex_home(env, options).is_dir()   # 不让看就不碰 Codex 的会话记录；调用的人点名给了目录的照读
 
 
 def tail(path, size=TAIL):

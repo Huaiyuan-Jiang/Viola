@@ -209,7 +209,7 @@ def review(work, name, doc, options, ctx):
              '左图是改前，右图是改后。两版都用当前素材重画，历史素材、声音和正式渲染未核。']
     if old['canvas'].get('fps',30)!=doc['canvas'].get('fps',30):
         notes.append('两版帧率不同，左右图请按各自标注的时间复查。')
-    notes += list(dict.fromkeys(still.warnings(work,old)+still.warnings(work,doc)))
+    notes += list(dict.fromkeys(still.warnings(work,old)+still.warnings(work,doc,name)))
     if not edits:
         notes.append('未发现片段、轨道属性或画布差异。')
     if page<pages:

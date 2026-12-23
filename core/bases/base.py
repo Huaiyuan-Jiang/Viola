@@ -268,9 +268,21 @@ def carried(pid):
     return out
 
 
+def consented(name):
+    from . import consent
+    return consent.copy_for(name)
+
+
+def which(*names):
+    """The first of `names` on PATH, or the copy the user let the software use when it is to go before that (consent.copy_for: under the first name)."""
+    return consented(names[0]) or next((found for n in names if (found := shutil.which(n))), None)
+
+
 def cli(name):
     """`name` on PATH, unless that one has a window of its own (a desktop app registered under the same name): then the command line its
     desktop app carries, as the guide picks (the two found different files). Neither: the PATH one, refused later as windowed."""
+    if chosen := consented(name):
+        return chosen
     found = shutil.which(name)
     return found if found and not windowed(found) else carried_exe(name) or found
 
@@ -395,21 +407,43 @@ class Base:
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
     persona = ''           # 小薇's card for the seat that leads (kit.persona), set by the job before prepare: a harness that takes system words of its own adds it there
-    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none, as before
+    effort = None          # the thinking level the user set for this seat (project.json "effort"), set by the job before each turn; None: none
     effort_how = 'none'    # how its thinking level is set: 'flag' per seat (efforts() lists them), 'model' in the model's own name,
     # 'own_settings' only in the harness's own settings, 'none' not by the software (the window says so and shows no control)
 
     def efforts(self, model):
-        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none."""
+        """The thinking levels the software may hand it for `model`, low to high, each one tried on this harness : [] when none. Never one that
+        turns thinking off: no model works here with its thinking off."""
         return []
+
+    def thinks(self, model):
+        """False when `model` is known to have no thinking (nothing about it is sent, the window says so), True when it is known to think here;
+        None when not known, and then the window says that too."""
+        return None
+
+    def thinking_by(self, model):
+        """Who turns the thinking of a seat with no level set on, as its turns are really sent: 'us', or, with nothing sent, 'vendor' (documented as on),
+        'route' (left to the address: a relay the user typed in, a vendor that does not say) or 'program' (the harness's own settings)."""
+        return 'us' if self.effort_for(model) else 'program'
+
+    def away(self, folder):
+        """Do files in this project's own folder send its turns to an address of the user's, so that nothing about thinking is sent there? The list of
+        models is one for every project: catalog() asks this for the one on screen."""
+        return False
+
+    def effort_default(self, model):
+        """The level handed over when the user set none: its vendor's own default, for a harness that left alone would turn thinking off
+        or send another level; None where the harness sends the vendor's default by itself."""
+        return None
 
     def effort_now(self, model):
         """The level a seat with none set runs at, when measured; None when it is the user's own setting in the harness."""
-        return None
+        return self.effort_default(model)
 
     def effort_for(self, model):
-        """The seat's level when `model` takes it, else None: what was said for another model is never handed on (a turn it would fail)."""
-        return self.effort if self.effort and self.effort in self.efforts(model) else None
+        """The seat's level when `model` takes it, else the default: what was said for another model is never handed on (a turn it would
+        fail), nor the "off" an older version of this software kept."""
+        return self.effort if self.effort and self.effort in self.efforts(model) else self.effort_default(model)
 
     def turn(self, *args, **kwargs):
         return run_turn(self, *args, **kwargs)
@@ -667,7 +701,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
             Path(spill).write_text(prompt, encoding='utf-8')
             shown = Path(os.path.relpath(spill, work)).as_posix() if Path(spill).resolve().is_relative_to(Path(work).resolve()) else Path(spill).name
             emit('condition', text=SPILLED.format(n=len(prompt), path=shown))
-            note = '\n'.join(filter(None, (base.persona, LONG.format(path=shown), spill_note)))
+            note = '\n\n'.join(filter(None, (base.persona, '\n'.join(filter(None, (LONG.format(path=shown), spill_note))))))
             args = base.argv(note, session, model)
         if (why := stop() if stop else None) or awake() - waited() > limit_s:   # its checks may take a while: nothing starts after a stop
             return dict(session=session, verdict='blocked' if why else 'timeout', detail=why or '', reply='')
@@ -677,7 +711,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         return dict(session=session, verdict='blocked' if why.resets is None else 'quota', detail=str(why), reply='', resets_at=why.resets or None)
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PWD=str(work), **base.env(), **(extra_env or {}))   # once its route is known (a key it takes goes to it alone)
     try:
-        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k != 'CREATOR_WINDOW_KEY'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
+        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k not in ('CREATOR_WINDOW_KEY', 'CREATOR_RECENTS', 'CREATOR_LOOK')}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
                      stdin=subprocess.PIPE if base.stdin_prompt else subprocess.DEVNULL)
         getattr(base, 'spawned', lambda _: None)(proc)   # a base that hands its program something only it may take (the routed key)
     except OSError as error:   # the program is not on this computer, or cannot be started here: said by name, never as a fault of the software

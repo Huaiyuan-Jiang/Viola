@@ -1,6 +1,6 @@
 {
   "name": "metrics",
-  "line": "满 72 小时后取视频播放和涨粉，记账，做 A/B 对比和报告",
+  "line": "用户问播放、涨粉、哪版更好时用，发布满 72 小时再取",
   "usage": "python {kit}/tool.py metrics add|fetch|import|list|compare|report …（先 metrics add 登记作品）",
   "evidence": "发出去的视频要等 72 小时才能判 A/B、算万粉路线，不然要每天定点去平台后台抄数、手工记账；软件只能拿导出的表格去算，取数和记账没有现成的命令，判定也没有固定的口径。",
   "needs": []

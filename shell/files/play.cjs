@@ -24,7 +24,7 @@ const DIRECT_AUDIO_BOX=list('mp3 wav m4a aac flac ogg oga opus weba');
 const AUDIO_OK=list('aac mp3 opus vorbis flac pcm_s16le pcm_s24le pcm_s32le pcm_f32le pcm_u8');
 const PIX_8=list('yuv420p yuvj420p');
 // N 卡显卡解码（cuda）认得的画面编码；ProRes、未压缩的 AVI、WMV 这些显卡解不了，不先走 cuda 那一路白试一次（试播 ProRes 先试 cuda 失败再走 plain，多起一次 ffmpeg）
-const CUDA_DEC=list('h264 hevc vp8 vp9 av1 mpeg1video mpeg2video mpeg4 vc1 mjpeg');
+const CUDA_DEC=list('h264 hevc vp8 vp9 mpeg1video mpeg2video mpeg4 vc1 mjpeg');
 const ext=n=>{const m=/\.([^./\\]+)$/.exec(String(n||''));return m?m[1].toLowerCase():'';};
 function kindOfExt(e){return VIDEO_EXT.has(e)?'video':AUDIO_EXT.has(e)?'audio':IMAGE_EXT.has(e)?'image':null;}
 
@@ -110,10 +110,13 @@ const TAIL=out=>['-movflags','+faststart','-f','mp4','-y',out];
 const AAC=['-c:a','aac','-b:a','160k','-ac','2'];
 // 画面多高：不超过 1080，偶数；竖着拍、带旋转标记的按转正以后的高算
 function heightOf(v){const w=Number(v&&v.width)||0,h=Number(v&&v.height)||0,r=Math.abs(rotation(v))%180===90;const shown=r?w:h;const t=Math.min(1080,shown||1080);return Math.max(2,t-(t%2));}
+// AV1 只用处理器解：不重新编码剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 cut/export.cjs 的 HW_CODECS）。
+// 以前转坏的副本不再认：名字里多记一笔
+const av1=v=>String(v&&v.codec_name||'')==='av1',made=data=>data&&av1(streams(data).v)?'|av1-cpu':'';
 function videoArgs(enc,how,abs,out,v,hasAudio,limit){
   const H=heightOf(v),map=['-map','0:v:0',...(hasAudio?['-map','0:a:0']:[]),...(limit>0?['-t',String(limit)]:[])],audio=hasAudio?AAC:['-an'];
   if(how==='cuda')return [...HEAD,'-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','4','-i',abs,...map,'-vf','scale_cuda=-2:'+H+':format=nv12',...encArgs(enc),'-g','50',...audio,...TAIL(out)];
-  const hw=enc===CPU?[]:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:[];   // 退回处理器时也用处理器解
+  const hw=enc===CPU||av1(v)?[]:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:[];   // 退回处理器时也用处理器解
   return [...HEAD,...hw,'-i',abs,...map,'-vf','scale=-2:'+H+',format=nv12',...encArgs(enc),'-g','50',...audio,...TAIL(out)];
 }
 function remuxArgs(abs,out,hasAudio,copyAudio){
@@ -184,7 +187,7 @@ async function plan(folder,rel,o){
   const p=decide(e,data,o.force===true);
   if(p.how==='none'||p.how==='direct'||p.how==='try')return {how:p.how,kind:p.kind||kind,why:p.why};
   if(!dir)return {how:'none',why:'off'};
-  const key=crypto.createHash('sha1').update(idOf(hit)+'|'+p.how).digest('hex').slice(0,24),file=path.join(dir,key+'.'+OUT_EXT[p.how]);
+  const key=crypto.createHash('sha1').update(idOf(hit)+'|'+p.how+made(data)).digest('hex').slice(0,24),file=path.join(dir,key+'.'+OUT_EXT[p.how]);
   const tag=tagged(folder,key);
   let rec=jobs.get(key);
   if(!rec||(rec.state==='failed'&&o.again)||rec.state==='stopped'){
@@ -192,7 +195,7 @@ async function plan(folder,rel,o){
     if(sizeOf(file)>0){rec.state='done';rec.pct=100;const now=new Date();try{fs.utimesSync(file,now,now);}catch{}}
     else{
       if(p.how==='video'&&durationOf(data)>HEAD_MIN){
-        const hk=crypto.createHash('sha1').update(idOf(hit)+'|head'+HEAD_SEC).digest('hex').slice(0,24),hf=path.join(dir,hk+'.mp4');
+        const hk=crypto.createHash('sha1').update(idOf(hit)+'|head'+HEAD_SEC+made(data)).digest('hex').slice(0,24),hf=path.join(dir,hk+'.mp4');
         let h=jobs.get(hk);
         if(!h||h.state==='failed'||h.state==='stopped'){h={state:'queued',pct:0,file:hf,kind:'video',how:'video',limit:HEAD_SEC};jobs.set(hk,h);
           if(sizeOf(hf)>0){h.state='done';h.pct=100;}

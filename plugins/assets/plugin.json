@@ -1,6 +1,6 @@
 {
   "name": "assets",
-  "line": "找素材、查重复和来源；分组、改名、删除；大视频出小副本；写法看 help",
+  "line": "要找素材、查重复和来源、分组改名、删除、给大视频出小副本时用",
   "usage": "python {kit}/tool.py assets help",
   "evidence": "生成的图不留提示词和参考图，事后很难查回每张图的来源。",
   "needs": [

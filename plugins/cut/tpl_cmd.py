@@ -976,9 +976,11 @@ def cmd_search(work, argv):
     fav = set(favs.get('template', [])) | set(favs.get('opener', []))
     found = sorted(((score_spec(s, words) + (0.5 if s['name'] in fav else 0), s['name'], s) for s in all_specs(work).values()), key=lambda x: (-x[0], x[1]))
     found = [x for x in found if x[0] > 0.5 or (x[0] > 0 and x[1] not in fav)]
+    from . import three_hint
+    three = three_hint.say(words)   # 搜三维的：先指到 anim 的三维模板
     if not found:
-        return f'没搜到「{" ".join(words)}」的模板。换个说法（用途：vlog、旅行、卡点、生日、片尾；调子：燃、温柔、复古），或者 cut template list 看全部。'
-    out = [f'搜「{" ".join(words)}」找到 {len(found)} 套（★ 收藏的排前面）：']
+        return (three + '\n' if three else '') + f'没搜到「{" ".join(words)}」的成片模板。换个说法（用途：vlog、旅行、卡点、生日、片尾；调子：燃、温柔、复古），或者 cut template list 看全部。'
+    out = ([three, ''] if three else []) + [f'搜「{" ".join(words)}」找到 {len(found)} 套成片模板（★ 收藏的排前面）：']
     for _, n, s in found[:15]:
         out.append(f'- {"★" if n in fav else ""}{n} {s["label"]}（{s["cat"]}）：{s["desc"]}')
     out.append('看参数：cut template show 名字；收藏：cut template fav 名字。')

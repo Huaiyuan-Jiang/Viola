@@ -1,6 +1,6 @@
 ---
 name: cover-and-titles
-description: 单独做视频封面和备选标题：从文稿和图片或视频素材里挑画面，用 cover 插件做横版和竖版封面并核对，用 deliver doc 生成备选标题 Word 文档。
+description: 用户只要视频封面和备选标题、不剪视频时用。
 ---
 # 封面和备选标题的做法
 

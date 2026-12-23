@@ -1,6 +1,6 @@
 ---
 name: revise
-description: 照修改意见，在上一版上只改点到的地方，其余不动。按它开工用 preset start，这次的参数值看 preset show。
+description: 用户选了预设「按反馈改版」，或说看完上一版提了意见，要照意见改时用。按它开工用 preset start，这次的参数值看 preset show。
 ---
 # 按反馈改版：开工后照这个做
 

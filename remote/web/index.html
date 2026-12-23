@@ -14,20 +14,20 @@
   <meta name="referrer" content="same-origin">
   <title>小薇远控</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/touch-180.png">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <div id="boot" class="boot" aria-hidden="true">
-    <img src="/icons/icon.svg" alt="" width="56" height="56">
+    <img src="/icons/icon-192.png" alt="" width="56" height="56">
   </div>
 
   <section id="login" class="login" hidden aria-labelledby="login-title">
     <div class="login-card">
-      <img class="login-logo" src="/icons/icon.svg" alt="" width="64" height="64">
+      <img class="login-logo" src="/icons/icon-192.png" alt="" width="64" height="64">
       <h1 id="login-title">小薇远控</h1>
       <p class="login-sub" id="login-node">在手机上照看电脑上的项目</p>
       <form id="login-form" class="login-form" autocomplete="on" novalidate>
@@ -45,7 +45,7 @@
 
   <section id="down" class="login" hidden aria-live="polite">
     <div class="login-card">
-      <img class="login-logo" src="/icons/icon.svg" alt="" width="64" height="64">
+      <img class="login-logo" src="/icons/icon-192.png" alt="" width="64" height="64">
       <h1 id="down-title">手机连不上电脑</h1>
       <p class="login-sub" id="down-text"></p>
       <button id="down-btn" class="btn btn-primary btn-block" type="button">再试一次</button>

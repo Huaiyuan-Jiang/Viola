@@ -40,7 +40,19 @@
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": "",
+        "say": {
+          "opencode": {
+            "type": "enabled"
+          },
+          "dsh": {
+            "type": "enabled"
+          }
+        }
+      }
     },
     {
       "id": "glm-5.3-flash",
@@ -48,18 +60,43 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": "",
+        "say": {
+          "opencode": {
+            "type": "enabled"
+          },
+          "dsh": {
+            "type": "enabled"
+          }
+        }
+      }
     },
     {
       "id": "deepseek-v4-flash",
       "caps": [
         "text",
         "tools"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": "",
+        "say": {
+          "opencode": {
+            "type": "enabled"
+          },
+          "dsh": {
+            "type": "enabled"
+          }
+        }
+      }
     }
   ],
   "sources": [
-    "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview"
+    "https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-plan-overview",
+    "https://docs.volcengine.com/docs/ark/coding-plan-personal-faq"
   ],
   "notes": "使用 Coding Plan 专用地址。",
   "quota": "",

@@ -437,6 +437,7 @@ def probe(program, signed=None, how=None, problem=None):
 
 
 def runs(program):
+    """By program, or by the harness it is to run on: 'claude_route' runs on a key kept here, so nobody asks whether the user is logged in to Claude."""
     from core import bases
     name = OWN.get(program, KEYED.get(program, program))
     try:
@@ -456,7 +457,7 @@ def check(provider, billing=None, program=None):
         return dict(ok=True) if runs(provider) else dict(ok=False, code='no-program', why=SAY['no-program'].format(title=provider))
     item, way = entry(provider, billing)
     program = program or (way['programs'] + [way['download']])[0]
-    if not runs(program):
+    if not runs(CHANNEL.get(program, program)):
         return dict(ok=False, code='no-program', why=SAY['no-program'].format(title=item['title']))
     routes = store()
     key = kept_key(routes, way['preset'])
@@ -544,7 +545,7 @@ def seats(choice, routes):
         base = bases.get(program)
         names = base.runnable() if hasattr(base, 'runnable') else [m['id'] for m in base.models() or []]
         return [Seat(program, names[0], bool(base.sees_images(names[0])), names[0])] if names else []
-    if key is None or CHANNEL.get(program, program) not in [c['harness'] for c in preset['channels']] or not runs(program):
+    if key is None or CHANNEL.get(program, program) not in [c['harness'] for c in preset['channels']] or not runs(CHANNEL.get(program, program)):
         return []
     out = []
     for model in preset['models']:

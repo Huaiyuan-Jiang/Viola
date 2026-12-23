@@ -189,18 +189,19 @@ class Job:
         x = float(t.get('x', 1)) if t.get('mode') == '变速' else 1.0
         return x if x > 0 else 1.0
 
-    def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=(AUDIO,), restore_colour=False, retime=True):
+    def _steady(self):
+        """按原片帧率重排一次，收尾的时间戳先改正：旧抠像图交给 fps 的结束时间可能停在末帧开头（6.1），或串用另一路时间基（8.0.1）、一直往后补帧。"""
+        step = float(1 / self.fps) / self._speed()
+        gap = max(60 if (self.intent.get('time') or {}).get('mode') == '任意' else 1, float(self.duration), self.n * step)
+        return f"settb=AVTB,setpts='if(lte(PTS,PREV_INPTS)+gt(T-PREV_INT,{gap:.9f}),PREV_INPTS+{step:.9f}/TB,PTS)',fps={self.fps}"
+
+    def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=(AUDIO,), restore_colour=False, retime=True, src='v'):
         name, args = media.encoder(self.width, self.height)
         temp = self.output.with_name(self.output.stem + '.写到一半' + self.output.suffix)
         if temp.resolve() == self.source.resolve() or self.output.resolve() == self.source.resolve():
             raise PostError('成片的位置和原片是同一个文件，软件不会覆盖原片。')
         self.output.parent.mkdir(parents=True, exist_ok=True)
-        # 旧抠像图交给 fps 的结束时间可能停在末帧开头（6.1），或串用另一路时间基（8.0.1）。
-        filters = []
-        if retime:
-            step = float(1 / self.fps) / self._speed()
-            gap = max(60 if (self.intent.get('time') or {}).get('mode') == '任意' else 1, float(self.duration), self.n * step)
-            filters = [f"settb=AVTB,setpts='if(lte(PTS,PREV_INPTS)+gt(T-PREV_INT,{gap:.9f}),PREV_INPTS+{step:.9f}/TB,PTS)',fps={self.fps}"]
+        filters = [self._steady()] if retime else []
         tags = self.tags
         if restore_colour:
             # RGB filters can return full-range RGB. Restore the source matrix,
@@ -211,7 +212,7 @@ class Job:
             matrix_tag = tags.get("color_space", "unknown")
             filters += [f"setparams=colorspace={matrix_tag}"]
             tags = {'color_space': 'unknown', **tags}
-        graph += f';[v]{",".join(filters) or "null"}[{VIDEO}]' + (';' + audio_graph if audio_graph else '')
+        graph += f';[{src}]{",".join(filters) or "null"}[{VIDEO}]' + (';' + audio_graph if audio_graph else '')
         cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', *inputs, *extra_audio_inputs, '-filter_complex', graph,
                '-map', f'[{VIDEO}]', *([x for label in labels for x in ('-map', f'[{label}]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
                '-c:v', name, *args, *media.color_args(tags), '-fps_mode', 'cfr', '-r', f'{self.fps.numerator}/{self.fps.denominator}',
@@ -363,6 +364,79 @@ class Job:
             temp.unlink(missing_ok=True)
             raise
         return self._finish(code, temp, err, name)
+
+    # ---- 带透明的一层 ----
+    def layer(self, complex, inputs=(), name='人物层.mov', under='808080'):
+        """出带透明的一层（抠出来的人这类，要叠到别的画面上用）：complex 照 filter 的写法，[seg] 是这一段的画面、额外的 inputs 依次是 [1:v]…，
+        最后出 [v]，要带透明（chromakey 之后就带着）。出两份：
+        - 这件活文件夹里的 name：ProRes 4444（yuva444p10le），带透明；显卡编码器编不了透明，这一份用处理器编。声音照意图配（和成片一样）。
+        - 成片.mp4：这一层叠在 under 这个颜色的底上，给软件检查、后期页看抠得干不干净；拿去叠的是 name 那份。"""
+        if not re.fullmatch(r'[^\\/:*?"<>|]+\.mov', name or ''):
+            raise PostError(f'带透明的一层要存成这件活文件夹里的 .mov（比如 人物层.mov），不能是 {name!r}。')
+        if not re.fullmatch(r'[0-9a-fA-F]{6}', under or ''):
+            raise PostError(f'under 写 6 位十六进制颜色（比如 808080），不是 {under!r}。')
+        if (self.intent.get('time') or {}).get('mode', '不变') != '不变':
+            raise PostError('带透明的一层只照原速出（post new 的 --time 写 不变）：灰底检查片和声音都照原速对。要快放慢放，先出这一层放进时间线，再 cut set 集名 片段 speed=倍数。')
+        ends = graph_ends(complex or '')
+        if ends != ['v']:
+            said = '、'.join(f'[{x}]' for x in ends) or '没有'
+            raise PostError(f'complex 这张图最后只出 [v]（带透明的那一层画面），现在最后没接到别处的标签是 {said}。声音照意图配，不在这张图里出。')
+        files = []
+        for item in inputs:
+            path = pathlib.Path(item)
+            files += ['-i', str(path if path.is_absolute() else (self.folder / path if (self.folder / path).exists() else self.project / path))]
+        out = self.folder / name
+        if out.resolve() == self.source.resolve():
+            raise PostError('这一层的位置和原片是同一个文件，软件不会覆盖原片。')
+        temp = out.with_name(out.stem + '.写到一半' + out.suffix)
+        rate = f'{self.fps.numerator}/{self.fps.denominator}'
+        seg = f'[0:v:0]{self._select()},settb=AVTB[seg]'
+        sega = f'[0:a:0]atrim=start={self.first:.6f}:end={self.first + float(self.duration):.6f},asetpts=PTS-STARTPTS[sega];' if '[sega]' in complex else ''
+        L = 'postkit_l'
+        # 先按原片帧率重排，再分成两路：一路转成带透明的 4:4:4 编 ProRes，一路叠在底色上出成片（两路同一个时间基，底色也只做这么长）
+        retime = self._steady()
+        graph = (f'{seg};{sega}{complex};[v]{retime},split[{L}0][{L}1];[{L}0]scale=out_color_matrix={self.matrix}:out_range=tv,format=yuva444p10le[{L}];'
+                 f'color=c=0x{under}:s={self.width}x{self.height}:r={rate}:d={float(self.duration) + 1:.6f},format=yuv420p,settb=AVTB[{L}bg];[{L}1]settb=AVTB[{L}2];[{L}bg][{L}2]overlay=shortest=1:format=auto[{L}pv]')
+        extra, audio_graph, labels = self._audio(1 + len(inputs))
+        if audio_graph:   # 声音两份都要：每一路分成两路
+            audio_graph += ';' + ';'.join(f'[{x}]asplit=2[{x}p][{x}l]' for x in labels)
+        name_enc, temp_film, cmd = self._encode([*self._src(), *files], graph, audio_graph, extra, [f'{x}p' for x in labels],
+                                                restore_colour=True, src=f'{L}pv')
+        cmd += ['-map', f'[{L}]', *([x for label in labels for x in ('-map', f'[{label}l]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
+                '-c:v', 'prores_ks', '-profile:v', '4', '-pix_fmt', 'yuva444p10le', '-vendor', 'apl0',   # 和 captions 出透明字幕同一套
+                *media.color_args(self._layer_tags()), '-fps_mode', 'cfr', '-r', rate,
+                '-frames:v', str(self.n + 1), str(temp)]   # 封顶，滤镜收尾出岔子也不会一直写下去；多留一帧，真多出来了数得出
+        try:
+            code, _, err = media.run(cmd, timeout=max(600, int(self.n / 5)))   # 处理器编 ProRes 4444 比显卡慢：按每秒至少 5 帧给时间
+        except PostError:
+            temp.unlink(missing_ok=True)
+            temp_film.unlink(missing_ok=True)
+            raise
+        if code:
+            temp.unlink(missing_ok=True)
+            temp_film.unlink(missing_ok=True)
+            raise PostError(f'编码没成（带透明的一层用 prores_ks，成片用 {name_enc}）：{err.strip()[-400:]}')
+        try:   # 先换成片（检查看的是它），再换这一层；这一层换不上就照实说两份不配套
+            done = self._finish(0, temp_film, err, name_enc)
+        except PostError:
+            temp.unlink(missing_ok=True)
+            raise
+        try:
+            os.replace(temp, out)
+        except OSError as error:
+            temp.unlink(missing_ok=True)
+            raise PostError(f'成片.mp4 换成了新的，{name} 却换不上（{error}），两份对不上了：先关掉正在放 {name} 的程序，再运行一次。')
+        return dict(done, layer=str(out))
+
+    def _layer_tags(self):
+        """这一层的色彩标签：原片有的矩阵照写；原片没写时按这一层真用的那套写明（按 self.matrix 转的），
+        不然导出按画面大小猜（高清猜 bt709），按 bt601 转出来的这一层会偏色。
+        范围一律窄范围（tv）：.mov 里的 ProRes 带不住「全范围」，读的一方都当窄范围解，原片是全范围（手机、yuvj）也照样转成窄范围写，
+        不然人物层会被再拉一次对比（米白变亮、黑裤子变死黑）。"""
+        tags = dict(self.tags)
+        tags.setdefault('color_space', {'bt601': 'smpte170m', 'bt709': 'bt709', 'fcc': 'fcc', 'smpte240m': 'smpte240m', 'bt2020': 'bt2020nc'}.get(self.matrix, 'smpte170m'))
+        tags['color_range'] = 'tv'
+        return tags
 
     # ---- 帮手 ----
     def loudness(self, file=None, at=0.0, lead=0.0, window=None):

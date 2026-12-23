@@ -81,6 +81,9 @@ def search(presets, query, mode='mix', limit=LIMIT):
             continue
         if any(match(term, text) for term in practice.get('avoid', ())):
             continue
+        needs = practice.get('needs')   # 话里要真提到其中一个才给，光有牌子名不算
+        if needs and not weight(needs, phrases):
+            continue
         direct = weight([p['name'], p['id']], phrases)
         hits = []
         for step in practice['steps']:

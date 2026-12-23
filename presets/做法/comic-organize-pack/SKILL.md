@@ -1,6 +1,6 @@
 ---
 name: comic-organize-pack
-description: 漫画整理全套：原图转真 JPG 编号并用 panels stitch 拼跨页、打包 ZIP、写口播文案硬校验、出横版 A4 图文对照PDF与过审风险清单。
+description: 用户给了一话漫画图，要编号打包、拼跨页、写口播文案、出图文对照 PDF 或查过审风险时用。要剪成视频的用 comic-narration。
 ---
 # 漫画整理全套的做法
 

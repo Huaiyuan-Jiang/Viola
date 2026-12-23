@@ -10,7 +10,12 @@
 'use strict';
 // 排着的话给页面看、「不等了」放回说话框的那一句：有 shown（按钮替用户发的长话，比如点预设）就用用户看到的那句，不把给 AI 的那段露出来；
 // 点预设时用户写的话太长、没给 shown 的，去掉末尾给 Viola 的那句（lite/lite-host.cjs 加的「照预设开工」）
-const said = q => ((q.fields && (q.fields.shown || q.fields.text)) || '').replace(/\n（照预设开工：先运行 preset start [^\n]*）$/, '');
+// 用户看到的那句里没写全的素材（长清单只给看短的那句）接在后面：拿回来再发，素材不会少
+const said = q => {
+  const f = q.fields || {}, s = (f.shown || f.text || '').replace(/\n（照预设开工：先运行 preset start [^\n]*）$/, '');
+  const more = f.shown ? (String(f.text || '').match(/@「[^」]+」/g) || []).filter(r => !s.includes(r)) : [];
+  return more.length ? s + '\n' + more.join(' ') : s;
+};
 const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
 const {keyOf} = require('./bridges.cjs');
 
@@ -79,6 +84,7 @@ class Gate {
     this.sending = [];           // 从队里拿出来、正在交的那几句：交完（桥接回了话）才从存的文件里去掉，交到一半软件没了，下次还在
     this.inflight = new Map();   // 项目 → 这里放行了、还没回话的交话请求有几件
     this.failed = new Map();     // 项目 → 排着的话到点交出去却没交成 {folder, why, texts, at}（页面说一次，用户再发或不等了就清掉）
+    this.unsure = [];            // 到点交出去了、核心还没回话的那几句 {key, run, q}：结果晚一点在快照的 sends 里（settle）
     this.lock = Promise.resolve();
     this.timer = null; this.draining = false;
     this.restore();
@@ -133,7 +139,9 @@ class Gate {
     const key = this.keyOf(fields.folder);
     if (!key) return this.send(method, clean);   // 不在开着的项目里：照原来的路走（桥接池会说项目不在了）
     return this.serial(async () => {
-      if (this.failed.delete(key)) this.save();
+      // 没交成的那几句留着等用户拿回去，不因为他又说了别的就清掉；又发的就是那一句，那句才清
+      const old = this.failed.get(key), again = said({fields: clean});
+      if (old && old.texts.includes(again)) { old.texts = old.texts.filter(x => x !== again); if (!old.texts.length) this.failed.delete(key); this.save(); }
       const queued = this.queue.some(q => q.key === key);
       if (!queued) {
         const run = await this.running();
@@ -177,7 +185,7 @@ class Gate {
           // 打开和交话以前都核一遍还是不是排队时的那个项目：对不上就不打开、不交，话留给用户
           if (this.identify(first.folder) !== first.id || first.id === null) {
             const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
-            this.failed.set(first.key, {folder: first.folder, why: NOT_SAME, texts: gone.map(q => said(q)), at: this.now()});
+            this.fail(first.key, first.folder, NOT_SAME, gone.map(q => said(q)));
             this.save(); return {again: true};
           }
           if (!this.pool.entry(first.folder)) return {wake: first};   // 项目的桥接没开着（重开软件读回来的、被关掉的）：先在后台打开它，不换用户眼前的项目
@@ -197,7 +205,7 @@ class Gate {
               return;
             }
             const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
-            if (gone.length) this.failed.set(first.key, {folder: first.folder, why: '这个项目打不开了，排着的话没有交出去' + (why ? '：' + why : '。'), texts: gone.map(q => said(q)), at: this.now()});
+            if (gone.length) this.fail(first.key, first.folder, '这个项目打不开了，排着的话没有交出去' + (why ? '：' + why : '。'), gone.map(q => said(q)));
             this.save();
           });
           continue;
@@ -206,14 +214,14 @@ class Gate {
         try {
           for (const q of pick.mine) {
             if (!bad) {
-              try { const r = await this.forward(q.key, q.method, q.fields); if (r && r.submitted === false) bad = r.why || '没交出去。'; }
+              try { const r = await this.forward(q.key, q.method, q.fields); if (r && (r.submitted === false || r.status === 'blocked' || r.status === 'cancelled')) bad = r.why || '没交出去。'; else if (r && r.status === 'pending' && r.run) this.unsure.push({key: q.key, run: r.run, q}); }
               catch (e) { bad = String(e && e.message || e); }
             }
             // 交成一句就马上从存的文件里去掉：后面那句交到一半软件没了，下次只重交没交成的
             if (bad) left.push(q); else { this.sending = this.sending.filter(s => s !== q); this.save(); }
           }
         } finally { const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key); }
-        if (bad) this.failed.set(key, {folder: pick.mine[0].folder, why: bad, texts: left.map(q => said(q)), at: this.now()});
+        if (bad) this.fail(key, pick.mine[0].folder, bad, left.map(q => said(q)));
         this.sending = []; this.save();
       }
     } finally {
@@ -227,9 +235,21 @@ class Gate {
       const key = this.keyOf(folder); if (!key) return;
       const mine = this.queue.filter(q => q.key === key); if (!mine.length) return;
       this.queue = this.queue.filter(q => q.key !== key);
-      this.failed.set(key, {folder: mine[0].folder, why: '这个项目收进归档了，排着的话没有交出去。', texts: mine.map(q => said(q)), at: this.now()});
+      this.fail(key, mine[0].folder, '这个项目收进归档了，排着的话没有交出去。', mine.map(q => said(q)));
       this.save();
     });
+  }
+  // 没交成的记下来：前面还有没拿回去的，接在它后面，不盖掉
+  fail(key, folder, why, texts) {
+    const old = this.failed.get(key);
+    this.failed.set(key, {folder, why, texts: (old ? old.texts : []).concat(texts), at: this.now()});
+  }
+  // 每次读到一个项目的快照（bridges.cjs）：到点交出去、当时还没回话的，核心后来说没收，就记成没交成的
+  settle(folder, sends) {
+    const mine = this.unsure.filter(u => u.key === keyOf(folder) && sends && sends[u.run]); if (!mine.length) return;
+    this.unsure = this.unsure.filter(u => !mine.includes(u));
+    for (const u of mine) { const r = sends[u.run]; if (r.status === 'blocked' || r.status === 'cancelled') this.fail(u.key, u.q.folder, r.why || '没交出去。', [said(u.q)]); }
+    this.save();
   }
   holds(key) { return this.queue.some(q => q.key === key); }
   // 页面要的：这个项目排着几句、排在第几个（按项目算，同一个项目的几句算一个位置）、前面有几个项目
@@ -250,7 +270,7 @@ class Gate {
     const failed = this.failed.get(key); this.failed.delete(key);
     if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
     if (mine.length || failed) this.save();
-    return mine.map(q => said(q)).concat(failed ? failed.texts : []);
+    return (failed ? failed.texts : []).concat(mine.map(q => said(q)));   // 没交成的是先说的，排前面
   }
   close() { if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

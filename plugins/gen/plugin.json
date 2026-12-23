@@ -1,6 +1,6 @@
 {
   "name": "gen",
-  "line": "用用户接好的服务出图、出视频、出声音；先跑 gen list，花钱前报价问用户",
+  "line": "用户要 AI 出图、出视频、出声音时用，先 gen list，花钱前报价问用户",
   "usage": "python {kit}/tool.py gen quote 服务 模型 --prompt 文字",
   "evidence": "生成服务提交就扣钱，有的不能取消、有的不报价，官方给的控制花钱的办法只有提示。",
   "needs": [],

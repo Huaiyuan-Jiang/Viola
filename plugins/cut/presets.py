@@ -162,6 +162,22 @@ def search_text(items, query, replacement=None):
 TRANSITIONS = {'dissolve': '叠化', 'black': '闪黑', 'white': '闪白', 'none': '清除转场'}
 from .looks import TRANSITION_LABELS, TRANSITION_PROPS   # noqa: E402  运动转场（推、缩放、旋转），做法在 model.js 的 MOVES
 TRANSITIONS.update(TRANSITION_LABELS)
+# 说明和报错里写的是一类转场的统称（擦除、覆盖、甩镜头……），直接写统称就用这一类的向左那种
+FAMILY = {'擦除': 'wipe-left', '覆盖': 'cover-left', '揭开': 'uncover-left', '甩镜头': 'whip-left', '甩': 'whip-left', '推': 'push-left',
+          '清除': 'none', '无': 'none', '不要转场': 'none'}
+
+
+def transition_kind(word):
+    """转场种类：英文名（dissolve）、中文名（叠化、向左擦除）或统称（擦除、甩镜头）都认，回英文名；认不出回 None。"""
+    w = str(word or '').strip()
+    if w in TRANSITIONS:
+        return w
+    return next((k for k, v in TRANSITIONS.items() if v == w), None) or FAMILY.get(w)
+
+
+def transition_names():
+    """报错里列的名字：每种的中文名（英文名），这些都能直接写。"""
+    return '、'.join(f'{v}（{k}）' for k, v in TRANSITIONS.items() if k != 'none')
 
 
 def transitions(track, kind, duration=.5, replace=False):
@@ -170,8 +186,9 @@ def transitions(track, kind, duration=.5, replace=False):
         raise ValueError('请选一条画面轨。')
     if track.get('locked'):
         raise ValueError('这条画面轨锁住了，请先解锁。')
+    kind = transition_kind(kind) or kind
     if kind not in TRANSITIONS or not .1 <= number(duration) <= 5:
-        raise ValueError('转场写 ' + '、'.join(k for k in TRANSITIONS if k != 'none') + ' 之一，时长从 0.1 到 5 秒。cut style list transition 看每种适合什么。')
+        raise ValueError('转场写 ' + transition_names() + ' 之一（中文名、英文名都行），时长从 0.1 到 5 秒。cut style list transition 看每种适合什么。')
     clips = sorted(track['clips'], key=lambda c: number(c['start']))
     edits, kept, replaced = [], 0, 0
     for i, c in enumerate(clips):

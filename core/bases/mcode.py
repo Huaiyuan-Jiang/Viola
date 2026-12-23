@@ -9,17 +9,20 @@ whenever its help lists it, so the software sees each read and write as before. 
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, command, user_dir
+from .base import HIDE, LOGIN, Base, Stop, command, user_dir, which
 
 PICTURES = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
 QUOTA_WORDS = re.compile(r'\b429\b|quota|usage limit|insufficient|balance|额度|余额|上限', re.I)
 KEY_WORDS = re.compile(r'\b40[13]\b|invalid x-api-key|api key|unauthori[sz]ed|authentication', re.I)
 SERVER = re.compile(r'\berror:\s*5\d\d\b', re.I)   # the vendor's own server failed ("upstream error: 500 unknown error (1000)")
 SPOILED = '服务端出错的对话.json'   # in the user's folder: the last 50 conversations that ended so, kept across desks (each message may start one)
+
+
+OFF = re.compile(r'#(?:none-thinking)?\s*$', re.I)   # a model's name that asks for no thinking
+THINKS = re.compile(r'minimax/MiniMax-M(?:[3-9]|\d\d)')
 
 
 class Mcode(Base):
@@ -43,7 +46,7 @@ class Mcode(Base):
         return dict(lines=0, said=False, acted=False, shown=set(), error=None, status=None, ended=False, tokens=0)
 
     def exe(self):   # CREATOR_MCODE: the user's own path to it when it is not on PATH (and a stand-in for tests)
-        return os.environ.get('CREATOR_MCODE') or shutil.which('mcode') or next((str(p) for p in [Path.home() / '.minimax-code' / 'mcode.cmd'] if p.is_file()), None)
+        return os.environ.get('CREATOR_MCODE') or which('mcode') or next((str(p) for p in [Path.home() / '.minimax-code' / 'mcode.cmd'] if p.is_file()), None)
 
     def home(self):
         return Path(os.environ.get('MINIMAX_DATA_DIR') or Path.home() / '.minimax')
@@ -78,11 +81,31 @@ class Mcode(Base):
         """A login of its own on this computer, as far as its files show (the token itself is not read)."""
         return any(self.home().glob('auth/*/*/*/auth.json'))
 
+    def thinking_off(self, only=True):
+        """The model its own settings pick, when they pick it with its thinking switched off: defaultModelVariant none-thinking or an empty text
+        (how its own windows keep it), or …#none-thinking at the end of the name. None otherwise; only=False: the model they pick, thinking or not."""
+        try:
+            text = (self.home() / 'config.yaml').read_text(encoding='utf-8-sig')
+        except (OSError, ValueError):
+            return None
+        said = lambda key: next((next((v for v in m.groups() if v is not None), None) for m in re.finditer(   # noqa: E731
+            rf'^[\'"]?{key}[\'"]?[ \t]*:(?:[ \t]+(?:"([^"\n]*)"|\'([^\'\n]*)\'|([^\s#\'"][^\n]*?)))?[ \t]*(?:[ \t]#.*)?$', text, re.M)), None)
+        model, variant = said('defaultModel'), said('defaultModelVariant')
+        off = variant is not None and variant.strip().lower() in ('', 'none-thinking')
+        plain = re.fullmatch(r'[^\s\'"\\&!>|*]+/[^\s\'"\\&!>|*]+', OFF.sub('', model or ''))   # YAML's own signs in it: not read as YAML reads it, so left to the program
+        return model if plain and (not only or OFF.search(model) or off and '#' not in model) else None
+
+    def thinking_by(self, model):   # argv() keeps the thinking of MiniMax's own on; another maker's, or none named in its settings, runs as the user has it
+        return 'us' if THINKS.match((self.thinking_off(only=False) if model == 'default' else model) or '') else 'program'
+
     def models(self):   # the model its own settings pick; a key's routes list theirs (tools/key_routes.py)
         return [dict(id='default', title='MiniMax Code 设置里的默认模型')]
 
     def argv(self, prompt, session, model):
         self.t = self.fresh()
+        kept = self.thinking_off() if not model or model == 'default' else model if OFF.search(model) else None
+        if kept and THINKS.match(kept):   # MiniMax's own that it lists with this switch. An older one or another maker's may not know the word, and then starts no turn: left as the user set it
+            model = OFF.sub('', kept) + '#thinking'
         return [*command(self.exe()), 'exec', '--output-format', 'stream-json', '--permission', 'full', *self.flags(),
                 *(['--cwd', self.dir] if self.dir else []), *(['--model', model] if model and model != 'default' else []),
                 *(['--session', session] if session else []), '--input', '-']

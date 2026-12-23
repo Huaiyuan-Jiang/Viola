@@ -105,6 +105,13 @@ TEXT = {
     'J7': '约 【长度】 秒是黑的，不是故意留的。补一段画面，或者把后面的片段往前挪。',
     'J8': '约 【长度】 秒什么声音都没有。该有口播、原声或配乐的补上；本来就要停这么久，在交付检查页放行。',
     'J9': '出片后量过，没有时间线上空着的黑屏，也没有没留意的长静音（共量到 【个数】 段，都是有内容的黑场或安静处）。',
+    'J1_0': '【成片】的【哪样】没量成，请看一遍、听一遍成片。',
+    'J1_1': '出片后量过，整幅黑的和长静音共 【个数】 段，都是有内容的黑场或安静处。',
+    'J1_2': '大部分是黑的画面没量成，请看一眼成片。',
+    'J1_3': '第 【秒起】 到 【秒止】 秒',
+    'J1_4': '这几秒大部分是黑的，请看一眼。',
+    'J1_5': '这几秒整幅画面是一个颜色，请看一眼是不是你要的。',
+    'J1_6': '整幅纯色画面没量成，请看一眼成片。',
     'OK_label': '【成片】',
 }
 
@@ -772,66 +779,230 @@ def scan_media(doc, work, args, name):
 
 # ---- 出片以后量到的黑屏、长静音（cut export 出完片自己量，写在这件活草稿区的 result.json 的 measured 里）
 
+def film_stamp(stamp, film, job):
+    """出片时记下的文件编号、大小、修改时间、任务编号，和现在这个文件对不对得上。"""
+    st = os.stat(film)
+    return (isinstance(stamp, dict) and (stamp.get('job'), stamp.get('size'), stamp.get('mtime')) == (job, str(st.st_size), str(st.st_mtime_ns))
+            and (stamp.get('id') == str(st.st_ino) or st.st_ino >> 64 != 0))   # 超过 64 位的编号（ReFS）出片那边读不全，只核另外几样
+
+
 def export_result_for(film, work):
+    """这条成片的 (实测, 出它的那一版时间线, 起, 止)，主版、副版都找，都取自同一份记录。没有记录回 None。
+    量的得是现在这个文件，对不上就当没量成。以前的记录没有 stamp，只核成片不比记录新。实测里哪一样缺了、坏了、段落说不通，哪一样就是 None。"""
     work = os.path.abspath(work)
     rel = os.path.relpath(os.path.abspath(film), work).replace(os.sep, '/')
     hits = []
     for path in glob.glob(os.path.join(work, '.creator', 'scratch', 'cut', '*', 'result.json')):
         done = read_json(path)
-        if done and done.get('ok') and str(done.get('file', '')).replace('\\', '/') == rel:
-            hits.append((os.path.getmtime(path), done))
-    return max(hits, key=lambda h: h[0])[1] if hits else None
+        for item in [done, *listed(done.get('more'))] if isinstance(done, dict) else []:
+            if not isinstance(item, dict) or not item.get('ok') or str(item.get('file', '')).replace('\\', '/') != rel:
+                continue
+            m, when = item.get('measured'), os.path.getmtime(path)
+            new = 'stamp' in item or isinstance(m, dict) and ('format' in m or 'mostly_black' in m)
+            if new or isinstance(m, dict):
+                same = film_stamp(item.get('stamp'), film, os.path.basename(os.path.dirname(path))) if new else os.path.getmtime(film) <= when + 1
+                hits.append((same, when, path, item, new))
+    if not hits:
+        return None
+    same, _, path, item, new = max(hits, key=lambda h: h[:2])
+    m, part, fps = item.get('measured') if same and isinstance(item.get('measured'), dict) else dict(error=True), item.get('range'), item.get('fps')
+    lo, hi = 0.0, 0.0
+    if isinstance(part, dict):
+        lo, hi = num(part.get('from')), num(part.get('to'))
+    elif isinstance(fps, list) and len(fps) == 2 and num(fps[0]) > 0:
+        hi = num(item.get('frames')) * num(fps[1]) / num(fps[0])
+    doc = read_json(os.path.join(os.path.dirname(path), 'timeline.json'))
+    doc = doc if timeline_ok(doc) else None
+    top = hi if hi > lo else math.inf
+    lost = bool(m.get('error'))
+    got = dict(m, black=None if lost else stretches(m.get('black'), lo, top, True), silence=None if lost else stretches(m.get('silence'), lo, top, True),
+               mostly_black=stretches(m.get('mostly_black'), lo, top) if new or 'mostly_black' in m else None if lost else [],
+               one_colour=stretches(m.get('one_colour', []), lo, top))   # 比大部分是黑的更晚才有，记录里没有这一项就不说
+    return got, doc, lo, hi if hi > lo else timeline_end(doc) if doc else lo
 
 
-EDGE_FADE = 1.0   # 离成片开头、结尾这么近（秒）的黑，当成淡入淡出的黑，不算
+EDGE_FADE = 1.0    # 离成片开头、结尾这么近（秒）起止的黑，才可能是淡入淡出
+EDGE_LONG = 2.0    # 淡入淡出的黑最多这么长（秒）。再长就不是了，照报。自己要的黑场（没有字的）比这长，请人看一眼
+SLACK = 1.0        # 字卡、渐变、闪黑前后顺带多黑这么一点（秒）不算
+DARK = 0.04        # 纯色比全黑亮不到这么多，才算深色
+WHOLE = 0.9        # 黑的占到这次导出的这么多，就是整片都黑；字从头到尾占到这么多，就是一直挂着的，不算字卡
 
 
-def deliberate_black(doc, a, b):
-    """时间线上 a 到 b 秒这一段，有内容但画面是黑的，是不是故意的：压着字卡或纯色块（黑底字卡），贴着成片开头结尾（淡入淡出），或者在闪黑转场上。"""
-    if a < EDGE_FADE or b > timeline_end(doc) - EDGE_FADE:
-        return True
-    covered = 0.0
-    for _, _, c in live_clips(doc, ('video', 'text')):
+def value_at(clip, key, into, default):
+    """片段里第 into 秒这一项的值：有关键帧照关键帧（两个之间按直线）。"""
+    keys = [(num(k[0]), num(k[1])) for k in listed((clip.get('keys') or {}).get(key)) if isinstance(k, list) and len(k) >= 2]
+    if not keys:
+        return num(clip.get(key), default)
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+        if t0 <= into < t1:
+            return v0 + (v1 - v0) * (into - t0) / (t1 - t0)
+    return keys[0][1] if into < keys[0][0] else keys[-1][1]
+
+
+def alpha_at(clip, t):
+    """时间线第 t 秒这个片段的不透明度：不透明度乘上开头的渐显、结尾的渐隐。"""
+    into, length = t - num(clip.get('start')), num(clip.get('duration'))
+    into = min(max(into, 0), length)
+    alpha, head, tail = value_at(clip, 'opacity', into, 1.0), num(clip.get('alpha_in')), num(clip.get('alpha_out'))
+    if into < head:
+        alpha *= num(clip.get('alpha_in_from')) + (1 - num(clip.get('alpha_in_from'))) * into / head
+    if length - into < tail:
+        alpha *= num(clip.get('alpha_out_to')) + (1 - num(clip.get('alpha_out_to'))) * (length - into) / tail
+    return alpha
+
+
+def dark_fill(clip, t):
+    """这块纯色这时是不是深色、确实盖满整幅。False：不是深色。None：是深色，但只盖一块、挪开、转过、裁过、带蒙版或混合模式，说不准。"""
+    try:
+        r, g, b = (int(str(clip['solid'])[i:i + 2], 16) for i in (1, 3, 5))
+    except ValueError:
+        return False
+    if .2126 * r + .7152 * g + .0722 * b > 255 * DARK:
+        return False
+    if any(clip.get(k) for k in ('mask', 'crop', 'blend', 'effects')):
+        return None
+    x, y, scale, turn = (value_at(clip, k, t - num(clip.get('start')), d) for k, d in (('x', 0.0), ('y', 0.0), ('scale', 1.0), ('rotation', 0.0)))
+    return True if turn % 180 == 0 and scale >= 1 + max(abs(x), abs(y)) - 1e-3 else None
+
+
+def black_from(doc, t, a, b, lo, hi):
+    """时间线第 t 秒，整幅黑是怎么来的（这段黑是 a 到 b 秒，这次导出的是 lo 到 hi 秒）。从最上面一层往下看：
+    card 字卡（普通字幕不算；它得和这段黑差不多同起同落，又不是从头挂到尾的频道名这类）；flash 闪黑转场；solid 盖满整幅的深色块；fade 画面正在渐隐渐显；
+    unsure 有深色块，但说不准盖没盖满，或者整片黑着、上面只有一直挂着的字；footage 画面自己是黑的；gap 根本没有画面。"""
+    live = [(i, track, c) for i, track, c in live_clips(doc, ('video', 'text')) if num(c.get('start')) <= t < num(c.get('start')) + num(c.get('duration'))]
+    fading = unsure = False
+    for _, track, c in sorted(live, key=lambda x: -x[0]):
         start, stop = num(c.get('start')), num(c.get('start')) + num(c.get('duration'))
+        if track.get('kind') == 'text':
+            if isinstance(c.get('text'), str) and c['text'].strip() and not is_subtitle(track, c) and start >= a - EDGE_LONG and stop <= b + EDGE_LONG:
+                if min(stop, hi) - max(start, lo) < WHOLE * (hi - lo):
+                    return 'card'
+                unsure = True   # 和整片一样长：是字卡还是频道名分不出，看它底下是什么
+            continue
+        if c.get('adjust'):
+            continue
+        alpha = alpha_at(c, t)
+        ramp = any(abs(alpha_at(c, x) - alpha) > .02 for x in (t - .5, t + .5))
+        if c.get('solid'):
+            dark = dark_fill(c, t)
+            if dark and (alpha >= .98 or alpha > .5 and ramp):
+                return 'solid'
+            unsure = unsure or dark is not False and alpha > .02
+        elif value_at(c, 'scale', t - start, 1.0) >= .5:   # 小画面（角标、小人）跳过不看
+            if alpha >= (.35 if ramp else .15):
+                return 'unsure' if unsure else 'footage'
+            fading = fading or ramp
+    return 'fade' if fading else 'unsure' if unsure else 'gap'
+
+
+def flashes(doc):
+    """闪黑转场那几下：[(起, 止)]。"""
+    out = []
+    for _, _, c in live_clips(doc, ('video',)):
         trans = c.get('transition') if isinstance(c.get('transition'), dict) else None
-        if trans and trans.get('kind') == 'black' and stop - num(trans.get('duration')) <= b and stop + num(trans.get('duration')) >= a:
-            return True
-        if (c.get('solid') or (isinstance(c.get('text'), str) and c['text'].strip())) and min(stop, b) > max(start, a):
-            covered = max(covered, min(stop, b) - max(start, a))
-    return covered >= 0.5 * (b - a)
+        if trans and trans.get('kind') == 'black':
+            stop, half = num(c.get('start')) + num(c.get('duration')), num(trans.get('duration'))
+            out.append((stop - half, stop + half))
+    return out
 
 
-def judge_measured(measured, name, black_min, silence_min, doc=None):
-    """出片后量到的数 → (没过的原因, 证据, 量了几段)。时间线上是空的（empty，mixed 里空的那几截）算没留意的；有内容的静音（口播停着）不算；
-    有内容的黑屏（素材这里本来就是黑的）也算，除非压着字卡或纯色块、贴着开头结尾、在闪黑转场上（给了时间线才看）。"""
-    problems, evidence, found = [], [], 0
-    quiet = measured.get('silence') or []
-    if (measured.get('loudness') or {}).get('silent') and quiet and all(isinstance(x, dict) and x.get('timeline') == 'empty' for x in quiet):
+def black_parts(doc, a, b, least, lo, hi, whole):
+    """时间线上 a 到 b 秒有内容、画面却是整幅黑的，分成几截：[(起, 止, 哪种)]。problem 要处理（footage 画面自己黑，gap 没有画面）；look 请人看一眼。
+    自己要的（字卡、短的淡入淡出、闪黑、不长的黑场）不列。whole：这次导出的（lo 到 hi 秒）整片都是黑的，这时没有片头片尾可言，只有盖满整幅的深色块和字卡才不列。"""
+    if doc is None:   # 找不到这一版时间线：分不出是不是自己要的，只请人看
+        return [(a, b, 'look')]
+    if not whole and (a < EDGE_FADE or b > timeline_end(doc) - EDGE_FADE) and b - a <= EDGE_LONG:
+        return []
+    cuts, runs, step = flashes(doc), [], max(1 / fps_of(doc), (b - a) / 2000)
+    for n in range(max(1, math.ceil((b - a) / step - 1e-6))):
+        t0, t1 = a + n * step, min(b, a + (n + 1) * step)
+        mid = (t0 + t1) / 2
+        why = 'flash' if any(x <= mid <= y for x, y in cuts) else black_from(doc, mid, a, b, lo, hi)
+        if runs and runs[-1][2] == why:
+            runs[-1][1] = t1
+        else:
+            runs.append([t0, t1, why])
+    meant, out = not whole and any(why in ('card', 'flash', 'solid', 'fade') for _, _, why in runs), []
+    for x, y, why in runs:
+        if why in ('footage', 'gap', 'unsure'):
+            if y - x >= least - 1e-6 and not (meant and y - x <= SLACK + 1e-6):
+                out.append((x, y, 'look' if why == 'unsure' else why))
+        elif why != 'card' and y - x > EDGE_LONG + 1e-6 or whole and why in ('flash', 'fade') and y - x >= least - 1e-6:
+            out.append((x, y, 'look'))
+    return out
+
+
+def span_ok(a, b, lo=0.0, hi=math.inf):
+    """一段的起止说得通：都是正常的数，止比起晚，没跑出 lo 到 hi（两头容半秒）。"""
+    return all(type(v) in (int, float) and math.isfinite(v) for v in (a, b)) and max(0, lo - .5) <= a < b <= hi + .5
+
+
+def stretches(got, lo=0.0, hi=math.inf, placed=False):
+    """量到的那几段原样回。placed：整幅黑和静音，每段还得写明时间线上那里空没空（timeline，空的那几截在 empty）。
+    缺了哪样、哪段说不通，整份都回 None，当没量成，不当成零段。"""
+    if not isinstance(got, list):
+        return None
+    for x in got:
+        if not isinstance(x, dict) or not span_ok(x.get('from'), x.get('to'), lo, hi):
+            return None
+        if placed:
+            kind = x.get('timeline')
+            holes = x.get('empty', None if kind == 'mixed' else [])
+            if (kind not in ('empty', 'content', 'mixed') or not isinstance(holes, list) or kind == 'mixed' and not holes
+                    or not all(isinstance(p, list) and len(p) == 2 and span_ok(*p, x['from'], x['to']) for p in holes)):
+                return None
+    return got
+
+
+def rest_of(x):
+    """量到的一段黑里，时间线上有内容的那几截（去掉空着的）。"""
+    a, b, out = num(x.get('from')), num(x.get('to')), []
+    if x.get('timeline') == 'empty':
+        return out
+    for p, q in sorted((num(p[0]), num(p[1])) for p in listed(x.get('empty')) if isinstance(p, list) and len(p) == 2):
+        if p > a:
+            out.append((a, p))
+        a = max(a, q)
+    return out + ([(a, b)] if b > a else [])
+
+
+def judge_measured(measured, name, black_min, silence_min, doc=None, lo=0.0, hi=0.0):
+    """出片后量到的数 → (没过的原因, 证据, 量了几段, 请人看一眼的)。lo 到 hi 是这次导出的范围（时间线上的秒）。
+    黑屏：时间线上空着的、画面自己黑的，都算没过；字卡、短的淡入淡出、闪黑转场、盖满整幅的深色块是自己要的，不算。
+    静音：时间线上空着的算没过；有内容的（口播停着）不算。"""
+    problems, evidence, look = [], [], []
+    black, quiet = measured.get('black') or [], measured.get('silence') or []
+    if (measured.get('loudness') if isinstance(measured.get('loudness'), dict) else {}).get('silent') and all(x.get('timeline') == 'empty' for x in quiet):
         quiet = []   # 时间线上一个出声的片段都没有：做成无声的（白模预演小片这类），不算没留意的静音
-    for kind, items, least in (('black', measured.get('black') or [], black_min), ('silence', quiet, silence_min)):
+    whole = hi > lo and sum(min(num(x.get('to')), hi) - max(num(x.get('from')), lo) for x in black) >= WHOLE * (hi - lo)
+
+    def bad(kind, a, b, reason, value, text):
+        problems.append(fill(reason, 成片=name, 秒起=sec(a), 秒止=sec(b), 长度=sec(b - a)))
+        evidence.append(dict(label=fill('J5' if kind == 'black' else 'J6', 秒起=sec(a), 秒止=sec(b)), value=fill(value, 长度=sec(b - a)), measured=text[:200]))
+
+    for kind, items, least in (('black', black, black_min), ('silence', quiet, silence_min)):
         for x in items:
-            if not isinstance(x, dict):
-                continue
-            found += 1
-            spans = [[num(x.get('from')), num(x.get('to'))]] if x.get('timeline') == 'empty' else [p for p in (x.get('empty') or []) if isinstance(p, list) and len(p) == 2]
-            if x.get('timeline') == 'content':
-                a, b = num(x.get('from')), num(x.get('to'))
-                if kind == 'black' and doc is not None and b - a >= least - 1e-6 and not deliberate_black(doc, a, b):
-                    problems.append(fill('J3b', 成片=name, 秒起=sec(a), 秒止=sec(b), 长度=sec(b - a)))
-                    evidence.append(dict(label=fill('J5', 秒起=sec(a), 秒止=sec(b)), value=fill('J7b', 长度=sec(b - a)),
-                                         measured=(f'出片后量到成片 {a:.3f} 到 {b:.3f} 秒黑屏，时间线上这一段有画面片段、没有字卡和纯色块，'
-                                                   f'不在开头结尾 {EDGE_FADE:g} 秒内、也不在闪黑转场上；改法：看这一段用的素材入点和不透明度，换一段画面')[:200]))
-                continue
-            for a, b in spans:
+            before = len(problems)
+            for a, b in ([(num(x.get('from')), num(x.get('to')))] if x.get('timeline') == 'empty' else listed(x.get('empty'))):
                 a, b = num(a), num(b)
                 if b - a < least - 1e-6:
                     continue
-                problems.append(fill('J3' if kind == 'black' else 'J4', 成片=name, 秒起=sec(a), 秒止=sec(b), 长度=sec(b - a)))
-                evidence.append(dict(label=fill('J5' if kind == 'black' else 'J6', 秒起=sec(a), 秒止=sec(b)),
-                                     value=fill('J7' if kind == 'black' else 'J8', 长度=sec(b - a)),
-                                     measured=(f'出片后量到成片 {num(x.get("from")):.3f} 到 {num(x.get("to")):.3f} 秒{"黑屏" if kind == "black" else "静音"}，其中时间线上空的是 {a:.3f} 到 {b:.3f} 秒；'
-                                               f'改法：{"补画面或把后面的片段往前挪" if kind == "black" else "补口播、原声或配乐，本来就要停就在交付检查页放行"}，再重新出片')[:200]))
-    return problems, evidence, found
+                if kind == 'black' and not whole and doc is not None and all(black_from(doc, t, a, b, lo, hi) == 'fade' for t in (a + .01, (a + b) / 2, b - .01)):
+                    continue   # 渐隐渐显很慢时，最淡的那一下几乎看不见，不是没有画面
+                bad(kind, a, b, 'J3' if kind == 'black' else 'J4', 'J7' if kind == 'black' else 'J8',
+                    f'出片后量到成片 {num(x.get("from")):.3f} 到 {num(x.get("to")):.3f} 秒{"黑屏" if kind == "black" else "静音"}，其中时间线上空的是 {a:.3f} 到 {b:.3f} 秒；'
+                    f'改法：{"补画面或把后面的片段往前挪" if kind == "black" else "补口播、原声或配乐，本来就要停就在交付检查页放行"}，再重新出片')
+            for a, b in rest_of(x) if kind == 'black' else []:
+                if b - a < least - 1e-6 or b - a <= SLACK + 1e-6 and len(problems) > before:   # 空着的那一截已经报了，旁边顺带黑的一点不再报一条
+                    continue
+                for p, q, why in black_parts(doc, a, b, least, lo, hi, whole):
+                    if why == 'look':
+                        look.append(dict(label=fill('J1_3', 秒起=sec(p), 秒止=sec(q)), value=TEXT['J1_4']))
+                    elif why == 'gap':
+                        bad(kind, p, q, 'J3', 'J7', f'出片后量到成片 {p:.3f} 到 {q:.3f} 秒黑屏，时间线上这一段只有字幕或小块的东西，没有画面片段；改法：补画面或把后面的片段往前挪，再重新出片')
+                    else:
+                        bad(kind, p, q, 'J3b', 'J7b', f'出片后量到成片 {p:.3f} 到 {q:.3f} 秒黑屏，时间线上这一段有画面片段，不是字卡、淡入淡出、闪黑转场或盖满整幅的黑色块；改法：看这一段用的素材入点和不透明度，换一段画面')
+    return problems, evidence, len(black) + len(quiet), look
 
 
 # ---------------------------------------------------------------- 每条检查：对着每一集的时间线跑一个 scan
@@ -874,21 +1045,32 @@ def check_media(given, out, args):
 def check_after(given, out, args):
     black_min, silence_min = flag(args, '--black', 0.25), flag(args, '--silence', 1.5)
     films = [f for f in given.get('files') or [] if f.lower().endswith(FILM_EXT) and os.path.isfile(f) and not ff.in_draft(f, given['work'])]
-    problems, evidence, looked = [], [], 0
-    for film in films:
-        done = export_result_for(film, given['work'])
-        measured = done.get('measured') if done else None
-        if not isinstance(measured, dict) or measured.get('error'):
-            continue
-        looked += 1
-        hit = timeline_for(film, given['work'])
-        found, shown, count = judge_measured(measured, os.path.basename(film), black_min, silence_min, hit[0] if hit else None)
+    problems, bad, notes, looks, fine, lost, looked = [], [], [], [], [], [], 0
+    for film in films:   # 一次交几版时逐版查，没量的那版点名
+        name = os.path.basename(film)
+        hit = export_result_for(film, given['work'])
+        looked += hit is not None
+        measured, doc, lo, hi = hit or (dict(error=True, black=None, silence=None, mostly_black=None), None, 0.0, 0.0)
+        near, plain = measured['mostly_black'], measured.get('one_colour', [])
+        # 整幅黑、大部分是黑的、静音各量各的：哪一样没量成就照说，量成的照报
+        gone = ['黑屏、静音和响度'] if measured.get('error') else [what for what, key in (('整幅黑屏', 'black'), ('长静音', 'silence')) if measured[key] is None]
+        mine = [fill('J1_0', 成片=name, 哪样=what) for what in gone]
+        lost += mine
+        notes += [dict(label=fill('OK_label', 成片=name), value=x) for x in [*mine, *(TEXT[k] for k, got in (('J1_2', near), ('J1_6', plain)) if got is None and hit)]]
+        found, shown, count, look = judge_measured(measured, name, black_min, silence_min, doc, lo, hi)
+        asked = [dict(label=fill('J1_3', 秒起=sec(x['from']), 秒止=sec(x['to'])), value=TEXT[k]) for k, got in (('J1_4', near), ('J1_5', plain)) for x in got or []]
+        look = asked + look
+        tag = [dict(e, label=f'{name} {e["label"]}') for e in shown + look] if len(films) > 1 else shown + look   # 几条片子一起查，每条证据带上片名
         problems += found
-        evidence += shown
-        if not found:
-            evidence.insert(0, dict(label=fill('OK_label', 成片=os.path.basename(film)), value=fill('J9', 个数=count)))
+        bad += tag[:len(shown)]
+        looks += tag[len(shown):]
+        if not found and not gone and len(look) == len(asked):   # 整幅黑里有要请人看的，就不说都是有内容的黑场
+            fine.append(dict(label=fill('OK_label', 成片=name), value=fill('J1_1' if near is None or near else 'J9', 个数=count)))
     if not looked:
         return dict(passed=True, skipped=TEXT['J1'], problems=[], evidence=[])
+    evidence = bad + fine + notes + looks   # 页面只列前几条：打回的排最前，请人看一眼的排最后
+    if lost and not problems:   # 没量成的不能算通过，也不是成员的错
+        return dict(passed=True, skipped=''.join(lost), problems=[], evidence=evidence[:MAX_ITEMS])
     return finish(problems, evidence)
 
 

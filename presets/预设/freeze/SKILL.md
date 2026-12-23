@@ -1,6 +1,6 @@
 ---
 name: freeze
-description: 把一个动作停在指定帧再接着播放。
+description: 用户选了预设「定格」，或说要让动作停住一下再接着放时用。
 ---
 # 定格
 

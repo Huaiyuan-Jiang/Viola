@@ -1,7 +1,13 @@
 {
   "name": "reel",
-  "line": "片库：长电影和一堆短片源先建一次小图索引，之后按秒数、按台词翻画面一两秒出图",
-  "usage": "python {kit}/tool.py reel sheet 素材/片源/电影.mkv --range 3700..3800",
+  "line": "要给一条录音配一部片子时用 edit，片库 sheet，剧情 story",
+  "workflow_hint": "录音有说错重说也用它，没时间表先跑 material。几个人说话、多段素材、只有口播不用。",
+  "hands": [
+    {"as": "edit_edges", "to": "material", "argv": ["edges", "{name}", "--batch", "{file}"], "under": ".creator/scratch/reel", "types": [".json"]},
+    {"as": "edit_new", "to": "cut", "argv": ["new", "{name}", "--from", "{file}", "--why", "按片源尺寸和帧率建集"], "under": ".", "types": [".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts", ".m2ts", ".mts", ".wmv", ".m4v", ".mpg", ".mpeg", ".vob"]},
+    {"as": "edit_rows", "to": "cut", "argv": ["add", "{name}", "--rows", "{file}"], "under": ".creator/scratch/reel", "types": [".json"]}
+  ],
+  "usage": "python {kit}/tool.py reel edit prepare 素材/片源.mp4 --voice 素材/旁白.wav",
   "evidence": "在长电影或一堆短片源里按文案找镜头时，逐段取帧、扫镜头要反复起进程、重新定位，耗时很长。每部片子先建一次小图索引、只解一次码，之后翻画面和查镜头从小图拼，一段一两秒出图。",
   "needs": ["ffmpeg", "ffprobe", "python:PIL", "python:cv2", "python:numpy"],
   "later": "later.py"

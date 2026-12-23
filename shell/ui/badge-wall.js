@@ -62,16 +62,23 @@
     }).filter(function (m) { return m.id; });
   }
   // 思考档：核心 bases --json 每家报 effort_how（flag 能按成员调；own_settings 只能在它自己的设置里调；
-  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）。
-  // 返回 how：flag 给选择；unverified 这家能调但这个模型没验过；model、own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说。
-  var EFFORT_WORD = {off: '不思考', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
+  // none 软件调不了），能调的模型带 efforts（这个模型认的档，从低到高）和 effort_now（不设时实际跑的档，量过才有）；thinks：false 是它本来就不会思考。thinking_by 是没选档时谁让它思考，核心照真送出去的判（core/bases/base.py），不带是没确认。
+  // 思考不给关：没有「不思考」这一项，以前存着的 off 不在清单里，当没选过，走默认。
+  // 返回 how：flag 给选择；on 在思考、没有档可选；unverified 没确认这个模型思考没有、有哪几档；cannot 这个模型不会思考；own_settings、none 照实说；unknown 清单还没这项（旧清单、还在查），不摆也不说；vendor、route、program 不是小薇打开的，by 是该说的两句。
+  var EFFORT_WORD = {low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高'};
+  var THINKING_BY = {   // [摆出来的短句, 鼠标停上去看的长说明]，新旧界面同一份
+    vendor: ['厂商默认打开思考，小薇没替你设档', '这条线路的思考由厂商默认打开，小薇没有替你设档。'],
+    route: ['小薇没替你开思考，去中转或厂商看', '小薇没替你打开思考。请去中转或厂商那边看这个型号怎么开，或改用 DeepSeek 官方、智谱按量的 Key。'],
+    program: ['小薇没替你开思考，去程序设置里开', '小薇没替你打开思考。请去那个程序自己的设置里开；如果卡片上有档位可选，直接选「高」。']
+  };
   function effortOf(bases, base, model) {
     var b = findBase(bases, base), m = null;
     ((b && b.models) || []).forEach(function (x) { if (x && typeof x === 'object' && String(x.id || x.model || '') === String(model || '')) m = x; });
     var levels = (m && Array.isArray(m.efforts) ? m.efforts : []).filter(function (e) { return typeof e === 'string' && EFFORT_WORD[e]; });
     var how = b && typeof b.effort_how === 'string' ? b.effort_how : '';
-    return {how: levels.length ? 'flag' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
-      levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
+    var who = (m || b || {}).thinking_by, by = THINKING_BY.hasOwnProperty(who) ? THINKING_BY[who] : null;
+    return {how: m && m.thinks === false ? 'cannot' : levels.length ? 'flag' : by ? who : who === 'us' ? 'on' : how === 'flag' ? 'unverified' : how === 'own_settings' || how === 'none' ? how : 'unknown',
+      by: by, levels: levels, now: m && EFFORT_WORD[m.effort_now] ? m.effort_now : ''};
   }
   function formatModelBar(base, model, bases) {
     var b = String(base || '').trim(), id = String(model || '').trim();
@@ -329,8 +336,15 @@
       var name = el(doc, 'div', 'bw-name'), ab = el(doc, 'p', 'bw-about');
       body.append(el(doc, 'span', 'bw-slot'), more, photo, name, ab);
       var foot = el(doc, 'footer', 'bw-bar');
-      var mEl = el(doc, 'b', 'bw-model'), bEl = el(doc, 'span', 'bw-base');
+      var mEl = el(doc, 'b', 'bw-model'), bEl = el(doc, 'span', 'bw-base'), lEl = el(doc, 'span', 'bw-lv');
       foot.append(mEl, el(doc, 'span', 'bw-sep', '·'), bEl);
+      // 写着模型的这一条点开就能换模型和思考档，不用先进齿轮里的编辑弹窗。页面没接 onQuickModel 时照旧只是一行字
+      if (typeof cb.onQuickModel === 'function') {
+        foot.append(lEl); foot.classList.add('is-pick'); foot.dataset.seat = id;
+        foot.setAttribute('role', 'button'); foot.setAttribute('tabindex', '0'); foot.tabIndex = 0; foot.setAttribute('aria-haspopup', 'dialog');
+        foot.addEventListener('click', function (ev) { ev.stopPropagation(); cb.onQuickModel(id, foot); });
+        foot.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); cb.onQuickModel(id, foot); } });
+      }
       var toast = el(doc, 'span', 'bw-toast'); toast.setAttribute('aria-live', 'polite');
       card.append(strap, body, foot, toast);
       card.addEventListener('click', function () { mention(seatById(id) || seat, card); });
@@ -340,13 +354,14 @@
         else if (ev.key === 'Enter' || ev.key === ' ') { if (ev.preventDefault) ev.preventDefault(); mention(seatById(id) || seat, card); }
       });
       card.addEventListener('contextmenu', function (ev) { if (ev.preventDefault) ev.preventDefault(); openEdit(id); });
-      return {el: card, more: more, avSlot: avSlot, dot: dot, stw: stw, name: name, about: ab, model: mEl, base: bEl, foot: foot, key: '', avKey: ''};
+      return {el: card, more: more, avSlot: avSlot, dot: dot, stw: stw, name: name, about: ab, model: mEl, base: bEl, lv: lEl, foot: foot, key: '', avKey: ''};
     }
     function patchCard(view, seat) {
       var id = idOf(seat), st = statusOf(seat), c = colorOf(id);
       var bar = formatModelBar(seat.base, seat.model, S.bases), title = titleOf(seat), about = String(seat.about || '').trim();
       var doing = st.busy ? String(seat.doing || '').trim() : '';
-      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
+      var eff = effortOf(S.bases, seat.base, seat.model), lv = eff.levels.indexOf(String(seat.effort || '')) >= 0 ? String(seat.effort) : eff.now;
+      var key = JSON.stringify([title, about, doing, seat.read_only === true, isViola(seat), bar.fullLabel, lv, st.group, st.label, seat.line || '', S.activeSeat === id, c.index]);
       var P0 = packOf(S.pack), avKey = [st.k, c.index, P0 ? 1 : 0, figure() ? 1 : 0, title, P0 ? characterOf(seat, P0, S.seatList) : ''].join('|');
       if (view.avKey !== avKey) { view.avSlot.replaceChildren(avatar(doc, seat, 96, {pack: S.pack, status: st, seats: S.seatList})); view.avKey = avKey; }
       if (view.key === key) return;
@@ -368,6 +383,8 @@
       view.about.textContent = about ? clip(about, ABOUT_SHOW) : isViola(seat) ? VIOLA_ABOUT : '未写分工';
       view.about.title = about;
       view.model.textContent = bar.modelLabel.replace(/ · /g, '\u00a0· '); drawBaseLabel(doc, view.base, bar.baseLabel); view.foot.title = bar.fullLabel;
+      view.lv.textContent = '思考档' + (lv ? '：' + EFFORT_WORD[lv] : '');
+      if (typeof cb.onQuickModel === 'function') view.foot.setAttribute('aria-label', title + '，' + bar.fullLabel + '，' + view.lv.textContent);
     }
 
     function buildAddCard() {
@@ -494,14 +511,17 @@
         opts[0].value = '';
         info.levels.forEach(function (e) { var o = el(doc, 'option', '', EFFORT_WORD[e]); o.value = e; opts.push(o); });
         sel.replaceChildren.apply(sel, opts); sel.value = val;
-        note.textContent = info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
-          : info.how === 'unverified' ? '小薇还没验过这个模型能不能调思考档，先用它自己的设置。'
-          : info.how === 'none' ? '这个 AI 程序的思考档小薇调不了，会用它自己的设置。' : '';
-        var can = info.how === 'flag';
+        var can = info.how === 'flag', by = can && val ? null : info.by;   // 选了档就是小薇送的，不说没替他开
+        note.title = by ? by[1] : '';
+        note.textContent = by ? by[0] : info.how === 'own_settings' ? name + ' 只能在自己的设置里改思考档，小薇不能按成员单独调。'
+          : info.how === 'on' ? '这个模型思考一直开着，只是不分档。'
+          : info.how === 'unverified' ? '小薇没关这个模型的思考，但确认不了它开没开、有几档。'
+          : info.how === 'cannot' ? formatModelBar(pm.base, pm.model, S.bases).modelLabel + ' 本来就不支持思考，照样能干活。'
+          : info.how === 'none' ? name + ' 不支持在小薇里调档，思考开没开、开多少都照它自己的设置。' : '';
         wrap.classList.toggle('hidden', info.how === 'unknown');
-        sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', can);
+        sel.classList.toggle('hidden', !can); hint.classList.toggle('hidden', !can); note.classList.toggle('hidden', !note.textContent);
       }
-      sel.addEventListener('change', function () { val = sel.value; touched = true; });
+      sel.addEventListener('change', function () { val = sel.value; touched = true; draw(); });
       wrap.append(el(doc, 'span', 'bw-label', '思考档'), sel, note, hint);
       draw();
       return {node: wrap, sel: sel, redraw: draw, value: function () { return info.how === 'flag' && touched ? val : null; }};

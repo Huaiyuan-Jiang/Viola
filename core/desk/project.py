@@ -12,6 +12,7 @@ from itertools import count, groupby
 from pathlib import Path
 
 from .. import events
+from ..bases import consent
 from ..gate import facts
 from . import legacy as renamed
 from .memory import read_goal   # keep project.read_goal available to older callers
@@ -103,12 +104,15 @@ OWN_ROUTE = '新项目的成员默认用你接好的订阅「{name}」干活，�
 def fitted(usual):
     """The team that comes with the software, on what this user has: every seat moves to the first of bases.FITS they are logged in to as far
     as can be told without a model (its first listed model when none is named), else it stays on the free route; `note` says so in plain words.
-    A team the user saved is theirs and is never changed. Looked at once a minute at most, never holding a new project up more than FIT_S."""
+    A team the user saved is theirs and is never changed. Only what the software may start is looked at (consent.may_start), once a minute at most, never
+    holding a new project up more than FIT_S."""
     import threading
     from .. import bases
     if usual.get('from') != 'builtin':
         return usual
-    if time.time() - FIT_SEEN.get('at', 0) > 60:
+    may = consent.may_start()
+    fits = [f for f in bases.FITS if may(f[0])]
+    if time.time() - FIT_SEEN.get('at', 0) > 60 or FIT_SEEN.get('fits') != fits:   # the user's answer changed: looked at again
         found = {}
         def look(name, model, least):   # True: surely logged in; None from one that says so only when a login record is there
             try:
@@ -116,10 +120,10 @@ def fitted(usual):
                     found[name] = model or (bases.get(name).models() or [{}])[0].get('id')
             except Exception:   # a program that cannot even be asked is not what the user has
                 pass
-        looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in bases.FITS]
+        looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in fits]
         end = [t.start() for t in looks] and time.time() + FIT_S
         [t.join(max(0, end - time.time())) for t in looks]
-        FIT_SEEN.update(at=time.time(), found=dict(found))
+        FIT_SEEN.update(at=time.time(), found=dict(found), fits=fits)
     name, model = next(((f[0], FIT_SEEN['found'][f[0]]) for f in bases.FITS if FIT_SEEN['found'].get(f[0])), (None, None))
     if not name:   # no subscription logged in here: a subscription the user connected in the software's settings, never the free route over it
         route = next(iter(bases.own_routes()), None)
@@ -216,6 +220,17 @@ def fine(seat, others=()):
         raise No(f'成员的名字只用英文字母、数字、横线：{seat}。名字给人看的那个写在 title 里。', 'bad_input')
 
 
+def whole(team):
+    """The team the user saved, without the parts of it that are broken or were not written yet when it was saved: a new project still opens on it.
+    None when nobody can tell who leads it; the file itself stays as it is."""
+    good = lambda s: isinstance(s, dict) and isinstance(s.get('base'), str) and s['base'] and isinstance(s.get('model'), (str, type(None)))   # noqa: E731
+    if not isinstance(team, dict) or not good(team.get('viola')):
+        return None
+    seats, plugins = team.get('team'), team.get('plugins')
+    seats = {n: dict(s, model=s.get('model')) for n, s in seats.items() if good(s)} if isinstance(seats, dict) else {}
+    return dict(team, viola=dict(team['viola'], model=team['viola'].get('model')), team=seats, plugins=plugins if isinstance(plugins, list) else events.load(TEAM)['plugins'])
+
+
 def defaults(op='show', file=None, fit=False):
     """The team a new project gets: the user's own if saved (outside any project; CREATOR_USER_DIR moves the folder, for tests and the
     window's own checks), else the one that comes with the software. `set` checks a team file and saves it, `reset` deletes the user's."""
@@ -232,10 +247,11 @@ def defaults(op='show', file=None, fit=False):
             raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise No('这个文件不是一组成员的格式：要有 viola，它和 team 里每一位都要写 base 和 model。', 'bad_file') from error
+        may = consent.may_start()   # one the user just picked is asked whether it works; the free model the team came with is no pick
         for seat, info in seats:
             if info['base'] not in bases.ALL:
                 raise No(f'没有叫 {info["base"]} 的 AI 程序。能选的有：{"、".join(bases.get(n).title for n in bases.ALL if n != "fake")}。', 'unknown_base')
-            if (state := bases.get(info['base']).usable())[0] is False:
+            if (consent.picked(info) or may(info['base'])) and (state := bases.get(info['base']).usable())[0] is False:
                 warn.append(f'默认一组里{title_of(info, seat)}用的 {bases.get(info["base"]).title} 现在用不了：{state[1]}。新项目里它要等这个解决了才能干活。')
         if not all((TEAM.parent / 'plugins' / name / 'plugin.json').is_file() for name in given.setdefault('plugins', [])):
             raise No(f'没有这个插件：{"、".join(n for n in given["plugins"] if not (TEAM.parent / "plugins" / n / "plugin.json").is_file())}。', 'bad_input')
@@ -247,7 +263,12 @@ def defaults(op='show', file=None, fit=False):
     elif op == 'reset':
         facts.wrote(mine, removed=True)
         mine.unlink(missing_ok=True)
-    got = dict(renamed.defaults(events.load(mine)) or events.load(TEAM), **{'from': 'user' if mine.is_file() else 'builtin', 'file': str(mine)}, **({'warning': ' '.join(warn)} if warn else {}))
+    try:
+        saved = events.load(mine)
+    except ValueError:   # cut short or emptied by a crash
+        saved = None
+    saved = whole(renamed.defaults(saved))
+    got = dict(saved or events.load(TEAM), **{'from': 'user' if saved else 'builtin', 'file': str(mine)}, **({'warning': ' '.join(warn)} if warn else {}))
     return fitted(got) if fit else got   # fit: the team a new project would really get, for the window's card
 
 
@@ -449,6 +470,9 @@ def config(home, _omitted=None):
     return value
 
 
+consent.READ.update(team=renamed.defaults, seats=lambda folder: (config(Path(folder) / HOME) or {'seats': {}})['seats'].values())
+
+
 class No(ValueError):
     """A change the software turns down: words for the user, and a code the window picks its screen by."""
     def __init__(self, error, code, **more):
@@ -563,7 +587,7 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
                 info['session'] = None
             if effort is not None:   # taken up from the next turn on; the turn at work goes on as it was (no stop)
                 info.pop('effort', None)
-                info.update({'effort': level} if level else {})
+                info.update({'effort': level} if level else {}, model=bases.shown(info['base'], info['model']))   # a level kept in the model's name gives way to the one picked now
             out = dict(seat=seat, title=title_of(info, seat), base=info['base'], model=info['model'], **({'effort': info['effort']} if info.get('effort') else {}), **({'new_session': fresh} if op == 'set' else {}), **({'warning': why} if why else {}))
             if op == 'add':
                 news = f'项目里新加了一位：{info["title"]}（{seat}），用的是 {bases.get(base).title}。要它帮忙就用 ask {seat}。'
@@ -747,7 +771,7 @@ def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
     called.update({n: title_of(dict(i, temp=True), n) for n, i in temps.items()})
     from .. import bases   # here, not at the top: the bases do not load with every project read
     for name, info in team.items():
-        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')), **({'effort': info['effort']} if info.get('effort') else {}),
+        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')), **({'effort': level} if (level := info.get('effort') or bases.level_in(info['base'], info['model'])) else {}),
                     **({'parent': info.get('parent'), 'retiring': True} if info.get('retiring') else {'parent': info.get('parent')} if info.get('temp') else {}),
                     sees_images=False if info.get('blind') else None, code='idle', job=None, round=0, doing='', act='', waiting_on=[], pushbacks=[],
                     quiet_s=0, last=None)
@@ -860,7 +884,7 @@ def said(e, called):
             (f'。{rules.held_why(held)}' if held else '') + (f'。这次改了哪些文件没能完全检测到（{e["unseen"]}），只检查了检测到的部分' if e.get('unseen') else '')
     if kind == 'checks.changed':
         return 'chat', 'checks_changed', e['text']
-    if kind == 'originals.moved' and e.get('text'):   # the user's originals changed while they could not be held: told in the chat, not only in the work
+    if kind in ('originals.moved', 'originals.held', 'film.unchecked') and e.get('text'):   # the user's originals changed while they could not be held, a film's own look that never ran: told in the chat, not only in the work
         return 'chat', 'originals', e['text']
     if kind == 'waive':
         return 'chat', 'waive', f'放行了一次检查「{e["check"]}」' + (f'（仅限{e["seat"]}）' if e.get('seat') else '') + (f'：{e["reason"]}' if e['reason'] else '')

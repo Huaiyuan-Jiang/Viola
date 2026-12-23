@@ -199,17 +199,18 @@ def watch(root, file, film, job):
     box = job_dir(root, job)
     episode = root / relative(file, '时间线', '.json')
     output = root / relative(film, '导出', ('.mp4', '.mov'))
+    data = obj(read(box / 'proof.json'))   # 后台没写完就没了，文件不会再变：开着的窗口也要知道
     return digest(*(stamp(p) for p in (episode, output, box / 'timeline.json', box / 'request.json',
-                                        box / 'result.json', box / 'proof.json')))
+                                        box / 'result.json', box / 'proof.json')), data.get('state') == 'listening' and proof.gone(box, data))
 
 
 def details(root, file, snapshot, job):
     box = job_dir(root, job)
     before = stamp(box / 'proof.json')
     raw = read(box / 'proof.json')
-    data = obj(raw)
-    film = relative(data.get('film'), '导出', ('.mp4', '.mov'))
+    film = relative(obj(raw).get('film'), '导出', ('.mp4', '.mov'))
     guard = watch(root, file, film, job)
+    data = proof.settled(box, obj(raw))   # 在 guard 后面看：guard 已经记成后台没了，这里就不会还当它在听
     require(before == stamp(box / 'proof.json'))
     req, result = metadata(root, box, file, film)
     require(snapshot == hashlib.sha256(read(box / 'timeline.json', 64 * LIMIT)).hexdigest(),
@@ -235,7 +236,8 @@ def details(root, file, snapshot, job):
     require(guard == watch(root, file, film, job))
     token = digest(str(root), file, snapshot, job, req, result, identity, guard, hashlib.sha256(raw).hexdigest())
     return data, dict(job=job, film=film, legacy=legacy, guard=guard, token=token, state=data['state'], length=length,
-                      findings=data.get('findings', []), notes=notes, review=review)
+                      findings=[dict(x, must=False) if x.get('must') else x for x in data.get('findings', [])], notes=notes, review=review,   # 软件量到的都只是提醒，以前标着 must 的也一样
+                      stopped=data['state'] == 'done' and obj(raw).get('state') == 'listening')
 
 
 @contextmanager

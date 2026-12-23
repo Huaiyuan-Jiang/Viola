@@ -21,10 +21,13 @@
     rescan: '再找一次',
     // 第一次打开先问要不要看电脑上装了哪些 AI：看的时候做什么、不做什么照实说
     lookAsk: '先看看你电脑上装了哪些 AI 吗？',
-    lookLead: '看的话，软件会在后台找一找装好的 AI 工具，问一下版本和登录了没有，不会弹出它们的窗口。不看也行，直接挑要用哪几家，之后在选家这一屏还能再看。',
+    lookLead: '看的话，会在后台找已装的 AI 程序，问版本和是否登录，不弹窗，也不读 Claude 等登录凭证；查额度时只取 Codex 记录里的额度数，不看对话，本地有 DeepSeek Key 会去官网查余额。不看也行，这些都不做，直接挑要用哪几家，之后还能再看。',
     lookYes: '看看已装的',
     lookNo: '不用看，直接选',
     lookAgain: '看看我电脑上装了哪些',
+    lookFail: '刚才的选择没存下来，请再点一次。',
+    lookSet: '查找电脑上装好的 AI',
+    lookSetDesc: '开着会在后台问已装 AI 版本和是否登录，不弹窗、不读 Claude 等登录凭证；查额度只取 Codex 额度数，有本地 DeepSeek Key 会查余额。关掉后已接好的照常用。',
     // Claude、ChatGPT、Gemini 靠电脑上登录好的程序：还用不了时卡上说差什么，点一下只看这一个
     lookCard: {
       unseen: t => '点一下，只看这台电脑上的 ' + t + ' 装没装、登录没有',
@@ -301,11 +304,27 @@
     customForm = null; S.customSaved = null;
     Object.assign(S, {screen: 'pick', scan: null, scanning: false, scanError: '', picked: [], queue: [], later: [], at: 0, keys: {}, logins: {}, own: {}, picks: {}, done: null, focus: null, pillOff: false, asr: null, acp: {}, par: null, parPick: null, parBad: false, parBusy: false, parClosed: false, asking: false, also: []});
   }
-  // 用户让不让看电脑上装了哪些 AI 程序：'1' 让看，'0' 不让，没选过是 ''。存在这个窗口自己的 localStorage，读不到当没选过
+  // 用户让不让看电脑上装了哪些 AI 程序：'1' 让看，'0' 不让，没选过是 ''。以后台记的那份为准（status 的 look，新界面、设置、核心同一份）；
+  // localStorage 里那份是旧版留下的，只在后台没记过时用来补上
   const LOOK = 'creator.onboard.look';
-  function lookChoice() { try { return String(root.localStorage.getItem(LOOK) || ''); } catch (e) { return ''; } }
+  let told;   // 后台记的回答：true、false，没答过是 null；还没读过是 undefined
+  function lookKept() { try { return String(root.localStorage.getItem(LOOK) || ''); } catch (e) { return ''; } }
+  function lookChoice() { return told === undefined ? lookKept() : told === null ? '' : told ? '1' : '0'; }
   function setLook(yes) { try { root.localStorage.setItem(LOOK, yes ? '1' : '0'); } catch (e) { /* 记不下来下次再问 */ } }
-  function look(yes) { setLook(yes); S.asking = false; askedDone(); return scan(); }
+  // 记下回答：后台记住了才算（两套界面、核心、额度都照它），没记住就留在这一问上再点一次
+  async function saveLook(yes) { await call('look', {look: yes}); told = yes; setLook(yes); peeked = null; askedDone(); }
+  async function look(yes) {
+    try { await saveLook(yes); } catch (e) { S.askFail = true; draw(); return; }
+    S.asking = false; S.askFail = false; if (hooks.refresh) hooks.refresh(); return scan();
+  }
+  // 从后台读一次状态和回答。旧版只记在这个窗口里、后台没有的：「不用看」补给后台；「看」只在后台那份正是旧版写下的「看」时才补（两边对得上，他真点过），别的可能是后来改过、记录坏了，重新问一次
+  async function readLook() {
+    const st = await call('status');
+    if (st && typeof st.look === 'boolean') { told = st.look; setLook(st.look); }
+    else if (st && st.look === null && !st.checking && told === undefined && (lookKept() === '0' || lookKept() === '1' && st.unasked)) { const yes = lookKept() === '1'; try { await call('look', {look: yes}); told = yes; if (hooks.refresh) hooks.refresh(); } catch (e) { told = null; } }
+    else if (st && st.look === null) told = null;
+    return st;
+  }
   // 打开软件以后、用户答「看不看」之前，首页别的东西（成员清单、用量）也先不去问电脑上的 AI 程序（renderer.js 等它）
   let askFirst = false, askedDone = () => {};
   const asked = new Promise(r => { askedDone = r; });
@@ -379,10 +398,10 @@
 
   // ---- 流程 ----
   async function scan() {
-    if (askFirst && !lookChoice()) { S.asking = true; draw(); return; }   // 没问过就不找：首页各个入口、「回到引导」都走这里
+    if (askFirst && !lookChoice()) { S.asking = true; draw(); return; }   // 没问过就不找：首页各个入口、「回到引导」都走这里（后台也照记下的回答挡一道）
     S.scanning = true; S.scanError = ''; draw();
     try {
-      S.scan = await call('scan', Object.assign(lookChoice() === '0' ? {look: false} : {}, S.also.length ? {also: S.also.slice()} : {})); S.asr = S.scan && S.scan.asr && typeof S.scan.asr === 'object' ? S.scan.asr : null;
+      S.scan = await call('scan', S.also.length ? {also: S.also.slice()} : {}); S.asr = S.scan && S.scan.asr && typeof S.scan.asr === 'object' ? S.scan.asr : null;
       // 自定义订阅：中转站、自己开通的 API，只填地址和 Key；和设置「订阅接入」同一套入口（ui/custom-route.js）
       if (S.scan && Array.isArray(S.scan.providers) && root.CreatorCustomRoute && routes() && !S.scan.providers.some(p => p.id === CUSTOM))
         S.scan.providers.push({id: CUSTOM, title: root.CreatorCustomRoute.W.cardName || root.CreatorCustomRoute.W.title, login: 'custom', billing: [], ready: false, program: {id: CUSTOM, installed: true}});
@@ -682,6 +701,7 @@
   function drawPick(col) {
     if (S.asking) {
       head(col, WORDS.lookAsk, WORDS.lookLead);
+      if (S.askFail) { const n = h('div', 'ob-note warn'); n.setAttribute('role', 'alert'); n.append(h('span', null, WORDS.lookFail)); col.append(n); }
       acts(col, btn('btn accent', WORDS.lookYes, () => look(true)), btn('btn', WORDS.lookNo, () => look(false))); return;
     }
     head(col, WORDS.pickTitle, WORDS.pickLead);
@@ -698,7 +718,7 @@
       acts(col, btn('btn accent', WORDS.rescan, () => scan())); return;
     }
     offlineNote(col);
-    if (lookChoice() === '0') { const again = h('div', 'ob-alt'); again.append(btn('ob-link', WORDS.lookAgain, () => look(true))); col.append(again); }
+    if (lookChoice() === '0') { const again = h('div', 'ob-alt'); again.append(btn('ob-link', WORDS.lookAgain, () => look(true))); col.append(again); if (S.askFail) { const n = h('div', 'ob-note warn'); n.setAttribute('role', 'alert'); n.append(h('span', null, WORDS.lookFail)); col.append(n); } }
     drawFound(col);
     const grid = h('div', 'ob-grid'); grid.setAttribute('role', 'group'); grid.setAttribute('aria-labelledby', 'ob-title');
     const list = providers().slice().sort((a, b) => Number(b.id === 'deepseek') - Number(a.id === 'deepseek'));
@@ -1043,10 +1063,10 @@
   function peek() {
     if (!available()) return Promise.resolve([]);
     if (peeked && Date.now() - peekAt < PEEK_MS) return Promise.resolve(peeked);
-    // 后台认（用户没点任何东西）：没说过让看就不找，说过不让看就只认软件自己代装的
+    // 后台认（用户没点任何东西）：没说过让看就不找，说过不让看就只认软件自己代装的和正在用的（后台照记下的回答办）
     const choice = lookChoice();
     if (!choice) return Promise.resolve([]);
-    if (!peeking) peeking = call('scan', choice === '1' ? {} : {look: false}).then(r => {
+    if (!peeking) peeking = call('scan', {}).then(r => {
       peeked = ((r && r.providers) || []).filter(p => p.ready && p.login !== 'acp').map(p => ({id: p.id, title: p.title})); peekAt = Date.now(); return peeked;
     }, () => []).finally(() => { peeking = null; });
     return peeking;
@@ -1365,10 +1385,12 @@
     if (!available()) return false;
     S.from = o.from || 'first';
     if (!o.keep) reset();
+    S.askFail = false;
     listen();
     S.open = true; mount(); layer.classList.remove('hidden'); cover(true); drawPill(); listenPref(); draw();
-    // 用户还没答过看不看：先问，不自己去找（打开软件时自动弹出、首页的入口、设置里的「开始引导」都一样；ask 给没走 boot 的地方用）
-    if (!o.keep && (o.ask || askFirst) && !lookChoice()) { S.asking = true; draw(); return true; }
+    // 用户还没答过看不看：先问，不自己去找（打开软件时自动弹出、首页的入口、设置里的「开始引导」都一样）。别处可能刚改过回答，先读一次
+    if (!o.keep) { try { await readLook(); } catch (e) { /* 读不到照手上的 */ } }
+    if (!o.keep && !lookChoice()) { S.asking = true; draw(); return true; }
     if (!o.keep) await scan();
     // 首页「试一下」：装好了、还看不出能不能用的那几家直接逐个试，最后一屏给出每一家的结果和要做的那一步
     if (o.check && S.scan) {
@@ -1392,7 +1414,7 @@
   function missing() { const d = S.done; return d && !d.checking && !d.rows.some(r => r.state === 'ok') ? d.rows.filter(r => r.state === 'failed' || r.state === 'untried').map(r => ({id: r.id, title: r.title, why: r.why, state: r.state})) : []; }
   function close(state) {
     hide();
-    askedDone();   // 没答就关了（以后再接）：首页照常读成员清单
+    askedDone();   // 没答就关了（以后再接）：首页照常读成员清单。没答不算同意，后台只查用户正在用的那几家
     peeked = null;   // 引导里可能接好了几家：首页那张卡下次重认
     if (unPref) { unPref(); unPref = null; }
     if (layer) { layer.remove(); layer = null; body = null; stepsEl = null; skipEl = null; footEl = null; }
@@ -1414,9 +1436,7 @@
     askFirst = true;
     if (!available()) { askedDone(); return false; }
     listen();
-    // 以前选过「不用看」、后台还没记下的（旧版只记在这个窗口里）：先告诉后台，首页成员清单才不去查电脑上已装的程序
-    if (lookChoice() === '0') { try { await call('scan', {look: false}); } catch (e) { /* 记不下来首页照旧 */ } }
-    let st = null; try { st = await call('status'); } catch (e) { askedDone(); return false; }
+    let st = null; try { st = await readLook(); } catch (e) { askedDone(); return false; }
     if (!st || st.checking || st.state !== 'new' || lookChoice()) askedDone();   // 不是第一次打开，或者答过了：首页不用等
     if (!st || st.checking || st.state !== 'new') return false;
     S.booting = true; if (hooks.changed) hooks.changed();
@@ -1436,7 +1456,7 @@
   // 引导开着、或者还有程序在装：首页那张「还没有能用的 AI」先不出（renderer.js 的 drawOnboard）
   // 软件自己在后台装的（ffmpeg）不算（首页那张卡跟着 ffmpeg 下载一会儿没、一会儿有）；第一次打开、引导马上要自己弹出来时也算忙（统计说明还开着的那一会儿）
   function busy() { return S.open || S.booting || installing().some(j => !j.bg) || !!(root.CreatorTour && root.CreatorTour.running && root.CreatorTour.running()); }
-  root.CreatorOnboard = {folderChoice, available, busy, boot, whenAsked, open, close, reopen, resume, recheck, missing, tryFree, peek, useNow, where, pickFor, attach: h0 => { hooks = Object.assign({}, hooks, h0 || {}); },
+  root.CreatorOnboard = {folderChoice, available, busy, boot, whenAsked, open, close, reopen, resume, recheck, missing, tryFree, peek, useNow, lookPref: () => readLook().then(() => lookChoice() === '1'), setLookPref: saveLook, where, pickFor, attach: h0 => { hooks = Object.assign({}, hooks, h0 || {}); },
     useBackend: b => { override = b || null; if (S.open || unlisten) listen(); },
     asr: {job: () => S.installs.asr || null, start: () => startInstall('asr'), line: j => installLine(j), percent, running, onChange: f => { listeners.push(f); return () => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); }; }},
     state: () => S, installSummary, installLine, drawPill, cover, onEvent, STEPS, WORDS, KEY_WHY, INSTALL_WHY, INSTALL_FIX,

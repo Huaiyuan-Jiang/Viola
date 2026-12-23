@@ -637,7 +637,8 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-review-menu button{white-space:nowrap}
 .cut-view{container-type:inline-size}
 @container (max-width:530px){.cut-ctl{gap:4px;padding:0 5px}.cut-tcs{min-width:0}.cut-tcs .all,.cut-tcs .cut-sep{display:none}}
-@container (max-width:386px){.cut-transport .cut-frame{display:none}}
+.cut-tcs{flex:none}
+@container (max-width:425px){.cut-transport .cut-frame{display:none}}
 @container (max-width:310px){.cut-ctl .cut-ratio{max-width:36px;overflow:hidden;text-overflow:ellipsis}.cut .cut-review{padding:0 4px}.cut-review::after{display:none}}
 
 .cut-track-fx{width:min(410px,85vw);max-height:90vh;overflow:auto}
@@ -805,3 +806,63 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 /* 只读时那句提示和发送并在一行，对话卡不用比平常多留高度 */
 .cut .cut-side.has-low>.cut-chat{min-height:184px}
 .cut.cut-ro .cut-side.has-low>.cut-chat,.cut .cut-ro .cut-side.has-low>.cut-chat{min-height:184px}
+/* ---- 顶栏：从左到右是「成员动态」小图标、几个工具、导出。工具用灰字，导出是唯一的实心按钮 ---- */
+.cut .cut-top-right{gap:2px}
+.cut .cut-top .cut-tb{color:var(--c-dim);font-weight:400}
+.cut .cut-top .cut-tb:hover{color:var(--c-text)}
+/* 成员动态：没人在剪时只是一个小图标；有人在剪、或开着时才带上字。放在这一组最左边，字出来时别的按钮不挪位置 */
+.cut .cut-top .cut-tb:has(>.cut-live-btn-name){order:-1;margin-right:4px}
+.cut .cut-top .cut-tb:not(.on):has(>.cut-dot.live.hidden)>.cut-live-btn-name{display:none}
+.cut .cut-top .cut-tb:not(.on):has(>.cut-dot.live.hidden){padding:0;width:30px;justify-content:center}
+.cut .cut-top .cut-tb:has(>.cut-dot.live:not(.hidden)){border-radius:15px;padding-inline:12px}
+/* 导出和旁边的小箭头是一个整体，中间一道缝 */
+.cut .cut-out{position:relative;display:flex;gap:1px;margin-left:8px}
+.cut .cut-top .cut-out>.cut-export{border-radius:8px 0 0 8px;padding-inline:14px 12px}
+.cut .cut-top .cut-out>.cut-export-more{border-radius:0 8px 8px 0;padding:0;width:26px;justify-content:center}
+.cut .cut-out>.cut-export-more svg{width:16px;height:16px;transition:transform .15s}
+.cut .cut-out>.cut-export-more[aria-expanded="true"] svg{transform:rotate(180deg)}
+.cut .cut-out-menu{left:auto;right:0;top:36px;transform:none;width:300px;padding:5px}
+.cut .cut-out-row{white-space:normal;font-weight:600;gap:1px;color:var(--c-text)}
+.cut .cut-out-row::after{content:attr(data-sub);font-weight:400;font-size:11.5px;line-height:1.5;color:var(--c-dim)}
+.cut .cut-out-row:focus-visible{outline:2px solid var(--c-accent-text);outline-offset:-2px}
+@media (max-width:1100px){
+  .cut .cut-top .cut-tb:not(.su-history):not(:has(>.cut-live-btn-name))>span{display:none}
+  .cut .cut-top .cut-tb{padding:0;width:30px;justify-content:center}
+  .cut .cut-top .cut-tb:is(.on,:has(>.cut-dot.live:not(.hidden))):has(>.cut-live-btn-name){width:auto;padding-inline:10px}
+  .cut .cut-lib-tabs{padding-inline:4px;gap:0}
+  .cut .cut-lib-tab{padding-inline:5px;white-space:nowrap}
+}
+
+/* ---- 提示条：不用选的浮在画面上方，来去都不挤动下面 ---- */
+.cut .cut-bar.brief{position:absolute;z-index:18;top:52px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(680px,calc(100% - 32px));padding:8px 8px 8px 14px;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--c-line));border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.28);font-size:13px;animation:cut-bar-in .16s ease-out}
+.cut .cut-bar.brief.warn{border-color:color-mix(in srgb,var(--c-warn) 45%,var(--c-line))}
+.cut .cut-bar.brief.bad{border-color:color-mix(in srgb,var(--c-bad) 50%,var(--c-line))}
+@keyframes cut-bar-in{from{opacity:0;transform:translate(-50%,-6px)}}
+.cut .cut-bar-mini{flex:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-left:-6px;border:0;border-radius:7px;background:transparent;color:var(--c-warn);cursor:pointer}
+.cut .cut-bar-mini.bad{color:var(--c-bad)}
+.cut .cut-bar-mini:hover{background:var(--c-hover)}
+.cut .cut-bar-mini.hidden{display:none}
+.cut .cut-bar-mini svg{width:16px;height:16px}
+@media (prefers-reduced-motion:reduce){.cut .cut-bar.brief{animation:none}}
+
+/* ---- 右栏：选中片段时重点是下面的属性，对话收成「最近一句 + 一行输入」；层级靠底色，不靠描边 ---- */
+.cut .cut-side.has-low>.cut-chat,.cut.cut-ro .cut-side.has-low>.cut-chat,.cut .cut-ro .cut-side.has-low>.cut-chat{flex:0 1 37%;min-height:148px}
+.cut .cut-side.has-low>.cut-side-low{flex:1 1 63%}
+.cut .cut-side.has-low:has(.cut-live)>.cut-chat{min-height:176px}
+.cut .cut-side.has-low .cut-chat>.cut-chat-hd{min-height:34px;padding-block:4px}
+.cut .cut-side .cut-chat-list{padding-bottom:10px;-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 8px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 8px),transparent 100%)}
+.cut .cut-side.has-low .cut-chat-list{padding-block:8px;gap:8px}
+.cut .cut-side.has-low .cut-msg-body{padding:6px 10px;line-height:1.5}
+.cut .cut-side:not(.has-low) .cut-chat-in:placeholder-shown:not(:focus){white-space:normal}
+.cut .cut-side .cut-chat-form{border-top:1px solid color-mix(in srgb,var(--c-text) 6%,transparent);padding:8px 10px}
+.cut .cut-side-low .ci-tabs,.cut .cut-props .ci-tabs{min-height:38px;padding-block:4px}
+.cut .cut-side-low .ci-body,.cut .cut-props .ci-body{padding:8px 8px 18px}
+.cut .cut-side-low .ci-sec,.cut .cut-props .ci-sec{margin-bottom:8px;padding:9px 12px 8px;border-radius:10px;box-shadow:none;background:color-mix(in srgb,var(--c-text) 5%,var(--c-panel))}
+:root:not([data-theme="dark"]) .cut :is(.cut-side-low,.cut-props) .ci-sec{background:color-mix(in srgb,var(--c-text) 4%,var(--c-panel))}
+.cut .cut-side-low .ci-sec-h,.cut .cut-props .ci-sec-h{color:var(--c-text);font-weight:600;font-size:12.5px;margin-bottom:5px}
+.cut .cut-side-low .ci-row,.cut .cut-props .ci-row{margin:4px 0}
+/* 镜名不单独一张卡：一行，排在最上面 */
+.cut .cut-side-low .ci-sec:has(>.ci-shot),.cut .cut-props .ci-sec:has(>.ci-shot){padding:0 4px 0 12px;margin-bottom:8px;background:transparent}
+:root:not([data-theme="dark"]) .cut :is(.cut-side-low,.cut-props) .ci-sec:has(>.ci-shot){background:transparent}
+/* 下半开着、输入框又没在用时，「附上……」那一行先收起来，把高度让给最新一句；点进输入框、写了字或已经勾上时都在 */
+.cut .cut-side.has-low .cut-chat-form:not(:focus-within):not(:has(.cut-chat-attach input:checked)):has(.cut-chat-in:placeholder-shown) .cut-chat-attach{display:none}

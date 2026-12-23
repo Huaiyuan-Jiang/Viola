@@ -350,7 +350,7 @@ def desktop(pid, names=None):
                 usable=False, why=info['why'], instead=info['instead'])
 
 
-LOOKED = '看已装的AI.json'   # core/bases/__init__.py 的 LOOKED，同一个名字：放在核心的用户目录里，成员改不了
+LOOKED = '看已装的AI.json'   # core/bases/consent.py 的 ANSWER，同一个名字：放在核心的用户目录里，成员改不了
 
 
 def on_path():
@@ -363,27 +363,44 @@ def on_path():
 
 
 def remember_look(look):
-    """记下用户答的「看不看电脑上已装的 AI」，核心查成员清单时照它：不看就只查软件自己代装的程序，不起用户自己装的。记不下来只是首页照旧查。"""
+    """记下用户答的「看不看电脑上已装的 AI」：两套界面、设置、核心都照这一份，怎么算只在 core/bases/consent.py 一处。asked 说明是他自己答的：0.1.17 和以前没问就写过 {"look": true}，那种不算。记不下来报 OSError，不当成答过。"""
     from shell import program_finder
-    try:
-        folder = program_finder.user_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        raw = json.dumps(dict(look=bool(look))).encode('utf-8')
-        program_finder.vouch(folder / LOOKED, raw)
-        (folder / (LOOKED + '.tmp')).write_bytes(raw)
-        (folder / (LOOKED + '.tmp')).replace(folder / LOOKED)
-    except OSError:
-        pass
+    folder = program_finder.user_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(dict(look=bool(look), asked=1)).encode('utf-8')
+    program_finder.vouch(folder / LOOKED, raw)
+    (folder / (LOOKED + '.tmp')).write_bytes(raw)
+    (folder / (LOOKED + '.tmp')).replace(folder / LOOKED)
 
 
 def own_only():
-    """用户不让看时（引导里选了「不用看」）：只列软件自己代装在 programs 下面的程序，只看文件在不在，不起它们，不看注册表、开始菜单和别的文件夹。"""
+    """用户没点头让看时（没答，或者答了不看）：只列用户自己指过位置的和软件代装在 programs 下面的程序，只看文件在不在，不起它们，不看注册表、开始菜单和别的文件夹。"""
+    from shell import program_finder
     out = {}
+    for pid, path in program_finder.remembered().items():
+        if pid in PROGRAMS and Path(path).is_file() and not program_finder.member_reachable(path):
+            out[pid] = dict(id=pid, title=PROGRAMS[pid]['title'], signedIn=None, how=None, problem=None, version=None, path=path, via='remembered', failed=[], unseen=True)
     for pid, (folder, name) in OWN.items():
         p = programs_dir() / folder / name
-        if p.is_file():
-            out[pid] = dict(id=pid, title=PROGRAMS[pid]['title'], signedIn=None, how=None, problem=None, version=None, path=str(p), via='bundled', failed=[])
+        if pid not in out and p.is_file():
+            out[pid] = dict(id=pid, title=PROGRAMS[pid]['title'], signedIn=None, how=None, problem=None, version=None, path=str(p), via='bundled', failed=[], unseen=True)
     return out
+
+
+def seen_only(pid):
+    """这个程序在（正拿它跑用户填的 Key），但用户没点头让看它自己登录了没有：只看文件，不起它，不问登录。没找到是 None。"""
+    from shell import program_finder
+    got = program_finder.find(pid)
+    return dict(id=pid, title=PROGRAMS[pid]['title'], signedIn=None, how=None, problem=None, version=None, path=got['path'], via=got['via'], failed=[], unseen=True) if got['path'] else None
+
+
+def keep_bundled(pid):
+    """没点头让看电脑上的 AI、他也没指过这一家在哪：软件代装的那一份记成要用的（刚替他装好，或者他正要用它接一家），PATH 上他自己装的那份不顶替它。"""
+    from core.bases import consent
+    from shell import program_finder
+    ours = own_only().get(pid)
+    if not consent.answer() and ours and ours['via'] == 'bundled':
+        program_finder.remember(pid, ours['path'])
 
 
 def scan():

@@ -38,6 +38,11 @@ def spans(bad, steps):
     return out
 
 
+class Under(str):
+    """退回成员的那一句，带着是哪几段（spans）：没改掉时软件照它在对话里对用户说。"""
+    spans = ()
+
+
 def said(work, doc, film, reply='', task_keeps=False):
     """[退回成员的一句]，没有就是 []。量不出的（素材读不出声音、找不到旁白轨）这里不说，cut mix 和别的核对会说；这一项自己出了错，
     记成没核（delivery_facts.unavailable），不当成没问题（交片程序把项目文件夹当字符串传进来，量响度那步抛 TypeError
@@ -60,7 +65,7 @@ def said(work, doc, film, reply='', task_keeps=False):
         levels, _ = ops.measure(work, used)
         steps = int(math.ceil(length / ops.MIX_STEP))
         lane = lambda t: [e * float(t.get('volume', 1)) ** 2 for e in ops.lane_energy(doc, t, levels, steps)]   # noqa: E731  the track's own volume too
-        talk = [sum(x) for x in zip(*[lane(t) for t in voice])]
+        talk = ops.only_talk(work, doc, voice, [sum(x) for x in zip(*[lane(t) for t in voice])])
         each = {t.get('id') or t.get('name') or '?': lane(t) for t in rest}
     except ops.Bad:   # 没有旁白轨、素材不是项目里的普通文件：量不了，不是出错
         return []
@@ -78,7 +83,9 @@ def said(work, doc, film, reply='', task_keeps=False):
     lanes = ','.join(t['id'] for t in rest if t.get('id') and ops.label(t) in names)
     where = '、'.join(f'{ops.sec(round(a, 1))} 到 {ops.sec(round(b, 1))}' for a, b in found[:4]) + ('…' if len(found) > 4 else '')
     worst = min(g for g in gap if g is not None)
-    return [f'{film} 第 {where} 秒旁白底下还响着原片自己的声音（{"、".join(names)}，最响时只比旁白低 {max(0, worst):.0f} dB），'
+    out = Under(f'{film} 第 {where} 秒旁白底下还响着原片自己的声音（{"、".join(names)}，最响时只比旁白低 {max(0, worst):.0f} dB），'
             f'原片里有人说话就会和旁白一起响，用户听着是两个人同时在说。配旁白时原片里的人声要关掉，不是调小：把这几段原片片段的音量设成 0'
             f'（cut set 集名 片段 volume=0），或者 cut duck 集名 {lanes or "原片所在的轨"} --db -40 --replace（旁白说话时压到听不清，停了抬回来），再出一版。'
-            '这几段原片确实没人说话、要留着环境声的，回话里跟用户说一句是第几秒、留的是什么声音。']
+            '这几段原片确实没人说话、要留着环境声的，回话里跟用户说一句是第几秒、留的是什么声音。')
+    out.spans = found
+    return [out]

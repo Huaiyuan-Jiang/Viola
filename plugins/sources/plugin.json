@@ -1,6 +1,6 @@
 {
   "name": "sources",
-  "line": "项目外片源接进项目（不复制）；素材文件夹复制进来用 sources import",
+  "line": "要用项目外的片源时用，不复制；要复制进来用 sources import",
   "usage": "python {kit}/tool.py sources list",
   "evidence": "解说片的片源常常是几十 GB 的整部电影，放在项目外面；时间线和导出只认项目里的文件，整份复制进来既慢又占双倍磁盘。同盘硬链接接进项目就不重复占用。",
   "needs": [],

@@ -13,7 +13,7 @@ MG = {
     '要点': ('一个标题加 2 到 6 条要点，一条一条出现', 'title items', 5.0),
     '数字': ('一个数字从 0 涨到目标值，带单位和说明，讲数据时用', 'value [unit] [label]', 3.0),
     '金句': ('一句话逐字出现，下面带出处，引用、观点用', 'quote [source]', 4.0),
-    '柱状': ('2 到 6 根柱子长出来、数字跟着涨，比大小用', 'bars [title]', 4.5),
+    '柱状': ('1 到 6 根柱子长出来、数字跟着涨，比大小用；写百分号（甲=68%）就按满格 100 算，只有一个占比就写一根', 'bars [title]', 4.5),
 }
 HAND = '手写'
 DEFAULT_BG, DEFAULT_COLOR = '#11131f', '#8b6cff'
@@ -50,13 +50,16 @@ def items_of(raw, lo, hi, what, limit=24):
 def bars_of(raw):
     out = []
     for part in [x.strip() for x in re.split(r'[,，|｜\n]', str(raw or '')) if x.strip()]:
-        m = re.fullmatch(r'(.{1,12}?)\s*[=＝:：]\s*(-?\d+(?:\.\d+)?)', part)
+        m = re.fullmatch(r'(.{1,12}?)\s*[=＝:：]\s*(-?\d+(?:\.\d+)?)\s*([%％]?)', part)
         if not m:
             raise Bad(f'--bars 每根写成 名字=数，用逗号隔开，比如 --bars "去年=120,今年=310"。这一根看不懂：{part!r}。')
-        out.append((m.group(1).strip(), float(m.group(2))))
-    if not 2 <= len(out) <= 6:
-        raise Bad(f'--bars 要 2 到 6 根，现在是 {len(out)} 根。')
-    if any(v < 0 for _, v in out):
+        out.append((m.group(1).strip(), float(m.group(2)), '%' if m.group(3) else ''))
+    if not 1 <= len(out) <= 6:
+        raise Bad(f'--bars 要 1 到 6 根，现在是 {len(out)} 根。')
+    if len({p for _, _, p in out}) > 1:   # 单位混着写：不替成员改数，也没法在一张图里比高矮
+        some, none = '、'.join(n for n, _, p in out if p), '、'.join(n for n, _, p in out if not p)
+        raise Bad(f'--bars 的单位不一样：{some} 写了百分号，{none} 没写，画在同一张图里高矮没法比。都是百分比就每根都写 %，都是数量就都不写；本来就是两种，分成两张图（两场，或两个动画）。')
+    if any(v < 0 for _, v, _ in out):
         raise Bad('--bars 的数不能是负的。')
     return out
 
@@ -77,17 +80,29 @@ def chars(text):
     return ''.join('<span class="ch">' + ('&nbsp;' if c == ' ' else esc(c)) + '</span>' for c in text)
 
 
-PLACES = {'左': 'left', '右': 'right', '上': 'top', '下': 'bottom', '中': 'center'}
+PLACES = {'左': 'left', '右': 'right', '上': 'top', '下': 'bottom', '中': 'center',
+          '左上': 'top-left', '右上': 'top-right', '左下': 'bottom-left', '右下': 'bottom-right'}   # 四个角：叠在实拍上的小图表、人名条常放角上
 
 
-def place_css(root, u, place, center):
-    """叠层的字放哪：左右各占四成宽、上下各一条，中间照普通场。字下面垫一块半透明深色，底下是浅色、深色画面都看得清。"""
+CORNERS = ('top-left', 'top-right', 'bottom-left', 'bottom-right')
+CORNER_SCALE = 0.55   # 角上的叠层是小图表、人名条：字、柱子、框整体按这个比例缩小，不压到画面里的人
+
+
+def place_css(root, u, place, center, inner=None):
+    """叠层的字放哪：左右各占三成多宽，上、下、中按内容宽窄居中，四个角按内容宽窄、贴着角。字下面垫一块半透明深色，底下是浅色、深色画面都看得清。"""
+    corner = '48%' if center != 50 else '34%'   # 竖屏（中心放在 45% 高的那种）角上的框宽一些，不然数字、几根柱子挤出框
+    inner = inner or u   # 框里的留白跟着字的大小走（角上缩小了，留白也缩）
+    snug = f'left:50%;right:auto;width:max-content;max-width:calc(100% - {12 * u:.0f}px);box-sizing:border-box'   # 上、下、中：框跟着字的宽窄走，不横贯整个画面
     pos = {'left': f'left:{5 * u:.0f}px;right:auto;width:34%;top:50%;transform:translateY(-50%)',
            'right': f'left:auto;right:{5 * u:.0f}px;width:34%;top:50%;transform:translateY(-50%)',
-           'top': f'top:{6 * u:.0f}px;transform:none',
-           'bottom': f'top:auto;bottom:{8 * u:.0f}px;transform:none',
-           'center': f'top:{center}%;transform:translateY(-50%)'}[place]
-    return (f'{root} .box{{{pos};background:rgba(8,10,18,.55);padding:{3 * u:.0f}px {4 * u:.0f}px;border-radius:{2 * u:.0f}px;'
+           'top': f'{snug};top:{6 * u:.0f}px;transform:translateX(-50%)',
+           'bottom': f'{snug};top:auto;bottom:{8 * u:.0f}px;transform:translateX(-50%)',
+           'center': f'{snug};top:{center}%;transform:translate(-50%,-50%)',
+           'top-left': f'left:{5 * u:.0f}px;right:auto;width:max-content;max-width:{corner};box-sizing:border-box;top:{6 * u:.0f}px;transform:none',
+           'top-right': f'left:auto;right:{5 * u:.0f}px;width:max-content;max-width:{corner};box-sizing:border-box;top:{6 * u:.0f}px;transform:none',
+           'bottom-left': f'left:{5 * u:.0f}px;right:auto;width:max-content;max-width:{corner};box-sizing:border-box;top:auto;bottom:{8 * u:.0f}px;transform:none',
+           'bottom-right': f'left:auto;right:{5 * u:.0f}px;width:max-content;max-width:{corner};box-sizing:border-box;top:auto;bottom:{8 * u:.0f}px;transform:none'}[place]
+    return (f'{root} .box{{{pos};background:rgba(8,10,18,.55);padding:{3 * inner:.0f}px {4 * inner:.0f}px;border-radius:{2 * inner:.0f}px;'
             f'text-shadow:0 {0.3 * u:.1f}px {1.2 * u:.1f}px rgba(0,0,0,.7)}}')
 
 
@@ -96,12 +111,13 @@ def frame(sid, size, body, style, script, bg, dur, clear=False, place='left'):
     w, h = size
     portrait = h >= w * 1.5
     u = min(w, h) / 100 * (1.3 if portrait else 1)   # 1u = 短边的 1%；竖屏在手机上看，字放大一些
+    inner = u * CORNER_SCALE if clear and place in CORNERS else u   # 叠在角上：字和图形按小一号画
     center = 45 if portrait else 50   # 竖屏中心放在 45% 高，下面留给平台的按钮和字幕
     root = f'#s{sid}'
     css = (f'{root} .bg{{position:absolute;inset:0;background:radial-gradient(ellipse at 50% {center}%, {bg} 0%, {shade(bg, -0.45)} 100%)}}'
            f'{root} .box{{position:absolute;left:{6 * u:.0f}px;right:{6 * u:.0f}px;top:{center}%;transform:translateY(-50%);color:#fff;text-align:center}}'
-           f'{root} .ch{{display:inline-block}}' + style.replace('ROOT', root).replace('Upx', f'{u:.3f}px')
-           + (place_css(root, u, place, center) if clear else ''))
+           f'{root} .ch{{display:inline-block}}' + style.replace('ROOT', root).replace('Upx', f'{inner:.3f}px')
+           + (place_css(root, u, place, center, inner) if clear else ''))
     out_at = max(0, int(dur * 1000) - 350)
     js = ('(function(){var R="' + root + '";var tl=anime.createTimeline({autoplay:false,defaults:{ease:"outCubic"}});'
           + script.replace('ROOT', root) +
@@ -166,15 +182,19 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
                   + (f'tl.add(R+" .src",{{opacity:[0,0.8],x:[30,0],duration:450}},{250 + per * len(quote)});' if source else ''))
     elif template == '柱状':
         bars, title = bars_of(text.get('bars')), (text.get('title') or '').strip()[:20]
-        top = max(v for _, v in bars) or 1
-        cols = ''.join(f'<div class="c"><div class="num">{esc(fmt(v))}</div><div class="b" style="height:{max(2, v / top * 100):.1f}%"></div><div class="lb">{esc(n)}</div></div>'
-                       for n, v in bars)
+        top = max(v for _, v, _ in bars) or 1
+        if len(bars) == 1 or all(p for _, _, p in bars) and top <= 100:   # 一根、或者每根都写了百分号：是占比，按满格 100 长（68 长到 68%），不是一下子顶满
+            top = max(top, 100)
+        cols = ''.join(f'<div class="c"><div class="num">{esc(fmt(v) + p)}</div><div class="b" style="height:{max(2, v / top * 100):.1f}%"></div><div class="lb">{esc(n)}</div></div>'
+                       for n, v, p in bars)
         body = (f'<div class="t">{esc(title)}</div>' if title else '') + f'<div class="g">{cols}</div>'
+        num, lab = (5.6, 5.2) if clear and PLACES.get(place or '左') in CORNERS else (3.6, 3.4)   # 角上的图整体缩小了，数和名字照旧那么小就看不清
         style = (f'ROOT .t{{font-size:calc(5.5*Upx);font-weight:800;margin-bottom:calc(4*Upx)}}'
                  f'ROOT .g{{display:flex;align-items:flex-end;justify-content:center;gap:calc(4*Upx);height:calc(48*Upx)}}'
-                 f'ROOT .c{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;width:calc(12*Upx)}}'
-                 f'ROOT .b{{width:100%;background:{accent};border-radius:calc(1*Upx) calc(1*Upx) 0 0;transform-origin:50% 100%}}'
-                 f'ROOT .num{{font-size:calc(3.6*Upx);font-weight:700;margin-bottom:calc(1.2*Upx)}}ROOT .lb{{font-size:calc(3.4*Upx);margin-top:calc(1.6*Upx);opacity:.9}}')
+                 # 每一列按柱子名字的整行宽排（角上的卡片按内容宽窄，「客流高峰」不再拆成两行）；放不下时各列一起缩，名字才折行、柱子跟着变细，不挤出画面
+                 f'ROOT .c{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;flex:0 1 auto;min-width:0}}'
+                 f'ROOT .b{{width:calc(12*Upx);max-width:100%;background:{accent};border-radius:calc(1*Upx) calc(1*Upx) 0 0;transform-origin:50% 100%}}'
+                 f'ROOT .num{{font-size:calc({num}*Upx);font-weight:700;margin-bottom:calc(1.2*Upx)}}ROOT .lb{{font-size:calc({lab}*Upx);margin-top:calc(1.6*Upx);opacity:.9;text-align:center}}')
         script = (('tl.add(R+" .t",{y:[-30,0],opacity:[0,1],duration:450},0);' if title else '') +
                   'tl.add(R+" .b",{scaleY:[0,1],duration:900,delay:anime.stagger(140),ease:"outExpo"},250);'
                   'tl.add(R+" .num",{opacity:[0,1],y:[16,0],duration:400,delay:anime.stagger(140)},700);'

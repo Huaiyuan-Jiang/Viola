@@ -716,6 +716,7 @@ html.xr-freeze .typing-dot{animation:none;opacity:.7}
 .chat-empty .start-ex{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:20px}
 .chat-empty .start-chip{border:1px solid var(--card-stroke);background:var(--card);color:var(--t1);border-radius:var(--r-pill);padding:6px 14px;font:inherit;font-size:13px;cursor:pointer}
 .chat-empty .start-chip:hover{background:var(--subtle-hover)}
+.chat-empty .start-ex+#start-add{margin-top:16px}   /* 「再加素材」和上面那排例子分开，不贴在一起 */
 /* 文件栏下面两个按钮并排 */
 .file-acts{display:flex;gap:6px;flex-wrap:wrap;margin:12px 8px 0}.file-acts #open-folder,.file-acts #add-media{margin:0}.file-acts svg{width:14px;height:14px}
 /* 交付卡：「做好了」深浅主题都用同一套成功色（浅底深字），尺寸写在名字后面；竖屏成片按竖的摆，不塞在横框里；下面那一排附件字大一点、清楚一点 */

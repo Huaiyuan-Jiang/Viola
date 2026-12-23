@@ -15,6 +15,9 @@ function writer(file){return (o,tries=3)=>{const tmp=file+'.'+process.pid+'.tmp'
   try{fs.writeFileSync(tmp,JSON.stringify({...o,pid:process.pid,at:Date.now()}));}catch{return false;}
   for(let i=0;i<tries;i++){try{fs.renameSync(tmp,file);return true;}catch{pause(100);}}
   return false;};}
+let giveUp=null;    // 成片已经放好、正在量的时候有值：叫它就停下正在读成片的，照没量成写结果
+let halted=false;   // 要停了：不再起新的一版、新的一趟
+const NO_COPY='没能另存一份来量',SWAPPED='量的记录和现在这条成片对不上';
 const STALL=15*60*1000;   // 这么久进度一点没往前走就当卡死了：停下自己起的 ffmpeg 和倒放，照实写没出成，退出
 
 function checkRequest(req,file){
@@ -47,9 +50,12 @@ function start(){
   app.on('window-all-closed',()=>{});   // 画字的窗口关了不等于做完了
   write({state:'starting'});
   let ending=false;
-  const end=(r,code)=>{if(ending)return;ending=true;const stops=[require('./export.cjs').stopAll(),require('./reverse.cjs').stopAll()].map(p=>Promise.resolve(p).catch(()=>{}));
-    Promise.race([Promise.all(stops),new Promise(ok=>setTimeout(ok,20000))]).then(()=>{write(r,50);app.exit(code);});};   // 最多等 20 秒
-  const watch=setInterval(()=>{if(Date.now()-lastProgress>STALL){clearInterval(watch);end({state:'failed',ok:false,why:'出片卡住了，15 分钟一点进展都没有，停下了，没有导出完。'},1);}},30000);
+  const end=(r,code)=>{if(ending)return;ending=true;halted=true;const X=require('./export.cjs');const stops=[X.stopAll(),require('./reverse.cjs').stopAll(),X.stopReads(true)].map(p=>Promise.resolve(p).catch(()=>{}));
+    // 最多等 LIMIT.quitMs（20 秒，比插件等它收拾的 GRACE 短）。起过的 ffmpeg 没全退就不写「已停止」：插件那边看不到停好的结果，会照进程的样子说没核实，它还会把这棵进程树结束掉
+    Promise.race([Promise.all(stops).then(x=>x[2]!==false),new Promise(ok=>setTimeout(()=>ok(false),X.LIMIT.quitMs))]).then(quit=>{X.dropCopies();if(quit||r.state!=='stopped')write(r,50);app.exit(code);});};
+  const watch=setInterval(()=>{if(Date.now()-lastProgress>STALL){
+    if(giveUp){giveUp();lastProgress=Date.now();return;}   // 成片已经在了，不能再判成没出成
+    clearInterval(watch);end({state:'failed',ok:false,why:'出片卡住了，15 分钟一点进展都没有，停下了，没有导出完。'},1);}},30000);
   // 插件要停这次出片时先在请求旁边放一个 stop 文件：这边自己停掉 ffmpeg、删掉 导出/ 里的临时文件夹、写结果再退出；插件等不到才强行结束（plugins/cut/main.py 的 stop）
   const stopFile=req.stop?String(req.stop):'';
   const asked=setInterval(()=>{if(stopFile&&fs.existsSync(stopFile)){clearInterval(asked);clearInterval(watch);end({state:'stopped',ok:false,why:'出片被停下了。'},1);}},300);
@@ -114,6 +120,7 @@ async function run(req,write,BrowserWindow){
       }
     }
   }
+  exporter.sweepCopies();   // 以前哪次没删掉的副本
   const needs=M.reverseNeeds(doc);
   if(strict&&needs.length)throw Error('未核。请先在剪辑页做好倒放副本，再导出。');
   if(needs.length){const reverse=require('./reverse.cjs');let i=0;
@@ -124,24 +131,41 @@ async function run(req,write,BrowserWindow){
       m.reversed=(m.reversed||[]).filter(x=>x.file!==r.file).concat([{from:r.from,len:r.len,file:r.file}]);}}
   let posts=[];try{posts=((await require('./post.cjs').scan(folder))||{}).pieces||[];}
   catch(e){if(strict)throw Error('未核。后期记录读取失败，请检查后期目录。');}
-  const dur={};
-  for(const t of doc.tracks)for(const c of t.clips)if(c.media&&!(c.media in dur)){const m=await exporter.mediaInfo(folder,c.media).catch(()=>null);dur[c.media]=m?m.duration:0;}
+  const dur={},clear=new Set();   // clear：带透明的素材
+  for(const t of doc.tracks)for(const c of t.clips)if(c.media&&!(c.media in dur)){const m=await exporter.mediaInfo(folder,c.media).catch(()=>null);dur[c.media]=m?m.duration:0;if(exporter.seeThrough(m))clear.add(c.media);}
   const flat=M.flatten(doc,{posts,mediaDur:rel=>dur[rel]||0});
   const sound=req.sound==='wav'||req.sound==='mp3'?req.sound:undefined;   // 只出声音（--audio）：不画字
   // 出一版：frame 是换画幅（插件的 --frame、--also，{width, height, fill}），字照那一版的画幅画
   const one=(frame,name,span)=>new Promise(async resolve=>{
+    const stopped=()=>resolve({state:'stopped',ok:false,why:'出片被停下了。'});if(halted)return stopped();
     const size=frame?{width:frame.width,height:frame.height}:exporter.outSize(flat.canvas,req.height||undefined);
     write({state:'texts'});let texts,encoder=null;   // encoder：引擎选定的编码器，写进进度，插件据此说「这一遍是处理器在出」
     try{texts=sound?[]:await drawTexts(BrowserWindow,flat,size.width,size.height);}catch(e){resolve({state:'failed',ok:false,why:'画字没画成：'+String(e&&e.message||e)});return;}
     const send=(type,d)=>{if(type==='export-progress')write({state:'running',stage:d.stage,percent:d.percent,...(encoder?{encoder}:{})});
       else if(type==='export-done'){
-        // 出完片自己量黑屏、静音、整体响度，对上时间线；量不成不影响成片，照实记下
+        // 出完片自己量黑屏、静音、整体响度，对上时间线；量不成不影响成片，照实记下。要另外读的，读的是成片的副本（copyFilm），不占着成片
         write({state:'measuring'});const off=d.range?d.range.from:0,fps=d.fps?d.fps[0]/d.fps[1]:30,dur=d.frames/fps;const {abs,...rest}=d;
         // 量的数出片时已经顺手量好（d.raw，黑屏在编画面时量、静音和响度和画面同时量）；没有时才另外解码一遍成片来量
         const {raw,...out}=rest;const t1=Date.now();
-        const got=raw?Promise.resolve().then(()=>({...exporter.judge(raw,flat,off,fps),seconds:Math.round((Date.now()-t1)/100)/10,during:raw.seconds,how:exporter.MEASURE}))
-          :exporter.inspect(abs,flat,off,dur,fps,!!sound);
-        got.catch(e=>({error:String(e&&e.message||e).slice(0,300)})).then(measured=>resolve({state:'done',ok:true,...out,measured}));}
+        // 从这里起成片已经在了：量得怎么样都交。量不完就停下那个 ffmpeg、等它退，照没量成写
+        const orLate=(work,lost)=>Promise.race([work,new Promise(ok=>{giveUp=()=>{giveUp=null;exporter.stopReads().then(()=>ok(lost));};})]);
+        const lost=why=>({error:why,mostly_black:null,one_colour:null});
+        const look=async()=>{
+          const copy=raw&&sound?null:await orLate(exporter.copyFilm(abs,d.stamp),null);
+          try{
+            const got=raw?Promise.resolve().then(()=>({...exporter.judge(raw,flat,off,fps),during:raw.seconds,how:exporter.MEASURE}))
+              :copy?exporter.inspect(copy.abs,flat,off,dur,fps,!!sound):Promise.resolve({error:NO_COPY});
+            const measured=await orLate(got.catch(e=>({error:String(e&&e.message||e).slice(0,300)})),{error:'量得太久，没等它量完'}),took=()=>Math.round((Date.now()-t1)/100)/10;
+            if(sound)return {...measured,seconds:took()};
+            // 大部分是黑的（mostly_black）：另外读一遍来量，另外放；null 是没量成，它坏了不碰 measured 里别的。整幅一个颜色的（one_colour）借的是同一遍
+            let beat=0;write({state:'measuring',done:0,total:d.frames});
+            const step=n=>{if(Date.now()-beat>5000){beat=Date.now();write({state:'measuring',done:n,total:d.frames});}};
+            const {segs,plain}=copy?await orLate(exporter.covered(copy.abs,d.frames,fps,step),{segs:null}):{segs:null};
+            return {...measured,seconds:took(),mostly_black:exporter.mostlyBlack(segs,measured.black,flat,off,fps),one_colour:exporter.oneColour(plain,flat,off,fps,rel=>clear.has(rel))};
+          }finally{if(copy)await copy.drop();}};
+        // 量完再核一次：还在那里的得是刚放好的那个文件，不然量的不是它，不算数。format：2 是分两遍量、每版带 stamp 的写法，以前的记录没有它
+        look().catch(e=>lost(String(e&&e.message||e).slice(0,300))).finally(()=>{giveUp=null;})
+          .then(m=>exporter.sameFilm(d.stamp,exporter.stampOf(abs))?m:lost(SWAPPED)).then(measured=>halted?stopped():resolve({state:'done',ok:true,...out,measured:{format:2,...measured}}));}
       else if(type==='export-failed')resolve({state:'failed',ok:false,why:d.why,detail:d.detail,encoder:d.encoder,exitCode:d.exitCode});
       else if(type==='export-stopped')resolve({state:'stopped',ok:false,why:'出片被停下了。'});};
     const opts={...(req.variants!==undefined?{variants:req.variants}:{}),sound,frame:frame||undefined,name:String(name||req.name||doc.name||'成片'),height:req.height||undefined,fps:req.fps||undefined,quality:req.quality||'standard',format:req.format==='mov'?'mov':'mp4',
@@ -150,9 +174,9 @@ async function run(req,write,BrowserWindow){
       still:req.still===true,bitrate:typeof req.bitrate==='number'?req.bitrate:undefined,codec:req.codec==='hevc'?'hevc':undefined,   // cut export --bitrate：画面每秒多少兆   // 快出片：漫画格不推拉（试看片默认；要快出成片时也用）
       draftDir:req.draft?String(req.draft):undefined,replace:req.replace===true,keep:Array.isArray(req.keep)?req.keep:[]};   // --replace；交给过用户的不盖   // 试看片放进草稿区（--draft）
     if(span)[opts.from,opts.to]=span;
-    if(strict&&cancelled())return resolve({state:'stopped',ok:false,why:'出片被停下了。'});
-    exporter.handle('export-start',{doc:flat,opts,texts},{folder,send,changed,cancelled}).then(r=>{encoder=r&&r.encoder||null;})
-      .catch(e=>resolve({state:'failed',ok:false,why:String(e&&e.message||e),noEncoder:!!(e&&e.noEncoder),noProbe:e?.code==='NOPROBE',busy:!!(e&&e.busy),encoders:e?.encoders}));});
+    if(halted||strict&&cancelled())return stopped();
+    exporter.handle('export-start',{doc:flat,opts,texts},{folder,send,changed,cancelled,job:path.basename(path.dirname(String(req.result||'')))}).then(r=>{encoder=r&&r.encoder||null;})
+      .catch(e=>resolve({state:'failed',ok:false,why:String(e&&e.message||e),noEncoder:!!(e&&e.noEncoder),noProbe:e?.code==='NOPROBE',noAv1:e?.code==='NOAV1',busy:!!(e&&e.busy),encoders:e?.encoders}));});
   if(changed){
     const drafts=[];
     for(const span of req.ranges){

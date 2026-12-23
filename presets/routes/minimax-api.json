@@ -52,7 +52,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "MiniMax-M3.1-Flash",
@@ -60,7 +64,11 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": ""
+      }
     },
     {
       "id": "MiniMax-M3",
@@ -68,14 +76,24 @@
         "text",
         "tools",
         "image"
-      ]
+      ],
+      "thinking": {
+        "levels": [],
+        "default": "",
+        "say": {
+          "opencode": {
+            "type": "adaptive"
+          }
+        }
+      }
     }
   ],
   "sources": [
     "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
     "https://platform.minimax.cn/docs/api-reference/text-openai-api",
     "https://platform.minimax.cn/docs/guides/quickstart-preparation",
-    "https://platform.minimax.cn/docs/m-plan/minimax-code"
+    "https://platform.minimax.cn/docs/m-plan/minimax-code",
+    "https://platform.minimax.cn/docs/guides/text-models-matrix"
   ],
   "notes": "用开放平台的接口密钥（账户管理里的接口密钥），按用量从余额里扣。",
   "quota": "",

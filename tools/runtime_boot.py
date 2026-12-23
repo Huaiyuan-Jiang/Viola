@@ -38,6 +38,25 @@ def own_routes():
     return [(BASE_OF[r['harness']], r['selector'], r['name']) for r in rows if r['harness'] in BASE_OF and not r['blocked'] and r['has_key'] and r['enabled']]
 
 
+def routed():
+    """(the harnesses of the lines on a key the user gave the software and left on, is any line saved here at all): whether each can run now is not asked."""
+    try:
+        from shell.routes_store import RouteStore
+        store = RouteStore()
+        rows = store.saved()
+    except (OSError, ValueError, ImportError):
+        return set(), True   # a store that cannot be read: something is there
+    return {BASE_OF[r['harness']] for r in rows if r['harness'] in BASE_OF and r['has_key'] and r['enabled']}, not store.empty()
+
+
+def looks():
+    """core/bases/consent.py with all it reads by in place: what the desk saves (core.desk.project) and the lines of the settings page."""
+    from core.bases import consent
+    from core.desk import project   # noqa: F401
+    consent.routed = routed
+    return consent
+
+
 def served(plugins):
     """The material plugin's MiniMax transcription is there and the MiniMax plan key it uses was kept in the first-run guide, or its DeepSeek
     transcription is there and the DeepSeek key was kept."""
@@ -59,12 +78,17 @@ def install():
     from tools.key_routes import ROUTED as KEYED
     from tools.routes_runtime import ClaudeRoute
 
+    from core.for_model import kit
+    from tools import footage_helper
+    kit.SERVICES['reel'] = {'story_ready': footage_helper.ready}
     job.served = served
 
     for driver in (ClaudeRoute, *KEYED):
         bases.ALL.register(driver.name, driver)
     bases.profile_for, bases.capabilities, bases.domestic = profile_for, capabilities, domestic
     bases.own_routes = own_routes
+    from core.for_model import kit
+    kit.SERVICES.setdefault('usage', {})['may'] = looks().may_read   # a member asking for quotas is told no more than the quota page
     from tools import acp_seats
     acp_seats.install()   # programs that speak ACP, from the sheets (core/bases/acp.py), able to read their keys and the user's confirmation
     from tools import prefs_folder

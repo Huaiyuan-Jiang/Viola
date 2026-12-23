@@ -116,6 +116,22 @@ def fingerprint(work, media):
         return stream_print(f)
 
 
+def material_print(work, media):
+    """和 material 转写时记在清单里的指纹同一个算法（plugins/material/main.py fingerprint）：64 MB 以内整份，再大取大小和头尾各 4 MB。"""
+    h = hashlib.sha256()
+    with opened(work, media) as f:
+        size = os.fstat(f.fileno()).st_size
+        if size <= 64 << 20:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                h.update(block)
+        else:
+            h.update(str(size).encode())
+            h.update(f.read(4 << 20))
+            f.seek(-(4 << 20), 2)
+            h.update(f.read())
+    return h.hexdigest()
+
+
 def save_new(work, name, data):
     """文件名由插件生成。只在已核实的项目根目录新建，不建中间目录。"""
     if not re.fullmatch(r'(?:口播清单_[0-9a-f]{16}\.tsv|剪口试听_[0-9a-f]{16}\.wav)', name):

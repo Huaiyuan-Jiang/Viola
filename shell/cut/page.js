@@ -68,7 +68,7 @@
   // 预览画质：这台电脑上记住的，读不到就原画
   const savedPq=(()=>{try{return root.CutPreview&&root.CutPreview.quality(localStorage.getItem('viola.cut.previewQuality'))||'1';}catch{return '1';}})();
   const S={pq:savedPq,full:false,pvWin:false,pvDone:'',api:null,host:null,built:false,visible:false,folder:null,eps:[],ep:null,doc:null,file:null,hash:'',stamp:'',draft:null,hist:new M.History(),sel:[],clip:[],
-    gen:0,lastFull:0,magnet:true,snap:true,linked:true,conflict:null,notice:null,liveBase:null,mediaItems:null,mediaDur:new Map(),bad:new Map(),told:0,unread:false,side:'props',talkKey:'',lastPeek:0,posts:[],trans:null,postAt:0,
+    gen:0,lastFull:0,magnet:true,snap:true,linked:true,conflict:null,notice:null,liveBase:null,mediaItems:null,mediaDur:new Map(),bad:new Map(),told:{},unread:false,side:'props',talkKey:'',lastPeek:0,posts:[],trans:null,postAt:0,
     lv:{off:null,file:null,cut:[],ev:[],shown:[],key:'',stage:null,hold:false,stopping:new Set(),pushed:false,busy:false,colors:null,colorKey:'',rows:new Map(),stepsDone:0},act:{items:[],keys:new Set(),seats:{},busy:false,first:true}};
   let o={},R={};
   function attach(opts){o=opts;S.api=opts.api;S.host=opts.host;
@@ -86,7 +86,10 @@
     R.epBtn=btn('cut-ep','','换一集');R.epName=el('span','cut-ep-name');R.epBtn.append(R.epName);R.epBtn.insertAdjacentHTML('beforeend',I.chev);R.epBtn.setAttribute('aria-haspopup','menu');
     R.epMenu=el('div','cut-menu hidden');R.epMenu.setAttribute('role','menu');R.epBtn.onclick=e=>{e.stopPropagation();toggleEpMenu();};
     R.saved=el('span','cut-saved');R.saved.setAttribute('role','status');
-    const mid=el('div','cut-top-mid');mid.append(R.epBtn,R.saved);
+    // 自己收起来的提醒留一个小三角在这里，点它再看一遍
+    R.barMini=btn('cut-bar-mini hidden','');R.barMini.innerHTML=svg('<path d="M10 3.4 17.6 16.6H2.4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 8v4m0 2.2v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>');
+    R.barMini.onclick=()=>{const b=S.barFold;if(b)say(b.kind,b.text);};
+    const mid=el('div','cut-top-mid');mid.append(R.epBtn,R.saved,R.barMini);
     R.keysBtn=btn('cut-tb','','快捷键');R.keysBtn.innerHTML=I.keys+'<span>快捷键</span>';R.keysBtn.onclick=()=>showKeys();
     // 和Viola的对话常驻在右栏上半，顶上不再有开关对话的按钮
     R.exportBtn=btn('cut-export','','导出成片');R.exportBtn.innerHTML=I.out+'<span>导出</span>';R.exportBtn.onclick=()=>openExport();
@@ -94,7 +97,9 @@
     R.liveBtn=btn('cut-tb','',W0('D2'));R.liveBtn.innerHTML=I.pulse+'<span class="cut-live-btn-name"></span><i class="cut-dot live hidden"></i>';R.liveBtn.querySelector('.cut-dot').dataset.motionMask='1';   // 有人在剪的那个点：亮灭本来就是要变的
     R.liveBtn.onclick=toggleLive;
     const right=el('div','cut-top-right');
-    const handoff=btn('cut-tb','导出剪辑工程','导出 OTIO 或 FCPXML，交给其他剪辑软件继续剪');
+    // 「导出」旁边的小箭头菜单，每一项下面有一行用途说明
+    const outRow=(name,tip)=>{const b=btn('cut-menu-row cut-out-row',name,tip);b.setAttribute('role','menuitem');b.removeAttribute('aria-label');b.dataset.sub=tip;return b;};
+    const handoff=outRow('导出剪辑工程','导出 OTIO 或 FCPXML，交给其他剪辑软件继续剪');
     handoff.onclick=()=>{
       const {folder,gen,ep,file,hash,doc}=S;
       if(!doc)return toast('还没选集，请先选好要导出的一集。');
@@ -108,7 +113,7 @@
           if([file,ep?.id].some(k=>k&&localStorage.getItem(stashKey(folder,k))))return '时间线还没保存好，先保存再生成。';
         }});
     };
-    const delivery=btn('cut-tb','整片自查与审片','查看已有整片自查记录、定位问题并写审片意见，不能在这里发起自查。');
+    const delivery=outRow('整片自查与审片','查看已有整片自查记录、定位问题并写审片意见，不能在这里发起自查。');
     delivery.onclick=()=>{
       const {folder,gen,ep,file,hash,doc}=S;
       const current=()=>S.visible&&o.folder()===folder&&S.folder===folder&&S.gen===gen&&S.ep===ep&&
@@ -120,7 +125,7 @@
       root.CutDelivery.open({host:S.host,api:S.api,folder,file,hash,current,plain,
         seek:at=>{S.player.pause();S.player.seek(at);S.tracks.setTime(at,true);focusTl();}});
     };
-    const status=btn('cut-tb','出片记录','查看本项目各版的导出进度和结果');
+    const status=outRow('出片记录','查看本项目各版的导出进度和结果');
     status.onclick=async()=>{
       const {folder,gen}=S;
       status.disabled=true;
@@ -132,8 +137,16 @@
         if(current())toast('出片状态未核，请重新打开出片记录。');
       }finally{status.disabled=false;}
     };
-    right.append(R.keysBtn,R.liveBtn,handoff,delivery,status,R.exportBtn);
+    const outNames=[handoff,delivery,status].map(b=>b.textContent).join('、');
+    R.moreBtn=btn('cut-export cut-export-more','',outNames);R.moreBtn.innerHTML=I.chev;R.moreBtn.setAttribute('aria-haspopup','menu');R.moreBtn.setAttribute('aria-expanded','false');
+    R.outMenu=el('div','cut-menu cut-out-menu hidden');R.outMenu.setAttribute('role','menu');R.outMenu.append(handoff,delivery,status);
+    R.moreBtn.onclick=e=>{e.stopPropagation();hideTop(R.epMenu,R.epBtn);const open=R.outMenu.classList.toggle('hidden');R.moreBtn.setAttribute('aria-expanded',String(!open));if(!open&&e.detail===0)handoff.focus();};
+    R.outMenu.addEventListener('click',()=>hideTop(R.outMenu,R.moreBtn));
+    const out=el('div','cut-out');out.append(R.exportBtn,R.moreBtn,R.outMenu);
+    right.append(R.keysBtn,R.liveBtn,out);
     top.append(R.back,mid,right,R.epMenu);
+    // 焦点离开了下拉和它的按钮（一直按 Tab 走出去）：收起来
+    h.addEventListener?.('focusin',e=>{for(const [m,b] of [[R.epMenu,R.epBtn],[R.outMenu,R.moreBtn]])if(m&&b&&!m.contains(e.target)&&!b.contains(e.target))hideTop(m,b);});
     // 提示条（AI 改了、冲突、素材找不到）
     R.bar=el('div','cut-bar hidden');R.bar.setAttribute('role','status');
     // 有成员在剪这一集时的那一条（只读、谁在剪、让它停下、跟着看）
@@ -204,7 +217,7 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(S.player)S.player.swap(rel);},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),joint:rel=>(alphas.get(rel)||{}).copy||null,mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
@@ -226,18 +239,37 @@
     if(root.CutLive)buildLivePane();
     R.dock.start();
     drawTools();
-    document.addEventListener('click',e=>{if(!R.epMenu.contains(e.target)&&e.target!==R.epBtn)R.epMenu.classList.add('hidden');});
+    document.addEventListener('click',e=>{if(!R.epMenu.contains(e.target)&&!R.epBtn.contains(e.target))hideTop(R.epMenu,R.epBtn);if(!R.outMenu.contains(e.target)&&!R.moreBtn.contains(e.target))hideTop(R.outMenu,R.moreBtn);});
   }
   function focusTl(){S.tracks&&S.tracks.scroll.focus({preventScroll:true});}
   // 素材地址带上项目的记号，主进程只认当前项目的；换项目以后旧地址读不到别的项目的同名文件
   function mediaUrl(rel){return 'creator-cut://m/'+M.folderKey(S.folder||'')+'/'+String(rel).split('/').map(encodeURIComponent).join('/');}
-  // 播放器的画面元素放小份副本（设置里的「预览用小份副本」，默认关；主进程 media.cjs 的 proxy）。关着时一直放原片，和没有这一项时一样；
-  // 开着时第一次用到某份视频去要，转好以前和转不了的放原片，转好了播放器换上（swap）。声音、图片、小图条、量时长照旧用原片；换项目时清掉。
-  // 开没开在每次进剪辑页时问一次（open），中途改了设置下次进来才算
-  const proxies=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
-  function playUrl(rel,kind){if(!S.proxyOn||kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
-    if(v===undefined&&S.folder&&S.api){proxies.set(rel,false);const folder=S.folder;
-      S.api.cut('proxy',{folder,rel}).then(r=>{if(folder!==S.folder||!S.proxyOn||!r||typeof r.url!=='string')return;proxies.set(rel,r.url);if(S.player&&S.player.swap)S.player.swap(rel,true);},()=>{});}
+  // 播放器的画面元素放哪一份：第一次用到某份视频就问主进程要不要换（host.cjs 的 proxy）。开了「预览用小份副本」给小份的；没开时只有颜色标签没写全的
+  // 换一份补全标签的（预览颜色才和导出一样），别的一直放原片。换好以前和换不了的放原片，好了播放器换上（swap）。声音、图片、小图条、量时长照旧用原片；换项目时清掉
+  // 每份视频取帧的余量（秒，和导出同一个数，主进程按素材的时间单位和帧率算，见 export.cjs 的 slackOf）：问一次记住，没问到时按 0
+  const slacks=new Map();
+  // 没量到（文件还在拷、ffprobe 一时失败）不记成 0，过 5 秒再问
+  function frameSlack(rel){if(!rel)return 0;const v=slacks.get(rel);if(typeof v==='number')return v;
+    if((v===undefined||v&&v.until<=Date.now())&&S.folder&&S.api){slacks.set(rel,null);const folder=S.folder;const later=()=>{if(folder===S.folder)slacks.set(rel,{until:Date.now()+5000});};
+      S.api.cut('frame-slack',{folder,rel}).then(r=>{if(folder!==S.folder)return;if(typeof r!=='number'||!(r>=0))return later();slacks.set(rel,r);if(S.player)S.player.kick();},later);}
+    return 0;}
+  const proxies=new Map(),asked=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
+  // 带透明、浏览器放不了的层（叠在实拍上的动画、三维、抠出来的人物）：播放器说放不了就来要一份能合回透明的副本（media.cjs 的 alphaCopy），好了换上。
+  // alphas 里每份记 {copy, at, busy}：copy 是副本（没有就是 null，那一层预览里没有，导出照常），at 是上次问的时刻
+  const alphas=new Map(),ALPHA_AGAIN=10000;
+  // bad：播放器说手上这份副本放不出来，叫主进程作废重做（一份只重做一次）；这时正在问的那次不管了
+  function alphaPreview(rel,again,bad){const old=alphas.get(rel);if(old&&!bad&&(old.busy||!again&&Date.now()-old.at<ALPHA_AGAIN)||!S.folder||!S.api||!PROXY_EXT.test(rel))return;
+    const mine={copy:old&&!bad?old.copy:null,at:Date.now(),busy:true};alphas.set(rel,mine);const folder=S.folder;
+    const slow=setTimeout(()=>{if(mine.busy&&!mine.copy&&folder===S.folder&&S.visible)toast(W0('alphaMaking'));},1500);
+    const got=r=>{clearTimeout(slow);if(folder!==S.folder||alphas.get(rel)!==mine)return;const copy=r&&typeof r.url==='string'?r:null,changed=(copy&&copy.url)!==(mine.copy&&mine.copy.url);
+      mine.busy=false;mine.copy=copy;if(changed&&S.player)S.player.swap(rel);
+      if(r&&r.clear&&S.visible&&(!old||bad))toast(root.CutLive?root.CutLive.w('alphaNone',{名字:String(rel).split('/').pop()}):'');};
+    S.api.cut('alpha-copy',{folder,rel,bad:bad===true}).then(got,()=>got(null));}
+  function playUrl(rel,kind){const a=kind==='video'&&alphas.get(rel);
+    if(a&&a.copy)return a.copy.url;
+    if(kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
+    if(v===undefined&&S.folder&&S.api){proxies.set(rel,false);const folder=S.folder,mine={};asked.set(rel,mine);
+      S.api.cut('proxy',{folder,rel}).then(r=>{if(folder!==S.folder||asked.get(rel)!==mine)return;asked.delete(rel);if(!r||typeof r.url!=='string')return;proxies.set(rel,r.url);if(S.player&&S.player.swap)S.player.swap(rel,true);},()=>{});}
     return mediaUrl(rel);}
   function snapFrame(t){const f=S.doc?S.doc.canvas.fps:30;return Math.round(t*f)/f;}
   function dragGrip(){R.grip.addEventListener('pointerdown',e=>{const y0=e.clientY,h0=R.upper.getBoundingClientRect().height;R.grip.setPointerCapture(e.pointerId);
@@ -319,7 +351,7 @@
     try{
     o.show();S.visible=true;
     if(R.dropTarget)root.Drop.cutTarget(R.dropTarget);
-    S.proxyOn=false;S.api.cut('proxy-on',{folder}).then(v=>{if(S.folder===folder&&S.visible)S.proxyOn=v===true;},()=>{});pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
+    pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
     const gen=++S.gen, active=()=>visit===S.visit&&S.visible&&S.folder===folder&&o.folder()===folder;
     try{const r=await S.api.cut('episodes',{folder});if(!active()||gen!==S.gen)return;S.eps=r.items||[];}
     catch(e){if(!active()||gen!==S.gen)return;S.eps=[];say('bad','读不到这个项目里有哪几集：'+plain(e));}
@@ -477,7 +509,17 @@
     if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
     // 真有变化才记一步、存盘：比整份文档（只去掉第几版、谁什么时候改的、改动记录这几项），这一集「用原片」、草稿「先不换」这类不在轨道上的改动也算
     if(sameContent(before,d)){setDoc(d);return;}
-    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);if(S.conflict)keepMine();else save();}
+    S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();
+    // 这一步刚把一处转场盖住了（在上面放了一段满屏的画面，或在盖着的地方加转场）：当场说，不等导出来才发现没有转场
+    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);}
+  // 盖住的那段是 mov、png 这类时先问一句带不带透明，带的、读不出的不算；同一个转场的前后两半合起来看，比改之前多盖住了才说
+  async function seamHidden(before,after){const folder=S.folder,ep=S.ep,asked=new Map();
+    const clear=rel=>{if(!asked.has(rel))asked.set(rel,S.api.cut('see-through',{folder,rel}).then(v=>v!==false,()=>true));return asked.get(rel);};
+    const halves=async list=>{const m=new Map();for(const x of list)if(!x.maybe||!await clear(x.maybe)){const h=m.get(x.seam)||{at:x.at,head:false,tail:false};if(x.part!=='tail')h.head=true;if(x.part!=='head')h.tail=true;m.set(x.seam,h);}return m;};
+    const was=await halves(before),now=await halves(after);
+    if(folder!==S.folder||ep!==S.ep||!S.doc)return;const still=await halves(M.coveredSeams(S.doc));if(folder!==S.folder||ep!==S.ep)return;   // 问的时候又改过、撤销过：照现在盖着的说
+    for(const [seam,h] of now){const o=was.get(seam),l=still.get(seam);if(!l||l.head!==h.head||l.tail!==h.tail||o&&(o.head||!h.head)&&(o.tail||!h.tail))continue;
+      return toast(root.CutLive?root.CutLive.w(h.head&&h.tail?'seamCovered':h.head?'seamHeadCovered':'seamTailCovered',{秒:+h.at.toFixed(1)}):'');}}
   // 两边都改了、还没选的时候：你这边的每一步都存进同一份备份（时间线/备份/），关软件、换集也不丢
   function keepMine(){const c=S.conflict;if(!c)return Promise.resolve(null);const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];
     c.mineJob=S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>{c.mineFile=b.file;return b;},()=>{stash(folder,keys,doc);return null;});return c.mineJob;}
@@ -2135,7 +2177,7 @@
   // 右栏：上半常驻和Viola的对话；下半按 S.side 放东西：'props' 且选中了片段、转场或点了草稿参数时放属性，'live' 放完整的成员动态，别的时候不占地方
   function drawSide(){if(!R.side)return;if(!R.livePane&&root.CutLive)buildLivePane();
     const low=S.side==='live'&&R.livePane?R.livePane:S.side==='props'&&(S.sel.length||S.trans||S.draftOpen)?S.inspector.host:null;
-    if(R.sideLow){if(low){if(low.parentNode!==R.sideLow)R.sideLow.replaceChildren(low);R.sideLow.classList.remove('hidden');}else if(!R.sideLow.classList.contains('hidden')){R.sideLow.replaceChildren();R.sideLow.classList.add('hidden');}R.side.classList.toggle('has-low',!!low);}
+    if(R.sideLow){if(low){if(low.parentNode!==R.sideLow)R.sideLow.replaceChildren(low);R.sideLow.classList.remove('hidden');}else if(!R.sideLow.classList.contains('hidden')){R.sideLow.replaceChildren();R.sideLow.classList.add('hidden');}const was=R.side.classList.contains('has-low');R.side.classList.toggle('has-low',!!low);drawChatHint();if(was!==!!low&&R.chatList)R.chatList.scrollTop=R.chatList.scrollHeight;}   // 对话区高度一变就回到最新一句，不停在最早那句
     if(S.side==='live'&&R.liveX){R.liveX.title=backTip();R.liveX.setAttribute('aria-label',backTip());S.lv.paneKey='';}
     if(low&&low===S.inspector.host)S.inspector.show(S.doc,S.sel,S.trans?{trans:S.trans}:null);
     drawLivePane();if(R.dock)R.dock.lowChanged();}
@@ -2152,7 +2194,7 @@
     R.chatLatest=btn('cut-locate hidden',W0('latest'));hd.append(R.chatLatest);
     R.chatLatest.onclick=()=>{R.chatList.scrollTop=R.chatList.scrollHeight;chatLatest();};
     R.chatList=el('div','cut-chat-list');R.chatList.setAttribute('role','log');R.chatList.setAttribute('aria-label','和Viola的对话');
-    R.chatForm=el('form','cut-chat-form');R.chatInput=el('textarea','cut-chat-in');R.chatInput.rows=2;R.chatInput.maxLength=16000;R.chatInput.setAttribute('aria-label','跟Viola说');
+    R.chatForm=el('form','cut-chat-form');R.chatInput=el('textarea','cut-chat-in');R.chatInput.rows=2;R.chatInput.maxLength=16000;R.chatInput.setAttribute('aria-label','跟Viola说');R.chatForm.addEventListener('focusin',()=>{const b=R.chatList;if(b&&b.scrollHeight-b.scrollTop-b.clientHeight<60)requestAnimationFrame(()=>{b.scrollTop=b.scrollHeight;});});
     R.chatAttach=el('label','cut-chat-attach');R.chatAttachBox=el('input');R.chatAttachBox.type='checkbox';R.chatAttach.append(R.chatAttachBox,el('span','','附上我上次说话以后在这里改的'));
     R.chatSend=btn('cut-chat-send','发送');R.chatSend.type='submit';R.chatNote=el('div','cut-chat-note hidden');R.chatNote.setAttribute('role','status');
     const row=el('div','cut-chat-row');row.append(R.chatAttach,R.chatSend);
@@ -2163,21 +2205,26 @@
     R.chat.append(hd,R.chatList,R.chatForm);
     const sendState=()=>{R.chatSend.disabled=!!S.sending||!R.chatInput.value.trim();};R.chatInput.addEventListener('input',sendState);R.chatSendState=sendState;sendState();
     R.chatInput.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();R.chatForm.requestSubmit();}});
-    R.chatForm.addEventListener('submit',async e=>{e.preventDefault();const text=R.chatInput.value.trim();if(!text)return;const full=!ro()&&R.chatAttachBox.checked?text+'\n\n'+changeSummary():text;
+    R.chatForm.addEventListener('submit',async e=>{e.preventDefault();const text=R.chatInput.value.trim();if(!text)return;const mark=untold().at(-1)?.at,where=toldKey(),full=!ro()&&R.chatAttachBox.checked?text+'\n\n'+changeSummary():text;
       if(S.sending)return;S.sending=true;R.chatSend.disabled=true;R.chatNote.classList.add('hidden');const sentIn=S.folder,typed=R.chatInput.value;
       const echo={text:full,n:(o.talk.items()||[]).length};S.echo=(S.echo||[]).concat([echo]);R.chatInput.value='';drawChat(true);
       const back=()=>{S.echo=(S.echo||[]).filter(x=>x!==echo);const now=R.chatInput.value;R.chatInput.value=now.trim()?typed.replace(/\s+$/,'')+'\n'+now:typed;};
       // 回来时已经换了项目：不动那个项目的框；框里又打了别的字也不清
-      try{const r=await o.talk.send(full);if(S.folder!==sentIn){S.echo=(S.echo||[]).filter(x=>x!==echo);return;}if(r&&r.ok===false){back();R.chatNote.textContent=r.why||'没发出去。';R.chatNote.classList.remove('hidden');}else{echo.done=true;R.chatNote.classList.add('hidden');if(full!==text){S.told=(S.doc.changes||[]).length;R.chatAttachBox.checked=false;}}}
+      try{const r=await o.talk.send(full);if(S.folder!==sentIn){S.echo=(S.echo||[]).filter(x=>x!==echo);return;}if(r&&r.ok===false){back();R.chatNote.textContent=r.why||'没发出去。';R.chatNote.classList.remove('hidden');}else{echo.done=true;R.chatNote.classList.add('hidden');if(full!==text){if(mark)S.told[where]=mark;R.chatAttachBox.checked=false;}}}
       catch(err){back();R.chatNote.textContent='没发出去：'+plain(err);R.chatNote.classList.remove('hidden');}finally{S.sending=false;sendState();drawChat(true);}});}
   // 「附上我的改动」写成一段话：哪一集、存在哪个文件、这次说话之前做过的几步。这段话在对话里算你说的，不带写给 AI 的说明
-  function changeSummary(){const ch=(S.doc.changes||[]).filter(c=>c.by==='用户');const fresh=ch.slice(Math.max(0,ch.length-Math.max(1,(S.doc.changes||[]).length-S.told)));
+  // 还没说过的改动：每一集各记「说到哪一刻」。按时刻认，不按第几条（记录只留最近 50 条）；发出去以后才又剪的一刀算没说过
+  const toldKey=()=>String(S.ep&&S.ep.id||S.doc&&S.doc.name||'');
+  function untold(){const at=(S.told||{})[toldKey()]||'';return (S.doc&&S.doc.changes||[]).filter(c=>c.by==='用户'&&(!at||String(c.at)>at));}
+  function changeSummary(){const fresh=untold();
     const counts=new Map();for(const c of fresh)counts.set(c.what,(counts.get(c.what)||0)+1);
     const list=[...counts].map(([w,n])=>n>1?w+'（'+n+' 次）':w).join('、')||'还没改';
     return '（我在剪辑里改了「'+S.doc.name+'」'+(S.file?'，存在 @「'+S.file+'」':'')+'：'+list+'。）';}
   // 用户正在属性栏里打字、拖滑块：不把右栏换走
   function sideBusy(){const ae=typeof document!=='undefined'?document.activeElement:null;return !!(ae&&R.side&&R.side.contains&&R.side!==ae&&(R.side.contains(ae)||R.sideLow&&R.sideLow.contains(ae)));}   // 分开排时属性在调整面板里（R.sideLow 不在 R.side 里了）
-  function drawChatHint(){if(!R.chatInput||!o||!o.talk)return;if(R.readHint)R.readHint.classList.toggle('hidden',!ro());if(R.chatAttach)R.chatAttach.classList.toggle('hidden',ro());if(R.chatSendState)R.chatSendState();const viola=o.talk.viola()||'Viola';const t=membersBusy()&&root.CutLive?root.CutLive.w('G2',{称呼:viola}):'跟'+viola+'说，比如：把第 3 段字幕改短一点';if(R.chatInput.placeholder!==t)R.chatInput.placeholder=t;}
+  function drawChatHint(){if(!R.chatInput||!o||!o.talk)return;if(R.readHint)R.readHint.classList.toggle('hidden',!ro());if(R.chatAttach){const none=ro()||!untold().length;R.chatAttach.classList.toggle('hidden',none);if(none)R.chatAttachBox.checked=false;}if(R.chatSendState)R.chatSendState();const viola=o.talk.viola()||'Viola';const t=membersBusy()&&root.CutLive?root.CutLive.w('G2',{称呼:viola}):'跟'+viola+'说，比如：把第 3 段字幕改短一点';
+    const low=R.side&&R.side.classList.contains('has-low'),show=low?t.split('，比如')[0]:t;   // 下半开着属性时输入框只有一行，后半句放不下，就只留前半句，不切在字中间
+    if(R.chatInput.placeholder!==show)R.chatInput.placeholder=show;}
   function drawChat(force){if(!R.chat||!o.talk)return;const viola=o.talk.viola()||'Viola';R.chatTitle.textContent='和'+viola+'说话';
     drawChatHint();
     const items=(o.talk.items()||[]).filter(m=>m&&m.type==='msg'&&root.CreatorChat.toOwner(m)!==false);const recent=items.slice(-40);if(R.dock)R.dock.ping('chat',items.length);
@@ -2201,12 +2248,14 @@
     R.chatList.scrollTop=near||force?R.chatList.scrollHeight:top;
     chatLatest();}
   // ---- 分集 ----
-  function toggleEpMenu(){const hidden=R.epMenu.classList.contains('hidden');if(hidden){drawEpMenu();refreshEps();}R.epMenu.classList.toggle('hidden',!hidden);R.epBtn.setAttribute('aria-expanded',String(hidden));}
-  function drawEpMenu(){const m=R.epMenu;m.replaceChildren();m.append(el('div','cut-menu-h','这个项目里的几集'));
+  function hideTop(m,b){if(!m||m.classList.contains('hidden'))return;m.classList.add('hidden');b.setAttribute('aria-expanded','false');}
+  function toggleEpMenu(){hideTop(R.outMenu,R.moreBtn);const hidden=R.epMenu.classList.contains('hidden');if(hidden){drawEpMenu();refreshEps();}R.epMenu.classList.toggle('hidden',!hidden);R.epBtn.setAttribute('aria-expanded',String(hidden));}
+  function drawEpMenu(){const m=R.epMenu,on=m.contains?.(document.activeElement)?document.activeElement:null,was=on&&(on.dataset.ep||on.textContent),open=!!on&&!!m.querySelector('details[open]');   // 后台的清单晚一点到、整个重画：焦点放回原来那一集
+    m.replaceChildren();m.append(el('div','cut-menu-h','这个项目里的几集'));
     const main=S.eps.filter(e=>!e.backup),other=S.eps.filter(e=>e.backup);
     const row=e=>{const b=btn('cut-menu-row'+(S.ep&&S.ep.id===e.id?' on':''),'');b.setAttribute('role','menuitem');
       b.append(el('span','cut-menu-name',e.name),el('span','cut-menu-sub',e.kind==='file'?(e.duration?M.timecode(e.duration,(e.canvas&&e.canvas.fps)||30).slice(0,8)+' · ':'')+'改过':'AI 交的剪映草稿'));
-      b.title=e.kind==='file'?e.file:e.draft;b.onclick=()=>{m.classList.add('hidden');if(!S.ep||S.ep.id!==e.id)load(e.id);};return b;};
+      b.dataset.ep=e.id;b.title=e.kind==='file'?e.file:e.draft;b.onclick=()=>{m.classList.add('hidden');if(!S.ep||S.ep.id!==e.id)load(e.id);};return b;};
     for(const e of main)m.append(row(e));
     if(other.length){const d=el('details','cut-menu-more');d.append(el('summary','','其他草稿（看起来是备份） · '+other.length));for(const e of other)d.append(row(e));m.append(d);}
     if(!S.eps.length)m.append(el('div','cut-menu-note','还没有。'));
@@ -2225,7 +2274,9 @@
     const replace=btn('cut-menu-add','按表替换整轨');
     replace.disabled=keep.disabled;
     replace.onclick=()=>{m.classList.add('hidden');R.epBtn.setAttribute('aria-expanded','false');replaceRows();};
-    m.append(keep,still,points,replace);}
+    m.append(keep,still,points,replace);
+    if(open&&other.length)m.querySelector('details').open=true;
+    if(was){[...m.querySelectorAll('button,summary')].find(b=>(b.dataset.ep||b.textContent)===was)?.focus();if(!m.contains(document.activeElement))R.epBtn.focus();}}   // 原来那一项没了：焦点回按钮，不掉到底下的时间线上
   async function stillDialog(){
     const {folder,gen,ep,doc}=S;
     S.player.pause();
@@ -2410,11 +2461,20 @@
     }catch(e){if(active())toast(plain(e));}
   }
   // ---- 提示 ----
-  function say(kind,text,actions){if(!R.bar)return;R.bar.className='cut-bar '+kind;R.bar.replaceChildren(el('span','cut-bar-text',text));
+  // 要你选的（两边都改了、恢复没存上的改动）一直在，选了才走，占一整行。不用选的浮在画面上面，过一会儿自己收，不挤动下面的时间线：
+  // 办好了、说一声的 6 秒，提醒 12 秒，没办成的 20 秒；鼠标停在上面、窗口不在前面时不算时间。提醒和没办成的收起后在顶栏留一个小三角，点它再看
+  const BAR_STAY={ok:6000,info:6000,warn:12000,bad:20000};let barTimer=0;
+  function say(kind,text,actions){if(!R.bar)return;clearInterval(barTimer);foldBar(null);const ask=!!(actions&&actions.length);
+    R.bar.className='cut-bar '+kind+(ask?'':' brief');R.bar.replaceChildren(el('span','cut-bar-text',text));
     for(const [t,fn] of actions||[]){const b=btn('cut-bar-btn',t);b.onclick=fn;R.bar.append(b);}
-    if(!actions||!actions.length){const x=btn('cut-bar-x','×','关掉这条提示');x.onclick=clearBar;R.bar.append(x);}}
-  function clearBar(){if(R.bar){R.bar.className='cut-bar hidden';R.bar.replaceChildren();}}
-  let toastTimer=0;function toast(text){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('on'),2600);}
+    if(ask)return;
+    const x=btn('cut-bar-x','×','关掉这条提示');x.onclick=clearBar;R.bar.append(x);
+    let left=BAR_STAY[kind]||BAR_STAY.warn;
+    barTimer=setInterval(()=>{if(!S.visible||document.hasFocus&&!document.hasFocus()||R.bar.matches(':hover')||R.bar.contains(document.activeElement))return;
+      left-=250;if(left>0)return;clearBar();if(kind==='warn'||kind==='bad')foldBar({kind,text});},250);}
+  function foldBar(b){S.barFold=b;if(!R.barMini)return;R.barMini.className='cut-bar-mini'+(b?' '+b.kind:' hidden');R.barMini.title=b?b.text:'';if(b)R.barMini.setAttribute('aria-label',b.text);else R.barMini.removeAttribute('aria-label');}
+  function clearBar(){clearInterval(barTimer);foldBar(null);if(R.bar){R.bar.className='cut-bar hidden';R.bar.replaceChildren();}}
+  let toastTimer=0;function toast(text){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('on'),Math.min(7000,Math.max(2600,1200+String(text).length*90)));}   // 字多的多留一会儿，读得完
   function plain(e){return String(e&&e.message||e||'').replace(/^Error invoking remote method '[^']+': (Error: )?/,'');}
   function showKeys(){
     if(document.querySelector('dialog[open]'))return;
@@ -2487,11 +2547,24 @@
     if(e.key==='Escape'&&S.full&&R.pq&&e.target===R.pq&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.defaultPrevented){setFull(false);e.preventDefault();e.stopPropagation();return;}
     if(!S.visible||!S.doc||!keys||S.host?.classList?.contains?.('cut-opening')||e.defaultPrevented||keys.composing(e)||typing(e)||modalVisible())return;
     const k=e.key,sh=e.shiftKey;
+    // 顶栏的两个下拉（换集、导出旁边的）开着：上下键在里面走，Esc 收起、焦点回按钮，别的键不当成剪辑的快捷键
+    const drop=[[R.epMenu,R.epBtn],[R.outMenu,R.moreBtn]].find(([m])=>m&&!m.classList.contains('hidden'));
+    if(drop&&(e.ctrlKey||e.metaKey||e.altKey)&&drop.some(x=>x.contains?.(e.target)))return;   // 焦点在菜单里：带 Ctrl 的也不落到底下的片段上
+    if(drop&&!e.ctrlKey&&!e.metaKey&&!e.altKey){const [m,b]=drop;
+      if(k==='Escape'){hideTop(m,b);b.focus();e.preventDefault();e.stopPropagation();return;}
+      if(k==='ArrowDown'||k==='ArrowUp'){const it=[...m.querySelectorAll('button:not(:disabled),summary')].filter(x=>x.getClientRects().length),i=it.indexOf(document.activeElement),to=k==='ArrowDown'?i+1:i<0?it.length-1:i-1+it.length;
+        if(it.length)it[to%it.length].focus();e.preventDefault();e.stopPropagation();return;}
+      if(k==='Tab'||k==='Enter'||k===' ')return;
+      if(m.contains(e.target)||b.contains(e.target))return;   // 焦点在菜单里：Delete、字母键都不落到底下选中的片段上
+    }
+    if((k===' '||k==='Enter')&&[R.epBtn,R.moreBtn].some(b=>b&&b===e.target))return;   // 走到带下拉的按钮上按空格、回车是打开它
+    const inMenu=!!S.menu?.contains?.(e.target);   // 焦点在右键菜单、回看菜单里：删除这些改片子的键不落到底下选中的片段上
     if(S.menu?.classList.contains('cut-review-menu')){
       if(k==='Escape'){closeMenu();R.review.focus();e.preventDefault();e.stopPropagation();return;}
       if(['ArrowUp','ArrowDown','Tab','Enter'].includes(k)||k===' '&&!sh)return;
+      if(inMenu&&editingKeys.has(keys.lookup(e)))return;
       closeMenu();
-    }
+    }else if(inMenu&&k!=='Escape')return;
     if(k==='Escape'&&S.full&&!S.menu&&!e.ctrlKey&&!e.metaKey&&!e.altKey){setFull(false);e.preventDefault();e.stopPropagation();return;}
     if(k==='Escape'&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
       if(S.menu)closeMenu();
@@ -3006,7 +3079,7 @@
   function leave(){if(!S.visible)return;if(S.full)setFull(false);S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}flush();}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
   function forget(folder){if(S.folder===folder)return;if(root.CutExport)root.CutExport.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
-    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told=0;S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
+    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();asked.clear();alphas.clear();slacks.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
   // 验收用：页面里的状态
   function state(){return {visible:S.visible,on:!!S.on,ep:S.ep&&{id:S.ep.id,name:S.ep.name,kind:S.ep.kind},file:S.file,hash:S.hash,eps:S.eps.map(e=>({id:e.id,name:e.name,kind:e.kind,backup:!!e.backup})),
     doc:S.doc,sel:S.sel.slice(),time:S.player?S.player.time:0,playing:!!(S.player&&S.player.playing),conflict:!!S.conflict,bar:R.bar&&!R.bar.classList.contains('hidden')?R.bar.textContent:'',saved:R.saved?R.saved.textContent:'',

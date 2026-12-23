@@ -237,9 +237,10 @@ def pairs_of(text):
 
 # 只索引内置做法，用户同名技能仍按自己的简介搜。
 ALIASES = {
+    'understand-footage': '剪电影 电影剪辑 影视剪辑 影视解说 反应镜头 人物代称 真人秀 综艺 剧情 长片 长视频 长篇剪辑 群像 外号 别名 代称 人物关系 角色 快切 对应人物 素材理解',
     'pre-record-prep': '讲义 备料 预切 对照页',
-    'voiceover-cut': '中英文口播 中文口播 英文口播 英语口播 配音精剪 english voiceover',
-    'voiceover-to-film': '中英文口播 中文口播 英文口播 英语口播 口播配画面',
+    'voiceover-cut': '中英文口播 中文口播 英文口播 英语口播 配音精剪 english voiceover 剪口播 剪录音 剪播客 去重录 气口 修音',
+    'voiceover-to-film': '中英文口播 中文口播 英文口播 英语口播 口播配画面 剪口播 去重录',
 }
 
 

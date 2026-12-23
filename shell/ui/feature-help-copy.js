@@ -3,6 +3,8 @@ window.CreatorFeatureCopy = {
   "ui": {
     "ack": "知道了",
     "close": "关闭功能教程",
+    "more": "展开详细说明",
+    "less": "收起详细说明",
     "replay": "重看教程",
     "catalog": "功能教程",
     "catalogHint": "每个功能首次打开会弹窗介绍，之后随时来这里重看。",

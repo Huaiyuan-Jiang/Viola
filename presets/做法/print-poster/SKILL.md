@@ -1,6 +1,6 @@
 ---
 name: print-poster
-description: 平面海报、传单、A4 打印稿、活动征集海报：照参考版式和规矩，用现成的 Logo、插画、示例图排版，出 300 DPI 的 PNG 和可直接打印的 PDF。
+description: 用户要平面海报、传单、A4 打印稿这类能打印的东西时用。视频封面用 cover-and-titles。
 ---
 # 平面海报的做法
 

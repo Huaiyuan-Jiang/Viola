@@ -3,8 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
-from .base import Base, Stop, command, user_places
+from .base import Base, Stop, command, user_places, which
 
 SESSION = re.compile(r'[A-Za-z0-9_-]{8,128}')
 IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif')
@@ -14,7 +13,12 @@ SUBAGENT = re.compile(r'subagent|sub-agent|workflow', re.I)   # a step that star
 NO_UPDATE = {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'}   # its own switch, per call (never its settings): agy started more than 15 minutes after its last look spawns a self-update whose console flashed on the desktop; '1' is ignored
 CUT = re.compile(r'\b(?:max.tokens(?:.exceeded)?|output(?:.token)?.limit)\b', re.I)
 
-NEON, DEFAULT = 'gemini-4-neon-high', 'gemini-4-default'   # 只用 Gemini 4 Neon：不点名时 agy 用它自己的默认型号，它的型号里也有别家的（Claude），所以每次都点名；DEFAULT 是以前列过的占位名，老项目里可能还存着，照 NEON 跑
+NEON, DEFAULT = 'gemini-4-neon', 'gemini-4-default'   # 只用 Gemini 4 Neon：不点名时 agy 用它自己的默认型号，它的型号里也有别家的（Claude），所以每次都点名；DEFAULT 是以前列过的占位名，老项目里可能还存着，照 NEON 跑
+LEVELS, USUAL = ('low', 'medium', 'high', 'xhigh'), 'medium'   # what Neon takes and what it uses when none is picked (Antigravity's own model page); agy is told it as the end of the model's name
+def named(model):   # (the model, the level its name carries or ''): agy's names end in the level. Neon where none, the old placeholder or another maker's is kept
+    kept = model if isinstance(model, str) and model.startswith('gemini-') and model != DEFAULT else NEON
+    plain, _, level = kept.rpartition('-')
+    return (NEON, level) if plain == NEON and level in LEVELS else (kept, '')
 MODELS = (dict(id=NEON, title='Gemini 4 Neon'),)   # 听音视频、换 AI、团队默认、接 AI 都从这里拿；名字按 gemini-4-* 认作能听音视频
 CREDENTIAL = 'gemini:antigravity'   # agy keeps its Google sign-in in Windows Credential Manager under this name; agy logout removes it
 def signed_in():   # True/False from whether that entry is there (never what it holds), None off Windows; agy itself is not started
@@ -38,7 +42,8 @@ class Antigravity(Base):
     fix = '装好 Antigravity CLI，用你的 Google 账号登录一次（软件替你登录不了，照 Antigravity 官网的说明做）'
     streams = may_hear = True   # may_hear: its Gemini models take audio and video, its Claude ones do not (bases.hears tells them apart)
     stdin_prompt = mcp = hears = False
-    silent_s = 300   # a stream broken mid-write has sat silent for minutes before agy said so
+    silent_s = 300   # a stream broken mid-write has sat silent for minutes before agy said so (longer at its highest level, argv: it says nothing while it thinks)
+    effort_how = 'flag'
     delegates = ('invoke_subagent', 'define_subagent', 'run_workflow', 'browser_subagent')
     canon = dict(read_file='read', view_file='read', write_to_file='write', write_file='write', replace_file_content='write',
                  multi_replace_file_content='write', sed_file='write', notebook_edit='write', edit_file='write', run_command='shell')
@@ -50,8 +55,7 @@ class Antigravity(Base):
         self.model, self.result, self.pending = model, {}, []
         self._saw_say, self._seen_tools, self._counted, self._errors = False, set(), set(), 0
     def exe(self):
-        found = os.environ.get('CREATOR_ANTIGRAVITY') or shutil.which('agy')
-        if found:
+        if found := os.environ.get('CREATOR_ANTIGRAVITY') or which('agy'):
             return found
         local = os.environ.get('LOCALAPPDATA')
         if local and (path := Path(local) / 'agy' / 'bin' / 'agy.exe').is_file():
@@ -97,8 +101,14 @@ class Antigravity(Base):
         tools = sorted(t for t, c in self.canon.items() if c != 'shell')   # every file tool it has
         return json.dumps(dict(permissions=dict(deny=[f'{tool}({s})' for s in spelled for tool in tools])), ensure_ascii=False)
 
+    def efforts(self, model):
+        return list(LEVELS) if named(model)[0] == NEON else []
+    def effort_default(self, model):   # a level in the name is what somebody picked before the levels could be set
+        return (named(model)[1] or USUAL) if self.efforts(model) else None
     def argv(self, prompt, session, model):
-        self._reset(model if isinstance(model, str) and model.startswith('gemini-') and model != DEFAULT else NEON)   # 存着的 Gemini 型号照原样；没选过、旧占位名、别家的型号都用 NEON
+        plain, level = named(model)[0], self.effort_for(model)
+        self.silent_s = 900 if level == 'xhigh' else type(self).silent_s
+        self._reset(f'{plain}-{level}' if level else plain)   # 存着的 Gemini 型号照原样；没选过、旧占位名、别家的型号都用 NEON
         args = [*command(self.exe()), '--output-format', 'stream-json', '--dangerously-skip-permissions',
                 '--disable-slash-commands', '--settings', self.denied(), '--model', self.model]
         if session is not None:
@@ -115,8 +125,7 @@ class Antigravity(Base):
         return [dict(kind='say', text=text)]
     def _response(self, update):
         out = []
-        delta = update.get('text_delta')
-        if isinstance(delta, str) and delta:
+        if isinstance(delta := update.get('text_delta'), str) and delta:
             out.append(dict(kind='saying', text=delta, start=not self.pending))
             self._errors = 0
             self.pending.append(delta)
@@ -124,8 +133,7 @@ class Antigravity(Base):
             out.extend(self._flush())
             usage, index = update.get('usage'), str(update['step_index']) if 'step_index' in update else None
             if isinstance(usage, dict) and (index is None or index not in self._counted):
-                if index is not None:
-                    self._counted.add(index)
+                self._counted.add(index)
                 out.append(dict(kind='usage', model=self.model, input=usage.get('input_tokens') or 0,
                                 output=usage.get('output_tokens') or 0, cache_read=usage.get('cache_read_tokens') or 0,
                                 cache_write=0, scope='request', source='stream'))
@@ -135,8 +143,7 @@ class Antigravity(Base):
         if state not in ('ACTIVE', 'DONE'):
             return []
         tid = f"step-{update.get('step_index')}"
-        info = update.get('tool_info')
-        info = info if isinstance(info, dict) else {}
+        info = info if isinstance(info := update.get('tool_info'), dict) else {}
         out = []
         if tid not in self._seen_tools:
             self._seen_tools.add(tid)
@@ -145,8 +152,7 @@ class Antigravity(Base):
             params = info.get('parameters')
             args = params.copy() if isinstance(params, dict) else {}
             if self.canon.get(name) in ('read', 'write') and not args.get('path') and not args.get('file_path'):
-                path = args.get('Path') or args.get('AbsolutePath') or args.get('TargetFile')
-                if isinstance(path, str):
+                if isinstance(path := args.get('Path') or args.get('AbsolutePath') or args.get('TargetFile'), str):
                     args['path'] = path
             if name == 'run_command' and not args.get('command') and isinstance(args.get('CommandLine'), str):
                 args['command'] = args['CommandLine']
@@ -193,8 +199,7 @@ class Antigravity(Base):
                 return self._tool(update)
             return self._other(update)
         if event == 'result':
-            result = msg.get('result')
-            self.result = result if isinstance(result, dict) else {}
+            self.result = result if isinstance(result := msg.get('result'), dict) else {}
             out = self._flush()
             response = self.result.get('response')
             if not self._saw_say and isinstance(response, str) and response.strip():

@@ -18,7 +18,7 @@
 <body>
 <div class="win" id="win">
   <div class="titlebar">
-    <div class="tb-left"><svg class="appmark" viewBox="0 0 20 20"><rect x="1.5" y="3" width="17" height="14" rx="3.5" fill="var(--accent)"/><path d="M8.2 8.6v5.2c0 .4.45.65.8.43l4.1-2.6a.5.5 0 0 0 0-.86L9 8.17a.5.5 0 0 0-.8.43z" fill="var(--on-accent)"/></svg><span class="appname" data-t="app.name"></span><button class="lite-house" id="homeBtn" type="button" data-tip-k="top.homeTip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg></button><button class="lite-switch" id="classicBtn" type="button" data-tip-k="top.classicTip" data-t="top.classic"></button></div>
+    <div class="tb-left"><img class="appmark" src="../icon/mark-18.png" srcset="../icon/mark-23.png 1.25x, ../icon/mark-27.png 1.5x, ../icon/mark-36.png 2x, ../icon/mark-54.png 3x" width="18" height="18" alt="" draggable="false"><span class="appname" data-t="app.name"></span><button class="lite-house" id="homeBtn" type="button" data-tip-k="top.homeTip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg></button><button class="lite-switch" id="classicBtn" type="button" data-tip-k="top.classicTip" data-t="top.classic"></button></div>
     <span class="grow"></span>
     <button class="tbbtn lm-q" id="quotaBtn" hidden aria-haspopup="dialog" aria-expanded="false" data-tip-k="quota.tip"><i></i><span id="quotaTx"></span></button>
     <button class="tbbtn lm-u" id="updBtn" hidden data-tip-k="upd.tip"><svg class="ic" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4.5v4h-4"/></svg><span id="updTx"></span></button>
@@ -39,10 +39,11 @@
       <div class="scroll" id="scroll"><div id="body"></div></div>
       <div class="dock" id="dock">
         <div class="in">
-          <div class="peek hide" id="peek"><img id="peekImg" alt=""></div>
+          <div class="perch"><div class="peek hide" id="peek"><img id="peekImg" alt=""></div>
           <div class="say hide" id="bubble"><span class="d"></span><span id="now"></span></div>
-          <div class="nudge" id="nudge"></div>
+          <div class="nudge" id="nudge"></div></div>
           <div class="quote hide" id="quote"><span class="qt" id="quoteT"></span><button class="qx" data-act="quotex" data-tip-k="quote.cancel" aria-label=""><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+          <div class="staged" id="staged" hidden></div>
           <div class="composer" id="composer">
             <button class="addbtn" id="addBtn" data-tip-k="composer.addTip"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-t="composer.add"></span></button>
             <button class="addbtn pp-btn" id="presetBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="presetPop" data-tip-k="preset.tip"><svg class="ic" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg><span data-t="preset.button"></span></button>
@@ -53,6 +54,7 @@
           <input type="file" id="files" multiple hidden>
         </div>
       </div>
+      <div class="hfoot" id="homeFoot" hidden></div>
       <div class="drag" id="drag"><img id="dragImg" alt=""><h2 data-t="drag.title"></h2><p data-t="drag.sub"></p></div>
     </section>
     <aside class="team" id="team"></aside>

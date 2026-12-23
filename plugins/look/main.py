@@ -1150,7 +1150,7 @@ def cut_times(src, info, threshold, start=None, length=None):
     pick = f'0:{idx}' if type(idx) is int else '0:v:0'
     chain = f"scale=160:-2,select='gt(scene,{threshold:g})',showinfo"
     last = ''
-    for head in (['-hwaccel', 'cuda'], []):
+    for head in ([[]] if v.get('codec') == 'av1' else (['-hwaccel', 'cuda'], [])):   # AV1 只用处理器解：不重新编码剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 shell/cut/export.cjs 的 HW_CODECS）
         part = ['-ss', f'{start:.3f}', '-t', f'{length:.3f}', '-copyts'] if start is not None else []   # -copyts：时间照整部片子算
         code, _, err = media.ffmpeg(['-nostats', *head, *part, '-i', src, '-map', pick, '-an', '-vf', chain, '-f', 'null', '-'], timeout=3600, loglevel='info')
         if code == 0:

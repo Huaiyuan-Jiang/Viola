@@ -1,7 +1,7 @@
 {
   "name": "previs",
   "later": "later.py",
-  "line": "白模预演：previs quick 一条命令搭场、走位、架镜头并出预演小片",
+  "line": "用户还没有画面，想先用白模看走位和机位时用",
   "usage": "python {kit}/tool.py previs quick help；看一条命令出整场白模的写法和例子",
   "evidence": "拍片前要用方块和小人先摆一遍站位和机位，以前只能请人在 Blender 里一镜一镜手摆、写脚本渲染，一场 15 秒的戏要一两个小时，模型自己算机位距离和角度还常算错、越轴、拍到墙里。",
   "hands": [

@@ -97,16 +97,20 @@ function preview(on){
     idle=expiry=null;resume();resume=null;
   }
 }
-function background(folder,rel,hit){
+function background(folder,rel,hit,wait=true){   // wait=false：正在放的时候也做（不做就看不见的）
   const ticket=generation;
   return async fn=>{
-    while(idle&&ticket===generation)await idle;
-    const now=ticket===generation&&media(folder,rel);
-    if(!now||now.abs!==hit.abs||now.st.size!==hit.st.size||now.st.mtimeMs!==hit.st.mtimeMs)
+    while(wait&&idle&&ticket===generation)await idle;
+    if(ticket!==generation||!unchanged(folder,rel,hit))
       return {killed:true,code:-1,out:Buffer.alloc(0)};
     return fn();
   };
 }
+// 这份素材还是不是 hit 那时的样子：做副本要几秒到几分钟，中途同路径换了文件，做好的副本就不能当它的给页面
+const unchanged=(folder,rel,hit)=>{const now=media(folder,rel);return !!now&&now.abs===hit.abs&&now.st.size===hit.st.size&&now.st.mtimeMs===hit.st.mtimeMs;};
+const stampOf=(folder,rel)=>{const now=media(folder,rel);return now?now.st.size+'|'+now.st.mtimeMs:'';};
+// 三分钟还没做完就停，不堵着后面的
+async function timed(args){const j=run(args,{max:1e6}),late=setTimeout(()=>j.kill(),180000);try{return await j.promise;}finally{clearTimeout(late);}}
 function killAll(){generation++;preview(false);for(const j of running)j.kill();}
 // 同一时刻最多两个取图、取波形的进程，其余排队
 let active=0;const waiting=[];
@@ -118,10 +122,24 @@ function media(folder,rel){const p=inside.parts(rel);if(!p||!kindOf(p[p.length-1
 // 自查时设了 CREATOR_CUT_NO_FFMPEG=1 就不起 ffmpeg，不取小图和波形（ffmpeg 起不了或会被别的程序冻住的电脑上用）
 const noFfmpeg=()=>process.env.CREATOR_CUT_NO_FFMPEG==='1';
 const stripKey=(tag,key)=>'strip|'+tag+'|'+key;
-function strip(folder,rel,o){if(noFfmpeg())return Promise.resolve(null);const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video')return Promise.resolve(null);
+// 是不是 AV1：只用处理器解（缘由见 export.cjs 的 HW_CODECS），以前用显卡取坏的小图也不再认。直接看文件里写的编码，不起 ffmpeg，现成的小图照样马上出：
+// mkv、webm 写在文件开头；mp4、mov 写在 moov 开头，moov 常在文件末尾，一节节跳过去。看不出来的当不是。一份文件看一次，记着，读出错的不记
+// 内容还在网盘上没下到本机的，读一下可能要等很久：不在主线程上读，同时最多读两份，2 秒没读回来这一次就当不是，读回来再记住
+const av1Files=new Map(),reads=[Promise.resolve(),Promise.resolve()];let turn=0;
+function isAv1(hit){const k=[hit.abs,hit.st.size,hit.st.mtimeMs].join('|');
+  if(!av1Files.has(k)){if(av1Files.size>=CACHE_MAX)av1Files.delete(av1Files.keys().next().value);const n=turn++%2,p=reads[n]=reads[n].then(()=>readAv1(hit));av1Files.set(k,p);p.then(v=>{if(v===null)av1Files.delete(k);});}
+  return new Promise(ok=>{const t=setTimeout(ok,2000);av1Files.get(k).then(v=>{clearTimeout(t);ok(v);});});}
+async function readAv1(hit){let fd;try{fd=await fs.promises.open(hit.abs,'r');const b=Buffer.alloc(65536),look=async at=>/av01|V_AV1/.test(b.latin1Slice(0,(await fd.read(b,0,b.length,at)).bytesRead));
+    if(await look(0))return true;
+    for(let at=0,n=0;n<200&&at+16<=hit.st.size;n++){await fd.read(b,0,16,at);const small=b.readUInt32BE(0),size=small===1?Number(b.readBigUInt64BE(8)):small;
+      if(b.latin1Slice(4,8)==='moov')return await look(at);if(size<8)return false;at+=size;}
+    return false;
+  }catch{return null;}finally{if(fd)fd.close().catch(()=>{});}}
+async function strip(folder,rel,o){if(noFfmpeg())return Promise.resolve(null);const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video')return Promise.resolve(null);
+  const start=background(folder,rel,hit),av1=await isAv1(hit);
   const h=Math.max(24,Math.min(120,Math.round(o&&o.h||48))),every=Math.max(0.5,Number(o&&o.every)||2),from=Math.max(0,Number(o&&o.from)||0),to=Math.max(from+0.1,Number(o&&o.to)||from+60);
   const count=Math.max(1,Math.min(240,Math.ceil((to-from)/every)));
-  const key='s'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs,h,every,from,to].join('|')).digest('hex').slice(0,16);
+  const key='s'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs,h,every,from,to,...(av1?['av1-cpu']:[])].join('|')).digest('hex').slice(0,16);
   const tag=tags.key(folder),cached=stripKey(tag,key);
   const result={url:'creator-cut://strip/'+tag+'/'+key,count,every:(to-from)/count};
   if(cache.has(cached))return Promise.resolve(result);
@@ -133,8 +151,7 @@ function strip(folder,rel,o){if(noFfmpeg())return Promise.resolve(null);const hi
   const go=hw=>run(['-hide_banner','-nostdin','-loglevel','error','-threads','2',...hw,...keyOnly,'-ss',String(from),'-t',String(to-from),'-i',hit.abs,
     '-vf','tpad=stop_mode=clone:stop_duration='+(to-from).toFixed(3)+',fps='+(count/(to-from))+',scale=-2:'+h+',tile='+count+'x1','-frames:v','1','-q:v','6','-f','image2pipe','-c:v','mjpeg','-'],{max:16e6}).promise;
   const ok=r=>r.code===0&&r.out.length>0;
-  const start=background(folder,rel,hit);
-  return queued(async()=>{const hw=hwDec();const r=await start(()=>go(hw));if(ok(r)||!hw.length||r.killed)return r;const again=await start(()=>go([]));if(ok(again))hwOff=true;return again;})
+  return queued(async()=>{const hw=av1?[]:hwDec();const r=await start(()=>go(hw));if(ok(r)||!hw.length||r.killed)return r;const again=await start(()=>go([]));if(ok(again))hwOff=true;return again;})
     .then(r=>ok(r)?(remember(cached,r.out),diskPut(key+'.jpg',r.out),result):null);}
 // 显卡解码：Windows 用 d3d11va（N 卡、A 卡、核显都有），苹果用 videotoolbox，别的系统照旧 CPU；CREATOR_CUT_HWDEC=0 关掉。这次运行里显卡起不来过一次就不再试
 let hwOff=false;
@@ -188,31 +205,94 @@ function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','
   // 一个线程、少留几帧（-extra_hw_frames、-surfaces、不往前看）：峰值内存小一截，CPU 时间也不多花
   if(how==='cuda')return [...head,'-threads','1','-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','2','-i',abs,'-filter_threads','1','-vf','scale_cuda=-2:540:format=nv12',
     '-c:v',enc,'-preset','p1','-rc-lookahead','0','-surfaces','4','-delay','0',...tail];
-  return [...head,...hwDec(),'-i',abs,'-vf','scale=-2:540,format=nv12','-c:v',enc,...tail];}
+  return [...head,...(how==='cpu'?[]:hwDec()),'-i',abs,'-vf','scale=-2:540,format=nv12','-c:v',enc,...tail];}
+// 先后试哪几种解码。AV1 只用处理器解（缘由见 export.cjs 的 HW_CODECS），编码照旧用显卡
+const proxyWays=(enc,info)=>/Stream #[^\n]*?Video: av1\b/i.test(info)?['cpu']:enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain'];
 // 要不要转：不是 H.264（或比 1080p 大）、起点是 0
 function wantProxy(info){const v=/Stream #[^\n]*?Video: (\w+)[^\n]*?, (\d{2,5})x(\d{2,5})/.exec(info);if(!v)return false;const s=/start: (-?[\d.]+)/.exec(info);if(s&&Math.abs(Number(s[1]))>0.001)return false;
+  if(alphaOf(info)||/alpha_mode\s*:\s*1/i.test(info))return false;   // 带透明的：副本是不透明的，换上去会把下面的画面盖成黑的
   return v[1].toLowerCase()!=='h264'||Number(v[2])*Number(v[3])>1920*1088;}
+// 带透明、浏览器又放不了的视频（ProRes 4444、QuickTime Animation 这类；VP8、VP9 的透明浏览器自己认）：回 {w, h, matrix}，别的回 null。
+// matrix 是没标颜色矩阵时照哪一种读，和导出同一个算法（export.cjs 的 mediaInfo）
+function alphaOf(info){const v=/Stream #[^\n]*?Video: (\w+)[^\n]*?, ((?:yuva|rgba|bgra|argb|abgr|gbrap|ya)\w*)(\([^)]*\))?[^\n]*?, (\d{2,5})x(\d{2,5})/.exec(info);
+  if(!v||/^(vp8|vp9)$/i.test(v[1]))return null;const flip=turnBy(info)%180===90,w=Number(v[flip?5:4]),h=Number(v[flip?4:5]);
+  return {w,h,matrix:/^yuva/.test(v[2])&&!/bt709|bt470bg|smpte170m|bt2020|fcc|smpte240m/.test(v[3]||'')?(Number(v[5])>=720?'bt709':'bt601'):null};}
 // 手机竖拍的片子带旋转标记（displaymatrix: rotation of -90.00 degrees，旧版 ffmpeg 写 rotate : 90）：cuda 那一路 ffmpeg 转不了 cuda 帧、却把标记抹掉，
 // 副本横倒；这种只走 plain（d3d11va 解码、scale 在处理器里，ffmpeg 照标记转正）
-function turned(info){const m=/rotation of (-?[\d.]+) degrees/.exec(info)||/rotate\s*:\s*(-?[\d.]+)/.exec(info);return !!m&&Math.abs(Number(m[1]))%360>0.5;}
+function turnBy(info){const m=/rotation of (-?[\d.]+) degrees/.exec(info)||/rotate\s*:\s*(-?[\d.]+)/.exec(info);return m?Math.round(Math.abs(Number(m[1])))%360:0;}
+const turned=info=>turnBy(info)>0;
 function probeInfo(abs){const lines=[];return run(['-hide_banner','-nostdin','-i',abs],{mode:'lines',onLine:l=>{if(lines.length<300)lines.push(l);}}).promise.then(()=>lines.join('\n'),()=>'');}
 const sizeOf=f=>{try{return fs.statSync(f).size;}catch{return 0;}};
-async function makeProxy(abs,file,start){const info=await start(()=>probeInfo(abs));if(typeof info!=='string'||!wantProxy(info))return false;fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
-  for(const enc of proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain']){
+async function makeProxy(abs,file,start,same){const info=await start(()=>probeInfo(abs));if(typeof info!=='string'||!wantProxy(info))return false;fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
+  for(const enc of proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of proxyWays(enc,info)){
     const r=await start(()=>run(proxyArgs(enc,how,abs,tmp),{max:1e6}).promise);
-    if(r.code===0&&sizeOf(tmp)>0){fs.renameSync(tmp,file);proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
-    try{fs.unlinkSync(tmp);}catch{}if(r.killed)return false;}
+    if(r.code===0&&sizeOf(tmp)>0&&same()){fs.renameSync(tmp,file);proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
+    try{fs.unlinkSync(tmp);}catch{}if(r.killed||!same())return false;}
   if(!proxyEnc&&++proxyFails>=2)proxyEnc=null;   // 两份片子换遍显卡编码器都转不成：这次运行不再转（不用处理器编码）
   return false;}
+// 副本叫什么：哪一份素材（路径、大小、改动时间）、哪一种。p 是小份的，末一项是转法：以前用显卡解 AV1 转坏的那几份不再认；c 是只补颜色标签的
+const copyName=(kind,hit)=>kind+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs,...(kind==='p'?['av1-cpu']:[])].join('|')).digest('hex').slice(0,20);
 // 回 {url}（转好了），或 null（不用转、转不了，放原片）。同一份片子同时只转一次
 function proxy(folder,rel){if(noFfmpeg()||!proxyDir||proxyEnc===null)return Promise.resolve(null);const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video')return Promise.resolve(null);
-  const key='p'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs].join('|')).digest('hex').slice(0,20),file=path.join(proxyDir,key+'.mp4'),tag=tags.key(folder);
+  const key=copyName('p',hit),file=path.join(proxyDir,key+'.mp4'),tag=tags.key(folder);
   const done=()=>{proxyOk.set(tag+'/'+key,file);const now=new Date();try{fs.utimesSync(file,now,now);}catch{}return {url:'creator-cut://p/'+tag+'/'+key};};
+  const same=()=>unchanged(folder,rel,hit);
   if(sizeOf(file)>0)return Promise.resolve(done());
-  if(proxyJobs.has(key))return proxyJobs.get(key).then(ok=>ok?done():null);
+  if(proxyJobs.has(key))return proxyJobs.get(key).then(ok=>ok&&same()?done():null);
   const start=background(folder,rel,hit);
-  const job=proxyChain.then(()=>makeProxy(hit.abs,file,start)).catch(()=>false);proxyChain=job;proxyJobs.set(key,job);job.finally(()=>proxyJobs.delete(key));
-  return job.then(ok=>ok?done():null);}
+  const job=proxyChain.then(()=>makeProxy(hit.abs,file,start,same)).catch(()=>false);proxyChain=job;proxyJobs.set(key,job);job.finally(()=>proxyJobs.delete(key));
+  return job.then(ok=>ok&&same()?done():null);}
+// 颜色标签只写了一半的视频（export.cjs 的 mediaInfo 判的 retag）：画面一个字节不动，只把码流里的颜色标签补全，浏览器才照导出那样解。
+// 几秒就好；800 MB 以上的不做（盘上要多一份一样大的）。回 {url} 或 null（放原片）。at 是量标签那时的 stampOf：量完以后换过文件的，标签不是它的，不做
+let tagChain=Promise.resolve();
+async function tagCopy(folder,rel,tag,at){if(noFfmpeg()||!proxyDir||!tag)return null;const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video'||hit.st.size>800*1024**2||at!==undefined&&at!==stampOf(folder,rel))return null;
+  const key=copyName('c',hit),file=path.join(proxyDir,key+'.mp4'),mark=tags.key(folder)+'/'+key;
+  const done=()=>{proxyOk.set(mark,file);const now=new Date();try{fs.utimesSync(file,now,now);}catch{}return {url:'creator-cut://p/'+mark};};
+  if(sizeOf(file)>0)return done();
+  if(!proxyJobs.has(key)){const start=background(folder,rel,hit,false),job=tagChain.then(async()=>{fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
+      for(const sound of ['copy','aac']){const r=await start(()=>timed(['-hide_banner','-nostdin','-loglevel','error','-i',hit.abs,'-map','0:v:0','-map','0:a:0?','-c:v','copy','-c:a',sound,
+          '-bsf:v',`${tag.codec}_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=${tag.matrix}:video_full_range_flag=${tag.full?1:0}`,
+          ...(tag.codec==='hevc'?['-tag:v','hvc1']:[]),'-movflags','+faststart-write_colr','-f','mp4','-y',tmp]));
+        if(r.code===0&&sizeOf(tmp)>0&&unchanged(folder,rel,hit)){fs.renameSync(tmp,file);prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
+        try{fs.unlinkSync(tmp);}catch{}if(r.killed)return false;}
+      return false;}).catch(()=>false);tagChain=job;proxyJobs.set(key,job);job.finally(()=>proxyJobs.delete(key));}
+  return await proxyJobs.get(key)&&unchanged(folder,rel,hit)?done():null;}
+// 页面说换上的那份（小份的、补标签的）放不出来：删掉，下次再做；这次先放原片
+function dropCopy(folder,rel){const hit=media(folder,rel);if(!hit||!proxyDir)return null;
+  for(const kind of ['p','c']){const key=copyName(kind,hit);proxyOk.delete(tags.key(folder)+'/'+key);try{fs.unlinkSync(path.join(proxyDir,key+'.mp4'));}catch{}}return null;}
+// ---- 透明层的预览副本 ----
+// 叠在实拍上的透明层（anim 叠加层、抠出来的人物，都是 ProRes 4444）浏览器解不了，剪辑页里整层看不见，导出却有。
+// 转一份 H.264 给播放器：一帧拆成并排两半，一半是乘过透明度的颜色，一半是透明那一层（白是不透明），player.js 画的时候合回去。
+// 先用显卡编码，都用不了才用处理器（和导出一样，没有显卡编码的电脑也要看得见；叠加层只有几秒到几十秒）。和小份副本同一个文件夹、同一套清理；
+// 不看「预览用小份副本」开没开，不转就看不见。横的上下摆、竖的左右摆，免得超出编码器的宽高。
+function alphaSize(a){const k=Math.min(1,1920/Math.max(a.w,a.h),1088/Math.min(a.w,a.h)),even=n=>Math.max(2,Math.round(n*k/2)*2);return {w:even(a.w),h:even(a.h),stack:a.w>=a.h?'v':'h'};}
+function alphaArgs(enc,a,abs,out){const s=alphaSize(a);
+  return ['-hide_banner','-nostdin','-loglevel','error','-threads','2','-i',abs,'-filter_complex',
+    `[0:v:0]scale=${s.w}:${s.h}:flags=bicubic${a.matrix?':in_color_matrix='+a.matrix:''},format=gbrap,premultiply=inplace=1,split[a][b];[a]format=gbrp[c];[b]alphaextract,format=gbrp[d];`+
+    `[c][d]${s.stack==='v'?'vstack':'hstack'}=shortest=1,setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=nv12[v]`,
+    '-map','[v]','-map','0:a:0?','-c:v',enc,...(enc==='libx264'?['-preset','ultrafast']:[]),'-g','12','-bf','0','-b:v','12M','-maxrate','24M','-bufsize','24M','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
+    '-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];}
+async function makeAlpha(abs,file,a,start,same){fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
+  for(const enc of [...new Set([proxyEnc,...PROXY_ENCODERS,'libx264'].filter(Boolean))]){const r=await start(()=>timed(alphaArgs(enc,a,abs,tmp)));
+    if(r.code===0&&sizeOf(tmp)>0&&same()){fs.renameSync(tmp,file);if(enc!=='libx264')proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
+    try{fs.unlinkSync(tmp);}catch{}if(r.killed||!same())return false;}
+  return false;}
+// 回 {url, stack, w, h}（w、h 是原片的宽高，摆位置照它算）；带透明却转不了回 {clear:true}；不是带透明的、读不出来的回 null
+const alphaInfo=new Map(),alphaRedone=new Set(),alphaFile=new Map();let alphaChain=Promise.resolve();   // 单独排队：小份副本那条队在放的时候会停下来等
+async function alphaCopy(folder,rel,bad=false){if(noFfmpeg()||!proxyDir)return null;const hit=media(folder,rel);if(!hit||kindOf(hit.abs)!=='video')return null;
+  const key='a'+require('node:crypto').createHash('sha1').update([hit.abs,hit.st.size,hit.st.mtimeMs].join('|')).digest('hex').slice(0,20),first=path.join(proxyDir,key+'.mp4'),again=path.join(proxyDir,key+'_2.mp4'),tag=tags.key(folder);
+  if(bad&&!proxyJobs.has(key)&&alphaRedone.has(key))return {clear:true};
+  const start=background(folder,rel,hit,false),same=()=>unchanged(folder,rel,hit),file=()=>alphaFile.get(key)||(sizeOf(again)>0?again:first);
+  if(proxyJobs.has(key))await proxyJobs.get(key);
+  if(!alphaInfo.has(key)){const info=await start(()=>probeInfo(hit.abs));if(typeof info!=='string'||!info)return null;const s=/start: (-?[\d.]+)/.exec(info);
+    if(alphaInfo.size>200)alphaInfo.clear();const a=alphaOf(info);alphaInfo.set(key,a&&s&&Math.abs(Number(s[1]))>0.001?{late:true}:a);}
+  const a=alphaInfo.get(key);if(!a)return null;if(a.late)return {clear:true};   // 起点不是 0：换成副本时间会错开，不转
+  // 重做过的换个地址和文件名：浏览器照地址记着读过的内容，地址不变还会拿坏的那份；坏的那份正被占着删不掉时也不会又拿到它
+  const done=()=>{const at=file();proxyOk.set(tag+'/'+key,at);const now=new Date();try{fs.utimesSync(at,now,now);}catch{}return {url:'creator-cut://p/'+tag+'/'+key+(at===again?'?again':''),stack:alphaSize(a).stack,w:a.w,h:a.h};};
+  if(bad&&!proxyJobs.has(key)){const was=file();alphaRedone.add(key);alphaFile.set(key,was===again?first:again);proxyOk.delete(tag+'/'+key);for(const f of [was,file()])try{fs.unlinkSync(f);}catch{}}   // 页面说这份副本放不出来：删掉重做一次
+  if(sizeOf(file())>0)return done();
+  if(!proxyJobs.has(key)){const job=alphaChain.then(()=>makeAlpha(hit.abs,file(),a,start,same)).catch(()=>false);alphaChain=job;proxyJobs.set(key,job);job.finally(()=>proxyJobs.delete(key));}
+  if(!await proxyJobs.get(key))return same()?{clear:true}:null;return same()?done():null;}   // 做的时候换了文件：这份不是它的，页面过一会儿照新的再问
 // 素材面板：项目里的视频、音频、图片（最多 6 层、2000 个），点开头的文件夹和 时间线/ 不进
 function subtitleFile(folder,rel){
   if(typeof rel!=='string'||!/\.(srt|vtt)$/i.test(rel))return null;
@@ -266,4 +346,4 @@ function list(folder,ls){
   return out;
 }
 const url=(folder,rel)=>'creator-cut://m/'+tags.key(folder)+'/'+String(rel).split('/').map(encodeURIComponent).join('/');
-module.exports={absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,wave,proxy,_wantProxy:wantProxy,_turned:turned,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};
+module.exports={absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,wave,proxy,_wantProxy:wantProxy,_turned:turned,_proxyWays:proxyWays,_proxyArgs:proxyArgs,alphaCopy,tagCopy,stampOf,dropCopy,_copyName:copyName,_alphaOf:alphaOf,_alphaSize:alphaSize,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};

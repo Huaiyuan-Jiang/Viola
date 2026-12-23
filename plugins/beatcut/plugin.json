@@ -1,6 +1,6 @@
 {
   "name": "beatcut",
-  "line": "卡点混剪用 plan 按歌词分拍，snap 对齐镜头，截歌词、合单和查时间线。",
+  "line": "要踩音乐或歌词剪时用，单子对拍用 snap，剪好的用 audit 查踩拍",
   "usage": "python {kit}/tool.py beatcut plan --lyrics 歌词.srt --shots 2,3 --dur 10 --bpm 120 --min 1 --max 3",
   "evidence": "卡点混剪里模型自己写脚本算歌词减起点、凑镜头总时长和合并补挑单子，常算错几十秒、漏掉片尾几秒黑屏或塞进几十秒重复空词；用确定性命令一次算清并在出片前查对齐。",
   "needs": ["ffprobe"]
