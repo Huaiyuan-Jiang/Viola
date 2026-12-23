@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <strong>为创作者而生的AI软件</strong>
+  <strong>为创作者而生的 AI 时代原生视频工具</strong>
 </p>
 
 <p align="center">
