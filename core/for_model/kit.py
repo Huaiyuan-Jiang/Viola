@@ -4,7 +4,6 @@ The command file in the workdir is only a messenger: it drops the request in a f
 The software does the work, so nothing in the workdir says where the software or its records live.
 """
 import argparse
-import contextlib
 import hashlib
 import importlib.util
 import json
@@ -128,13 +127,7 @@ def shelved(argv=None, text=None, work='.'):
         return text
     words = [str(a) for a in argv or []][[str(a) for a in argv or []][:1] == ['later']:]
     commands = [[words[0].lstrip('@').lower(), *words[1:]]] if shelf and words else []
-    for i, (key, eq, given) in enumerate(w.partition('=') for w in words):
-        given = given if eq else words[i + 1] if i + 1 < len(words) else ''
-        if commands and commands[0][0] == 'cut' and key == '--rows' and given.strip().lower().endswith('.json'):
-            with contextlib.suppress(OSError, ValueError, RecursionError), open(Path(work) / given.replace('\\', '/').strip(), 'rb') as f:
-                rows = json.loads(f.read(5 * 2**20 + 1).decode('utf-8-sig'))
-                rows = rows.get('rows') if isinstance(rows, dict) else rows   # the list may come with the timeline it was made for (cut mixed_rows)
-                commands += [['cut', str(r[0]), '集', *map(str, r[1:])] for r in rows if isinstance(r, list) and r] if isinstance(rows, list) else []
+    commands += side('rows', commands[0], words, work, other=[]) if commands else []
     return any(asks(rule, c) for c in commands for e in shelf for rule in e.get('deny', []) if isinstance(rule, dict))
 
 
@@ -146,41 +139,34 @@ def asks(rule, words):
     return (words[0] == rule.get('cmd') and sub in rule.get('sub', [sub]) and ('opt' not in rule or any(w.lower().partition('=')[0] in rule['opt'] for w in rest))
             and ('arg' not in rule or len(plain) > rule['arg'] and plain[rule['arg']].lower() in rule['is'])
             and ('field' not in rule or any(name in rule['field'] and value not in (False, None, 0) and not (isinstance(value, str) and value.strip().lower() in ('', '0', 'false', 'none', 'off', 'null'))
-                                            for name, value in settings(rest))))
+                                            for name, value in side('settings', rest, other=[]))))
 
 
-def settings(words, free=('--why', '--name', '--note', '--title')):
-    """(property, value) of each one a command sets, as cut reads them: 键=值, --键 值 or --键=值, --prop 键 (as prop.键), and the keys inside a JSON value or a short
-    one like mask=ellipse,invert=true (as mask.invert), in any case. The word after --why and the like (`free`) is the member's own, never a setting."""
-    found = []
-
-    def add(name, value, depth=0):
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except (ValueError, RecursionError):
-                value = dict(part.strip().partition('=')[::2] for part in value.split(',')[1:] if '=' in part) or value
-        found.append((name.lower(), value))
-        for key, inner in value.items() if isinstance(value, dict) and depth < 4 else ():
-            add(f'{name}.{key}', inner, depth + 1)
-
-    for i, word in enumerate(words):
-        key, eq, value = word.partition('=')
-        name, value = key.lstrip('-').replace('-', '_'), value if eq else words[i + 1] if i + 1 < len(words) and not words[i + 1].startswith('--') else True
-        if (word.startswith('--') or eq and re.fullmatch(r'[A-Za-z_][\w.]*', key)) and not (i and words[i - 1].lower() in free or key.lower() in free):
-            add(f'prop.{value}', True) if name.lower() == 'prop' else add(name, value)
-    return found
-
-
-def run_plugin(name, args, ctx):
-    spec = importlib.util.spec_from_file_location(f'creator_plugin_{name}', PLUGINS / name / 'main.py', submodule_search_locations=[str(PLUGINS / name)])
+def loaded(name, file='main.py', kept='plugin'):
+    """A plugin's file as a module of its own, run anew: its code is compiled again only once the file changed."""
+    spec = importlib.util.spec_from_file_location(f'creator_{kept}_{name}', PLUGINS / name / file, submodule_search_locations=[str(PLUGINS / name)])
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     info = Path(spec.origin).stat()
     if COMPILED.get(spec.origin, (None,))[0] != (info.st_mtime_ns, info.st_size):
         COMPILED[spec.origin] = (info.st_mtime_ns, info.st_size), spec.loader.get_code(spec.name)
     exec(COMPILED[spec.origin][1], module.__dict__)   # as spec.loader.exec_module does
-    return module.run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
+    return module
+
+
+def run_plugin(name, args, ctx):
+    return loaded(name).run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
+
+
+def side(ask, *given, other=None, failed=None, **more):
+    """What only film work needs of a job's own flow: the function `ask` of the desk_side.py a plugin keeps, found by its file name (core names no
+    plugin). `other` when no plugin here keeps one; `failed`, or `other`, when it goes wrong: a plugin's fault never stops a job."""
+    for file in sorted(PLUGINS.glob('*/desk_side.py')):
+        try:
+            return getattr(loaded(file.parent.name, file.name, 'side'), ask)(*given, **more)
+        except Exception:
+            return other if failed is None else failed
+    return other
 
 
 TEMP = '。它是临时帮手，不是项目里的成员：叫它来的那位用完就 retire 它'   # sent again after condensing: without it a helper could be taken for one of the team and kept

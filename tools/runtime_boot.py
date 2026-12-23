@@ -91,6 +91,8 @@ def install():
     kit.SERVICES.setdefault('usage', {})['may'] = looks().may_read   # a member asking for quotas is told no more than the quota page
     from tools import acp_seats
     acp_seats.install()   # programs that speak ACP, from the sheets (core/bases/acp.py), able to read their keys and the user's confirmation
+    from tools import seat_job
+    seat_job.install()   # what a member's harness starts can tell it is under a member (tools/seat_job.py)
     from tools import prefs_folder
     prefs_folder.install()   # the user's own preference folder, after the software's own rules (tools/prefs_folder.py)
     from tools import old_checks

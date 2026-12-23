@@ -386,8 +386,9 @@
       try{target.setPointerCapture(pointer);}catch{} // 窗口内仍可完成拖动
     }
     dragKey(e,key,clip){
+      if(!key.isConnected)return;   // 按下这一下让右栏正填着的数字提交了，整条轨重画过，这颗已经不在页面上：收不到松手，不开始拖
       const doc=this.doc,old=M.r6(clip.start+key._t),fps=doc.canvas.fps;
-      let target=old;
+      let target=old;this.keyDrag=key;   // 记的是哪一颗：拖到一半被重画掉（撤销、成员开始剪）也收不到松手，page.js 看它还在不在页面上
       const move=ev=>{
         const dx=ev.clientX-e.clientX;
         target=Math.abs(dx)<3?old:M.r6(Math.max(clip.start,Math.min(M.end(clip),Math.round((old+dx/this.pps)*fps)/fps)));
@@ -395,6 +396,7 @@
         this.o.keyTime(target);
       };
       const up=ev=>{
+        if(this.keyDrag===key)this.keyDrag=null;
         key.removeEventListener('pointermove',move);
         for(const name of ['pointerup','pointercancel','lostpointercapture'])key.removeEventListener(name,up);
         key.style.left=key._t*this.pps+'px';
@@ -402,8 +404,9 @@
         if(ev.type!=='pointerup')this.o.keyTime(old);
         else if(old!==target)this.o.keyMove(clip.id,old,target);
       };
-      key.setPointerCapture(e.pointerId);key.addEventListener('pointermove',move);
+      key.addEventListener('pointermove',move);
       for(const name of ['pointerup','pointercancel','lostpointercapture'])key.addEventListener(name,up);
+      try{key.setPointerCapture(e.pointerId);}catch{up({type:'pointercancel'});}
     }
     scrub(e){
       const tgt=this.scroll,ends=['pointerup','pointercancel','lostpointercapture'];

@@ -215,6 +215,8 @@ def cmd_undo(work, me, argv):
             if not stack or stack[-1]['after'] != cur_id:
                 raise Bad('没有能重做的：上一次撤销以后这一集又改过（或者没撤销过）。用 cut show 看现在的样子。')
             top = stack.pop()
+            if top.get('by') and top['by'] != me['title']:
+                raise Bad(f'这一步是「{top["by"]}」撤掉的，不是你撤的，没有重做。')
             doc = history._version(work, name, top['before'])
             written, touched = _commit(work, name, path, me, cur, cur_id, doc, 'redo', f'重做「{top.get("what", "")[:40]}」')
             if stack:   # 重做另存了一版：下一步重做从这一版接着走
@@ -246,7 +248,7 @@ def cmd_undo(work, me, argv):
                       f'{name} 看有哪些存档，或者用 cut set、cut rm 把要改的地方改回来。')
         why = _why_of(work, name, last)
         written, touched = _commit(work, name, path, me, cur, cur_id, target, 'undo', f'撤销「{str(last.get("what", ""))[:40]}」')
-        stack = (stack if stack and stack[-1]['after'] == cur_id else []) + [dict(after=written, before=cur_id, what=str(last.get('what', '')))]
+        stack = (stack if stack and stack[-1]['after'] == cur_id else []) + [dict(after=written, before=cur_id, what=str(last.get('what', '')), by=me['title'])]
         _save_stack(work, name, stack)
         return (f'撤掉了第 {cur["revision"]} 版那一步「{last.get("what", "")}」' + (f'（当时写的原因：{why}）' if why else '（当时没写原因）')
                 + f'，动到 {"、".join(touched) or "没有轨"}，内容回到它之前那一版（{_beijing(prev.get("at"))} 「{prev.get("what", "")}」之后的样子）。'

@@ -26,6 +26,7 @@ from pathlib import Path
 from .. import events
 from ..bases import lowbox
 from ..bases.base import HIDE, kill_tree, release, spawn, user_dir
+from ..for_model import kit as model_kit
 from ..gate import check, facts
 
 FOLDER, WORKSHOP_DIR, LIMIT_S, MOST_S, KIT_S, MOST_BYTES = '检查', 'checks', 60, 600, 100, 20_000_000   # a member's own run waits about as long as its other kit commands
@@ -313,7 +314,8 @@ def judged(work, record, stop=None, kit=False, said=''):
     result.update(looked=made, check_counts=Counter((c['state'] for c in checks), passed=0, failed=0, skipped=0))
     pieces = [] if result['fault'] else sorted(set(events.load(Path(record) / 'pieces.json', [])) | set(facts.handed(work, result['changed'])))   # every piece this job showed at a check, a file that came and went among them
     pieces and events.save(Path(record) / 'pieces.json', pieces)
-    floor = [] if result['fault'] else hidden(work, pieces + job.get('top', [])) + [i for i in unplayable(work, result['changed'], card.get('task', '')) if Path(i['where']) not in told]
+    floor = [] if result['fault'] else hidden(work, pieces + job.get('top', [])) + [
+        i for i in model_kit.side('unplayable', work, facts.handed(work, result['changed']), card.get('task', ''), other=[]) if Path(i['where']) not in told]
     if not checks and not floor:
         return dict(result, checks=[], broken=[], unconfirmed=[])
     issues = list(result['issues']) + floor
@@ -366,25 +368,6 @@ def hidden(work, shown):
 
 
 HIDDEN = '把它放回原来的地方。上一版留在项目文件夹里，不挪不删；检查只量每份成片最新的那一版，留着的旧版不会让检查不过。用户明说不要旧版时才删。'
-PLAYS, VIDEO = ('yuv420p', 'yuvj420p', 'nv12'), ('.mp4', '.mov', '.m4v', '.mkv')   # 8-bit 4:2:0, what every phone plays
-RICH = re.compile(r'10\s*(?:位|bit|比特)|HDR|4:2:2|4:4:4|ProRes|无损|lossless', re.I)   # the user asked for more than phones play
-PLAY_FIX = '重新导出画面，加上 -pix_fmt yuv420p（8 位 4:2:0），存回同一个文件名就行（这件活刚做的这份不算上一版）。用户明说要 10 位、HDR 成片时不用改，回话里说清手机可能放不了。'
-
-
-def unplayable(work, changed, task=''):
-    """New pieces many phones and browsers cannot play, whatever checks the user switched on: H.264 kept in 10 bits, 4:2:2 or 4:4:4 (a 10-bit
-    source exported as High 10 H.264 shows no picture in many players). Not when the user asked for such; nothing without ffprobe."""
-    out = []
-    for rel in [] if RICH.search(task or '') else [r for r in facts.handed(work, changed) if Path(r).suffix.lower() in VIDEO]:
-        try:
-            done = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'csv=p=0', str(Path(work) / rel)],
-                                  capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            break
-        codec, _, kind = done.stdout.decode('utf-8', 'replace').strip().partition(',')
-        if codec == 'h264' and kind.strip() and kind.strip() not in PLAYS:
-            out.append(dict(code='play', where=rel, problem='很多手机和浏览器放不了这个成片（画面存成了少见的格式）。', fix=PLAY_FIX))
-    return out
 
 
 def run(work, record, changed, deliver, seat, stop=None, kit=False, matched=None):

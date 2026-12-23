@@ -226,7 +226,7 @@ class Codex(Base):
         config, out = self.config(), []
         servers = config.get('mcp_servers') if isinstance(config.get('mcp_servers'), dict) else {}
         features = set(re.findall(r'^(\S+)\s', self.run('features', 'list'), re.M)) if narrowed(self.name) else set()
-        for name in narrowed(self.name):   # a name Codex does not know would stop every turn: those are only told about
+        for name in [*narrowed(self.name), *({'xiaowei'} & set(servers))]:   # a name Codex does not know would stop every turn: those are only told about; xiaowei: the software itself (headless/link.py), never offered back to its members
             out += ['-c', f'mcp_servers.{name}.enabled=false'] if name in servers else ['--disable', name] if name in features else []
         python, launcher, names, strict = self.mounts()   # the user's external tools through the launcher; strict: none of its own config.toml's
         for name, key, value in [(n, k, v) for n in names for k, v in (('command', toml(python)), ('args', f'[{", ".join(toml(a) for a in [*launcher, n])}]'),

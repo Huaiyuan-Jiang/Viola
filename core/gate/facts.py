@@ -508,7 +508,7 @@ def guarded_places():
     got = events.peek(user / '偏好文件夹.json', {})
     if isinstance(got, dict) and isinstance(got.get('folder'), str):
         places.append(Path(got['folder']))
-    return places + shell_dirs()   # and the window's own settings: its feedback setting runs a command it names
+    return places + shell_dirs() + [Path(os.environ['CREATOR_LINK_DIR']) if os.environ.get('CREATOR_LINK_DIR') else Path((os.name == 'nt' and os.environ.get('LOCALAPPDATA')) or (sys.platform == 'darwin' and Path.home() / 'Library' / 'Application Support') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / old_folders.NEW / '接入']   # and the window's own settings: its feedback setting runs a command it names; last, the entry other AI programs start the software through (headless/link.py entry_dir): its program and the pointer it reads; changed by a member, either would run outside its fence the next time one of them starts it
 
 
 SHELL_ONLY = ('反馈设置.json', 'shell-settings.json')   # in the window's own folder: a setting that runs a command, the window's settings

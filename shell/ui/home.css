@@ -24,6 +24,7 @@
 .ep .nm { display: flex; align-items: center; gap: 6px; font-size: 14px; line-height: 22px; font-weight: 600; margin: 12px 6px 4px; white-space: nowrap; overflow: hidden; }
 .ep .nm svg { color: var(--t3); flex: none; }
 .ep .nm span { overflow: hidden; text-overflow: ellipsis; }
+.ep .nm .src { flex: none; font-size: 11px; font-weight: 400; color: var(--t3); }   /* 别的 AI 建的项目：来自哪家（agent-link.cjs） */
 .ep .st { display: flex; align-items: center; gap: 8px; margin: 0 6px; font-size: 13px; line-height: 18px; color: var(--t2); white-space: nowrap; overflow: hidden; }
 .ep .st i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .ep.crit .st { color: var(--crit); } .ep.crit .st i { background: var(--crit); }

@@ -18,7 +18,7 @@
     // 字间距、行间距按字号的几倍；没写就是 0，排出来和原来一模一样
     const ls=(c.letter_spacing||0)*px;if('letterSpacing' in ctx)ctx.letterSpacing=ls.toFixed(2)+'px';
     const lh=px*Math.max(0.5,1.25+(c.line_spacing||0));
-    const f=c.fx||{},fxReach=(f.stroke2_width||0)*px*0.3+(f.depth||0)*px*0.25+(f.glow?(f.glow_size||0.3)*px*0.9:0);   // 花字伸出去的
+    const f=c.fx||{},fxReach=(f.stroke2_width||0)*px*0.3+(f.depth||0)*px*0.25+(f.glow?(f.glow_size||0.3)*px*0.9:0)+(f.hl&&f.hl_bg&&!f.hl_line?px*0.05:0);   // 花字伸出去的
     const shadowReach=c.shadow>0?((c.shadow_distance??0.06)+(c.shadow_blur??0.1)+0.04)*px:0;
     if(c.vertical){
       // 竖排：从右往左一列一列排，一列最多占画布高的 line_width 那么多，每个字占一格（字号加字间距）
@@ -36,11 +36,14 @@
   // 关键词在这一行里的位置：[左边的横坐标, 宽]（横坐标和 ax 同一套，按对齐方式算出这一行从哪开始）
   function spans(ctx,c,s,ax){const f=c.fx;if(!f||!f.hl)return [];const w=ctx.measureText(s).width,al=c.align||'center',x0=al==='left'?ax:al==='right'?ax-w:ax-w/2,out=[];
     for(const word of f.hl.split('|')){if(!word)continue;let i=s.indexOf(word);while(i>=0){out.push([x0+ctx.measureText(s.slice(0,i)).width,ctx.measureText(word).width,word]);i=s.indexOf(word,i+word.length);}}return out;}
+  const PEN=0.05;   // 荧光笔比词左右各宽出字号的几倍
   function fxOver(ctx,c,m,s,ax,y){const f=c.fx,px=m.px;ctx.save();ctx.textAlign='left';
-    for(const [x,w,word] of spans(ctx,c,s,ax)){if(f.hl_color){ctx.fillStyle=f.hl_color;ctx.fillText(word,x,y);}
+    for(const [x,w,word] of spans(ctx,c,s,ax)){
+      // 荧光笔垫满整个字高，画在描边、阴影上面，再把词重写一遍：深色底条、黑描边都不会从字里透出来
+      if(f.hl_bg&&!f.hl_line){ctx.fillStyle=f.hl_bg;ctx.fillRect(x-px*PEN,y-px*0.58,w+px*PEN*2,px*1.16);ctx.fillStyle=f.hl_color||c.color||'#ffffff';ctx.fillText(word,x,y);}
+      else if(f.hl_color){ctx.fillStyle=f.hl_color;ctx.fillText(word,x,y);}
       if(f.hl_line){ctx.fillStyle=f.hl_bg||f.hl_color||c.color||'#ffffff';ctx.fillRect(x,y+px*0.52,w,Math.max(2,px*0.09));}}ctx.restore();}
   function fxUnder(ctx,c,m,s,ax,y){const f=c.fx,px=m.px,outer=m.sw+(f.stroke2_width||0)*px*0.3;ctx.save();ctx.lineJoin='round';
-    if(f.hl_bg&&!f.hl_line){ctx.fillStyle=f.hl_bg;for(const [x,w] of spans(ctx,c,s,ax))ctx.fillRect(x-px*0.08,y-px*0.08,w+px*0.16,px*0.62);}
     if(f.glow){ctx.shadowColor=f.glow;ctx.shadowBlur=px*(f.glow_size||0.3)*0.9;ctx.fillStyle=f.glow;ctx.fillText(s,ax,y);ctx.fillText(s,ax,y);ctx.shadowBlur=0;}
     if(f.depth){const n=Math.max(1,Math.round(f.depth*px*0.25));ctx.fillStyle=f.depth_color||'#000000';ctx.strokeStyle=f.stroke2||f.depth_color||'#000000';ctx.lineWidth=outer*2;
       for(let k=n;k>=1;k--){if(outer>0)ctx.strokeText(s,ax+k*0.7,y+k);ctx.fillText(s,ax+k*0.7,y+k);}}

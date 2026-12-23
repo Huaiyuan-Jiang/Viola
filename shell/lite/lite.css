@@ -138,6 +138,7 @@ svg { display: block; }
 .rchip:hover { background: var(--surface2); }
 .rchip .rp-tile { width: 26px; height: 26px; border-radius: 13px; font-size: 13px; overflow: hidden; }
 .rchip .nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rchip .src { flex: none; font-size: 11px; opacity: .62; white-space: nowrap; }   /* 别的 AI 建的项目：来自哪家（agent-link.cjs） */
 .pickdlg { width: min(520px, 92vw); border: 0; border-radius: 18px; padding: 22px 22px 16px; background: var(--surface); color: var(--text); box-shadow: var(--float); }
 .pickdlg::backdrop { background: var(--scrim); }
 .pickdlg h2 { margin: 0 0 6px; font-size: 18px; }

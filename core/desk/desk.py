@@ -83,8 +83,6 @@ FAULT_REST = '还是这样的话，把「第 {n} 件出错」告诉开发的人�
 GONE = '这条后台命令没跑完就停了（这件活被停掉过，或者软件重启过），结果没有收到。还要的话重新跑。'
 BUDGET = '你和{who}之间这一轮已经来回 {n} 条，到了上限，{what}设这个上限是怕两位 AI 来回绕圈。别再找它了，{how}'   # counted per pair (see post): whom, why, what now
 BUDGET_HOW = ('把现状和卡在哪告诉Viola，或者写进你这一轮最后的回话里。', '把现状和卡在哪写进你这一轮最后的回话里，回话照样送得到。')   # with Viola in the pair, going to it is what is stopped
-WHY_WORDS = ('这条命令没有运行：--why 和 cut note 的那句话显示在「剪辑」里给用户看，要用用户说话的语言写（素材、字幕是别的语言也一样）。'
-             '用用户的语言重写这一句再发；片名、人名、要放的原话可以照原样夹在里面。')
 PLAN_CAP = ('{name} 按账号的套餐算额度，一个项目里同时最多 {cap} 位用它的临时帮手（现在：{now}），再多会很快把用户这一周的额度用完。'
             '先等它们交回、撤回用完的，或者叫用别的 AI 的帮手（--base 和 --model）；交出去的活迟迟不交回，就撤回它自己做。')
 ABROAD = '小薇用的是国产模型，这件活的帮手也只用国产模型：换一个项目里已有的国产模型（--base 和 --model），或者自己做。'
@@ -94,12 +92,6 @@ FOR_OWNER = ('没有发出去：{n} 号是你问用户的问题，答复只能�
              '要撤回这个问题，写成 answer {n} "不用答了：原因"；要等用户，先做不靠这个答复的事。')
 LEFT = '问这个问题的成员已经不在项目里了，这个问题不用再答。'   # closes what one gone from the team asked and nobody took up
 ASKER_GONE = '问这个问题的成员已经不在项目里了，这句话没有交给谁。要接着做，直接对小薇说。'
-
-
-def shown_why(args):
-    """The words of a plugin command the user reads in the cut page, each on its own: its --why, and the line of a cut note."""
-    said = [a.split('=', 1)[1] if a.startswith('--why=') else args[i + 1] for i, a in enumerate(args) if (a == '--why' and i + 1 < len(args)) or a.startswith('--why=')]
-    return said + ([args[2]] if args[:1] == ['note'] and len(args) > 2 else [])
 
 
 def job_limit():
@@ -1125,8 +1117,8 @@ class Desk:
                 raise model_kit.Bad(f'没有发出去：这句和你前面发给用户的 {before["id"]} 号说的一模一样（只差标点或空格也算），用户已经看到了。没有新进展就不用再说；有新进展只说新的那部分（做完了第几步、剪掉了什么、片子多长）。')
             if args.name == 'owner' and action != 'cancel' and self.foreign(args.text):
                 raise model_kit.Bad('没有发出去：对用户说的话要用用户说话的语言，也不提软件小工具的名字（用户没见过它们）。用用户的语言把这句话重写一遍再发；用户点名要的别种语言的内容（译文、字幕、文案这一类）原样留着，长的放进文件。')
-        if seat != 'owner' and isinstance(args, list) and any(map(self.foreign, shown_why(args))):   # what the user watches beside its place in the cut
-            raise model_kit.Bad(WHY_WORDS)
+        if seat != 'owner' and isinstance(args, list) and any(map(self.foreign, model_kit.side('shown_why', args, other=[]))):   # what the user watches beside its place in the cut
+            raise model_kit.Bad(model_kit.side('why_words'))
         if action == 'check' and record and (events.load(Path(record) / 'card.json', {}).get('deliver') or events.load(Path(record) / '检查.json', {}).get('checks')):
             result = rules.judged(self.work, record, lambda: seat in self.stops, kit=True)
             text, code = result['feedback'] or '检查程序自己出了错，不是你的问题。照常回报，软件会处理。', 0 if result['passed'] or result['fault'] else 2
@@ -1205,7 +1197,7 @@ class Desk:
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):
-                context.update(reply_tests=(self.foreign, self.jargon, check.musing, job.overclaimed, job.unlogged), reply_gate=next((e for e in reversed(events.read(record)) if e.get('kind') == 'gate'), {}) if record else {})
+                context.update(reply_tests=(self.foreign, self.jargon, check.musing, job.overclaimed, lambda *given: model_kit.side('unlogged', *given, other=[])), reply_gate=next((e for e in reversed(events.read(record)) if e.get('kind') == 'gate'), {}) if record else {})
             if (sealed := self.seals.get(seat) or next(iter(self.seals.values()), None)) and any(back := facts.unseal(sealed)):   # a grant a member wrote is never what
                 # a plugin reads, the user's own call while members are at work included
                 self.restored(seat, record, back, sealed)

@@ -577,7 +577,7 @@ def bind(proc):
     if os.name != 'nt' or getattr(proc, 'job', None):
         return
     ctypes, k32 = _k32()
-    job = k32.CreateJobObjectW(None, None)
+    job = bind.named(k32, proc) if hasattr(bind, 'named') else k32.CreateJobObjectW(None, None)   # named (tools/seat_job.py): after the harness, so that an MCP server started in it can tell whose it is
     for capped in (True, False):
         limits = (ctypes.c_byte * 144)()   # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (64-bit); LimitFlags at byte 16, ProcessMemoryLimit at 112
         ctypes.c_uint32.from_buffer(limits, 16).value = 0x2000 | (0x100 if capped else 0)   # KILL_ON_JOB_CLOSE, PROCESS_MEMORY

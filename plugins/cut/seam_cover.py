@@ -60,14 +60,16 @@ def see_through(work, doc, c):
     if not ALPHA_EXT.search(rel):
         return False
     path = R.media_path(work, rel) if work else None
-    exe = shutil.which('ffprobe')
-    if path is None or not exe:
+    if path is None:
         return True
     try:
         key = (str(path), path.stat().st_mtime_ns)
     except OSError:
         return True
     if key not in _ALPHA:
+        exe = shutil.which('ffprobe')   # 只在要量的时候找：一次核对要问同一段几千遍，每遍都找一次要几十秒
+        if not exe:
+            return True
         try:
             done = subprocess.run([exe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'json', str(path)],
                                   capture_output=True, timeout=R.room(2), creationflags=HIDE, stdin=subprocess.DEVNULL)

@@ -29,12 +29,14 @@ def parse(raw, original=None):
 
 
 class Draft:
-    def __init__(self, work, name, doc):
-        self.work, self.name = work, name
+    def __init__(self, work, name, doc, check=None):
+        self.work, self.name, self.check = work, name, check   # check(第几行, 做完这一行的时间线)：不该做的抛 Bad（outside.py 查口播）
         self.doc = deepcopy(doc)
         self.got = dict(sided=set())
         self.refs, self.new, self.lanes = {}, {}, []
         self.staged = 0
+        self.whats = []
+        self.added = {}   # 第几行加的轨：轨号
         self.failed = set()
         self.dependent = 0
 
@@ -58,7 +60,10 @@ class Draft:
         self.doc = change.get('simulate', change['apply'])(self.doc) or self.doc
         if change.get('new'):
             self.new[self.index] = change['new']
+        elif self.op == 'track':
+            self.added[self.index] = change['track']
         self.staged += 1
+        self.whats.append(change.get('what') or '')
 
     def run(self, me, index, row):
         self.index = index
@@ -70,6 +75,24 @@ class Draft:
             raise o.Bad('动作只支持 ' + '、'.join(ACTIONS) + '。' + EXAMPLE)
         if op == 'track' and (args[:1] != ['add'] or args[1:2] not in (['video'], ['audio'], ['text'])):
             raise o.Bad('清单里轨道只支持加一条：["track","add","video","--name","叠加层"]；锁轨、改名、显隐单独用 cut track。')
+        self.op = op
+        for i, x in enumerate(args):   # --track @1、--above @1：第 1 行加的那条轨（--above 也可以是那一行放的片段）
+            flag, sep, ref = x.partition('=')
+            if flag not in ('--track', '--above'):
+                continue
+            at = i if sep else i + 1
+            ref = ref if sep else args[at] if at < len(args) else ''
+            if not re.fullmatch('@[0-9]{1,3}', ref) or any(ref in (t.get('id'), t.get('name')) for t in self.doc['tracks']):
+                continue
+            source = int(ref[1:])
+            if source in self.failed:
+                self.failed.add(index)
+                self.dependent += 1
+                return
+            target = self.added.get(source) or (self.new.get(source) if flag == '--above' else None)
+            if not target:
+                raise o.Bad(f'{ref} 不是前面某一行加的轨，请写加轨那一行的行号或已有轨号。')
+            args[at] = f'{flag}={target}' if sep else target
         if any(x.partition('=')[0] in ('--rows', '--preview', '--force') for x in args):
             raise o.Bad('一项只写一次实际修改，不要嵌套清单、预览或强制操作。')
         if op not in ('add', 'text', 'track') and re.fullmatch(r'@[0-9]+', args[0]):
@@ -100,13 +123,15 @@ class Draft:
                 ids.append(ref)
             args[at] = ','.join(ids)
         o.COMMANDS[op](self.work, me, [self.name, *args], batch=self)
+        if self.check:
+            self.check(index, self.doc)
 
 
 def commit(work, me, a, ctx, name, doc, original, timeline):
     rel, raw = atomic_rows.snapshot(work, a.rows, mixed=True)
     atomic_rows.verify(a, ctx, rel, raw, timeline, original)
     actions, handed = parse(raw, original)
-    draft = Draft(work, name, doc)
+    draft = Draft(work, name, doc, ctx.get('step_check'))
     problems = []
     stopping = ctx.get('stopping')
 
@@ -159,6 +184,7 @@ def commit(work, me, a, ctx, name, doc, original, timeline):
         atomic_rows.check_log(work, name)
         if current != doc:
             raise o.Bad(f'核对期间时间线变了，整批没有保存。请用 cut show "{name}" 查版本后重试。')
-        return dict(what=f'一起修改了 {len(actions)} 项', tracks=draft.lanes,
+        few = ctx.get('outside') and len(actions) <= 3 and '；'.join(x for x in draft.whats if x)   # 别的 AI 直接改的一两步：改动记录里写清改了什么
+        return dict(what=few or f'一起修改了 {len(actions)} 项', tracks=draft.lanes,
                     expected=hashlib.sha256(original).hexdigest(), rows=len(actions), apply=apply, say=say)
     return o.step(work, me, name, 'add', plan, a.why, a.force)

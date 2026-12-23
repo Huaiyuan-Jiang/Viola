@@ -258,7 +258,7 @@ def clock(s):
 
 
 def handed(work, started, reply):
-    """Films this job put in 导出/ and its answer names, newest version only as the answer names them (as job.unlogged finds them)."""
+    """Films this job put in 导出/ and its answer names, newest version only as the answer names them (as desk_side.unlogged finds them)."""
     folder = Path(work) / '导出'
     try:
         return [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in FILMS and p.name in (reply or '') and p.stat().st_mtime >= started - 1
@@ -670,7 +670,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
 
     if not films:
         return grouped(out + notes())
-    # 直接交片的回话说没有黑屏，和 check --reply 用同一个判断。量到整幅黑的由核心逐段退回（core/desk/job.py 的 black_denied），这里不重复
+    # 直接交片的回话说没有黑屏，和 check --reply 用同一个判断。量到整幅黑的由核心逐段退回（desk_side.py 的 black_denied），这里不重复
     for film in dict.fromkeys(f for line in (reply or '').splitlines() if NO_BLACK.search(line) for f in ([f for f in films if f.name in line] or films)):
         from .main import measured_film
         if (got := measured_film(work, scratch, film)) and not got['black']:

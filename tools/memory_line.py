@@ -17,11 +17,13 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import types
 import unicodedata
 from pathlib import Path
 
+from core import events
 from tools import scoped_memory as scoped
 
 TOPICS = ('画幅', '字幕', '声音', '节奏', '交付', '其他')
@@ -86,12 +88,14 @@ def check_text(text):
 
 # ---- 正式记忆：按类分组的 用户偏好.md
 
-def groups(p=None):
-    """[(类别, 原样一行去掉「- 」)]，按文件里的先后。没有小标题的算「其他」。"""
+def groups(p=None, sure=False):
+    """[(类别, 原样一行去掉「- 」)]，按文件里的先后。没有小标题的算「其他」。sure：读了还要写回去的用，文件在却读不到就报错，不当成一条也没有（不然一写就把原来的全盖掉）。"""
     p = p or profile()
     try:
-        text = p.file.read_text(encoding='utf-8-sig')
-    except OSError:
+        text = events.patiently(lambda: p.file.read_text(encoding='utf-8-sig')) if sure else p.file.read_text(encoding='utf-8-sig')
+    except OSError as error:
+        if sure and not isinstance(error, FileNotFoundError):
+            raise ValueError('记忆文件正被别的程序占着，这次没有改。关掉它再试。') from None
         return []
     topic, out = '其他', []
     for line in text.splitlines():
@@ -102,20 +106,38 @@ def groups(p=None):
     return out
 
 
+def _put(path, text, sync=True):
+    """整份换上：先写到旁边、落了盘再换名字，断在哪一步原来那份都完整；别的窗口正开着就多等几秒。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.part')
+    try:
+        with open(part, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+            if sync:
+                f.flush()
+                os.fsync(f.fileno())
+        events.patiently(lambda: os.replace(part, path))
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _save(p, pool):
+    _put(p.pool_file, json.dumps(pool, ensure_ascii=False, indent=1))
+
+
 def _write(p, rows):
-    memory = memory_mod()
     body = ['# 用户偏好', '这份档案存在本机用户目录里，不属于任何项目。只有用户点过头的条目才会写进来，也可以直接用记事本改。', '']
     for topic in TOPICS:
         mine = [t for k, t in rows if k == topic]
         if mine:
             body += [f'## {topic}', *(f'- {t}' for t in mine), '']
-    memory._atomic(p.file, '\n'.join(body).rstrip('\n') + '\n')
+    _put(p.file, '\n'.join(body).rstrip('\n') + '\n')
     _sync_params(p, rows)
 
 
 def _params(p):
     try:
-        got = json.loads((p.dir / PARAMS).read_text(encoding='utf-8'))
+        got = json.loads(events.patiently(lambda: (p.dir / PARAMS).read_text(encoding='utf-8')))
         return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -123,7 +145,7 @@ def _params(p):
 
 def _sync_params(p, rows, extra=None):
     """预设记忆.json 跟着正式记忆走：只留还在记忆里的条目的参数，按记忆的先后合起来（后记的盖先记的）。"""
-    canon, memory = memory_mod()._canon, memory_mod()
+    canon = memory_mod()._canon
     have = _params(p)
     have.update(extra or {})
     alive = [canon(t) for _, t in rows]
@@ -134,8 +156,8 @@ def _sync_params(p, rows, extra=None):
     for a, b in _pairs(rows, have):   # 两条相反的记忆都带的参数：用户还没定留哪条，预设照它自己的默认值，不随便挑一条
         for k in set(have.get(a) or {}) | set(have.get(b) or {}):
             merged.pop(k, None)
-    memory._atomic(p.dir / PARAMS, json.dumps(have, ensure_ascii=False, indent=1) + '\n')
-    memory._atomic(p.dir / PRESET_FILE, json.dumps({'全部': merged}, ensure_ascii=False, indent=1) + '\n')
+    _put(p.dir / PARAMS, json.dumps(have, ensure_ascii=False, indent=1) + '\n')
+    _put(p.dir / PRESET_FILE, json.dumps({'全部': merged}, ensure_ascii=False, indent=1) + '\n', sync=False)   # 从上面两份算出来的，丢了能重算
 
 
 def _set_param(p, text, values, rows):
@@ -304,7 +326,7 @@ def edit(old, new, topic=None, keep=None):
     new = check_text(new)
     p = profile()
     with p._locked():
-        rows, params = groups(p), _params(p)
+        rows, params = groups(p, True), _params(p)
         for i, (k, t) in enumerate(rows):
             if _same(t, old):
                 moved = _kept_params(params.get(memory_mod()._canon(t)), new)
@@ -323,7 +345,7 @@ def edit(old, new, topic=None, keep=None):
 def remove(text):
     p = profile()
     with p._locked():
-        rows = groups(p)
+        rows = groups(p, True)
         kept = [r for r in rows if not _same(r[1], text)]
         if len(kept) == len(rows):
             raise KeyError('没找到这一条，可能已经删了。')
@@ -335,7 +357,7 @@ def clear():
     p = profile()
     with p._locked():
         p.file.unlink(missing_ok=True)
-        p._save_pool(dict(next_id=p._pool(strict=True)['next_id'], items=[], cards={}))
+        _save(p, dict(next_id=p._pool(strict=True)['next_id'], items=[], cards={}))
         _sync_params(p, [])
 
 
@@ -410,8 +432,8 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
     """建一张确认卡。items: [{text, topic, said, replaces, measured}]。说过的直接记住（可撤），其余待确认；说过的和已记的相反，也等用户选留哪条。
     同一项目还没处理完的旧卡，待确认的条目并进新卡；别的项目的卡上等着的同一条也挪过来。回卡号；一条都没有就不建，回 None。"""
     p = profile()
-    with p._locked():
-        pool, rows, params = _pool(p), groups(p), _params(p)
+    with p._locked(30):   # 几个项目同时记就排队，没有人在窗口前等它
+        pool, rows, params = _pool(p), groups(p, True), _params(p)
         cid = f'c{pool["next_id"]}'
         moved = 0
         for old_id, card in pool['cards'].items():
@@ -478,7 +500,7 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
             pool['items'].append(item)
             made += 1
         if not made and not moved:
-            p._save_pool(pool)
+            _save(p, pool)
             return None
         pool['next_id'] += 1
         pool['cards'][cid] = dict(project=project, folder=folder, at=_now(), trigger=trigger, summary=str(summary or '').strip()[:300],
@@ -488,7 +510,7 @@ def new_card(project, folder, items, summary='', trigger='done', failed=False):
             for i in pool['items']:
                 if i.get('card') == cid and i.get('kept'):
                     _set_param(p, i['text'], i.get('set'), rows)
-        p._save_pool(pool)
+        _save(p, pool)
         return cid
 
 
@@ -549,7 +571,7 @@ def change_scoped(item_id, old, text=None, topic=None):
             if _conflicts(pool, new, [], {}):
                 raise ValueError('和同一范围里已有的偏好冲突，请先修改原来的偏好。')
             it.update(new)
-        p._save_pool(pool)
+        _save(p, pool)
     return dict(ok=True)
 
 
@@ -585,7 +607,7 @@ def confirm(cid, keep, replace=()):
             check_text(v)
     p = profile()
     with p._locked():
-        pool, rows, params = _pool(p), groups(p), _params(p)
+        pool, rows, params = _pool(p), groups(p, True), _params(p)
         card = pool['cards'].get(cid)
         if not card:
             raise KeyError('这张卡已经没有了。')
@@ -638,7 +660,7 @@ def confirm(cid, keep, replace=()):
         for it in pool['items']:
             if not it.get('scope') and it.get('card') == cid and it['status'] == 'approved':
                 _set_param(p, it['text'], it.get('set'), rows)
-        p._save_pool(pool)
+        _save(p, pool)
         return dict(kept=kept, dropped=dropped)
 
 
@@ -648,7 +670,7 @@ def later(cid):
         pool = _pool(p)
         if cid in pool['cards'] and pool['cards'][cid].get('state') == 'open':
             pool['cards'][cid]['state'] = 'later'
-            p._save_pool(pool)
+            _save(p, pool)
     return waiting()   # 和左栏的数同一个算法：只数待确认的，说过已记住的不算
 
 
@@ -657,7 +679,7 @@ def single(op, item_id, replace=False):
     p = profile()
     if op == 'approve':
         with p._locked():
-            pool, rows = _pool(p), groups(p)
+            pool, rows = _pool(p), groups(p, True)
             it = next((i for i in pool['items'] if i['id'] == item_id and i['status'] == 'pending'), None)
             if not it:
                 raise KeyError('这条已经处理过了。')
@@ -670,7 +692,7 @@ def single(op, item_id, replace=False):
             it['status'] = 'approved'
             _write(p, rows)
             _set_param(p, it['text'], it.get('set'), rows)
-            p._save_pool(pool)
+            _save(p, pool)
     else:
         p.reject_preference(item_id)
 
@@ -719,6 +741,12 @@ def take_proposals(work, seat=None):
         except OSError:
             pass
     return out
+
+
+def _give_back(work, seat, taken):
+    """没写进记忆的放回去，下一件活结束时再收一次，不悄悄丢掉。"""
+    for n, row in enumerate(taken):
+        _put(_home(work).joinpath(*PROPOSED) / f'0_{time.time_ns()}_{n}.json', json.dumps(dict(row, seat=seat), ensure_ascii=False))
 
 
 def _last(work):
@@ -897,6 +925,7 @@ def start_wrap(desk, trigger='done', fields=None):
 
 def on_end(desk, seat, number, result):
     """一件活结束以后：收成员交的条目；是总结活就出卡；是用户派的、交了东西的活就派总结。出错不影响活本身。"""
+    taken = []
     try:
         wrap = getattr(desk, 'memory_wrap', None)
         taken = take_proposals(desk.work, seat)
@@ -910,6 +939,7 @@ def on_end(desk, seat, number, result):
                 facts = measured(desk.work, n)   # 这一单最近一次整片导出的画幅和响度
             items = mark_said(taken, [m['text'] for m in desk.msgs if m['sender'] == 'owner' and m['id'] > wrap['since']]) + facts
             cid = new_card(wrap['project'], str(desk.work), items, '' if failed else str(result.get('reply') or '').strip(), wrap['trigger'], failed)
+            taken = []
             if cid:
                 desk.emit(desk.home, 'memory.card', card=cid, count=len(items))   # 只有卡号和条数，原文在用户目录
             return
@@ -917,12 +947,16 @@ def on_end(desk, seat, number, result):
             since = _last(desk.work)   # 上次总结以后用户说的都算（「以后都要…」可能是上一轮说的）
             said = [m['text'] for m in desk.msgs if m['sender'] == 'owner' and (m.get('got') == number or m['id'] > since)]
             new_card(desk.work.name, str(desk.work), mark_said(taken, said), '', 'note')
+            taken = []
         asked = any(m['sender'] == 'owner' and m.get('got') == number for m in desk.msgs)
         if seat == desk.viola and asked and result.get('status') == 'done' and delivered(result):
             start_wrap(desk, 'done')
     except Exception as error:   # 记忆出错不挡活：记一笔给修的人看
         try:
             desk.emit(desk.home, 'memory.fault', error=type(error).__name__)
+            # 只有读不到、写不进、排不上队、文件坏了才放回去。条目自己怪的不放：下次还是会炸，好的条目也跟着记不进
+            if isinstance(error, (OSError, ValueError)) and not isinstance(error, UnicodeEncodeError):
+                _give_back(desk.work, seat, taken)
         except Exception:
             pass
 

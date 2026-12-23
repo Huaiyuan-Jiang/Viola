@@ -584,6 +584,7 @@
       // 成员用 cut 命令改：先登记、写「要改」那一行，再写文件。页面还没锁上就先看到了文件：先读一遍现场记录，认出有人在剪就交给台演，不整份换上
       if(!ro()&&root.CutLive){await liveNow();if(folder!==S.folder||ep!==S.ep||saving()||S.conflict||S.liveBase)return;}
       if(ro()){if(!S.lv.pushed){S.hist.push(S.doc,'成员剪之前');S.lv.pushed=true;}S.hash=r.file.hash;S.stamp=r.file.stamp;const st=S.lv.hold&&S.lv.stage;if(st)st.disk(r.file.doc);else showDoc(r.file.doc,'peek-ro');return;}
+      if(S.editing||S.tracks&&(S.tracks.drag||S.tracks.keyDrag?.isConnected))return;   // 用户正拖着一段或一颗关键帧，或者松了手还在算、在等他确认：先不换，免得这一下白做；没动就照常换上，动了存盘时会问留哪份
       if(root.__cutTrace)root.__cutTrace.push(['doc','peek-full',Math.round(performance.now()),[],[],S.doc&&S.doc.revision,r.file.doc&&r.file.doc.revision]);
       S.hist.push(S.doc,'别人改之前');S.hash=r.file.hash;S.stamp=r.file.stamp;setDoc(r.file.doc);drawSaved();makeReversed();toast((r.file.doc.updated_by&&r.file.doc.updated_by!=='用户'?r.file.doc.updated_by:'别人')+'改了这一集，已经换上（按 '+keyLabel('undo')+' 能退回去）');}
     else if(r.file&&r.file.stamp)S.stamp=r.file.stamp;
@@ -678,7 +679,9 @@
     });
   }
   function detach(){return selectionEdit('detach');}
-  async function timelineEdit(edit,apply){
+  // 从发出去到改完（含等用户确认）算一次正在改：这期间 peek 不换上别人的新版
+  async function timelineEdit(edit,apply){S.editing=(S.editing||0)+1;try{return await timelineEditNow(edit,apply);}finally{S.editing--;}}
+  async function timelineEditNow(edit,apply){
     const doc=S.doc,ep=S.ep,folder=S.folder;
     if(!doc||ro()||S.conflict||S.liveBase)return;
     let r;

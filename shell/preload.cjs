@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('creator',{
   putBack:{call:(op,...a)=>inv('creator:putback:'+String(op||''),...a),onChanged:l=>{const h=()=>l();ipcRenderer.on('creator:putback:changed',h);return()=>ipcRenderer.removeListener('creator:putback:changed',h);}},   // 被改回的设置，见 put-back-ipc.cjs
   mcp:{call:(op,...a)=>inv('creator:mcp:'+String(op||''),...a),onForeign:l=>{const h=(_,folder,r)=>l(folder,r);ipcRenderer.on('creator:mcp:foreign',h);return()=>ipcRenderer.removeListener('creator:mcp:foreign',h);}},   // 外部工具（MCP），见 mcp-ipc.cjs
   skills:{call:(op,payload)=>inv('creator:skills:'+String(op||''),payload)},   // 内置技能，见 skills-ipc.cjs
+  intoOthers:(op,payload)=>inv('creator:into-others',String(op||''),payload&&typeof payload==='object'?{hosts:payload.hosts,host:payload.host,answer:payload.answer,look:payload.look===true}:{}),   // 把小薇装进别家 AI，见 into-others-ipc.cjs
   // 窗口原生底色跟页面的深浅色（main.cjs 的 creator:window-theme）：下次开窗口、页面还没画出来时也不闪白底
   windowTheme:t=>ipcRenderer.send('creator:window-theme',t==='dark'?'dark':'light'),
   routes:(op,payload)=>{

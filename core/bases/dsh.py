@@ -291,8 +291,8 @@ class Dsh(Base):
         """Write this model's patch (model choice, thinking level, the harness's own delegation tools off) and add its route."""
         (provider, name, _), effort = spec(model), self.effort_for(model)
         main, (python, launcher, names, _) = self.record / 'dsh_model.yml', self.mounts()   # its headless profile has no external tools of its own: strict changes nothing
-        tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)
-        main.write_text(f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'
+        tools = ''.join(f"    - id: {json.dumps('mcp-' + n)}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config: {json.dumps(dict(serverName=n, transport='stdio', command=python, args=[*launcher, n]))}\n" for n in names)   # mcp-xiaowei below: the software itself, put into the user's dsh (shell/into_others.py), never offered back to its members
+        main.write_text(('- id: mcp-xiaowei\n  disabled: true\n' if re.search('^- id: mcp-xiaowei$', self.dump()[0], re.M) else '') + f'- id: agent-default-model\n  config:\n    provider: {json.dumps(provider)}\n    model: {json.dumps(name)}\n'
                         + (f'    reasoningEffort: {json.dumps(effort)}\n' if effort else '')
                         + ''.join(f'- id: {tool}\n  disabled: true\n' for tool in OFF) + ('- insert:\n' + tools if tools else '')
                         + (f'- id: system-prompt\n  config:\n    personaPrefix: {json.dumps(own + chr(10) * 2 + self.persona, ensure_ascii=False)}\n'   # after its own words: who it is here

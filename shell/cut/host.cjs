@@ -29,8 +29,8 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
   const lsAny=(f,rel)=>rel?inside.list(f,rel):require('node:fs').readdirSync(require('node:fs').realpathSync.native(f),{withFileTypes:true}).map(d=>({name:d.name,dir:d.isDirectory(),file:d.isFile()}));
   onProject(async(f,op,o,e)=>{
     o=o&&typeof o==='object'?o:{};
-    if(f!==lastProject){lastProject=f;media.keepProxies(f);}   // 换了项目：上一个项目还在转的预览小片停掉
     if(o.folder!==f)throw Error('项目已经换了，回到那个项目再看时间线。');
+    if(f!==lastProject){lastProject=f;media.keepProxies(f);}   // 换了项目：上一个项目还在转的预览小片停掉
     if(checking&&process.env.CREATOR_CUT_NO_FFMPEG==='1'){
       if(op==='export-probe')return {ffmpeg:false,encoders:[],encoder:null,cpuOnly:false,cpu:false};
       if(op==='reverse'||op.startsWith('export'))throw Error('这次自查不调用 ffmpeg。');

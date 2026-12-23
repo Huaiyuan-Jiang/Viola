@@ -35,6 +35,7 @@ MODE_KEYS = ('CREATOR_BASES', 'CREATOR_FAKE_ONLY')
 TELEMETRY_KEY = 'CREATOR_TELEMETRY'   # on or off, always decided by headless (off unless the owner passed --telemetry on-with-id: no consent popup here)
 SECRET_ENV_KEYS = ('CREATOR_HEADLESS_TOKEN',)
 SECRET_PREFIX = 'CREATOR_HEADLESS_'   # the server's own credentials: never handed to any child (a model could read them)
+LOCK_HELD = '另一个窗口正在使用这个项目。'   # shell/interface_bridge.py Bridge.select, when owner.lock is held elsewhere
 CUT_APP_KEY = 'CREATOR_CUT_APP'   # [program, app folder]: the software's own program plugins/cut starts to export (a window gets it from shell/main.cjs)
 OVERRIDABLE = ('CREATOR_USER_DIR', 'CREATOR_TRANSCRIBE_MODE', TELEMETRY_KEY, CUT_APP_KEY)   # the only variables a session may set for its children
 # A Claude Code session that started this process leaves these behind (names only; core/bases/claude.py drops ten of them for its

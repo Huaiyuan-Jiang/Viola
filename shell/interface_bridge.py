@@ -110,6 +110,20 @@ SEAT_EXTRAS = ('resets_at', 'resets_text', 'resume_hint', 'temp', 'role', 'about
 QUOTA_KEYS = ('resets_at', 'resets_text', 'resume_hint')
 # 打开项目前先核 .creator 里要读写的每一个路径：解析出来（跟着符号链接、目录联接走完）必须还在项目文件夹里，不然什么都不读不写
 META_ESCAPE = '项目里的 .creator 指到了项目文件夹外面（符号链接或目录联接），软件没有打开这个项目，也没有往里写任何东西。'
+def take_lock(handle):
+    """项目锁（.creator/shell/owner.lock 的第一个字节）：拿到回 True，别的进程拿着回 False。进程没了系统自己放开。"""
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 META_PATHS = ((), ('shell',), ('shell', 'owner.lock'), ('shell', 'refs.jsonl'), ('shell', 'events.jsonl'), ('events.jsonl',), ('project.json',), ('jobs',), ('kit',), ('kit', 'box', 'alive'),
               ('检查',), ('checks',), ('checks', 'drafts'), ('checks.lock',))   # 检查工坊读写的几处也一样：指到项目外的联接不跟
 
@@ -593,16 +607,10 @@ class Bridge:
         if not same:
             handle.close(); raise ValueError(META_ESCAPE)
         handle.write(b'0'); handle.flush(); handle.seek(0)
-        try:
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        carry = None
+        if not take_lock(handle):
             handle.close()
-            raise ValueError('另一个窗口正在使用这个项目。')
+            handle, carry = self.from_agent(target)   # 别的 AI 的接入后台拿着它：请它让出来（忙着就停下、换到这里接着做）
         if self.lock:
             self.stop_telemetry()
             self.lock.close()
@@ -629,7 +637,34 @@ class Bridge:
             # 进来第一眼就要看到这个项目有谁：先建好核心的默认项目（只写配置，不起模型）。建不成也照样打开，发话时再试并说清原因。
             try: self.prepare()
             except Exception as error: self.note('shell.note', why='新项目没建好：' + str(error)[:300])
+        if carry:   # 别的 AI 那边做到一半的活停在那边了：在这里接着做，用户眼前就看得到
+            try: self.ask(carry)
+            except Exception as error: self.note('shell.note', why='接着做没交出去：' + str(error)[:300])
         return dict(folder=str(target), mode='real' if self.real else 'fake')
+
+    def from_agent(self, target):
+        """项目锁在别的进程手里。是别的 AI 的接入后台（headless/agent_host.py）拿着的，请它让出来：闲着就直接放；在干活就停下、放开，
+        回一句让这里接着做的话。等它放开再拿锁（最多十秒）。不是它拿着的（另一个窗口），照原来说。回 (锁文件, 接着做的话或 None)。"""
+        try: import agent_letgo
+        except ImportError: from shell import agent_letgo   # loaded by headless (headless/common.py load_bridge_module): the repository root is on the path
+        got = agent_letgo.let_go(str(target))
+        if not got or not got.get('released'):
+            who = got.get('who') if got else None
+            if got and got.get('busy'):   # the service has it (working or still opening it); who: the program that asked, when it is known
+                raise ValueError(f'{who} 正在用这个项目，等一会儿再打开。' if who else '小薇正在别处用这个项目，等一会儿再打开。')
+            raise ValueError('另一个窗口正在使用这个项目。')
+        path = meta_path(target, 'shell', 'owner.lock')
+        for _ in range(40):
+            handle = path.open('a+b')
+            try: same = os.path.samestat(os.fstat(handle.fileno()), os.stat(meta_path(target, 'shell', 'owner.lock')))
+            except (OSError, ValueError): same = False
+            if not same:
+                handle.close(); raise ValueError(META_ESCAPE)
+            if not os.fstat(handle.fileno()).st_size: handle.write(b'0'); handle.flush()   # the lock byte, written once
+            handle.seek(0)
+            if take_lock(handle): return handle, got.get('carry_on') if isinstance(got.get('carry_on'), str) else None
+            handle.close(); time.sleep(0.25)
+        raise ValueError('另一个窗口正在使用这个项目。')
 
     def open_project(self, folder, raw_events=True, legacy=True):
         """选中一个项目并马上取它的第一份快照，在同一件请求里做完：主进程原来分两次要，两次之间别的选择插进来，打开 A 会拿回 B 的快照。"""

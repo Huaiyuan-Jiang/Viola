@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .. import events
 from ..bases import consent
+from ..for_model import kit as model_kit
 from ..gate import facts
 from . import legacy as renamed
 from .memory import read_goal   # keep project.read_goal available to older callers
@@ -308,29 +309,7 @@ def done_so_far(folder, now=None):
     after a break reads the folder, sees little progress and starts over."""
     work, home, now, out = Path(folder), home_of(folder), now or time.time(), []
     ago = lambda t: '刚才' if now - t < 90 else f'{int((now - t) // 60)} 分钟前' if now - t < 7200 else f'{int((now - t) // 3600)} 小时前'   # noqa: E731
-    num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0   # noqa: E731
-    clock = lambda s: f'{int(s // 60)} 分 {s % 60:.0f} 秒' if s >= 60 else f'{s:.1f} 秒'   # noqa: E731
-    eps = []
-    for p in sorted((work / '时间线').glob('*.json'), key=lambda p: -p.stat().st_mtime)[:8] if (work / '时间线').is_dir() else []:
-        try:
-            doc = json.loads(p.read_bytes().decode('utf-8-sig'))
-            clips = [c for t in doc.get('tracks') or [] if isinstance(t, dict) for c in t.get('clips') or [] if isinstance(c, dict)]
-            eps.append(f'「{p.stem}」{len(clips)} 段，共 {clock(max((num(c.get("start")) + num(c.get("duration")) for c in clips), default=0))}（{ago(p.stat().st_mtime)}改的）')
-        except (OSError, ValueError, AttributeError):
-            eps.append(f'「{p.stem}」没读出来')
-    eps and out.append('- 时间线：' + '；'.join(eps))
-    notes = []
-    for p in home.glob('*/*.live.jsonl'):   # a plugin's live record of an episode, whichever plugin keeps one (core names none)
-        try:
-            for line in p.read_text(encoding='utf-8', errors='replace').splitlines()[-400:]:
-                e = json.loads(line) if line.strip().startswith('{') else {}
-                if isinstance(e, dict) and e.get('op') == 'note' and e.get('phase') == 'done' and e.get('what'):
-                    notes.append((num(e.get('t')), p.name.removesuffix('.live.jsonl'), str(e['what'])[:80], e.get('step')))
-        except (OSError, ValueError):
-            pass
-    if notes:
-        t, ep, what, step = max(notes, key=lambda n: n[0])
-        out.append(f'- 最后一条 cut note：「{ep}」{what}' + (f'（第 {step} 步）' if step else '') + (f'，{ago(t)}' if t else ''))
+    out += model_kit.side('so_far', work, home, now, other=[])   # the timelines and the last note left on them
     scratch = home / 'scratch'
     try:
         drafts = sorted((p for p in scratch.rglob('*') if p.is_file()), key=lambda p: -p.stat().st_mtime)[:10] if scratch.is_dir() else []
