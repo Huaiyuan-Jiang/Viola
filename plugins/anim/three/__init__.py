@@ -23,7 +23,7 @@ MODEL_DIR = '素材/模型'
 TEMPLATES = {
     '3d-转台': '产品或物件放在转台上慢慢转，镜头环绕推近，配标题。--title --sub，--text model=素材/模型/x.glb 或 shape=球；方块面上印字加 --text face=字，要转满一圈加 --text turn=1',
     '3d-推进': '镜头从远处穿过散落的几何体推到主体上。--title --sub，--text model=… 或 shape=…',
-    '3d-标题': '立体大字从下面升起、镜头弧形摇到正面，背景有星点。--title（16 字以内）--sub',
+    '3d-标题': '有厚度、会反光的立体大字做片头。--title（16 字以内）--sub，--text motion=升起、转入（从侧面慢慢转正）或 环绕（镜头绕到正面，字是亮面金属、影子落在背后的墙上）；写法看 anim 3d-标题',
     '3d-柱状图': '三维柱子依次长高、头上标数值，镜头缓缓环绕。--bars "去年=120,今年=310"（2 到 8 根），可加 --title --unit',
     '3d-场景': '自己写一份场景说明 JSON（物体、材质、镜头关键帧），--text scene=场景/03.json；写法看 anim 3d help',
 }
@@ -35,7 +35,7 @@ LOOKS = {'浅': 'studio', '亮': 'studio', '深': 'dark', '暗': 'dark', '暖': 
 SPEC_SHAPES = ('box', 'sphere', 'cylinder', 'cone', 'torus', 'ring', 'capsule', 'plane', 'text', 'model', 'dots')
 EASES = ('linear', 'in', 'out', 'inout', 'back', 'smooth')
 OBJ_KEYS = {'id', 'shape', 'size', 'pos', 'rot', 'scale', 'color', 'metal', 'rough', 'glow', 'round', 'text', 'depth',
-            'side', 'weight', 'file', 'spin', 'keys', 'face', 'count', 'seed', 'dot', 'on'}
+            'side', 'weight', 'shine', 'file', 'spin', 'keys', 'face', 'count', 'seed', 'dot', 'on'}
 KEY_KEYS = {'t', 'pos', 'rot', 'scale', 'show', 'ease'}
 TOP_KEYS = {'look', 'bg', 'floor', 'floorColor', 'exposure', 'shadows', 'fog', 'camera', 'objects', 'captions'}
 CAM_KEYS = {'fov', 'keys', 'orbit', 'shift'}
@@ -259,6 +259,10 @@ def validate(spec, dur, folder):
             if len(t) > 60:
                 raise ValueError(f'{w}.text 超过 60 个字，三维字放不下，长的话写进 captions')
             x['text'] = t
+            if 'shine' in o:
+                if not isinstance(o['shine'], bool):
+                    raise ValueError(f'{w}.shine 要写 true 或 false')
+                x['shine'] = o['shine']
         if shape == 'model':
             x['file'] = model_file(o.get('file'), folder, w + '.file')
         if 'keys' in o:
@@ -379,6 +383,11 @@ def _color_of(text, default):
     return _color(c, 'color') if c else default
 
 
+def _darker(color, k):
+    """同一个颜色压暗：每一路乘 k。"""
+    return '#' + ''.join(f'{round(int(color[i:i + 2], 16) * k):02x}' for i in (1, 3, 5))
+
+
 def _turns(v, dur):
     """turn=圈数（0.25 到 10）换成每秒转几度；没写回 0。"""
     v = str(v or '').strip()
@@ -459,6 +468,18 @@ def tpl_push(text, dur, folder):
     return spec
 
 
+MOTIONS = {'升起': '升起', 'rise': '升起', '转入': '转入', 'turn': '转入', '环绕': '环绕', 'orbit': '环绕'}
+
+
+def staged(spec, motion):
+    """立体标题自己用的几样，场景说明里不收：字按画幅缩到放得下；环绕时字面做成亮面金属，背后立一面墙，侧面一盏灯把影子打在墙上。"""
+    spec['objects'][0]['fitTurn'] = 6 if motion in ('转入', '环绕') else 5.2   # 镜头离字多远；升起时镜头在 5.6 上下，斜着看近的那头再近一点
+    if motion == '环绕':
+        spec['objects'][0].update(chrome=True, gap=0.16)   # 字距放宽一点，从侧面看时前一个字的厚度不压住后一个字
+        dark = spec.get('look') in ('dark', 'night')
+        spec['stage'] = {'wall': spec['bg'] if spec.get('bg') not in (None, 'none') else '#3d4147' if dark else '#d9d3c8', 'lamp': [-5, 5.5, 6], 'power': 3.6 if dark else 4.8}
+
+
 def tpl_title(text, dur, folder):
     title = str(text.get('title', '') or '').strip()
     if not title:
@@ -472,6 +493,19 @@ def tpl_title(text, dur, folder):
     rise = min(1.2, dur * 0.35)
     t = {'shape': 'text', 'text': title, 'size': [h], 'depth': 0.22, 'color': color, 'side': side, 'pos': [0, 1.2, 0],
          'keys': [{'t': 0, 'pos': [0, 0.2, 0], 'rot': [-35, 0, 0], 'show': 0}, {'t': rise, 'pos': [0, 1.2, 0], 'rot': [0, 0, 0], 'show': 1, 'ease': 'back'}]}
+    motion = str(text.get('motion', '升起')).strip()
+    if motion not in MOTIONS:
+        raise ValueError('3d-标题 的 motion 要写 升起、转入 或 环绕')
+    turn, orbit = MOTIONS[motion] == '转入', MOTIONS[motion] == '环绕'
+    shine = str(text.get('shine', '开' if turn or orbit else '关')).strip().lower()
+    if shine not in ('开', '关', 'on', 'off'):
+        raise ValueError('3d-标题 的 shine 要写 开 或 关')
+    if shine in ('开', 'on'):
+        t.update(shine=True, metal=0.5, rough=0.3)
+    if turn:
+        t.update(size=[1.58], depth=0.28, keys=[
+            {'t': 0, 'rot': [-6, -64, 0]},
+            {'t': dur, 'rot': [0, 0, 0], 'ease': 'linear'}])
     objs = [t, {'shape': 'dots', 'size': [24, 10, 24], 'pos': [0, 3, -4], 'count': 600, 'seed': 11, 'dot': 0.035,
                 'color': '#cbd5ff' if look == 'night' else '#ffffff', 'spin': [0, 3, 0]}]
     caps = []
@@ -481,6 +515,24 @@ def tpl_title(text, dur, folder):
             'camera': {'fov': 34, 'keys': [{'t': 0, 'pos': [-2.6, 0.4, 5.2], 'look': [0, 1.0, 0]},
                                            {'t': dur, 'pos': [0.3, 1.35, 5.6], 'look': [0, 1.15, 0], 'ease': 'inout'}]},
             'captions': caps}
+    if turn:
+        spec['floor'] = False
+        spec['camera'] = {'fov': 34, 'keys': [{'t': 0, 'pos': [0, 1.2, 6], 'look': [0, 1.2, 0]}]}
+        # 星点留在字后面，避免旋转时从笔画里穿过。
+        objs[1].update(size=[18, 10, 5], pos=[0, 2, -8])
+    if orbit:   # 字不动，镜头沿一段弧绕到正面，最后停一会儿让人看清；背后的墙和侧面那盏灯在 staged 里加
+        if not str(text.get('color', '') or '').strip():   # 没写颜色就是银的：纯白照亮了是一片石膏，看不出金属
+            color = '#9aa2ab'
+        t.update(size=[1.9], depth=0.3, color=color, side=_darker(color, 0.6), metal=0.94, rough=0.22)
+        t.pop('keys')
+        del objs[1]
+        spec['floor'] = False
+        keys = []
+        for i in range(13):
+            u = i / 12
+            a = math.radians(-42) * (1 - u * u * (3 - 2 * u))
+            keys.append({'t': round(dur * 0.86 * u, 3), 'pos': [round(6 * math.sin(a), 3), round(2.25 - 0.1 * u, 3), round(6 * math.cos(a), 3)], 'look': [0, 1.2, 0], 'ease': 'linear'})
+        spec['camera'] = {'fov': 34, 'keys': keys}
     return spec
 
 
@@ -714,6 +766,8 @@ def scene_files(template, text, size, dur, scene_path, assets):
     if not (64 <= W <= 4096 and 64 <= H <= 4096):
         raise ValueError('画幅宽高要在 64 到 4096 之间')
     spec = build_spec(template, text, dur, folder)
+    if template == '3d-标题':
+        staged(spec, MOTIONS[str(text.get('motion', '升起')).strip()])
     uses_model = any(o['shape'] == 'model' for o in spec['objects'])
     assets.mkdir(parents=True, exist_ok=True)
     kept = _put_players(assets, uses_model)
@@ -748,7 +802,16 @@ W_FACE_SHAPE = 'face 只能印在方块上（shape=方块 或 圆角方块），
 W_FACE_LONG = 'face 最多印 16 个字，字多就写进 --title'
 W_TURN = 'turn 表示转几圈，要写 0.25 到 10 之间的数，比如 turn=1'
 
+TITLE_HELP = """立体大字做片头或标题（有厚度、会反光，16 字以内），一条命令：
+  anim make 片头 3d-标题 --title 海岸线 --dur 4 --text motion=转入 --text look=夜 --like 集名
+  anim put 片头 集名 --at 0
+  motion 是怎么出场：升起（从下面升起，默认）、转入（从侧面慢慢转到正面，转满 --dur 写的秒数，深色背景）、环绕（字不动，镜头从侧面慢慢绕到正面，字是亮面金属，侧面一盏灯把影子打在背后的墙上）。
+  还能写 look（浅、深、暖、夜，默认夜）、color（字的颜色，比如 color=ffd36b；环绕时不写就是银色）、bg（背景色，环绕时是墙的颜色，比如 bg=3a3d42）、shine=关（不要那道扫过字面的反光）。副标题写 --sub。
+  厚度、反光、影子、横竖屏放不放得下都由软件算，生成出来的网页不用手改。要改就 anim set 片头 01 --text motion=…，再 anim render。要踩着配乐切到下一个画面，先 look beats 音乐 --near 秒 找拍点，再把 --dur 写成那一秒。
+"""
+
 HELP = """anim 3d：三维动画（Three.js 场景和镜头运动）。不用写网页，像 MG 模板一样加一场：
+  anim add 动画名 3d-标题 --title 海岸线 --dur 5 --text motion=转入 --text look=夜   （立体大字的写法另看 anim 3d-标题）
   anim add 动画名 3d-转台 --title 新品马克杯 --sub 350ml --text shape=圆角方块 --text look=暖
   anim add 动画名 3d-柱状图 --bars "一月=12,二月=18,三月=25" --unit 万 --title 季度销量
 加完照常 anim render、anim put。3D 场和 MG 场可以放在同一个动画里，一场接一场；要同时出现就加 --over 场号，把图形字叠在 3D 场上（或反过来），叠的那一场底是透明的。
@@ -776,7 +839,7 @@ HELP = """anim 3d：三维动画（Three.js 场景和镜头运动）。不用写
    "captions": [{{"text": "标题", "t": 0.5, "at": "bottom"}}]}}
   单位是米，y 朝上，地面在 y=0，镜头默认看向 [0,0.6,0]。shape 可以是 {spec_shapes}。
   物体可写 size、pos、rot（度）、spin（每秒转几度）、color、metal、rough、glow、round、keys（t、pos、rot、scale、show、ease）。
-  文字用 shape "text" 加 text，face: true 让它一直对着镜头。要把字印在物体面上、跟着它动和转：先给物体写 id（物体要写在字前面），字写 on: 那个 id，不要再写 face: true，depth 写 0 像印上去的。字的 pos、rot 按这个物体自己的中心和朝向算，比如边长 1 的方块，正面写 pos [0,0,0.51]，右面写 pos [0.51,0,0]、rot [0,90,0]。镜头可以用 keys，也可以用 orbit（center、radius、from、to 度）。
+  文字用 shape "text" 加 text，depth 控制厚度，shine: true 让反光扫过字面，face: true 让它一直对着镜头。要把字印在物体面上、跟着它动和转：先给物体写 id（物体要写在字前面），字写 on: 那个 id，不要再写 face: true，depth 写 0 像印上去的。字的 pos、rot 按这个物体自己的中心和朝向算，比如边长 1 的方块，正面写 pos [0,0,0.51]，右面写 pos [0.51,0,0]、rot [0,90,0]。镜头可以用 keys，也可以用 orbit（center、radius、from、to 度）。
   镜头 shift: [x, y] 把主体往右、往上挪（画幅的比例，-0.45 到 0.45），给字留地方。"""
 
 

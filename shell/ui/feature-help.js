@@ -144,11 +144,45 @@
     if(!n) return;
     note=null;clearInterval(n.timer);
     // 换页时已经摆了几秒的算看过，不会每次来都再摆一遍
-    if(save || Date.now()-n.at>4000) record(n.key);
-    n.box.remove();
+    if(save || n.shown>=4000) record(n.key);
+    keepEnd(()=>n.box.remove());
+  }
+  // 摆上、收走小卡，对话会变矮变高：原来停在最新一句的还停在最新一句，往回翻着的不动。
+  // 项目页的对话自己记着是不是在最底下（atEnd）；剪辑页的照它跟新话的算法，离底 60 像素以内
+  function keepEnd(move) {
+    const ends=[...doc.querySelectorAll('#project-page .chat,#cut-page .cut-chat-list')].filter(c=>c.atEnd??c.scrollHeight-c.scrollTop-c.clientHeight<60);
+    move();
+    for(const c of ends) c.scrollTop=c.scrollHeight;
   }
   // 右下角已经摆着「记下了什么」那张卡：先让它，这一处下次来再说
   const taken=()=>{const m=doc.getElementById?.('memory-float');return !!m&&!m.hidden;};
+  // 小卡不浮在页面上：摆进眼前这一处，占自己的位置，发送键、停的按钮、片段、选项都不压住。
+  // 每处写着摆进哪一块、排在谁前面；都不在眼前时排在整页下面（.content），页面跟着变矮，看完就还回去
+  const SPOTS=[['.fx .fx-card'],['#home-page .dock',':first'],['#project-page .dock',':first'],['#cut-page .cut-chat','.cut-chat-form'],['#review-page .rv-side','.rv-send'],['.at-main','#error']];
+  function spot(parent) {
+    if(parent) return [parent.querySelector('.su-main')||parent,null];
+    for(const [where,before] of SPOTS) {
+      const at=doc.querySelector(where);
+      if(!at?.getClientRects?.().length) continue;
+      const r=at.getBoundingClientRect();
+      if(!at.contains(doc.elementFromPoint(r.left+r.width/2,r.top+r.height/2))) continue;   // 被别的东西盖着，或者滚到窗口外面了
+      const err=at.querySelector('#error');   // 出错条挪进说话框那一块时总在最上面，小卡排在它后面
+      return [at,before===':first'?(err?err.nextSibling:at.firstChild):before&&at.querySelector(before)];
+    }
+    return [doc.querySelector('.content')||doc.body,null];
+  }
+  // 摆好了回 true；加成员的弹窗（.bw-mask）盖着整页时看不清也按不到，先收着，弹窗关了再摆
+  function place(n) {
+    if(!n.parent && doc.querySelector('.bw-mask')) {
+      if(n.on) keepEnd(()=>n.box.remove());
+      n.on=null;return false;
+    }
+    const [at,before]=spot(n.parent);
+    if(n.on===at && n.box.isConnected!==false) return true;
+    n.on=at;n.box.classList.toggle('fh-in',at!==doc.body);
+    keepEnd(()=>at.insertBefore(n.box,before||null));
+    return true;
+  }
   function tell(key,parent) {
     if(taken() || current || win.CreatorTour?.running() || win.CreatorOnboard?.busy()) return;
     if(parent ? !parent.open : doc.querySelector('dialog[open]')) return;
@@ -161,14 +195,16 @@
     const foot=el('div','fh-note-foot');foot.append(button('fh-done',ui.ack,()=>endNote(true)));
     box.setAttribute('role','status');box.dataset.feature=key;
     box.append(head,el('p','fh-note-lead',f.purpose),el('p','fh-copy',f.result),foot);
-    const n=note={box,key,parent,at:Date.now(),left:20000};
+    const n=note={box,key,parent,shown:0,left:20000};   // shown：露在外面多少毫秒了
     n.timer=setInterval(()=>{
       if(taken()) { if(note===n) endNote(false); return; }
+      if(!place(n)) return;   // 页面刚打开时那一块可能还没画好，或者重画了、被盖住了：换到该在的地方。被弹窗盖着的时候不算时间
+      n.shown+=500;
       if(doc.hasFocus&&!doc.hasFocus() || box.matches(':hover') || box.contains(doc.activeElement)) return;
       n.left-=500;
       if(n.left<=0 && note===n) endNote(true);
     },500);
-    (parent||doc.body).append(box);
+    place(n);
   }
   function show(key,parent) {
     endNote(false);

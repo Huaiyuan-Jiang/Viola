@@ -328,7 +328,9 @@ def command(work, me, argv):
         try:
             return top + looks.listing(argv[1] if len(argv) > 1 else 'all') + (
                 '\n挑法：先 cut style 集名 pick 片段编号，软件量底下的画面（亮度、主色、花不花、有没有人脸）按上面的说明挑，回话说为什么；'
-                '想直接套用 auto；要指定就写名字，花字、入场、出场、循环可以一起写。')
+                '想直接套用 auto；要指定就写名字，花字、入场、出场、循环可以一起写。') + (
+                '\n这里的「立体」花字是平面画出来的厚度；要真三维（能转、有光影）的标题用 anim 的 3d-标题，cut style search 3D 看怎么写。'
+                if len(argv) < 2 or argv[1] in ('all', 'art', 'tpl') else '')
         except ValueError as e:
             raise Bad(str(e))
     name, action, names, ids, o = args_of(argv)

@@ -28,7 +28,7 @@ def main(argv):
     if argv[1] == 'job':
         if len(argv) < 4:
             return 1
-        return render.job(work, argv[2], argv[3], '--download' in argv[4:])
+        return render.job(work, argv[2], argv[3], '--download' in argv[4:], full='--full' in argv[4:])
     seat, job = os.environ.get('CREATOR_SEAT') or None, os.environ.get('CREATOR_JOB') or ''
     ctx = dict(work=work, scratch='.creator/scratch', background=True, seat=seat, job=int(job) if job.isdigit() and int(job) else None)
     text, code = plugin.run(argv[1:], ctx)

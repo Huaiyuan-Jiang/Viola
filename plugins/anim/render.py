@@ -5,6 +5,7 @@
 停得下：later 里等着的进程号记在 .等着的；软件停掉它（用户点了停）时，后台那一步看到它没了，叫渲染程序连浏览器一起停。"""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from . import build
 from . import engine
+from . import pieces
 from . import work as W
 
 WAIT = 90
@@ -112,15 +114,125 @@ def clear(folder, *names):
             pass
 
 
-def latest(work, name):
-    """最新一版渲好的成品（相对项目的路径），没有就 None。"""
+SHEET = '.看样'   # 动画/<名字>/.看样/<版本>.jpg：透明叠加层叠在底下画面上的几个时刻，拼成一张图（只放软件做的，不碰成员自己的文件）
+SHEET_AT = (0.04, 0.15, 0.35, 0.6, 0.85, 0.97)
+ENCODERS = {'prores': '带透明的 ProRes'}
+
+
+def plate_print(work, plan):
+    """底下那段实拍是哪一份、从第几秒起：换过文件、改过起点，看样图就要重做。没有 --plate 回空。"""
+    plate = plan.get('plate') if isinstance(plan.get('plate'), dict) else None
+    try:
+        st = (Path(work) / str(plate['media'])).stat()
+        return [plate['media'], float(plate['from']), float(plate['to']), st.st_size, st.st_mtime_ns, plan.get('size')]
+    except (OSError, TypeError, KeyError, ValueError):
+        return []
+
+
+def sheet(work, folder, plan, mov):
+    """把刚渲好的透明叠加层叠在底下的画面上（有 --plate 就是那段实拍，照时间线的摆法整张放进画布、不裁；没有就垫一块灰底）取六个时刻拼成一张图，
+    成员读一张图就看完。看的只是样子，做不出来不算渲染失败。回做没做成。"""
+    size, fps = plan['size'], float(plan.get('fps') or 30)
+    secs, tall = W.total(plan), size[1] > size[0]
+    frames = max(1, round(secs * fps))
+    picks = sorted({min(frames - 1, max(0, round(frames * k))) for k in SHEET_AT})
+    stamp = plate_print(work, plan)
+    under = (['-ss', f'{stamp[1]:.6f}', '-t', f'{min(secs, stamp[2] - stamp[1]):.6f}', '-i', str(Path(work) / stamp[0])] if stamp   # 只放截出来的那一段：后面动画还没完的，底下就是空的
+             else ['-f', 'lavfi', '-i', f'color=c=0x6b7280:s={size[0]}x{size[1]}:r={fps:g}:d={secs:g}'])
+    pick = '+'.join(f'eq(n,{n})' for n in picks)   # 带逗号的式子要用引号包起来，下面 select 那里包了
+    graph = (f'[0:v]scale={size[0]}:{size[1]}:force_original_aspect_ratio=decrease,pad={size[0]}:{size[1]}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},tpad=stop_mode=add:stop_duration={secs:g}:color=black,trim=duration={secs:g}[u];'
+             f'[1:v]fps={fps:g}[o];[u][o]overlay=eof_action=pass:format=auto,'
+             f"select='{pick}',"
+             f'scale={"270:-2" if tall else "560:-2"},tile={"6x1" if tall else "3x2"}:padding=4')
+    tmp = None
+    try:
+        box = W.folder(work, f'{W.HOME}/{folder.name}/{SHEET}')
+        out, tmp = box / f'{Path(mov).stem}.jpg', box / f'.{os.getpid()}.jpg'
+        done = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', *under, '-i', str(mov), '-filter_complex', graph,
+                               '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '3', str(tmp)], capture_output=True, timeout=120, creationflags=HIDE, stdin=subprocess.DEVNULL)
+        if done.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 500:
+            os.replace(tmp, out)
+            W.write_text(out.with_suffix('.json'), json.dumps({'at': [round(n / fps, 2) for n in picks], 'plate': stamp}, ensure_ascii=False))
+            mine = [p for p in box.glob(f'{folder.name}_v*.json') if re.fullmatch(re.escape(folder.name) + r'_v\d+', p.stem)]   # 只清自己做的那几张，最近三版留着
+            for old in sorted(mine, key=lambda p: p.stat().st_mtime, reverse=True)[3:]:
+                old.with_suffix('.jpg').unlink(missing_ok=True)
+                old.unlink(missing_ok=True)
+            return True
+    except (OSError, subprocess.SubprocessError, W.Bad):
+        pass
+    try:
+        if tmp:
+            tmp.unlink()
+    except OSError:
+        pass
+    return False
+
+
+def now_plan(folder):
+    try:
+        return W.load_plan(folder)
+    except (W.Bad, OSError, ValueError):
+        return None
+
+
+def sheet_said(work, folder, out, plan=None):
+    """回话里点名这一版的看样图。plan 给了：底下的实拍换过，先照现在的重做一张（透明层不用重渲）。没有、做不出来就不提。"""
+    pic = folder / SHEET / f'{Path(str(out)).stem}.jpg'
+
+    def info():
+        try:
+            got = json.loads(pic.with_suffix('.json').read_text(encoding='utf-8'))
+            return got if isinstance(got, dict) and pic.is_file() else None
+        except (OSError, ValueError):
+            return None
+    got = info()
+    if plan and pieces.alpha(plan, True) and (not got or got.get('plate') != plate_print(work, plan)):   # 上次没做成、老项目没有这张图的，也补一张
+        got = info() if sheet(work, folder, plan, Path(work) / out) else None
+    if not got:
+        return ''
+    at = '、'.join(f'{t:g}' for t in got.get('at') or [])
+    stamp = got.get('plate') or []
+    short = W.total(plan) - (stamp[2] - stamp[1]) if plan and len(stamp) > 2 else 0
+    gap = f'（这一层比参照的那段实拍长 {short:.1f} 秒，最后这截底下没有画面：把场改短，或者 anim new 时 --to 多截一点）' if short > 0.05 else ''
+    return (f'\n先看这一张：{W.rel_of(work, pic)}（{"已经照时间线的摆法叠在那段实拍上" if got.get("plate") else "垫了灰底，放进时间线后底下是实拍"}，从左到右、从上到下是第 {at} 秒）{gap}。'
+            '要改就改好再 anim render；看好了直接放，不会再渲。')
+
+
+def put_hint(folder, name):
+    """渲好以后教怎么放进时间线：叠加层放到实拍上面、不写 --at 从第 0 秒；普通动画不写 --at 接在最后。"""
+    try:
+        plan = W.load_plan(folder)
+    except (W.Bad, OSError, ValueError):
+        plan = {}
+    overlay = bool(plan.get('overlay'))
+    if overlay and plan.get('plate'):
+        first = float((plan['plate'] or {}).get('from') or 0)
+        return (f'\n放进时间线：anim put {name} 集名（那段实拍和这一层一起放，不写 --at 就接在主轨末尾；要整幅画面一起缓缓推近加 --push 1.08；这一层的旧版已经在时间线上，就原位换成新的，位置和推近照旧）。'
+                f'那段实拍已经自己放在时间线上了，就只放这一层：anim put {name} 集名 --no-plate --at 秒，写素材第 {first:g} 秒在时间线上的位置。')
+    if overlay:
+        start = float(plan['at']) if isinstance(plan.get('at'), (int, float)) and plan['at'] >= 0 else 0.0
+        return f'\n放进时间线：anim put {name} 集名 --at 秒（叠加层，放到实拍上面一条轨；不写 --at 从第 {start:g} 秒；--x、--y、--scale 整层挪动、缩放）。'
+    return f'\n放进时间线：anim put {name} 集名 --at 秒（不写 --at 就接在最后）。'
+
+
+def current(work, name):
+    """全规格就是现在这个样子（分镜、场景、素材照现在算的指纹都对得上）：回成品的相对路径，不是回 None。等渲的那一会儿成员可能又改过。"""
     folder, _ = W.anim_dir(work, name)
+    return pieces.full_is_current(work, folder, pieces.segments(folder, W.load_plan(folder), True))
+
+
+def latest(work, name):
+    """最新一版渲好的全规格成品（相对项目的路径），没有就 None。草稿不算。"""
+    folder, _ = W.anim_dir(work, name)
+    out = pieces.full_record(folder).get('out')
+    if isinstance(out, str) and (Path(work) / out).is_file():
+        return out
     st = read_state(folder)
     out = st.get('out')
-    if st.get('state') == 'done' and isinstance(out, str) and (Path(work) / out).is_file():
+    if st.get('state') == 'done' and st.get('kind') != 'draft' and isinstance(out, str) and (Path(work) / out).is_file():
         return out
     base = Path(work) / W.OUT
-    have = sorted(base.glob(f'{name}_v*.mp4'), key=lambda p: p.stat().st_mtime) if base.is_dir() else []
+    have = sorted([*base.glob(f'{name}_v*.mp4'), *base.glob(f'{name}_v*.mov')], key=lambda p: p.stat().st_mtime) if base.is_dir() else []
     return W.rel_of(work, have[-1]) if have else None
 
 
@@ -144,6 +256,8 @@ def said_state(work, name):
             return '上一次渲染没跑完就停了（程序退出了）。重新 anim render ' + name + '。'
         return f'正在渲：{progress_words(st)}。等它用 {LATER.format(name=name)}。'
     if s == 'done':
+        if st.get('kind') == 'draft':
+            return f'草稿渲好了：{st.get("out")}（{st.get("seconds", "?")} 秒渲完，只给你看）。放进时间线用 anim put {name} 集名（会出全规格）。'
         return f'渲好了：{st.get("out")}（{st.get("seconds", "?")} 秒渲完）。放进时间线用 anim put {name} 集名。'
     return f'上一次没渲成：{st.get("why") or "原因没拿到"}'
 
@@ -159,7 +273,7 @@ def line_of(stage, percent=None, got=None, total=None, **_):
         return SAY_DOWNLOAD.format(got=round((got or 0) / 1e6), total=max(1, round(total / 1e6)))
     if str(stage).startswith(('下载', '核对')):   # 还没有字节数（刚开始、在核对）
         return SAY_DOWNLOAD.split(' {')[0]
-    if stage in ('画画面', '编码') and isinstance(percent, (int, float)):
+    if str(stage).startswith(('画画面', '编码')) and isinstance(percent, (int, float)):
         return SAY_RENDER.format(pct=int(percent))
     return SAY_START
 
@@ -170,7 +284,8 @@ def parts_said(missing):
                     for x in missing if isinstance(x, dict))
 
 
-def render(work, name, ctx, download=False, wait_only=False):
+def render(work, name, ctx, download=False, wait_only=False, full=False):
+    """full=False 出草稿（试看：低帧率、只渲改过的场）；full=True 出全规格（放进时间线的那一版，anim put、anim make 用）。"""
     folder, _ = W.anim_dir(work, name)
     st = read_state(folder)
     if st.get('state') == 'running' and alive(st.get('pid')):
@@ -178,6 +293,9 @@ def render(work, name, ctx, download=False, wait_only=False):
     if wait_only:
         return said_state(work, name), 0 if st.get('state') == 'done' else 1
     from .main import three, refresh
+    if not full and pieces.one_go(W.load_plan(folder)):
+        full = True
+    t_fg = time.monotonic()
     problems, notes = refresh(work, name)   # 改过的 3d-场景 JSON 照新的重新生成
     folder, plan, bad, warn = build.check(work, name, three)
     bad, warn = problems + bad, notes + warn
@@ -185,7 +303,9 @@ def render(work, name, ctx, download=False, wait_only=False):
     if bad:
         return '还渲不了，先改这些（只改点到的那几场，别的场不用动）：\n' + '\n'.join(f'- {x}' for x in bad) + lost, 1
     build.assemble(folder, plan)
+    t_ready = time.monotonic()
     ready = engine.ready()
+    fg = {'检查装配': round(t_ready - t_fg, 1), '问渲染程序': round(time.monotonic() - t_ready, 1)}   # 前台在起后台渲染之前各花几秒（量开销用）
     if not ready.get('ok'):
         if ready.get('download') and not download:
             took = f'，大概 {ready["minutes"]} 分钟' if ready.get('minutes') else ''
@@ -196,28 +316,53 @@ def render(work, name, ctx, download=False, wait_only=False):
         emit(ctx, 'downloading', what=parts_said(ready.get('missing') or []) or ready['download'], mb=ready.get('mb'))
     else:
         download = False
+        from . import pagecheck
+        broken = pagecheck.check(work, name)   # 有手写场时先在浏览器里加载一遍：脚本一报错，渲染会卡在准备阶段一帧不截
+        if broken:
+            return '还渲不了，页面在浏览器里一加载就出错，先改这些：\n' + '\n'.join(f'- {x}' for x in broken) + lost, 1
+    fg['页面检查'] = round(time.monotonic() - t_fg - fg['检查装配'] - fg['问渲染程序'], 1)
+    segs = pieces.segments(folder, plan, full)
+    if full:
+        same = pieces.full_is_current(work, folder, segs)
+        if same:
+            return (f'{name} 的全规格已经是现在的样子：{same}（上次渲好以后没改过，不用重渲）。' + sheet_said(work, folder, same, plan)
+                    + put_hint(folder, name) + ''.join(f'\n提醒：{x}' for x in warn)), 0
+    left = pieces.todo(segs)
+    plan_said = plan_words(work, segs, left, full, plan)
     clear(folder, STOP, WATCHER, HANDED)   # 上一次留下的「停下」「等着的」不算这一次的
-    out, out_rel = W.next_version(work, name)
+    out, out_rel = W.next_version(work, name, pieces.ext(plan, full)) if full else (folder / pieces.DRAFT, W.rel_of(work, folder / pieces.DRAFT))
     secs = W.total(plan)
-    write_state(folder, state='starting', out=out_rel, started=time.time(), seconds_of_video=secs)
+    kind = 'full' if full else 'draft'
+    write_state(folder, state='starting', out=out_rel, started=time.time(), seconds_of_video=secs, kind=kind, plan=plan_said, fg=fg)
     me = Path(__file__).resolve().parent / 'later.py'
     try:
-        proc = subprocess.Popen([sys.executable, '-B', str(me), str(Path(work).resolve()), 'job', name, out_rel] + (['--download'] if download else []),
+        proc = subprocess.Popen([sys.executable, '-B', str(me), str(Path(work).resolve()), 'job', name, out_rel] + (['--download'] if download else []) + (['--full'] if full else []),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=HIDE, cwd=str(me.parent))   # 不把项目文件夹当工作目录，免得它在渲染期间删不掉、改不了名
     except OSError as error:
         write_state(folder, state='failed', why=f'渲染程序起不来（{error.__class__.__name__}）')
         return f'渲染程序起不来（{error.__class__.__name__}）。照实告诉用户，这次没渲成。' + lost, 1
     RUNNING[:] = [p for p in RUNNING if p.poll() is None] + [proc]   # 留着它，不让 Python 以为没人管
-    if read_state(folder).get('state') == 'starting':   # 后台那一步还没写过状态（它写的都带进程号，渲完了的不盖掉）
-        write_state(folder, state='running', pid=proc.pid, out=out_rel, started=time.time(), stage='准备', percent=0, seconds_of_video=secs)
+    # 「渲染中」由后台那一步自己一开始就写（带它的进程号）。前台不再补写：段都存着时后台几十毫秒就渲完写了「好了」，前台再写会把它盖回「渲染中」
     emit(ctx, 'render', name=name, out=out_rel)
-    guess = engine.estimate(plan)
-    text, code = wait(work, name, folder, ctx)
+    text, code = wait(work, name, folder, ctx, proc=proc)
     if code == 2:   # 还在渲
         W.write_text(folder / HANDED, str(time.time()))
-        return (f'在渲 {name}（{secs:g} 秒的动画，估计要 {guess}）。前台不等了，运行这一条让软件接着等，渲好会把结果交给你：\n{LATER.format(name=name)}'
-                + ''.join(f'\n提醒：{x}' for x in warn)), 0
+        return (f'在渲 {name}：{plan_said}。前台不等了，运行这一条让软件接着等，渲好会把结果交给你（等的时候别再 anim render，会从头再来）：'
+                f'\n{LATER.format(name=name)}' + ''.join(f'\n提醒：{x}' for x in warn)), 0
     return text + ''.join(f'\n提醒：{x}' for x in warn), code
+
+
+def plan_words(work, segs, left, full, plan):
+    """这次要渲什么、复用什么、大概多久（回给成员，让它心里有数、别反复渲）。"""
+    fps, _ = pieces.spec(plan, full)
+    what = f'全规格（{fps:g} 帧/秒）' if full else f'草稿（{fps:g} 帧/秒，只给你看）'
+    if not left:
+        return f'{what}，{len(segs)} 段都没改，直接接上次渲好的，几秒就好'
+    ids = '、'.join('+'.join(s['ids']) for s in left)
+    reuse = len(segs) - len(left)
+    secs = round(sum(s['end'] - s['start'] for s in left), 2)
+    guess = pieces.said_time(pieces.guess_seconds(work, segs))
+    return (f'{what}，要渲第 {ids} 场（共 {secs:g} 秒）' + (f'，另外 {reuse} 段没改，直接用上次渲好的' if reuse else '') + f'，估计{guess}')
 
 
 def told(ctx, line, seen):
@@ -235,7 +380,7 @@ def told(ctx, line, seen):
         emit(ctx, 'progress', text=line)
 
 
-def wait(work, name, folder, ctx, limit=None, prep=False):
+def wait(work, name, folder, ctx, limit=None, prep=False, proc=None):
     """等渲染（prep=True 是等 anim prepare 的下载）结束。回 (话, 码)：0 好了、1 失败、2 还在跑（前台等够了）。"""
     given = ctx.get('foreground_s')
     limit = limit if limit is not None else 6 * 3600 if ctx.get('background') else WAIT if not given else max(10, min(WAIT, given - 5))
@@ -249,12 +394,22 @@ def wait(work, name, folder, ctx, limit=None, prep=False):
             if prep:
                 return (st.get('note') or '动画工具下好了，也核对过了。') + '接着做动画就行。', 0
             out = st.get('out')
+            did = f'，{st["did"]}' if st.get('did') else ''
+            if st.get('kind') == 'draft':
+                return (f'{name} 的草稿渲好了：{out}（{st.get("seconds", "?")} 秒渲完{did}）。草稿是 {pieces.DRAFT_FPS} 帧/秒、压得比较狠，只给你自己看效果，别拿它 cut add。'
+                        f'\n改的话改好几处再一起 anim render（只重渲改过的场）；看好了放进时间线：anim put {name} 集名 --at 秒（会出全规格，也只补渲改过的场）。'), 0
             emit(ctx, 'made', file=out)
-            return (f'{name} 渲好了：{out}（{st.get("seconds", "?")} 秒渲完，{st.get("encoder") or "显卡编码"}）。'
-                    f'\n放进时间线：anim put {name} 集名 --at 秒（不写 --at 就接在最后）。'), 0
+            return (f'{name} 渲好了：{out}（{st.get("seconds", "?")} 秒渲完{did}，{ENCODERS.get(st.get("encoder"), st.get("encoder")) or "显卡编码"}）。'
+                    + sheet_said(work, folder, out, now_plan(folder)) + put_hint(folder, name)), 0
         if st.get('state') == 'failed':
             return (f'动画工具没下成：' if prep else f'{name} 没渲成：') + str(st.get('why') or '原因没拿到'), 1
         told(ctx, st.get('line'), seen)
+        if st.get('state') == 'starting' and proc is not None and proc.poll() is not None:   # 后台那一步一个字没写就退了
+            time.sleep(0.5)
+            if read_state(folder).get('state') != 'starting':
+                continue
+            write_state(folder, state='failed', why='渲染程序起来就退出了，没留下原因')
+            return f'{name} 没渲成：渲染程序起来就退出了，没留下原因。可以再 anim render {name} 试一次；再不行照实告诉用户。', 1
         if st.get('state') == 'running' and not alive(st.get('pid')):
             time.sleep(0.5)
             st = read_state(folder)
@@ -276,13 +431,23 @@ def wait(work, name, folder, ctx, limit=None, prep=False):
         time.sleep(1)
 
 
-def job(work, name, out_rel, download):
-    """后台进程里真正去渲的那一步（要下载就先下载）。先渲到 动画/<名字>/.出片/，成了再挪到成品文件夹，半截的文件不会出现在素材里。"""
+def job(work, name, out_rel, download, full=False):
+    """后台进程里真正去渲的那一步（要下载就先下载）。分段渲：指纹没变的段直接用 .片段/ 里上次渲好的，只渲变了的段，最后接起来。
+    先出到 动画/<名字>/.出片/，成了再挪到位置，半截的文件不会出现在素材里。"""
     folder, _ = W.anim_dir(work, name)
     plan = W.load_plan(folder)
     t0 = time.time()
-    base = dict(pid=os.getpid(), out=out_rel, started=t0, seconds_of_video=W.total(plan))
+    kind = 'full' if full else 'draft'
+    prior = read_state(folder)
+    base = dict(pid=os.getpid(), out=out_rel, started=t0, seconds_of_video=W.total(plan), kind=kind, fg=prior.get('fg'), plan=prior.get('plan'))
+    write_state(folder, state='running', stage='准备', percent=0, **base)   # 一开始就写上自己的进程号，前台和 anim wait 照它判断还在不在
     stop_flag = folder / STOP
+    fps, quality = pieces.spec(plan, full)
+    segs = pieces.segments(folder, plan, full)
+    left = pieces.todo(segs)
+    frames_left = sum(s['frames'] for s in left) or 1
+    done_frames = [0]
+    which = ['']
 
     def stopping():
         return stop_flag.exists() or watcher_gone(folder) or nobody_waits(folder)
@@ -290,22 +455,149 @@ def job(work, name, out_rel, download):
     def progress(stage, percent=None, **more):
         write_state(folder, state='running', stage=stage, percent=percent, line=line_of(stage, percent, **more), **base)
 
+    def seg_progress(stage, percent=None, **more):   # 一段里的百分比折成这次要渲的全部帧里的百分比
+        if isinstance(percent, (int, float)) and stage in ('画画面', '编码'):
+            seg = current[0]
+            percent = min(99, int((done_frames[0] + seg['frames'] * percent / 100) * 100 / frames_left))
+        progress(stage + which[0], percent, **more)
+
+    current = [None]
     final = Path(work) / out_rel
     temp = W.folder(work, f'{W.HOME}/{name}/.出片') / final.name
     try:
         if download:
             progress('下载渲染组件')
             engine.prepare(progress, stopping)
-        try:
-            got = engine.render(folder, temp, plan, progress, stopping)
-        except engine.Failed:
-            if nobody_waits(folder):
-                raise engine.Failed(f'前台交给 later 以后 {GRACE // 60} 分钟没人接着等（多半是这件活被停了），渲染就停了。要的话再 anim render {name}')
-            raise
+        W.folder(work, f'{W.HOME}/{name}/{pieces.CACHE}')
+        got = {}
+        whole = [pieces.whole_first(segs)]
+
+        def same_as_started(ids=None):   # 装页以后核一遍：开工后成员又改了哪场，这次渲的就和记的指纹对不上，不能存
+            now = {s['key'] for s in pieces.segments(folder, W.load_plan(folder), full)}
+            changed = [', '.join(s['ids']) for s in segs if (ids is None or s['ids'] == ids) and s['key'] not in now]
+            if changed:
+                raise engine.Failed(f'渲的时候第 {"、".join(changed)} 场又被改了，这次渲的不算。改好以后再 anim render {name}')
+
+        def render_whole():   # 整页一次渲（每段开头放关键帧），成片就用它；再按段切开存进 .片段/，以后改哪段只渲哪段
+            total = sum(s['frames'] for s in segs) or 1
+            current[0], done_frames[0], which[0] = {'frames': total}, 0, ''
+            piece = temp.with_name(f'{segs[0]["key"]}.整页.part{pieces.ext(plan, full)}')
+            started = time.time()
+            build.assemble(folder, plan)
+            same_as_started()
+            try:
+                did = engine.render(folder, piece, plan, whole_progress, stopping, fps=fps, quality=quality,
+                                    keyframes_at=pieces.cuts(segs) if len(segs) > 1 else None, alpha=pieces.alpha(plan, full))
+            except engine.Failed:
+                if nobody_waits(folder):
+                    raise engine.Failed(f'前台交给 later 以后 {GRACE // 60} 分钟没人接着等（多半是这件活被停了），渲染就停了。要的话再 anim render {name}')
+                raise
+            if not piece.is_file() or piece.stat().st_size < 1000:
+                raise engine.Failed('渲染程序说渲完了，可是没出视频文件')
+            pieces.learn(work, time.time() - started, total)
+            try:   # 整页的渲染日志放 .片段/ 里（排查慢在哪），下一次整页渲盖掉
+                os.replace(str(piece) + '.done.log', folder / pieces.CACHE / '整页.log')
+            except OSError:
+                pass
+            if not (did or {}).get('keyframes'):   # 这台电脑的显卡编码保证不了切点是 IDR（英特尔、AMD）：不切，每次整页渲
+                base['did'] = f'整页一次渲（{len(segs)} 段）；这台电脑的显卡编码不能按段存，改一场也是整页渲'
+            else:
+                progress('按段存好', 99)
+                try:
+                    engine.split(piece, pieces.cuts(segs), [s['file'] for s in segs])
+                    base['did'] = f'整页一次渲（{len(segs)} 段），已按段存好，以后改哪场只渲那一段'
+                except engine.Failed as error:   # 切不开不耽误这次的成片，只是下次改一场还得整页渲
+                    base['did'] = f'整页一次渲（{len(segs)} 段）；按段存没成（{error}），下次改一场还会整页渲'
+            os.replace(piece, temp)
+            return did
+
+        def whole_progress(stage, percent=None, **more):
+            if isinstance(percent, (int, float)) and stage in ('画画面', '编码'):
+                percent = min(99, int(percent))
+            progress(stage, percent, **more)
+
+        def drop_cache():   # 存的段不能接了（编码参数对不上、单渲的帧数不对）：清掉，改整页渲再切开存
+            for s in segs:
+                for q in (s['file'], s['file'].with_suffix('.log')):
+                    try:
+                        q.unlink()
+                    except OSError:
+                        pass
+
+        if whole[0]:
+            left = []
+            got = render_whole()
+        for i, seg in enumerate(left):
+            current[0] = seg
+            which[0] = f'（第 {i + 1}/{len(left)} 段）' if len(left) > 1 else ''
+            piece = temp.with_name(f'{seg["key"]}.part{pieces.ext(plan, full)}')
+            started = time.time()
+            page = None
+            if len(segs) > 1:   # 这一段单独装一页、从 0 秒起整页渲（不用 --start/--end：截段时 HyperFrames 不边抓边编，每段多花 5 到 16 秒）
+                page = f'段_{seg["key"]}.html'
+                build.assemble(folder, plan, only=seg['ids'], name=page, total=seg['end'] - seg['start'])
+                same_as_started(seg['ids'])
+            else:   # 只有一段：照现在的场景重新装整页再核指纹（前台装页后还查了页面，这段时间里场可能又被改了）
+                build.assemble(folder, plan)
+                same_as_started()
+            try:
+                got = engine.render(folder, piece, plan, seg_progress, stopping, fps=fps, quality=quality, composition=page, alpha=pieces.alpha(plan, full))
+            except engine.Failed:
+                if nobody_waits(folder):
+                    raise engine.Failed(f'前台交给 later 以后 {GRACE // 60} 分钟没人接着等（多半是这件活被停了），渲染就停了。要的话再 anim render {name}')
+                raise
+            finally:
+                if page:
+                    try:
+                        (folder / page).unlink()
+                    except OSError:
+                        pass
+            if not piece.is_file() or piece.stat().st_size < 1000:
+                raise engine.Failed('渲染程序说渲完了，可是没出视频文件')
+            if page and isinstance(got.get('frames'), int) and got['frames'] != seg['frames']:   # 单渲出来的帧数和这一段该有的对不上：接上去成片会差帧，不存，改整页渲
+                piece.unlink()
+                drop_cache()
+                whole[0] = True
+                got = render_whole()
+                break
+            os.replace(piece, seg['file'])
+            try:   # 这一段的渲染日志跟着它放（排查慢在哪；清缓存时一起清）
+                os.replace(str(piece) + '.done.log', seg['file'].with_suffix('.log'))
+            except OSError:
+                pass
+            pieces.learn(work, time.time() - started, seg['frames'])
+            done_frames[0] += seg['frames']
+        if whole[0]:
+            pass   # 成片就是整页渲出来的那个，已经在 temp
+        elif len(segs) == 1:
+            import shutil
+            shutil.copyfile(segs[0]['file'], temp)
+        else:
+            progress('接起来', 99)
+            try:
+                engine.concat(temp, [s['file'] for s in segs])
+            except engine.Mismatch:   # 存的段和这次渲的编码参数对不上（换了电脑、换了显卡编码、升级过）：清掉这几段，整页重渲
+                drop_cache()
+                whole[0] = True
+                got = render_whole()
         if not temp.is_file() or temp.stat().st_size < 1000:
             raise engine.Failed('渲染程序说渲完了，可是没出视频文件')
-        W.folder(work, W.OUT)
+        if full:
+            W.folder(work, W.OUT)
         os.replace(temp, final)
+        if pieces.alpha(plan, full):
+            progress('做看样图', 99)
+            sheet(work, folder, plan, final)
+        if full:
+            W.write_text(folder / pieces.FULL, json.dumps({'keys': [s['key'] for s in segs], 'out': out_rel}, ensure_ascii=False))
+        for s in segs:   # 用过的段摸一下：清理时最近用过的留着
+            try:
+                os.utime(s['file'])
+            except OSError:
+                pass
+        pieces.prune(folder, {s['key'] for s in segs} | set(pieces.full_record(folder).get('keys') or []))
+        if not whole[0]:
+            base['did'] = (f'渲了 {len(left)} 段' + (f'、{len(segs) - len(left)} 段没改直接用上次的' if len(segs) > len(left) else '')) if left else f'{len(segs)} 段都没改，直接接上次的'
     except engine.Failed as error:
         write_state(folder, state='failed', why=str(error), **base)
         return 1

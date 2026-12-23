@@ -2065,7 +2065,7 @@ def review_nudge(ctx):
 
 
 def proof_lines(work, box, file, doc, total, result, ep):
-    """交片自查（proof.py）：字卡全程不动、字卡和字幕同一句当场说；重录没剪净、角上的台标水印交给后台，交活时核心核对。"""
+    """交片自查（proof.py）：字卡全程不动、字卡和字幕同一句当场说；同一句说了两遍、前后声音大小、角上的台标水印交给后台，查到的只提醒。"""
     try:
         from . import proof
         return proof.begin(work, box, file, doc, total, (result.get('width') or 0, result.get('height') or 0), ep)[0]

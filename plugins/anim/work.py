@@ -147,6 +147,26 @@ def total(plan):
     return round(sum(float(s.get('dur') or 0) for s in plan['scenes'] if not s.get('over')), 3)
 
 
+def spans(plan):
+    """每一场在这个动画里从第几秒到第几秒：{场号: (起, 止)}。几场首尾接着放；叠层（--over）从它底下那一场开头起。"""
+    out, t = {}, 0.0
+    for s in plan['scenes']:
+        if not s.get('over'):
+            out[str(s['id'])] = (round(t, 3), round(t + float(s.get('dur') or 0), 3))
+            t += float(s.get('dur') or 0)
+    for s in plan['scenes']:
+        if s.get('over'):
+            t = out.get(str(s['over']), (0.0, 0.0))[0]
+            out[str(s['id'])] = (t, round(t + float(s.get('dur') or 0), 3))
+    return out
+
+
+def when(plan, at=0.0):
+    """各场出现的时刻，说给成员听：第 01 场 0–3 秒、第 02 场 3–7 秒。at 是这个动画放在时间线第几秒。"""
+    got = spans(plan)
+    return '、'.join(f'第 {s["id"]} 场 {got[str(s["id"])][0] + at:g}–{got[str(s["id"])][1] + at:g} 秒' for s in plan['scenes'])
+
+
 def next_id(plan):
     used = {str(s.get('id')) for s in plan['scenes']}
     n = 1
@@ -164,12 +184,13 @@ def find_scene(plan, sid):
     raise Bad(f'这个动画里没有第 {sid} 场。现有的场：{"、".join(str(s.get("id")) for s in plan["scenes"]) or "还没有"}。')
 
 
-def next_version(work, name):
+def next_version(work, name, ext='.mp4'):
+    """下一版全规格放哪：名字_v几（透明叠加层是 .mov）。版号 .mp4、.mov 一起数，不重号。"""
     out = folder(work, OUT)
     n = 1
-    while (out / f'{name}_v{n}.mp4').exists():
+    while (out / f'{name}_v{n}.mp4').exists() or (out / f'{name}_v{n}.mov').exists():
         n += 1
-    return out / f'{name}_v{n}.mp4', f'{OUT}/{name}_v{n}.mp4'
+    return out / f'{name}_v{n}{ext}', f'{OUT}/{name}_v{n}{ext}'
 
 
 def rel_of(work, path):

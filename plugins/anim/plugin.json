@@ -1,6 +1,6 @@
 {
   "name": "anim",
-  "line": "动画和原理科普片：会动的字、图表、3D，图形和3D能叠放；先 anim list",
+  "line": "动画和原理科普片：会动的字、图表、立体标题；先 anim list",
   "usage": "python {kit}/tool.py anim make 名字 标题 --title 大标题 --like 集名",
   "evidence": "讲解、口播的片子要一段会动的标题、数据或图表时，软件只能出静态图再打关键帧；成员自己手写一整个网页动画工程，文件太长，写到一半连接就断，规矩只好把它挡在外面。",
   "always": true,

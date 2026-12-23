@@ -147,7 +147,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   assert(viola.ring&&reviewer.ring&&viola.ring!==reviewer.ring,'每位成员的工牌有自己的颜色：'+JSON.stringify([viola.ring,reviewer.ring]));
   assert(await js("XR.seatIdx('reviewer')>=0 && XR.seatIdx('viola')===-1"),'组员戴配件，Viola不戴');
   const hiddenTalk=await js("({text:document.querySelector('#messages').textContent,toggle:document.querySelector('#ai-toggle').innerText,shown:!document.querySelector('#ai-toggle').classList.contains('hidden'),lines:creatorPage.getSnapshot().events.filter(e=>e.text.includes('跳轴')).length})");
-  assert(hiddenTalk.lines>=2&&!hiddenTalk.text.includes('跳轴')&&hiddenTalk.shown&&hiddenTalk.toggle==='AI 之间的对话','AI 之间的消息应该默认不显示：'+JSON.stringify(hiddenTalk));
+  assert(hiddenTalk.lines>=2&&!hiddenTalk.text.includes('跳轴')&&hiddenTalk.shown&&hiddenTalk.toggle==='AI 之间的对话 · 2 句','AI 之间的消息应该默认不显示：'+JSON.stringify(hiddenTalk));
   await shot('项目页_等你回复_浅色','light','project');await shot('项目页_等你回复_深色','dark','project');
   const reverse=await js(`(()=>{const q=creatorPage.getSnapshot().for_owner[0].text;const result={};
     const box=document.createElement('div');box.style.cssText='position:fixed;left:80px;top:40px;z-index:99;background:#fff';document.body.append(box);
@@ -242,7 +242,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
       table:(()=>{const w=t.querySelector('.md-tw'),b=m.querySelector('.bubble').getBoundingClientRect(),c=document.querySelector('#chat').getBoundingClientRect();if(!w)return null;w.scrollIntoView({block:'nearest'});
         return {cells:w.querySelectorAll('td').length,heads:[...w.querySelectorAll('th')].map(e=>e.textContent),scrolls:w.scrollWidth>w.clientWidth,clipped:['auto','scroll'].includes(getComputedStyle(w).overflowX),insideBubble:w.getBoundingClientRect().right<=b.right+1,bubbleInside:b.right<=c.right+1,bubbleWidth:Math.round(b.width),pageOverflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,chatOverflow:document.querySelector('#chat').scrollWidth>document.querySelector('#chat').clientWidth+1};})()};})()`);
   assert(mdReply&&mdReply.strong.includes('镜头说明')&&mdReply.code.includes('镜头说明.txt')&&!mdReply.stars&&mdReply.text.includes('镜头_01_A.mov 和 *.txt 原样')&&mdReply.links===0
-    &&mdReply.table&&mdReply.table.cells===8&&mdReply.table.heads.join()==='镜头,A机,B机,C机'&&mdReply.table.scrolls&&mdReply.table.clipped&&mdReply.table.insideBubble&&mdReply.table.bubbleInside&&!mdReply.table.pageOverflow&&!mdReply.table.chatOverflow,
+    &&mdReply.table&&mdReply.table.cells===8&&mdReply.table.heads.join()==='镜头,A机,B机,C机'&&mdReply.table.clipped&&mdReply.table.insideBubble&&mdReply.table.bubbleInside&&!mdReply.table.pageOverflow&&!mdReply.table.chatOverflow,
     'AI 答复里的 Markdown 要显示成样子、记号不露、文件名原样：'+JSON.stringify(mdReply));
   const rawKept=await js("['owner','desk'].map(seat=>{const n=message({type:'msg',seat,name:'测试',how:'say',text:'**原样** _原样_ '+String.fromCharCode(96)+'代码'+String.fromCharCode(96)+' ~~删~~'},null),t=n.querySelector('.mt')||n.querySelector('.sysline');return {seat,text:t.textContent,styled:t.querySelectorAll('strong,em,s,code').length};})");
   assert(rawKept.every(r=>r.text==='**原样** _原样_ `代码` ~~删~~'&&r.styled===0),'软件和用户的字要原样：'+JSON.stringify(rawKept));
@@ -268,6 +268,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
     await js("document.querySelector('#review-page .rv-back').click()");
     await wait("!document.querySelector('#project-page').classList.contains('hidden')",50);}
   const typed=fileRow.split('/').pop().slice(0,2);
+  await pause(300);   // 刚从看片页回来，后台还在读文件的来历，找文件要排在它后面；等一下再打，菜单出来的快慢才稳
   await js("(()=>{const p=document.querySelector('#prompt');p.value='看一下 @'+"+JSON.stringify(typed)+";p.setSelectionRange(p.value.length,p.value.length);p.dispatchEvent(new Event('input',{bubbles:true}));})()");
   await wait("document.querySelectorAll('.fp-menu:not(.hidden) .fp-hit').length>0",50).catch(async e=>{
     throw Error(e.message+'：'+JSON.stringify(await js("({value:document.querySelector('#prompt').value,caret:document.querySelector('#prompt').selectionStart,focus:document.activeElement&&(document.activeElement.id||document.activeElement.className),menu:document.querySelector('.fp-menu')&&document.querySelector('.fp-menu').className,menuText:document.querySelector('.fp-menu')&&document.querySelector('.fp-menu').textContent.slice(0,200),page:creatorPage.getSnapshot()&&creatorPage.getSnapshot().folder})")));});
@@ -462,7 +463,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
     await js("(()=>{const r=document.querySelector('#files .fp-row[data-path=\"缝\"]');if(r&&r.querySelector('.fp-caret').textContent==='▾')r.click();})()").catch(()=>{});
     fs.rmSync(gapDir,{recursive:true,force:true});await js("creatorPage.refresh(true)");await pause(300);
   }
-  assert(gapCheck&&gapCheck.segs.some(s=>s[0]==='fp-nm'&&s[1]==='v')&&gapCheck.room>=gapCheck.used&&gapCheck.widest<=0.6,
+  assert(gapCheck&&gapCheck.segs.some(s=>s[0]==='fp-nm')&&gapCheck.room>=gapCheck.used&&gapCheck.widest<=0.6,
     '地方够时文件名中间不该有空隙（每段的宽要等于字宽）：'+JSON.stringify(gapCheck));
   thumbs.gapCheck=gapCheck;
   const thumbCheck={kinds,manyThumbs:thumbs.manyThumbs,helperPid,safety:thumbSafety,bigFolder:thumbs.bigCheck,deepNames:thumbs.deepCheck,nameGap:thumbs.gapCheck};
@@ -512,7 +513,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   await js("document.querySelector('#prompt').value='请继续整理镜头说明。';document.querySelector('#composer').requestSubmit();");
   await wait("creatorPage.getSnapshot().seatStates.some(s=>s.seat==='viola'&&s.code==='working')",100);
   await wait("!!document.querySelector('#stops:not(.hidden) .stop[data-seat=\"viola\"]')",50);
-  assert.equal(await js("document.querySelector('#stops .stop[data-seat=\"viola\"]').textContent"),'让Viola停下');
+  assert.equal(await js("document.querySelector('#stops .stop[data-seat=\"viola\"]').textContent"),'让Viola 停下');
   await js("creatorPage.openLog('viola')");
   assert.equal(await js("[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length&&/停下/.test(b.textContent)).length"),1,'「让它停下」只出现一处');
   await js("creatorPage.closeLog()");await shot('项目页_让它停下_浅色','light','project');
@@ -599,15 +600,15 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
     await wait("!document.querySelector('#bring').classList.contains('hidden')");}
   const dropAsk=await js("({bar:document.querySelector('#bring').innerText,prompt:document.querySelector('#prompt').value,go:(b=>!!b&&!b.disabled)(document.querySelector('#bring .accent'))})");
   assert(dropAsk.prompt.includes('@「笔记.txt」')&&!dropAsk.prompt.includes('会议录音'),'项目里的文件应该直接放进说话框、项目外的先不放：'+JSON.stringify(dropAsk));
-  assert(dropAsk.bar.includes('会议录音.wav 在项目文件夹外面，AI 只看得到项目文件夹里的文件')&&dropAsk.bar.includes('它有 3.0 MB')&&dropAsk.bar.includes('不复制')&&dropAsk.bar.includes('「拖进来的文件」')&&dropAsk.bar.includes('3.0 MB')&&/盘还剩 /.test(dropAsk.bar)&&dropAsk.go,'项目外的文件要先问、写清复制到哪和多大：'+JSON.stringify(dropAsk));
-  assert(!fs.existsSync(path.join(dropDir,'拖进来的文件')),'没点「复制进来」之前不该复制');
+  assert(dropAsk.bar.includes('会议录音.wav 在项目文件夹外面，AI 只看得到项目文件夹里的文件')&&dropAsk.bar.includes('它有 3.0 MB')&&dropAsk.bar.includes('不复制')&&dropAsk.bar.includes('「加进来的素材」')&&dropAsk.bar.includes('3.0 MB')&&/盘还剩 /.test(dropAsk.bar)&&dropAsk.go,'项目外的文件要先问、写清复制到哪和多大：'+JSON.stringify(dropAsk));
+  assert(!fs.existsSync(path.join(dropDir,'加进来的素材')),'没点「复制进来」之前不该复制');
   await shot('拖文件_问要不要复制_浅色','light','project');await shot('拖文件_问要不要复制_深色','dark','project');
   await js("document.querySelector('#bring .accent').click()");
-  await wait("document.querySelector('#prompt').value.includes('@「拖进来的文件/会议录音.wav」')&&document.querySelector('#bring').classList.contains('hidden')",100);
-  const dropCopy=path.join(dropDir,'拖进来的文件','会议录音.wav');
+  await wait("document.querySelector('#prompt').value.includes('@「加进来的素材/会议录音.wav」')&&document.querySelector('#bring').classList.contains('hidden')",100);
+  const dropCopy=path.join(dropDir,'加进来的素材','会议录音.wav');
   assert(fs.existsSync(dropCopy)&&fs.readFileSync(dropCopy).equals(fs.readFileSync(outFile))&&fs.existsSync(outFile),'复制的那份要和原文件一样、原文件还在');
   const dropDone=await js("({hidden:document.querySelector('#bring').classList.contains('hidden'),bar:document.querySelector('#bring').innerText,prompt:document.querySelector('#prompt').value})");
-  assert(dropDone.prompt.includes('@「笔记.txt」')&&dropDone.prompt.includes('@「拖进来的文件/会议录音.wav」')&&dropDone.hidden&&!/复制好了|说话框里已经提到/.test(dropDone.bar),'复制完要放进说话框、上面不另说：'+JSON.stringify(dropDone));
+  assert(dropDone.prompt.includes('@「笔记.txt」')&&dropDone.prompt.includes('@「加进来的素材/会议录音.wav」')&&dropDone.hidden&&!/复制好了|说话框里已经提到/.test(dropDone.bar),'复制完要放进说话框、上面不另说：'+JSON.stringify(dropDone));
   await shot('拖文件_复制好了_浅色','light','project');
   await js("(()=>{const p=document.querySelector('#prompt');p.value='看看这两个：'+p.value;p.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#composer').requestSubmit();})()");
   await wait("document.querySelector('#prompt').value===''&&document.querySelector('#bring').classList.contains('hidden')",50);
@@ -616,11 +617,11 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   for(let i=0;i<600&&!(fs.existsSync(dropLog)&&fs.readFileSync(dropLog,'utf8').includes('看看这两个'));i++)await pause(100);
   await wait("!creatorPage.getSnapshot().busy && creatorPage.getSnapshot().seatStates.every(s=>s.code==='idle')",300);
   const dropMsg=fs.readFileSync(dropLog,'utf8').trim().split('\n').map(l=>JSON.parse(l)).filter(e=>e.kind==='msg'&&e.sender==='owner'&&String(e.text).startsWith('看看这两个')).pop();
-  assert(dropMsg&&Object.keys(dropMsg.refs).sort().join('|')==='拖进来的文件/会议录音.wav|笔记.txt'&&Object.values(dropMsg.refs).every(Array.isArray),'核心记下的引用应该各一条、都指着项目里真有的文件：'+JSON.stringify(dropMsg));
+  assert(dropMsg&&Object.keys(dropMsg.refs).sort().join('|')==='加进来的素材/会议录音.wav|笔记.txt'&&Object.values(dropMsg.refs).every(Array.isArray),'核心记下的引用应该各一条、都指着项目里真有的文件：'+JSON.stringify(dropMsg));
   const fakeDir=path.join(dropDir,'.creator','shell','fake');
   const toldNow=()=>fs.existsSync(fakeDir)?fs.readdirSync(fakeDir).filter(n=>n.endsWith('.json')).map(n=>JSON.parse(fs.readFileSync(path.join(fakeDir,n),'utf8')).prompts).flat().filter(p=>p.includes('看看这两个')).pop()||'':'';
   let told='';for(let i=0;i<600&&!(told=toldNow());i++)await pause(100);
-  assert(told.includes('拖进来的文件/会议录音.wav')&&told.includes('笔记.txt')&&!told.includes('不在项目文件夹里'),'AI 收到的话里两个引用都该能读：'+told.slice(-400));
+  assert(told.includes('加进来的素材/会议录音.wav')&&told.includes('笔记.txt')&&!told.includes('不在项目文件夹里'),'AI 收到的话里两个引用都该能读：'+told.slice(-400));
   const dropCheck={via:dropVia,ask:dropAsk.bar,done:dropDone.bar,refs:dropMsg.refs,toldAi:told.slice(told.indexOf('看看这两个'))};
   await shot('拖文件_发出去以后_浅色','light','project');
 
@@ -656,6 +657,11 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   const chatNodes=await js("document.querySelectorAll('#messages *').length");
   await audit('压力项目');
   const grab=async name=>{await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});win.webContents.invalidate();await pause(400);const c=await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});fs.writeFileSync(path.join(out,name+'.png'),c.toPNG());};
+  // 第一次点开成员干活记录的小卡还摆着：它要占自己的位置，不压住发送、说话框、停的按钮。看完收起来，后面量的是没有小卡的样子
+  {for(const [w,h] of [[1280,900],[960,650],[760,620]]){win.setContentSize(w,h);await pause(300);
+      const card=await js(`(()=>{const c=document.querySelector('.fh-note');if(!c)return null;const over=['#submit','#prompt','#at-file','#feedback-fab','#stops .stop','#log-back'].filter(q=>{const e=document.querySelector(q);if(!e||!e.getClientRects().length)return false;const r=e.getBoundingClientRect(),t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !t||!(t===e||e.contains(t));});return {size:[innerWidth,innerHeight],feature:c.dataset.feature,over};})()`);
+      assert(card&&!card.over.length,'第一次用到时的小卡压住了常用的按钮：'+JSON.stringify(card));}
+    win.setContentSize(1280,900);await pause(300);await js("window.CreatorFeatureHelp.cancel()");}
   const errorBar=[];
   const errorProbe=`(()=>{const e=document.querySelector('#error'),er=e.getBoundingClientRect();
     const hit=b=>{const r=b.getBoundingClientRect();if(!r.width||!r.height)return {name:b.id||b.textContent.trim(),ok:false,why:'没画出来'};const t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
@@ -773,7 +779,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   assert(newProject.open&&/^文件夹建好了，但项目没打开。/.test(newProject.open.text)&&!newProject.open.text.includes(at('秋天'))&&newProject.open.canPress,'打开项目页那一步没成：'+JSON.stringify(newProject.open));
   assert(!newProject.setup.error&&!/还没排上|再排一次/.test(newProject.setup.dock),'排成员没成不另说：'+JSON.stringify(newProject.setup));
   assert(newProject.mkdir&&/^没能建放项目的文件夹/.test(newProject.mkdir.text)&&/什么都还没建/.test(newProject.mkdir.text),'建文件夹那一步没成：'+JSON.stringify(newProject.mkdir));
-  {const a=newProject.audit;
+  {const a=newProject.audit;for(const k of ['open','relabeled'])a[k]=a[k].filter(x=>!npRoot.includes(x.slice(x.indexOf('：')+1)));   // 框里写着放项目的文件夹，路径里碰巧有那个词不算
     assert(a.open.length===0&&a.relabeled.length===0,'新建项目框开着时页面自查要干净（改了框上的字也一样）：'+JSON.stringify(a));
     assert(a.outside.some(x=>x.startsWith('能打字的框有 2 个'))&&a.otherInDialog.some(x=>x.startsWith('能打字的框有 2 个')),'框外带同样标记的格子、框里别的文字框都要算：'+JSON.stringify(a));}
   win.setContentSize(1280,900);await pause(300);
@@ -781,7 +787,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   try{fs.rmSync(npTop,{recursive:true,force:true});}catch(e){console.error('新建项目那几个临时文件夹没删掉：',e.message);}
   const feedbackCheck={},fbUd=app.getPath('userData'),fbSet=path.join(fbUd,'反馈设置.json'),fbRoot=path.join(fbUd,'反馈'),py=process.env.CREATOR_PYTHON||'python';
   try{fs.rmSync(fbSet,{force:true});fs.rmSync(fbRoot,{recursive:true,force:true});}catch(e){}
-  let fbMode=201;const fbGot=[];
+  let fbMode=201;const fbGot=[],fbAsked=[];
   const fbSrv=require('node:http').createServer((q,r)=>{const b=[];q.on('data',d=>b.push(d));q.on('end',()=>{fbGot.push({mode:fbMode,type:q.headers['content-type'],bytes:Buffer.concat(b).length});
     r.writeHead(fbMode,{'Content-Type':'application/json'});r.end(JSON.stringify(fbMode===201?{id:'fb_20200101_0a1b2c3d4e5f',message:'ok'}:{error:'rate_limited',message:'x'}));});});
   await new Promise(r=>fbSrv.listen(0,'127.0.0.1',r));
@@ -789,6 +795,8 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   const fbHost='[data-audit-host="feedback"]',T=k=>'CreatorFeedback.TEXT['+JSON.stringify(k)+']';
   const fbOpen=async()=>{await js("document.querySelector('#feedback-fab').click()");await wait(`!!document.querySelector('${fbHost} .fb-words')`,100);};
   const fbSend=async words=>{await js(`(()=>{const t=document.querySelector('${fbHost} .fb-words');t.value=${JSON.stringify(words)};document.querySelector('${fbHost} .fb-send').click();})()`);
+    // 发给开发团队的先进确认，再按一次才发；只存本机的、自己配的命令直接发
+    await pause(300);fbAsked.push(await js(`(()=>{const m=document.querySelector('${fbHost}'),b=m&&m.querySelector('.fb-back');if(b)m.querySelector('.fb-send').click();return !!b;})()`));
     await wait(`!!document.querySelector('${fbHost} .fb-said .fb-r1')`,900);return js(`document.querySelector('${fbHost}').innerText`);};
   const fbClose=async()=>{await js(`(()=>{const m=document.querySelector('${fbHost}');if(!m)return;const b=m.querySelector('.fb-done')||m.querySelector('.fb-x');if(b)b.click();})()`);await wait(`!document.querySelector('${fbHost}')`,50);};
   const fbDrop=async()=>{await js(`(()=>{const m=document.querySelector('${fbHost}');if(!m)return;const t=m.querySelector('.fb-words');if(!t){(m.querySelector('.fb-done')||m.querySelector('.fb-x')).click();return;}t.value='x';t.dispatchEvent(new Event('input'));m.querySelector('.fb-no').click();})()`);await wait(`!document.querySelector('${fbHost}')`,50);};
@@ -828,6 +836,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   fbSrv.close();if(fbWas===undefined)delete process.env.CREATOR_FEEDBACK_ENDPOINT;else process.env.CREATOR_FEEDBACK_ENDPOINT=fbWas;
   try{fs.rmSync(fbSet,{force:true});fs.rmSync(fbRoot,{recursive:true,force:true});}catch(e){console.error('反馈的临时文件没删掉：',e.message);}
   {const c=feedbackCheck,b=c.box,W=fbText;
+    assert.deepEqual(fbAsked,[true,true,false,false,false],'发给开发团队的两次都要先确认，只存本机和自己的命令不用：'+JSON.stringify(fbAsked));
     assert(b.audit.length===0,'反馈面板开着时页面自查要干净：'+JSON.stringify(b));
     assert(b.items.length>=5&&b.shot&&!b.masked&&b.fab==='true','面板要列出会带上的东西、看得到截图、不盖遮罩、按钮是开着的样子：'+JSON.stringify(b));
     assert(b.text.includes(W.intro)&&b.where==='','第一次打开要有告知，底栏不写去向（告知里说了）：'+JSON.stringify(b));

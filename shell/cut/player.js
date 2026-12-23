@@ -21,6 +21,20 @@
       image.data[4*(y*n+x)+3]=255*M.maskAlpha(m,(x+.5)/n,(y+.5)/n,ar);
     g.putImageData(image,0,0);memo.set(key,canvas);if(memo.size>8)memo.delete(memo.keys().next().value);return canvas;
   }
+  // 透明层的预览副本（media.cjs 的 alphaCopy）：一帧并排两半，一半是乘过透明度的颜色，一半是透明那一层。按这一层在画布上的大小取下来，合成一张带透明的图
+  function joined(player,el,s,L,k){
+    const w=Math.max(1,Math.min(2048,Math.round(L.w*k))),h=Math.max(1,Math.min(2048,Math.round(L.h*k))),b=L.crop;
+    const pair=player.joinPair||(player.joinPair=[0,1].map(()=>document.createElement('canvas')));
+    const vw=el.videoWidth/(s.stack==='h'?2:1),vh=el.videoHeight/(s.stack==='v'?2:1),fx=vw/s.w,fy=vh/s.h;
+    const [face,cut]=pair.map((cv,i)=>{if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+      const g=cv.getContext('2d',{willReadFrequently:true});g.clearRect(0,0,w,h);g.imageSmoothingQuality='high';
+      g.drawImage(el,b.sx*fx+(i&&s.stack==='h'?vw:0),b.sy*fy+(i&&s.stack==='v'?vh:0),b.sw*fx,b.sh*fy,0,0,w,h);return g;});
+    const image=face.getImageData(0,0,w,h),d=image.data,a=cut.getImageData(0,0,w,h).data;
+    for(let i=0;i<d.length;i+=4){const v=a[i]<4?0:a[i]>251?255:a[i];d[i+3]=v;   // 编码带来的一两级误差：几乎全透明的当全透明，几乎不透明的当不透明
+      if(v&&v<255){const q=255/v;d[i]*=q;d[i+1]*=q;d[i+2]*=q;}}   // 画布收的是没乘透明度的颜色，除回去
+    face.putImageData(image,0,0);
+    return {canvas:pair[0],crop:{sx:0,sy:0,sw:w,sh:h}};
+  }
   function drawLayer(g,c,src,L,k){
     g.save();g.translate(L.cx*k,L.cy*k);if(L.rotation)g.rotate(L.rotation*Math.PI/180);g.scale(L.flipH?-1:1,L.flipV?-1:1);
     const w=L.w*k,h=L.h*k,b=L.crop;
@@ -57,7 +71,7 @@
   }
   class Player{
     constructor(canvas,o){
-      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.unproxy=o.unproxy||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
+      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
       this.src=null;this.doc=null;this.posts=[];this.mediaDur=o.mediaDur||null;this.t=0;this.playing=false;this.rate=1;this.range=null;this.wall0=0;this.t0=0;this.pool=new Map();this.images=new Map();this.audio=null;this.raf=0;this.dirty=true;this.missing=new Set();this.volume=1;
       this.scrubbing=false;this.scrubSample=null;
       this.loop=()=>{this.raf=0;this.tick();if(this.playing||this.dirty||this.waiting())this.raf=requestAnimationFrame(this.loop);};
@@ -100,6 +114,7 @@
       if(this.t>this.duration)this.t=this.duration;this.kick();}
     // 新副本转好时让正在播的原片继续。副本读不了时则要立即换回原片。
     swap(media,ready=false){
+      this.missing.delete(media);
       for(const [id,p] of this.pool)if(p.media===media&&p.kind==='video'){
         if(ready&&this.playing)p.swapOnPause=true;
         else{this.drop(id,p);this.kick();}
@@ -174,9 +189,11 @@
         }
       }
       if(!p){const el=document.createElement(kind==='audio'?'audio':'video');el.crossOrigin='anonymous';el.preload='auto';el.playsInline=true;el.muted=false;el.preservesPitch=true;
-        el.src=url;p={el,url,media:c.media,kind,seeking:false,ready:false};
-        el.addEventListener('loadeddata',()=>{p.ready=true;this.kick();});el.addEventListener('seeked',()=>{p.seeking=false;p.reverseReady=this.playing&&this.rate<0;this.kick();});
-        el.addEventListener('error',()=>{if(this.unproxy&&String(el.src).startsWith('creator-cut://p/')){this.unproxy(c.media);return;}p.error=true;p.seeking=false;this.missing.add(c.media);this.kick();});   // 小份副本读不了：换回原片，不算素材丢了
+        el.src=url;p={el,url,media:c.media,kind,seeking:false,ready:false,joint:kind==='video'&&this.joint?this.joint(c.media):null};
+        // 有声音、画面解不了的（透明层带着声音）浏览器不报错，画面宽是 0
+        el.addEventListener('loadeddata',()=>{p.ready=true;if(kind==='video'&&!el.videoWidth&&this.rescue)this.rescue(c.media);this.kick();});
+        el.addEventListener('seeked',()=>{p.seeking=false;p.reverseReady=this.playing&&this.rate<0;this.kick();});
+        el.addEventListener('error',()=>{if(this.unproxy&&String(el.src).startsWith('creator-cut://p/')){this.unproxy(c.media);return;}p.error=true;p.seeking=false;this.missing.add(c.media);if(kind==='video'&&this.rescue)this.rescue(c.media);this.kick();});   // 小份副本读不了：换回原片，不算素材丢了
         this.pool.set(c.id,p);this.route(p);}
       p.track=track;p.start=c.start;p.until=c.start+c.duration;return p;}
     imageFor(media){let im=this.images.get(media);if(!im){im=new Image();im.crossOrigin='anonymous';im.onload=()=>this.kick();im.onerror=()=>{this.missing.add(media);this.kick();};im.src=this.url(media);this.images.set(media,im);}return im;}
@@ -250,11 +267,12 @@
       if(this.doc.canvas.fill)this.drawFill(ctx,t,W,H,k);
       for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden)continue;
         if(c.adjust){if(root.CutGrade)root.CutGrade.adjustCanvas(this,c,ctx,cw,ch,t,this.doc.canvas.fps,M.interp);continue;}   // 调节片段：调它下面已经画好的
-        let src=null,mw=0,mh=0;
+        let src=null,joint=null,mw=0,mh=0;
         if(c.solid){mw=W;mh=H;}
         else if(this.isImage(c)){const im=this.imageFor(c.media);if(im.complete&&im.naturalWidth){src=im;mw=im.naturalWidth;mh=im.naturalHeight;}}
-        else{const p=this.pool.get(c.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;mw=p.el.videoWidth;mh=p.el.videoHeight;}}
+        else{const p=this.pool.get(c.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
         if(!src&&!c.solid)continue;let L=M.layout(c,mw,mh,W,H,t);if(!(L.opacity>0))continue;
+        if(joint){const j=joined(this,src,joint,L,k);src=j.canvas;L={...L,crop:j.crop};}
         const d=M.maskKeyed(c)?{...c,mask:M.maskAt(c,t)}:c;   // 蒙版打了关键帧：按这一刻的蒙版画
         const gv=root.CutGrade&&!c.solid&&root.CutGrade.view(this,c,src,L,k,t,this.doc.canvas.fps,M.interp);if(gv){src=gv.canvas;L={...L,crop:gv.crop};}   // 调色（grade.js）
         if(!c.solid){const bv=M.valueAt(c,'blur',t);if(bv>0)L={...L,blur:bv};}
@@ -275,13 +293,13 @@
       ctx.restore();
     }
     // 背景填充（和导出 export.cjs 的 fillLayers 同一套）：image 一张图铺满；blur 是主轨这一刻那段画面放大铺满（多放 8%）再模糊，半径 amount × 画布高
-    drawFill(ctx,t,W,H,k){const f=this.doc.canvas.fill;let c,src=null,mw=0,mh=0;
+    drawFill(ctx,t,W,H,k){const f=this.doc.canvas.fill;let c,src=null,joint=null,mw=0,mh=0;
       if(f.kind==='image'){const im=this.imageFor(f.media);if(!(im.complete&&im.naturalWidth))return;src=im;mw=im.naturalWidth;mh=im.naturalHeight;c={scale:M.fillScale(mw,mh,W,H,1)};}
       else{const tr=this.doc.tracks.find(x=>x.kind==='video'&&x.main)||this.doc.tracks.find(x=>x.kind==='video');if(!tr||tr.hidden)return;const o=M.clipAt(tr,t);if(!o||o.hidden||o.solid)return;
         if(this.isImage(o)){const im=this.imageFor(o.media);if(im.complete&&im.naturalWidth){src=im;mw=im.naturalWidth;mh=im.naturalHeight;}}
-        else{const p=this.pool.get(o.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;mw=p.el.videoWidth;mh=p.el.videoHeight;}}
+        else{const p=this.pool.get(o.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
         if(!src)return;const box=M.cropBox(o,mw,mh);c={crop:o.crop,flip_h:o.flip_h,flip_v:o.flip_v,scale:M.fillScale(box.sw,box.sh,W,H,M.FILL_OVER)};}
-      const L=M.layout(c,mw,mh,W,H);ctx.save();if(f.kind==='blur')ctx.filter=`blur(${f.amount*H*k}px)`;drawLayer(ctx,c,src,L,k);ctx.restore();}
+      let L=M.layout(c,mw,mh,W,H);if(joint){const j=joined(this,src,joint,L,k);src=j.canvas;L={...L,crop:j.crop};}ctx.save();if(f.kind==='blur')ctx.filter=`blur(${f.amount*H*k}px)`;drawLayer(ctx,c,src,L,k);ctx.restore();}
     // 换项目：素材元素、图片、读不出的记录全清掉（同名素材在两个项目里是两个文件）
     reset(){this.scrubbing=false;this.scrubSample=null;this.pause();for(const [id,p] of this.pool)this.drop(id,p);this.images.clear();this.missing.clear();this.kick();}
     destroy(){this.pause();for(const [id,p] of this.pool)this.drop(id,p);this.images.clear();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;if(this.audio){try{this.audio.close();}catch{}this.audio=null;}}

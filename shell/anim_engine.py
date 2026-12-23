@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -47,6 +48,12 @@ QUALITY = ('draft', 'standard', 'high')
 STALL = 900   # 渲染这么多秒没有任何进展就当卡死，停掉（电脑上别的渲染排队时 ffmpeg 可能被冻住好几分钟，5 分钟太短）
 CPU_RETRIES = 2   # HyperFrames 自己探显卡编码偶尔超时、要退回处理器编码时，停掉重来几次
 FLAKY, FLAKY_RETRIES = 'render_cancelled_parent_exited', 1   # HyperFrames 偶发自己停下的那句话；碰到重来几次
+PAGE_ERROR, PAGE_ERROR_GRACE = '[Browser:PAGEERROR]', 60   # HyperFrames 打出页面脚本报错的那行；报错以后这么多秒还一帧没截、它也这么久一行没说，就停下照实说
+# （只看报错后多久会误停：只能用处理器画 3D 的电脑光准备就四五十秒，页面上一个不碍事的报错不该让它渲不成；准备时它一直有输出，卡死时一声不出）
+BUSY, BUSY_RETRIES = re.compile(r'EBUSY|resource busy or locked|browser is already running for|EPERM, Permission denied'), 1   # 临时文件、浏览器配置被占；碰到收干净重来几次
+ONE_BROWSER, TWO_BROWSERS = 30, 300   # 这么多帧以内只开一个、两个浏览器抓帧；再长的按核数多开
+FIRST_FRAME = 180   # 开渲这么多秒还一帧没截（没报错也算）：停下，把浏览器说过的话回给成员，不干等到 STALL
+GPU_CHECK, GPU_WAIT, GPU_RETRIES = 'Checking browser GPU', 45, 1   # HyperFrames 开渲前先起一个浏览器查显卡，这时动画页面还没打开；一台电脑上第一次渲时它有时一直不回话，这么久没下文就停掉重来
 SCULTA_TIMEOUT = 110   # 建模最长等这么久（插件一次调用要在两分钟内回）
 PROBE_WAIT = 10   # 探一种显卡编码最多等几秒（满载时 N 卡要 5 秒左右；三种都探最多 30 秒，界面查状态等 60 秒）
 
@@ -115,6 +122,17 @@ def fps_arg(text):
     else:
         value = value.limit_denominator(1001)
     return str(value.numerator) if value.denominator == 1 else f'{value.numerator}/{value.denominator}'
+
+
+def frames_arg(text):
+    """帧号列表「99,339」：正整数、从小到大、不重复。"""
+    try:
+        got = [int(x) for x in str(text).split(',') if x.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'帧号不对：{text}')
+    if not got or any(k <= 0 for k in got) or got != sorted(set(got)):
+        raise argparse.ArgumentTypeError(f'帧号要是从小到大的正整数：{text}')
+    return got
 
 
 def plan_hash(part):
@@ -676,6 +694,30 @@ def output_check(ffprobe, path):
     return None, s
 
 
+def alpha_check(ffprobe, path):
+    """透明叠加层：是不是 ProRes、像素格式带不带透明那一层，再抽中间一帧看透明那一层是不是整屏不透明（那样放上去会把底下的实拍整个盖掉）。
+    回 (一句问题或 None, 流信息)。抽帧读不出来不挡（像素格式已经核过）。"""
+    code, out, _ = run_quiet([str(ffprobe), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt:format=duration', '-of', 'json', str(path)], 60)
+    try:
+        got = json.loads(out)
+        s = got['streams'][0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return '生成的视频文件无法读取，请重新渲染。', None
+    if s.get('codec_name') != 'prores' or not re.match(r'(yuva|rgba|bgra|argb|abgr|gbrap)', str(s.get('pix_fmt') or '')):
+        return f'透明叠加层没出成带透明的视频（{s.get("codec_name")}，{s.get("pix_fmt")}），请重新渲染。', None
+    try:
+        mid = max(0.0, float((got.get('format') or {}).get('duration') or 0) / 2)
+    except (TypeError, ValueError):
+        mid = 0.0
+    ffmpeg = Path(ffprobe).with_name(Path(ffprobe).name.replace('ffprobe', 'ffmpeg'))
+    _, _, err = run_quiet([str(ffmpeg), '-hide_banner', '-nostdin', '-ss', f'{mid:.3f}', '-i', str(path), '-frames:v', '1',
+                           '-vf', 'alphaextract,signalstats,metadata=mode=print', '-f', 'null', '-'], 60)
+    lo, hi = re.search(r'signalstats\.YMIN=(\d+)', err or ''), re.search(r'signalstats\.YMAX=(\d+)', err or '')
+    if lo and hi and int(lo[1]) == int(hi[1]) and int(hi[1]) > 0:
+        return '透明叠加层整屏都是不透明的（多半是哪一场铺了满屏的底色），放上去会把底下的实拍整个盖住。去掉那一场的底色再渲。', None
+    return None, s
+
+
 def tag_bt709(ffmpeg, path):
     """没标色彩空间的补上 bt709（只改码流里的标记，不重新编码）。"""
     tmp = path.with_name(path.stem + '.bt709' + path.suffix)
@@ -686,6 +728,164 @@ def tag_bt709(ffmpeg, path):
         os.replace(tmp, path)
     else:
         tmp.unlink(missing_ok=True)
+
+
+PROBE = ROOT / 'shell' / 'anim_probe.cjs'
+PROBE_TIMEOUT = 60
+
+
+def cmd_probe(args):
+    """把装配好的动画页面在渲染用的浏览器里真加载一遍（anim check 用）：stdout 一行 JSON {loaded, registered, errors, fatal}。
+    动画工具还没下、浏览器起不来时回 {skipped: 原因}，退出码照 check 那套；能查就回 0（有没有错看 JSON）。"""
+    project = Path(args.project).resolve()
+    index = project / 'index.html'
+    if not index.is_file():
+        say_json(skipped='动画工程缺少主文件')
+        return BAD_ARGS
+    m = manifest()
+    code, why = ready_or_say(m, 'hyperframes')
+    if code:
+        say_json(skipped=why)
+        return code
+    node = electron()
+    _, browser = browser_choice(m)
+    pptr = installed(m['hyperframes']) / 'node_modules' / 'puppeteer-core'
+    if not node or not browser or not pptr.is_dir():
+        say_json(skipped='这台电脑上起不来查页面用的浏览器')
+        return NO_BROWSER
+    (project / '.hf').mkdir(exist_ok=True)
+    out = project / '.hf' / f'probe-{os.getpid()}.json'
+    scratch = project / '.hf' / 'tmp' / str(os.getpid())   # 查页面的临时浏览器配置也放这次自己的临时目录：超时被停时它来不及删，这里 finally 删
+    scratch.mkdir(parents=True, exist_ok=True)
+    child = None
+    try:
+        child = job().add(subprocess.Popen([str(node), '--require', str(OFFLINE), str(PROBE), str(index), str(browser), str(pptr), str(out)],
+                                           cwd=str(project), env=node_env({'TEMP': str(scratch), 'TMP': str(scratch)}), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, creationflags=HIDE))
+        try:
+            child.wait(PROBE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            kill_tree(child.pid)
+            say_json(loaded=False, walked=False, registered=[], errors=[], fatal=f'页面 {PROBE_TIMEOUT} 秒还没加载完')
+            return OK
+        try:
+            got = json.loads(out.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            got = dict(loaded=False, registered=[], errors=[], fatal='查页面的程序没交回结果')
+        say_json(**{k: got.get(k) for k in ('loaded', 'walked', 'registered', 'errors', 'fatal')})
+        return OK
+    except OSError as error:
+        say_json(skipped=f'查页面的程序起不来（{error.__class__.__name__}）')
+        return RENDER_FAILED
+    finally:
+        if child and child.poll() is None:
+            kill_tree(child.pid)
+        out.unlink(missing_ok=True)
+        wipe(scratch)
+
+
+def cmd_concat(args):
+    """按顺序接起几段同样规格的片段（插件分场渲的那几段）：concat 只复制码流，不重新编码，几秒就好。成了回 0；不成打一句原因、回 RENDER_FAILED。"""
+    out, parts = Path(args.output).resolve(), [Path(p).resolve() for p in args.parts]
+    missing = [p.name for p in parts if not p.is_file()]
+    if missing:
+        print('要接的片段不在：' + '、'.join(missing[:3]))
+        return BAD_ARGS
+    ffmpeg, ffprobe = ffmpeg_pair()
+    if not ffmpeg:
+        print('还没安装视频处理工具 ffmpeg，请先在设置里安装后再做动画。')
+        return NO_ENCODER
+    looks = [stream_look(ffprobe, p) for p in parts]
+    if None in looks or len(set(looks)) > 1:   # 只复制码流接，几段的编码参数（含 SPS/PPS）得一模一样，不然后面几段解出来花屏
+        print('要接的几段编码参数对不上（多半是换了电脑、换了显卡编码或升级过渲染工具），没接')
+        return MISMATCH
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + '.part' + out.suffix)
+    listing = out.with_name(out.stem + '.接.txt')
+    listing.write_text(''.join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in parts), encoding='utf-8')
+    try:
+        code, _, err = run_quiet([str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing),
+                                  '-c', 'copy', '-an', '-movflags', '+faststart', str(tmp)], 300)
+        if code != 0 or not tmp.is_file():
+            tmp.unlink(missing_ok=True)
+            print('接片段没成：' + (err or '').strip()[-300:])
+            return RENDER_FAILED
+        problem, _ = (alpha_check if out.suffix.lower() == '.mov' else output_check)(ffprobe, tmp)   # .mov 是透明叠加层（ProRes）
+        if problem:
+            tmp.unlink(missing_ok=True)
+            print(problem)
+            return RENDER_FAILED
+        os.replace(tmp, out)
+        return OK
+    finally:
+        listing.unlink(missing_ok=True)
+
+
+def stream_look(ffprobe, path):
+    """一段视频的编码参数：编码、档次、级别、像素格式、画幅、帧率、时间基，加码流头（SPS/PPS）的哈希。读不了回 None。"""
+    code, out, _ = run_quiet([str(ffprobe), '-v', 'error', '-select_streams', 'v:0', '-show_data_hash', 'sha256', '-show_entries',
+                              'stream=codec_name,profile,level,pix_fmt,width,height,r_frame_rate,time_base,extradata_hash', '-of', 'json', str(path)], 60)
+    try:
+        s = json.loads(out)['streams'][0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    return json.dumps(s, sort_keys=True) if code == 0 else None
+
+
+def video_frames(ffprobe, path):
+    """[(第几帧是不是关键帧)]：按包读（只复制码流出来的片段，包就是帧）。读不了回 None。"""
+    code, out, _ = run_quiet([str(ffprobe), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=flags', '-of', 'csv=p=0', str(path)], 120)
+    if code != 0:
+        return None
+    return [line.strip().startswith('K') for line in out.splitlines() if line.strip()]
+
+
+def cmd_split(args):
+    """把整段在给的那几帧切开（插件第一次整页渲，渲完按段存进缓存）。只复制码流，不重新编码；
+    切点那几帧得是关键帧（render --keyframes-at 让编码器放的），每段帧数、开头是不是关键帧都核过才出，对不上一段都不出、回 RENDER_FAILED。"""
+    src, outs, cuts = Path(args.source).resolve(), [Path(p).resolve() for p in args.outputs], args.at
+    if len(outs) != len(cuts) + 1:
+        print(f'切 {len(cuts)} 刀要给 {len(cuts) + 1} 个输出文件')
+        return BAD_ARGS
+    if not src.is_file():
+        print('要切的视频不在')
+        return BAD_ARGS
+    ffmpeg, ffprobe = ffmpeg_pair()
+    if not ffmpeg:
+        print('还没安装视频处理工具 ffmpeg，请先在设置里安装后再做动画。')
+        return NO_ENCODER
+    flags = video_frames(ffprobe, src)
+    if not flags or cuts[-1] >= len(flags):
+        print('整段的帧数比要切的位置还少，没切')
+        return RENDER_FAILED
+    bad = [k for k in [0] + cuts if not flags[k]]
+    if bad:
+        print(f'第 {"、".join(map(str, bad))} 帧不是关键帧，只复制码流切不开，没切')
+        return RENDER_FAILED
+    want = [b - a for a, b in zip([0] + cuts, cuts + [len(flags)])]
+    fmt = 'mov' if src.suffix.lower() == '.mov' else 'mp4'   # 透明叠加层是 .mov（ProRes），切出来的段也放 .mov
+    work = src.with_name(src.stem + '.切')
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    try:
+        code, _, err = run_quiet([str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src), '-map', '0:v:0', '-an', '-c', 'copy',
+                                  '-f', 'segment', '-segment_frames', ','.join(map(str, cuts)), '-reset_timestamps', '1',
+                                  '-segment_format', fmt, '-segment_format_options', 'movflags=+faststart', '%03d' + src.suffix.lower()], 300, cwd=str(work))   # 输出名只写相对的：路径里有 % 时 ffmpeg 会当成编号模板
+        got = sorted(work.glob('*' + src.suffix.lower()))
+        if code != 0 or len(got) != len(outs):
+            print('切片段没成：' + ((err or '').strip()[-300:] or f'切出 {len(got)} 段，要 {len(outs)} 段'))
+            return RENDER_FAILED
+        for i, (p, n) in enumerate(zip(got, want)):
+            f = video_frames(ffprobe, p)
+            if not f or len(f) != n or not f[0]:
+                print(f'切出来的第 {i + 1} 段不对（{len(f or [])} 帧，要 {n} 帧），没存')
+                return RENDER_FAILED
+        for p, out in zip(got, outs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(p, out)
+        return OK
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 WEB_REF = re.compile(r'''(?:\b(?:src|href|poster|data|srcset)\s*=\s*["']?\s*|@import\s+(?:url\()?\s*["']?|url\(\s*["']?)(?:https?:)?//''', re.I)
@@ -715,7 +915,8 @@ def sidecars(out):
 
 def follow(child, side, log):
     """跟着一次渲染：读进度写 progress.json；被叫停、卡住、要退回处理器编码时按进程号停掉它（连浏览器）。回 (状态, 最后几行输出)。"""
-    state = dict(last=time.monotonic(), cancelled=False, stalled=False, cpu=False, flaky=False)
+    state = dict(last=time.monotonic(), cancelled=False, stalled=False, cpu=False, flaky=False, page_error='', page_error_at=0.0, captured=False, script=False,
+                 begun=time.monotonic(), nofirst=False, browser=[], busy=False, step='', gpu=False)
 
     def watch():
         while child.poll() is None:
@@ -727,22 +928,45 @@ def follow(child, side, log):
                 state['stalled'] = True
                 kill_tree(child.pid)
                 return
+            quiet = time.monotonic() - state['last']
+            if state['page_error'] and not state['captured'] and time.monotonic() - state['page_error_at'] > PAGE_ERROR_GRACE and quiet > PAGE_ERROR_GRACE:
+                state['script'] = True   # 页面脚本出错以后一帧都没截：多半是这一场的脚本坏了，不等十五分钟卡死再报
+                kill_tree(child.pid)
+                return
+            if GPU_CHECK in state['step'] and quiet > GPU_WAIT:
+                state['gpu'] = True
+                kill_tree(child.pid)
+                return
+            if not state['captured'] and time.monotonic() - state['begun'] > FIRST_FRAME:
+                state['nofirst'] = True
+                kill_tree(child.pid)
+                return
             time.sleep(0.5)
     threading.Thread(target=watch, daemon=True).start()
     tail = []
     for raw in child.stdout:
         line = raw.decode('utf-8', 'replace').rstrip()
-        log.write(line + '\n')
+        log.write(line + '\n' if line.startswith('@hf-') else f'[{time.monotonic() - state["begun"]:6.1f}s] {line}\n')   # 带上开渲后的秒数，看准备时间花在哪
         state['last'] = time.monotonic()
         tail = (tail + [line])[-40:]
+        if not line.startswith('@hf-'):
+            state['step'] = line
         if line.startswith('@hf-progress '):
             try:
                 p = json.loads(line[len('@hf-progress '):])
                 stage = {'capture': 'capture', 'encode': 'encode', 'assemble': 'encode'}.get(p.get('code'), 'setup')
+                if stage != 'setup' and (p.get('done') or p.get('pct')):
+                    state['captured'] = True
                 note(side['progress'], dict(stage=stage, pct=min(99, int(p.get('pct') or 0)), done=p.get('done') or 0,
                                                   total=p.get('total') or 0, say={'capture': '正在生成画面', 'encode': '正在合成视频'}.get(stage, '正在准备渲染')))
             except (ValueError, TypeError, AttributeError):
                 pass
+        if BUSY.search(line):
+            state['busy'] = True
+        if line.startswith('[Browser:'):
+            state['browser'] = (state['browser'] + [line[:300]])[-3:]
+        if PAGE_ERROR in line and not state['page_error']:
+            state['page_error'], state['page_error_at'] = line.split(PAGE_ERROR, 1)[1].strip()[:300], time.monotonic()
         if FLAKY in line:   # 逐行记下：它停下后别的进程还会打很多行，只看最后几行会漏
             state['flaky'] = True
         if re.search(r'encoding with libx26[45]', line) and not state['cpu']:
@@ -757,19 +981,110 @@ def follow(child, side, log):
 SIZE_SAY = '当前画面尺寸无法开启显卡编码，未生成视频。为防止电脑卡死，软件不会改用处理器编码，请换一个常见尺寸（如 1920×1080）再试。'
 
 
+def workers_for(project, args):
+    """这一次开几个浏览器抓帧：不让 HyperFrames 自己测速定（测速要多起几个浏览器，会互相占文件、卡在准备 25%；也多花一次起浏览器的时间）。
+    并发对比（每段单独一页、逐帧截图）：50 到 240 帧的段开两个最快，三段合计草稿 53 秒、全规格 66 秒（一个 65、102 秒，四个 65、80 秒），
+    一个浏览器时帧和帧之间还偶尔卡几秒；四个浏览器多起的那两个抵不过省下的抓帧。一秒左右的极短一段只开一个；很长的整段按核数多开，最多 6 个。"""
+    try:
+        total = float(re.search(rb'data-duration="([\d.]+)"', (project / (args.composition or 'index.html')).read_bytes())[1])
+    except (OSError, TypeError, ValueError):
+        total = 10.0
+    start = args.start if args.start is not None else 0.0
+    end = args.end if args.end is not None else total
+    frames = max(0.0, end - start) * float(Fraction(str(args.fps or 30)))
+    most = max(1, min(6, (os.cpu_count() or 4) // 4))
+    return 1 if frames <= ONE_BROWSER else min(2, most) if frames <= TWO_BROWSERS else most
+
+
+def plain_page(project, args):
+    """这一页只有字和图形：没提画布、没提 WebGL（三维和线条动画要显卡），也没有模糊这类用显卡才快的滤镜。
+    手写场在脚本里现建画布的、外面引样式的也不算。读不出当不是。"""
+    try:
+        page = (project / (args.composition or 'index.html')).read_bytes()
+    except OSError:
+        return False
+    return not re.search(rb'canvas|blur|webgl|ViolaLottie|rel=["\']?stylesheet', page, re.I)
+
+
+def wipe(folder, tries=3):
+    """删一个文件夹，被占着就等一下再删，几次不成就留着（下次开渲前 sweep_stale 再收）。"""
+    for i in range(tries):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not Path(folder).exists():
+            return True
+        time.sleep(0.5 * (i + 1))
+    return False
+
+
+def pid_alive(pid):
+    """这个进程号的进程还在不在。"""
+    if os.name == 'nt':
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.GetLastError() == 5   # 没权限查也当它还在
+        try:
+            code = ctypes.c_ulong()
+            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def sweep_stale(hf):
+    """.hf/tmp/ 下面还留着上一次渲染的临时目录（那次没退干净）：先按命令行停掉还用着这些目录的浏览器、Node，再删。没有残留就什么也不做（不多花时间）。
+    目录名是开它的底座进程号；那个进程还在（同一个工程另一次渲染正在跑）就不动它。"""
+    base = hf / 'tmp'
+    owner = lambda p: p.name.split('-')[0]   # 目录名是「进程号」或「进程号-第几次重来」
+    stale = [p for p in base.iterdir() if p.is_dir() and owner(p) != str(os.getpid()) and not (owner(p).isdigit() and pid_alive(int(owner(p))))] if base.is_dir() else []
+    if not stale:
+        return
+    if os.name == 'nt':
+        # 只认这几个残留目录，不碰还在渲的那次。目录从环境变量交过去、不写进命令行：写进去的话 PowerShell 自己的命令行也含这些路径，会先把自己停掉，后面的就漏了
+        env = dict(os.environ, VIOLA_STALE_DIRS='|'.join(str(p) + os.sep for p in stale))
+        run_quiet(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                   "$d = $env:VIOLA_STALE_DIRS -split '\\|'; Get-CimInstance Win32_Process | Where-Object { $c = $_.CommandLine; $_.ProcessId -ne $PID -and $c -and "
+                   "($d | Where-Object { $_ -and $c.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) } | "
+                   "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], 30, env=env)
+    for p in stale:
+        wipe(p)
+
+
+def clean_leftovers(out, since):
+    """渲失败、被停下以后清掉 HyperFrames 留下的东西：成片旁边的半截文件和事务文件夹（临时浏览器配置在这次渲染自己的临时目录里，渲完 wipe 整个删）。
+    卡死以后 HyperFrames 自己清临时浏览器配置时文件被占（EBUSY），整次判失败、留一堆东西；这里在进程都停了以后再清一遍，清不掉不报错。"""
+    out = Path(out)
+    part = out.with_name(out.stem + '.part' + out.suffix)
+    for p in [part] + list(out.parent.glob(f'.{part.stem}.hf-transaction-*')) + list(out.parent.glob(f'{part.name}.hf-transaction-*')):
+        try:
+            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    # 它的临时浏览器配置建在这次渲染自己的临时目录（.hf/tmp/<进程号>）里，渲完整个删掉；系统临时目录里的不碰（那是别的程序的）
+
+
 def cmd_render(args):
     project, out = Path(args.project).resolve(), Path(args.output).resolve()
     side = sidecars(out)
     if args.detach:
         return detach(args, side)
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
 
-    def finish(code, why='', encoder=None):
+    def finish(code, why='', encoder=None, frames=None):   # keyframes：这次按要求在切点放了 IDR（插件据此决定能不能 split）；frames：成片几帧
         write_json(side['result'], dict(ok=code == OK, code=code, out=str(out) if code == OK else None,
-                                        seconds=round(time.monotonic() - started, 1), encoder=encoder, why=why))
+                                        seconds=round(time.monotonic() - started, 1), encoder=encoder, why=why, frames=frames,
+                                        keyframes=bool(code == OK and args.keyframes_at and (encoder == 'nvenc' or args.alpha))))   # ProRes 每帧都是关键帧
         if code != OK:
             note(side['progress'], dict(stage='failed', pct=0, done=0, total=0, say=why))
             print(why)
+            clean_leftovers(out, began)
         side['pid'].unlink(missing_ok=True)
         side['cancel'].unlink(missing_ok=True)
         return code
@@ -780,7 +1095,20 @@ def cmd_render(args):
         return finish(BAD_ARGS, f'动画工程「{project.name}」缺少主文件，无法渲染，请重新生成后再试。')
     if args.quality not in QUALITY:
         return finish(BAD_ARGS, f'--quality 只能是 {"、".join(QUALITY)}')
+    page = args.composition or 'index.html'
+    if args.composition and (not re.fullmatch(r'[^/\\:]+\.html', args.composition) or not (project / args.composition).is_file()):
+        return finish(BAD_ARGS, '--composition 要写工程文件夹里一页 .html 的文件名')
+    if args.start is not None and (args.start < 0 or args.end is not None and args.end <= args.start):
+        return finish(BAD_ARGS, '--start、--end 要写成片里的秒数，--end 比 --start 大')
+    marks, tick = [], time.monotonic()
+
+    def mark(what):   # 开渲前每一步花了几秒，写进日志第一行
+        nonlocal tick
+        now = time.monotonic()
+        marks.append(f'{what} {now - tick:.1f} 秒')
+        tick = now
     online = web_refs(project)
+    mark('查外链')
     if online:
         return finish(WEB_REFS, '动画里用到了网上的文件（' + '、'.join(online[:5]) + '），渲染时不联网，无法渲染。请把这些文件放进动画工程里再试。')
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -788,6 +1116,7 @@ def cmd_render(args):
     note(side['progress'], dict(stage='setup', pct=0, done=0, total=0, say='正在准备渲染'))
     m = manifest()
     code, why = ready_or_say(m, 'hyperframes')
+    mark('核对组件')
     if code:
         return finish(code, why)
     node = electron()
@@ -796,9 +1125,13 @@ def cmd_render(args):
     ffmpeg, ffprobe = ffmpeg_pair()
     if not ffmpeg:
         return finish(NO_ENCODER, '还没安装视频处理工具 ffmpeg，请先在设置里安装后再做动画。')
-    size = re.search(rb'data-width="(\d+)"[^>]*data-height="(\d+)"', (project / 'index.html').read_bytes())
+    size = re.search(rb'data-width="(\d+)"[^>]*data-height="(\d+)"', (project / page).read_bytes())
     size = (int(size[1]), int(size[2])) if size else (1920, 1080)
-    encoder = probe_encoder(ffmpeg, *size)
+    if args.alpha:   # 透明叠加层用处理器编 ProRes 4444，不靠显卡编码：不探显卡编码，显卡打不开这个尺寸、或没有显卡编码也照渲
+        encoder = 'prores'
+    else:
+        encoder = probe_encoder(ffmpeg, *size)
+        mark('探显卡编码')
     if not encoder and size != (1920, 1080) and probe_encoder(ffmpeg, 1920, 1080):   # 常见尺寸打得开：是画面尺寸的问题，不是显卡驱动
         return finish(NO_ENCODER, SIZE_SAY)
     if not encoder:
@@ -809,27 +1142,48 @@ def cmd_render(args):
     hf = project / '.hf'
     for sub in ('cache', 'config', 'fonts', 'extract', 'lock'):
         (hf / sub).mkdir(parents=True, exist_ok=True)
+    sweep_stale(hf)   # 上一次没退干净的浏览器、临时浏览器配置：先收掉，不然这次起浏览器会被它占着（EBUSY）
+    scratch = hf / 'tmp' / str(os.getpid())   # 这次渲染自己的临时目录：HyperFrames 的浏览器配置文件夹都建在这，和别的渲染、别的任务分开
+    scratch.mkdir(parents=True, exist_ok=True)
     tmp_out = out.with_name(out.stem + '.part' + out.suffix)
     tmp_out.unlink(missing_ok=True)
     entry = installed(m['hyperframes']) / m['hyperframes']['entry']
     # 先加载 anim_offline.cjs：Node 只许连本机、浏览器挂一个连不上的代理。不然 HyperFrames 会去 Google Fonts 取电脑上没有的字体
     argv = [str(node), '--require', str(OFFLINE), str(entry), 'render', str(project), '--output', str(tmp_out), '--gpu', '--quality', args.quality]
+    if plain_page(project, args):   # 字卡、图表这类页面：处理器画得更快、画面一样，也省掉另起浏览器查显卡那一步
+        argv += ['--no-browser-gpu']
+    if args.alpha:   # 透明叠加层：HyperFrames 出 ProRes 4444（带透明的 .mov），页面底色由它抹成透明。显卡编不出透明，这一处用处理器编（只给透明叠加层）
+        argv += ['--format', 'mov']
+    if args.composition:   # 只渲这一页（插件分场渲时给每一段单独装的一页，从 0 秒起；不用 --start/--end，那样 HyperFrames 不边抓边编）
+        argv += ['--composition', args.composition]
     if args.fps:
         argv += ['--fps', str(args.fps)]
-    if args.workers:
-        argv += ['--workers', str(args.workers)]
+    argv += ['--workers', str(args.workers or workers_for(project, args))]   # 不让 HyperFrames 自己测速定并发：测速要多起几个浏览器，会互相占文件卡在准备 25%
+    if args.start is not None:   # 只渲成片里的一段（插件按场分段渲、改了哪场只重渲哪场）；出来的片段从 0 秒起
+        argv += ['--start', f'{args.start:.6f}']
+    if args.end is not None:
+        argv += ['--end', f'{args.end:.6f}']
     env = node_env({'HYPERFRAMES_BROWSER_PATH': str(browser), 'HYPERFRAMES_FFMPEG_PATH': str(ffmpeg), 'HYPERFRAMES_FFPROBE_PATH': str(ffprobe),
                     'HYPERFRAMES_NO_TELEMETRY': '1', 'HYPERFRAMES_NO_UPDATE_CHECK': '1', 'HYPERFRAMES_SKIP_SKILLS': '1',
                     'HYPERFRAMES_CACHE_DIR': str(hf / 'cache'), 'HYPERFRAMES_CONFIG_DIR': str(hf / 'config'),
                     'HYPERFRAMES_FONT_CACHE_DIR': str(hf / 'fonts'), 'HYPERFRAMES_EXTRACT_CACHE_DIR': str(hf / 'extract'),
-                    'HYPERFRAMES_RENDER_LOCK_DIR': str(hf / 'lock'), 'PRODUCER_RESTRICT_PAGE_NETWORK': '1', 'DO_NOT_TRACK': '1'})
+                    'HYPERFRAMES_RENDER_LOCK_DIR': str(hf / 'lock'), 'PRODUCER_RESTRICT_PAGE_NETWORK': '1', 'DO_NOT_TRACK': '1',
+                    # 不用快速抓帧（drawElement），一律逐帧截图：同一页它比截图慢三到四成，开头还会卡几秒到几十秒
+                    'PRODUCER_EXPERIMENTAL_FAST_CAPTURE': 'false',
+                    'TEMP': str(scratch), 'TMP': str(scratch),
+                    # 插件第一次整页渲、渲完要按段切开存时，在每段开头那一帧强制关键帧（anim_offline.cjs 给 HyperFrames 的显卡编码加参数）。
+                    # 给的是半帧之前的时刻：ffmpeg 取第一个不早于它的帧，正好是那一帧，不会因为小数误差落到下一帧
+                    # 只在 N 卡上放：-forced-idr 能保证切点是 IDR；英特尔、AMD 的强制关键帧可能是后面的帧还往前引用的 I 帧，只复制码流切开会花屏
+                    'VIOLA_ANIM_KEYFRAMES': ','.join(f'{(k - 0.5) / float(Fraction(str(args.fps or 30))):.6f}' for k in (args.keyframes_at or []) if encoder == 'nvenc')})
+    mark('挑浏览器和收拾临时目录')
     log = open(side['log'], 'w', encoding='utf-8', errors='replace', buffering=1)   # 一行一写：插件从这份日志读进度
+    log.write('[anim_engine] 开渲前：' + '，'.join(marks) + '\n')
     # HyperFrames 开渲前自己再探一次显卡编码，只等 2 秒；显卡同时在起 WebGL 时偶尔超时，它就要退回处理器编码。
     # 这时停掉它重来（新进程重新探），最多再试 CPU_RETRIES 次；一直不行才报失败，从不让它用处理器编
     # 渲染进程放进作业对象：本进程被强杀时 Node、浏览器、ffmpeg 由系统一起停；本进程自己出了意外，finally 里按进程号停。
     child = None
     try:
-        cpu_tries = flaky_tries = 0
+        cpu_tries = flaky_tries = busy_tries = gpu_tries = 0
         while True:
             try:
                 child = job().add(subprocess.Popen(argv, cwd=str(project), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -838,8 +1192,21 @@ def cmd_render(args):
                 return finish(RENDER_FAILED, f'渲染程序无法启动，请重试：{error}')
             write_json(side['pid'], dict(engine=os.getpid(), child=child.pid))
             state, tail = follow(child, side, log)
-            if state['cancelled'] or state['stalled']:
+            busy_left = state['busy'] and busy_tries < BUSY_RETRIES
+            if state['cancelled'] or state['stalled'] or state['script'] or (state['nofirst'] and not busy_left):   # 一帧没截却是浏览器配置被占：走下面被占重来
                 break
+            if state['gpu']:
+                if gpu_tries >= GPU_RETRIES:
+                    break
+                gpu_tries += 1
+                tmp_out.unlink(missing_ok=True)
+                wipe(scratch)
+                scratch = hf / 'tmp' / f'{os.getpid()}-g{gpu_tries}'   # 停掉的那个浏览器可能还占着旧的临时目录
+                scratch.mkdir(parents=True, exist_ok=True)
+                env['TEMP'] = env['TMP'] = str(scratch)
+                argv = argv + ['--no-browser-gpu']   # 重来这次不再查，页面用处理器画：慢一点，但不会又停在同一步
+                log.write(f'[anim_engine] 查浏览器显卡 {GPU_WAIT} 秒没有回音，停掉，不用显卡重来\n')
+                continue
             if state['cpu']:
                 if cpu_tries >= CPU_RETRIES:
                     break
@@ -853,6 +1220,20 @@ def cmd_render(args):
                 tmp_out.unlink(missing_ok=True)   # 合成到一半停下会留半截文件，删掉重来
                 log.write(f'[anim_engine] HyperFrames 报 {FLAKY}，不是用户叫停的，重来\n')
                 continue
+            # 文件被占（EBUSY、浏览器配置「已经在用」）：收干净这次起的浏览器和临时文件，只开一个浏览器再来一次
+            if busy_tries < BUSY_RETRIES and state['busy'] and (child.returncode != 0 or not tmp_out.is_file()):
+                busy_tries += 1
+                kill_tree(child.pid)
+                tmp_out.unlink(missing_ok=True)
+                wipe(scratch)
+                scratch = hf / 'tmp' / f'{os.getpid()}-{busy_tries}'   # 换一个新的临时目录：旧的可能还被杀毒之类占着删不掉
+                scratch.mkdir(parents=True, exist_ok=True)
+                env['TEMP'] = env['TMP'] = str(scratch)
+                state['nofirst'] = False
+                argv[argv.index('--workers') + 1] = '1'
+                log.write('[anim_engine] 临时文件被占，收干净以后只开一个浏览器重来\n')
+                time.sleep(2)
+                continue
             break
     except Exception as error:   # 跟进度时出了意外：停掉渲染，照实说
         if child:
@@ -864,12 +1245,27 @@ def cmd_render(args):
         log.close()
         if child and child.poll() is None:
             kill_tree(child.pid)
+        wipe(scratch)   # 这次的临时浏览器配置：进程都停了再清，清不掉的下次开渲前 sweep_stale 收
+        if scratch.name != str(os.getpid()):
+            wipe(hf / 'tmp' / str(os.getpid()))
     if state['cancelled']:
         tmp_out.unlink(missing_ok=True)
         return finish(CANCELLED, '已停止渲染。')
     if state['cpu']:
         tmp_out.unlink(missing_ok=True)
         return finish(NO_ENCODER, SIZE_SAY)
+    if state['gpu']:
+        tmp_out.unlink(missing_ok=True)
+        return finish(RENDER_FAILED, '渲染用的浏览器两次都没有回应，动画页面还没开始渲，和场景怎么写没有关系。过一两分钟再渲一次；还是这样就重启电脑再试。')
+    if state['script']:
+        tmp_out.unlink(missing_ok=True)
+        return finish(RENDER_FAILED, f'动画页面的脚本出错，渲染停在准备阶段、一帧都没画出来。浏览器报的是：{state["page_error"]}。'
+                                     f'多半是哪一场的脚本写错了（比如用了 anime.js v3 的写法），照这句改那一场，改完先 anim check 再渲。')
+    if state['nofirst']:
+        tmp_out.unlink(missing_ok=True)
+        heard = '；'.join(state['browser'])
+        return finish(RENDER_FAILED, f'开渲 {FIRST_FRAME // 60} 分钟还一帧都没画出来，已经停下。' + (f'浏览器说过：{heard}。' if heard else '浏览器没报错，')
+                      + '多半是哪一场的脚本卡住了（死循环、等不到的东西）。先 anim check 看看，再改最近动过的那一场。')
     if state['stalled']:
         tmp_out.unlink(missing_ok=True)
         return finish(RENDER_FAILED, f'渲染超过 {STALL // 60} 分钟没有进展，已自动停止。动画里可能包含无法加载的在线图片或字体，请检查后再试。')
@@ -882,17 +1278,27 @@ def cmd_render(args):
             except OSError:
                 pass
             return finish(NO_BROWSER, '渲染用的 Edge 浏览器无法启动。请下载渲染用浏览器（约 123 兆）后再试。')
+        if state['busy']:
+            return finish(RENDER_FAILED, '渲染要用的临时文件一直被别的程序占着（多半是上一次没退干净的浏览器，或杀毒软件正在扫），收拾过、重试过还是不行。'
+                                         '等一两分钟再 anim render；还不行就重启电脑再试。')
         if state['flaky']:   # 重来过还是这样：别把渲染程序的英文原话给用户
             return finish(RENDER_FAILED, '渲染程序连着两次中途自己停了，没出片。请稍后再渲一次；还是这样就重启软件再试。')
+        if not state['captured']:   # 一帧都没截就退出了（页面一加载就死循环，HyperFrames 打开页面超时退出，回话只剩一句「Try --docker」）
+            said = next((x.strip() for x in reversed(tail) if re.search(r'error|timeout|timed out|failed', x, re.I) and not x.startswith('@hf-')), hint.strip())
+            heard = '；'.join(state['browser'])
+            return finish(RENDER_FAILED, f'动画页面在浏览器里没加载起来，一帧都没画出来（渲染程序说：{said[-200:]}）。' + (f'浏览器说过：{heard}。' if heard else '')
+                          + '多半是哪一场的脚本卡住了（死循环）或出错。先 anim check，再改最近动过的那一场。')
         return finish(RENDER_FAILED, f'渲染失败，请重试：{hint[-300:]}')
-    problem, _ = output_check(ffprobe, tmp_out)
+    problem, _ = (alpha_check if args.alpha else output_check)(ffprobe, tmp_out)
     if problem:
         tmp_out.unlink(missing_ok=True)
         return finish(NO_ENCODER if '处理器' in problem else RENDER_FAILED, problem)
-    tag_bt709(ffmpeg, tmp_out)
+    if not args.alpha:
+        tag_bt709(ffmpeg, tmp_out)
     os.replace(tmp_out, out)
     note(side['progress'], dict(stage='done', pct=100, done=1, total=1, say='渲染完成'))
-    return finish(OK, encoder=encoder)
+    counted = video_frames(ffprobe, out)
+    return finish(OK, encoder=encoder, frames=len(counted) if counted else None)   # 插件拿它核单渲的一段帧数对不对
 
 
 def detach(args, side):
@@ -901,6 +1307,15 @@ def detach(args, side):
         argv += ['--fps', str(args.fps)]
     if args.workers:
         argv += ['--workers', str(args.workers)]
+    if args.composition:
+        argv += ['--composition', args.composition]
+    if args.keyframes_at:
+        argv += ['--keyframes-at', ','.join(map(str, args.keyframes_at))]
+    if args.alpha:
+        argv += ['--alpha']
+    for k in ('start', 'end'):
+        if getattr(args, k) is not None:
+            argv += [f'--{k}', f'{getattr(args, k):.6f}']
     for p in (side['result'], side['cancel']):
         p.unlink(missing_ok=True)
     flags = HIDE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
@@ -963,7 +1378,10 @@ def cmd_sculta(args):
 USAGE = """内置动画底座。子命令：
   check                                    能不能渲、缺什么（不联网）
   prepare [--only hyperframes,sculta,browser] [--no-stdin]   下载并核对动画工具
-  render <工程目录> <输出.mp4> [--fps N] [--quality draft|standard|high] [--workers N] [--detach]
+  render <工程目录> <输出.mp4> [--fps N] [--quality draft|standard|high] [--workers N] [--start 秒] [--end 秒] [--composition 页.html] [--keyframes-at 帧,帧] [--detach]
+  probe <工程目录>                            在渲染用的浏览器里加载一遍页面，回一行 JSON：脚本报错、哪几场登记上了
+  concat <输出.mp4> <片段.mp4>...               按顺序接起几段同样规格的片段（只复制码流，不重新编码）
+  split <整段.mp4> --at 帧,帧 <片段.mp4>...      在这几帧切开（那几帧得是关键帧，render --keyframes-at 给的），只复制码流；每段帧数对不上就不出
   cancel <输出.mp4>                          停掉正在渲的
   sculta <脚本.sculta> <输出.glb> [--scene]  建模出 glb"""
 
@@ -982,6 +1400,20 @@ def main(argv=None):
     p.add_argument('--quality', default='standard')
     p.add_argument('--workers', type=int)
     p.add_argument('--detach', action='store_true')
+    p.add_argument('--start', type=float)
+    p.add_argument('--end', type=float)
+    p.add_argument('--composition')
+    p.add_argument('--keyframes-at', type=frames_arg)
+    p.add_argument('--alpha', action='store_true')   # 出带透明的 .mov（ProRes 4444）当叠加层
+    p = sub.add_parser('probe')
+    p.add_argument('project')
+    p = sub.add_parser('concat')
+    p.add_argument('output')
+    p.add_argument('parts', nargs='+')
+    p = sub.add_parser('split')
+    p.add_argument('source')
+    p.add_argument('--at', type=frames_arg, required=True)
+    p.add_argument('outputs', nargs='+')
     p = sub.add_parser('cancel')
     p.add_argument('output')
     p = sub.add_parser('sculta')
@@ -995,7 +1427,7 @@ def main(argv=None):
     if not a.cmd:
         print(USAGE)
         return BAD_ARGS
-    return dict(check=cmd_check, prepare=cmd_prepare, render=cmd_render, cancel=cmd_cancel, sculta=cmd_sculta)[a.cmd](a)
+    return dict(check=cmd_check, prepare=cmd_prepare, render=cmd_render, probe=cmd_probe, concat=cmd_concat, split=cmd_split, cancel=cmd_cancel, sculta=cmd_sculta)[a.cmd](a)
 
 
 if __name__ == '__main__':

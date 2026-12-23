@@ -18,6 +18,10 @@ BANNED = [
     (re.compile(r'\banime\s*\(\s*\{'), '用了 anime.js v3 的写法 anime({...})。v4 是 anime.animate(目标, {...}) 或 anime.createTimeline({autoplay:false}).add(目标, {...}, 时间)。'),
     (re.compile(r'\banime\.timeline\s*\('), '用了 v3 的 anime.timeline()。v4 写 anime.createTimeline({autoplay:false})。'),
     (re.compile(r'\beasing\s*:'), '用了 v3 的 easing:。v4 写 ease:，名字去掉 ease 前缀，比如 ease:"outCubic"。'),
+    # v3 的描边写法：页面脚本一出错，渲染停在准备阶段一帧不截
+    (re.compile(r'''\bease\s*:\s*["']ease(?:In|Out)'''), '缓动名是 v3 的（easeOutBack 这种）。v4 去掉 ease 前缀、首字母小写：ease:"outBack"、"inOutQuad"。'),
+    (re.compile(r'\banime\.setDashoffset\b'), '用了 v3 的 anime.setDashoffset。v4 画描边：tl.add(anime.svg.createDrawable("#s场号 path"), {draw:["0 0","0 1"], duration:1000}, 时间)。'),
+    (re.compile(r'function\s*\(\s*\)\s*\{\s*return[^{}]*\bthis\s*\.'), '函数值里用 this 取元素是 v3 写法，v4 的函数值拿不到 this，页面会报错、整段渲不出来。写成 (el) => el.getTotalLength() 这样，元素是第一个参数。'),
     (re.compile(r'\bMath\.random\s*\('), '用了 Math.random()，每次渲出来不一样。要随机就写死几个数，或用 anime.createSeededRandom(数)。'),
     (re.compile(r'\bDate\.now\s*\(|\bnew\s+Date\s*\(|\bperformance\.now\s*\('), '用了当前时间。动画只能跟着本场时间走（scene 给的毫秒数）。'),
     (re.compile(r'\b(?:setTimeout|setInterval|requestAnimationFrame)\s*\('), '用了定时器或 requestAnimationFrame。渲染是一帧一帧跳着取的，动画要写成 anime 时间线或 scene({seek(ms){…}})。'),
@@ -122,8 +126,10 @@ def check(work, name, three=None):
     return folder, plan, bad, warn
 
 
-def assemble(folder, plan):
-    """写 index.html，并把要用的库拷进 素材/。回 index.html 的路径。"""
+def assemble(folder, plan, only=None, name='index.html', total=None):
+    """写 index.html，并把要用的库拷进 素材/。回写好的那一页的路径。
+    only：只装这几场（分场渲的一段：一场普通的场加叠在它上面的），这一段从 0 秒起，写成 name 这一页单独渲。
+    不用 HyperFrames 的 --start/--end 截一段：截段时它不再边抓帧边编码，每段多花 5 到 16 秒；单独一页还只载这一段要用的库。"""
     w, h = plan['size']
     assets = W.folder(folder.parent.parent, f'{W.HOME}/{folder.name}/{W.ASSETS}')
     for lib in LIBS:
@@ -135,7 +141,14 @@ def assemble(folder, plan):
         if not s.get('over'):
             starts[str(s['id'])] = (at, float(s['dur']))
             at = round(at + float(s['dur']), 3)
+    keep = {str(x) for x in only} if only else None
+    if keep:   # 这一段挪到 0 秒起，整页就是这一段那么长
+        base = next(str(s['id']) for s in plan['scenes'] if str(s['id']) in keep and not s.get('over'))
+        shift, at = starts[base][0], (total if total else starts[base][1])   # total：这一段在成片里对齐到帧以后的长度，单独渲出来的帧数和整页切开的那段一样
+        starts = {k: (round(v[0] - shift, 3), v[1]) for k, v in starts.items()}
     for s in sorted(plan['scenes'], key=lambda s: bool(s.get('over'))):
+        if keep and str(s['id']) not in keep:
+            continue
         body = scene_path(folder, s['id']).read_text(encoding='utf-8', errors='replace')
         for m in SRC.finditer(body):   # 场景里引的库挪到最前面载入一次（几场 3D 都引 three.js 时只载一次）
             if m.group(1) not in head_scripts:
@@ -148,11 +161,11 @@ def assemble(folder, plan):
         else:
             (start, dur), track = starts[str(s['id'])], 0
         sections.append(f'<section id="s{s["id"]}" class="clip" data-start="{start:g}" data-duration="{dur:g}" data-track-index="{track}" style="z-index:{track + 1}">\n{body}\n</section>')
-    page = PAGE.format(w=w, h=h, total=f'{at:g}', title=html.escape(folder.name),
+    page = PAGE.format(w=w, h=h, total=f'{at:.9g}' if keep else f'{at:g}', title=html.escape(folder.name),   # 单独一段：时长多留几位，帧率 29.97 时帧数和切开的段对得上
                        scripts=''.join(f'<script src="{html.escape(x)}"></script>\n' for x in head_scripts),
                        sections='\n'.join(sections))
-    W.write_text(folder / 'index.html', page)
-    return folder / 'index.html'
+    W.write_text(folder / name, page)
+    return folder / name
 
 
 # scene(对象[, 场号])：把一场里能按时间寻帧的东西（anime 时间线，或者任何有 seek(毫秒) 的对象）登记给 HyperFrames。
@@ -174,6 +187,7 @@ window.scene = function (obj, id) {{
   var el = id != null ? document.getElementById('s' + String(id).replace(/^s/, '')) : null;   // 渲染时内联脚本会被挪位置，只认写明的场号
   if (!el) throw new Error('scene(): 找不到是哪一场，要写成 scene(对象, "场号")。');
   var start = parseFloat(el.dataset.start) * 1000, dur = parseFloat(el.dataset.duration) * 1000;
+  window.__violaScenes = (window.__violaScenes || []).concat([String(id).replace(/^s/, '')]);   // anim check 加载页面时看哪几场登记上了
   window.__hfAnime.push({{
     seek: function (ms) {{ obj.seek(Math.max(0, Math.min(dur, ms - start))); }},
     pause: function () {{ if (obj.pause) obj.pause(); }},

@@ -16,6 +16,7 @@ HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 MAX_BYTES = 10 * 1024 * 1024   # 10 MiB 文本/JSON 上限
 USAGE = (
     '用法：beatcut lyrics|plan|snap|check|merge|audit …\n'
+    '只找拍点用 look beats 音乐文件 --near 秒数，可加 --tsv 拍点.tsv，不需要歌词。\n'
     '- beatcut lyrics 歌词文档 --in 起 --dur 长 [--beats 拍点.tsv] [--skip 词1,词2] [--out .creator/scratch/歌词.srt]\n'
     '- beatcut plan --lyrics 歌词.srt --shots 2,3 --dur 10 --bpm 120 --min 1 --max 3 [--candidates 候选.tsv --max-use 1] [--out 排拍.tsv] 按每句镜数分拍。\n'
     '- beatcut snap 单子.tsv --dur 目标秒 [--min 1 --max 3] [--beats 拍点.tsv --in 起 | --bpm 速度] [--max-window 14] [--batch-rows 12] [--batch-span 150] [--out .creator/scratch/挑段单子_踩拍.tsv]\n'

@@ -84,48 +84,168 @@
 
   // ---------- 文字：用 canvas 画成贴图，中文跟着页面字体走 ----------
   function textCanvas(text, o) {
-    const px = o.px || 160;
+    const px = o.px || 160, gap = (o.gap || 0) * px;
     const font = `${o.weight || 800} ${px}px ${o.family}`;
     const c = document.createElement('canvas');
     const g = c.getContext('2d');
     g.font = font;
+    g.letterSpacing = gap + 'px';
     const lines = String(text).split('\n');
     const w = Math.ceil(Math.max(...lines.map((l) => g.measureText(l).width))) + px * 0.4;
     const lh = px * 1.25;
     c.width = Math.max(4, w);
     c.height = Math.ceil(lh * lines.length + px * 0.3);
     g.font = font;
+    g.letterSpacing = gap + 'px';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillStyle = o.color || '#ffffff';
-    lines.forEach((l, i) => g.fillText(l, c.width / 2, px * 0.15 + lh * (i + 0.5)));
+    lines.forEach((l, i) => g.fillText(l, c.width / 2 + gap / 2, px * 0.15 + lh * (i + 0.5)));
     return c;
   }
 
-  function textMesh(o, family) {
-    // 文字高 size[1]（米），宽按字数自动；depth>0 时往后叠几层深色片，看着像立体字
+  // 沿字形透明度等值线挤出侧壁。每个小格的交点也供邻格使用，字孔同样封边。
+  function glyphWalls(canvas, h, depth) {
+    const { width: w, height: rows } = canvas;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, w, rows).data;
+    const positions = [], normals = [];
+    const unit = h / rows;
+    // 朝外的方向取附近一小片透明度的坡向：小格自己的朝向是一阶一阶的，金属侧面会映出一道道横条。
+    function outward(px, py) {
+      let gx = 0, gy = 0;
+      const cx = Math.round(px), cy = Math.round(py);
+      for (let y = Math.max(0, cy - 6); y <= Math.min(rows - 1, cy + 6); y++) {
+        for (let x = Math.max(0, cx - 6); x <= Math.min(w - 1, cx + 6); x++) {
+          const k = pixels[(y * w + x) * 4 + 3] * Math.exp(-((x - px) ** 2 + (y - py) ** 2) / 10);
+          gx += (x - px) * k;
+          gy += (y - py) * k;
+        }
+      }
+      const n = Math.hypot(gx, gy) || 1;
+      return [-gx / n, gy / n];
+    }
+    function wall(a, b) {
+      let na = outward(...a), nb = outward(...b);
+      if ((b[1] - a[1]) * (na[0] + nb[0]) + (b[0] - a[0]) * (na[1] + nb[1]) < 0) [a, b, na, nb] = [b, a, nb, na];   // 正面一律朝外
+      const x = (a[0] + 0.5 - w / 2) * unit, y = (rows / 2 - a[1] - 0.5) * unit;
+      const u = (b[0] + 0.5 - w / 2) * unit, v = (rows / 2 - b[1] - 0.5) * unit;
+      positions.push(x,y,0, u,v,0, x,y,-depth, u,v,0, u,v,-depth, x,y,-depth);
+      normals.push(...na,0, ...nb,0, ...na,0, ...nb,0, ...nb,0, ...na,0);
+    }
+    for (let y = 0; y < rows - 1; y++) {
+      for (let x = 0, i = y * w * 4 + 3; x < w - 1; x++, i += 4) {
+        const a = pixels[i] - 89.25, b = pixels[i + 4] - 89.25;
+        const c = pixels[i + w * 4] - 89.25, d = pixels[i + w * 4 + 4] - 89.25;
+        if (a*b > 0 && a*c > 0 && a*d > 0) continue;
+        const pts = [];
+        if (a*b < 0) pts.push([x + a/(a-b), y]);
+        if (b*d < 0) pts.push([x+1, y + b/(b-d)]);
+        if (c*d < 0) pts.push([x + c/(c-d), y+1]);
+        if (a*c < 0) pts.push([x, y + a/(a-c)]);
+        if (pts.length === 4) {
+          if (a > 0) pts.push(pts.shift());
+          wall(pts[2], pts[3]);
+        }
+        wall(pts[0], pts[1]);
+      }
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new T.Float32BufferAttribute(normals, 3));
+    return geo;
+  }
+
+  // 字面四周一圈倒角：把字形虚化，虚化后的坡度当成朝向。转到正面以后，厚度靠这一圈亮边暗边看出来。
+  function bevelMap(canvas, soft) {
+    const { width: w, height: h } = canvas;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d');
+    g.filter = `blur(${soft}px)`;
+    g.drawImage(canvas, 0, 0);
+    const image = g.getImageData(0, 0, w, h), from = image.data;
+    const alpha = new Float32Array(w * h);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = from[i * 4 + 3] / 255;
+    for (let y = 0, i = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, i++) {
+        const nx = (alpha[i - Math.min(x, 2)] - alpha[i + Math.min(w - 1 - x, 2)]) * soft * 0.8;   // 隔两个像素比：挨着比时 8 位的台阶会起皱
+        const ny = (alpha[i + Math.min(h - 1 - y, 2) * w] - alpha[i - Math.min(y, 2) * w]) * soft * 0.8;
+        const n = Math.hypot(nx, ny, 1);
+        from[i * 4] = 127.5 + 127.5 * nx / n;
+        from[i * 4 + 1] = 127.5 + 127.5 * ny / n;
+        from[i * 4 + 2] = 127.5 + 127.5 / n;
+        from[i * 4 + 3] = 255;
+      }
+    }
+    g.filter = 'none';
+    g.putImageData(image, 0, 0);
+    const map = new T.CanvasTexture(c);
+    map.anisotropy = 4;
+    return map;
+  }
+
+  // 只在正面的材质上加一道柔光，沿贴图坐标移动，沿用字形的透明度和深度测试。
+  // chrome：再压上亮面金属映出来的天、地平线和地面。上半越往上越暗，到地平线最亮，过线一下变暗；倒角朝灯的一边亮、背灯的一边暗。
+  // gain：浅色字收着点压，不然一片全白，看不出写的是什么颜色。
+  function addShine(material, progress, aspect, chrome, gain) {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.sweepTime = progress;
+      shader.uniforms.sweepTilt = { value: Math.min(0.4, 0.32 / aspect) };
+      shader.fragmentShader = 'uniform float sweepTime, sweepTilt;\n' + shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+         float dist = vMapUv.x - (vMapUv.y - 0.5) * sweepTilt - mix(-0.32, 1.32, sweepTime);
+         totalEmissiveRadiance += vec3(1.0, 0.96, 0.86) *
+           ${chrome ? '1.3 * exp(-dist*dist*900.0)' : '(2.4 * exp(-dist*dist*540.0) + 0.55 * exp(-dist*dist*70.0))'};` + (chrome ? `
+         vec3 flat_ = normalize(vNormal) * faceDirection;
+         vec2 tilt = (normal - flat_).xy;
+         float up = (vMapUv.y - 0.21) / 0.58 + (vMapUv.x - 0.5) * 0.16 + (1.0 - abs(flat_.z)) * 0.5;
+         float sky = mix(1.05, 0.26, smoothstep(0.50, 0.94, up)), ground = mix(0.44, 0.07, smoothstep(0.02, 0.47, up));
+         float lit = dot(tilt, vec2(-0.6, 0.8));
+         float bands = mix(ground, sky, smoothstep(0.475, 0.505, up));
+         bands = bands * (1.0 - 0.85 * smoothstep(0.12, 0.5, -lit)) + 1.5 * smoothstep(0.12, 0.55, lit);
+         totalEmissiveRadiance += diffuseColor.rgb * vec3(0.96, 0.98, 1.0) * bands * ${gain.toFixed(3)};` : ''));
+    };
+  }
+
+  function textMesh(o, family, aspect, progress) {
     const h = (o.size && (o.size.length > 1 ? o.size[1] : o.size[0])) || 0.6;
-    const front = textCanvas(o.text || '', { family, color: o.color || '#ffffff', weight: o.weight });
+    const px = o.chrome ? 320 : 160;
+    const front = textCanvas(o.text || '', { family, px, gap: o.gap, color: o.color || '#ffffff', weight: o.weight });
     const w = h * front.width / front.height;
     const g = new T.Group();
     const geo = new T.PlaneGeometry(w, h);
     const depth = o.depth === undefined ? 0.12 : Number(o.depth);
-    const layers = depth > 0 ? 14 : 0;
-    if (layers) {
-      const back = textCanvas(o.text || '', { family, color: o.side || '#2a2f38', weight: o.weight });
-      const tb = new T.CanvasTexture(back);
+    if (o.fitTurn) {
+      // fitTurn 是镜头离字多远，垂直视角 34°。按旋转包围球在水平视野内留白，竖屏也按实测字宽缩放。
+      const half = Math.atan(0.86 * aspect * Math.tan(17 * D2R));
+      const scale = Math.min(1, o.fitTurn * Math.sin(half) / Math.hypot(w / 2, depth),
+                             1.35 / (h / 2 + 0.11 * w / 2));
+      g.scale.setScalar(scale);
+    }
+    if (depth > 0) {
+      const side = o.side || '#2a2f38';
+      const walls = new T.Mesh(glyphWalls(front, h, depth), new T.MeshStandardMaterial({
+        color: side, transparent: true, roughness: o.chrome ? 0.28 : 0.55, metalness: o.chrome ? 0.7 : 0, side: T.DoubleSide }));
+      walls.castShadow = true;
+      g.add(walls);
+      const tb = new T.CanvasTexture(textCanvas(o.text || '', { family, px, gap: o.gap, color: side, weight: o.weight }));
       tb.colorSpace = T.SRGBColorSpace;
-      for (let i = layers; i >= 1; i--) {
-        const m = new T.Mesh(geo, new T.MeshStandardMaterial({ map: tb, transparent: true, alphaTest: 0.35, roughness: 0.6, side: T.DoubleSide }));
-        m.position.z = -depth * i / layers;
-        m.castShadow = true;
-        g.add(m);
-      }
+      const back = new T.Mesh(geo, new T.MeshStandardMaterial({
+        map: tb, transparent: true, alphaTest: 0.35, roughness: 0.6, side: T.DoubleSide }));
+      back.position.z = -depth;
+      back.castShadow = true;
+      g.add(back);
     }
     const tf = new T.CanvasTexture(front);
     tf.colorSpace = T.SRGBColorSpace;
     tf.anisotropy = 4;
-    const mf = new T.Mesh(geo, new T.MeshStandardMaterial({ map: tf, transparent: true, alphaTest: 0.35, roughness: 0.35, metalness: 0.0, emissive: o.glow ? col(o.glow) : col(o.color || '#ffffff').multiplyScalar(0.45), side: T.DoubleSide }));
+    const mf = new T.Mesh(geo, new T.MeshStandardMaterial({ map: tf, transparent: true, alphaTest: 0.35, roughness: o.rough ?? 0.35, metalness: o.metal ?? 0, emissive: o.glow ? col(o.glow) : col(o.color || '#ffffff').multiplyScalar(o.chrome ? 0.06 : o.shine ? 0.28 : 0.45), side: T.DoubleSide }));
+    if (o.chrome) mf.material.normalMap = bevelMap(front, px * 0.02);
+    const c = col(o.color || '#ffffff'), gain = o.chrome ? clamp(0.55 / (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b), 0.55, 1) : 1;
+    if (o.chrome) mf.material.envMapIntensity = gain;
+    if (o.shine) addShine(mf.material, progress, w / h, o.chrome, gain);
     mf.castShadow = true;
     g.add(mf);
     g.userData.fades = true;
@@ -256,13 +376,13 @@
     renderer.toneMapping = T.ACESFilmicToneMapping;
     renderer.toneMappingExposure = spec.exposure || 1.0;
     renderer.shadowMap.enabled = spec.shadows !== false;
-    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    renderer.shadowMap.type = spec.stage ? T.VSMShadowMap : T.PCFSoftShadowMap;   // 背景墙上的影子边是虚的
 
     const scene = new T.Scene();
     const bg = transparent ? null : col(spec.bg || look.bg);
     if (bg) scene.background = bg;
     renderer.setClearColor(bg || new T.Color(0), transparent ? 0 : 1);
-    scene.environment = studioEnv(renderer, look.env);
+    scene.environment = studioEnv(renderer, spec.stage ? '#23262b' : look.env);
     if (bg && look.fog && spec.fog !== false) scene.fog = new T.Fog(bg, 12, 40);
 
     const hemi = new T.HemisphereLight(col(look.fill[0]), col(look.fill[1]), look.fill[2]);
@@ -278,6 +398,40 @@
     const rim = new T.DirectionalLight(col(look.rim[0]), look.rim[1]);
     rim.position.set(-5, 3, -6);
     scene.add(rim);
+
+    let settle = () => {};
+    if (spec.stage) {   // 立体标题的背景墙：侧面一盏聚光灯照亮墙和字，影子落在字的另一侧
+      hemi.intensity *= 0.45;
+      hemi.color.set('#ffffff');   // 灯都用白的：金属侧面照什么色就是什么色，夜那一套的粉色轮廓光会把字染粉
+      key.color.set('#ffffff');
+      key.intensity *= 0.3;
+      rim.color.set('#ffffff');
+      rim.intensity = 1.2;
+      key.castShadow = false;
+      scene.fog = null;
+      const wall = new T.Mesh(new T.PlaneGeometry(240, 80), transparent
+        ? new T.ShadowMaterial({ opacity: 0.45 })   // 叠在实拍或别的场上：不立墙，只留字的影子，底下的画面照样看得见
+        : new T.MeshStandardMaterial({ color: col(spec.stage.wall), roughness: 0.95, metalness: 0, envMapIntensity: 0.35, dithering: true }));
+      wall.position.set(0, 1.2, -1.0);
+      wall.receiveShadow = true;
+      scene.add(wall);
+      const lamp = new T.SpotLight('#fff6ea', spec.stage.power, 0, 0.55, 0.95, 0);
+      lamp.position.set(...spec.stage.lamp);
+      lamp.target.position.set(0.4, 1.0, -1);
+      lamp.castShadow = true;
+      lamp.shadow.mapSize.set(2048, 2048);
+      lamp.shadow.bias = -0.0004;
+      lamp.shadow.radius = 9;
+      lamp.shadow.blurSamples = 20;
+      lamp.shadow.camera.near = 2;
+      lamp.shadow.camera.far = 30;
+      scene.add(lamp, lamp.target);
+      settle = (text) => {   // 字多、竖屏时字会缩小，墙跟着靠近，影子才落在字旁边、不出画
+        const k = Math.max(0.35, text.scale.x);
+        wall.position.z = -k;
+        lamp.shadow.radius = 9 * k;
+      };
+    }
 
     if (spec.floor !== false && !transparent) {
       const f = new T.Mesh(new T.CircleGeometry(30, 96), new T.MeshStandardMaterial({ color: col(spec.floorColor || look.floor), roughness: 0.85, metalness: 0 }));
@@ -298,12 +452,13 @@
       if (!document.fonts || !document.fonts.load) return Promise.resolve();
       return document.fonts.load(`${o.weight || 800} 100px ${family}`, String(o.text || '')).catch(() => {});
     };
+    const progress = { value: 0 };
     const items = [];
     for (const o of spec.objects || []) {
       let obj;
       if (o.shape === 'text') {
         const g = new T.Group();
-        ready.push(fontFor(o).then(() => { g.add(textMesh(o, family)); }));
+        ready.push(fontFor(o).then(() => { const text = textMesh(o, family, W / H, progress); settle(text); g.add(text); }));
         obj = g;
       }
       else if (o.shape === 'model') obj = modelGroup(o, ready);
@@ -356,6 +511,7 @@
       t = clamp(Number(t) || 0, 0, spec.dur);
       if (t === last && !force) return;
       last = t;
+      progress.value = t / spec.dur;
       camAt(t);
       for (const it of items) {
         const p = it.tr.pos(t, it.base.pos), r = it.tr.rot(t, it.base.rot);

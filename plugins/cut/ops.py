@@ -2160,6 +2160,8 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
             where_on += used_span(put, '--dur 秒') if abs(float(put.get('speed', 1) or 1) - 1) > EPS and not put.get('freeze') else ''
             return '放好了：' + placed(d, cid, f'（{mrel} 从第 {sec(clip.get("in", 0))} 秒起{frames}）') + where_on + soft + rev(d) + side + music + hint
         music = voice_on_music(work, name, t, [mrel]) if got is None and kind == 'audio' else ''   # 照单子放的由 add_rows 一起说一次
+        if got is None and kind == 'audio' and not music and MUSIC.search(str(t.get('name') or '')):   # 常要画面踩着拍子切：指到找拍点那条，不用自己写脚本量
+            music = f'要画面踩着这首的拍子切，用 look beats {quoted(mrel)} --near 秒 看离那一秒最近的一拍，再照它放片段。'
         return dict(what=what, track=t['id'], at=start, dur=clip['duration'], tracks=[t['id']], new=cid,
                     log_fields={'single': got is None and not planned}, apply=apply, say=say)
     if batch is not None:
@@ -4963,7 +4965,7 @@ def timeline_preview(edit, work=None):
     return dict(message='选中的片段不支持这个操作，时间线没有改动。')
 
 
-def cmd_track(work, me, argv):
+def cmd_track(work, me, argv, *, batch=None):
     if argv[1:2] and argv[1].lower() in ('lock', 'unlock'):   # 锁轨
         from . import ui_ops
         return ui_ops.track_lock(work, me, argv)
@@ -4987,7 +4989,7 @@ def cmd_track(work, me, argv):
             what = fill('cut.track_add', {'种类': kind, '轨名': title}) if title else fill('cut.track_add_plain', {'种类': kind})
             return dict(what=what, track=tid, tracks=[tid],
                         apply=lambda d: d['tracks'].append(track), say=lambda d: f'加好了 {tid}' + (f'「{title}」' if title else '') + '，这条轨归你用。' + rev(d))
-        return step(work, me, name, 'track', plan, a.why, a.force)
+        return step(work, me, name, 'track', plan, a.why, a.force, batch=batch)   # 混合编辑里加轨（anim put 叠加层上面没有空轨时先加一条再放）
     if a.action in ('hide', 'show'):
         if a.name or a.label:
             raise Bad('整轨显隐只要一个轨号。用 cut show 集名 查看轨号。')

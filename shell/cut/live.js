@@ -165,6 +165,8 @@
     trackNew:"新建轨道",
     trackRename:"重命名轨道",
     trackNewHint:"新建画面、音频或文字轨道",
+    alphaMaking:"透明素材正在准备预览，稍等一下。",
+    alphaNone:"「【名字】」预览不了。先看原文件能不能播，原文件没问题，导出就有。",
     trackRenameHint:"双击重命名轨道",
     trackType:"轨道类型",
     trackPicture:"画面",

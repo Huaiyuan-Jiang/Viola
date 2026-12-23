@@ -704,7 +704,7 @@ function reviewWords(p){const r=p.review||{},f=(p.findings||[]).map(x=>Object.as
   const rMust=(r.must||[]).map(said),rTips=(r.suggest||[]).map(said),rev=rMust.concat(rTips);
   const must=rMust.concat(f.filter(x=>x.must&&!near(x,rev))),tips=rTips.concat(f.filter(x=>!x.must&&!near(x,rev))),ask=(r.confirm||[]).map(said);
   const parts=[['必须改的',must],['请你自己确认的',ask],['建议',tips]];
-  const pending=p.state==='listening'?'（软件还在听整片，过一会儿会补上）':'';
+  const pending=p.state==='listening'?'（软件还在听整片，过一会儿会补上）':p.state==='stopped'?'（软件没查完整片就停了）':'';
   if(!p.review){
     const line=[projectCopy.notReviewed,must.length&&projectCopy.mustSoftware.replace('【数量】',must.length),
       tips.length&&projectCopy.tipsSoftware.replace('【数量】',tips.length)].filter(Boolean).join(' ');

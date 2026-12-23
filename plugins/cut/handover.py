@@ -64,6 +64,27 @@ NO_TEXT = re.compile(r'(?:无|不要|不加|别加|不用|去掉|不能有)\s*(?
 BARE_TOO = re.compile(r'无字幕的?(?:版|一版|版本)|(?:另|再|加|多|还)(?:要|出|做)?.{0,8}(?:无|不带|没有)字幕')   # 另出一版无字幕的：带字幕的那版照常有字
 BARE_NAME = re.compile(r'无字幕|不带字幕|纯净|nosub|no_sub|clean', re.I)
 NO_MARK = re.compile(r'(?:去|去掉|去除|裁|裁掉|裁切|不要|别|删|遮|抹).{0,8}(?:台标|水印|角标|logo|LOGO|台徽)|(?:台标|水印|角标|logo|LOGO|台徽).{0,8}(?:去|裁|遮|删|不要|抹)')
+MARK = r'(?:台标|水印|角标|logo|台徽)'
+GONE = rf'(?:去掉|去除|去了|去(?=\s*(?:原片|原来|素材|画面|[左右][上下]角|那个|这个|的)*\s*{MARK})|拿掉|删|裁|遮|抹)'
+STAY = r'(?:保留|保持|留着|留下|留住|照留)'
+STAYS = re.compile(rf'{STAY}.{{0,6}}{MARK}|{MARK}.{{0,6}}{STAY}', re.I)
+GOES = re.compile(rf'{GONE}.{{0,8}}{MARK}|{MARK}.{{0,8}}{GONE}', re.I)
+DOUBT = re.compile(r'[不别勿没无莫甭未]|禁止|避免|[?？吗呢么]|[能可是]否|被|已经|上一?[版次]|都行|都可以|看着办|随你|看情况')
+
+
+def mark_wish(task):
+    '''用户要不要去掉台标、水印：去掉、保留、说不准；没提回 None。
+    那一句里带否定、是在问、两种都有的，一律算说不准，不替用户说他要去掉。'''
+    got = set()
+    for line in re.findall(r'[^。；;！!？?\n]+[？?]?', task or ''):   # 问号跟着它那一句
+        for part in re.split('[，,]', line):
+            goes, stays = GOES.search(part), STAYS.search(part)
+            if not re.search(MARK, part, re.I) or not (goes or stays or DOUBT.search(part)):
+                continue
+            got.add('说不准' if DOUBT.search(line) or goes and stays else '去掉' if goes else '保留')
+    return next(iter(got)) if len(got) == 1 else '说不准' if got or NO_MARK.search(task or '') else None
+
+
 REVIEW = re.compile(r'审片|审核|核对|review|check|verif', re.I)   # 和 proof.py 认审片员同一条
 INNER = re.compile(r'必须改\s*[0０零]\s*[条处项]|[0０零]\s*[条处项]\s*必须改|能交[，,]\s*必须改')
 KEYWORDS = {'still': re.compile(r'静止|不动|没有?推拉|幻灯片|static', re.I), 'echo': re.compile(r'重复|同一句|两遍|字卡和字幕|字幕和字卡', re.I),
@@ -268,6 +289,8 @@ def proof_of(work, scratch, film, wait_s):
         _, box, d = max(found, key=lambda x: x[0])
         if not d:
             return box, None
+        from .proof import settled
+        d = settled(box, d)
         started = d.get('started')
         if d.get('state') == 'done' or time.time() >= end or type(started) not in (int, float) or not time.time() - WAIT_S * 2 <= started <= time.time() + WAIT_S:
             return box, d
@@ -542,7 +565,7 @@ def overhang_fix(box, snap, total):
 def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False):
     """What is wrong with the films this job hands over that the answer does not tell the user: [sentence]."""
     from . import review_log
-    notices, dismissed = [], set()
+    notices, dismissed, reminders = [], set(), []   # reminders：后台自查的提醒，两档都不退回成员
     out = review_log.warnings(work, scratch, started, notices=notices, dismissed=dismissed)
 
     # Only the review ledger and the review copy in proof.json follow this switch.
@@ -553,7 +576,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
 
     def grouped(messages):
         results = group(messages)
-        for reason, lines in (('review_advisory', advisory), ('review_disagreement', notices)):
+        for reason, lines in (('review_advisory', advisory), ('review_disagreement', notices), ('proof_reminder', reminders)):
             for message in lines:
                 if delivery_facts.TRACE is not None and hasattr(delivery_facts, 'unavailable'):
                     delivery_facts.unavailable(reason, message)
@@ -631,18 +654,23 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 digest = review_log.sha(film)
                 must = [i for i in must if isinstance(i, dict) and
                         (rel, digest, i.get('at'), i.get('say'), rv.get('by')) not in dismissed]
+        wish_mark = mark_wish(task) if proof else None
+        left = (proof or {}).get('unchecked', [])   # 以前的记录没有这一项；坏了只当角标没核成，别的意见照退
+        if wish_mark in ('去掉', '说不准') and ((proof or {}).get('state') != 'done' or not isinstance(left, list) or 'mark' in left):
+            reminders.append(f'请看一眼，四个角有没有台标、水印，软件没查成（{film.name}）。')
         for f in [*found, *(dict(x, must=True, kind='review') for x in must if isinstance(x, dict) and 'at' in x)]:
             if not isinstance(f, dict) or not isinstance(f.get('kind', ''), str):
                 continue
             if any(type(v) not in (int, float) or not 0 <= v <= 1e6 for v in (f.get('at', 0), f.get('to', 0)) if v is not None):
                 continue
-            if f.get('kind') == 'mark' and NO_MARK.search(task or ''):
-                out.append(f'用户要去掉台标、角标、水印，{film.name}：{f.get("say")}')
+            if f.get('kind') == 'mark' and wish_mark in ('去掉', '说不准'):
+                where = f'请看一眼第{short(f.get("at") or 0)}到{short(f.get("to") or 0)}秒，{film.name}画面角上一直有不动的东西，不确定是不是'
+                reminders.append(where + ('你要去掉的台标、水印。' if wish_mark == '去掉' else '台标、水印，没认准你要不要去。'))
             elif f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡全程静止、字卡和字幕几乎重复，审片员说了，回话里没跟用户说
                 said = f'{film.name}：{f.get("say")}'
                 out.append(AddedCheck(said) if f.get('kind') == 'boxed' else said)   # 是推断（意译、同音字都会对不上），宽档只提示
-            elif f.get('must') and not any(float(f.get('at') or 0) - 3 <= s <= float(f.get('to') or 0) + 3 for s in said):
-                target = advisory if strict is not True and f.get('kind') == 'review' else out
+            elif f.get('kind') == 'review' and f.get('must') and not any(float(f.get('at') or 0) - 3 <= s <= float(f.get('to') or 0) + 3 for s in said):
+                target = advisory if strict is not True else out
                 target.append(f'{film.name}：{f.get("say")}')
     out += notes()
     idle = [m for m in mates if isinstance(m, dict) and not m.get('asked') and REVIEW.search(f'{m.get("trade") or ""} {m.get("title") or ""}')]

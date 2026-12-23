@@ -72,7 +72,7 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='proof'){
       const P=load('./proof.cjs');
       const data=P&&review&&await review(f,{action:'card',film:o.film});
-      return data?P.clean(data):null;
+      return data?P.clean(data,data.stopped===true):null;
     }
     if(op==='delivery-review')return serial(()=>{
       if(showing()!==f||!['list','read','save','watch'].includes(o.action))throw Error('请重新选择项目和成片。');
@@ -95,6 +95,8 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     // 预览用的小份副本（设置里的 cutProxy，默认关）：剪辑页打开时先问开没开，关着就一直放原片，不再来要；开着时第一次用到某份视频来要
     if(op==='proxy-on')return proxyOn();
     if(op==='proxy')return proxyOn()?media.proxy(f,String(o.rel||'')):null;
+    // 带透明、浏览器放不了的视频（叠在实拍上的动画）：转一份播放器能合回透明的副本，不看上面那个设置
+    if(op==='alpha-copy')return media.alphaCopy(f,String(o.rel||''),o.bad===true);
     if(op==='wave'){const w=await media.wave(f,String(o.rel||''));return w?{rate:w.rate,peaks:w.peaks}:null;}
     // 视频后期修好的段（post.cjs，只读 后期/ 下的东西）。没装好时当没有
     // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份

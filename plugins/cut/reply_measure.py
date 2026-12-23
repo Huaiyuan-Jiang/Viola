@@ -4,6 +4,7 @@
 这里按和剪辑页、导出同一套摆法（shell/cut/model.js 的 layout、maskAlpha，text.js 的 measure）算出画面、蒙版、字块落在画布的哪几个像素、
 有没有出画、画布有没有露底；能读素材时再量一帧：字底下那块画面有多亮、转场切点前后两帧亮度差多少、声音最响多少分贝。
 只在 step 改成以后、放开锁以后调，量不出就不说，不拦命令；过了 LIMIT 秒就不再开始读素材，每次读的超时取 WALL 剩下的时间。"""
+import json
 import math
 import re
 import shutil
@@ -14,6 +15,9 @@ from copy import deepcopy
 from pathlib import Path
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+ALPHA_EXT = re.compile(r'\.(mov|webm|mkv|avi|png|webp|gif|apng|tiff?)$', re.I)   # 这些格式可能带透明
+ALPHA_FMT = re.compile(r'yuva|rgba|argb|bgra|abgr|gbrap|^ya|pal8')
+_ALPHA = {}
 LIMIT = 0.8          # 读素材的量法开工前已经用掉这么多秒就不读了
 WALL = 1.0           # 一条命令的核对量最多花这么多秒：每次读素材的超时取剩下的时间，慢盘上也不会拖到好几秒
 _deadline = [None]
@@ -249,8 +253,38 @@ def sec_(t):
     return f'{t:.2f}'.rstrip('0').rstrip('.')
 
 
-def picture(doc, name, tr, c, t, *, short=False):
-    """一段画面在第 t 秒的核对句；short 时只给框、盖住几成和毛病（关键帧逐刻列）。"""
+def see_through(work, doc, c):
+    """上层这段素材可能带透明：带透明就挡不住下面，不报。mp4 这类不带；mov、webm、png 这类问 ffprobe，问不出当带透明。"""
+    if c.get('solid'):
+        return False
+    rel = str(c.get('media') or '')
+    if not ALPHA_EXT.search(rel):
+        return False
+    path = media_path(work, rel) if work else None
+    exe = shutil.which('ffprobe')
+    if path is None or not exe:
+        return True
+    try:
+        key = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return True
+    if key not in _ALPHA:
+        try:
+            done = subprocess.run([exe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'json', str(path)],
+                                  capture_output=True, timeout=room(2), creationflags=HIDE, stdin=subprocess.DEVNULL)
+            fmt = str(((json.loads(done.stdout.decode('utf-8', 'replace') or '{}').get('streams') or [{}])[0]).get('pix_fmt') or '')
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError, AttributeError):
+            return True
+        if not fmt:
+            return True
+        _ALPHA[key] = bool(ALPHA_FMT.search(fmt))
+    return _ALPHA[key]
+
+
+def picture(doc, name, tr, c, t, *, short=False, work=None):
+    """一段画面在第 t 秒的核对句；short 时只给框、盖住几成和毛病（关键帧逐刻列）。work 给了才看素材带不带透明（带的挡不住下面）。"""
+    thin = lambda x: work is not None and see_through(work, doc, x)   # noqa: E731
+    clear = thin(c)
     W, H, bg = canvas_of(doc)
     L = layout(doc, c, t)
     if not L:
@@ -260,7 +294,7 @@ def picture(doc, name, tr, c, t, *, short=False):
     pts = grid(W, H)
     mine = 1.0 if fills(L, m, W, H) else sum(1 for X, Y in pts if shows(c, L, m, X, Y)) / len(pts)
     frame = f'({px(box[0])},{px(box[1])}) 到 ({px(box[2])},{px(box[3])})'
-    bits = [f'第 {sec_(t)} 秒 {frame}，盖住画布 {round(mine * 100)}%'] if short else [
+    bits = [f'第 {sec_(t)} 秒 {frame}，{"铺开占画布" if clear else "盖住画布"} {round(mine * 100)}%'] if short else [
         f'画面（素材 {px(L["mw"])}×{px(L["mh"])}）在画布 {px(W)}×{px(H)} 上从 {frame}，{px(box[2] - box[0])}×{px(box[3] - box[1])} 像素']
     out = outside(box, W, H)
     if out:
@@ -273,7 +307,7 @@ def picture(doc, name, tr, c, t, *, short=False):
         if edge >= 1:
             bits.append(f'蒙版羽化边约 {px(edge)} 像素宽')
     if not short:
-        bits.append(f'看得见的部分盖住画布 {round(mine * 100)}%')
+        bits.append(f'这一层铺开占画布 {round(mine * 100)}%，素材带透明，透明的地方照样看得见下面的画面' if clear else f'看得见的部分盖住画布 {round(mine * 100)}%')
     layers = live_at(doc, t)
     ids = [x[1].get('id') for x in layers]
     below = layers[:ids.index(c.get('id'))] if c.get('id') in ids else []
@@ -284,7 +318,7 @@ def picture(doc, name, tr, c, t, *, short=False):
             bits.append(f'不透明度 {two(op)}' + ('' if under else f'（透到{ground(doc)}）'))
         else:
             bits.append(f'不透明度 {two(op)}，透下去' + (f'看到的是 {under}' if under else f'没有别的画面，是{ground(doc)}' + ('，整体会发暗' if 'fill' not in (doc.get('canvas') or {}) else '')))
-    above = [x for x in layers[len(below) + 1:] if value_at(x[1], 'opacity', t) >= .999] if c.get('id') in ids else []
+    above = [x for x in layers[len(below) + 1:] if value_at(x[1], 'opacity', t) >= .999 and not thin(x[1])] if c.get('id') in ids else []
     if above and mine > 0:
         seen = [(X, Y) for X, Y in pts if shows(c, L, m, X, Y)]
         hid = Counter(next((f'{x[0].get("id")} 的 {x[1].get("id")}' for x in reversed(above) if shows(x[1], x[2], x[3], X, Y)), None) for X, Y in seen)
@@ -293,10 +327,10 @@ def picture(doc, name, tr, c, t, *, short=False):
             bits.append(f'第 {sec_(t)} 秒整个被上层 {hid.most_common(1)[0][0]} 挡住，看不见')
         elif part >= .005:
             bits.append(f'其中 {round(part * 100)}% 被上层挡住（主要是 {hid.most_common(1)[0][0]}）')
-    if below and mine > 0 and op >= .999 and not short:
+    if below and mine > 0 and op >= .999 and not short and not clear:
         vis, cov = Counter(), Counter()
         for X, Y in pts:   # 没有它时每一点露出来的是下面哪一层；它盖住了其中几成
-            top = next((f'{x[0].get("id")} 的 {x[1].get("id")}' for x in reversed(below) if shows(x[1], x[2], x[3], X, Y)), None)
+            top = next((f'{x[0].get("id")} 的 {x[1].get("id")}' for x in reversed(below) if shows(x[1], x[2], x[3], X, Y) and not thin(x[1])), None)
             if top:
                 vis[top] += 1
                 cov[top] += shows(c, L, m, X, Y)
@@ -330,7 +364,7 @@ def key_times(c):
     return [t for t in ts if s - 1e-6 <= t <= s + d][:8]
 
 
-def video_note(doc, name, tr, c, keys):
+def video_note(doc, name, tr, c, keys, work=None):
     s, d = num(c.get('start')), num(c.get('duration'))
     head = f'核对 {c.get("id")}（按素材大小算，和剪辑页、导出同一套摆法）'
     times = key_times(c)
@@ -338,9 +372,9 @@ def video_note(doc, name, tr, c, keys):
         L = layout(doc, c, times[0])
         if not L:
             return ''
-        parts = [picture(doc, name, tr, c, min(t, s + d - 1e-3), short=True) for t in times]
+        parts = [picture(doc, name, tr, c, min(t, s + d - 1e-3), short=True, work=work) for t in times]
         return f'{head}：素材 {px(L["mw"])}×{px(L["mh"])}，画布 {px(canvas_of(doc)[0])}×{px(canvas_of(doc)[1])}。关键帧各时刻画面在画布上的位置：' + '；'.join(parts) + '。'
-    body = picture(doc, name, tr, c, s + min(d / 2, 0.5))
+    body = picture(doc, name, tr, c, s + min(d / 2, 0.5), work=work)
     return f'{head}：{body}。' if body else ''
 
 
@@ -1008,7 +1042,7 @@ def notes(work, op, before, doc, name, budget, text=''):
     sounds = [(tr, c) for tr, c, new, keys in hits if op == 'set' and tr.get('kind') in ('video', 'audio') and keys & {'volume', 'keys'}
               and ('volume' in keys or (c.get('keys') or {}).get('volume'))]
     for tr, c, keys, new in vids[:3]:
-        out.append(video_note(doc, name, tr, c, keys))
+        out.append(video_note(doc, name, tr, c, keys, work))
     if len(vids) > 3:
         out.append(f'另有 {len(vids) - 3} 段画面也改了，用 cut show {name} 片段编号 看。')
     for tr, c in texts[:3]:

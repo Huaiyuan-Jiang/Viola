@@ -217,7 +217,7 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(S.player)S.player.swap(rel);},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,unproxy:rel=>{proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),joint:rel=>(alphas.get(rel)||{}).copy||null,mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
@@ -248,7 +248,19 @@
   // 开着时第一次用到某份视频去要，转好以前和转不了的放原片，转好了播放器换上（swap）。声音、图片、小图条、量时长照旧用原片；换项目时清掉。
   // 开没开在每次进剪辑页时问一次（open），中途改了设置下次进来才算
   const proxies=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
-  function playUrl(rel,kind){if(!S.proxyOn||kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
+  // 带透明、浏览器放不了的层（叠在实拍上的动画、三维、抠出来的人物）：播放器说放不了就来要一份能合回透明的副本（media.cjs 的 alphaCopy），好了换上。
+  // alphas 里每份记 {copy, at, busy}：copy 是副本（没有就是 null，那一层预览里没有，导出照常），at 是上次问的时刻
+  const alphas=new Map(),ALPHA_AGAIN=10000;
+  // bad：播放器说手上这份副本放不出来，叫主进程作废重做（一份只重做一次）；这时正在问的那次不管了
+  function alphaPreview(rel,again,bad){const old=alphas.get(rel);if(old&&!bad&&(old.busy||!again&&Date.now()-old.at<ALPHA_AGAIN)||!S.folder||!S.api||!PROXY_EXT.test(rel))return;
+    const mine={copy:old&&!bad?old.copy:null,at:Date.now(),busy:true};alphas.set(rel,mine);const folder=S.folder;
+    const slow=setTimeout(()=>{if(mine.busy&&!mine.copy&&folder===S.folder&&S.visible)toast(W0('alphaMaking'));},1500);
+    const got=r=>{clearTimeout(slow);if(folder!==S.folder||alphas.get(rel)!==mine)return;const copy=r&&typeof r.url==='string'?r:null,changed=(copy&&copy.url)!==(mine.copy&&mine.copy.url);
+      mine.busy=false;mine.copy=copy;if(changed&&S.player)S.player.swap(rel);
+      if(r&&r.clear&&S.visible&&(!old||bad))toast(root.CutLive?root.CutLive.w('alphaNone',{名字:String(rel).split('/').pop()}):'');};
+    S.api.cut('alpha-copy',{folder,rel,bad:bad===true}).then(got,()=>got(null));}
+  function playUrl(rel,kind){const a=kind==='video'&&alphas.get(rel);if(a&&a.copy)return a.copy.url;
+    if(!S.proxyOn||kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
     if(v===undefined&&S.folder&&S.api){proxies.set(rel,false);const folder=S.folder;
       S.api.cut('proxy',{folder,rel}).then(r=>{if(folder!==S.folder||!S.proxyOn||!r||typeof r.url!=='string')return;proxies.set(rel,r.url);if(S.player&&S.player.swap)S.player.swap(rel,true);},()=>{});}
     return mediaUrl(rel);}
@@ -3050,7 +3062,7 @@
   function leave(){if(!S.visible)return;if(S.full)setFull(false);S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}flush();}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
   function forget(folder){if(S.folder===folder)return;if(root.CutExport)root.CutExport.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
-    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
+    if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();alphas.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}
   // 验收用：页面里的状态
   function state(){return {visible:S.visible,on:!!S.on,ep:S.ep&&{id:S.ep.id,name:S.ep.name,kind:S.ep.kind},file:S.file,hash:S.hash,eps:S.eps.map(e=>({id:e.id,name:e.name,kind:e.kind,backup:!!e.backup})),
     doc:S.doc,sel:S.sel.slice(),time:S.player?S.player.time:0,playing:!!(S.player&&S.player.playing),conflict:!!S.conflict,bar:R.bar&&!R.bar.classList.contains('hidden')?R.bar.textContent:'',saved:R.saved?R.saved.textContent:'',
