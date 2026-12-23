@@ -101,6 +101,7 @@ class Claude(Base):
     def auth(self, work=None):
         """`claude auth status` with the environment and in the folder its turns get, so a key from its settings there counts too.
         Reads the kind of login, never a key."""
+        self.login_unknown = False
         exe = self.exe()
         if not exe or not Path(exe).is_file():
             return False, '这台电脑上没装 Claude Code'
@@ -109,13 +110,19 @@ class Claude(Base):
         try:   # only the user's settings, as its turns read (argv): a project setting a member wrote never decides the login
             info = json.loads(subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status'], cwd=work, env=env, capture_output=True, timeout=30, creationflags=HIDE).stdout)
             logged, method, provider = info.get('loggedIn'), info.get('authMethod'), info.get('apiProvider')
+            if not isinstance(logged, bool) or (logged and (not method or not provider)):
+                raise ValueError
             # A token of `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN) is the subscription too, its docs say. A gateway's ANTHROPIC_AUTH_TOKEN and a
             # Console profile are oauth_token in the JSON as well: only the text names which one is at work, and anything else stays out.
             said = subprocess.run([*command(exe), '--setting-sources', 'user', 'auth', 'status', '--text'], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                                   creationflags=HIDE).stdout if method == 'oauth_token' else b''
+            # Keep the existing refusal for an unverified token, but do not infer a signed-out account.
+            self.login_unknown = method == 'oauth_token' and not said.strip()
             said = [line.strip() for line in said.decode('utf-8', 'replace').splitlines()]
             token = LONG in said and not info.get('apiKeySource') and not any(line.startswith(ELSEWHERE) for line in said)
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError, Stop):
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError, Stop) as error:
+            # command() rejects desktop apps and unsupported wrappers outright. A read error is inconclusive.
+            self.login_unknown = not isinstance(error, Stop) or error.__cause__ is not None
             return False, 'Claude Code 起不来，查不到它的登录状态'
         if not logged:
             return False, 'Claude Code 还没有登录' + (f'。安全隔离开着，隔离里要另外登录，软件里没有登录入口：到{lowbox.WHERE}把安全隔离关掉，就能用你原来的登录' if moved else '')

@@ -95,7 +95,7 @@ HELD = '已记下。它已经停下了，下次开工时会先看到这句；要
 RECENT = 300   # the jobs whose work a first read of the timeline brings; the conversation always comes whole
 
 
-FIT_S, FIT_SEEN = 6, {}   # the longest the logins are looked at (all at once; one slower counts as not logged in), and what this process last found
+FIT_S, FIT_SEEN = 6, {}   # the longest the logins are looked at (all at once; a timeout leaves the login unknown), and what this process last found
 FITTED = '这台电脑登录了 {title}，新项目的成员默认都用它干活，花的是你在 {title} 那边的额度。想换，点成员工牌上的齿轮。'
 OWN_ROUTE = '新项目的成员默认用你接好的订阅「{name}」干活，花的是这条订阅的额度。想换，点成员工牌上的齿轮。'
 
@@ -103,25 +103,50 @@ OWN_ROUTE = '新项目的成员默认用你接好的订阅「{name}」干活，�
 def fitted(usual):
     """The team that comes with the software, on what this user has: every seat moves to the first of bases.FITS they are logged in to as far
     as can be told without a model (its first listed model when none is named), else it stays on the free route; `note` says so in plain words.
-    A team the user saved is theirs and is never changed. Looked at once a minute at most, never holding a new project up more than FIT_S."""
+    A team the user saved is theirs and is never changed. Cache complete checks for one minute. Never wait more than FIT_S for logins."""
     import threading
     from .. import bases
     if usual.get('from') != 'builtin':
         return usual
-    if time.time() - FIT_SEEN.get('at', 0) > 60:
-        found = {}
-        def look(name, model, least):   # True: surely logged in; None from one that says so only when a login record is there
+    seen = FIT_SEEN.copy()
+    found = seen.get('found', {})
+    complete = True
+    if time.time() - seen.get('at', 0) > 60:
+        def look(name, model, least):
             try:
-                if (ok := bases.get(name).usable()[0]) is True or ok is least is None:
-                    found[name] = model or (bases.get(name).models() or [{}])[0].get('id')
-            except Exception:   # a program that cannot even be asked is not what the user has
-                pass
-        looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in bases.FITS]
-        end = [t.start() for t in looks] and time.time() + FIT_S
-        [t.join(max(0, end - time.time())) for t in looks]
-        FIT_SEEN.update(at=time.time(), found=dict(found))
-    name, model = next(((f[0], FIT_SEEN['found'][f[0]]) for f in bases.FITS if FIT_SEEN['found'].get(f[0])), (None, None))
-    if not name:   # no subscription logged in here: a subscription the user connected in the software's settings, never the free route over it
+                base = bases.get(name)
+                ok = base.usable()[0]
+                if ok is True or ok is least is None:   # Gemini can only confirm a login record
+                    choice = model or (base.models() or [{}])[0].get('id')
+                    if choice:
+                        results[name] = choice
+                elif ok is False and not getattr(base, 'login_unknown', False):
+                    results[name] = None   # confirmed absent or ineligible
+            except Exception:
+                pass   # a failed check leaves no result, just like a timeout
+        # A second project can reuse probes still running after the first project's deadline.
+        pending = seen.get('pending')
+        if pending and time.monotonic() - pending[0] < 60:
+            started, looks, results = pending
+        else:
+            started, results = time.monotonic(), {}
+            looks = [threading.Thread(target=look, args=fit, daemon=True) for fit in bases.FITS]
+            for thread in looks:
+                thread.start()
+        for thread in looks:
+            thread.join(max(0, started + FIT_S - time.monotonic()))
+        found = results.copy()   # late answers must not change this project's decision
+        complete = len(found) == len(looks)
+        if complete:
+            FIT_SEEN.update(at=time.time(), found=found, pending=None)
+        elif any(thread.is_alive() for thread in looks):
+            FIT_SEEN['pending'] = (started, looks, results)
+        else:
+            FIT_SEEN.pop('pending', None)
+    name, model = next(((f[0], found[f[0]]) for f in bases.FITS if found.get(f[0])), (None, None))
+    if not name:
+        if not complete:   # never spend a saved key on an inconclusive login check
+            return usual
         route = next(iter(bases.own_routes()), None)
         if not route:
             return usual

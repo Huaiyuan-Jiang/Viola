@@ -103,15 +103,22 @@ class Codex(Base):
 
     def auth(self, work=None):
         """`codex login status` in the folder its turns run in. Reads the kind of login, never a key (it prints a masked one for a key login)."""
+        self.login_unknown = False
         if not self.exe() or not Path(self.exe()).is_file():
             return False, '未安装 Codex'
         try:
             said, plan = self.run('login', 'status', work=work), self.last_limits().get('plan_type')
-        except (OSError, subprocess.SubprocessError, Stop):
+        except (OSError, subprocess.SubprocessError, Stop) as error:
+            # command() rejects desktop apps and unsupported wrappers outright. A read error is inconclusive.
+            self.login_unknown = not isinstance(error, Stop) or error.__cause__ is not None
             return False, '无法启动 Codex，查不到登录状态'
         if 'ChatGPT' not in said:
-            return False, ('Codex 还没登录' if 'Not logged in' in said else '当前 Codex 是用 API Key 登录的（按量计费），软件不支持' if 'api key' in said.lower()
-                           else '无法启动 Codex，查不到登录状态')   # anything else (a config.toml it cannot read) is no key
+            if 'Not logged in' in said:
+                return False, 'Codex 还没登录'
+            if 'api key' in said.lower():
+                return False, '当前 Codex 是用 API Key 登录的（按量计费），软件不支持'
+            self.login_unknown = True
+            return False, '无法启动 Codex，查不到登录状态'
         if 'usage_based' in str(plan):
             return False, f'当前 Codex 账号是按量计费方案（{plan}），软件不支持'
         return True, f'使用你的 ChatGPT 订阅额度（{plan or "首次使用时确认档位"}）'
@@ -120,6 +127,7 @@ class Codex(Base):
         try:
             return self.auth()
         except Stop as why:
+            self.login_unknown = True
             return False, str(why)
 
     def last_limits(self):
