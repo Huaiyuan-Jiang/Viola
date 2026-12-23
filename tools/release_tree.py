@@ -16,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = '发布不带.txt'
+GUIDE = '完整说明.md'
+POINTER = {'README.md': f'完整说明在 {GUIDE}\n'}   # 仓库里的 README.md 是公开主页，不随包；早先的「先看我」叫人打开它，所以包里放一句话指过去
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
@@ -64,7 +66,7 @@ def shipped(commit, root=ROOT):
 
 
 def export(commit, dest, root=ROOT):
-    """把这个提交里要带的文件原样写到 dest。返回写了多少个。"""
+    """把这个提交里要带的文件原样写到 dest，再放上 POINTER 那一句话的 README.md（热更新也从这里取，一起带上）。返回从提交里拷了多少个。"""
     dest = Path(dest)
     keep = set(shipped(commit, root))
     count = 0
@@ -84,6 +86,9 @@ def export(commit, dest, root=ROOT):
             raise RuntimeError('git archive 没有成功。')
     if count != len(keep):
         raise RuntimeError(f'该拷 {len(keep)} 个文件，只拷到 {count} 个。')
+    for rel, text in POINTER.items():
+        if GUIDE in keep and rel not in keep:
+            (dest / rel).write_bytes(text.encode('utf-8'))
     return count
 
 

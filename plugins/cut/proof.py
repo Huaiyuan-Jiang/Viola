@@ -13,8 +13,9 @@
 其中本来能查、是没跑成的（没启动、出错、中途没了）另记进 broke，交片时由软件对用户说一句（handover.py）；一开始就写满，查成一样去掉一样。
 因为没装本机转写而没听的不算这几样，broke 里只记一个 asr：同一个项目只对用户说一次。
 
-proof.json：{"state": "listening" | "done", "film": 成片相对路径, "length": 秒, "findings": [{kind, at, to, say, must}], "notes": [...], "unchecked": [没核成的几样], "broke": [没跑成的几样],
+proof.json：{"state": "listening" | "done", "film": 成片相对路径, "length": 秒, "findings": [{kind, at, to, say, must, where}], "notes": [...], "unchecked": [没核成的几样], "broke": [没跑成的几样],
 "frames": {素材: 看台标时真读到了几格画面}}。
+where：一共是哪几处，[{spans: [[起, 止]…], media, corners}]，后两样只有台标那种有；say 里只列前几处，noticed.py 照 where 对用户说全。
 proof.pid：后台那个进程的进程号，看它还在不在用。
 """
 import difflib
@@ -217,7 +218,7 @@ def echo(doc, work, total, ep=''):
     if not hits:
         return []
     where = '；'.join(f'第 {short(a)} 秒「{t[:24]}」' for a, _, t in hits[:5]) + (f' 等 {len(hits)} 处' if len(hits) > 5 else '')
-    return [dict(kind='echo', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False,
+    return [dict(kind='echo', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False, where=[dict(spans=[[round(a, 1), round(b, 1)] for a, b, _ in hits])],
                  say=f'这些字卡和同时出的字幕几乎是同一句话，观众同一句要读两遍：{where}。优先把字卡缩成关键词或数字，保留原意。'
                      '用户要求全程烧录字幕时，保留每句字幕。有意重复强调的，回话里说一句。')]
 
@@ -375,7 +376,7 @@ def boxed(doc, work, total, ep=''):
         return (f'第 {short(a)} 秒的「{stem}」框着「{phrase[:20]}」，这时口播在说「{near[:16]}」'
                 + (f'，这句在口播第 {short(best[1])} 秒「{best[2][:16]}」' if best else ''))
     shown = '；'.join(one(*h) for h in hits[:5]) + (f' 等 {len(hits)} 处' if len(hits) > 5 else '')
-    return [dict(kind='boxed', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False,
+    return [dict(kind='boxed', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False, where=[dict(spans=[[round(h[0], 1), round(h[1], 1)] for h in hits])],
                  say=f'这些标注图框住的字和图出现时口播说的话一个词都不沾，多半框错了句或图排错了位置：{shown}。'
                      '把图挪到说这句的时候，或照此刻说的话重新框（gfx mark 原图 --find "此刻说的那句"）；确实要这样配的，回话里说一句。'
                      + (f'另有 {skipped} 张是按坐标框的、框的是另一种文字或口播里找不到这句，没核。' if skipped else ''))]
@@ -664,6 +665,7 @@ def marks(film, doc, most=30, lost=None, read=None, failed=None):
                       for spans, name, corners in hits[:5]) + (f' 等 {len(hits)} 份素材' if len(hits) > 5 else '')
     first = hits[0][0][0]
     return [dict(kind='mark', at=round(first[0], 1), to=round(first[1], 1), must=False,
+                 where=[dict(spans=[[round(a, 1), round(b, 1)] for a, b in joined(spans[:3])], media=name, corners=corners) for spans, name, corners in hits],   # 只写真取过格的那几段
                  say=f'这几段画面的角上一直有不动的东西：{where}。请看一眼是什么。可能是原片的台标、水印，也可能是边框，或者自己加的标志。'
                      '确实是台标、水印，用户又要求去掉的，再把这几段放大、挪开那个角（cut set 片段 scale=1.2，再用 x、y 往反方向挪），或者换一段素材。别的不用改。')]
 

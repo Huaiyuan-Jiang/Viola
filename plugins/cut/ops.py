@@ -5613,7 +5613,7 @@ def cmd_mix(work, me, argv):
         lines.append(f'- 口播停下的地方，其余声音约 {pause:.1f} LUFS。')
     if missing:
         lines.append(f'- 这几个素材读不出声音，没算进去：{"、".join(missing[:5])}{"…" if len(missing) > 5 else ""}。')
-    lines.append('出片时整条声音会拉到 -16 LUFS 上下，上面各条之间差多少不变。')
+    lines.append('出片时整条声音会一起调到 -16 LUFS 上下，上面各条之间差多少不变。')
     return '\n'.join(lines + sections), 0
 
 

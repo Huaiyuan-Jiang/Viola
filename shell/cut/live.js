@@ -170,6 +170,16 @@
     seamTailCovered:"第【秒】秒的转场后一半被盖住了，导出只剩前一半。把上面那段拖到转场这层就能看全。",
     alphaMaking:"透明素材正在准备预览，稍等一下。",
     alphaNone:"「【名字】」预览不了。先看原文件能不能播，原文件没问题，导出就有。",
+    mediaGone:"找不到原文件",
+    mediaGoneBig:"项目里找不到这段视频的文件，可能被改名、挪走或删掉了\n把文件放回原来的位置，画面就会回来",
+    mediaLink:"不读项目外文件",
+    mediaLinkBig:"这段视频还在项目外面，项目里只是个链接，为了安全不会读取\n把视频文件本身复制进项目，再换上去就行",
+    copyMaking:"正在准备预览",
+    copyMakingBig:"正在准备预览画面 【几】%，正在估算时间\n可以先剪别的，导出不受影响，好了会自动出来",
+    copyMakingLeft:"正在准备预览画面 【几】%，大约还要【分】分钟\n可以先剪别的，导出不受影响，好了会自动出来",
+    copyMakingSoon:"正在准备预览画面 【几】%，不到一分钟就好\n稍等一下，好了会自动出来",
+    copyNone:"预览不了",
+    copyNoneBig:"这段视频预览不了\n导出直接用原片，文件没坏就不受影响",
     trackRenameHint:"双击重命名轨道",
     trackType:"轨道类型",
     trackPicture:"画面",
@@ -326,7 +336,9 @@
     const n=Math.round(progress*100);
     return n>0?Math.min(99,n):null;
   }
-  const api={availability,sameJob,rememberEnds,outcome,publicLine,moments,percent,WORDS,w,FALLBACK_S,IDLE_S,plain,said,short,latest,steps,ago,stepText,parse,event,seatsOf,cutting,cursors,lockWords,names};
+  // 预览小片还要多久（秒）：从真开始动（1%）那一刻起，照走过的快慢往后推。走了 2%、5 秒以上才说，免得一上来乱跳；重新开始就重算
+  function pace(p,pct,now){if(!p||pct<1||p.from<1||pct<p.from)return {from:pct,at:now,left:null};const gone=(now-p.at)/1000;return {...p,left:pct-p.from>=2&&gone>=5?gone*(100-pct)/(pct-p.from):p.left};}
+  const api={availability,pace,sameJob,rememberEnds,outcome,publicLine,moments,percent,WORDS,w,FALLBACK_S,IDLE_S,plain,said,short,latest,steps,ago,stepText,parse,event,seatsOf,cutting,cursors,lockWords,names};
 
   // ---- 轨道上的光标层（页面里用）----
   if(typeof document!=='undefined'){

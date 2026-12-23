@@ -258,7 +258,7 @@ app.whenReady().then(async()=>{
   setInterval(()=>{if(!smoke)for(const t of bridge.pool.transports())if(t&&!t.dead&&t!==bridge.pool.general)t.call('busy').catch(()=>{});},TICK_MS);
   ipcMain.on('creator:viewing',(_,page,folder)=>{view={page:String(page||''),folder:typeof folder==='string'?folder:null};});
   // 页面画出来的是哪个项目（preload 的 showing）：放视频看图、「AI 之间的对话」窗口跟它走；它也算眼前这个，不被回收
-  ipcMain.on('creator:showing',(_,folder)=>{pageFolder=typeof folder==='string'?folder:null;if(pageFolder)bridge.pool.show(pageFolder);});
+  ipcMain.on('creator:showing',(_,folder)=>{pageFolder=typeof folder==='string'?folder:null;if(pageFolder)bridge.pool.show(pageFolder);const now=showing();if(now)require('./cut/media.cjs').keepProxies(now);});   // 换了项目：上一个项目还在转的预览小片停掉
   ipcMain.handle('creator:notify',(_,action,value)=>action==='mode'?notifier.setMode(value):action==='test'?notifier.test():notifier.status());
   // 设置页（ui/settings.js）要主进程做的：动效、头像包、恢复默认、重开（settings.cjs）
   const settingsMod=require('./settings.cjs');

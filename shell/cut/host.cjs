@@ -1,6 +1,6 @@
 // 时间线页的主进程入口：main.cjs 只调一次 register()。页面经 window.creator.cut(操作, 参数) 调到这里。
 // 每个操作都带页面当时的项目文件夹，和现在打开的不一样就不做（不会存到别的项目里去）。存盘一次只做一件，不会两次写撞在一起。
-const store=require('./store.cjs');const media=require('./media.cjs');const inside=require('./../inside.cjs');
+const fs=require('node:fs');const path=require('node:path');const store=require('./store.cjs');const media=require('./media.cjs');const inside=require('./../inside.cjs');
 // 导出（export.cjs）和读后期成品（post.cjs）用到才加载；文件不在当没装，文件在但写坏了照实报错
 const load=name=>{try{return require(name);}catch(e){if(e&&e.code==='MODULE_NOT_FOUND'&&String(e.message).includes(name.slice(2)))return null;throw e;}};
 let exporter=null;
@@ -12,18 +12,24 @@ function outputStamp(folder){
     return st?.isDirectory()?[st.ino,st.mtimeMs,st.ctimeMs]:null;
   }));
 }
+// 页面放的素材：项目里真有的文件。有两个名字的（硬链接，剪映草稿、接进来的片源常这样）也认：放片（media.cjs 的 serve）和整条导出本来就读它，这几处不认只会让预览对不准；
+// 中间哪一层是链接、指到项目外面的，guard.resolve 照旧不认
+const readable=(f,rel)=>{const hit=guard.resolve(f,rel);return !!hit&&hit.st.isFile();};
+// 放不出来的是不是根本读不到：文件不在了回 gone，在、却是指到项目外面的链接回 link，读得到回 null
+function unread(f,rel){if(media.stampOf(f,rel))return null;const p=inside.parts(rel);if(!p)return 'link';let at=f;for(const seg of p){at=path.join(at,seg);let st;try{st=fs.lstatSync(at);}catch{return 'gone';}if(st.isSymbolicLink())return fs.existsSync(at)?'link':'gone';}return 'link';}
 // 设置里「预览用小份副本」开没开（prefs.cjs 的 cutProxy）。不在 Electron 里跑（测试）时当关着
 function proxyOn(){try{const {app}=require('electron');return !!(app&&app.getPath)&&require('../prefs.cjs').get(app.getPath('userData'),'cutProxy')===true;}catch{return false;}}
 function register({onProject,protocol,showing,checking,preset,handoff,review,cutStatus,writeTimeline,fullScreen}){
   protocol.handle('creator-cut',req=>media.serve(showing(),req));
   // 小图条、波形存盘放用户目录的 cut-cache，小份副本放 cut-proxy（media.cjs）；不在 Electron 里跑（测试）时没有这个目录，就只放内存、不转副本
   try{const {app}=require('electron');if(app&&app.getPath)media.setCacheDir(app.getPath('userData'));}catch{}
-  let chain=Promise.resolve();
+  let chain=Promise.resolve(),lastProject=null;
   const backups=new Map();
   const serial=fn=>{const job=chain.then(fn);chain=job.catch(()=>{});return job;};
   const lsAny=(f,rel)=>rel?inside.list(f,rel):require('node:fs').readdirSync(require('node:fs').realpathSync.native(f),{withFileTypes:true}).map(d=>({name:d.name,dir:d.isDirectory(),file:d.isFile()}));
   onProject(async(f,op,o,e)=>{
     o=o&&typeof o==='object'?o:{};
+    if(f!==lastProject){lastProject=f;media.keepProxies(f);}   // 换了项目：上一个项目还在转的预览小片停掉
     if(o.folder!==f)throw Error('项目已经换了，回到那个项目再看时间线。');
     if(checking&&process.env.CREATOR_CUT_NO_FFMPEG==='1'){
       if(op==='export-probe')return {ffmpeg:false,encoders:[],encoder:null,cpuOnly:false,cpu:false};
@@ -95,16 +101,20 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     // 预览停着时取帧的余量（秒）：和导出同一个数（export.cjs 的 slackOf，按素材的时间单位和帧率算）
     // 只认视频；自查设了 CREATOR_CUT_NO_FFMPEG 不起 ffprobe；和字幕文件同一道关（guard）：项目里只有一个名字的普通文件或登记过的引用素材。量不到回 null，页面过一会儿再问
     if(op==='frame-slack'){if(process.env.CREATOR_CUT_NO_FFMPEG==='1')return 0;const rel=String(o.rel||'');if(media.kindOf(rel)!=='video')return 0;
-      if(!guard.plain(f,guard.resolve(f,rel)))return 0;
+      if(!readable(f,rel))return 0;
       exporter=exporter||load('./export.cjs');if(!exporter)return 0;const m=await exporter.mediaInfo(f,rel).catch(()=>null);return m?(m.slack>0?m.slack:0):null;}
     // 播放器第一次用到某份视频就来问要不要换一份放：开了小份副本（设置里的 cutProxy，默认关）给小份的；没开时只有颜色标签没写全的才换，别的回 null 放原片
-    if(op==='proxy'){const rel=String(o.rel||'');if(o.bad===true)return media.dropCopy(f,rel);const at=media.stampOf(f,rel),small=proxyOn()?await media.proxy(f,rel):null;if(small||process.env.CREATOR_CUT_NO_FFMPEG==='1'||!guard.plain(f,guard.resolve(f,rel)))return small;
+    if(op==='proxy'){const rel=String(o.rel||'');if(o.bad===true)return media.dropCopy(f,rel);const at=media.stampOf(f,rel),small=proxyOn()?await media.proxy(f,rel):null;if(small||process.env.CREATOR_CUT_NO_FFMPEG==='1'||!readable(f,rel))return small;
       exporter=exporter||load('./export.cjs');const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m&&m.retag?media.tagCopy(f,rel,m.retag,at):null;}   // 颜色标签没写全的：换一份补全标签的，预览颜色才和导出一样
     // 带透明、浏览器放不了的视频（叠在实拍上的动画、三维、抠出来的人物）：转一份播放器能合回透明的副本，不看上面那个设置
     // 这份素材挡不挡得住下面的画面（盖住转场的提醒用）：mov、png 这类有的带透明有的不带，看像素格式；读不出回 null
-    if(op==='see-through'){const rel=String(o.rel||'');if(!guard.plain(f,guard.resolve(f,rel)))return null;exporter=exporter||load('./export.cjs');
+    if(op==='see-through'){const rel=String(o.rel||'');if(!readable(f,rel))return null;exporter=exporter||load('./export.cjs');
       const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m?!!m.alpha||/^(yuva|rgba|bgra|argb|abgr|gbrap|ya|pal8)/.test(m.pix||''):null;}
-    if(op==='alpha-copy')return media.alphaCopy(f,String(o.rel||''),o.bad===true);
+    // 不是带透明的（回 null），就是这台电脑的播放器认不了这种编码：转一份普通的小片，做到哪报给页面
+    if(op==='alpha-copy'){const rel=String(o.rel||''),bad=o.bad===true,lost=unread(f,rel);if(lost)return {clear:true,plain:true,why:lost};let last=-1;return await media.alphaCopy(f,rel,bad)||media.mustProxy(f,rel,bad,p=>{if(p!==last&&!e.sender.isDestroyed())e.sender.send('creator:cut-event','preview-copy',{rel,percent:last=p},f);});}
+    if(op==='preview-keep'){if(Array.isArray(o.rels))media.keepProxies(f,o.rels.map(String));return true;}   // 时间线上还用着这些，别的不接着转
+    // 页面读不出大小、长度的视频（播放器认不了的编码、只有它放不了的声音），拿 ffprobe 量的
+    if(op==='media-size'){const rel=String(o.rel||'');if(!readable(f,rel))return null;exporter=exporter||load('./export.cjs');const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m&&m.duration>0?{width:Math.round(m.dw),height:Math.round(m.dh),duration:m.duration}:null;}
     if(op==='wave'){const w=await media.wave(f,String(o.rel||''));return w?{rate:w.rate,peaks:w.peaks}:null;}
     // 视频后期修好的段（post.cjs，只读 后期/ 下的东西）。没装好时当没有
     // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份

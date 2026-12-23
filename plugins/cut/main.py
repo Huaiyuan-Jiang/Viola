@@ -60,8 +60,8 @@ def wait_limit(ctx):
     if isinstance(given, (int, float)) and not isinstance(given, bool) and math.isfinite(given):
         return max(10, min(WAIT, given - 5))
     return WAIT
-LOUDNESS = -16.0      # 横屏和只出声音时，出片默认把整条声音拉到的响度（LUFS），峰值限在 -1.5 dBTP；和「响度」检查的 -18 到 -12 对得上
-LOUDNESS_TALL = -14.0   # 竖屏（发抖音这类）默认；真峰值照样限在 -1.5 dBTP，不高过 -1
+LOUDNESS = -16.0      # 横屏和只出声音时，出片默认把整条声音调到的响度（LUFS），只加一个固定的分贝数，成片真峰值不过 -1 dBTP；和「响度」检查的 -18 到 -12 对得上
+LOUDNESS_TALL = -14.0   # 竖屏（发抖音这类）默认；真峰值照样不过 -1 dBTP
 RUNNING = []          # 起了还没收的程序：留着引用，出完再收（不留没人管的进程对象）
 SPEC = Path(__file__).resolve().parents[2] / 'shell' / 'cut' / '时间线格式.md'   # 软件自带的格式说明，只读
 USAGE = ('用法：cut export 集名 [--name 成片名] [--height 短边像素] [--fps 帧率] [--from 秒 --to 秒] [--frame 宽x高] [--also 宽x高,…] [--fill blur|crop] [--bitrate 每秒多少兆] [--audio wav|mp3] [--draft] [--fast] [--replace] [--loudness 数|原样] [--without 轨,…] [--cpu]；cut wait（续做时查各版进度，长出片只按回话用 later \'@cut\' wait 编号 等一次）；cut wait 编号 --stop（只停止本次任务指定的导出，保留时间线和已保存的成片）；cut keep 集名；cut proof [编号或集名]（看交片自查：出片后软件自己量的字卡不动、字卡和字幕重复、重录没剪净、角上台标）；'
@@ -1955,7 +1955,7 @@ def report(m, sound=False):
         elif loud.get('i') is None:
             out.append('- 整体响度没量出来，自己听一遍。')
         else:
-            out.append(f'- 整体响度 {loud.get("i")} LUFS，不在 -18 到 -12 之间，交付检查会打回。出片默认把声音拉到竖屏 -14、横屏 -16；写了 --loudness 原样的，去掉再出一次。')
+            out.append(f'- 整体响度 {loud.get("i")} LUFS，不在 -18 到 -12 之间，交付检查会打回。出片默认把声音调到竖屏 -14、横屏 -16；写了 --loudness 原样的，去掉再出一次。已经调过还不到的，原样再出也不会变，照上面调响度那一句做，先问用户。')
     return out
 
 
@@ -2434,6 +2434,35 @@ def stacked_subtitles(work, doc):
     return out[:3]
 
 
+def loudness_said(loud):
+    """调响度那一步的回话：整条加了多少、成片量出来多少、压没压尖峰、离目标差多少。"""
+    n = {k: float(loud[k]) if isinstance(loud.get(k), (int, float)) else None for k in ('from', 'to', 'gain', 'got', 'peak')}
+    if n['got'] is None or n['gain'] is None:
+        return f'整条声音调过响度（目标 {n["to"] or 0:g} LUFS），出完没量出来，自己听一遍。'
+    said = (f'整条声音一起{"调大" if n["gain"] >= 0 else "调小"} {abs(n["gain"]):.1f} dB，从 {n["from"] or 0:.1f} LUFS 到 {n["got"]:.1f} LUFS（目标 {n["to"] or 0:g}），各处的音量比例没变'
+            + (f'，真峰值 {n["peak"]:.1f} dBTP。' if n['peak'] is not None else '。'))
+    if loud.get('limited'):
+        said += '超过上限的短尖峰单独压到了上限以内，别处没动。'
+    gap = (n['to'] or 0) - n['got']
+    if gap > 0.5:
+        said += f'离目标还差 {gap:.1f} LU，再推就会压扁响的地方，所以没有硬推。把这个差值照实告诉用户。' + spots_said(loud, n['got'])
+    return said
+
+
+def spots_said(loud, got):
+    """哪几处把整条顶住了、各要降几分贝：一次列清楚，改一遍再出就够。"""
+    found = loud.get('spots') if isinstance(loud.get('spots'), dict) else {}
+    rows = [x for x in found.get('list') or [] if isinstance(x, dict)]
+    said = '这个响度过得了交付检查，不用为它再出一次。' if got >= -18 else ''
+    if rows:
+        return said + (f'要更响得把下面 {len(rows)} 处调低（时间线上的秒），这会改掉用户调好的轻重，先拿这几处问用户，同意了再一次全调低、再导出，就能到 {found["goal"]:g} LUFS 上下：'
+                       + '；'.join(f'{short(x["from"])} 到 {short(x["to"])} 秒降 {x["db"]:g} dB（音量乘 {10 ** (-x["db"] / 20):.2f}）' for x in rows)
+                       + '。用 cut key --prop volume，每处四个关键帧：两头写原来的音量，里面 0.03 秒各写一个乘过的，别处不动。')
+    if found:
+        return said + '响的地方散在全片，逐处调不值得，原样再出也不会变。要更响得给声音做轻压缩（audiofix clean --compress），会改变轻重，先问用户。'
+    return said
+
+
 def finish(work, box, result):
     shutil.rmtree(box / 'profile', ignore_errors=True)   # 那个程序自己的临时用户目录，出成没出成都删
     leftovers(work)
@@ -2514,7 +2543,7 @@ def finish(work, box, result):
                      f'画面码率按清晰度定在约 {result["rate"] / 1e6:g} Mbps（和剪辑规矩那张表一样，不用另外设）。')
     loud = result.get('loudness')
     if isinstance(loud, dict):
-        lines.append(f'声音从 {float(loud.get("from") or 0):.1f} LUFS 拉到了约 {float(loud.get("to") or 0):g} LUFS，峰值限在 -1.5 dBTP。')
+        lines.append(loudness_said(loud))
     doc, words = caption(work, data, file, result.get('replaced'))
     lines.extend(words)
     if not request.get('sound') and isinstance(doc, dict):

@@ -85,6 +85,7 @@
     const start=field(times,'开始（秒）',seconds(initial[0])),stop=field(times,'结束（秒）',seconds(initial[1]));
     const loud=group('设置目标响度','cut-ex-loud');
     const levels=buttons(loud,[['','保持原样'],[-16,'-16 LUFS'],[-14,'-14 LUFS'],['custom','自定义']],v=>level=v);
+    const how=el('div','cut-rate-info','整条声音一起调大或调小，各处音量比例不变，只压住超过上限的瞬间。');loud.box.append(how);
     const target=group('响度','cut-ex-target'),lu=field(target,'LUFS','-14.8');
     const variants=group('有字幕版另出','cut-ex-variants'),selected=new Set();
     const choices=buttons(variants,[['无字幕','无字幕'],['预览480','预览480']],
@@ -105,7 +106,7 @@
       types(v=>v===sound);ranges(v=>v===range);levels(v=>v===level);
       const same=v=>v===w+'x'+h;
       extra.delete(w+'x'+h);frames(v=>extra.has(v),same);fills(v=>v===fill);
-      times.line.hidden=range!=='custom';target.line.hidden=level!=='custom';
+      times.line.hidden=range!=='custom';target.line.hidden=level!=='custom';how.hidden=level==='';
       more.line.hidden=!!sound;fit.line.hidden=!extra.size;
       variants.line.hidden=!!sound||range!=='all';
       choices(v=>selected.has(v));
@@ -135,7 +136,7 @@
       // 显卡编码都用不了时照常导出（引擎自动用处理器编码）；连处理器编码 libx264 也没有才拦视频导出
       if(!sound&&p?.cpuOnly&&p.cpu===false)problem=cpuText.none.split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola');
       if(sound==='mp3'&&p?.mp3===false)problem='这台电脑不能导出 MP3，请改用 WAV。';
-      if(level!==''&&p?.loud===false)problem='这台电脑不能调整响度，请选保持原样。';
+      if(level!==''&&p?.loud===false)problem='没开始导出，因为这台电脑的导出工具不支持调整响度。可以选「保持原样」直接导出，或换成完整版导出工具后再试。';
       for(const key of extra){
         const [width,height]=key.split('x').map(Number);
         versions.push({width,height,fill});
@@ -242,7 +243,7 @@
     go.onclick=async()=>{if(!ctx.hasProject()||!job.over)return;
       if(!go.dataset.open){job.choice=sum();if(go.disabled)return;}
       if(job&&job.over&&job.file&&go.dataset.open){if(root.PreviewUI){d.close();root.PreviewUI.open(job.file,{stay:true});return;}ctx.api.openFile&&ctx.api.openFile(job.file).catch(e=>{state.textContent='打不开：'+plain(e);});return;}   // 在软件里放（资源管理器的预览，放不了的格式会先转），不跳到系统的播放器
-      Object.assign(job,{over:false,id:null,stopped:false,started:true,files:[],cpu:false,seconds:0});during.classList.add('hidden');form.classList.add('hidden');warn.classList.add('hidden');prog.classList.remove('hidden');go.disabled=true;cancel.textContent='停止导出';state.classList.remove('bad');fill.style.width='0%';
+      Object.assign(job,{over:false,id:null,stopped:false,started:true,files:[],cpu:false,seconds:0,quiet:''});during.classList.add('hidden');form.classList.add('hidden');warn.classList.add('hidden');prog.classList.remove('hidden');go.disabled=true;cancel.textContent='停止导出';state.classList.remove('bad');fill.style.width='0%';
       try{state.textContent='正在存最后的改动…';await ctx.flush();
         if(!ctx.isCurrent()||ctx.current()!==doc)throw Error('已经离开这一集了');
         const flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
@@ -284,7 +285,7 @@
       const saved=job.files.length?' 已存到项目里：'+job.files.join('、')+'。':'';
       cancel.disabled=false;cancel.textContent='关闭';go.disabled=false;
       during.classList.add('hidden');
-      if(kind==='done'){fill.style.width='100%';job.file=job.files[0];state.textContent='导出好了：'+job.files.join('、')+(job.cpu?' '+cpuText.done.split('【用时】').join(took(job.seconds)):'');go.textContent=job.choice.opts.sound?'打开音频':job.files.length>1?'打开主版本':'打开成片';go.dataset.open='1';go.disabled=!ctx.api.openFile;if(ctx.hasProject())ctx.toast('导出好了：'+job.file);}
+      if(kind==='done'){fill.style.width='100%';job.file=job.files[0];state.textContent='导出好了：'+job.files.join('、')+(job.cpu?' '+cpuText.done.split('【用时】').join(took(job.seconds)):'')+(job.quiet?' '+job.quiet:'');go.textContent=job.choice.opts.sound?'打开音频':job.files.length>1?'打开主版本':'打开成片';go.dataset.open='1';go.disabled=!ctx.api.openFile;if(ctx.hasProject())ctx.toast('导出好了：'+job.file);}
       else if(kind==='stopped'){state.textContent='已停止导出。'+saved;go.textContent='重新导出';delete go.dataset.open;job.file=null;
         go.onclick=()=>{d.close();open(ctx);};}
       else{state.classList.add('bad');state.textContent='没导出来：'+(why||'不知道哪里出了错')+saved;go.textContent='重新导出';delete go.dataset.open;go.onclick=()=>{d.close();open(ctx);};}}
@@ -299,6 +300,8 @@
         state.textContent=job.prefix+(data.stage==='mux'?'正在合成':'正在导出')+'「'+(job.file||'')+'」… '+p+'%'+(data.total?'（'+M.timecode((data.done||0)/progressFps,progressFps).slice(0,8)+' / '+M.timecode(data.total/progressFps,progressFps).slice(0,8)+'）':'');}
       else if(type==='export-done'){
         if(data.cpu)job.cpu=true;if(Number.isFinite(data.seconds))job.seconds+=data.seconds;
+        const l=data.loudness,gap=l&&Number.isFinite(l.got)?l.to-l.got:0;
+        if(gap>0.5)job.quiet='声音没达到你选的 '+l.to+' LUFS，实际是 '+l.got.toFixed(1)+' LUFS，还差 '+gap.toFixed(1)+'。再调大会把响的地方压扁，所以停在这里。';
         job.files.push(data.file||job.file,...(data.more||[]).map(v=>v.file));
         if(job.files.length<=job.choice.versions.length){
           if(!job.stopped)return job.next();

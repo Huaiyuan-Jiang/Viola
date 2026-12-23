@@ -96,6 +96,9 @@
       if(patch)this.patch(diff);else this.build();
       if(this.whole)this.holdWhole();
       return diff;}
+    // 这一段的素材预览不了、正在准备预览：角标写明（page.js 的 copyNote）。变了就只换角标，不重画轨道
+    noteOn(label,c,track){const say=track.kind==='video'&&c.media&&this.o.note&&this.o.note(c.media);if(say)label.prepend(el('b','ct-badge ct-note',say));}
+    notes(){for(const t of this.doc?this.doc.tracks:[])for(const c of t.clips){if(!c.media||t.kind!=='video')continue;const label=this.scroll.querySelector('.ct-clip[data-id="'+c.id+'"] .ct-label');if(!label)continue;const was=label.querySelector('.ct-note');if(was)was.remove();if(!(this.o.missing&&this.o.missing(c.media)))this.noteOn(label,c,t);}}
     shape(d){return d?JSON.stringify([this.order(d).map(t=>[t.id,t.kind,!!t.main,!!t.locked,!!t.hidden,!!t.muted,t.name||'']),d.canvas&&d.canvas.fps,d.post_off||[]]):'';}
     sigs(d){const m=new Map();if(d)for(const t of d.tracks)for(const c of t.clips)m.set(c.id,t.id+'\n'+JSON.stringify(c));return m;}
     // 只换变了的：变了的、删掉的片段节点拿掉，缺的由 paint 补上；没变的节点留着不碰
@@ -209,7 +212,7 @@
       if(track.kind==='text')label.textContent=c.text||'（空文字）';
       else{label.textContent=c.shot||base(c.media);if(c.speed!==1)label.prepend(el('b','ct-badge',(Math.round(c.speed*100)/100)+'x'));
         if(track.kind==='video'&&c.volume===0&&!this.isImage(c))n.classList.add('quiet');
-        if(missing)label.prepend(el('b','ct-badge bad',missing));if(c.compound)label.prepend(el('b','ct-badge','复合'));}
+        if(missing)label.prepend(el('b','ct-badge bad',missing));else this.noteOn(label,c,track);if(c.compound)label.prepend(el('b','ct-badge','复合'));}
       n.title=label.textContent+'\n'+(c.shot&&c.media?base(c.media)+'\n':'')+M.timecode(c.start,this.doc.canvas.fps)+' 起，长 '+c.duration.toFixed(2)+' 秒';
       n.append(label,el('i','ct-h l'),el('i','ct-h r'));
       if(c.label&&M.LABELS&&M.LABELS[c.label]){const tag=el('i','ct-tag');tag.style.cssText='position:absolute;left:0;right:0;top:0;height:3px;pointer-events:none;background:'+M.LABELS[c.label];n.append(tag);}   // 颜色标签

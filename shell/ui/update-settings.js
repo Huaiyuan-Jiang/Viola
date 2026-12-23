@@ -68,7 +68,7 @@
     var rows = [], busy = s.state === 'checking' || s.state === 'downloading';
     if (s.hasSource) {
       var seg = root.CreatorSettings && root.CreatorSettings.ui && root.CreatorSettings.ui.seg;
-      if (seg) rows.push({key: 'update-auto', name: '自动检查并下载更新', words: WORDS, desc: ['小薇开着时在后台检查并下载。关掉后，只有点「检查更新」才会检查。'],
+      if (seg) rows.push({key: 'update-auto', name: '自动检查并下载更新', words: WORDS, desc: ['小薇开着时在后台检查并下载。关掉后，只有点「检查更新」才会检查。我们会用检查更新的次数估算有多少台电脑在用，不记是谁。'],
         control: [seg('自动检查并下载更新', [['on', '开'], ['off', '关']], s.auto ? 'on' : 'off', function (v) { a.update('auto', v === 'on').then(redraw, redraw); })]});
     }
     var desc = [];

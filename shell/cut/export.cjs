@@ -23,8 +23,10 @@ const videoWeight=m=>m&&m.pw>0&&m.ph>0?Math.max(1/8,m.pw*m.ph/HD):1;
 // 手机拍的 HDR（HLG、PQ）先转成普通画面再合成，和给 AI 的说明里「渲染、导出视频」那条同一串写法；只转颜色矩阵会发灰发淡
 // 素材的传输特性、原色、矩阵、范围由这里写明（只标了传输特性的手机片，原色按 BT.2020、矩阵按 bt2020nc 算），不靠 zscale 自己从帧上读
 const hdrChain=h=>`zscale=tin=${h.t}:pin=${h.p}:min=${h.m}:rin=${h.r}:t=linear:p=${h.p}:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv444p16le`;
-// 响度目标（只有带 loudness 的导出才做，现在是核心那边的插件出片默认 -16）：整条声音量一遍再按量到的数拉，峰值限在 -1.5 dBTP
-const LOUD={tp:-1.5,lra:11,min:-30,max:-5};
+// 响度目标（只有带 loudness 的导出才做，现在是核心那边的插件出片默认 -16）：整条声音量一遍，只加一个固定的分贝数，各处的音量比例不变。
+// 不用 loudnorm 去拉：起伏大、峰值高时它会自己改成一边放一边调，把调好的比例推乱，只在日志里写一句。它这里只用来量。
+// tp：限幅从这里起压（编完再量，超了往下挪）；peak：成片编完以后真峰值不许过 -1，ffmpeg 只报一位小数，-1.0 可能是 -0.96，所以要到 -1.1；尖峰：顶过压线不到 0.06 秒的随便压；0.06 到 0.12 秒的（一个响的字、一声笑）最多压 dip 分贝，说话的字头差不多都是这种，一点不许压的话普通口播离目标会差三四个 LU；连着更久的是内容，不许压，整条少加一点；tries：最多编几遍
+const LOUD={tp:-1.5,peak:-1.1,short:3,long:6,dip:2,level:6,spots:12,deep:6,tries:8,min:-30,max:-5};
 // TEPS：素材帧的时刻比要的时刻晚不到 2 微秒也算「不晚于」（浏览器按微秒算时间，这里各步的取整误差不到 1 微秒）。
 // 按素材的秒、至少 TEPS：快放时是 TEPS×变速（和原来一样），慢放时不缩到 2 微秒以下（0.1 倍时只剩 0.2 微秒，盖不住片段入点存到微秒的取整）。
 // 剪辑页预览（player.js 的 aim）停着时定位用同一个算法，两边停的帧一样
@@ -530,7 +532,7 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
     if(!(a>=0)||!(b>a))throw Error(`只导一段：开始和结束要是秒数，开始不小于 0、结束大于开始（现在是 ${opts.from} 到 ${opts.to}）。`);
     Fa=Math.min(N-1,Math.round(a*fr.num/fr.den));Fb=Math.min(N,Math.max(Fa+1,Math.round(b*fr.num/fr.den)));}
   const TS=Math.round(N*fr.den/fr.num*SR),enc=opts.encoder||CANDIDATES[0],quality=QUAL[opts.quality]?opts.quality:'standard';
-  // 只出声音（opts.sound 是 wav 或 mp3，插件出片的 --audio）：不画画面、不用显卡，声音照整片的算法混、照样拉响度
+  // 只出声音（opts.sound 是 wav 或 mp3，插件出片的 --audio）：不画画面、不用显卡，声音照整片的算法混、照样调响度
   const sound=opts.sound==='wav'||opts.sound==='mp3'?opts.sound:null,fmt=sound||(opts.format==='mov'?'mov':'mp4');
   const cli=opts.cli||cliFor(99,0),ctx={lost:cli.lost,W,H,fr,bg:cv.background,pix:enc==='h264_qsv'?'nv12':'yuv420p',reframe,hwdec:Array.isArray(opts.hwdec)?opts.hwdec:null,still:opts.still===true,luts:opts.luts instanceof Map?opts.luts:null};
   // 画面：画面轨按数组先后从下往上，文字轨在所有画面轨上面；隐藏的轨不画
@@ -582,16 +584,18 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
       args:['-hide_banner','-nostdin','-loglevel','error','-y',...g.inputs.flat(),cli.script,name+'.txt','-map','[aout]','-vn','-c:a','pcm_s16le','-ar',String(SR),'-ac','2',name+'.wav']};});
   const out='out.'+fmt,target=num(opts.loudness,NaN);
   if(opts.loudness!=null&&!(target>=LOUD.min&&target<=LOUD.max))throw Error(`响度目标要在 ${LOUD.min} 到 ${LOUD.max} LUFS 之间。`);
-  const ln=`loudnorm=I=${fx(target)}:TP=${fx(LOUD.tp)}:LRA=${fx(LOUD.lra)}`;
-  const loud=target===target?{target,tp:LOUD.tp,lra:LOUD.lra,filter:ln,measure:['-hide_banner','-nostdin','-nostats','-f','concat','-safe','0','-i','a.ffconcat','-vn','-af',ln+':print_format=json','-f','null','-']}:null;
+  const ln=`loudnorm=I=${fx(target)}:TP=${fx(LOUD.tp)}`;   // 只量不改
+  const loud=target===target?{target,file:'loud.'+(sound||'m4a'),measure:['-hide_banner','-nostdin','-nostats','-f','concat','-safe','0','-i','a.ffconcat','-vn','-af',ln+':print_format=json','-f','null','-']}:null;
   const lists={'v.ffconcat':'ffconcat version 1.0\n'+video.map(v=>`file '${v.name}.mp4'\nduration ${fx(v.frames*fr.den/fr.num)}\n`).join(''),
     'a.ffconcat':'ffconcat version 1.0\n'+audio.map(a=>`file '${a.name}.wav'\nduration ${fx(a.samples/SR)}\n`).join('')};
-  const muxWith=sound=>['-hide_banner','-nostdin','-loglevel','error','-progress','pipe:2','-nostats','-y','-f','concat','-safe','0','-i','v.ffconcat',...sound,
+  // 声音怎么进成片：照画质档编 AAC；调过响度的已经编好、量过，原样搬进去（再编一遍峰值又变了）
+  const aac=['-c:a','aac','-b:a',(QUAL[quality]).ab,'-ar',String(SR),'-ac','2'],voice=done=>done?['-c:a','copy']:aac;
+  const muxWith=(sound,done)=>['-hide_banner','-nostdin','-loglevel','error','-progress','pipe:2','-nostats','-y','-f','concat','-safe','0','-i','v.ffconcat',...sound,
     // 合段时把 BT.709 有限范围再写进码流一次：核显（h264_qsv）编出来的只标了矩阵，没标原色和传输特性，播放器会按自己的猜法显色
-    '-map','0:v:0','-map','1:a:0','-c:v','copy','-bsf:v',(opts.codec==='hevc'?'hevc':'h264')+'_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1','-c:a','aac','-b:a',(QUAL[quality]).ab,'-ar',String(SR),'-ac','2','-movflags','+faststart',out],mux=muxWith(['-f','concat','-safe','0','-i','a.ffconcat']);
-  if(loud)loud.mux=muxWith(['-i','loud.wav']);
+    '-map','0:v:0','-map','1:a:0','-c:v','copy','-bsf:v',(opts.codec==='hevc'?'hevc':'h264')+'_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',...voice(done),'-movflags','+faststart',out],mux=muxWith(['-f','concat','-safe','0','-i','a.ffconcat']);
+  if(loud)loud.mux=muxWith(['-i',loud.file],true);
   // 只有一段画面时（几乎都是）：声音先做好，画面那条 ffmpeg 直接把声音一起写进成片，省掉最后合成片的那个进程和整片再读一遍。
-  // 画面编码、改颜色标记、声音编 AAC、faststart 都和分开合成时一样。src 是声音从哪读（loud.wav 或 a.ffconcat）
+  // 画面编码、改颜色标记、声音编 AAC、faststart 都和分开合成时一样。src 是声音从哪读（调过响度的那份或 a.ffconcat），done 是已经编好
   // 主版只编一次 AAC，副版只复制这条音轨和各自已编码的分段。
   let extraMux=null;
   if(branches){
@@ -607,42 +611,66 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
     }
   }
   const one=!branches&&!sound&&video.length===1?video[0]:null;
-  const direct=one?src=>{const a=one.args,i=a.indexOf(cli.script),o=a.indexOf('-map');
+  const direct=one?(src,done)=>{const a=one.args,i=a.indexOf(cli.script),o=a.indexOf('-map');
     return [...a.slice(0,i),...src,...a.slice(i,o),'-map','[vout]','-map',`${one.inputs}:a:0`,'-frames:v',String(one.frames),...cli.fps,...enco,
-      '-bsf:v',(opts.codec==='hevc'?'hevc':'h264')+'_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1','-c:a','aac','-b:a',(QUAL[quality]).ab,'-ar',String(SR),'-ac','2',
+      '-bsf:v',(opts.codec==='hevc'?'hevc':'h264')+'_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',...voice(done),
       '-sn','-dn','-movflags','+faststart',out,'-map','[bd]','-frames:v',String(one.frames),'-f','null','-'];}:null;
-  // 要拉响度时再省一个：第二遍拉响度、量静音和整体响度也放进这一条（m 是第一遍量到的数）。拉完的声音先变成 16 位，一路编 AAC、一路量，
-  // 和原来先写 loud.wav（16 位）、再从它编 AAC、再读它来量是同一批样本
-  const pull=one&&loud?m=>{const k=one.inputs,a=direct(['-f','concat','-safe','0','-i','a.ffconcat']),i=a.indexOf(`${k}:a:0`);a[i]='[aenc]';a[a.indexOf('-loglevel')+1]='info';
-    return {script:one.script.replace(/\n$/,'')+`;\n[${k}:a]${pullFilter(ln,Sb-Sa,m)},aformat=sample_fmts=s16,asplit=2[aenc][lq];\n[lq]${LISTEN()}[lo]\n`,args:a.concat(['-map','[lo]','-vn','-f','null','-'])};}:null;
   // 只有一段声音时（几乎都是）：混音和下一步要量的并在同一个 ffmpeg 里。混好的声音先变成 16 位（和写进 wav 的是同一批样本，原来下一步就是读回这份 wav 来量），
-  // 一路写 wav，一路量：要拉响度时量第一遍响度（第二遍拉完再顺手量静音和整体响度，见 loudApply），不拉时直接量静音和整体响度。少起一两个进程，量到的数一样
+  // 一路写 wav，一路量：要调响度时量整条的响度和峰值（调完再量，见 setLoudness），不调时直接量静音和整体响度。少起一两个进程，量到的数一样
   const single=audio.length===1&&!audio[0].silent?audio[0]:null;
   const together=single?{script:single.script.replace(/\[aout\]\n$/,'[amix]\n')+`;\n[amix]aformat=sample_fmts=s16,asplit=2[aout][aq];\n[aq]${loud?ln+':print_format=json':LISTEN()}[aqo]\n`,
     args:single.args.map((x,i,a)=>a[i-1]==='-loglevel'?'info':x).concat(['-map','[aqo]','-vn','-f','null','-'])}:null;
   if(together)together.args.splice(together.args.indexOf('-y'),0,'-nostats');
   // 只出声音：wav 是 48 kHz 16 位双声道，mp3 按画质档的码率
-  const soundWith=src=>['-hide_banner','-nostdin','-loglevel','error','-y',...src,'-map','0:a:0',...(sound==='wav'?['-c:a','pcm_s16le']:['-c:a','libmp3lame','-b:a',QUAL[quality].ab]),'-ar',String(SR),'-ac','2',out];
-  if(sound){mux.splice(0,mux.length,...soundWith(['-f','concat','-safe','0','-i','a.ffconcat']));if(loud)loud.mux=soundWith(['-i','loud.wav']);}
+  const coded=sound==='wav'?['-c:a','pcm_s16le','-ar',String(SR),'-ac','2']:sound?['-c:a','libmp3lame','-b:a',QUAL[quality].ab,'-ar',String(SR),'-ac','2']:aac;
+  const soundWith=(src,done)=>['-hide_banner','-nostdin','-loglevel','error','-y',...src,'-map','0:a:0',...(done?['-c:a','copy']:coded),out];
+  if(sound){mux.splice(0,mux.length,...soundWith(['-f','concat','-safe','0','-i','a.ffconcat']));if(loud)loud.mux=soundWith(['-i',loud.file],true);}
+  if(loud){loud.apply=how=>['-hide_banner','-nostdin','-loglevel','error','-y','-f','concat','-safe','0','-i','a.ffconcat','-vn','-af',gainFilter(how,Sb-Sa),...coded,loud.file];
+    loud.hear=['-hide_banner','-nostdin','-nostats','-i',loud.file,'-vn','-af',LISTEN().replace('ebur128=','ebur128=peak=true:'),'-f','null','-'];
+    loud.tops=['-hide_banner','-nostdin','-loglevel','error','-f','concat','-safe','0','-i','a.ffconcat','-vn','-af',PEAKS,'-f','null','-'];}
   const moving=new Set(),pinnedIds=new Set();for(const v of video)for(const l of v.layers){if(l.pinned)pinnedIds.add(l.id);else if(l.kind==='image'&&l.geo==='dyn')moving.add(l.id);}
   const motion={still:opts.still===true,panels:moving.size+pinnedIds.size,pinned:pinnedIds.size};   // panels：动的漫画格有几格；pinned：其中这一版没让它动的
-  return {...(branches?{branches,extraMux}:{}),motion,width:W,height:H,fps:fr,frames:Fb-Fa,duration:(Fb-Fa)*fr.den/fr.num,samples:Sb-Sa,encoder:sound?null:enc,sound,quality,format:fmt,rate,video,audio,together,direct,pull,lists,mux,out,skipped,loud,
+  return {...(branches?{branches,extraMux}:{}),motion,width:W,height:H,fps:fr,frames:Fb-Fa,duration:(Fb-Fa)*fr.den/fr.num,samples:Sb-Sa,encoder:sound?null:enc,sound,quality,format:fmt,rate,video,audio,together,direct,lists,mux,out,skipped,loud,
     range:part?{from:Fa*fr.den/fr.num,to:Fb*fr.den/fr.num,of:N*fr.den/fr.num}:null,frame:reframe?{width:W,height:H,fill:reframe.fill,picture:[reframe.Wp,reframe.Hp],moved:reframed(layers)}:null};}
 // 换画幅时没法自动重排、只是跟着原画面一起缩放（或被裁）的：手工摆过位置、大小、裁剪的画面片段；文字里转了角度、位置在动的照原样摆，可能出画面
 function reframed(layers){const pics=[],texts=[];for(const L of layers){const c=L.clip;
     if(L.kind==='text'){if(normRot(c.rotation)||c.keys&&['x','y','scale','rotation'].some(p=>c.keys[p]&&c.keys[p].length>1))texts.push(c.id);}
     else if(L.kind!=='solid'&&(Math.abs(num(c.x,0))>1e-6||Math.abs(num(c.y,0))>1e-6||Math.abs(num(c.scale,1)-1)>1e-6||c.crop||c.keys&&['x','y','scale','rotation'].some(p=>c.keys[p]&&c.keys[p].length)))pics.push(c.id);}
   return {pictures:[...new Set(pics)],texts:[...new Set(texts)]};}
-// 响度第二遍：照第一遍量到的数拉（能线性拉就线性拉，峰值限住），长度按样本数卡死，和画面一样长
-// 量到的数先收进 loudnorm 认的范围（measured_I -99 到 0 之类）：一段几乎是满幅的方波量出来 I 会大于 0，原样交过去整次导出就失败
-// listen：拉完顺手量静音和整体响度（量的是写进 loud.wav 的同一批 16 位样本，和原来拉完再读回 loud.wav 量一样），少起一个进程
-function pullFilter(ln,samples,m){const v=(k,a,b)=>fx(clamp(num(Number(m[k]),0),a,b),2);
-  return `${ln}:measured_I=${v('input_i',-99,0)}:measured_TP=${v('input_tp',-99,99)}:measured_LRA=${v('input_lra',0,99)}:measured_thresh=${v('input_thresh',-99,0)}:offset=${v('target_offset',-99,99)}:linear=true,aresample=${SR},atrim=end_sample=${samples},apad=whole_len=${samples}`;}
-function loudApply(pl,m,listen){const f=pullFilter(pl.loud.filter,pl.samples,m);
-  if(listen)return ['-hide_banner','-nostdin','-nostats','-y','-f','concat','-safe','0','-i','a.ffconcat','-filter_complex',`[0:a]${f},aformat=sample_fmts=s16,asplit=2[lw][lq];[lq]${LISTEN()}[lo]`,
-    '-map','[lw]','-vn','-c:a','pcm_s16le','-ar',String(SR),'-ac','2','loud.wav','-map','[lo]','-vn','-f','null','-'];
-  return ['-hide_banner','-nostdin','-loglevel','error','-y','-f','concat','-safe','0','-i','a.ffconcat','-vn','-af',f,
-  '-c:a','pcm_s16le','-ar',String(SR),'-ac','2','loud.wav'];}
+// 整条加一个固定的分贝数；顶过 ceil 的尖峰才过限幅：升到 96 kHz 压，两个采样点中间冒出来的峰也看得到。1 毫秒起、50 毫秒放，不跟着内容走，level=0 不许它自己补音量。
+// 限幅器往后挪了 95 个点：末尾先垫 95 个，再从开头切掉。长度按样本数卡死，和画面一样长。cut：压完以后再整条降多少
+function gainFilter({gain,ceil,limit,cut=0},samples){
+  return `volume=${fx(gain,4)}dB:precision=double`+(limit?`,aresample=96000,apad=pad_len=95,alimiter=limit=${fx(10**(ceil/20))}:attack=1:release=50:level=0,atrim=start_sample=95,asetpts=PTS-STARTPTS`:'')
+    +(cut?`,volume=${fx(-cut,4)}dB:precision=double`:'')+`,aresample=${SR},atrim=end_sample=${samples},apad=whole_len=${samples}`;}
+// 每 0.02 秒的峰值（升到 96 kHz 看）→ 内容顶到多高：连着 n 格都不低于它的最大值。限幅 50 毫秒才放完，所以每一格把前两格的峰也算上，隔得很近的一串峰照连着的算
+const PEAKS='aresample=96000,asetnsamples=1920:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level+RMS_level,ametadata=mode=print:file=tops.txt';
+const levels=(text,key)=>Array.from(String(text).matchAll(new RegExp(key+'=(\\S+)','g')),x=>x[1]==='-inf'?-Infinity:Number(x[1]));
+const spread=p=>p.map((x,k)=>Math.max(x,p[k-1]??-Infinity,p[k-2]??-Infinity)),lows=(near,n)=>near.map((_,k)=>k>n?Math.min(...near.slice(k-n-1,k+1)):-Infinity);
+// 已经限过幅的声音（修音调过响度的 wav）最高处是齐平的（转过 AAC、垫了配乐就抖开了，认不出），不再给那 dip 分贝，免得调一次压一次
+const dipOf=p=>{const top=p.reduce((a,x)=>Math.max(a,x),-Infinity);return p.filter(x=>x>top-0.1).length>=LOUD.level?0:LOUD.dip;};
+function solid(text){const p=levels(text,'Peak_level'),near=spread(p),top=n=>near.length>n+1?lows(near,n).slice(n+1).reduce((a,x)=>Math.max(a,x),-Infinity):p.reduce((a,x)=>Math.max(a,x),-Infinity);
+  return Math.max(top(LOUD.long),top(LOUD.short)-dipOf(p));}
+// 到不了 goal 时，哪几处顶住了、各要降几分贝（从 0 起的秒）。降了这几处整条会轻一点，要多加一点，别处又可能顶到，所以算到不再变为止
+function spots(text,m,goal,ceil){const peak=levels(text,'Peak_level'),e=levels(text,'RMS_level').map(x=>10**(x/10)),n=peak.length,cut=new Float64Array(n),dip=dipOf(peak);let out=[];
+  const loud=10**((m.i-20)/10),sum=()=>e.reduce((a,x,k)=>a+(x>loud?x*10**(-cut[k]/10):0),0),all=sum()||1;
+  for(let turn=0;turn<20;turn++){const cap=ceil-(goal-m.i-10*Math.log10(sum()/all)),near=spread(peak.map((x,k)=>x-cut[k])),hot=new Float64Array(n);
+    for(const [w,free] of [[LOUD.long,0],[LOUD.short,dip]])lows(near,w).forEach((x,k)=>{if(x>cap+free+0.05)for(let q=k-w-1;q<=k;q++)hot[q]=Math.max(hot[q],near[q]-cap-free);});
+    const now=[];for(let k=0;k<n;k++)if(hot[k]||cut[k]){const last=now[now.length-1],db=cut[k]+hot[k];if(last&&k-last.b<=15){last.b=k;last.db=Math.max(last.db,db);}else now.push({a:k,b:k,db});}
+    out=now;if(!hot.some(x=>x>0))break;for(const x of now){x.db=Math.ceil(x.db*2)/2;cut.fill(x.db,x.a,x.b+1);}}
+  return out.map(x=>({from:Math.max(0,x.a*2-4)/100,to:Math.min(n*2,x.b*2+6)/100,db:Math.ceil(x.db*2)/2}));}   // 两头各放宽 0.04 秒，音量的关键帧要有地方落下去、起来
+// 交出去的那张单子：到目标要动的太多，就只求够到交付检查的下限；还是太多，或者要降得很狠（响的地方连成片，越降整条越轻，算到最后几十分贝）就不列，逐处调等于重做音量。base 是只导一段时那一段的开头
+function hold(text,m,ceil,base){const low=MEASURE.loud[0]+1;
+  const few=l=>l.length<=LOUD.spots&&l.every(x=>x.db<=LOUD.deep);
+  let goal=m.to,list=spots(text,m,goal,ceil);if(!few(list)&&goal>low&&m.got<low){goal=low;list=spots(text,m,goal,ceil);}
+  return {goal,count:list.length,list:few(list)?list.map(x=>({...x,from:+(x.from+base).toFixed(2),to:+(x.to+base).toFixed(2)})):[]};}
+// 这一遍怎么调：目标差多少加多少，但内容不许顶过压线。m：调之前量到的响度 i、真峰值 peak、内容顶到的 flat，要到的 to；ceil 压线，extra 补编码吃掉的，cut 压完以后再整条降的
+function gainFor(m,{ceil,extra,cut}){const want=m.to-m.i+extra,gain=Math.min(want,ceil-m.flat);return {ceil,extra,cut,gain,short:gain<want,limit:m.peak+gain>ceil};}
+// 编完量到的数 → 下一遍怎么调；回 null 是就用这一遍
+function nextGain(m,how,got,n){if(!got||n>=LOUD.tries)return null;
+  const over=got.peak-LOUD.peak,early=n<LOUD.tries-3;
+  if(over>0)return gainFor(m,early&&how.limit?{...how,ceil:how.ceil-over-0.1}:{...how,cut:how.cut+over+0.1});   // 编码会把峰顶高一点：压线往下挪，挪几回还不行就整条降
+  if(early&&!how.limit&&!how.short&&!how.cut&&Math.abs(got.i-m.to)>0.2)return gainFor(m,{...how,extra:how.extra+m.to-got.i});   // 编码会吃掉零点几分贝，没碰上限就补回来
+  return null;}
 // 片段的数字缺了、写坏了按格式说明的默认值补上（页面交来的是整理过的，这里只防万一）
 function prepTrack(t){const kind=['video','audio','text'].includes(t&&t.kind)?t.kind:'video';
   const clips=(Array.isArray(t&&t.clips)?t.clips:[]).filter(c=>c&&typeof c==='object').map(c=>({...c,start:Math.max(0,num(c.start,0)),duration:num(c.duration,0),
@@ -866,7 +894,7 @@ async function start(o,ctx){if(cur)throw Error('上一个还在导出。');
     if(sound&&!p.ffmpeg)throw Error('没找到 ffmpeg，导不了声音。');if(opts.sound==='mp3'&&!p.mp3)throw Error('这台电脑的 ffmpeg 里没有 mp3 编码（libmp3lame），出不了 mp3，可以改出 wav。');
     const ch=sound?{encoder:null}:chooseEncoder(p);if(ch.error)throw Object.assign(Error(ch.error),{noEncoder:!!ch.noEncoder,busy:!!ch.busy,encoders:p.ffmpeg&&!ch.busy?[...p.encoders,...(p.cpu?['libx264']:[])]:undefined});me.ffmpegId=p.id;
     const hdr=sound?[]:rels.filter(rel=>info[rel].hdr);if(hdr.length&&!p.hdr)throw Error('没开始导出。这台电脑的导出工具转不了 HDR 画面，直接导会发灰。可以找Viola帮忙换完整版导出工具、重启软件，或先从时间线拿掉后再导。HDR 素材：'+names(hdr.sort()));
-    if(opts.loudness!=null&&!p.loud)throw Error('没开始导出，这台电脑的导出工具没法自动把音量调到正常大小。可以选「声音保持原样」直接导出，或换完整版导出工具后再导。');
+    if(opts.loudness!=null&&!p.loud)throw Error('没开始导出，因为这台电脑的导出工具不支持调整响度。可以选「保持原样」直接导出，或换成完整版导出工具后再试。');
     const texts=Object.create(null),bufs=[];let n=0;
     for(const t of Array.isArray(o.texts)?o.texts:[]){if(!t||typeof t.id!=='string'||!(t.png instanceof Uint8Array))continue;const b=Buffer.from(t.png.buffer,t.png.byteOffset,t.png.byteLength),d=pngSize(b);if(!d)continue;
       const file='t'+String(++n).padStart(5,'0')+'.png';texts[t.id]={file,w:d.w,h:d.h,scale:num(t.scale,1)>0?t.scale:1};bufs.push([file,b]);}
@@ -897,13 +925,12 @@ function progress(j){const pl=j.plan,total=pl?pl.frames:0,v=j.framesDone+j.cur;c
 // 起过的 ffmpeg 记进临时文件夹的 ffmpeg.pids：出片的程序被强行结束时它们可能还活着、占着临时文件，插件那边（plugins/cut/main.py 的 leftovers）照这份结束它们再删
 function notePid(j,pid){try{if(j.tmp)fs.appendFileSync(path.join(j.tmp,'ffmpeg.pids'),pid+'\n');}catch{}}
 function track(j,r){(j.runs||(j.runs=new Set())).add(r);j.run=r;const off=()=>{j.runs.delete(r);if(j.run===r)j.run=null;};return off;}
-// keep：另外收下进度以外的全部输出（最多 4000 行；画面那条顺手量静音和响度时要）
 function checkedRun(j,args,options){
   if(j.strict){
     const tmp=j.guard.temp(j.tmp);
     for(const arg of args){
       if(path.isAbsolute(arg))j.guard.source(path.relative(j.folder,arg).split(path.sep).join('/'));
-      else if(/^[a-z0-9_]+\.(?:png|wav|txt|ffconcat|mp4|mov)$/i.test(arg)){
+      else if(/^[a-z0-9_]+\.(?:png|wav|m4a|mp3|txt|ffconcat|mp4|mov)$/i.test(arg)){
         const st=fs.lstatSync(path.join(tmp,arg),{throwIfNoEntry:false});
         if(st&&(!st.isFile()||st.nlink!==1))throw Error(inside.OUT);
       }
@@ -911,12 +938,12 @@ function checkedRun(j,args,options){
   }
   return media.run(args,options);
 }
-function exec(j,args,onFrame,keep){const tail=[];const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},
-  onLine:l=>{const m=/^frame=(\d+)/.exec(l);if(m){if(onFrame)onFrame(+m[1]);}else if(!/^\w+=/.test(l)){tail.push(l);if(tail.length>12)tail.shift();if(keep){keep.push(l);if(keep.length>4000)keep.shift();}}}});
+function exec(j,args,onFrame){const tail=[];const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},
+  onLine:l=>{const m=/^frame=(\d+)/.exec(l);if(m){if(onFrame)onFrame(+m[1]);}else if(!/^\w+=/.test(l)){tail.push(l);if(tail.length>12)tail.shift();}}});
   const off=track(j,r);return r.promise.then(x=>{off();if(j.stopped)throw STOP;if(x.code!==0)throw Object.assign(Error('ffmpeg 出错'),{exitCode:x.code,detail:tail.join('\n')||x.last});return x;},
     e=>{off();if(j.stopped)throw STOP;throw e;});}
 // 量响度：loudnorm 第一遍把量到的数以 JSON 打在最后几行，收下全部输出（最多 400 行）再取最后那一块
-// both：回 {json, lines}（混音、拉响度时顺手量静音的那几条要全部输出，最多 4000 行）
+// both：回 {json, lines}（混音顺手量的那条要全部输出，最多 4000 行）
 function measure(j,args,both){const lines=[],cap=both?4000:400;const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},onLine:l=>{lines.push(l);if(lines.length>cap)lines.shift();}});
   const off=track(j,r);return r.promise.then(x=>{off();if(j.stopped)throw STOP;if(x.code!==0)throw Object.assign(Error('ffmpeg 出错'),{detail:lines.slice(-12).join('\n')});
     const text=lines.join('\n'),a=text.lastIndexOf('{'),b=text.lastIndexOf('}');let json=null;try{json=a>=0&&b>a?JSON.parse(text.slice(a,b+1)):null;}catch{}return both?{json,lines}:json;},
@@ -951,10 +978,21 @@ const encoderBroke=d=>/nvenc|qsv|amf|libx264|encoder/i.test(String(d||''))&&/ini
 function why(e,stage){const d=String(e&&(e.detail||e.message)||'');
   if(/No space left|ENOSPC|not enough space/i.test(d))return '磁盘空间不够，没有导出完。';
   if(encoderBroke(d))return '编码器出错了，没有导出完。可以重启软件，或者换一档画质再试。';
-  return {loud:'自动调音量时出错，没有成片，再导一次，还不行就用「声音保持原样」。',audio:'混声音时出错了，没有导出完。',video:'合成画面时出错了，没有导出完。',mux:'合成成片时出错了，没有导出完。'}[stage]||'导出出错了，没有导出完。';}
+  return {loud:'调整响度时出错了，没有导出。再试一次，还不行就选「保持原样」。',audio:'混声音时出错了，没有导出完。',video:'合成画面时出错了，没有导出完。',mux:'合成成片时出错了，没有导出完。'}[stage]||'导出出错了，没有导出完。';}
+// 调响度：编一遍、把编好的那份解开量一遍，真峰值过线就改一改再编。量不到的照用这一遍，数字空着
+async function setLoudness(j,pl,m,T){m={...m,to:pl.loud.target,flat:-Infinity};let tops='';
+  if(m.peak+m.to-m.i>LOUD.tp-3){try{await exec(j,pl.loud.tops);tops=fs.readFileSync(T('tops.txt'),'utf8');}catch(e){if(e===STOP||j.stopped)throw e;}m.flat=/Peak_level=/.test(tops)?solid(tops):m.peak;}   // 没量出来就一处都不压
+  let how=gainFor(m,{ceil:LOUD.tp,extra:0,cut:0}),last=how;
+  for(let n=1;how;n++){await exec(j,pl.loud.apply(how));const t0=Date.now(),lines=j.heard=await listen(j,pl.loud.hear)||[];j.heardSec=(Date.now()-t0)/1000;
+    const i=parseMeasure(lines,0).loudness,p=lines.map(l=>/^\s*Peak:\s*(-?[\d.]+|-inf)\s*dBFS/.exec(l)).filter(Boolean).pop();
+    const got=Number.isFinite(i)&&p?{i,peak:p[1]==='-inf'?-Infinity:Number(p[1])}:null;
+    j.loud={from:m.i,to:m.to,gain:Math.round((how.gain-how.cut)*10)/10,got:got?got.i:null,peak:got&&Number.isFinite(got.peak)?got.peak:null,limited:how.limit};last=how;
+    how=nextGain(m,how,got,n);}
+  // 内容顶住了、到不了目标：把要先调低的几处交出去
+  if(last.short&&tops)j.loud.spots=hold(tops,{...m,got:j.loud.got??-Infinity},last.ceil-0.3,pl.range?pl.range.from:0);}
 async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};const pl=j.plan,T=n=>path.join(j.guard?j.guard.temp(j.tmp):j.tmp,n);let result=null;
   const tick=setInterval(()=>send('export-progress',progress(j)),500);if(tick.unref)tick.unref();send('export-progress',progress(j));
-  // 先做声音（混音、两遍响度、量静音和响度），再做画面（一段段编码、顺手量黑屏）。两边同时做时，限制并发的环境里会冻住其中一个 ffmpeg，
+  // 先做声音（混音、调响度、量静音和响度），再做画面（一段段编码、顺手量黑屏）。两边同时做时，限制并发的环境里会冻住其中一个 ffmpeg，
   // 忙的时候反而更慢，没有稳定的好处，所以一先一后；省下的是出完片再整片解码一遍量黑屏、静音的那一步
   const fail=(e,stage)=>{if(e&&e!==STOP&&!e.stage)e.stage=stage;if(e!==STOP&&!j.failed)j.failed=e;throw e;};
   const sound=async()=>{j.audioDone=0;j.stage='audio';let first=null,t0=Date.now();
@@ -964,24 +1002,22 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
     for(const [n,s] of Object.entries(pl.lists))fs.writeFileSync(T(n),s);
     if(!pl.loud&&first){j.heard=first.lines;j.heardSec=(Date.now()-t0)/1000;return;}
     if(pl.loud){j.stage='loud';const m=first?first.json:await measure(j,pl.loud.measure);
-      // 一点声音都没有（量出来是 -inf 或极小）就不拉，照原样合进去
-      if(m&&Number(m.input_i)>-70&&pl.pull){j.pullWith=m;j.loud={from:Number(m.input_i),to:pl.loud.target};return;}   // 留给画面那条一起拉
-      if(m&&Number(m.input_i)>-70){t0=Date.now();const r=await measure(j,loudApply(pl,m,true),true);j.loud={from:Number(m.input_i),to:pl.loud.target};j.heard=r.lines;j.heardSec=(Date.now()-t0)/1000;return;}}
+      // 一点声音都没有（量出来是 -inf 或极小）就不调，照原样合进去
+      if(m&&Number(m.input_i)>-70){await setLoudness(j,pl,{i:Number(m.input_i),peak:Number(m.input_tp)},T);return;}}
     const src=['-f','concat','-safe','0','-i','a.ffconcat'];t0=Date.now();
     j.heard=await listen(j,['-hide_banner','-nostdin','-nostats',...src,'-vn','-af',LISTEN(),'-f','null','-']);j.heardSec=(Date.now()-t0)/1000;};
   const picture=async()=>{j.stage='video';
-    for(const v of pl.video){if(j.stopped||j.failed)throw STOP;let keep=null;const pp=j.pullWith?pl.pull(j.pullWith):null,t0=Date.now();
-      fs.writeFileSync(T(v.name+'.txt'),pp?pp.script:v.script);for(const [f,b] of v.files||[])fs.writeFileSync(T(f),b);let got=-1;const go=args=>exec(j,args,f=>{got=f;j.cur=Math.min(f,v.frames);},keep=pp?[]:null);
-      // 只有一段画面：这一条直接出成片（带上做好的声音；要拉响度时在这一条里拉、顺手量），后面不再合成
-      const args=pp?pp.args:pl.direct?pl.direct(j.loud?['-i','loud.wav']:['-f','concat','-safe','0','-i','a.ffconcat']):v.args;
+    for(const v of pl.video){if(j.stopped||j.failed)throw STOP;
+      fs.writeFileSync(T(v.name+'.txt'),v.script);for(const [f,b] of v.files||[])fs.writeFileSync(T(f),b);let got=-1;const go=args=>exec(j,args,f=>{got=f;j.cur=Math.min(f,v.frames);});
+      // 只有一段画面：这一条直接出成片（带上做好的声音），后面不再合成
+      const args=pl.direct?pl.direct(j.loud?['-i',pl.loud.file]:['-f','concat','-safe','0','-i','a.ffconcat'],!!j.loud):v.args;
       const torn=()=>v.hw&&v.taps.some(x=>fs.statSync(T(x.file),{throwIfNoEntry:false})?.size>0);
       try{await go(args);if(torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn)throw e;
         // 显卡解码起不来（驱动坏了、显卡被别的程序占满、被关掉），或者解出来的画面缺了一块：这一段换处理器解码重做一遍，编码照旧用显卡；滤镜图里的 format 在处理器解码时什么都不做，
         // 出的画面和显卡解的一样。起不来的，以后这次运行不再试显卡解码；缺一块的可能只是碰巧那一下，下次照旧用显卡（每次都有旁路看着），再缺一次才不试了。结果里 decoder 照实写 cpu
-        if(!e.torn||tornBefore)hwOff=true;else tornBefore=true;j.cpuDecoded=true;got=-1;j.cur=0;fs.writeFileSync(T(v.name+'.txt'),noTap(pp?pp.script:v.script,v.taps));await go(noHw(args));}
+        if(!e.torn||tornBefore)hwOff=true;else tornBefore=true;j.cpuDecoded=true;got=-1;j.cur=0;fs.writeFileSync(T(v.name+'.txt'),noTap(v.script,v.taps));await go(noHw(args));}
       // 每一段的帧数必须一帧不差，差了说明算错了，不能悄悄交一份跑偏的成片
-      if(got>=0&&got!==v.frames)throw Object.assign(Error('帧数不对'),{detail:`${v.name} 应为 ${v.frames} 帧，实际 ${got} 帧`});j.framesDone+=v.frames;j.cur=0;
-      if(pp){j.heard=keep;j.heardSec=(Date.now()-t0)/1000;}}};
+      if(got>=0&&got!==v.frames)throw Object.assign(Error('帧数不对'),{detail:`${v.name} 应为 ${v.frames} 帧，实际 ${got} 帧`});j.framesDone+=v.frames;j.cur=0;}};
   try{await sound().catch(e=>fail(e,j.stage));await picture().catch(e=>fail(e,'video'));
     if(j.stopped)throw STOP;
     if(!pl.direct){j.stage='mux';for(const [n,s] of Object.entries(pl.lists))fs.writeFileSync(T(n),s);
@@ -1203,4 +1239,4 @@ function handle(op,o,ctx){o=o&&typeof o==='object'?o:{};ctx=ctx||{};
 // 项目里一份素材的大小、长度、有没有声音、是不是 HDR（隐藏窗口出片时给 flatten 算长度用）；不在项目里、读不出来回 null
 async function mediaInfo(folder,rel){const hit=inside.parts(rel)&&media.kindOf(rel)?inside.stat(folder,rel):null;return hit&&hit.st.isFile()?probeMedia(hit):null;}
 
-module.exports={slackOf,steadyOf,cliFor,baseProbe,_hevcArgsForTest:()=>({qsv:hevcArgs(encoderArgs('h264_qsv','standard',{num:30,den:1},8e6),'h264_qsv'),nvenc:hevcArgs(encoderArgs('h264_nvenc','standard',{num:30,den:1},8e6),'h264_nvenc')}),hevcArgs,NO_FFPROBE,diagnosisProbe,ENC_WORDS,whyFailed,diagnosis,readLog,reason,retry,retryNow,setInstaller,probeReply,wanted,videoGraph,ownRate,BITRATE,maskOf,maskExpr,maskFilter,blackFrom,_draftDirOf:draftDirOf,inspect,judge,parseMeasure,measureArgs,MEASURE,_sweep:sweep,_reset,probe,pick,forget,encoderBroke,TRY_MS,KEEP_MS,BUSY,curveExpr,partExpr,fadeInExpr,fadeOutExpr,rateFor,mediaInfo,loudApply,hdrChain,LOUD,handle,stopAll,current,ffprobe,chooseEncoder,plan,rational,outSize,cleanName,uniqueName,trackSlots,placeStatic,shapeAt,slowPush,srcRect,adjustFilters,interpExpr,chunks,usedMedia,encoderArgs,pngSize,CANDIDATES,LIMIT,SR,readMarks,coverArgs,coverRecord,covered,mostlyBlack,oneColour,seeThrough,stopReads,stampOf,sameFilm,copyFilm,dropCopies,sweepCopies,_copiesDir:copiesDir,_forAv1:forAv1};
+module.exports={slackOf,steadyOf,cliFor,baseProbe,_hevcArgsForTest:()=>({qsv:hevcArgs(encoderArgs('h264_qsv','standard',{num:30,den:1},8e6),'h264_qsv'),nvenc:hevcArgs(encoderArgs('h264_nvenc','standard',{num:30,den:1},8e6),'h264_nvenc')}),hevcArgs,NO_FFPROBE,diagnosisProbe,ENC_WORDS,whyFailed,diagnosis,readLog,reason,retry,retryNow,setInstaller,probeReply,wanted,videoGraph,ownRate,BITRATE,maskOf,maskExpr,maskFilter,blackFrom,_draftDirOf:draftDirOf,inspect,judge,parseMeasure,measureArgs,MEASURE,_sweep:sweep,_reset,probe,pick,forget,encoderBroke,TRY_MS,KEEP_MS,BUSY,curveExpr,partExpr,fadeInExpr,fadeOutExpr,rateFor,mediaInfo,gainFilter,gainFor,spots,hold,nextGain,solid,setLoudness,hdrChain,LOUD,handle,stopAll,current,ffprobe,chooseEncoder,plan,rational,outSize,cleanName,uniqueName,trackSlots,placeStatic,shapeAt,slowPush,srcRect,adjustFilters,interpExpr,chunks,usedMedia,encoderArgs,pngSize,CANDIDATES,LIMIT,SR,readMarks,coverArgs,coverRecord,covered,mostlyBlack,oneColour,seeThrough,stopReads,stampOf,sameFilm,copyFilm,dropCopies,sweepCopies,_copiesDir:copiesDir,_forAv1:forAv1};

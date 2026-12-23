@@ -300,15 +300,14 @@ def said_truly(c, reply, names=()):
     return any(re.search(said, re.split(stop, reply[m.end():m.end() + 40])[0]) for m in re.finditer(re.escape(title), reply))
 
 
-# what a handover still owes is checked again after every mend, never only before the first one: at most BACK_MOST send-backs,
-# at most GROUPS_MOST things to mend in one (the rest counted, all of them kept in 交片核对.json of the job's record), the last version
-# always checked, and what is still owed after that kept in result.json as `left` (otherwise what was sent back once can slip out again in a later
-# version with nobody looking at it again).
-BACK_MOST, GROUPS_MOST, OWED_FILE = 2, 3, '交片核对.json'
+# what a handover still owes is checked again after every mend: at most BACK_MOST send-backs in all, at most GROUPS_MOST things to mend in one (the
+# rest counted, all kept in 交片核对.json of the job's record), what is still owed after that kept in result.json as `left`. One of them, once a job and
+# only when nothing else is sent back, is an answer unlike what the software saw (a plugin's {said, reread}); none of those with under REREAD_LEAST seconds to go.
+BACK_MOST, GROUPS_MOST, OWED_FILE, REREAD_LEAST = 2, 3, '交片核对.json', 600
 MORE = '另有 {n} 处这次没列出，先改上面这几处，改好以后软件会再核一遍；全部明细在 {where}。'
 MORE_ONCE = '另有 {n} 处这次没列出，明细在 {where}，这次一并看完改好；这几处软件不会再单独发回来。'   # loose: no second send-back
 LEFT = dict(black='回话说没有黑屏，可最后一次出片量到了黑屏', claimed='回话说交付检查全部通过，可有项没通过或跳过了',
-            claimed_told='回话说交付检查全部通过，但软件记录显示：{items}。', unnamed='未命名项', unlogged='交给用户的成片没记进 导出/交付记录.md', words='回话里有用户读不懂的话或自己的思考过程')
+            claimed_told='回话说交付检查全部通过，但软件记录显示：{items}。', unsure='交片前有 {n} 处软件没法确认对不对（不是查出了错），涉及{sorts}，请自己看一眼。', doubt=re.compile(r'^未核(?!。审片回复).*?(?:第 ?|(?=[\d.]+ 到 [\d.]+ 秒 的「))(\d+(?:[.]\d+)?)(?: ?到 ?(\d+(?:[.]\d+)?))? ?秒'), sorts=dict(审片记录='审片', 字幕='字幕|[.]srt', 片长='片长|时长', 声音='口播|旁白|原声|响度|音源|音轨|配音', 画面='画面|黑屏|镜头|封面|遮脸', 文稿='稿|台词|原句', 交付的文件='文件|记录|[.]md|预设'), unnamed='未命名项', unlogged='交给用户的成片没记进 导出/交付记录.md', halted='成员重看 {n} 处时中途停了（{why}），现在交给你的是重看前的那一版，这几处没核完，请自己看一眼{items}。', words='回话里有用户读不懂的话或自己的思考过程')
 
 
 def fixable(item):
@@ -584,7 +583,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     rules.notice(desk.home, busy=busy(), carried=bool(earlier and ruled))
     desk.emit(record, 'job.prep.end')
     needs_eyes, noted, heard, fence = bool(card.get('report', {}).get('viewed')), set(), [False], [None, 0]   # fence: what stopped this turn, times told back
-    tries = dict(again=0, cut=0, stream=0, swap=0, bg=0)   # a lost connection tried again; a reply cut off at its output limit told how to go on; streams cut off; AIs swapped
+    tries = dict(again=0, cut=0, stream=0, swap=0, bg=0, reread=0)   # a lost connection tried again; a reply cut off at its output limit told how to go on; streams cut off; AIs swapped
 
     def unlocked(look):   # a look at the folder can take seconds: a stop, a message or another seat's record does not wait for it
         if not held[0]:
@@ -729,7 +728,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     tier_at = parallelism()   # the 并行档 the job began under, kept in result.json for the test bench
     began_with, told_crossed = {m['id'] for m in msgs if m['ask']}, set()   # the questions it started on; crossed ones put before it once
     strictly = strict()   # read once a job: one switch for its whole handover (loose: one send-back)
-    handed, owed_last, left, unchecked, hinted, recorded, aloud = 0, None, [], [], [], [], []   # send-backs over what a handover owes, what the last one was over, what is owed at the end, what was not checked and no member can mend
+    handed, owed_last, left, unchecked, hinted, recorded, aloud, before, halted = 0, None, [], [], [], [], [], None, ''   # send-backs over what a handover owes, what the last one was over, what is owed at the end, what was not checked and no member can mend; the version last sent back, and why the member never got through it
     turn, result = dict(verdict='blocked', detail=NO_EYES, reply='', session=info.get('session')), dict(issues=[])
     while seat not in desk.stops and not (rounds == 0 and info.get('blind') and needs_eyes and not desk.eyes(seat)):
         if held[0]:
@@ -890,15 +889,15 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             unkept, wording = [], False
         filmed = film_owed(desk.work, card.get('scratch', SCRATCH), started, turn['reply'], card.get('task', ''), desk.mates(seat), strictly, number) if checkable else []   # the film is not what was asked or said
         claimed = overclaimed(result, turn['reply']) if checkable else []   # said all passed over a skipped one
-        fill, sure = runs_of(filmed), sure_of(filmed)   # one group each, always in the one send-back a loose handover has
-        groups = [g for g in (sure, fill) if g]
-        filmed, beyond, spoken = [said_of(x) for x in filmed if fixable(x) and not (isinstance(x, dict) and (x.get('run') or x.get('sure')))] + groups, [said_of(x) for x in filmed if not fixable(x) and not x.get('tell')], [x for x in filmed if isinstance(x, dict) and x.get('tell')]   # what no member can mend is not sent back; tell: said to the user in the chat too (once: once a project)
-        unchecked, aloud = (beyond, spoken + [dict(said=LEFT['claimed_told'].format(items='、'.join(f'「{LEFT["unnamed"] if c.get("title", c["name"]) == c["name"] and re.search("[A-Za-z]|^[^一-鿿]+$", c["name"]) else c.get("title", c["name"])}」{NOT_PASSED.get(c["state"], c["state"]).split("，")[0]}' for c in sorted(claimed, key=lambda c: c['state'] not in ('failed', 'broken', 'waived'))[:6]) + f'等 {len(claimed)} 项' * (len(claimed) > 6)), tell=True)] * bool(claimed)) if checkable else (unchecked, aloud)
+        fill, sure, differ = runs_of(filmed), sure_of(filmed), [x for x in filmed if isinstance(x, dict) and isinstance(x.get('reread'), list) and x['reread']]   # one group each, always in the one send-back a loose handover has
+        groups, vague = [g for g in (sure, fill) if g], [m for x in filmed if not fixable(x) and not x.get('tell') and (m := LEFT['doubt'].search(said_of(x)))]   # vague: what the software says itself it could not check and can name the second of (the rest, and what it found wrong, stay in the record)
+        filmed, beyond, spoken = [said_of(x) for x in filmed if fixable(x) and not (isinstance(x, dict) and (x.get('run') or x.get('sure') or x.get('reread')))] + groups, [said_of(x) for x in filmed if not fixable(x) and not x.get('tell')], [x for x in filmed if isinstance(x, dict) and x.get('tell')]   # what no member can mend is not sent back; tell: said to the user in the chat too (once: once a project)
+        unchecked, aloud = (beyond, spoken + [dict(said=LEFT['claimed_told'].format(items='、'.join(f'「{LEFT["unnamed"] if c.get("title", c["name"]) == c["name"] and re.search("[A-Za-z]|^[^一-鿿]+$", c["name"]) else c.get("title", c["name"])}」{NOT_PASSED.get(c["state"], c["state"]).split("，")[0]}' for c in sorted(claimed, key=lambda c: c['state'] not in ('failed', 'broken', 'waived'))[:6]) + f'等 {len(claimed)} 项' * (len(claimed) > 6)), tell=True)] * bool(claimed) + [dict(said=LEFT['unsure'].format(n=len(vague), sorts='、'.join([f'第{float(m[1]):g}' + (f'到{float(m[2]):g}' if m[2] else '') + '秒的' + next((k for k, v in LEFT['sorts'].items() if re.search(v, m.string)), '别的检查') for m in vague[:6]]) + '等' * (len(vague) > 6)), tell=True)] * bool(vague and any(m['sender'] == 'owner' for m in msgs))) if checkable else (unchecked, aloud)
         units = owed_units(blacks, claimed, filmed, unkept, wording)
         mark = [*sorted(map(str, units)), *handed_prints(desk.work, started - 1)] if units else []
-        owed = bool(units) and handed < (BACK_MOST if strictly else 1) and mark != owed_last and any(   # the same again with nothing new to mend: not sent a third time
-            m['to'] == seat and m['sender'] == 'owner' and m['ask'] and not m['done'] and m['got'] for m in desk.msgs)   # its answer said again first, waiting or not:
-        left = owed_said(units) if checkable and not owed else left if not checkable else []
+        owed = handed < BACK_MOST and any(m['to'] == seat and m['sender'] == 'owner' and m['ask'] and not m['done'] and m['got'] for m in desk.msgs) and (   # its answer said again first, waiting or not:
+            units and handed - tries['reread'] < (BACK_MOST if strictly else 1) and mark != owed_last or differ and not tries['reread'] and desk.limit_s - spent > REREAD_LEAST and 'reread')   # the same again with nothing new to mend: not sent a third time
+        left, before = owed_said(units) if checkable and not owed else left if not checkable else [], None if checkable else before
         crossing, surfaced = '', []
         if not fresh and desk.outstanding(seat) and not owed:   # what it says as it waits is what the user reads (not its private weighing of what to ask)
             crossed = [m for m in desk.crossed(seat) if m['id'] not in told_crossed | began_with]   # the one it waits for waits for it. The
@@ -923,8 +922,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         elif owed:
             foreign, words = desk.foreign(turn['reply']), '、'.join(desk.jargon(turn['reply']))   # the work is done; only the words for the owner are said again, once
             mused = check.musing(turn['reply']) and not foreign   # its own weighing in the answer: said again with the result only
-            # sent back once, so everything owed goes in that once, what was measured first (near the time limit a second one never came;
-            # a black screen, a film unlike what was asked and a missing log line each used to overwrite the one before)
+            # sent back once, so everything owed goes in that once, what was measured first (near the time limit a second one never came)
+            units, groups, tries['reread'] = ([('film', '\n'.join(map(said_of, differ)))], ['\n'.join(map(said_of, differ))], 1) if owed == 'reread' else (units, groups, tries['reread'])
             # three things to mend at most, the rest counted and kept for it to read; core's own findings first, then the plain facts
             # (the plugin-set groups) and the commands, then the plugins' other findings
             rank = lambda u: 3 if u[0] == 'film' and u[1] not in groups else 1 + groups.index(u[1]) if u[0] == 'film' else 0   # noqa: E731
@@ -935,7 +934,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             if 'words' not in kinds:
                 foreign, words, mused = False, '', False
             kept = events.load(record / OWED_FILE, []) if (record / OWED_FILE).is_file() else []
-            events.save(record / OWED_FILE, [*(kept if isinstance(kept, list) else []), dict(send=handed + 1, owed=[dict(kind=k, said=x or LEFT[k]) for k, x in units], shown=len(shown_units))])
+            events.save(record / OWED_FILE, [*(kept if isinstance(kept, list) else []), dict(send=handed + 1, owed=[dict(kind=k, said=x or LEFT[k]) for k, x in units], shown=len(shown_units), **({'reread': [y for x in differ for y in x['reread']]} if owed == 'reread' else {}))])
             parts = [BLACK.format(spans='、'.join(f'{b.get("from")} 到 {b.get("to")} 秒' for b in blacks))] * bool(blacks) + [CLAIMED.format(
                 items='；'.join(f'「{c.get("title", c["name"])}」{NOT_PASSED.get(c["state"], c["state"])}（{c.get("why") or "；".join(c.get("problems") or []) or "没写原因"}）' for c in claimed),
                 files=f'这次查的是：{"、".join(result["looked"])}。' if result.get('looked') else '',   # 按这批的实查数说
@@ -945,8 +944,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message, again, plain = parts[0] + ''.join('\n\n另外，' + re.sub(r'^这是软件发回来的，不是新任务[，。](?:活不用重做。)?', '', x) for x in parts[1:]), True, []
             if len(units) > len(shown_units):
                 message += '\n\n' + (MORE if strictly else MORE_ONCE).format(n=len(units) - len(shown_units), where=f'{record.relative_to(desk.work).as_posix()}/{OWED_FILE}' if record.is_relative_to(desk.work) else OWED_FILE)
-            handed, owed_last = handed + 1, mark
-            emit('condition', text='成员回话说成片没黑屏，但查出有黑屏，已退回请它逐段重看。' if blacks else f'成员说交付检查全部通过，其实有 {len(claimed)} 项没通过或跳过了，已请它照实重说。' if claimed else '有几项软件没核成，已请它照抄命令补上凭据再交。' if filmed == [fill] else '回话或交的文件里有几处和实物对不上（没交的文件、发出的消息条数字数、文中的编号或页）' + ('，还有几项缺凭据' if fill in filmed and sure in filmed else '') + '，已请它改好再交。' if filmed and set(filmed) <= set(groups) else f'成片和你的要求或它的回话有 {len(filmed)} 处对不上（{filmed[0][:60]}），已请它改好或照实说。' if filmed else '这版成片还没写进导出文件夹里的交付记录，已请它补上再回话。' if unkept else '成员回话里带了自己的思考过程，已退回请它只留结果重写。' if mused else FOREIGN[0] if foreign else f'回话里有你读不懂的词（{words}），请它换成大白话重说一遍。', live=foreign)   # a word of the trade swapped is no news to the user
+            handed, owed_last, before = handed + 1, mark, (turn, result, [y for x in differ for y in x['reread']] if owed == 'reread' else [re.split('[（，。：\n]', y.removeprefix('未核。').strip())[0] for x in owed_said(units) for y in re.findall('^- (.+)', x, re.M) or [x]], [p for p in handed_prints(desk.work, started - 1) if '.md|' not in p and Path(p.split('|')[0]).name in turn['reply']])
+            emit('condition', text='成员说的和软件查到的对不上，已退回让它重看一遍再交。' if owed == 'reread' else '成员回话说成片没黑屏，但查出有黑屏，已退回请它逐段重看。' if blacks else f'成员说交付检查全部通过，其实有 {len(claimed)} 项没通过或跳过了，已请它照实重说。' if claimed else '有几项软件没核成，已请它照抄命令补上凭据再交。' if filmed == [fill] else '回话或交的文件里有几处和实物对不上（没交的文件、发出的消息条数字数、文中的编号或页）' + ('，还有几项缺凭据' if fill in filmed and sure in filmed else '') + '，已请它改好再交。' if filmed and set(filmed) <= set(groups) else f'成片和你的要求或它的回话有 {len(filmed)} 处对不上（{filmed[0][:60]}），已请它改好或照实说。' if filmed else '这版成片还没写进导出文件夹里的交付记录，已请它补上再回话。' if unkept else '成员回话里带了自己的思考过程，已退回请它只留结果重写。' if mused else FOREIGN[0] if foreign else f'回话里有你读不懂的词（{words}），请它换成大白话重说一遍。', live=foreign)   # a word of the trade swapped is no news to the user
         elif turn['verdict'] == 'looped' and looped[0]:   # stopped going round in circles; told why, it goes on
             message, plain, looped[0] = looped[0], [], None
         elif turn['verdict'] == 'cut' and result['passed'] and tries['cut'] < 2:   # cut off at its output limit with nothing to send it back over: not done
@@ -972,6 +971,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     with desk.lock:   # one step: a stop or a question from now on is not this job's (see desk.over)
         why, by = desk.stop_why(seat), desk.stops.pop(seat, None)
         desk.decided.add(str(record))
+    if before and not by and (turn['verdict'] in STOP or turn['verdict'] != 'ok' and not turn['reply'].strip()) and not desk.outstanding(seat) and set(before[3]) <= set(handed_prints(desk.work, started - 1)):   # broke off over a send-back, the films it had handed over still there as they were: that version stands, and what was not gone over is said, its places only when not told already
+        aloud, (turn, result, left) = [*aloud, dict(said=(halted := LEFT['halted'].format(n=len(before[2]), why=SAY[turn['verdict']], items='' if all(x.split(' ', 1)[-1] in ''.join(map(said_of, aloud)) for x in before[2]) else '：' + '；'.join(before[2]))), tell=True)], before[:3]
     if by:
         status = 'cancelled'
     elif result.get('fault'):
@@ -985,7 +986,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         unpassed = '交付没有通过检查。' if (card.get('deliver') or ruled) and not result.get('passed') and turn['verdict'] != 'blocked' else ''   # only when that is what the record says
         status, why = turn['verdict'], viola.format(limit=f'{round(desk.limit_s / 60)} 分钟' if desk.limit_s >= 120 else f'{round(desk.limit_s)} 秒') + unpassed + said
     elif result['passed'] and not desk.outstanding(seat):
-        status, why = 'done', ('交付通过检查。' if card.get('deliver') else '答复了。') + ('' if turn['verdict'] == 'ok' else f'（最后一轮{SAY[turn["verdict"]]}）') + (
+        status, why = 'done', (halted or ('交付通过检查。' if card.get('deliver') else '答复了。')) + ('' if turn['verdict'] == 'ok' else f'（最后一轮{SAY[turn["verdict"]]}）') + (
             UNSEEN.format(why=result['unseen']) if result.get('checks') and result.get('unseen') else '')
     elif desk.outstanding(seat):
         status, why, info['open_card'] = 'waiting', f'在等 {"、".join(desk.outstanding(seat, True))} 的答复，答复到了会接着做。', dict(card, carried=record.as_posix())
@@ -1012,9 +1013,10 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                  spent=ledger.of_record(record))   # where its time went, from its own record   # done, but its answer says it could not do something (check.missed)
     unlocked(lambda: rules.notice(desk.home, number, seat, busy()))   # a check changed while it worked: the user is told, the job used the one it started with
     if status == 'done' and (unchecked or aloud):   # not checked, and nothing a member can mend: said once, never sent back; what the user is told by the software itself, in one piece
-        unchecked and emit('condition', text=f'交片前有 {len(unchecked)} 处没核成，不是成员能改的：{unchecked[0][:60]}。', live=True); log = events.read(desk.home); last = max((i for i, e in enumerate(log) if e['kind'] == 'msg' and e.get('sender') == 'owner'), default=-1); told = lambda x: any(e['kind'] == 'film.unchecked' and said_of(x) in e['text'] and (x['tell'] == 'once' or i > last) for i, e in enumerate(log)); (words := ''.join(dict.fromkeys(said_of(x) for x in aloud if not told(x)))) and desk.emit(desk.home, 'film.unchecked', sender='desk', audience='owner', text=words, job=number, seat=seat)   # noqa: E702, E731   the software's words in the chat, as originals.moved; told: said already since the user last spoke (a member's film handed on by another), or ever (once)
-    if status == 'done' and left:   # the user hears what the last version still owes
-        emit('condition', text=f'交片前的核对还剩 {len(left)} 处没改好：{left[0][:60]}。照现在的样子交给你了，要改再跟它说。', live=True)
+        unchecked and emit('condition', text='成片里有些地方软件没法核对，请你完整看一遍再用。', live=True); log = events.read(desk.home); last = max((i for i, e in enumerate(log) if e['kind'] == 'msg' and e.get('sender') == 'owner'), default=-1); told = lambda x: any(e['kind'] == 'film.unchecked' and said_of(x) in e['text'] and (x['tell'] == 'once' or i > last) for i, e in enumerate(log)); (words := ''.join(dict.fromkeys(said_of(x) for x in aloud if not told(x)))) and desk.emit(desk.home, 'film.unchecked', sender='desk', audience='owner', text=words, job=number, seat=seat)   # noqa: E702, E731   the software's words in the chat, as originals.moved; told: said already since the user last spoke (a member's film handed on by another), or ever (once)
+    if status == 'done' and left and not halted:   # the user hears what the last version still owes
+        places = [y.removeprefix('未核。') for x in left for y in re.findall('^- (.+)', x, re.M) or [x]]   # one group sent back holds several places, under a line meant for the member
+        emit('condition', text=f'软件核对成片，发现 {len(places)} 处需要你确认：{re.match("(?:「[^」]*」|[^。])*", places[0])[0]}。要改再跟成员说。', live=True)
     if again and status == 'done' and desk.foreign(turn['reply']):
         emit('condition', text=FOREIGN[1], live=True)
     if status != 'waiting':   # its ending is written by desk.end, after the answers

@@ -198,3 +198,15 @@ def loudness(path, seconds=None, timeout=WAIT):
     if got['lufs'] is None:
         raise Bad(f'没量出响度（{tail(text)}）。确认文件有声音、没坏。')
     return got
+
+
+def solid_peak(path, timeout=WAIT):
+    """内容顶到多高（dBFS）：每 0.02 秒看一次峰值，连着 0.12 秒以上都不低于它的最大值；0.06 到 0.12 秒的（一个响的字、一声笑）放宽 2 dB，更短的是尖峰，不算。已经限过幅的（最高处齐平）不再放宽，免得调一次压一次。限幅 50 毫秒才放完，每一格把前两格也算上。"""
+    done = call([find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:a:0', '-vn', '-af',
+                 'aresample=96000,asetnsamples=1920:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,'
+                 'ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-', '-f', 'null', '-'], timeout)
+    p = [float(x) for x in re.findall(r'Peak_level=(\S+)', done.stdout.decode('utf-8', 'replace'))]
+    near = [max(p[max(0, k - 2):k + 1]) for k in range(len(p))]
+    top = lambda n: max((min(near[k:k + n]) for k in range(len(near) - n + 1)), default=max(p, default=0.0))   # noqa: E731
+    level = sum(x > max(p) - 0.1 for x in p) >= 6 if p else False
+    return max(top(8), top(5) - (0 if level else 2))

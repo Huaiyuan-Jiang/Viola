@@ -340,7 +340,9 @@ def check(a, work, ctx):
     if m['silent_share'] > 0.05:
         lines.append(f'有 {m["silent_share"] * 100:.0f}% 的时间是数字静音（完全没有信号），像是被硬切掉或降噪闸门关掉的。')
     lines.append(f'响度范围 {f1(loud["lra"])} LU。')
-    if verdict == '不达标':
+    if verdict == '不达标' and record.get('target') == target and (loud['lufs'] or 0) < target and (loud['true_peak'] or 0) <= -1:
+        notes.append(f'这份已经调过响度，离 {target:g} LUFS 差的是响的地方顶住了，再调一遍也到不了，不用再调。把差多少照实告诉用户。')
+    elif verdict == '不达标':
         todo.append(f'audiofix loudness {quoted(rel)} --target {target:g}（目标上下 0.5 LU，真峰值不超过 -1 dBTP）')
     if m['clips']:
         lines.append(f'削波：有 {m["clips"]} 处连续满幅的采样，已经削掉的波形修不回来。请用户重录，或找没削波的原录音；降噪和响度都救不了它。')
@@ -489,6 +491,24 @@ def clean(a, work, ctx):
 
 # ---------- loudness ----------
 
+def one_gain(src, out, target, before, timeout):
+    """整条只加一个固定的分贝数，各处的音量比例不变；顶过上限的短尖峰才过限幅；0.06 秒以上的最多压 2 dB，0.12 秒以上的是内容，不许压，整条少加一点。
+    和出片 shell/cut/export.cjs 的 setLoudness 同一个办法。不用 loudnorm：起伏大、峰值高时它会自己改成一边放一边调。回 (加了多少 dB, 有没有限幅, 编完量到的)。"""
+    ceil, want, peak, flat = -1.2, target - before['lufs'], before['true_peak'], -math.inf
+    if peak + want > ceil - 1:
+        flat = ff.solid_peak(src, timeout)
+    for _ in range(5):
+        gain = min(want, ceil - flat)
+        limited = peak + gain > ceil
+        encode(src, out, f'volume={gain:.4f}dB:precision=double' + (f',aresample=96000,apad=pad_len=95,alimiter=limit={10 ** (ceil / 20):.6f}'
+               ':attack=1:release=50:level=0,atrim=start_sample=95,asetpts=PTS-STARTPTS' if limited else ''), timeout)
+        after = ff.loudness(out, None, timeout)
+        if after['true_peak'] <= -1.1:   # 只报一位小数，-1.0 可能是 -0.96
+            break
+        ceil -= after['true_peak'] + 1.15
+    return gain, limited, after
+
+
 def loudness(a, work, ctx):
     rel, path = ff.inside(work, a.file)
     if a.target is None:
@@ -500,40 +520,22 @@ def loudness(a, work, ctx):
         return later_hint(['loudness', *ctx['args']], rel, info['seconds'], LIMITS['loudness']), 0
     t = timeout_of(ctx)
     before = ff.loudness(path, None, t)
-    base = f'loudnorm=I={a.target:g}:TP=-1:LRA=11'
-    first = ff.call([ff.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-nostats', '-v', 'info', '-i', str(path), '-map', '0:a:0', '-vn',
-                     '-af', base + ':print_format=json', '-f', 'null', '-'], t).stderr.decode('utf-8', 'replace')
-    found = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', first)
-    try:
-        j = json.loads(found[-1])
-        for key in ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset'):
-            float(j[key])
-    except (IndexError, KeyError, ValueError):
-        raise Bad(f'第一遍没量出响度（{ff.tail(first)}）。确认文件有声音、没坏。') from None
-    odd = [key for key in ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset') if not math.isfinite(float(j[key]))]
-    if odd:   # 全是静音（或者只有直流）时量出来是 -inf，交给第二遍 ffmpeg 会报 Result too large
-        raise Bad(f'{rel} 几乎全是静音，量不出响度（{odd[0]} 是 {j[odd[0]]}），没法调到 {a.target:g} LUFS，没有出新文件。'
+    if before['lufs'] <= -70:   # 全是静音（或者只有直流）
+        raise Bad(f'{rel} 几乎全是静音，或者不到 0.4 秒，量不出响度，没法调到 {a.target:g} LUFS，没有出新文件。'
                   '确认选对了文件、录音里真有声音；真是静音就不用调响度。')
-    # loudnorm 第二遍只收这些范围（measured_I、measured_thresh 在 -99 到 0）：满幅削波的录音量出来 input_i 会超过 0，原样交过去报 Result too large
-    ranges = dict(input_i=(-99, 0), input_tp=(-99, 99), input_lra=(0, 99), input_thresh=(-99, 0), target_offset=(-99, 99))
-    fit = {k: min(max(float(j[k]), lo), hi) for k, (lo, hi) in ranges.items()}
-    pinned = [k for k in ranges if fit[k] != float(j[k])]
-    second = (f'{base}:measured_I={fit["input_i"]:g}:measured_TP={fit["input_tp"]:g}:measured_LRA={fit["input_lra"]:g}:'
-              f'measured_thresh={fit["input_thresh"]:g}:offset={fit["target_offset"]:g}:linear=true')
     if getattr(a, 'out', ''):
         out_rel, out = ff.out_given(work, a.out, path)
     else:
         out_rel, out = ff.out_path(work, getattr(a, 'after_clean', None) or path.stem, ('降噪' if getattr(a, 'after_clean', None) else '') + f'响度{a.target:g}')
-    encode(path, out, second, t)
+    gain, limited, after = one_gain(path, out, a.target, before, t)
     remember(work, out, out_rel, getattr(a, 'source', None) or rel, info['seconds'], high=getattr(a, 'high', None), target=a.target)
-    after = ff.loudness(out, None, t)
     lines = [f'已调响度：{out_rel}，48 kHz 24 位 wav，原文件没动。'
-             + (f'原录音太响，量出来的数超出了调响度能用的范围（{"、".join(pinned)} 越界，按边上的值算了），多半是整段满幅削波：响度能调下来，削掉的波形回不来，交付前听一遍。' if pinned else ''),
+             f'整条一起{"调大" if gain >= 0 else "调小"} {abs(gain):.1f} dB，各处的音量比例没变。' + ('超过上限的短尖峰单独压到了上限以内，别处没动。' if limited else ''),
              f'改之前：{f1(before["lufs"])} LUFS，响度范围 {f1(before["lra"])} LU，真峰值 {f1(before["true_peak"])} dBTP；'
              f'改之后：{f1(after["lufs"])} LUFS，响度范围 {f1(after["lra"])} LU，真峰值 {f1(after["true_peak"])} dBTP（目标 {a.target:g} LUFS，真峰值不过 -1 dB）。']
     lines.insert(0, receipt(after, a.target, getattr(a, 'high', None)))
     if abs(after['lufs'] - a.target) > 0.5:
-        lines.append(f'注意：实际离目标差了 {after["lufs"] - a.target:+.1f} LU。常见原因是要拉到目标，真峰值会超过 -1 dB（峰值太尖），或这段几乎全是静音。可以先 clean 或调低目标再做，不要硬凑。')
+        lines.append(f'注意：实际离目标差了 {after["lufs"] - a.target:+.1f} LU。再推就会压扁响的地方，所以没有硬推。把这个差值照实告诉用户，不要对出来的文件再调一遍。')
     lines.append(add_line(a.ep, out_rel, ff.probe(out)['seconds'], f'响度 {a.target:g} LUFS'))
     return '\n'.join(lines), 0
 

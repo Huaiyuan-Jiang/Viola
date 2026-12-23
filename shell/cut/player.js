@@ -75,7 +75,7 @@
   }
   class Player{
     constructor(canvas,o){
-      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.slack=o.slack||null;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
+      this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.slack=o.slack||null;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.note=o.note||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
       this.src=null;this.doc=null;this.posts=[];this.mediaDur=o.mediaDur||null;this.t=0;this.playing=false;this.rate=1;this.range=null;this.wall0=0;this.t0=0;this.pool=new Map();this.images=new Map();this.audio=null;this.raf=0;this.dirty=true;this.missing=new Set();this.volume=1;
       this.scrubbing=false;this.scrubSample=null;
       this.loop=()=>{this.raf=0;this.tick();if(this.playing||this.dirty||this.waiting())this.raf=requestAnimationFrame(this.loop);};
@@ -277,13 +277,14 @@
       ctx=ctx||this.ctx;const W=this.doc.canvas.width,H=this.doc.canvas.height;const cw=size?size.w:this.canvas.width,ch=size?size.h:this.canvas.height,k=cw/W;
       ctx.save();ctx.fillStyle=this.doc.canvas.background||'#000';ctx.fillRect(0,0,cw,ch);
       if(this.doc.canvas.fill)this.drawFill(ctx,t,W,H,k);
+      let say=null,shown=false;   // say：有一段没画面、该说一声；别的画面轨画出东西了就只留片段上的角标，不盖住它
       for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden)continue;
         if(c.adjust){if(root.CutGrade)root.CutGrade.adjustCanvas(this,c,ctx,cw,ch,t,this.doc.canvas.fps,M.interp);continue;}   // 调节片段：调它下面已经画好的
         let src=null,joint=null,mw=0,mh=0;
         if(c.solid){mw=W;mh=H;}
         else if(this.isImage(c)){const im=this.imageFor(c.media);if(im.complete&&im.naturalWidth){src=im;mw=im.naturalWidth;mh=im.naturalHeight;}}
         else{const p=this.pool.get(c.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
-        if(!src&&!c.solid)continue;let L=M.layout(c,mw,mh,W,H,t);if(!(L.opacity>0))continue;
+        if(!src&&!c.solid){if(!say&&ctx===this.ctx&&this.note)say=this.note(c.media);continue;}let L=M.layout(c,mw,mh,W,H,t);if(!(L.opacity>0))continue;
         if(joint){const j=joined(this,src,joint,L,k);src=j.canvas;L={...L,crop:j.crop};}
         const d=M.maskKeyed(c)?{...c,mask:M.maskAt(c,t)}:c;   // 蒙版打了关键帧：按这一刻的蒙版画
         const gv=root.CutGrade&&!c.solid&&root.CutGrade.view(this,c,src,L,k,t,this.doc.canvas.fps,M.interp);if(gv){src=gv.canvas;L={...L,crop:gv.crop};}   // 调色（grade.js）
@@ -300,11 +301,15 @@
           g.drawImage(matte(this,d.mask,L.w/L.h,d!==c),-L.w*k/2,-L.h*k/2,L.w*k,L.h*k);g.restore();}
           if(d.blend==='linear_burn')linearBurn(ctx,layer,cw,ch,L.opacity);else ctx.drawImage(layer,0,0);
         }else drawLayer(ctx,d,src,L,k);
-        ctx.restore();}
+        ctx.restore();if(src)shown=true;}
+      if(say&&!shown)this.tell(ctx,say,cw,ch);
       for(const track of this.doc.tracks){if(track.kind!=='text'||track.hidden)continue;const c=M.clipAt(track,t);if(c)T.draw(ctx,c,W,H,k,t);}
       ctx.restore();
     }
     // 背景填充（和导出 export.cjs 的 fillLayers 同一套）：image 一张图铺满；blur 是主轨这一刻那段画面放大铺满（多放 8%）再模糊，半径 amount × 画布高
+    // 这一段暂时没有画面：说清在做什么，不只给一块黑
+    tell(g,say,w,h){const size=Math.max(12,Math.round(Math.min(w,h)*.045));g.save();g.fillStyle='#1b1d22';g.fillRect(0,0,w,h);g.fillStyle='#d5d8de';g.font=size+'px "Microsoft YaHei","PingFang SC",sans-serif';g.textAlign='center';g.textBaseline='middle';
+      say.split('\n').forEach((line,i,all)=>g.fillText(line,w/2,h/2+(i-(all.length-1)/2)*size*1.6,w*.92));g.restore();}
     drawFill(ctx,t,W,H,k){const f=this.doc.canvas.fill;let c,src=null,joint=null,mw=0,mh=0;
       if(f.kind==='image'){const im=this.imageFor(f.media);if(!(im.complete&&im.naturalWidth))return;src=im;mw=im.naturalWidth;mh=im.naturalHeight;c={scale:M.fillScale(mw,mh,W,H,1)};}
       else{const tr=this.doc.tracks.find(x=>x.kind==='video'&&x.main)||this.doc.tracks.find(x=>x.kind==='video');if(!tr||tr.hidden)return;const o=M.clipAt(tr,t);if(!o||o.hidden||o.solid)return;

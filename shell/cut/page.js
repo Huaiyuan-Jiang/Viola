@@ -76,7 +76,7 @@
     const apply=S.apply=on=>{S.on=on;if(o.button)o.button.classList.toggle('hidden',!on);if(!on&&S.visible&&o.back)o.back();};
     root.CutFlag.read(S.api).then(apply);root.CutFlag.watch(S.api,apply);
     if(o.button)o.button.onclick=()=>open();
-    S.api.onCut&&S.api.onCut((type,data,folder)=>{if(root.CutExport)root.CutExport.event(type,data,folder);});
+    S.api.onCut&&S.api.onCut((type,data,folder)=>{if(type==='preview-copy')return copyAt(data,folder);if(root.CutExport)root.CutExport.event(type,data,folder);});
     document.addEventListener('keydown',keydown,true);
   }
   function build(){if(S.built)return;S.built=true;const h=S.host;h.classList.add('cut');h.replaceChildren();
@@ -217,14 +217,14 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),joint:rel=>(alphas.get(rel)||{}).copy||null,mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),note:rel=>copyNote(rel,true),joint:rel=>{const c=(alphas.get(rel)||{}).copy;return c&&c.stack?c:null;},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
       keyMove:(id,old,target)=>{if(S.sel.length===1&&S.sel[0]===id)effect('keymove',{old,new:target});},
       context:(x,y,id,t)=>contextMenu(x,y,id,t),dropTrans:(kind,t,trackId)=>dropTrans(kind,t,trackId),
       magnet:()=>S.magnet,snapOn:()=>S.snap,mediaDur:rel=>mediaDuration(rel),strip:(rel,p)=>S.api.cut('strip',Object.assign({folder:S.folder,rel},p)),wave:rel=>S.api.cut('wave',{folder:S.folder,rel}),
-      url:mediaUrl,missing:rel=>S.bad.get(rel)||null,dropMedia:(item,t,trackId)=>addMedia(item,t,trackId),zoomed:pps=>{const min=S.tracks.minPps();R.zoom.value=String(Math.round(1000*Math.log(pps/min)/Math.log(600/min)));},
+      url:mediaUrl,missing:rel=>S.bad.get(rel)||null,note:rel=>copyNote(rel),dropMedia:(item,t,trackId)=>addMedia(item,t,trackId),zoomed:pps=>{const min=S.tracks.minPps();R.zoom.value=String(Math.round(1000*Math.log(pps/min)/Math.log(600/min)));},
       readonly:()=>ro(),wholeChanged:()=>{if(ro())drawLock();},laid:()=>{drawFilmMarks();refreshPins();}});
     S.tracks.scroll.addEventListener('scroll',refreshPins,{passive:true});
     // 用户自己滚轨道、拖播放头：先不跟着看（锁着时那条上有「跟着看」能再跟上）
@@ -255,16 +255,25 @@
     return 0;}
   const proxies=new Map(),asked=new Map();const PROXY_EXT=/\.(mp4|mov|mkv|webm|m4v|avi|wmv|flv|ts|mts|m2ts|3gp|mpg|mpeg)$/i;
   // 带透明、浏览器放不了的层（叠在实拍上的动画、三维、抠出来的人物）：播放器说放不了就来要一份能合回透明的副本（media.cjs 的 alphaCopy），好了换上。
-  // alphas 里每份记 {copy, at, busy}：copy 是副本（没有就是 null，那一层预览里没有，导出照常），at 是上次问的时刻
+  // 不带透明、就是这台电脑的播放器认不了的（没有显卡解码时的 HEVC、ProRes）也走这里，转一份普通的小片，做到哪由主进程报（preview-copy）。
+  // alphas 里每份记 {copy, at, busy, pct, none}：copy 是副本（没有就是 null，那一层预览里没有，导出照常），at 是上次问的时刻；pct 是普通小片做到百分之几，none 是它转不了
   const alphas=new Map(),ALPHA_AGAIN=10000;
   // bad：播放器说手上这份副本放不出来，叫主进程作废重做（一份只重做一次）；这时正在问的那次不管了
   function alphaPreview(rel,again,bad){const old=alphas.get(rel);if(old&&!bad&&(old.busy||!again&&Date.now()-old.at<ALPHA_AGAIN)||!S.folder||!S.api||!PROXY_EXT.test(rel))return;
-    const mine={copy:old&&!bad?old.copy:null,at:Date.now(),busy:true};alphas.set(rel,mine);const folder=S.folder;
-    const slow=setTimeout(()=>{if(mine.busy&&!mine.copy&&folder===S.folder&&S.visible)toast(W0('alphaMaking'));},1500);
+    const mine={copy:old&&!bad?old.copy:null,at:Date.now(),busy:true,none:!!(old&&old.none&&!bad),why:old&&old.why||null};alphas.set(rel,mine);const folder=S.folder;
+    const slow=setTimeout(()=>{if(mine.busy&&!mine.copy&&mine.pct==null&&folder===S.folder&&S.visible)toast(W0('alphaMaking'));},1500);
+    // 读不到的（不见了、是指到外面的链接）隔 5 秒看一眼，放回来了就重新放原片
+    const back=()=>setTimeout(()=>{if(folder!==S.folder||alphas.get(rel)!==mine)return;S.api.cut('media-size',{folder,rel}).then(v=>{if(folder!==S.folder||alphas.get(rel)!==mine)return;if(!v)return back();alphas.delete(rel);if(S.player)S.player.swap(rel);if(S.tracks)S.tracks.notes();},back);},5000);
     const got=r=>{clearTimeout(slow);if(folder!==S.folder||alphas.get(rel)!==mine)return;const copy=r&&typeof r.url==='string'?r:null,changed=(copy&&copy.url)!==(mine.copy&&mine.copy.url);
-      mine.busy=false;mine.copy=copy;if(changed&&S.player)S.player.swap(rel);
-      if(r&&r.clear&&S.visible&&(!old||bad))toast(root.CutLive?root.CutLive.w('alphaNone',{名字:String(rel).split('/').pop()}):'');};
+      mine.busy=false;mine.copy=copy;mine.none=!!(r&&r.clear&&r.plain);mine.why=r&&r.why||null;if(changed&&S.player)S.player.swap(rel);if(S.player)S.player.kick();if(S.tracks)S.tracks.notes();if(mine.why)back();
+      if(r&&r.clear&&!r.plain&&S.visible&&(!old||bad))toast(root.CutLive?root.CutLive.w('alphaNone',{名字:String(rel).split('/').pop()}):'');};
     S.api.cut('alpha-copy',{folder,rel,bad:bad===true}).then(got,()=>got(null));}
+  // 时间线上已经没有的素材，正在转的小片停掉；再放回来（撤销）就重新要
+  function dropCopies(d){let gone=false;const used=new Set(d?d.tracks.flatMap(t=>t.clips.map(c=>c.media)).filter(Boolean):[]);for(const [rel,m] of alphas)if(m.busy&&m.pct!=null&&!used.has(rel)){alphas.delete(rel);gone=true;}
+    if(gone&&S.api)S.api.cut('preview-keep',{folder:S.folder,rels:[...used]}).catch(()=>{});}
+  // 普通小片做到哪：片段角标、播放器中间写出来（big 是播放器那句）
+  function copyAt(d,folder){const m=d&&alphas.get(d.rel);if(folder!==S.folder||!m||!m.busy)return;const first=m.pct==null;m.pct=d.percent;m.pace=root.CutLive.pace(m.pace,d.percent,Date.now());if(S.player)S.player.kick();if(first&&S.tracks)S.tracks.notes();}
+  function copyNote(rel,big){const m=alphas.get(rel);if(!m||m.copy)return null;return m.busy&&m.pct!=null?big?root.CutLive.w(m.pace&&m.pace.left!=null?m.pace.left<60?'copyMakingSoon':'copyMakingLeft':'copyMakingBig',{几:m.pct,分:m.pace&&m.pace.left!=null?Math.ceil(m.pace.left/60):''}):W0('copyMaking'):m.none?W0((m.why==='gone'?'mediaGone':m.why==='link'?'mediaLink':'copyNone')+(big?'Big':'')):null;}
   function playUrl(rel,kind){const a=kind==='video'&&alphas.get(rel);
     if(a&&a.copy)return a.copy.url;
     if(kind!=='video'||!PROXY_EXT.test(rel))return mediaUrl(rel);const v=proxies.get(rel);if(typeof v==='string')return v;
@@ -498,7 +507,7 @@
   function settle(){const c=S.conflict;if(!c||!S.doc)return;const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];S.conflict=null;
     S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>toast('「'+doc.name+'」两边都改了你还没选，你那一份存在「'+b.file+'」'),()=>stash(folder,keys,doc));}
 
-  function setDoc(d,reset){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);S.player.setDoc(d);S.tracks.setDoc(d);reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
+  function setDoc(d,reset){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);dropCopies(d);S.player.setDoc(d);S.tracks.setDoc(d);reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
     R.ratio.textContent=d.canvas.width+'×'+d.canvas.height;drawSide();drawTools();if(reset)S.tracks.fit();drawPreview();}
   // ---- 改动：live 只换样子；commit 记一步撤销、马上存盘 ----
   function live(d){if(ro()){nudge();return;}if(!S.liveBase)S.liveBase=S.doc;S.doc=d;S.player.setDoc(d);S.tracks.setDoc(d);}
@@ -1761,7 +1770,7 @@
     v.onerror=()=>done(late);setTimeout(()=>done(late),15000);v.src=mediaUrl(rel);});}
   async function addMedia(it,t,trackId){if(!S.doc)return;
     if(it.kind==='text')return addText(t,trackId);
-    const g=S.gen;const info=await probe(it.rel,it.kind);if(g!==S.gen||!S.doc)return;if(!info){toast('这个文件读不出来，放不进时间线');return;}
+    const g=S.gen;let info=await probe(it.rel,it.kind);if(it.kind==='video'&&!(info&&info.width&&info.duration))info=await S.api.cut('media-size',{folder:S.folder,rel:it.rel}).catch(()=>null)||info;if(g!==S.gen||!S.doc)return;if(!info){toast('这个文件读不出来，放不进时间线');return;}
     const d0=M.clone(S.doc);d0.media[it.rel]={kind:it.kind,width:info.width,height:info.height,duration:info.duration,has_audio:true};S.mediaDur.set(it.rel,info.duration);
     const kind=it.kind==='audio'?'audio':'video';const dur=it.kind==='image'?3:Math.max(0.1,info.duration);
     let tid=trackId;const tr=d0.tracks.find(x=>x.id===tid);if(!tr||tr.kind!==kind)tid=null;
@@ -2681,7 +2690,7 @@
     if(st&&st.target&&S.doc!==st.target){showDoc(st.target,'idle');}
     L.hold=false;resetTracksLive(true);if(st)for(const seat of st.cur.seats())st.cur.remove(seat);drawLock(true);}
   // 显示的那一版换成 d：轨道只动变了的片段，播放器不跳，总时长跟着变
-  function showDoc(d,why){if(root.__cutTrace&&root.CutStage&&S.doc){const df=root.CutStage.diffDocs(S.doc,d);root.__cutTrace.push(['doc',why||'?',Math.round(performance.now()),df.filter(x=>x.type==='add').map(x=>x.id),df.filter(x=>x.type!=='add').map(x=>x.id),S.doc.revision,d.revision,S.lv.stage&&S.lv.stage.target&&S.lv.stage.target.revision]);}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);S.tracks.setDoc(d,{patch:true});S.player.setDoc(d,true);reviewBounds();const all=M.timecode(M.duration(d),d.canvas.fps);if(R.tcAll.textContent!==all)R.tcAll.textContent=all;
+  function showDoc(d,why){if(root.__cutTrace&&root.CutStage&&S.doc){const df=root.CutStage.diffDocs(S.doc,d);root.__cutTrace.push(['doc',why||'?',Math.round(performance.now()),df.filter(x=>x.type==='add').map(x=>x.id),df.filter(x=>x.type!=='add').map(x=>x.id),S.doc.revision,d.revision,S.lv.stage&&S.lv.stage.target&&S.lv.stage.target.revision]);}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);S.tracks.setDoc(d,{patch:true});dropCopies(d);S.player.setDoc(d,true);reviewBounds();const all=M.timecode(M.duration(d),d.canvas.fps);if(R.tcAll.textContent!==all)R.tcAll.textContent=all;
     if(S.tracks.whole&&S.tracks.keepWhole)S.tracks.keepWhole();drawTools();timelineMedia(d);drawPreview();}
   // 所有坐标都由当前时间线或明确被查看的素材给出。没有秒数时不能把光标安在零秒。
   function point(p){

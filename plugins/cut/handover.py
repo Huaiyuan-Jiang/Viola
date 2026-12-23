@@ -11,6 +11,7 @@ What is held against the film itself, since a reviewer can miss it:
 """
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -39,6 +40,10 @@ NOT_RUN = '{films} 到交片时，软件在后台没查成：{what}。{ending}' 
 ENDINGS = {(True, False): '请自己听一下。', (False, True): '请自己看一眼。', (True, True): '请自己听一下、看一眼。'}   # (缺了听的, 缺了看的)
 NO_ASR = ('这台电脑没装转写工具，软件没有听成片里的口播，没查有没有同一句话说了两遍、前后声音大小差得多不多。'
           '打开「设置」，在「通用」的「转写」里找到「本地转写工具」点「下载安装」，以后出片就能听。')   # 没装转写
+REREAD = ('回话说没有、去掉了或者都对上了，和软件出片后自己查到的对不上：\n{items}\n'
+          '把片子的这几处重看一遍，再对一遍你的回话。能补做的就补做；不补做也行，不用为这个重新出片，把回话改成实际的样子，写清是哪条成片、第几秒、什么情况。'
+          '软件也会看错，重看以后确认没有这回事的，照你看到的写。')   # 只退这一次（job.py）；不替成员判断是哪句话不对
+COMPARED_FILE = '对照.json'   # 出片的格子里：每次交片，回话和自查对过没有、对不上的是哪几条
 WAIT_S = 150   # cut's look at the film in the background (listening for retakes) may still be going when the answer comes: wait this long at most
 
 N = r'(\d+(?:\.\d+)?)'
@@ -352,6 +357,15 @@ def loudness(box, film=None):
         return None
 
 
+def held(box):
+    """出片时已经调过响度，是响的地方顶住了才没到目标：原样再出多少遍都一样，不退回。"""
+    try:
+        loud = json.loads((box / 'result.json').read_text(encoding='utf-8')).get('loudness') or {} if box is not None else {}
+        return float(loud['to']) - float(loud['got']) > 0.5
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return False
+
+
 def silent(box):
     try:
         loud = json.loads((box / 'result.json').read_text(encoding='utf-8')).get('measured', {}).get('loudness') or {}
@@ -587,11 +601,40 @@ def not_run_said(films, kinds):
     return NOT_RUN.format(films='、'.join(films), what='、'.join(SLOW.get(n, n) for n in kinds), ending=ending)
 
 
-def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False):
+class Reread(str):
+    """回话和自查对不上的那几条，请成员重看一遍。few：哪几条，成员没看完就中断时，软件照它对用户说。"""
+    few = ()
+
+
+def reread(rows):
+    out = Reread(REREAD.format(items='\n'.join(f'- {x}' for x in rows)))
+    out.few = rows
+    return [out]
+
+
+def note_compared(box, film, found, rows, number):
+    """在出片的格子里记一笔：这次交片，拿哪几条和回话对过、对不上的是哪几条。记不成不影响交片。"""
+    path = Path(box) / COMPARED_FILE
+    try:
+        if path.is_symlink():
+            return
+        try:
+            kept = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            kept = []
+        kept = [*(kept if isinstance(kept, list) else [])[-19:], dict(at=time.strftime('%Y-%m-%d %H:%M:%S'), job=number, film=film, found=found, against=rows)]
+        spare = path.with_name(path.name + '.tmp')
+        spare.write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(spare, path)
+    except OSError:
+        pass
+
+
+def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False, job=None):
     """What is wrong with the films this job hands over that the answer does not tell the user: [sentence]."""
     from . import review_log
     notices, dismissed, reminders = [], set(), []   # reminders：后台自查的提醒，两档都不退回成员
-    seen, unrun, unheard = {}, {}, []   # 软件自己对用户说的：成片名 -> 还在的几处（noticed.py）；没跑成的几样 -> 哪几条成片；没装转写
+    seen, unrun, unheard, differ = {}, {}, [], []   # 软件自己对用户说的：成片名 -> 还在的几处（noticed.py）；没跑成的几样 -> 哪几条成片；没装转写；回话和自查对不上的几条
     out = review_log.warnings(work, scratch, started, notices=notices, dismissed=dismissed)
 
     # Only the review ledger and the review copy in proof.json follow this switch.
@@ -610,7 +653,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                     delivery_facts.unavailable(reason, message)
                 else:
                     results.append(dict(said=message, fixable=False, **({'tell': TELL[reason]} if reason in TELL else {})))
-        return results
+        return results + (reread(differ) if differ else [])
 
     films = handed(work, started, reply)
     if delivery_facts.TRACE is not None:
@@ -642,7 +685,8 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         box, proof = proof_of(work, scratch, film, max(0.0, until - time.time()))
         exports[film] = box, total
         kinds = not_run(proof) if box else ()
-        note, lame = noticed.film(work, scratch, box, proof, total, wish['整片无声']) if box else ([], [])
+        wish_mark = mark_wish(task) if proof else None
+        note, lame = noticed.film(work, scratch, box, proof, total, wish['整片无声'], wish_mark == '保留') if box else ([], [])
         seen[film.name] = note
         if known := (*(n for n in kinds if n in SLOW), *lame):
             unrun.setdefault(known, []).append(film.name)
@@ -684,11 +728,11 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         if bare and box is not None and (words := texts_in(box)):
             where = '；'.join(f'第 {short(s)} 秒「{t[:20]}」' for s, t in words[:4]) + (f' 等 {len(words)} 处' if len(words) > 4 else '')
             # 这一条和下面要无声那一条只退回成员，不对用户说：用户只提了片子里某一部分、后来改了口，软件都认不准
-            out.append(f'用户说了不要字幕、不要出字，{film.name} 画面上还有字：{where}。去掉这些文字片段再出一版。')
+            out.append(f'{film.name} 画面上还有字：{where}。用户说了不要字幕、不要出字，去掉这些文字片段再出一版。')
         if wish['整片无声'] and sound and (box is None or silent(box) is not True):   # an all-silent track passes: the user hears nothing
-            out.append(f'用户要无声的成片，{film.name} 带着有声音的音轨。出片时加 --without 声音轨，或去掉音轨再出一版。')
+            out.append(f'{film.name} 带着有声音的音轨。用户要无声的成片，出片时加 --without 声音轨，或去掉音轨再出一版。')
         if not SMALL_COPY.search(film.stem) and (got := shape(film)) and got[1] > got[0] and (i := loudness(box, film)) is not None \
-                and not TALL_LOUD[0] <= i <= TALL_LOUD[1] and not wish['整片无声']:
+                and not TALL_LOUD[0] <= i <= TALL_LOUD[1] and not wish['整片无声'] and not (i < TALL_LOUD[0] and held(box)):
             out.append(f'{film.name} 是竖屏，整体声音{"偏小" if i < TALL_LOUD[0] else "偏大"}（量到 {i:g} LUFS，竖屏短视频要在 -15.5 到 -12.5 之间，'
                        '平台上别的视频大多在 -14 上下）。出片时写 --loudness -14 再出一版。')
         rv = (proof or {}).get('review') if isinstance((proof or {}).get('review'), dict) else {}
@@ -701,7 +745,6 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 digest = review_log.sha(film)
                 must = [i for i in must if isinstance(i, dict) and
                         (rel, digest, i.get('at'), i.get('say'), rv.get('by')) not in dismissed]
-        wish_mark = mark_wish(task) if proof else None
         left = (proof or {}).get('unchecked', [])   # 以前的记录没有这一项；坏了只当角标没核成，别的意见照退
         if wish_mark in ('去掉', '说不准') and 'mark' not in kinds and ((proof or {}).get('state') != 'done' or not isinstance(left, list) or 'mark' in left):
             reminders.append(f'请看一眼，四个角有没有台标、水印，软件没查成（{film.name}）。')
@@ -710,10 +753,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 continue
             if any(type(v) not in (int, float) or not 0 <= v <= 1e6 for v in (f.get('at', 0), f.get('to', 0)) if v is not None):
                 continue
-            if f.get('kind') == 'mark' and wish_mark in ('去掉', '说不准'):
-                where = f'请看一眼第{short(f.get("at") or 0)}到{short(f.get("to") or 0)}秒，{film.name}画面角上一直有不动的东西，不确定是不是'
-                reminders.append(where + ('你要去掉的台标、水印。' if wish_mark == '去掉' else '台标、水印，也没认准你要不要去掉。'))
-            elif f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡全程静止、字卡和字幕几乎重复，审片员说了，回话里没跟用户说
+            if f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡全程静止、字卡和字幕几乎重复，审片员说了，回话里没跟用户说
                 line = f'{film.name}：{f.get("say")}'
                 out.append(AddedCheck(line) if f.get('kind') == 'boxed' else line)   # 是推断（意译、同音字都会对不上），宽档只提示
             elif f.get('kind') == 'review' and f.get('must') and not any(float(f.get('at') or 0) - 3 <= s <= float(f.get('to') or 0) + 3 for s in said):
@@ -721,6 +761,10 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 target.append(f'{film.name}：{f.get("say")}')
                 say = str(f.get('say') or '').strip()[:40]
                 note.append((math.inf, noticed.WHAT['review'].format(say=say)) if f.get('at') is None else noticed.row('review', f['at'], f.get('to'), say=say))   # 没写第几秒的不挂秒数
+        rows = noticed.against(film.name, note, reply, times_said)
+        differ += rows
+        if box:
+            note_compared(box, film.name, [text for _, text, _ in noticed.merged(note)], rows, job)
     out += notes()
     idle = [m for m in mates if isinstance(m, dict) and not m.get('asked') and REVIEW.search(f'{m.get("trade") or ""} {m.get("title") or ""}')]
     if idle:   # 交了整片，审片员一次没被问过
@@ -741,7 +785,7 @@ if __name__ == '__main__':   # core/desk/job.py runs it this way (core never imp
     try:
         given = json.loads(sys.stdin.buffer.read().decode('utf-8'))
         delivery_facts.TRACE = dict(handover=True, strict=given.get('strict') is True, root=Path(given['work']).resolve(), begun=time.time(), trigger=[], versions={})
-        said = unsaid(given['work'], given['scratch'], float(given['started']), given.get('reply') or '', given.get('task') or '', mates=given.get('mates') or [], gate=given.get('gate'), strict=given.get('strict') is True)
+        said = unsaid(given['work'], given['scratch'], float(given['started']), given.get('reply') or '', given.get('task') or '', mates=given.get('mates') or [], gate=given.get('gate'), strict=given.get('strict') is True, job=given.get('job'))
     except Exception as exc:
         if delivery_facts.TRACE is None:
             raise
@@ -756,6 +800,6 @@ if __name__ == '__main__':   # core/desk/job.py runs it this way (core never imp
         said = [dict(said=str(s), fixable=True, sure=True) if isinstance(s, SureCheck) else dict(said=str(s), fixable=False)
                 if isinstance(s, AddedCheck) and not getattr(s, 'run', '') else s for s in said]
     # 带补核命令的未核两档都算能改，和别的插件的同类项在那一次退回里并成一组
-    said = [dict(said=str(s), fixable=True, run=s.run) if getattr(s, 'run', '') else s for s in said]
+    said = [dict(said=str(s), fixable=True, run=s.run) if getattr(s, 'run', '') else dict(said=str(s), reread=s.few) if isinstance(s, Reread) else s for s in said]
     sys.stdout.buffer.write(json.dumps(said + notices, ensure_ascii=False).encode('utf-8'))
     sys.stderr.buffer.write(json.dumps(trace, ensure_ascii=False).encode('utf-8')+b'\n')
