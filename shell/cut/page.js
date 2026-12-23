@@ -1509,7 +1509,7 @@
   // 视频后期那边修好的段（post.cjs）：每 5 秒读一次（没变的文件它不重算），变了就重画片段上的标记、重放预览
   async function loadPosts(force){if(!S.folder||!S.visible)return;if(!force&&Date.now()-S.postAt<5000)return;S.postAt=Date.now();const folder=S.folder;
     let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];
-    const key=JSON.stringify(list.map(p=>[p.id,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
+    const key=JSON.stringify(list.map(p=>[p.id,p.media,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
     S.player.setPosts(list);S.tracks.build();drawSide();if(S.libTab==='media')drawLib();
     const clash=list.filter(p=>p.conflict&&p.conflict.length);if(clash.length)say('warn','视频后期里有几段修的是同一段画面（'+clash.map(p=>p.name||p.id).join('、')+'），时间线不知道用哪一段，都先用原片。到后期页退回其中一段就好。');}
   function groupSel(){return selectionEdit('group');}

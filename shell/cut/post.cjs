@@ -2,10 +2,11 @@
 // 后期的文件格式见 plugins/post/README.md：用户的决定只认用户文件夹里那份（post.cjs 的 decisions），项目里的「你的决定.json」是副本、AI 也写得到，不认；
 // 四条同时成立才换（决定是「用」、成片指纹对、活.json 原样字节的指纹对、原片指纹对）；output 只能是 后期/<编号>/成片.mp4；
 // 在上一件成片上接着做的（链条）每一件都要成立，换进去的是最后那件；同一段原片有两件都要用时照实报冲突，都不换，不替用户挑。
+// 原片被挪走、改了名：按内容把它认回来（见下面 locate）；
 // 每一次读都经 inside.cjs（按真实路径还在项目里才读）。sha256 在工作线程里算（原片几个 GB，主线程同时在给界面回话），
 // 按「真实路径、大小、修改时间」记住，没变不重算；ffprobe 经 media.cjs 的 run 起（工作线程里起、不弹窗口），结果同样按文件记住。
 const {Worker}=require('node:worker_threads');const crypto=require('node:crypto');const path=require('node:path');const fs=require('node:fs');
-const inside=require('./../inside.cjs');const media=require('./media.cjs');
+const inside=require('./../inside.cjs');const media=require('./media.cjs');const {isVideo}=require('./../review.cjs');
 const ID=/^(\d{3,})(?:_(.+))?$/;const SAME='不变';
 // 秒数只抹掉浮点尾巴，不按微秒四舍五入：ffmpeg 输入 -ss 落在「时间不早于它的第一帧」，按微秒比，多出 1 微秒就晚一帧；
 // 它读秒数只认到微秒、后面截掉，所以多给几位是安全的
@@ -25,7 +26,7 @@ function readJob(text){
   const s=j.source,r=j.range,i=j.intent;if(!obj(s)||!obj(r)||!obj(i)||!obj(i.time)||!obj(i.sound))return null;
   const src=clean(s.file),out=clean(j.output);
   if(!src||!out||!hex(s.sha256)||!num(r.first)||!Number.isInteger(r.frames)||r.frames<=0||!num(r.frame_dur)||r.frame_dur<=0||!word(i.time.mode)||!word(i.sound.mode))return null;
-  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),first:r.first,frames:r.frames,fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode};
+  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),srcSize:num(s.size)&&s.size>0?s.size:null,first:r.first,frames:r.frames,fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode};
 }
 // 一份决定认得出才算：kind、version 对，state 是「用」或「退回」，三个指纹都是 64 位十六进制（和 post.cjs 的 cleanDecision 一样）
 function readDecision(j){
@@ -77,6 +78,57 @@ function hash(folder,hit){const c=hashes.get(hit.abs);if(c&&c.size===hit.st.size
 function fileAt(folder,rel){try{const h=inside.stat(folder,rel);return h&&h.st.isFile()?h:null;}catch{return null;}}
 function readSmall(folder,rel,max){try{const r=inside.readCapped(folder,rel,max);return r&&typeof r.text==='string'?r.text:null;}catch{return null;}}
 
+// ---- 原片被挪走、改了名：按内容认回来 ----
+// 活.json 写的是做的时候原片在哪，用户点「用」时又记下了它的指纹，改不得。所以原处没有了（或者换成了别的文件），就去时间线用到的素材和 素材/ 里找：
+// 先比大小，一样大的才算指纹，算过的 hash 记着；指纹和记录的一样才认。内容一样的不止一份时，看时间线的旧备份和改动记录：同一个片段原来用的就是这份原片，现在用的那份准是它；
+// 原来就和它并排放着的另一份准不是。分不出来的都算是（guess）：宁可多换一段，不能把打过码的露出来。
+const uses=new Map();
+// 一份时间线里哪个片段用了哪份素材（clips：[[片段编号, 素材]]），软件替它挪过哪些素材（moves：plugins/assets/manage.py 写进 changes 的那两种句子）。文件没变就不重读
+function usesOf(folder,rel){const h=fileAt(folder,rel);if(!h)return {clips:[],moves:[]};const v=stamp(h)+'|'+h.st.ctimeMs,c=uses.get(h.abs);if(c&&c.v===v)return c;
+  const d=json(readSmall(folder,rel,64<<20)),clips=[],moves=[];
+  for(const t of obj(d)&&Array.isArray(d.tracks)?d.tracks:[])for(const x of obj(t)&&Array.isArray(t.clips)?t.clips:[])if(obj(x)&&word(x.media))clips.push([String(x.id),x.media]);
+  for(const x of obj(d)&&Array.isArray(d.changes)?d.changes:[])if(obj(x)&&x.by==='素材管理'&&word(x.what)){
+    const g=/^素材挪进分组 (.+)$/.exec(x.what),r=/^素材改名 (.+) → (.+)$/.exec(x.what);if(g||r)moves.push({at:String(x.at||''),from:r?r[1]:null,to:g?g[1]:r[2]});}
+  return keep(uses,h.abs,{v,clips,moves});}
+// 照改动记录往下推：这份素材挪过以后可能在哪几处（归组那句只写了分组，没写是哪几份，所以原来的位置也留着）
+function trail(src,moves){const out=[src];
+  for(const m of moves)for(const p of [...out]){const to=!m.from?m.to+'/'+path.posix.basename(p):keyOf(p)===keyOf(m.from)?m.to:keyOf(p).startsWith(keyOf(m.from)+'/')?m.to+p.slice(m.from.length):null;
+    if(to&&!out.includes(to)&&out.length<200)out.push(to);}
+  return out;}
+// 每一集现在用了哪些素材（now），和它以前的每一份备份用的（was）；moved：软件替这个项目挪过素材没有。用到才读，读过的这一次不再读
+function history(folder){const files=dir=>inside.list(folder,dir).filter(x=>x.file&&/\.json$/i.test(x.name)).map(x=>x.name),old=files('时间线/备份');let eps=null;
+  return {moved:old.some(b=>b.includes('_素材改名前_')),async eps(){if(eps)return eps;const out=[];
+    for(const n of files('时间线')){const name=n.slice(0,-5),was=[];for(const b of old)if(b.startsWith(name+'_')){await yieldNow();was.push(usesOf(folder,'时间线/备份/'+b).clips);}
+      const now=usesOf(folder,'时间线/'+n);out.push({name,now:now.clips,moves:now.moves,was});}
+    return eps=out;}};}
+// 素材/ 里的每一个视频（和找时间线一样，最多 6 层、4000 个文件夹）
+async function footage(folder){const out=[],queue=[['素材',0]];let n=0;
+  while(queue.length&&n<4000){const [dir,deep]=queue.shift();if(++n%8===0)await yieldNow();
+    for(const x of inside.list(folder,dir)){if(x.name.startsWith('.'))continue;const rel=dir+'/'+x.name;if(x.dir){if(deep<6)queue.push([rel,deep+1]);}else if(x.file&&isVideo(x.name))out.push(rel);}}
+  return out;}
+// 给每件点了「用」的活找原片：j.at 是原片现在的位置（可能不止一处），j.guess 是其中拿不准的，j.gone 是原处那份已经不是它了
+async function locate(folder,jobs,look,past){
+  for(const j of jobs){j.at=[j.src];j.guess=[];}
+  // 原处写的是连到项目外面去的链接：东西还在，只是不归这个项目，照旧当没有，不去找
+  const mine=jobs.filter(j=>j.dec&&j.dec.state==='用'&&!/^后期\//.test(j.src)&&(look(j.src)||!fs.existsSync(path.join(folder,j.src))));let all=null;
+  await Promise.all(mine.map(async j=>{const home=look(j.src);j.now=home?await hash(folder,home):'';}));
+  for(const j of mine){const ok=j.now===j.srcSha;
+    if(ok&&!past.moved||j.now==null)continue;   // 还在原处，也没挪过；或者眼下读不了
+    const eps=await past.eps(),moves=eps.flatMap(e=>e.moves).sort((a,b)=>a.at<b.at?-1:a.at>b.at?1:0),mark=m=>{const p=clean(m);return p?keyOf(p):'';};
+    // 原处还好好的，只认指名道姓的那几句（改名、同一个片段换了位置）：归组那句没写是哪几份，别把同名的另一份当成它
+    const track=trail(j.src,ok?moves.filter(m=>m.from):moves),was=new Set(track.map(keyOf)),traced=new Set(track.slice(1)),beside=new Set();
+    for(const e of eps){const now=new Map(e.now);for(const list of e.was){if(!list.some(([,m])=>was.has(mark(m))))continue;
+      for(const [id,m] of list){const to=now.get(id);if(was.has(mark(m))){if(to&&mark(to)!==keyOf(j.src))traced.add(to);}else{beside.add(mark(m));if(to)beside.add(mark(to));}}}}
+    const is=async rel=>{const p=clean(rel),h=p&&look(p);return !!h&&(!j.srcSize||h.st.size===j.srcSize)&&(await hash(folder,h))===j.srcSha;};
+    const sure=[];for(const m of traced)if(await is(m))sure.push(m);
+    if(ok){if(sure.length){j.at=[...sure,j.src];j.guess=[j.src];}continue;}   // 挪走以后，原来的名字上又有了一份一样的
+    const rest=[];for(const m of new Set([...eps.flatMap(e=>e.now.map(x=>x[1])),...(all||(all=await footage(folder)))]))
+      if(!sure.includes(m)&&!(sure.length&&beside.has(mark(m)))&&await is(m))rest.push(m);
+    if(!sure.length&&!rest.length)continue;
+    j.gone=!!j.now&&!sure.length;j.at=[...sure,...rest];j.guess=rest;
+  }
+}
+
 // 给用户看的一句话（不换的时候）
 const STATE_WHY={'没定':'还没在后期页选用不用这一版。','退回':'在后期页选了退回原片。','要重新点':'点了用这一版以后成片又重做过，要去后期页重新确认。','原片换了':'原片后来换过，这段后期对不上了，要重新做。','要求改了':'点了用这一版以后，这件活的要求（区间、框或意图）改过，要去后期页重新确认。'};
 const SHORT={'没定':'还没选用','退回':'被退回了','要重新点':'成片重做过、要重新确认','原片换了':'对不上原片了','要求改了':'要求改过、要重新确认'};
@@ -84,21 +136,29 @@ const SHORT={'没定':'还没选用','退回':'被退回了','要重新点':'成
 // 让一下主线程：每件活要按真实路径查好几次（几十件加起来上百毫秒），隔几件让界面的回话先走
 const yieldNow=()=>new Promise(r=>setImmediate(r));
 
+// 这件的成片：正常就是 成片.mp4；它不见了、用户又点过「用」，看看同一个文件夹里是不是给改了名（指纹要和点「用」时的一样）
+async function filmOf(folder,dir,dec){const rel=dir+'/成片.mp4';if(!dec||dec.state!=='用'||fileAt(folder,rel))return rel;
+  for(const x of inside.list(folder,dir))if(x.file&&isVideo(x.name)&&!x.name.startsWith('.')){const h=fileAt(folder,dir+'/'+x.name);if(h&&await hash(folder,h)===dec.output_sha256)return dir+'/'+x.name;}
+  return rel;}
 async function scan(folder){
   const problems=[],jobs=[];let n=0;let decs={};try{decs=decisions(folder)||{};}catch{decs={};}
-  for(const d of inside.list(folder,'后期').filter(x=>x.dir).map(x=>x.name).sort().slice(0,1000)){
-    const m=ID.exec(d);if(!m)continue;if(++n%4===0)await yieldNow();const dir='后期/'+d;
-    const t=readSmall(folder,dir+'/活.json',1<<20);const j=t==null?null:readJob(t);
-    if(!j||j.out!==dir+'/成片.mp4'||!postLine().ID.test(d))continue;
-    const raw=json(t);if(raw&&/透明人物层$/.test(String(raw.note||'')))continue;   // 抠像不写 --bg 出的透明人物层：成片.mp4 只是灰底预览，不拿它换原片（人物层由 post 叠到实拍上面）
+  const dirs=inside.list(folder,'后期').filter(x=>x.dir).map(x=>x.name).sort().slice(0,1000),there=new Set(dirs),known=new Set();
+  for(const name of dirs){
+    if(++n%4===0)await yieldNow();const dir='后期/'+name;
+    const t=readSmall(folder,dir+'/活.json',1<<20);const j=t==null?null:readJob(t);if(!j)continue;
+    // 文件夹被改过名：编号写在活.json 里。用户点过「用」、原来那个名字的文件夹又不在了，就还认它是那一件（三个指纹照样要对得上）
+    const raw=json(t),d=raw.id===name||!word(raw.id)||there.has(raw.id)||!decs[raw.id]||decs[raw.id].spec_sha256!==j.specSha?name:raw.id,m=ID.exec(d);
+    if(!m||j.out!=='后期/'+d+'/成片.mp4'||!postLine().ID.test(d)||known.has(d))continue;known.add(d);
+    if(raw&&/透明人物层$/.test(String(raw.note||'')))continue;   // 抠像不写 --bg 出的透明人物层：成片.mp4 只是灰底预览，不拿它换原片（人物层由 post 叠到实拍上面）
     const spec=postLine().cleanSpec(raw,d);if(!spec)continue;
-    const dd=decs[d];jobs.push({id:d,name:m[2]||m[1],...j,time:spec.intent.time.mode,sound:spec.intent.sound.mode,dec:dd||null,children:[]});
+    const dd=decs[d];jobs.push({id:d,name:m[2]||m[1],film:await filmOf(folder,dir,dd),...j,time:spec.intent.time.mode,sound:spec.intent.sound.mode,dec:dd||null,children:[]});
   }
   // 原片（或接着做的那份成片）在项目里找不到：按真实路径不在项目里的也在这里，这件当不存在；用户点过「用」的才说一声。
   // 好几件常用同一份原片，同一次 scan 里同一个路径只查一次
   const outs=new Set(jobs.map(j=>keyOf(j.out))),seen=new Map(),live=[];
   const look=rel=>{const k=keyOf(rel);if(!seen.has(k))seen.set(k,fileAt(folder,rel));return seen.get(k);};
-  for(const j of jobs){if(++n%8===0)await yieldNow();j.srcHit=look(j.src);j.outHit=look(j.out);
+  await locate(folder,jobs,look,history(folder));
+  for(const j of jobs){if(++n%8===0)await yieldNow();j.srcHit=look(clean(j.at[0]));j.outHit=look(j.film);
     if(j.srcHit)live.push(j);else if(j.dec&&j.dec.state==='用'&&!outs.has(keyOf(j.src)))problems.push(`${j.id}：原片 ${j.src} 在项目文件夹里找不到了，这件后期先不换。`);}
   const byOut=new Map();for(const j of live)if(!byOut.has(keyOf(j.out)))byOut.set(keyOf(j.out),j);
   for(const j of live){const p=byOut.get(keyOf(j.src));if(p&&p!==j){j.parent=p;p.children.push(j);}else if(p===j||/^后期\//.test(j.src))j.broken=true;}
@@ -124,7 +184,7 @@ async function scan(folder){
   let noProbe=false;const badProbe=new Set();
   // 读起始时间的结果：没找到 ffprobe 记一下（最后说一次），读不出的记下是哪个文件（只在真要用时才说）
   const timeOf=(hit,rel,bad)=>{const q=hit?pr.get(hit.abs):null;if(q&&q.missing)noProbe=true;if(q&&!q.missing&&(q.bad||!q.video))bad.push(rel);return q&&!q.missing&&!q.bad&&q.video?q:null;};
-  const pieces=live.map(j=>{
+  const pieces=live.flatMap(j=>{
     const c=j.chain,bottom=c[0],bad=[],P=timeOf(bottom.srcHit,bottom.src,bad),O=timeOf(j.outHit,j.out,bad);
     const eff=f=>{for(let i=c.length-1;i>=0;i--)if(c[i][f]!==SAME)return c[i][f];return SAME;};
     const kind=c.every(x=>x.time===SAME)?'replace':'new';
@@ -150,13 +210,23 @@ async function scan(folder){
     else if(!range)why='记的时间段超出了它用的那段片子，对不上。';
     if(j.state==='用'&&!j.outHit)problems.push(`${j.id}：成片文件不见了，这件后期先不换。`);
     if(j.state==='用'&&j.unread)problems.push(`${j.id}：读不了它用到的文件，这件后期先不换。`);
-    return {id:j.id,name:j.name,media:bottom.src,from,duration,output:j.out,out_from:O?r9(O.vstart-O.start):null,
+    const one={id:j.id,name:j.name,media:bottom.src,from,duration,output:j.film,out_from:O?r9(O.vstart-O.start):null,
       frame_dur:j.fd,fps:bottom.fps||j.fps||r9(1/j.fd),time:eff('time'),sound:eff('sound'),state:j.state,
       usable:!why&&kind==='replace',kind,conflict:[],why,ready,chain:c.map(x=>x.id)};
+    // 原片认回来的，按它现在的每一处各给一份；原处换成了别的文件的，原处那份照旧说原片换了。不按时间换进去的（素材栏的新素材）只要一份
+    if(kind!=='replace')return [one];
+    const list=bottom.at.map(m=>({...one,conflict:[],media:m,...(bottom.guess.includes(m)?{guess:true}:{})}));
+    if(bottom.gone)list.push({...one,conflict:[],media:bottom.src,state:'原片换了',usable:false,ready:false,why:STATE_WHY['原片换了']});
+    return list;
   });
   // 冲突：只在其他都成立、要按原片时间换进去的件之间比；撞了的都不换
+  // 拿不准的那几份撞了，不能都不换（那就露出来了）：准的留下；都拿不准时留文件名和原片一样的，再不然留后做的
+  const like=p=>jobs.some(j=>p.chain[0]===j.id&&path.posix.basename(j.src).toLowerCase()===path.posix.basename(p.media).toLowerCase());
+  const rank=p=>[p.guess?0:1,like(p)?1:0],before=(a,b)=>{const x=rank(a),y=rank(b);return y[0]-x[0]||y[1]-x[1]||b.id.localeCompare(a.id);};
+  const taken=[];for(const p of pieces.filter(p=>p.usable).sort(before)){const hit=p.guess&&taken.filter(q=>overlap(p,q));
+    if(hit&&hit.length){p.usable=false;p.why=`和 ${hit.map(q=>q.id).join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}else taken.push(p);}
   const cand=pieces.filter(p=>p.usable);
-  for(const a of cand)for(const b of cand)if(a!==b&&overlap(a,b))a.conflict.push(b.id);
+  for(const a of cand)for(const b of cand)if(a.id!==b.id&&!b.guess&&overlap(a,b))a.conflict.push(b.id);
   for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}
   if(noProbe&&pieces.some(p=>p.ready))problems.push('没找到 ffprobe，读不出片子的起始时间，后期做的片段这次先都不换。');
   for(const rel of badProbe)problems.push(`${rel} 读不出起始时间，用到它的后期先不换。`);

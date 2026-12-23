@@ -23,10 +23,17 @@ function badName(name){
   if(RESERVED.test(name))return '这个名字 Windows 不让用，请换一个。';
   return null;
 }
+function back(folder,rel,parts,dir,name){
+  if(!dir)return parts.length===3&&name==='成片.mp4';
+  if(parts.length!==2)return false;const spec=guard.resolve(folder,rel+'/活.json');
+  try{return !!spec&&JSON.parse(fs.readFileSync(spec.abs,'utf8').replace(/^\uFEFF/,'')).id===name;}catch{return false;}
+}
 function rename(folder,rel,name){
   const hit=guard.resolve(folder,rel);if(!hit)throw Error('这个文件不在了，可能被改名、挪走或删掉了。');
   const dir=hit.st.isDirectory(),parts=hit.rel.split('/');
   if(dir&&parts.length===1)throw Error('项目最外层的文件夹软件要按名字找，不能在这里改名。');
+  // 后期里的名字：用户的决定、出片换段都按它找，改了打过码的那一段就换回原片。只许改回原来的（文件夹改回记录里的编号，成片改回 成片.mp4）
+  if(parts[0]==='后期'&&!back(folder,hit.rel,parts,dir,name))throw Error('「后期」里的名字不能改，改了以后处理好的画面（打码、去水印这类）会对应不上。');
   const why=badName(name);if(why)throw Error(why);
   if(!dir&&ext(name)!==ext(hit.rel))throw Error('扩展名要和原来一样（.'+(ext(hit.rel)||'')+'），只改前面的名字。');
   const old=parts[parts.length-1];if(name===old)return {ok:true,rel:hit.rel,same:true};

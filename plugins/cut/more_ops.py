@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -576,7 +577,8 @@ def cmd_relink(work, me, argv):
     found, rows, left = {}, [], []
     for m in lost:
         old = ops.known(doc, m) or {}
-        pool = [f for f in files.get(_kind_of(m), []) if f not in used]
+        # 后期做好的成片和原片一样长、一样大，不能当成找不着的那份原片
+        pool = [f for f in files.get(_kind_of(m), []) if f not in used and (m.startswith('后期/') or not f.startswith('后期/'))]
         named = [f for f in pool if Path(f).name.casefold() == Path(m).name.casefold()]
         hits = []
         for f in named:
@@ -625,7 +627,14 @@ def cmd_relink(work, me, argv):
         return dict(what=f'找回 {len(found)} 个挪了位置的素材', tracks=sorted(touched), apply=apply,
                     say=lambda d2: f'找回了 {len(found)} 个素材，片段的入点、长度、效果都没动：\n' + '\n'.join(rows)
                     + (f'\n还有 {len(left)} 个没找回：\n' + '\n'.join(left) if left else '') + '\n' + ops.rev(d2) + f'找错了用 cut undo {name} 撤回。')
-    return ops.step(work, me, name, 'relink', plan, a.why, a.force)
+    # 改之前的那一版另存一份（和 assets rename 一样的名字）：出片时靠它认出哪一段用的是打过码的那份原片，内容一样的另一份不会跟着错换
+    before = path.read_bytes()
+    said = ops.step(work, me, name, 'relink', plan, a.why, a.force)
+    if path.read_bytes() != before:
+        box = path.parent / '备份'
+        box.mkdir(parents=True, exist_ok=True)
+        (box / f'{name}_素材改名前_{time.strftime("%Y%m%d-%H%M%S")}.json').write_bytes(before)
+    return said
 
 
 # ---------- 复合片段 ----------

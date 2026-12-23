@@ -169,17 +169,38 @@ def _load_tl(path):
     return doc if isinstance(doc, dict) and doc.get('format') == FORMAT and isinstance(doc.get('tracks'), list) else None
 
 
-def _clip_refs(doc):
-    """片段里的素材引用：[(片段字典, 字段所在的字典, 字段名)]。画面和声音片段的 media，以及 shot_source 里记的原素材。"""
-    out = []
-    for t in doc.get('tracks') or []:
-        for c in (t.get('clips') or []) if isinstance(t, dict) else []:
-            if not isinstance(c, dict):
+NOT_PLACES = {'text', 'name', 'label', 'shot', 'id', 'about', 'what', 'by'}   # 这几样是用户写的字，碰巧像路径也不当成素材位置
+
+
+def _refs(doc):
+    """时间线里写着素材位置的每一处：[(所在的字典或列表, 键)]。整份往下找，不按字段列：片段、原镜头、画布背景图、调色文件都在里面，以后加了新的也漏不掉。
+    顶层的素材表 media（键是位置）和改动记录 changes 另外处理。"""
+    out, stack = [], [doc]
+    while stack:
+        here = stack.pop()
+        for key, value in here.items() if isinstance(here, dict) else enumerate(here):
+            if here is doc and key in ('media', 'changes', 'source'):
                 continue
-            if isinstance(c.get('media'), str):
-                out.append((c, c, 'media'))
-            if isinstance(c.get('shot_source'), dict) and isinstance(c['shot_source'].get('media'), str):
-                out.append((c, c['shot_source'], 'media'))
+            if isinstance(value, (dict, list)):
+                stack.append(value)
+            elif isinstance(value, str) and key not in NOT_PLACES and _under(_norm(value)):
+                out.append((here, key))
+    return out
+
+
+def _mended(work):
+    """在后期页修过的原片：{小写位置: 那件后期的文件夹名}。这几份不能挪、不能改名：修好的那一段按原片的位置认，用户点「用」时又记下了那份
+    记录的指纹，改不得。原片一挪就认不出来，出片会悄悄换回没打码、没去水印的原片。"""
+    out, folder = {}, Path(work) / '后期'
+    for path in sorted(folder.glob('*/活.json')) if folder.is_dir() and not _linked(folder) else []:
+        try:
+            source = json.loads(path.read_bytes().decode('utf-8-sig')).get('source')
+        except OSError:
+            raise Bad(f'{path.relative_to(work).as_posix()} 读不了，看不出哪几份素材在后期页修过，什么都没动。请用户关掉正在用它的软件。') from None
+        except (ValueError, AttributeError, RecursionError):   # 坏了的记录后期页自己也不认
+            continue
+        if isinstance(source, dict) and isinstance(source.get('file'), str):
+            out[_key(_norm(source['file']))] = path.parent.name
     return out
 
 
@@ -190,7 +211,7 @@ def _tl_uses(work):
         doc = _load_tl(path)
         if doc is None:
             continue
-        for _c, holder, field in _clip_refs(doc):
+        for holder, field in _refs(doc):
             by = used.setdefault(_key(_norm(holder[field])), {})
             by[name] = by.get(name, 0) + 1
     return used
@@ -352,7 +373,7 @@ def _affected(work, mapping):
     out = {}
     for name, path in _timelines(work):
         doc = _load_tl(path)
-        if doc and (any(_key(_norm(h[f])) in mapping for _c, h, f in _clip_refs(doc))
+        if doc and (any(_key(_norm(h[f])) in mapping for h, f in _refs(doc))
                     or any(_key(_norm(k)) in mapping for k in (doc.get('media') or {}))):
             out[name] = path
     return out
@@ -366,11 +387,20 @@ def _stamped(doc, what):
     doc['changes'] = ([c for c in doc.get('changes') or [] if isinstance(c, dict)] + [dict(at=now, by='素材管理', what=what[:300])])[-50:]
 
 
+def _refuse_mended(work, pairs):
+    """要动的里面有在后期页修过的：什么都不动，说清是哪几份。"""
+    mended = _mended(work)
+    if held := [old for old, _ in pairs if _key(old) in mended]:
+        raise Bad(f'这几份素材在后期页修过：{"、".join(held[:8])}{f" 等 {len(held)} 份" if len(held) > 8 else ""}。挪动或改名以后，修好的那一段（打码、去水印这类）就对不上，出片会换回没修过的原片，所以什么都没动。'
+                  '去掉这几份再来；用户点名要动的就是它，照实告诉用户为什么不能动。')
+
+
 def _relocate(work, pairs, fs_moves, what, made=()):
     """pairs：[(旧位置, 新位置)]，每项一个文件，说清楚引用要从哪改到哪。fs_moves：[(旧, 新)] 真正在磁盘上做的改名（文件，
     或者整个文件夹一步挪过去）。照着挪，再改时间线和项目里剪映草稿里的引用。任何一步没成都原样放回去。
     返回 dict(timelines={集名: 处数}, drafts={文件夹: 处数})。"""
     mapping = {_key(old): (old, new) for old, new in pairs}
+    _refuse_mended(work, pairs)
     for src, dst in fs_moves:
         if not Path(src).exists():
             raise Bad(f'{Path(src).relative_to(work).as_posix()} 不见了，什么都没动。')
@@ -387,7 +417,7 @@ def _relocate(work, pairs, fs_moves, what, made=()):
             raw = path.read_bytes()
             doc = json.loads(raw.decode('utf-8-sig'))
             n = 0
-            for _c, holder, field in _clip_refs(doc):
+            for holder, field in _refs(doc):
                 hit = mapping.get(_key(_norm(holder[field])))
                 if hit:
                     holder[field] = hit[1]
@@ -534,6 +564,7 @@ def group(work, rest):
             raise Bad(f'分组 {rel} 里已经有叫 {base} 的了，什么都没动。先 assets rename 改个名字再挪。')
         pairs += [(f, top + f[len(target):]) for f, _ in listed]
         fs_moves += [(Path(work) / target, Path(work) / top)] if is_dir else [(Path(work) / f, Path(work) / (top + f[len(target):])) for f, _ in listed]
+    _refuse_mended(work, pairs)   # 在建文件夹之前：拦下来的时候别留一个空分组
     made = []
     probe = folder
     while not probe.exists():
