@@ -60,7 +60,7 @@
       this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.unproxy=o.unproxy||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
       this.src=null;this.doc=null;this.posts=[];this.mediaDur=o.mediaDur||null;this.t=0;this.playing=false;this.rate=1;this.range=null;this.wall0=0;this.t0=0;this.pool=new Map();this.images=new Map();this.audio=null;this.raf=0;this.dirty=true;this.missing=new Set();this.volume=1;
       this.scrubbing=false;this.scrubSample=null;
-      this.loop=()=>{this.raf=0;this.tick();if(this.playing||this.dirty||this.waiting())this.raf=requestAnimationFrame(this.loop);};
+      this.loop=()=>{this.raf=0;this.tick();if(this.playing||!this.covered&&(this.dirty||this.waiting()))this.raf=requestAnimationFrame(this.loop);};
     }
     ctxAudio(){if(!this.audio){try{this.audio=new AudioContext();this.master=this.audio.createGain();this.master.gain.value=this.volume;this.master.connect(this.audio.destination);}catch{this.audio=null;}}return this.audio;}
     // 声音这条路（AudioContext）第一次建要占主线程 450 毫秒上下：不放在打开剪辑页的路上，等第一次放、或页面空下来时再建，建好再把已经有的素材元素接上去。
@@ -97,7 +97,11 @@
       for(const [id,p] of gone)this.drop(id,p);
       this.duration=M.duration(doc);
       if(this.range&&this.range.end>this.duration)this.pause();
-      if(this.t>this.duration)this.t=this.duration;this.kick();}
+      if(this.t>this.duration){
+        this.t=this.duration;
+        if(this.covered&&!this.playing)this.onTime(this.t);
+      }
+      this.kick();}
     // 新副本转好时让正在播的原片继续。副本读不了时则要立即换回原片。
     swap(media,ready=false){
       for(const [id,p] of this.pool)if(p.media===media&&p.kind==='video'){
@@ -108,7 +112,7 @@
     // 离开剪辑页：画面、声音元素都放掉（每个都占着一个解码器），回来时按需重建
     release(){this.scrubbing=false;this.scrubSample=null;this.pause();for(const [id,p] of this.pool)this.drop(id,p);}
     drop(id,p){try{p.el.pause();p.el.removeAttribute('src');p.el.load();}catch{}try{p.gain&&p.gain.disconnect();p.src&&p.src.disconnect();}catch{}this.pool.delete(id);}
-    kick(){this.dirty=true;if(!this.raf)this.raf=requestAnimationFrame(this.loop);}
+    kick(){this.dirty=true;if(this.covered&&!this.playing)return;if(!this.raf)this.raf=requestAnimationFrame(this.loop);}
     waiting(){for(const p of this.pool.values())if(p.seeking)return true;return false;}
     get time(){
       if(!this.playing)return this.t;
@@ -203,6 +207,7 @@
       return Math.max(0,Math.ceil((this.duration-M.EPS)*fps)-1)/fps;
     }
     tick(){
+      if(this.covered&&!this.playing)return;
       if(this.pendingDoc&&(this.time>=this.pendingDoc.until-M.EPS||this.time<this.lastFrame))this.applyPending();
       if(!this.doc)return;const cursor=this.time;
       const t=this.displayTime(cursor);
@@ -244,6 +249,7 @@
     // 预览是不是已经画好 t 这一刻（素材都到位了），验收用
     settled(){if(!this.doc)return false;if(this.playing)return true;return !this.holding(this.displayTime(this.t))&&!this.dirty;}
     draw(t,ctx,size){
+      if(this.covered&&!ctx)return;
       if(!ctx&&this.holding(t)){this.dirty=true;return;}
       ctx=ctx||this.ctx;const W=this.doc.canvas.width,H=this.doc.canvas.height;const cw=size?size.w:this.canvas.width,ch=size?size.h:this.canvas.height,k=cw/W;
       ctx.save();ctx.fillStyle=this.doc.canvas.background||'#000';ctx.fillRect(0,0,cw,ch);
