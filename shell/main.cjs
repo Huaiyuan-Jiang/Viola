@@ -26,6 +26,8 @@ if(process.platform==='win32'&&process.env.CREATOR_SMOKE!=='1'&&
    !['disable-gpu','use-angle','force_low_power_gpu','force-low-power-gpu','force-high-performance-gpu'].some(s=>app.commandLine.hasSwitch(s))){
   app.commandLine.appendSwitch('force-high-performance-gpu');
 }
+// 剪辑页备在新界面后面（second-page.cjs），两页要各用各的进程：Chromium 会把同一个来处的两页塞进一个渲染进程，剪辑时两边互相卡
+app.commandLine.appendSwitch('disable-features','ProcessPerSiteUpToMainFrameThreshold');
 const muted=require('./quiet.cjs').quiet(app);
 // 头像包的图从本机别的文件夹来，只经这个协议给页面，而且只给清单里列的那些图，别的本机路径一概不给。
 // 文件面板的缩略图也只经协议给（creator-thumb://t/名字），只给 thumbs.cjs 内存里已经取好的那几张。
@@ -128,6 +130,9 @@ if(smoke||hiddenCheck||check.userData){
   for(const m of ['showErrorBox','showMessageBox','showMessageBoxSync'])dialog[m]=(...a)=>{exposeAttempts.push({window:'dialog',call:m,at:Date.now(),text:a.filter(x=>typeof x==='string').join(' / ').slice(0,300)});return m==='showMessageBox'?Promise.resolve({response:0,checkboxChecked:false}):0;};
 }
 // quitting：这次是真退出（托盘里点退出并确认、自查和启动器检查到点关、系统关机注销），关窗口不再收进托盘。tray：托盘那一头（tray.cjs）。
+let second=null;   // 备在新界面后面的那一页（second-page.cjs）：剪辑页、白模页
+// 现在在前面的那一页：说给页面听的话都发给它，也只放它那个项目的素材
+const front=()=>second&&second.shown&&second.page||win.webContents;
 let bgDown=new Set(),pageFolder=null,opening=0,win,bridge,closing=false,quitting=false,deciding=false,tray=null,exitCode=0,recents=[],currentFolder=null,knownFolders=new Set(),notifier=null,view={page:'home',folder:null},recentsAt=0;
 // 真退出：自查、启动器检查到点关，托盘里确认退出，都走这里；关窗口那一下照样停下自己的活（见 win.on('close')）
 function realQuit(){quitting=true;if(win&&!win.isDestroyed())win.close();else app.quit();}
@@ -136,8 +141,8 @@ const recentFile=()=>path.join(app.getPath('userData'),'recent.json');
 // 窗口自己的设置（现在只有新项目放在哪）
 const settingsFile=()=>path.join(app.getPath('userData'),'shell-settings.json');
 const corruptNotices=[];let pageNotified=false;
-function queueNotice(message){console.warn('[设置恢复]',message);if(pageNotified&&win&&!win.isDestroyed()){try{win.webContents.send('creator:event',{type:'notice',message});return;}catch{}}if(!corruptNotices.includes(message))corruptNotices.push(message);}
-function flushNotices(){pageNotified=true;if(!win||win.isDestroyed())return;while(corruptNotices.length){const message=corruptNotices.shift();try{win.webContents.send('creator:event',{type:'notice',message});}catch{}}}
+function queueNotice(message){console.warn('[设置恢复]',message);if(pageNotified&&win&&!win.isDestroyed()){try{front().send('creator:event',{type:'notice',message});return;}catch{}}if(!corruptNotices.includes(message))corruptNotices.push(message);}
+function flushNotices(){pageNotified=true;if(!win||win.isDestroyed())return;while(corruptNotices.length){const message=corruptNotices.shift();try{front().send('creator:event',{type:'notice',message});}catch{}}}
 const shellStore=safeJson.shellSettingsStore(settingsFile,{onNotice:queueNotice});
 function shellSettings(strict=false){return shellStore.read(strict);}
 function saveShellSettings(v){shellStore.save(v);}
@@ -202,7 +207,7 @@ function openTalk(){
 // 选中和第一份快照在桥接里是一件事：快速连开两个项目，打开 A 拿回来的一定是 A 的快照
 // 每个项目各用一个桥接（bridges.cjs）：切到别的项目时，这个项目里在干活的 AI 接着干
 // 连点几个项目：只有最后点的那个算眼前这个（桥接那边见 Bridges.open 的 ticket，页面那边见 renderer.js 的 opens）
-async function open(folder,boot){const mine=++opening;const r=await bridge.call('open',{folder,rawEvents:false,legacy:false});const value=r&&r.snapshot;if(!value||value.folder!==r.folder)throw Error('打开项目时项目又换了，请再点一次。');bgDown.delete(value.folder);bgDown.delete(folder);if(mine===opening)currentFolder=value.folder;knownFolders.add(value.folder);if(!boot||mine===opening)remember(value);return value;}   // boot：软件一起来时恢复的上次项目；那期间用户已经自己开了别的，不把它挪回最近列表最前面
+async function open(folder,boot,known){const mine=++opening;const r=await bridge.call('open',{folder,rawEvents:false,legacy:false,...(known?{known}:{})});const value=r&&r.snapshot;if(!value||value.folder!==r.folder)throw Error('打开项目时项目又换了，请再点一次。');bgDown.delete(value.folder);bgDown.delete(folder);if(mine===opening)currentFolder=value.folder;knownFolders.add(value.folder);if(pageFolder&&keyOf(pageFolder)===keyOf(value.folder))bridge.pool.show(value.folder);if(!boot||mine===opening)remember(value);if(bridge.pool&&bridge.pool.gate)value.queued=bridge.pool.gate.of(value.folder);return value;}   // boot：软件一起来时恢复的上次项目；那期间用户已经自己开了别的，不把它挪回最近列表最前面
 // 设置页选的转写轨道交给桥接：桥接之后起的核心、插件进程环境里都带 CREATOR_TRANSCRIBE_MODE
 // 每个项目各有一个桥接：开着的都交一遍，以后新起的也先交（bridges.cjs 的 everyone）
 const TICK_MS=30000;   // 主进程替页面看定时、收尾的间隔
@@ -229,7 +234,7 @@ app.whenReady().then(async()=>{
   process.env.CREATOR_RECENTS=recentFile();
   recents=AgentLink.merge(recents,{userData:app.getPath('userData')});   // 别的 AI 建的、接着做的项目并进首页（agent-link.cjs）
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
-  const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())win.webContents.send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
+  const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())front().send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
   // 排着的话存在窗口用户目录里（退出、崩了再打开还在）；读回来的先不交，等页面画好（下面 liteHost.start 之后）再开始交，用户先看得到它们在排队
   const P=require('./parallel.cjs');pool.gate=new P.Gate({pool,send:(m,f)=>pool.direct(m,f),store:P.fileStore(path.join(app.getPath('userData'),P.QUEUE_FILE)),held:true});
@@ -257,14 +262,18 @@ app.whenReady().then(async()=>{
   // 首页本来每 5 秒查一次最近项目；不在首页时这里每 10 秒补查一次。自查模式下绝不弹，只记本来会弹什么。
   notifier=require('./notify-host.cjs')({Notification,checking:smoke||hiddenCheck||!!check.userData,silent:muted,icon:fs.existsSync(APP_ICON)?APP_ICON:null,exposeAttempts,userData:app.getPath('userData'),refresh:refreshRecents,
     viewing:()=>win&&!win.isDestroyed()&&win.isVisible()&&win.isFocused()&&!win.isMinimized()&&view.page==='project'?view.folder:null,
-    raise:()=>{if(win.isMinimized())win.restore();win.show();win.focus();},navigate:target=>{if(target)win.webContents.send('creator:goto',target);}});
+    raise:()=>{if(win.isMinimized())win.restore();win.show();win.focus();},navigate:target=>{if(target)front().send('creator:goto',target);}});
   setInterval(()=>{if(Date.now()-recentsAt>9500)notifier.tick();},10000);
   // 到点的定时事项、收尾跑完的后台命令（interface_bridge.py 的 poll）原来只跟着页面那一读走，页面卡住、崩了，定时也跟着停：
   // 主进程自己每 30 秒让每个开着的项目看一遍（busy 就是先 poll 再答）
   setInterval(()=>{if(!smoke)for(const t of bridge.pool.transports())if(t&&!t.dead&&t!==bridge.pool.general)t.call('busy').catch(()=>{});},TICK_MS);
-  ipcMain.on('creator:viewing',(_,page,folder)=>{view={page:String(page||''),folder:typeof folder==='string'?folder:null};});
+  // 两页同时在的时候各记各的，只认前面那一页的；前后一换，照换上来的那一页说过的来
+  const told={view:new Map(),show:new Map()};
+  const seeing=(page,folder)=>{view={page:String(page||''),folder:typeof folder==='string'?folder:null};};
+  const paints=folder=>{pageFolder=typeof folder==='string'?folder:null;if(pageFolder)bridge.pool.show(pageFolder);};
+  ipcMain.on('creator:viewing',(e,page,folder)=>{told.view.set(e.sender.id,[page,folder]);if(e.sender===front())seeing(page,folder);});
   // 页面画出来的是哪个项目（preload 的 showing）：放视频看图、「AI 之间的对话」窗口跟它走；它也算眼前这个，不被回收
-  ipcMain.on('creator:showing',(_,folder)=>{pageFolder=typeof folder==='string'?folder:null;if(pageFolder)bridge.pool.show(pageFolder);const now=showing();if(now)require('./cut/media.cjs').keepProxies(now);});   // 换了项目：上一个项目还在转的预览小片停掉
+  ipcMain.on('creator:showing',(e,folder)=>{told.show.set(e.sender.id,folder);if(e.sender===front()){paints(folder);const now=showing();if(now)require('./cut/media.cjs').keepProxies(now);}});   // 换了项目：上一个项目还在转的预览小片停掉
   ipcMain.handle('creator:notify',(_,action,value)=>action==='mode'?notifier.setMode(value):action==='test'?notifier.test():notifier.status());
   // 设置页（ui/settings.js）要主进程做的：动效、头像包、恢复默认、重开（settings.cjs）
   const settingsMod=require('./settings.cjs');
@@ -272,14 +281,15 @@ app.whenReady().then(async()=>{
   pushTranscribe(settingsMod.transcribeMode(app.getPath('userData')));   // 只读选的那一档：transcribeInfo 会同步起 Python 查转写服务，在这里会把窗口卡住十几秒（settings.cjs）
   // 设置里的开关和档位（prefs.cjs）：时间线开关、AI 干活时说多少
   require('./prefs.cjs').register({ipcMain,app,BrowserWindow});
-  const isTrusted=e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame;
+  const isTrusted=e=>(e.sender===win.webContents||!!second&&second.owns(e.sender))&&e.senderFrame===e.sender.mainFrame;
   browserHost=require('./browser/host.cjs').register({app,ipcMain,BrowserWindow,WebContentsView:require('electron').WebContentsView,session:require('electron').session,Notification,shell,checking:smoke||hiddenCheck||!!check.userData,keepHidden,isTrusted});   // 内置浏览器：单独的窗口、记住登录、成员经 plugins/browser 操作，见 browser/host.cjs
   require('./mcp-ipc.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:mcp')?Promise.resolve():shell.openExternal(url)});   // 外部工具（MCP）设置、OAuth 浏览器登录和打开项目时查别家配置，见 mcp-ipc.cjs
   require('./into-others-ipc.cjs').register({ipcMain,isTrusted});   // 把小薇装进别家 AI（第一次打开那一步、设置页），见 into-others-ipc.cjs
   require('./open-link.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:link')?Promise.resolve():shell.openExternal(url)});   // 对话里成员写的链接：只开 http、https，交给系统浏览器（open-link.cjs）
-  require('./put-back-ipc.cjs').register({ipcMain,isTrusted,win:()=>win});   // 成员干活时被改回的设置：对话顶部说一句、一键恢复，见 put-back-ipc.cjs
+  const faceWin=()=>win&&{isDestroyed:()=>win.isDestroyed(),webContents:win.isDestroyed()?null:front()};   // 只用来往页面发话的：发给前面那一页
+  require('./put-back-ipc.cjs').register({ipcMain,isTrusted,win:faceWin});   // 成员干活时被改回的设置：对话顶部说一句、一键恢复，见 put-back-ipc.cjs
   require('./preset-ipc.cjs').register({ipcMain});   // 说话框旁「预设」的清单，见 preset-ipc.cjs
-  require('./memory-watch.cjs').register({dir:require('./prefs.cjs').coreDir(),win:()=>win});   // 记忆文件一变就让页面读确认卡、左栏数字（不轮询），见 memory-watch.cjs
+  require('./memory-watch.cjs').register({dir:require('./prefs.cjs').coreDir(),win:faceWin});   // 记忆文件一变就让页面读确认卡、左栏数字（不轮询），见 memory-watch.cjs
   require('./skills-ipc.cjs').register({ipcMain,isTrusted,userDir:()=>require('./prefs.cjs').coreDir(),showing});   // 内置技能设置，见 skills-ipc.cjs
   require('./routes-ipc.cjs').register({
     ipcMain, userDir:require('./prefs.cjs').coreDir(), python:process.env.CREATOR_PYTHON||'python',
@@ -295,8 +305,10 @@ app.whenReady().then(async()=>{
   // 内置动画（anim-ipc.cjs）：问能不能做动画、下载并核对动画工具（HyperFrames、Sculta、备用浏览器），进度推回窗口；自查时不下载
   const anim=require('./anim-ipc.cjs').register({ipcMain,isTrusted,python:process.env.CREATOR_PYTHON||'python',
     checking:process.env.CREATOR_ANIM_DOWNLOAD!=='1'&&(['CREATOR_SMOKE','CREATOR_HIDDEN','CREATOR_SHOT','CREATOR_QUIT_AFTER_MS','CREATOR_CHECK_DIR','CREATOR_REAL_CHECK','CREATOR_USER_DATA'].some(k=>process.env[k])||process.env.CREATOR_FAKE_ONLY==='1')});
+  // 装东西的进度两页都要知道（剪辑页的导出框、新界面的接入页）
+  const toPages={isDestroyed:()=>win.isDestroyed(),send:(...a)=>{for(const p of [win.webContents,second&&second.page])if(p&&!p.isDestroyed())p.send(...a);}};
   // 处理视频要的 ffmpeg、ffprobe 电脑上没有：开窗口几秒后在后台装进软件自己的目录（自查时不装），进度照样发给窗口
-  {const t=setTimeout(()=>{if(!closing&&!win.isDestroyed())onboard.ensureTools(win.webContents);},4000);if(t.unref)t.unref();}
+  {const t=setTimeout(()=>{if(!closing&&!win.isDestroyed())onboard.ensureTools(toPages);},4000);if(t.unref)t.unref();}
   // 导出用的显卡编码：用户自己的 ffmpeg 不带显卡编码、软件自带的那份又没装时，点「再试一次」在后台装自带的那份（电脑上已经有 ffmpeg，
   // 上面那次不会装），装完叫导出再试一遍。设置里那一行（creator:encoders）和剪辑页导出框（export-retry）都走这里
   const cutExport=require('./cut/export.cjs');
@@ -304,8 +316,8 @@ app.whenReady().then(async()=>{
     const own=n=>fs.existsSync(path.join(require('./onboard-ipc.cjs').programsDir(),'ffmpeg',n));
     // 要的是不看电脑上别的 ffmpeg、直接装到 programs/ffmpeg：引导里的 installOwnFfmpeg 正是这个（回 queued、already、busy、checking），
     // 它还没合进来时用 ensureTools，找法只认代装的那份
-    if(typeof onboard.installOwnFfmpeg==='function'){const r=onboard.installOwnFfmpeg(win.webContents)||{};if(!r.queued&&!r.busy)return false;}
-    else if(!onboard.ensureTools(win.webContents,own))return false;
+    if(typeof onboard.installOwnFfmpeg==='function'){const r=onboard.installOwnFfmpeg(toPages)||{};if(!r.queued&&!r.busy)return false;}
+    else if(!onboard.ensureTools(toPages,own))return false;
     const poll=setInterval(()=>{if(!onboard.jobs.has('ffmpeg')){clearInterval(poll);done();}},2000);if(poll.unref)poll.unref();return true;});
   // status：上次检测的结果（没检测过是 null，不起 ffmpeg）；check：检测一遍；retry：清掉试过的再检测（要装自带的 ffmpeg 时先装）
   ipcMain.handle('creator:encoders',async(e,op)=>{
@@ -372,7 +384,7 @@ app.whenReady().then(async()=>{
     setup:(name,folder)=>bridge.call('setup',{name,folder}),open
   };
   const picker=require('./projects.cjs').folderPicker({...projectSteps,
-    opening:folder=>{if(!win.isDestroyed())win.webContents.send('creator:opening',folder);},
+    opening:folder=>{if(!win.isDestroyed())front().send('creator:opening',folder);},
     link:(folder,from)=>sourcesHost.link(folder,from)});
   ipcMain.handle('creator:select',async e=>{
     if(!isTrusted(e))return null;
@@ -381,10 +393,12 @@ app.whenReady().then(async()=>{
     const folderChoice=picker.prepare(picked.filePaths[0]);
     if(folderChoice)return {folderChoice};
     // 已是项目，直接打开：先告诉页面要打开哪个，页面这期间不让话发给眼前的旧项目
-    if(!win.isDestroyed())win.webContents.send('creator:opening',picked.filePaths[0]);return open(picked.filePaths[0]);});
+    if(!win.isDestroyed())e.sender.send('creator:opening',picked.filePaths[0]);return open(picked.filePaths[0]);});
   ipcMain.handle('creator:confirm-folder',(e,id,mode)=>isTrusted(e)?picker.confirm(id,mode):null);
-  ipcMain.handle('creator:open-recent',(_,folder)=>{if(!recents.some(p=>p.folder===folder))throw Error('这个项目不在最近的项目里了，点首页的「打开文件夹」再选一次。');
-    if(!fs.existsSync(folder))throw Error(GONE_FOLDER);return open(folder);});
+  ipcMain.handle('creator:open-recent',(_,folder,known)=>{if(!recents.some(p=>p.folder===folder))throw Error('这个项目不在最近的项目里了，点首页的「打开文件夹」再选一次。');
+    if(!fs.existsSync(folder))throw Error(GONE_FOLDER);return open(folder,false,known&&typeof known.history==='string'&&Number.isInteger(known.count)?{history:known.history,count:known.count}:null);});
+  // 鼠标停到一个还没开着的项目上：多半要点它，先备一个桥接。只认最近清单里的
+  ipcMain.on('creator:near-project',(e,folder)=>{if(!isTrusted(e)||closing||smoke||!recents.some(p=>p.folder===folder))return;const has=pool.entry(folder);if(has&&!has.transport.dead)return;Promise.resolve(pool.prepare()).catch(()=>{});});
   // 从最近的项目里去掉一个（文件夹不在了的项目原来去不掉，只能等别的项目把它挤掉）。只改列表，不碰文件夹
   ipcMain.handle('creator:forget-recent',(_,folder)=>{recents=recents.filter(p=>p.folder!==folder);saveRecents();return recents;});
   // 跟项目有关的请求（几个项目可能同时开着）：页面把它当时显示的项目带在参数最后（preload 的 P），这里只交给那个项目，不看主进程现在开着哪个。
@@ -411,7 +425,7 @@ app.whenReady().then(async()=>{
   const sourcesHost=require('./sources-ipc.cjs').register({ipcMain,isTrusted,onProject:fn=>onProject('creator:sources',fn),dialog,shell,win:()=>win,python:process.env.CREATOR_PYTHON||'python',userDir:()=>require('./prefs.cjs').coreDir(),blockedInCheck});   // 片源文件夹接进项目、用户偏好文件夹，见 sources-ipc.cjs
   const ui4aHost=ui4a.register({
     onProject:fn=>onProject('creator:ui4a',fn), protocol, showing,
-    sendEvent:value=>{if(win&&!win.isDestroyed())win.webContents.send('creator:ui4a-event',value);},
+    sendEvent:value=>{if(win&&!win.isDestroyed())front().send('creator:ui4a-event',value);},
   });
   ui4aHost.guard(win.webContents);
   const updateUi4aWatch=e=>{if(isTrusted(e))ui4aHost.watch(view.page==='project'?showing():null);};
@@ -428,6 +442,9 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:ask',(_,text,to,folder,shown,tag)=>bridge.call('ask',{text,to:to||'viola',folder:said(folder,tag),...(typeof shown==='string'&&shown?{shown}:{})}));
   ipcMain.handle('creator:tell',(_,text,to,tag)=>bridge.call('tell',{text,to:to||'viola',folder:said(null,tag)}));
   onProject('creator:cancel',(f,seat)=>bridge.call('cancel',{seat:seat||'',folder:f}));
+  // 首页那一行的「停下」（别的 AI 软件叫的活）：停按下去那一刻写着的那几件（agent-link.cjs stop），项目开没开着都一样
+  ipcMain.handle('creator:outside-stop',(_,folder,jobs)=>{const p=recents.find(r=>r.folder===folder);if(!p)throw Error('左栏里没有这个项目了。');
+    const ids=(Array.isArray(jobs)?jobs:[]).filter(n=>Number.isSafeInteger(n)&&n>0);if(!ids.length)throw Error('没说停哪一件。');return AgentLink.stop(p.folder,ids);});
   onProject('creator:resume',f=>bridge.call('resume',{folder:f}));
   ipcMain.handle('creator:waive',(_,name,reason,folder,tag)=>bridge.call('waive',{name:typeof name==='string'?name:'',reason:typeof reason==='string'?reason:'',folder:said(folder,tag)}));
   onProject('creator:timeline',(f,after)=>bridge.call('timeline',{after,folder:f}));
@@ -509,12 +526,12 @@ app.whenReady().then(async()=>{
   const fbFinder=()=>feedback.finderLog(require('./onboard-ipc.cjs').coreUserDir());   // 认程序时找到什么、在哪找过，也跟着「最近的报错」带   // 本地转写的试转记录，勾了「最近的报错」才带；页面给的同名字段一概不认
   const fbRead=ud=>feedback.readSettings(ud,fs,{checking:feedback.checking(process.env)||smoke||hiddenCheck||!!check.userData});
   const fbRetry=feedback.createAutoRetry({userData:()=>app.getPath('userData'),readSettings:()=>fbRead(app.getPath('userData')),
-    onResult:info=>{if(win&&!win.isDestroyed())win.webContents.send('creator:feedback-auto',info);}});
+    onResult:info=>{if(win&&!win.isDestroyed())front().send('creator:feedback-auto',info);}});
   fbRetry.startup();
   ipcMain.handle('creator:feedback',async(_,op,o)=>{
     const ud=app.getPath('userData');
     if(op==='prepare'){let png=null,small=null;
-      try{const img=await win.webContents.capturePage();png=img.toPNG();const w=Math.min(360,img.getSize().width);const t=img.resize({width:w});const sz=t.getSize();
+      try{const img=await front().capturePage();png=img.toPNG();const w=Math.min(360,img.getSize().width);const t=img.resize({width:w});const sz=t.getSize();
         const bgra=t.toBitmap();for(let i=0;i<bgra.length;i+=4){const b=bgra[i];bgra[i]=bgra[i+2];bgra[i+2]=b;}small={width:sz.width,height:sz.height,rgba:bgra};}catch(e){png=null;small=null;}
       fbShot=png?{png,at:Date.now()}:null;
       return {settings:fbSettings(),version:fbVersion(),thumb:small,pending:feedback.pending(ud).length,root:feedback.root(ud)};}
@@ -587,7 +604,7 @@ app.whenReady().then(async()=>{
   // 关窗口：还有 AI 在干活就收进托盘，活接着跑；没活、或者这次是真退出，照原来停下自己的活再退出。
   // 停下自己的活（shutDown）：先停拖进来还在复制的文件，再让桥接经核心停掉本窗口起的活、关掉后台。
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
-  const shutDown=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const shutDown=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{if(second)second.drop();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
@@ -605,7 +622,7 @@ app.whenReady().then(async()=>{
   const whatsWorking=()=>{if(bridge.dead)return Promise.resolve(null);const copying=bringing?bringing.folder||'':liteHost?liteHost.copyingFolder():null;
     const queued=bridge.pool.gate.folders();   // 排着等开工的项目也说出来：退出了排着的话就交不出去了
     let timer;return Promise.race([bridge.pool.busyFolders(SENDS).then(folders=>({folders:folders.concat(queued.filter(q=>!folders.some(f=>keyOf(f)===keyOf(q)))),copying,unsure:false})),new Promise(ok=>{timer=setTimeout(()=>ok({folders:[],copying,unsure:true}),3000);})]).finally(()=>clearTimeout(timer));};
-  const askQuit=()=>whatsWorking().then(w=>{if(!w||!w.folders.length&&w.copying===null&&!w.unsure)return realQuit();showWin();win.webContents.send('creator:quit-ask',w);});
+  const askQuit=()=>whatsWorking().then(w=>{if(!w||!w.folders.length&&w.copying===null&&!w.unsure)return realQuit();showWin();front().send('creator:quit-ask',w);});
   const showWin=()=>{if(smoke||hiddenCheck)return;if(win.isMinimized())win.restore();win.show();win.focus();};   // 自查时窗口一直不露出来（同 openTalk）
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
     icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
@@ -613,11 +630,18 @@ app.whenReady().then(async()=>{
   win.on('session-end',()=>{quitting=true;});app.on('before-quit',()=>{quitting=true;});
   if(probe)probe.mark('windowCreated');
   // 两套界面（shell/lite/）：用户选的是哪套就开哪套，没选过（新用户）先开选择页；新界面坏了自动退回旧界面。旧界面（index.html 那一套）原样不动
-  liteHost=require('./lite/lite-host.cjs').install({ipcMain,win:()=>win,userData:()=>app.getPath('userData'),coreDir:()=>require('./prefs.cjs').coreDir(),checking:smoke||hiddenCheck||!!check.userData,isTrusted,dir:__dirname,
-    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
+  // 剪辑页、白模页那一页备在新界面后面（second-page.cjs）。自查（smoke、hiddenCheck）照原来整页换，那些脚本按一页写的
+  if(!smoke&&!hiddenCheck&&process.env.CREATOR_ONE_PAGE!=='1')second=new (require('./second-page.cjs').SecondPage)({win,log:(...a)=>console.error('[界面]',...a),
+    make:()=>{const {WebContentsView}=require('electron'),v=new WebContentsView({webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+      v.setBackgroundColor(WIN_BG[winTheme()]);v.webContents.setWindowOpenHandler(()=>({action:'deny'}));v.webContents.on('will-navigate',e=>e.preventDefault());ui4aHost.guard(v.webContents);return v;},
+    load:wc=>wc.loadFile(path.join(__dirname,'index.html'),{query:{behind:'1'}}),
+    changed:p=>{if(p.isDestroyed())return;seeing(...(told.view.get(p.id)||['',null]));paints(told.show.get(p.id)||null);}});
+  liteHost=require('./lite/lite-host.cjs').install({ipcMain,second:()=>second,win:()=>win,userData:()=>app.getPath('userData'),coreDir:()=>require('./prefs.cjs').coreDir(),checking:smoke||hiddenCheck||!!check.userData,isTrusted,dir:__dirname,
+    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),isShowing:f=>!!pageFolder&&keyOf(pageFolder)===keyOf(f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
   // 首页小组件（lite/widgets-host.cjs）：读用户文件夹（核心的用户目录）里 小组件/ 的、装载前再查一遍，拦小组件框的导航；要在页面加载前装上
   require('./lite/widgets-host.cjs').install({ipcMain,isTrusted,protocol,win:()=>win,userDir:()=>require('./prefs.cjs').coreDir()});
-  try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();}   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
+  try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();
+    if(!smoke){const t=setTimeout(()=>{if(closing)return;Promise.resolve(pool.prepare({hold:120000,room:4})).catch(()=>{});},2500);if(t.unref)t.unref();}}   // 刚打开软件多半马上要点开一个项目：内存宽裕就先备一个桥接，两分钟没用上就放掉（bridges.cjs 的 prepare）   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
   flushNotices();
   if(probe){probe.mark('pageLoaded');setTimeout(()=>{clearInterval(probe.clock);try{fs.writeFileSync(process.env.CREATOR_LOOP_PROBE,JSON.stringify({marks:probe.marks,gapsOver30:probe.gaps,max:Math.max(0,...probe.gaps.map(g=>g[1]))}));}catch(e){console.error(e);}},5000);}
   if(!smoke&&check.shot)setTimeout(()=>win.webContents.capturePage().then(img=>fs.writeFileSync(check.shot,img.toPNG())).catch(e=>console.error(e)),3000);

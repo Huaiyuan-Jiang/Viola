@@ -194,6 +194,7 @@ class Desk:
         if owner:
             events.save(owner_key(self.work), self.owner_key)
         events.save(self.box / 'alive', os.getpid())   # in one step: a window reading it never finds it half written
+        self.kit_reached = set()   # the jobs at least one kit command of has reached the software (heard() is what the user said)
         self.answering, self.postman = [], threading.Thread(target=self.mailbox, daemon=True)
         self.postman.start()
 
@@ -295,19 +296,19 @@ class Desk:
                     self.running[seat] = None
                     threading.Thread(target=self.work_seat, args=(seat,), daemon=True).start()
 
-    def cancel(self, seat='', by='owner'):   # by: 'owner', 'desk' (the software), or the seat that stopped it
+    def cancel(self, seat='', by='owner', jobs=''):   # by: 'owner', 'desk' (the software), or the seat that stopped it; jobs: '3,4', only these pieces of work ('' any)
         """Stop what one seat (or every seat) is doing now, or the job it left waiting for an answer. See finish for what ends with it."""
-        retire_parent = False
+        retire_parent, only = False, {int(n) for n in jobs.split(',') if n}
         with self.lock:
             targets = {seat} if seat else set()
             if seat == self.viola:
                 targets |= {n for n, info in self.seats.items() if info.get('temp') and info.get('parent') == self.viola}
-            hit = [name for name in self.running if not seat or name in targets]
+            hit = [name for name in self.running if (not seat or name in targets) and (not only or self.number_of(name) in only)]
             self.stops.update({name: self.stops.get(name, by) for name in hit})   # who stopped it: the record keeps that, not only the words; the first stop's (the user's, before the software retires the helper)
             for name in [n for n in hit if self.running[n] and not self.over(n)]:   # not one handing back: that job is over
                 # what is queued for it ends with this job; a question asked from now on is its next job
                 self.take(name, self.number_of(name), asks=True, via='stop')   # ended with it, never read: the window says it did not reach it
-            for name in [n for n in list(self.seats) if n not in self.running and 'open_card' in self.seats[n] and (not seat or n in targets)]:
+            for name in [n for n in list(self.seats) if n not in self.running and 'open_card' in self.seats[n] and (not seat or n in targets) and (not only or self.latest(n) in only)]:
                 self.unwait(name, by)
                 hit.append(name)
                 if name == self.viola:
@@ -317,9 +318,12 @@ class Desk:
             self.retire_temp_seats(self.viola, reason='parent_cancelled')
         return dict(status='noted', why=f'正在停：{"、".join(hit)}。' if hit else '现在没有在干的活。')
 
+    def latest(self, name):
+        return max((m['got'] for m in self.msgs if m['to'] == name and m['got']), default=0)   # the job it ended waiting in, when it waits
+
     def unwait(self, name, by):
         """Under the lock: end the job a seat left waiting for an answer, as stopped by `by`."""
-        number = max(m['got'] for m in self.msgs if m['to'] == name and m['got'])   # its latest job: the one that ended waiting
+        number = self.latest(name)
         record, _ = self.home / 'jobs' / str(number), self.seats[name].pop('open_card')
         result = dict(events.load(record / 'result.json'), status='cancelled', group=events.GROUP['cancelled'], why=stopped(by), by=by)
         self.end(name, number, result)   # it reads as waiting until the record says it ended
@@ -1078,6 +1082,7 @@ class Desk:
         try:
             if who is None:
                 raise model_kit.Bad('这个请求不是软件交给你的小工具发来的（没有对应的凭据），没有办。只用软件给你的 tool.py，不要自己往信箱里写文件。')
+            self.kit_reached.add(str(self.running.get(who)))
             reach = who == 'owner' and argv[0] in ('ask', 'tell') and len(argv) > 1 and self.reach(argv[1], argv[0])   # before the words are posted
             if who == 'owner' and argv[0] in self.owner_calls:
                 text, code = json.dumps(self.owner_calls[argv[0]](*argv[1:]), ensure_ascii=False), 0
@@ -1085,7 +1090,7 @@ class Desk:
                 text, code = self.serve(who, argv, request['cwd'], request.get('card') if who == 'owner' else None, str(request.get('job', '')))
         except model_kit.Bad as problem:   # turned down; or the user's, by a desk closing down: whoever sent it does it then (see project.hand)
             text, code = str(problem) if who == 'owner' else model_kit.shelved(text=str(problem)), SHUT if request['seat'] == 'owner' and not self.open else 1
-        except Exception as error:
+        except (Exception, SystemExit) as error:   # a plugin that asks the program to end ends only this thread: whoever sent it would wait for ever
             text, code = f'小工具的 {" ".join(request["argv"][:1])} 命令自己出了错，不是你的问题：{type(error).__name__}：{error}。照常把活做完，在回报里提一句。', 0
             if request['seat'] == 'owner':   # the user's command line: an error is never handed over as an answer
                 text, code = f'运行出错：{type(error).__name__}：{error}', 2
@@ -1195,6 +1200,7 @@ class Desk:
                            max_width=self.image_width(seat), emit=lambda kind, **f: record and events.emit(record, f'{action}.{kind}', **f))
             context.update(seat=seat, listed=action in self.plugins, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
+                           once=lambda where, what, content, why='': model_kit.side('once', self.home, where, what, content, why, self.number_of(seat) or None, other=(True, '')),   # a check that sends a place back once and lets it by with a reason
                            heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):
@@ -1248,12 +1254,18 @@ class Desk:
                 self.guards[seat] = guard
             originals.hold(guard, f'{seat}:')
         except Exception as error:   # noqa: BLE001  the watch never stops the work; that it is not on is said
-            self.emit(record or self.home, 'condition', text=f'这一轮软件出了点状况，没能锁住项目里的原片（{type(error).__name__}）。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', live=False)
+            self.unwatched(seat, record, '这一轮软件出了点状况，没能锁住项目里的原片。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', error)
             return None
         with self.lock:   # looked at and said in one step, as seats start side by side; out of the try: a log that cannot be written is not told as originals left unheld
             if not self.held_told and any(e['handle'] for e in list(guard['files'].values())):   # the first time any is held: why Windows will say Python has them open
                 self.emit(self.home, 'originals.held', sender='desk', audience='owner', text=originals.HELD_NOTE, seat=seat, run=os.environ.get('CREATOR_APP_RUN', '')); self.held_told = True   # noqa: E702
         return guard
+
+    def unwatched(self, seat, record, text, error):
+        """The watch over the originals broke: the user, who is asked to look himself, reads it in the chat, once a job however many turns it breaks in. What broke is kept in the record alone."""
+        job = int(Path(record).name) if record else None
+        if not any(e['kind'] == 'film.unchecked' and e['text'] == text and e.get('job') == job for e in events.read(self.home)):
+            self.emit(self.home, 'film.unchecked', sender='desk', audience='owner', text=text, job=job, seat=seat, error=type(error).__name__)
 
     def originals_done(self, seat, record=None):
         """It ended: when nobody else is at work the originals are let go; one deleted or changed by anything but the software is said to the user
@@ -1264,7 +1276,7 @@ class Desk:
             originals.unhold(guard, f'{seat}:')
             said = originals.end(guard)
         except Exception as error:   # noqa: BLE001
-            self.emit(record or self.home, 'condition', text=f'这一轮结束时软件出了点状况，没能核对项目里的原片（{type(error).__name__}）。不放心的话可以打开素材文件夹看一眼，确认原片都好好的就行。', live=False)
+            self.unwatched(seat, record, '这一轮结束时软件出了点状况，没能核对项目里的原片。不放心的话可以打开素材文件夹看一眼，确认原片都好好的就行。', error)
             return {}
         if originals.any_news(said):
             name = title_of(self.seats.get(seat, {}), seat) if seat in self.seats else ''

@@ -283,7 +283,7 @@
 
 /* 标题栏保留拖动区域。引导期间不绕开引导的焦点限制。 */
 .su-live:not([hidden]) { display:flex; align-items:center; gap:3px; margin-right:22px; }
-.app:has(.rail[inert]) .su-live { display:none; }
+.app.rail-inert .su-live { display:none; }   /* rail-inert 由 studio.js 跟着左栏的 inert 加减；写成 .app:has(…) 时，页面里每插一个节点整页样式都要重算 */
 .su-live .su-link { padding:3px 8px; min-height:28px; gap:5px; color:var(--t2); font-size:12px; font-variant-numeric:tabular-nums; }
 .su-live .su-icon { width:16px; height:16px; }
 .su-live .su-link:first-child { color:var(--accent-text); }

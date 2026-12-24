@@ -378,7 +378,7 @@ def checked_claims(note, text, gate, films):
         if (value and int(value) != passed) or ((not value or re.search('都|全', m[0])) and failed+skipped):
             reasons = '，'.join(f"{c.get('title') or '检查项'}（{c.get('why') or c['state']}）"
                                for c in checks if c.get('state') != 'passed')
-            out.append(AddedCheck(f'{where}请改为「{"、".join(sorted(looked))} 实查通过 {passed} 项，没通过 {failed} 项，跳过 {skipped} 项。{reasons}」'))
+            out.append(AddedCheck(f'{where}请改为「{"、".join(sorted(looked))} 实查通过 {passed} 项，查到不对的 {failed} 项，跳过 {skipped} 项。{reasons}」'))
     return out
 
 

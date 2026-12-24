@@ -252,16 +252,19 @@ static class Launcher
         try { if (f.IsHandleCreated) f.Invoke(act); } catch (Exception) { }
     }
 
-    static void Tell(string text)
+    // ask：问一句「是」还是「否」，回用户点的是不是「是」；不弹框的情形当「是」，照着往下走。
+    static bool Tell(string text, bool ask = false)
     {
         OnSplash(() => splash.Hide());   // a message box, never behind the little window
         if (Quiet())
         {
             string report = Environment.GetEnvironmentVariable("CREATOR_LAUNCHER_REPORT");
             if (!string.IsNullOrEmpty(report)) { try { File.WriteAllText(report, text, new System.Text.UTF8Encoding(false)); } catch (Exception) { } }
-            return;
+            return true;
         }
-        MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        bool yes = MessageBox.Show(text, Title, ask ? MessageBoxButtons.YesNo : MessageBoxButtons.OK, MessageBoxIcon.Warning) != DialogResult.No;
+        if (ask && yes) OnSplash(() => splash.Show());
+        return yes;
     }
 
     static string FindShell(string here)
@@ -305,11 +308,16 @@ static class Launcher
 
     // 静默问一下这个 python.exe 是不是 3.11 或以上：不开窗口，输出一直在后台读走丢掉（话多的包装脚本写满管道也不会卡住），
     // 最多等 15 秒，到时没答就结束它、当它不能用。原来等 4 秒：机器忙（渲染、全套测试）时 Python 起得慢，好好的 Python 也被当成没装。
-    static bool CheckPython(string exe)
+    static bool CheckPython(string exe) { return Runs(exe, "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"); }
+
+    static bool late;   // 刚才那一次是等满了时间没答，不是一起就退、起不来
+
+    static bool Runs(string exe, string code)
     {
+        late = false;
         try
         {
-            var check = new ProcessStartInfo(exe, "-c \"import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)\"");
+            var check = new ProcessStartInfo(exe, "-c \"" + code + "\"");
             check.UseShellExecute = false;
             check.CreateNoWindow = true;
             check.RedirectStandardInput = true;
@@ -322,21 +330,21 @@ static class Launcher
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
                 p.StandardInput.Close();
-                if (!p.WaitForExit(CheckMs)) { try { p.Kill(); } catch (Exception) { } return false; }
+                if (!p.WaitForExit(CheckMs)) { try { p.Kill(); } catch (Exception) { } late = true; return false; }
                 return p.ExitCode == 0;
             }
         }
         catch (Exception) { return false; }
     }
 
-    // 发布包自带的 Python：在 shell 文件夹上一层的 runtime\python 里。不在、或者跑不起来回 null。
+    // 发布包自带的 Python：在 shell 文件夹上一层的 runtime\python 里。不在回 null。跑不跑得起来由 Open 去试。
     static string BundledPython(string shell)
     {
         try
         {
             string root = Path.GetDirectoryName(shell.TrimEnd(Path.DirectorySeparatorChar));
             string py = Path.GetFullPath(Path.Combine(root, @"runtime\python\python.exe"));
-            return File.Exists(py) && CheckPython(py) ? py : null;
+            return File.Exists(py) ? py : null;
         }
         catch (Exception) { return null; }
     }
@@ -415,8 +423,20 @@ static class Launcher
         // 原来先用用户的，装过 Python 的电脑上成员一画字幕就报没装 Pillow）。用户指定了 CREATOR_PYTHON 就只认用户的；
         // 从源码检出、没有 runtime\python 时照旧在 PATH 里找。
         string set = Environment.GetEnvironmentVariable("CREATOR_PYTHON");
-        string bundled = string.IsNullOrEmpty(set) ? BundledPython(shell) : null;
+        string own = string.IsNullOrEmpty(set) ? BundledPython(shell) : null;
+        string bundled = null; bool busy = own != null;   // busy：两次都是等满了时间，多半是电脑正忙，别让用户白白重新解压一遍
+        for (int i = 0; i < 2 && own != null && bundled == null; i++)   // 电脑忙、杀毒软件头一次扫它的时候可能来不及答，再问一次
+            if (CheckPython(own)) bundled = own; else busy = busy && late;
         string py = bundled ?? FindPython();
+        if (own != null && bundled == null)
+        {
+            // 自带的在，但是起不来。原来悄悄换成用户的：那份多半没有画字幕、图形动画要的库，后面一路报缺东西，用户不知道为什么
+            string broken = busy ? "小薇等了半分钟还没打开，多半是电脑正忙，不是坏了。请等一会儿再试；要是一直打不开，把压缩包重新解压到新的空文件夹，再从里面打开。"
+                : "小薇暂时打不开，多半是被杀毒软件拦了，或者压缩包没解压完整。请把下载的压缩包全部解压到新的空文件夹，再从里面打开；还不行，就在杀毒软件里把这个文件夹加入信任。";
+            if (py == null) { Tell(broken); return 5; }
+            string borrow = Runs(py, "import PIL, numpy, cv2") ? "" : "；剪辑能用，只是它少了点组件，画字幕和图形动画可能做不了";
+            if (!Tell(broken + "\n\n不过你电脑上正好有能替用的运行程序，也可以先借它打开" + borrow + "。现在先这样打开吗？", true)) return 5;
+        }
         if (py == null)
         {
             Tell((string.IsNullOrEmpty(set)

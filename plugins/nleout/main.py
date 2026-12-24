@@ -16,7 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
 
-from .mended import ONLY_THESE, Held, Swap, mended, noted
+from .mended import ONLY_THESE, RAW_HERE, Held, Swap, mended, noted
 
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.ts', '.m4v', '.flv', '.wmv', '.mpg', '.mpeg', '.mxf'}
@@ -542,8 +542,31 @@ def lost_lines(plan, files):
     return list(rows.items())
 
 
-def howto(stem, files, plan, swap=None):
-    only = swap.files() if swap else []
+def last_time(dest, stem, files):
+    """这次没重导的那种格式，上次的说明里写了什么：[(文件名, 它那一节, 里面没处理过的那几秒)]，和上次列的、只该拷过去的那些文件。它还在文件夹里，提示不能跟着没了。"""
+    left = [f'{stem}{ext}' for ext in ('.otio', '.fcpxml') if f'{stem}{ext}' not in files and (dest / f'{stem}{ext}').is_file()]
+    try:
+        text = (dest / KEEP_DOC).read_text(encoding='utf-8') if left else ''
+    except (OSError, ValueError):
+        text = ''
+    if RAW_HERE not in text and ONLY_THESE not in text:   # 上次那份没有要提醒的：说明照旧只写这次导的
+        return [], []
+    blocks = [b.splitlines() for b in text.replace('\r\n', '\n').split('\n\n')]
+    raw = next((b for b in blocks if b and b[0] == RAW_HERE), [])
+    out = []
+    for name in left:
+        mine = next((b for b in blocks if b and b[0].startswith(name + '（')), [])
+        own = next((b[1:] for b in blocks if b and b[0] == f'{name}：{RAW_HERE}'), None)
+        if mine:
+            out.append((name, mine, own if own is not None else raw[1:]))
+    return out, [x[2:] for b in blocks if any(ONLY_THESE in y for y in b) for x in b if x.startswith('- ')]
+
+
+def howto(stem, files, plan, swap=None, before=((), ())):
+    others, past = before
+    only = list(dict.fromkeys([*(swap.files() if swap else []), *past]))
+    if only and past and swap and not swap.files():
+        only += [f for f in dict.fromkeys(c['media']['rel'] for t in plan.tracks for c in t['clips']) if f not in only]
     lines = [f'「{stem}」给别的剪辑软件的交换文件', '']
     if f'{stem}.otio' in files:
         lines += [f'{stem}.otio（OpenTimelineIO）：',
@@ -553,7 +576,14 @@ def howto(stem, files, plan, swap=None):
         lines += [f'{stem}.fcpxml（FCPXML {FCPXML_VERSION}）：',
                   '- Final Cut Pro：文件，导入，XML，选这个文件。第一条画面轨在主故事情节里，其余的轨是接在它下面的片段。',
                   '- 达芬奇：文件，导入，时间线，选这个文件。', '']
-    lines += swap.written() if swap else []
+    for _, section, _ in others:
+        lines += [*section, '']
+    mine = swap.written() if swap else []
+    if mine and others:   # 两份是分两次导的：各写各的，说清是哪一份
+        mine = [f'{"、".join(files)}：{mine[0]}', *mine[1:]]
+    lines += mine
+    for name, _, rows in others:
+        lines += [f'{name}：{RAW_HERE}', *rows, ''] if rows else []
     lines += [*(['素材写的是这台电脑上的完整路径，没有复制。' + ONLY_THESE, *(f'- {f}' for f in only), ''] if only else
                 ['素材写的是这台电脑上的完整路径，没有复制。换一台电脑打开时，剪辑软件会说素材离线，把项目里的素材文件夹一起拷过去，再在软件里重新链接。']),
               '要 Premiere 老版本也能打开的 FCP7 XML、素材打包在一起，用 deliver pr。', '']
@@ -605,8 +635,8 @@ def build(work, given, to=None, only=None, why=''):
             n += 1
         (dest / fn).write_bytes(srt(rows).encode('utf-8'))
         srts.append(fn)
-    (dest / KEEP_DOC).write_bytes(howto(safe_name(stem), list(outputs), plan, swap).encode('utf-8'))
-    noted(work, stem, rel_dir, 'nle', swap)
+    (dest / KEEP_DOC).write_bytes(howto(safe_name(stem), list(outputs), plan, swap, last_time(dest, safe_name(stem), outputs)).encode('utf-8'))
+    noted(work, stem, rel_dir, 'nle', swap, list(outputs))
     n = sum(len(t['clips']) for t in plan.tracks)
     text = (f'已出 {rel_dir}：{"、".join(outputs)}{"、" + "、".join(srts) if srts else ""}、{KEEP_DOC}。{plan.w}×{plan.h}，{plan.fps:g} 帧，'
             f'共 {plan.total} 帧，画面轨和声音轨 {len(plan.tracks)} 条、片段 {n} 段。自检过了：读回来每段的起点、长度、素材入点都和时间线一样。')

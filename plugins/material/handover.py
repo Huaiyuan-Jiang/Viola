@@ -894,7 +894,7 @@ def handover(work, scratch, started, reply='', **unused):
         elif row['结果'].endswith('改变'):
             key = row['位置'], row['屏上'], row['原句']
             if row.get('已提醒后原样出图'):
-                errors[key] = dict(said=f"{row['位置']} 写「{row['屏上']}」，和 {row['出处']}「{row['原句']}」不一致。制卡时已提醒，原样重发后保留。", fixable=False)
+                errors[key] = dict(said=f"{row['位置']} 写「{row['屏上']}」，和 {row['出处']}「{row['原句']}」不一致。制卡时已提醒，原样重发后保留。", fixable=False, kind='没照说的')   # 不再退，收尾时告诉用户
                 continue
             if row['结果'] == '实留原词改变':
                 errors[key] = finding(row, f"{row['位置']} 字幕「{row['屏上']}」，实留录音「{row['出处']}」转写为「{row['原句']}」。"
@@ -914,7 +914,7 @@ def handover(work, scratch, started, reply='', **unused):
                                                  "说法和原稿不同，意思请自己再核一眼。", fixable=False))
                 continue
             errors.setdefault(key, finding(row, f"{row['位置']} 写「{row['屏上'][:100]}」，{row['出处']} 是「{row['原句']}」。"
-                                           f"{row['结果']}，请保留原意，改好后再交付。"))
+                                           f"{row['结果']}，看一眼意思变了没有，真变了才改。"))
     messages = list(errors.values())
     if replays:
         # 口播轨在字幕放好以后又改过、字幕没照逐词时间重放，逐词时间在，成员一条命令就能重出，算能改的，宽档也退回。

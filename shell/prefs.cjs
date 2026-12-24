@@ -146,7 +146,8 @@ function register({ipcMain, app, BrowserWindow}) {
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
   events.on('change', (key, value) => {
-    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('creator:pref-changed', key, value);
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) { w.webContents.send('creator:pref-changed', key, value);
+      for (const v of w.contentView ? w.contentView.children : []) if (v.webContents && v.webContents !== w.webContents && !v.webContents.isDestroyed()) v.webContents.send('creator:pref-changed', key, value); }   // 备在后面的那一页（second-page.cjs）也要知道
   });
 }
 

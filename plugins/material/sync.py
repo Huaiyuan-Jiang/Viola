@@ -100,7 +100,7 @@ def coverage(cues, stamps, end, fps=25, text=''):
         units = sum(.5 if c.isascii() else 1 for c in line if c.isalnum())
         need = max(.7, units/10)
         if b-a < need-frame:
-            yield False, f'{here} 只显示 {b-a:.3f} 秒，按每秒 10 字至少留 {need:.3f} 秒，请延长或拆短。'
+            yield False, f'{here} 只显示 {b-a:.3f} 秒，可能来不及读完。看得清就不用动。'
         if previous-a > frame:
             yield False, f'{here} 和前面的字幕重叠到 {min(b, previous):.3f} 秒，请分开显示。'
         previous = max(previous, b)

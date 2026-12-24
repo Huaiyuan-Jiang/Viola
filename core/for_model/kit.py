@@ -20,6 +20,7 @@ PLUGINS = HERE.parents[1] / 'plugins'
 MARK = re.compile(r'^〔(有同伴|一个人|能问用户|不能问用户|并行少|并行多|并行不少|新界面)〕')   # who a line of 说明.md is for, when not for everyone
 SERVICES = {}  # optional desktop callables, scoped to one plugin by the host
 COMPILED = {}   # a plugin's main.py: (its time and size, its code), run anew every call and compiled again only once changed (the software runs with -B: no .pyc)
+SIDES = {}   # PLUGINS: (the desk_side.py found there, its time and size, the module it made): looked for again only once gone, run again only once changed
 MAX_WIDTH = 2560   # widest image every supported model accepts with room to spare; plugins that make images are told it
 # The launcher reads the answer and the heartbeat by the same rules as core/events.py peek and owner (it cannot import core).
 LAUNCHER = '''import os, sys, time
@@ -160,13 +161,20 @@ def run_plugin(name, args, ctx):
 
 def side(ask, *given, other=None, failed=None, **more):
     """What only film work needs of a job's own flow: the function `ask` of the desk_side.py a plugin keeps, found by its file name (core names no
-    plugin). `other` when no plugin here keeps one; `failed`, or `other`, when it goes wrong: a plugin's fault never stops a job."""
-    for file in sorted(PLUGINS.glob('*/desk_side.py')):
-        try:
-            return getattr(loaded(file.parent.name, file.name, 'side'), ask)(*given, **more)
-        except Exception:
-            return other if failed is None else failed
-    return other
+    plugin). `other` when no plugin here keeps one; `failed`, or `other`, when it goes wrong or a plugin that says it keeps one (plugin.json:
+    desk_side) has lost it: a plugin's fault never stops a job. The file keeps nothing from one call to the next, so it is not run anew for each."""
+    bad = other if failed is None else failed
+    try:
+        kept = SIDES.get(PLUGINS)
+        file = kept[0] if kept and kept[0].is_file() else min(PLUGINS.glob('*/desk_side.py'), default=None)   # the first by its folder's name
+        if not file:
+            return bad if failed is not None and any(spec.get('desk_side') for spec in plugins(()).values()) else other
+        stamp = (info := file.stat()).st_mtime_ns, info.st_size
+        if not kept or kept[:2] != (file, stamp):
+            SIDES[PLUGINS] = kept = file, stamp, loaded(file.parent.name, file.name, 'side')
+        return getattr(kept[2], ask)(*given, **more)
+    except (Exception, SystemExit):   # one that asks the program to end, too: it would end only this thread, and the job would wait for ever
+        return bad
 
 
 TEMP = '。它是临时帮手，不是项目里的成员：叫它来的那位用完就 retire 它'   # sent again after condensing: without it a helper could be taken for one of the team and kept

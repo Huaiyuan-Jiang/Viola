@@ -12,19 +12,23 @@ import math
 import re
 from pathlib import Path
 
-from . import audible, delivery_facts
+from . import audible, delivery_facts, told
 from .proof import IMAGE, joined, short, span, visible
 
 EDGE = 1.0         # 开头、结尾这么长（秒）以内的黑，当成淡入淡出；再长的不管贴不贴着头尾都说。和 checks_templates/_剪法.py 的 EDGE_FADE 同一个意思
 WHOLE = 0.9        # 黑的占到全片这么多，就是整条全黑：压着字卡也说
 UNSPOKEN_LEAST = 2.0   # 有字幕、没有说话声的一截至少这么长才说：句间停顿、字幕多留一小会儿不算
 QUIET_LEAST = 1.5  # 空着没有声音的一截至少这么长才说，和出片后量静音用的一样
-MOST = 12          # 一条成片最多列几种；软件自己查到的排在审片提过的前面，不会被挤掉
+MOST = 12          # 一条成片最多列几种
 TIMES = 6          # 同一种情况最多写出几处的秒数，再多写「等共几处」
 WHAT = dict(black='整幅画面是黑的', mostly_black='画面大部分是黑的', one_colour='整幅画面是一个颜色', silence='没有声音（这里没放声音片段，不是说话停顿）',
             retake='听着像同一句话说了两遍', level='声音突然变大或变小', under='原片的声音和解说一起响', unspoken='有字幕，没有说话声', tail='只有画面，没有声音和字幕',
             echo='字卡上的字和字幕几乎一样', boxed='图上框出来的字和这时说的话对不上',
-            mark='画面{corners}一直有不动的东西，可能是台标或水印', cutoff='字幕上有「{words}」，声音里没有', slip='原片这里改过口，留下的可能是说错的那遍', review='审片时提过「{say}」')
+            mark='画面{corners}一直有不动的东西，可能是台标或水印', cutoff='字幕上有「{words}」，声音里没有', slip='原片这里改过口，留下的可能是说错的那遍')
+# 清单里的这一种，退回给成员的是哪一句。成员给那一句写了原因，清单就不再念那一处。这里没有的，写没写原因都念：黑的、长度和用户要的不一样的
+# 一定要告诉用户（for_user.py 的 KINDS），角上的标、忽大忽小、框的字没有一处一句退回过。
+BACK = dict(under='底下还响着原片自己的声音', silence='口播轨空了|只有画面没有口播|没有可出声的口播片段', retake='说了两遍「|两遍起头', unspoken='没有可出声的口播片段', tail='只有画面没有口播',
+            echo='同一句要读两遍', cutoff='录音里这几个字被剪掉了', slip='」，录音里紧接着说了')
 LONG = '全片长{length}，你要的是「{asked}」'   # 不挂在哪一秒上的
 NOTED = '软件查到下面情况，请看一眼，也可能本来就该这样：{rows}。'
 COUNTED = dict(wrong='处要改', unsure='处说不准', left='段画面没看')
@@ -221,12 +225,19 @@ def merged(found):
     return out
 
 
+def answered(name, x, reasoned):
+    """清单里的这一处，成员写过原因没有。reasoned：退回给他、他写了原因的几句（reasons.py 的 excused）。说了两遍的，那边写的是两遍各从第几秒起，只对头一遍。"""
+    kind = getattr(x, 'kind', '')
+    here = f'{name} {when(x[0]) if kind == "retake" else x[1]}'
+    return kind in BACK and any(re.search(BACK[kind], told.first(y)) and told.alike(here, told.first(y), lambda _: {kind}) for y in reasoned)
+
+
 def listed(films):
     """{成片名: 清单} -> 一句；都空的回空串。"""
     rows = []
     for name, found in films.items():
         found = merged(found)
-        keep = sorted(found, key=lambda x: (x[2] == 'review', x[0] != math.inf))[:MOST]   # 列不下时留软件自己查到的和不挂秒数的
+        keep = sorted(found, key=lambda x: x[0] != math.inf)[:MOST]   # 列不下时留不挂秒数的
         shown = [x[1] for x in found if x in keep]
         if shown:
             rows.append(f'{name} ' + '；'.join(shown) + (f'；另外还有{len(found) - len(shown)}处' if len(found) > len(shown) else ''))

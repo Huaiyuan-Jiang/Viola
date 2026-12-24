@@ -399,6 +399,7 @@ class CoreWorker:
     def __init__(self, argv=None, env=None):
         self.proc = self.lines = self.env = None
         self.used, self.failed, self.mu = 0.0, 0, threading.Lock()
+        self.hold = False   # 提前起好、还没用过的（warm）：先不按闲置关掉
         self.argv, self.env_of = argv or [sys.executable, '-B', str(ROOT / 'shell' / 'core_worker.py')], env or (lambda: dict(os.environ))   # 只办只读的几样，不给窗口的钥匙
 
     def popen(self, argv, **kw):
@@ -429,6 +430,7 @@ class CoreWorker:
         """(退出码, 标准输出, 标准错误)，和单独起进程一样；None：忙着、用不了或中途断了，调用方单独起进程再做。超时抛 subprocess.TimeoutExpired。
         script：args 不是核心命令行的参数，是给这段脚本的（python - op 参数，见 CORE_PY）。"""
         if self.failed >= WORKER_TRIES or not self.mu.acquire(blocking=False): return None
+        self.hold = False
         try:
             if self.proc is not None and (self.proc.poll() is not None or self.env != self.env_of()): self.close(0)
             fresh = self.proc is None
@@ -455,9 +457,15 @@ class CoreWorker:
         finally:
             self.mu.release()
 
+    def warm(self):
+        """提前把它起好（窗口备着下一个项目用的桥接时叫）：跑一次什么都不读的命令，核心的模块就都载进来了。隔一阵再叫一次，它就不会因为没人用自己退。"""
+        done = self.run(['--help'], WORKER_BOOT) is not None
+        self.hold = done
+        return done
+
     def idle(self):
         """闲了 WORKER_IDLE 秒就关掉（桥接空下来时每 0.1 秒问一次，很便宜）。"""
-        if self.proc is None or time.monotonic() - self.used < WORKER_IDLE or not self.mu.acquire(blocking=False): return
+        if self.hold or self.proc is None or time.monotonic() - self.used < WORKER_IDLE or not self.mu.acquire(blocking=False): return
         try:
             if self.proc is not None and time.monotonic() - self.used >= WORKER_IDLE: self.close()
         finally:
@@ -645,7 +653,11 @@ class Bridge:
             try: self.prepare(name)
             except Exception as error: self.note('shell.note', why='新项目没建好：' + str(error)[:300])
         if carry:   # 别的 AI 那边做到一半的活停在那边了：在这里接着做，用户眼前就看得到
-            try: self.ask(carry, shown=other_ai().HANDOVER_SHOWN)   # 这段话是说给成员听的，对话里只显示一句短的
+            try:
+                link = other_ai()
+                # 后台先记了「换手」才放开项目，这里在交话前一刻看用户有没有在首页停过这几件：停过就不接着做，记一笔（headless/outside_stop.py 在等这一笔）
+                if link.called_off(link.marks(target)): link.mark(target, 'kept')
+                else: self.ask(carry, shown=link.HANDOVER_SHOWN)   # 这段话是说给成员听的，对话里只显示一句短的
             except Exception as error: self.note('shell.note', why='接着做没交出去：' + str(error)[:300])
         return dict(folder=str(target), mode='real' if self.real else 'fake')
 
@@ -673,10 +685,10 @@ class Bridge:
             handle.close(); time.sleep(0.25)
         raise ValueError('另一个窗口正在使用这个项目。')
 
-    def open_project(self, folder, raw_events=True, legacy=True):
+    def open_project(self, folder, raw_events=True, legacy=True, known=None):
         """选中一个项目并马上取它的第一份快照，在同一件请求里做完：主进程原来分两次要，两次之间别的选择插进来，打开 A 会拿回 B 的快照。"""
         picked = self.select(folder, raw_events)
-        return dict(picked, snapshot=self.snapshot(legacy=legacy))
+        return dict(picked, snapshot=self.snapshot(known=known if isinstance(known, dict) else None, legacy=legacy))   # known：页面手上已经有的对话，只给新来的
 
     def transcribe_mode(self, mode):
         """设置页选的转写轨道（timed 带毫秒时间、text 纯文字）：放进桥接自己的环境，之后起的核心、插件进程都带着 CREATOR_TRANSCRIBE_MODE。"""
@@ -721,12 +733,11 @@ class Bridge:
         return out
 
     def asked_elsewhere(self, folder, now):
-        """首页那一行：正在干的活是别的 AI 软件叫的，回 {outside: {who}}，who 是它自己报的名字（没报是空的）。那家软件没叫过活的项目什么都不带。"""
+        """首页那一行：正在干的活是别的 AI 软件叫的，回 {outside: {who, jobs}}：who 是它自己报的名字（没报是空的），jobs 是它叫的那几件（活的编号），用户自己叫的不在里面。那家软件没叫过活的项目什么都不带。"""
         try:
             link = other_ai(); got = link.marks(folder)
             if not got: return {}
-            who = link.asked_by(folder, got) if now and now['project'].get('code') == 'working' else None
-            return dict(outside=None if who is None else dict(who=who))
+            return dict(outside=link.asked_by(folder, got, now.get('seats') or []) if now and now['project'].get('code') == 'working' else None)
         except Exception: return {}   # 记录读不出来：这一行不画，项目照常
 
     def plan_peek(self, folders):

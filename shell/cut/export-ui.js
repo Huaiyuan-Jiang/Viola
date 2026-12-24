@@ -38,11 +38,11 @@
   // 显卡用不上时那一句旁边的按钮：让软件重新检测一遍；那一句本身由主进程按原因给（export.cjs 的 ENC_WORDS）
   // 出片前拦下来以后，每一段后面的按钮和点了以后的话（post-guard-say.js 是上面那段话）
   const heldText={confirm:'都照用',back:'换回处理画面',backDone:'这一段已换回处理过的画面，点「重新导出」回到导出框，再点「导出」就行。',
-    page:'去后期页看看',raw:'这段用原片',keep:'就这样用',keepDone:'记下了，这一段照现在这样用，点「重新导出」回到导出框，再点「导出」就行。',rawDone:'这一段已改用原画面，点「重新导出」回到导出框，再点「导出」就行。'};
+    page:'去后期页看看',raw:'这段用原片',keep:'就这样用',keepAll:'这几处都就这样用',keepAllDone:'记下了，这几处照现在这样用，点「重新导出」回到导出框，再点「导出」就行。',keepDone:'记下了，这一段照现在这样用，点「重新导出」回到导出框，再点「导出」就行。',rawDone:'这一段已改用原画面，点「重新导出」回到导出框，再点「导出」就行。'};
   // 拦下来以后：每一段后面都有能走通的路，选完要再点一次。导成片、导剪辑工程都用这一份。o：ok 这时候还能不能改，setRaw 记下用户选的，confirm 是「都照用」（带上话里说了照旧用原片的那几段），done 改好了说一句，第二个数是还剩几段没选，openPost 去后期页
   function heldRows(box,list,o){box.replaceChildren();box.classList.remove('hidden');const many=list.length>1,seen=new Set(),alike=new Map();let left=0;   // alike：点一次就都算问过的几行
-    for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
-      const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
+    for(const x of list){const key=[x.clip,(x.ids||[x.id]).join(),...(x.accept?[x.from,x.to,JSON.stringify(x.accept)]:[])].join('|');if(seen.has(key))continue;seen.add(key);
+      const row=el('div','cut-ex-why');row.append(el('span','',x.said||(many?`${x.from} 秒「${x.file}」`:'')));
       const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
       // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
       const change=async(on,said)=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
@@ -50,10 +50,13 @@
       if(x.kind==='moved'&&o.confirm)add(heldText.confirm,()=>{for(const b of box.querySelectorAll('button'))b.disabled=true;for(const r of box.children)for(const b of r.querySelectorAll('button'))b.disabled=true;return o.confirm(list.flatMap(y=>y.raw||[]));});
       else if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
       else if(x.page&&o.openPost)add(heldText.page,()=>o.openPost(x.id));
-      if(x.accept&&o.keep)add(heldText.keep,async()=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;try{await o.keep(x.accept);}catch{for(const b of row.querySelectorAll('button'))b.disabled=false;return;}
+      if(x.accept&&o.keep)add(heldText.keep,async()=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;try{await o.keep(x.accept);}catch(e){for(const b of row.querySelectorAll('button'))b.disabled=false;o.done(plain(e),left);return;}
         const rows=alike.get(JSON.stringify(x.accept));for(const r of rows)for(const b of r.querySelectorAll('button'))b.disabled=true;left-=rows.length;o.done(heldText.keepDone,left);});
       else add(heldText.raw,()=>change(true,heldText.rawDone));
-      if(x.accept){const k=JSON.stringify(x.accept);alike.set(k,[...(alike.get(k)||[]),row]);}box.append(row);}}
+      if(x.accept){const k=JSON.stringify(x.accept);alike.set(k,[...(alike.get(k)||[]),row]);}box.append(row);}
+    // 列着的好几处都看过了：一次点完，记的还是每一处写着的那几秒
+    if(o.keep&&alike.size>1){const row=el('div','cut-ex-why'),b=el('button','cut-ex-again',heldText.keepAll),rows=[...alike.values()].flat(),lock=on=>{for(const r of [...rows,row])for(const x of r.querySelectorAll('button'))x.disabled=on;};b.type='button';row.append(b);box.append(row);
+      b.onclick=async()=>{if(!o.ok())return;lock(true);try{await o.keep(list.flatMap(x=>x.accept||[]));}catch(e){lock(false);o.done(plain(e),left);return;}left-=rows.length;o.done(heldText.keepAllDone,left);};}}
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -276,7 +279,10 @@
         let flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
         const lost=()=>flat.tracks.some(t=>t.clips.some(c=>c.pending_reverse));
         // 缺倒放的副本（上次磁盘满了这类没做成的）：点导出就再做一次。还是没做成的，不拿以前那份悄悄顶上，照出片前那一道停下来，由用户选
-        if(lost()&&ctx.remake){state.textContent='正在做倒放…';const next=await ctx.remake();if(!ctx.isCurrent())throw Error('已经离开这一集了');doc=ctx.doc=next;flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
+        if(lost()&&ctx.remake){if(job.stopped)throw Error('停了');state.textContent='正在做倒放…';
+          // 等它的时候点了「停止导出」就不等了，还没做完的留在后台做完，下次用得上；等的时候时间线被改动过（成员在剪），不当成你刚才核对过的，停下来
+          const seen=d=>JSON.stringify({...d,media:0,changes:0,revision:0,updated_at:0,updated_by:0}),was=seen(doc),next=await Promise.race([ctx.remake(),new Promise(ok=>{job.halt=ok;})]);job.halt=null;
+          if(job.stopped)throw Error('停了');if(!ctx.isCurrent())throw Error('已经离开这一集了');if(seen(next)!==was){ctx.doc=next;throw Error('时间线已改动，请重新核对导出范围。');}doc=ctx.doc=next;flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
           const why=lost()&&ctx.reverseWhy();if(why){const first=[...why.values()][0],raw=M.rawInstead(doc,ctx.posts(),w=>(why.get(M.needKey(w))||first).split('。')[0]);if(!raw)throw Error('倒放没做成：'+first);flat=M.flatten(raw,{posts:ctx.posts(),mediaDur:ctx.mediaDur});}}
         if(lost())throw Error('倒放的片段还在做，做好了再导出');
         const {opts,versions}=job.choice;
@@ -309,7 +315,7 @@
             if(job.early)job.event(...job.early);
           }catch(e){finish(job.stopped?'stopped':'failed',plain(e));
             // 出片前那一道拦下来的（post-guard.cjs）：问清是哪几段，在每一段后面给能走的路
-            if(!job.stopped&&[heldText.raw,heldText.keep].some(x=>plain(e).includes('「'+x+'」'))){const held=await ctx.api.cut('post-left',{folder:ctx.folder,doc:flat,opts:{sound:opts.sound,from:opts.from,to:opts.to}}).catch(()=>null);
+            if(!job.stopped&&[heldText.raw,heldText.keep,heldText.keepAll].some(x=>plain(e).includes('「'+x+'」'))){const held=await ctx.api.cut('post-left',{folder:ctx.folder,doc:flat,opts:{sound:opts.sound,from:opts.from,to:opts.to}}).catch(()=>null);
               if(held&&held.list&&job.over&&d.open)drawHeld(held.list);}}
         };
         await job.next();
@@ -317,7 +323,7 @@
     const drawHeld=list=>heldRows(heldBox,list,{keep:less=>ctx.api.cut('post-short',{folder:ctx.folder,less}),setRaw:ctx.setRaw,ok:()=>(ctx.current()===doc||ctx.current()===ctx.doc)&&ctx.isCurrent(),done:said=>{ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;},
       confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));state.classList.toggle('bad',!!r.bad);state.textContent=r.text;ctx.doc=ctx.current();}),
       openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);})});
-    function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
+    function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.halt)job.halt();if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
     function finish(kind,why){if(!job)return;job.over=true;job.next=null;job.early=null;
       const saved=job.files.length?' 已存到项目里：'+job.files.join('、')+'。':'';
       cancel.disabled=false;cancel.textContent='关闭';go.disabled=false;
@@ -395,7 +401,7 @@
         if(d.open)finish('已存到'+r.folder+'，包含文件：'+r.files.join('、')+'。'+r.notes);
       }catch(e){const said=plain(e).split('\x1e')[0];if(!d.open)return;finish('生成失败：'+said.split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola'));
         // 后期页处理过的画面换不上：和导出成片一样，在每一段后面给能走的路。改好要等时间线存好，重新打开这个框
-        if(!ctx.setRaw||![heldText.raw,heldText.keep].some(x=>said.includes('「'+x+'」')))return;
+        if(!ctx.setRaw||![heldText.raw,heldText.keep,heldText.keepAll].some(x=>said.includes('「'+x+'」')))return;
         const held=await ctx.api.cut('post-left',{folder,file,hash}).catch(()=>null);
         if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{keep:less=>ctx.api.cut('post-short',{folder:ctx.folder,less}),setRaw:ctx.setRaw,ok:()=>ctx.here(),confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));status.textContent=r.text;if(!r.bad&&d.open){d.close();ctx.again(r.text);}}),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
           done:async(said,more)=>{status.textContent=said.replace('点「重新导出」回到导出框，再点「导出」就行','再点一次「生成工程」就行');if(more)return;await ctx.flush();if(!d.open)return;d.close();ctx.again(status.textContent);}});}

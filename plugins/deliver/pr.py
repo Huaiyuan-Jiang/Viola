@@ -383,7 +383,7 @@ def howto(name, dest_xml, srts, dropped, notes):
 
 class Leftovers:
     """工程文件夹里以前留下的、没处理过的原片（和软件以前截的小片）：不拿走，整个文件夹发出去还是露着。
-    只删软件自己放进去的：每次导完在用户文件夹里记下这次复制了哪些、多大、什么时间，下次照着认。以前的版本没记过的，名字和片源一样、片源在别处好好在着才算。
+    只删软件自己放进去的：每次导完在用户文件夹里记下这次复制了哪些、多大、什么时间，下次照着认。没有记录的，名字和内容都一样也不算：可能是用户自己放的。
     项目里正用着的（哪条时间线指着它，或者它就是片源）、同一个文件夹里别的工程指着的，一概不删。这次没复制、工程还指着的（points：文件名 -> (素材, 原来那份)）也不删。认不准的不删，先停下来说清是哪个；成员写了原因就留着照导，记住，不再问。"""
 
     def __init__(self, work, rel_dir, dest, swap, targets, theirs=(), points=None):
@@ -399,11 +399,11 @@ class Leftovers:
         other = [(name, rel) for name, (rel, src) in (points or {}).items() if name not in targets and not rel.startswith(OWN) and (dest / '素材' / name).is_file() and not alike(dest / '素材' / name, src)]
         self.films = {name: rel for name, rel in other if named(rel) != Path(rel).name}
         self.swapped_in = [dest / '素材' / name for name, rel in other if name not in self.films]
-        if not self.on:
-            return
         self.book = self.load()
         was = self.book.get(self.key) or {}
         self.kept = {n: v for n, v in (was.get('kept') or {}).items() if self.same(dest / n, v)}
+        if not self.on:
+            return
         placed, raws = was.get('files') or {}, {b.get('src') for b in swap.bare}
         for f in self.every():
             rel, top = f.relative_to(dest).as_posix(), f.parent == dest / '素材'
@@ -418,7 +418,7 @@ class Leftovers:
             raw = self.raw(f, swap.bare)
             if not raw and not clip and not (mine and mark.get('rel') in raws):
                 continue
-            if _real(f) not in self.used and (mine or top and not was and self.from_before(f, raw)):
+            if _real(f) not in self.used and mine:
                 self.drop.append(f)
             elif raw:
                 self.stay.append(f)
@@ -463,38 +463,42 @@ class Leftovers:
             sha = hashlib.file_digest(src, 'sha256').hexdigest()
         return [b for b in near if b.get('sha') == sha]
 
-    def from_before(self, f, raw):
-        """以前的版本放进去的，没有记录：名字和片源一样，片源在别处好好在着、内容没变，才算。"""
-        for b in [] if self.blind else raw:
-            src = self.work / str(b.get('src'))
-            if f.name == safe_name(src.name) and src.is_file() and not os.path.samefile(src, f) and self.raw(src, [b]):
-                return True
-        return False
-
     def names(self, files):
         return '、'.join(f.relative_to(self.dest).as_posix() for f in files)
 
     def clear(self, rel_dir, good, why):
         """还什么都没写以前调。认不准的先停下；认准了的拿走，占着删不掉的往外抛，由外面说清是哪个。"""
-        if self.films and not good:
-            raise Bad(f'这次没有导出剪辑工程。{rel_dir} 里的 {self.names(self.dest / "素材" / n for n in self.films)} 和后期页现在的成片不是同一份，多半是重做以前的。去掉 --no-copy 再导一次，软件会换成现在的成片，文件夹里那一份会被盖掉；'
-                      '如果就是要用文件夹里的这一份，在原来的命令后面加上 --keep-raw "一句原因" 就能照导。这句原因交片时会原样给用户看。')
-        if self.stay and not good:
+        line, was = ' '.join(why.split()), self.book.get(self.key) or {}
+        marks = {n: [_mark(self.dest / '素材' / n), _mark(self.work / rel)] for n, rel in self.films.items()}
+        self.why = {n: v['why'] for n, v in (was.get('said') or {}).items() if n in marks and v.get('mark') == marks[n]}   # 同一份以前写过原因、照导过的，不再退
+        films = [n for n in marks if n not in self.why]
+        fresh = self.unsaid({**{n: marks[n] for n in films}, **{'/' + f.relative_to(self.dest).as_posix(): [_mark(f)] for f in self.stay}})
+        out = []
+        if films and (not good or any(n in fresh for n in films)):
+            out.append(f'这次没有导出剪辑工程。{rel_dir} 里的 {self.names(self.dest / "素材" / n for n in films)} 和后期页现在的成片不是同一份，多半是重做以前的。去掉 --no-copy 再导一次，软件会换成现在的成片，文件夹里那一份会被盖掉；'
+                       '如果就是要用文件夹里的这一份，在原来的命令后面加上 --keep-raw "一句原因" 就能照导。这句原因交片时会原样给用户看。')
+        if self.stay and (not good or any(n.startswith('/') for n in fresh)):
             ours = [f for f in self.stay if self.blind or _real(f) in self.used]   # 有一条时间线读不出来，就当可能正用着，不叫人挪
             rest = [f for f in self.stay if f not in ours]
-            raise Bad('\n'.join([
+            out += [
                 *[f'这次没有导出剪辑工程。{rel_dir} 里有没处理过的原片：{self.names(ours)}。这些文件是项目正在用的素材，不要挪走，也不要删。请用 --out 换一个文件夹再导；'
                   '如果确实要导在这个文件夹里，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(ours),
                 *[f'这次没有导出剪辑工程。{rel_dir} 里有没处理过的原片：{self.names(rest)}。软件没法确定是不是自己放进去的，所以没有删，也没有动别的文件。'
-                  '请把这些文件挪到别处，或者用 --out 换一个文件夹再导；如果确实要留在里面，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(rest)]))
+                  '请把这些文件挪到别处，或者用 --out 换一个文件夹再导；如果确实要留在里面，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(rest)]
+        if out:
+            raise Bad('\n'.join(out))
+        self.why.update({n: line for n in films})
         for f in self.drop:
             f.unlink()
-        noted = [f'{self.names(self.dest / "素材" / n for n in self.films)} 和后期页现在的成片不是同一份，已按你写的原因照用文件夹里的：「{" ".join(why.split())}」。这句原因会原样给用户看。'] if self.films else []
+        noted = [f'{self.names(self.dest / "素材" / n for n in self.films if self.why[n] == w)} 和后期页现在的成片不是同一份，已按写的原因照用文件夹里的：「{w}」。这句原因会原样给用户看。' for w in dict.fromkeys(self.why.values())]
         noted += [f'这几个文件和项目里的不是同一份，工程用的是文件夹里的：{self.names(self.swapped_in)}。'] if self.swapped_in else []
         said = noted + [f'上次导出时软件放进工程文件夹、这次用不着的文件已经拿走：{self.names(self.drop)}。项目里原来的素材没有动。'] * bool(self.drop)
         if self.on:
-            self.kept.update({f.relative_to(self.dest).as_posix(): dict(_mark(f), why=' '.join(why.split())) for f in self.stay})
+            self.kept.update({f.relative_to(self.dest).as_posix(): dict(_mark(f), why=line) for f in self.stay})
             said += [f'{n} 是没处理过的原片，已按你写的原因留在工程文件夹里：「{v.get("why")}」。回话里请告诉用户，发给别人之前先看一眼。' for n, v in self.kept.items()]
+        if films or self.stay:   # 原因记住：没换过的，下次不带原因也照导
+            self.book[self.key] = dict(self.book.get(self.key) or {}, said={n: dict(mark=marks[n], why=w) for n, w in self.why.items()}, kept=self.kept)
+            self.save()
         return said
 
     def file(self):
@@ -508,20 +512,33 @@ class Leftovers:
         except (OSError, ValueError, AttributeError):
             return {}
 
+    def unsaid(self, now):
+        """这几处还没跟成员说过的，说过的不算。没说过的先停一次再说：它为别的事写的原因，不能连这一处也放行。记不下来的当说过了，不让它来回退。"""
+        was = self.book.get(self.key) or {}
+        new = {n for n, m in now.items() if (was.get('told') or {}).get(n) != m}
+        if new:
+            self.book[self.key] = dict(was, told={**(was.get('told') or {}), **now})
+        return new if new and self.save() else set()
+
     def note(self, placed):
         """导好了：记下这次放进去的。别的集也导在这个文件夹里的，它们的照旧留着。记不下来不影响这次导的，下次认不准就会停下来问。"""
-        if not self.on or not self.file():
+        if not self.file():
             return
-        old = {n: v for n, v in ((self.book.get(self.key) or {}).get('files') or {}).items() if self.same(self.dest / '素材' / n, v)}
-        self.book[self.key] = dict(files={**old, **{n: dict(_mark(self.dest / '素材' / n), rel=rel) for n, rel in placed.items()}}, kept=self.kept)
+        was = self.book.get(self.key) or {}   # 没做过后期的也记：以后打了码再导进来，认得出哪些是自己放的
+        old = {n: v for n, v in (was.get('files') or {}).items() if self.same(self.dest / '素材' / n, v)}
+        self.book[self.key] = dict({k: was[k] for k in ('told', 'said') if k in was}, files={**old, **{n: dict(_mark(self.dest / '素材' / n), rel=rel) for n, rel in placed.items()}}, kept=self.kept)
+        self.save()
+
+    def save(self):
         try:
             f = self.file()
             f.parent.mkdir(parents=True, exist_ok=True)
             spare = f.with_name(f.name + '.tmp')
             spare.write_text(json.dumps(self.book, ensure_ascii=False), encoding='utf-8')
             os.replace(spare, f)
-        except OSError:
-            pass
+            return True
+        except (OSError, AttributeError):   # 没设用户文件夹的，没有地方记
+            return False
 
 
 CLIPS = '时间线/处理过的素材/导工程用/'
@@ -551,13 +568,13 @@ def _mark(f):
     return dict(size=s.st_size, mtime=s.st_mtime_ns)
 
 
-def older(data, films, why):
+def older(data, films, whys):
     rels, out = {rel: name for name, rel in films.items()}, []
     for t in data.get('tracks') or []:
         for c in t.get('clips') or [] if t.get('kind') == 'video' and not t.get('hidden') else []:
             if c.get('media') in rels and not c.get('hidden'):
                 a = float(c['start'])
-                out.append(dict([('from', round(a, 1)), ('to', round(a + float(c['duration']), 1))], file=rels[c['media']], why=' '.join(why.split()), older=True))
+                out.append(dict([('from', round(a, 1)), ('to', round(a + float(c['duration']), 1))], file=rels[c['media']], why=whys[rels[c['media']]], older=True))
     return out
 
 
@@ -612,7 +629,7 @@ def build(work, source, out, copy_media, allow_missing, why=''):
         names.append(fn)
     dropped = {k: v for k, v in ex.dropped.items()}
     notes = swap.written()
-    aged = older(data, old.films, why)   # 照用文件夹里那一份的是哪几秒：写进说明，交片时对用户说
+    aged = older(data, old.films, old.why)   # 照用文件夹里那一份的是哪几秒：写进说明，交片时对用户说
     if aged:
         notes += ['以下片段用的是工程文件夹里原来的那份画面，和后期页现在的不是同一份，发出去之前请先看一眼：', *(f'- 第 {x["from"]:g} 秒到 {x["to"]:g} 秒的「{x["file"]}」，成员写的原因：「{x["why"]}」' for x in aged), '']
     if ex.missing:

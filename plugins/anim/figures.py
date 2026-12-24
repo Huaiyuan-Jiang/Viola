@@ -112,6 +112,8 @@ def numbers(text):
 
 def shown(n):
     """写给人看：120000 写成 12 万。"""
+    if n.startswith('-'):
+        return '-' + shown(n[1:])
     if n.isdigit() and int(n) >= 100000000 and not int(n) % 1000000:
         return f'{int(n) / 100000000:g} 亿'
     return f'{int(n) / 10000:g} 万' if n.isdigit() and int(n) >= 10000 and not int(n) % 100 else n
@@ -200,6 +202,12 @@ PAST = re.compile(r'(?<=[过破上近])(千亿|百亿|十亿|千万|百万|十�
 SPELT = {'百': 100, '千': 1000, '万': 10000, '十万': 100000, '百万': 1000000, '千万': 10000000, '亿': 100000000, '十亿': 1000000000, '百亿': 10000000000, '千亿': 100000000000}
 
 
+MINUS = re.compile(r'(?:(?<![\w.%])[-－−]|(?<![正胜])负|[零0]下)\s*$')   # 数前面的负号：-100、负 100、零下 15。3-5 天、A-100 里的不是
+LOSS = re.compile('[亏赔欠跌降减少低缩掉退负]')   # 名字里说了是往下的：亏损 100 和讲的负一百是一回事
+RISE = re.compile(r'(?:(?<=至少)|(?<![没不少未难别负输]))(?:赚|挣|涨|增|盈|赢|多了)(?:了|到|出|利|余|加|长|幅|收|钱|是|为|有|整整|足足|大概|大约|差不多|将近|超过|快|近|约|\s)*$')   # 数前面明说是往上的
+RANGE = re.compile(r'(\d+(?:\.\d+)?)\s*([^\d\s]{0,3}?)\s*(?:至|到|~|～|—|-)\s*(负|[零0]下)?\s*(\d+(?:\.\d+)?)')   # 3 至 5 天、3 天到 5 天
+
+
 def talked(text):
     """卡上的数和那几秒讲的比以前：plain 以外，再把一个半小时、半年、半价、过千万也换成数。"""
     text = plain(text)
@@ -229,6 +237,7 @@ def counted(text):
     for m in re.finditer(r'(?<![\d.])\d+(?:\.\d+)?', text):
         n, unit = canon(m[0]), kind(text[m.end():m.end() + 3])
         unit = '第' if text[:m.start()].endswith('第') else '年份' if unit == '年' and len(n) == 4 and n[:2] in ('19', '20') else unit
+        n = f'-{n}' if n != '0' and MINUS.search(text[:m.start()]) else n
         out.append((n, unit, m.start(), m.end(), bool(ROUGH.search(text[:m.start()]) or re.match(r'\D{0,2}(?:左右|上下|多|几|来)', text[m.end():m.end() + 4]))))
     return out
 
@@ -238,15 +247,38 @@ def alike(a, b):
     return a == b or {a, b} <= {'个', '件', ''} or {a, b} <= {'个', '人', ''} or '' in (a, b) and not {a, b} & WHEN
 
 
-def reckoned(n, unit, values):
-    """讲到的几个数算得出这个数：两个数加减、几个数加起来；百分数和倍数是两个数比出来的（两百涨到两百五，涨 25%）。"""
+def reckoned(n, unit, values, others=()):
+    """讲到的几个数算得出这个数：同一种单位的（values）两个数加减、几个数加起来；百分数和倍数还可以是别的数（others）两个比出来的（两百涨到两百五，涨 25%），不拿别的数的差来凑。正负号不看。"""
+    n, values = n.lstrip('-'), [v.lstrip('-') for v in values]
     x, given = float(n), [float(v) for v in dict.fromkeys(values)]
     if worked_out(n, values) or len(given) > 2 and abs(sum(given) - x) < 1e-6:
         return True
+    given = [abs(float(v)) for v in dict.fromkeys(others)]
     pairs = [(a, b) for a in given for b in given if a != b and a]
     if unit == '%':
         return any(abs(r - x) <= max(1, x * 0.02) for a, b in pairs for r in (abs(b - a) / a * 100, b / a * 100))
     return unit == '倍' and any(abs(b / a - x) <= max(0.1, x * 0.05) or abs((b - a) / a - x) <= max(0.1, x * 0.05) for a, b in pairs)
+
+
+def ranges(text):
+    """话里的一段一段：[(从几, 到几, 单位, 是不是「从几到几」)]。中间只能夹单位，「120 做到 310」不是一段；「从 120 到 310」分不清是一段还是变了。"""
+    for m in RANGE.finditer(text):
+        if m[2] and unit_of(m[2]) != m[2]:
+            continue
+        a, b, first, unit = float(m[1]), float(m[4]), kind(m[2]), kind(text[m.end():m.end() + 3]) or kind(m[2])
+        x, y = SIZES.get(first), SIZES.get(unit)
+        if x and y and x[0] == y[0]:   # 30 分钟到 1 小时
+            a *= x[1] / y[1]
+        down, before = bool(MINUS.search(text[:m.start()])), text[max(0, m.start() - 5):m.start()]
+        if down or m[3]:   # 零下三到五度，两头都是零下；零下五度到五度，只有前一头是
+            a, b = sorted((-a if down else a, -b if m[3] or down and not m[2] else b))
+        yield a, b, unit, bool(re.search(r'[从由]\D*$', before))
+
+
+def within(n, k, a, b, u):
+    """这个数在不在这一段里：单位能放在一起比的才算；4 天在 72 至 120 小时里，先折成一样的。"""
+    x, y = SIZES.get(k), SIZES.get(u)
+    return alike(k, u) and a <= float(n) <= b or bool(x and y) and x[0] == y[0] and a * y[1] <= float(n) * x[1] <= b * y[1]
 
 
 def off_talk(cards, near, wide=''):
@@ -260,9 +292,18 @@ def off_talk(cards, near, wide=''):
     mine = []
     for value, unit, name in cards:
         text = talked(f'{value}{unit}')
-        n, k, *_ = (counted(text) or [(canon(str(value).lstrip('-')), '')])[0]
+        n, k, *_ = (counted(text) or [(canon(str(value)), '')])[0]
         mine.append((n, k, f'{value}{unit}', re.sub(r'\W', '', plain(name or '')), str(name or '').strip()))
-    said = lambda n, k: any(n == x and (alike(k, u) or not k or not u) or as_much(n, k, x, u) for x, u, *_ in all_)   # noqa: E731
+
+    def said(n, k, label):
+        """讲过这个数没有。卡上是负的，话里明说往上（赚了、涨了）才不算；瘦了八斤、便宜三成这些往下的说法列不完，不当成写错。
+        卡上没写负号，话里明说是负的，不算，除非名字里说了是往下的。"""
+        for x, u, at, *_ in all_:
+            p, q = n.lstrip('-'), x.lstrip('-')
+            if (p == q and (alike(k, u) or not k or not u) or as_much(p, k, q, u)) and (
+                    (n == p) == (x == q) or (LOSS.search(label) if n == p else not RISE.search(wide[max(0, at - 12):at]))):
+                return True
+        return False
     shown_ = lambda h: shown(h[0]) + unit_of(near[h[3]:])   # noqa: E731
 
     def after(name, room=14):
@@ -278,11 +319,16 @@ def off_talk(cards, near, wide=''):
     if len(mine) > 1 and all(follow) and {h[0][0] for h in follow} == {x[0] for x in mine}:   # 每根柱子的名字后面都讲了数，数也都是那几个：看有没有张冠李戴
         return [(f'{x[4]} {x[2]}', [shown_(h[0])]) for x, h in zip(mine, follow) if x[0] not in [y[0] for y in after(x[3], 40)]], []   # 甲店去年两百万，今年三百万：名字后面几个数里有就算对
     for n, k, card, name, _ in mine:
-        if said(n, k):
+        if said(n, k, name + card):
             continue
-        same_kind = [x for x, u, *_ in all_ if alike(k, u) and (len(x) > 1 or u == k)]
-        spans = [(float(x), float(y)) for x, y in re.findall(r'(\d+(?:\.\d+)?)\D?至(\d+(?:\.\d+)?)', wide)] + [(float(x) * 0.9, float(x) * (1.5 if len(x) > 1 else 2)) for x, u, _, _, rough in all_ if rough and alike(k, u)]
-        if reckoned(n, k, same_kind if k not in ('%', '倍') else [x for x, u, *_ in all_ if u not in WHEN]) or any(a <= float(n) <= b for a, b in spans):
+        same_kind = [x for x, u, *_ in all_ if alike(k, u) and (len(x.lstrip('-')) > 1 or u == k)]
+        about = [sorted((float(x) * 0.9, float(x) * (1.5 if len(x.lstrip('-')) > 1 else 2))) for x, u, _, _, rough in all_ if rough and alike(k, u)]
+        spans, ratio = list(ranges(wide)), k in ('%', '倍')
+        if (reckoned(n, k, () if ratio else same_kind, [x for x, u, *_ in all_ if u not in WHEN] if ratio else ())
+                or any(within(n, k, a, b, u) for a, b, u, moved in spans if not moved) or any(a <= float(n) <= b for a, b in about)):
+            continue
+        if ratio and reckoned(n, k, same_kind) or any(within(n, k, a, b, u) for a, b, u, moved in spans if moved):
+            unsaid.append(card)   # 三成和八成差出来的五成、从 120 到 310 中间的 300：说不准，不退，说一句没核对
             continue
         count = [float(x) for x, u, *_ in all_ if u != k and 2 <= float(x) <= 100]
         pairs = [(float(x), y) for x, u, *_ in all_ if k and u == k for y in count]
@@ -296,7 +342,7 @@ def off_talk(cards, near, wide=''):
             found = [h for h in one[:1] if alike(k, h[1])]   # 保修半年，三万多用户：后面那个数是另一样东西，不拿来比
         else:
             found = [h for h in heard if h[0] != '1' and alike(k, h[1]) and not any(h[0] == x[0] for x in mine) and h[1] not in ('第', '点')
-                     and (k and k == h[1] and k not in ('个', '件', '人') or len(h[0]) > 1 and len(n) > 1 and 1 / 20 <= float(h[0]) / max(float(n), 1e-9) <= 20)]
+                     and (k and k == h[1] and k not in ('个', '件', '人') or len(h[0].lstrip('-')) > 1 and len(n.lstrip('-')) > 1 and 1 / 20 <= abs(float(h[0])) / max(abs(float(n)), 1e-9) <= 20)]
         if found and found[0][0] != n:
             wrong.append((card, list(dict.fromkeys(shown_(h) for h in found))[:4]))
         else:

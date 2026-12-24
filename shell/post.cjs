@@ -199,7 +199,9 @@ async function decide(folder,id,state,seen,seenSpec){
 }
 // 用户定了一次。四样都写进去才算：项目和用户文件夹两边的编号、项目里的副本、用户文件夹里算数的那份、流水里的一笔（post-moved.cjs 靠它们认搬过家的项目）。
 // 哪一样写不进去就都换回原样，当场说没有记下，两边不各说各的
-async function record(folder,id,data){keep(folder,id,{...data,no:Date.now().toString(36)+'-'+crypto.randomBytes(4).toString('hex')},true);return job(folder,id);}
+async function record(folder,id,data){const was=cleanDecision(store.read(folder,id));
+  if(data.state==='用'&&!(was&&was.state==='用'))require('./cut/post.cjs').rawForget(folder,id);   // 先记这一笔再记「用」：中间断了，旧的整集开关也不会还算着
+  keep(folder,id,{...data,no:Date.now().toString(36)+'-'+crypto.randomBytes(4).toString('hex')},true);return job(folder,id);}
 function keep(folder,id,data,copy){
   const rel=HOME+'/'+(where(folder,id)||id)+'/'+MINE,prev=copy?inside.readCapped(folder,rel,MAX_DECISION):null,old=store.read(folder,id);let step=0;
   try{const number=require('./post-moved.cjs').ensure(folder);step=1;if(copy)inside.write(folder,rel,JSON.stringify(data,null,1));step=2;store.write(folder,id,data);step=3;

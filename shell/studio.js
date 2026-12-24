@@ -709,6 +709,12 @@
   });
   live.append(activity,...interrupts);live.hidden=true;
   document.querySelector('.titlebar .tb-grow')?.after(live);
+  // 引导盖着左栏时（inert）标题栏这一格收起来：给外框加个记号，样式照记号来
+  const frame=document.querySelector('.app'),side=document.querySelector('.rail');
+  if(frame&&side&&win.MutationObserver){
+    const mark=()=>frame.classList.toggle('rail-inert',side.hasAttribute('inert'));
+    new win.MutationObserver(mark).observe(side,{attributes:true,attributeFilter:['inert']});mark();
+  }
   function liveSummary(items) {
     const running=items.reduce((n,e)=>n+e.working.filter(s=>s.code!=='waiting').length,0);
     activity.hidden=!running;

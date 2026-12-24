@@ -171,6 +171,23 @@ def pending(root, scratch, started=0, rows=None):
     return list(issues.values()), stale
 
 
+def why_stale(root, path):
+    """审过的那份为什么不算了。不在了和变了，对用户说的是两句话；有这个文件却读不出的，两样都不能说。"""
+    if not (root / path).exists():
+        return '已不在原处'
+    try:
+        with (root / path).open('rb') as stream:
+            stream.read(1)
+    except OSError:
+        return '一时读不出'
+    return '内容变了'
+
+
+def flat(say):
+    """写成几行的意见并成一行。退回时一行算一处，拆开就认不出是谁提的，写了原因也不会告诉用户。"""
+    return re.sub(r'\s*[\r\n]+\s*', ' ', say.strip())
+
+
 def describe(item):
     where = '位置不明'
     if 'line' in item:
@@ -179,13 +196,13 @@ def describe(item):
         where = f"{item['at']:g} 秒"
     if item.get('lines'):
         where = '第 ' + '、'.join(map(str, item['lines'])) + ' 行'
-    return f"{item['path']} {where}〔{item['id']}〕{item['say']}"
+    return f"{item['path']} {where}〔{item['id']}〕{flat(item['say'])}"
 
 
 def advice(item):
     ident = item['id']
     if item.get('archived'):
-        return '有一条审片意见两轮没谈拢，已留档，未认定通过。' + describe(item) + '。' + item['ruling']
+        return f'两轮没谈拢。{describe(item)}。已留档，未认定通过。{item["ruling"]}'
     if item.get('dispute'):
         return (f'待审片员裁定。{describe(item)}。异议依据为{item["dispute"]}。'
                 f'请交原审片员或其他审片员。python .creator/kit/tool.py ask {item["reviewer"]} '
@@ -194,6 +211,48 @@ def advice(item):
     return (f'必须改尚未复核。{describe(item)}。{ruling}改后请审片员执行 cut review --file "{item["path"]}" '
             f'--verdict pass --resolve {ident}。若有异议，Viola用 cut review --dispute {ident} --reason "写出核对依据"。'
             f'原审片员认错可用 cut review --withdraw {ident}。')
+
+
+def still_there(name, item, by):
+    """这条成片自己带着的一条必须改，这件活的审片记录里没有的：以前的活里审片员提的，或者用户自己在「剪辑」里写的。片子还是那一版，就是没改。"""
+    say, at = flat(item['say']), item.get('at')
+    if by == '本人':
+        return f'{name}{"" if at is None else f" 第 {at:g} 秒"}，用户自己在「剪辑」里写了意见「{say}」，这一版还没有改。改好再出一版。'
+    return f'必须改尚未复核。{describe(dict(dict(say=say, id="以前提的") if at is None else dict(say=say, at=at, id="以前提的"), path=name))}。改好再出一版，请审片员对着新的一版再看一遍。'
+
+
+def mine(root, scratch, mates):
+    """这件活是谁的：项目里不在 mates（别的几位）里的那一位；临时加进来、项目里没记的是空的；说不准的回 None。"""
+    from .ops import project_entry
+    name = ('.creator/headless' if 'headless' in Path(scratch).parts else '.creator') + '/project.json'
+    if not mates or not project_entry(root, name).is_file():
+        return None
+    left = set(json.loads(check_path(root, name).read_text('utf-8-sig'))['seats']) - {m.get('seat') for m in mates if isinstance(m, dict)}
+    return None if len(left) > 1 else ''.join(left)
+
+
+def askers(root, scratch, started, by):
+    """这件活开始以后，请 by 看过的有哪几位。"""
+    from .ops import project_entry
+    name = ('.creator/headless' if 'headless' in Path(scratch).parts else '.creator') + '/events.jsonl'
+    if not project_entry(root, name).is_file():
+        return set()
+    with check_path(root, name).open(encoding='utf-8-sig') as stream:
+        rows = [json.loads(line) for line in stream if line.strip()]
+    return {e.get('sender') for e in rows if e.get('kind') == 'msg' and e.get('ask') and e.get('to') == by and e.get('t', 0) >= started}
+
+
+def concerns(item, me, mates, reply, asking=()):
+    """这一条归不归这件活管。小薇最后交给用户，都归她。别的成员：审片员自己提的不退给他自己；同时在做别的片子的不替人写原因。
+    回话说到这个文件的归他。请那位审片员看过的也归他；只有别的几位也请过（asking）、他说的又是别的文件，才算那几位的。"""
+    if me is None or me == 'viola':
+        return True
+    asked, by = {m.get('seat'): m.get('asked') for m in mates if isinstance(m, dict)}, item.get('reviewer')
+    if by == me or not me and by not in asked:
+        return False
+    stem, _, kind = family(Path(item['path']).name).rpartition('.')
+    said = (reply or '').casefold()
+    return stem in said or bool(asked.get(by)) and (f'.{kind}' not in said or not set(asked) & set(asking))
 
 
 def dismissed_only(row, issues):
@@ -207,7 +266,9 @@ def current(rows):
     return [row for row in rows if not row.get('action')]
 
 
-def warnings(work, scratch, started, *, notices=None, dismissed=None):
+def warnings(work, scratch, started, *, notices=None, dismissed=None, standing=None, mates=(), reply=''):
+    """审片记录里还没清的几句。必须改的、等裁定的是平常的句子；没登记、版本变了、记录不全的是 NeedsEvidence。
+    notices 收两轮没谈拢的，不再退。standing 收记录里有的必须改 (文件, 第几秒, 原话)。mates、reply：这件活里别的几位和回话，认哪几条归它管（concerns）。"""
     try:
         rows = records(Path(work), scratch, started)
         items, stale = pending(Path(work), scratch, started, rows)
@@ -220,9 +281,12 @@ def warnings(work, scratch, started, *, notices=None, dismissed=None):
                 for item in row['items']:
                     if item['kind'] == 'must' and 'at' in item:
                         dismissed.discard((row['path'], row['sha256'], item['at'], item['say'], row['by']))
-        out.extend(NeedsEvidence('review_stale', f'未核。{p} 已变或缺失，旧结论失效，请重新打开当前版审片。') for p in stale)
+        out.extend(NeedsEvidence('review_stale', f'未核。{p} {why_stale(Path(work), p)}，旧结论失效，请重新打开当前版审片。') for p in stale)
+        me = mine(Path(work), scratch, mates)
         for item in items:
-            if item['kind'] == 'must':
+            if item['kind'] == 'must' and standing is not None:
+                standing.add((item['path'], item.get('at'), item['say']))
+            if item['kind'] == 'must' and concerns(item, me, mates, reply, askers(Path(work), scratch, started, item.get('reviewer')) if me not in (None, 'viola') else ()):
                 if item.get('archived'):
                     if notices is not None:
                         notices.append(advice(item))
@@ -437,7 +501,7 @@ def submit(root, scratch, args, ctx, path, length=None):
                     if item.get('location'):
                         hint += f'若确需改，请在原版补位置。cut review --file "{item["path"]}" --locate {ident} --verdict fix --must "L2 {item["say"]}"'
                     if item['kind'] == 'must' and failed_round(root, scratch, ctx, item, reason) == 'archive':
-                        hint = '两轮没谈拢，已留档告知用户，停止重试。'
+                        hint = '两轮没谈拢，已留档，交片时软件会告诉用户，停止重试。'
                     errors.append(f'{ident} 未清。{reason}。' + hint)
                 elif target.suffix.lower() in TEXT:
                     rows = target.read_text('utf-8-sig').splitlines()
@@ -446,7 +510,7 @@ def submit(root, scratch, args, ctx, path, length=None):
                             or existing.intersection(item.get('line_hashes', [item['line_sha']]))):
                         reason = '原行未改、只挪了位置或行号缺失'
                         if item['kind'] == 'must' and failed_round(root, scratch, ctx, item, reason) == 'archive':
-                            errors.append(f'{ident} 两轮没谈拢，已留档告知用户，停止重试。')
+                            errors.append(f'{ident} 两轮没谈拢，已留档，交片时软件会告诉用户，停止重试。')
                         else:
                             errors.append(f'{ident} {reason}。误报由原审片员执行 cut review --withdraw {ident}。')
                 else:
@@ -455,7 +519,7 @@ def submit(root, scratch, args, ctx, path, length=None):
                         continue
                     reason = '缺少改后新截图'
                     if item['kind'] == 'must' and failed_round(root, scratch, ctx, item, reason) == 'archive':
-                        errors.append(f'{ident} 两轮没谈拢，已留档告知用户，停止重试。')
+                        errors.append(f'{ident} 两轮没谈拢，已留档，交片时软件会告诉用户，停止重试。')
                     else:
                         errors.append(f'{ident} 未核。请用 cut review --file "{path}" --verdict pass --resolve {ident} --evidence 改后截图.png')
         if errors:

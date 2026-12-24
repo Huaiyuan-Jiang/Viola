@@ -228,10 +228,10 @@ def run(work, record, stop=None):
 
 
 def words(issues, fixed, notes=(), held=False):
-    """What the member is told: the problems one by one, then `notes`; passed only when there is nothing to fix and nothing `held` it."""
+    """What the member is told: the problems one by one, without a number (「照样出 1」 is for what may stand, numbered elsewhere), then `notes`; passed only when there is nothing to fix and nothing `held` it."""
     each = [(i['where'], part, i['fix'] * (k == len(parts) - 1)) for i in issues for parts in [i.get('parts') or [i['problem']]] for k, part in enumerate(parts)]   # a check telling of three problems is three places
     lines = [f'没过，有 {len(each)} 处要改：' if issues else '' if held else '过了。这一步不用写进回报。']
-    lines += [f'{n}. {where}：{problem}{fix}' for n, (where, problem, fix) in enumerate(each, 1)] + list(notes)
+    lines += [f'- {where}：{problem}{fix}' for where, problem, fix in each] + list(notes)
     if fixed:
         lines.append(f'软件已经替你改好 {len(fixed)} 处格式（不用再动），例如 {fixed[0]}。')
     return '\n'.join(line for line in lines if line)

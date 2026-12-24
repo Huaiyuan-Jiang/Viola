@@ -128,7 +128,8 @@ def spot(place, second):
 
 
 def check(work, ctx, plan, name, episode, places, settled=()):
-    """放进时间线以前：数字卡、柱状图上的数和它在画面上那几秒讲的对一遍。回 (对不上的 [(场号, 卡上写的, 为什么)], 那几秒没讲到的 [场号和数], 有没有对成)。
+    """放进时间线以前：数字卡、柱状图上的数和它在画面上那几秒讲的对一遍。放在几处的（places）每一处都对：换上去是一起换的。
+    回 (对不上的 [(场号, 卡上写的, 为什么)], 哪一处都没讲到的 [场号和数], 有没有对成)。
     用户自己说过的数、settled（已经在片子里、数没改过的）不对。"""
     from . import card_lines
     asked = ctx.get('heard')
@@ -140,12 +141,18 @@ def check(work, ctx, plan, name, episode, places, settled=()):
         cards = [x for x in named(s) if [str(s['id']), f'{x[0]}{x[1]}'] not in settled and not card_lines.wanted(f'{x[0]}{x[1]}', asked)]
         if not cards:
             continue
-        a, b = (spot(places[0], x) for x in spans[str(s['id'])])
-        words = talk(work, ctx, name, episode, a - BEFORE, b + 0.6)
-        done = done and words is not None
-        off, quiet = figures.off_talk(cards, joined(words, a - 0.3, b + 0.6), joined(words, a - BEFORE, b + 0.6))
-        wrong += [(str(s['id']), x, f'第 {s["id"]} 场写的是 {x}，那几秒讲的是 {"、".join(y)}') for x, y in off]
-        unsaid += [f'第 {s["id"]} 场的 {x}' for x in quiet]
+        off, quiet, heard = {}, [], False
+        for place in places:
+            a, b = (spot(place, x) for x in spans[str(s['id'])])
+            words = talk(work, ctx, name, episode, a - BEFORE, b + 0.6)
+            heard = heard or words is not None
+            bad, still = figures.off_talk(cards, joined(words, a - 0.3, b + 0.6), joined(words, a - BEFORE, b + 0.6))
+            for x, y in bad:
+                off.setdefault(x, []).append((f'成片第 {round(a, 1):g} 秒那一处' if len(places) > 1 else '那几秒') + f'讲的是 {"、".join(y)}')
+            quiet.append(still)
+        done = done and heard
+        wrong += [(str(s['id']), x, f'第 {s["id"]} 场写的是 {x}，{"，".join(y)}') for x, y in off.items()]
+        unsaid += [f'第 {s["id"]} 场的 {x}' for x in quiet[0] if x not in off and all(x in y for y in quiet)]
     return wrong, unsaid, done
 
 

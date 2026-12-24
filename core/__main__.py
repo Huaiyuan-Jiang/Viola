@@ -109,6 +109,7 @@ def main():
         if name == 'cancel':
             p.add_argument('seat', nargs='?', default='')
             p.add_argument('--by', choices=('owner', 'desk'), default='owner', help='desk：软件自己停的（窗口退出、关机），不算用户停的')
+            p.add_argument('--jobs', type=lambda s: ','.join(str(int(n)) for n in s.split(',')), help='只停这几件（活的编号，逗号分隔）；已经是别的活了就不停')
         if name == 'tell':
             p.add_argument('--fixes', type=int, help='这句话更正的是你之前对它说的哪一号')
         if name in ('ask', 'tell'):
@@ -161,7 +162,7 @@ def main():
             result = run_job(events.load(args.card), args.work, args.base, args.model, args.record, kit=args.kit,
                              targets=events.load(args.targets) if args.targets else None, limit_s=args.limit)
         elif args.action in ('cancel', 'resume'):
-            result = project.cancel(args.folder, args.seat, args.by) if args.action == 'cancel' else project.resume(args.folder)
+            result = project.cancel(args.folder, args.seat, args.by, args.jobs or '') if args.action == 'cancel' else project.resume(args.folder)
         else:
             extra = dict(card=events.load(args.card) if args.card else None, limit_s=args.limit) if args.action == 'ask' else dict(fixes=getattr(args, 'fixes', None))
             if getattr(args, 'workflow', ''):

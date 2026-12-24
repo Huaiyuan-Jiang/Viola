@@ -77,5 +77,6 @@
     var hit = e.target.closest('#rail button, #homeBtn');
     if (hit && hit.id !== 'gearBtn') close();
   }, true);
-  root.LiteSettings = {bind: function (o) { B = o || {}; }, open: open, close: close, isOpen: function () { return shown; }, hooks: hooks};
+  // prepare：空闲时先把框建好（只加载，不画、不查后台），第一次点开就不用等
+  root.LiteSettings = {bind: function (o) { B = o || {}; }, prepare: function () { make(); }, open: open, close: close, isOpen: function () { return shown; }, hooks: hooks};
 })(window);

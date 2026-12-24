@@ -1305,7 +1305,16 @@ class HeadlessEngine:
     # ---- messages and work
 
     def ask(self, folder, text, to='viola', card=None, from_task=False, checks_version=None):
-        return self._talk(folder, 'ask', lambda b: b.ask(text, to=to or 'viola', card=card), from_task, checks_version=checks_version)
+        at = time.time()
+        got = self._talk(folder, 'ask', lambda b: b.ask(text, to=to or 'viola', card=card), from_task, checks_version=checks_version)
+        from . import link
+        if link.ENTRY_ASKS and isinstance(got, dict) and got.get('submitted'):   # turned down: no mark, the same words said by the user next are the user's
+            try:
+                link.mark(folder, 'ask', at=at, who='', words=text)
+                link.mark(folder, 'taken', at=at)
+            except OSError:
+                pass
+        return got
 
     def tell(self, folder, text, to='viola', from_task=False, checks_version=None):
         """A note for a seat. While an unattended task runs it still gets in: core passes it to a seat at work with the next thing it

@@ -160,6 +160,8 @@ window.LITE_TEXT = {
 "out.said": "别的 AI（自称 {who}）交代的",
 "out.saidNoName": "别的 AI 交代的",
 "out.carry": "别的 AI 叫的这件活，已换到这个窗口里接着做，用的是你的额度。想停就点「停下」。",
+"out.stopFail": "没停下，{names}还在做。",
+"out.mixed": "你刚又发了新话，所以没停下，现在照你最后说的接着做；想停再点「停下」。",
 "out.stopped": "别的 AI 把这件活停下了。",
 "home.carried": "{who} 接着做过",
 "home.say.1": "帮我剪口播呀",

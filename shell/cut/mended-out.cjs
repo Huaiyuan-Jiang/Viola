@@ -153,5 +153,5 @@ async function forWindow(folder,file,hash){const sure=used(folder);if(sure===fal
   if(r.held)throw Error(r.why);return {swap:r};}
 const NOT_CUT='后期页处理过的几段没能做成剪辑工程里能用的画面文件：{原因}。先不导，免得露出没处理过的原画面。';
 async function left(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return G.unmet(folder,shown(M.normalize(doc).doc,pieces));}
-module.exports={mend,start,forWindow,left,DIR};
+module.exports={frameAt,mend,start,forWindow,left,DIR};
 if(require.main===module)start().then(c=>process.exit(c));

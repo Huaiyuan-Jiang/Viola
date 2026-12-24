@@ -141,9 +141,8 @@ CONTAINED = ('小薇在这里不能用：这个程序在受限的沙盒（AppCon
              '请用户在不加沙盒的设置里接小薇。')
 SPENDS = ('这会启动小薇里的 AI 成员，花用户的额度，还没有交出去。先跟用户说清会花额度，用户点头了，再带 "user_agreed": true 交一次。'
           '只是改时间线的话，你自己用 xiaowei_edit 就行，不花额度。')
-YOU_STOPPED = '你停掉了。'   # core/desk/desk.py: a stop by the user, as the state tells it
 USER_STOPPED = '这件活是用户在小薇里自己停下的，不是出错，已经做好的留着。用户没有明确说要接着做之前，不要再重新发起。'
-MOVED = '用户在小薇窗口里打开了这个项目，这件活已经换到窗口里接着做，不用再重新发起。'
+MOVED = '用户在小薇窗口里打开了这个项目，这件活正在换到窗口里，还没有接着做起来。先不要重新发起，过十几秒再看一次进度。'   # let go, and the window has not said it goes on: it may yet fail to
 QUOTED = 'user_agreed 要直接写成 true，不要加引号。'
 TELL_USER = 'say_to_user 里是小薇要对用户说的话，请一字不改地转给用户。'
 RAW_USED = re.compile(r'^(第 .+?)放的是没处理过的原画面，已按你写的原因导出：「(.*)」。这句原因会原样给用户看。$')   # plugins/cut/raw_kept.py said
@@ -447,37 +446,47 @@ class Agent:
                 '做完了。' if last.get('code') == 'done' else f'停着（上一件：{last.get("text")}）。' if last else '停着，还没交过活。')
         told = self._told.get(_key(str(root))) or []
         for x in told:
+            if not x['given'] and any(m['kind'] == 'ask' for m in link.marks(root)):
+                try:
+                    link.mark(root, 'told', words=x['said'])
+                except OSError:
+                    pass
             x['given'] = True
         return dict(**(dict(say_to_user=[x['text'] for x in told]) if told else {}), now=project.get('text'), working=working, done=not working and not questions and last.get('code') == 'done',
                     last_job=dict(result=last.get('text'), why='用户停掉了。' if by_user else last.get('why')) if last else None, members=seats, questions=questions,
                     latest_reply=reply, exports=exports(root), said=said + TELL_USER * bool(told))
 
     def _stopped(self, root, last):
-        """How the newest job came to be stopped: 'user' (in the project, in the window), 'ai' (this side stopped it), 'moving' (into the window, not
+        """How the newest job came to be stopped: 'user' (in the project or on the home page), 'ai' (this side stopped it), 'moving' (into the window, not
         begun there yet), None when it cannot be told (the window was closed, or the work was never asked for from outside)."""
         got = link.marks(root)
         if not any(m['kind'] == 'ask' for m in got):
             return None
         events = (self.call('GET', '/v1/projects/timeline', dict(folder=str(root))) or {}).get('events') or []
         kind = link.ending(got, events)
-        return 'ai' if kind == 'stopped' else kind if kind == 'moving' else 'user' if last.get('why') == YOU_STOPPED else None
+        return 'ai' if kind == 'stopped' else kind if kind in ('user', 'moving') else 'user' if last.get('why') == link.YOU_STOPPED else None
 
     def _newest_reply(self, root):
         """The newest words a member said to the user: the timeline from where the last read here ended (all of it the first time). What the
         software itself said to the user meanwhile (a film that shows picture the user had treated: core's film.unchecked) is kept for `_progress`:
-        until it has been passed on, and until the user speaks again."""
+        until it has been passed on (marked, so another conversation knows), and after that until the user speaks again. The software's words that
+        carry work on, and this side's own, are not the user speaking."""
         from core.gate.originals import HELD_NOTE
         key = _key(str(root))
         cursor, reply = self._read.get(key, (None, None))
         got = self.call('GET', '/v1/projects/timeline', dict(folder=str(root), after=cursor)) or {}
-        told = self._told.setdefault(key, [])
-        for e in got.get('events') or []:
+        told, events, marks = self._told.setdefault(key, []), got.get('events') or [], link.marks(root)
+        theirs = {i for i, x in link.outside(marks, events).items() if x['kind'] == 'asked'}
+        given = {m.get('words') for m in marks if m['kind'] == 'told'}
+        for e in events:
             if e.get('layer') != 'chat':
                 continue
             if e.get('seat') == 'owner' and e.get('re') is None:
-                told[:] = [x for x in told if cursor is not None and not x['given']]   # read for the first time: what came before was for words said earlier
+                if str(e.get('text')).strip() not in link.MOVES:
+                    told[:] = [x for x in told if not x['given'] and (cursor is not None or e.get('id') in theirs)]   # read for the first time: the user has spoken in the window since, where it stands
             elif e.get('kind') == 'originals' and e.get('text') and e['text'] != HELD_NOTE:   # that note is about files in use while a member works
-                told.append(dict(text=e['text'], given=False))
+                said = f"{e.get('id')} {e['text']}"
+                told.append(dict(text=e['text'], said=said, given=link._digest(said) in given))
             elif e.get('to') == 'owner' and e.get('seat') != 'owner':
                 reply = e
         if isinstance(got.get('cursor'), str):

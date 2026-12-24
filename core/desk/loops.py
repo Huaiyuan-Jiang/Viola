@@ -7,6 +7,8 @@ saying an exit code other than 0 or a Python traceback. A call this cannot tell 
  A member can otherwise rerun one failing script or command dozens of times without noticing.
 """
 import re
+import sys
+from pathlib import Path
 
 from .. import events
 
@@ -19,8 +21,32 @@ SAID = ('这是软件发来的提醒，不是新任务。同一个办法（{what
         '软件自带的命令可能已经能做这件事：`python {kit}/tool.py 插件名` 不带参数会列出它能做什么，先看一眼再决定要不要自己写脚本。')
 
 
+RUNS_KIT = re.compile(r"""[({]?\s*(?:\w+=\S*\s+|(?:time|nohup|call|env|timeout\s+[\d.]+\w?)\s+)*["']?(?:[^"'\n]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?["']?\s+(?:-[XW]\s+\S+\s+|-(?![cmXW]\s)\S+\s+)*(?:"[^"\n]*|'[^'\n]*|[^\s"']*)tool\.py\b""", re.I)   # one command, from its start
+WRAPPED = re.compile(r"""\s*["']?(?:[^"'\n]*[/\\])?(?:(?:ba|z|da)?sh|pwsh|powershell|cmd)(?:\.exe)?["']?\s+(?:-(?!c)\w+(?:\s+\w+)?\s+)*?(?:-l?i?c|-Command|/[ck])\s+(["']?)(.*)\1\s*$""", re.I | re.S)
+WRITTEN = re.compile(r"""<<-?\s*["']?(\w+)["']?.*?(?:\n\s*\1\b|\Z)|@(["'])\r?\n.*?(?:\n\2@|\Z)""", re.S)   # text put into a file, whatever its lines say
+ONE = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^"'|;&\n])+""")   # one command of a line; what is quoted stays whole
+NOT_THERE = re.compile(r"""\b(?:exit(?:ed with)?(?: code| status)?|rc|退出码)\W{0,3}(?:49|9009)\b|Python was not found|找不到 Python|\bpy(?:thon)?[\d.]*(?:\.exe)?["'”’:]*\s*(?:command not found|is not recognized as|不是内部或外部命令|项识别为|[\ufffd\x80-\xff]{2,})|command not found: py|ObjectNotFound: \(py(?:thon)?[\d.]*(?:\.exe)?:""", re.I)   # \ufffd, \x80-\xff: the same words of a Chinese Windows, read in another encoding
+NOT_RUN = '成员这次试了 {n} 次，软件命令没跑起来，活是它自己想办法做的。它说的话，请你自己核对一遍。'   # to the user, by the software itself
+UNHEARD = ('这是软件发来的提醒，不是新任务。你敲的软件命令没有跑起来，软件没有收到，多半是这台电脑上敲 python 用不了。换成软件自己带的这一份再敲，后面照旧：\n'
+           '{exe} {kit}/tool.py（路径带引号的话，在 PowerShell 里最前面加 & 和一个空格）')
+
+
 PARTS = re.compile(r'\s*(?:&&|\|\||;|\n)\s*')   # a command line of several commands
 EXIT_ONLY = re.compile(r'^\W*(?:exit(?:ed with)? code|exit status|退出码)[:=\s]*-?\d+\W*$', re.I)
+
+
+def runs_kit(line):
+    """whether this call runs a kit command, out of the shells some harnesses wrap every line in (pwsh.exe -Command "…", one of them on Windows); only looking at it is not running it."""
+    line = line[:8000]   # a file of thousands of lines written by one call: its start tells
+    while m := WRAPPED.match(line):
+        line = m[2].replace('\\"', '"') if m[1] else m[2]
+    return any(RUNS_KIT.match(x.strip()) for x in ONE.findall(WRITTEN.sub(' ', line)))
+
+
+def not_there(end):
+    """whether it failed for want of a Python by that name: said so, or an exit code and not a word (what the Store's stand-in does); a wrong folder or a call turned down says something else."""
+    text = str(end.get('text') or '')
+    return bool(NOT_THERE.search(text)) or failed(end) and all(EXIT_ONLY.match(x.strip()) for x in text.splitlines() if x.strip())
 
 
 def tries_of(tool):
@@ -73,16 +99,21 @@ class Watch:
     """Fed the turn's tool and tool_end events; end() gives the words to tell the member when it has gone round once too often."""
 
     def __init__(self, limit=LIMIT):
-        self.limit, self.pending, self.fails = limit, {}, {}
+        self.limit, self.pending, self.fails, self.unheard, self.helped = limit, {}, {}, 0, False   # unheard: kit commands run that never came to the software
 
     def tool(self, event):
         if tries := tries_of(event):
-            self.pending[event.get('id')] = (what_of(event), tries)
+            self.pending[event.get('id')] = (what_of(event), tries, runs_kit(events.shell_command(event)))
 
-    def end(self, event, kit='.creator/kit'):
-        what, tries = self.pending.pop(event.get('id'), (None, []))
+    def end(self, event, kit='.creator/kit', heard=True):   # heard: a kit command of this job has reached the software
+        what, tries, kit_run = self.pending.pop(event.get('id'), (None, [], False))
         if not what:
             return None
+        if kit_run and not heard and not_there(event):
+            self.unheard += 1
+            if not self.helped:   # told once how to; then counted like any other
+                self.helped, exe = True, Path(sys.executable).as_posix()
+                return dict(what='tool.py', n=1, text=UNHEARD.format(exe=f'"{exe}"' if ' ' in exe else exe, kit=kit))
         if not failed(event):   # every command of the line went through: each starts over
             for name in {what, *(n for n, _ in tries)}:
                 self.fails.pop(name, None)

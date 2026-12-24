@@ -141,8 +141,8 @@ const SHORT={'没定':'还没选用','退回':'被退回了','要重新点':'成
 // 让一下主线程：每件活要按真实路径查好几次（几十件加起来上百毫秒），隔几件让界面的回话先走
 const yieldNow=()=>new Promise(r=>setImmediate(r));
 
-// 读一件的活.json：{raw 原样的内容, j readJob 认出来的}；读不出、认不出给 null
-function readRaw(folder,dir){const t=readSmall(folder,dir+'/活.json',1<<20),j=t==null?null:readJob(t);return j?{raw:json(t),j}:null;}
+// 读一件的活.json：{raw 原样的内容, j readJob 认出来的}；读不出、认不出给 null。have 是刚读过的原文，有就不再读
+function readRaw(folder,dir,have){const t=typeof have==='string'?have:readSmall(folder,dir+'/活.json',1<<20),j=t==null?null:readJob(t);return j?{raw:json(t),j}:null;}
 // 点了「用」的每一件管原片的哪一段，另记一份在用户文件夹里（和用户的决定放一起）：整件从项目里没了，出片前也知道哪一段该是处理过的
 const NOTE='原片在哪.json';
 function noteFile(folder){return path.join(userDir(),'后期决定',projectKey(folder),NOTE);}
@@ -161,15 +161,23 @@ async function filmOf(folder,dir,dec){const rel=dir+'/成片.mp4';if(!dec||dec.s
   for(const x of inside.list(folder,dir))if(x.file&&isVideo(x.name)&&!x.name.startsWith('.')){const h=fileAt(folder,dir+'/'+x.name);if(h&&await hash(folder,h)===dec.output_sha256)return dir+'/'+x.name;}
   return rel;}
 // 用户在窗口里选过「这段用原片」的是哪几件（剪辑页，只管时间线）：另记在用户文件夹里。时间线文件成员也写得到，光写在那里不算用户选的。
-// 头一次没有这份记录（以前的版本选的，那时是整集一个开关）：时间线上写着的整集开关算。一段一段写的不算：成员也写得到，搬家时用户选过的由 post-moved.cjs 带过来
+// 头一次没有这份记录（以前的版本选的，那时是整集一个开关）：时间线上写着的整集开关，只有那一件是更新以前就点过「用」的才算（那时点的没有软件给的号）；没点过的、更新以后才点的，开关可能是成员先写的，不算。一段一段写的不算：成员也写得到，搬家时用户选过的由 post-moved.cjs 带过来
 function rawFile(folder){return path.join(userDir(),'后期决定',projectKey(folder),'用原片.json');}
 // 一条是编号（以前的整集开关，整件都算），或者 [编号, 素材第几秒, 到第几秒]（只算那几秒）
 const rawOne=x=>word(x)||Array.isArray(x)&&x.length===3&&word(x[0])&&num(x[1])&&num(x[2]);
 function rawOk(folder,add){let ids=null;try{const d=json(fs.readFileSync(rawFile(folder),'utf8'));if(Array.isArray(d))ids=d.filter(rawOne);}catch{}
-  const first=!ids;if(first)ids=inside.list(folder,'时间线').filter(x=>x.file&&/\.json$/i.test(x.name)).flatMap(x=>{const d=json(readSmall(folder,'时间线/'+x.name,64<<20));return obj(d)&&Array.isArray(d.post_off)?d.post_off.filter(word):[];});
+  const first=!ids,decs=first?decisions(folder):{},old=id=>!!decs[id]&&decs[id].state==='用'&&!decs[id].no;if(first)ids=inside.list(folder,'时间线').filter(x=>x.file&&/\.json$/i.test(x.name)).flatMap(x=>{const d=json(readSmall(folder,'时间线/'+x.name,64<<20));return obj(d)&&Array.isArray(d.post_off)?d.post_off.filter(word).filter(old):[];});
   const key=JSON.stringify,had=new Set(ids.map(key)),all=[...ids,...(add||[]).filter(rawOne).filter(x=>!had.has(key(x))&&had.add(key(x)))].slice(-5000);
   if(first||all.length!==ids.length)try{const f=rawFile(folder),tmp=f+'.'+process.pid+'.tmp';fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(tmp,JSON.stringify(all));fs.renameSync(tmp,f);}catch{}
-  return all;}
+  const gone=new Set(all.filter(x=>Array.isArray(x)&&x[1]===-1&&x[2]===-1).map(x=>x[0]));return all.filter(x=>typeof x!=='string'||!gone.has(x));}
+
+// 用户刚给这一件点了「用这一版」，点以前写着的整集开关不再算他选的；一段一段选过的不动。
+// 不是把那一条删掉，是另记一笔 [编号, -1, -1]：以后搬家、搬回去，几个位置的合到一起（post-store.cjs 的 carry），旧的那一条又回来了也不算
+function rawForget(folder,id){rawOk(folder,[[id,-1,-1]]);}
+
+// 用户点了「就这样用」「这段用原片」：记好了再回读一遍，没真存下来就照实说，不能窗口说记下了、下次又问
+function rawKeep(folder,add){const want=(add||[]).filter(rawOne);if(!want.length)return 0;rawOk(folder,want);let now=null;try{now=json(fs.readFileSync(rawFile(folder),'utf8'));}catch{}const had=new Set((Array.isArray(now)?now:[]).map(x=>JSON.stringify(x)));
+  if(!want.every(x=>had.has(JSON.stringify(x))))throw Error('这次没有记下，软件自己的文件夹写不进去。请看一下电脑磁盘是不是满了，然后再点一次。');return want.length;}
 
 // 要处理的比做出来的长：以前的版本碰到画面停住不动的录屏、丢了几帧的监控、声音比画面长的手机视频，有几秒没做进成片，放出来是没处理过的原片。
 // 回 {first, last 要管的那几秒, left 没做到的几段}，按原片自己的时间。挨着片子头尾差 0.1 秒以内的，时间线用处理好的那一帧顶上了（scan 的 hold、early），不算。和 checker.py 的 uncovered 同一套
@@ -180,31 +188,47 @@ function short(j){const from=j.first,to=j.first+j.frames*j.fd;if(!j.asked)return
 // 用户说「就这样用」的：另记一笔，照那一版的要求认，要求改过、重做过的要再问。只记话里说过的那几秒（出片前那一道、打开时的提示一处一处给），别的集用到别的几秒照样问。搬家时跟着 用原片.json 一起走
 const shortKey=(id,spec)=>'没做满|'+id+'|'+String(spec||'').slice(0,16);
 
+// 流水是几个项目合用的，编号又都从 001 起：只看这个项目的。项目是另外复制出来的，以前那几笔记在原来那个项目名下：有同一次点头（时刻、成片都一样）的，那个项目的也算。d 是用户对这一件的决定
+function logOf(folder,id,d){const store=require('../post-store.cjs'),all=store.log().jobs.get(id)||[],mine=new Set([store.number(folder),require('../post-moved.cjs').numberOf(folder)].filter(Boolean)),key=e=>e.at+'|'+e.output_sha256,said=new Set(d&&d.at?[key(d)]:[]);
+  for(let n=-1;n!==mine.size+said.size;){n=mine.size+said.size;for(const e of all)if(mine.has(e.number))said.add(key(e));else if(said.has(key(e)))mine.add(e.number);}
+  return all.filter(e=>mine.has(e.number));}
 // 做.py 写在哪、什么时候改的；码每一帧在哪：跟着走的写在 RECTS 里，别的一直是活.json 里那几个框（和插件 main.py 的 places 一样）
 const scriptOf=(folder,id)=>{for(const rel of ['后期/'+id+'/做.py','.creator/scratch/后期/'+id+'/做.py']){const f=path.join(folder,rel);try{const st=fs.statSync(f);if(st.isFile())return {f,at:st.mtimeMs,size:st.size};}catch{}}return null;};
+// 这件的脚本和成片对不对得上：{s 脚本, same 成片就是照它做的, again 建好以后又重跑过}。做成片时记过是哪一份脚本的（工具包 job.py 的 脚本.json）比指纹；没记过的比文件时间，再看流水里有没有过别的成片。没有脚本给 null
+function scriptState(folder,j,out,d){const s=scriptOf(folder,j.id);if(!s||!j.outHit)return null;let rec=null;try{rec=json(fs.readFileSync(path.join(folder,'.creator/scratch/后期/'+j.id+'/脚本.json'),'utf8'));}catch{}
+  if(obj(rec)&&rec.film===out)try{return {s,same:crypto.createHash('sha256').update(fs.readFileSync(s.f)).digest('hex')===rec.script,again:num(rec.runs)&&rec.runs>1};}catch{}
+  // 用户点头的就是这一份成片，成片的时间却比点头还晚：是网盘同步、解压弄乱的，时间信不过。改看脚本里写的位置和活.json 里的框对不对得上（做活时框就是照脚本里的位置收的）
+  const film=j.outHit.st.mtimeMs,muddled=!!d&&String(d.output_sha256).toLowerCase()===out&&film>Date.parse(d.at)+2000,again=logOf(folder,j.id,d).some(e=>e.output_sha256&&e.output_sha256!==out);
+  return {s,same:(muddled?fits(s,j):null)??s.at<=film+1000,again};}
+// 脚本里写着的位置，是不是正好就是活.json 里那几个框。给不出的（自己写的脚本，里面没有那几个数）回 null
+function fits(s,j){const list=places(s,j);if(!list)return false;const all=list.filter(Array.isArray).flatMap(one=>one.filter(Boolean));
+  // 去水印的框写在 delogo 里：活.json 里那份对齐成了双数，差几个像素的算一样
+  if(!all.length){let text='';try{text=fs.readFileSync(s.f,'utf8');}catch{return null;}const old=[...text.matchAll(/delogo=x=(\d+):y=(\d+):w=(\d+):h=(\d+)/g)].map(m=>m.slice(1).map(Number));if(!old.length)return null;
+    const near=([a,b,c,d],[x,y,w,h])=>Math.max(Math.abs(a-x),Math.abs(b-y),Math.abs(a+c-x-w),Math.abs(b+d-y-h))<=4;return j.boxes.length>0&&j.boxes.every(b=>old.some(o=>near(o,b)))&&old.every(o=>j.boxes.some(b=>near(o,b)));}
+  const hull=q=>[Math.min(...q.map(b=>b[0])),Math.min(...q.map(b=>b[1])),Math.max(...q.map(b=>b[0]+b[2])),Math.max(...q.map(b=>b[1]+b[3]))],b=j.boxes.length?hull(j.boxes):null;return !!b&&hull(all).every((x,n)=>Math.abs(x-b[n])<=4);}
 const tracks=new Map();
-function places(s,j){const k=s.f+'|'+s.size+'|'+s.at;let got=tracks.get(k);if(got===undefined){got=null;try{const m=/^RECTS = json\.loads\('([^']*)'\)/m.exec(s.size<64<<20?fs.readFileSync(s.f,'utf8'):'');if(m)got=json(m[1]);}catch{}keep(tracks,k,got);}
+function places(s,j){const k=s.f+'|'+s.size+'|'+s.at;let got=tracks.get(k);if(got===undefined){got=null;try{const text=s.size<64<<20?fs.readFileSync(s.f,'utf8'):'RECTS =',m=/^RECTS = json\.loads\('([^']*)'\)/m.exec(text);if(m||/^RECTS\s*=/m.test(text)){got=m?json(m[1]):false;if(!Array.isArray(got)||!got.every(Array.isArray))got=false;}}catch{got=false;}keep(tracks,k,got);}   // 写着 RECTS 却读不出来的（手改坏了）：不知道遮的是哪儿，给 null
   return Array.isArray(got)?got:got===null?[...j.boxes.map(b=>({length:j.frames,every:b}))]:null;}
 const boxAt=(one,k)=>one.every&&!Array.isArray(one)?one.every:one[k]||null;
 const insideOf=([x,y,w,h],list)=>Math.max(0,...list.map(([a,b,c,d])=>Math.max(0,Math.min(x+w,a+c)-Math.max(x,a))*Math.max(0,Math.min(y+h,b+d)-Math.max(y,b))))/Math.max(1,w*h);
 // z 每一刻是不是还遮着 a 遮的地方：和插件 main.py 的 same_place 同一套。at 是这一件的第 0 帧在原片里的时间
-function hides(folder,z,a){const sz=scriptOf(folder,z.id),sa=scriptOf(folder,a.id),fz=z.outHit,fa=a.outHit;
-  // 脚本不在了，或者改过脚本还没重跑的：脚本说的不是这份成片，看不出来，照建活时核过的算
-  if(!sz||!sa||!fz||!fa||sz.at>fz.st.mtimeMs+1000||sa.at>fa.st.mtimeMs+1000)return true;
-  const P=places(sz,z),Q=places(sa,a);if(!P||!Q||!P.length||!Q.length)return true;const base=j=>j.chain?j.chain.reduce((t,x)=>t+x.first,0):null,t0=base(z),t1=base(a);if(t0==null||t1==null)return true;
+function hides(folder,z,a,sha,decs){const Z=scriptState(folder,z,z.outHit&&sha.get(z.outHit.abs),decs[z.id]),A=scriptState(folder,a,a.outHit&&sha.get(a.outHit.abs),decs[a.id]);
+  // 脚本不在了：看不出来，照建活时核过的算。脚本改过没重跑的，说的不是这份成片：旧的那件改过，说不准它遮的是哪儿，不替；新的那件从没重跑过，建活时核过的还作数，重跑过的看不准，不替
+  if(!Z||!A)return true;if(!A.same)return false;if(!Z.same)return !Z.again;const sz=Z.s,sa=A.s;
+  const P=places(sz,z),Q=places(sa,a);if(!P||!Q)return false;if(!P.length||!Q.length)return true;const base=j=>j.chain?j.chain.reduce((t,x)=>t+x.first,0):null,t0=base(z),t1=base(a);if(t0==null||t1==null)return true;
   const moving=P.some(Array.isArray),enough=moving?.8:.9,now=k=>{const i=Math.round((t1+k*a.fd-t0)/z.fd);return i<0||i>=z.frames?null:P.map(one=>boxAt(one,i)).filter(Boolean);};
   for(const one of Q){let run=0,worst=0,bad=0,all=0;for(let k=0;k<a.frames;k++){const r=boxAt(one,k),n=now(k);if(!n)continue;if(!r){run=0;continue;}all++;const got=insideOf(r,n);if(got<.5)return false;if(got<enough){bad++;run++;worst=Math.max(worst,run);}else run=0;}
     if(worst*a.fd>=.5||bad>.2*all)return false;}
   return true;}
 // z 写明重做 no 的，现在还能不能替它：得是当时那一份。旧的后来又改过、又重跑、又点过用的，说不准是不是同一份的，都不替，两件撞着就停下来说。d 是用户对 no 的那次决定
-function takes(folder,z,no,a,d,sha){if(!d)return true;const rec=obj(z.took[no])?z.took[no]:null,out=String(d.output_sha256).toLowerCase(),spec=String(d.spec_sha256).toLowerCase();
+function takes(folder,z,no,a,d,sha,decs){if(!d)return true;const rec=obj(z.took[no])?z.took[no]:null,out=String(d.output_sha256).toLowerCase(),spec=String(d.spec_sha256).toLowerCase();
   if(rec){if(spec!==rec.spec||rec.out&&out!==rec.out)return false;}
   else{   // 0.1.30 建的，没记旧的是哪一份：看建它的时候放着的那份成片是不是用户点过用的那一份
     const made=z.made+1000;if(!Number.isFinite(made))return false;const film=a&&a.outHit;
-    if(film&&film.st.mtimeMs<=made){const s=scriptOf(folder,no);if(s&&s.at>film.st.mtimeMs+1000||sha.get(film.abs)!==out||a.specSha!==spec)return false;}   // 脚本比成片新：改过没重跑，当时比的位置说不准
+    if(film&&film.st.mtimeMs<=made){const s=scriptState(folder,a,sha.get(film.abs),d);if(s&&!s.same||sha.get(film.abs)!==out||a.specSha!==spec)return false;}   // 脚本比成片新：改过没重跑，当时比的位置说不准
     else if(!(Date.parse(d.at)<=made)&&!(require('../post-store.cjs').log().jobs.get(no)||[]).some(e=>Date.parse(e.at)<=made&&e.output_sha256===out&&e.spec_sha256===spec))return false;}   // 后来又重跑过：用户点头的是建它以前那一份才算
   // 新的那件后来改过位置又重跑的：旧的还是点过头的那份时，再对一遍遮的地方
-  return !a||!a.outHit||sha.get(a.outHit.abs)!==out||hides(folder,z,a);}
+  return !a||!a.outHit||sha.get(a.outHit.abs)!==out||hides(folder,z,a,sha,decs);}
 
 async function scan(folder){
   // 项目换过地方的，先把用户以前的决定认回来；认不回来、要用户点一下的在 asked 里
@@ -310,7 +334,7 @@ async function scan(folder){
   // 没盖住的那一截照旧用它，少做的几秒没补全的照旧提。yields 记着用上的这一件替了哪几件，隔着一层的（重做的上面又接着做）也算。没写明的不猜：可能遮的是另一张脸，照旧说撞了
   const span=x=>[x.from-(x.early||0),x.from+x.duration+(x.hold||0)],used=pieces.filter(b=>b.usable).map(b=>({id:b.id,media:b.media,chain:b.chain,span:span(b),yields:new Set()}));
   // 每一件写明重做的，哪几件现在还替得了。出片前那一道也照这一份，不另外判
-  const took={};for(const z of jobs)if(z.redo.length){const got=[];for(const no of z.redo){const a=jobs.find(x=>x.id===no),d=decs[no];if(a&&d&&a.outHit&&!sha.has(a.outHit.abs))sha.set(a.outHit.abs,await hash(folder,a.outHit));if(takes(folder,z,no,a,d,sha))got.push(no);}took[z.id]=got;}
+  const took={};for(const z of jobs)if(z.redo.length){const got=[];if(z.outHit&&!sha.has(z.outHit.abs))sha.set(z.outHit.abs,await hash(folder,z.outHit));for(const no of z.redo){const a=jobs.find(x=>x.id===no),d=decs[no];if(a&&d&&a.outHit&&!sha.has(a.outHit.abs))sha.set(a.outHit.abs,await hash(folder,a.outHit));if(takes(folder,z,no,a,d,sha,decs))got.push(no);}took[z.id]=got;}
   for(const b of used)for(const no of b.chain)for(const x of took[no]||[])if(!b.chain.includes(x))b.yields.add(x);
   for(const b of pieces){const u=b.usable&&used.find(x=>x.id===b.id);if(u&&u.yields.size)b.yields=[...u.yields];}
   const minus=(list,[x,y],far)=>list.flatMap(([a,b])=>[...(Math.min(b,x)-a>far?[[a,Math.min(b,x)]]:[]),...(b-Math.max(a,y)>far?[[Math.max(a,y),b]]:[])]);
@@ -325,7 +349,9 @@ async function scan(folder){
   for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，一次只能放一件，先都不换。两处都要的，合成一件重做。`;}
   if(noProbe&&pieces.some(p=>p.ready))problems.push('没找到 ffprobe，读不出片子的起始时间，后期做的片段这次先都不换。');
   for(const rel of badProbe)problems.push(`${rel} 读不出起始时间，用到它的后期先不换。`);
-  return {pieces,problems,raw,took,...(asked.length?{asked}:{})};
+  // gave：写明重做的那件还用着、旧的退回了，打开时才值得去翻各集时间线看露没露（post-guard.cjs 的 shorts）
+  const gave=jobs.some(z=>z.dec&&z.dec.state==='用'&&z.redo.some(no=>decs[no]&&decs[no].state==='退回'));
+  return {pieces,problems,raw,took,...(gave?{gave}:{}),...(asked.length?{asked}:{})};
 }
 
-module.exports={askedOf,short,shortKey,noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};
+module.exports={logOf,rawKeep,rawForget,askedOf,short,shortKey,noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};

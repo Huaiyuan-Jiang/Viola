@@ -58,7 +58,7 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='preset')return preset(f,o.edit);
     if(op==='episodes')return store.episodes(f);
     if(op==='open')return store.open(f,String(o.id||''));
-    if(op==='save')return serial(()=>store.save(f,{file:o.file,doc:o.doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline));
+    if(op==='save')return serial(()=>store.save(f,{file:o.file,doc:typeof o.text==='string'?JSON.parse(o.text):o.doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline));
     if(op==='backup')return serial(()=>{
       const key=typeof o.key==='string'&&o.key.length<=100?f+'\0'+o.key:null;
       const saved=store.backup(f,o.doc,typeof o.why==='string'?o.why.slice(0,20):'',(key&&backups.get(key))||(typeof o.same==='string'?o.same:null));
@@ -123,8 +123,8 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};   // 带 file 的是导剪辑工程
     if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
     if(op==='post-shorts')return load('./post-guard.cjs').shorts(f);   // 以前没做满的，在哪几集里露着
-    if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0]))).slice(0,500);if(less.length)load('./post.cjs').rawOk(f,less);return less.length;}   // 用户点了「就这样用」：只记话里说过的那几秒
-    if(op==='post-raw'){load('./post.cjs').rawOk(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
+    if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0]))).slice(0,500);return load('./post.cjs').rawKeep(f,less);}   // 用户点了「就这样用」：只记话里说过的那几秒
+    if(op==='post-raw'){load('./post.cjs').rawKeep(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');

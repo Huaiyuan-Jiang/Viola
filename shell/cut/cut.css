@@ -1,5 +1,5 @@
 /* 页面沿用主窗口的配色。播放器保留中性底，片段用稳定的类型色，切换亮暗后仍能按颜色辨认。 */
-body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
+body.on-cut-page #ob-hint{display:none}
 .cut{
   --c-bg:var(--mica);--c-panel:var(--card-solid);--c-panel2:color-mix(in srgb,var(--g4) 72%,var(--card-solid));
   --c-line:var(--g6);--c-hover:var(--g5);--c-text:var(--t1);--c-dim:var(--g11);--c-faint:var(--g11);
@@ -131,6 +131,10 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-icon:hover{background:var(--c-hover);color:var(--c-text)}
 .cut-toast{position:absolute;left:50%;top:52px;transform:translate(-50%,-6px);padding:7px 14px;border-radius:8px;background:var(--c-panel);color:var(--c-text);box-shadow:var(--sh-raise);border:1px solid var(--c-line);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:4}
 .cut-toast.on{opacity:1;transform:translate(-50%,0)}
+.cut-toast.back{display:flex;align-items:center;box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);padding:4px 5px 4px 14px}
+.cut-toast.back.on{pointer-events:auto}
+.cut-toast .cut-bar-btn{flex:none;margin-left:12px;color:inherit;font:inherit}
+.cut-toast:not(.on) .cut-bar-btn{visibility:hidden}
 .cut-view{position:relative}
 /* 属性栏 */
 .ci{display:flex;flex-direction:column;height:100%;min-height:0}
@@ -336,6 +340,15 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-srt .cut-word-fields{row-gap:7px}
 .cut-srt .cut-word-fields .ci-text{width:100%;margin-top:5px}
 .cut-srt .cut-sub-row{cursor:auto}
+/* 自带音效（sounds.js）：收起时和上面几行一样高；打开以后两列，左边三角试听，点名字放进时间线 */
+.cut-sounds{margin:0 0 8px;border:1px solid var(--c-line);border-radius:8px;background:var(--c-panel2)}
+.cut-sounds>summary{padding:8px 10px;cursor:pointer;border-radius:8px}.cut-sounds>summary:hover{background:var(--c-hover)}
+.cut-sounds-body{padding:0 8px 4px}
+.cut-sounds-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:4px;margin:0 0 10px}
+.cut-sound{display:flex;align-items:stretch;min-width:0;border:1px solid var(--c-line);border-radius:6px;overflow:hidden}.cut-sound:hover{border-color:var(--c-accent)}
+.cut-sound button{border:0;background:transparent;cursor:pointer;color:inherit}.cut-sound button:hover{background:var(--c-hover)}
+.cut-sound-play{flex:none;width:28px;padding:0;display:grid;place-items:center}.cut-sound-play svg{width:16px;height:16px}.cut-sound-play.on{color:var(--c-accent)}
+.cut-sound-name{flex:1;min-width:0;padding:6px 8px 6px 4px;text-align:left}.cut-sound-name span{display:block;overflow-wrap:anywhere}.cut-sound-name small{color:var(--c-faint)}
 .cut-sub-name{font-weight:600}.cut-sub-dir{color:var(--c-faint);font-size:11px}
 /* 实时剪辑（live.js）：有成员在剪这一集时顶上一条（只能看、谁在剪、跟着看、让它停下）；轨道上每位成员一个光标，颜色和成员墙同一套；新片段用它的颜色亮一下。
    动效都在几百毫秒内；系统开了「减少动态效果」时光标不滑过去，直接出现在新位置。 */

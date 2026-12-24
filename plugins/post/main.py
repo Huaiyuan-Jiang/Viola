@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import layout
@@ -496,28 +497,64 @@ def took_of(work, names):
 
 
 def edited(work, name):
-    """做.py 在做出成片以后又改过、还没重跑：脚本里写的位置不是成片里遮着的位置。"""
+    """做.py 在做出成片以后又改过、还没重跑：脚本里写的位置不是成片里遮着的位置。做成片时记过脚本是哪一份的比指纹，没记过的比文件时间。"""
+    try:
+        script, film = work / layout.script_rel(work, name), work / HOME / name / '成片.mp4'
+        note = json.loads((work / layout.WORK / name / '脚本.json').read_text(encoding='utf-8'))
+        if note['film'] == digest(film):
+            return note['script'] != digest(script)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:   # 用户点头的就是这份成片，它的时间却比点头还晚：网盘同步、解压弄乱的，不拿时间说事，看脚本里的位置和活.json 的框对不对得上
+        chose, spec = json.loads((work / HOME / name / '你的决定.json').read_text(encoding='utf-8')), job_of(work, name)
+        said = datetime.fromisoformat(chose['at']).timestamp()
+        if chose.get('output_sha256') == digest(film) and film.stat().st_mtime > said + 2:
+            good = fits(work, name, spec)
+            if good is not None:
+                return not good
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     try:
         return (work / layout.script_rel(work, name)).stat().st_mtime > (work / HOME / name / '成片.mp4').stat().st_mtime + 1
     except OSError:
         return False
 
 
+def fits(work, name, spec):
+    """脚本里写着的位置，是不是正好就是活.json 里那几个框。给不出的（自己写的脚本，里面没有那几个数）给 None。和 post.cjs 的 fits 同一套。"""
+    text, boxes = (work / layout.script_rel(work, name)).read_text(encoding='utf-8'), spec['intent']['boxes']
+    if not re.search(r'^RECTS\s*=', text, re.M):
+        old = [[int(n) for n in hit] for hit in re.findall(r'delogo=x=(\d+):y=(\d+):w=(\d+):h=(\d+)', text)]   # 活.json 里那份对齐成了双数，差几个像素的算一样
+        near = lambda a, b: max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[0] + a[2] - b[0] - b[2]), abs(a[1] + a[3] - b[1] - b[3])) <= 4
+        return bool(boxes) and all(any(near(o, b) for o in old) for b in boxes) and all(any(near(o, b) for b in boxes) for o in old) if old else None
+    now = [b for one in places(work, name, spec) or [] for b in one if b]
+    if not now or not boxes:
+        return False
+    hull = [(min(b[0] for b in group), min(b[1] for b in group), max(b[0] + b[2] for b in group), max(b[1] + b[3] for b in group)) for group in (now, boxes)]
+    return all(abs(x - y) <= 4 for x, y in zip(*hull))
+
+
 def places(work, name, spec):
-    """一件活每一帧遮着哪几个框。码跟着走的写在 做.py 的 RECTS 里，别的一直是那几个框。脚本不在了给 None。"""
+    """一件活每一帧遮着哪几个框。码跟着走的写在 做.py 的 RECTS 里，别的一直是那几个框。脚本不在了给 None；写着 RECTS 却读不出来的（手改坏了），不知道遮的是哪儿，给 False。"""
     try:
         text = (work / layout.script_rel(work, name)).read_text(encoding='utf-8')
     except OSError:
         return None
     hit = re.search(r"^RECTS = json\.loads\('([^']*)'\)", text, re.M)
-    return json.loads(hit[1]) if hit else [[b] * int(spec['range']['frames']) for b in spec['intent']['boxes']]
+    if hit or re.search(r'^RECTS\s*=', text, re.M):
+        try:
+            got = json.loads(hit[1])
+        except (ValueError, TypeError):
+            return False
+        return got if isinstance(got, list) and all(isinstance(one, list) for one in got) else False
+    return [[b] * int(spec['range']['frames']) for b in spec['intent']['boxes']]
 
 
 def same_place(work, name, old, made, rects, shift, named):
     """name 那件遮着的地方，这次是不是也都遮着。不是同一处的不算重做：旧的一让位，它遮的那张脸就露出来了。两件每一刻的位置对着看：
     同一个人再认一遍只差几个像素，旧框八成以上要在新框里（框一直不动的要九成），没遮住一半的一帧也不许有。只看两件都做到的那几秒，别的那一截旧的还接着用。shift：两件的时间差多少。"""
     was, a, rng = places(work, name, old), old['range'], made['range']
-    if was is None and not named:
+    if was is False or was is None and not named:
         return False   # 不知道它的码走到哪，没写 --redo 的不猜
     enough = 0.9 if rects is None else 0.8
 

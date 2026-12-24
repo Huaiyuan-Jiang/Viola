@@ -39,20 +39,20 @@ const PAGE_BUTTON = {cut: 'cut-btn', previs: 'previs-btn'}, PAGE_ID = {cut: 'cut
 // 键名前缀和功能说明框那边是同一个字符串，tests/lite-host.test.cjs 对着 feature-help.js 的源码核
 const HELP_SEEN_PREFIX = 'creator.featureHelp.v1.';
 const gotoJs = (page, folder) => `(async()=>{const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-for(let i=0;i<200&&!(window.pageReady===true&&window.creatorPage);i++)await sleep(100);
+for(let i=0;i<2000&&!(window.pageReady===true&&window.creatorPage);i++)await sleep(10);
 if(!window.creatorPage)return {ok:false,why:'旧界面没画出来'};
 const f=${JSON.stringify(folder)},at=()=>{const s=creatorPage.getSnapshot();return !!s&&s.folder===f;};
 if(!at())await creatorPage.openRecent(f);
-for(let i=0;i<50&&!at();i++)await sleep(100);
+for(let i=0;i<500&&!at();i++)await sleep(10);
 if(!at())return {ok:false,why:'这个项目没能在旧界面里打开'};
 creatorPage.page('project');
 const id=${JSON.stringify(PAGE_BUTTON[page])},pg=${JSON.stringify(PAGE_ID[page])};let b=null,ready=false;
-for(let i=0;i<80&&!ready;i++){b=document.getElementById(id);ready=!!b&&!b.classList.contains('hidden')&&!b.hidden&&!b.disabled&&b.offsetParent!==null;if(!ready)await sleep(150);}
+for(let i=0;i<1200&&!ready;i++){b=document.getElementById(id);ready=!!b&&!b.classList.contains('hidden')&&!b.hidden&&!b.disabled&&b.offsetParent!==null;if(!ready)await sleep(10);}
 if(!ready)return {ok:false,why:!b?'旧界面里没有这一页的入口':b.classList.contains('hidden')||b.hidden?'这一页现在关着，先去设置「项目」里打开时间线开关再进':'这一页的入口现在点不了'};
 const hk=${JSON.stringify(HELP_SEEN_PREFIX + page)};let had=null;try{had=localStorage.getItem(hk);localStorage.setItem(hk,'1');}catch(e){}
 b.click();
 const seen=()=>{const e=document.getElementById(pg);return !!e&&!e.classList.contains('hidden')&&e.offsetParent!==null;};
-for(let i=0;i<60&&!seen();i++)await sleep(100);
+for(let i=0;i<600&&!seen();i++)await sleep(10);
 if(seen()&&at())return {ok:true};
 if(had===null)try{localStorage.removeItem(hk);}catch(e){}
 return {ok:false,why:'点了入口，这一页没有出来'};})()`;
@@ -65,7 +65,12 @@ const seen=()=>{const e=document.getElementById('home-page');return !!e&&!e.clas
 for(let i=0;i<60&&!seen();i++)await sleep(100);
 return seen()?{ok:true}:{ok:false,why:'主页没有出来'};})()`;
 // 离开旧界面前让剪辑页、白模页把防抖里还没存的改动落盘（它们自己的 leave 会 flush），再等一下存完
-const LEAVE_JS = `(async()=>{try{if(window.CutPage&&CutPage.leave)CutPage.leave();if(window.PrevisPage&&PrevisPage.leave)PrevisPage.leave();}catch(e){}await new Promise(r=>setTimeout(r,400));return true;})()`;
+const LEAVE_JS = `(async()=>{let saved=null;try{if(window.CutPage&&CutPage.leave)CutPage.leave();if(window.PrevisPage&&PrevisPage.leave)saved=PrevisPage.leave();}catch(e){}
+const all=[saved,window.CutPage&&CutPage.act&&CutPage.act.flush?CutPage.act.flush():null];await Promise.race([Promise.allSettled(all),new Promise(r=>setTimeout(r,5000))]);if(window.PrevisPage)await new Promise(r=>setTimeout(r,400));return true;})()`;
+// 藏回后面以前：不再盯着「一切回首页就换回新界面」
+const DISARM_JS = `(()=>{if(window.__liteBack){window.__liteBack.disconnect();window.__liteBack=null;}return true;})()`;
+// 影响旧界面长相、存在页面里的几样设置：备着的那一页是早先加载的，露出来以前对一下，变过就重新加载
+const LOOK_JS = `JSON.stringify(['creator-theme','creator-palette','creator-figure-motion','creator-view'].map(k=>localStorage.getItem(k)))`;
 // 从新界面跳进剪辑页、白模页以后：旧界面一切回首页、项目对话页、额度页、设置页（剪辑页、白模页的「返回」走的是切回项目对话页，
 // 剪辑页里点开的审片、出片记录、定时这几页返回也是），就换回新界面、回到刚才那个项目。只看这四页的容器显没显示，不碰剪辑页、白模页的文件。
 // 进页面那一步（gotoJs）自己也会先切到项目对话页，所以等 gotoJs 回 ok 以后才挂上
@@ -101,6 +106,9 @@ function install(deps) {
   // switching：正在换页（离开旧页面前先等剪辑页、白模页存盘，再加载）。这时再来的换页请求（双击小房子、点了「返回」又点小房子）不再换一次，
   // 只有点了小房子时把要回的地方改成首页。jumpSeq：每次跳进剪辑页、白模页领一个号，用户换页、再跳一次都会把号往前推；跳页等旧页面回话回来时号对不上，这次就作废
   let switching = null, jumpSeq = 0;
+  // 备在后面的那一页（second-page.cjs）：没有、用不了时是 null，照原来整页换
+  const second = () => { const s = deps.second && deps.second(); return s && deps.secondOff !== true ? s : null; };
+  let look = null;   // 备着的那一页加载时的长相设置（LOOK_JS）
   // 自查要看的：每一次换页的记录
   const history = [];
 
@@ -133,6 +141,7 @@ function install(deps) {
   }
   // 新界面坏了：记一笔，这一次回旧界面。连续坏两次以后启动时直接开旧界面（ui-mode.cjs）。
   async function fallback(why) {
+    const s = second(); if (s) { s.drop(); look = null; }
     if (current === 'classic') return;
     mode.recordFallback(userData(), why); log('lite fallback', why); jump = false; armed = false; back = null;
     const w = alive(); if (!w) return;
@@ -149,12 +158,26 @@ function install(deps) {
       w.webContents.on('render-process-gone', (_e, d) => { if (current && current !== 'classic') fallback('页面进程退出了：' + (d && d.reason)); });
       w.webContents.on('did-fail-load', (_e, code, desc, _url, main) => { if (main && code !== -3 && current && current !== 'classic') fallback('页面没加载成：' + desc); });
       // Ctrl+Shift+U：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
-      w.webContents.on('before-input-event', (e, input) => {
-        if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); if (current === 'lite') leaveLite(w); else switchTo('lite'); }
-      });
+      shortcut(w.webContents);
+      const s = second(); if (s) s.onGone = why => { if (jump) { const f = back && back.folder; jump = false; armed = false; back = null; look = null; jumpSeq++; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder: f, error: '那一页退出了：' + (why || '')}); } };
     }
     await load(ui);
     return ui;
+  }
+  // 进了一个项目、空下来以后备好剪辑页那一页（页面叫 lite:prepare）；空着的时候先把同一个项目打开好，点进去就不用再等
+  async function readyCut(o) {
+    if (current !== 'lite') return false;
+    const folder = knownFolder(o && o.folder), s = await prepare();
+    // 等那一页加载的工夫用户可能换了项目：不把他离开的那个又当成眼前的打开
+    if (!s || !s.page || s.shown || current !== 'lite' || deps.isShowing && !deps.isShowing(folder)) return false;
+    return s.page.executeJavaScript(`(async()=>{if(!window.creatorPage)return false;const f=${JSON.stringify(folder)},s=creatorPage.getSnapshot();if(!s||s.folder!==f)await creatorPage.openRecent(f);return true;})()`).catch(() => false);
+  }
+  const keyed = new WeakSet();   // 同一页清空了再加载，快捷键只挂一次
+  function shortcut(wc) {
+    if (keyed.has(wc)) return; keyed.add(wc);
+    wc.on('before-input-event', (e, input) => {
+      if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); const w = alive(); if (current === 'lite' && w) leaveLite(w); else switchTo('lite'); }
+    });
   }
   // 新界面里按快捷键：点它自己那颗「换回旧界面」，正开着哪个项目照样带过去；页面坏了、一秒没回话就直接换
   function leaveLite(w) {
@@ -163,8 +186,32 @@ function install(deps) {
       .catch(() => false).then(ok => { clearTimeout(left); if (!ok && current === 'lite') switchTo('classic'); });
   }
   // to：从新界面跳进来的人回新界面时去哪：'home' 是点了旧界面标题栏里的小房子，别的（「回到对话」、剪辑页白模页的返回）回刚才那个项目
+  // 备好后面那一页：加载、插上「回到对话」那几颗按钮和外框样式，都只做一次
+  async function behind() {
+    const s = second(); if (!s) return null;
+    if (s.page && s.ready && look !== null) { const now = await s.page.executeJavaScript(LOOK_JS).catch(() => ''); if (now !== look && !s.shown) s.drop(); }
+    const fresh = !s.ready; if (!await s.prepare()) return null;
+    if (fresh || look === null) { const wc = s.page; if (!wc) return null; look = await wc.executeJavaScript(LOOK_JS); await wc.insertCSS(CHIP_CSS + FRAME_CSS); await wc.executeJavaScript(BACK_JS()); shortcut(wc); }
+    return s;
+  }
+  let preparing = null;
+  const prepare = () => preparing || (preparing = behind().catch(e => { log('second page', clean(e)); const s = second(); if (s) s.drop(); look = null; return null; }).finally(() => { preparing = null; }));
+  // 新界面被盖住、露出来：告诉它停下轮询和动画，或者回到哪儿
+  const tellLite = m => { const w = alive(); if (w && !w.webContents.isDestroyed()) w.webContents.send('lite:covered', m); };
+  // 从后面那一页回新界面：先藏，改动照样在后面存完；回来的地方和原来一样（那个项目，点小房子是首页）
+  function uncover(to, error) {
+    const s = second(); if (!s || !s.shown) return false;
+    // 盖着的工夫下面的新界面崩了：露出来是一片空白。改走整页重新加载那条路；剪辑页没存的照样叫它存
+    const below = alive(); if (below && below.webContents.isCrashed && below.webContents.isCrashed()) { const p = s.page; if (p && !p.isDestroyed()) p.executeJavaScript(LEAVE_JS).catch(() => {}); s.hide(); return false; }
+    const wc = s.page, where = back || {folder: null, to: 'chat'}; jump = false; armed = false; back = null; jumpSeq++; current = 'lite'; face();
+    tellLite({on: false, to: to === 'home' ? 'home' : 'chat', folder: where.folder, error: error || null}); s.hide();
+    if (wc && !wc.isDestroyed()) wc.executeJavaScript(DISARM_JS).then(() => wc.executeJavaScript(LEAVE_JS)).catch(() => {});
+    return true;
+  }
   function switchTo(ui, to) {
     if (!mode.UIS.includes(ui)) throw Error('没有这套界面。');
+    if (ui === 'lite' && uncover(to)) { mode.write(userData(), ui, 'user'); return {ok: true, ui}; }
+    if (ui === 'classic') { const s = second(); if (s) { s.drop(); look = null; } }   // 真的换到旧界面：主窗口自己加载它，备着的那一页不留
     if (switching) { if (switching === 'lite' && ui === 'lite' && to === 'home' && back) back.to = 'home'; return {ok: true, ui: switching}; }
     if (ui === 'lite' && jump && back) back.to = to === 'home' ? 'home' : 'chat'; else back = null;
     mode.write(userData(), ui, 'user'); jump = false; armed = false; jumpSeq++; switching = ui;
@@ -191,6 +238,20 @@ function install(deps) {
     const folder = o.page === 'home' ? null : knownFolder(o.folder);
     const mine = ++jumpSeq, gone = () => mine !== jumpSeq;
     setImmediate(async () => {
+      if (folder && current === 'lite') {
+        const s = await prepare(); if (gone()) return;
+        if (s && s.page) {
+          jump = true; armed = false; back = {folder, to: 'chat'}; current = 'classic'; face();
+          tellLite({on: true}); const wc = s.page;
+          if (s.show()) {
+            let r; try { r = await wc.executeJavaScript(gotoJs(o.page, folder)); } catch (e) { r = {ok: false, why: clean(e)}; }
+            if (gone()) return;
+            if (!r || r.ok !== true) { uncover('chat', (r && r.why) || '没能进去'); return; }
+            armed = true; await wc.executeJavaScript(ARM_JS).catch(() => {}); return;
+          }
+          jump = false; back = null; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder});   // 没露出来：照原来的办法
+        }
+      }
       try {
         if (gone()) return;
         jump = true; armed = false; back = folder ? {folder, to: 'chat'} : null; await load('classic');
@@ -384,7 +445,7 @@ function install(deps) {
   const owed = [];
   function owe(o, r, page) {
     o = o || {};
-    if (page === liteLoads && current === 'lite') return;
+    if (page === liteLoads && (current === 'lite' || (second() && second().shown))) return;   // 剪辑页只是盖在上面，发话的那一页还在，自己收得到
     const files = (r.files || (o.paths || []).map(p => ({path: p, rel: null}))).filter(x => r.ok === false || !x.rel);
     // 核心还没回话的那一句：页面走了就没人记着它，交给回来的那一页接着等结果
     const wait = r.ok !== false && r.run ? {run: r.run, folder: r.folder, text: String(o.text || ''), files: r.files || [], q: r.answered} : null;
@@ -404,6 +465,7 @@ function install(deps) {
   ipcMain.handle('lite:warm', guard(() => { if (bridge.pool.warm) bridge.pool.warm(); return true; }));   // 用户在首页开始写字了：先起好下一个新项目要用的后台
   ipcMain.handle('lite:cancel-copy', guard(() => { if (copying) copying.abort(); return !!copying; }));
   ipcMain.handle('lite:open-classic', guard(o => openClassic(o)));
+  ipcMain.handle('lite:prepare', guard(o => readyCut(o)));
   ipcMain.handle('lite:work-kind', guard(o => kindOf(o)));
   ipcMain.handle('lite:cover', guard(o => cover(o)));
   ipcMain.handle('lite:ai-use', guard(o => aiUse(o)));

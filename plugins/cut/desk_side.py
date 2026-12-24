@@ -3,7 +3,8 @@ plugin keeps one and calls a function of it by name, in the core's own process. 
 function here fails, a job goes on as in a project with no film work.
 
 - the handover: an answer that says no black screen over a measured one (handed), a film its record has no line for (handed, record_films),
-  what the software itself could not check (unsure), a film made fast that nobody asked to be fast (fast_unasked);
+  a film made fast that nobody asked to be fast (fast_unasked); a number for each place that goes back (numbered), those let stand before (stood), its kind
+  (sorts); how what is still owed, and what could not be checked, is told the user (closing);
 - a film many phones cannot play (unplayable);
 - work on speech: which words ask for it (speech), whether anything here turns speech into words (deaf), what a seat is told (hear);
 - what a member taking over is shown of the timelines (so_far);
@@ -54,18 +55,23 @@ def touched(p, since):
 
 
 NO_BLACK = re.compile(r'没有[^，。；\n]{0,12}黑屏|无黑屏|不黑屏|no black', re.I)
-BLACK = ('这是软件发回来的，不是新任务。你刚才给用户的回话说没有黑屏，可这件活最后一次出片，软件量到了黑屏：{spans}。'
-         '逐段看一下：时间线上空着的补上画面再出片；故意的（黑底字卡、黑场）就在回话里照实说是哪几秒、为什么。改好以后把回话完整地重写一遍，量到的黑屏不能说没有。')
+BLACK = ('这是软件发回来的，不是新任务。你刚才给用户的回话说没有黑屏，可这件活最后一次出片，软件量到了黑屏：\n{items}\n'
+         '逐段看一眼：真漏了画面的补上再出片；故意的（黑底字卡、黑场）不用填，照样出，在回话里单起一行写「照样出 编号：原因」，比如「照样出 1：转场的黑场」。用户看不到那一行。'
+         '然后把回话完整地重写一遍，有黑屏的地方照实说。')
 
 
-def black_denied(record, started, reply):
-    """Black stretches the latest export of this job measured (an export's measured.black in its result), when the answer says there are none."""
+def black(record, started, reply, had=()):
+    """Black stretches the latest export of this job measured (an export's measured.black in its result), when the answer says there are none: (a sentence for
+    each that is to go back, the ones the member gave a reason for in an earlier job or was sent back over before it waited (had): not sent back, but the user, who reads that there is none, is told)."""
     if not NO_BLACK.search(reply or ''):
-        return []
-    scratch = Path(load(Path(record) / 'job.json')['work']) / load(Path(record) / 'job.json')['scratch']
+        return [], []
+    job = load(Path(record) / 'job.json')
+    scratch = Path(job['work']) / job['scratch']
     made = [(p.stat().st_mtime, p) for p in scratch.glob('*/*/result.json') if p.stat().st_mtime >= started - 1 and 'measured' in peek(p)]   # whichever plugin's
-    found = (load(max(made)[1]) or {}).get('measured') if made else None
-    return [b for b in (found or {}).get('black') or [] if isinstance(b, dict)]
+    result = (load(max(made)[1]) or {}) if made else {}
+    from . import reasons
+    found = [reasons.dark(Path(str(result.get('file') or '成片.mp4')).name, b) for b in (result.get('measured') or {}).get('black') or [] if isinstance(b, dict)]
+    return reasons.stood(Path(record).parents[1], job['work'], job['scratch'], peek(Path(record) / 'card.json').get('task') or '', found, had) if found else ([], [])
 
 
 UNLOGGED = ('这是软件发回来的，不是新任务，活不用重做。这一轮交给用户的成片还没记进 导出/交付记录.md：{names}。'
@@ -146,29 +152,62 @@ def record_films(work, names):
     return list(names)
 
 
-def handed(record, work, started, reply):
+def handed(record, work, started, reply, had=()):
     """What a handover says or leaves out of its films, against what is there: blacks, the black stretches measured when the answer says there
-    are none; unkept, the films it names with no line in the record. Each with the words it goes back to the member with (black_said, unkept_said)."""
-    blacks, unkept = black_denied(record, started, reply), unlogged(work, started, reply)
-    return dict(blacks=blacks, unkept=unkept, unkept_said=UNLOGGED.format(names='、'.join(unkept)),
-                black_said=BLACK.format(spans='、'.join(f'{b.get("from")} 到 {b.get("to")} 秒' for b in blacks)))
+    are none; unkept, the films it names with no line in the record. Each with the words it goes back to the member with (black_said, its places
+    to be put in; unkept_said). dark: the black it gave a reason for in an earlier job and still says is not there, for the user."""
+    (blacks, dark), unkept = black(record, started, reply, had), unlogged(work, started, reply)
+    return dict(blacks=blacks, dark=dark, unkept=unkept, unkept_said=UNLOGGED.format(names='、'.join(unkept)), black_said=BLACK)
 
 
-UNSURE = '交片前有 {n} 处软件没法确认对不对（不是查出了错），涉及{sorts}，请自己看一眼。'
-DOUBT = re.compile(r'^未核(?!。审片回复).*?(?:第 ?|(?=[\d.]+ 到 [\d.]+ 秒 的「))(\d+(?:[.]\d+)?)(?: ?到 ?(\d+(?:[.]\d+)?))? ?秒')
-SORTS = dict(审片记录='审片', 字幕='字幕|[.]srt', 片长='片长|时长', 声音='口播|旁白|原声|响度|音源|音轨|配音', 画面='画面|黑屏|镜头|封面|遮脸',
-             文稿='稿|台词|原句', 交付的文件='文件|记录|[.]md|预设')
+def numbered(work, scratch, found, had=()):
+    """What goes back to the member, each place under a number: texts, one for each of found; places, every place of this job with its number,
+    given back as `had` the next time. The member lets a place stand by its number, 「照样出 1：原因」 (reasons.py)."""
+    from . import reasons
+    return reasons.numbered(work, scratch, found, had)
 
 
-def unsure(found):
-    """What the software says itself it could not check and can name the second of, as one sentence for the user; '' when none (the rest of
-    `found`, and what it found wrong, stay in the record)."""
-    vague = [m for x in found if (m := DOUBT.search(x))]
-    if not vague:
-        return ''
-    sorts = [f'第{float(m[1]):g}' + (f'到{float(m[2]):g}' if m[2] else '') + '秒的'
-             + next((k for k, v in SORTS.items() if re.search(v, m.string)), '别的检查') for m in vague[:6]]
-    return UNSURE.format(n=len(vague), sorts='、'.join(sorts) + '等' * (len(vague) > 6))
+def sorts(found):
+    """{place: its kind, one of for_user.KINDS or ''}: as the check that found it says (kind, or kinds place by place), or as for_user.py knows the sentence."""
+    from . import reasons
+    return reasons.sorts(found)
+
+
+def stood(home, work, scratch, task, found, had=()):
+    """What is about to go back to the member, less the places it gave a reason for in an earlier job that are as they were and that the user did
+    not bring up, and those of `had`, sent back already in this piece of work before it waited for a teammate: (what still goes back, the places taken
+    out). home: the project's .creator (reasons.py)."""
+    from . import reasons
+    return reasons.stood(home, work, scratch, task, found, had)
+
+
+def closing(home, work, scratch, end):
+    """The end of a job that hands over a film (reasons.py, told.py): its reasons set to the places still there and kept with the project (reasons, no_reason), the
+    answer without the numbered lines (reply), and what the software tells the user itself: of what is still there (left), of what it could not check (unsure).
+    end: places, as numbered; left, the places still there; replies, [(how many had a number as it was written, the answer)], the last the user's; kinds, as
+    sorts; unchecked; said, what the user was told in the chat; settled, the ones already in words for the user; seat, whose job; up, the teammates who asked, when the user
+    did not: nothing is said now, what the user must hear waits for the end of their job; seats, all there are; since, when this piece of work began.
+    What was never sent back (unchecked) is told with the places still there when its check marked it a kind the user must hear; rest: the others, kept in the record only."""
+    from . import reasons
+    return reasons.closing(home, work, scratch, end)
+
+
+def once(home, where, what, content, why='', job=None):
+    """The same for any other check, a command's or a page's: (let by, the reason given). Once a job over one place, never again with a reason while its content is the same."""
+    from . import reasons
+    return reasons.once(home, where, what, content, why, job)
+
+
+def sent_back(found):
+    """What the user reads as the member is asked to go over it: what does not agree, and apart from it what could not be checked, each counted by itself."""
+    from . import told
+    return told.sent_back(found)
+
+
+def plainly(left, settled=()):
+    """Each place still owed as a fact in words for the user (for_user.py), never the words it went back to the member with."""
+    from . import told
+    return told.plainly(left, settled)
 
 
 def fast_unasked(log):

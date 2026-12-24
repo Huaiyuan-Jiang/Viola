@@ -134,6 +134,15 @@ class AgentHost:
         except Exception:
             return []
 
+    def _stopped_for_the_user(self, folder, jobs):
+        """Whether core's own record says this work was stopped for the user (by them, or by that program: xiaowei_stop) before the software's stop
+        reached it: core keeps the first. So a mark that could not be written never gets stopped work carried on."""
+        try:
+            ends = [s.get('last') or {} for s in (self.engine.state(str(folder)) or {}).get('seats') or []]
+        except Exception:
+            return False
+        return any(e.get('job') in jobs and e.get('status') == 'cancelled' and e.get('why') == link.YOU_STOPPED for e in ends)
+
     def held_elsewhere(self, folder):
         """Whether another process (the window) holds this project now, or it was just let go to the window (YIELD_GRACE)."""
         key = self._key(folder)
@@ -177,6 +186,7 @@ class AgentHost:
             end = time.monotonic() + HANDOVER_WAIT
             while self.engine.busy(str(target))['busy'] and time.monotonic() < end:
                 time.sleep(0.3)
+        halted = busy and self._stopped_for_the_user(target, jobs)
         try:
             self.engine.close_project(str(target), stop_jobs=True)
         except Conflict:
@@ -185,12 +195,12 @@ class AgentHost:
             released = not self.engine.is_open(str(target)) and key not in self.engine._opening
             if released:
                 self.yielded[key] = time.monotonic()
-        carry = busy and released and not link.stopped(link.marks(target), jobs)
+        carry = busy and released and not halted and not link.stopped(link.marks(target), jobs)
         if carry:
             try:
-                link.mark(target, 'move')
+                link.mark(target, 'move', jobs=jobs)   # before the window looks whether the user stopped them (link.called_off)
             except OSError:
-                pass   # only for how the stop is shown
+                pass   # only for how the stop is shown, and for a stop on the home page at this very moment
         return dict(ok=True, released=released, who=who, carry_on=HANDOVER if carry else None)
 
     def _tick(self):

@@ -13,7 +13,7 @@ from interface_bridge import Bridge, CoreSlow, real_allowed, CORE_FAILED, RAW, p
 
 # 引导认程序时在 PATH 以外找到的 AI 程序（找程序记录.json 的 dirs，比如 Codex 桌面版带的命令行）：主进程当场加进自己的 PATH，
 # 可这个进程早起好了，PATH 还是起它时的那份，核心查成员、开工时 which 找不到，要重开软件才行。查成员、开工之前照同一份记录补上（onboard_programs.path_dirs）
-FOUND_FIRST = ('bases', 'setup', 'seat', 'ask', 'tell', 'answer', 'resume', 'open', 'select', 'caps', 'defaults')
+FOUND_FIRST = ('bases', 'setup', 'seat', 'ask', 'tell', 'answer', 'resume', 'open', 'select', 'caps', 'defaults', 'warm')
 
 
 def found_on_path():
@@ -123,7 +123,7 @@ def call(bridge, request):
         found_on_path()
     if method == 'select': result = bridge.select(request['folder'], request.get('rawEvents', True), request.get('name') if isinstance(request.get('name'), str) else None)
     # 选中并取第一份快照是一件事（同在慢的道上、做完才轮到下一次选），打开 A 不会拿回 B 的快照
-    elif method == 'open': result = bridge.open_project(request['folder'], request.get('rawEvents', True), request.get('legacy') is not False)
+    elif method == 'open': result = bridge.open_project(request['folder'], request.get('rawEvents', True), request.get('legacy') is not False, request.get('known'))
     elif method == 'ask': result = bridge.ask(request['text'], to=request.get('to','viola'), **{k: request[k] for k in ('shown', 'workflow') if request.get(k)})   # 按钮替用户发的长请求：对话里显示的短话
     elif method == 'tell': result = bridge.tell(request['text'], request.get('to','viola'))
     elif method == 'answer': result = bridge.ask(request['text'], request['question'], to=request.get('to') if isinstance(request.get('to'), str) else None)
@@ -250,6 +250,12 @@ def call(bridge, request):
             result = cut_levels(bridge, folder, edit)
             if not bridge.same_folder(folder):
                 return dict(message=CHANGE_SWITCHED)
+        elif edit.get('style') == 'sounds':   # 自带音效：列出来、试听、放进这个项目的 素材/音效/
+            folder = request.get('folder')
+            if not isinstance(folder, str) or folder != str(bridge.folder) or not bridge.same_folder(folder):
+                return dict(message=CHANGE_SWITCHED)
+            from plugins.sfx.window import reply as sounds
+            result = sounds(folder, edit)
         elif edit.get('style') == 'keepVersion':
             folder = request.get('folder')
             if not isinstance(folder, str) or folder != str(bridge.folder) or not bridge.same_folder(folder):
@@ -300,6 +306,7 @@ def call(bridge, request):
             folder = request.get('folder')   # 粘贴、套预设带来的 LUT 文件要在这个项目里（presets.luts_there）
             result = reply(dict(edit, work=folder) if isinstance(folder, str) and bridge.same_folder(folder) else edit)
     elif method == 'busy': result = bridge.busy()
+    elif method == 'warm': result = dict(ready=bridge.worker.warm())   # 备着的桥接：把读状态进程也先起好
     elif method == 'snapshot': result = bridge.snapshot(request.get('force',False), request.get('known'), request.get('legacy') is not False)   # 窗口带 legacy:false，不要旧格式那两份
     elif method in ('stop','shutdown'): result = bridge.stop()
     else: raise ValueError('不支持这个调用。')

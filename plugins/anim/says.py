@@ -70,6 +70,26 @@ def heard(work, ctx, name, episode, a, b):
     return found, got.get('source') or '口播'
 
 
+def faces(work, ctx, name, episode, a, b):
+    """成片那几秒，下面的画面里脸在哪：[(左, 上, 右, 下)]，都是占画面的几成。接不上剪辑、看不了的回 None。"""
+    hand = ctx.get('anim_said')
+    if not callable(hand):
+        return None
+    request = W.folder(work, W.HOME) / f'.讲话_{name}.json'
+    W.write_text(request, json.dumps({'from': a, 'to': b, 'faces': True}, ensure_ascii=False))
+    try:
+        hand(episode, W.rel_of(work, request))
+        got = json.loads(request.read_text(encoding='utf-8')).get('faces')
+        return None if not isinstance(got, list) else [tuple(float(v) for v in f) for f in got if len(f) == 4]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    finally:
+        try:
+            request.unlink()
+        except OSError:
+            pass
+
+
 def rows(found, used=None, rest=''):
     """原话一句一行：第几到第几秒、说了什么、是前一句后一句还是放在卡上哪里（used 是 {第几句: 放在哪里}，没有的写 rest）。改没改口、差没差字，看的人自己定。"""
     on = [i for i, s in enumerate(found) if s['share']]

@@ -218,7 +218,7 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),note:rel=>copyNote(rel,true),joint:rel=>{const c=(alphas.get(rel)||{}).copy;return c&&c.stack?c:null;},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,slack:frameSlack,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),note:rel=>copyNote(rel,true),joint:rel=>{const c=(alphas.get(rel)||{}).copy;return c&&c.stack?c:null;},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{if(p&&soundPart)soundPart.stop();previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
@@ -288,7 +288,7 @@
   function fitCanvas(){if(!S.doc||!R.stage)return;const b=R.stage.getBoundingClientRect(),W=S.doc.canvas.width,H=S.doc.canvas.height;if(!b.width||!b.height)return;
     const k=Math.min(b.width/W,b.height/H),w=Math.max(1,Math.floor(W*k)),h=Math.max(1,Math.floor(H*k)),dpr=window.devicePixelRatio||1;
     R.canvas.style.width=w+'px';R.canvas.style.height=h+'px';const [cw,ch]=root.CutPreview?root.CutPreview.backing(w,h,dpr,S.pq):[Math.round(w*dpr),Math.round(h*dpr)];if(R.canvas.width!==cw||R.canvas.height!==ch){R.canvas.width=cw;R.canvas.height=ch;}S.player&&S.player.kick();}
-  function drawTime(t){if(!S.doc)return;R.tc.textContent=M.timecode(t,S.doc.canvas.fps);
+  function drawTime(t){if(!S.doc)return;const s=M.timecode(t,S.doc.canvas.fps);if(s!==S.tcShown){S.tcShown=s;const n=R.tc.firstChild;if(n&&n.nodeType===3&&n===R.tc.lastChild)n.data=s;else R.tc.textContent=s;}
     if(S.previewHeld&&!S.player?.pendingDoc)drawPreview();else drawHere(t);}
   function drawHere(t){
     if(!R.here||!S.doc)return;
@@ -359,9 +359,9 @@
     const visit=S.visit={};S.follow=true;
     S.host.classList.add('cut-opening');R.loading.classList.remove('hidden');
     try{
-    o.show();S.visible=true;
+    o.show();S.visible=true;S.tracks?.remeasure?.();
     if(R.dropTarget)root.Drop.cutTarget(R.dropTarget);
-    pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
+    pulse(true);fitCanvas();if(!(S.player&&S.player.audio))setTimeout(()=>{const warm=()=>{if(S.player&&!S.player.playing)S.player.warmAudio();rehearse();};if(root.requestIdleCallback)root.requestIdleCallback(warm,{timeout:6000});else warm();},2000);   // 声音通路第一次建要停 450 毫秒：页面打开两秒后趁空闲建好，不占打开那一下，也不留给第一次放
     const gen=++S.gen, active=()=>visit===S.visit&&S.visible&&S.folder===folder&&o.folder()===folder;
     try{const r=await S.api.cut('episodes',{folder});if(!active()||gen!==S.gen)return;S.eps=r.items||[];}
     catch(e){if(!active()||gen!==S.gen)return;S.eps=[];say('bad','读不到这个项目里有哪几集：'+plain(e));}
@@ -508,21 +508,29 @@
   function settle(){const c=S.conflict;if(!c||!S.doc)return;const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];S.conflict=null;
     S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>toast('「'+doc.name+'」两边都改了你还没选，你那一份存在「'+b.file+'」'),()=>stash(folder,keys,doc));}
 
-  function setDoc(d,reset){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=d;S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);dropCopies(d);S.player.setDoc(d);S.tracks.setDoc(d);reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
+  function setDoc(d,reset){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=M.keep(d);S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);dropCopies(d);S.player.setDoc(d);S.tracks.setDoc(d,reset?null:{patch:true});reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
     R.ratio.textContent=d.canvas.width+'×'+d.canvas.height;drawSide();drawTools();if(reset)S.tracks.fit();drawPreview();}
   // ---- 改动：live 只换样子；commit 记一步撤销、马上存盘 ----
-  function live(d){if(ro()){nudge();return;}if(!S.liveBase)S.liveBase=S.doc;S.doc=d;S.player.setDoc(d);S.tracks.setDoc(d);}
-  function sameContent(a,b){const k=x=>JSON.stringify(Object.assign({},x,{revision:0,updated_at:'',updated_by:'',changes:[]}));return k(a)===k(b);}
+  function live(d){if(ro()){nudge();return;}if(!S.liveBase)S.liveBase=S.doc;S.doc=M.keep(d);S.player.setDoc(d);S.tracks.setDoc(d,{patch:true});}
+  function sameContent(a,b){const k=x=>M.docText(Object.assign({},x,{revision:0,updated_at:'',updated_by:'',changes:[]}));return k(a)===k(b);}
   function commit(d,label,alreadyLinked=false){if(ro()){nudge();if(S.liveBase){const b=S.liveBase;S.liveBase=null;setDoc(b);}return;}
     if(!d||d===S.doc&&!S.liveBase)return;const before=S.liveBase||S.doc;S.liveBase=null;
     // 主轨联动：主轨磁吸和联动都开着时，主轨前后挪了，挂在上面的文字、叠加画面、音频跟着挪（同剪映）
-    if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
+    let gone=[];if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);if(r.removed){label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';
+      gone=before.tracks.flatMap(t=>t.clips.filter(c=>M.find(d,c.id)&&!M.find(r.doc,c.id)).map(clip=>({kind:t.kind,clip})));}d=r.doc;}
     // 真有变化才记一步、存盘：比整份文档（只去掉第几版、谁什么时候改的、改动记录这几项），这一集「用原片」、草稿「先不换」这类不在轨道上的改动也算
     if(sameContent(before,d)){setDoc(d);return;}
     keepRaw(before,d);
+    R.view?.querySelector('.cut-toast.back')?.classList.remove('on');   // 又做了一步：上一句旁边的撤销撤的就不是那一步了，收起来
     S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();fillReversed();
     // 这一步刚把一处转场盖住了（在上面放了一段满屏的画面，或在盖着的地方加转场）：当场说，不等导出来才发现没有转场
-    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);}
+    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);
+    tellGone(before,gone);}
+  // 删主轨时跟着删掉的（gone，不是用户自己选中的）里，有一条声音从头铺到尾（多半是背景音乐）：当场说删了什么，旁边放撤销
+  function tellGone(before,gone){const W=root.CutLive&&root.CutLive.w,m=before.tracks.find(t=>t.main)?.clips||[];
+    if(!W||!m.length||!gone.some(({kind,clip})=>kind==='audio'&&clip.start<=m[0].start+.5&&M.end(clip)>=M.end(m[m.length-1])-.5))return;
+    const n=[['text',' 条文字'],['video',' 段画面'],['audio',' 段声音']].map(([k,w])=>[gone.filter(x=>x.kind===k).length,w]).filter(x=>x[0]).map(x=>x.join('')).join('、');
+    toast(W('goneLinked',{东西:' '+n}),true);}
   // 「这段用原片」：只管点到的那几段。只有用户在窗口里点的才算数，软件另记一份（时间线文件成员也写得到）；记好了再改时间线
   async function setRaw(clips,ids,on){const folder=S.folder,ep=S.ep,label=on?'这一段改用原片':'这一段换回修过的';
     if(on){const segs=M.rawSegs(M.useRaw(S.doc,clips,ids,true,S.posts)).filter(x=>clips.includes(x.clip)&&ids.includes(x.id)).map(x=>[x.id,x.from,x.to]);
@@ -542,11 +550,22 @@
   // 两边都改了、还没选的时候：你这边的每一步都存进同一份备份（时间线/备份/），关软件、换集也不丢
   function keepMine(){const c=S.conflict;if(!c)return Promise.resolve(null);const folder=S.folder,doc=M.clone(S.doc),keys=[S.file,S.ep&&S.ep.key];
     c.mineJob=S.api.cut('backup',{folder,doc,why:'两边都改了时我的版本',same:c.mineFile||undefined,key:c.backupKey||(c.backupKey=M.uid('backup'))}).then(b=>{c.mineFile=b.file;return b;},()=>{stash(folder,keys,doc);return null;});return c.mineJob;}
-  function stampChange(d,label){d=M.clone(d);d.updated_by='用户';d.updated_at=new Date().toISOString();d.changes=(d.changes||[]).concat([{at:d.updated_at,by:'用户',what:label||'改了时间线'}]).slice(-50);return d;}
+  // 只添顶上几项，轨道原样带过去（文档只换新的、不在原地改）
+  function stampChange(d,label){d=Object.assign({},d);d.updated_by='用户';d.updated_at=new Date().toISOString();d.changes=(d.changes||[]).concat([{at:d.updated_at,by:'用户',what:label||'改了时间线'}]).slice(-50);return d;}
   // 改过、撤销、恢复以后，有倒放的片段缺副本就补（换用原片、换回处理过的、拉长都会缺）
   function fillReversed(){if(S.doc&&S.doc.tracks.some(t=>t.clips.some(c=>c.reverse)))makeReversed();}
   function undo(){if(ro())return nudge();const r=S.hist.undo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'撤销：'+r.label));toast('已撤销：'+r.label);save();fillReversed();}
   function redo(){if(ro())return nudge();const r=S.hist.redo(S.doc);if(!r)return;setDoc(stampChange(r.doc,'恢复：'+r.label));toast('已恢复：'+r.label);save();fillReversed();}
+  // 第一次改、第一次点开片段总比后面慢一倍：代码还没热、几百个片段的文字还没记过。页面空下来时拿这一集演一遍，演出来的都扔掉：不换时间线、不存盘、不记撤销。
+  // 分几小步，每步都等页面真空着；中途开始放、开始改、换了一集就不演了
+  function rehearse(){
+    const d=S.doc,t=d&&d.tracks.find(x=>x.main&&x.clips.length),idle=root.requestIdleCallback;if(!t||!idle||S.rehearsed===S.ep)return;S.rehearsed=S.ep;
+    const c=t.clips[t.clips.length>>1],s=d.tracks.find(x=>x.kind==='text'&&x.clips.length),box=new root.CutInspector(el('div'),S.inspector.o);let cut=d;
+    const steps=[()=>{cut=M.split(d,c.start+c.duration/2,[c.id]).doc;},()=>{cut=M.link(d,cut).doc;},()=>{sameContent(d,cut);},()=>{M.flatten(cut,{posts:S.posts,mediaDur:mediaDuration});},
+      ()=>{if(typeof CutInstant!=='undefined')CutInstant.answer({style:'removeClips',doc:{tracks:d.tracks,media:d.media},ids:[c.id],magnet:true,linked:true});},()=>{box.show(d,[c.id]);},()=>{if(s)box.show(d,[s.clips[0].id]);}];
+    const next=()=>{if(!steps.length||S.doc!==d||!S.visible||S.player.playing)return;try{steps.shift()();}catch{return;}idle(next,{timeout:4000});};
+    idle(next,{timeout:4000});
+  }
   // ---- 存盘 ----
   // 改一步就马上发一次存（整份），不等上一次回来：主进程按收到的顺序一份份存，所以换集、换项目、关软件前发出去的改动都会存完，不会被后来的事挡掉。
   // 每一集带一个记号（key）：这一集还没有时间线文件时，紧跟着的几次存会进同一个新文件。存不上过 3 秒再试。
@@ -554,10 +573,11 @@
   function save(extra){
     if(!S.folder||!S.doc||S.conflict||ro())return Promise.resolve();
     const ep=S.ep||(S.ep={id:null,kind:'new',name:S.doc.name});if(!ep.key)ep.key=ep.id||M.uid('e');
-    const folder=S.folder;S.maxRev=Math.max(S.maxRev||0,S.doc.revision||0)+1;S.doc.revision=S.maxRev;const doc=M.clone(S.doc);
+    const folder=S.folder;S.maxRev=Math.max(S.maxRev||0,S.doc.revision||0)+1;S.doc.revision=S.maxRev;const doc=Object.assign({},S.doc);
     drawSaved('saving');
     const file0=S.file,nk=newKey(ep);   // 记没存上的那份只按文件名、id 和新一集的集名记（重开时按这几样找）；随机的记号重开后没人认得，记了只会一直占着
-    const job=S.api.cut('save',Object.assign({folder,file:S.file,key:ep.key,doc,base:S.hash},extra||{})).then(r=>{
+    // 整份写成一段字再交：几百个片段一个个拆开传要占住页面几毫秒，拼好的字不用
+    const job=S.api.cut('save',Object.assign({folder,file:S.file,key:ep.key,text:M.docText(doc),base:S.hash},extra||{})).then(r=>{
       const cur=S.folder===folder&&S.ep===ep;
       // 主进程说有成员在剪（页面这边漏了）：不写，换回磁盘上那份，锁上
       if(r.locked){if(cur){if(S.file===r.file)S.lv.file=r.file;S.lv.cut=r.cutting||[];drawLock();S.api.cut('open',{folder,id:r.file}).then(x=>{if(S.folder===folder&&S.ep===ep&&S.file===r.file){S.hash=x.hash;S.stamp=x.stamp;setDoc(x.doc);drawSaved();}},()=>{});}return r;}
@@ -651,6 +671,7 @@
       }
       S.sel=[];
       commit({...doc,tracks:r.tracks},(cut?'剪切了 ':'删除了 ')+r.items.length+' 个片段',true);
+      if(!cut)tellGone(doc,r.items.filter(i=>!ids.includes(i.clip.id)));
       S.tracks.select([]);drawSide();
     });
     if(!cut)return result;
@@ -698,7 +719,7 @@
     const doc=S.doc,ep=S.ep,folder=S.folder;
     if(!doc||ro()||S.conflict||S.liveBase)return;
     let r;
-    try{r=await S.api.cut('preset',{folder,edit});}
+    try{r=typeof CutInstant!=='undefined'&&CutInstant.answer(edit)||await S.api.cut('preset',{folder,edit});}   // 删和拖能当场算的不绕后台（instant.js）
     catch{r={message:'选中的片段不支持这个操作，时间线没有改动。'};}
     if(!S.visible||S.doc!==doc||S.ep!==ep||S.folder!==folder||ro()||S.conflict||S.liveBase)return;
     if(r.message)return toast(r.shortSource?W0('replaceShortSource'):r.message);
@@ -1526,29 +1547,36 @@
   function closeMenu(){if(S.menu){S.menu.remove();S.menu=null;}document.removeEventListener('pointerdown',menuAway,true);}
   // 视频后期那边修好的段（post.cjs）：每 5 秒读一次（没变的文件它不重算），变了就重画片段上的标记、重放预览
   async function loadPosts(force){if(!S.folder||!S.visible)return;if(!force&&Date.now()-S.postAt<5000)return;S.postAt=Date.now();const folder=S.folder;
-    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];S.raw=(r&&r.raw)||[];askMoved(folder,r&&r.asked||[]);if(!(r&&r.asked||[]).length)askShort(folder,list);
+    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];S.raw=(r&&r.raw)||[];askMoved(folder,r&&r.asked||[]);if(!(r&&r.asked||[]).length)askShort(folder,list,!!(r&&r.gave));
     const key=JSON.stringify(list.map(p=>[p.id,p.media,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict,p.hold,p.early]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
     S.player.setPosts(list);S.tracks.build();makeReversed();drawSide();if(S.libTab==='media')drawLib();
     const clash=[...new Set(list.filter(p=>p.conflict&&p.conflict.length).map(p=>p.id.slice(0,3)+'「'+(p.name||p.id.slice(4)||p.id)+'」'))];if(clash.length)say('warn','后期页里有几件改的是同一段画面（'+clash.join('、')+'），一次只能放一件，现在先放着原片。请'+violaName()+'把这几处合成一件重做，做好点「用这一版」，旧的会自己让开。');}
   // 项目是搬来的：以前在后期页选过「用这一版」，这台电脑上没有记录（post-moved.cjs）。打开时问一次，一次全确认；没确认的，出片时会再拦下来说
   const movedNames=list=>list.slice(0,5).map(x=>'「'+x.name+'」'+(x.file?'（'+x.file+'）':'')).join('、');
   function askMoved(folder,list){const key=folder+'|'+(S.ep&&S.ep.id);if(!list.length||!S.doc||S.askedMoved===key||S.laterMoved===folder)return;
-    if(R.bar&&!R.bar.classList.contains('hidden')&&R.bar.querySelector('.cut-bar-btn'))return;   // 上面正等用户选别的，等他选完，下一次再问
+    if(R.bar&&!R.bar.classList.contains('hidden')&&(R.bar.querySelector('.cut-bar-btn')||R.bar.classList.contains('warn')||R.bar.classList.contains('bad')))return;   // 上面正等用户选别的，或者正说着一句警告（文件写坏了这类），等它过去，下一次再问
     S.askedMoved=key;
     const ids=new Set(list.map(x=>x.id)),segs=S.doc.tracks?M.rawSegs(S.doc).filter(x=>ids.has(x.id)):[],raw=new Set(segs.map(x=>x.clip)).size;   // 说了几段，点的时候就记这几段
     const names=movedNames(list)+(list.length>5?'、……和另外 '+(list.length-5)+' 处':'');
     say('warn',(list.some(x=>x.seen)?'有 '+list.length+' 处画面在后期页处理过：'+names+'。项目里记着的选择和这台电脑上的记录对不上，软件拿不准还要不要用处理好的。':'项目里记着有 '+list.length+' 处画面要用后期页处理好的：'+names+'。这台电脑上查不到你的确认记录，多半是换了电脑或项目挪过地方。')+'点「都照用」可以一次全部确认，没确认前先不能出片。'+(raw?'其中有 '+raw+' 段记着用原片，点了以后仍照旧用原片，不换成处理好的。':''),
       [['都照用',()=>confirmMoved(segs.map(x=>[x.id,x.from,x.to])).then(r=>say(r.bad?'warn':'ok',r.text),e=>say('bad',plain(e)))],['先不确认',()=>{S.laterMoved=folder;clearBar();}]]);}
   // 以前的版本没做满的后期（画面停住的录屏、声音比画面长的手机视频）：打开时问一次，一个按钮请成员重做，或者就这样用。没处理以前出片时照样拦
-  async function askShort(folder,list){const at=x=>String(Math.round(x*10)/10),all=new Map(list.filter(p=>p.short&&p.state==='用'&&!p.short_ok).map(p=>[p.id,p]));
+  async function askShort(folder,list,gave){const at=x=>String(Math.round(x*10)/10),all=new Map(list.filter(p=>p.short&&p.state==='用'&&!p.short_ok).map(p=>[p.id,p]));
     const busy=()=>R.bar&&!R.bar.classList.contains('hidden')&&(R.bar.querySelector('.cut-bar-btn')||R.bar.classList.contains('warn')||R.bar.classList.contains('bad'));
-    if(!all.size||!S.doc||S.askedShort===folder||S.shortDone===folder||busy())return;S.askedShort=folder;
-    const rows=await S.api.cut('post-shorts',{folder}).catch(()=>[]);if(folder!==S.folder)return;const stacked=[...new Map(rows.filter(r=>r.me).map(r=>[r.id,r])).values()],mine=[...new Set(rows.filter(r=>!r.me).map(r=>r.id))].map(id=>all.get(id)).filter(Boolean);if(!mine.length&&!stacked.length)return;if(busy()){S.askedShort='';return;}
+    if(!all.size&&!gave||!S.doc||S.askedShort===folder||S.shortDone===folder||busy())return;S.askedShort=folder;
+    const got=await S.api.cut('post-shorts',{folder}).catch(()=>[]);if(folder!==S.folder)return;
+    // 没盖满的先问，问完了再说退回旧的露出来的那几处
+    const back=got.filter(r=>r.gave),rows=got.filter(r=>!r.gave);if(!rows.length&&back.length){if(busy()){S.askedShort='';return;}return askGave(folder,back,at);}
+    const stacked=[...new Map(rows.filter(r=>r.me).map(r=>[r.id,r])).values()],mine=[...new Set(rows.filter(r=>!r.me).map(r=>r.id))].map(id=>all.get(id)).filter(Boolean);if(!mine.length&&!stacked.length)return;if(busy()){S.askedShort='';return;}
     const who=violaName(),n=rows.length,span=p=>p.short.map(([a,b])=>'第 '+at(a)+' 秒到 '+at(b)+' 秒').join('、');
-    say('warn','有 '+n+' 处后期处理没盖满：'+rows.slice(0,3).map(r=>r.ep+' 第 '+at(r.from)+' 秒到 '+at(r.to)+' 秒（'+r.file+'）').join('、')+(n>3?'、……和另外 '+(n-3)+' 处':'')+'。这几秒放出来是没处理过的原画面，可能露出要遮的内容，发出去之前请先看一眼。'+(mine.some(p=>p.skew)?'这类视频以前的版本算错了时间，整段处理的位置可能提前了，请从头看一遍。':'')+'要补上的话，请让'+who+'另外做一件补上这几秒，做好点「用这一版」。旧的那件要一直留着，不要退回，别的几秒还靠它。如果点「就这样用」，成片里这几秒会看得见没处理过的原画面。',
+    say('warn','有 '+n+' 处后期处理没盖满：'+rows.slice(0,3).map(r=>r.ep+' 第 '+at(r.from)+' 秒到 '+at(r.to)+' 秒（'+[r.file,...(r.who||[]).map(x=>x[0]+'「'+x[1]+'」')].join('、')+'）').join('、')+(n>3?'、……和另外 '+(n-3)+' 处':'')+'。这几秒放出来是没处理过的原画面，可能露出要遮的内容，发出去之前请先看一眼。'+(mine.some(p=>p.skew)?'这类视频以前的版本算错了时间，整段处理的位置可能提前了，请从头看一遍。':'')+'要补上的话，请让'+who+'另外做一件补上这几秒，做好点「用这一版」。旧的那件要一直留着，不要退回，别的几秒还靠它。如果点「就这样用」，成片里这几秒会看得见没处理过的原画面。',
       [['先放着',()=>{S.shortDone=folder;clearBar();}],
-       ['就这样用',()=>{const told=rows.slice(0,3),more=n>told.length;return S.api.cut('post-short',{folder,less:told.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;if(more)S.askedShort='';else S.shortDone=folder;clearBar();   // 只记说过秒数的那几处，剩下的接着问
+       ['就这样用',()=>{const told=rows.slice(0,3),more=n>told.length;return S.api.cut('post-short',{folder,less:told.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;if(more||back.length)S.askedShort='';else S.shortDone=folder;clearBar();   // 只记说过秒数的那几处，剩下的接着问
          say('ok','记下了，这 '+told.length+' 处照现在这样用，出片时不再拦。');loadPosts(true);},e=>say('bad',plain(e)));}]]);}
+  // 用户把旧的退回了，新的没有把它处理的几秒全接过去：打开时就说清哪一集第几秒，不等到出片才停
+  function askGave(folder,rows,at){const {me,on}=rows[0],same=rows.filter(r=>r.me[0]===me[0]&&r.on[0]===on[0]),told=same.slice(0,3),more=rows.length>told.length,tag=x=>x[0]+'「'+x[1]+'」';
+    say('warn','你退回了 '+tag(me)+'，但 '+tag(on)+'没有把 '+me[0]+' 处理的几秒全接过去：'+told.map(r=>r.ep+' 第 '+at(r.from)+' 秒到 '+at(r.to)+' 秒（'+r.file+'）').join('、')+(same.length>3?'、……和另外 '+(same.length-3)+' 处':'')+'。这几秒放出来是没处理过的原画面。到后期页给 '+me[0]+' 重新点「用这一版」就好；如果真不要它了，也可以点「就这样用」，成片里这几秒就是没处理过的原画面。',
+      [['先放着',()=>{S.shortDone=folder;clearBar();}],['就这样用',()=>S.api.cut('post-short',{folder,less:told.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;if(more)S.askedShort='';else S.shortDone=folder;clearBar();say('ok','记下了，这 '+told.length+' 处照现在这样用，出片时不再拦。');loadPosts(true);},e=>say('bad',plain(e)))]]);}
   async function confirmMoved(segs=[]){const folder=S.folder,r=await S.api.cut('post-confirm',{folder,segs});if(folder===S.folder){if(S.askedMoved&&S.askedMoved.startsWith(folder+'|')&&R.bar)clearBar();await loadPosts(true);}
     const text=[r.done.length?'已确认，这 '+r.done.length+' 处都会用处理好的画面。':'',r.left.length?'有 '+r.left.length+' 处和当时选的不一样了，这次没有照用：'+r.left.slice(0,5).map(x=>'「'+x.name+'」').join('、')+'。请到后期页看一遍再点「用这一版」。':''].filter(Boolean).join('');
     return {text,bad:r.left.length>0};}
@@ -1742,7 +1770,7 @@
     }
     S.mediaItems=items;drawLib();S.mediaDoc=null;timelineMedia(S.doc);
   }
-  function drawLib(){const b=R.libBody;if(!b)return;b.replaceChildren();
+  function drawLib(){const b=R.libBody;if(!b)return;b.replaceChildren();if(soundPart&&S.libTab!=='audio')soundPart.stop();
     if(S.libTab==='text'){const add=btn('cut-lib-new','','新建文本');add.innerHTML=I.text+'<span>默认文本</span>';add.onclick=()=>addText();b.append(el('div','cut-lib-h','新建文本'),add);
       add.draggable=true;add.addEventListener('dragstart',e=>e.dataTransfer.setData('application/x-cut-media',JSON.stringify({kind:'text'})));
       b.append(el('div','cut-lib-note','点一下加在播放头的位置，或者拖到时间线上。'));
@@ -1780,10 +1808,11 @@
       const levels=btn('cut-sub-row cut-word-entry','检查分段响度');levels.onclick=mixWindows;b.append(levels);
       const seams=btn('cut-sub-row cut-word-entry','检查口播剪口');seams.onclick=seamDialog;b.append(seams);
     }
+    if(S.libTab==='audio'&&soundBox())b.append(soundBox().node);
     if(!S.mediaItems){b.append(el('div','cut-lib-note','正在找项目里的素材…'));return;}
     const fresh=S.libTab==='media'?S.posts.filter(p=>p.kind==='new'&&p.output).map(p=>({rel:p.output,kind:'video',post:p})):[];
     const items=fresh.concat(S.mediaItems.filter(x=>x.kind!=='subtitle'&&(S.libTab==='audio'?x.kind==='audio':x.kind!=='audio')&&!fresh.some(f=>f.rel===x.rel)));
-    if(!items.length){b.append(el('div','cut-lib-note',S.libTab==='audio'?'项目文件夹里没有音频文件。':'项目文件夹里没有视频和图片。'));return;}
+    if(!items.length){if(S.libTab==='audio'&&soundBox())soundBox().welcome();b.append(el('div','cut-lib-note',S.libTab==='audio'?'项目文件夹里没有音频文件。':'项目文件夹里没有视频和图片。'));return;}
     const grid=el('div','cut-grid');
     for(const it of items.slice(0,400)){const card=el('div','cut-card '+it.kind);card.dataset.rel=it.rel;card.dataset.motionMask='1';card.draggable=true;card.tabIndex=0;card.title=it.rel+'\n拖到时间线上，或者双击加到播放头的位置';
       const th=el('div','cut-thumb');if(it.kind==='audio')th.innerHTML=svg('<path d="M8 14.5V5l8-1.5v9.5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6.3" cy="14.5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="14.3" cy="13" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>');
@@ -1802,6 +1831,22 @@
       card.addEventListener('dblclick',()=>addMedia(it,T(),null));card.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addMedia(it,T(),null);}});
       grid.append(card);}
     b.append(grid);if(items.length>400)b.append(el('div','cut-lib-note','只列了前 400 个。'));drawWatch();}
+  // 自带音效（sounds.js）：只建一次，换栏、刷新素材时搬来搬去，打开没打开、正在听哪个都留着
+  let soundPart=null;
+  function soundBox(){
+    if(soundPart||!root.CutSounds)return soundPart;
+    return soundPart=root.CutSounds.make({el,btn,play:I.play,pause:I.pause,toast,blocked:()=>ro()?(nudge(),true):!S.doc,add:addSound,
+      call:edit=>S.api.cut('preset',{folder:S.folder,edit:{style:'sounds',...edit}}),
+      audio:()=>{S.player.pause();const ctx=S.player.ctxAudio();return ctx&&{ctx,out:S.player.master};}});
+  }
+  async function addSound(row){
+    const g=S.gen,folder=S.folder,ep=S.ep,at=snapFrame(T());let made;   // 放在点的那一刻播放头所在的位置
+    try{made=await S.api.cut('preset',{folder,edit:{style:'sounds',action:'take',id:row.id}});}catch(e){return toast(plain(e));}
+    if(g!==S.gen||folder!==S.folder||ep!==S.ep||!S.doc)return;if(made.message)return toast(made.message);if(ro())return nudge();
+    const r=root.CutSounds.put(M,S.doc,made,at,{magnet:false});if(!r.id)return;
+    S.mediaDur.set(made.rel,made.seconds);commit(r.doc,'加了音效「'+made.name+'」');S.sel=[r.id];S.tracks.select(S.sel);S.tracks.reveal(at,r.on);drawSide();   // 轨在下面看不见的，滚过去
+    const W=root.CutSounds.WORDS;toast(W.added(made.name,r.track)+(r.low?W.quiet:''));
+  }
   function thumbInto(box,rel){if(!S.api.thumb)return;const io=new IntersectionObserver(es=>{if(!es.some(e=>e.isIntersecting))return;io.disconnect();
       Promise.resolve(S.api.thumb(rel)).then(r=>{const u=typeof r==='string'?r:r&&r.url;if(u){const im=el('img');im.src=u;im.alt='';box.append(im);}else box.append(el('span','cut-nothumb','没有预览图'));}).catch(()=>{});});io.observe(box);}   // 坏了的、系统认不出的：不留一个说不清的黑格子
   // 素材的长度和大小：浏览器读一下文件头（不解码整段）
@@ -2526,7 +2571,11 @@
       left-=250;if(left>0)return;clearBar();if(kind==='warn'||kind==='bad')foldBar({kind,text});},250);}
   function foldBar(b){S.barFold=b;if(!R.barMini)return;R.barMini.className='cut-bar-mini'+(b?' '+b.kind:' hidden');R.barMini.title=b?b.text:'';if(b)R.barMini.setAttribute('aria-label',b.text);else R.barMini.removeAttribute('aria-label');}
   function clearBar(){clearInterval(barTimer);foldBar(null);if(R.bar){R.bar.className='cut-bar hidden';R.bar.replaceChildren();}}
-  let toastTimer=0;function toast(text){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('on'),Math.min(7000,Math.max(2600,1200+String(text).length*90)));}   // 字多的多留一会儿，读得完
+  // back：旁边放一个「撤销」，撤的是刚做完的这一步。留 10 秒，鼠标停在上面、焦点在按钮上时不收
+  let toastTimer=0;function toast(text,back){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);t.classList.remove('back');
+    if(!back){toastTimer=setTimeout(()=>t.classList.remove('on'),Math.min(7000,Math.max(2600,1200+String(text).length*90)));return;}   // 字多的多留一会儿，读得完
+    const step=S.hist.past[S.hist.past.length-1],hide=()=>{if(t.matches(':hover')||t.contains(document.activeElement))toastTimer=setTimeout(hide,1500);else t.classList.remove('on');},b=btn('cut-bar-btn','撤销');
+    b.onmousedown=e=>e.preventDefault();b.onclick=()=>{t.classList.remove('on');if(S.hist.past[S.hist.past.length-1]===step)undo();};t.append(b);t.classList.add('back');toastTimer=setTimeout(hide,10000);}
   function plain(e){return String(e&&e.message||e||'').replace(/^Error invoking remote method '[^']+': (Error: )?/,'');}
   function showKeys(){
     if(document.querySelector('dialog[open]'))return;
@@ -2537,7 +2586,7 @@
   // 全屏预览：整个播放器（预览加底下那排播放、画质、退出按钮）铺满窗口，再请主进程把窗口设成全屏（自查模式里主进程只记一笔、窗口不动）；Esc 或再点一下退出。
   // 不用元素全屏（requestFullscreen）：AI 发命令时没有用户手势会被拒，看不见的自查窗口里调它会让窗口露出来
   function fullscreen(){return setFull(!S.full);}
-  async function setFull(on){on=!!on;if(!R.stage)return;S.full=on;R.view.classList.toggle('cut-full',on);R.full.title=on?'退出全屏（Esc）':'全屏预览';R.full.setAttribute('aria-pressed',String(on));fitCanvas();
+  async function setFull(on){on=!!on;if(!R.stage)return;S.full=on;R.view.classList.toggle('cut-full',on);document.body?.classList?.toggle('cut-fullscreen',on);R.full.title=on?'退出全屏（Esc）':'全屏预览';R.full.setAttribute('aria-pressed',String(on));fitCanvas();
     let w=false;if(S.folder&&S.api)try{w=!!(await S.api.cut('preview-full',{folder:S.folder,on})).window;}catch{}
     if(S.full===on)S.pvWin=on&&w;}
   function setQuality(q){q=root.CutPreview&&root.CutPreview.quality(q);if(!q)return;S.pq=q;if(R.pq)R.pq.value=q;try{localStorage.setItem('viola.cut.previewQuality',q);}catch{}fitCanvas();}
@@ -3120,6 +3169,7 @@
   function drawFilmMarks(){if(!R.marks||!S.tracks||!S.tracks.pointAt)return;const now=Date.now()/1000;const want=[];
     for(const e of S.act.items)if(e.kind==='look'&&isFilm(e.target)&&now-e.t<12)for(const s of e.ats)want.push({key:e.t+e.seat+s,seat:e.seat,at:s});
     const keep=new Set(want.map(w=>w.key));for(const n of [...R.marks.children])if(!keep.has(n.dataset.key)){if(root.CutStage&&!root.CutStage.reduced()&&n.animate)n.animate([{opacity:1},{opacity:0}],{duration:200}).finished.then(()=>n.remove(),()=>n.remove());else n.remove();}
+    if(!want.length)return;
     const box=R.marks.getBoundingClientRect();for(const w of want){let n=[...R.marks.children].find(x=>x.dataset.key===w.key);
       if(!n){n=el('i','cut-fmark');n.dataset.key=w.key;n.style.setProperty('--c',colorOf(w.seat));n.title=root.CutLive.w('F2',{称呼:titleOf(w.seat)});R.marks.append(n);if(root.CutStage&&!root.CutStage.reduced()&&n.animate)n.animate([{opacity:0},{opacity:1}],{duration:150});}
       const p=S.tracks.pointAt(null,w.at);if(p)n.style.transform='translateX('+(p.x-box.left).toFixed(1)+'px)';}}
@@ -3129,7 +3179,7 @@
   async function watch(id){await open(id);return state();}
   // 页面在后台每秒叫一次（看 AI 改没改、对话有没有新的）
   every(500,()=>{if(!S.visible)return;peek();drawChat();loadPosts();},1000);
-  function leave(){if(!S.visible)return;if(S.full)setFull(false);S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}flush();}
+  function leave(){if(!S.visible)return;if(S.full)setFull(false);if(soundPart)soundPart.stop();S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}flush();}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
   function forget(folder){if(S.folder===folder)return;if(root.CutExport)root.CutExport.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
     if(R.chatInput){R.chatInput.value='';R.chatAttachBox.checked=false;R.chatNote.classList.add('hidden');}proxies.clear();asked.clear();alphas.clear();slacks.clear();S.folder=folder;S.eps=[];S.ep=null;S.doc=null;S.file=null;S.hash='';S.draft=null;S.hist.clear();S.sel=[];S.clip=[];pendingCut=null;S.conflict=null;S.mediaItems=null;S.mediaDur.clear();S.bad.clear();S.posts=[];S.postKey='';S.postAt=0;S.liveBase=null;S.talkKey='';S.unread=false;S.told={};S.echo=[];S.sending=false;if(R.chatSend)R.chatSend.disabled=false;liveReset();if(S.player)S.player.setDoc(M.emptyDoc(''));clearBar();}

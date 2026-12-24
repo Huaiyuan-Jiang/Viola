@@ -4,7 +4,9 @@
 //    并过的记在 接入已并.json：用户从最近项目里去掉的，那家 AI 没再动它就不再加回来。
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
-const {spawn} = require('node:child_process');
+const crypto = require('node:crypto');
+const {spawn, execFile} = require('node:child_process');
+const {keyOf} = require('./post-store.cjs');   // 和 headless/link.py 认项目的办法一样
 
 const SEEN_FILE = '接入已并.json';
 const key = f => path.resolve(String(f)).toLowerCase();
@@ -92,4 +94,20 @@ function merge(recents, {userData, dir} = {}) {
   return changed ? out : recents;
 }
 
-module.exports = {start, merge, SEEN_FILE, registerDir, entryDir, _reset: () => { cache = {stamp: null, rows: []}; }};
+// 首页那一行的「停下」：停的是按下去那一刻写着的那几件（活的编号）。按下去马上在这里记一笔，不等 Python 起来；正要换到窗口里接着做的，看到这一笔就不接。
+// 真去停、一直看到停住的是 headless/outside_stop.py，一次按一个进程，几个项目互不排队。最多等 60 秒（它的 WAIT），到了还没停住就照实回 stopped:false
+function stop(folder, jobs, {python = () => process.env.CREATOR_PYTHON || 'python', root = path.join(__dirname, '..')} = {}) {
+  const at = Date.now() / 1000;
+  try {
+    const dir = path.join(registerDir(), keyOf(folder) + '.marks');
+    fs.mkdirSync(dir, {recursive: true});
+    writeAtomic(path.join(dir, `${String(BigInt(Date.now()) * 1000000n).padStart(20, '0')}-${process.pid}-${crypto.randomBytes(3).toString('hex')}.json`), JSON.stringify({at, kind: 'stop', by: 'user', jobs}));
+  } catch {}   // 写不了：outside_stop.py 自己再记一次
+  return new Promise((ok, bad) => execFile(python(), ['-X', 'utf8', '-B', '-m', 'headless.outside_stop', folder, jobs.join(','), String(at)],
+    {cwd: root, windowsHide: true, timeout: 100000, encoding: 'utf8'}, (error, out) => {
+      let r = null; try { r = JSON.parse(out); } catch {}
+      if (r && typeof r.stopped === 'boolean') ok(r); else bad(Error('没能停下，再按一次试试。'));
+    }));
+}
+
+module.exports = {start, merge, stop, SEEN_FILE, registerDir, entryDir, _reset: () => { cache = {stamp: null, rows: []}; }};

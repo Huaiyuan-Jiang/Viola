@@ -124,8 +124,8 @@ def mended(work, doc, name, to, why=''):
     return Swap(doc, got)
 
 
-def noted(work, name, file, to, swap):
-    """导好了：记一行，交片时软件照它对用户说（plugins/cut/raw_kept.py）。这一次没有露着的也记，不然还会拿上一次的去说；从来没露过的不写。file 是导在项目里的哪儿。"""
+def noted(work, name, file, to, swap, parts=()):
+    """导好了：记一行，交片时软件照它对用户说（plugins/cut/raw_kept.py）。这一次没有露着的也记，不然还会拿上一次的去说；从来没露过的不写。file 是导在项目里的哪儿；parts 是这次在里面写了哪几个文件，只重导一种格式时，另一种格式的提示还在。"""
     box = records(work)
     book = box / '用了没处理过的.jsonl' if box else None
     if not book or not (swap.kept or book.is_file()):
@@ -133,6 +133,6 @@ def noted(work, name, file, to, swap):
     try:
         box.mkdir(parents=True, exist_ok=True)
         with book.open('a', encoding='utf-8', newline='\n') as f:
-            f.write(json.dumps(dict(at=time.time(), what=to, file=str(file), ep=name, rows=swap.kept), ensure_ascii=False) + '\n')
+            f.write(json.dumps(dict(at=time.time(), what=to, file=str(file), ep=name, rows=swap.kept, **({'parts': list(parts)} if parts else {})), ensure_ascii=False) + '\n')
     except OSError:
         pass

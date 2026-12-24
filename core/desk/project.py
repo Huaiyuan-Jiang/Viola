@@ -652,14 +652,14 @@ def send(folder, action, to, text, card=None, fixes=None, shown='', **settings):
     return desk.results.get(watch) or dict(status='noted', why='已记下，它下次开工时会先看到。')
 
 
-def cancel(folder, seat='', by='owner'):
-    """Stop what one seat (or everyone) is doing now, or waiting for an answer to; by 'owner' (the user) or 'desk' (the window quitting)."""
-    answer, hold = take_over(folder, ['cancel', seat, by])
+def cancel(folder, seat='', by='owner', jobs=''):
+    """Stop what one seat (or everyone) is doing now, or waiting for an answer to; by 'owner' (the user) or 'desk' (the window quitting). jobs: Desk.cancel."""
+    answer, hold = take_over(folder, ['cancel', seat, by, *([jobs] if jobs else [])])   # said only when given: the desk at work may be of an older version
     if answer:
         return json.loads(answer['text']) if answer['code'] == 0 else dict(status='crashed', why=answer['text'])
     desk = open_desk(folder, hold)
     with desk.lock:   # no desk was running, so nobody is at work: only a wait can be stopped, and nothing may start because of it
-        out, desk.open = desk.cancel(seat, by), False
+        out, desk.open = desk.cancel(seat, by, jobs), False
     desk.run()
     return out
 

@@ -827,6 +827,7 @@ def human(value):
         for key, label in (('reply', '回话'), ('why', '原因')):
             if value.get(key):
                 lines.append(f'{label}：{value[key]}')
+        lines += [f'软件说：{x}' for x in value.get('told') or []]
         for a in value.get('for_owner') or []:
             quotes = f'（报价单 {"、".join(a["quote_ids"])}）' if a.get('quote_ids') else ''
             lines.append(f'等你回答 [{a["id"]}] {a.get("sender")}：{a.get("text")}{quotes}')
@@ -931,6 +932,7 @@ def entry_cli(args):
         try:
             folder = _abs(args.folder)
             link.register(folder, 'other', made=not (Path(folder) / '.creator' / 'project.json').is_file())
+            link.ENTRY_ASKS = True   # headless/engine.py ask: marked once taken, so the window tells whose words these are
         except (OSError, ValueError):
             pass
 

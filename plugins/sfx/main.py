@@ -152,6 +152,20 @@ def free_lane(table, at, seconds):
     return None
 
 
+def made(work, row, dur=None):
+    """合成目录里的一个（synth.lookup 的一项），放进 素材/音效/。回 (相对路径, 秒数, 响度, 垫在别的声音下面的建议音量)。已经有一字不差的那份就不重写。
+    剪辑页的「自带音效」（window.py）也用它。"""
+    folder, key = fs.checked_folder(work, fs.OUT), row['id']
+    seconds = row['seconds'] if dur is None else dur
+    target = folder / (f'sfx_{key}.wav' if dur is None else f'sfx_{key}_{dur:g}s.wav')
+    x = synth.render(key) if dur is None else synth.render(key, dur)
+    data = synth.wav_bytes(x)
+    if not (fs.regular(target) and target.read_bytes() == data):
+        fs.publish(work, target, data)
+    loud = synth.lufs(x)
+    return (fs.OUT / target.name).as_posix(), seconds, loud, synth.under_voice(key, loud) if loud is not None else None
+
+
 def take(work, ids, ep, at, dur=None, raw_ep=None):
     """把自带的音效合成出来放进 素材/音效/，回每个音效的说明、响度、垫在口播下面的建议音量和能照抄的 cut add 命令。
     dur 只给铺底、心跳、时钟：照这个长度现做一条（文件名带秒数），一条铺满，不用一段段接。"""
@@ -164,23 +178,14 @@ def take(work, ids, ep, at, dur=None, raw_ep=None):
         short = [k for k in ids if synth.lookup(k) and k not in synth.LONG]
         if short:
             raise fs.Bad(f'--dur 只给能拉长的几个：{"、".join("sfx:" + k for k in synth.LONG)}；{"、".join("sfx:" + k for k in short)} 有固定长度，去掉 --dur 再取。')
-    folder = fs.checked_folder(work, fs.OUT)
     lines = []
     table = lanes(work, raw_ep) if raw_ep and at is not None else None   # 叠放的音效同轨重叠会被拒，所以一段段挪轨
     for sound_id in ids:
         row = synth.lookup(sound_id)
         if not row:
             raise fs.Bad(f'自带的音效里没有 sfx:{sound_id}。先用 sfx search 或 sfx list 看有哪些编号。')
-        seconds = row['seconds'] if dur is None else dur
-        target = folder / (f'sfx_{sound_id}.wav' if dur is None else f'sfx_{sound_id}_{dur:g}s.wav')
-        x = synth.render(sound_id) if dur is None else synth.render(sound_id, dur)
-        data = synth.wav_bytes(x)
-        if not (fs.regular(target) and target.read_bytes() == data):
-            fs.publish(work, target, data)
-        rel = (fs.OUT / target.name).as_posix()
+        rel, seconds, loud, volume = made(work, row, dur)
         where = f' --at {at:g}' if at is not None else ''
-        loud = synth.lufs(x)
-        volume = synth.under_voice(sound_id, loud) if loud is not None else None
         level = f'响度约 {loud:.0f} LUFS，垫在口播下面建议先用 volume={volume:g}；' if volume is not None else ''
         more = '要更长就 --dur 秒数现做一条铺满，不要一段段接；' if dur is None and sound_id in synth.LONG else ''
         lane, first = '', ''

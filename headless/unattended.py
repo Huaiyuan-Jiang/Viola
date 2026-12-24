@@ -18,7 +18,7 @@ import sys
 import time
 
 from . import fallback as fb
-from . import owed
+from . import link, owed
 from . import words as W
 from .common import ERROR_WORDS, Conflict, ExitCode, fenced_words, normalize_folder, quote_tag_ids
 from .engine import JOB_MAX, LOCK_HELD, RECORD_MAX, ChecksMoved, _ib, _read_fenced, deadline, job_files, job_marks, past_deadline, safe_text
@@ -58,7 +58,8 @@ BLOCKED_STATUSES = ('check_fault', 'blocked', 'unfinished', 'stuck', 'timeout', 
 # How each job status core writes (core/events.py ENDING) settles; a status missing or not here is an error.
 JOB_KINDS = dict(done='done', cancelled='cancelled', quota='quota', **{s: 'blocked' for s in BLOCKED_STATUSES}, **{s: 'error' for s in ERROR_STATUSES})
 SEND_OK = ('started', 'handed', 'done', 'noted')   # a hand-over core confirmed (started: this command became the desk and ended normally)
-RESULT_KEYS = ('status', 'group', 'why', 'reply', 'changed', 'issues', 'outside', 'resets_at', 'resets_text', 'resume_hint', 'pushbacks', 'by')
+RESULT_KEYS = ('status', 'group', 'why', 'reply', 'changed', 'issues', 'outside', 'resets_at', 'resets_text', 'resume_hint', 'pushbacks', 'by',
+               'told', 'commands')   # told: what the software itself said to the user as the job ended; commands: none of the member's software commands ran
 CHECKS_UNSURE = '没经过你确认'
 GATE_MARKS = (CHECKS_UNSURE, '链接或目录联接', '符号链接')
 CHANGED_WHY = '检查清单在确认后又发生了变化，已拦下并等待重新确认。'
@@ -701,7 +702,7 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
             plan = dict(how='none')
         if plan['how'] == 'none' and plan.get('kind') == 'no_job':   # nothing was ever done here: nothing to carry on
             return dict(ok=True, status='noted', exit_code=0, folder=str(target), why=WATCH_WORDS['no_job'], jobs=[], next_actions=[], resumed=dict(plan))
-        if plan['how'] == 'continue' and plan.get('by') == 'owner':
+        if plan['how'] == 'continue' and (plan.get('by') == 'owner' or plan.get('status') == 'cancelled' and link.ending(link.marks(target), (engine.timeline(target) or {}).get('events') or []) == 'user'):   # or stopped by the software as it moved into the window, and the user had stopped it
             return dict(ok=True, status='noted', exit_code=0, folder=str(target), why=WATCH_WORDS['owner_stop'], jobs=[], next_actions=[], resumed=dict(plan, how='none', kind='owner_stop'))
     got = run_task_once(engine, folder, prompt, timeout=timeout, on_event=on_event, **kw)
     fallback, force, words, swapped, failed = list(fallback or ()), False, None, [], []
@@ -937,6 +938,7 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
                        checks=dict(needs_approval=checks.get('needs_approval'), unapproved=checks.get('unapproved'),
                                    approval_version=checks.get('approval_version')) if checks else dict(error=refused.get('why'), code=refused.get('code')),
                        next_actions=actions)
+            out.update({k: result[k] for k in ('told', 'commands') if result.get(k)})
             out.update(extra)
             if resumed:
                 out['resumed'] = resumed

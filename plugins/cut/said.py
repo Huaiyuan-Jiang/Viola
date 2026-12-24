@@ -353,6 +353,12 @@ def command(work, me, argv):
         out = dict(request, **{'from': start, 'to': end, 'source': source, 'sentences': found})
         if request.get('words') is True:   # anim 的数字卡要知道哪一刻说到那个数
             out['words'] = [[x, y, w] for x, y, w, *_ in voice(work, load_doc(doc_path, rel))[0] if y > start and x < end]
+        if request.get('faces') is True:   # 竖屏的字卡要知道那几秒脸在哪，好让开
+            from .ops import faces_between
+            try:
+                out['faces'] = faces_between(work, load_doc(doc_path, rel), start, end)
+            except (Bad, OSError, ValueError, KeyError, TypeError):
+                out['faces'] = None
         tmp = path.with_name(f'{path.name}.{os.getpid()}.写')
         try:
             tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding='utf-8')

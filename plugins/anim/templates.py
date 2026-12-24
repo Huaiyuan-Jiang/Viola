@@ -6,14 +6,15 @@ import json
 import re
 from decimal import Decimal
 
+from . import card_size
 from .work import Bad
 
 # 模板名：(一行说明, 要的字段, 默认时长)
 MG = {
-    '标题': ('大标题弹出、副标题跟上，开场或段落标题用', 'title [sub]', 3.0),
-    '要点': ('一个标题加 2 到 6 条要点，一条一条出现', 'title items', 5.0),
+    '要点': ('把口播里讲的意思弹成字卡就用它（要点卡、重点、步骤）：一个标题加 2 到 6 条，一条一条弹出来；叠在实拍上写 --says 集名@起-止，软件照那几秒讲的话填字、逐行核对', 'title items', 5.0),
+    '金句': ('把口播里的一句话弹成字卡就用它：逐字出现，下面可以带出处；叠在实拍上同样写 --says 集名@起-止', 'quote [source]', 4.0),
+    '标题': ('大标题弹出、副标题跟上。只放用户给定的字、片名、章节名；口播里讲的意思别用它，软件不核对，用要点或金句', 'title [sub]', 3.0),
     '数字': ('一个数字从 0 涨到目标值，带单位和说明，讲数据时用；放进时间线时照口播，说到这个数以前就停稳', 'value [unit] [label]', 3.0),
-    '金句': ('一句话逐字出现，下面带出处，引用、观点用', 'quote [source]', 4.0),
     '柱状': ('1 到 6 根柱子长出来、数字跟着涨，比大小用；写百分号（甲=68%）就按满格 100 算，只有一个占比就写一根', 'bars [title]', 4.5),
 }
 HAND = '手写'
@@ -82,6 +83,11 @@ def esc(s):
     return html.escape(str(s), quote=True)
 
 
+def pieces(text):
+    """和 chars 一样一个个出来，标点跟着前一个字走，英文一个词一段（折行时不拆开）。"""
+    return ''.join('<span class="ch">' + ('&nbsp;' if c == ' ' else esc(c)) + '</span>' for c in card_size.pieces(text))
+
+
 def chars(text):
     """一个字一个 span，好让它们一个个出来（空格保留宽度）。"""
     return ''.join('<span class="ch">' + ('&nbsp;' if c == ' ' else esc(c)) + '</span>' for c in text)
@@ -113,24 +119,37 @@ def place_css(root, u, place, center, inner=None):
             f'text-shadow:0 {0.3 * u:.1f}px {1.2 * u:.1f}px rgba(0,0,0,.7)}}')
 
 
-def frame(sid, size, body, style, script, bg, dur, clear=False, place='left'):
-    """一场的外壳：底色、居中的内容框、最后 0.35 秒淡出。clear：叠在别的场上（--over），不铺底色，字带阴影看得清。"""
+def frame(sid, size, body, style, script, bg, dur, clear=False, place='left', where='', k=0):
+    """一场的外壳：底色、居中的内容框、最后 0.35 秒淡出。clear：叠在别的场上（--over），不铺底色，字带阴影看得清。where：框摆在哪（card_size 算好的）；k：标题、数字、柱状画成原来的几成。"""
     w, h = size
     portrait = h >= w * 1.5
     u = min(w, h) / 100 * (1.3 if portrait else 1)   # 1u = 短边的 1%；竖屏在手机上看，字放大一些
-    inner = u * CORNER_SCALE if clear and place in CORNERS else u   # 叠在角上：字和图形按小一号画
+    inner = u * k if k else u * CORNER_SCALE if clear and place in CORNERS else u   # 叠在角上：字和图形按小一号画
     center = 45 if portrait else 50   # 竖屏中心放在 45% 高，下面留给平台的按钮和字幕
     root = f'#s{sid}'
     css = (f'{root} .bg{{position:absolute;inset:0;background:radial-gradient(ellipse at 50% {center}%, {bg} 0%, {shade(bg, -0.45)} 100%)}}'
            f'{root} .box{{position:absolute;left:{6 * u:.0f}px;right:{6 * u:.0f}px;top:{center}%;transform:translateY(-50%);color:#fff;text-align:center}}'
            f'{root} .ch{{display:inline-block}}' + style.replace('ROOT', root).replace('Upx', f'{inner:.3f}px')
-           + (place_css(root, u, place, center, inner) if clear else ''))
+           + (low_css(root, u, where, inner) if k else fit_css(root, size, where, clear) if where else place_css(root, u, place, center, inner) if clear else ''))
     out_at = max(0, int(dur * 1000) - 350)
     js = ('(function(){var R="' + root + '";var tl=anime.createTimeline({autoplay:false,defaults:{ease:"outCubic"}});'
           + script.replace('ROOT', root) +
           (f'tl.add(R+" .box",{{opacity:[1,0],duration:350,ease:"inQuad"}},{out_at});' if dur >= 1.5 else '') +
           f'scene(tl,"{sid}");}})();')
     return (('' if clear else '<div class="bg"></div>') + f'<div class="box">{body}</div>\n<style>{css}</style>\n<script>{js}</script>\n')
+
+
+def low_css(root, u, where, inner):
+    """标题、数字、柱状：位置照 card_size，底和留白照这几张自己的。"""
+    return (f'{root} .box{{{where};box-sizing:border-box;background:rgba(8,10,18,.55);padding:{3 * inner:.0f}px {4 * inner:.0f}px;border-radius:{2 * inner:.0f}px;'
+            f'text-shadow:0 {0.3 * u:.1f}px {1.2 * u:.1f}px rgba(0,0,0,.7)}}{root} .t{{text-wrap:balance}}')
+
+
+def fit_css(root, size, where, clear):
+    """讲话内容的字卡：框照 card_size 算好的摆。叠在画面上的垫深一点的底，亮的桌面、白墙上也看得清。"""
+    (py, px), short = card_size.pad(size), min(size)
+    base = f'background:rgba(8,10,18,.68);border-radius:{short * 0.022:.0f}px;padding:{py:.0f}px {px:.0f}px;text-shadow:0 {short * 0.003:.1f}px {short * 0.012:.1f}px rgba(0,0,0,.6)' if clear else ''
+    return f'{root} .box{{{where};box-sizing:border-box;{base}}}'
 
 
 def shade(hexcolor, k):
@@ -152,19 +171,24 @@ def figures_in(roll):
     return out
 
 
-def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左', roll=None, scaled=None):
+def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左', roll=None, fit=None, scaled=None):
     """模板名 → 场景片段文字。text 是字段字典（title、sub、items、value、unit、label、quote、source、bars）。
     roll 见 lands.py：数字卡滚多少毫秒（0 是不滚），柱状图每根柱子的数最晚第几毫秒要看得见；None 是以前做的，照以前的样子出。
+    fit：标题、数字、柱状三种竖屏放上面、下面时落在平台界面盖不到的那一段；要点、金句卡照 card_size 定字号和位置，写着数的是最高占画面高的几成（那几秒的脸让出来的）；没有的是以前做的，照以前的样子出。
     scaled：柱状图的柱子高低严格照数。None 是以前画的，高的那几根画矮了（顶上的数和底下的名字占了它的地方）；老画法只留着认以前的场景文件手改过没有，重出就换新的。"""
+    where, k, high = '', 0, 0
+    if fit and clear and template in card_size.OTHERS and card_size.tall(size) and (spot := PLACES.get(place or '左', 'left')) not in ('left', 'right', 'center'):
+        where, (k, high) = card_size.spot(size, spot, clear)[0], card_size.small(template, shown(template, text), size)
+    aside = max(4, card_size.least(k)) if k else 4   # 说明那一行几格
     bg, accent = color(bg, '--bg') or DEFAULT_BG, color(accent, '--color') or DEFAULT_COLOR
     ms = int(dur * 1000)
     if template == '标题':
         title, sub = need(text, 'title', '标题', 24), (text.get('sub') or '').strip()[:40]
         body = f'<div class="t">{chars(title)}</div><div class="bar"></div>' + (f'<div class="s">{esc(sub)}</div>' if sub else '')
-        size_t = 9 if len(title) <= 8 else 7 if len(title) <= 14 else 5.2
+        size_t = title_px(title)
         style = (f'ROOT .t{{font-size:calc({size_t}*Upx);font-weight:800;letter-spacing:calc(0.3*Upx);line-height:1.2}}'
                  f'ROOT .bar{{width:calc(18*Upx);height:calc(0.9*Upx);margin:calc(3*Upx) auto;background:{accent};border-radius:99px;transform-origin:50% 50%}}'
-                 f'ROOT .s{{font-size:calc(3.6*Upx);opacity:.85}}')
+                 f'ROOT .s{{font-size:calc({max(3.6, card_size.least(k)) if k else 3.6:.3g}*Upx);opacity:.85}}')
         script = ('tl.add(R+" .ch",{y:["60%","0%"],opacity:[0,1],scale:[0.6,1],duration:520,delay:anime.stagger(45),ease:"outBack(1.6)"},0);'
                   'tl.add(R+" .bar",{scaleX:[0,1],duration:480},300);'
                   + ('tl.add(R+" .s",{y:[24,0],opacity:[0,0.85],duration:500},520);' if sub else ''))
@@ -175,6 +199,13 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         style = (f'ROOT .box{{text-align:left}}ROOT .t{{font-size:calc(6*Upx);font-weight:800;margin-bottom:calc(4*Upx)}}'
                  f'ROOT ul{{list-style:none;margin:0;padding:0}}ROOT li{{display:flex;align-items:center;font-size:calc(4.2*Upx);margin:calc(2.4*Upx) 0}}'
                  f'ROOT li i{{flex:none;width:calc(2.2*Upx);height:calc(2.2*Upx);border-radius:50%;background:{accent};margin-right:calc(2.4*Upx)}}')
+        if fit:
+            where, big, small, _, (lead, row, gap) = card_size.points(title, items, size, clear, PLACES.get(place or '左', 'left'), None if fit is True else fit)
+            dot, apart, edge = card_size.bullet(size)
+            body = f'<div class="in">{body}</div>'
+            style = (f'ROOT .box{{text-align:left;display:grid;justify-content:center}}ROOT .t{{text-wrap:balance;font-size:{big:.1f}px;font-weight:900;line-height:{lead};margin-bottom:{small * 0.3:.1f}px}}'
+                     f'ROOT ul{{list-style:none;margin:0;padding:0}}ROOT li{{display:flex;align-items:flex-start;font-size:{small:.1f}px;font-weight:700;line-height:{row}}}'
+                     f'ROOT li+li{{margin-top:{small * gap:.1f}px}}ROOT li i{{flex:none;width:{small * dot:.1f}px;height:{small * dot:.1f}px;margin:{small * (row - dot) / 2:.1f}px {small * apart:.1f}px 0 {small * edge:.1f}px;border-radius:50%;background:{accent}}}')
         gap = max(180, min(600, int((ms - 1400) / max(1, len(items)))))
         script = ('tl.add(R+" .t",{x:[-40,0],opacity:[0,1],duration:500},0);'
                   f'tl.add(R+" li",{{x:[60,0],opacity:[0,1],duration:450,delay:anime.stagger({gap})}},350);'
@@ -184,7 +215,7 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         places = len(value.split('.')[1]) if '.' in value else 0
         body = f'<div class="n"><span class="v">0</span><span class="u">{esc(unit)}</span></div>' + (f'<div class="l">{esc(label)}</div>' if label else '')
         style = (f'ROOT .n{{font-size:calc(16*Upx);font-weight:900;font-variant-numeric:tabular-nums;color:{accent};line-height:1}}'
-                 f'ROOT .u{{font-size:calc(6*Upx);margin-left:calc(1*Upx);color:#fff}}ROOT .l{{font-size:calc(4*Upx);margin-top:calc(3*Upx);opacity:.85}}')
+                 f'ROOT .u{{font-size:calc(6*Upx);margin-left:calc(1*Upx);color:#fff}}ROOT .l{{font-size:calc({aside:.3g}*Upx);margin-top:calc(3*Upx);opacity:.85}}' + 'ROOT .n{white-space:nowrap}' * bool(k))
         run = max(min(ms - 600, 1800), int(ms * 0.6), 1)   # 涨多久（毫秒）：一般 1.8 秒；很短的场（0.5 秒起）也留出时间，不会除以 0 或负数
         if roll is not None:   # 说到这个数以前就停稳（lands.py）
             run = max(0, min(int(roll), int(ms * 0.6)))
@@ -201,6 +232,12 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         size_q = 6.5 if len(quote) <= 14 else 5 if len(quote) <= 26 else 4.2
         style = (f'ROOT .m{{font-size:calc(18*Upx);line-height:.6;color:{accent};font-family:serif}}'
                  f'ROOT .q{{font-size:calc({size_q}*Upx);font-weight:700;line-height:1.45}}ROOT .src{{font-size:calc(3.4*Upx);margin-top:calc(4*Upx);opacity:.8}}')
+        if fit:
+            where, big, _, rows = card_size.quote(quote, source, size, clear, PLACES.get(place or '左', 'left'), None if fit is True else fit)
+            said = '<br>'.join(pieces(x) for x in rows or [quote])
+            body = '<div class="in">' + body.replace(chars(quote), said) + '</div>'
+            style = (f'ROOT .box{{text-align:left;display:grid;justify-content:center}}ROOT .m{{font-size:{big * 1.7:.1f}px;line-height:1;height:{big * 0.72:.1f}px;color:{accent};font-family:serif}}'
+                     f'ROOT .q{{{f"white-space:nowrap;margin-right:-{card_size.hang(rows) * big:.1f}px" if rows else "text-wrap:balance"};font-size:{big:.1f}px;font-weight:800;line-height:1.3}}ROOT .src{{font-size:{min(size) * 0.05:.1f}px;line-height:1.5;opacity:.85}}')
         per = max(20, min(70, int((ms - 1500) / max(1, len(quote)))))
         script = ('tl.add(R+" .m",{scale:[0,1],opacity:[0,1],duration:500,ease:"outBack(2)"},0);'
                   f'tl.add(R+" .ch",{{opacity:[0,1],y:[12,0],duration:300,delay:anime.stagger({per})}},250);'
@@ -208,10 +245,10 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
     elif template == '柱状':
         bars, title = bars_of(text.get('bars')), (text.get('title') or '').strip()[:20]
         top = full(bars)
-        num, lab = (5.6, 5.2) if clear and PLACES.get(place or '左') in CORNERS else (3.6, 3.4)   # 角上的图整体缩小了，数和名字照旧那么小就看不清
+        num, lab = (5.6, 5.2) if k or clear and PLACES.get(place or '左') in CORNERS else (3.6, 3.4)   # 角上的图整体缩小了，数和名字照旧那么小就看不清
         if scaled:   # 上面一行是数和柱子，下面一行是名字：每根的上面那行一样高，先扣掉数占的，剩下的照数分。名字折几行都只占下面那行，不会把哪一根挤矮
             cols = ''.join(f'<div class="c"><div class="a"><div class="num">{esc(fmt(v) + p)}</div><div class="b" style="--v:{v / top:.6g}"></div></div><div class="lb">{esc(n)}</div></div>' for n, v, p in bars)
-            rows = (f'ROOT .g{{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);grid-template-rows:minmax(calc(24*Upx),1fr) auto;justify-content:center;column-gap:calc(4*Upx);min-height:calc(48*Upx)}}'
+            rows = (f'ROOT .g{{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);grid-template-rows:minmax(calc({14 if k else 24}*Upx),1fr) auto;justify-content:center;column-gap:calc({2 if k and len(bars) > 4 else 4}*Upx);min-height:{f"{high:.0f}px" if k else "calc(48*Upx)"}}}'
                     f'ROOT .c{{display:contents}}ROOT .a{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0}}'
                     f'ROOT .b{{flex:none;height:calc((100% - {num * 1.2 + 1.2:.2f}*Upx)*var(--v))}}ROOT .num{{flex:none;line-height:1.2;white-space:nowrap}}')
         else:
@@ -223,13 +260,45 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         style = (f'ROOT .t{{font-size:calc(5.5*Upx);font-weight:800;margin-bottom:calc(4*Upx)}}' + rows +
                  f'ROOT .b{{width:calc(12*Upx);max-width:100%;background:{accent};border-radius:calc(1*Upx) calc(1*Upx) 0 0;transform-origin:50% 100%}}'
                  f'ROOT .num{{font-size:calc({num}*Upx);font-weight:700;margin-bottom:calc(1.2*Upx)}}ROOT .lb{{font-size:calc({lab}*Upx);margin-top:calc(1.6*Upx);opacity:.9;text-align:center}}')
+        if k:   # 竖屏那一段只有那么高：标题、名字的行距收紧，省下来的给柱子
+            style += f'ROOT .t{{line-height:{card_size.CHART["row"]};margin-bottom:calc(2*Upx)}}ROOT .lb{{line-height:{card_size.CHART["row"]}}}'
         script = (('tl.add(R+" .t",{y:[-30,0],opacity:[0,1],duration:450},0);' if title else '') +
                   'tl.add(R+" .b",{scaleY:[0,1],duration:900,delay:anime.stagger(140),ease:"outExpo"},250);'
                   + figures_in(roll) +
                   'tl.add(R+" .lb",{opacity:[0,0.9],duration:400,delay:anime.stagger(140)},250);')
     else:
         raise Bad(f'没有叫 {template} 的模板。用 anim list 看有哪些。')
-    return frame(sid, size, body, style, script, bg, dur, clear, PLACES.get(place or '左', 'left'))
+    return frame(sid, size, body, style, script, bg, dur, clear, PLACES.get(place or '左', 'left'), where, k)
+
+
+def title_px(title):
+    return 9 if len(title) <= 8 else 7 if len(title) <= 14 else 5.2
+
+
+def shown(template, text):
+    """标题、数字、柱状这张卡上的字，算大小用。"""
+    said = lambda k, n: str(text.get(k) or '').strip()[:n]   # noqa: E731
+    if template == '标题':
+        title = need(text, 'title', '标题', 24)
+        return dict(title=title, sub=said('sub', 40), px=title_px(title))
+    if template == '数字':
+        value = float(number_of(text.get('value')))
+        return dict(value=f'{value:,.{len(str(number_of(text.get("value"))).partition(".")[2])}f}', unit=said('unit', 6), label=said('label', 30))
+    return dict(title=said('title', 20))
+
+
+def on_card(template, text):
+    """这张要点、金句卡上的字，理好了的。"""
+    if template == '要点':
+        return dict(title=(text.get('title') or '').strip(), items=items_of(text.get('items'), 2, 6, '要点'))
+    return dict(quote=(text.get('quote') or '').strip(), source=(text.get('source') or '').strip()[:30])
+
+
+def crowded(template, size, text, clear, place):
+    """要点、金句卡字缩到最小一档还放不下：回它占画面高的百分之几，放得下回 0。"""
+    place = PLACES.get(place or '左', 'left')
+    deep = card_size.depth(template, on_card(template, text), size, place) if clear else 0
+    return round(deep / size[1] * 100) if deep > card_size.spot(size, place, clear)[2] + 1 else 0
 
 
 def fmt(v, old=False):

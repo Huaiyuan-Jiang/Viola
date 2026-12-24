@@ -7,6 +7,7 @@
 声音照 活.json 的意图配：不变就是原片这一段的声音，换成就是说好的那段，静音就是静音。
 """
 import array
+import hashlib
 import json
 import math
 import os
@@ -22,6 +23,14 @@ from . import track as tracking
 
 # 软件自己接在用户滤镜图前后的标签：起用户不会用的名字，用户图里叫 [a]、[vout] 的标签不会和它们撞上
 AUDIO, VIDEO = 'postkit_a', 'postkit_v'
+
+
+def _sha(path):
+    whole = hashlib.sha256()
+    with open(path, 'rb') as file:
+        while part := file.read(1 << 20):
+            whole.update(part)
+    return whole.hexdigest()
 
 
 def graph_ends(graph):
@@ -56,6 +65,7 @@ class Job:
     def __init__(self, where):
         """where：这件活的文件夹，或它里面的一个文件（脚本里写 __file__）。"""
         here = pathlib.Path(where).resolve()
+        self._wrote = _sha(here) if here.is_file() and here.name == '做.py' else ''   # 软件只认 做.py，另写的脚本不记； 这一趟用的脚本是哪一份：做出成片以后和成片一起记下（_mark）
         folder = here if here.is_dir() else here.parent
         while not (folder / '活.json').is_file():
             # 新的活：做.py 在草稿区 <项目>/.creator/scratch/后期/<编号>/，活.json 和成片在用户看得到的 <项目>/后期/<编号>/
@@ -246,12 +256,30 @@ class Job:
         if proc_or_code:
             temp.unlink(missing_ok=True)
             raise PostError(f'编码没成（{name}）：{err.strip()[-400:]}')
+        before = self.output.is_file()   # 换掉以前就有成片：这一次是重跑
         try:
             os.replace(temp, self.output)
         except OSError as error:   # 成片正被别的程序开着（播放器、检查）
             temp.unlink(missing_ok=True)
             raise PostError(f'编好了，但换不上 成片.mp4（{error}）：先关掉正在放它的程序，再运行一次。')
+        self._mark(before)
         return dict(output=str(self.output), frames=self.n, encoder=name, warnings=self.warnings[:5])
+
+    def _mark(self, before):
+        """记下这份成片是哪一份脚本做的、做过几次：软件靠它认脚本后来改过没重跑，不比文件时间（网盘同步、解压会弄乱）。
+        before：以前就有成片。以前的版本没有这个记录，那一份也算一次，不然头一回重跑会当成没重跑过。记不下来不要紧。"""
+        if not self._wrote:
+            return
+        note, runs = self.scratch / '脚本.json', int(before)
+        try:
+            runs = max(runs, int(json.loads(note.read_text(encoding='utf-8')).get('runs', 0)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        try:
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(json.dumps(dict(script=self._wrote, film=_sha(self.output), runs=runs + 1)), encoding='utf-8')
+        except OSError:
+            pass
 
     # ---- 逐帧改 ----
     def each(self, fix, area='box', margin=16, af=None):

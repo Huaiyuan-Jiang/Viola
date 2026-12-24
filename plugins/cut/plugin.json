@@ -29,5 +29,6 @@
     "python:psutil"
   ],
   "later": "later.py",
-  "always": true
+  "always": true,
+  "desk_side": true
 }

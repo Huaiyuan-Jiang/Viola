@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('creator',{
   // say({text,paths,folder}) 说一句话或拖进文件：没有项目就自己建一个再交给 Viola；answer/to：这句是回答那个项目里等着的哪号问题、谁问的
   lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
     cancelCopy:()=>inv('lite:cancel-copy'),warm:()=>inv('lite:warm'),onCopyProgress:fn=>{const h=(_,p)=>fn(p);ipcRenderer.on('lite:copy-progress',h);return()=>ipcRenderer.removeListener('lite:copy-progress',h);},
+    prepareCut:folder=>inv('lite:prepare',{folder}),onCovered:fn=>{ipcRenderer.on('lite:covered',(_,m)=>fn(m&&typeof m==='object'?m:{}));},   // 剪辑页那一页备好（second-page.cjs）；被它盖住、露出来
     openClassic:o=>inv('lite:open-classic',o&&typeof o==='object'?{page:o.page,folder:o.folder}:{}),workKind:folder=>inv('lite:work-kind',{folder}),cover:folder=>inv('lite:cover',{folder}),
     aiUse:folder=>inv('lite:ai-use',{folder}),aiCurrent:folder=>inv('lite:ai-current',{folder}),
     widgets:(op,o)=>inv('lite:widgets',String(op||''),o&&typeof o==='object'?{id:o.id}:{}),   // 首页小组件：list、remove（lite/widgets-host.cjs）
@@ -138,13 +139,15 @@ contextBridge.exposeInMainWorld('creator',{
   usageSeats:folders=>inv('creator:usage-seats',folders),
   selectProject:()=>inv('creator:select'),
   confirmFolder:(id,mode)=>inv('creator:confirm-folder',id,mode),
-  openRecent:folder=>inv('creator:open-recent',folder),
+  nearProject:folder=>ipcRenderer.send('creator:near-project',String(folder||'')),   // 鼠标停到一个项目上了（main.cjs 备桥接）
+  openRecent:(folder,known)=>inv('creator:open-recent',folder,known&&typeof known==='object'?{history:known.history,count:known.count}:undefined),   // known：页面手上已经有的对话（同 snapshot），后台只给新来的
   forgetRecent:folder=>inv('creator:forget-recent',folder),
   snapshot:(force,known)=>P('creator:snapshot',force,known),
   // more.shown：对话里只显示这一句短话，AI 照样收到整段（按钮替用户发的长请求用）；第四个参数不是这样的对象就当没有
   ask:(text,to,folder,more)=>P('creator:ask',text,to,folder,more&&typeof more==='object'&&typeof more.shown==='string'?more.shown:''),
   tell:(text,to)=>P('creator:tell',text,to),
   cancel:seat=>P('creator:cancel',seat),
+  outsideStop:(folder,jobs)=>inv('creator:outside-stop',String(folder||''),jobs),
   resume:()=>P('creator:resume'),
   unqueue:()=>P('creator:unqueue'),   // 排着等开工的话不等了，拿回来（parallel.cjs）
   waive:(name,reason,folder)=>P('creator:waive',name,reason,folder),

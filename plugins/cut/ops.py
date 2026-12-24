@@ -5,6 +5,7 @@
 文件一个字不动。锁、现场记录、谁在剪见 live.py；命令的写法见 USAGE。
 """
 import argparse
+from bisect import bisect_right
 from copy import deepcopy
 import difflib
 import filecmp
@@ -2967,21 +2968,18 @@ def pic_rect(W, H, pic, mw, mh):
     return cx - pw * s / 2, cy - ph * s / 2, cx + pw * s / 2, cy + ph * s / 2
 
 
-def faces_under(work, doc, c, name):
-    """cut text 放好以后看一眼：字中间那一刻，下面最上面那段画面里有没有正脸被这段字压住。压到了回一句话和能照抄的 y，没压到或看不了回空串。
+def faces_at(work, doc, mid, x0, y0):
+    """第 mid 秒，画布 (x0, y0) 这一点上看得见的那段画面里的正脸：(那段画面, [(左, 上, 右, 下)]，画布像素)。没有画面、看不了回 None。软件自己渲的透明动画（处理过的素材/动画）不算画面。
     画面怎么摆照时间线格式：裁剪以后整个放进画布，再乘 scale，中心挪 x、y（1 等于半个画布）。"""
-    if not isinstance(c, dict) or not str(c.get('text') or '').strip():
-        return ''
     cv = doc.get('canvas') if isinstance(doc.get('canvas'), dict) else {}
     W, H = wrap.num(cv.get('width'), 1920) or 1920, wrap.num(cv.get('height'), 1080) or 1080
-    mid = float(c['start']) + float(c['duration']) / 2
     under = [(t, x) for t in doc['tracks'] if isinstance(t, dict) and t.get('kind') == 'video' and not t.get('hidden')
              for x in t.get('clips') or [] if isinstance(x, dict) and x.get('media') and not x.get('hidden') and not x.get('solid')
-             and float(x['start']) <= mid < float(x['start']) + float(x['duration'])]
+             and float(x['start']) <= mid < float(x['start']) + float(x['duration'])
+             and not ('处理过的素材/动画/' in str(x['media']) and str(x['media']).lower().endswith('.mov'))]
     if not under:
-        return ''
-    L, T, Rt, B = text_rect(doc, c)
-    pic = under[-1][1]   # 后面的轨盖在前面的上面；字正中落在哪段画面的范围里就看哪段（上面一层是画中画小窗时看下面那段）
+        return None
+    pic = under[-1][1]   # 后面的轨盖在前面的上面；这一点落在哪段画面的范围里就看哪段（上面一层是画中画小窗时看下面那段）
     for _, x in reversed(under):
         info = known(doc, x['media']) or {}
         mw, mh = wrap.num(info.get('width')), wrap.num(info.get('height'))
@@ -2989,23 +2987,44 @@ def faces_under(work, doc, c, name):
             pic = x
             break
         box = pic_rect(W, H, x, mw, mh)
-        if box[0] <= (L + Rt) / 2 <= box[2] and box[1] <= (T + B) / 2 <= box[3]:
+        if box[0] <= x0 <= box[2] and box[1] <= y0 <= box[3]:
             pic = x
             break
     try:
         _, path = media_path(work, pic['media'])
     except Bad:
-        return ''
+        return None
     image = media_kind(pic['media']) == 'image'
     seen = face_boxes(path, float(pic.get('in', 0) or 0) + (mid - float(pic['start'])) * float(pic.get('speed', 1) or 1), image)
-    if not seen or not seen[2]:
-        return ''
+    if not seen:
+        return None
     fw, fh, faces = seen
     crop = pic.get('crop') if isinstance(pic.get('crop'), dict) else {}
     l, tp = wrap.num(crop.get('l')), wrap.num(crop.get('t'))
     left, top0, right, _ = pic_rect(W, H, pic, fw, fh)
     s = (right - left) / max(1.0, fw * (1 - l - wrap.num(crop.get('r'))))
-    on = [(left + (fx - fw * l) * s, top0 + (fy - fh * tp) * s, left + (fx + w - fw * l) * s, top0 + (fy + h - fh * tp) * s) for fx, fy, w, h in faces]
+    return pic, [(left + (fx - fw * l) * s, top0 + (fy - fh * tp) * s, left + (fx + w - fw * l) * s, top0 + (fy + h - fh * tp) * s) for fx, fy, w, h in faces]
+
+
+def faces_between(work, doc, start, end):
+    """成片这几秒里脸待过的地方：[[左, 上, 右, 下]]，都是占画面的几成。取开头、中间、末尾三刻；一刻都看不了回 None。"""
+    cv = doc.get('canvas') if isinstance(doc.get('canvas'), dict) else {}
+    W, H = wrap.num(cv.get('width'), 1920) or 1920, wrap.num(cv.get('height'), 1080) or 1080
+    got = [faces_at(work, doc, start + (end - start) * k, W / 2, H * 0.55) for k in (0.1, 0.5, 0.9)]
+    return None if not any(got) else [[round(f[0] / W, 4), round(f[1] / H, 4), round(f[2] / W, 4), round(f[3] / H, 4)] for x in got if x for f in x[1]]
+
+
+def faces_under(work, doc, c, name):
+    """cut text 放好以后看一眼：字中间那一刻，下面最上面那段画面里有没有正脸被这段字压住。压到了回一句话和能照抄的 y，没压到或看不了回空串。"""
+    if not isinstance(c, dict) or not str(c.get('text') or '').strip():
+        return ''
+    cv = doc.get('canvas') if isinstance(doc.get('canvas'), dict) else {}
+    H = wrap.num(cv.get('height'), 1080) or 1080
+    L, T, Rt, B = text_rect(doc, c)
+    seen = faces_at(work, doc, float(c['start']) + float(c['duration']) / 2, (L + Rt) / 2, (T + B) / 2)
+    if not seen or not seen[1]:
+        return ''
+    pic, on = seen
     hit = [f for f in on if max(0, min(Rt, f[2]) - max(L, f[0])) * max(0, min(B, f[3]) - max(T, f[1])) >= FACE_SHARE * min((f[2] - f[0]) * (f[3] - f[1]), (Rt - L) * (B - T))]
     if not hit:
         return ''
@@ -3116,6 +3135,7 @@ def subs_look_note(sets):
 
 
 SUB_Y_PORTRAIT = '-0.42'   # 竖屏画布上字幕默认的高度：下沿离底边 500 像素以上，抖音这类平台底部的账号名、文案盖不到，又不往上挤
+SUB_WIDE_TALL = '0.67'    # 9:16 这种高画布上字幕一行最多占画面宽几成：默认字号一行 12 个字，底框右边到 1080 里的 915，停在平台点赞、评论那一列（官方示意图上从 920 起）左边。别的画幅照旧 0.82
 
 
 def portrait(doc):
@@ -3126,11 +3146,17 @@ def portrait(doc):
         return False
 
 
+def very_tall(doc):
+    """9:16 这种发手机的画布：高是宽的 1.5 倍以上。3:4、4:5 不算。"""
+    return portrait(doc) and float(doc['canvas']['height']) >= float(doc['canvas']['width']) * 1.5
+
+
 def subs_look(sets, doc=None):
-    """成员没写的样式项补上默认；成员写了的（写 bg_alpha=0 去掉底条也算）照成员的。竖屏画布上没写 y 的字幕放在 SUB_Y_PORTRAIT
-    。"""
+    """成员没写的样式项补上默认；成员写了的（写 bg_alpha=0 去掉底条也算）照成员的。竖屏画布上没写 y 的字幕放在 SUB_Y_PORTRAIT，
+    9:16 的没写换行宽度、也没左右挪过的，一行收到 SUB_WIDE_TALL。宽度写在新放的那几条里：以前放的没写，照旧是 0.82，重出不变样。"""
     given = {k for k, _ in sets}
     low = [('y', SUB_Y_PORTRAIT)] if portrait(doc) and 'y' not in given else []
+    low += [('line_width', SUB_WIDE_TALL)] if very_tall(doc) and not given & {'line_width', 'x'} else []
     return [kv for kv in SUB_LOOK if kv[0] not in given] + low + list(sets)
 
 
@@ -3223,8 +3249,8 @@ def sub_pieces(text, dur, lines_of):
     return (out, worded) if len(out) > 1 else ([text], False)
 
 
-def fold_subtitle(text, limit):
-    """不重排原有换行，不在英文词、数字或成对书名号内硬切。"""
+def fold_subtitle(text, limit, fits=None):
+    """不重排原有换行，不在英文词、数字或成对书名号内硬切。fits：两边各自还要放得进一行（按真的宽度，不按字数）。"""
     if len(text) > 2 * limit + 1 or len(text.splitlines()) != 1:
         return None
     tokens = SUB_TOKEN.findall(text)
@@ -3235,13 +3261,13 @@ def fold_subtitle(text, limit):
     for _, j, _ in word_break.groups(tokens):
         k = positions[j]
         left, right = text[:k].rstrip(), text[k:].lstrip()
-        if not left or not right or max(len(left), len(right)) > limit:
+        if not left or not right or max(len(left), len(right)) > limit or fits and not (fits(left) and fits(right)):
             continue
         if left[-1] in SUB_OPEN or right[0] in SUB_MARKS or left.count('《') > left.count('》'):
             continue
         if left[-1] + right[0] in NOSPLIT:
             continue
-        cost = break_cost(text, k) + abs(len(left) - len(right)) / 12
+        cost = (0 if fits and left[-1] in SUB_STOPS else break_cost(text, k)) + abs(len(left) - len(right)) / 12   # 有逗号就断在逗号后面
         choices.append((cost, k, left + '\n' + right))
     return min(choices)[2] if choices else None
 
@@ -3326,7 +3352,7 @@ def check_subtitle_request(heard, lines, cut_up, begin, frel, *, chars=None, arg
 
 def split_subtitles(doc, lines, sets, begin=1):
     try:   # 照这条字幕放上去的样式算会折成几行；样式写错了就不拆，放第一句时照旧说哪里不对
-        look = apply_sets('text', dict(id='c_0', start=0.0, duration=1.0, text='字'), subs_look(sets))
+        look = apply_sets('text', dict(id='c_0', start=0.0, duration=1.0, text='字'), subs_look(sets, doc))
     except Bad:
         look = None
     cut_up, worded, still = {}, 0, 0
@@ -3346,6 +3372,22 @@ def split_subtitles(doc, lines, sets, begin=1):
     return cut_up, worded, still
 
 
+def laid_subtitle(d, words, sets, **where):
+    """一条新放的字幕。9:16 的一行收窄以后，多出一两个字的会掉成第二行孤零零的「标，」：照默认宽度折成两行的，在词和标点处断匀，字不动。
+    成员写了宽度、左右挪过的都照原样。自己定了每行几个字的（--chars 14、字幕文件里换过行）也照他的：收窄以后他的一行又掉下
+    一两个字的，这一条不收窄。"""
+    clip = apply_sets('text', dict(where, text=words), subs_look(sets, d))
+    if not very_tall(d) or {k for k, _ in sets} & {'line_width', 'x'}:
+        return clip
+    own, rows = len(words.splitlines()), wrap.line_count(d, clip)
+    if own == 1 and rows == 2:
+        clip['text'] = fold_subtitle(words, len(words), lambda bit: wrap.line_count(d, dict(clip, text=bit)) == 1) or words
+    elif 1 < own < rows:
+        wide = {k: v for k, v in clip.items() if k != 'line_width'}
+        return wide if wrap.line_count(d, wide) < rows else clip
+    return clip
+
+
 def subtitle_clips(d, lines, cut_up, sets, begin=1):
     fresh, taken = [], set()
     for n, (s, e, w) in enumerate(lines, 1):
@@ -3356,7 +3398,7 @@ def subtitle_clips(d, lines, cut_up, sets, begin=1):
             while cid in taken:
                 cid = new_id(d)
             taken.add(cid)
-            fresh.append(apply_sets('text', dict(id=cid, start=ps, duration=r6(pe - ps), text=pw), subs_look(sets, d)))
+            fresh.append(laid_subtitle(d, pw, sets, id=cid, start=ps, duration=r6(pe - ps)))
     fresh.sort(key=lambda c: c['start'])
     return fresh
 
@@ -3470,7 +3512,7 @@ def cmd_subs(work, me, argv, heard=None):
             def plan(d, s=s, e=e, w=w, n=n):
                 tt = track_of(d, t['id'])
                 cid = new_id(d)
-                clip = apply_sets('text', dict(id=cid, start=s, duration=r6(e - s), text=w), subs_look(sets, d))
+                clip = laid_subtitle(d, w, sets, id=cid, start=s, duration=r6(e - s))
                 free(tt, s, clip['duration'])
                 return dict(what=fill('cut.subs', {'第几句': n, '字': f'「{w.replace(chr(10), " ")[:20]}」'}), track=t['id'], at=s, dur=clip['duration'], tracks=[t['id']], new=cid,
                             apply=lambda d2: place(track_of(d2, t['id']), clip), say=lambda d2: (cid, d2['revision']))
@@ -3767,7 +3809,7 @@ def move_clips(doc, ids, at, target='', magnet=False, linked=False, auto_track=F
         raise Bad('一次只能给一个片段换轨。多个片段一起移动时，去掉 --track，写 --at 指定第一段的位置。')
     if not finite(at) or not 0 <= at <= LONGEST:
         raise Bad('移动的位置要在时间线内。请用 --at 指定秒数或 end。')
-    result = dict(tracks=deepcopy(doc['tracks']))
+    result = dict(tracks=fresh_tracks(doc))
     tracks = result['tracks']
     selected = [clip_of(result, cid) for cid in ids]
     delta = r6(max(at - selected[0][1]['start'], -min(c['start'] for _, c in selected)))
@@ -4217,6 +4259,11 @@ def ripple_preview(doc, cid):
         return dict(message='这段的时间或属性不对，不能波纹删除。')
 
 
+def fresh_tracks(doc):
+    """轨道另抄一份来改。时间线都是 JSON 读来的，写一遍再读一遍和逐层 deepcopy 一样，几百个片段时快好几倍。"""
+    return json.loads(json.dumps(doc['tracks'], ensure_ascii=False))
+
+
 def remove_selection(doc, ids, magnet=False, linked=False):
     """先算实际移走的全部片段。剪切和删除用同一份结果，连带移走的也进入剪贴板。"""
     if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids)
@@ -4227,7 +4274,7 @@ def remove_selection(doc, ids, magnet=False, linked=False):
     for cid in ids:
         open_track(clip_of(doc, cid)[0])
     targets = set(ids)
-    tracks = deepcopy(doc['tracks'])
+    tracks = fresh_tracks(doc)
     affected, items, spans = set(), [], []
     main = next((t for t in tracks if t.get('main')), None)
     if magnet and main and not main.get('locked') and any(c['id'] in targets for c in main['clips']):
@@ -4238,6 +4285,13 @@ def remove_selection(doc, ids, magnet=False, linked=False):
             if not gone:
                 c['start'] = pos
                 pos = r6(pos + c['duration'])
+    heads = [a for a, _, _ in spans]
+    tidy = all(b[0] >= a[0] and b[0] >= a[1] - EPS for a, b in zip(spans, spans[1:]))
+
+    def shift_of(start):   # 盖住这一刻的头一段。主轨一段接一段时二分找到附近，不用每句字幕都从头翻一遍；乱序、叠着的照旧从头翻
+        i = bisect_right(heads, start + EPS) if tidy else 0
+        # 正好落在两段接缝上（差一两微秒的取整）时前一段先算，所以从前一段看起
+        return next((d for a, b, d in (spans[max(0, i - 2):i + 1] if tidy else spans) if a - EPS <= start < b - EPS), 0)
     displaced = []
     for t in tracks:
         if t.get('locked'):
@@ -4247,7 +4301,7 @@ def remove_selection(doc, ids, magnet=False, linked=False):
         for c in t['clips']:
             shift = 0
             if linked and spans and t is not main:
-                shift = next((d for a, b, d in spans if a - EPS <= c['start'] < b - EPS), 0)
+                shift = shift_of(c['start'])
             if c['id'] in targets or shift is None:
                 items.append(dict(kind=t['kind'], trackId=t['id'], clip=c))
                 affected.add(t['id'])
@@ -6157,7 +6211,7 @@ def word_cues(doc, t, clips, table, most, chars=None):
             said.append((n, sent, start + (max(ws, inn) - inn) / speed, start + (min(we, end_src) - inn) / speed, w))
     said.sort(key=lambda x: x[2])
     try:
-        look = apply_sets('text', dict(id='c_0', start=0.0, duration=1.0, text='字'), subs_look([]))
+        look = apply_sets('text', dict(id='c_0', start=0.0, duration=1.0, text='字'), subs_look([], doc))
         lines_of = lambda words: wrap.line_count(doc, dict(look, text=words))   # noqa: E731
     except Bad:
         lines_of = lambda words: 1 + len(words) // 40   # noqa: E731

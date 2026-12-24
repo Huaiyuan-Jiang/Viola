@@ -36,18 +36,22 @@ def tells(work, started, reply=''):
     for line in lines:
         try:
             e = json.loads(line)
-            e = dict(at=float(e['at']), what=str(e['what']), file=str(e['file']), ep=str(e['ep']), part=e.get('part') is True,
+            e = dict(at=float(e['at']), what=str(e['what']), file=str(e['file']), ep=str(e['ep']), part=e.get('part') is True, parts=[str(x) for x in e.get('parts') or []],
                      rows=[f'{_span(r)}，{OLDER if r.get("older") else RAW}。成员写的原因：「{r.get("why") or ""}」。' for r in e['rows']])
         except (ValueError, KeyError, TypeError, AttributeError):   # 写了一半的行
             continue
         if e['at'] >= started - 1:
-            last.pop((e['what'], e['file']), None)
-            last[e['what'], e['file']] = e
-    films = [dict(e, name=e['file'].split('/')[-1]) for e in last.values()]
-    given = [e['name'] in (reply or '') for e in films]
+            for one in e['parts'] or ['']:   # 一次导几种格式的（nleout），各记各的：只重导了一种，另一种还是上次那份
+                last.pop((e['what'], e['file'], one), None)
+                last[e['what'], e['file'], one] = dict(e, one=one)
+    films = []
+    for e in last.values():
+        whole = all(k[2] in e['parts'] and v['at'] == e['at'] for k, v in last.items() if e['one'] and k[:2] == (e['what'], e['file']))   # 几种格式都是同一次导的，只说工程的名字
+        films.append(dict(e, name=e['file'].split('/')[-1] if whole else e['one'], file=e['file'] + ('/' + e['one'] if e['one'] else ''), kind=Path(e['one']).suffix))
+    given = [e['name'] in (reply or '') or bool(e['one']) and e['one'] in (reply or '') for e in films]
     out = []
     for i, e in enumerate(films):
-        later = [k for k in range(i + 1, len(films)) if (films[k]['ep'], films[k]['what'], films[k]['part']) == (e['ep'], e['what'], False)]
+        later = [k for k in range(i + 1, len(films)) if (films[k]['ep'], films[k]['what'], films[k]['kind'], films[k]['part']) == (e['ep'], e['what'], e['kind'], False)]
         if later and (not (Path(work) / e['file']).exists() or not given[i] and any(given[k] for k in later)):
             continue
         out += [f'{NOUN.get(e["what"], "成片")}「{e["name"]}」{x}' for x in e['rows']]

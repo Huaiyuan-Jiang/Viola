@@ -63,8 +63,9 @@ function log(){const f=path.join(userDir(),HOME,LOG);let key=f;try{const st=fs.s
   if(seen.key===key)return seen;const jobs=new Map(),numbers=new Set();
   for(const l of text(f).split('\n')){let e=null;try{e=JSON.parse(l);}catch{continue;}if(!e||typeof e.job!=='string'||typeof e.state!=='string')continue;if(e.number)numbers.add(e.number);(jobs.get(e.job)||jobs.set(e.job,[]).get(e.job)).push(e);}
   return seen={key,jobs,numbers};}
-function addLog(e){const f=path.join(userDir(),HOME,LOG);fs.mkdirSync(path.dirname(f),{recursive:true});let lead='';try{const t=fs.readFileSync(f);if(t.length&&t[t.length-1]!==10)lead='\n';}catch{}   // 上次写了一半的，另起一行
-  fs.appendFileSync(f,lead+JSON.stringify(e)+'\n');}
+function addLog(...es){if(!es.length)return;const f=path.join(userDir(),HOME,LOG);fs.mkdirSync(path.dirname(f),{recursive:true});let lead='';   // 几笔一次写完。只看最后一个字：上次写了一半的，另起一行
+  try{const h=fs.openSync(f,'r');try{const n=fs.fstatSync(h).size,b=Buffer.alloc(1);if(n&&fs.readSync(h,b,0,1,n-1)&&b[0]!==10)lead='\n';}finally{fs.closeSync(h);}}catch{}
+  fs.appendFileSync(f,lead+es.map(e=>JSON.stringify(e)+'\n').join(''));}
 // 用户文件夹里的每一个位置：{dir, path 项目在哪, no 编号, ids 有哪几件的记录}。只列名字、读两个小文件，一次三十二个，不占着界面；多了、少了一个位置才重列
 let kept={at:'',list:[]};
 async function homes(){const top=path.join(userDir(),HOME);let at='';try{at=top+'|'+fs.statSync(top).mtimeMs;}catch{return [];}

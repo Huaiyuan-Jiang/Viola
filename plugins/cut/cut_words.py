@@ -24,7 +24,7 @@ LONG_CUE = 20.0   # 一条字幕最长当它这么多秒
 NEARLY = 0.6      # 挨着放的那一段里有这几个字的这么多成，就算听得到
 SAME = (0.75, 0.5)   # 改口以后那句有这么多成的字和前一句依次对得上，才算同一句换了说法；后一个给说了「不对」「说错了」的、只重说「是加字幕」几个字的。光说「不是」又整句重说，多半是在加重语气
 FRAGMENT = 0.8    # 改口那句最多有前一句这么长，才算只重说了那几个字
-SHOWN = 5         # 一条成片一次最多列几处
+SHOWN = 5         # 一条成片写全怎么改的最多几处，再多的只写第几秒、哪几个字
 TAIL = re.compile(r'[啊呀哦呢吧嘛啦哈嗯呃哎诶唉噢的了]+')   # 只少了这些，听不出差别
 QUESTION = re.compile(r'[?？]\s*$|[吗么呢吧][。.，,！!…\s]*$|(\w)[不没]\1|有没有|还是|难道|你觉得|你以为|谁|什么|哪|怎么|多少|几[个点天次]')
 OTHERS = re.compile(r'很多|不少|有些|有的|有人|别人|人家|新手|网上|他们|她们|你们|大家(?:都|总|常|以为|觉得|说)|都说|老说|总说|以为|一般人|所谓|听说|跟我说|告诉|写着'
@@ -43,7 +43,7 @@ TUNE = re.compile('音乐|配乐|伴奏|背景乐|bgm|music|sfx', re.I)   # 文�
 
 class Cut(str):
     """说得准的一处，带着是哪一种（kind）、成片第几秒到第几秒（at）、哪几个字（words）：没改时软件照它对用户说。src：哪段录音、从第几秒到第几秒没放。"""
-    kind, at, words, src = 'cutoff', (0.0, 0.0), '', ('', 0.0, 0.0)
+    kind, at, words, src, brief = 'cutoff', (0.0, 0.0), '', ('', 0.0, 0.0), ''   # brief：只写第几秒、哪几个字的那半句
 
 
 def letters(text):
@@ -295,17 +295,19 @@ def said(work, doc, film):
                 seen[media, round(got[1], 1)] = cutting
                 text, x, y, left = got
                 spot = tuple(round(v, 2) for v in ((at, min(end, at + 1.5)) if back else (max(at, end - 1.5), end)))
-                one = Cut(f'第 {ops.sec(round(spot[0], 1))} 到 {ops.sec(round(spot[1], 1))} 秒，字幕上写着「{text}」，录音里这几个字被剪掉了（原录音第 {ops.sec(round(x, 2))} 到 {ops.sec(round(y, 2))} 秒），'
+                brief = f'第 {ops.sec(round(spot[0], 1))} 到 {ops.sec(round(spot[1], 1))} 秒，字幕上写着「{text}」，录音里这几个字被剪掉了'
+                one = Cut(f'{brief}（原录音第 {ops.sec(round(x, 2))} 到 {ops.sec(round(y, 2))} 秒），'
                           + (f'听到的从「{left}」开始' if back else f'听到「{left}」就断了')
                           + f'。把片段 {clip} 的{"开头往前" if back else "结尾往后"}放到原录音第 {ops.sec(round(x - 0.05 if back else y + 0.05, 2))} 秒，让话说完')
-                one.kind, one.at, one.words, one.src = 'cutoff', spot, short(text), (media, x, y)
+                one.kind, one.at, one.words, one.src, one.brief = 'cutoff', spot, short(text), (media, x, y), brief
                 out.append(one)
         for media, tape in tapes.items():
             for wrong, no, right, x, y, start, to in slips(table[media], tape, orig.get(media) or ()):
                 at, end = next(((t + (max(x, a) - a) / v, t + (min(y, b) - a) / v) for m, a, b, t, v, *_ in placed if m == media and min(y, b) - max(x, a) > 0.05), (0.0, 0.0))
-                one = Cut(f'第 {ops.sec(round(at, 1))} 到 {ops.sec(round(end, 1))} 秒放的是「{wrong}」，录音里紧接着说了「{no}」「{right}」（到原录音第 {ops.sec(round(to, 2))} 秒），这几句没放。'
+                brief = f'第 {ops.sec(round(at, 1))} 到 {ops.sec(round(end, 1))} 秒放的是「{wrong}」，录音里紧接着说了「{no}」「{right}」'
+                one = Cut(f'{brief}（到原录音第 {ops.sec(round(to, 2))} 秒），这几句没放。'
                           '是说错了当场改口的，就换成后面改过来的那遍，字幕照放出来的那遍写；是在说别的事，就不用动')
-                one.kind, one.at, one.words, one.src = 'slip', (at, end), short(wrong), (media, start, to)
+                one.kind, one.at, one.words, one.src, one.brief = 'slip', (at, end), short(wrong), (media, start, to), brief
                 out.append(one)
         return sorted(out, key=lambda s: s.at)
     except ops.Bad:   # 素材不是项目里的普通文件：看不了，不是出错
@@ -316,9 +318,8 @@ def said(work, doc, film):
 
 
 def back_to_member(found, film):
-    """退回成员的话：一条成片并成一条说，免得挤掉别的事。没有就是 []。"""
+    """退回成员的话：一条成片并成一条说，免得挤掉别的事；一处一行，各有各的号。没有就是 []。"""
     if not found:
         return []
-    return [f'{film} 有 {len(found)} 处声音和字幕要看：' + '；'.join(f'{n}. {s}' for n, s in enumerate(found[:SHOWN], 1)) + '。'
-            + (f'后面还有 {len(found) - SHOWN} 处一样的，照样看。' if len(found) > SHOWN else '')
-            + ('放长以后字幕跟着重排，再出一版；本来就不要的字，就把字幕上的也去掉。' if any(s.kind == 'cutoff' for s in found) else '改了就再出一版。')]
+    return [f'声音和字幕有 {len(found)} 处要看。' + ('放长以后字幕跟着重排，再出一版；本来就不要的字，就把字幕上的也去掉。' if any(s.kind == 'cutoff' for s in found) else '改了就再出一版。')
+            + ('写得短的几处，改法和前面的一样。' if len(found) > SHOWN else '') + '\n' + '\n'.join(f'- {film} {s if n < SHOWN else s.brief}。' for n, s in enumerate(found))]

@@ -287,18 +287,24 @@ def registered(user_dir=None, limit=200):
     return sorted(out, key=lambda x: -x['at'])[:limit]
 
 
-# ---- which work in a project another program asked for -------------------------------------------------------------------
+# ---- which work in a project another program asked for, and which of it the user stopped on the home page ------------------
 #
-# Core's record says that words came from the user's side and that work was stopped; not that another program handed them over, nor that
-# it stopped the work itself. That is marked here, one small file per event (several processes write at once: nothing is ever read back
-# and written over, so no mark is lost). The window and headless/mcp.py tell by these marks what is not the user's doing.
+# Core's record says that words came from the user's side and that work was stopped; not that another program handed them over, nor whose
+# stop it was. That is marked here, one small file per event (several processes write at once: nothing is ever read back and written over,
+# so no mark is lost). The window and headless/mcp.py tell by these marks what is not the user's doing.
+#
+# A stop on the home page is of the pieces of work shown there (`jobs`, core's numbers). When that work is moving into the window just then,
+# each side writes its own mark first and looks for the other's after (headless/outside_stop.py, agent_host.py let_go with
+# shell/interface_bridge.py select): whichever comes first, one of the two sees the other.
 
 KEPT = 400   # marks per project
 _READ = {}   # marks read so far, by folder and file: a mark never changes, and an open project looks every second
+ENTRY_ASKS = False   # this process is the entry's command line (headless/cli.py entry_cli): what it asks for is another program's
 # said to the member when the user opens a project in the window while another program's work is going (headless/agent_host.py let_go)
 HANDOVER = '刚才这件活是别的 AI 让你做的，现在用户在窗口里打开了这个项目，换到这里接着做。已经做好的留着，不要从头重做，从停下的地方接着把剩下的做完。'
 HANDOVER_SHOWN = '别的 AI 叫的这件活，已换到这个窗口里接着做，用的是你的额度。想停就点「停下」。'   # what the conversation shows for it: shell/lite/界面文字.js out.carry, the same words
 MOVES = (HANDOVER, HANDOVER_SHOWN)   # core's timeline gives the shown words, its record both
+YOU_STOPPED = '你停掉了。'   # core/desk/desk.py: a stop for the user, as the state tells it
 ENDED = re.compile(r'没有做成（[^（）]*）：(?:你|用户|软件)停掉了。')   # core/desk/desk.py finish
 SOON = 120.0   # seconds between a mark here and what core writes for it
 MOVING = 15.0   # the window says HANDOVER within a second or two of the stop: until then that stop is not shown as an ending
@@ -314,7 +320,10 @@ def _digest(text):
 
 def mark(folder, kind, user_dir=None, at=None, **fields):
     """Note one event of a project; the mark (its `file` too). kind: ask (who: the name that program gave, '' for none; words: only a digest is
-    kept), taken (that ask was accepted, `at`: the ask's own time; or an answer it gave for the user), stop (that program stopped it; jobs: the numbers of the work it stopped), move (the work is let go to the window, which carries it on). Raises OSError when it cannot be written."""
+    kept), taken (that ask was accepted, `at`: the ask's own time; or an answer it gave for the user), stop (that program stopped it, or with by='user' the user did,
+    on the home page; jobs: the numbers of the work stopped), move (jobs are let go to the window, which carries them on), kept (the window did not: the user had
+    stopped them), mixed (words of the user's own are in the work that was to be stopped: it goes on), told (words: what the software
+    said to the user, given to that program to pass on). Raises OSError when it cannot be written."""
     directory = _marks_dir(folder, user_dir)
     directory.mkdir(parents=True, exist_ok=True)
     if 'words' in fields:
@@ -354,7 +363,7 @@ def marks(folder, user_dir=None):
         except (OSError, ValueError):
             continue
         seen[name] = got
-        if isinstance(got, dict) and isinstance(got.get('at'), (int, float)) and got.get('kind') in ('ask', 'taken', 'stop', 'move'):
+        if isinstance(got, dict) and isinstance(got.get('at'), (int, float)) and got.get('kind') in ('ask', 'taken', 'stop', 'move', 'kept', 'mixed', 'told'):
             out.append(got)
     return sorted(out, key=lambda m: m['at'])
 
@@ -367,7 +376,15 @@ def stopped(got, jobs):
     """Whether that program stopped this very work (`jobs`: core's numbers of what is going now): then it is not carried on in the window. An
     earlier stop, of other work, says nothing about it. Stopped before the work had a number: the newest it handed over."""
     last = max((m['at'] for m in got if m['kind'] == 'taken'), default=0.0)
-    return any(m['kind'] == 'stop' and (bool(_jobs(m) & set(jobs)) if _jobs(m) and jobs else m['at'] >= last) for m in got)
+    return any(m['kind'] == 'stop' and m.get('by') != 'user' and (bool(_jobs(m) & set(jobs)) if _jobs(m) and jobs else m['at'] >= last) for m in got)
+
+
+def called_off(got):
+    """Whether the work let go to the window last is work the user stopped on the home page: it is not carried on then. Its numbers could not be
+    told (a busy computer): the newest that program handed over."""
+    moved = next((_jobs(m) for m in reversed(got) if m['kind'] == 'move'), set())
+    last = max((m['at'] for m in got if m['kind'] == 'taken'), default=0.0)
+    return any(m['kind'] == 'stop' and m.get('by') == 'user' and (_jobs(m) & moved if moved else m['at'] >= last) for m in got)
 
 
 def _claims(got, said):
@@ -388,7 +405,8 @@ def _who(got, t):
 def outside(got, events):
     """Of a project's conversation (core's timeline), what is not the user's doing: {event id: {kind, who}}. kind: asked (another program's words
     to a member), carry (the software's words when that work moved into the window), moved (the stop that move made: nobody stopped it),
-    moving (the same, the words not said yet), stopped (that program stopped it itself).
+    moving (the same, the words not said yet), stopped (that program stopped it itself), user (the software's stop as it moved, not carried on:
+    the user had stopped it). carry has mixed=True when the user stopped it on the home page and it goes on with words of the user's own.
     `got`: marks(); the name is what the program said it is."""
     if not got:
         return {}
@@ -401,14 +419,16 @@ def outside(got, events):
             if i in claims:
                 out[e['id']] = dict(kind='asked', who=str(claims[i].get('who') or ''))
             elif e['text'].strip() in MOVES:
-                out[e['id']] = dict(kind='carry', who=_who(got, t))
+                out[e['id']] = dict(kind='carry', who=_who(got, t), **({'mixed': True} if any(m['kind'] == 'mixed' and t - 1 <= m['at'] < t + SOON for m in got) else {}))
         elif ENDED.match(e['text']):
             after = next((x for x in said[i + 1:] if x.get('seat') == 'owner'), None)
             software = '：软件停掉了。' in e['text']
-            if any(m['kind'] == 'stop' and before - 2 <= m['at'] <= t + 1 for m in got):   # marked before it is asked for (headless/agent_host.py)
+            if any(m['kind'] == 'stop' and m.get('by') != 'user' and before - 2 <= m['at'] <= t + 1 for m in got):   # marked before it is asked for (headless/agent_host.py)
                 kind = 'stopped'
             elif software and after and after['text'].strip() in MOVES and (after.get('t') or 0) - t < SOON:
                 kind = 'moved'
+            elif software and any(m['kind'] == 'kept' and t - 1 <= m['at'] < t + SOON for m in got):
+                kind = 'user'
             elif software and not after and 0 <= time.time() - t < MOVING and any(m['kind'] == 'move' and before <= m['at'] for m in got):
                 kind = 'moving'
             else:
@@ -424,9 +444,48 @@ def ending(got, events):
     return outside(got, events).get(max(ends, key=lambda e: e.get('t') or 0)['id'], {}).get('kind') if got and ends else None
 
 
-def asked_by(folder, got):
-    """The name another program gave ('' when it gave none) when the newest thing asked for in this project came from it; None when it was the
-    user, or nothing. Only the end of the record is read."""
+def origins(log, got):
+    """Whose each piece of work in core's record (`log`: its msg and msg.got events) is. dict(said: what was asked from the user's side; theirs, own: the ids
+    of those from another program, and of the user's own; carried: the software's words that carry work on; held: {job: its messages}; parents: {job: the jobs
+    its messages came from, an answer counting for the work that asked, the software's own note for the seat's work before it, a message handed out again for
+    the job that had it}; users: the jobs that are the user's: begun by their words or by such work. A word put in later, theirs or a member's, does not
+    change whose it is; another program's ask does).
+    Core hands a job all that lay waiting for the seat, not only what woke it (core/desk/desk.py wakes): notes, the software's word that a question need not be
+    waited for any more. So what began it is told from the questions among them, and only when there is none from the answers."""
+    words = {e['id']: e for e in log if e['kind'] == 'msg'}
+    said = [e for e in words.values() if e.get('sender') == 'owner' and e.get('re') is None and isinstance(e.get('text'), str)]
+    theirs = {said[i]['id'] for i in _claims(got, [dict(e, seat='owner') for e in said])}
+    carried = {e['id'] for e in said if e['text'].strip() in MOVES}
+    own = {e['id'] for e in said} - theirs - carried
+    now, came, held, parents, began, first = {}, {}, {}, {}, {}, {}   # first: the job that had a message first; now: each seat's job so far; came: whose job a message was sent from; began: what each job was begun with
+    for e in log:
+        if e['kind'] == 'msg':
+            came[e['id']] = now.get(e.get('to') if e.get('sender') == 'desk' and e.get('re') is None else e.get('sender'))
+        elif e['kind'] == 'msg.got' and e.get('via') != 'stop' and e.get('id') in words:
+            m, n = words[e['id']], e.get('job')
+            now[m.get('to')] = n
+            begins, up = n not in held or e.get('via') == 'job', came.get(m['id'] if m.get('re') is None else m['re'])
+            if first.setdefault(m['id'], n) != n:   # handed out again: the software was closed over it
+                up = first[m['id']]
+            held.setdefault(n, []).append(m)
+            parents.setdefault(n, set()).add(up)
+            if begins:
+                began.setdefault(n, []).append((m['id'], up))
+
+    users = set()
+    for n in sorted(held):   # what began a job is of an earlier one: each is told once, from those before it
+        woke = [(i, up) for i, up in began[n] if words[i].get('ask', words[i].get('re') is None)] or [(i, up) for i, up in began[n] if words[i].get('re') is not None] or began[n]
+        again = [first[i] for i, _ in woke if first[i] < n]
+        ups = [up for i, up in woke if i not in own and up is not None]
+        mine = any(i in own and first[i] == n for i, _ in woke) or (max(again) in users if again else bool(ups) and all(up in users for up in ups))
+        if mine and not any(m['id'] in theirs or m['id'] in carried for m in held[n]):
+            users.add(n)
+    return dict(said=said, theirs=theirs, own=own, carried=carried, held=held, parents=parents, users=users)
+
+
+def asked_by(folder, got, seats):
+    """Of the work going now (`seats`: core's state), what another program asked for: dict(who: the name it gave, '' for none; jobs: core's numbers), when the
+    newest thing asked for in this project came from it. None when that was the user's, or nothing. Only the end of the record is read."""
     if not any(m['kind'] == 'ask' for m in got):
         return None
     try:
@@ -436,22 +495,28 @@ def asked_by(folder, got):
             lines = f.read().decode('utf-8', 'replace').split('\n')   # not splitlines: words may hold other line separators
     except OSError:
         return None
-    said = []
+    log = []
     for line in lines:
-        if '"owner"' not in line:
+        if '"msg' not in line:
             continue
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if isinstance(e, dict) and e.get('kind') == 'msg' and e.get('sender') == 'owner' and e.get('re') is None and isinstance(e.get('text'), str):
-            said.append(dict(seat='owner', re=None, text=e['text'], t=e.get('t') or 0))
-    if not said:
+        if isinstance(e, dict) and e.get('kind') in ('msg', 'msg.got') and 'id' in e:
+            log.append(e)
+    work = origins(log, got)
+    if not work['said']:
         return None
-    if said[-1]['text'].strip() in MOVES:
-        return _who(got, said[-1]['t'])
-    hit = _claims(got, said).get(len(said) - 1)
-    return str(hit.get('who') or '') if hit else None
+    last = work['said'][-1]
+    if last['id'] in work['carried']:
+        who = _who(got, last.get('t') or 0)
+    elif last['id'] in work['theirs']:
+        who = next(str(m.get('who') or '') for i, m in _claims(got, [dict(e, seat='owner') for e in work['said']]).items() if work['said'][i] is last)
+    else:
+        return None
+    going = {s['job']: s.get('code') for s in seats if s.get('code') != 'idle' and type(s.get('job')) is int and s['job'] not in work['users']}
+    return dict(who=who, jobs=sorted(going)) if any(code != 'waiting' for code in going.values()) else None
 
 
 # ---- run under one of the software's own members? ------------------------------------------------------------------------

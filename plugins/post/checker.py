@@ -31,6 +31,8 @@ HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 HOME, OUT = '后期', '成片.mp4'
 CHANGED = 24          # 一个像素算「改过」：任一颜色通道差超过这么多（中间版本的编码噪声远小于它）
 TILE = 8              # 框外按 8x8 的小块比平均差
+FULL = 223            # 一小块里八成多的像素都改过，算这一块整个变了（重编带来的差，最多到六成）
+COVERS = ('打码', '去水印', '抠像', '智能抠像', '消除')   # 活.json 的 note 开头这样写的，是要遮住、去掉东西的活（easy.py、ai_easy.py 的 start_job）
 LOCAL = 12            # 一个小块平均差超过它，算这里动了
 LOCAL_SHARE = 0.002   # 一帧里超过这么多比例的小块动了，这一帧框外算变了
 CLUSTER = 9           # 或者动了的小块里有这么多挨在一起（一小块东西被改了，4K 画面里也算）
@@ -166,6 +168,8 @@ def inside(top, rel, what):
 
 class Case:
     """一件活：活.json 里的事实，加上算好的选帧和颜色换算。路径、颜色矩阵这些拼进命令的东西先核对过。"""
+    full = ()     # 每一帧框里有没有整块变了的（box_counts 量）；没量过是空的
+    lean = ()     # 框里每一小块从头到尾平均偏了多少（box_counts 量）
     fill = None   # 这一段帧不匀，或者有放着不动的时候：开头放着的是原片哪一刻的一帧。平常的视频没有
 
 
@@ -205,6 +209,11 @@ class Case:
         self.output = self.folder / OUT
         self.sound_file = inside(self.project, sound['file'], '换成的声音') if sound.get('mode') == '换成' else None
         self.dur = float(self.n / self.fps)
+
+    @property
+    def covers(self):
+        """这件活是要遮住、去掉东西的：一点没动，那东西就还露着。"""
+        return self.intent.get('what') in ('去掉', '换成') or (str(self.spec.get('note') or '').split() or [''])[0] in COVERS
 
     def time_of(self, k):
         return self.first + k / float(self.fps)
@@ -345,16 +354,69 @@ def union(case, margin=0):
 
 
 def box_counts(case):
-    """每一帧框里大约有多少像素改过（任一通道差超过 CHANGED）。每帧都看，只出很小的一点数据：框缩成几千个小块，每块记改过的比例。"""
+    """每一帧框里大约有多少像素改过（任一通道差超过 CHANGED）。每帧都看，只出很小的一点数据：框缩成几千个小块，每块记改过的比例。
+    同一遍里还量两样，记在 case 上：full，每一帧有没有整块变了的；lean，每一小块从头到尾平均偏了多少（已经有整块变了的就不用量，是空的）。"""
     x0, y0, w, h = union(case)
     tile = max(4, math.ceil(math.sqrt(w * h / 4096)))
     tw, th = max(1, w // tile), max(1, h // tile)
     cut = "'255*gt(val,%d)'" % CHANGED
-    tail = (f'[o][s]blend=all_mode=difference,crop={w}:{h}:{x0}:{y0},lut=c0={cut}:c1={cut}:c2={cut},'
-            f'scale={tw}:{th}:flags=area,format=gbrp[d]')
-    per = (w * h) / (tw * th) / 255
-    plane = tw * th
-    return [round(max(sum(buf[p * plane:(p + 1) * plane]) for p in range(3)) * per) for buf in case.frames(tail, 'gbrp', plane * 3)]
+    small, crop = f'scale={tw}:{th}:flags=area,format=gbrp', f'crop={w}:{h}:{x0}:{y0}'
+    tail = (f'[o]split[o1][o2];[s]split[s1][s2];[o1][s1]blend=all_mode=difference,{crop},lut=c0={cut}:c1={cut}:c2={cut},{small}[dd];'
+            f'[o2][s2]blend=all_mode=grainextract,{crop},{small}[gg];[dd][gg]vstack[d]')
+    per, plane = (w * h) / (tw * th) / 255, tw * th
+    counts, case.full, case.lean, total = [], [], [], [0] * (3 * plane)
+    for buf in case.frames(tail, 'gbrp', plane * 6):
+        parts = [buf[p * 2 * plane:p * 2 * plane + plane] for p in range(3)]
+        counts.append(round(max(map(sum, parts)) * per))
+        case.full.append(max(map(max, parts)) >= FULL)
+        if total and not case.full[-1]:
+            total = [a + b for a, b in zip(total, b''.join(buf[(p * 2 + 1) * plane:(p + 1) * 2 * plane] for p in range(3)))]
+        else:
+            total = []
+    if total and counts:
+        far = [abs(v / len(counts) - 128) for v in total]
+        case.lean = [max(far[k::plane]) for k in range(plane)]
+    return counts
+
+
+def redone(case, counts, most=24, side=240):
+    """框里原来看得见的细节（隔壁两个点差多少），被改掉了几成，原来有多少：(几成, 多少)。抽着看，大框先缩小，只看大样子。
+    去掉一行淡字，那点细节全没了；重编一遍，只差一点。原来就没什么细节的（很暗、一片平）说不准，看第二个数。"""
+    x0, y0, w, h = union(case)
+    k = max(1.0, max(w, h) / side)
+    tw, th = max(4, round(w / k / 2) * 2), max(4, round(h / k / 2) * 2)
+    picks = {round(i * (case.n - 1) / (most - 1)) for i in range(most)} | set(sorted(range(len(counts)), key=lambda i: -counts[i])[:6])
+    shape, keep, out = f'crop={w}:{h}:{x0}:{y0},scale={tw}:{th}:flags=area,format=gray', '+'.join(f'eq(n,{p})' for p in sorted(picks)), []
+    for buf in case.frames(f"[o]{shape}[oc];[s]{shape}[sc];[sc][oc]vstack,select='{keep}'[d]", 'gray', tw * th * 2):
+        src, new, was, off = buf[:tw * th], buf[tw * th:], 0, 0
+        for step, stop in ((1, tw - 1), (tw, tw)):   # 右边一个点，下边一个点
+            for r in range(0, tw * (th - 1), tw):
+                for a, b, c, d in zip(src[r:r + stop], src[r + step:r + step + stop], new[r:r + stop], new[r + step:r + step + stop]):
+                    was += (b - a) ** 2
+                    off += (b - a - d + c) ** 2
+        out.append((off / max(was, 1), was / (2 * (tw - 1) * (th - 1))))
+    return sorted(out)[len(out) // 2] if out else (0.0, 0.0)
+
+
+def untouched(case, counts):
+    """框里其实没动过。片子重编一遍，边上总有些像素差得多，不能就当成改过了：真改过的，总有一小块几乎整块都变了。
+    一块都没有的，再看从头到尾偏得明显的小块：重编的差一帧一个样，平均下来抵掉了。有几块、占到百分之一就算改过。
+    细线、淡字占不到那么多，可是比旁边的块高出一截，又有像素差得多，一块就算。只有几帧的抵不干净，不这么看。
+    还不够的，要遮住、去掉东西的活再看原来的细节是不是几乎全没了；别的活（调色、磨皮）本来就改得淡，宁可当它动过。"""
+    if not case.full:
+        return not any(counts)
+    if any(case.full) or any(counts) and not case.covers:
+        return False
+    far = sum(x > (10 if case.covers else 3) for x in case.lean)
+    if far >= max(min(3, math.ceil(len(case.lean) / 20)), len(case.lean) / 100):
+        return False
+    if not any(counts):   # 一个像素都没差过 CHANGED：细节变了也可能是重编抹掉了颗粒，不拿它当做上了
+        return True
+    usual = sorted(case.lean)[len(case.lean) // 2] if case.lean else 0   # 大红大黄的底，重编会整个偏一点，要比它高出一截才算
+    if len(counts) >= 8 and any(x > max(10, 2.5 * usual) for x in case.lean):
+        return False
+    share, was = redone(case, counts)
+    return not (share >= 0.8 and was >= 2)   # 真去掉的，细节几乎全没了；重编抹掉颗粒的，变一半上下
 
 
 def in_boxes(case, x, y):
@@ -492,9 +554,12 @@ def inspect(case, problems):
         return False, f'成片 {len(counts)} 帧', {}, {}, counts
     region = union(case, 16)
     removing = case.intent.get('what') in ('去掉', '换成')
-    if not any(counts):
-        problems.append(f'意图里说要在{case.box_words()}里{case.intent.get("what")}，成片框里和原片一样，什么都没改。')
-        return False, f'每帧都看了，{case.n} 帧框里都没改', {}, {}, counts
+    if untouched(case, counts):
+        same = not any(counts) and max(case.lean or [0]) <= 3
+        problems.append(f'意图里说要在{case.box_words()}里{case.intent.get("what")}，' + ('成片框里和原片一样，什么都没改。' if same else
+                        '框里几乎看不出改动，多半没做上。打开对比图看一眼：真去掉了、盖住了就照用，不要为了这句把码打大、打重；没有的，把这一件重做。'))
+        kept = {k: (src, out) for k, src, out in crops(case, region, sorted({0, case.n // 2, case.n - 1}))}
+        return False, f'每帧都看了，{case.n} 帧框里都{"没改" if same else "几乎看不出改动"}', kept, {}, counts
     w, h = region[2], region[3]
     room = max(3, min(8, 150_000_000 // (6 * w * h)))   # 留给对比图的帧：框大时少留几帧，不占太多内存
     biggest = max(range(case.n), key=counts.__getitem__)
@@ -502,7 +567,7 @@ def inspect(case, problems):
         kept = {k: (src, out) for k, src, out in crops(case, region, sorted({0, case.n // 2, case.n - 1, biggest}))}
         return True, f'每帧都看了，框里改了的 {sum(1 for c in counts if c)} 帧', kept, {}, counts
     picks, sampled = pick_frames(case, region, counts)
-    typical = sorted(c for c in counts if c)[len([c for c in counts if c]) // 2]
+    typical = sorted(c for c in counts if c)[len([c for c in counts if c]) // 2] if any(counts) else 0   # 改得很淡的，一个像素都够不上 CHANGED
     marks, edges, kept, removed = {}, [], {}, []
     show = set(picks[::max(1, len(picks) // 3)][:3]) | {biggest}
     for k, src, out in crops(case, region, picks):

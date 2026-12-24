@@ -45,6 +45,6 @@
 #cut-page{padding-bottom:var(--mem-dock,0px)}
 .mem-float[hidden]{display:none}
 /* 剪辑页全屏预览时（.cut-view.cut-full，z-index 45）不浮在上面：卡是 900，收起那一行正好压在全屏底下那排按钮上（画幅、预览画质、退出全屏）。退出全屏照原样回来，卡的内容和勾选都不动 */
-body:has(.cut-view.cut-full) .mem-float{display:none}
+body.cut-fullscreen .mem-float{display:none}   /* cut-fullscreen 由 cut/page.js 的 setFull 加减，不写成 body:has(…)：那样页面里每插一个节点整页样式都要重算 */
 .mem-clash{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 4px 28px;padding:4px 8px;border-radius:6px;font-size:12px;color:var(--t1);background:var(--subtle-sel)}
 .mem-clash>span{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}

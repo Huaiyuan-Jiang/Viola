@@ -25,20 +25,20 @@ const about=t=>{const x=parse(t),n=v=>typeof v==='number'&&Number.isFinite(v),st
 const listed=folder=>Object.fromEntries(noFile(folder).slice(1).map(x=>[x.split(/\s/)[0],x]).filter(([id])=>line().ID.test(id)).map(([id,x])=>[id,about(x.slice(id.length))]));
 function setNumber(folder,no,ids=listed(folder)){inside.write(folder,line().HOME+'/'+NUMBER,[no,...Object.keys(ids).sort().map(id=>(id+' '+(Object.keys(ids[id]).length?JSON.stringify(ids[id]):'')).trim())].join('\n'));}
 // 定过以后调：把选了「用」的几件重写一遍，只划用户在这台上退回过的；这台不认识的不动。写不进去不要紧，它只是多一样凭据
-function mark(folder){try{const no=numberOf(folder);if(!no)return;const had=listed(folder),ids={...had},todo={};
+function mark(folder,texts){try{const no=numberOf(folder);if(!no)return;const had=listed(folder),ids={...had},todo={};
   for(const [id,d] of Object.entries(store.all(folder)))if(d&&d.state==='用'){if(!had[id]||had[id].spec!==d.spec_sha256)todo[id]=d;}else if(d&&d.state==='退回')delete ids[id];
-  if(Object.keys(todo).length){const got=require('./cut/post-guard.cjs').where(folder,todo);for(const id of Object.keys(todo))ids[id]=got[id]?about(JSON.stringify(got[id])):had[id]||{};}
+  if(Object.keys(todo).length){const got=require('./cut/post-guard.cjs').where(folder,todo,texts);for(const id of Object.keys(todo))ids[id]=got[id]?about(JSON.stringify(got[id])):had[id]||{};}
   const text=x=>JSON.stringify(Object.entries(x).sort());if(text(ids)!==text(had))setNumber(folder,no,ids);}catch{}}
 // 用户点「用」「退回」以前调：两边的编号都要在。写不进去就抛，由后期页当场告诉用户没记下
 function ensure(folder){const mine=store.number(folder),its=numberOf(folder),no=its||mine||store.fresh();if(!its)setNumber(folder,no);if(mine!==no)store.setNumber(folder,no);return no;}
 
 // 项目里的每一件：{dir 现在的文件夹, id, raw 活.json, copy 抄件, broken 抄件在但读不出}
 function jobsOf(folder,dirs){const out=[];
-  for(const dir of dirs){const raw=parse(small(folder,base(dir)+line().SPEC)||''),id=raw&&line().ID.test(dir)&&line().cleanSpec(raw,dir)?dir:raw&&typeof raw.id==='string'&&line().ID.test(raw.id)?raw.id:'';   // 和剪辑页一样：成片写在这个文件夹里的就照文件夹的名字，不然照活.json 里的编号
+  for(const dir of dirs){const words=small(folder,base(dir)+line().SPEC),raw=parse(words||''),id=raw&&line().ID.test(dir)&&line().cleanSpec(raw,dir)?dir:raw&&typeof raw.id==='string'&&line().ID.test(raw.id)?raw.id:'';   // 和剪辑页一样：成片写在这个文件夹里的就照文件夹的名字，不然照活.json 里的编号
     const text=small(folder,base(dir)+line().MINE),copy=text==null?null:line().cleanDecision(parse(text));
     if(!id){if(copy&&line().ID.test(dir))out.push({dir,id:dir,raw:{},copy,broken:false});continue;}   // 活.json 坏了，抄件还在：照样算一件
     if(id!==dir&&(dirs.includes(id)||out.some(x=>x.id===id)))continue;
-    out.push({dir,id,raw,copy,broken:text!=null&&!copy});}
+    out.push({dir,id,raw,copy,words,broken:text!=null&&!copy});}
   return out;}
 
 // 剪辑页每五秒来问一次：后期里的文件夹、抄件、用户那边的记录都没变，半分钟内照上次的回；这里一件都没定过的，没变就不重找
@@ -55,7 +55,7 @@ async function settle(folder){
 async function look(folder,dirs){
   const jobs=jobsOf(folder,dirs);let its=numberOf(folder),pending=new Set(store.pending(folder)),have=store.known(folder),mine=store.number(folder);
   // 一样都没有：从没定过，或者以前的版本在别处定过而抄件也没了
-  const log=store.log(),here=j=>have?line().cleanDecision(store.read(folder,j.id)):null;
+  const log=store.log(),at0=new Map(),here=j=>{if(!have)return null;if(!at0.has(j.id))at0.set(j.id,line().cleanDecision(store.read(folder,j.id)));return at0.get(j.id);};   // 这一趟里每件只读一次；真要写以前再读一遍新的
   let mode='same';   // 这个位置的旧记录：same 就是这个项目的；match 编号对不上号，可是有一件和抄件说的是同一笔；old 以前的版本留下的，没有编号
   if(have&&!mine)mode='old';
   else if(mine&&its!==mine){   // 编号没有、或者是别的：除非记着的和抄件有一件是同一笔，不然就是换了一个项目，旧记录挪到一边，当头一次见到来认
@@ -102,7 +102,8 @@ async function look(folder,dirs){
   const nums=new Set([its,mine].filter(Boolean)),h0=alive&&inside.stat(folder,line().HOME+'/'+NUMBER),cut=h0?h0.st.birthtimeMs:Infinity,names=listed(folder);
   const last=id=>{const e=(log.jobs.get(id)||[]).filter(x=>nums.has(x.number)&&time(x)<=cut).sort((a,b)=>time(b)-time(a))[0];return e?line().cleanDecision(entry(id,e)):null;};
   for(const j of jobs){if(asked.includes(j))continue;const k=takes.findIndex(([x])=>x===j),ref=k>=0?takes[k][2]:here(j);if(ref&&ref.state==='用')continue;const e=last(j.id),c=j.copy,later=t=>!!ref&&time(ref)>=t;
-    if(e&&e.state==='用'&&!later(time(e))||c&&c.state==='用'&&!later(time(c))||j.id in names&&!(c&&later(time(c)))){asked.push(j);any=true;if(k>=0)takes.splice(k,1);const h=held.findIndex(([id])=>id===j.id);if(h>=0)held.splice(h,1);}}
+    if(e&&e.state==='用'&&!later(time(e))||c&&c.state==='用'&&!later(time(c))||j.id in names&&!(c&&later(time(c)))){const cur=have?line().cleanDecision(store.read(folder,j.id)):null;if(cur&&cur.state==='用'&&!same(cur,ref))continue;   // 认的这一会儿用户自己刚点了「用」，不再问他
+      asked.push(j);any=true;if(k>=0)takes.splice(k,1);const h=held.findIndex(([id])=>id===j.id);if(h>=0)held.splice(h,1);}}
   // 整件都找不到了、或者活.json 坏了的，最后定的是「用」：把这一笔认过来，出片前那一道才说得出少了哪一件
   const lost=[],gone=async id=>{if(!line().ID.test(id)||jobs.some(j=>j.id===id)||lost.some(([x])=>x===id))return;const l=have?line().cleanDecision(store.read(folder,id)):null,all=[last(id),...born?(await readAll(from.filter(h=>h.ids.includes(id)),id)).map(x=>x.d):[]].filter(Boolean).sort((a,b)=>time(b)-time(a)),e=all[0];if(e&&e.state==='用'&&(!l||time(l)<time(e))){lost.push([id,e]);any=true;}};
   for(const id of new Set([...log.jobs.keys(),...from.flatMap(h=>h.ids)]))await gone(id);
@@ -123,8 +124,8 @@ async function look(folder,dirs){
   const noted=born&&from.some(h=>{try{return Object.values(parse(fs.readFileSync(path.join(h.dir,'原片在哪.json'),'utf8'))||{}).some(x=>x&&x.sha);}catch{return false;}}),must=lost.filter(([,e])=>e.no||!noted).map(([id])=>id);if(must.length)require('./cut/post.cjs').noteLayers(folder,must,{must:true});
   // 以前的版本定的没记过流水：补一笔，以后复制出去的那份才查得到。复制出来的另发一个编号，别的照旧
   const no=born&&alive?store.fresh():its||mine||store.fresh();
-  tried(()=>{for(const [id,e] of held)if(!wait.has(id)&&!(log.jobs.get(id)||[]).some(x=>same(x,e)))store.addLog({...e,job:id,number:no});});
-  tried(()=>{if(numberOf(folder)!==no)setNumber(folder,no);if(store.number(folder)!==no)store.setNumber(folder,no);if(store.seat(no)!==store.keyOf(folder))store.setSeat(no,store.keyOf(folder));});mark(folder);
+  tried(()=>store.addLog(...held.filter(([id,e])=>!wait.has(id)&&!(log.jobs.get(id)||[]).some(x=>same(x,e))).map(([id,e])=>({...e,job:id,number:no}))));
+  tried(()=>{if(numberOf(folder)!==no)setNumber(folder,no);if(store.number(folder)!==no)store.setNumber(folder,no);if(store.seat(no)!==store.keyOf(folder))store.setSeat(no,store.keyOf(folder));});mark(folder,new Map(jobs.filter(j=>j.words!=null).map(j=>[j.dir,j.words])));
   return {asked:want(),shaky};
 }
 // 这一件处理的是哪份原片；单独一层的人物不换原片，给空的

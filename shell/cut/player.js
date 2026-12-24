@@ -184,7 +184,7 @@
           if(old.track!==track||(old.until>t&&old.start-t<PRELOAD)||old.media!==c.media||old.kind!==kind||old.url!==url||
              !old.ready||old.error||old.seeking||!old.el.paused||old.el.seeking||old.el.ended||old.el.readyState<2)continue;
           if(at==null)at=M.sourceTime(c,t);
-          const goal=this.playing?at:this.aim(c,at);   // 停着时直接定到要停的那一帧（和 sync 一样），不先定到前一帧再定一次
+          const goal=this.aim(c,at);   // 直接定到要的那一帧（和 sync 一样），不先定到前一帧再定一次
           if(old.el.currentTime!==goal){old.el.currentTime=goal;old.seeking=true;}
           old.reverseReady=false;old.aimed=this.playing?null:goal;
           this.pool.delete(id);
@@ -206,6 +206,14 @@
     // 停着时要 video 定位到的时刻（素材的秒）：和导出同一个「不晚于」的余量
     // 2 微秒按素材的秒算、至少 2 微秒：慢放（0.1 倍）时 TEPS×变速 只有 0.2 微秒，盖不住浏览器的微秒截断。导出 export.cjs 同一个算法
     aim(c,want){const s=this.slack?+this.slack(c.media)||0:0;return want+TEPS*Math.max(1,c.freeze?1:(c.speed||1))+(s>0?s:0);}
+    // 素材元素放到素材的 want 秒，该给它哪个时刻：画面不管停着还是放着都带余量，声音照原样。入点、接缝的秒数只留六位小数，常比那一帧的时刻小不到一微秒，
+    // 不带余量浏览器给的是前一帧：剪掉的、打码盖住的那一帧就在接缝上闪出来
+    spot(p,c,want){return p.kind==='audio'?want:this.aim(c,want);}
+    // 已经停在差不多的地方，不用再跳：差不到 50 毫秒，而且没落在这一段入点以前（前面是剪掉的）。刚跳过这一处还是没到的（素材到头了）不来回跳
+    near(p,c,goal){const at=p.el.currentTime;return Math.abs(at-goal)<=0.05&&(p.kind==='audio'||c.in<1e-6||at>=this.aim(c,c.in)-1e-6||p.gave===goal);}
+    go(p,goal){p.gave=goal;p.el.currentTime=goal;p.seeking=true;}
+    // 放着的 <video> 走到这一段外头去了（它自己的钟快了一点，已经放到出点以后）：那一帧是剪掉的，不画
+    astray(p,c){if(!this.playing||this.rate<0||c.freeze||p.kind==='audio')return false;const at=p.el.currentTime;return at<c.in-1e-6||at>=c.in+c.duration*c.speed-2e-6;}
     // 让素材元素对上时间 t：放着的跟着放，停着的跳到那一帧
     sync(p,c,t,track){const want=M.sourceTime(c,t);const el=p.el;
       if(p.gain)p.gain.gain.value=track.muted?0:Math.max(0,M.gainAt(c,t));
@@ -218,11 +226,11 @@
       const speed=c.freeze?1:Math.min(16,Math.max(.0625,c.speed*(this.rate>0?this.rate:1)));
       if(el.playbackRate!==speed)el.playbackRate=speed;
       const keep=c.keep_pitch!==false;if(el.preservesPitch!==keep)el.preservesPitch=keep;   // 变速时变调（keep_pitch=false）和导出一样
-      if(this.playing&&this.rate>0&&!c.freeze){p.aimed=null;if(el.paused){if(Math.abs(el.currentTime-want)>0.05){el.currentTime=want;p.seeking=true;}const pr=el.play();if(pr&&pr.catch)pr.catch(()=>{});}
-        else if(Math.abs(el.currentTime-want)>(this.wrapped ? 0.01 : DRIFT)){el.currentTime=want;p.seeking=true;}}
+      if(this.playing&&this.rate>0&&!c.freeze){p.aimed=null;if(el.paused){const goal=this.spot(p,c,want);if(!this.near(p,c,goal))this.go(p,goal);const pr=el.play();if(pr&&pr.catch)pr.catch(()=>{});}
+        else if(Math.abs(el.currentTime-want)>(this.wrapped ? 0.01 : DRIFT))this.go(p,this.spot(p,c,want));}
       // 停着：要的时刻一变就重新定位（原来只在差 10 毫秒以上才定位，120 帧每秒逐帧走一步不到 10 毫秒，预览不动）；
       // 时刻没变就不再定位（定在素材结尾外、浏览器夹回结尾时不会一直重定位）。放过、预载、换片段时 aimed 清掉，回来再定一次
-      else{if(!el.paused)el.pause();const goal=p.kind==='audio'?want:this.aim(c,want);   // 声音没有帧，不用问余量
+      else{if(!el.paused)el.pause();const goal=this.spot(p,c,want);   // 声音没有帧，不用问余量
         if(!p.seeking&&(p.aimed==null||Math.abs(p.aimed-goal)>1e-7)){el.currentTime=goal;p.aimed=goal;p.seeking=true;}}}
     // 片尾是最后一帧之后的剪点。画面取最后一帧，时间码、剪点和粘贴仍取完整时长。
     displayTime(t){
@@ -255,8 +263,8 @@
         // 下一个片段提前建好、跳到入点，切过去时不卡
         const next=preloadClip(track.clips,t);
         if(next&&!next.hidden&&!(track.kind==='video'&&this.isImage(next))){const p=this.elFor(next,track.kind,track,t,next.in);used.add(next.id);if(!p.el.paused)p.el.pause();if(p.gain)p.gain.gain.value=0;
-          const goal=this.playing||p.kind==='audio'?next.in:this.aim(next,next.in);   // 停着时预载就定到要停的那一帧，切过去不用再定一次
-          if(!p.seeking&&Math.abs(p.el.currentTime-goal)>0.05){p.el.currentTime=goal;p.seeking=true;p.aimed=this.playing||p.kind==='audio'?null:goal;}}}
+          const goal=this.spot(p,next,next.in);   // 预载就定到入点那一帧，切过去不用再定一次
+          if(!p.seeking&&!this.near(p,next,goal)){this.go(p,goal);p.aimed=this.playing||p.kind==='audio'?null:goal;}}}
       for(const [id,p] of this.pool)if(!used.has(id)){if(!p.el.paused)p.el.pause();if(p.gain)p.gain.gain.value=0;}
       // 不用的元素留着太多会占内存：只留最近用过的 POOL 个
       if(this.pool.size>POOL)for(const [id,p] of this.pool){if(this.pool.size<=POOL)break;if(!used.has(id))this.drop(id,p);}
@@ -268,7 +276,7 @@
     // 画 t 这一刻：画布像素大小由外面定，按比例缩放时间线画布的坐标
     // 正在跳到新位置、还没拿到那一帧的素材：预览先留着上一帧不重画（剪映也是这样），最多留 1 秒
     holding(t){const now=performance.now();let wait=false;for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden||this.isImage(c))continue;
-        const p=this.pool.get(c.id);if(p&&!p.error&&(p.seeking||p.el.readyState<2))wait=true;}
+        const p=this.pool.get(c.id);if(p&&!p.error&&(p.seeking||p.el.readyState<2||this.astray(p,c)))wait=true;}
       if(!wait){this.holdSince=0;return false;}if(!this.holdSince)this.holdSince=now;return now-this.holdSince<1000;}
     // 预览是不是已经画好 t 这一刻（素材都到位了），验收用
     settled(){if(!this.doc)return false;if(this.playing)return true;return !this.holding(this.displayTime(this.t))&&!this.dirty;}

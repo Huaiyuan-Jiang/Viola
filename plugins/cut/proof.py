@@ -164,9 +164,9 @@ def echo(doc, work, total, ep=''):
     if not hits:
         return []
     where = '；'.join(f'第 {short(a)} 秒「{t[:24]}」' for a, _, t in hits[:5]) + (f' 等 {len(hits)} 处' if len(hits) > 5 else '')
-    return [dict(kind='echo', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False, where=[dict(spans=[[round(a, 1), round(b, 1)] for a, b, _ in hits])],
-                 say=f'这些字卡和同时出的字幕几乎是同一句话，观众同一句要读两遍：{where}。优先把字卡缩成关键词或数字，保留原意。'
-                     '用户要求全程烧录字幕时，保留每句字幕。有意重复强调的，回话里说一句。')]
+    return [dict(kind='echo', at=round(hits[0][0], 1), to=round(hits[0][1], 1), must=False, where=[dict(spans=[[round(a, 1), round(b, 1)] for a, b, _ in hits])], cards=[t[:24] for *_, t in hits],
+                 say=f'这些字卡和同时出的字幕几乎是同一句话，观众同一句要读两遍：{where}。优先把字卡缩成关键词或数字，保留原意。不要为了不再提醒去挪字卡、删字幕。'
+                     '用户要求全程烧录字幕时，保留每句字幕。有意重复强调的、用户点名要两样都出的，照样出，交片时写一句原因。')]
 
 
 REVIEW = re.compile(r'审片|审核|核对|review|check|verif', re.I)

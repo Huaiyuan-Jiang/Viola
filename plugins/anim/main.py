@@ -12,7 +12,7 @@ from . import build, lands
 from . import lottie as LOT
 from . import pieces
 from . import plate as PL
-from . import says
+from . import card_size, says
 from . import templates as T
 from . import work as W
 from .work import Bad
@@ -23,10 +23,12 @@ except ImportError:
     three = None
 
 HELP = '''anim：做一段动画（MG 文字、数字、图表动画；3D 见 anim 3d help），渲成视频放进时间线。
-最快：anim make 名字 模板 --title "大标题" [--sub "副标题"] [--like 集名]：建好、渲好，回话给放进时间线的命令。
+最快，一条命令建好、渲好，回话给放进时间线的命令：
+- 口播里讲的意思弹成字卡（要点卡、重点）：anim make 名字 要点 --says 集名@起-止 --overlay，那几秒只有一句就用 金句。
+- 用户给定的字、片名、章节名：anim make 名字 标题 --title "大标题" [--sub "副标题"] [--like 集名]。
 一步步：
 - anim list：有哪些模板、每个要写什么。
-- anim new 名字 [--like 集名 | --size 1080x1920] [--fps 30] [--overlay]：建一个动画（画面大小照那一集）。--overlay 是叠在实拍上的透明叠加层：每场不铺底色，标题卡、图表、人名条按 --place 摆在画面一角或正中（图形动画的底也是透明的），全规格出带透明的 .mov，anim put 放到实拍上面一条轨，底下的实拍照常看得见。
+- anim new 名字 [--like 集名 | --size 1080x1920] [--fps 30] [--overlay]：建一个动画（画面大小照那一集）。--overlay 是叠在实拍上的透明叠加层：每场不铺底色，要点卡、标题卡、图表、人名条按 --place 摆在画面一角或正中（图形动画的底也是透明的），全规格出带透明的 .mov，anim put 放到实拍上面一条轨，底下的实拍照常看得见。
 - anim new 名字 --plate 素材 [--from 秒] [--to 秒]：拿一段实拍当参照做叠加层（实拍上加标题卡、图表用它）：画面大小、帧率照那一集（没有集就照这段实拍），第一场不写 --dur 就和这段一样长。
 - anim add 名字 模板 [--dur 秒] [--title 字] [--sub 字] [--items "a|b|c"] [--value 数] [--unit 字] [--label 字] [--quote 字] [--source 字] [--bars "甲=1,乙=2"] [--text 键=值] [--color 8b6cff] [--bg 11131f] [--over 场号] [--place 左|右|上|下|中|左上|右上|左下|右下]：加一场。模板写「手写」就给你一个空的场景文件自己写；写「图形动画」是线条一笔画出来、框和圈、字一个一个出来（--text graphic=图形/01.json，图形说明没写就先放一份例子给你改）。
 - 卡片的字照讲话填：要点、金句、标题加 --says 集名@起-止（成片第几秒到第几秒），软件照那几秒讲的话填字，不用自己抄；填好照样能 anim set 改。叠在实拍上的要点、金句卡都要写 --says；自己写的字软件逐行和那几秒的话对，不是那几秒讲的退回来一次；没写错就加 --why "一句原因"，照做。
@@ -246,7 +248,7 @@ def duration(raw, default):
 def drawn(plan, scene):
     """图形模板照这一场的设置出的场景文件。叠加层：不铺底色，字框按 --place 摆。"""
     return T.make(scene['template'], scene['id'], plan['size'], scene['dur'], scene.get('text') or {}, scene.get('bg'), scene.get('color'),
-                  clear=bool(scene.get('over') or plan.get('overlay')), place=scene.get('place'), roll=scene.get('roll'), scaled=scene.get('scaled'))
+                  clear=bool(scene.get('over') or plan.get('overlay')), place=scene.get('place'), roll=scene.get('roll'), fit=scene.get('fit'), scaled=scene.get('scaled'))
 
 
 REDRAWN = '柱子高低按数重画了'
@@ -274,21 +276,54 @@ THIN = '照比例画细得看不见，只看得到它的数'
 
 def thin(scene):
     """不到满格百分之一的柱子（一根独大，或者几根都是很小的百分数），照数画就看不见。不偷偷画高，跟成员说一声。"""
-    bars = T.bars_of((scene.get('text') or {}).get('bars')) if scene.get('template') == '柱状' else []
-    lost = [n for n, v, _ in bars if 0 < v < T.full(bars) / 100]
+    text, solid = scene.get('text') or {}, scene.get('template') == '3d-柱状图' and three is not None
+    try:
+        bars = T.bars_of(text.get('bars')) if scene.get('template') == '柱状' else [(n, v, '') for n, v in three._items(text.get('bars') or text.get('items'))] if solid else []
+    except ValueError:   # 三维的写错了：出场景文件那一步会说清楚
+        return ''
+    lost = [n for n, v, _ in bars if 0 < v < (max(x for _, x, _ in bars) if solid else T.full(bars)) / 100]
     return f'「{"、".join(lost)}」在整张图里太小，{THIN}。软件没偷偷画高，想看清就改用数字卡。' if lost else ''
 
 
 def by_hand(folder, plan, scene):
-    """这一场的场景文件被成员手改过：和照它现在的设置从模板出的不一样。读不出来的也当手改过，不去动它。"""
+    """这一场的场景文件被成员手改过。写它的时候记过指纹的照指纹说（以后模板变了，没人动过的卡不会被说成手改过）；
+    没有记录的（以前做的）看和照它现在的设置从模板出的一不一样。读不出来的也当手改过，不去动它。"""
+    if str(scene['id']) in _records(folder):
+        return not build.scene_path(folder, scene['id']).is_file() or hand_edited(folder, scene)
     try:
         return build.scene_path(folder, scene['id']).read_text(encoding='utf-8') != drawn(plan, scene)
     except (OSError, ValueError, Bad):
         return True
 
 
-def write_scene(work, folder, plan, scene, a):
-    """按模板生成这一场的文件（手写场只在文件不在时放一个起头）。回给成员看的一句。"""
+def edited(folder, plan, scene):
+    """改设置以前看一眼：这一场的场景文件是不是被成员手改过。回 hand（一定是：和软件写它的时候记下的指纹不一样）、
+    unsure（没有记录，又和现在画的不一样：手改的，或者旧版本画的，分不清），没动过回空。"""
+    path = build.scene_path(folder, scene['id'])
+    if scene.get('template') not in T.MG or not path.is_file():
+        return ''
+    if str(scene['id']) in _records(folder):
+        return 'hand' if hand_edited(folder, scene) else ''
+    return 'unsure' if by_hand(folder, plan, scene) else ''
+
+
+def keep_old(folder, scene, how):
+    """重画以前，把原来的场景文件留一份（只留最近的一份，不进成片）。回给成员的一句。"""
+    path = build.scene_path(folder, scene['id'])
+    spare = path.with_name(f'{path.stem}.改前.html')
+    try:
+        if W.linked(spare):
+            raise OSError(f'{spare.name} 是链接')
+        spare.write_bytes(path.read_bytes())
+    except OSError:
+        raise Bad(f'第 {scene["id"]} 场的场景文件和软件画的不一样，想先把原来的留一份再重画，没留成，这次没有改。看看 {W.HOME}/{folder.name}/{W.SCENES}/{spare.name} 是不是被别的程序占着，或者磁盘满了。')
+    where = f'{W.HOME}/{folder.name}/{W.SCENES}/{spare.name}'
+    return (f'第 {scene["id"]} 场重画了，你手改的部分没保留，原文件留在 {where}，需要的话照着补回来。' if how == 'hand'
+            else f'第 {scene["id"]} 场重画了，和原来的不一样，原文件留在 {where}，需要的话对照看看。')
+
+
+def write_scene(work, folder, plan, scene, a, how=''):
+    """按模板生成这一场的文件（手写场只在文件不在时放一个起头）。回给成员看的一句。how：重画以前这个文件手改过没有（edited）。"""
     path = build.scene_path(folder, scene['id'])
     W.folder(work, f'{W.HOME}/{folder.name}/{W.SCENES}')
     tpl = scene.get('template')
@@ -311,7 +346,11 @@ def write_scene(work, folder, plan, scene, a):
         told = redrawn(plan, scene)
         if tpl == '柱状' and not scene.get('scaled'):   # 以前画的，趁这次重出照数画对。a 是 None：软件自己来重出的，不算成员改过（looks）
             scene['scaled'] = 'auto' if a is None else True
-        W.write_text(path, drawn(plan, scene))
+        page = drawn(plan, scene)
+        if how and path.read_bytes() != page.encode('utf-8'):
+            told = '\n'.join(x for x in (told, keep_old(folder, scene, how)) if x)
+        W.write_text(path, page)
+        remember(work, folder, plan, scene)
         return told
     if str(tpl).startswith('3d-') and three is not None and hasattr(three, 'scene_files'):
         assets = W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}')
@@ -389,7 +428,7 @@ def restore_players(work, folder, plan):
             pass   # 抄不回来：检查那一步照实说缺哪个文件
 
 
-RECORD = '.3d生成记录.json'   # 场景/ 下：每场 3d-场景 生成时的输入指纹（JSON 内容加分镜里这一场的参数）和生成出来的文件指纹
+RECORD = '.3d生成记录.json'   # 场景/ 下：每场 3d-场景、标题要点这几种卡生成时的输入指纹（JSON 内容加分镜里这一场的参数）和生成出来的文件指纹
 
 
 def _sha(data):
@@ -448,8 +487,9 @@ PLACE_ONLY_MG = ('--place 只管图形模板（标题、要点、数字、金句
                  '3D 物体自己的位置写在场景说明 JSON 里，图形动画写在图形说明里。')
 
 
-def place_of(a):
-    v = getattr(a, 'place', None) or '左'
+def place_of(a, plan=None, tpl=''):
+    """字框放哪。没写的放左边；竖屏的要点、金句卡放下面（胸口那一段，再由 seat 看脸挑）：竖屏左右两栏太窄，中间多半是脸。"""
+    v = getattr(a, 'place', None) or ('下' if plan and tpl in card_size.TEMPLATES and card_size.tall(plan['size']) else '左')
     if v not in T.PLACES:
         raise Bad(f'--place 写 左、右、上、下、中、左上、右上、左下、右下 之一（叠层、叠加层的字放哪，默认左边）。你写的是 {v!r}。')
     return v
@@ -485,23 +525,30 @@ def add(work, a, ctx):
         scene['roll'] = lands.QUIET if tpl == '数字' else [None] * len(lands.numbers_of(scene))
     if tpl == '柱状':
         scene['scaled'] = True   # 柱子高低严格照数。分镜里没有这一项的是以前画的
+    if tpl in card_size.TEMPLATES and card_size.suits(plan['size']):   # 新做的：字号和位置照画面大小、字数算
+        scene['fit'] = True
+        if not getattr(a, 'place', None):
+            scene['auto'] = True   # 位置软件挑的：改了字再挑一遍
+    if tpl in card_size.OTHERS and card_size.tall(plan['size']) and (plan.get('overlay') or getattr(a, 'over', '')):
+        scene['fit'] = True   # 新做的：竖屏放上面、下面时不放到平台界面底下
     over = getattr(a, 'over', '')
     if over:
         under = W.find_scene(plan, over)
         if under.get('over'):
             raise Bad(f'第 {under["id"]} 场自己就是叠层。叠在普通的一场上：--over 写那一场的场号（anim status {a.name} 看）。')
         scene['over'] = under['id']
-        scene['place'] = place_of(a)
+        scene['place'] = place_of(a, plan, tpl)
         scene['dur'] = min(duration(a.dur, under['dur']), float(under['dur']))   # 和底下那一场一起出现，最长和它一样长
     elif plan.get('overlay') and tpl in T.MG:   # 叠加层的图形场：字框按 --place 摆（默认左边）
-        scene['place'] = place_of(a)
+        scene['place'] = place_of(a, plan, tpl)
     elif getattr(a, 'place', None) and tpl not in T.MG:
         raise Bad(PLACE_ONLY_MG)
     for k in ('color', 'bg'):
         if getattr(a, k):
             scene[k] = T.color(getattr(a, k), f'--{k}')   # 存成 #小写六位：3D 部分只认带 # 的
     told = says.place(plan, a, told, scenes=plan['scenes'] + [scene])   # 分镜顶层的 at：整段从成片第几秒放，几张卡片对不上就不加（anim put 读它）
-    told = '\n'.join(x for x in (told, says.nudge(plan, a, tpl, scene['id']), thin(scene)) if x)
+    seated = seat(work, ctx, a.name, plan, scene, getattr(a, 'place', None))
+    told = '\n'.join(x for x in (told, says.nudge(plan, a, tpl, scene['id']), seated or crowded(plan, scene), thin(scene)) if x)
     said = write_scene(work, folder, plan, scene, a)   # 先出文件：参数不对就不记进分镜
     plan['scenes'].append(scene)
     if tpl.startswith('3d-'):
@@ -511,6 +558,37 @@ def add(work, a, ctx):
     return (f'加好了第 {scene["id"]} 场（{tpl}，{scene["dur"]:g} 秒' + (f'，叠在第 {scene["over"]} 场上面' if scene.get('over') else '') + f'），整段现在 {W.total(plan):g} 秒。'
             + apart(a.name, plan, scene)
             + (f'\n{said}' if said else f'\n要再加场就 anim add {a.name} …；加完 anim render {a.name}。') + (f'\n{told}' if told else ''))
+
+
+def seat(work, ctx, name, plan, scene, chosen=''):
+    """叠在竖屏实拍上的要点、金句卡放哪：成员没写 --place 的，先放胸口那一段（字幕上面），那几秒脸低、放不下就放到头顶上面。
+    脸让出来多高，字就照多高定大小。chosen 是成员写了的，位置不动，只让大小。回给成员的一句，没什么要说的回空。"""
+    at = scene.get('says') if isinstance(scene.get('says'), dict) else {}
+    if scene.get('template') not in card_size.TEMPLATES or not scene.get('fit') or not (plan.get('overlay') or scene.get('over')) or not card_size.tall(plan['size']):
+        return ''
+    seen = says.faces(work, ctx, name, at['episode'], at['start'], at['end']) if {'episode', 'start', 'end'} <= set(at) else None
+    text = T.on_card(scene['template'], scene.get('text') or {})
+    if chosen or not scene.get('auto'):
+        place = T.PLACES.get(scene.get('place'), 'bottom')
+        high = card_size.room(place, seen) if place != 'center' else card_size.CHEST
+        fits = card_size.depth(scene['template'], text, plan['size'], place, high) <= plan['size'][1] * (high + 0.001)
+    else:
+        place, high, fits = card_size.seats(scene['template'], text, plan['size'], seen)
+        scene['place'] = '上' if place == 'top' else '下'
+    scene['fit'] = True if high >= card_size.CHEST or not fits else round(high, 4)
+    if not seen:
+        return ''
+    where = f'那几秒脸在画面高的 {round(min(f[1] for f in seen) * 100)}% 到 {round(max(f[3] for f in seen) * 100)}%'
+    if not fits and high < card_size.CHEST:
+        return (f'{where}，' + ('这个位置' if chosen or not scene.get('auto') else '字幕上面和头顶上面') + '都放不下这张卡，会压到脸：少写一行、每条写短一点，或者挑脸不在画面里的几秒放。只认正脸，抽一格看一眼。')
+    return f'{where}，字幕上面放不下，放到头顶上面了。' if scene.get('auto') and place == 'top' else ''
+
+
+def crowded(plan, scene):
+    """字缩到最小一档还是太高的要点、金句卡：说清占多高、怎么改。字不再往小缩，小了手机上看不清。"""
+    clear = bool(scene.get('over') or plan.get('overlay'))
+    much = T.crowded(scene['template'], plan['size'], scene.get('text') or {}, clear, scene.get('place')) if scene.get('fit') and clear and scene['template'] in card_size.TEMPLATES else 0
+    return f'这张卡的字已经缩到最小，还占画面高的 {much}%，容易压到字幕或人脸：每条写短一点、留三条以内，多的分成两张卡，或者用 --place 换个位置。' if much else ''
 
 
 def apart(name, plan, scene):
@@ -526,6 +604,7 @@ def change(work, a, ctx):
     folder, rel = W.anim_dir(work, a.name)
     plan = W.load_plan(folder)
     scene = W.find_scene(plan, a.scene)
+    how = edited(folder, plan, scene)   # 照改以前的设置看
     says.fold(a)
     card = plan.get('overlay') and not plan.get('plate') and scene.get('template') in says.CARDS
     if scene.get('template') in lands.TEMPLATES and 'put_figures' not in plan:
@@ -542,23 +621,26 @@ def change(work, a, ctx):
         if scene.get('template') not in T.MG and not scene.get('over'):
             raise Bad(PLACE_ONLY_MG)
         new_scene['place'] = place_of(a)
+        new_scene.pop('auto', None)
     if scene.get('over'):   # 叠层最长和底下那场一样长
         new_scene['dur'] = min(new_scene['dur'], float(W.find_scene(plan, scene['over'])['dur']))
     for k in ('color', 'bg'):
         if getattr(a, k):
             new_scene[k] = T.color(getattr(a, k), f'--{k}')
     told = chr(10).join(x for x in (told, thin(new_scene)) if x)
-    said = write_scene(work, folder, plan, new_scene, a) if new_scene.get('template') != T.HAND else ''
+    seated = seat(work, ctx, a.name, plan, new_scene, getattr(a, 'place', None))
+    said = write_scene(work, folder, plan, new_scene, a, how) if new_scene.get('template') != T.HAND else ''
     scene.clear()
     scene.update(new_scene)
     for top in [s for s in plan['scenes'] if str(s.get('over')) == str(scene['id']) and float(s['dur']) > float(scene['dur'])]:
+        how = edited(folder, plan, top)
         top['dur'] = float(scene['dur'])   # 底下那场改短了：叠在上面的跟着改短，按新时长重出，淡出照常在末尾
-        more = write_scene(work, folder, plan, top, a) if top.get('template') != T.HAND else ''
+        more = write_scene(work, folder, plan, top, a, how) if top.get('template') != T.HAND else ''
         more = '。'.join(x for x in str(more or '').split('。')[0 if top.get('template') in T.MG else 1:] if x.strip())   # 3D 的第一句是「3D 场 xx：几个物体」；后面是手改被冲掉之类要成员知道的
         said += (chr(10) if said else '') + f'叠在上面的第 {top["id"]} 场跟着改成 {top["dur"]:g} 秒。' + ('（手写场，里面的动画时间自己对一下。）' if top.get('template') == T.HAND else '') + (f'{more}。' if more else '')
     W.save_plan(folder, plan)
     emit(ctx, 'scene', name=a.name, scene=scene['id'], template=scene.get('template'))
-    return f'改好了第 {scene["id"]} 场（{scene["dur"]:g} 秒），整段 {W.total(plan):g} 秒。' + (f'\n{said}' if said else '') + (f'\n{told}' if told else '')
+    return f'改好了第 {scene["id"]} 场（{scene["dur"]:g} 秒），整段 {W.total(plan):g} 秒。' + (f'\n{said}' if said else '') + ''.join(f'\n{x}' for x in (told, seated or crowded(plan, scene)) if x)
 
 
 def remove(work, a):
@@ -666,7 +748,9 @@ def put(work, a, ctx, tries=0):
         at = PL.num(PL.seconds(a.at, '--at')) if a.at else (f'{float(plan["at"]):g}' if isinstance(plan.get('at'), (int, float)) and plan['at'] >= 0 else '0')
     else:
         at = a.at or 'end'
-    aside, there = '', [] if a.at or a.track else placed_before(work, a.episode, a.name, f'{W.OUT}/{a.name}')   # 早就在片子里的：字没改过的那几行不再对
+    if only is not None and looks(W.anim_dir(work, a.name)[0], plan)[0] != a.seen:   # 扫描以后、轮到它以前又改过：还没放上去的改动不替成员换上
+        return f'刚才又有人改过 {a.name}，还没放进时间线，软件没有换', 1
+    aside, redone, there = '', '', [] if a.at or a.track else placed_before(work, a.episode, a.name, f'{W.OUT}/{a.name}')   # 早就在片子里的：字没改过的那几行不再对
     if only is not None:
         there = [x for x in there if x[3] in only]
         if not there:
@@ -682,7 +766,8 @@ def put(work, a, ctx, tries=0):
         redo, landed = lands.settle(work, ctx, plan, a.name, a.episode, places, lambda s: by_hand(W.anim_dir(work, a.name)[0], plan, s))
         for s in redo:
             more = write_scene(work, W.anim_dir(work, a.name)[0], plan, s, None)
-            aside += chr(10) + more if more else ''
+            redone += chr(10) + more if more else ''
+        aside += redone
         if redo or landed:
             W.save_plan(W.anim_dir(work, a.name)[0], plan)
         aside += f'\n{landed}' if landed else ''
@@ -703,7 +788,7 @@ def put(work, a, ctx, tries=0):
                  + (f' --track {a.track}' if a.track else '')
                  + ''.join(f' --{k} {getattr(a, k)}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, ''))
                  + (' --no-plate' if a.no_plate else ''))
-        return f'{a.name} 要先出全规格才能放进时间线，正在渲：\n{text}\n渲好以后再运行一次 {again}。', 0
+        return f'{a.name} 要先出全规格才能放进时间线，正在渲：\n{text}\n渲好以后再运行一次 {again}。{redone}', 0
     if not done:
         return f'{a.name} 这次没放：渲的时候一直有人在改，补渲了几次都赶不上最新的样子。等改完，再运行一次 anim put。', 1
     if only is not None and looks(W.anim_dir(work, a.name)[0], W.load_plan(W.anim_dir(work, a.name)[0]))[0] != made:
@@ -881,7 +966,7 @@ def landed(work, a, ctx):
         left = max(10, min(SWAP_WAIT, (ctx.get('foreground_s') or SWAP_WAIT * 2) / 2) - (time.monotonic() - began))
         try:
             text, code = put(work, argparse.Namespace(name=name, episode=a.episode, at='', track='', x=None, y=None, scale=None, push=None, no_plate=True, download=False, why='',
-                                                      only=job['files']), dict(ctx, foreground_s=left + 5))
+                                                      only=job['files'], seen=job['mark'][0]), dict(ctx, foreground_s=left + 5))
         except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             text, code = first_line(error), 1
         if text == GONE:
