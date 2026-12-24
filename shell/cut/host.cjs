@@ -121,6 +121,7 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='reverse'){const r=load('./reverse.cjs');if(!r)throw Error('倒放还没装好。');return r.make(f,{media:String(o.media||''),from:o.from,len:o.len,lim:o.lim});}
     // 出片前那一道（post-guard.cjs）拦下来以后，窗口来问是哪几段；post-raw 是用户在窗口里选了「这段用原片」
     if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};   // 带 file 的是导剪辑工程
+    if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
     if(op==='post-raw'){load('./post.cjs').rawOk(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}

@@ -51,7 +51,7 @@ function decisionRedo(decision,outSha,specSha,srcSha,originalSha){
 function cleanDecision(d){
   if(!d||typeof d!=='object'||d.kind!=='creator.post.decision'||d.version!==1||(d.state!=='用'&&d.state!=='退回'))return null;
   if(!HEX.test(d.output_sha256)||!HEX.test(d.spec_sha256)||!HEX.test(d.source_sha256))return null;
-  return {state:d.state,output_sha256:d.output_sha256.toLowerCase(),spec_sha256:d.spec_sha256.toLowerCase(),source_sha256:d.source_sha256.toLowerCase(),at:str(d.at,40),checked:d.checked===true};
+  return {state:d.state,output_sha256:d.output_sha256.toLowerCase(),spec_sha256:d.spec_sha256.toLowerCase(),source_sha256:d.source_sha256.toLowerCase(),at:str(d.at,40),checked:d.checked===true,...(typeof d.no==='string'&&/^[0-9a-z]{6,12}-[0-9a-f]{8}$/.test(d.no)?{no:d.no}:{})};
 }
 // 文件的版本：大小、修改时间、改动时间、文件号。只比大小和修改时间不够：同样长的新版把修改时间改回去，指纹就会沿用旧的
 const ver=st=>({size:st.size,mtime:st.mtimeMs,ctime:st.ctimeMs,ino:String(st.ino)});
@@ -70,15 +70,21 @@ async function sha(folder,rel,fresh){
   return out;
 }
 
+// 这一件现在在哪个文件夹：正常就是它的编号。文件夹被改过名的，照活.json 里写的编号找（用户定过的才认，和剪辑页 cut/post.cjs 的 scan 一样）
+function where(folder,id){if(inside.stat(folder,HOME+'/'+id+'/'+SPEC))return id;if(!store.read(folder,id))return null;
+  for(const d of inside.list(folder,HOME))if(d.dir&&d.name!==id){const s=json(folder,HOME+'/'+d.name+'/'+SPEC,MAX_SPEC);if(s&&s.id===id)return d.name;}
+  return null;}
+// 成片：正常就是 成片.mp4；同一个文件夹里改过名的，指纹和用户定的那一刻一样就还是它（退回了的也要认，不然改不回来）
+function film(folder,dir,decision){return require('./cut/post.cjs').filmOf(folder,HOME+'/'+dir,decision&&{...decision,state:'用'});}
 // 一件活现在的样子：意图、原片和成片在不在、能放的地址、你的决定、状态
 async function job(folder,id){
   if(typeof id!=='string'||!ID.test(id))return null;
-  const specRel=HOME+'/'+id+'/'+SPEC,spec=cleanSpec(json(folder,specRel,MAX_SPEC),id);if(!spec)return null;
+  const dir=where(folder,id);if(!dir)return null;const specRel=HOME+'/'+dir+'/'+SPEC,spec=cleanSpec(json(folder,specRel,MAX_SPEC),id);if(!spec)return null;
+  const decision=cleanDecision(store.read(folder,id));spec.output=await film(folder,dir,decision);
   const specSha=await sha(folder,specRel);if(!specSha)return null;
   const src=inside.stat(folder,spec.source.file),out=inside.stat(folder,spec.output);
   const srcOk=!!src&&src.st.isFile()&&review.isVideo(spec.source.file),outOk=!!out&&out.st.isFile();
   const outSha=outOk?await sha(folder,spec.output):null;
-  const decision=cleanDecision(store.read(folder,id));
   // 定过才算原片的指纹（原片可能几个 GB，版本没变不重算）
   const srcSha=decision&&srcOk?await sha(folder,spec.source.file):null;
   // 定过的决定不算了是因为什么：成片重做了、活.json 改了、原片不在了或换了
@@ -91,8 +97,10 @@ async function job(folder,id){
     output_url:outOk?review.mediaUrl(out.rel,out.st,folder):null,output_sha256:outSha};
 }
 async function list(folder){
+  await require('./post-moved.cjs').settle(folder);   // 项目换过地方的，先把以前的决定认回来
   const out=[];
-  for(const d of inside.list(folder,HOME)){if(!d.dir||!ID.test(d.name))continue;const j=await job(folder,d.name);if(j)out.push(j);}
+  const dirs=inside.list(folder,HOME).filter(d=>d.dir).map(d=>d.name),seen=new Set();
+  for(const d of dirs){const s=json(folder,HOME+'/'+d+'/'+SPEC,MAX_SPEC),id=s&&typeof s.id==='string'&&s.id!==d&&!dirs.includes(s.id)?s.id:d;if(!ID.test(id)||seen.has(id))continue;seen.add(id);const j=await job(folder,id);if(j)out.push(j);}
   return out.sort((a,b)=>b.id.localeCompare(a.id));   // 新的在前
 }
 // 点到 后期/<编号>/成片.mp4：这件活真有（活.json 好的），给它的编号；别的视频一律不认，照旧进看片页
@@ -178,20 +186,24 @@ async function decide(folder,id,state,seen,seenSpec){
   const last=state==='退回'?cleanDecision(store.read(folder,id)):null;
   if(last&&last.state==='用'&&(!j.output_sha256||j.redo==='source'))return record(folder,id,{kind:'creator.post.decision',version:1,job:id,...last,state,at:localIso(new Date()),checked:false});
   if(!j.output_sha256)throw Error('还没有成片，没法定。');
-  const out=await sha(folder,j.output,true),spec=await sha(folder,HOME+'/'+id+'/'+SPEC,true);
+  const out=await sha(folder,j.output,true),spec=await sha(folder,HOME+'/'+where(folder,id)+'/'+SPEC,true);
   if(seen!==out||seenSpec!==spec)throw Error('成片或这件活说要改的地方刚刚又换了，先看看新的再定。');
   const src=j.source_missing?null:await sha(folder,j.source.file,true);
   if(!src||src!==j.source.sha256)throw Error('原片不在了，或者和这件活记的不一样了：这件后期对不上原片，要让 AI 重新做。');
   const v=await known(folder,j);
   return record(folder,id,{kind:'creator.post.decision',version:1,job:id,state,output_sha256:out,spec_sha256:spec,source_sha256:src,at:localIso(new Date()),checked:!!(v&&v.passed===true&&v.output_sha256===out)});
 }
-async function record(folder,id,data){
-  // 先写项目里的副本（供查看），再写用户文件夹里算数的那份；后一份写不进去就把副本换回原样，两边不各说各的
-  const rel=HOME+'/'+id+'/'+MINE,prev=inside.readCapped(folder,rel,MAX_DECISION);
-  inside.write(folder,rel,JSON.stringify(data,null,1));
-  try{store.write(folder,id,data);}
-  catch(e){try{if(prev&&!prev.big)inside.write(folder,rel,prev.text);else inside.remove(folder,rel);}catch{}throw Error('软件自己的文件夹写不进去，这次没有记下。');}
-  return job(folder,id);
+// 用户定了一次。四样都写进去才算：项目和用户文件夹两边的编号、项目里的副本、用户文件夹里算数的那份、流水里的一笔（post-moved.cjs 靠它们认搬过家的项目）。
+// 哪一样写不进去就都换回原样，当场说没有记下，两边不各说各的
+async function record(folder,id,data){keep(folder,id,{...data,no:Date.now().toString(36)+'-'+crypto.randomBytes(4).toString('hex')},true);return job(folder,id);}
+function keep(folder,id,data,copy){
+  const rel=HOME+'/'+(where(folder,id)||id)+'/'+MINE,prev=copy?inside.readCapped(folder,rel,MAX_DECISION):null,old=store.read(folder,id);let step=0;
+  try{const number=require('./post-moved.cjs').ensure(folder);step=1;if(copy)inside.write(folder,rel,JSON.stringify(data,null,1));step=2;store.write(folder,id,data);step=3;
+    store.addLog({...data,job:id,number});store.setPending(folder,store.pending(folder).filter(x=>x!==id));require('./post-moved.cjs').mark(folder);
+    const raw=lastJson(inside.readCapped(folder,HOME+'/'+(where(folder,id)||id)+'/'+SPEC,1<<20)?.text||'');if(data.state==='用'&&raw&&/透明人物层$/.test(String(raw.note||'')))require('./cut/post.cjs').noteLayers(folder,[id]);}
+  catch(e){if(step>=1&&copy)try{if(prev&&!prev.big)inside.write(folder,rel,prev.text);else inside.remove(folder,rel);}catch{}
+    if(step>=2)try{if(old)store.write(folder,id,old);else store.drop(folder,id);}catch{}
+    throw Error('软件自己的文件夹写不进去，这次没有记下。');}
 }
 // 这个项目里每件活你定了什么（只读用户文件夹里算数的那份，不算指纹）：给时间线用，它自己再核三样指纹
 function decisions(folder){const out={};for(const [id,d] of Object.entries(store.all(folder))){const c=cleanDecision(d);if(c)out[id]=c;}return out;}
@@ -222,4 +234,4 @@ function register({onProject,stillHere,checking,root,python}){
   return {close};
 }
 
-module.exports={runChecker,tracked,killTree,HOME,SPEC,OUT,MINE,ID,cleanSpec,cleanDecision,decisionRedo,cleanVerdict,lastJson,list,job,open,claim,check,decide,decisions,register,localIso,_reset:()=>{verdicts.clear();running.clear();shas.clear();queue=Promise.resolve();}};
+module.exports={sha,film,keep,runChecker,tracked,killTree,HOME,SPEC,OUT,MINE,ID,cleanSpec,cleanDecision,decisionRedo,cleanVerdict,lastJson,list,job,open,claim,check,decide,decisions,register,localIso,_reset:()=>{verdicts.clear();running.clear();shas.clear();queue=Promise.resolve();}};

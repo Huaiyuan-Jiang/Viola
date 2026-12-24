@@ -85,7 +85,7 @@ async function mend(req){
   const spans=new Map(),add=(rel,a,b)=>(spans.get(rel)||spans.set(rel,[]).get(rel)).push([a,b]);
   for(const p of posts)if(used.includes(p.id)&&p.kind==='replace'&&p.from!=null)add(p.media,p.from,p.from+p.duration);
   for(const x of kept)add(x.media,x.src[0],x.src[1]);
-  const known=used.map(id=>notes[id]).filter(Boolean),bare=known.map(k=>({sha:k.sha,size:k.size,src:k.src})),mine=t=>t.kind!=='text';
+  const known=used.map(id=>notes[id]).filter(k=>k&&k.sha),bare=known.map(k=>({sha:k.sha,size:k.size,src:k.src})),mine=t=>t.kind!=='text';
   for(const rel of new Set(n.tracks.filter(mine).flatMap(t=>t.clips.map(c=>c.media)))){if(!rel||/^后期\//.test(rel)||media.kindOf(rel)==='image')continue;const h=post.clean(rel)&&post.fileAt(folder,post.clean(rel));if(!h)continue;
     for(const k of known)if(rel===k.src||(!k.size||k.size===h.st.size)&&await post.hash(folder,h)===k.sha)add(rel,k.from,k.from+k.duration);}
   const d=M.useMended(M.clone(n),posts),watch=c=>!!c.media&&!c.solid&&(c.post||spans.has(c.media));
@@ -145,9 +145,11 @@ async function start(){let req=null,r=null;
 // 窗口里的「导出剪辑工程」：主进程自己算，换好的那一份跟着指纹一起交给 cut_handoff.py。换不上的停在那里，由用户在窗口里选；left 给出是哪几段
 async function saved(folder,file,hash){const hit=inside.stat(folder,file),raw=hit&&hit.st.size<=64<<20?await fs.promises.readFile(hit.abs):null;
   if(!raw||crypto.createHash('sha1').update(raw).digest('hex')!==hash)return null;try{return JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));}catch{return null;}}
-const used=folder=>Object.values(post.decisions(folder)).some(d=>d.state==='用')||!!inside.stat(folder,'后期/项目编号.txt');
-async function forWindow(folder,file,hash){if(!used(folder))return {};const doc=await saved(folder,file,hash);if(!doc)return {};   // 读不对的，cut_handoff.py 自己会说
-  let r;try{r=await mend({folder,doc,to:'nle',window:true});}catch(e){if(e&&e.code==='CUT')throw Error(NOT_CUT.replace('{原因}',e.message.replace(/[。.]+$/,'')));throw e;}
+// 选过「用这一版」没有：真是选过、像是选过（刚搬来还没认过的，看编号和抄件）给 true；做过后期、哪儿都没写着选过的给 null，也去核一遍，核不成就当没选过
+const used=folder=>Object.values(post.decisions(folder)).some(d=>d.state==='用')||!!inside.stat(folder,'后期/项目编号.txt')||require('../post-moved.cjs').strays(folder).length>0
+  ||(l=>l.some(d=>inside.stat(folder,'后期/'+d.name+'/你的决定.json'))||(l.some(d=>inside.stat(folder,'后期/'+d.name+'/活.json'))?null:false))(inside.list(folder,'后期').filter(d=>d.dir));
+async function forWindow(folder,file,hash){const sure=used(folder);if(sure===false)return {};const doc=await saved(folder,file,hash);if(!doc)return {};   // 读不对的，cut_handoff.py 自己会说
+  let r;try{r=await mend({folder,doc,to:'nle',window:true});}catch(e){if(e&&e.code==='CUT')throw Error(NOT_CUT.replace('{原因}',e.message.replace(/[。.]+$/,'')));if(!sure)return {};throw e;}
   if(r.held)throw Error(r.why);return {swap:r};}
 const NOT_CUT='后期页处理过的几段没能做成剪辑工程里能用的画面文件：{原因}。先不导，免得露出没处理过的原画面。';
 async function left(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return G.unmet(folder,shown(M.normalize(doc).doc,pieces));}

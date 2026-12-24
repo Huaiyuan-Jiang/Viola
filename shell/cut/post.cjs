@@ -149,12 +149,14 @@ function remember(folder,jobs,times){
     for(const j of jobs)if(times.has(j.id)&&!/^后期\//.test(j.chain[0].src)&&!keepOld(j))now[j.id]={id:j.id,name:j.name,src:j.chain[0].src,sha:j.chain[0].srcSha,size:j.chain[0].srcSize,from:times.get(j.id),duration:r9(j.frames*j.fd),frame:j.fd,sound:j.sound,spec:j.specSha,lows:lows(j),below:j.chain.slice(0,-1).map(x=>x.id).reverse()};
     const text=JSON.stringify(now);if(text!==JSON.stringify(was)){const f=noteFile(folder),tmp=f+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,text);fs.renameSync(tmp,f);}}catch{}}
 
+// 单独一层的人物也记一笔：它不换原片，以后整件都没了，出片前那一道不用拿它去拦。as 给 {must:true} 的是搬来的、用户刚确认的：整件没了、说不出它管哪几秒，也要停下来说
+function noteLayers(folder,ids,as={layer:true}){try{const was=remembered(folder),now={...was};for(const id of ids)if(!now[id]||now[id].must&&as.layer)now[id]={id,...as};if(JSON.stringify(now)!==JSON.stringify(was)){const f=noteFile(folder),tmp=f+'.'+process.pid+'.tmp';fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(tmp,JSON.stringify(now));fs.renameSync(tmp,f);}}catch{}}
 // 这件的成片：正常就是 成片.mp4；它不见了、用户又点过「用」，看看同一个文件夹里是不是给改了名（指纹要和点「用」时的一样）
 async function filmOf(folder,dir,dec){const rel=dir+'/成片.mp4';if(!dec||dec.state!=='用'||fileAt(folder,rel))return rel;
   for(const x of inside.list(folder,dir))if(x.file&&isVideo(x.name)&&!x.name.startsWith('.')){const h=fileAt(folder,dir+'/'+x.name);if(h&&await hash(folder,h)===dec.output_sha256)return dir+'/'+x.name;}
   return rel;}
 // 用户在窗口里选过「这段用原片」的是哪几件（剪辑页，只管时间线）：另记在用户文件夹里。时间线文件成员也写得到，光写在那里不算用户选的。
-// 头一次没有这份记录（以前的版本选的）：时间线上现在写着的都算
+// 头一次没有这份记录（以前的版本选的，那时是整集一个开关）：时间线上写着的整集开关算。一段一段写的不算：成员也写得到，搬家时用户选过的由 post-moved.cjs 带过来
 function rawFile(folder){return path.join(userDir(),'后期决定',projectKey(folder),'用原片.json');}
 // 一条是编号（以前的整集开关，整件都算），或者 [编号, 素材第几秒, 到第几秒]（只算那几秒）
 const rawOne=x=>word(x)||Array.isArray(x)&&x.length===3&&word(x[0])&&num(x[1])&&num(x[2]);
@@ -165,7 +167,10 @@ function rawOk(folder,add){let ids=null;try{const d=json(fs.readFileSync(rawFile
   return all;}
 
 async function scan(folder){
-  const problems=[],jobs=[];let n=0;let decs={};try{decs=decisions(folder)||{};}catch{decs={};}
+  // 项目换过地方的，先把用户以前的决定认回来；认不回来、要用户点一下的在 asked 里
+  let asked=[];try{asked=await require('../post-moved.cjs').settle(folder);}catch{}
+  const problems=[],jobs=[],layers=[];let n=0;let decs={};try{decs=decisions(folder)||{};}catch{decs={};}
+  for(const x of asked)delete decs[x.id];   // 还没确认的，这个位置旧记录里写的也先不认
   const dirs=inside.list(folder,'后期').filter(x=>x.dir).map(x=>x.name).sort().slice(0,1000),there=new Set(dirs),known=new Set();
   for(const name of dirs){
     if(++n%4===0)await yieldNow();const dir='后期/'+name;
@@ -173,7 +178,7 @@ async function scan(folder){
     // 文件夹被改过名：编号写在活.json 里。用户点过「用」、原来那个名字的文件夹又不在了，就还认它是那一件（三个指纹照样要对得上）
     const raw=json(t),d=raw.id===name||!word(raw.id)||there.has(raw.id)||!decs[raw.id]||decs[raw.id].spec_sha256!==j.specSha?name:raw.id,m=ID.exec(d);
     if(!m||j.out!=='后期/'+d+'/成片.mp4'||!postLine().ID.test(d)||known.has(d))continue;known.add(d);
-    if(raw&&/透明人物层$/.test(String(raw.note||'')))continue;   // 抠像不写 --bg 出的透明人物层：成片.mp4 只是灰底预览，不拿它换原片（人物层由 post 叠到实拍上面）
+    if(raw&&/透明人物层$/.test(String(raw.note||''))){if(decs[d]&&decs[d].state==='用')layers.push(d);continue;}   // 抠像不写 --bg 出的透明人物层：成片.mp4 只是灰底预览，不拿它换原片（人物层由 post 叠到实拍上面）
     const spec=postLine().cleanSpec(raw,d);if(!spec)continue;
     const dd=decs[d];jobs.push({id:d,name:m[2]||m[1],film:await filmOf(folder,dir,dd),...j,time:spec.intent.time.mode,sound:spec.intent.sound.mode,dec:dd||null,children:[]});
   }
@@ -182,7 +187,9 @@ async function scan(folder){
   const outs=new Set(jobs.map(j=>keyOf(j.out))),seen=new Map(),live=[];
   const look=rel=>{const k=keyOf(rel);if(!seen.has(k))seen.set(k,fileAt(folder,rel));return seen.get(k);};
   await locate(folder,jobs,look,history(folder));
-  for(const j of jobs){if(++n%8===0)await yieldNow();j.srcHit=look(clean(j.at[0]));j.outHit=look(j.film);
+  // 接着上一件做的：上一件的文件夹或成片改了名，也跟到它现在的位置（内容照样要对得上）
+  const beneath=j=>{if(!/^后期\//.test(j.src))return null;const low=jobs.find(x=>x!==j&&keyOf(x.out)===keyOf(j.src));return low?look(low.film):null;};
+  for(const j of jobs){if(++n%8===0)await yieldNow();j.srcHit=look(clean(j.at[0]))||beneath(j);j.outHit=look(j.film);
     if(j.srcHit)live.push(j);else if(j.dec&&j.dec.state==='用'&&!outs.has(keyOf(j.src)))problems.push(`${j.id}：原片 ${j.src} 在项目文件夹里找不到了，这件后期先不换。`);}
   const byOut=new Map();for(const j of live)if(!byOut.has(keyOf(j.out)))byOut.set(keyOf(j.out),j);
   for(const j of live){const p=byOut.get(keyOf(j.src));if(p&&p!==j){j.parent=p;p.children.push(j);}else if(p===j||/^后期\//.test(j.src))j.broken=true;}
@@ -250,13 +257,14 @@ async function scan(folder){
   const taken=[];for(const p of pieces.filter(p=>p.usable).sort(before)){const hit=p.guess&&taken.filter(q=>overlap(p,q));
     if(hit&&hit.length){p.usable=false;p.why=`和 ${hit.map(q=>q.id).join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}else taken.push(p);}
   const raw=Object.keys(decs).length?rawOk(folder):[];
+  if(layers.length)noteLayers(folder,layers);
   remember(folder,live,new Map(pieces.filter(p=>p.state==='用'&&p.kind==='replace'&&p.from!=null).map(p=>[p.id,p.from])));
   const cand=pieces.filter(p=>p.usable);
   for(const a of cand)for(const b of cand)if(a.id!==b.id&&!b.guess&&overlap(a,b))a.conflict.push(b.id);
   for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}
   if(noProbe&&pieces.some(p=>p.ready))problems.push('没找到 ffprobe，读不出片子的起始时间，后期做的片段这次先都不换。');
   for(const rel of badProbe)problems.push(`${rel} 读不出起始时间，用到它的后期先不换。`);
-  return {pieces,problems,raw};
+  return {pieces,problems,raw,...(asked.length?{asked}:{})};
 }
 
-module.exports={rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};
+module.exports={noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};

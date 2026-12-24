@@ -945,6 +945,8 @@ def main(argv=None):
     from . import asr
     os.environ.setdefault('CREATOR_LOOK', '1')   # started by the owner's own hand: with no answer in the window, the programs here may be asked (core/bases answer)
     asr.extend_path()   # the programs the software installed for the user (ffmpeg, the AI programs), as the window finds them
+    from . import link
+    link.own_python_first(os.environ)   # a member started from here runs in this environment: its `python` is the software's own
     if flag(args, 'keep_claude_config_dir'):
         os.environ[KEEP_CLAUDE_DIR_KEY] = '1'   # read by common.child_env and claude_login: keep a Claude session's CLAUDE_CONFIG_DIR
     try:

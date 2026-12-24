@@ -80,23 +80,27 @@ def records(work):
 
 
 def _used(work):
-    """这个项目里用户选过「用这一版」没有：用户文件夹里的记录，或者项目里的抄件，有一份写着「用」就算。定过后期的项目有自己的编号，抄件丢了、刚搬来还没确认的靠它也看得出来。都没有就不用起程序。"""
-    if (Path(work) / '后期' / '项目编号.txt').is_file():
-        return True
-    box = records(work)
-    files = [*(box.glob('*.json') if box and box.is_dir() else []), *(Path(work) / '后期').glob('*/你的决定.json')]
-    return any(_says_use(p) for p in files)
+    """这个项目里用户选过「用这一版」没有：「用」是选过，「没准」是做过后期、可是哪儿都没写着选过，「」是没做过。
+    选过没有看三样：用户文件夹里的记录，项目里的抄件，后期自己的编号。最外面的「后期」被改了名的也找得到。
+    「没准」的多半是真没选过，也可能是项目搬了家、抄件又丢了：也去问软件一声，问不成就当没选过。"""
+    work, box = Path(work), records(work)
+    if any(work.glob('*/项目编号.txt')) or any(_says_use(p) for p in [*(box.glob('*.json') if box and box.is_dir() else []), *work.glob('*/*/你的决定.json')]):
+        return '用'
+    return '没准' if any(work.glob('*/*/活.json')) else ''
 
 
 def mended(work, doc, name, to, why=''):
     """回 Swap。name 是集名，to：jianying、nle、pr、board，why 是成员写的原因。不用换的，时间线原样交回。"""
-    if not _used(work):
+    used = _used(work)
+    if not used:
         return Swap(doc)
     try:
         app = json.loads(os.environ.get('CREATOR_CUT_APP') or 'null')
     except ValueError:
         app = None
     if not (isinstance(app, list) and app and all(isinstance(a, str) and a for a in app)):
+        if used != '用':
+            return Swap(doc)
         raise Held(NOT_SURE)
     with tempfile.TemporaryDirectory(prefix='creator-mended-', ignore_cleanup_errors=True) as box:
         ask, answer = Path(box) / 'request.json', Path(box) / 'result.json'
@@ -108,8 +112,10 @@ def mended(work, doc, name, to, why=''):
                            creationflags=HIDE, timeout=WAIT)
             got = json.loads(answer.read_text(encoding='utf-8'))
         except (OSError, ValueError, subprocess.SubprocessError):
-            raise Held(NOT_SURE) from None
+            got = None
     if not isinstance(got, dict) or not (got.get('held') or got.get('ok') or got.get('cut')):
+        if used != '用':
+            return Swap(doc)
         raise Held(NOT_SURE)
     if got.get('cut'):
         raise Held(NOT_CUT.format(what=WHAT[to], why=str(got['cut']).rstrip('。.')))

@@ -37,9 +37,9 @@
 };
   // 显卡用不上时那一句旁边的按钮：让软件重新检测一遍；那一句本身由主进程按原因给（export.cjs 的 ENC_WORDS）
   // 出片前拦下来以后，每一段后面的按钮和点了以后的话（post-guard-say.js 是上面那段话）
-  const heldText={back:'换回处理画面',backDone:'这一段已换回处理过的画面，再点一次「导出」就行。',
-    page:'去后期页看看',raw:'这段用原片',rawDone:'这一段已改用原画面，再点一次「导出」就行。'};
-  // 拦下来以后：每一段后面都有能走通的路，选完要再点一次。导成片、导剪辑工程都用这一份。o：ok 这时候还能不能改，setRaw 记下用户选的，done 改好了说一句，第二个数是还剩几段没选，openPost 去后期页
+  const heldText={confirm:'都照用',back:'换回处理画面',backDone:'这一段已换回处理过的画面，点「重新导出」回到导出框，再点「导出」就行。',
+    page:'去后期页看看',raw:'这段用原片',rawDone:'这一段已改用原画面，点「重新导出」回到导出框，再点「导出」就行。'};
+  // 拦下来以后：每一段后面都有能走通的路，选完要再点一次。导成片、导剪辑工程都用这一份。o：ok 这时候还能不能改，setRaw 记下用户选的，confirm 是「都照用」（带上话里说了照旧用原片的那几段），done 改好了说一句，第二个数是还剩几段没选，openPost 去后期页
   function heldRows(box,list,o){box.replaceChildren();box.classList.remove('hidden');const many=list.length>1,seen=new Set();let left=0;
     for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
       const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
@@ -47,7 +47,8 @@
       // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
       const change=async(on,said)=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
         if(!await o.setRaw([x.clip],x.ids||[x.id],on)){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}o.done(said,--left);};left++;
-      if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
+      if(x.kind==='moved'&&o.confirm)add(heldText.confirm,()=>{for(const b of box.querySelectorAll('button'))b.disabled=true;for(const r of box.children)for(const b of r.querySelectorAll('button'))b.disabled=true;return o.confirm(list.flatMap(y=>y.raw||[]));});
+      else if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
       else if(x.page&&o.openPost)add(heldText.page,()=>o.openPost(x.id));
       add(heldText.raw,()=>change(true,heldText.rawDone));
       box.append(row);}}
@@ -312,6 +313,7 @@
         await job.next();
       }catch(e){finish(job.stopped?'stopped':'failed',plain(e));}};
     const drawHeld=list=>heldRows(heldBox,list,{setRaw:ctx.setRaw,ok:()=>(ctx.current()===doc||ctx.current()===ctx.doc)&&ctx.isCurrent(),done:said=>{ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;},
+      confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));state.classList.toggle('bad',!!r.bad);state.textContent=r.text;ctx.doc=ctx.current();}),
       openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);})});
     function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
     function finish(kind,why){if(!job)return;job.over=true;job.next=null;job.early=null;
@@ -393,8 +395,8 @@
         // 后期页处理过的画面换不上：和导出成片一样，在每一段后面给能走的路。改好要等时间线存好，重新打开这个框
         if(!ctx.setRaw||!said.includes('「'+heldText.raw+'」'))return;
         const held=await ctx.api.cut('post-left',{folder,file,hash}).catch(()=>null);
-        if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{setRaw:ctx.setRaw,ok:()=>ctx.here(),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
-          done:async(said,more)=>{status.textContent=said.replace('「导出」','「生成工程」');if(more)return;await ctx.flush();if(!d.open)return;d.close();ctx.again(status.textContent);}});}
+        if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{setRaw:ctx.setRaw,ok:()=>ctx.here(),confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));status.textContent=r.text;if(!r.bad&&d.open){d.close();ctx.again(r.text);}}),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
+          done:async(said,more)=>{status.textContent=said.replace('点「重新导出」回到导出框，再点「导出」就行','再点一次「生成工程」就行');if(more)return;await ctx.flush();if(!d.open)return;d.close();ctx.again(status.textContent);}});}
     };
     const why=check();if(why)finish(why);else if(ctx.said)status.textContent=ctx.said;
     transfer={folder,dialog:d};ctx.host.append(d);d.showModal();cancel.focus();

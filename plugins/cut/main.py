@@ -2735,8 +2735,8 @@ def run_now(args, ctx):
                 return before + '\n这次还没出片，渲好以后原样再运行一次。', 1
             try:
                 text, code = export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
-            except Bad as error:   # 没出成片，数字卡重定过的那句也得说
-                text, code = str(error), 1
+            except Bad as error:   # 没出成片，数字卡重定过的那句也得说；剪辑点那几句不带，时间线中途变了它就过期了
+                return before + '\n' * bool(before) + str(error), 1
             text = before + '\n' * bool(before) + text
             if getattr(a, 'draft_note', ''):
                 text = a.draft_note + '\n' + text

@@ -4,6 +4,7 @@
 import html
 import json
 import re
+from decimal import Decimal
 
 from .work import Bad
 
@@ -62,6 +63,12 @@ def bars_of(raw):
     if any(v < 0 for _, v, _ in out):
         raise Bad('--bars 的数不能是负的。')
     return out
+
+
+def full(bars):
+    """满格是多少：最大的那个数。一根、或者每根都写了百分号：是占比，按满格 100 长（68 长到 68%），不是一下子顶满。"""
+    top = max(v for _, v, _ in bars) or 1
+    return max(top, 100) if len(bars) == 1 or all(p for _, _, p in bars) and top <= 100 else top
 
 
 def number_of(raw):
@@ -145,9 +152,10 @@ def figures_in(roll):
     return out
 
 
-def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左', roll=None):
+def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, place='左', roll=None, scaled=None):
     """模板名 → 场景片段文字。text 是字段字典（title、sub、items、value、unit、label、quote、source、bars）。
-    roll 见 lands.py：数字卡滚多少毫秒（0 是不滚），柱状图每根柱子的数最晚第几毫秒要看得见；None 是以前做的，照以前的样子出。"""
+    roll 见 lands.py：数字卡滚多少毫秒（0 是不滚），柱状图每根柱子的数最晚第几毫秒要看得见；None 是以前做的，照以前的样子出。
+    scaled：柱状图的柱子高低严格照数。None 是以前画的，高的那几根画矮了（顶上的数和底下的名字占了它的地方）；老画法只留着认以前的场景文件手改过没有，重出就换新的。"""
     bg, accent = color(bg, '--bg') or DEFAULT_BG, color(accent, '--color') or DEFAULT_COLOR
     ms = int(dur * 1000)
     if template == '标题':
@@ -199,17 +207,20 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
                   + (f'tl.add(R+" .src",{{opacity:[0,0.8],x:[30,0],duration:450}},{250 + per * len(quote)});' if source else ''))
     elif template == '柱状':
         bars, title = bars_of(text.get('bars')), (text.get('title') or '').strip()[:20]
-        top = max(v for _, v, _ in bars) or 1
-        if len(bars) == 1 or all(p for _, _, p in bars) and top <= 100:   # 一根、或者每根都写了百分号：是占比，按满格 100 长（68 长到 68%），不是一下子顶满
-            top = max(top, 100)
-        cols = ''.join(f'<div class="c"><div class="num">{esc(fmt(v) + p)}</div><div class="b" style="height:{max(2, v / top * 100):.1f}%"></div><div class="lb">{esc(n)}</div></div>'
-                       for n, v, p in bars)
-        body = (f'<div class="t">{esc(title)}</div>' if title else '') + f'<div class="g">{cols}</div>'
+        top = full(bars)
         num, lab = (5.6, 5.2) if clear and PLACES.get(place or '左') in CORNERS else (3.6, 3.4)   # 角上的图整体缩小了，数和名字照旧那么小就看不清
-        style = (f'ROOT .t{{font-size:calc(5.5*Upx);font-weight:800;margin-bottom:calc(4*Upx)}}'
-                 f'ROOT .g{{display:flex;align-items:flex-end;justify-content:center;gap:calc(4*Upx);height:calc(48*Upx)}}'
-                 # 每一列按柱子名字的整行宽排（角上的卡片按内容宽窄，「客流高峰」不再拆成两行）；放不下时各列一起缩，名字才折行、柱子跟着变细，不挤出画面
-                 f'ROOT .c{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;flex:0 1 auto;min-width:0}}'
+        if scaled:   # 上面一行是数和柱子，下面一行是名字：每根的上面那行一样高，先扣掉数占的，剩下的照数分。名字折几行都只占下面那行，不会把哪一根挤矮
+            cols = ''.join(f'<div class="c"><div class="a"><div class="num">{esc(fmt(v) + p)}</div><div class="b" style="--v:{v / top:.6g}"></div></div><div class="lb">{esc(n)}</div></div>' for n, v, p in bars)
+            rows = (f'ROOT .g{{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);grid-template-rows:minmax(calc(24*Upx),1fr) auto;justify-content:center;column-gap:calc(4*Upx);min-height:calc(48*Upx)}}'
+                    f'ROOT .c{{display:contents}}ROOT .a{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0}}'
+                    f'ROOT .b{{flex:none;height:calc((100% - {num * 1.2 + 1.2:.2f}*Upx)*var(--v))}}ROOT .num{{flex:none;line-height:1.2;white-space:nowrap}}')
+        else:
+            cols = ''.join(f'<div class="c"><div class="num">{esc(fmt(v, True) + p)}</div><div class="b" style="height:{max(2, v / top * 100):.1f}%"></div><div class="lb">{esc(n)}</div></div>' for n, v, p in bars)
+            rows = (f'ROOT .g{{display:flex;align-items:flex-end;justify-content:center;gap:calc(4*Upx);height:calc(48*Upx)}}'
+                    f'ROOT .c{{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;flex:0 1 auto;min-width:0}}')
+        body = (f'<div class="t">{esc(title)}</div>' if title else '') + f'<div class="g">{cols}</div>'
+        # 每一列按柱子名字的整行宽排（角上的卡片按内容宽窄，「客流高峰」不再拆成两行）；放不下时各列一起缩，名字才折行、柱子跟着变细，不挤出画面
+        style = (f'ROOT .t{{font-size:calc(5.5*Upx);font-weight:800;margin-bottom:calc(4*Upx)}}' + rows +
                  f'ROOT .b{{width:calc(12*Upx);max-width:100%;background:{accent};border-radius:calc(1*Upx) calc(1*Upx) 0 0;transform-origin:50% 100%}}'
                  f'ROOT .num{{font-size:calc({num}*Upx);font-weight:700;margin-bottom:calc(1.2*Upx)}}ROOT .lb{{font-size:calc({lab}*Upx);margin-top:calc(1.6*Upx);opacity:.9;text-align:center}}')
         script = (('tl.add(R+" .t",{y:[-30,0],opacity:[0,1],duration:450},0);' if title else '') +
@@ -221,8 +232,12 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
     return frame(sid, size, body, style, script, bg, dur, clear, PLACES.get(place or '左', 'left'))
 
 
-def fmt(v):
-    return str(int(v)) if float(v).is_integer() else f'{v:g}'
+def fmt(v, old=False):
+    """图上写的数就是成员写的那个：1234567.5 不写成 1.23457e+06，10000.25 不写成 10000.2。除不尽的一长串才收短，整数部分一位不少。old：以前只留六位。"""
+    if float(v).is_integer() or old:
+        return str(int(v)) if float(v).is_integer() else f'{v:g}'
+    d = Decimal(repr(float(v)))
+    return format((d if len(d.as_tuple().digits) <= 10 else round(d, max(2, 5 - d.adjusted()))).normalize(), 'f')
 
 
 def hand_skeleton(sid, dur):

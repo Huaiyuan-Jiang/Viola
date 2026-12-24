@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import re
+from decimal import Decimal
 
 from . import draw
 from .common import Bad, arg_error, inside, load_style, out_path, pick_canvas, secs
@@ -79,6 +80,13 @@ def nice_ticks(v):
 
 def fmt(v):
     return f'{v:.3g}' if abs(v) < 1000 else f'{v:,.0f}'
+
+
+def exact(v):
+    """柱子头上的数就是给的那个：999.9 不写成 1e+03，1234.5 不写成 1,234。除不尽的一长串才收短，整数部分一位不少。"""
+    d = Decimal(repr(float(v)))
+    d = d if len(d.as_tuple().digits) <= 10 else round(d, max(2, 5 - d.adjusted()))
+    return f'{v:,.0f}' if float(v).is_integer() else f'{d.normalize():,f}'
 
 
 class Sheet:
@@ -191,7 +199,7 @@ def bars(sh, data, a):
             x0 = gx + bw * j
             if h > 0:
                 draw.rounded(sh.im, x0 + 2 * u, bottom - h, x0 + bw - 2 * u, bottom, 6 * u, col, 1.0)
-            t = sh.text(fmt(v), 32, bold=True)
+            t = sh.text(exact(v), 32, bold=True)
             sh.put_center(t, x0 + bw / 2, bottom - h - 26 * u)
         t = sh.text(label, 30, max_w=slot * 0.95, align='center')
         sh.put_center(t, left + slot * (i + 0.5), bottom + 20 * u + t.height / 2)

@@ -15,6 +15,7 @@ import stat
 from pathlib import Path
 
 from . import sculta
+from ..templates import fmt as _fmt
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / 'vendor'
@@ -562,10 +563,6 @@ def _items(raw):
     return out
 
 
-def _fmt(v):
-    return str(int(v)) if float(v).is_integer() else f'{v:.1f}'
-
-
 def tpl_bars(text, dur, folder):
     items = _items(text.get('bars') or text.get('items'))
     look = _look(text)
@@ -581,14 +578,15 @@ def tpl_bars(text, dur, folder):
     label = '#1f2937' if look in ('studio', 'warm') and not see_through else '#f8fafc'
     objs = []
     for i, (name, v) in enumerate(items):
-        h = max(0.04, 2.6 * v / top)
+        h = 2.6 * v / top   # 高低严格照数：零没有柱子，很小的就是薄薄一片，不垫高
         x = x0 + i * gap
         t0 = 0.3 + i * step
         hi = i == max(range(n), key=lambda j: items[j][1])
         c = color if hi else ('#9ca3af' if look in ('studio', 'warm') else '#475569')
-        objs.append({'shape': 'box', 'size': [0.56, h, 0.56], 'round': 0.04, 'pos': [x, h / 2, 0], 'color': c, 'metal': 0.15, 'rough': 0.35,
-                     'keys': [{'t': 0, 'pos': [x, 0.002, 0], 'scale': [1, 0.001, 1], 'show': 0}, {'t': t0, 'pos': [x, 0.002, 0], 'scale': [1, 0.001, 1], 'show': 0},
-                              {'t': t0 + 0.12, 'show': 1, 'ease': 'linear'}, {'t': t0 + grow, 'pos': [x, h / 2, 0], 'scale': [1, 1, 1], 'ease': 'out'}]})
+        if v:
+            objs.append({'shape': 'box', 'size': [0.56, max(h, 0.001), 0.56], 'round': 0.04 if h > 0.01 else 0, 'pos': [x, h / 2, 0], 'color': c, 'metal': 0.15, 'rough': 0.35,
+                         'keys': [{'t': 0, 'pos': [x, 0.002, 0], 'scale': [1, 0.001, 1], 'show': 0}, {'t': t0, 'pos': [x, 0.002, 0], 'scale': [1, 0.001, 1], 'show': 0},
+                                  {'t': t0 + 0.12, 'show': 1, 'ease': 'linear'}, {'t': t0 + grow, 'pos': [x, h / 2, 0], 'scale': [1, 1, 1], 'ease': 'out'}]})
         objs.append({'shape': 'text', 'text': _fmt(v) + unit, 'size': [0.24], 'depth': 0, 'color': label, 'face': True, 'pos': [x, h + 0.25, 0],
                      'keys': [{'t': 0, 'show': 0, 'pos': [x, 0.25, 0]}, {'t': t0, 'show': 0, 'pos': [x, 0.25, 0]},
                               {'t': t0 + grow, 'show': 1, 'pos': [x, h + 0.25, 0], 'ease': 'out'}]})

@@ -24,4 +24,4 @@
 
 ## 怎么验
 
-在真实剪口播、剪辑和写文案任务里，对照 `events.jsonl`、抽帧图和成品检查：全程用中文；开工先 `skills list`/`read` 走软件自带做法；需要精剪多条原始口播时走 `material sheet`、`口播表.tsv` 和 `material build` 管到底（不探测本地模型库、不写波形排单脚本、不用 ffmpeg 切拼重转写、不手算字幕时间、不用 `cut words --snap` 挪 `build` 放好的口播）；字幕样式用 `cut subs --replace` 整轨设置；画面轨直接引用片源用 `cut add --rows --packed` 和 `cut motion` 一次放完（不预转 60fps 小片段、不写脚本重编去角标、不逐段几十次 `cut add`、不直接 `json.dump` 改写时间线文件）；脚本不连建编号文件和逐像素循环扫大图，量响度不跑裸 `ebur128` 灌爆上下文；小工具输出不被截断也不用 `2>$null`；文字坐标 `x`/`y` 落在 `-1` 到 `1` 画内；局部核对用同步 `--draft --from --to` 且调 `later` 后不用 `Start-Sleep` 干等；最终回话的数字和画面描述与成品实测和抽帧一致。
+在真实剪口播、剪辑和写文案任务里，对照 `events.jsonl`、抽帧图和成品检查：全程用中文；开工先 `skills list`/`read` 走软件自带做法；需要精剪多条原始口播时走 `material sheet`、`口播表.tsv` 和 `material build` 管到底（不探测本地模型库、不写波形排单脚本、不用 ffmpeg 切拼重转写、不手算字幕时间、不用 `cut words --snap` 挪 `build` 放好的口播）；字幕样式用 `cut subs --replace` 整轨设置；画面轨直接引用片源用 `cut add --rows --packed` 一次放完，用户要画面动的再加一条 `cut motion`（不预转 60fps 小片段、不写脚本重编去角标、不逐段几十次 `cut add`、不直接 `json.dump` 改写时间线文件）；脚本不连建编号文件和逐像素循环扫大图，量响度不跑裸 `ebur128` 灌爆上下文；小工具输出不被截断也不用 `2>$null`；文字坐标 `x`/`y` 落在 `-1` 到 `1` 画内；局部核对用同步 `--draft --from --to` 且调 `later` 后不用 `Start-Sleep` 干等；最终回话的数字和画面描述与成品实测和抽帧一致。

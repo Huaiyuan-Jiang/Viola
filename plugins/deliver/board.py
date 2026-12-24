@@ -32,6 +32,18 @@ def _need():
         raise missing_lib('Pillow', '做缩略图')
 
 
+def picture(look, start, media, at):
+    """软件给这一行备好的小图。它按「开头|素材|入点」认，两个数写到千分之一；正好落在半个数上时两边舍入不一样，所以比数值取最近的，不比写出来的字。"""
+    best, far = {}, 0.0011
+    for key, got in look.items():
+        a, rest = key.split('|', 1)
+        name, b = rest.rsplit('|', 1)
+        off = max(abs(float(a) - start), abs(float(b) - at))
+        if name == str(media) and off < 0.00051 and off < far:
+            best, far = got, off
+    return best
+
+
 def rows_from_timeline(work, rel, why=''):
     """时间线 -> (集名, 行列表, 换过画面的那一份)。每个画面片段一行；同一时刻压在下面的文字轨文字放进台词栏。"""
     norm, path = inside(work, timeline_rel(work, rel), what='时间线文件', example='时间线/第1集.json')
@@ -94,7 +106,7 @@ def rows_from_timeline(work, rel, why=''):
         rows.append({'no': f'S{n:02d}', 'start': s, 'end': s + d, 'desc': desc, 'line': '\n'.join(said), 'note': '，'.join(notes),
                      'media': media if media and not c.get('solid') else None,
                      'at': float(c.get('in', 0)) + d * float(c.get('speed') or 1) / 2 if not c.get('freeze') else float(c.get('in', 0))})
-        rows[-1].update(swap.look.get(f'{s:.3f}|{media}|{float(c.get("in") or 0):.3f}') or {})
+        rows[-1].update(picture(swap.look, s, media, float(c.get('in') or 0)))
     return Path(norm).stem, rows, swap
 
 

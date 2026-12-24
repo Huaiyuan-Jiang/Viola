@@ -41,7 +41,7 @@ async function run0(folder,o){
   let from=Math.max(0,Number(o.from)||0),len=Math.max(0.04,Number(o.len)||0);if(meta.duration)len=Math.min(len,Math.max(0.04,meta.duration-from));
   // lim：前后紧挨着用户处理过的那几秒，不许读过去（model.js 的 rev_lim）。头尾和帧对齐，倒过来以后每一帧落在哪一刻才算得准，切的时候不带进隔壁那一帧
   const lim=Array.isArray(o.lim)&&o.lim.length===2&&o.lim.every(Number.isFinite)?o.lim:null,f=meta.fps;
-  if(lim){const end=Math.min(lim[1],Math.ceil((from+len)*f-.02)/f,meta.duration||Infinity);from=Math.max(0,lim[0],Math.floor(from*f+.02)/f);len=Math.max(1/f,end-from);}
+  if(lim){const slip=Math.min(.02,.0005*f),end=Math.min(lim[1],Math.ceil((from+len)*f-slip)/f,meta.duration||Infinity);from=Math.max(0,lim[0],Math.floor(from*f+slip)/f);len=Math.max(1/f,end-from);}
   if(len>MAX_LEN)throw Error('倒放的一段最长 20 分钟。');
   const key=crypto.createHash('sha1').update([hit.rel,hit.st.size,Math.round(hit.st.mtimeMs),from.toFixed(3),len.toFixed(3),...(lim?['卡',...lim]:[])].join('|')).digest('hex').slice(0,10);
   const name=path.basename(rel).replace(/\.[^.]+$/,'').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').slice(0,40)||'素材';

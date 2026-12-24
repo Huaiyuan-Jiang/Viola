@@ -169,7 +169,7 @@ def _load_tl(path):
     return doc if isinstance(doc, dict) and doc.get('format') == FORMAT and isinstance(doc.get('tracks'), list) else None
 
 
-NOT_PLACES = {'text', 'name', 'label', 'shot', 'id', 'about', 'what', 'by'}   # 这几样是用户写的字，碰巧像路径也不当成素材位置
+NOT_PLACES = {'text', 'hl', 'name', 'label', 'shot', 'id', 'about', 'what', 'by'}   # 这几样是用户写的字，碰巧像路径也不当成素材位置
 
 
 def _refs(doc):

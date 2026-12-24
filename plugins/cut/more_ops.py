@@ -612,6 +612,12 @@ def cmd_relink(work, me, argv):
             if t['id'] in touched:
                 ops.open_track(t)
 
+        # 改之前的那一版另存一份（和 assets rename 一样的名字）：出片时靠它认出哪一段用的是打过码的那份原片，内容一样的另一份不会跟着错换。
+        # 这里已经拿着这一集的锁，读到的就是要改的那一版；先存好再改，存不进去就什么都不改，下次还能从头来
+        box = path.parent / '备份'
+        box.mkdir(parents=True, exist_ok=True)
+        (box / f'{name}_素材改名前_{time.strftime("%Y%m%d-%H%M%S")}.json').write_bytes(path.read_bytes())
+
         def apply(d2):
             for t in d2['tracks']:
                 for c in t['clips']:
@@ -627,14 +633,7 @@ def cmd_relink(work, me, argv):
         return dict(what=f'找回 {len(found)} 个挪了位置的素材', tracks=sorted(touched), apply=apply,
                     say=lambda d2: f'找回了 {len(found)} 个素材，片段的入点、长度、效果都没动：\n' + '\n'.join(rows)
                     + (f'\n还有 {len(left)} 个没找回：\n' + '\n'.join(left) if left else '') + '\n' + ops.rev(d2) + f'找错了用 cut undo {name} 撤回。')
-    # 改之前的那一版另存一份（和 assets rename 一样的名字）：出片时靠它认出哪一段用的是打过码的那份原片，内容一样的另一份不会跟着错换
-    before = path.read_bytes()
-    said = ops.step(work, me, name, 'relink', plan, a.why, a.force)
-    if path.read_bytes() != before:
-        box = path.parent / '备份'
-        box.mkdir(parents=True, exist_ok=True)
-        (box / f'{name}_素材改名前_{time.strftime("%Y%m%d-%H%M%S")}.json').write_bytes(before)
-    return said
+    return ops.step(work, me, name, 'relink', plan, a.why, a.force)
 
 
 # ---------- 复合片段 ----------

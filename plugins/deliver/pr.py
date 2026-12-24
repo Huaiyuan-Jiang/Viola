@@ -101,6 +101,7 @@ class Exporter:
         self.tb, self.ntsc, self.fps = seq_rate(cv['fps'])
         self.files = {}      # 素材相对路径 -> {id, name, url, kind, dur(帧), fps, has_audio, dst}
         self.used_names = {}
+        self.taken = set()   # 这次已经给出去的文件名
         self.dropped = {}
         self.missing = []
         self.vclips = []
@@ -139,10 +140,13 @@ class Exporter:
         while True:
             n += 1
             dst = base if n == 1 else f'{Path(base).stem}_{n}{Path(base).suffix}'
+            if dst.lower() in self.taken:
+                continue   # 避让出来的名字，正好是另一份素材自己的名字
             there = self.dest / '素材' / dst
             if src is None or dst.lower() not in self.theirs or not there.is_file() or _mark(there) == _mark(src):
                 break   # 别的工程指着的、内容又不一样的不能盖：另起一个名字
         self.used_names[base.lower()] = n
+        self.taken.add(dst.lower())
         fid = len(self.files) + 1
         info = {'id': f'file-{fid}', 'name': named(rel), 'src': src, 'dst': dst, 'kind': kind, 'fps': fps, 'sec': dur,
                 'has_audio': bool(meta.get('has_audio', kind != 'image')) and kind != 'image',
@@ -380,9 +384,9 @@ def howto(name, dest_xml, srts, dropped, notes):
 class Leftovers:
     """工程文件夹里以前留下的、没处理过的原片（和软件以前截的小片）：不拿走，整个文件夹发出去还是露着。
     只删软件自己放进去的：每次导完在用户文件夹里记下这次复制了哪些、多大、什么时间，下次照着认。以前的版本没记过的，名字和片源一样、片源在别处好好在着才算。
-    项目里正用着的（哪条时间线指着它，或者它就是片源）、同一个文件夹里别的工程指着的，一概不删。认不准的不删，先停下来说清是哪个；成员写了原因就留着照导，记住，不再问。"""
+    项目里正用着的（哪条时间线指着它，或者它就是片源）、同一个文件夹里别的工程指着的，一概不删。这次没复制、工程还指着的（points：文件名 -> (素材, 原来那份)）也不删。认不准的不删，先停下来说清是哪个；成员写了原因就留着照导，记住，不再问。"""
 
-    def __init__(self, work, rel_dir, dest, swap, targets, theirs=()):
+    def __init__(self, work, rel_dir, dest, swap, targets, theirs=(), points=None):
         self.work, self.dest, self.key, self.on = Path(work), dest, rel_dir.lower(), bool(swap.bare)
         self.drop, self.stay = [], []
         own = self.in_use()
@@ -391,6 +395,10 @@ class Leftovers:
             t = dest / '素材' / name
             if t.is_file() and _real(t) in own and not os.path.samefile(t, src):
                 raise Bad(f'{rel_dir}/素材/{name} 是项目里正用着的素材，这次要放进去的另一份和它同名，会把它盖掉。换一个 --out。')
+        # 这次不复制，工程指着的名字在文件夹里却是另一份。后期的成片多半是重做以前的，先停一次；别的可能是用户自己换的，照导，说一句
+        other = [(name, rel) for name, (rel, src) in (points or {}).items() if name not in targets and not rel.startswith(OWN) and (dest / '素材' / name).is_file() and not alike(dest / '素材' / name, src)]
+        self.films = {name: rel for name, rel in other if named(rel) != Path(rel).name}
+        self.swapped_in = [dest / '素材' / name for name, rel in other if name not in self.films]
         if not self.on:
             return
         self.book = self.load()
@@ -403,7 +411,10 @@ class Leftovers:
                 continue
             mark = placed.get(f.name) if top else None
             mine = bool(mark) and self.same(f, mark)
-            clip = mine and str(mark.get('rel')).startswith(CLIPS)
+            clip = mine and str(mark.get('rel')).startswith(OWN)
+            rel_now, src = (points or {}).get(f.name) or ('', None) if top else ('', None)
+            if src and (_mark(f) == _mark(src) or clip and mark.get('rel') == rel_now):
+                continue
             raw = self.raw(f, swap.bare)
             if not raw and not clip and not (mine and mark.get('rel') in raws):
                 continue
@@ -465,6 +476,9 @@ class Leftovers:
 
     def clear(self, rel_dir, good, why):
         """还什么都没写以前调。认不准的先停下；认准了的拿走，占着删不掉的往外抛，由外面说清是哪个。"""
+        if self.films and not good:
+            raise Bad(f'这次没有导出剪辑工程。{rel_dir} 里的 {self.names(self.dest / "素材" / n for n in self.films)} 和后期页现在的成片不是同一份，多半是重做以前的。去掉 --no-copy 再导一次，软件会换成现在的成片，文件夹里那一份会被盖掉；'
+                      '如果就是要用文件夹里的这一份，在原来的命令后面加上 --keep-raw "一句原因" 就能照导。这句原因交片时会原样给用户看。')
         if self.stay and not good:
             ours = [f for f in self.stay if self.blind or _real(f) in self.used]   # 有一条时间线读不出来，就当可能正用着，不叫人挪
             rest = [f for f in self.stay if f not in ours]
@@ -475,7 +489,9 @@ class Leftovers:
                   '请把这些文件挪到别处，或者用 --out 换一个文件夹再导；如果确实要留在里面，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(rest)]))
         for f in self.drop:
             f.unlink()
-        said = [f'上次导出时软件放进工程文件夹、这次用不着的文件已经拿走：{self.names(self.drop)}。项目里原来的素材没有动。'] if self.drop else []
+        noted = [f'{self.names(self.dest / "素材" / n for n in self.films)} 和后期页现在的成片不是同一份，已按你写的原因照用文件夹里的：「{" ".join(why.split())}」。这句原因会原样给用户看。'] if self.films else []
+        noted += [f'这几个文件和项目里的不是同一份，工程用的是文件夹里的：{self.names(self.swapped_in)}。'] if self.swapped_in else []
+        said = noted + [f'上次导出时软件放进工程文件夹、这次用不着的文件已经拿走：{self.names(self.drop)}。项目里原来的素材没有动。'] * bool(self.drop)
         if self.on:
             self.kept.update({f.relative_to(self.dest).as_posix(): dict(_mark(f), why=' '.join(why.split())) for f in self.stay})
             said += [f'{n} 是没处理过的原片，已按你写的原因留在工程文件夹里：「{v.get("why")}」。回话里请告诉用户，发给别人之前先看一眼。' for n, v in self.kept.items()]
@@ -509,6 +525,7 @@ class Leftovers:
 
 
 CLIPS = '时间线/处理过的素材/导工程用/'
+OWN = (CLIPS, '时间线/倒放/')   # 软件自己截的、倒好的小片：文件名里带着指纹，内容变了名字就变
 
 
 def pointed(dest, mine):
@@ -534,6 +551,25 @@ def _mark(f):
     return dict(size=s.st_size, mtime=s.st_mtime_ns)
 
 
+def older(data, films, why):
+    rels, out = {rel: name for name, rel in films.items()}, []
+    for t in data.get('tracks') or []:
+        for c in t.get('clips') or [] if t.get('kind') == 'video' and not t.get('hidden') else []:
+            if c.get('media') in rels and not c.get('hidden'):
+                a = float(c['start'])
+                out.append(dict([('from', round(a, 1)), ('to', round(a + float(c['duration']), 1))], file=rels[c['media']], why=' '.join(why.split()), older=True))
+    return out
+
+
+def alike(a, b):
+    """两份文件内容一样。大小、时间都一样的就当一样（复制时带着时间）；只有时间不同的才读。"""
+    x, y = _mark(a), _mark(b)
+    if x == y or x['size'] != y['size']:
+        return x == y
+    with open(a, 'rb') as f, open(b, 'rb') as g:
+        return hashlib.file_digest(f, 'sha256').digest() == hashlib.file_digest(g, 'sha256').digest()
+
+
 def build(work, source, out, copy_media, allow_missing, why=''):
     norm, stem, data = load_timeline(work, source)
     name = str(data.get('name') or stem)
@@ -554,7 +590,8 @@ def build(work, source, out, copy_media, allow_missing, why=''):
         raise Bad(f'时间线用到的 {len(miss)} 个素材在项目里找不到：{"、".join(miss[:6])}{"……" if len(miss) > 6 else ""}。补齐后再出；只想先要 xml 看结构就加 --allow-missing。')
     if not ex.n_item:
         raise Bad(f'{norm} 里没有能导出的片段（画面轨和声音轨上没有带素材的片段）。')
-    old = Leftovers(work, rel_dir, dest, swap, {i['dst']: i['src'] for i in ex.files.values() if i['src'] is not None and copy_media}, theirs)
+    old = Leftovers(work, rel_dir, dest, swap, {i['dst']: i['src'] for i in ex.files.values() if i['src'] is not None and copy_media}, theirs,
+                    {i['dst']: (rel, i['src']) for rel, i in ex.files.items() if i['src'] is not None})
     swept = old.clear(rel_dir, swap.good, why)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / xml_name).write_bytes(to_bytes(root))
@@ -575,14 +612,18 @@ def build(work, source, out, copy_media, allow_missing, why=''):
         names.append(fn)
     dropped = {k: v for k, v in ex.dropped.items()}
     notes = swap.written()
+    aged = older(data, old.films, why)   # 照用文件夹里那一份的是哪几秒：写进说明，交片时对用户说
+    if aged:
+        notes += ['以下片段用的是工程文件夹里原来的那份画面，和后期页现在的不是同一份，发出去之前请先看一眼：', *(f'- 第 {x["from"]:g} 秒到 {x["to"]:g} 秒的「{x["file"]}」，成员写的原因：「{x["why"]}」' for x in aged), '']
     if ex.missing:
         notes.append('注意：有素材在导出时没找到，xml 里按名字留了位置，打开后会显示离线：' + '、'.join(sorted(set(ex.missing))))
     (dest / KEEP_DOC).write_bytes(howto(name, xml_name, names, dropped, notes).encode('utf-8'))
     text = (f'已出 PR 工程文件夹 {rel_dir}：{xml_name}（FCP7 XML，{ex.w}×{ex.h}，{ex.tb}{" NTSC（" + format(ex.fps, ".3f") + " 帧）" if ex.ntsc else " 帧"}，'
             f'共 {ex.last} 帧、{stamp(ex.last / ex.fps)}）、素材 {copied} 份、字幕 srt {len(names)} 份、{KEEP_DOC}。'
             f'画面轨 {ex.n_video} 条，声音轨 {ex.n_audio} 条（其中 {n_own} 条是画面自带的声音）。空轨没有导出。')
-    noted(work, stem, rel_dir, 'pr', swap)
     text += ''.join('\n' + s for s in [*swap.said(), *swept])
+    swap.kept = [*swap.kept, *aged]
+    noted(work, stem, rel_dir, 'pr', swap)
     if dropped:
         text += '\n没带过来的：' + '；'.join(f'{k}{" " + str(v) + " 处" if v else ""}' for k, v in dropped.items()) + '。这些在 Premiere 或达芬奇里要手动补。'
     problems = self_check(dest, xml_name, copy_media and not ex.missing)

@@ -8,6 +8,9 @@ from pathlib import Path
 
 NOUN = dict(jianying='剪映草稿', nle='剪辑工程', pr='剪辑工程', board='分镜表')   # 别的都是成片
 
+RAW = '你在后期页处理过，这次用的是没处理过的原画面'
+OLDER = '这次用的是工程文件夹里原来的那份画面，和后期页现在的不是同一份，发出去之前请先看一眼'   # 后期重做过，照成员写的原因用了工程文件夹里原来的那一份
+
 
 def _span(r):
     return f'第 {r["from"]:g} 秒到 {r["to"]:g} 秒的「{r["file"]}」'
@@ -34,7 +37,7 @@ def tells(work, started, reply=''):
         try:
             e = json.loads(line)
             e = dict(at=float(e['at']), what=str(e['what']), file=str(e['file']), ep=str(e['ep']), part=e.get('part') is True,
-                     rows=[f'{_span(r)}，你在后期页处理过，这次用的是没处理过的原画面。成员写的原因：「{r.get("why") or ""}」。' for r in e['rows']])
+                     rows=[f'{_span(r)}，{OLDER if r.get("older") else RAW}。成员写的原因：「{r.get("why") or ""}」。' for r in e['rows']])
         except (ValueError, KeyError, TypeError, AttributeError):   # 写了一半的行
             continue
         if e['at'] >= started - 1:

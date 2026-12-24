@@ -378,14 +378,14 @@ class HeadlessBridge(Bridge):
         self.folder = target
         return self
 
-    def select(self, folder, raw_events=True):
+    def select(self, folder, raw_events=True, name=None):
         """Bridge.select; with auto_prepare off, a new folder is not given core's default team on opening (an explicit init follows).
         The project root's identity is kept: the records are read from that folder only."""
         self._hold_prepare = not self.auto_prepare
         try:
             target = Path(folder).resolve(strict=True)
             self.root_id = identity(target)
-            return super().select(folder, raw_events)
+            return super().select(folder, raw_events, name)
         finally:
             self._hold_prepare = False
 
@@ -421,18 +421,18 @@ class HeadlessBridge(Bridge):
         self.history.get(str(self.folder), {}).pop('mark', None)
         return out
 
-    def prepare(self):
+    def prepare(self, name=None):
         """Bridge.prepare, except that a new folder in fake mode gets the scripted demo viola and no plugins."""
         if self._hold_prepare:
             return
         if not self.folder:
             raise ValueError('先选项目文件夹。')
         if self.real or _ib.load(self.home / 'project.json'):
-            return super().prepare()
+            return super().prepare(name)
         script = fenced_meta_path(self.folder, 'shell', 'demo.json')
         _ib.save(script, DEMO)
         try:
-            self.setup_project('fake', str(script), plugins=[])
+            self.setup_project('fake', str(script), plugins=[], name=name)
         except Exception as error:
             raise _ib.StepProject(str(error)) from None
 

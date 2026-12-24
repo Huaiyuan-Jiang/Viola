@@ -427,6 +427,7 @@ def service_env(env=None):
         out.pop(k, None)
     from .asr import extend_path
     extend_path(out)   # last: the programs the software installed for the user (ffmpeg, the AI programs), on no PATH of the system's; as the window and the command line have them
+    link.own_python_first(out)
     return out
 
 

@@ -57,10 +57,32 @@ def version():
         return ''
 
 
-def this_python():
-    """The Python this copy runs on: the packaged runtime\\python when it is there, else the one running now."""
+def packaged_python():
+    """The Python that ships with this copy (runtime\\python), None in a source checkout."""
     packaged = ROOT / 'runtime' / 'python' / ('python.exe' if os.name == 'nt' else 'bin/python3')
-    return str(packaged) if packaged.is_file() else sys.executable
+    return packaged if packaged.is_file() else None
+
+
+def this_python():
+    """The Python this copy runs on: the packaged one when it is there, else the one running now."""
+    return str(packaged_python() or sys.executable)
+
+
+def own_python_first(env):
+    """The `python` a member types is the software's own, as the launcher does for the window (shell/launcher/打开.cs): on a computer
+    without Python it was the Microsoft Store's stand-in, which runs nothing, and no command of the software worked for a member that
+    another AI program had called (headless/agent_host.py) or that was started from the command line (headless/cli.py). A user who named
+    another one (CREATOR_PYTHON) gets that one. A source checkout ships none: the PATH stays as it is."""
+    mine = packaged_python()
+    if mine is None:
+        return
+    named = Path(env['CREATOR_PYTHON']) if env.get('CREATOR_PYTHON') else None
+    chosen = named if named and named.is_absolute() and named.is_file() else mine
+    key = next((k for k in env if k.upper() == 'PATH'), 'PATH')
+    first = [str(chosen.parent), str(chosen.parent / 'Scripts')]
+    same = {os.path.normcase(os.path.normpath(p)) for p in first}
+    env[key] = os.pathsep.join(first + [p for p in str(env.get(key) or '').split(os.pathsep) if p and os.path.normcase(os.path.normpath(p)) not in same])
+    env['PYTHONNOUSERSITE'] = '1'   # the user's own package folder is not read by the software's Python (as the launcher and the window have it)
 
 
 def write_pointer(directory=None, python=None, root=None):

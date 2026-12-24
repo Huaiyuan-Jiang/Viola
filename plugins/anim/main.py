@@ -246,7 +246,37 @@ def duration(raw, default):
 def drawn(plan, scene):
     """图形模板照这一场的设置出的场景文件。叠加层：不铺底色，字框按 --place 摆。"""
     return T.make(scene['template'], scene['id'], plan['size'], scene['dur'], scene.get('text') or {}, scene.get('bg'), scene.get('color'),
-                  clear=bool(scene.get('over') or plan.get('overlay')), place=scene.get('place'), roll=scene.get('roll'))
+                  clear=bool(scene.get('over') or plan.get('overlay')), place=scene.get('place'), roll=scene.get('roll'), scaled=scene.get('scaled'))
+
+
+REDRAWN = '柱子高低按数重画了'
+
+
+def redrawn(plan, scene):
+    """以前画的柱状图，这次重出要照数重画：回要说的那句，不用说的回空。每根都顶满格的，前后一样高，不说。
+    以前只有高过格子四分之三（角上三分之二）的被压矮、不到百分之二的被垫高，有这样的才说之前和数对不上；别的只说重画了。"""
+    if scene.get('template') != '柱状' or scene.get('scaled'):
+        return ''
+    bars = T.bars_of((scene.get('text') or {}).get('bars'))
+    shares = {v / T.full(bars) for _, v, _ in bars}
+    corner = (scene.get('over') or plan.get('overlay')) and T.PLACES.get(scene.get('place') or '左') in T.CORNERS
+    wrong = len(shares) > 1 and (max(shares) > (0.66 if corner else 0.76) or min(shares) < 0.02)
+    return '' if shares == {1.0} else f'第 {scene["id"]} 场的{REDRAWN}' + ('：之前和数对不上，这版已经对上了。' if wrong else '。')
+
+
+def to_redraw(plan):
+    """还有几场是以前画的柱状图。"""
+    return sum(bool(redrawn(plan, s)) for s in plan['scenes'])
+
+
+THIN = '照比例画细得看不见，只看得到它的数'
+
+
+def thin(scene):
+    """不到满格百分之一的柱子（一根独大，或者几根都是很小的百分数），照数画就看不见。不偷偷画高，跟成员说一声。"""
+    bars = T.bars_of((scene.get('text') or {}).get('bars')) if scene.get('template') == '柱状' else []
+    lost = [n for n, v, _ in bars if 0 < v < T.full(bars) / 100]
+    return f'「{"、".join(lost)}」在整张图里太小，{THIN}。软件没偷偷画高，想看清就改用数字卡。' if lost else ''
 
 
 def by_hand(folder, plan, scene):
@@ -278,8 +308,11 @@ def write_scene(work, folder, plan, scene, a):
         except (ValueError, TypeError) as error:
             raise Bad(str(error) if isinstance(error, ValueError) else f'图形说明里有一项写的类型不对（{error}），对照 anim list 里的写法改。')
     if tpl in T.MG:
+        told = redrawn(plan, scene)
+        if tpl == '柱状' and not scene.get('scaled'):   # 以前画的，趁这次重出照数画对。a 是 None：软件自己来重出的，不算成员改过（looks）
+            scene['scaled'] = 'auto' if a is None else True
         W.write_text(path, drawn(plan, scene))
-        return ''
+        return told
     if str(tpl).startswith('3d-') and three is not None and hasattr(three, 'scene_files'):
         assets = W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}')
         try:
@@ -450,6 +483,8 @@ def add(work, a, ctx):
     scene = {'id': W.next_id(plan), 'dur': duration(a.dur, default), 'template': tpl, 'text': text_of(a), **({'says': heard} if heard else {})}
     if tpl in lands.TEMPLATES:   # 新做的：说到这个数以前停稳。放进时间线时再照口播定（lands.settle）
         scene['roll'] = lands.QUIET if tpl == '数字' else [None] * len(lands.numbers_of(scene))
+    if tpl == '柱状':
+        scene['scaled'] = True   # 柱子高低严格照数。分镜里没有这一项的是以前画的
     over = getattr(a, 'over', '')
     if over:
         under = W.find_scene(plan, over)
@@ -466,7 +501,7 @@ def add(work, a, ctx):
         if getattr(a, k):
             scene[k] = T.color(getattr(a, k), f'--{k}')   # 存成 #小写六位：3D 部分只认带 # 的
     told = says.place(plan, a, told, scenes=plan['scenes'] + [scene])   # 分镜顶层的 at：整段从成片第几秒放，几张卡片对不上就不加（anim put 读它）
-    told = '\n'.join(x for x in (told, says.nudge(plan, a, tpl, scene['id'])) if x)
+    told = '\n'.join(x for x in (told, says.nudge(plan, a, tpl, scene['id']), thin(scene)) if x)
     said = write_scene(work, folder, plan, scene, a)   # 先出文件：参数不对就不记进分镜
     plan['scenes'].append(scene)
     if tpl.startswith('3d-'):
@@ -512,13 +547,14 @@ def change(work, a, ctx):
     for k in ('color', 'bg'):
         if getattr(a, k):
             new_scene[k] = T.color(getattr(a, k), f'--{k}')
+    told = chr(10).join(x for x in (told, thin(new_scene)) if x)
     said = write_scene(work, folder, plan, new_scene, a) if new_scene.get('template') != T.HAND else ''
     scene.clear()
     scene.update(new_scene)
     for top in [s for s in plan['scenes'] if str(s.get('over')) == str(scene['id']) and float(s['dur']) > float(scene['dur'])]:
         top['dur'] = float(scene['dur'])   # 底下那场改短了：叠在上面的跟着改短，按新时长重出，淡出照常在末尾
         more = write_scene(work, folder, plan, top, a) if top.get('template') != T.HAND else ''
-        more = '。'.join(x for x in str(more or '').split('。')[1:] if x.strip())   # 第一句是「3D 场 xx：几个物体」；后面是手改被冲掉之类要成员知道的
+        more = '。'.join(x for x in str(more or '').split('。')[0 if top.get('template') in T.MG else 1:] if x.strip())   # 3D 的第一句是「3D 场 xx：几个物体」；后面是手改被冲掉之类要成员知道的
         said += (chr(10) if said else '') + f'叠在上面的第 {top["id"]} 场跟着改成 {top["dur"]:g} 秒。' + ('（手写场，里面的动画时间自己对一下。）' if top.get('template') == T.HAND else '') + (f'{more}。' if more else '')
     W.save_plan(folder, plan)
     emit(ctx, 'scene', name=a.name, scene=scene['id'], template=scene.get('template'))
@@ -589,7 +625,7 @@ def make(work, a, ctx):
             shutil.rmtree(folder, ignore_errors=True)
         raise
     head = head.split('\n')
-    said += head[:1] + [x for x in head[1:] if x.startswith(('放进时间线', '这一场在这个动画的第', says.NUDGE)) or says.UNCHECKED in x] + (['照 ' + card] if card else [])   # --says 填了什么、那几秒的原话、整段从第几秒放
+    said += head[:1] + [x for x in head[1:] if x.startswith(('放进时间线', '这一场在这个动画的第', says.NUDGE)) or says.UNCHECKED in x or THIN in x] + (['照 ' + card] if card else [])   # --says 填了什么、那几秒的原话、整段从第几秒放
     from . import render
     text, code = render.render(work, a.name, ctx, download=a.download, full=True)   # 一条命令做到能放进时间线：直接出全规格
     return '\n'.join(said + [text]), code
@@ -645,7 +681,8 @@ def put(work, a, ctx, tries=0):
             aside += figures_checked(work, ctx, plan, a, places, plan.get('put_figures', lands.figures_on(plan)) if there else ())
         redo, landed = lands.settle(work, ctx, plan, a.name, a.episode, places, lambda s: by_hand(W.anim_dir(work, a.name)[0], plan, s))
         for s in redo:
-            write_scene(work, W.anim_dir(work, a.name)[0], plan, s, None)
+            more = write_scene(work, W.anim_dir(work, a.name)[0], plan, s, None)
+            aside += chr(10) + more if more else ''
         if redo or landed:
             W.save_plan(W.anim_dir(work, a.name)[0], plan)
         aside += f'\n{landed}' if landed else ''
@@ -771,12 +808,12 @@ def tail_of(work, episode, track=''):
 
 
 def looks(folder, plan):
-    """这段动画现在的样子：(指纹, {场号: 停稳的时刻})。指纹算的是分镜里成员写的、每一场的场景文件、成员放进 素材/ 的图，软件自己定的停稳时刻、自己记的几样不算；
+    """这段动画现在的样子：(指纹, {场号: 停稳的时刻})。指纹算的是分镜里成员写的、每一场的场景文件、成员放进 素材/ 的图，软件自己定的停稳时刻、自己照数重画的柱子、自己记的几样不算；
     放上去、换上去的时候记下（put_as），出片以前认得出放过以后改没改过、片子里那一版是什么时候停稳的。"""
     hand = {str(s['id']) for s in lands.mine(plan) if by_hand(folder, plan, s)}
     timed = {str(s['id']): s['roll'] for s in lands.mine(plan) if str(s['id']) not in hand}
     kept = {k: v for k, v in plan.items() if k != 'waited' and not k.startswith('put_')}
-    kept['scenes'] = [{k: v for k, v in s.items() if k not in ('said', 'roll')} for s in plan['scenes']]
+    kept['scenes'] = [{k: v for k, v in s.items() if k not in ('said', 'roll') and (k, v) != ('scaled', 'auto')} for s in plan['scenes']]
     parts = [json.dumps(kept, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8'), pieces.assets_print(folder, theirs=True).encode('utf-8')]
     for s in plan['scenes']:
         try:
@@ -840,6 +877,7 @@ def landed(work, a, ctx):
         if job['tried'] and st.get('state') == 'failed' and st.get('kind') != 'draft':   # 上次就没渲成：不再从头渲一遍
             out.append(f'{as_was}：上次没渲成，{str(st.get("why") or "原因没拿到").rstrip("。")}。{redo}')
             continue
+        was = to_redraw(W.load_plan(folder))
         left = max(10, min(SWAP_WAIT, (ctx.get('foreground_s') or SWAP_WAIT * 2) / 2) - (time.monotonic() - began))
         try:
             text, code = put(work, argparse.Namespace(name=name, episode=a.episode, at='', track='', x=None, y=None, scale=None, push=None, no_plate=True, download=False, why='',
@@ -848,9 +886,10 @@ def landed(work, a, ctx):
             text, code = first_line(error), 1
         if text == GONE:
             continue
+        bars = f'{REDRAWN}。' if to_redraw(W.load_plan(folder)) < was else ''
         busy = not code and render.read_state(folder).get('state') in ('running', 'starting')
         if not code and not busy:
-            out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，换上了。')
+            out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，换上了。{bars}')
             continue
         plan = W.load_plan(folder)
         W.save_plan(folder, dict(plan, waited=job['mark']))
@@ -862,7 +901,7 @@ def landed(work, a, ctx):
         if job['tried']:
             out.append(f'{as_was}：还在渲。渲好以后再出一版就换上，运行这一条让软件接着等：\n{later}{more}')
             break
-        out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，正在渲，渲好再出片。运行这一条让软件接着等：\n{later}{more}')
+        out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，正在渲，渲好再出片。{bars}运行这一条让软件接着等：\n{later}{more}')
         return '\n'.join(out), 2
     return '\n'.join(out), 0
 

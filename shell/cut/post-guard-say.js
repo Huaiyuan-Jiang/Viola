@@ -11,11 +11,14 @@ const WHY={
   below:x=>[`它是接着 ${x.names.map(([no,n])=>`${no}「${n}」`).join('')}做的，但那一件还没点「用这一版」，或者画面已经对不上了`,`到后期页看看 ${x.names.map(([no,n])=>`${no}「${n}」`).join('')}，确认没问题后给它点「用这一版」`],
   busy:()=>['有文件正被别的软件占着，暂时读不了','关掉正在用它的软件，再导出一次'],
   reversed:x=>[`这一段是倒放，倒放用的文件这次没做成（${x.note}）`,'解决上面的问题后再导出一次'],
-  off:()=>['这一段被改成了用原片，但不是你自己选的','点一下「换回处理画面」','把时间线里这一段的「用原片」去掉，或者请用户在剪辑页点「导出」，在拦下来的地方点「换回处理画面」'],   // 第三句是说给成员的：成员那里没有按钮
+  lost:()=>['这份原素材不在原处了（可能被删掉、挪走或改了名），只剩以前倒放时做的旧文件，里面没有处理过','把原来的素材放回原处，再导出一次'],
+  moved:x=>[x&&x.seen?CLASH:'项目里记着用处理好的画面，但这台电脑上还没有你的确认记录','确认要用的话，点「都照用」就行','请用户在剪辑页点「导出」，在拦下来的地方点「都照用」确认一下'],
+  off:()=>['这一段记着用原片，但这台电脑上查不到你选过的记录','点一下「换回处理画面」','把时间线里这一段的「用原片」去掉，或者请用户在剪辑页点「导出」，在拦下来的地方点「换回处理画面」'],   // 第三句是说给成员的：成员那里没有按钮
   twin:x=>[`这一份和你处理过的${list(x.others)}内容一样，但不是同一个文件`,`把这一段换成${list(x.others)}`],
   other:()=>['软件没法把处理好的画面对上这一段','请 【称呼】 重新做一次'],
   changed:()=>['这份素材后来换过或改过（比如重新压缩过），和当时处理的那份不一样了','把原来的那份放回来，或者请 【称呼】 照现在这份重新做一次'],
 };
+const CLASH='项目里记着的选择和这台电脑上的记录对不上，软件拿不准还要不要用处理好的画面';
 const MOST=3;   // 窗口里一次最多列这么多；退给成员的每一处都列，它写的原因管的就是列出来的这些
 // 真想用原片的那条路：窗口里就在原地点；成员替用户出片时只退一次，它看过、写一句原因就照出
 const RAW='真想用没处理过的原画面，点「这段用原片」。';
@@ -23,12 +26,18 @@ const RAW_MEMBER='如果确实有问题，照上面说的把这几秒换成处�
 // 成员写的原因不像一句话时，接在后面
 const WHY_AGAIN='请把原因写成一句完整的话，说清楚为什么这几秒可以用没处理过的原画面，不要只写「继续」「没问题」这类空话；这句原因会原样给用户看。';
 module.exports=(left,member)=>{
+  const n=left.filter(x=>x.raw).length,keep=n?`其中有 ${n} 段记着用原片，点了以后仍照旧用原片，不换成处理好的。`:'';
   const said=x=>{const [why,fix,his]=WHY[x.kind](x);return [why,member&&his||fix];};
   const when=x=>`第 ${x.from} 秒到 ${x.to} 秒的「${x.file}」`,raw=member?RAW_MEMBER:RAW;
+  // 等用户点「都照用」的：软件没把握，不替用户说他选过。seen 是这台电脑上有记录、只是对不上的
+  if(left.every(x=>x.kind==='moved')){const seen=left.some(x=>x.seen),why=seen?CLASH:WHY.moved()[0],fix=member?WHY.moved()[2]:'',end='所以先没出片，免得露出没处理过的原画面';
+    const text=[left.length===1?`${when(left[0])}在后期页处理过，${seen?'但':''}${why}。${end}。${fix||'确认要用的话，点「都照用」就行'}。`:`下面这几段在后期页处理过，${seen?'但':''}${why}。${end}${fix?'。'+fix:'；确认要用的话，点「都照用」一次全部确认'}：`,
+      ...(left.length>1?left.slice(0,member?left.length:MOST).map(when):[]),...(left.length>1&&!member&&left.length>MOST?[`……和另外 ${left.length-MOST} 段`]:[]),keep,raw].filter(Boolean);
+    return text.join(left.length===1?'':'\n').split(' 【称呼】 ').join(member?'成员':' 【称呼】 ');}
   const text=left.length===1?left.map(x=>{const [why,fix]=said(x);return `${when(x)}在后期页处理过，你也选了用这一版，这次换不上：${why}。所以先没出片，免得露出没处理过的原画面。${fix}。${raw}`;})[0]
     :['有几段在后期页处理过、你也选了用这一版的画面这次换不上，所以先没出片，免得露出没处理过的原画面：',
       ...left.slice(0,member?left.length:MOST).map(x=>{const [why,fix]=said(x);return `${when(x)}：${why}。${fix}。`;}),
-      ...(!member&&left.length>MOST?[`还有 ${left.length-MOST} 段换不上，先处理好上面这些再导出一次。`]:[]),raw].join('\n');
+      ...(!member&&left.length>MOST?[`还有 ${left.length-MOST} 段换不上，先处理好上面这些再导出一次。`]:[]),...(keep?[keep]:[]),raw].join('\n');
   return member?text.split(' 【称呼】 ').join('成员'):text;
 };
 module.exports.WHY_AGAIN=WHY_AGAIN;
