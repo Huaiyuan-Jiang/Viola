@@ -847,6 +847,16 @@ async function loadProjects() {
 // 首页：最上面是最近几个项目做到哪（真实进度，电脑那头算的 /api/progress），下面是全部最近项目和打开别的项目。
 // 开着首页时每 15 秒重读一次进度；进度条只在数变了时动，不整页重画。连不上时顶上一条一直挂着的说明，不用一闪就没的提示
 const HOME_EVERY = 15000;
+// 首页进度卡上「等你回答」几个：电脑那头算的进度（/api/progress）要过一会儿才算上刚问的那一句，手机刚在对话里看到问题卡就回首页时，
+// 读到的进度里还没有它，「去回答」要等下一次读（15 秒）才出来。所以手里有这个项目两分钟内读过的状态时，也数一下状态里等你回答的问题，取大的
+export const HOME_ASK_FRESH = 120000;
+export function homeWaiting(item, project, node, now) {
+  const from = Math.max(0, Number(item && item.waiting) || 0);
+  if (!item || !project || project.node !== node || !project.stateAt || now - project.stateAt > HOME_ASK_FRESH) return from;
+  if (String(project.folder || '').toLowerCase() !== String(item.folder || '').toLowerCase()) return from;
+  const asks = (project.state && Array.isArray(project.state.for_owner)) ? project.state.for_owner.length : 0;
+  return Math.max(from, asks);
+}
 let homeTimer = 0;
 const pgSeen = new Map();   // 每个项目上次画出来的每一格状态
 async function loadProgress() {
@@ -869,7 +879,8 @@ function progressCard(p, first) {
   img.addEventListener('error', () => { img.remove(); face.append(h('span', { class: 'ava-letter', text: '薇' })); }, { once: true });
   face.append(img);
   const tags = h('span', { class: 'pg-tags' });
-  if (p.waiting > 0 && p.phase === 'working') tags.append(h('span', { class: 'tag tag-crit', text: '等你回答 ' + p.waiting }));
+  const waiting = homeWaiting(p, S.project, S.node, Date.now());
+  if (waiting > 0 && (p.phase === 'working' || waiting > (p.waiting || 0))) tags.append(h('span', { class: 'tag tag-crit', text: '等你回答 ' + waiting }));
   card.append(
     h('header', { class: 'pg-head' }, h('h3', { class: 'pg-name', text: p.name || folderName(p.folder) }), tags, h('span', { class: 'pg-time', text: formatAgo(p.last) })),
     h('p', { class: 'pg-line' }, face, h('span', { text: v.line })));
@@ -884,14 +895,20 @@ function progressCard(p, first) {
   }
   const acts = h('div', { class: 'pg-acts' });
   if (v.film) acts.append(btn('看成片', () => openFilm(p), { cls: 'btn-primary', icon: 'video' }));
-  if (p.waiting > 0) acts.append(btn('去回答', () => openProject(p.folder), { cls: v.film ? '' : 'btn-primary', icon: 'chat' }));
-  if (!(p.waiting > 0)) acts.append(btn('打开对话', () => openProject(p.folder), { cls: 'btn-ghost', icon: 'chevron' }));
+  if (waiting > 0) acts.append(btn('去回答', () => openProject(p.folder), { cls: v.film ? '' : 'btn-primary', icon: 'chat' }));
+  if (!(waiting > 0)) acts.append(btn('打开对话', () => openProject(p.folder), { cls: 'btn-ghost', icon: 'chevron' }));
   card.append(acts);
   return card;
 }
 async function openFilm(p) {
   await openProject(p.folder, { stay: true });
   if (S.project && S.project.node === S.node) openViewer(p.film.rel);
+}
+// 手机这边已经知道有问题在等、电脑那头的进度还没算上时，过 2 秒就再读一次，不等 15 秒
+export const HOME_SOON = 2000;
+function homeAhead() {
+  const list = (S.progress && S.progress.node === S.node && S.progress.list) || [];
+  return list.some((p) => homeWaiting(p, S.project, S.node, Date.now()) > (Number(p.waiting) || 0));
 }
 function scheduleHome() {
   clearTimeout(homeTimer);
@@ -901,7 +918,7 @@ function scheduleHome() {
     await loadProgress();
     if (S.tab === 'projects' && (JSON.stringify(S.progress.list) !== was || !!S.progress.error !== !!err)) paintProgress(false);
     scheduleHome();
-  }, HOME_EVERY);
+  }, homeAhead() ? HOME_SOON : HOME_EVERY);
 }
 function paintProgress(first) {
   const box = $('home-progress');
@@ -1052,7 +1069,7 @@ async function refreshProject(first) {
       if (p.events.length > 600) { const cut = p.events.splice(0, p.events.length - 600); for (const e of cut) p.ids.delete(e.id); p.trimmed = true; }
     } else if (first) fail(tl.reason);
     if (st.status === 'fulfilled' && st.value.state) {
-      p.state = st.value.state;
+      p.state = st.value.state; p.stateAt = Date.now();
       if (p.state.names) p.names = p.state.names;
       if (p.state.project && p.state.project.name) p.name = p.state.project.name;
     }

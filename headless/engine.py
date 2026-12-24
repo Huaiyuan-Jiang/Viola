@@ -32,6 +32,7 @@ from .common import (CUT_APP_KEY, LOCK_HELD, META_WHY, TELEMETRY_KEY, Conflict, 
 from .plugins_ctl import PluginsController
 
 _ib = load_bridge_module()
+os.environ.setdefault('CREATOR_APP_RUN', uuid.uuid4().hex)   # this opening of the app, for the processes it starts (core says some things once per opening)
 Bridge = _ib.Bridge
 POLL_INTERVAL = 0.15
 LATER_EVERY = 1.0    # how often the poller moves a pending extra stop (Bridge.later_stop) on, whoever listens

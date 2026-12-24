@@ -125,9 +125,9 @@ def analyze(images):
 FACE_MODELS = {}   # 模型文件路径对载好的模型（载不进来是 None）
 
 
-def load_cascade(cv2, xml):
+def read_face_model(cv2, xml):
     """载 OpenCV 的级联模型文件，载不进来回 None。软件装在带中文的目录里时 OpenCV 按路径打不开模型文件
-    （载出来是空的，一用就抛 cv2.error），所以先按字节读出来从内存里载，老版本不认内存再按路径载（和 cut 的 ops.load_cascade 一样）。"""
+    （载出来是空的，一用就抛 cv2.error），所以先按字节读出来从内存里载，老版本不认内存再按路径载（和 cut 插件 ops.py 里载人脸模型的做法一样）。"""
     try:
         with open(xml, 'rb') as f:
             store = cv2.FileStorage(f.read().decode('utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
@@ -150,7 +150,7 @@ def face_model():
     except AttributeError:   # 没装 OpenCV，或这版不带模型文件
         return None
     if source not in FACE_MODELS:
-        FACE_MODELS[source] = load_cascade(cv2, source)
+        FACE_MODELS[source] = read_face_model(cv2, source)
     return FACE_MODELS[source]
 
 

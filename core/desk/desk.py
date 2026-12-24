@@ -163,6 +163,7 @@ class Desk:
         logged = events.read(self.home)
         self.sequence = max([e.get('seq', 0) for e in logged] + [events.last_seq(p) for p in self.home.glob('jobs/*')], default=0)   # a job's log read from its end only
         self.msgs = messages(logged)
+        self.held_told = any(e['kind'] == 'originals.held' and e.get('run', '') == os.environ.get('CREATOR_APP_RUN', '') for e in logged)   # once per opening of the app (no app: once)
         for e in logged:
             if e['kind'] == 'msg.got' and isinstance(e.get('id'), int) and 0 < e['id'] <= len(self.msgs) and isinstance(e.get('job'), int):
                 self.msgs[e['id'] - 1]['got'] = e['job']
@@ -1249,6 +1250,9 @@ class Desk:
         except Exception as error:   # noqa: BLE001  the watch never stops the work; that it is not on is said
             self.emit(record or self.home, 'condition', text=f'这一轮软件出了点状况，没能锁住项目里的原片（{type(error).__name__}）。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', live=False)
             return None
+        with self.lock:   # looked at and said in one step, as seats start side by side; out of the try: a log that cannot be written is not told as originals left unheld
+            if not self.held_told and any(e['handle'] for e in list(guard['files'].values())):   # the first time any is held: why Windows will say Python has them open
+                self.emit(self.home, 'originals.held', sender='desk', audience='owner', text=originals.HELD_NOTE, seat=seat, run=os.environ.get('CREATOR_APP_RUN', '')); self.held_told = True   # noqa: E702
         return guard
 
     def originals_done(self, seat, record=None):

@@ -26,6 +26,7 @@ SKIP = ('.lock', '.tmp', '.part', '.crdownload', '.qkdownloading', '.复制中')
 CLOUD = 0x1000 | 0x40000 | 0x400000   # FILE_ATTRIBUTE_OFFLINE、RECALL_ON_OPEN、RECALL_ON_DATA_ACCESS：只在云上的占位文件
 MAY = {('assets', 'delete'), ('assets', 'rename'), ('assets', 'group'), ('sources', 'remove')}   # 成员发的命令里，能动原片的只有这几条（删要用户确认，改名、分组不丢东西，取消接入只去掉项目里的链接或副本，项目外的原片不动）
 NEWS = ('gone', 'changed', 'unreachable')
+HELD_NOTE = '成员干活期间原片被保护着，看和播不受影响，干完就放开。这会儿在文件夹里暂时删不了、改不了名，Windows 要是提示文件在 Python 里打开着，是正常保护，不是出错。'   # 第一回锁上时对用户说一次（界面字定稿过）：资源管理器只会说文件在 Python 里打开着
 LOCK, ACTOR = threading.RLock(), threading.local()   # ACTOR：这个线程正在替谁跑哪条命令
 ACTIVE, HOOKED = {}, []   # 规整过的项目文件夹 -> 看守；审计钩子装过没有
 REFUSED = ('{rel} 是用户的原片，不能直接删、挪或覆盖。只想从这一集里去掉，用 cut rm；要出新文件，换个名字存；'

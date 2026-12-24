@@ -216,17 +216,43 @@ def ensure(work, style, seconds):
 
 # ---------- 用户自己的歌：估拍点 ----------
 
+def _pcm_wav(path, sr, most):
+    """16 位 PCM 的 wav（软件自己合成的配乐就是）直接读成单声道 sr 采样的浮点数，不起 ffmpeg：机器忙时外部解码会超时。
+    别的格式、读不了回 None，交给 ffmpeg。"""
+    try:
+        with wave.open(str(path), 'rb') as w:
+            if w.getsampwidth() != 2 or w.getframerate() < sr:
+                return None
+            rate, ch = w.getframerate(), w.getnchannels()
+            raw = w.readframes(int(min(w.getnframes(), most * rate)))
+    except (OSError, EOFError, wave.Error):
+        return None
+    raw = raw[:len(raw) // (2 * ch) * (2 * ch)]   # 截断的文件最后半帧不要
+    if not raw:
+        return None   # 读不出数据（头里写的长度是 0 这类没收尾的录音）：交给 ffmpeg 试
+    x = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768
+    x = x[:len(x) // ch * ch].reshape(-1, ch).mean(axis=1)
+    if rate % sr == 0:   # 44100 → 11025：每 4 个取平均，和 ffmpeg 降采样一样先压掉高频
+        k = rate // sr
+        return x[:len(x) // k * k].reshape(-1, k).mean(axis=1)
+    t = np.arange(int(len(x) * sr / rate)) * (rate / sr)
+    return np.interp(t, np.arange(len(x)), x).astype(np.float32)
+
+
 def track_beats(path, most=240.0):
-    """解码前 most 秒（单声道 11025Hz），按能量的突增估速度和拍点。回 dict(bpm, beats, confidence 0到1) 或 None（解不出来、太安静、没有节拍）。"""
+    """解码前 most 秒（单声道 11025Hz），按能量的突增估速度和拍点。回 dict(bpm, beats, confidence 0到1) 或 None（解不出来、太安静、没有节拍）。
+    16 位 wav 自己读；别的格式交给 PATH 上的 ffmpeg，限时按要解的长度放宽（忙机器上解几分钟的歌也够），超时照「解不出来」算。"""
     if np is None:
         return None
     sr, hop = 11025, 128
-    try:
-        done = subprocess.run(['ffmpeg', '-v', 'error', '-t', str(most), '-i', str(path), '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-'],
-                              capture_output=True, timeout=60, creationflags=HIDE, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    x = np.frombuffer(done.stdout, dtype='<f4')
+    x = _pcm_wav(path, sr, most)
+    if x is None:
+        try:
+            done = subprocess.run(['ffmpeg', '-v', 'error', '-t', str(most), '-i', str(path), '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-'],
+                                  capture_output=True, timeout=max(60, most), creationflags=HIDE, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        x = np.frombuffer(done.stdout, dtype='<f4')
     if len(x) < sr * 6 or float(np.sqrt(np.mean(x ** 2))) < 1e-3:
         return None
     n = len(x) // hop

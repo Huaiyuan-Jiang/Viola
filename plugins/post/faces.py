@@ -64,9 +64,9 @@ def fetch_model(work, spec=YUNET, opener=None):
     return None, '人脸模型没下载成：' + '；'.join(why) + '。'
 
 
-def load_cascade(cv2, xml):
+def read_face_model(cv2, xml):
     """载 OpenCV 的级联模型文件，载不进来回 None。软件装在带中文的目录里时 OpenCV 按路径打不开模型文件
-    （载出来是空的，一用就抛 cv2.error），所以先按字节读出来从内存里载，老版本不认内存再按路径载（和 cut 的 ops.load_cascade 一样）。"""
+    （载出来是空的，一用就抛 cv2.error），所以先按字节读出来从内存里载，老版本不认内存再按路径载（和 cut 插件 ops.py 里载人脸模型的做法一样）。"""
     try:
         with open(xml, 'rb') as f:
             store = cv2.FileStorage(f.read().decode('utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
@@ -110,7 +110,7 @@ class Detector:
                 self.note += f'YuNet 用不了（{type(error).__name__}）。'
         if self.det is None:
             xml = os.path.join(getattr(getattr(cv2, 'data', None), 'haarcascades', ''), 'haarcascade_frontalface_default.xml')
-            self.haar = load_cascade(cv2, xml)
+            self.haar = read_face_model(cv2, xml)
             self.kind = 'OpenCV 自带的正脸模型（侧脸认不出，码可能跟不上）'
 
     def faces(self, rgb):

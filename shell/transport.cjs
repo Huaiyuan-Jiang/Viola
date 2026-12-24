@@ -2,10 +2,13 @@ const {spawn} = require('node:child_process');
 const {EventEmitter} = require('node:events');
 const path = require('node:path');
 const {withKey} = require('./user_wrote.cjs');
+// 这一次打开软件的编号：主进程里定一次，每个项目的桥接和它起的核心都带着（桥接闲了会关掉重起，编号不变）。核心靠它让有的话每次打开只说一次
+const APP_RUN = require('node:crypto').randomUUID().replace(/-/g, '');
 // 真底座只在软件自己要的时候开：不传 real 就一定是假底座，环境里带进来的 CREATOR_BASES 也会被去掉。
 function bridgeEnv(env, real) {
   const out = {...env}; delete out.CREATOR_BASES;
   if (real === true) out.CREATOR_BASES = 'real';
+  out.CREATOR_APP_RUN = out.CREATOR_APP_RUN || APP_RUN;
   out.CREATOR_WINDOW_FACE = '1';   // 窗口起的桥接和它的核心才读 界面.json（新、旧界面，core/desk/job.py 的 interface）；无头、命令行照旧界面
   return require('./browser/host.cjs').withPipe(withKey(out));   // 内置浏览器的管道和钥匙，也只交给桥接（见 browser/host.cjs）   // 窗口回执的钥匙：桥接和它起的核心进程替用户写设置时签回执（见 user_wrote.cjs）
 }
