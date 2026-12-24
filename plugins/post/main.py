@@ -367,6 +367,7 @@ def cmd_new(work, argv, out=None):
     made = dict(source=dict(file=rel, sha256=digest(source)), intent=intent, note=a.note, range=dict(first=first, frames=count, frame_dur=step))
     redo = redo_of(work, a.redo, made, start, end, begin) if a.redo.strip() else []
     redo, apart = (redo, '') if out and out.get('moving') else taken_over(work, made, redo)
+    took = took_of(work, redo)
     name = re.sub(r'[\\/:*?"<>|\s.]+', '', a.name)[:12]
     number, job, folder = claim(work, name)
     spec = dict(kind='creator.post', version=1, id=job, name=a.name, note=a.note, created=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -376,7 +377,7 @@ def cmd_new(work, argv, out=None):
                             audio_streams=info.get('audio_streams', 1 if info['audio'] else 0), rotation=info.get('rotation', 0)),
                 range=dict(asked=[start, end], **({'from_head': True} if begin else {}), first=round(first, 6), frames=count, frame_dur=round(step, 9), duration=round(count * step, 6),
                            **({'fill': round(got['shown'], 6)} if got['fill'] else {})),   # fill：这一段帧不匀，或者有放着不动的时候，缺的帧照当时放着的那一帧补；数是开头放着的那一帧的时间。from_head：不从 0 起的文件，起止是从文件开头数了换过来的（以前的版本没换）
-                intent=intent, output=f'{HOME}/{job}/成片.mp4', **({'redo': redo} if redo else {}))
+                intent=intent, output=f'{HOME}/{job}/成片.mp4', **({'redo': redo, 'took': took} if redo else {}))
     (folder / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
     said = ensure_kit(work)
     script = own(work, layout.script_rel(work, job))
@@ -445,6 +446,8 @@ def kind_of(spec):
     return str(spec.get('note') or '').split(' ')[0]
 
 
+EDITED = ('{0} 的 做.py 在做出成片以后又改过、还没重跑，说不准成片里遮的是哪儿，没算重做它，旧的照样留着。先把 {0} 重跑一遍，做 post check，'
+          '请用户看过再点一次「用这一版」；然后照原来的命令把这一件重做一次。')
 APART = ('{0} 遮的不是这一处，没算重做它，旧的照样留着。同一段画面只能用一件，两处都要遮：先看 {0} 有没有做满，没做满就先用 --redo 把它重做；'
          '再拿它的 成片.mp4 当素材，把这一处也打上，用最后那件。')
 SAME = '这一件把 {0} 遮的那一处也遮上了：用户给这一件点了「用这一版」，它盖住的那几秒就用它，不用去退回 {0}。'
@@ -455,7 +458,7 @@ def taken_over(work, made, named, rects=None):
     if made['intent'].get('where') != 'box':
         return named, ''
     base, plus, below = ground(work, made)
-    keep, apart, more = [], [], []
+    keep, apart, more, doubt = [], [], [], []
     first, long = float(made['range']['first']) + plus, float(made['range']['frames']) * float(made['range']['frame_dur'])
     for d in sorted((work / HOME).glob('*')):
         if not d.is_dir() or not re.match(r'\d{3}(_|$)', d.name) or d.name in below or d.name == made.get('id'):
@@ -469,6 +472,9 @@ def taken_over(work, made, named, rects=None):
                 was, now = old['intent'], made['intent']
                 if sha != base or not near or not kind_of(old) or kind_of(old) != kind_of(made) or any(was[k] != now[k] for k in ('where', 'what', 'sound', 'time')):
                     continue
+            if edited(work, d.name):
+                doubt += [d.name] if d.name in named else []
+                continue
             same = same_place(work, d.name, old, made, rects, add - plus, d.name in named)
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             same = False
@@ -476,8 +482,25 @@ def taken_over(work, made, named, rects=None):
             (keep if same else apart).append(d.name)
         elif same:
             more.append(d.name)
-    said = [APART.format(x) for x in apart] + ([SAME.format('、'.join(more))] if more else [])
+    said = [EDITED.format(x) for x in doubt] + [APART.format(x) for x in apart] + ([SAME.format('、'.join(more))] if more else [])
     return keep + more, '\n'.join(said)
+
+
+def took_of(work, names):
+    """旧的那几件当时是哪一份（活.json、成片的指纹）：以后旧的又改过、又重跑，这一件就不再替它（shell/cut/post.cjs 的 takes）。"""
+    got = {}
+    for name in names:
+        home = work / HOME / name
+        got[name] = dict(spec=digest(home / '活.json'), out=digest(home / '成片.mp4') if (home / '成片.mp4').is_file() else '')
+    return got
+
+
+def edited(work, name):
+    """做.py 在做出成片以后又改过、还没重跑：脚本里写的位置不是成片里遮着的位置。"""
+    try:
+        return (work / layout.script_rel(work, name)).stat().st_mtime > (work / HOME / name / '成片.mp4').stat().st_mtime + 1
+    except OSError:
+        return False
 
 
 def places(work, name, spec):
@@ -522,8 +545,9 @@ def still_redo(work, out, rects):
     """码跟着走的，认完才知道在哪：这时候再看它把哪几件旧的也遮上了。"""
     spec = out['spec']
     redo, out['apart'] = taken_over(work, spec, spec.pop('redo', []), rects)
+    spec.pop('took', None)
     if redo:
-        spec['redo'] = redo
+        spec.update(redo=redo, took=took_of(work, redo))
     (Path(out['folder']) / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
 
 

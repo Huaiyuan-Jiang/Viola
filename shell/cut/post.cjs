@@ -30,7 +30,7 @@ function readJob(text){
   const s=j.source,r=j.range,i=j.intent;if(!obj(s)||!obj(r)||!obj(i)||!obj(i.time)||!obj(i.sound))return null;
   const src=clean(s.file),out=clean(j.output);
   if(!src||!out||!hex(s.sha256)||!num(r.first)||!Number.isInteger(r.frames)||r.frames<=0||!num(r.frame_dur)||r.frame_dur<=0||!word(i.time.mode)||!word(i.sound.mode))return null;
-  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),srcSize:num(s.size)&&s.size>0?s.size:null,first:r.first,frames:r.frames,fill:num(r.fill),fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode,redo:(Array.isArray(j.redo)?j.redo:[j.redo]).filter(word).slice(0,64),
+  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),srcSize:num(s.size)&&s.size>0?s.size:null,first:r.first,frames:r.frames,fill:num(r.fill),fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode,redo:(Array.isArray(j.redo)?j.redo:[j.redo]).filter(word).slice(0,64),took:obj(j.took)?j.took:{},made:Date.parse(j.created),boxes:(Array.isArray(i.boxes)?i.boxes:[]).filter(b=>Array.isArray(b)&&b.length===4&&b.every(num)),
     ...askedOf(s,r),until:num(s.start)&&num(s.duration)&&s.duration>0?s.start+s.duration:null};   // asked 要处理的是哪几秒，until 原片到第几秒为止
 }
 // 一份决定认得出才算：kind、version 对，state 是「用」或「退回」，三个指纹都是 64 位十六进制（和 post.cjs 的 cleanDecision 一样）
@@ -177,10 +177,34 @@ function short(j){const from=j.first,to=j.first+j.frames*j.fd;if(!j.asked)return
   const a=j.asked[0],b=j.until==null?j.asked[1]:Math.min(j.asked[1],j.until),first=from-a>.1+1e-6||a-from>j.fd*1.02+.002?a:from,last=b-to>(j.until!=null&&j.until-b<=.02?.1+1e-6:j.fd/2+.005)?b:to;
   const want=[first,last];if(j.skew)return {first:Math.min(from,first),last:Math.max(to,last),want,left:last>to?[[Math.max(to,first),last]]:[]};
   return {first,last,want,left:[...(from-first>1e-6?[[first,Math.min(from,last)]]:[]),...(last>to?[[Math.max(to,first),last]]:[])]};}
-// 用户说「就这样用」的：另记一笔，照那一版的要求认，要求改过、重做过的要再问。搬家时跟着 用原片.json 一起走
+// 用户说「就这样用」的：另记一笔，照那一版的要求认，要求改过、重做过的要再问。只记话里说过的那几秒（出片前那一道、打开时的提示一处一处给），别的集用到别的几秒照样问。搬家时跟着 用原片.json 一起走
 const shortKey=(id,spec)=>'没做满|'+id+'|'+String(spec||'').slice(0,16);
-async function shortOk(folder,ids){const want=new Set((Array.isArray(ids)?ids:[]).map(String)),list=(await scan(folder)).pieces.filter(p=>p.short&&want.has(p.id));
-  if(list.length)rawOk(folder,list.flatMap(p=>p.short.map(([a,b])=>[p.short_key,r9(a),r9(b)])));return new Set(list.map(p=>p.id)).size;}
+
+// 做.py 写在哪、什么时候改的；码每一帧在哪：跟着走的写在 RECTS 里，别的一直是活.json 里那几个框（和插件 main.py 的 places 一样）
+const scriptOf=(folder,id)=>{for(const rel of ['后期/'+id+'/做.py','.creator/scratch/后期/'+id+'/做.py']){const f=path.join(folder,rel);try{const st=fs.statSync(f);if(st.isFile())return {f,at:st.mtimeMs,size:st.size};}catch{}}return null;};
+const tracks=new Map();
+function places(s,j){const k=s.f+'|'+s.size+'|'+s.at;let got=tracks.get(k);if(got===undefined){got=null;try{const m=/^RECTS = json\.loads\('([^']*)'\)/m.exec(s.size<64<<20?fs.readFileSync(s.f,'utf8'):'');if(m)got=json(m[1]);}catch{}keep(tracks,k,got);}
+  return Array.isArray(got)?got:got===null?[...j.boxes.map(b=>({length:j.frames,every:b}))]:null;}
+const boxAt=(one,k)=>one.every&&!Array.isArray(one)?one.every:one[k]||null;
+const insideOf=([x,y,w,h],list)=>Math.max(0,...list.map(([a,b,c,d])=>Math.max(0,Math.min(x+w,a+c)-Math.max(x,a))*Math.max(0,Math.min(y+h,b+d)-Math.max(y,b))))/Math.max(1,w*h);
+// z 每一刻是不是还遮着 a 遮的地方：和插件 main.py 的 same_place 同一套。at 是这一件的第 0 帧在原片里的时间
+function hides(folder,z,a){const sz=scriptOf(folder,z.id),sa=scriptOf(folder,a.id),fz=z.outHit,fa=a.outHit;
+  // 脚本不在了，或者改过脚本还没重跑的：脚本说的不是这份成片，看不出来，照建活时核过的算
+  if(!sz||!sa||!fz||!fa||sz.at>fz.st.mtimeMs+1000||sa.at>fa.st.mtimeMs+1000)return true;
+  const P=places(sz,z),Q=places(sa,a);if(!P||!Q||!P.length||!Q.length)return true;const base=j=>j.chain?j.chain.reduce((t,x)=>t+x.first,0):null,t0=base(z),t1=base(a);if(t0==null||t1==null)return true;
+  const moving=P.some(Array.isArray),enough=moving?.8:.9,now=k=>{const i=Math.round((t1+k*a.fd-t0)/z.fd);return i<0||i>=z.frames?null:P.map(one=>boxAt(one,i)).filter(Boolean);};
+  for(const one of Q){let run=0,worst=0,bad=0,all=0;for(let k=0;k<a.frames;k++){const r=boxAt(one,k),n=now(k);if(!n)continue;if(!r){run=0;continue;}all++;const got=insideOf(r,n);if(got<.5)return false;if(got<enough){bad++;run++;worst=Math.max(worst,run);}else run=0;}
+    if(worst*a.fd>=.5||bad>.2*all)return false;}
+  return true;}
+// z 写明重做 no 的，现在还能不能替它：得是当时那一份。旧的后来又改过、又重跑、又点过用的，说不准是不是同一份的，都不替，两件撞着就停下来说。d 是用户对 no 的那次决定
+function takes(folder,z,no,a,d,sha){if(!d)return true;const rec=obj(z.took[no])?z.took[no]:null,out=String(d.output_sha256).toLowerCase(),spec=String(d.spec_sha256).toLowerCase();
+  if(rec){if(spec!==rec.spec||rec.out&&out!==rec.out)return false;}
+  else{   // 0.1.30 建的，没记旧的是哪一份：看建它的时候放着的那份成片是不是用户点过用的那一份
+    const made=z.made+1000;if(!Number.isFinite(made))return false;const film=a&&a.outHit;
+    if(film&&film.st.mtimeMs<=made){const s=scriptOf(folder,no);if(s&&s.at>film.st.mtimeMs+1000||sha.get(film.abs)!==out||a.specSha!==spec)return false;}   // 脚本比成片新：改过没重跑，当时比的位置说不准
+    else if(!(Date.parse(d.at)<=made)&&!(require('../post-store.cjs').log().jobs.get(no)||[]).some(e=>Date.parse(e.at)<=made&&e.output_sha256===out&&e.spec_sha256===spec))return false;}   // 后来又重跑过：用户点头的是建它以前那一份才算
+  // 新的那件后来改过位置又重跑的：旧的还是点过头的那份时，再对一遍遮的地方
+  return !a||!a.outHit||sha.get(a.outHit.abs)!==out||hides(folder,z,a);}
 
 async function scan(folder){
   // 项目换过地方的，先把用户以前的决定认回来；认不回来、要用户点一下的在 asked 里
@@ -285,7 +309,9 @@ async function scan(folder){
   // 两种让位，让掉的那几秒不算撞：接着它做的那件盖住的；写明是重做它的那件盖住的（post --redo，建活时核过是同一样活、同一处，码跟着走的逐帧对过）。
   // 没盖住的那一截照旧用它，少做的几秒没补全的照旧提。yields 记着用上的这一件替了哪几件，隔着一层的（重做的上面又接着做）也算。没写明的不猜：可能遮的是另一张脸，照旧说撞了
   const span=x=>[x.from-(x.early||0),x.from+x.duration+(x.hold||0)],used=pieces.filter(b=>b.usable).map(b=>({id:b.id,media:b.media,chain:b.chain,span:span(b),yields:new Set()}));
-  for(const b of used)for(const no of b.chain){const z=jobs.find(x=>x.id===no);for(const x of z&&z.redo||[])if(!b.chain.includes(x))b.yields.add(x);}
+  // 每一件写明重做的，哪几件现在还替得了。出片前那一道也照这一份，不另外判
+  const took={};for(const z of jobs)if(z.redo.length){const got=[];for(const no of z.redo){const a=jobs.find(x=>x.id===no),d=decs[no];if(a&&d&&a.outHit&&!sha.has(a.outHit.abs))sha.set(a.outHit.abs,await hash(folder,a.outHit));if(takes(folder,z,no,a,d,sha))got.push(no);}took[z.id]=got;}
+  for(const b of used)for(const no of b.chain)for(const x of took[no]||[])if(!b.chain.includes(x))b.yields.add(x);
   for(const b of pieces){const u=b.usable&&used.find(x=>x.id===b.id);if(u&&u.yields.size)b.yields=[...u.yields];}
   const minus=(list,[x,y],far)=>list.flatMap(([a,b])=>[...(Math.min(b,x)-a>far?[[a,Math.min(b,x)]]:[]),...(b-Math.max(a,y)>far?[[Math.max(a,y),b]]:[])]);
   for(let i=pieces.length-1;i>=0;i--){const a=pieces[i],by=a.usable?used.filter(b=>b.id!==a.id&&b.media===a.media&&!a.chain.includes(b.id)&&(b.chain.includes(a.id)||b.yields.has(a.id))):[];if(!by.length)continue;
@@ -299,7 +325,7 @@ async function scan(folder){
   for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，一次只能放一件，先都不换。两处都要的，合成一件重做。`;}
   if(noProbe&&pieces.some(p=>p.ready))problems.push('没找到 ffprobe，读不出片子的起始时间，后期做的片段这次先都不换。');
   for(const rel of badProbe)problems.push(`${rel} 读不出起始时间，用到它的后期先不换。`);
-  return {pieces,problems,raw,...(asked.length?{asked}:{})};
+  return {pieces,problems,raw,took,...(asked.length?{asked}:{})};
 }
 
-module.exports={askedOf,short,shortKey,shortOk,noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};
+module.exports={askedOf,short,shortKey,noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};

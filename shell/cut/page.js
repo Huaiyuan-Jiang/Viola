@@ -1547,7 +1547,8 @@
     const who=violaName(),n=rows.length,span=p=>p.short.map(([a,b])=>'第 '+at(a)+' 秒到 '+at(b)+' 秒').join('、');
     say('warn','有 '+n+' 处后期处理没盖满：'+rows.slice(0,3).map(r=>r.ep+' 第 '+at(r.from)+' 秒到 '+at(r.to)+' 秒（'+r.file+'）').join('、')+(n>3?'、……和另外 '+(n-3)+' 处':'')+'。这几秒放出来是没处理过的原画面，可能露出要遮的内容，发出去之前请先看一眼。'+(mine.some(p=>p.skew)?'这类视频以前的版本算错了时间，整段处理的位置可能提前了，请从头看一遍。':'')+'要补上的话，请让'+who+'另外做一件补上这几秒，做好点「用这一版」。旧的那件要一直留着，不要退回，别的几秒还靠它。如果点「就这样用」，成片里这几秒会看得见没处理过的原画面。',
       [['先放着',()=>{S.shortDone=folder;clearBar();}],
-       ['就这样用',()=>S.api.cut('post-short',{folder,ids:[...new Set([...mine.map(p=>p.id),...stacked.flatMap(r=>r.keep)])],less:rows.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;S.shortDone=folder;clearBar();say('ok','记下了，这 '+n+' 处照现在这样用，出片时不再拦。');loadPosts(true);},e=>say('bad',plain(e)))]]);}
+       ['就这样用',()=>{const told=rows.slice(0,3),more=n>told.length;return S.api.cut('post-short',{folder,less:told.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;if(more)S.askedShort='';else S.shortDone=folder;clearBar();   // 只记说过秒数的那几处，剩下的接着问
+         say('ok','记下了，这 '+told.length+' 处照现在这样用，出片时不再拦。');loadPosts(true);},e=>say('bad',plain(e)));}]]);}
   async function confirmMoved(segs=[]){const folder=S.folder,r=await S.api.cut('post-confirm',{folder,segs});if(folder===S.folder){if(S.askedMoved&&S.askedMoved.startsWith(folder+'|')&&R.bar)clearBar();await loadPosts(true);}
     const text=[r.done.length?'已确认，这 '+r.done.length+' 处都会用处理好的画面。':'',r.left.length?'有 '+r.left.length+' 处和当时选的不一样了，这次没有照用：'+r.left.slice(0,5).map(x=>'「'+x.name+'」').join('、')+'。请到后期页看一遍再点「用这一版」。':''].filter(Boolean).join('');
     return {text,bad:r.left.length>0};}

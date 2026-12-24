@@ -23,6 +23,12 @@ const WHY={
   covered:x=>[`现在放的是${x.redone?'重做过的':''} ${one(x.on)}，里面没有 ${one(x.me)}处理的那一处`,
     `请 【称呼】 在 ${x.on[0]} 的画面上把那一处再做一次${x.accept?`。如果 ${x.on[0]} 已经把那一处处理好了，先看一眼这几秒，没问题就点「就这样用」；没处理好就点的话，那一处在成片里会看得见原画面`:''}`,
     `先看这几秒。${x.on[0]} 没有把那一处处理好的，拿 ${x.on[0]} 的 成片.mp4 当素材，把那一处再做一次${x.gone?'':`，命令里加上 --redo ${x.me[0]}`}，做好请用户点「用这一版」，旧的会自己让开，不用退回`],
+  // 时间线那一段直接放着某一件的成片，不是软件换上去的：做好以后也得换上去才算
+  direct:x=>[`时间线这一段直接放的是 ${one(x.on)}的画面，里面没有 ${one(x.me)}处理的那一处`,
+    `请 【称呼】 在 ${x.on[0]} 的画面上把那一处再做一次，做好换到时间线这一段上。如果 ${x.on[0]} 已经把那一处处理好了，先看一眼这几秒，没问题就点「就这样用」；没处理好就点的话，那一处在成片里会看得见原画面`,
+    `先看这几秒。${x.on[0]} 没有把那一处处理好的，拿 ${x.on[0]} 的 成片.mp4 当素材，把那一处再做一次${x.gone?'':`，命令里加上 --redo ${x.me[0]}`}，再用 cut swap 把时间线这一段换成新的 成片.mp4`],
+  gave:x=>[`你退回了 ${one(x.me)}，但 ${one(x.on)}只补了它缺的那几秒，这几秒原来靠 ${x.me[0]} 处理，现在放的是原画面`,`到后期页给 ${x.me[0]} 重新点「用这一版」。如果真不要它了，也可以点「就这样用」，不过成片里这几秒会看得见没处理过的原画面`,
+    `请用户到后期页把 ${x.me[0]} 改成「用这一版」。用户说真的不要它了，才写一句原因照出`],
   stacked:x=>[`${one(x.me)}是接着 ${one(x.on)}做的，但 ${x.on[0]} 当时没做满，有几秒还是原画面`,`发出去之前先看一眼这几秒；要补上的话，请让 【称呼】 另外做一件把 ${x.on[0]} 和 ${x.me[0]} 这两处都处理好，旧的两件要一直留着，不要退回`,
     `先照原来的要求把 ${x.on[0]} 重新做一次，命令里加上 --redo ${x.on[0]}；再拿新的 成片.mp4 当素材，把 ${x.me[0]} 那一处也重做一次，命令里加上 --redo ${x.me[0]}。两件都要用户点「用这一版」`],
   left:x=>[`${one(x.me)}已经重做过了，但旧的那件还多盖着这几秒，和 ${one(x.on)}撞在了一起`,ONE,merge(x)],
@@ -40,15 +46,17 @@ const WHY_AGAIN='请把原因写成一句完整的话，说清楚为什么这几
 module.exports=(left,member)=>{
   const n=left.filter(x=>x.raw).length,keep=n?`其中有 ${n} 段记着用原片，点了以后仍照旧用原片，不换成处理好的。`:'';
   const said=x=>{const [why,fix,his]=WHY[x.kind](x);return [why,member&&his||fix];};
-  const own=x=>!!x.accept,shorts=left.filter(x=>x.kind==='short'||x.kind==='stacked').length,raws=left.filter(x=>x.kind!=='short'&&!x.keep&&!own(x)).length;   // 没做满的不给「这段用原片」：那样连做好的部分也换回去了
+  const own=x=>!!x.accept,shorts=left.filter(x=>x.kind==='short'||x.kind==='stacked').length,raws=left.filter(x=>!own(x)).length;   // 没做满的不给「这段用原片」：那样连做好的部分也换回去了
   const when=x=>`第 ${x.from} 秒到 ${x.to} 秒的「${x.file}」`,raw=member?RAW_MEMBER:[...(shorts?[RAW_SHORT]:[]),...(raws?[RAW]:[])].join('');
   // 等用户点「都照用」的：软件没把握，不替用户说他选过。seen 是这台电脑上有记录、只是对不上的
   if(left.every(x=>x.kind==='moved')){const seen=left.some(x=>x.seen),why=seen?CLASH:WHY.moved()[0],fix=member?WHY.moved()[2]:'',end='所以先没出片，免得露出没处理过的原画面';
     const text=[left.length===1?`${when(left[0])}在后期页处理过，${seen?'但':''}${why}。${end}。${fix||'确认要用的话，点「都照用」就行'}。`:`下面这几段在后期页处理过，${seen?'但':''}${why}。${end}${fix?'。'+fix:'；确认要用的话，点「都照用」一次全部确认'}：`,
       ...(left.length>1?left.slice(0,member?left.length:MOST).map(when):[]),...(left.length>1&&!member&&left.length>MOST?[`……和另外 ${left.length-MOST} 段`]:[]),keep,raw].filter(Boolean);
     return text.join(left.length===1?'':'\n').split(' 【称呼】 ').join(member?'成员':' 【称呼】 ');}
-  const text=left.length===1?left.map(x=>{const [why,fix]=said(x);return `${when(x)}在后期页处理过，你也选了用这一版，这次换不上：${why}。所以先没出片，免得露出没处理过的原画面。${fix}。${raw}`;})[0]
-    :['有几段在后期页处理过、你也选了用这一版的画面这次换不上，所以先没出片，免得露出没处理过的原画面：',
+  // 用户自己退回的，前面那半句换掉：他没有选用
+  const gave=left.every(x=>x.kind==='gave');
+  const text=left.length===1?left.map(x=>{const [why,fix]=said(x);return `${when(x)}${gave?'':'在后期页处理过，你也选了用这一版，这次换不上'}：${why}。所以先没出片，免得露出没处理过的原画面。${fix}。${raw}`;})[0]
+    :[gave?'这次先没出片，免得露出没处理过的原画面：':'有几段在后期页处理过、你也选了用这一版的画面这次换不上，所以先没出片，免得露出没处理过的原画面：',
       ...left.slice(0,member?left.length:MOST).map(x=>{const [why,fix]=said(x);return `${when(x)}：${why}。${fix}。`;}),
       ...(!member&&left.length>MOST?[`还有 ${left.length-MOST} 段换不上，先处理好上面这些再导出一次。`]:[]),...(keep?[keep]:[]),raw].join('\n');
   return member?text.split(' 【称呼】 ').join('成员'):text;

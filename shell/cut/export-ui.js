@@ -40,7 +40,7 @@
   const heldText={confirm:'都照用',back:'换回处理画面',backDone:'这一段已换回处理过的画面，点「重新导出」回到导出框，再点「导出」就行。',
     page:'去后期页看看',raw:'这段用原片',keep:'就这样用',keepDone:'记下了，这一段照现在这样用，点「重新导出」回到导出框，再点「导出」就行。',rawDone:'这一段已改用原画面，点「重新导出」回到导出框，再点「导出」就行。'};
   // 拦下来以后：每一段后面都有能走通的路，选完要再点一次。导成片、导剪辑工程都用这一份。o：ok 这时候还能不能改，setRaw 记下用户选的，confirm 是「都照用」（带上话里说了照旧用原片的那几段），done 改好了说一句，第二个数是还剩几段没选，openPost 去后期页
-  function heldRows(box,list,o){box.replaceChildren();box.classList.remove('hidden');const many=list.length>1,seen=new Set();let left=0;
+  function heldRows(box,list,o){box.replaceChildren();box.classList.remove('hidden');const many=list.length>1,seen=new Set(),alike=new Map();let left=0;   // alike：点一次就都算问过的几行
     for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
       const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
       const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
@@ -50,9 +50,10 @@
       if(x.kind==='moved'&&o.confirm)add(heldText.confirm,()=>{for(const b of box.querySelectorAll('button'))b.disabled=true;for(const r of box.children)for(const b of r.querySelectorAll('button'))b.disabled=true;return o.confirm(list.flatMap(y=>y.raw||[]));});
       else if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
       else if(x.page&&o.openPost)add(heldText.page,()=>o.openPost(x.id));
-      if((x.kind==='short'||x.accept||x.keep)&&o.keep)add(heldText.keep,async()=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;try{await o.keep(x.accept?[]:x.keep||x.ids||[x.id],x.accept||[]);}catch{for(const b of row.querySelectorAll('button'))b.disabled=false;return;}o.done(heldText.keepDone,--left);});
+      if(x.accept&&o.keep)add(heldText.keep,async()=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;try{await o.keep(x.accept);}catch{for(const b of row.querySelectorAll('button'))b.disabled=false;return;}
+        const rows=alike.get(JSON.stringify(x.accept));for(const r of rows)for(const b of r.querySelectorAll('button'))b.disabled=true;left-=rows.length;o.done(heldText.keepDone,left);});
       else add(heldText.raw,()=>change(true,heldText.rawDone));
-      box.append(row);}}
+      if(x.accept){const k=JSON.stringify(x.accept);alike.set(k,[...(alike.get(k)||[]),row]);}box.append(row);}}
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -313,7 +314,7 @@
         };
         await job.next();
       }catch(e){finish(job.stopped?'stopped':'failed',plain(e));}};
-    const drawHeld=list=>heldRows(heldBox,list,{keep:(ids,less)=>ctx.api.cut('post-short',{folder:ctx.folder,ids,less}),setRaw:ctx.setRaw,ok:()=>(ctx.current()===doc||ctx.current()===ctx.doc)&&ctx.isCurrent(),done:said=>{ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;},
+    const drawHeld=list=>heldRows(heldBox,list,{keep:less=>ctx.api.cut('post-short',{folder:ctx.folder,less}),setRaw:ctx.setRaw,ok:()=>(ctx.current()===doc||ctx.current()===ctx.doc)&&ctx.isCurrent(),done:said=>{ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;},
       confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));state.classList.toggle('bad',!!r.bad);state.textContent=r.text;ctx.doc=ctx.current();}),
       openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);})});
     function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
@@ -396,7 +397,7 @@
         // 后期页处理过的画面换不上：和导出成片一样，在每一段后面给能走的路。改好要等时间线存好，重新打开这个框
         if(!ctx.setRaw||![heldText.raw,heldText.keep].some(x=>said.includes('「'+x+'」')))return;
         const held=await ctx.api.cut('post-left',{folder,file,hash}).catch(()=>null);
-        if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{keep:(ids,less)=>ctx.api.cut('post-short',{folder:ctx.folder,ids,less}),setRaw:ctx.setRaw,ok:()=>ctx.here(),confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));status.textContent=r.text;if(!r.bad&&d.open){d.close();ctx.again(r.text);}}),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
+        if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{keep:less=>ctx.api.cut('post-short',{folder:ctx.folder,less}),setRaw:ctx.setRaw,ok:()=>ctx.here(),confirm:ctx.confirmMoved&&(async segs=>{const r=await ctx.confirmMoved(segs).catch(e=>({text:plain(e),bad:true}));status.textContent=r.text;if(!r.bad&&d.open){d.close();ctx.again(r.text);}}),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
           done:async(said,more)=>{status.textContent=said.replace('点「重新导出」回到导出框，再点「导出」就行','再点一次「生成工程」就行');if(more)return;await ctx.flush();if(!d.open)return;d.close();ctx.again(status.textContent);}});}
     };
     const why=check();if(why)finish(why);else if(ctx.said)status.textContent=ctx.said;
