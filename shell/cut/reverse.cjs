@@ -18,7 +18,7 @@ async function info(abs){if(!ffprobe())throw Error(require('./export.cjs').NO_FF
   let j={};try{j=JSON.parse(r.out.toString('utf8'));}catch{}const ss=j.streams||[];const v=ss.find(s=>s.codec_type==='video');const rate=s=>{const m=/^(\d+)\/(\d+)$/.exec(s||'');return m&&+m[2]?+m[1]/+m[2]:0;};
   return {fps:v?(rate(v.avg_frame_rate)||rate(v.r_frame_rate)||30):0,audio:ss.some(s=>s.codec_type==='audio'),duration:Number(j.format&&j.format.duration)||0};}
 // 没做成时给用户看的原因（页面拼成「倒放没做成：原因」）：ffmpeg 的英文原话常带本机的完整路径，不给用户看，按原话和系统错误代号认出是哪一种，换成白话
-const WHY={src:'【素材】读不完整，可能坏了或格式不支持。换一份，或用别的软件转一遍再放进来。',ro:'项目文件夹是只读的，或者没有写入权限。取消只读，或把项目挪到能写的文件夹。',
+const WHY={src:'【素材】读不完整，可能坏了或格式不支持。换一份，或用别的软件转一遍再放进来。这段如果打过码或去过水印，换上新文件后需要重新处理一遍。',ro:'项目文件夹是只读的，或者没有写入权限。取消只读，或把项目挪到能写的文件夹。',
   busy:'别的软件占着文件，常见是网盘同步或杀毒软件。等一下或退出它，把「倒放」关了再开。',full:'磁盘满了，倒放需要和这段素材差不多的空间。腾出空间后，把「倒放」关了再开。',
   gpu:'显卡处理画面出错了。退出游戏、录屏等占显卡的软件再试，不行就重启电脑。',other:'没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。'};
 function explain(e,rel){if(!e||typeof e!=='object')return e;let k=null;

@@ -28,7 +28,8 @@ function cleanSpec(d,id){
   const file=inside.parts(s.file);if(!file)return null;
   // 成片只能在 后期/<编号>/成片.mp4（插件和检查都这么认）：写到别处的，页面、检查和时间线会各看各的文件，当这件活不存在
   const o=inside.parts(d.output);if(!o||o.join('/')!==HOME+'/'+id+'/'+OUT)return null;
-  if(!(num(r.first)&&r.first>=0&&int(r.frames,1,1e6)&&num(r.frame_dur)&&r.frame_dur>0&&r.frame_dur<10))return null;
+  const from=r.first-(num(s.start)?s.start:0);   // 从文件开头数，页面上放原片、说第几秒都用它。帧自己的时间不一定从 0 起：摄像机的 ts 常从 1.4 秒起，mkv 会比 0 早一点
+  if(!(num(r.first)&&from>=-.1&&int(r.frames,1,1e6)&&num(r.frame_dur)&&r.frame_dur>0&&r.frame_dur<10))return null;
   if(!WHERE.has(i.where))return null;
   const boxes=Array.isArray(i.boxes)?i.boxes.filter(b=>Array.isArray(b)&&b.length===4&&b.every((x,k)=>int(x,k<2?0:1,1e5))).slice(0,64).map(b=>b.slice()):[];
   if(i.where==='box'&&!boxes.length)return null;
@@ -39,7 +40,7 @@ function cleanSpec(d,id){
   const w=int(s.width,1,1e5)?s.width:0,h=int(s.height,1,1e5)?s.height:0;
   return {id,number:id.slice(0,3),name:str(d.name,40).trim()||id.slice(4),note:str(d.note,600).trim(),
     source:{file:file.join('/'),width:w,height:h,fps:str(s.fps,20),start:num(s.start)?s.start:0,sha256:s.sha256.toLowerCase()},
-    range:{first:r.first,frames:r.frames,frame_dur:r.frame_dur,duration:num(r.duration)?r.duration:r.frames*r.frame_dur},
+    range:{first:Math.max(0,Math.round(from*1e6)/1e6),frames:r.frames,frame_dur:r.frame_dur,duration:num(r.duration)?r.duration:r.frames*r.frame_dur},
     intent:{where:i.where,boxes,what:WHAT.has(i.what)?i.what:'任意',sound,time},output:HOME+'/'+id+'/'+OUT};
 }
 function decisionRedo(decision,outSha,specSha,srcSha,originalSha){
@@ -79,7 +80,7 @@ function film(folder,dir,decision){return require('./cut/post.cjs').filmOf(folde
 // 一件活现在的样子：意图、原片和成片在不在、能放的地址、你的决定、状态
 async function job(folder,id){
   if(typeof id!=='string'||!ID.test(id))return null;
-  const dir=where(folder,id);if(!dir)return null;const specRel=HOME+'/'+dir+'/'+SPEC,spec=cleanSpec(json(folder,specRel,MAX_SPEC),id);if(!spec)return null;
+  const dir=where(folder,id);if(!dir)return null;const specRel=HOME+'/'+dir+'/'+SPEC,raw=json(folder,specRel,MAX_SPEC),spec=cleanSpec(raw,id);if(!spec)return null;
   const decision=cleanDecision(store.read(folder,id));spec.output=await film(folder,dir,decision);
   const specSha=await sha(folder,specRel);if(!specSha)return null;
   const src=inside.stat(folder,spec.source.file),out=inside.stat(folder,spec.output);
@@ -92,7 +93,10 @@ async function job(folder,id){
   const current=!!decision&&!!outSha&&!redo;
   // 状态：还没成片、等你定（没定过，或者定的那一刻以后有东西变了）、用了、退回了
   const state=decision&&decision.state==='退回'&&(!outOk||redo==='source')?'returned':!outOk?'none':current?(decision.state==='用'?'used':'returned'):'waiting';
-  return {...spec,spec_sha256:specSha,state,redo,chose:decision?decision.state:'',decision:current?decision:null,
+  // 以前的版本碰到画面停住的录屏这类，有几秒没做进成片（cut/post.cjs 的 short）
+  const s0=Number(raw.source.start)||0,s1=Number(raw.source.duration)||0,r=raw.range;
+  const lack=outOk&&spec.intent.time.mode==='不变'&&require('./cut/post.cjs').short({...require('./cut/post.cjs').askedOf(raw.source,r),first:r.first,frames:r.frames,fd:r.frame_dur,until:s1>0?s0+s1:null}).left.length>0;
+  return {...spec,...(lack?{lack:true}:{}),spec_sha256:specSha,state,redo,chose:decision?decision.state:'',decision:current?decision:null,
     source_url:srcOk?review.mediaUrl(src.rel,src.st,folder):null,source_missing:!srcOk,source_version:srcOk?ver(src.st):null,
     output_url:outOk?review.mediaUrl(out.rel,out.st,folder):null,output_sha256:outSha};
 }

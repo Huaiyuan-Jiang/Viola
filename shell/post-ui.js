@@ -27,9 +27,9 @@
   // 列表里每件活的小标签
   function tag(job) {
     if (!job || job.state === 'none') return {text: '还没成片', cls: ''};
-    if (job.state === 'used') return {text: '用了', cls: 'ok'};
+    if (job.state === 'used') return job.lack ? {text: '用了，没做满', cls: 'wait'} : {text: '用了', cls: 'ok'};
     if (job.state === 'returned') return {text: '退回了', cls: ''};
-    return {text: job.redo === 'source' ? '原片换了' : job.redo === 'spec' ? 'AI 说要改的变了，等你定' : job.redo ? '重做了，等你定' : '等你定', cls: 'wait'};
+    return {text: job.redo === 'source' ? '原片换了' : job.redo === 'spec' ? 'AI 说要改的变了，等你定' : job.redo ? '重做了，等你定' : job.lack ? '没做满，等你定' : '等你定', cls: 'wait'};
   }
   // 定过的决定为什么不算了（主进程给的 redo）：一句话
   var REDO = {output: '成片重做过，请重新选', spec: 'AI 说要改的变了，请重新选', source: '原片不在了或换过，这件后期对不上原片，要让 AI 重新做'};

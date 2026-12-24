@@ -20,13 +20,18 @@ const keyOf=rel=>rel.toLowerCase();
 // 读 JSON：可能带 BOM（utf-8-sig），坏了给 null
 function json(text){try{return JSON.parse(String(text).replace(/^\uFEFF/,''));}catch{return null;}}
 function fpsOf(v){if(num(v)&&v>0)return v;const m=/^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*$/.exec(String(v||''));if(!m)return null;const f=Number(m[1])/(m[2]?Number(m[2]):1);return Number.isFinite(f)&&f>0?f:null;}
+// 要处理的是哪几秒，按帧自己的时间；没记的给 null。以前的版本碰到不从 0 起的文件（摄像机的 ts 常从 1.4 秒起），把从头数的秒直接当成帧的时间，多半整段做早了，
+// 后面少了一截；也可能当时自己把那一截加上了，本来就对，分不清。没有 from_head 的，照做早了的换回来，skew 记着：重做以后，旧的多遮的那一截还留着（scan 的 yields），现在遮着的一秒不丢。没写起止、照文件头尾填的一定对，不动。和 checker.py 的 asked_of 同一套
+function askedOf(s,r){const q=r.asked,start=num(s.start)?s.start:0,long=num(s.duration)?s.duration:0;if(!Array.isArray(q)||q.length!==2||!q.every(num))return {asked:null};
+  if(start<=.1||r.from_head)return {asked:q};const at=[Math.abs(q[0]-start)<=.002?q[0]:q[0]+start,long&&q[1]>=start+long-.02?q[1]:q[1]+start];return {asked:at,skew:at[0]!==q[0]||at[1]!==q[1]};}
 // 活.json：缺字段、version 不是 1、kind 不对、路径写到项目外，都给 null（当这件活不存在）
 function readJob(text){
   const j=json(text);if(!obj(j)||j.kind!=='creator.post'||j.version!==1)return null;
   const s=j.source,r=j.range,i=j.intent;if(!obj(s)||!obj(r)||!obj(i)||!obj(i.time)||!obj(i.sound))return null;
   const src=clean(s.file),out=clean(j.output);
   if(!src||!out||!hex(s.sha256)||!num(r.first)||!Number.isInteger(r.frames)||r.frames<=0||!num(r.frame_dur)||r.frame_dur<=0||!word(i.time.mode)||!word(i.sound.mode))return null;
-  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),srcSize:num(s.size)&&s.size>0?s.size:null,first:r.first,frames:r.frames,fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode};
+  return {specSha:crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex'),src,out,srcSha:s.sha256.toLowerCase(),srcSize:num(s.size)&&s.size>0?s.size:null,first:r.first,frames:r.frames,fill:num(r.fill),fd:r.frame_dur,fps:fpsOf(s.fps),time:i.time.mode,sound:i.sound.mode,redo:(Array.isArray(j.redo)?j.redo:[j.redo]).filter(word).slice(0,64),
+    ...askedOf(s,r),until:num(s.start)&&num(s.duration)&&s.duration>0?s.start+s.duration:null};   // asked 要处理的是哪几秒，until 原片到第几秒为止
 }
 // 一份决定认得出才算：kind、version 对，state 是「用」或「退回」，三个指纹都是 64 位十六进制（和 post.cjs 的 cleanDecision 一样）
 function readDecision(j){
@@ -166,6 +171,17 @@ function rawOk(folder,add){let ids=null;try{const d=json(fs.readFileSync(rawFile
   if(first||all.length!==ids.length)try{const f=rawFile(folder),tmp=f+'.'+process.pid+'.tmp';fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(tmp,JSON.stringify(all));fs.renameSync(tmp,f);}catch{}
   return all;}
 
+// 要处理的比做出来的长：以前的版本碰到画面停住不动的录屏、丢了几帧的监控、声音比画面长的手机视频，有几秒没做进成片，放出来是没处理过的原片。
+// 回 {first, last 要管的那几秒, left 没做到的几段}，按原片自己的时间。挨着片子头尾差 0.1 秒以内的，时间线用处理好的那一帧顶上了（scan 的 hold、early），不算。和 checker.py 的 uncovered 同一套
+function short(j){const from=j.first,to=j.first+j.frames*j.fd;if(!j.asked)return {first:from,last:to,want:[from,to],left:[]};
+  const a=j.asked[0],b=j.until==null?j.asked[1]:Math.min(j.asked[1],j.until),first=from-a>.1+1e-6||a-from>j.fd*1.02+.002?a:from,last=b-to>(j.until!=null&&j.until-b<=.02?.1+1e-6:j.fd/2+.005)?b:to;
+  const want=[first,last];if(j.skew)return {first:Math.min(from,first),last:Math.max(to,last),want,left:last>to?[[Math.max(to,first),last]]:[]};
+  return {first,last,want,left:[...(from-first>1e-6?[[first,Math.min(from,last)]]:[]),...(last>to?[[Math.max(to,first),last]]:[])]};}
+// 用户说「就这样用」的：另记一笔，照那一版的要求认，要求改过、重做过的要再问。搬家时跟着 用原片.json 一起走
+const shortKey=(id,spec)=>'没做满|'+id+'|'+String(spec||'').slice(0,16);
+async function shortOk(folder,ids){const want=new Set((Array.isArray(ids)?ids:[]).map(String)),list=(await scan(folder)).pieces.filter(p=>p.short&&want.has(p.id));
+  if(list.length)rawOk(folder,list.flatMap(p=>p.short.map(([a,b])=>[p.short_key,r9(a),r9(b)])));return new Set(list.map(p=>p.id)).size;}
+
 async function scan(folder){
   // 项目换过地方的，先把用户以前的决定认回来；认不回来、要用户点一下的在 asked 里
   let asked=[];try{asked=await require('../post-moved.cjs').settle(folder);}catch{}
@@ -225,9 +241,16 @@ async function scan(folder){
     for(let i=1;i<c.length&&timing;i++){const prev=c[i-1];if(prev.time!==SAME)break;const Q=timeOf(prev.outHit,prev.out,bad);
       if(!Q){timing=false;break;}const k=step(c[i].first,c[i].frames,Q.vstart,prev);if(k==null){range=false;break;}t+=k*prev.fd;span=c[i].frames*c[i].fd;}
     const from=timing?r9(t-P.start):null,duration=r9(span);
-    if(timing&&range&&(from<-bottom.fd/2||(P.duration!=null&&from+duration>P.duration+bottom.fd/2)))range=false;
+    if(timing&&range&&(from<-bottom.fd/2||(P.duration!=null&&from+duration>P.duration+bottom.fd*(bottom.fill?1.1:.5))))range=false;   // 照最后一帧补到片尾的，最多长出不到一帧
+    // 做到片尾的：画面放完、声音还有一截，放着的是没处理过的最后一帧；从头做的，画面比声音晚一点才开始，前面放着的是第一帧。新建的活都补齐了，
+    // 以前建的差 0.1 秒以内的，用处理好的那一帧顶上（model.js 的 hold、early）；差得多的不顶（会丢声音），出片前停下来请成员重做
+    const top=c[c.length-1],reach=x=>!!x.asked&&x.asked[1]>x.first+x.frames*x.fd+1e-3,near=x=>x>1e-6&&x<=.1+1e-6,rest=timing&&range&&P.duration>0?r9(P.duration-from-duration):0;
+    const hold=near(rest)&&(rest<bottom.fd*.9||reach(bottom)&&(top===bottom||reach(top)))?rest:0,early=timing&&range&&near(from)&&t<P.vstart+bottom.fd/2?from:0;
+    // 自己直接做在原片上的，有没有哪几秒没做满（接着成片做的，看最底下那件）
+    const gap=short(j),lack=j===bottom&&timing&&P.start!=null?gap.left.map(([a,b])=>[r9(a-P.start),r9(b-P.start)]):[];
     // ready：这一件和它下面每一件都点了用、三条都成立、链条没断、后面没人接着做。变速、任意的件 ready 了就是能放进素材栏的新素材
-    const lower=c.slice(0,-1).find(x=>!x.ok),ready=j.ok&&!lower&&!j.broken&&!j.children.length;
+    // 接着它做、用户又退回了的那几件不算。接着它做的那件用上了的，它自己只管那件没盖到的几秒
+    const kids=j.children.filter(x=>x.state!=='退回'),atop=kids.some(x=>x.ok),lower=c.slice(0,-1).find(x=>!x.ok),ready=j.ok&&!lower&&!j.broken&&!kids.length;
     if(ready&&(!timing||!O))for(const r of bad)badProbe.add(r);
     let why='';
     if(j.state!=='用')why=j.state==='原片换了'&&j.parent?`它接着做的 ${j.parent.id} 的成片后来又改过，对不上了，要重新做。`:STATE_WHY[j.state];
@@ -235,13 +258,13 @@ async function scan(folder){
     else if(j.unread)why='读不了这件用到的文件，没法确认它有没有改过。';
     else if(j.broken)why=`它是接着 ${j.src} 做的，那一件的记录读不出来，或者它的原片找不到了。`;
     else if(lower)why=`它是接着 ${lower.id} 做的，那一件${lower.outHit?SHORT[lower.state]||'读不了文件':'的成片不见了'}，整条照原片用。`;
-    else if(j.children.length)why=`后面还有 ${j.children.map(x=>x.id).join('、')} 接着它做，换不换看最后那件。`;
+    else if(kids.length&&(!atop||kind!=='replace'))why=`后面还有 ${kids.map(x=>x.id).join('、')} 接着它做，换不换看最后那件。`;
     else if(kind==='new')why='这一段改了时长，不能按原片的时间一对一换，要用就从素材栏拖进去。';
     else if(!timing||!O)why='读不出片子的起始时间，对不准帧，先不换。';
     else if(!range)why='记的时间段超出了它用的那段片子，对不上。';
     if(j.state==='用'&&!j.outHit)problems.push(`${j.id}：成片文件不见了，这件后期先不换。`);
     if(j.state==='用'&&j.unread)problems.push(`${j.id}：读不了它用到的文件，这件后期先不换。`);
-    const one={id:j.id,name:j.name,media:bottom.src,from,duration,output:j.film,version:(sha.get(j.outHit&&j.outHit.abs)||'').slice(0,16),out_from:O?r9(O.vstart-O.start):null,
+    const one={id:j.id,name:j.name,media:bottom.src,from,duration,output:j.film,version:(sha.get(j.outHit&&j.outHit.abs)||'').slice(0,16),out_from:O?r9(O.vstart-O.start):null,...(hold?{hold}:{}),...(early?{early}:{}),...(j.redo.length?{redo:j.redo}:{}),...(lack.length?{short:lack,...(j.skew?{skew:true}:{}),short_key:shortKey(j.id,j.specSha),want:gap.want.map(x=>r9(x-P.start))}:{}),
       frame_dur:j.fd,fps:bottom.fps||j.fps||r9(1/j.fd),time:eff('time'),sound:eff('sound'),state:j.state,
       usable:!why&&kind==='replace',kind,conflict:[],why,ready,chain:c.map(x=>x.id)};
     // 原片认回来的，按它现在的每一处各给一份；原处换成了别的文件的，原处那份照旧说原片换了。不按时间换进去的（素材栏的新素材）只要一份
@@ -255,16 +278,28 @@ async function scan(folder){
   const like=p=>jobs.some(j=>p.chain[0]===j.id&&path.posix.basename(j.src).toLowerCase()===path.posix.basename(p.media).toLowerCase());
   const rank=p=>[p.guess?0:1,like(p)?1:0],before=(a,b)=>{const x=rank(a),y=rank(b);return y[0]-x[0]||y[1]-x[1]||b.id.localeCompare(a.id);};
   const taken=[];for(const p of pieces.filter(p=>p.usable).sort(before)){const hit=p.guess&&taken.filter(q=>overlap(p,q));
-    if(hit&&hit.length){p.usable=false;p.why=`和 ${hit.map(q=>q.id).join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}else taken.push(p);}
+    if(hit&&hit.length){p.usable=false;p.why=`和 ${hit.map(q=>q.id).join('、')} 改的是同一段原片，一次只能放一件，先都不换。两处都要的，合成一件重做。`;}else taken.push(p);}
   const raw=Object.keys(decs).length?rawOk(folder):[];
   if(layers.length)noteLayers(folder,layers);
   remember(folder,live,new Map(pieces.filter(p=>p.state==='用'&&p.kind==='replace'&&p.from!=null).map(p=>[p.id,p.from])));
+  // 两种让位，让掉的那几秒不算撞：接着它做的那件盖住的；写明是重做它的那件盖住的（post --redo，建活时核过是同一样活、同一处，码跟着走的逐帧对过）。
+  // 没盖住的那一截照旧用它，少做的几秒没补全的照旧提。yields 记着用上的这一件替了哪几件，隔着一层的（重做的上面又接着做）也算。没写明的不猜：可能遮的是另一张脸，照旧说撞了
+  const span=x=>[x.from-(x.early||0),x.from+x.duration+(x.hold||0)],used=pieces.filter(b=>b.usable).map(b=>({id:b.id,media:b.media,chain:b.chain,span:span(b),yields:new Set()}));
+  for(const b of used)for(const no of b.chain){const z=jobs.find(x=>x.id===no);for(const x of z&&z.redo||[])if(!b.chain.includes(x))b.yields.add(x);}
+  for(const b of pieces){const u=b.usable&&used.find(x=>x.id===b.id);if(u&&u.yields.size)b.yields=[...u.yields];}
+  const minus=(list,[x,y],far)=>list.flatMap(([a,b])=>[...(Math.min(b,x)-a>far?[[a,Math.min(b,x)]]:[]),...(b-Math.max(a,y)>far?[[Math.max(a,y),b]]:[])]);
+  for(let i=pieces.length-1;i>=0;i--){const a=pieces[i],by=a.usable?used.filter(b=>b.id!==a.id&&b.media===a.media&&!a.chain.includes(b.id)&&(b.chain.includes(a.id)||b.yields.has(a.id))):[];if(!by.length)continue;
+    const far=a.frame_dur/2,[s0,s1]=span(a);let keep=[[s0,s1]],lack=a.short||[];for(const b of by){keep=minus(keep,b.span,far);lack=minus(lack,b.span,far);}
+    pieces.splice(i,1,...keep.map(([x,y])=>{const from=Math.max(x,a.from),to=Math.min(y,a.from+a.duration),o={...a,conflict:[],after:by.filter(b=>b.yields.has(a.id)).map(b=>b.id),from:r9(from),duration:r9(to-from),out_from:a.out_from==null?null:r9(a.out_from+from-a.from)};
+      if(x>=a.from)delete o.early;if(y<=a.from+a.duration)delete o.hold;if(!o.after.length)delete o.after;for(const k of ['short','short_key','want'])if(!lack.length)delete o[k];if(lack.length)o.short=lack;return o;}).filter(o=>o.duration>far));
+    if(lack.length&&!pieces.some(x=>x.id===a.id&&x.short))pieces.push({...a,usable:false,short:lack});}   // 做出来的都让出去了，少做的那几秒还得有人提
+  const okRaw=pieces.some(p=>p.short)?rawOk(folder):[];for(const p of pieces)if(p.short&&p.short.every(([a,b])=>okRaw.some(x=>Array.isArray(x)&&x[0]===p.short_key&&x[1]<=a+1e-6&&x[2]>=b-1e-6)))p.short_ok=true;
   const cand=pieces.filter(p=>p.usable);
   for(const a of cand)for(const b of cand)if(a.id!==b.id&&!b.guess&&overlap(a,b))a.conflict.push(b.id);
-  for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，只能用一件，去后期页退回其中一件。`;}
+  for(const p of cand)if(p.conflict.length){p.usable=false;p.why=`和 ${p.conflict.join('、')} 改的是同一段原片，一次只能放一件，先都不换。两处都要的，合成一件重做。`;}
   if(noProbe&&pieces.some(p=>p.ready))problems.push('没找到 ffprobe，读不出片子的起始时间，后期做的片段这次先都不换。');
   for(const rel of badProbe)problems.push(`${rel} 读不出起始时间，用到它的后期先不换。`);
   return {pieces,problems,raw,...(asked.length?{asked}:{})};
 }
 
-module.exports={noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};
+module.exports={askedOf,short,shortKey,shortOk,noteLayers,rawOk,filmOf,fileAt,keyOf,hash,probe,history,trail,readRaw,remembered,decisions,projectKey,userDir,scan,readJob,readDecision,overlap,step,clean,fpsOf,ffprobe};

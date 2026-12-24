@@ -522,13 +522,22 @@
       for(const p of posts){if(t.kind==='audio'&&p.sound==='不变')continue;const out=[];
         for(const c of t.clips){if(c.media!==p.media||c.solid||c.post||(c.post_off||[]).includes(p.id)){out.push(c);continue;}
           // 定格：出片放的是不晚于这一刻的最后一帧（差 2 毫秒以内算到了），那一帧处理过的才换。结尾那一头不留余量：停在下一帧开头前 1 毫秒的，放的还是处理过的最后一帧
-          if(c.freeze){const fd=p.frame_dur||0;if(c.in>=p.from-.002&&c.in<p.from+p.duration-5e-6)out.push(Object.assign(clone(c),{media:p.output,in:r6(p.out_from+clamp(c.in-p.from,0,Math.max(0,p.duration-fd))),post:p.id}));else out.push(c);continue;}
+          if(c.freeze){const fd=p.frame_dur||0;if(c.in>=p.from-(p.early?p.early+1e-3:.002)&&c.in<p.from+p.duration+(p.hold?p.hold+1e-3:-5e-6))out.push(Object.assign(clone(c),{media:p.output,in:r6(p.out_from+clamp(c.in-p.from,0,Math.max(0,p.duration-fd))),post:p.id}));else out.push(c);continue;}
           const s0=Math.max(c.in,p.from),s1=Math.min(c.in+c.duration*c.speed,p.from+p.duration);
-          if(s1-s0<=EPS){out.push(c);continue;}
-          const back=c.reverse?c.in+c.duration*c.speed:0,a=(c.reverse?back-s1:s0-c.in)/c.speed,b=(c.reverse?back-s0:s1-c.in)/c.speed;   // 倒放时素材的结尾先放出来
-          if(a>EPS)out.push(Object.assign(piece(c,t.kind,0,a),{id:c.id+'~a'}));
-          const m=piece(c,t.kind,a,b);m.id=c.id+'~p';m.media=p.output;m.in=r6(p.out_from+s0-p.from);m.post=p.id;if(c.reverse&&p.version)m.post_of=p.version;out.push(m);
-          if(b<c.duration-EPS)out.push(Object.assign(piece(c,t.kind,b,c.duration),{id:c.id+'~b'}));}
+          // 画面放完、声音还有一小截（hold），画面还没开始、声音先响（early）：那里放着的是没处理过的最后一帧、第一帧，换成处理好的那一帧停着
+          const v=t.kind==='video',end=c.in+c.duration*c.speed,lo=v&&p.early&&c.in<p.from?Math.max(c.in,p.from-p.early-1e-3):null,hi=v&&p.hold&&end>p.from+p.duration?Math.min(end,p.from+p.duration+p.hold+1e-3):null;
+          if(s1-s0<=EPS&&lo==null&&hi==null){out.push(c);continue;}
+          // 素材的 [x, y) 在这一段里是哪几秒；倒放时素材的结尾先放出来
+          const at=(x,y)=>c.reverse?[(end-y)/c.speed,(end-x)/c.speed]:[(x-c.in)/c.speed,(y-c.in)/c.speed],parts=[];
+          const put=(x,y,tag,more)=>{const [a,b]=at(x,y);if(b-a>EPS)parts.push(Object.assign(piece(c,t.kind,Math.max(0,a),Math.min(c.duration,b)),{id:c.id+tag},more));};
+          const stop=x=>({media:p.output,in:r6(x),freeze:true,reverse:undefined,post:p.id}),m0=lo!=null&&s0>=Math.min(end,p.from)-EPS?lo:null,m1=hi!=null&&s1<=Math.max(c.in,p.from+p.duration)+EPS?hi:null;
+          const x0=m0!=null?m0:s1-s0>EPS?s0:Math.max(c.in,p.from+p.duration),x1=m1!=null?m1:s1-s0>EPS?s1:Math.min(end,p.from);
+          put(c.in,x0,c.reverse?'~b':'~a');
+          if(m0!=null)put(m0,Math.min(end,p.from),'~ph',stop(p.out_from));
+          if(s1-s0>EPS)put(s0,s1,'~p',{media:p.output,in:r6(p.out_from+s0-p.from),post:p.id,...(c.reverse&&p.version?{post_of:p.version}:{})});
+          if(m1!=null)put(Math.max(c.in,p.from+p.duration),m1,'~pq',stop(p.out_from+Math.max(0,p.duration-(p.frame_dur||0))));
+          put(x1,end,c.reverse?'~a':'~b');
+          for(const x of parts)if(x.reverse===undefined)delete x.reverse;out.push(...(c.reverse?parts.reverse():parts));}
         t.clips=out;}}
     // 没处理过的那一截倒着放：记下前后紧挨着哪两段处理过的，做副本、挑副本都不许越过去
     for(const t of d.tracks)if(t.kind==='video')for(const c of t.clips)if(c.reverse&&!c.post&&c.media){const lo=c.in+1e-3,hi=c.in+c.duration*c.speed-1e-3,near=posts.filter(p=>p.media===c.media&&!(c.post_off||[]).includes(p.id));

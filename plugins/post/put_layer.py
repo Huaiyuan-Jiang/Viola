@@ -221,6 +221,7 @@ def _place(work, hand, layer, frames, fps, over, want='', at=None, later=False, 
     start = float(plate['start']) if at is None else float(at)
     first, last = float(plate['start']), run_of(base, plate)[-1]   # 后面首尾相接的实拍（换了镜头）也托着这一层
     p1, stop = float(last['start']) + float(last.get('duration') or 0), start + frames / fps
+    long = p1 - start if 1e-6 < stop - p1 < 1 / fps else frames / fps   # 补满到片尾的，比底下的实拍最多长出不到一帧：照实拍收住，不然片尾多出一帧只有人、没有底
     if stop <= first + 0.5 / fps or start >= p1 - 0.5 / fps:
         return dict(ok=False, nohand=True, why=f'这一层要放在第 {start:.2f} 到 {stop:.2f} 秒，可是实拍 {plate["id"]}（连着它后面的镜头）在第 {first:.2f} 到 {p1:.2f} 秒，底下没有它：'
                     f'--at 写这中间的秒数，或者 --over 换成那几秒真在用的那段实拍')
@@ -228,7 +229,7 @@ def _place(work, hand, layer, frames, fps, over, want='', at=None, later=False, 
         size = doc.get('canvas') or {}
         sets = sets((int(size['width']), int(size['height'])) if size.get('width') and size.get('height') else None)
     soft = with_seams(base, start, stop, 0.5 / fps)
-    row = ['add', layer, '--above', plate['id'], '--at', f'{start:.6f}', '--in', '0', '--dur', f'{frames / fps:.6f}', *sets, *(f'{key}={value:g}' for key, value in soft)]
+    row = ['add', layer, '--above', plate['id'], '--at', f'{start:.6f}', '--in', '0', '--dur', f'{long:.6f}', *sets, *(f'{key}={value:g}' for key, value in soft)]
     sheet = work / '.creator' / 'scratch' / 'post' / f'叠层_{Path(layer).parent.name}.json'
     sheet.parent.mkdir(parents=True, exist_ok=True)
     sheet.write_text(json.dumps(dict(timeline=_sha(raw_before), rows=[row]), ensure_ascii=False), encoding='utf-8')
@@ -266,7 +267,7 @@ def _place(work, hand, layer, frames, fps, over, want='', at=None, later=False, 
         bad = f'「{name}」里现在有 {len(same)} 段 {layer}（{"、".join(same)}），这次放的是 {mine[1]}'
     elif base['id'] not in ids or ids.index(put[0][0]['id']) != ids.index(base['id']) + 1:
         bad = f'放进去以后 {layer} 在 {put[0][0]["id"]}，不是紧挨在实拍那条 {base["id"]} 上面'
-    elif abs(float(put[0][1]['duration']) - frames / fps) > 0.5 / fps:
+    elif abs(float(put[0][1]['duration']) - long) > 0.5 / fps:
         bad = f'放进去以后那一段长 {float(put[0][1]["duration"]):.3f} 秒，这一层是 {frames} 帧（{frames / fps:.3f} 秒），对不上'
     elif now is None or abs(float(now['start']) - float(plate['start'])) > 0.5 / fps:
         bad = f'放的时候实拍 {plate["id"]} 被挪动或删掉了，人物层可能没对上它'

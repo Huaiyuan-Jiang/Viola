@@ -166,6 +166,8 @@ def inside(top, rel, what):
 
 class Case:
     """一件活：活.json 里的事实，加上算好的选帧和颜色换算。路径、颜色矩阵这些拼进命令的东西先核对过。"""
+    fill = None   # 这一段帧不匀，或者有放着不动的时候：开头放着的是原片哪一刻的一帧。平常的视频没有
+
 
     def __init__(self, project, job):
         self.project = Path(project).resolve()
@@ -182,6 +184,7 @@ class Case:
             src, rng = self.spec['source'], self.spec['range']
             self.intent = self.spec['intent']
             self.fps, self.first, self.n = Fraction(str(src['fps'])), float(rng['first']), int(rng['frames'])
+            self.fill = float(rng['fill']) if rng.get('fill') is not None else None
             self.w, self.h, self.start = int(src['width']), int(src['height']), float(src.get('start', 0))
             self.matrix, self.range = src.get('matrix', 'bt601'), 'pc' if src.get('range') == 'full' else 'tv'
             self.boxes = [list(map(int, b)) for b in self.intent.get('boxes') or []]
@@ -192,7 +195,7 @@ class Case:
             raise Unable(f'{self.folder.name}/活.json 读不出来或缺东西（{error}）。')
         if self.matrix not in MATRICES or src.get('range', 'limited') not in ('full', 'limited'):
             raise Unable(f'{self.folder.name}/活.json 里的颜色矩阵或范围不认得：{self.matrix}、{src.get("range")}。')
-        if not (0 < self.fps <= 1000 and 1 <= self.n <= MOST_LONG and 0 < self.w <= 16384 and 0 < self.h <= 16384 and math.isfinite(self.first)):
+        if not (0 < self.fps <= 1000 and 1 <= self.n <= MOST_LONG and (self.fill is None or math.isfinite(self.fill)) and 0 < self.w <= 16384 and 0 < self.h <= 16384 and math.isfinite(self.first)):
             raise Unable(f'{self.folder.name}/活.json 里的帧率、帧数或尺寸不对。')
         if any(len(b) != 4 or b[2] <= 0 or b[3] <= 0 for b in self.boxes):
             raise Unable(f'{self.folder.name}/活.json 里的框不对：{self.boxes}。')
@@ -207,16 +210,19 @@ class Case:
         return self.first + k / float(self.fps)
 
     def where(self, k):
-        return f'第 {k} 帧（原片 {self.time_of(k):.3f} 秒）'
+        return f'第 {k} 帧（原片 {self.time_of(k) - self.start:.3f} 秒）'
 
     def box_words(self):
         return '框 ' + ' 和 '.join(','.join(str(v) for v in b) for b in self.boxes) + '（左上角 x,y 和宽高，原片像素）'
 
     def src_in(self):
-        return ['-ss', f'{max(0.0, self.first - self.start - 1):.3f}', '-copyts', '-i', str(self.source)]
+        return ['-ss', f'{max(0.0, min(self.first, self.first if self.fill is None else self.fill) - self.start - 1):.3f}', '-copyts', '-i', str(self.source)]
 
     def select(self):
         half, last = 1 / (4 * float(self.fps)), self.first + (self.n - 1) / float(self.fps)
+        if self.fill is not None:   # 和工具包 job.py 的 _select 是同一句：每一格放的是那一刻正显示着的那一帧（时间戳按毫秒存的，差 1.2 毫秒以内算到了），没有新帧就接着放它
+            return (f"select='gte(t,{self.fill - 0.0005:.6f})',setpts=PTS-({self.first + 0.0012:.6f})/TB,fps={self.fps.numerator}/{self.fps.denominator}:start_time=0:round=up,"
+                    f"tpad=stop_mode=clone:stop=-1,trim=end_frame={self.n},settb={self.fps.denominator}/{self.fps.numerator},setpts=N")
         return f"select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
 
     def rgb(self, fmt='rgb24'):
@@ -631,6 +637,36 @@ def same_layout(case, problems, out_frames):
 
 
 # ---- 时间和颜色标签 ----
+def asked_of(spec):
+    """活.json 里要处理的那几秒，按帧自己的时间；没记的给 None。以前的版本碰到不从 0 起的文件（摄像机的 ts 常从 1.4 秒起），把从头数的秒直接当成帧的时间，
+    多半整段做早了，后面少了一截；也可能当时自己把那一截加上了，本来就对，分不清。没有 from_head 的，照做早了的换回来（重做以后，旧的多遮的那一截还留着，见 shell/cut/post.cjs 的 scan）。
+    没写起止、照文件头尾填的一定对，不动。和 shell/cut/post.cjs 的 askedOf 同一套"""
+    rng, src = spec['range'], spec['source']
+    asked, start, long = rng.get('asked'), float(src.get('start') or 0), float(src.get('duration') or 0)
+    if not (isinstance(asked, list) and len(asked) == 2 and all(isinstance(x, (int, float)) for x in asked)):
+        return None
+    a, b = asked
+    if start > 0.1 and not rng.get('from_head'):
+        a, b = a if abs(a - start) <= 0.002 else a + start, b if long and b >= start + long - 0.02 else b + start
+    return [a, b]
+
+
+def uncovered(case):
+    """要处理的那几秒里，成片没做到的：[(从, 到)]，按帧自己的时间。以前的版本碰到画面停住不动的录屏、丢了几帧的监控，只做了有帧的那一小截。
+    挨着片子头尾差 0.1 秒以内的，是声音早一点、长一点，时间线会用处理好的那一帧顶上，不算（和 shell/cut/post-guard.cjs 的 target 同一套）。"""
+    rng, src, step = case.spec['range'], case.spec['source'], 1 / float(case.fps)
+    asked = asked_of(case.spec)
+    if not asked:
+        return []
+    until = float(src.get('start') or 0) + float(src.get('duration') or 0) if src.get('duration') else None
+    a, b, first, last = asked[0], asked[1] if until is None else min(asked[1], until), case.first, case.first + case.n * step
+    begin = a if first - a > 0.1 + 1e-6 or a - first > step * 1.02 + 0.002 else first
+    out = [(begin, min(first, b))] if first - begin > 1e-6 else []
+    if b - last > (0.1 + 1e-6 if until is not None and until - b <= 0.02 else step / 2 + 0.005):
+        out.append((max(last, begin), b))
+    return out
+
+
 def even_times(case, times, problems):
     """成片每一帧的时间要均匀（一帧一个帧长）：帧数对、时间戳却被拉长或中间停住的成片，按顺序配帧时看不出来，这里看得出。"""
     step = 1 / float(case.fps)
@@ -653,15 +689,17 @@ def same_tags(case, out, problems):
 
 
 # ---- 声音 ----
-def pcm(file, track=0, channels=1, start=None, length=None):
-    """一条音轨按 8 kHz、channels 个声道交错的 16 位样本。"""
-    args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error']
-    if start is not None:
-        args += ['-ss', f'{max(0.0, start):.6f}']
-    args += ['-i', str(file)]
-    if length is not None:
-        args += ['-t', f'{length:.6f}']
-    code, raw, err = ff([*args, '-map', f'0:a:{track}', '-ac', str(channels), '-ar', str(RATE), '-f', 's16le', '-'])
+def pcm(file, track=0, channels=1, start=None, length=None, whole=None):
+    """一条音轨按 8 kHz、channels 个声道交错的 16 位样本。whole：帧不匀、画面比声音晚开始这类，工具包 job.py 是照帧自己的时间截声音的（_src、_sound），
+    这里给 (从哪一刻起, 先跳到哪)，用同一种读法，开头缺的补静音。跳着读和从头读，mkv 按毫秒记的时间会差出不到一毫秒，比起来就像变了声音。"""
+    args, shape = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error'], []
+    if whole:
+        first, skip = whole
+        args += [*(['-ss', f'{skip:.3f}'] if skip > 0 else []), '-copyts', '-i', str(file)]
+        shape = ['-af', f'atrim=start={first:.6f}:end={first + length:.6f},asetpts=PTS-({first:.6f})/TB,aresample=async=1:first_pts=0']
+    else:
+        args += [*(['-ss', f'{max(0.0, start):.6f}'] if start is not None else []), '-i', str(file), *(['-t', f'{length:.6f}'] if length is not None else [])]
+    code, raw, err = ff([*args, '-map', f'0:a:{track}', *shape, '-ac', str(channels), '-ar', str(RATE), '-f', 's16le', '-'])
     if code:
         raise Unable(f'读不出声音：{err.strip()[:200]}')
     return array.array('h', raw[:len(raw) // 2 * 2])
@@ -781,7 +819,8 @@ def sound(case, out, problems):
         if want != have:
             problems.append(f'成片{label}的声音是 {have} 个声道，原片是 {want} 个。')
             return False, '声道数不一样'
-        expect = pcm(case.source, k, want, case.first - case.start, case.dur)
+        whole = None if case.fill is None else (case.first, max(0.0, min(case.first, case.fill) - case.start - 1))
+        expect = pcm(case.source, k, want, case.first - case.start, case.dur, whole=whole)
         if not judge_sound(expect, pcm(case.output, k, want), want, 0, frame, '原片这一段', problems, label):
             return False, '声音和原片不一样'
     return True, f'{len(srcs)} 条音轨、每个声道都和原片这一段一样' if len(srcs) > 1 or srcs[0] > 1 else '和原片这一段一样'
@@ -965,6 +1004,10 @@ def checked(case):
     if want is not None and abs(out['frames'] - want) > (0 if mode == '不变' else 1):
         problems.append(f'成片有 {out["frames"]} 帧，照意图（时长{mode}）应该是 {want} 帧。')
     even = even_times(case, out['times'], problems)
+    left = uncovered(case)
+    if left:
+        said = '、'.join(f'第 {a:.2f} 秒到 {b:.2f} 秒' for a, b in ((x - case.start, y - case.start) for x, y in left))
+        problems.append(f'没做满：原片{said}没有处理到，放出来还是原来的画面。这件活是以前的版本建的，照原来的要求重新做一次就能做满。')
     item('尺寸、帧率和时长', len(problems) == before, f'{out["w"]}x{out["h"]}，{out["frames"]} 帧' + ('' if even else '，帧时间不均匀'), before)
     before = len(problems)
     item('色彩标签', same_tags(case, out, problems), '和原片一样' if len(problems) == before else '和原片不一样', before)

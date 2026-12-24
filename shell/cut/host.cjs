@@ -122,6 +122,9 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     // 出片前那一道（post-guard.cjs）拦下来以后，窗口来问是哪几段；post-raw 是用户在窗口里选了「这段用原片」
     if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};   // 带 file 的是导剪辑工程
     if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
+    if(op==='post-shorts')return load('./post-guard.cjs').shorts(f);   // 以前没做满的，在哪几集里露着
+    if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^少一处\|/.test(String(x[0]))).slice(0,500);if(less.length)load('./post.cjs').rawOk(f,less);   // 放着的那件里少了一处，用户点了「就这样用」
+      return load('./post.cjs').shortOk(f,Array.isArray(o.ids)?o.ids.slice(0,500):[]);}   // 以前没做满的那几处，用户点了「就这样用」
     if(op==='post-raw'){load('./post.cjs').rawOk(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}

@@ -474,7 +474,7 @@
     }
     S.ep=S.eps.find(x=>x.id===id)||{id,name:r.doc.name,kind:r.file?'file':'draft'};
     if(!sameLive)liveReset();
-    S.file=r.file;S.hash=r.hash;S.stamp=r.stamp;S.draft=r.draft;S.hist.clear();S.sel=[];S.conflict=null;clearBar();S.askedMoved='';
+    S.file=r.file;S.hash=r.hash;S.stamp=r.stamp;S.draft=r.draft;S.hist.clear();S.sel=[];S.conflict=null;clearBar();S.askedMoved='';S.askedShort='';
     let preCut=[];
     if(r.file&&!sameLive&&lr&&Array.isArray(lr.cutting)){
       const L=S.lv;L.file=r.file;L.off=null;L.ev=(lr.events||[]).slice(-400);
@@ -1526,10 +1526,10 @@
   function closeMenu(){if(S.menu){S.menu.remove();S.menu=null;}document.removeEventListener('pointerdown',menuAway,true);}
   // 视频后期那边修好的段（post.cjs）：每 5 秒读一次（没变的文件它不重算），变了就重画片段上的标记、重放预览
   async function loadPosts(force){if(!S.folder||!S.visible)return;if(!force&&Date.now()-S.postAt<5000)return;S.postAt=Date.now();const folder=S.folder;
-    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];S.raw=(r&&r.raw)||[];askMoved(folder,r&&r.asked||[]);
-    const key=JSON.stringify(list.map(p=>[p.id,p.media,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
+    let r;try{r=await S.api.cut('post',{folder});}catch{return;}if(folder!==S.folder)return;const list=(r&&r.pieces)||[];S.raw=(r&&r.raw)||[];askMoved(folder,r&&r.asked||[]);if(!(r&&r.asked||[]).length)askShort(folder,list);
+    const key=JSON.stringify(list.map(p=>[p.id,p.media,p.usable,p.state,p.output,p.from,p.duration,p.out_from,p.conflict,p.hold,p.early]));if(key===S.postKey)return;S.postKey=key;S.posts=list;
     S.player.setPosts(list);S.tracks.build();makeReversed();drawSide();if(S.libTab==='media')drawLib();
-    const clash=list.filter(p=>p.conflict&&p.conflict.length);if(clash.length)say('warn','视频后期里有几段修的是同一段画面（'+clash.map(p=>p.name||p.id).join('、')+'），时间线不知道用哪一段，都先用原片。到后期页退回其中一段就好。');}
+    const clash=[...new Set(list.filter(p=>p.conflict&&p.conflict.length).map(p=>p.id.slice(0,3)+'「'+(p.name||p.id.slice(4)||p.id)+'」'))];if(clash.length)say('warn','后期页里有几件改的是同一段画面（'+clash.join('、')+'），一次只能放一件，现在先放着原片。请'+violaName()+'把这几处合成一件重做，做好点「用这一版」，旧的会自己让开。');}
   // 项目是搬来的：以前在后期页选过「用这一版」，这台电脑上没有记录（post-moved.cjs）。打开时问一次，一次全确认；没确认的，出片时会再拦下来说
   const movedNames=list=>list.slice(0,5).map(x=>'「'+x.name+'」'+(x.file?'（'+x.file+'）':'')).join('、');
   function askMoved(folder,list){const key=folder+'|'+(S.ep&&S.ep.id);if(!list.length||!S.doc||S.askedMoved===key||S.laterMoved===folder)return;
@@ -1539,6 +1539,15 @@
     const names=movedNames(list)+(list.length>5?'、……和另外 '+(list.length-5)+' 处':'');
     say('warn',(list.some(x=>x.seen)?'有 '+list.length+' 处画面在后期页处理过：'+names+'。项目里记着的选择和这台电脑上的记录对不上，软件拿不准还要不要用处理好的。':'项目里记着有 '+list.length+' 处画面要用后期页处理好的：'+names+'。这台电脑上查不到你的确认记录，多半是换了电脑或项目挪过地方。')+'点「都照用」可以一次全部确认，没确认前先不能出片。'+(raw?'其中有 '+raw+' 段记着用原片，点了以后仍照旧用原片，不换成处理好的。':''),
       [['都照用',()=>confirmMoved(segs.map(x=>[x.id,x.from,x.to])).then(r=>say(r.bad?'warn':'ok',r.text),e=>say('bad',plain(e)))],['先不确认',()=>{S.laterMoved=folder;clearBar();}]]);}
+  // 以前的版本没做满的后期（画面停住的录屏、声音比画面长的手机视频）：打开时问一次，一个按钮请成员重做，或者就这样用。没处理以前出片时照样拦
+  async function askShort(folder,list){const at=x=>String(Math.round(x*10)/10),all=new Map(list.filter(p=>p.short&&p.state==='用'&&!p.short_ok).map(p=>[p.id,p]));
+    const busy=()=>R.bar&&!R.bar.classList.contains('hidden')&&(R.bar.querySelector('.cut-bar-btn')||R.bar.classList.contains('warn')||R.bar.classList.contains('bad'));
+    if(!all.size||!S.doc||S.askedShort===folder||S.shortDone===folder||busy())return;S.askedShort=folder;
+    const rows=await S.api.cut('post-shorts',{folder}).catch(()=>[]);if(folder!==S.folder)return;const stacked=[...new Map(rows.filter(r=>r.me).map(r=>[r.id,r])).values()],mine=[...new Set(rows.filter(r=>!r.me).map(r=>r.id))].map(id=>all.get(id)).filter(Boolean);if(!mine.length&&!stacked.length)return;if(busy()){S.askedShort='';return;}
+    const who=violaName(),n=rows.length,span=p=>p.short.map(([a,b])=>'第 '+at(a)+' 秒到 '+at(b)+' 秒').join('、');
+    say('warn','有 '+n+' 处后期处理没盖满：'+rows.slice(0,3).map(r=>r.ep+' 第 '+at(r.from)+' 秒到 '+at(r.to)+' 秒（'+r.file+'）').join('、')+(n>3?'、……和另外 '+(n-3)+' 处':'')+'。这几秒放出来是没处理过的原画面，可能露出要遮的内容，发出去之前请先看一眼。'+(mine.some(p=>p.skew)?'这类视频以前的版本算错了时间，整段处理的位置可能提前了，请从头看一遍。':'')+'要补上的话，请让'+who+'另外做一件补上这几秒，做好点「用这一版」。旧的那件要一直留着，不要退回，别的几秒还靠它。如果点「就这样用」，成片里这几秒会看得见没处理过的原画面。',
+      [['先放着',()=>{S.shortDone=folder;clearBar();}],
+       ['就这样用',()=>S.api.cut('post-short',{folder,ids:[...new Set([...mine.map(p=>p.id),...stacked.flatMap(r=>r.keep)])],less:rows.flatMap(r=>r.less||[])}).then(()=>{if(folder!==S.folder)return;S.shortDone=folder;clearBar();say('ok','记下了，这 '+n+' 处照现在这样用，出片时不再拦。');loadPosts(true);},e=>say('bad',plain(e)))]]);}
   async function confirmMoved(segs=[]){const folder=S.folder,r=await S.api.cut('post-confirm',{folder,segs});if(folder===S.folder){if(S.askedMoved&&S.askedMoved.startsWith(folder+'|')&&R.bar)clearBar();await loadPosts(true);}
     const text=[r.done.length?'已确认，这 '+r.done.length+' 处都会用处理好的画面。':'',r.left.length?'有 '+r.left.length+' 处和当时选的不一样了，这次没有照用：'+r.left.slice(0,5).map(x=>'「'+x.name+'」').join('、')+'。请到后期页看一遍再点「用这一版」。':''].filter(Boolean).join('');
     return {text,bad:r.left.length>0};}

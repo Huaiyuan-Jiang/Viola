@@ -51,6 +51,8 @@ def graph_ends(graph):
 
 
 class Job:
+    fill = None   # 这一段帧不匀，或者有放着不动的时候：开头放着的是原片哪一刻的一帧。平常的视频没有
+
     def __init__(self, where):
         """where：这件活的文件夹，或它里面的一个文件（脚本里写 __file__）。"""
         here = pathlib.Path(where).resolve()
@@ -73,6 +75,7 @@ class Job:
         if self.output.parent != self.folder.resolve():
             raise PostError(f'活.json 里成片的位置 {self.spec["output"]} 不在这件活的文件夹里；成片只能是 {self.folder.name}/成片.mp4。')
         self.fps, self.first, self.n = Fraction(src['fps']), float(rng['first']), int(rng['frames'])
+        self.fill = float(rng['fill']) if rng.get('fill') is not None else None
         self.width, self.height = int(src['width']), int(src['height'])
         self.matrix, self.range, self.tags = src.get('matrix', 'bt601'), src.get('range', 'limited'), src.get('tags', {})
         self.has_audio, self.start = bool(src.get('audio')), float(src.get('start', 0))
@@ -93,11 +96,25 @@ class Job:
 
     # ---- 原片怎么进来 ----
     def _src(self):
-        return ['-ss', f'{max(0.0, self.first - self.start - 1):.3f}', '-copyts', '-i', str(self.source)]
+        at = max(0.0, (self.first if self.fill is None else min(self.first, self.fill)) - self.start - 1)
+        if self.fill is not None and at == 0:   # 从头读就不跳：跳到 0 秒会落在第一个画面上，画面比声音晚开始的，前面那一小段声音就丢了
+            return ['-copyts', '-i', str(self.source)]
+        return ['-ss', f'{at:.3f}', '-copyts', '-i', str(self.source)]
+
+    def _held(self):
+        """帧不匀、有放着不动的时候：照固定帧率排好，每一格放的是那一刻正显示着的那一帧（时间戳按毫秒存的，差 1.2 毫秒以内算到了），
+        没有新帧就接着放它，补满 n 帧。软件检查时取原片的帧，用的是同一句。"""
+        return (f"setpts=PTS-({self.first + 0.0012:.6f})/TB,fps={self.fps.numerator}/{self.fps.denominator}:start_time=0:round=up,"
+                f"tpad=stop_mode=clone:stop=-1,trim=end_frame={self.n},settb={self.fps.denominator}/{self.fps.numerator},setpts=N")
+
+    def _shown(self):
+        return f"select='gte(t,{self.fill - 0.0005:.6f})'"
 
     def _select(self):
         half = 1 / (4 * self.fps)
         last = self.first + (self.n - 1) / self.fps
+        if self.fill is not None:
+            return f'{self._shown()},{self._held()}'
         return f"select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
 
     def _color(self, way):
@@ -180,9 +197,15 @@ class Job:
         if not self.has_audio:
             return [], None, []
         labels = [AUDIO] + [f'{AUDIO}{k}' for k in range(1, self.audio_streams)]
-        graph = ';'.join(f'[{source_input}:a:{k}]atrim=start={self.first:.6f}:end={self.first + dur:.6f},asetpts=PTS-STARTPTS{tail}[{label}]'
+        graph = ';'.join(f'[{source_input}:a:{k}]{self._sound()}{tail}[{label}]'
                          for k, label in enumerate(labels))
         return [], graph, labels
+
+    def _sound(self):
+        """原片这一段的声音，从这一段开头起算。帧不匀、画面晚开始的：照这一段的开头对时间，不照读到的第一个样本，开头缺的补静音。"""
+        end = self.first + float(self.duration)
+        zero = 'asetpts=PTS-STARTPTS' if self.fill is None else f'asetpts=PTS-({self.first:.6f})/TB,aresample=async=1:first_pts=0'
+        return f'atrim=start={self.first:.6f}:end={end:.6f},{zero}'
 
     def _speed(self):
         t = self.intent.get('time') or {}
@@ -324,10 +347,11 @@ class Job:
         return b''.join(rows)
 
     # ---- ffmpeg 滤镜 ----
-    def filter(self, vf=None, complex=None, inputs=(), af=None):
+    def filter(self, vf=None, complex=None, inputs=(), af=None, still=False):
         """用一条 ffmpeg 滤镜做。vf：作用在这一段画面上的滤镜（比如 'eq=saturation=1.3'）。
         complex：自己写整张图，[seg] 是这一段的画面，[sega] 是这一段原片的声音，额外的 inputs 依次是 [1:v]、[2:v]…，最后要出 [v]（要自己出声音就再出 [a]）。
-        af：作用在声音上的滤镜（意图里声音不是「不变」时才能用）。"""
+        af：作用在声音上的滤镜（意图里声音不是「不变」时才能用）。
+        still：前后几帧一起算的滤镜（降噪这类）写 True：先照原片真有的帧做，再补画面停住的那几秒，停住的就一直是做好的那一帧，不会越放越回到原样。"""
         files = []
         for item in inputs:
             path = pathlib.Path(item)
@@ -349,10 +373,10 @@ class Job:
             own_audio = 'a' in ends
         extra, audio_graph, labels = ([], None, []) if own_audio else self._audio(1 + len(inputs), af)
         if complex:
-            sega = f'[0:a:0]atrim=start={self.first:.6f}:end={self.first + float(self.duration):.6f},asetpts=PTS-STARTPTS[sega];' if '[sega]' in complex else ''
+            sega = f'[0:a:0]{self._sound()}[sega];' if '[sega]' in complex else ''
             graph = f'{seg};{sega}{complex}'
         else:
-            graph = f'{seg};[seg]{vf or "null"}[v]'
+            graph = f'[0:v:0]{self._shown()},{vf},{self._held()},settb=AVTB[v]' if still and vf and self.fill is not None else f'{seg};[seg]{vf or "null"}[v]'
         name, temp, cmd = self._encode([*self._src(), *files], graph, audio_graph if not own_audio else None,
                                        extra, labels, restore_colour=True)
         if own_audio:
@@ -391,7 +415,7 @@ class Job:
         temp = out.with_name(out.stem + '.写到一半' + out.suffix)
         rate = f'{self.fps.numerator}/{self.fps.denominator}'
         seg = f'[0:v:0]{self._select()},settb=AVTB[seg]'
-        sega = f'[0:a:0]atrim=start={self.first:.6f}:end={self.first + float(self.duration):.6f},asetpts=PTS-STARTPTS[sega];' if '[sega]' in complex else ''
+        sega = f'[0:a:0]{self._sound()}[sega];' if '[sega]' in complex else ''
         L = 'postkit_l'
         # 先按原片帧率重排，再分成两路：一路转成带透明的 4:4:4 编 ProRes，一路叠在底色上出成片（两路同一个时间基，底色也只做这么长）
         retime = self._steady()

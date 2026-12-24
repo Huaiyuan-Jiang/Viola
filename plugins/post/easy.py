@@ -87,6 +87,7 @@ def parse(host, action, argv, add):
     p.add_argument('--from', dest='start', default='')
     p.add_argument('--to', dest='end', default='')
     p.add_argument('--name', default='')
+    p.add_argument('--redo', default='')   # 重做哪一件（没做满的）
     add(p)
     return p.parse_args(argv)
 
@@ -142,8 +143,17 @@ def ff(host, args, timeout=300, cwd=None):
     return done.returncode, done.stdout, done.stderr.decode('utf-8', 'replace')
 
 
+def last_shown(read, at):
+    """取某一刻的一帧。画面已经放完、声音还没完的那一截里没有新的帧，放着的是最后一帧：取不到就往前挪，越挪越多，直到取着。"""
+    got = read(max(at, 0))
+    back = 0.1
+    while not got[0] and not got[1] and back < at + 0.1:
+        got, back = read(max(at - back, 0)), back * 2
+    return got
+
+
 def grab(host, path, at, w, h, fmt='rgb24', scale=None, fill=False, crop=None):
-    """一帧原始像素：(宽, 高, 字节)。at 是这个文件自己的时间。scale=(w, h) 时缩小再取；fill 时先按比例铺满再裁掉多的；
+    """一帧原始像素：(宽, 高, 字节)。at 从文件开头数。scale=(w, h) 时缩小再取；fill 时先按比例铺满再裁掉多的；
     crop=(左, 上, 右, 下) 时先裁掉每边这几成（时间线上那一段的裁剪）。"""
     vf = f'scale={scale[0]}:{scale[1]}:flags=area,' if scale else ''
     if scale and fill:
@@ -152,7 +162,7 @@ def grab(host, path, at, w, h, fmt='rgb24', scale=None, fill=False, crop=None):
         l, t, r, b = crop
         vf = f'crop=iw*{1 - l - r:.4f}:ih*{1 - t - b:.4f}:iw*{l:.4f}:ih*{t:.4f},{vf}'
     ow, oh = scale or (w, h)
-    code, raw, err = ff(host, ['-ss', f'{max(at, 0):.4f}', '-i', path, '-frames:v', '1', '-vf', f'{vf}format={fmt}', '-f', 'rawvideo', '-'])
+    code, raw, err = last_shown(lambda t: ff(host, ['-ss', f'{t:.4f}', '-i', path, '-frames:v', '1', '-vf', f'{vf}format={fmt}', '-f', 'rawvideo', '-']), at)
     size = ow * oh * (3 if fmt == 'rgb24' else 1)
     if code or len(raw) != size:
         raise host.Bad(f'量画面时读不出 {Path(path).name} 在 {at:.2f} 秒的一帧：{err.strip()[:160]}')
@@ -166,8 +176,8 @@ def project_file(host, work, rel, what):
 
 def start_job(host, work, a, info, source, where, what, name, note, time_mode='不变', sound='不变'):
     """建一件活：回 cmd_new 填好的 out。where 是框的列表或 '全画面'。"""
-    start = a.start if a.start != '' else f'{info["start"]:.6f}'
-    end = a.end if a.end != '' else f'{info["start"] + info["duration"]:.6f}'
+    start = a.start if a.start != '' else '0'   # 都从文件开头数，post new 自己换成帧的时间
+    end = a.end if a.end != '' else f'{info["duration"]:.6f}'
     # --to 是「到第几秒为止」：post new 会收下正好在 --to 那一刻开始的一帧（--to 6 收 145 帧，带进第 6 秒起的下一个镜头），往前让一点。
     # 让多少看 --to 写得多细：写到毫秒（三位小数以上）的是准的，只让出 post new 自己放宽的那半毫秒再多半毫秒（四舍五入），--to 1.005 要留第 1.000 秒那帧；
     # 只写到两位小数的可能是把切点四舍五入了（6.006 写成 6.01），让 6 毫秒，免得带进下一个镜头的第一帧
@@ -179,13 +189,13 @@ def start_job(host, work, a, info, source, where, what, name, note, time_mode='�
         if e - s > back:
             end = f'{e - back:.6f}'
     argv = [Path(source).relative_to(Path(work).resolve()).as_posix(), '--from', start, '--to', end, '--what', what, '--name', name, '--note', note,
-            '--time', time_mode, '--sound', sound]
+            '--time', time_mode, '--sound', sound, *(['--redo', a.redo] if getattr(a, 'redo', '') else [])]
     if where == '全画面':
         argv += ['--where', '全画面']
     else:
         for b in where:
             argv += ['--where', ','.join(map(str, b))]
-    out = {}
+    out = dict(moving=bool(getattr(a, 'face', False) or getattr(a, 'follow', False)))   # 码跟着东西走的，建的时候还不知道走到哪
     host.cmd_new(work, argv, out)
     return out
 
@@ -239,8 +249,8 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
         result = run_check(work, number)
     except Unable as error:
         return '\n'.join([f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
-    seconds = rng['duration']
-    head = f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {spec["source"]["file"]} 从 {rng["first"]:.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
+    lines, seconds = [*([out['apart']] if out.get('apart') else []), *lines], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
+    head = f'{label}{"做好了" if result["passed"] else "还没做好，下面写着哪里没过"}：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {spec["source"]["file"]} 从 {rng["first"] - (spec["source"].get("start") or 0):.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
     kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
     if result['passed']:
         verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
@@ -248,7 +258,8 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
         verdict = f'软件检查（post check {number}）没过，{len(result["problems"])} 处要改：\n' + '\n'.join(f'{i}. {p}' for i, p in enumerate(result['problems'], 1))
     pics = [f'对比图：{layout.HOME}/{job}/{e["image"]}（用读文件工具打开看）' for e in result['evidence']]
     put = put or (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
-                  f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。')
+                  f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。'
+                  '换之前先用 post list 看一下这几秒有没有别的后期。有的话它们不会跟到新文件上，要先拿旧那件的 成片.mp4 当素材，在上面接着做这一处，再换上接着做好的那份。')
     return '\n'.join([head, *lines, verdict, *pics, *extra, put]), 0 if result['passed'] else 1
 
 
@@ -261,13 +272,14 @@ def probe_source(host, work, a):
         raise host.Bad(str(error))
     if not info['fps']:
         raise host.Bad('读不出原片的帧率。')
+    info['fps'] = host.pace(m, source, info)
     return source, info
 
 
 def span(host, a, info):
-    """(起点秒, 长度秒)：不写 --from --to 就是整条。写错的由 post new 那一步拒绝（说得很清楚）。"""
-    start = host.seconds(a.start, '--from') if a.start != '' else info['start']
-    end = host.seconds(a.end, '--to') if a.end != '' else info['start'] + info['duration']
+    """(起点秒, 长度秒)，从文件开头数：不写 --from --to 就是整条。写错的由 post new 那一步拒绝（说得很清楚）。"""
+    start = host.seconds(a.start, '--from') if a.start != '' else 0.0
+    end = host.seconds(a.end, '--to') if a.end != '' else info['duration']
     if end <= start:
         raise host.Bad(f'--to（{end}）要晚于 --from（{start}）。写成 --from 2 --to 6 这样的秒数。')
     return start, end - start
@@ -919,7 +931,7 @@ def measure_detail(host, numpy, source, folder_out, times, rel_t, rects, info):
     before, after = [], []
     for ts, tr, (x, y, w, h) in zip(times, rel_t, rects):
         for path, at, into in ((str(source), ts, before), (str(Path(folder_out) / '成片.mp4'), tr, after)):
-            code, raw, err = ff(host, ['-ss', f'{max(at, 0):.4f}', '-i', path, '-frames:v', '1', '-vf', f'crop={w}:{h}:{x}:{y},format=gray', '-f', 'rawvideo', '-'])
+            code, raw, err = last_shown(lambda t: ff(host, ['-ss', f'{t:.4f}', '-i', path, '-frames:v', '1', '-vf', f'crop={w}:{h}:{x}:{y},format=gray', '-f', 'rawvideo', '-']), at)
             if code or len(raw) != w * h:
                 raise host.Bad(f'量框里的细节时读不出一帧：{err.strip()[:160]}')
             into.append(detail(numpy, raw, w, h))
@@ -1219,6 +1231,7 @@ def do_cover(host, work, argv, action):
         spec['intent']['boxes'] = [tight]
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
         out['spec'] = spec
+        host.still_redo(top, out, rects)
         call = 'pixelate(sub, size)' if method == '马赛克' else 'blur(sub, size)'
         body = f'''{EFFECTS}
 
@@ -1256,6 +1269,7 @@ extra = dict(how='补', boxes={boxes})'''
             spec['intent']['boxes'] = [tight]
             spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
             out['spec'] = spec
+            host.still_redo(top, out, rects)
             where = [tight]
             track_text = f'跟踪了 {len(boxes)} 个框，{took:.1f} 秒；码走过的范围收成一个框 {tight}（软件检查按它查框外）。'
         else:
@@ -1368,7 +1382,8 @@ def do_denoise(host, work, argv):
         vf = f'hqdn3d={level * 1.2:.1f}:{level * 0.9:.1f}:{level * 1.8:.1f}:{level * 1.35:.1f}'
     else:
         vf = f'nlmeans=s={level * 0.8:.1f}:p=5:r=9'
-    body = f'''report = job.filter(vf={vf!r})   # {'hqdn3d：时间上和空间上一起平滑，参数依次是亮度空间、色度空间、亮度时间、色度时间' if a.how == '快' else 'nlmeans：找相似的小块平均，慢但细'}
+    body = f'''once = dict(still=True) if 'still' in job.filter.__code__.co_varnames else dict()   # 画面停住的那几秒，一直放降好噪的那一帧
+report = job.filter(vf={vf!r}, **once)   # {'hqdn3d：时间上和空间上一起平滑，参数依次是亮度空间、色度空间、亮度时间、色度时间' if a.how == '快' else 'nlmeans：找相似的小块平均，慢但细'}
 extra = dict(level={level}, how={a.how!r})'''
     write_script(work, out, f'降噪：{a.how}，强度 {level}。', body)
     run_script(host, work, out, timeout=7200)

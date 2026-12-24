@@ -5,6 +5,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import layout
-from .checker import Unable, check as run_check, digest
+from .checker import Unable, asked_of, check as run_check, digest
 
 KIT = Path(__file__).resolve().parent / 'kit'   # 软件自带的那份；只复制出去，从不改它，也不把它的位置告诉别人
 HOME, KIT_DIR, STAMP = layout.HOME, layout.KIT_DIR, '版本.json'
@@ -36,7 +37,7 @@ HELP = '''post：视频后期和特效。先看下面有没有一条命令能做
 - post 消除 素材 --box x,y,w,h 或 --box 自动[:右下]：把水印、角标、路人补成四周的画面，回话给原图案还剩多少、闪不闪。
 上面的命令都做不到，才自己写（软件管按帧读原片、只把改动合回去、配声音、编码、跟踪、查成片；这一处怎么改你自己写）：
 - post kit：看这个项目的后期工具包（它放在哪、先读哪份说明，命令会告诉你）。能直接用，也能改，改了只影响这个项目。
-- post new 原片 --from 秒 --to 秒 --where 意图 [--what 去掉|换成|加上|颜色|任意] [--sound 不变|静音|任意|换成:文件@秒] [--time 不变|变速:倍数|任意] [--name 短名]
+- post new 原片 --from 秒 --to 秒 --where 意图 [--what 去掉|换成|加上|颜色|任意] [--sound 不变|静音|任意|换成:文件@秒] [--time 不变|变速:倍数|任意] [--name 短名] [--redo 编号]
   --where 写 x,y,w,h（只动这个框，可以写几次）、全画面 或 不动。软件按你声明的意图查成片，说多大就查多大。
 - post check 编号：软件查成片（原片没被改、时长和声音照意图、画面只在说的地方变、去掉的东西没留残），出放大对比图。
 - post list：这个项目的后期活和各自的状态。post reset：工具包换回软件自带的那份（改过的那份挪到旁边留着）。'''
@@ -173,6 +174,8 @@ def inside(work, rel, what):
     return path
 
 
+
+
 def seconds(text, what):
     m = re.fullmatch(r'(?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?)', str(text).strip())
     if not m:
@@ -253,6 +256,70 @@ def media():
     return module
 
 
+REDO = ('这一份读不出每一帧的时间，没有建活。先转一份再做：ffmpeg -i 原片 -vf "fps=30,tpad=stop=-1:stop_mode=clone" -shortest 素材/转好的.mp4（30 换成原片的帧率），'
+        '再换到时间线上：cut swap 集名 片段 素材/转好的.mp4 --in 原来的入点。位置、长短、字幕、声音都不动。'
+        '先用 post list 看一下原来那份有没有做过别的后期；如果有，那些处理不会跟到转好的这份上，要在转好的这份上全部重做一遍，做好再换。')
+
+
+def pace(m, source, info):
+    """按几帧每秒做。有的录屏、手机视频写的帧率是个大数（90000 这种），照它做会多出几百倍的帧：不是真这么密的，按实际的间隔挑一个常用的。"""
+    fps = float(m.fraction(info['fps']))
+    if fps <= 60.5:
+        return info['fps']
+    times = m.frame_times(source, info['start'], info['start'] + 5)[:300]
+    gaps = sorted(b - a for a, b in zip(times, times[1:]))
+    if gaps and gaps[len(gaps) // 2] < 1.5 / fps:
+        return info['fps']
+    real = 1 / gaps[len(gaps) // 2] if gaps else 30
+    return f'{next((f for f in (24, 25, 30, 50, 60) if f >= real * 0.97), 60)}/1'
+
+
+NEAR_END = 0.5
+
+
+def near(m, source, at, far, ahead):
+    """at 往后（ahead）或往前离得最近的一帧，最远看到 far；没有给 None。录屏十分钟才有一帧、片子又很大时，一步步往外找，不一次把整个文件的包头读完。"""
+    reach = 10
+    while True:
+        edge = min(far, at + reach) if ahead else max(far, at - reach)
+        got = [t for t in (m.frame_times(source, at, edge) if ahead else m.frame_times(source, edge, at)) if (t > at + 1e-6 if ahead else t < at - 1e-6)]
+        if got or edge == far:
+            return (min if ahead else max)(got, default=None)
+        reach *= 6
+
+
+def lay_out(m, source, info, start, end, film=False):
+    """这一段做成哪些帧：dict(fps, step, first 第一帧在原片的时间, count 几帧, fill 要不要补帧, shown 开头那一刻放着的是原片哪一帧)。
+    平常的视频一帧对一帧。画面停住不动的（录屏不动就不存新的帧）、丢了帧的、帧率会变的、声音比画面早一点或长一截的：没有新帧的时候，放着的一直是前一帧，
+    照固定帧率把它补满，做到用户要的那一刻。以前只做有帧的那一小截，其余放回了没处理过的原片。"""
+    fps = pace(m, source, info)
+    step, begin = float(m.fraction(fps) ** -1), info['start']
+    stop = begin + info['duration'] if info['duration'] > 0 else None   # 有的文件读不出总长
+    times = m.frame_times(source, start - 1, end + 1)
+    if not any(t <= start + 0.0005 for t in times) and start - 1 > begin:   # 开头那一刻放着的，可能是早就停在那里的一帧
+        still = near(m, source, start + 0.0005, begin, False)
+        times = sorted({*([] if still is None else [still]), *times})
+    lo = max([t for t in times if t <= start + 0.0005] or times[:1], default=None)
+    if lo is None or stop is not None and start >= stop:
+        raise Bad(f'原片在 {round(start - begin, 3):g} 到 {round(end - begin, 3):g} 秒这一段读不到画面（原片长 {info["duration"]:.2f} 秒）。')
+    hi = max([t for t in times if t <= end + 0.0005] or [lo])
+    picked = [t for t in times if lo - 1e-6 <= t <= hi + 1e-6]
+    later = min((t for t in times if t > hi + 1e-6), default=None) or near(m, source, hi, max(stop or end, end) + 1, True)
+    earlier = any(t < lo - 1e-6 for t in times) or near(m, source, lo, begin, False) is not None
+    covered = picked[0] + len(picked) * step
+    # 每一帧离「第一帧加 k 个帧长」不能差太多。时间戳按毫秒存的 60 帧每秒片子帧距是 16、17 毫秒交替，每帧偏不到半毫秒，不算帧率会变
+    even = all(abs(t - picked[0] - k * step) <= max(step * 0.02, 0.0011) for k, t in enumerate(picked))
+    held = start - lo > step * 1.02 + 0.0016 or later is not None and min(end, stop or end) - covered > step / 2
+    tail = stop is not None and stop - end <= NEAR_END   # 做到片尾附近的，最后一帧会一直放到片尾，一起做满；离片尾还远的只做到用户要的那一刻
+    ends = later is None and not film and (stop if tail else end) - covered > 1e-4   # 后期的成片声音总比画面长一小截，那不是画面停着
+    opens = not earlier and start <= lo + step and lo - begin > 1e-4
+    if even and not held and not ends and not opens:
+        return dict(fps=fps, step=step, first=picked[0], count=len(picked), fill=False, shown=lo)
+    first = start if start - lo > step else lo if earlier else min(lo, begin)
+    until = max(stop if tail else end, hi + step) if later is None else later if later - end <= step * 1.5 else end
+    return dict(fps=fps, step=step, first=first, count=max(1, math.ceil((until - first) / step - 1e-5)), fill=True, shown=lo)
+
+
 def cmd_new(work, argv, out=None):
     """out 给一条命令做完整件活用（easy.py）：传一个 dict，建好的活的编号、文件夹、活.json 的内容、做.py 的位置放进去。"""
     p = Parser(prog='post new', add_help=False)
@@ -265,6 +332,7 @@ def cmd_new(work, argv, out=None):
     p.add_argument('--time', default='不变')
     p.add_argument('--name', default='')
     p.add_argument('--note', default='')
+    p.add_argument('--redo', default='')   # 重做哪一件：用户给新的点了「用」，旧的就让位，不算两件撞了
     a = p.parse_args(argv)
     work = Path(work).resolve()
     source = inside(work, a.source, '原片')
@@ -284,42 +352,179 @@ def cmd_new(work, argv, out=None):
     start, end = seconds(a.start, '--from'), seconds(a.end, '--to')
     if end < start:
         raise Bad(f'--to（{end}）要不早于 --from（{start}）。')
-    times = m.frame_times(source, start - 1, end + 1)
-    lo = max([t for t in times if t <= start + 0.0005] or times[:1] or [None]) if times else None
-    hi = max([t for t in times if t <= end + 0.0005] or [None]) if times else None
-    if lo is None or hi is None:
-        raise Bad(f'原片在 {start} 到 {end} 秒这一段读不到画面（原片长 {info["duration"]:.2f} 秒）。')
-    picked = [t for t in times if lo - 1e-6 <= t <= hi + 1e-6]
-    fps = info['fps']
-    step = float(m.fraction(fps) ** -1)
-    # 每一帧离「第一帧加 k 个帧长」不能差太多。时间戳按毫秒存的 60 帧每秒片子帧距是 16、17 毫秒交替，每帧偏不到半毫秒，不算可变帧率
-    if any(abs(t - picked[0] - k * step) > max(step * 0.02, 0.0011) for k, t in enumerate(picked)):
-        raise Bad('这一段是可变帧率（帧和帧之间隔的时间不一样），没法一帧对一帧做后期。先把原片转成固定帧率，再建活。')
-    if len(picked) > MOST_FRAMES:
-        raise Bad(f'这一段有 {len(picked)} 帧，一件后期活最多 {MOST_FRAMES} 帧。切成几段分别做。')
+    # 命令行写的秒都从文件开头数，和 look frames、剪辑页一样。帧自己的时间不一定从 0 起（摄像机的 ts 常从 1.4 秒起）：进门换过去，活.json 里记的是帧自己的时间
+    begin = float(info['start'])
+    start, end = round(start + begin, 6), round(end + begin, 6)
+    try:
+        got = lay_out(m, source, info, start, end, film=HOME in rel_parts[:1])
+    except m.PostError as error:
+        raise Bad(f'{error} {REDO}')
+    fps, step, first, count = got['fps'], got['step'], got['first'], got['count']
+    if count > MOST_FRAMES:
+        raise Bad(f'这一段有 {count} 帧，一件后期活最多 {MOST_FRAMES} 帧。切成几段分别做。')
     intent = intent_of(a, work, info)
+    rel = source.relative_to(work).as_posix()
+    made = dict(source=dict(file=rel, sha256=digest(source)), intent=intent, note=a.note, range=dict(first=first, frames=count, frame_dur=step))
+    redo = redo_of(work, a.redo, made, start, end, begin) if a.redo.strip() else []
+    redo, apart = (redo, '') if out and out.get('moving') else taken_over(work, made, redo)
     name = re.sub(r'[\\/:*?"<>|\s.]+', '', a.name)[:12]
     number, job, folder = claim(work, name)
-    rel = source.relative_to(work).as_posix()
     spec = dict(kind='creator.post', version=1, id=job, name=a.name, note=a.note, created=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-                source=dict(file=rel, sha256=digest(source), size=source.stat().st_size,
+                source=dict(file=rel, sha256=made['source']['sha256'], size=source.stat().st_size,
                             width=info['width'], height=info['height'], fps=fps, pix_fmt=info['pix_fmt'], matrix=info['matrix'],
                             range=info['range'], tags=info['tags'], start=info['start'], duration=info['duration'], audio=bool(info['audio']),
                             audio_streams=info.get('audio_streams', 1 if info['audio'] else 0), rotation=info.get('rotation', 0)),
-                range=dict(asked=[start, end], first=round(picked[0], 6), frames=len(picked), frame_dur=round(step, 9), duration=round(len(picked) * step, 6)),
-                intent=intent, output=f'{HOME}/{job}/成片.mp4')
+                range=dict(asked=[start, end], **({'from_head': True} if begin else {}), first=round(first, 6), frames=count, frame_dur=round(step, 9), duration=round(count * step, 6),
+                           **({'fill': round(got['shown'], 6)} if got['fill'] else {})),   # fill：这一段帧不匀，或者有放着不动的时候，缺的帧照当时放着的那一帧补；数是开头放着的那一帧的时间。from_head：不从 0 起的文件，起止是从文件开头数了换过来的（以前的版本没换）
+                intent=intent, output=f'{HOME}/{job}/成片.mp4', **({'redo': redo} if redo else {}))
     (folder / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
     said = ensure_kit(work)
     script = own(work, layout.script_rel(work, job))
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(starter(intent, work, script, kit_dir(work)), encoding='utf-8')
     if out is not None:
-        out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=picked[0])
+        out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=round(first - begin, 6), apart=apart)   # first：从文件开头数的
     return '\n'.join(x for x in [
-        f'建好了 {HOME}/{job}/：原片 {rel} 从 {picked[0]:.3f} 秒起 {len(picked)} 帧（{len(picked) * step:.2f} 秒）。',
+        apart,
+        f'建好了 {HOME}/{job}/：原片 {rel} 从 {first - begin:.3f} 秒起 {count} 帧（{count * step:.2f} 秒）。',
         f'意图：{words(intent)}软件按这个查成片。',
         f'下一步：在 {layout.rel(work, script)} 里写这一处怎么改（开头写好了），运行它做出 成片.mp4；再用小工具运行 post check {number}，看检查结果和 检查/对比.jpg。',
         said] if x)
+
+
+def inside_of(old, new):
+    """old 这个框有几成在 new 这几个框里（按盖得最多的那一个算）。"""
+    x, y, w, h = old
+    return max((max(0, min(x + w, a + c) - max(x, a)) * max(0, min(y + h, b + d) - max(y, b)) for a, b, c, d in new), default=0) / max(1, w * h)
+
+
+def job_of(work, name):
+    return json.loads((work / HOME / name / '活.json').read_text(encoding='utf-8-sig'))
+
+
+def ground(work, spec):
+    """接在别的成片上做的，一层层找到最底下的原片：回 (原片的指纹, 这一件的时间加上多少是原片的时间, 底下是哪几件)。"""
+    sha, file, add, below = spec['source']['sha256'], spec['source']['file'], 0.0, []
+    while (hit := re.fullmatch(rf'{HOME}/([^/]+)/成片\.mp4', file)) and hit[1] not in below and len(below) < 64:
+        low = job_of(work, hit[1])
+        below.append(hit[1])
+        sha, file, add = low['source']['sha256'], low['source']['file'], add + float(low['range']['first'])
+    return sha, add, below
+
+
+def redo_of(work, text, made, start, end, begin=0.0):
+    """--redo 写的是哪几件（逗号隔开）：得是同一份原片、同一样活。旧的少做了几秒的，这次要把那几秒补上；别的只要碰着就行，
+    这次没做到的那一截，旧的还接着用。叠着做的按最底下的原片算。回 [文件夹名]，遮的是不是同一处由 taken_over 看。"""
+    got = []
+    for no in [x for x in re.split(r'[,，、\s]+', text.strip()) if x]:
+        found = [d for d in (work / HOME).glob('*') if d.is_dir() and re.match(rf'{re.escape(no)}(_|$)', d.name)]
+        try:
+            old = job_of(work, found[0].name) if len(found) == 1 else None
+            was, now = old['intent'], made['intent']
+            asked = asked_of(old) or [float(old['range']['first']), float(old['range']['first']) + float(old['range']['duration'])]
+            (sha, add, _), (base, plus, _) = ground(work, old), ground(work, made)
+            shift = add - plus
+            same = sha == base and (was['where'], was['what'], was['sound']) == (now['where'], now['what'], now['sound']) and kind_of(old) == kind_of(made)
+            head = float(old['range']['first'])
+            tail = head + float(old['range']['frames']) * float(old['range']['frame_dur'])
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            raise Bad(f'--redo {no}：后期/ 里没有这一件，或者它的 活.json 读不出来。写那件活的编号，比如 --redo 001，几件一起写 --redo 001,002。')
+        if not same:
+            raise Bad(f'--redo {no}：{found[0].name} 和这次不是同一份原片、同一样活（声音怎么处理也要一样），不能算重做它。不是重做就去掉 --redo。')
+        late, early = asked[1] > tail + 0.05, asked[0] < head - 0.05
+        lo = (max(asked[0], tail) if late and not early else min(asked[0], head)) + shift
+        hi = (min(asked[1], head) if early and not late else max(asked[1], tail)) + shift
+        if (late or early) and (start > lo + 0.02 or end < hi - 0.02) or end <= lo or start >= hi:
+            raise Bad(f'--redo {no}：{found[0].name} 第 {round(lo - begin, 3):g} 秒到 {round(hi - begin, 3):g} 秒要处理，这次没有都做上。起止写成至少盖住这几秒。')
+        if found[0].name not in got:
+            got.append(found[0].name)
+    return got
+
+
+def kind_of(spec):
+    return str(spec.get('note') or '').split(' ')[0]
+
+
+APART = ('{0} 遮的不是这一处，没算重做它，旧的照样留着。同一段画面只能用一件，两处都要遮：先看 {0} 有没有做满，没做满就先用 --redo 把它重做；'
+         '再拿它的 成片.mp4 当素材，把这一处也打上，用最后那件。')
+SAME = '这一件把 {0} 遮的那一处也遮上了：用户给这一件点了「用这一版」，它盖住的那几秒就用它，不用去退回 {0}。'
+
+
+def taken_over(work, made, named, rects=None):
+    """这一件遮的地方把哪几件旧的也遮上了：写了 --redo 的（named）核一遍，没写的也找一遍（成员常忘了写）。回 ([文件夹名], 要说的话)。"""
+    if made['intent'].get('where') != 'box':
+        return named, ''
+    base, plus, below = ground(work, made)
+    keep, apart, more = [], [], []
+    first, long = float(made['range']['first']) + plus, float(made['range']['frames']) * float(made['range']['frame_dur'])
+    for d in sorted((work / HOME).glob('*')):
+        if not d.is_dir() or not re.match(r'\d{3}(_|$)', d.name) or d.name in below or d.name == made.get('id'):
+            continue
+        try:
+            old = job_of(work, d.name)
+            sha, add, _ = ground(work, old)
+            if d.name not in named:
+                a = float(old['range']['first']) + add
+                near = min(first + long, a + float(old['range']['frames']) * float(old['range']['frame_dur'])) - max(first, a) > 0.5 * float(old['range']['frame_dur'])   # 叠过半帧，时间线上就算撞（cut/post.cjs 的 overlap）
+                was, now = old['intent'], made['intent']
+                if sha != base or not near or not kind_of(old) or kind_of(old) != kind_of(made) or any(was[k] != now[k] for k in ('where', 'what', 'sound', 'time')):
+                    continue
+            same = same_place(work, d.name, old, made, rects, add - plus, d.name in named)
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            same = False
+        if d.name in named:
+            (keep if same else apart).append(d.name)
+        elif same:
+            more.append(d.name)
+    said = [APART.format(x) for x in apart] + ([SAME.format('、'.join(more))] if more else [])
+    return keep + more, '\n'.join(said)
+
+
+def places(work, name, spec):
+    """一件活每一帧遮着哪几个框。码跟着走的写在 做.py 的 RECTS 里，别的一直是那几个框。脚本不在了给 None。"""
+    try:
+        text = (work / layout.script_rel(work, name)).read_text(encoding='utf-8')
+    except OSError:
+        return None
+    hit = re.search(r"^RECTS = json\.loads\('([^']*)'\)", text, re.M)
+    return json.loads(hit[1]) if hit else [[b] * int(spec['range']['frames']) for b in spec['intent']['boxes']]
+
+
+def same_place(work, name, old, made, rects, shift, named):
+    """name 那件遮着的地方，这次是不是也都遮着。不是同一处的不算重做：旧的一让位，它遮的那张脸就露出来了。两件每一刻的位置对着看：
+    同一个人再认一遍只差几个像素，旧框八成以上要在新框里（框一直不动的要九成），没遮住一半的一帧也不许有。只看两件都做到的那几秒，别的那一截旧的还接着用。shift：两件的时间差多少。"""
+    was, a, rng = places(work, name, old), old['range'], made['range']
+    if was is None and not named:
+        return False   # 不知道它的码走到哪，没写 --redo 的不猜
+    enough = 0.9 if rects is None else 0.8
+
+    def now(k):
+        i = round((a['first'] + shift + k * a['frame_dur'] - rng['first']) / rng['frame_dur'])
+        if not 0 <= i < rng['frames']:
+            return None
+        return made['intent']['boxes'] if rects is None else [one[i] for one in rects if one[i]]
+    both = [k for k in range(int(a['frames'])) if now(k) is not None]
+    if was is None or not both:   # 一点不挨着（只补它少做的那几秒），或者脚本不在了：看它遮的那一片
+        return all(inside_of(r, made['intent']['boxes']) >= 0.9 for r in old['intent']['boxes'])
+    for one in was:
+        one = one[both[0]:both[-1] + 1]
+        kept = [inside_of(r, now(both[0] + k)) if r else 1 for k, r in enumerate(one)]
+        if min(kept, default=1) < 0.5:   # 旧的有码、新的没遮住的，一帧也不许：晚几帧才认出脸、中间断过的，让位以后那几帧就露出来了
+            return False
+        bare = [x < enough for x in kept]   # 只差几个像素的，短短一阵、零星几帧可以
+        longest = max(len(x) for x in ''.join('1' if x else '0' for x in bare).split('0'))
+        if longest * a['frame_dur'] >= 0.5 or sum(bare) > 0.2 * sum(1 for r in one if r):
+            return False
+    return True
+
+
+def still_redo(work, out, rects):
+    """码跟着走的，认完才知道在哪：这时候再看它把哪几件旧的也遮上了。"""
+    spec = out['spec']
+    redo, out['apart'] = taken_over(work, spec, spec.pop('redo', []), rects)
+    if redo:
+        spec['redo'] = redo
+    (Path(out['folder']) / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
 def claim(work, name):
