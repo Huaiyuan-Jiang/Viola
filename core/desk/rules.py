@@ -43,10 +43,11 @@ HELD = 'unconfirmed'   # the state of a check not run because the user has not s
 HELD_NOTE = '检查{names}这次没运行：项目里的检查文件有新加、改过或删掉的，用户还没确认，不是你的问题，不用改文件。跟用户说到时只说一次，照这句说：{why}。'
 # A new project the user makes in the window starts with these on (every one off, the first film went out unchecked; the member
 # switched on 13 itself). What holds for almost any film and needs nothing extra installed; not the ones about one kind of work (停顿 for talk,
-# 静止画面 and 过短镜头 that a slideshow or a beat edit trips on purpose, 重复画面), nor 人脸字幕遮挡 (OpenCV), 剪映草稿 and 后期 (only with those).
+# 过短镜头 that a beat edit trips on purpose, 重复画面), nor 人脸字幕遮挡 (OpenCV), 剪映草稿 and 后期 (only with those).
 DEFAULT_ON = ('编码器', '响度', '交付响度', '字幕时长', '字幕位置', '素材都在', '出片后黑屏静音', '画面空档', '剪开处闪帧', '声音咔哒', '成片大小', '色彩标签')
 RETIRED = {'480p预览': '预览.py'}   # templates no longer shipped, and their script: a project that has one on can still switch it off
 GONE = '（已被删除）'
+WITHDRAWN = '"静止.py"'.encode()   # the built-in 静止画面, taken out: a picture that holds still is no fault, and members animated films to pass it. A project that has it on still has the files; they never run
 
 
 def folders(home):
@@ -204,7 +205,7 @@ def prints(home, taken=None):
 def listed(taken):
     """{label: (source, name)}: each .json file at the top of a check folder is one check, every folder's its own. One whose name another
     folder has too is labelled with its folder: a project check the user never stood behind never stands in for the user's of that name."""
-    found = [(source, rel[:-5]) for source, rel in map(_split, taken) if rel.endswith('.json') and '/' not in rel]
+    found = [(source, rel[:-5]) for source, rel in (_split(k) for k in taken if WITHDRAWN not in taken[k]) if rel.endswith('.json') and '/' not in rel]
     names, out = [name for _, name in found], {}
     for source, name in found:   # in the order taken: a label another check's own name or an earlier label has gets a number, never one overwritten
         first = name if names.count(name) == 1 else f'{name}（{source}）'

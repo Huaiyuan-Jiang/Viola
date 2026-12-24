@@ -11,6 +11,8 @@ if(process.argv.includes('--creator-cut-still')){
   return;
 }
 if(process.argv.includes('--creator-cut-export')){require('./cut/headless.cjs').start();return;}
+// 导剪映草稿、别的剪辑软件的工程以前，换上处理好的画面（cut/mended-out.cjs）：只算时间线，不开窗口
+if(process.argv.includes('--creator-cut-mended')){require('./quiet.cjs').quiet(app,{always:true});app.setPath('userData',require('node:path').join(require('node:path').dirname(String(process.env.CREATOR_CUT_MENDED||'.')),'profile'));require('./cut/mended-out.cjs').start().then(code=>app.exit(code),()=>app.exit(1));return;}
 const {readPack,packAsset,configuredPack,effectivePack,configuredEffects,BUILT_IN}=require('./pack.cjs');const live=require('./live.cjs');const {Thumbs}=require('./thumbs.cjs');
 const preview=require('./preview.cjs');const filesPlay=require('./files/play.cjs');   // 资源管理器：放不了的格式转一份再放（files/）
 const ui4a=require('./ui4a-host.cjs');
@@ -366,7 +368,7 @@ app.whenReady().then(async()=>{
   // 改新项目默认的一组：('set', 一组) 交给核心 defaults set；('reset') 恢复成软件自带的
   ipcMain.handle('creator:defaults',(_,op,data)=>op==='reset'?bridge.call('defaultsReset'):op==='set'?bridge.call('defaultsSet',{data:data&&typeof data==='object'?data:null}):Promise.reject(Error('软件出了问题，这一步没做成：\x1e不认识的操作。')));
   const projectSteps={
-    select:folder=>bridge.call('select',{folder,rawEvents:false}),
+    select:(folder,name)=>bridge.call('select',{folder,rawEvents:false,name}),
     setup:(name,folder)=>bridge.call('setup',{name,folder}),open
   };
   const picker=require('./projects.cjs').folderPicker({...projectSteps,
@@ -393,7 +395,7 @@ app.whenReady().then(async()=>{
     writeTimeline:(folder,timeline)=>bridge.call('cutWrite',{folder,timeline}),
     cutStatus:folder=>bridge.call('cutStatus',{folder}),
     review:(folder,review)=>bridge.call('cutReview',{folder,review}),
-    handoff:(folder,file,hash,only)=>bridge.call('cutHandoff',{folder,file,hash,only}),
+    handoff:async(folder,file,hash,only)=>bridge.call('cutHandoff',{folder,file,hash,only,...await require('./cut/mended-out.cjs').forWindow(folder,file,hash)}),   // 后期页处理好的画面先换上，换不上的在这里停下
     // 剪辑页预览全屏：把窗口设成全屏或退出，回窗口现在是不是全屏。自查模式里 win.setFullScreen 被换成只记一笔（keepHidden），窗口不会露出来
     fullScreen:on=>{if(!win||win.isDestroyed())return false;win.setFullScreen(!!on);return win.isFullScreen();}});
   const filesHost=require('./files/ipc.cjs').register({onProject:fn=>onProject('creator:files',fn),userData:app.getPath('userData')});   // 资源管理器（files/ipc.cjs）：怎么放、转码进度、改名、列一层

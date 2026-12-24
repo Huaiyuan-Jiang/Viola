@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .common import IMAGE_EXTS, VIDEO_EXTS, Bad, grab_frame, inside, missing_lib, out_path, probe_video, stamp, timeline_rel
+from .mended import Held, mended, noted
 
 try:
     import openpyxl
@@ -31,8 +32,8 @@ def _need():
         raise missing_lib('Pillow', '做缩略图')
 
 
-def rows_from_timeline(work, rel):
-    """时间线 -> 行列表。每个画面片段一行；同一时刻压在下面的文字轨文字放进台词栏。"""
+def rows_from_timeline(work, rel, why=''):
+    """时间线 -> (集名, 行列表, 换过画面的那一份)。每个画面片段一行；同一时刻压在下面的文字轨文字放进台词栏。"""
     norm, path = inside(work, timeline_rel(work, rel), what='时间线文件', example='时间线/第1集.json')
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -40,6 +41,10 @@ def rows_from_timeline(work, rel):
         raise Bad(f'时间线 {norm} 读不出来或不是 JSON：{e}。')
     if not isinstance(data, dict) or data.get('format') != 'creator-timeline' or not isinstance(data.get('tracks'), list):
         raise Bad(f'{norm} 不是软件的时间线文件（format 要写 creator-timeline，要有 tracks）。格式见时间线格式说明。')
+    try:   # 后期页处理过的几段，小图也取处理好的画面
+        swap = mended(work, data, Path(norm).stem, 'board', why)
+    except Held as e:
+        raise Bad(str(e)) from None
     vids, texts = [], []
     for ti, tr in enumerate(data['tracks']):
         if not isinstance(tr, dict):
@@ -89,7 +94,8 @@ def rows_from_timeline(work, rel):
         rows.append({'no': f'S{n:02d}', 'start': s, 'end': s + d, 'desc': desc, 'line': '\n'.join(said), 'note': '，'.join(notes),
                      'media': media if media and not c.get('solid') else None,
                      'at': float(c.get('in', 0)) + d * float(c.get('speed') or 1) / 2 if not c.get('freeze') else float(c.get('in', 0))})
-    return Path(norm).stem, rows
+        rows[-1].update(swap.look.get(f'{s:.3f}|{media}|{float(c.get("in") or 0):.3f}') or {})
+    return Path(norm).stem, rows, swap
 
 
 def rows_from_list(work, rel):
@@ -173,9 +179,9 @@ def plain(cell):
     return cell
 
 
-def build(work, scratch, source, out, as_list, title):
+def build(work, scratch, source, out, as_list, title, why=''):
     _need()
-    name, rows = rows_from_list(work, source) if as_list else rows_from_timeline(work, source)
+    name, rows, swap = (*rows_from_list(work, source), None) if as_list else rows_from_timeline(work, source, why)
     rel, path = out_path(work, out, f'交付/分镜表/{name}_分镜表.xlsx')
     scratch.mkdir(parents=True, exist_ok=True)
     wb = openpyxl.Workbook()
@@ -218,6 +224,9 @@ def build(work, scratch, source, out, as_list, title):
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(path))
     text = f'已出 {rel}：{len(rows)} 个镜头，{made} 张缩略图，时间从 {stamp(rows[0]["start"])} 到 {stamp(rows[-1]["end"])}。'
+    if swap:
+        noted(work, name, rel, 'board', swap)
+        text += ''.join('\n' + s for s in swap.said())
     if problems:
         text += f'\n有 {len(problems)} 行没取到缩略图：' + '；'.join(problems[:8]) + ('……' if len(problems) > 8 else '') + chr(10) + '素材补上后重新出一遍。'
     return text, bool(problems)

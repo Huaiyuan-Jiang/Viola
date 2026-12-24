@@ -1,12 +1,11 @@
 """交片自查：成片出好以后，软件自己再量几样审片员常漏、程序量得出来的毛病，每样一句话：第几秒、什么毛病、怎么改。
 
 审片员容易漏的几样：
-- 字卡全程不动（字卡全是静止图时，审片员可能只在回话末尾提一句）；
 - 字卡上的字和同时出的字幕几乎是同一句（比如字卡写「今天先讲三件事」，字幕同时也是这一句）；
 - 开头留着重录：同一句连说两遍；
 - 画面角上一直挂着原片的台标、水印。
 
-快的两样（still、echo）照出片用的时间线算，出片回话里当场说；慢的两样（retake 要听整片，mark 要看整片）在后台做，
+快的两样（echo、boxed）照出片用的时间线算，出片回话里当场说；慢的两样（retake 要听整片，mark 要看整片）在后台做，
 结果写进出片草稿区的 proof.json。后台查出来的（SLOW 里那三样）全部只提醒，不标 must，交活时不退回：排比听着像重说，配乐进来像人声变响，
 画面的边框像台标，软件分不出来，逼着成员改会把对的片子改坏。
 没查成的照实说：哪一样没核、为什么，写进 notes，名字记进 unchecked。`cut proof 编号` 随时看这一份。
@@ -37,8 +36,6 @@ if __name__ == '__main__' and not __package__:
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 IMAGE = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff'}
-MOVE_KEYS = ('scale', 'x', 'y', 'rotation')
-STILL_SHARE, STILL_MIN = 0.6, 15.0   # 成片至少这么长、不动的图占到这么多才说
 ECHO_LEN, ECHO_SAME, ECHO_BACK = 6, 0.85, 0.7   # 字卡至少几个字；字卡有几成字在字幕里、字幕有几成字在字卡上，两样都够才算同一句
 RETAKE_GAP, RETAKE_SAME, RETAKE_LEN = 4.0, 0.8, 5   # 两句隔多少秒以内（隔得开的自问自答不算）、像到几成、多长以上算重录
 LISTEN_MOST = 1800    # 成片超过这么长（秒）不在后台听
@@ -84,58 +81,7 @@ def span(c):
     return (start, start + dur) if dur and dur > 0 else None
 
 
-def moves(c):
-    """这一段画面自己在动：有大小、位置、角度的关键帧，前后值不一样。"""
-    keys = c.get('keys') if isinstance(c.get('keys'), dict) else {}
-    for k in MOVE_KEYS:
-        vals = {round(num(p[1]) or 0, 4) for p in keys.get(k) or [] if isinstance(p, (list, tuple)) and len(p) >= 2}
-        if len(vals) > 1:
-            return True
-    return False
-
-
-def still_clip(c):
-    media = str(c.get('media') or '')
-    return (Path(media).suffix.lower() in IMAGE or c.get('freeze') is True) and not moves(c)
-
-
-def ep_of(doc, ep):
-    return ep or str((doc or {}).get('name') or '集名')
-
-
 # ---------- 快的两样：照时间线算 ----------
-
-def still(doc, total, ep=''):
-    """画面一直是不动的图（字卡、照片没有推拉）：每 0.5 秒看一次，这一刻看得见的画面片段都是不动的图就算不动。"""
-    if not total or total < STILL_MIN or not isinstance(doc, dict):
-        return []
-    pics = [(t, c, span(c)) for t in doc.get('tracks') or [] if isinstance(t, dict) and t.get('kind') == 'video' and t.get('hidden') is not True
-            for c in t.get('clips') or [] if visible(c) and span(c)]
-    if not pics:
-        return []
-    n, still_n, tracks, runs, run = int(total / 0.5), 0, [], [], None
-    for i in range(n):
-        t = i * 0.5 + 0.25
-        here = [(tr, c) for tr, c, (a, b) in pics if a <= t < b]
-        quiet = bool(here) and all(still_clip(c) for _, c in here)
-        if quiet:
-            still_n += 1
-            tracks += [tr.get('id') for tr, _ in here if tr.get('id') not in tracks]
-            run = [run[0], t + 0.25] if run else [t - 0.25, t + 0.25]
-        elif run:
-            runs.append(run)
-            run = None
-    if run:
-        runs.append(run)
-    share = still_n * 0.5 / total
-    if share < STILL_SHARE:
-        return []
-    longest = max(runs, key=lambda r: r[1] - r[0])
-    fix = '；'.join(f'cut motion {ep_of(doc, ep)} --track {tid}' for tid in tracks[:3] if tid)
-    return [dict(kind='still', at=round(longest[0], 1), to=round(longest[1], 1), must=False,
-                 say=f'成片 {short(total)} 秒里有 {short(still_n * 0.5)} 秒画面是一动不动的图（字卡、照片没有推拉），最长一段第 {short(longest[0])} 到 {short(longest[1])} 秒，'
-                     f'看着像放幻灯片，审片的人会说「字卡全程静止」。给这些图加缓慢推拉：{fix or "cut motion 集名 --track 画面轨"}，再出一版；故意要静的，回话里说一句。')]
-
 
 def gfx_texts(work):
     """gfx 做的图上写了什么：时间线/处理过的素材/图形来源.jsonl 里每个文件的整条命令，取出引号里的正文、--label、--source。"""
@@ -384,7 +330,7 @@ def boxed(doc, work, total, ep=''):
 
 def quick(doc, work, total, ep=''):
     out = []
-    for f in (lambda: still(doc, total, ep), lambda: echo(doc, work, total, ep), lambda: boxed(doc, work, total, ep)):
+    for f in (lambda: echo(doc, work, total, ep), lambda: boxed(doc, work, total, ep)):
         try:
             out += f()
         except Exception:   # 自查是提醒，算不出来不能拖垮出片的回话
@@ -931,7 +877,10 @@ def gone(box, data):
 
 
 def settled(box, data):
-    """记录还写着在听、后台进程却已经不在了：照没查完算，不能一直说还在看。只改读到的这一份，不写回文件。"""
+    """记录还写着在听、后台进程却已经不在了：照没查完算，不能一直说还在看。只改读到的这一份，不写回文件。
+    以前的记录里「画面一直不动」那一条不再算：图停着不动不是毛病，照它改的成员给片子加过一堆没人要的动画。"""
+    if isinstance(data.get('findings'), list):
+        data = dict(data, findings=[f for f in data['findings'] if not (isinstance(f, dict) and f.get('kind') == 'still')])
     if data.get('state') != 'listening' or not gone(box, data):
         return data
     from .delivery_facts import box_data

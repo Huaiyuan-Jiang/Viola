@@ -100,11 +100,11 @@
     // 「导出」旁边的小箭头菜单，每一项下面有一行用途说明
     const outRow=(name,tip)=>{const b=btn('cut-menu-row cut-out-row',name,tip);b.setAttribute('role','menuitem');b.removeAttribute('aria-label');b.dataset.sub=tip;return b;};
     const handoff=outRow('导出剪辑工程','导出 OTIO 或 FCPXML，交给其他剪辑软件继续剪');
-    handoff.onclick=()=>{
+    const openHandoff=said=>{
       const {folder,gen,ep,file,hash,doc}=S;
       if(!doc)return toast('还没选集，请先选好要导出的一集。');
       S.player.pause();
-      root.CutExport.handoff({host:S.host,api:S.api,folder,file,hash,name:doc.name,
+      root.CutExport.handoff({host:S.host,api:S.api,folder,file,hash,name:doc.name,said,viola:violaName,setRaw,flush,again:openHandoff,here:()=>S.visible&&o.folder()===folder&&S.folder===folder&&S.ep===ep,openPost:id=>root.PostUI&&root.PostUI.open(folder,id),
         current:()=>S.visible&&o.folder()===folder&&S.folder===folder&&S.gen===gen&&S.ep===ep&&S.doc===doc&&S.file===file&&S.hash===hash,
         blocked:()=>{
           if(S.conflict)return '两边同时有改动，请先选定要保留的版本。';
@@ -113,6 +113,7 @@
           if([file,ep?.id].some(k=>k&&localStorage.getItem(stashKey(folder,k))))return '时间线还没保存好，先保存再生成。';
         }});
     };
+    handoff.onclick=()=>openHandoff('');
     const delivery=outRow('整片自查与审片','查看已有整片自查记录、定位问题并写审片意见，不能在这里发起自查。');
     delivery.onclick=()=>{
       const {folder,gen,ep,file,hash,doc}=S;
@@ -198,7 +199,7 @@
     R.tDissolve=tool(I.dissolve,'给最近的切点加叠化',()=>dropTrans('dissolve',T(),null),'cut-dissolve','叠化');
     R.tFind=tool(I.search,'查找和替换字幕',findText,'cut-find-text','查找字幕');
     tools.append(el('div','cut-grow'));
-    R.tMagnet=tool(I.magnet,'主轨磁吸',()=>{S.magnet=!S.magnet;drawTools();},'tog');R.tLink=tool(I.link,'联动：主轨挪了，挂在上面的文字和画面跟着挪',()=>{S.linked=!S.linked;drawTools();toast(S.linked?'联动：开':'联动：关');},'tog');R.tSnap=tool(I.snap,'自动吸附',()=>{S.snap=!S.snap;drawTools();},'tog');tools.append(el('i','cut-tsep'));
+    R.tMagnet=tool(I.magnet,'主轨磁吸',()=>{S.magnet=!S.magnet;drawTools();},'tog');R.tLink=tool(I.link,'联动：主轨删了或挪了，挂在这段上的文字、画面、声音会一起删、一起挪；铺过好几段的背景音乐不动。',()=>{S.linked=!S.linked;drawTools();toast(S.linked?'联动：开':'联动：关');},'tog');R.tSnap=tool(I.snap,'自动吸附',()=>{S.snap=!S.snap;drawTools();},'tog');tools.append(el('i','cut-tsep'));
     R.tZoomOut=tool(I.zout,'时间线缩小',()=>zoom(1/1.4));R.zoom=el('input','cut-zoom');R.zoom.type='range';R.zoom.min='0';R.zoom.max='1000';R.zoom.setAttribute('aria-label','时间线缩放');
     R.zoom.oninput=()=>{const min=S.tracks.minPps(),max=600,v=min*Math.pow(max/min,R.zoom.value/1000);if(S.tracks.userZoom)S.tracks.userZoom(v);else S.tracks.setZoom(v);};tools.append(R.zoom);R.tZoomIn=tool(I.zin,'时间线放大',()=>zoom(1.4));
     for(const [b,id] of [[R.keysBtn,'help'],[R.exportBtn,'export'],[R.play,'play'],[R.full,'full'],
@@ -512,16 +513,24 @@
   // ---- 改动：live 只换样子；commit 记一步撤销、马上存盘 ----
   function live(d){if(ro()){nudge();return;}if(!S.liveBase)S.liveBase=S.doc;S.doc=d;S.player.setDoc(d);S.tracks.setDoc(d);}
   function sameContent(a,b){const k=x=>JSON.stringify(Object.assign({},x,{revision:0,updated_at:'',updated_by:'',changes:[]}));return k(a)===k(b);}
-  function commit(d,label,alreadyLinked=false){if(ro()){nudge();if(S.liveBase){const b=S.liveBase;S.liveBase=null;setDoc(b);}return;}
+  function commit(d,label,alreadyLinked=false,gone=[]){if(ro()){nudge();if(S.liveBase){const b=S.liveBase;S.liveBase=null;setDoc(b);}return;}
     if(!d||d===S.doc&&!S.liveBase)return;const before=S.liveBase||S.doc;S.liveBase=null;
     // 主轨联动：主轨磁吸和联动都开着时，主轨前后挪了，挂在上面的文字、叠加画面、音频跟着挪（同剪映）
-    if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
+    if(!alreadyLinked&&S.magnet&&S.linked){const r=M.link(before,d);d=r.doc;gone=r.gone||[];if(r.removed)label=(label||'改了时间线')+'，挂在上面的 '+r.removed+' 个片段一起删了';}
     // 真有变化才记一步、存盘：比整份文档（只去掉第几版、谁什么时候改的、改动记录这几项），这一集「用原片」、草稿「先不换」这类不在轨道上的改动也算
     if(sameContent(before,d)){setDoc(d);return;}
     keepRaw(before,d);
+    R.view?.querySelector('.cut-toast.back')?.classList.remove('on');   // 又做了一步：上一句旁边的撤销撤的就不是那一步了，收起来
     S.hist.push(before,label);d=stampChange(d,label);setDoc(d);drawChatHint();if(S.conflict)keepMine();else save();fillReversed();
     // 这一步刚把一处转场盖住了（在上面放了一段满屏的画面，或在盖着的地方加转场）：当场说，不等导出来才发现没有转场
-    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);}
+    const now=M.coveredSeams(d);if(now.length)seamHidden(M.coveredSeams(before),now);
+    tellLinked(gone,S.magnet&&S.linked?M.strayed(before,d):[]);}
+  // 删主轨时连带删掉的（gone，不是用户自己选中的）：当场说删了什么，旁边放撤销。跨着刀口的字幕没动、底下的画面删了或挪走了（stray）：也说一句，点一下跳到那条，再点跳下一条
+  function tellLinked(gone,stray){const W=root.CutLive&&root.CutLive.w,acts=[];if(!W||!gone.length&&!stray.length)return;
+    const n=kinds=>[['text',' 条文字'],['video',' 段画面'],['audio',' 段声音']].map(([k,w])=>[kinds.filter(x=>x===k).length,w]).filter(x=>x[0]).map(x=>x.join('')).join('、');
+    if(stray.length){let i=0;acts.push([W('strayLook'),()=>{const id=stray[i++%stray.length],f=M.find(S.doc,id);if(!f)return;S.tracks.select([id]);picked([id]);S.player.pause();S.player.seek(f.clip.start);S.tracks.reveal(f.clip.start,f.track.id);}]);}
+    if(gone.length)acts.push(['撤销',null]);
+    toast((gone.length?W('goneLinked',{东西:' '+n(gone)}):'')+(stray.length?W('strayLinked',{东西:n(stray.map(id=>M.find(S.doc,id).track.kind))}):''),acts);}
   // 「这段用原片」：只管点到的那几段。只有用户在窗口里点的才算数，软件另记一份（时间线文件成员也写得到）；记好了再改时间线
   async function setRaw(clips,ids,on){const folder=S.folder,ep=S.ep,label=on?'这一段改用原片':'这一段换回修过的';
     if(on){const segs=M.rawSegs(M.useRaw(S.doc,clips,ids,true,S.posts)).filter(x=>clips.includes(x.clip)&&ids.includes(x.id)).map(x=>[x.id,x.from,x.to]);
@@ -595,7 +604,7 @@
       // 成员用 cut 命令改：先登记、写「要改」那一行，再写文件。页面还没锁上就先看到了文件：先读一遍现场记录，认出有人在剪就交给台演，不整份换上
       if(!ro()&&root.CutLive){await liveNow();if(folder!==S.folder||ep!==S.ep||saving()||S.conflict||S.liveBase)return;}
       if(ro()){if(!S.lv.pushed){S.hist.push(S.doc,'成员剪之前');S.lv.pushed=true;}S.hash=r.file.hash;S.stamp=r.file.stamp;const st=S.lv.hold&&S.lv.stage;if(st)st.disk(r.file.doc);else showDoc(r.file.doc,'peek-ro');return;}
-      if(S.editing||S.tracks&&(S.tracks.drag||S.tracks.keyDrag?.isConnected))return;   // 用户正拖着一段或一颗关键帧，或者松了手还在算、在等他确认：先不换，免得这一下白做；没动就照常换上，动了存盘时会问留哪份
+      if(S.editing||S.tracks&&(S.tracks.drag||S.tracks.keyDrag?.isConnected)||S.host?.querySelector?.('dialog.cut-dialog[open]'))return;   // 用户正拖着一段或一颗关键帧，或者松了手还在算、在等他确认：先不换，免得这一下白做；没动就照常换上，动了存盘时会问留哪份
       if(root.__cutTrace)root.__cutTrace.push(['doc','peek-full',Math.round(performance.now()),[],[],S.doc&&S.doc.revision,r.file.doc&&r.file.doc.revision]);
       S.hist.push(S.doc,'别人改之前');S.hash=r.file.hash;S.stamp=r.file.stamp;setDoc(r.file.doc);drawSaved();makeReversed();toast((r.file.doc.updated_by&&r.file.doc.updated_by!=='用户'?r.file.doc.updated_by:'别人')+'改了这一集，已经换上（按 '+keyLabel('undo')+' 能退回去）');}
     else if(r.file&&r.file.stamp)S.stamp=r.file.stamp;
@@ -611,7 +620,8 @@
       if(g!==S.gen)return;imp.doc.name=S.doc.name;commit(imp.doc,'换成了 AI 的新版剪映草稿');toast('换好了，之前的另存在「时间线/备份」');}catch(e){say('bad','没换成：'+plain(e));}}
   // 问留哪份的时候，先收起上一句「已经换上」之类的小提示，免得两句话说的不是一回事
   function showConflict(){const tt=R.view&&R.view.querySelector('.cut-toast');if(tt)tt.classList.remove('on');keepMine();
-    say('warn','这一集刚被别人（多半是'+violaName()+'）改过，你这边也改了。现在画面上是你这一份。要留哪一份？没留的那份会存进「时间线/备份」，不会丢。',[['留我的',()=>resolve('mine')],['用对方的',()=>resolve('theirs')]]);drawSaved('bad');R.saved.textContent='两边都改了，等你选';}
+    const by=S.conflict&&S.conflict.disk&&S.conflict.disk.updated_by,who=typeof by==='string'&&by.trim()&&by!=='用户'?by.trim().slice(0,40):'';   // 文件里记着是谁存的，不猜
+    say('warn',(who?'这一集刚被改过（记录写的是 '+who+'），':'这一集刚被改过，')+'你这边也改了。现在画面上是你这一份。要留哪一份？没留的那份会存进「时间线/备份」，不会丢。',[['留我的',()=>resolve('mine')],['用对方的',()=>resolve('theirs')]]);drawSaved('bad');R.saved.textContent='两边都改了，等你选';}
   async function resolve(which){const c=S.conflict;if(!c)return;if(ro())return nudge();try{
       if(which==='mine'){await c.mineJob;S.hash=c.hash;S.conflict=null;clearBar();const r=await save({backupDisk:true});if(!r)return;
         if(c.mineFile)S.api.cut('drop-backup',{folder:S.folder,file:c.mineFile}).catch(()=>{});toast(r.backup?'留了你的，别人那份原样存在「'+r.backup+'」':'留了你的');}
@@ -648,7 +658,7 @@
         job.items=S.clip;
       }
       S.sel=[];
-      commit({...doc,tracks:r.tracks},(cut?'剪切了 ':'删除了 ')+r.items.length+' 个片段',true);
+      commit({...doc,tracks:r.tracks},(cut?'剪切了 ':'删除了 ')+r.items.length+' 个片段',true,cut?[]:r.items.filter(i=>!ids.includes(i.clip.id)).map(i=>i.kind));
       S.tracks.select([]);drawSide();
     });
     if(!cut)return result;
@@ -734,7 +744,7 @@
   async function moveSelected(ids,at,target){
     const doc=S.doc,tracks=S.tracks,magnet=S.magnet;
     try{
-      await timelineEdit({style:'moveClips',doc:{tracks:doc.tracks},ids,at,target,magnet,linked:magnet&&S.linked},
+      await timelineEdit({style:'moveClips',doc:{tracks:doc.tracks,media:doc.media},ids,at,target,magnet,linked:magnet&&S.linked},
         (before,r)=>commit({...before,tracks:r.tracks},ids.length>1?'移动了 '+ids.length+' 个片段':'移动了片段',true));
     }finally{
       if(S.doc===doc&&S.tracks===tracks&&!tracks.drag)tracks.paint(true);
@@ -1225,7 +1235,9 @@
     commit(next,'曲线变速',true);
     S.tracks.select(S.sel);
   }
-  async function effect(style,extra={},targets=null){
+  // 从发出去到改完算一次正在改（同 timelineEdit）：移关键帧松手以后要算一下，这期间 peek 不换上别人的新版
+  async function effect(...a){S.editing=(S.editing||0)+1;try{return await effectNow(...a);}finally{S.editing--;}}
+  async function effectNow(style,extra={},targets=null){
     if(style==='saved')return savedAttributes();
     if(style==='pasteTrack')return pasteOptions(true);
     if(style==='trackEven'||style==='trackMix')return audioLevels(style==='trackMix');
@@ -1260,7 +1272,7 @@
     if(!S.clip.length||!S.doc)return;
     const items=S.clip,ids=S.sel.slice(),magnet=S.magnet;
     const at=S.player.time===S.player.duration?S.player.duration:T();
-    const edit={style:'copyClips',doc:{tracks:S.doc.tracks},items,at,magnet,linked:magnet&&S.linked};
+    const edit={style:'copyClips',doc:{tracks:S.doc.tracks,media:S.doc.media},items,at,magnet,linked:magnet&&S.linked};
     return timelineEdit(edit,(doc,r)=>{
       if(items!==S.clip||!sameIds(ids))return;
       const media={...doc.media};
@@ -1316,7 +1328,7 @@
   // 定格（同剪映）：选中的画面片段（没选就是主轨上播放头压着的那一段）在播放头这一帧停 3 秒
   function freeze(){const ids=(S.sel.length?S.sel:pickUnderHead()).filter(id=>{const f=M.find(S.doc,id);return f&&f.track.kind==='video';});if(!ids.length)return toast('先选一个画面片段');
     const at=T();S.player.pause();
-    return timelineEdit({style:'freeze',doc:{tracks:S.doc.tracks},id:ids[0],at,linked:S.magnet&&S.linked},(doc,r)=>{
+    return timelineEdit({style:'freeze',doc:{tracks:S.doc.tracks,media:S.doc.media},id:ids[0],at,linked:S.magnet&&S.linked},(doc,r)=>{
       commit({...doc,tracks:r.tracks},'定格了一帧',true);
       S.sel=[r.id];S.tracks.select(S.sel);drawSide();
     });
@@ -1325,15 +1337,16 @@
   function reverse(){const ids=videoSel().filter(id=>{const c=M.find(S.doc,id).clip;return c.media&&!c.freeze;});if(!ids.length)return toast('先选有素材的画面片段（图片和定格不能倒放）');
     const on=!ids.every(id=>M.find(S.doc,id).clip.reverse);commit(M.setReverse(S.doc,ids,on,{magnet:S.magnet}),on?'倒放':'取消倒放');makeReversed();}
   // 文件里要倒放、还没有副本的段（用户刚点的，或者 AI 在文件里写了 reverse）：一段一段做，做好记进 media[素材].reversed
-  async function makeReversed(){if(S.reversing||!S.doc||ro())return;const folder=S.folder,ep=S.ep;let needs=M.reverseNeeds(S.doc,S.posts);if(!needs.length)return;S.reversing=true;
-    try{while(needs.length&&folder===S.folder&&ep===S.ep){const w=needs[0];R.stageNote.textContent='正在做倒放…';R.stageNote.classList.remove('hidden');
+  // 一份做不成，别的照做；没做成的记下原因（S.reverseWhy），导出时照它说
+  async function makeReversed(){if(S.reversing||!S.doc||ro())return;const folder=S.folder,ep=S.ep,failed=new Map(),key=w=>M.needKey(w)+w.from+'|'+w.len;S.reverseWhy=null;let needs=M.reverseNeeds(S.doc,S.posts);if(!needs.length)return;S.reversing=true;
+    try{while(folder===S.folder&&ep===S.ep){const w=needs.find(x=>!failed.has(key(x)));if(!w)break;R.stageNote.textContent='正在做倒放…';R.stageNote.classList.remove('hidden');
         // 显卡编码都用不了时 reverse.cjs 自己改用处理器做，不再问用户；连处理器编码也没有才做不成，照它的原因说
-        let r;try{r=await S.api.cut('reverse',{folder,media:w.media,from:w.from,len:w.len});}
-        catch(e){say('bad','倒放没做成：'+plain(e));break;}
+        let r;try{r=await S.api.cut('reverse',{folder,media:w.media,from:w.from,len:w.len,lim:w.lim});}
+        catch(e){failed.set(key(w),[M.needKey(w),plain(e)]);continue;}
         if(folder!==S.folder||ep!==S.ep)break;const d=M.clone(S.doc);const m=d.media[w.media]||(d.media[w.media]={kind:'video',width:0,height:0,duration:mediaDuration(w.media),has_audio:true});
         M.keepReversed(m,r,w);S.doc=d;setDoc(d);save();needs=M.reverseNeeds(S.doc,S.posts);
-        if(needs.length&&needs[0].media===w.media&&Math.abs(needs[0].from-w.from)<1e-3&&Math.abs(needs[0].len-w.len)<1e-3){say('bad','倒放没做成：没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。');break;}}}   // 同一段做过还缺，再做也一样
-
+        if(needs.some(x=>key(x)===key(w)))failed.set(key(w),[M.needKey(w),'没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。']);}   // 同一段做过还缺，再做也一样
+      if(failed.size&&folder===S.folder&&ep===S.ep){S.reverseWhy=new Map(failed.values());say('bad','倒放没做成：'+[...S.reverseWhy.values()][0]);}}
     finally{S.reversing=false;R.stageNote.classList.add('hidden');}}
   // 替换素材（同剪映「替换片段」）：位置、长短、变速和样子都不变，换成项目里另一个素材，从它开头用起；新素材不够长时不动原来的片段
   function replaceMedia(id,kind){if(!S.mediaItems)return toast('还在找项目里的素材，过一会儿再试');
@@ -1776,7 +1789,7 @@
       grid.append(card);}
     b.append(grid);if(items.length>400)b.append(el('div','cut-lib-note','只列了前 400 个。'));drawWatch();}
   function thumbInto(box,rel){if(!S.api.thumb)return;const io=new IntersectionObserver(es=>{if(!es.some(e=>e.isIntersecting))return;io.disconnect();
-      Promise.resolve(S.api.thumb(rel)).then(r=>{const u=typeof r==='string'?r:r&&r.url;if(u){const im=el('img');im.src=u;im.alt='';box.append(im);}}).catch(()=>{});});io.observe(box);}
+      Promise.resolve(S.api.thumb(rel)).then(r=>{const u=typeof r==='string'?r:r&&r.url;if(u){const im=el('img');im.src=u;im.alt='';box.append(im);}else box.append(el('span','cut-nothumb','没有预览图'));}).catch(()=>{});});io.observe(box);}   // 坏了的、系统认不出的：不留一个说不清的黑格子
   // 素材的长度和大小：浏览器读一下文件头（不解码整段）
   function probe(rel,kind){return new Promise(ok=>{if(kind==='image'){const im=new Image();im.onload=()=>ok({width:im.naturalWidth,height:im.naturalHeight,duration:0});im.onerror=()=>ok(null);im.src=mediaUrl(rel);return;}
     const v=document.createElement(kind==='audio'?'audio':'video');v.preload='metadata';v.muted=true;let over=false,late=null;const done=r=>{if(over)return;over=true;v.removeAttribute('src');v.load();ok(r);};
@@ -2499,7 +2512,12 @@
       left-=250;if(left>0)return;clearBar();if(kind==='warn'||kind==='bad')foldBar({kind,text});},250);}
   function foldBar(b){S.barFold=b;if(!R.barMini)return;R.barMini.className='cut-bar-mini'+(b?' '+b.kind:' hidden');R.barMini.title=b?b.text:'';if(b)R.barMini.setAttribute('aria-label',b.text);else R.barMini.removeAttribute('aria-label');}
   function clearBar(){clearInterval(barTimer);foldBar(null);if(R.bar){R.bar.className='cut-bar hidden';R.bar.replaceChildren();}}
-  let toastTimer=0;function toast(text){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('on'),Math.min(7000,Math.max(2600,1200+String(text).length*90)));}   // 字多的多留一会儿，读得完
+  // acts：旁边带的按钮 [字, 点了做什么]，做什么空着就是撤销刚做完的这一步。留 10 秒，鼠标停在上面、焦点在按钮上时不收
+  let toastTimer=0;function toast(text,acts){if(!R.view||ro())return;let t=R.view.querySelector('.cut-toast');if(!t){t=el('div','cut-toast');t.setAttribute('role','status');R.view.append(t);}t.textContent=text;S.lastToast=text;t.classList.add('on');clearTimeout(toastTimer);t.classList.remove('back');
+    if(!acts||!acts.length){toastTimer=setTimeout(()=>t.classList.remove('on'),Math.min(7000,Math.max(2600,1200+String(text).length*90)));return;}   // 字多的多留一会儿，读得完
+    const step=S.hist.past[S.hist.past.length-1],hide=()=>{if(t.matches(':hover')||t.contains(document.activeElement))toastTimer=setTimeout(hide,1500);else t.classList.remove('on');},stay=()=>{clearTimeout(toastTimer);toastTimer=setTimeout(hide,10000);};
+    for(const [w,go] of acts){const b=btn('cut-bar-btn',w);b.onmousedown=e=>e.preventDefault();b.onclick=()=>{if(go){go();stay();return;}t.classList.remove('on');if(S.hist.past[S.hist.past.length-1]===step)undo();};t.append(b);}
+    t.classList.add('back');stay();}
   function plain(e){return String(e&&e.message||e||'').replace(/^Error invoking remote method '[^']+': (Error: )?/,'');}
   function showKeys(){
     if(document.querySelector('dialog[open]'))return;
@@ -2533,7 +2551,7 @@
     catch{}finally{pvBusy=false;}}
   function openExport(){if(!S.doc)return;if(!M.duration(S.doc))return toast('时间线上还没有东西');S.player.pause();
     const folder=S.folder,gen=S.gen;
-    root.CutExport.open({reviewIn:S.reviewIn,reviewOut:S.reviewOut,host:S.host,api:S.api,folder,doc:S.doc,viola:violaName,hasProject:()=>S.visible&&o.folder()===folder,isCurrent:()=>S.visible&&o.folder()===folder&&S.gen===gen,current:()=>S.doc,flush,posts:()=>S.posts,mediaDur:rel=>mediaDuration(rel),toast,
+    root.CutExport.open({reviewIn:S.reviewIn,reviewOut:S.reviewOut,host:S.host,api:S.api,folder,doc:S.doc,viola:violaName,hasProject:()=>S.visible&&o.folder()===folder,isCurrent:()=>S.visible&&o.folder()===folder&&S.gen===gen,current:()=>S.doc,flush,posts:()=>S.posts,reverseWhy:()=>S.reversing?null:S.reverseWhy,remake:async()=>{await makeReversed();await flush();return S.doc;},mediaDur:rel=>mediaDuration(rel),toast,
       setRaw,openPost:id=>root.PostUI&&root.PostUI.open(folder,id)});}
   // ---- 快捷键（只在时间线页开着、没在打字时） ----
   const keyActions={

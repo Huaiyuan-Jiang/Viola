@@ -112,7 +112,7 @@ TOOLS = [
                               'from': dict(type='string', description='画面大小和帧率照哪段素材（项目里的相对路径），可不写'),
                               'size': dict(type='string', description='画布大小，比如 1080x1920，可不写')}, ('folder', 'episode'))),
     dict(name='xiaowei_ask', title='让小薇的 AI 成员去做',
-         description='只在用户明说要让小薇里的 AI 去做时用：会启动小薇的成员，花用户的额度。改时间线用 xiaowei_edit。交出去就回，之后用 xiaowei_progress 看进度。',
+         description='只在用户明说要让小薇里的 AI 去做时用：会启动小薇的成员，花用户的额度。改时间线用 xiaowei_edit。交出去就回，之后用 xiaowei_progress 看进度。有的软件设成不弹窗时会直接拦下这一步，遇到这种情况请让用户在能弹窗的地方再说一次。',
          inputSchema=_schema(dict(folder=FOLDER, text=dict(type='string', description='要小薇做的事'),
                                   user_agreed=dict(type='boolean', description='用户知道会花额度、点过头了才写 true')), ('folder', 'text'))),
     dict(name='xiaowei_progress', title='看进度',
@@ -141,15 +141,28 @@ CONTAINED = ('小薇在这里不能用：这个程序在受限的沙盒（AppCon
              '请用户在不加沙盒的设置里接小薇。')
 SPENDS = ('这会启动小薇里的 AI 成员，花用户的额度，还没有交出去。先跟用户说清会花额度，用户点头了，再带 "user_agreed": true 交一次。'
           '只是改时间线的话，你自己用 xiaowei_edit 就行，不花额度。')
+YOU_STOPPED = '你停掉了。'   # core/desk/desk.py: a stop by the user, as the state tells it
+USER_STOPPED = '这件活是用户在小薇里自己停下的，不是出错，已经做好的留着。用户没有明确说要接着做之前，不要再重新发起。'
+MOVED = '用户在小薇窗口里打开了这个项目，这件活已经换到窗口里接着做，不用再重新发起。'
+QUOTED = 'user_agreed 要直接写成 true，不要加引号。'
+TELL_USER = 'say_to_user 里是小薇要对用户说的话，请一字不改地转给用户。'
+RAW_USED = re.compile(r'^(第 .+?)放的是没处理过的原画面，已按你写的原因导出：「(.*)」。这句原因会原样给用户看。$')   # plugins/cut/raw_kept.py said
+RAW_HELD = re.compile(r'如果确实有问题，照上面说的把这几秒换成处理过的画面再出。.*?--keep-raw .*?不要为了避开这道提醒而删掉这一段、挪开它、换素材或改时长。', re.S)   # shell/cut/post-guard-say.js RAW_MEMBER: a member's command
+RAW_ASK = ('先告诉用户是哪几秒、为什么。要换成处理过的画面，照上面说的改好再导出；用户要是就想用没处理过的原画面，请用户在小薇的剪辑页点「导出」，在拦下来的地方点「这段用原片」。'
+           '这一步要用户自己点。不要为了避开它而删掉这一段、挪开它、换素材或改时长。')
 MONEY = '这一步要花钱（生成的报价）。请用户本人在小薇的窗口或手机上点头，这里不替用户答应。'
 
 
-FOOTAGE = set('.mp4 .mov .mkv .webm .avi .m4v .mts .m2ts .ts .flv .wmv .mpg .mpeg .3gp .mp3 .wav .m4a .aac .flac .ogg .opus .wma .aiff .aif .png .jpg .jpeg .webp .bmp .gif '
+FOOTAGE = set('.mp4 .mov .mkv .webm .avi .m4v .mts .m2ts .ts .flv .wmv .mpg .mpeg .3gp .mxf .amr .jfif .heif .mp3 .wav .m4a .aac .flac .ogg .opus .wma .aiff .aif .png .jpg .jpeg .webp .bmp .gif '
               '.tif .tiff .heic .avif .srt .ass .ssa .vtt .lrc'.split())   # what xiaowei_add_files takes: never a settings file, a key, a document
 
 
 class ToolError(Exception):
     pass
+
+
+class Unsure(ToolError):
+    """No answer in time: it may have been done."""
 
 
 class Pictures:
@@ -171,6 +184,7 @@ class Agent:
     def __init__(self, source):
         self.source = source
         self._service = None
+        self._told = {}   # project -> what the software itself said to the user there, not passed on yet or newer than the user's last words
         self._read = {}   # project -> (timeline cursor, the newest reply to the user so far): progress reads only what is new
 
     # ---- the background service ------------------------------------------------------------------------------------------
@@ -208,7 +222,7 @@ class Agent:
                 reason = error.reason if isinstance(error, urllib.error.URLError) else error
                 self._service = None
                 if not isinstance(reason, GONE) and method != 'GET':
-                    raise ToolError('小薇这一步还在处理，没在时限里回话。不要再发一遍，过一会儿用 xiaowei_progress 看。') from None
+                    raise Unsure('小薇这一步还在处理，没在时限里回话。不要再发一遍，过一会儿用 xiaowei_progress 看。') from None
                 if attempt:
                     raise ToolError('连不上小薇的后台，等一会儿再试。') from None
         raise ToolError('连不上小薇的后台。')
@@ -352,17 +366,37 @@ class Agent:
     def xiaowei_ask(self, folder, text, user_agreed=None):
         root = _project(folder)
         if user_agreed is not True:   # not every host asks before a tool is used: spending is never begun without the user knowing
-            raise ToolError(SPENDS)
+            raise ToolError(QUOTED if isinstance(user_agreed, str) and user_agreed.strip().lower() == 'true' else SPENDS)
         if not isinstance(text, str) or not text.strip():
             raise ToolError('text 要写要做的事。')
-        got = self.call('POST', '/v1/projects/ask', dict(folder=str(root), text=text.strip(), to='viola'))
-        if got.get('submitted') is False:
-            raise ToolError(got.get('why') or '没交出去。')
+        try:
+            mark = link.mark(root, 'ask', who='' if self.source == 'other' else link.FROM.get(self.source, ''), words=text)   # before: the window tells from it whose words these are
+        except OSError:
+            mark = None
+        try:
+            got = self.call('POST', '/v1/projects/ask', dict(folder=str(root), text=text.strip(), to='viola'))
+            if got.get('submitted') is False:
+                raise ToolError(got.get('why') or '没交出去。')
+        except Unsure:   # no answer in time: most likely taken
+            self._taken(root, mark)
+            raise
+        except ToolError:   # turned down: the same words said by the user next are the user's
+            if mark:
+                link.unmark(mark)
+            raise
+        self._taken(root, mark)
         self._noted(root)
         from . import agent_host
         tied = bool(self._service) and agent_host.attached(self._service)
         return dict(submitted=True, said='交给小薇了，在小薇的后台做。用 xiaowei_progress 看进度；成员有问题会出现在 questions 里。' + (
             '这台电脑上小薇的后台跟着你这个程序起的，关掉这个程序会停下没做完的活。' if tied else ''))
+
+    @staticmethod
+    def _taken(root, mark):
+        try:
+            link.mark(root, 'taken', at=mark['at'] if mark else None)
+        except OSError:
+            pass
 
     def xiaowei_progress(self, folder, wait_seconds=20):
         root = _project(folder)
@@ -404,21 +438,48 @@ class Agent:
         except ToolError:
             pass
         working = project.get('code') == 'working'
-        said = ('还在做。' if working else '有问题等用户回答。' if questions else
+        newest = not any(s.get('code') != 'idle' and (s.get('job') or 0) > (last.get('job') or 0) for s in state.get('seats') or [])   # nothing begun since: a member waiting for an answer is newer work
+        how = self._stopped(root, last) if last.get('status') == 'cancelled' and not working and newest else None
+        by_user = how == 'user'
+        if reply and link.ENDED.match(str(reply.get('text') or '')):   # core's words to the user about a stop ("say one more thing and it goes on"): not for this side
+            reply = None
+        said = ('还在做。' if working else '有问题等用户回答。' if questions else USER_STOPPED if by_user else MOVED if how == 'moving' else
                 '做完了。' if last.get('code') == 'done' else f'停着（上一件：{last.get("text")}）。' if last else '停着，还没交过活。')
-        return dict(now=project.get('text'), working=working, done=not working and not questions and last.get('code') == 'done',
-                    last_job=dict(result=last.get('text'), why=last.get('why')) if last else None, members=seats, questions=questions,
-                    latest_reply=reply, exports=exports(root), said=said)
+        told = self._told.get(_key(str(root))) or []
+        for x in told:
+            x['given'] = True
+        return dict(**(dict(say_to_user=[x['text'] for x in told]) if told else {}), now=project.get('text'), working=working, done=not working and not questions and last.get('code') == 'done',
+                    last_job=dict(result=last.get('text'), why='用户停掉了。' if by_user else last.get('why')) if last else None, members=seats, questions=questions,
+                    latest_reply=reply, exports=exports(root), said=said + TELL_USER * bool(told))
+
+    def _stopped(self, root, last):
+        """How the newest job came to be stopped: 'user' (in the project, in the window), 'ai' (this side stopped it), 'moving' (into the window, not
+        begun there yet), None when it cannot be told (the window was closed, or the work was never asked for from outside)."""
+        got = link.marks(root)
+        if not any(m['kind'] == 'ask' for m in got):
+            return None
+        events = (self.call('GET', '/v1/projects/timeline', dict(folder=str(root))) or {}).get('events') or []
+        kind = link.ending(got, events)
+        return 'ai' if kind == 'stopped' else kind if kind == 'moving' else 'user' if last.get('why') == YOU_STOPPED else None
 
     def _newest_reply(self, root):
-        """The newest words a member said to the user: the timeline from where the last read here ended (all of it the first time)."""
+        """The newest words a member said to the user: the timeline from where the last read here ended (all of it the first time). What the
+        software itself said to the user meanwhile (a film that shows picture the user had treated: core's film.unchecked) is kept for `_progress`:
+        until it has been passed on, and until the user speaks again."""
+        from core.gate.originals import HELD_NOTE
         key = _key(str(root))
         cursor, reply = self._read.get(key, (None, None))
         got = self.call('GET', '/v1/projects/timeline', dict(folder=str(root), after=cursor)) or {}
-        for e in reversed(got.get('events') or []):
-            if e.get('layer') == 'chat' and e.get('to') == 'owner' and e.get('seat') != 'owner':
+        told = self._told.setdefault(key, [])
+        for e in got.get('events') or []:
+            if e.get('layer') != 'chat':
+                continue
+            if e.get('seat') == 'owner' and e.get('re') is None:
+                told[:] = [x for x in told if cursor is not None and not x['given']]   # read for the first time: what came before was for words said earlier
+            elif e.get('kind') == 'originals' and e.get('text') and e['text'] != HELD_NOTE:   # that note is about files in use while a member works
+                told.append(dict(text=e['text'], given=False))
+            elif e.get('to') == 'owner' and e.get('seat') != 'owner':
                 reply = e
-                break
         if isinstance(got.get('cursor'), str):
             self._read[key] = (got['cursor'], reply)
         return reply
@@ -436,6 +497,7 @@ class Agent:
         got = self.call('POST', '/v1/projects/answer', dict(folder=str(root), question=question, text=text.strip(), to=asked.get('sender')))
         if got.get('submitted') is False:
             raise ToolError(got.get('why') or '没交出去。')
+        self._taken(root, None)
         return dict(answered=question, said='交回去了，成员会接着做。用 xiaowei_progress 看进度。')
 
     def xiaowei_export(self, folder, episode=None, name=None, job=None):
@@ -461,15 +523,28 @@ class Agent:
     @staticmethod
     def _export_reply(root, pick, got):
         """The cut plugin's answer, told for an outside AI: its member-only lines (the kit command to wait with) become `running` and `job`,
-        waited on with xiaowei_export job=…."""
+        waited on with xiaowei_export job=…. What the user must read (a film made with picture the user had treated, untreated) is put apart, in the
+        software's own words to the user: no member hands this film over, so nobody else says it."""
         result = got.get('result') if isinstance(got.get('result'), dict) else got
         ok = got.get('ok') is not False and result.get('ok') is not False
         said = str(result.get('said') or result.get('message') or result.get('error') or result.get('text') or ('导出好了。' if ok else '没导出成。'))
         running = re.search(r"later '@cut' wait ([0-9A-Za-z_-]+)", said) or (re.search(r'还在出片（编号 ([0-9A-Za-z_-]+)', said) if '没出完' in said else None)
         said = '\n'.join(x for x in said.splitlines() if '.creator/kit' not in x and not x.startswith('只运行下面这条命令'))
         said = said.replace('先用 cut wait 核对', '先用 xiaowei_export 带 job 核对').replace('请用 cut wait 核对原编号', '请用 xiaowei_export 带 job 核对')
+        said, name, told, lines = RAW_HELD.sub(lambda m: RAW_ASK, said), '', [], []
+        for x in said.splitlines():
+            film = re.match(r'(?:成片|声音|另一版|只导了时间线[^：]*)：(.+\.[A-Za-z0-9]{2,5})（', x)   # up to its extension: a name may hold brackets of its own
+            name = film.group(1).split('/')[-1] if film else name
+            raw = RAW_USED.match(x)
+            if raw:
+                told.append(f'成片「{name}」{raw.group(1)}，你在后期页处理过，这次用的是没处理过的原画面。成员写的原因：「{raw.group(2)}」。')
+            else:
+                lines.append(x)
+        said = '\n'.join(lines)
         rest = {k: v for k, v in result.items() if k not in ('said', 'message', 'text')} if isinstance(result, dict) else result   # said once, as told below
         out = dict(ok=ok, episode=pick, result=_short(rest), exports=exports(root), said=said[:500])
+        if told:
+            out = dict(say_to_user=told, **dict(out, said=TELL_USER + '\n' + out['said']))
         if running:
             out.update(running=True, job=running.group(1), said=said[:400] + f'\n还在出片。过一会儿用 xiaowei_export 带 job="{running.group(1)}" 接着等，不要重新导出。')
         return out
@@ -492,7 +567,7 @@ class Agent:
 
     def xiaowei_stop(self, folder):
         root = _project(folder)
-        self.call('POST', '/v1/projects/cancel', dict(folder=str(root)))
+        self.call('POST', '/v1/projects/cancel', dict(folder=str(root)))   # for the user, as core sees it (nothing scheduled takes it up again); the service marks whose stop it was
         return dict(stopped=True, said='叫停了，做好的留着。要接着做就再用 xiaowei_ask 说一句。')
 
 

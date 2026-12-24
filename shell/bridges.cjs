@@ -11,6 +11,7 @@ const fs = require('node:fs');
 // 只和项目无关、哪个桥接办都一样的：交给 general，不经过当前项目（当前项目的桥接正忙着交话时，这些不用排在后面）
 const GENERAL = new Set(['recentStates', 'planPeek', 'recentsSummary', 'bases', 'caps', 'defaults', 'defaultsSet', 'defaultsReset', 'presets', 'userProfile', 'goalCard', 'mode']);
 const IDLE_CLOSE_MS = 20000;   // 不在眼前、手上没活这么久，就关掉它的桥接（原来 60 秒，改成 20 秒：每个项目的桥接连它的读状态进程约 35 MB，切回来再起一个要半秒上下）
+const SPARE_CLOSE_MS = 5 * 60000;   // 先备好的那个后台这么久没用上就关掉
 const GONE = '这个项目已经不在开着的项目里了，回到那个项目再试一次。';
 
 const keyOf = folder => { const p = path.resolve(String(folder || '')); return process.platform === 'win32' ? p.toLowerCase() : p; };
@@ -35,6 +36,15 @@ class Bridges {
     const t = this.make();
     t.on('message', msg => this.onMessage(t, msg, folder));
     return t;
+  }
+  // 用户在首页开始写字、放素材：多半要新建项目。先把那个后台起好（起一个要一到六秒），下一个新起的项目直接用它。
+  // 只备一个；备好以后环境变了（比如刚装了一家 AI、换了设置）就不用它，照常新起
+  warm() { if (this.spare && !this.spare.t.dead) return; this.spare = {t: this.make(), env: JSON.stringify(process.env), at: this.now()}; }
+  dropSpare() { const s = this.spare; this.spare = null; return s && !s.t.dead ? s.t.close().catch(() => {}) : Promise.resolve(); }
+  fresh(folder) {
+    const s = this.spare; if (!s) return this.spawn(folder);
+    if (s.t.dead || s.env !== JSON.stringify(process.env)) { this.dropSpare(); return this.spawn(folder); }
+    this.spare = null; s.t.on('message', msg => this.onMessage(s.t, msg, folder)); return s.t;
   }
   get active() { const e = this.activeKey && this.byKey.get(this.activeKey); return e ? e.transport : this.general; }
   entry(folder) { return this.byKey.get(keyOf(folder)) || null; }
@@ -90,7 +100,7 @@ class Bridges {
     const key = realKey(folder);
     await this.closing.get(key);
     let e = this.byKey.get(key);
-    if (!e || e.transport.dead) { e = {transport: this.spawn(folder), folder, idleSince: this.now()}; this.byKey.set(key, e); for (const job of this.extra) { try { await job(e.transport); } catch (err) {} } }
+    if (!e || e.transport.dead) { e = {transport: this.fresh(folder), folder, idleSince: this.now()}; this.byKey.set(key, e); for (const job of this.extra) { try { await job(e.transport); } catch (err) {} } }
     return e.transport.call('select', {...fields, folder});
   }
   // 眼前这个项目（页面画出来的那个，main.cjs 收到页面说换了才调）：原来眼前那个开始算闲着
@@ -162,6 +172,7 @@ class Bridges {
   // 关掉不在眼前、手上没活、闲了 IDLE_CLOSE_MS 的项目桥接；还有活的接着留着
   async reap() {
     const closed = [];
+    if (this.spare && this.now() - this.spare.at > SPARE_CLOSE_MS) await this.dropSpare();
     for (const [key, e] of [...this.byKey.entries()]) {
       if (key === this.activeKey || key === this.pinned) continue;
       if (e.transport.dead) { this.byKey.delete(key); continue; }
@@ -197,7 +208,7 @@ class Bridges {
     return true;
   }
   async close() {
-    const all = this.transports();
+    const all = [...this.transports(), ...(this.spare && !this.spare.t.dead ? [this.spare.t] : [])]; this.spare = null;
     const results = await Promise.allSettled(all.map(t => t.close()));
     const bad = results.find(r => r.status === 'rejected');
     if (bad) throw bad.reason;

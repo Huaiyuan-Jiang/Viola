@@ -264,7 +264,10 @@ function install(deps) {
     }
     return {files, skipped, realOf};
   }
+  // 第一句话要建项目、放素材，加起来要好几秒：做到哪一步告诉页面，页面照着说（lite.js 的 sendStep）
+  const tellStep = (step, n) => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', n ? {step, n} : {step}); };
   async function newProject(text, paths) {
+    tellStep('make');
     const root = deps.projectsDir();
     const name = names.nameFor({text, paths, root, exists: n => fsx.existsSync(path.join(root, n))});
     const r = await createProject({name, root, made: madeFolders, ...projectSteps});
@@ -315,7 +318,7 @@ function install(deps) {
       if (!f) { f = await newProject(text, paths); created = true; }
       if (outside.length && free != null && total >= free) copyError = '盘上空间不够了，没有复制这些文件。';
       else if (outside.length) {
-        const ctl = new AbortController(); ctl.folder = f; copying = ctl;
+        const ctl = new AbortController(); ctl.folder = f; copying = ctl; tellStep('copy', outside.length);
         const tell = p => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', {folder: f, ...p}); };
         const placed = list => { for (const c of list || []) if (c && typeof c.rel === 'string') { rels.push(c.rel); took[c.from] = c.rel; } };
         try { placed(await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})); if (ctl.signal.aborted) cancelled = true; }   // 停下已经答应了，就算刚好都放好了也不发
@@ -340,6 +343,7 @@ function install(deps) {
       files: paths.map(p => ({path: p, rel: took[pre.realOf[p]] || null}))};   // rel 是空的：这一个没放进来，页面把它留在输入框上面
     if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
     if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
+    tellStep('hand');
     // 有问题等用户回答时，输入框里的话就是回答（和旧界面一样）：交 answer，核心把问题拿掉，选项卡跟着收起。
     // 问题在这期间已经被答掉（点了选项、另一处答了）：核心说没有这号问题，改成一句新话交给 Viola，话不丢。
     // 核心回了没递到（blocked、cancelled）：照实说，话留在框里，页面把卡放回去（和旧界面 NOT_SENT 一样）
@@ -397,6 +401,7 @@ function install(deps) {
   ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); payBack(); } return true; }));
   ipcMain.handle('lite:fail', guard(why => { if (current === 'lite') fallback('页面自己报错：' + String(why || '').slice(0, 300)); return true; }));
   ipcMain.handle('lite:say', guard(o => say(o)));
+  ipcMain.handle('lite:warm', guard(() => { if (bridge.pool.warm) bridge.pool.warm(); return true; }));   // 用户在首页开始写字了：先起好下一个新项目要用的后台
   ipcMain.handle('lite:cancel-copy', guard(() => { if (copying) copying.abort(); return !!copying; }));
   ipcMain.handle('lite:open-classic', guard(o => openClassic(o)));
   ipcMain.handle('lite:work-kind', guard(o => kindOf(o)));

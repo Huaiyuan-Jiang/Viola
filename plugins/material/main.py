@@ -1626,8 +1626,9 @@ def build_cmd(work, root, args, put_voice=None):
 
     missing, seen, reused, rows_out = [], {}, [], ['# 画面单子（material build 照口播表排的）：放上用 cut add 集名 --rows 这个文件 --track v1（不加 --packed）。',
                                                   '素材\t从第几秒\t用几秒\t放在第几秒\t为什么']
-    ends = [s[1] for s in shots[1:]] + [last_end]   # 每个画面放到下一个画面开始，最后一个放到口播结束；用几秒照这个算好写进单子
-    long_, used, files = [], set(), None
+    # 每个画面放到下一个画面开始，最后一个放到放着的录音结束：录音在最后一个字后面还留着 0.15 秒，只放到最后一个字，片尾会黑一小截
+    ends = [s[1] for s in shots[1:]] + [max([last_end, *(at + (b - a) / speed for a, b, at, speed in spans)])]
+    used, files = set(), None
     planned_shots = []
     for k, (given, at, n, text) in enumerate(shots):
         name, inn = sheet.shot(given)
@@ -1639,16 +1640,19 @@ def build_cmd(work, root, args, put_voice=None):
             continue
         used.add(rel)
         dur = ends[k] - at
+        if k == len(shots) - 1 and Path(rel).suffix.lower() in sheet.VIDEO:   # 最后一张是视频：用不过它自己剩下的长度，不然 cut add 整张单子都不收
+            left = (length_of(work / rel) or math.inf) - inn
+            if 0.05 <= left < dur:
+                warnings.insert(0, f'最后一张画面「{given}」只剩 {left:.2f} 秒，录音还有 {dur - left:.2f} 秒没有画面。后面接一张图或另一段，或者换一段够长的。')
+                dur = left
         if dur < 0.05:
             errors.append(f'第 {n} 句「{given}」画面只有 {dur:g} 秒，请调整到至少 0.05 秒。')
             continue
-        planned_shots.append((at, ends[k], rel, n))
+        planned_shots.append((at, at + dur, rel, n))
         key = (rel, round(inn, 1))
         if key in seen:
             reused.append(f'{Path(rel).name}' + (f'@{inn:g}' if inn else '') + f'（第 {seen[key]}、{n} 句）')
         seen.setdefault(key, n)
-        if dur > 8 and Path(rel).suffix.lower() in sheet.IMAGE:
-            long_.append(f'第 {n} 句起那张（{dur:.0f} 秒）')
         rows_out.append(f'{rel}\t{inn:.3f}\t{dur:.3f}\t{at:.3f}\t从第 {n} 句起：{text[:24]}'.replace('\r', ''))
     vis = folder / '画面单子.tsv'
     errors.extend('找不到的画面：' + item + '。请把画面格改成素材里的文件名。' for item in missing)
@@ -1683,15 +1687,13 @@ def build_cmd(work, root, args, put_voice=None):
                    f'比如 素材/片源/某集.mp4@665），再运行一次这一条，放在第几秒会换算成时间线上的；不要照原录音的秒数自己排画面，口播剪过，两边对不上。')
     if reused:
         say.append(f'用了两次的画面：{"、".join(reused[:10])}。')
-    if missing or reused or long_:   # 换哪张，直接给还没用上的：和用上的图在同一个文件夹里、表里还没写过的
+    if missing or reused:   # 换哪张，直接给还没用上的：和用上的图在同一个文件夹里、表里还没写过的
         files = sheet.media_files(work) if files is None else files
         dirs = {Path(r).parent.as_posix() for r in used if Path(r).suffix.lower() in sheet.IMAGE}
         rels = [f.relative_to(work).as_posix() for f in files if f.suffix.lower() in sheet.IMAGE]
         spare = sorted(r for r in rels if Path(r).parent.as_posix() in dirs and r not in used)
         if spare:
             say.append(f'还没用上的图（{len(spare)} 张）：{"、".join(Path(r).stem for r in spare[:30])}' + ('……' if len(spare) > 30 else '') + '。')
-    if long_:
-        say.append(f'停得太久的画面（超过 8 秒）：{"、".join(long_[:10])}，在中间的句子上再换一张。')
     twins = [f'第 {k} 和 {k + 1} 条「{t[:12]}」' for k, ((_, _, t), (_, _, u)) in enumerate(zip(cues, cues[1:]), 1) if t.strip() and t.strip() == u.strip()]
     if twins:   # 成员自己写脚本找、删重复的字幕
         say.append(f'字幕里有挨着的两条一模一样：{"；".join(twins[:5])}。多半是同一句拆成几截时每截都写了整句字幕：去口播表把多出来的那截字幕改掉（material set 表 字幕 22.2="……"），再 build --ep。')
@@ -1713,7 +1715,7 @@ def build_cmd(work, root, args, put_voice=None):
             say.append(f'共 {len(warnings)} 项未核，逐项见来源映射.json。')
     say.append(f'放上：cut subs {ep} {_rel(srt, work)} --replace bold=true bg_alpha=0。')
     if len(rows_out) > 2:
-        say.append(f'放画面用 cut add {ep} --rows {_rel(vis, work)} --track v1（画面轨上已经有东西就加 --replace），然后 cut motion {ep} --track v1 --replace。')
+        say.append(f'放画面用 cut add {ep} --rows {_rel(vis, work)} --track v1（画面轨上已经有东西就加 --replace）。')
     say += sound_say
     return '\n'.join(say), 0
 

@@ -47,13 +47,15 @@ def slow_at(doc, cid, at, length, rate, linked):
             mid[k] = r6(mid[k] / rate)
     affected = {tr['id']}
     spans = [(max(at, c['start']), c['start'] + c['duration']) for c in tr['clips'] if c['start'] + c['duration'] > at + EPS]
-    for t in tracks:   # 顺延：和定格同一套（只动这一刻以后开始的；别的轨只在 --linked、主轨、没锁、挂在后段画面上时动）
+    rest = ops.later(dict(doc, tracks=tracks), tr, at, more) if linked and tr.get('main') else {}
+    for t in tracks:   # 顺延：和定格同一套（只动这一刻以后开始的；别的轨只在 --linked、主轨、没锁、挂在后段画面上时动；伸到别的镜头底下的见 ops.beds）
         if t is not tr and (not linked or not tr.get('main') or t.get('locked')):
             continue
         for c in t['clips']:
-            if c is clip or c['start'] < at - EPS:
+            by = rest.get(c['id'])
+            if c is clip or by == 0 or by is None and c['start'] < at - EPS:
                 continue
-            if t is not tr and not any(a - EPS <= c['start'] < b - EPS for a, b in spans):
+            if t is not tr and by is None and not any(a - EPS <= c['start'] < b - EPS for a, b in spans):
                 continue
             c['start'] = r6(c['start'] + more)
             affected.add(t['id'])

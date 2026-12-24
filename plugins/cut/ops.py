@@ -102,7 +102,7 @@ USAGE = {
     'split': 'cut split 集名 片段 --at 时间线上的秒|素材第几帧f [--why 为什么]',
     'trim': 'cut trim 集名 片段 [--pair 后条编号 分界秒 前条新字 后条新字] [--dur 秒|几帧f] [--head 秒|几帧f] [--tail 秒|几帧f] [--ripple 或 --sync] [--preview] [--why 为什么]（--sync 只带动本句画面和字幕，--preview 只看刀口，确认改短口播加 --confirm-voice）',
     'move': 'cut move 集名 片段 [更多片段 …] [--at 秒|end] [--track 轨] [--magnet] [--linked] [--auto-track] [--why 为什么]（第一段移到指定位置。--magnet 主轨磁吸，--linked 联动字幕和声音。重叠时想自动换轨，加 --auto-track）',
-    'rm': 'cut rm 集名 片段 [更多编号 …] [--magnet [--linked] 或 --ripple] [--why 为什么]（默认留空隙。--magnet 合拢主轨，--linked 同时删除挂在这些画面上的片段。--ripple 只接收一个片段）',
+    'rm': 'cut rm 集名 片段 [更多编号 …] [--magnet [--linked] 或 --ripple] [--why 为什么]（默认留空隙。--magnet 合拢主轨，--linked 同时删除挂在这些画面上的片段。背景音乐这类铺过好几段的不算挂在单段上，不删也不挪。--ripple 只接收一个片段）',
     'text': 'cut text 集名 "字" [--dur 秒] [--track 轨] [--at 秒|end] [键=值 …] [--why 为什么]（要点卡、金句卡要照那几秒讲的话出字、带弹出动画，用 anim make 名字 要点 --says 集名@起-止 --overlay --place 下。要字、贴纸跟着画面里的人走，不用自己逐帧打关键帧：放好以后 post 跟住 集名 画面片段 --face 左 --put 字片段@右）',
     'subs': 'cut subs 集名 字幕.srt [--chars 每行字数] [--track 轨 | --new-track] [--offset 秒] [--first 从第几句起] [--last 到第几句止] [--replace] [键=值 …] [--why 为什么]',
     'set': 'cut set 集名 片段或轨 键=值 … [--why 为什么]（蒙版用 mask=ellipse、rect、linear（线性）或 mirror（镜面），加 angle=30 斜着，可写 mask=ellipse,x=0.5,y=0.5,w=0.8,h=0.8,feather=0.1,invert=false，去掉用 mask=none。crop=auto 自己量黑边、裁净后按画幅铺满；裁剪写 crop=t0.1,b0.06，左 l 上 t 右 r 下 b 各裁几成，不写 JSON 大括号：PowerShell 里会报语法错。文字模板、花字是渐变字的，color 改上半截，gradient=#rrggbb 改下半截，gradient=none 去掉渐变）',
@@ -3756,6 +3756,178 @@ def other_text_tracks(doc, t, sets, done):
             if left else '')
 
 
+OVER, JOIN, NEAR, LONG, LONGER = .5, .05, .1, 10, 30   # 秒：伸出去不到多少还算在镜头里；差多少以内算接着；差多少以内算对得上；多长才算铺过好几段；像一句一句的旁白时要多长
+
+
+def stop(c):
+    return c['start'] + c['duration']
+
+
+def at_home(ms, s, e):
+    """[s, e] 算不算一个镜头自己的：至少一半落在里面，两头伸出去都不到半秒。"""
+    best, most = None, 0
+    for x in ms:
+        if x['start'] >= e:
+            break
+        n = min(stop(x), e) - max(x['start'], s)
+        if n > most + 1e-6:
+            best, most = x, n
+    return best is not None and most >= (e - s) / 2 - 1e-6 and s >= best['start'] - OVER and e <= stop(best) + OVER
+
+
+def in_step(clips, ms):
+    """一个声音文件是不是跟着画面切的（clips 是它在这条轨上的每一截）。2 是认得准：就是主轨哪段画面自己的声音；或者一半以上的时间，每一截的头尾都和一个镜头对齐；
+    或者同一个画面文件用在好几处，画面中间跳过了几秒、声音也跳过一样多（八成以上的地方差得一样）。1 是一半以上的时间一截归一个镜头，短歌、音效也会这样。0 是都不是。和 shell/cut/model.js 的 inStep 是同一套算法。"""
+    media, tail, by, k, own, flush, total = clips[0].get('media'), stop(ms[-1]), {}, 0, 0, 0, 0
+    if any(m.get('media') == media for m in ms):
+        return 2
+    for c in clips:
+        speed, e = c.get('speed', 1), min(stop(c), tail) if len(clips) > 1 else stop(c)
+        if e > c['start']:
+            total += e - c['start']
+            own += e - c['start'] if at_home(ms, c['start'], e) else 0
+            flush += e - c['start'] if any(abs(m['start'] - c['start']) <= OVER and abs(stop(m) - e) <= OVER for m in ms) else 0
+        while k < len(ms) and stop(ms[k]) <= c['start'] + JOIN:
+            k += 1
+        for i in range(k, len(ms)):
+            m = ms[i]
+            if m['start'] >= stop(c) - JOIN:
+                break
+            if not m.get('media') or m.get('freeze') or m.get('reverse') or m.get('speed', 1) != speed:
+                continue
+            by.setdefault(m['media'], []).append((c.get('in', 0) - m.get('in', 0) + (m['start'] - c['start']) * speed,
+                                                  m.get('in', 0) - m['start'] * speed))
+    if flush >= total / 2 - 1e-6:
+        return 2
+    for rows in by.values():
+        rows.sort()
+        n = first = i = 0
+        for j, row in enumerate(rows):
+            while row[0] - rows[i][0] > NEAR:
+                i += 1
+            if j - i + 1 > n:
+                n, first = j - i + 1, i
+        jump = [x[1] for x in rows[first:first + n]]
+        if n >= len(rows) * .8 and max(jump) - min(jump) > NEAR:
+            return 2
+    return 1 if own >= total / 2 - 1e-6 else 0
+
+
+def backing(s, e, shots, speech, others):
+    """这条长声音是不是背景音乐：底下另外有人声，占到它四分之一以上的时间。人声是口播画面自己的声音（同一个文件切成好几段用），或者跟着画面切的、一句一个文件的声音。
+    画面有声音、可是每段都是不同的文件，说不准是口播还是空镜的杂音：别处没有第二条长声音才算背景音乐，有就分不清哪条是人声，不算。
+    shots 是主轨放得出声音的 [(开始, 结束, 这个文件用了不止一次)]，speech 是另外放着的人声，others 是别的长声音。"""
+    need = (e - s) * .25
+
+    def under(rows):
+        return sum(max(0, min(x[1], e) - max(x[0], s)) for x in rows)
+    if under(speech) >= need or under(x for x in shots if x[2]) >= need:
+        return True
+    return under(shots) >= need and not any(under([x]) >= need for x in others)
+
+
+def beds(doc, segs):
+    """铺过好几段的连续一条（背景音乐、环境声、长空镜、长标题）：底下有镜头删了、换了次序，它整条不动，不跟着开头那一段删、挪。
+    底下的镜头一段没少、全都挪了同样多，才跟着挪同样多，大段旁白才不会和画面错开。
+    长声音底下另外有人声在，才算背景音乐（见 backing）。画面静音、只有它一条声音的当人声办，照开头那一段走；
+    只有从头铺到底的那一条（录音上面换图），开头那一段删了它也留着。
+    别的都跟开头落着的那一段走：一句一个文件的旁白、分离出来的原声、录音笔配几个机位、短音效、字幕。
+    分不清是人声还是音乐的也照那样走，不许把嘴弄错位。
+    什么算铺过好几段：从头盖到尾；或者够 10 秒、盖着三个以上的镜头（同一条轨上放着三个以上不同的文件，像一句一句的旁白，要够 30 秒）。
+    同一个文件首尾接着放的几截（音乐切了几刀、短音乐循环）当一整条，要么都跟，要么都不动。
+    doc 是改以前的，segs 是主轨 [(从几秒, 到几秒, 里面的画面挪了几秒)]，删了的是 None。回 {片段编号: 挪几秒}（不动是 0），不在里面的照开头那一段办。
+    和 shell/cut/model.js 的 beds 是同一套算法，改一边要改另一边。"""
+    main = next((t for t in doc['tracks'] if t.get('main')), None)
+    ms = main['clips'] if main else []
+    if not ms:
+        return {}
+    out, head, tail, lanes, speech, bigs, used = {}, ms[0]['start'], stop(ms[-1]), [], [], [], {}
+    for m in ms:
+        used[m.get('media')] = used.get(m.get('media'), 0) + 1
+    shots = [(m['start'], stop(m), used[m.get('media')] > 1) for m in ms if audible(doc, main, m)]
+    for t in doc['tracks']:
+        if t is main:
+            continue
+        sound, runs, files = t['kind'] == 'audio', [], {}
+        for c in t['clips']:
+            if sound:
+                files.setdefault(c.get('media'), []).append(c)
+            if sound and runs and runs[-1][-1].get('media') == c.get('media') and c['start'] - stop(runs[-1][-1]) <= JOIN:
+                runs[-1].append(c)
+            else:
+                runs.append([c])
+        need, long = LONGER if len(files) > 2 else LONG, set()
+        known = {media: in_step(clips, ms) for media, clips in files.items()}
+        for i, r in enumerate(runs):
+            s, e = r[0]['start'], stop(r[-1])
+            if not (s <= head + OVER and e >= tail - OVER) and (
+                    e - s < need or sum(min(stop(m), e) - max(m['start'], s) > OVER for m in ms) < 3):
+                continue
+            if not (known[r[0].get('media')] if sound else at_home(ms, s, e)):
+                long.add(i)
+        for i, r in enumerate(runs if sound else []):
+            on = [(c['start'], stop(c)) for c in r if audible(doc, t, c)]
+            if on and i in long:
+                bigs.append((r[0]['start'], stop(r[-1]), r[0]['id']))
+            elif known[r[0].get('media')] or len(files) > 2:
+                speech += on
+        if long and not t.get('locked'):
+            lanes.append((sound, runs, long, known))
+
+    def plain(c):
+        return next((h for a, b, h in segs if a - EPS <= c['start'] < b - EPS), 0)
+
+    def piled(clips, known, by):
+        last = tune = -1e9
+        for a, b, song in sorted((c['start'] + by(c), stop(c) + by(c), known[c.get('media')] != 2) for c in clips if by(c) is not None):
+            if min(last if song else tune, b) - a > JOIN:
+                return True
+            last, tune = max(last, b), max(tune, b) if song else tune
+        return False
+    for sound, runs, long, known in lanes:
+        kind, held, rows = {}, set(), []
+        for i in long:
+            r = runs[i]
+            s, e = r[0]['start'], stop(r[-1])
+            back = not sound or backing(s, e, shots, speech, [x for x in bigs if x[2] != r[0]['id']])
+            if back:
+                held.add(r[0].get('media'))
+            if back or s <= head + OVER and e >= tail - OVER:
+                kind[i] = back
+        for i, r in enumerate(runs):
+            if i not in kind and not (sound and r[0].get('media') in held):
+                continue
+            s, e = r[0]['start'], stop(r[-1])
+            under = [h for a, b, h in segs if min(b, e) - max(a, s) > EPS]
+            if not under:
+                continue
+            live = [h for h in under if h is not None]
+            same = len(live) == len(under) and max(live) - min(live) < 1e-3
+            if not sound and not live:   # 字和画面底下全删了：照旧跟着删
+                continue
+            # 当人声办、从头铺到底的那条：跟开头那一段走，那一段删了就留着；切成几截的不能各走各的，都不动
+            by = live[0] if same else under[0] or 0 if kind.get(i) is False and len(r) == 1 else 0
+            rows.append(dict(run=r, by=by))
+        out.update((c['id'], x['by']) for x in rows for c in x['run'])
+        # 有的不动、有的跟着挪，同一条轨上的歌会和别的叠着响：全照开头落着的那一段走既不叠、也不删歌，就照那样走；不然这条轨上的歌都不动。跟着画面切的人声一直跟着画面
+        clips = [c for r in runs for c in r] if sound else []
+        songs = [c for c in clips if known[c.get('media')] != 2]
+        if piled(clips, known, lambda c: out[c['id']] if c['id'] in out else plain(c)):
+            stay = any(plain(c) is None for c in songs) or piled(clips, known, plain)
+            for c in songs:
+                if stay:
+                    out[c['id']] = 0
+                else:
+                    out.pop(c['id'], None)
+    return out
+
+
+def moved_spans(tracks, starts, gone=None):
+    """主轨每一段改完以后的开始时间，换成 beds 要的样子。不在里面的是删了；拖到别的轨上去的 gone 写 0，当没动。"""
+    ms = next((t['clips'] for t in tracks if t.get('main')), [])
+    return [(c['start'], stop(c), starts[c['id']] - c['start'] if c['id'] in starts else gone) for c in ms]
+
+
 def move_clips(doc, ids, at, target='', magnet=False, linked=False, auto_track=False):
     """拖一组时以抓住的那段为准。主轨按剪点重排，联动的片段按原先所属主轨片段平移。"""
     if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids)
@@ -3810,7 +3982,7 @@ def move_clips(doc, ids, at, target='', magnet=False, linked=False, auto_track=F
             starts = {c['id']: c['start'] for c in sequence}
             spans = [(c['start'], c['start'] + c['duration'], starts[c['id']] - c['start'])
                      for c in original if c['id'] in starts]
-            skip = set(ids)
+            skip, rest = set(ids), beds(doc, moved_spans(doc['tracks'], starts, 0))
             displaced = []
             for t in tracks:
                 if t is main or t.get('locked'):
@@ -3819,7 +3991,7 @@ def move_clips(doc, ids, at, target='', magnet=False, linked=False, auto_track=F
                 for c in t['clips']:
                     if c['id'] in skip:
                         continue
-                    shift = next((d for a, b, d in spans if a - EPS <= c['start'] < b - EPS), 0)
+                    shift = rest[c['id']] if c['id'] in rest else next((d for a, b, d in spans if a - EPS <= c['start'] < b - EPS), 0)
                     if abs(shift) <= EPS:
                         continue
                     c['start'] = r6(max(0, c['start'] + shift))
@@ -4238,6 +4410,7 @@ def remove_selection(doc, ids, magnet=False, linked=False):
             if not gone:
                 c['start'] = pos
                 pos = r6(pos + c['duration'])
+    rest = beds(doc, moved_spans(doc['tracks'], {c['id']: c['start'] for c in main['clips'] if c['id'] not in targets})) if linked and spans else {}
     displaced = []
     for t in tracks:
         if t.get('locked'):
@@ -4247,7 +4420,7 @@ def remove_selection(doc, ids, magnet=False, linked=False):
         for c in t['clips']:
             shift = 0
             if linked and spans and t is not main:
-                shift = next((d for a, b, d in spans if a - EPS <= c['start'] < b - EPS), 0)
+                shift = rest[c['id']] if c['id'] in rest else next((d for a, b, d in spans if a - EPS <= c['start'] < b - EPS), 0)
             if c['id'] in targets or shift is None:
                 items.append(dict(kind=t['kind'], trackId=t['id'], clip=c))
                 affected.add(t['id'])
@@ -4424,6 +4597,15 @@ def cmd_key(work, me, argv):
     return step(work, me, name, 'key', plan, a.why, a.force, near=dict(clip=a.ids[0], at=at))
 
 
+def later(doc, main, at, length):
+    """在主轨第 at 秒多插进 length 秒：铺过好几段的各挪几秒，见 beds。"""
+    under = []
+    for c in main['clips']:
+        a, b = c['start'], stop(c)
+        under += [(a, b, length)] if a >= at - EPS else [(a, b, 0)] if b <= at + EPS else [(a, at, 0), (at, b, length)]
+    return beds(doc, under)
+
+
 def freeze_at(doc, cid, at, length, linked):
     """在指定帧插入无声画面。原片两侧按分割的规则保留关键帧和转场。"""
     if not finite(at) or not finite(length) or length < .04 or length > LONGEST or type(linked) is not bool:
@@ -4468,13 +4650,15 @@ def freeze_at(doc, cid, at, length, linked):
     # 空隙里开始的字幕没有挂在主轨画面上，锁住的轨道也不能动。
     spans = [(max(at, c['start']), c['start'] + c['duration']) for c in tr['clips']
              if c['start'] + c['duration'] > at + EPS]
+    rest = later(dict(doc, tracks=tracks), tr, at, length) if linked and tr.get('main') else {}
     for t in tracks:
         if t is not tr and (not linked or not tr.get('main') or t.get('locked')):
             continue
         for c in t['clips']:
-            if c is clip or c['start'] < at - EPS:
+            by = rest.get(c['id'])
+            if c is clip or by == 0 or by is None and c['start'] < at - EPS:
                 continue
-            if t is not tr and not any(a - EPS <= c['start'] < b - EPS for a, b in spans):
+            if t is not tr and by is None and not any(a - EPS <= c['start'] < b - EPS for a, b in spans):
                 continue
             c['start'] = r6(c['start'] + length)
             affected.add(t['id'])
@@ -4651,7 +4835,7 @@ def put_copy(tracks, kind, source, clip):
     return lane
 
 
-def insert_room(tracks, items, first, at, linked, affected):
+def insert_room(tracks, items, first, at, linked, affected, media=None):
     """整组选区只吸附一次。先给副本让位，避免字幕仍留在鼠标原来的落点。"""
     main = next((t for t in tracks if t.get('main') and not t.get('locked')), None)
     if not main:
@@ -4670,12 +4854,14 @@ def insert_room(tracks, items, first, at, linked, affected):
     # 保留原有空隙和所选片段之间的相对位置。锁定轨道不参加联动。
     shift = r6(at + max(c['start'] + c['duration'] for c in selected) - first - seam)
     spans = [(c['start'], c['start'] + c['duration']) for c in clips[index:]]
+    rest = later(dict(tracks=tracks, media=media), main, clips[index]['start'], shift) if linked else {}
     displaced = []
     for t in tracks:
         if t.get('locked') or (t is not main and not linked):
             continue
         for c in (clips[index:] if t is main else t['clips']):
-            if t is not main and not any(a - EPS <= c['start'] < b - EPS for a, b in spans):
+            by = rest.get(c['id'])
+            if t is not main and (by == 0 or by is None and not any(a - EPS <= c['start'] < b - EPS for a, b in spans)):
                 continue
             c['start'] = r6(c['start'] + shift)
             if c['start'] + c['duration'] > LONGEST:
@@ -4713,7 +4899,7 @@ def copy_clips(doc, items, at, magnet=False, linked=False):
     first = items[0]['clip']['start']
     affected, made, groups = set(), [], {}
     if magnet:
-        at = insert_room(tracks, items, first, at, linked, affected)
+        at = insert_room(tracks, items, first, at, linked, affected, doc.get('media'))
     for item in items:
         old = item['clip'].get('group')
         if old:
@@ -7059,7 +7245,7 @@ def tall_share(doc, c):
 
 
 def cmd_motion(work, me, argv, *, batch=None):
-    """给一条画面轨上的静止画面一次打好缓入缓出的慢推、慢拉或平移（图片解说每格都要缓慢推拉，
+    """给一条画面轨上的静止画面一次打好缓入缓出的慢推、慢拉或平移（用户要整条的图都慢慢动时，
     原来只能一段段 cut set keys=…，八九十格就是八九十条命令，PowerShell 里 JSON 的引号还容易坏）。整条轨一步一版。"""
     rest, _ = split_sets(argv)
     p = parser('motion')

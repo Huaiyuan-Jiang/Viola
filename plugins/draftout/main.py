@@ -13,8 +13,9 @@ from pathlib import Path
 
 from .compat import CPU_SECONDS, compat, cpu_said
 from .draft import Bad, build, self_check, which
+from .mended import Held, mended, noted
 
-USAGE = ('用法：draftout 集名 [--to 放哪（相对工作目录，默认 导出/剪映草稿/集名）] [--pack] [--replace] [--link]。素材默认复制进草稿；--link 改成硬链接（同盘不占地方，但之后 cut 会拒绝读这些素材，导出和自动裁黑边都会被挡住，只在不再改片时用）。'
+USAGE = ('用法：draftout 集名 [--to 放哪（相对工作目录，默认 导出/剪映草稿/集名）] [--pack] [--replace] [--link] [--keep-raw "一句原因"]。素材默认复制进草稿；--link 改成硬链接（同盘不占地方，但之后 cut 会拒绝读这些素材，导出和自动裁黑边都会被挡住，只在不再改片时用）。'
          '例如 draftout 第1集，或 draftout 第1集 --to 交付/第1集_剪映草稿 --replace，或给客户用的免路径包 draftout 第1集 --pack')
 MARK = '剪映草稿说明.txt'
 PACK_DIR = Path(__file__).resolve().parent / 'pack'
@@ -54,6 +55,7 @@ def parser():
     p.add_argument('--copy', action='store_true')   # 旧写法，现在默认就是复制
     p.add_argument('--link', action='store_true')
     p.add_argument('--replace', action='store_true')
+    p.add_argument('--keep-raw', default='')   # 有几秒换不上处理过的画面，看过没问题：写一句原因照导，和 cut export 的同一个
     return p
 
 
@@ -145,13 +147,13 @@ def make_pack(root, name):
     (root / '先看这里.txt').write_bytes(b'\xef\xbb\xbf' + pack_readme(name).replace('\n', '\r\n').encode('utf-8'))
 
 
-def guide(name, notes):
+def guide(name, notes, raw=()):
     lines = [f'这份剪映草稿由小薇从时间线「{name}」导出。',
              '',
              '怎么打开：先关掉剪映，把整个文件夹复制进剪映的草稿目录（剪映「设置 → 草稿位置」里写着在哪），再打开剪映，首页就有它。',
              '素材在这个文件夹自己的 video、audio、image 里，草稿里写的是剪映的占位路径，不依赖原来的位置，换电脑也能开。',
              '剪映打开一次就会把草稿改成加密格式。要改时间线请回软件里改了重新导出，不要拿剪映打开过的那份再导。',
-             '']
+             '', *raw]
     if notes:
         lines.append('和软件里不完全一样的地方：')
         lines += [f'- {w}（{n} 处）' for w, n in sorted(notes.items())]
@@ -190,6 +192,8 @@ def run(args, ctx):
             doc = json.loads(path.read_text(encoding='utf-8-sig'))
         except (ValueError, RecursionError) as e:   # 读不了（被占着）的走下面 OSError 那条，不把本机路径带出去；几千层套着的也算读不出来
             raise Bad(f'时间线/{stem}.json 读不出来（{e}）。先用 cut 看一眼这一集能不能打开。')
+        swap = mended(work, doc, stem, 'jianying', o.keep_raw)   # 选过「用这一版」的几段换成处理好的画面；换不上的先退一次，旧草稿也不动
+        doc = swap.doc
         clear_old(root, o.replace, o.pack)
         turned, unturned = [], []
         if o.pack:   # 给客户的包：剪映 11.5 及以前读不出的 mkv、10 位 HEVC，用到的那几段先转成 h264 mp4（compat.py）
@@ -201,10 +205,12 @@ def run(args, ctx):
             if out.exists() and not (out / 'draft_meta_info.json').exists():
                 shutil.rmtree(root if o.pack else out, ignore_errors=True)
             raise
-        (out / MARK).write_bytes(guide(stem, wr.notes).encode('utf-8'))
+        (out / MARK).write_bytes(guide(stem, wr.notes, swap.written()).encode('utf-8'))
         if o.pack:
             make_pack(root, stem)
         problems = self_check(out)
+    except Held as e:
+        return str(e), 1
     except Bad as e:
         return f'没导出剪映草稿：{e}', 1
     except OSError as e:
@@ -217,6 +223,8 @@ def run(args, ctx):
     lines = [f'剪映草稿做好了：{rel}/（{len(content["tracks"])} 条轨、{segs} 个片段，总长 {content["duration"] / 1e6:.2f} 秒，画布 {wr.W}×{wr.H}、{wr.fps:g} 帧）。',
              f'轨道：{per}。',
              f'素材 {len(wr.files)} 个放进了草稿文件夹的 video/ audio/ image/：硬链接 {p["link"]} 个、复制 {p["copy"]} 个、软件生成 {p["made"]} 个（原素材合计 {wr.bytes / 1048576:.1f} MB）。']
+    noted(work, stem, rel, 'jianying', swap)
+    lines += swap.said()
     if wr.notes:
         lines.append('和软件里不完全一样的地方（也写在草稿文件夹的 剪映草稿说明.txt 里）：')
         lines += [f'- {w}（{n} 处）' for w, n in sorted(wr.notes.items())]

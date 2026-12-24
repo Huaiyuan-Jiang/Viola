@@ -276,7 +276,7 @@ function drawRecents(){
 
 // 首页最下面的说话框。话发给一个项目的Viola：默认是最近打开的那个项目，框左边写着发到哪；
 // 点它换成别的最近项目，或者另选一个文件夹（新项目也是这样开）。发出去以后进那个项目，回话在项目页里看。
-let homeFolder=null,homeBusy=false;
+let homeFolder=null,homeBusy=false,homeSaying='';   // homeSaying：首页这句正在交，框里那行灰字说在做什么
 function homeTarget(){return recents.find(p=>p.folder===homeFolder)||recents[0]||null;}
 function violaName(p){return (p&&p.names&&p.names.viola)||'Viola';}
 function drawHomeTarget(){
@@ -285,7 +285,7 @@ function drawHomeTarget(){
   b.title=t?'这句话发给「'+projectName(t)+'」的'+violaName(t)+'。点一下换项目':'';
   // 还没有能用的 AI 时（首页上面叫你接 AI，下面又叫你先建项目，两个第一步），框里的提示跟着说先接 AI
   const info=TeamUI.Team.info?TeamUI.Team.info():null,noAi=!!(window.CreatorOnboard&&CreatorOnboard.available())&&!!info&&!!info.ready&&info.usable===0;
-  if(!booting)$('home-prompt').placeholder=t?'跟'+violaName(t)+'说要做什么':noAi?'先接入 AI 服务、新建项目，再在这里说要做什么':'先新建一个项目，再说要做什么';   // 还没有项目时发送键灰着（原来回车弹出没有标题的选文件夹窗口）
+  if(!booting)$('home-prompt').placeholder=homeSaying?homeSaying:t?'跟'+violaName(t)+'说要做什么':noAi?'先接入 AI 服务、新建项目，再在这里说要做什么':'先新建一个项目，再说要做什么';   // 还没有项目时发送键灰着（原来回车弹出没有标题的选文件夹窗口）
   homeControls();
 }
 // booting：打开软件、上次的项目和最近列表还没读回来（原来这时在首页框里回车，直接弹出选文件夹的系统窗口）
@@ -316,12 +316,14 @@ async function pickHomeFolder(){
   }catch(e){fail(e);return null;}
 }
 async function homeSend(){
-  const text=$('home-prompt').value;if(homeBusy||booting||!homeTarget()||!text.trim())return;
-  homeBusy=true;homeControls();
+  const box=$('home-prompt'),text=box.value;if(homeBusy||booting||!homeTarget()||!text.trim())return;
+  // 按下去马上收走，框里说在做什么；没交出去的原样放回来（等的工夫又写的字留在后面）
+  let kept=true;const back=()=>{homeSaying='';if(kept){kept=false;box.value=box.value.trim()?text+'\n'+box.value:text;}drawHomeTarget();};
+  box.value='';homeSaying='正在打开「'+projectName(homeTarget())+'」，这句话马上交给'+violaName(homeTarget());homeBusy=true;drawHomeTarget();
   const blocked=await checkNoAiBeforeSend('viola',!!(noAiNote&&noAiNote.page==='home'));
   homeBusy=false;homeControls();
-  if(!homeTarget())return;
-  if(blocked){noAiNote={page:'home',folder:homeTarget()?.folder||null};drawNoAiNote($('home-note'),true);return;}
+  if(!homeTarget())return back();
+  if(blocked){back();noAiNote={page:'home',folder:homeTarget()?.folder||null};drawNoAiNote($('home-note'),true);return;}
   if(noAiNote&&noAiNote.page==='home'){noAiNote=null;drawNoAiNote($('home-note'),false);}
   homeBusy=true;homeControls();
   try{
@@ -332,7 +334,7 @@ async function homeSend(){
       if(!value){fail(Error('首页那句话没有发：打开项目的工夫换到了别的项目，话还在首页的框里。'));return;}
       show(value);creator.recents().then(r=>{recents=r;drawRecents();}).catch(()=>{});}
     else page('project');
-    $('home-prompt').value='';drawHomeTarget();
+    kept=false;back();
     // 这个项目正有人等你回复：首页上看不到那个问题，所以不替你发，话放进框里，默认回复那一条，看一眼再发。
     // 框里还有没发的话（比如「没递到」放回来的）：不覆盖，首页这句接在后面，也不替你发。
     const q=questions().find(x=>!dismissed.has(x.id)),draft=$('prompt').value.trim();
@@ -340,7 +342,7 @@ async function homeSend(){
     if(q||draft){const had=talkTo?(talkLive()?memberLabel(talkTo):talkName):'';setTalk(null);$('prompt').value=draft?draft+' '+text:text;
       homeHeld={folder,text:q?(names.get(q.sender)||'')+'在等你回复上面的问题，你的话先放进框里了，看一眼再发。':'已追加到输入框的草稿后面'+(had?'，原「仅发给 '+had+'」已取消':'')+'，请确认后再发送。'};controls();$('prompt').focus();return;}
     replyTo=null;setTalk(null);$('prompt').value=text;await submitComposer();
-  }catch(e){fail(e,$('home-prompt').value===text);}finally{homeBusy=false;homeControls();}
+  }catch(e){const mine=kept;back();fail(e,mine);}finally{back();homeBusy=false;homeControls();}
 }
 $('home-composer').onsubmit=e=>{e.preventDefault();homeSend();};
 $('home-prompt').addEventListener('input',homeControls);

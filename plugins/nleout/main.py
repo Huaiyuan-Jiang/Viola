@@ -16,13 +16,15 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
 
+from .mended import ONLY_THESE, Held, Swap, mended, noted
+
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.ts', '.m4v', '.flv', '.wmv', '.mpg', '.mpeg', '.mxf'}
 KEEP_DOC = '怎么打开.txt'
 MAX_SEC = 7 * 24 * 3600   # a time past a week is no timeline's: said, never turned into a number too big for a frame
 NOT_XML = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')   # what XML 1.0 cannot hold in a name or a marker
 FCPXML_VERSION = '1.10'
-HELP = ('nleout 集名 [--to 文件夹] [--only otio|fcpxml]：把 时间线/集名.json 出成 集名.otio（Premiere、达芬奇导入）和 集名.fcpxml（Final Cut Pro、达芬奇导入），'
+HELP = ('nleout 集名 [--to 文件夹] [--only otio|fcpxml] [--keep-raw "一句原因"]：把 时间线/集名.json 出成 集名.otio（Premiere、达芬奇导入）和 集名.fcpxml（Final Cut Pro、达芬奇导入），'
         '默认放 导出/剪辑软件工程/集名/。要 Premiere 老版本用的 FCP7 XML 和素材打包，用 deliver pr。')
 
 
@@ -540,7 +542,8 @@ def lost_lines(plan, files):
     return list(rows.items())
 
 
-def howto(stem, files, plan):
+def howto(stem, files, plan, swap=None):
+    only = swap.files() if swap else []
     lines = [f'「{stem}」给别的剪辑软件的交换文件', '']
     if f'{stem}.otio' in files:
         lines += [f'{stem}.otio（OpenTimelineIO）：',
@@ -550,7 +553,9 @@ def howto(stem, files, plan):
         lines += [f'{stem}.fcpxml（FCPXML {FCPXML_VERSION}）：',
                   '- Final Cut Pro：文件，导入，XML，选这个文件。第一条画面轨在主故事情节里，其余的轨是接在它下面的片段。',
                   '- 达芬奇：文件，导入，时间线，选这个文件。', '']
-    lines += ['素材写的是这台电脑上的完整路径，没有复制。换一台电脑打开时，剪辑软件会说素材离线，把项目里的素材文件夹一起拷过去，再在软件里重新链接。',
+    lines += swap.written() if swap else []
+    lines += [*(['素材写的是这台电脑上的完整路径，没有复制。' + ONLY_THESE, *(f'- {f}' for f in only), ''] if only else
+                ['素材写的是这台电脑上的完整路径，没有复制。换一台电脑打开时，剪辑软件会说素材离线，把项目里的素材文件夹一起拷过去，再在软件里重新链接。']),
               '要 Premiere 老版本也能打开的 FCP7 XML、素材打包在一起，用 deliver pr。', '']
     if plan.srts:
         lines += ['文字轨没有写进这两份文件，每条文字轨另出了一份 srt，在剪辑软件里按字幕导入。', '']
@@ -566,9 +571,14 @@ def howto(stem, files, plan):
     return '\n'.join(lines) + '\n'
 
 
-def build(work, given, to=None, only=None):
+def build(work, given, to=None, only=None, why=''):
     norm, stem, data = load(work, given)
     name = str(data.get('name') or stem)
+    try:   # 选过「用这一版」的几段换成处理好的画面；换不上的先退一次
+        swap = mended(work, data, stem, 'nle', why)
+        data = swap.doc
+    except Held as e:
+        raise Bad(str(e)) from None
     plan = Plan(work, data)
     if not any(t['clips'] for t in plan.tracks):
         raise Bad(f'{norm} 里没有能导出的片段（画面轨和声音轨上没有带素材的片段）。')
@@ -595,10 +605,12 @@ def build(work, given, to=None, only=None):
             n += 1
         (dest / fn).write_bytes(srt(rows).encode('utf-8'))
         srts.append(fn)
-    (dest / KEEP_DOC).write_bytes(howto(safe_name(stem), list(outputs), plan).encode('utf-8'))
+    (dest / KEEP_DOC).write_bytes(howto(safe_name(stem), list(outputs), plan, swap).encode('utf-8'))
+    noted(work, stem, rel_dir, 'nle', swap)
     n = sum(len(t['clips']) for t in plan.tracks)
     text = (f'已出 {rel_dir}：{"、".join(outputs)}{"、" + "、".join(srts) if srts else ""}、{KEEP_DOC}。{plan.w}×{plan.h}，{plan.fps:g} 帧，'
             f'共 {plan.total} 帧，画面轨和声音轨 {len(plan.tracks)} 条、片段 {n} 段。自检过了：读回来每段的起点、长度、素材入点都和时间线一样。')
+    text += ''.join('\n' + s for s in swap.said())
     if plan.missing:
         text += f'\n有 {len(set(plan.missing))} 个素材在项目里没找到，按名字留了位置，打开后会显示离线：{"、".join(sorted(set(plan.missing))[:6])}。'
     rows = lost_lines(plan, list(outputs))
@@ -621,6 +633,7 @@ def parser():
     p.add_argument('episode')
     p.add_argument('--to')
     p.add_argument('--only', choices=('otio', 'fcpxml'))
+    p.add_argument('--keep-raw', default='')   # 有几秒换不上处理过的画面，看过没问题：写一句原因照导，和 cut export 的同一个
     return p
 
 
@@ -630,6 +643,6 @@ def run(args, ctx):
         return HELP, 0 if args else 2
     try:
         o = parser().parse_args(args)
-        return build(ctx['work'], o.episode, o.to, o.only), 0
+        return build(ctx['work'], o.episode, o.to, o.only, o.keep_raw), 0
     except Bad as why:
         return str(why), 1

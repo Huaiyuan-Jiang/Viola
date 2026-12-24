@@ -16,7 +16,7 @@ function stopped(d,dir){if(d.state!=='listening')return false;
   if(!Number.isInteger(pid)||pid<=0)return typeof d.started==='number'&&Date.now()/1000-d.started>60;
   try{process.kill(pid,0);return false;}catch(e){return e.code!=='EPERM';}}
 function clean(d,dead){const r=d.review&&typeof d.review==='object'?d.review:null;
-  return {state:dead?'stopped':d.state==='listening'?'listening':'done',length:num(d.length),findings:items(d.findings).map(x=>({...x,must:false})),   // 软件量到的都只是提醒，以前的记录标着 must 的也一样
+  return {state:dead?'stopped':d.state==='listening'?'listening':'done',length:num(d.length),findings:items((Array.isArray(d.findings)?d.findings:[]).filter(x=>x?.kind!=='still')).map(x=>({...x,must:false})),   // 软件量到的都只是提醒，以前的记录标着 must 的也一样；以前记的「画面一直不动」不再列
     review:r?{verdict:['pass','fix','unsure'].includes(r.verdict)?r.verdict:null,by:typeof r.by==='string'?r.by.slice(0,40):'',must:items(r.must,'must'),suggest:items(r.suggest,'suggest'),confirm:items(r.confirm,'confirm')}:null};}
 // film：成片在项目里的相对路径（比如 导出/第一集.mp4）。.creator 是点开头的文件夹，inside.parts 不认，这里自己按真实路径守：
 // 草稿区那一层和每份 proof.json 的真实路径都要在项目里面（链接到项目外的不读）

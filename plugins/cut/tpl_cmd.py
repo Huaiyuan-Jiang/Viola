@@ -1068,7 +1068,8 @@ def cmd_quick(work, me, argv):
     look = (f'量了 {f["measured"]}/{f["count"]} 份素材：{"竖屏为主" if f["portrait"] else "横屏为主"}，平均亮度 {f["lum"]:.2f}、'
             f'{"偏暖" if f["warm"] > 0.03 else "偏冷" if f["warm"] < -0.03 else "冷暖适中"}、绿 {f["green"]:.0%} 蓝 {f["blue"]:.0%}、{f["faces"]} 份有人脸、'
             f'动得{"多" if f["motion"] > 0.06 else "少"}（{f["images"]} 张图片）。')
-    extra = (f'{look}\n挑了 {pick} {spec["label"]}：{why}。' + (f'别的候选：{"、".join(a + ' ' + tpl_lib.TEMPLATES[a]['label'] for a in alts)}；'
+    others = '、'.join(f'{a} {tpl_lib.TEMPLATES[a]["label"]}' for a in alts)   # 别写进下面的花括号里：Python 3.11 不认里外同一种引号，整份文件读不进来
+    extra = (f'{look}\n挑了 {pick} {spec["label"]}：{why}。' + (f'别的候选：{others}；'
              f'换一套：cut quick 新集名 同样的素材 --style 词，或 cut template apply 新集名 模板名 素材…。' if alts else ''))
     return create(work, me, episode, spec, mats, ms, o, [], extra)
 

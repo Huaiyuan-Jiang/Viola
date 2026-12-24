@@ -6,9 +6,11 @@ import json
 import math
 import re
 import shutil
+import time
 
 from . import build, lands
 from . import lottie as LOT
+from . import pieces
 from . import plate as PL
 from . import says
 from . import templates as T
@@ -27,17 +29,18 @@ HELP = '''anim：做一段动画（MG 文字、数字、图表动画；3D 见 an
 - anim new 名字 [--like 集名 | --size 1080x1920] [--fps 30] [--overlay]：建一个动画（画面大小照那一集）。--overlay 是叠在实拍上的透明叠加层：每场不铺底色，标题卡、图表、人名条按 --place 摆在画面一角或正中（图形动画的底也是透明的），全规格出带透明的 .mov，anim put 放到实拍上面一条轨，底下的实拍照常看得见。
 - anim new 名字 --plate 素材 [--from 秒] [--to 秒]：拿一段实拍当参照做叠加层（实拍上加标题卡、图表用它）：画面大小、帧率照那一集（没有集就照这段实拍），第一场不写 --dur 就和这段一样长。
 - anim add 名字 模板 [--dur 秒] [--title 字] [--sub 字] [--items "a|b|c"] [--value 数] [--unit 字] [--label 字] [--quote 字] [--source 字] [--bars "甲=1,乙=2"] [--text 键=值] [--color 8b6cff] [--bg 11131f] [--over 场号] [--place 左|右|上|下|中|左上|右上|左下|右下]：加一场。模板写「手写」就给你一个空的场景文件自己写；写「图形动画」是线条一笔画出来、框和圈、字一个一个出来（--text graphic=图形/01.json，图形说明没写就先放一份例子给你改）。
-- 卡片的字照讲话填：要点、金句、标题加 --says 集名@起-止（成片第几秒到第几秒），软件照那几秒讲的话填字，不用自己抄；填好照样能 anim set 改。叠在实拍上的要点、金句卡都要写 --says；自己写的字软件逐行和那几秒的话对，不是那几秒讲的退回来一次，核过原样再来就照做。
+- 卡片的字照讲话填：要点、金句、标题加 --says 集名@起-止（成片第几秒到第几秒），软件照那几秒讲的话填字，不用自己抄；填好照样能 anim set 改。叠在实拍上的要点、金句卡都要写 --says；自己写的字软件逐行和那几秒的话对，不是那几秒讲的退回来一次；没写错就加 --why "一句原因"，照做。
 - anim set 名字 场号 [同上的参数，--over 除外]：改一场；anim rm 名字 场号：删一场；anim status 名字：每场写好没有、渲到哪了。
 - 叠层：anim add 名字 模板 … --over 场号：这一场和第几场同时放、叠在它上面（底透明），最长和底下那场一样长；图形字默认放左边、垫半透明深色，--place 右/上/下/中 换位置，别挡住 3D 主体（3D 模板的主体多半在中间偏右，字放左边最稳）。3D 场上叠图形字（要点、数字、标题），或图形场上叠 3D 物体，都这样做；讲原理、做科普时常用：3D 演过程，上面叠要点。
 - anim check 名字：装配并检查，不渲。
 - anim render 名字：先出草稿看效果（动画/名字/草稿.mp4，15 帧/秒，只渲改过的场，快）；12 秒以内的叠加层直接出全规格，另给一张叠好的看样图，看好了 anim put 不再渲。改好几处再一起渲，别改一处渲一次；渲得久会给你一条 later 命令，等着别重渲。第一次用要先下渲染组件，命令会先告诉你多大。
 - anim render 名字 --full：出全规格（照分镜的帧率，放进时间线的就是它；也只渲改过的场）。一般不用单独跑，anim put 会自己出。
-- anim put 名字 集名 [--at 秒|end] [--track 轨] [--x 数 --y 数 --scale 数] [--push 倍数] [--no-plate]：把全规格放进时间线；全规格和现在的样子对不上就先补渲改过的场。草稿别拿去 cut add。叠加层不写 --at 就从第 0 秒放，自己找实拍上面空着的一条轨（都占着就新开一条）；--x、--y、--scale 和 cut set 的一样，整层挪动、缩放。--plate 做的：实拍那段一起放进主轨（不写 --at 接在主轨末尾，已经自己放好了加 --no-plate），叠加层放它上面；--push 1.08 整幅画面连叠加层一起缓缓推近，不错位。
+- anim put 名字 集名 [--at 秒|end] [--track 轨] [--x 数 --y 数 --scale 数] [--push 倍数] [--no-plate] [--why "一句原因"]：把全规格放进时间线；数字卡、柱状图上的数和那几秒讲的对不上退回来一次，没写错就加 --why 写一句原因，照放；全规格和现在的样子对不上就先补渲改过的场。草稿别拿去 cut add。叠加层不写 --at 就从第 0 秒放，自己找实拍上面空着的一条轨（都占着就新开一条）；--x、--y、--scale 和 cut set 的一样，整层挪动、缩放。--plate 做的：实拍那段一起放进主轨（不写 --at 接在主轨末尾，已经自己放好了加 --no-plate），叠加层放它上面；--push 1.08 整幅画面连叠加层一起缓缓推近，不错位。
+- anim landed 集名：放好的数字卡、柱状图照现在的口播再算一遍，挪过卡、剪过口播、变过速的重渲换上。cut export 出片以前自己会跑，一般不用单独跑。
 - anim prepare [--download]：单独下动画工具（3D 建模说要先下载、或者说渲染用的浏览器起不来时用；--browser 只下备用浏览器）。不加 --download 只说要下什么、多大。
 手写一场时一场一个文件、写短一点（场景/场号.html），动画最后写 scene(tl, "场号")，写完 anim check；断了只重写那一场。'''
 
-COMMANDS = ('list', 'new', 'add', 'set', 'rm', 'status', 'check', 'render', 'wait', 'put', 'make', 'prepare', '3d')
+COMMANDS = ('list', 'new', 'add', 'set', 'rm', 'status', 'check', 'render', 'wait', 'put', 'landed', 'make', 'prepare', '3d')
 FIELDS = ('title', 'sub', 'items', 'value', 'unit', 'label', 'quote', 'source', 'bars')
 
 
@@ -70,6 +73,8 @@ def parser(sub):
         p.add_argument('--color', default=None)
         p.add_argument('--bg', default=None)
         p.add_argument('--says', default='')   # 集名@起-止：照成片那几秒讲的话填字（says.py）
+    if sub in ('add', 'set', 'make', 'put'):
+        p.add_argument('--why', default='')   # 退回过一次、成员认为没写错的，写一句原因就放（says.sort_out）
     if sub in ('add', 'make'):
         p.add_argument('--over', default='')
     if sub in ('add', 'set', 'make'):
@@ -118,6 +123,8 @@ def run(args, ctx):
         if rest[:1] in (['help'], ['-h'], ['--help']) or not rest:
             usage = [x for x in HELP.splitlines() if x.startswith((f'- anim {sub} ', f'最快：anim {sub} ', f'- anim {sub}：'))]
             return ('\n'.join(usage) if usage else HELP), 0 if rest else 1   # anim new 有两行（--plate 那一行别藏掉）
+        if sub == 'landed':
+            return landed(ctx['work'], argparse.Namespace(episode=rest[0]), ctx)
         a = parser(sub).parse_args(rest)
         work = ctx['work']
         if sub == 'new':
@@ -486,6 +493,8 @@ def change(work, a, ctx):
     scene = W.find_scene(plan, a.scene)
     says.fold(a)
     card = plan.get('overlay') and not plan.get('plate') and scene.get('template') in says.CARDS
+    if scene.get('template') in lands.TEMPLATES and 'put_figures' not in plan:
+        plan['put_figures'] = lands.figures_on(plan)   # 改以前卡上的数：已经在时间线上的，放的时候只对改过的那几个
     if card and 'put_lines' not in plan:
         plan['put_lines'] = says.card_words(plan)   # 改以前卡上的字：已经在时间线上的，放的时候只对改过的那几行
     if a.says:
@@ -580,14 +589,18 @@ def make(work, a, ctx):
             shutil.rmtree(folder, ignore_errors=True)
         raise
     head = head.split('\n')
-    said += head[:1] + [x for x in head[1:] if x.startswith(('放进时间线', '这一场在这个动画的第', says.NUDGE))] + (['照 ' + card] if card else [])   # --says 填了什么、那几秒的原话、整段从第几秒放
+    said += head[:1] + [x for x in head[1:] if x.startswith(('放进时间线', '这一场在这个动画的第', says.NUDGE)) or says.UNCHECKED in x] + (['照 ' + card] if card else [])   # --says 填了什么、那几秒的原话、整段从第几秒放
     from . import render
     text, code = render.render(work, a.name, ctx, download=a.download, full=True)   # 一条命令做到能放进时间线：直接出全规格
     return '\n'.join(said + [text]), code
 
 
-def put(work, a, ctx):
+def put(work, a, ctx, tries=0):
+    """a.only：出片以前软件自己来换（landed）。只换时间线上这几个文件，只改停稳的时刻：字和数上次放的时候对过，不再对，也不算成员又放了一次。"""
     from . import render
+    only = getattr(a, 'only', None)
+    base = W.Path(work) / W.EPISODES / f'{W.episode_name(a.episode)}.json'
+    began = hashlib.sha256(base.read_bytes()).hexdigest() if base.is_file() else ''   # 渲染要几十秒：渲好以后时间线变了，照新的再对一遍
     a.episode = W.episode_name(a.episode)
     PL.check(a, W.load_plan(W.anim_dir(work, a.name)[0]))   # --push、--at 写错了先说，别等全规格渲完
     plan = W.load_plan(W.anim_dir(work, a.name)[0])
@@ -618,17 +631,25 @@ def put(work, a, ctx):
     else:
         at = a.at or 'end'
     aside, there = '', [] if a.at or a.track else placed_before(work, a.episode, a.name, f'{W.OUT}/{a.name}')   # 早就在片子里的：字没改过的那几行不再对
-    if overlay and not use_plate:   # 要点、金句卡：照它真出现的那几秒逐行对，对不上的不放。先对再渲，不白等
+    if only is not None:
+        there = [x for x in there if x[3] in only]
+        if not there:
+            return GONE, 0
+    if overlay and not use_plate and only is None:   # 要点、金句卡：照它真出现的那几秒逐行对，对不上的不放。先对再渲，不白等
         if not moved_on(plan, there):   # 取词的秒数改过的，下面会说怎么放到新的那一秒，那时照新的那几秒对
-            aside = says.gate(work, ctx, plan, a.name, a.episode, there[0][1] - there[0][2] if there else float(at), plan.get('put_lines', says.card_words(plan)) if there else ())
-    spot = there[0][1] - there[0][2] if there else at   # 这一次放在（或者已经在）成片第几秒：接在末尾、连实拍一起放的不知道
-    if spot not in ('', 'end'):   # 数字卡、柱状图：说到那个数以前，画面上已经是那个数
-        redo, landed = lands.settle(work, ctx, plan, a.name, a.episode, float(spot), lambda s: by_hand(W.anim_dir(work, a.name)[0], plan, s))
+            aside = says.gate(work, ctx, plan, a.name, a.episode, there[0][1] - there[0][2] / there[0][4] if there else float(at), plan.get('put_lines', says.card_words(plan)) if there else (), there[0][4] if there else 1.0, a.why)
+    # 这一次放在（或者已经在）成片哪几处：[(第几秒, 从动画第几秒开始放, 速度)]。连实拍一起放、没写秒数的不知道
+    places = [(x[1], x[2], x[4]) for x in there] or ([(tail_of(work, a.episode, a.track), 0.0, 1.0)] if at == 'end' else [(float(at), 0.0, 1.0)] if at != '' else [])
+    if places:   # 数字卡、柱状图：先对写的数和讲的是不是一个，再定说到那个数以前什么时候停稳
+        if only is None:
+            aside += figures_checked(work, ctx, plan, a, places, plan.get('put_figures', lands.figures_on(plan)) if there else ())
+        redo, landed = lands.settle(work, ctx, plan, a.name, a.episode, places, lambda s: by_hand(W.anim_dir(work, a.name)[0], plan, s))
         for s in redo:
             write_scene(work, W.anim_dir(work, a.name)[0], plan, s, None)
-        if redo:
+        if redo or landed:
             W.save_plan(W.anim_dir(work, a.name)[0], plan)
         aside += f'\n{landed}' if landed else ''
+    made = looks(W.anim_dir(work, a.name)[0], plan)[0]
     # 放进时间线的是全规格，而且必须是现在这一版：刚才等的可能是正在渲的草稿，或者开渲以后又被改过的旧版，等完再照现在的样子核，对不上就补渲（只渲改过的场）
     done = None
     for _ in range(3):
@@ -648,11 +669,19 @@ def put(work, a, ctx):
         return f'{a.name} 要先出全规格才能放进时间线，正在渲：\n{text}\n渲好以后再运行一次 {again}。', 0
     if not done:
         return f'{a.name} 这次没放：渲的时候一直有人在改，补渲了几次都赶不上最新的样子。等改完，再运行一次 anim put。', 1
+    if only is not None and looks(W.anim_dir(work, a.name)[0], W.load_plan(W.anim_dir(work, a.name)[0]))[0] != made:
+        return f'渲的时候 {a.name} 又有人改过，没有换', 1
     why = f'放{"叠加层" if overlay else "动画"} {a.name}'
     placed = None
     episode_file = W.Path(work) / W.EPISODES / f'{a.episode}.json'
     seen = hashlib.sha256(episode_file.read_bytes()).hexdigest() if episode_file.is_file() else ''   # 下面放哪条轨、哪一秒都照这一刻算，存之前 cut 再核一次没人改过
+    if seen != began and tries < 2:   # 渲的时候别人改了时间线：口播、卡都可能挪了，从头再对一遍（渲好的不用重渲）
+        return put(work, a, ctx, tries + 1)
     old = [] if a.at or a.track else placed_before(work, a.episode, a.name, done)
+    if only is not None:   # 渲的时候被人删掉的、换成别的了的，不加回去
+        old = [x for x in old if x[3] in only]
+        if not old:
+            return GONE, 0
     if behind := moved_on(plan, old):
         cid, start = behind
         ep = episode_arg(a.episode)
@@ -660,7 +689,10 @@ def put(work, a, ctx):
                   f'先把新的放上去：anim put {a.name} {ep}{" --no-plate" if plan.get("plate") else ""} --at {plan["at"]:g}；放成了，再 cut rm {ep} {cid} 拿掉旧的。要留在原处就 cut swap {ep} {cid} {done}。')
     if old:   # 重渲以后再 put：换掉时间线上那段旧版，别在主轨末尾再接一份
         rows, command = swap_rows(work, a, done, old, render.length(work, a.name))
-        if rows is None:
+        if rows is None:   # 时间线上已经是最新这一版
+            here = W.anim_dir(work, a.name)[0]
+            if lands.mine(plan) and (plan.get('put_as') or {}).get(done) != (now := list(looks(here, W.load_plan(here)))):
+                W.save_plan(here, dict(W.load_plan(here), put_as=dict(plan.get('put_as') or {}, **{done: now})))
             return command, 0
     elif use_plate:
         rows, command, *placed = PL.rows(work, a, plan, done, sets, episode_arg)
@@ -694,9 +726,13 @@ def put(work, a, ctx):
     marks = dict(put_at=plan['at']) if isinstance(plan.get('at'), (int, float)) and plan.get('put_at') != plan['at'] else {}   # 记下放的时候取词对着第几秒：以后改了秒数才认得出
     if overlay and not use_plate and says.card_words(plan) and plan.get('put_lines') != says.card_words(plan):   # 也记下放上去的是哪几行字：以后只对改过的
         marks['put_lines'] = says.card_words(plan)
+    if (now_on := lands.figures_on(plan)) and plan.get('put_figures') != now_on:   # 数字卡、柱状图放上去的是哪几个数，也记下
+        marks['put_figures'] = now_on
+    folder = W.anim_dir(work, a.name)[0]
+    if lands.mine(plan):   # 这个文件是照什么样子、什么时刻停稳渲的：出片以前拿来比
+        marks['put_as'] = dict(list((plan.get('put_as') or {}).items())[-11:], **{done: list(looks(folder, W.load_plan(folder)))})
     if marks:
-        folder = W.anim_dir(work, a.name)[0]
-        W.save_plan(folder, dict(W.load_plan(folder), **marks))
+        W.save_plan(folder, {k: v for k, v in dict(W.load_plan(folder), **marks).items() if k != 'waited'})
     if old:
         unused = [f'--{k}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, '')]
         return (f'{a.name} 换成了新渲的一版（{done}）：{a.episode} 里原来那段的位置、大小、推近都照旧。\n{text}{aside}'
@@ -711,8 +747,134 @@ def put(work, a, ctx):
     return f'{a.name} 放进了 {a.episode}。\n{text}{now}{aside}' +(f'\n{PL.look(a, episode_arg, *placed)}' if placed else ''), 0
 
 
+def figures_checked(work, ctx, plan, a, places, settled):
+    """数字卡、柱状图上的数和那几秒讲的对不上：退回来一次，写明讲的是几；再放就放，写了原因的记下来，回话里留一句。那几秒没讲到这个数的不拦，说一句。"""
+    wrong, unsaid, done = lands.check(work, ctx, plan, a.name, a.episode, places, settled)
+    new, again = says.sort_out(work, a.name, wrong, a.why, ctx)
+    if new:
+        raise Bad(f'{a.name} 这次先没放进时间线，时间线上原来的都没动：卡上的数和它出现的那几秒讲的对不上。{"；".join(x[2] for x in new)}。\n'
+                  f'写错了就改：anim set {says.q(a.name)} {new[0][0]} --value 数（柱状图是 --bars "名字=数,…"），再放一次；转写听错的先 material fix 改。{says.ONCE}')
+    out = [f'{says.insisted(again, says.reason(work, a.name, again, a.why))}：画面上的数和讲的不一样。'] if again else []
+    if unsaid:
+        out.append(f'{"、".join(unsaid)}，{"那几秒没讲到这个数" if done else "那几秒没有转写过的讲话"}，没有核对，你自己对一眼。')
+    return ''.join('\n' + x for x in out)
+
+
+def tail_of(work, episode, track=''):
+    """接在最后是接在成片第几秒：写了轨的看那条轨，没写的看主轨。读不出来当第 0 秒。"""
+    try:
+        tracks = [t for t in json.loads((W.Path(work) / W.EPISODES / f'{episode}.json').read_text(encoding='utf-8-sig'))['tracks'] if t.get('kind') == 'video']
+        one = next((t for t in tracks if track and t.get('id') == track), None) or next((t for t in tracks if t.get('main')), tracks[0])
+        return max((float(c['start']) + float(c['duration']) for c in one.get('clips') or []), default=0.0)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return 0.0
+
+
+def looks(folder, plan):
+    """这段动画现在的样子：(指纹, {场号: 停稳的时刻})。指纹算的是分镜里成员写的、每一场的场景文件、成员放进 素材/ 的图，软件自己定的停稳时刻、自己记的几样不算；
+    放上去、换上去的时候记下（put_as），出片以前认得出放过以后改没改过、片子里那一版是什么时候停稳的。"""
+    hand = {str(s['id']) for s in lands.mine(plan) if by_hand(folder, plan, s)}
+    timed = {str(s['id']): s['roll'] for s in lands.mine(plan) if str(s['id']) not in hand}
+    kept = {k: v for k, v in plan.items() if k != 'waited' and not k.startswith('put_')}
+    kept['scenes'] = [{k: v for k, v in s.items() if k not in ('said', 'roll')} for s in plan['scenes']]
+    parts = [json.dumps(kept, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8'), pieces.assets_print(folder, theirs=True).encode('utf-8')]
+    for s in plan['scenes']:
+        try:
+            parts.append(b'' if str(s['id']) in timed else build.scene_path(folder, s['id']).read_bytes())
+        except OSError:
+            parts.append(b'')
+    return _sha(b'\0'.join(parts)), timed
+
+
+GONE = '时间线上已经没有这张卡了，没有新放。'
+SWAP_WAIT = 55   # 出片以前换卡，前台一共最多等这么多秒，剩下的时间留给出片
+
+
+def to_land(work, episode, folder, ctx, out):
+    """出片以前，这个动画要不要重定停稳的时刻：要就回 {名字, 时间线上的哪几个文件, 记号, 等过没有}，不用回 None。要告诉成员的写进 out。只读，不改分镜。"""
+    from . import render
+    name, plan = folder.name, W.load_plan(folder)
+    there = placed_before(work, episode, name, f'{W.OUT}/{name}')
+    if not there or not lands.mine(plan):
+        return None
+    (now, timed), known = looks(folder, plan), dict(plan.get('put_as') or {})
+    was = [dict(s) for s in lands.mine(plan)]
+    if any(x[3] not in known for x in there):   # 以前版本放的，没记下：照现在的样子渲出来的正是片子里那一版，才算没改过
+        same = render.current(work, name)
+        known.update({same: [now, timed]} if same and same not in known else {})
+    fresh = [x for x in there if (known.get(x[3]) or [''])[0] == now]
+    lands.settle(work, ctx, plan, name, episode, [(x[1], x[2], x[4]) for x in fresh or there], lambda s: str(s['id']) not in timed)
+    want = {str(s['id']): s['roll'] for s in lands.mine(plan) if str(s['id']) in timed}
+    late = [str(s['id']) for s, o in zip(lands.mine(plan), was) if str(s['id']) not in timed and lands.earlier(s.get('said'), o.get('said'))]
+    if late:
+        out.append(f'「{name}」第 {"、".join(late)} 场的数字卡你手改过，软件没动它；现在口播说到那个数比上次放的时候早了，请自己对一下那一刻画面上是不是已经是这个数。')
+    elif not fresh and want != timed and not any(x[3] in known for x in there):   # 以前版本放的，又对不上现在的样子：可能改过，也可能只是软件更新了
+        out.append(f'「{name}」的数字卡按现在的口播该重新定停稳的时刻，可是软件认不出片子里那张和现在的是不是同一张，没动它。要重新定，先 anim put {says.q(name)} {episode_arg(episode)}，再出一版。')
+    elif any(x[3] in known for x in there if x not in fresh):
+        out.append(f'「{name}」改过以后还没放进时间线，软件没动它，这一版片子里还是原来那张。要用改过的，先 anim put {says.q(name)} {episode_arg(episode)}，再出一版；不用就不用管。')
+    files = sorted({x[3] for x in fresh if known[x[3]][1] != want})
+    if not files:
+        return None
+    return dict(name=name, folder=folder, files=files, mark=[now, want], tried=plan.get('waited') == [now, want])
+
+
+def landed(work, a, ctx):
+    """出片以前（cut export 叫它，成员也能自己跑）：这一集上的数字卡、柱状图挨个再算一遍。卡挪过、变过速、口播又剪过的，照现在说到的时刻重渲、换上；没变的一声不响。
+    只改停稳的时刻，只换时间线上原来那几段：放过以后又改过的不碰，说一句；渲的时候被人删掉的，不再加回去。
+    同一张卡同一个时刻只请成员等一次（回 2，先别出片）；等过还没渲好、渲不成的，照原来那一版出片，说清是哪张、为什么。"""
+    from . import render
+    a.episode = W.episode_name(a.episode)
+    home, out, todo, began = W.Path(work) / W.HOME, [], [], time.monotonic()
+    for folder in sorted(x for x in (home.iterdir() if home.is_dir() else ()) if x.is_dir() and (x / W.PLAN).is_file()):
+        try:
+            todo.append(to_land(work, a.episode, folder, ctx, out))
+        except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            if placed_before(work, a.episode, folder.name, f'{W.OUT}/{folder.name}'):
+                out.append(f'「{folder.name}」的数字卡这次没能照口播再对一遍（{first_line(error)}），照原来那一版出片。')
+    todo = [x for x in todo if x]
+    for k, job in enumerate(todo):
+        name, folder = job['name'], job['folder']
+        as_was = f'「{name}」的数字卡没换成，照原来那一版出片，说到那个数的时候画面上可能还没停稳'
+        redo = f'要换就先 anim put {says.q(name)} {episode_arg(a.episode)}，再出一版。'
+        st = render.read_state(folder)
+        if job['tried'] and st.get('state') == 'failed' and st.get('kind') != 'draft':   # 上次就没渲成：不再从头渲一遍
+            out.append(f'{as_was}：上次没渲成，{str(st.get("why") or "原因没拿到").rstrip("。")}。{redo}')
+            continue
+        left = max(10, min(SWAP_WAIT, (ctx.get('foreground_s') or SWAP_WAIT * 2) / 2) - (time.monotonic() - began))
+        try:
+            text, code = put(work, argparse.Namespace(name=name, episode=a.episode, at='', track='', x=None, y=None, scale=None, push=None, no_plate=True, download=False, why='',
+                                                      only=job['files']), dict(ctx, foreground_s=left + 5))
+        except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            text, code = first_line(error), 1
+        if text == GONE:
+            continue
+        busy = not code and render.read_state(folder).get('state') in ('running', 'starting')
+        if not code and not busy:
+            out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，换上了。')
+            continue
+        plan = W.load_plan(folder)
+        W.save_plan(folder, dict(plan, waited=job['mark']))
+        if code:
+            out.append(f'{as_was}：{first_line(text)}。' + ('照这句做完，再出一版。' if 'anim put' in first_line(text) else redo))
+            continue
+        later, rest = render.LATER.format(name=name), [x['name'] for x in todo[k + 1:]]
+        more = f'\n{"".join(f"「{x}」" for x in rest)}的数字卡也要重新定，等这一张渲好再换。' if rest else ''
+        if job['tried']:
+            out.append(f'{as_was}：还在渲。渲好以后再出一版就换上，运行这一条让软件接着等：\n{later}{more}')
+            break
+        out.append(f'「{name}」的数字卡照现在的口播重新定了停稳的时刻，正在渲，渲好再出片。运行这一条让软件接着等：\n{later}{more}')
+        return '\n'.join(out), 2
+    return '\n'.join(out), 0
+
+
+def first_line(error):
+    """一句话里说得完的原因，结尾不带句号。"""
+    text = str(error).strip()
+    return text.splitlines()[0][:300].rstrip('。') if text else type(error).__name__
+
+
 def placed_before(work, episode, name, done):
-    """这一集里已经放着的这个动画的成品（和 done 同一个文件夹里的 名字_v几.mov/.mp4）：[(片段编号, 起点秒, 入点秒, 素材), …]。一集读不出回 []。"""
+    """这一集里已经放着的这个动画的成品（和 done 同一个文件夹里的 名字_v几.mov/.mp4）：[(片段编号, 起点秒, 入点秒, 素材, 速度), …]。一集读不出回 []。"""
     path = W.Path(work) / W.EPISODES / f'{episode}.json'
     try:
         doc = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -727,7 +889,7 @@ def placed_before(work, episode, name, done):
         folder, _, file = media.rpartition('/')
         if folder == home and mine.fullmatch(file) and c.get('id'):
             try:
-                found.append((str(c['id']), float(c.get('start') or 0), float(c.get('in') or 0), media))
+                found.append((str(c['id']), float(c.get('start') or 0), float(c.get('in') or 0), media, max(float(c.get('speed') or 1), 0.01)))
             except (TypeError, ValueError):
                 continue
     return found
@@ -740,7 +902,7 @@ def moved_on(plan, old):
     """上次放好以后取词的秒数又改过：只换素材会把新字留在旧位置。回 (片段编号, 还在第几秒)，没有就 None。成员自己挪过的不算，照旧换在原处。"""
     if not isinstance(plan.get('at'), (int, float)) or not any(isinstance(s.get('says'), dict) for s in plan['scenes']):
         return None
-    return next(((cid, start) for cid, start, _, _ in old if abs((plan.get('put_at') if isinstance(plan.get('put_at'), (int, float)) else start) - plan['at']) > MOVED), None)
+    return next(((cid, start) for cid, start, *_ in old if abs((plan.get('put_at') if isinstance(plan.get('put_at'), (int, float)) else start) - plan['at']) > MOVED), None)
 
 
 def swap_rows(work, a, done, old, length):
@@ -750,13 +912,13 @@ def swap_rows(work, a, done, old, length):
     fresh = [c for c in old if c[3] != done]
     if not fresh:
         return None, f'{a.name} 最新这一版（{done}）已经在 {a.episode} 里了，不用再放。要再放一份，写 --at 秒。'
-    for cid, start, _, media in fresh:
+    for cid, start, _, media, _ in fresh:
         before = (PL.probe(W.Path(work) / media) or {}).get('duration')
         if length and before and abs(float(before) - length) > 0.05:
             raise Bad(f'{a.episode} 里已经有 {a.name} 的旧版（片段 {cid}，从第 {start:g} 秒起），旧版 {float(before):g} 秒、这一版 {length:g} 秒，长度变了换不了。'
                       f'先把新的放上去：anim put {a.name} {ep}{" --no-plate" if W.load_plan(W.anim_dir(work, a.name)[0]).get("plate") else ""} --at {start:g}（当初连实拍一起放的，那段实拍不用动）；放成了，再 cut rm {ep} {cid} 拿掉旧的。')
-    rows = [['swap', cid, done, '--in', f'{inn:g}', '--why', f'{a.name} 重渲了，换成新的一版'] for cid, _, inn, _ in fresh]
-    return rows, '；'.join(f'cut swap {ep} {cid} {done} --in {inn:g}' for cid, _, inn, _ in fresh)
+    rows = [['swap', cid, done, '--in', f'{inn:g}', '--why', f'{a.name} 重渲了，换成新的一版'] for cid, _, inn, *_ in fresh]
+    return rows, '；'.join(f'cut swap {ep} {cid} {done} --in {inn:g}' for cid, _, inn, *_ in fresh)
 
 
 def overlay_lane(work, episode, start, dur):

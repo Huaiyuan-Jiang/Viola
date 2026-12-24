@@ -84,14 +84,17 @@ def _sha(data):
     return hashlib.sha1(data).hexdigest()
 
 
-def assets_print(folder):
-    """素材/ 里所有文件的指纹（改了图、模型、播放器，用到它的段都要重渲；分不清哪段用哪个，就当都用）。"""
+OURS = {*build.LIBS, 'three.js', 'three-player.js', 'three-loaders.js'}   # 软件自己抄进 素材/ 的，跟着软件更新换；thorvg/ 里的也是
+
+
+def assets_print(folder, theirs=False):
+    """素材/ 里所有文件的指纹（改了图、模型、播放器，用到它的段都要重渲；分不清哪段用哪个，就当都用）。theirs：只算成员放进去的，软件自己抄的不算。"""
     base = folder / W.ASSETS
     rows = []
     if base.is_dir():
         for p in sorted(base.rglob('*')):
             try:
-                if not p.is_file() or p.name.startswith('.') or W.linked(p):
+                if not p.is_file() or p.name.startswith('.') or W.linked(p) or theirs and (p.name in OURS or p.relative_to(base).parts[0] == 'thorvg'):
                     continue
                 st = p.stat()
                 rows.append(f'{p.relative_to(base).as_posix()}|{st.st_size}|' + (_sha(p.read_bytes()) if st.st_size < 8_000_000 else str(st.st_mtime_ns)))

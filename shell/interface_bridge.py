@@ -361,6 +361,13 @@ class Handing:
     def __init__(self, to): self.to = to
 
 
+def other_ai():
+    """headless/link.py：别的 AI 软件叫小薇的成员干过活的项目，那边记下了是哪几句、谁叫的。用到才 import。读不了就当没有。"""
+    if str(ROOT) not in sys.path: sys.path.append(str(ROOT))
+    from headless import link
+    return link
+
+
 def new_events(events, known):
     """这一批里还没收过的条目，按时间排好；同一批里重复的编号只要一次（不太会发生的第二条：整批过滤完才记编号，同一条会显示两次）。"""
     seen, out = set(known), []
@@ -581,7 +588,7 @@ class Bridge:
         try: return self.folder is not None and Path(folder).resolve() == self.folder
         except (OSError, ValueError, TypeError): return False
 
-    def select(self, folder, raw_events=True):
+    def select(self, folder, raw_events=True, name=None):   # name：新建项目时用户起的名字，建的时候一起写进去
         try: target = Path(folder).resolve(strict=True)
         except FileNotFoundError: raise ValueError(GONE_FOLDER) from None
         if not target.is_dir():
@@ -635,10 +642,10 @@ class Bridge:
         self.poll()
         if self.real and not (self.home/'project.json').exists():
             # 进来第一眼就要看到这个项目有谁：先建好核心的默认项目（只写配置，不起模型）。建不成也照样打开，发话时再试并说清原因。
-            try: self.prepare()
+            try: self.prepare(name)
             except Exception as error: self.note('shell.note', why='新项目没建好：' + str(error)[:300])
         if carry:   # 别的 AI 那边做到一半的活停在那边了：在这里接着做，用户眼前就看得到
-            try: self.ask(carry)
+            try: self.ask(carry, shown=other_ai().HANDOVER_SHOWN)   # 这段话是说给成员听的，对话里只显示一句短的
             except Exception as error: self.note('shell.note', why='接着做没交出去：' + str(error)[:300])
         return dict(folder=str(target), mode='real' if self.real else 'fake')
 
@@ -703,7 +710,7 @@ class Bridge:
                     now = self.state(folder)
                     if now: self.recent_seen[str(home)] = (mark, now)
                 now = quota_only(now)
-                out.append(dict(folder=folder, state=now, names=now['names'] if now else {}, helpers=helpers_of(home, self.helpers_seen),
+                out.append(dict(folder=folder, **self.asked_elsewhere(folder, now), state=now, names=now['names'] if now else {}, helpers=helpers_of(home, self.helpers_seen),
                                 project=now['project'] if now else None,
                                 for_owner=now['for_owner'] if now else [],
                                 pendingOwnerCount=len(now['for_owner']) if now else 0))
@@ -712,6 +719,15 @@ class Bridge:
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                 out.append(dict(folder=folder, state=None, pendingOwnerCount=None, error=str(error)))
         return out
+
+    def asked_elsewhere(self, folder, now):
+        """首页那一行：正在干的活是别的 AI 软件叫的，回 {outside: {who}}，who 是它自己报的名字（没报是空的）。那家软件没叫过活的项目什么都不带。"""
+        try:
+            link = other_ai(); got = link.marks(folder)
+            if not got: return {}
+            who = link.asked_by(folder, got) if now and now['project'].get('code') == 'working' else None
+            return dict(outside=None if who is None else dict(who=who))
+        except Exception: return {}   # 记录读不出来：这一行不画，项目照常
 
     def plan_peek(self, folders):
         """计划视图样张的首页那一版：每个最近项目的 state 和对话层、每件活的开工和结束（只读，调核心 state 和 timeline）。
@@ -807,6 +823,8 @@ class Bridge:
                      canSend=True, capabilities=dict(sendWhileWorking=True, interruptTurn=False, cancel=True, resume=True),
                      delivery=DELIVERY, timelineFormat='core-json-compat-text', stopLater=stop_later,
                      scope=dict(writable=self.folder.name, mode='folder-only'))
+        marks = self.not_the_users(history)
+        if marks: value['outside'] = marks
         # Revision changes only when something the page shows changed; the history is represented by its length, so the
         # comparison does not walk the history.
         previous = self.cached_snapshot
@@ -819,6 +837,15 @@ class Bridge:
                 history['lines'] = (names, legacy_lines(history['sorted'], names))
             value['events'], value['timeline'] = history['sorted'], history['lines'][1]
         return value
+
+    def not_the_users(self, history):
+        """对话里哪几句不是用户说的、哪一次停不是用户按的：别的 AI 软件交代的、换到窗口接着做的（headless/link.py outside）。没有别的 AI 叫过活的项目回空的。"""
+        try:
+            link = other_ai(); got = link.marks(self.folder); key = (len(history['arrival']), len(got), got[-1]['at'] if got else 0)
+            if history.get('outsideKey') != key or any(m['kind'] == 'moving' for m in history['outside'].values()):   # 刚停下、还没说接着做的那几秒会变，每次重算
+                history['outsideKey'], history['outside'] = key, link.outside(got, history['arrival'])
+            return history['outside']
+        except Exception: return {}
 
     def inside(self, rel):
         """A path inside the project folder from a project-relative path; never outside it, never into hidden folders."""
@@ -1072,7 +1099,7 @@ class Bridge:
             try:
                 from core.desk import rules; rules.default_checks(self.folder)
             except Exception: pass
-        if name:
+        if name and (self.settings() or {}).get('name') != name:   # 选中那一步已经带着名字建好了：不用再起一个进程
             try: self.core_new('rename', self.folder, name, '--json')
             except Exception: pass
         return dict(ok=True)
@@ -1461,7 +1488,7 @@ class Bridge:
         if not self.real and config and (any(s.get('base') != 'fake' for s in config.get('seats',{}).values()) or config.get('plugins')):
             raise ValueError('这个窗口只允许假底座且不启用插件（测试或验收在用它），不起真模型。')
 
-    def prepare(self):
+    def prepare(self, name=None):
         if not self.folder: raise ValueError('先选项目文件夹。')
         config = self.settings()
         if not config and (self.home/'kit'/'box'/'alive').exists():
@@ -1475,7 +1502,7 @@ class Bridge:
         if config and 'viola' not in config.get('seats', {}): raise ValueError('这个项目没有Viola，暂时不能开始做事。')
         if not config and self.real:
             # 新文件夹：核心的默认项目（底座、模型、插件都由核心定，见仓库根目录 README.md）。
-            try: self.query('project', self.folder, timeout=60)
+            try: self.query('project', self.folder, *([f'--name={name}'] if name else []), timeout=60)
             except Exception as error: raise StepProject(people(error)) from None   # 里面的程序报错原文不拼进给人看的那句
         elif not config:
             script = self.home/'shell'/'demo.json'

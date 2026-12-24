@@ -3,7 +3,6 @@
 一步里把几十格逐一配到几百句口播上，容易超出单步的输出上限。
 所以先由软件照顺序平均铺好，模型对着格子总览只改配得不对的几句。"""
 import json
-import math
 from pathlib import Path
 
 from . import sheet
@@ -12,7 +11,6 @@ HOW = ('写法：material spread 口播表.tsv 分格文件夹或分格清单.js
        '分格照 panels split 的读的顺序（分格清单.json 里的先后；没有清单就按文件名），照每句口播的长短平均铺到留着的句子上，'
        '只在换图的那一句写格名，后面的句子空着就接着用这一格。panels split 标成「看着不像一格」的和 --skip 写的不铺。'
        '写了 --from、--to 就只铺这几句，别的句子不动。这几句的画面格里已经有东西就不铺，要重铺加 --replace。')
-LONG = 8.0   # 和 material build --ep 报「停得太久」的线一样
 
 
 class Bad(Exception):
@@ -125,16 +123,12 @@ def plan(rows, panels, first=None, last=None, replace=False):
 
 
 def words(rows, layout, kept, skipped, missing, extra, rel, table=''):
-    """回话：铺了几格、平均多长、格够不够、每格落在哪几句（多了只列头尾，全表在 格号表.tsv），再说下一步。"""
+    """回话：铺了几格、平均多长、每格落在哪几句（多了只列头尾，全表在 格号表.tsv），再说下一步。"""
     secs = [d for *_x, d in layout]
     total = sum(secs)
     lab = lambda i: str(rows[i]['n'])   # noqa: E731
     say = [f'铺好了 {rel}：{len(layout)} 格铺到第 {lab(kept[0])} 到 {lab(kept[-1])} 句（留着的 {len(kept)} 句，原录音约 {total:.0f} 秒），'
            f'平均一格 {total / len(layout):.1f} 秒，最短 {min(secs):.1f} 秒，最长 {max(secs):.1f} 秒。']
-    if total / len(layout) > LONG:   # 格不够时明说差几格、有哪几条路
-        need = math.ceil(total / LONG)
-        say.append(f'格不够：{len(layout)} 格要撑 {total:.0f} 秒，平均每格 {total / len(layout):.1f} 秒，超过 {LONG:g} 秒；每格不超过 {LONG:g} 秒要 {need} 格，差 {need - len(layout)} 格。'
-                   '办法：切错或切得太粗的页用 panels split 手切细一点再铺；或者让一格在后面再出现一次（material set 画面 句=格名）；或者长句中间写 格名|原录音第几秒 换格。')
     if skipped:
         say.append('没铺的：' + '；'.join(skipped[:12]) + ('……' if len(skipped) > 12 else '') + '。')
     if missing:
@@ -151,9 +145,6 @@ def words(rows, layout, kept, skipped, missing, extra, rel, table=''):
         name, a, b, d = item
         span = lab(a) if a == b else f'{lab(a)}-{lab(b)}'
         say.append(f'  {name}　第 {span} 句　{d:.1f} 秒　「{rows[a]["text"][:14]}」')
-    long_ = [f'{name}（{d:.0f} 秒）' for name, _a, _b, d in layout if d > LONG]
-    if long_:
-        say.append(f'停超过 {LONG:g} 秒的：{"、".join(long_[:10])}。在中间那句上换一格，或者写 格名|原录音第几秒。')
     say.append(f'这是照读的顺序平均铺的，没看画面。对着格子总览和口播，只改配得不对的几句：material set {rel} 画面 句=格名（后面的句子空着就接着用这一格）。'
                f'改完 material build {rel}；口播放上时间线以后 material build {rel} --ep 集名。')
     return '\n'.join(say)

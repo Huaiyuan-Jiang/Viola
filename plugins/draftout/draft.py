@@ -21,6 +21,7 @@ import zlib
 from pathlib import Path
 
 from . import curves
+from .mended import named
 
 
 def _linked(path):
@@ -434,7 +435,7 @@ class Writer:
             raise Bad(f'找不到素材 {rel}（时间线里写着它，项目里没有这个文件）。先补上素材或从时间线上去掉再导出。')
         kind = kind_of(rel, self.tl['media'])
         sub = {'video': 'video', 'audio': 'audio', 'image': 'image'}[kind]
-        name = self._unique(sub, os.path.basename(p))
+        name = self._unique(sub, named(p))
         (self.out / sub).mkdir(exist_ok=True)
         how = place_file(src, self.out / sub / name, self.mode)
         if how in self.placed:

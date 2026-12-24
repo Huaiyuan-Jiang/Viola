@@ -99,7 +99,7 @@ def mark_wish(task):
 
 REVIEW = re.compile(r'审片|审核|核对|review|check|verif', re.I)   # 和 proof.py 认审片员同一条
 INNER = re.compile(r'必须改\s*[0０零]\s*[条处项]|[0０零]\s*[条处项]\s*必须改|能交[，,]\s*必须改')
-KEYWORDS = {'still': re.compile(r'静止|不动|没有?推拉|幻灯片|static', re.I), 'echo': re.compile(r'重复|同一句|两遍|字卡和字幕|字幕和字卡', re.I),
+KEYWORDS = {'echo': re.compile(r'重复|同一句|两遍|字卡和字幕|字幕和字卡', re.I),
             'boxed': re.compile(r'(?:有意|故意|特意|专门).{0,12}(?:框|标注|标红|红圈)|(?:框|标注|标注图|红框).{0,16}(?:有意|故意|特意|提前|预告|先出|意译|译文|不是此刻|和口播不同)', re.I)}   # 回话里照实说过这一样就不再退回
 THINGS = r'配乐|背景音乐|BGM|音乐|水印|台标|角标|字幕|噪音|杂音|底噪|回声|人声'
 NOT_DONE = re.compile(rf'(?:没能|未能|没有能|无法|没办法|做不到|去不掉|没去掉|去除不了|去不了)[^，。；\n]{{0,8}}?({THINGS})|({THINGS})[^，。；\n]{{0,4}}?(?:没能|未能|没有|无法)?(?:去掉|去除|去干净)不了|({THINGS})还在', re.I)   # 「配乐没能去掉」
@@ -756,7 +756,7 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                 continue
             if any(type(v) not in (int, float) or not 0 <= v <= 1e6 for v in (f.get('at', 0), f.get('to', 0)) if v is not None):
                 continue
-            if f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡全程静止、字卡和字幕几乎重复，审片员说了，回话里没跟用户说
+            if f.get('kind') in KEYWORDS and not KEYWORDS[f['kind']].search(reply or ''):   # 字卡和字幕几乎重复，审片员说了，回话里没跟用户说
                 line = f'{film.name}：{f.get("say")}'
                 out.append(AddedCheck(line) if f.get('kind') == 'boxed' else line)   # 是推断（意译、同音字都会对不上），宽档只提示
             elif f.get('kind') == 'review' and f.get('must') and not any(float(f.get('at') or 0) - 3 <= s <= float(f.get('to') or 0) + 3 for s in said):

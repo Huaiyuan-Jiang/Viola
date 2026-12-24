@@ -510,12 +510,12 @@ class HeadlessBridge(Bridge):
         self.caps_seen = dict(seat='seat' in choices, bases='--json' in bases, fresh='--fresh' in bases, defaults='defaults' in choices, rename='rename' in choices)
         return self.caps_seen
 
-    def ask(self, text, question=None, to='viola', card=None):
+    def ask(self, text, question=None, to='viola', card=None, shown=''):
         """Bridge.ask, plus an optional task card (core's --card) written into the project's .creator/headless/ for core to read;
         the card file goes away once the command that read it has ended (or did not start), and only while it is still the file
         written (its identity is kept)."""
         if card is None or question is not None:
-            return super().ask(text, question, to)
+            return super().ask(text, question, to, shown)
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
             raise ValueError('请输入 1 到 16000 字。')
         if not isinstance(card, dict):

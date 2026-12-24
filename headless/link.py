@@ -10,6 +10,7 @@ Standard library only."""
 import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -262,6 +263,173 @@ def registered(user_dir=None, limit=200):
         if isinstance(got, dict) and isinstance(got.get('folder'), str) and isinstance(got.get('at'), (int, float)):
             out.append(got)
     return sorted(out, key=lambda x: -x['at'])[:limit]
+
+
+# ---- which work in a project another program asked for -------------------------------------------------------------------
+#
+# Core's record says that words came from the user's side and that work was stopped; not that another program handed them over, nor that
+# it stopped the work itself. That is marked here, one small file per event (several processes write at once: nothing is ever read back
+# and written over, so no mark is lost). The window and headless/mcp.py tell by these marks what is not the user's doing.
+
+KEPT = 400   # marks per project
+_READ = {}   # marks read so far, by folder and file: a mark never changes, and an open project looks every second
+# said to the member when the user opens a project in the window while another program's work is going (headless/agent_host.py let_go)
+HANDOVER = '刚才这件活是别的 AI 让你做的，现在用户在窗口里打开了这个项目，换到这里接着做。已经做好的留着，不要从头重做，从停下的地方接着把剩下的做完。'
+HANDOVER_SHOWN = '别的 AI 叫的这件活，已换到这个窗口里接着做，用的是你的额度。想停就点「停下」。'   # what the conversation shows for it: shell/lite/界面文字.js out.carry, the same words
+MOVES = (HANDOVER, HANDOVER_SHOWN)   # core's timeline gives the shown words, its record both
+ENDED = re.compile(r'没有做成（[^（）]*）：(?:你|用户|软件)停掉了。')   # core/desk/desk.py finish
+SOON = 120.0   # seconds between a mark here and what core writes for it
+MOVING = 15.0   # the window says HANDOVER within a second or two of the stop: until then that stop is not shown as an ending
+
+
+def _marks_dir(folder, user_dir=None):
+    return register_dir(user_dir) / (hashlib.sha256(folder_key(folder).encode('utf-8')).hexdigest()[:16] + '.marks')
+
+
+def _digest(text):
+    return hashlib.sha256(str(text).strip().encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def mark(folder, kind, user_dir=None, at=None, **fields):
+    """Note one event of a project; the mark (its `file` too). kind: ask (who: the name that program gave, '' for none; words: only a digest is
+    kept), taken (that ask was accepted, `at`: the ask's own time; or an answer it gave for the user), stop (that program stopped it; jobs: the numbers of the work it stopped), move (the work is let go to the window, which carries it on). Raises OSError when it cannot be written."""
+    directory = _marks_dir(folder, user_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    if 'words' in fields:
+        fields['words'] = _digest(fields['words'])
+    data = dict(at=at or time.time(), kind=kind, **fields)
+    target = directory / f'{time.time_ns():020d}-{os.getpid()}-{os.urandom(3).hex()}.json'
+    _atomic(target, json.dumps(data, ensure_ascii=False).encode('utf-8'))
+    for old in sorted(x for x in os.listdir(directory) if x.endswith('.json'))[:-KEPT]:
+        try:
+            os.unlink(directory / old)
+        except OSError:
+            pass
+    return dict(data, file=str(target))
+
+
+def unmark(got):
+    """Take back a mark of something that did not happen (words that were turned down)."""
+    try:
+        os.unlink(got['file'])
+    except OSError:
+        pass
+
+
+def marks(folder, user_dir=None):
+    """The marks of a project in the order they were made; [] when no other program ever handed work over there."""
+    try:
+        directory = _marks_dir(folder, user_dir)
+        names = sorted(x for x in os.listdir(directory) if x.endswith('.json'))
+    except OSError:
+        return []
+    out, seen = [], _READ.setdefault(str(directory), {})
+    for gone in seen.keys() - set(names):
+        seen.pop(gone, None)
+    for name in names:
+        try:
+            got = seen.get(name) or json.loads((directory / name).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        seen[name] = got
+        if isinstance(got, dict) and isinstance(got.get('at'), (int, float)) and got.get('kind') in ('ask', 'taken', 'stop', 'move'):
+            out.append(got)
+    return sorted(out, key=lambda m: m['at'])
+
+
+def _jobs(m):
+    return {n for n in m['jobs'] if type(n) is int} if isinstance(m.get('jobs'), list) else set()
+
+
+def stopped(got, jobs):
+    """Whether that program stopped this very work (`jobs`: core's numbers of what is going now): then it is not carried on in the window. An
+    earlier stop, of other work, says nothing about it. Stopped before the work had a number: the newest it handed over."""
+    last = max((m['at'] for m in got if m['kind'] == 'taken'), default=0.0)
+    return any(m['kind'] == 'stop' and (bool(_jobs(m) & set(jobs)) if _jobs(m) and jobs else m['at'] >= last) for m in got)
+
+
+def _claims(got, said):
+    """{index in `said`: the ask mark it came from}. One mark stands for one message: the first with the same words after it, not taken yet."""
+    out = {}
+    for m in (m for m in got if m['kind'] == 'ask'):
+        hit = next((i for i, e in enumerate(said) if i not in out and e.get('seat') == 'owner' and e.get('re') is None
+                    and -0.05 <= (e.get('t') or 0) - m['at'] < SOON and _digest(e['text']) == m.get('words')), None)
+        if hit is not None:
+            out[hit] = m
+    return out
+
+
+def _who(got, t):
+    return next((str(m.get('who') or '') for m in reversed(got) if m['kind'] == 'ask' and m['at'] <= t + 2), '')
+
+
+def outside(got, events):
+    """Of a project's conversation (core's timeline), what is not the user's doing: {event id: {kind, who}}. kind: asked (another program's words
+    to a member), carry (the software's words when that work moved into the window), moved (the stop that move made: nobody stopped it),
+    moving (the same, the words not said yet), stopped (that program stopped it itself).
+    `got`: marks(); the name is what the program said it is."""
+    if not got:
+        return {}
+    out, said = {}, sorted((e for e in events if e.get('layer') == 'chat' and e.get('audience') != 'team' and isinstance(e.get('text'), str)), key=lambda e: e.get('t') or 0)
+    claims, before = _claims(got, said), 0.0   # before: when the words this ending answers were said
+    for i, e in enumerate(said):
+        t = e.get('t') or 0
+        if e.get('seat') == 'owner':
+            before = t
+            if i in claims:
+                out[e['id']] = dict(kind='asked', who=str(claims[i].get('who') or ''))
+            elif e['text'].strip() in MOVES:
+                out[e['id']] = dict(kind='carry', who=_who(got, t))
+        elif ENDED.match(e['text']):
+            after = next((x for x in said[i + 1:] if x.get('seat') == 'owner'), None)
+            software = '：软件停掉了。' in e['text']
+            if any(m['kind'] == 'stop' and before - 2 <= m['at'] <= t + 1 for m in got):   # marked before it is asked for (headless/agent_host.py)
+                kind = 'stopped'
+            elif software and after and after['text'].strip() in MOVES and (after.get('t') or 0) - t < SOON:
+                kind = 'moved'
+            elif software and not after and 0 <= time.time() - t < MOVING and any(m['kind'] == 'move' and before <= m['at'] for m in got):
+                kind = 'moving'
+            else:
+                kind = None
+            if kind:
+                out[e['id']] = dict(kind=kind, who='')
+    return out
+
+
+def ending(got, events):
+    """The kind (outside()) of the newest stop told in the conversation; None when it is an ordinary one."""
+    ends = [e for e in events if e.get('layer') == 'chat' and e.get('seat') != 'owner' and ENDED.match(str(e.get('text') or ''))]
+    return outside(got, events).get(max(ends, key=lambda e: e.get('t') or 0)['id'], {}).get('kind') if got and ends else None
+
+
+def asked_by(folder, got):
+    """The name another program gave ('' when it gave none) when the newest thing asked for in this project came from it; None when it was the
+    user, or nothing. Only the end of the record is read."""
+    if not any(m['kind'] == 'ask' for m in got):
+        return None
+    try:
+        with open(Path(folder) / '.creator' / 'events.jsonl', 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 1048576))
+            lines = f.read().decode('utf-8', 'replace').split('\n')   # not splitlines: words may hold other line separators
+    except OSError:
+        return None
+    said = []
+    for line in lines:
+        if '"owner"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get('kind') == 'msg' and e.get('sender') == 'owner' and e.get('re') is None and isinstance(e.get('text'), str):
+            said.append(dict(seat='owner', re=None, text=e['text'], t=e.get('t') or 0))
+    if not said:
+        return None
+    if said[-1]['text'].strip() in MOVES:
+        return _who(got, said[-1]['t'])
+    hit = _claims(got, said).get(len(said) - 1)
+    return str(hit.get('who') or '') if hit else None
 
 
 # ---- run under one of the software's own members? ------------------------------------------------------------------------

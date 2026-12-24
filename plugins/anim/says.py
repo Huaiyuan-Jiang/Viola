@@ -168,6 +168,7 @@ def place(plan, a, told, firm=True, scenes=None):
 
 
 NUDGE = '这张卡片的字和出现的秒数要对着讲话'
+UNCHECKED = '没有和讲话对'   # 带着这几个字的那句，anim make 也要说出来
 
 
 def nudge(plan, a, template, scene_id):
@@ -200,7 +201,7 @@ def edited(work, a, ctx, scene):
 CARDS = ('要点', '金句')   # 叠在实拍上时，字要对得上那几秒讲的话
 EDGE = (0.3, 0.6)   # 卡出来以前刚说完这么多秒以内、卡收走以后这么多秒以内开口的，也算那几秒讲的
 AROUND = 45.0   # 对不上的那一行，往前往后找这么多秒，看是什么时候讲的
-BACK = '.核过的字.json'   # 动画/ 下：{动画名: [退过一次的那几行]}。同一张卡同一行只退一次，成员核过原样再放就放
+BACK = '.核过的字.json'   # 动画/ 下：{动画名: {退过一次的那一行: 成员写的原因}}。同一张卡同一行只退一次，再来就放，原因留在这里和这件活的记录里
 ASK = ('{card}卡叠在实拍上，字默认由软件照那几秒的录音取，你只挑哪几秒：anim make 名字 {card} --says 集名@起-止 --overlay。'
        '要自己写字，也一起写上 --says：软件逐行和那几秒的转写对，明摆着不是那几秒讲的退回来一次，写明那几秒讲了什么。那几秒没人说话、或者字是用户点名要的，照样写 --says，软件认得出。')
 
@@ -291,38 +292,58 @@ def said_there(template, found):
 
 
 def sent_back(work, name):
-    """这个动画的卡上，哪几行退过一次了。"""
+    """这个动画的卡上，哪几行退过一次了：{那一行: 成员写的原因}。以前的记录只有行，没有原因。"""
     try:
-        got = json.loads((W.Path(work) / W.HOME / BACK).read_text(encoding='utf-8'))
-        return set(got.get(name) or ())
+        got = json.loads((W.Path(work) / W.HOME / BACK).read_text(encoding='utf-8')).get(name) or {}
+        return dict(got) if isinstance(got, dict) else dict.fromkeys(got, '')
     except (OSError, ValueError, AttributeError, TypeError):
-        return set()
+        return {}
 
 
-def sort_out(work, name, off):
-    """对不上的几行分开：没退过的（记下来，这回退），退过一次、成员原样又放的（放行）。"""
-    known = sent_back(work, name)
+def sort_out(work, name, off, why='', ctx=None):
+    """对不上的几行分开：没退过的（记下来，这回退），退过一次又来的（放行，成员写的原因记下来）。同一行不退第二次。
+    原因和退没退过，全软件记在一份里（ctx 的 once，项目的 .creator/照样出.json），卡上那一行没变就一直算数。单独跑这个插件、ctx 里没有它的时候，记在 BACK 里。"""
+    known, why = sent_back(work, name), str(why or '').strip()[:200]
+    if callable(once := (ctx or {}).get('once')):
+        new, again = [], []
+        for x in off:
+            passed, given = (True, known[bare(x[1])]) if bare(x[1]) in known else once(f'动画/{name}', '卡上写的和口播对不上', bare(x[1]), why)
+            (again if passed else new).append((*x[:3], given or why))
+        if again and callable(ctx.get('emit')):
+            ctx['emit']('kept', name=name, items=[x[2] for x in again], why='；'.join(dict.fromkeys(x[3] for x in again if x[3])) or '没写原因')
+        return new, again
     new, again = [x for x in off if bare(x[1]) not in known], [x for x in off if bare(x[1]) in known]
-    if new:
+    noted = {bare(x[1]): why for x in again if why and known[bare(x[1])] != why}
+    if again and callable((ctx or {}).get('emit')):
+        ctx['emit']('kept', name=name, items=[y for _, _, y in again], why=why or '；'.join(dict.fromkeys(known[bare(x[1])] for x in again if known[bare(x[1])])) or '没写原因')
+    if new or noted:
         path = W.folder(work, W.HOME) / BACK
         try:
             got = json.loads(path.read_text(encoding='utf-8'))
             got = got if isinstance(got, dict) else {}
         except (OSError, ValueError):
             got = {}
-        got[name] = sorted(known | {bare(x[1]) for x in new})
+        got[name] = {**known, **noted, **{bare(x[1]): '' for x in new}}
         W.write_text(path, json.dumps(got, ensure_ascii=False))
     return new, again
 
 
-def insisted(again):
-    """成员核过、原样又放的那几行，回话里留的一句。"""
-    heard_otherwise = [y for _, _, y in again if not y.endswith(('秒讲的', '前后也没找到'))]   # 意思反了的、数字不一样的：听到了，是和写的不一样
-    unheard = [x for _, x, y in again if y not in heard_otherwise]
-    return '；'.join(x for x in ((''.join(f'「{x}」' for x in unheard) + '那几秒没听到，是你核过的，照放了') if unheard else '', *(f'{y}，是你核过的，照放了' for y in heard_otherwise)) if x)
+def reason(work, name, again, why=''):
+    """这几行为什么照放：这次写的，或者以前写过、记着的。"""
+    known = sent_back(work, name)
+    return str(why or '').strip() or '；'.join(dict.fromkeys(x for x in (y[3] if len(y) > 3 else known.get(bare(y[1])) for y in again) if x))
 
 
-ONCE = '核过没错、就是要这么写，把刚才那条命令原样再运行一遍就放，这几行不会再退。'
+def insisted(again, why=''):
+    """退过一次、成员又放的那几行，回话里留的一句。"""
+    kept = f'你写的原因是「{str(why).strip()[:200]}」，照放了' if str(why or '').strip() else '你又放了一次，没写原因，照放了'
+    heard_otherwise = [y for _, _, y, *_ in again if not y.endswith(('秒讲的', '前后也没找到'))]   # 意思反了的、数字不一样的：听到了，是和写的不一样
+    unheard = [x for _, x, y, *_ in again if y not in heard_otherwise]
+    return '；'.join(x for x in ((''.join(f'「{x}」' for x in unheard) + f'那几秒没听到，{kept}') if unheard else '', *(f'{y}，{kept}' for y in heard_otherwise)) if x) + '。真不一样的，交片时跟用户说一声' * bool(heard_otherwise)
+
+
+ONCE = ('只改真写错的。没写错、或者用户就是要这样，在刚才那条命令后面加 --why "一句原因"，照样放，这几处不会再退。'
+        '不许为了让它不响去挪卡片、挪字幕、加动画、改时长。')
 
 
 def refill(name, scene_id, template, episode, a, b, found):
@@ -332,15 +353,15 @@ def refill(name, scene_id, template, episode, a, b, found):
 
 
 def fit(work, ctx, a, episode, start, end, template, found, source, fine=(), title=''):
-    """做卡、改卡时：成员这次写的字（a 里的）逐行对。有明摆着不是那几秒讲的，退回来一次，写明是哪一行、那几秒讲了什么；成员原样再来就照做，回一句说明（没有就是空串）。"""
+    """做卡、改卡时：成员这次写的字（a 里的）逐行对。有明摆着不是那几秒讲的，退回来一次，写明是哪一行、那几秒讲了什么；成员再来就照做，写了原因的记下来，回一句说明（没有就是空串）。"""
     text = {k: getattr(a, k) for k in FIELDS if getattr(a, k, None)}
     off, soft = unsaid(work, ctx, a.name, episode, start, end, text, found, source, fine, a.title or title)
-    new, again = sort_out(work, a.name, off)
+    new, again = sort_out(work, a.name, off, getattr(a, 'why', ''), ctx)
     if new:
         words, body = said_there(template, found), 'items' if template == '要点' else 'quote'
-        raise Bad(f'这次先没做，卡上有 {len(new)} 行和成片第 {start:g} 到 {end:g} 秒讲的对不上：{"，".join(y for _, _, y in new)}。{told(found, source)}\n'
-                  + (f'要照那几秒真讲的写，就把 --{body} 换成 {words}；' if words else '') + f'想写的是别处讲的，就换 --says 的秒数；转写听错的先 material fix 改。{ONCE}')
-    return '；'.join(x for x in (insisted(again), *soft) if x)
+        raise Bad(f'这次先没做，卡上有 {len(new)} 行和成片第 {start:g} 到 {end:g} 秒讲的对不上：{"，".join(y for _, _, y, *_ in new)}。{told(found, source)}\n'
+                  + (f'要照那几秒真讲的写，就把 --{body} 换成 {words}；' if words else '') + f'转写听错的先 material fix 改。{ONCE}')
+    return '；'.join(x for x in (insisted(again, reason(work, a.name, again, getattr(a, 'why', ''))), *soft) if x)
 
 
 def recheck(work, a, ctx, scene):
@@ -369,8 +390,8 @@ def card_words(plan):
     return sorted({bare(x) for s in plan['scenes'] if s.get('template') in CARDS for _, x in lines_of(s.get('text') or {})})
 
 
-def gate(work, ctx, plan, name, episode, at, settled=()):
-    """anim put：叠在实拍上的要点、金句卡，照它真出现的那几秒再逐行对一遍。明摆着对不上的退回来一次，写明是哪一行、那几秒讲了什么、怎么改；原样再放就放，回话里留一句。
+def gate(work, ctx, plan, name, episode, at, settled=(), speed=1.0, why=''):
+    """anim put：叠在实拍上的要点、金句卡，照它真出现的那几秒再逐行对一遍。明摆着对不上的退回来一次，写明是哪一行、那几秒讲了什么、怎么改；再放就放，写了原因的记下来，回话里留一句。
     settled：已经在时间线上、字没改过的那几行（换颜色重渲、用户自己挪过），不再对。
     标题模板做的字（人名条、片头大字也用它）不拦：写的是别的时候原样讲过的话，回一句给成员看。"""
     spans, bad, soft, cards = W.spans(plan), [], [], sum(s.get('template') in CARDS for s in plan['scenes'])
@@ -378,7 +399,7 @@ def gate(work, ctx, plan, name, episode, at, settled=()):
         text, head = s.get('text') or {}, s.get('template') == '标题'
         if not head and s.get('template') not in CARDS:
             continue
-        a, b = (round(x + at, 3) for x in spans[str(s['id'])])
+        a, b = (round(x / speed + at, 3) for x in spans[str(s['id'])])
         fine = asked_for(text, ctx, (s.get('says') or {}).get('owner')) | set(settled)
         if not head and all(bare(x) in fine for _, x in lines_of(text)):   # 都是用户点名要的、或者早就在片子里的：不用对
             continue
@@ -395,8 +416,9 @@ def gate(work, ctx, plan, name, episode, at, settled=()):
                 soft.append(f'第 {s["id"]} 场在成片第 {a:g} 到 {b:g} 秒：{"，".join(y for _, _, y in off)}。照放了，要不要改你定。{told(found, source)}')
             continue
         off, more = unsaid(work, ctx, name, episode, a, b, text, found, source, fine)
-        off, again = sort_out(work, name, off)
-        more = [x for x in (insisted(again), *more) if x]
+        off, again = sort_out(work, name, off, why, ctx)
+        off = [x[:3] for x in off]
+        more = [x for x in (insisted(again, reason(work, name, again, why)), *more) if x]
         if off:
             fix = refill(name, s['id'], s['template'], episode, a, b, found) if cards < 2 else ''
             bad.append(f'第 {s["id"]} 场在成片第 {a:g} 到 {b:g} 秒：{"，".join(y for _, _, y in off)}。{told(found, source)}\n'
@@ -441,14 +463,14 @@ def fill(work, a, ctx, template, scene_id='', old=None, strict=False):
     length = round(min(max(end - start, 0.5), LONGEST), 3)
     if strict and body in given and all(bare(x) in owner for _, x in lines_of(mine)):
         a.title = a.title if template != '要点' or a.title is not None else own or '要点'
-        return dict(episode=episode, start=start, end=end, filled={}, **keep), length, '卡上的字用户自己说过要写，照写的放，没有和讲话对。'
+        return dict(episode=episode, start=start, end=end, filled={}, **keep), length, f'卡上的字用户自己说过要写，照写的放，{UNCHECKED}。'
     try:
         found, source, quiet = spoken(work, ctx, a.name, episode, start, end) if strict else (*heard(work, ctx, a.name, episode, start, end), False)
     except Bad as error:
         if not strict or body not in given or not callable(ctx.get('anim_said')) or not (W.Path(work) / W.EPISODES / f'{episode}.json').is_file():   # 集名写错了照旧说清
             raise
         a.title = a.title if template != '要点' or a.title is not None else own or '要点'   # 没转写过：没有东西可对，成员写的照放，说清没对过
-        return dict(episode=episode, start=start, end=end, filled={}, **keep), length, f'卡上的字照你写的放，没有和讲话对。{error}'
+        return dict(episode=episode, start=start, end=end, filled={}, **keep), length, f'卡上的字照你写的放，{UNCHECKED}。{error}'
     if strict and not quiet and (off := fit(work, ctx, a, episode, start, end, template, found, source, owner, text.get('title') or '')):
         notes.append(off)
     if not found and body not in given:

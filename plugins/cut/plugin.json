@@ -11,6 +11,13 @@
       "argv": ["--ep", "{file}"],
       "under": "时间线",
       "types": [".json"]
+    },
+    {
+      "as": "cut_landed",
+      "to": "anim",
+      "argv": ["landed", "{name}", "{file}"],
+      "under": "时间线",
+      "types": [".json"]
     }
   ],
   "needs": [

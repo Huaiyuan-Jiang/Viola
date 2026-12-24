@@ -133,7 +133,7 @@ LOOP = {
     'loop-tick': dict(label='点头', period=1.0, energy=2, props=dict(rotation=[(0, 0, 'out'), (0.15, -6, 'in_out'), (0.3, 0, ''), (1, 0, '')]),
                       desc='每秒歪一下头，像在打拍子。配有节奏的音乐、口播里的提示标签；片段 1 秒以上。'),
     'loop-drift': dict(label='慢推', period=0, energy=1, props=dict(scale=[(0, 1, 'linear'), (1, 1.08, '')]),
-                       desc='整段慢慢放大一点，电影片名、引文、静止的画面用它不显得死；片段越长越自然。'),
+                       desc='整段慢慢放大一点，电影片名、引文、要慢慢往里带的画面；片段越长越自然。'),
     'loop-spin': dict(label='转圈', period=3.0, energy=2, props=dict(rotation=[(0, 0, 'linear'), (1, 360, '')]),
                       desc='一直匀速转。圆形贴纸、徽章、唱片、加载图标；字不要用（转起来读不了）。', clip_only=True),
 }

@@ -36,9 +36,9 @@ USAGE = {
     'lint': 'deliver lint 标题.txt --items 10 --len 30-38 [--exclude 标点] 逐条查标题和说明，或 deliver lint 文案.txt [--min-chars 字数] [--max-chars 字数] [--max-line 每行最多几个字] [--no-punc] [--blanks 2,3,6]',
     'style': 'deliver style init [--out 文稿样式.json] [--force]',
     'compare': 'deliver compare 清单.json [--out 对照.pdf] [--font 字体文件名]。清单格式：{"title": "第1话", "items": [{"image": "整理图/001.jpg", "pairs": [["原文","译文"]], "lines": ["口播一句"]}]}',
-    'board': 'deliver board 时间线/集名.json [--out 分镜表.xlsx] [--title 标题]，或 deliver board 清单.json（每项 image 或 video 加 frame、desc、line、note）',
+    'board': 'deliver board 时间线/集名.json [--out 分镜表.xlsx] [--title 标题] [--keep-raw "一句原因"]，或 deliver board 清单.json（每项 image 或 video 加 frame、desc、line、note）',
     'pack': 'deliver pack 文件或文件夹… [--out 交付/包.zip] [--root 最外层文件夹名]',
-    'pr': 'deliver pr 时间线/集名.json [--out 文件夹] [--no-copy] [--allow-missing]',
+    'pr': 'deliver pr 时间线/集名.json [--out 文件夹] [--no-copy] [--allow-missing] [--keep-raw "一句原因"]',
     'clips': 'deliver clips 导出/成片.mp4 时间=说明 …（时间写 68、1:08 或 1分08秒，说明可不写） [--confirm 照审片员记的要本人确认的位置切] [--around 前后各留几秒，默认 3] [--out 导出/请听一下]',
     'archive': 'deliver archive 标题 --final 成片.mp4 [--version v2] [--project 路径…] [--deliver 路径…] [--to 归档根目录] [--config 配置.json] [--note 说明] [--date 2030-01-01] [--dry-run] [--no-preview] [--force]；deliver archive init [--out 归档配置.json] [--force]',
 }
@@ -170,10 +170,11 @@ def _board(args, ctx):
     p.add_argument('source')
     p.add_argument('--out', default='')
     p.add_argument('--title', default='')
+    p.add_argument('--keep-raw', default='')   # 有几秒换不上处理过的画面，看过没问题：写一句原因照出，和 cut export 的同一个
     a = p.parse_args(args)
     work = ctx['work']
     a.source = timeline_rel(work, a.source)
-    text, bad = board.build(work, scratch_dir(ctx), a.source, a.out, not _is_timeline(work, a.source), a.title)
+    text, bad = board.build(work, scratch_dir(ctx), a.source, a.out, not _is_timeline(work, a.source), a.title, a.keep_raw)
     return text, 1 if bad else 0
 
 
@@ -194,8 +195,9 @@ def _pr(args, ctx):
     p.add_argument('--out', default='')
     p.add_argument('--no-copy', action='store_true')
     p.add_argument('--allow-missing', action='store_true')
+    p.add_argument('--keep-raw', default='')
     a = p.parse_args(args)
-    return pr.build(ctx['work'], a.source, a.out, not a.no_copy, a.allow_missing), 0
+    return pr.build(ctx['work'], a.source, a.out, not a.no_copy, a.allow_missing, a.keep_raw), 0
 
 
 def _archive(args, ctx):

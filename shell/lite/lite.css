@@ -223,6 +223,14 @@ svg { display: block; }
 .me { display: flex; justify-content: flex-end; }
 .me .b { max-width: 72%; background: var(--bubble); border-radius: 18px 18px 6px 18px; padding: 9px 15px; white-space: pre-wrap; }
 .me + .me { margin-top: 4px; }
+.me.src { color: var(--ink3); font-size: 12px; margin-bottom: 4px; }   /* 别的 AI 软件交代的那句，上面写明是它说的 */
+.home .outwork { flex: none; width: var(--homeW); max-width: 100%; margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }   /* 首页：别的 AI 软件叫的活正在干 */
+.home .outwork[hidden] { display: none; }
+.outrow { position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 14px; background: var(--surface); }
+.outrow .outgo { flex: 1; min-width: 0; text-align: left; color: var(--text); font-size: 13px; line-height: 1.5; }
+.outrow .outgo::after { content: ""; position: absolute; inset: 0; border-radius: 14px; }   /* 整行都能点 */
+.outrow:hover { background: var(--surface2); }
+.outrow .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
 .me:not(:last-child) > .b, .me:not(:last-child) > .filechip { border-bottom-right-radius: 18px; }   /* 一句话加几个文件：只有最后一个带小尖角 */
 .filechip { display: flex; align-items: center; gap: 10px; max-width: 72%; background: var(--bubble); border-radius: 18px 18px 6px 18px; padding: 5px 15px 5px 5px; }
 .filechip .fthumb { width: 64px; height: 40px; border-radius: 12px; overflow: hidden; flex: none; }
@@ -296,6 +304,7 @@ svg { display: block; }
 .helper .hf { width: 26px; height: 26px; border-radius: 50%; background-color: var(--surface2); background-size: 220%; background-position: 50% 50%; animation: bob 2.2s ease-in-out infinite; }
 .prog .calm { margin-top: 16px; padding-top: 14px; box-shadow: inset 0 1px 0 var(--surface2); font-size: 13.5px; color: var(--ink2); }
 .doneline { display: flex; align-items: center; gap: 10px; color: var(--ink2); font-size: 13.5px; }
+.vi .sendstep { display: flex; align-items: center; gap: 8px; }   /* 这句话正在交：一行说在做哪一步 */
 .sysline { align-self: center; max-width: 88%; margin: 2px auto; text-align: center; color: var(--ink2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .doneline .ic { width: 18px; height: 18px; padding: 3px; border-radius: 50%; background: var(--violet); color: #fff; stroke-width: 3; }
 
@@ -786,11 +795,14 @@ body.still .blk.enter { animation: none; }
 .selmenu[hidden] { display: none; }
 
 /* 首页和首次接入共用。对话框独立于会刷新和重画的首页。 */
-.home-key { margin: auto; width: min(432px, 94vw); border: 1px solid var(--g5); border-radius: 22px; padding: 26px; color: var(--text); background: var(--surface); box-shadow: 0 14px 60px #0002; }
+.home-key { margin: auto; width: min(480px, 94vw); max-height: 94vh; overflow-y: auto; border: 1px solid var(--g5); border-radius: 22px; padding: 26px; color: var(--text); background: var(--surface); box-shadow: 0 14px 60px #0002; }
 .home-key::backdrop { background: #10131a55; }
 .home-key h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .home-key p, .home-key [role=status] { font-size: 14px; line-height: 1.65; color: var(--ink2); overflow-wrap: anywhere; }
-.home-key p { margin: 10px 0 16px; }
+.home-key p { margin: 10px 0; }
+.home-key .btn[data-k=site] { margin: 2px 0 14px; }
+.home-key .hk-more { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--g5); }
+.home-key .hk-more p { font-size: 13px; line-height: 1.6; margin: 8px 0; }
 .home-key [role=status]:not(:empty) { margin-top: 10px; }
 .home-key [role=status].bad { color: var(--pink); }
 .home-key progress { width: 100%; height: 7px; margin-top: 16px; accent-color: var(--accent); }

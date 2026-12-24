@@ -8,6 +8,15 @@
   const RES=[[480,'480P'],[720,'720P'],[1080,'1080P'],[1440,'2K'],[2160,'4K']];
   const QUALITY=[['small','更省空间'],['standard','推荐'],['high','更清晰']];
   const plain=e=>String(e&&e.message||e||'').replace(/^Error invoking remote method '[^']+': (Error: )?/,'');
+  // 成片名里 Windows 不许用的：说清是哪几个字符。换行这类看不见的不在这里说，存的时候自己去掉（export.cjs 的 cleanName）
+  const nameText={"bad": "文件名里不能有 {chars}，删掉或换成别的再导出。", "dot": "文件名开头或结尾不能是「.」，删掉再导出。", "kept": "「{name}」是 Windows 留着自己用的名字，换一个再导出。"};
+  function nameProblem(given){
+    const s=given.trim(),bad=[...new Set(s.match(/[\\/:*?"<>|]/g)||[])];
+    if(bad.length)return nameText.bad.split('{chars}').join(bad.join(' '));
+    if(/^[.]|[.]$/.test(s))return nameText.dot;
+    if(/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *([.].*)?$/i.test(s))return nameText.kept.split('{name}').join(s);   // 后面带点的也不行：nul.第一版
+    return '';
+  }
   // 与 export.cjs.rateFor 保持一致。自动档仍由主进程算最终值。
   const rateText={
     "rate": "视频码率",
@@ -30,6 +39,18 @@
   // 出片前拦下来以后，每一段后面的按钮和点了以后的话（post-guard-say.js 是上面那段话）
   const heldText={back:'换回处理画面',backDone:'这一段已换回处理过的画面，再点一次「导出」就行。',
     page:'去后期页看看',raw:'这段用原片',rawDone:'这一段已改用原画面，再点一次「导出」就行。'};
+  // 拦下来以后：每一段后面都有能走通的路，选完要再点一次。导成片、导剪辑工程都用这一份。o：ok 这时候还能不能改，setRaw 记下用户选的，done 改好了说一句，第二个数是还剩几段没选，openPost 去后期页
+  function heldRows(box,list,o){box.replaceChildren();box.classList.remove('hidden');const many=list.length>1,seen=new Set();let left=0;
+    for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
+      const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
+      const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
+      // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
+      const change=async(on,said)=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
+        if(!await o.setRaw([x.clip],x.ids||[x.id],on)){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}o.done(said,--left);};left++;
+      if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
+      else if(x.page&&o.openPost)add(heldText.page,()=>o.openPost(x.id));
+      add(heldText.raw,()=>change(true,heldText.rawDone));
+      box.append(row);}}
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -154,7 +175,7 @@
   function open(ctx){
     const previous=jobs.get(ctx.folder);
     if(previous&&(!previous.over||previous.dialog.open)){const dialog=previous.dialog;if(!dialog.isConnected)ctx.host.append(dialog);if(!dialog.open)dialog.showModal();visible=previous;return;}
-    const doc=ctx.doc,W=doc.canvas.width,H=doc.canvas.height,short=Math.min(W,H);
+    let doc=ctx.doc;const W=doc.canvas.width,H=doc.canvas.height,short=Math.min(W,H);
     const st={name:String(doc.name||'成片').slice(0,60),height:(RES.find(r=>r[0]===short)||[1080])[0],fps:doc.canvas.fps,quality:'standard',format:'mp4'};
     const d=el('dialog','cut-dialog cut-ex');d.setAttribute('aria-label','导出');d.append(el('h2','','导出'));
     const form=el('div','cut-ex-form');d.append(form);
@@ -217,7 +238,7 @@
       const duration=choice.opts.to!=null?choice.opts.to-choice.opts.from:M.duration(doc);
       summary.textContent=choice.desc+(audio?'':'，'+st.fps+' 帧/秒')+'，'+choice.interval+'，时长 '+Number(duration.toFixed(3))+' 秒。存到项目里的「导出」文件夹。';
       let problem=choice.problem;
-      if(/^[.]|[\\/:*?"<>|\x00-\x1f]|[.]$/.test(st.name.trim()))problem='请填写文件名，不要填路径。';
+      problem=nameProblem(st.name)||problem;
       // ffmpeg 在、配套的 ffprobe 哪里都找不到：读不了素材，视频和声音都导不出来，打开就说清缺什么
       if(probe&&probe.ffmpeg&&probe.ffprobe===false)problem=String(probe.noProbe||'').split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola');
       if(probe&&!probe.ffmpeg){
@@ -249,8 +270,12 @@
       Object.assign(job,{over:false,id:null,stopped:false,started:true,files:[],cpu:false,seconds:0,quiet:''});during.classList.add('hidden');form.classList.add('hidden');warn.classList.add('hidden');prog.classList.remove('hidden');go.disabled=true;cancel.textContent='停止导出';state.classList.remove('bad');fill.style.width='0%';
       try{state.textContent='正在存最后的改动…';await ctx.flush();
         if(!ctx.isCurrent()||ctx.current()!==doc)throw Error('已经离开这一集了');
-        const flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
-        if(flat.tracks.some(t=>t.clips.some(c=>c.pending_reverse)))throw Error('倒放的片段还在做，做好了再导出');
+        let flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
+        const lost=()=>flat.tracks.some(t=>t.clips.some(c=>c.pending_reverse));
+        // 缺倒放的副本（上次磁盘满了这类没做成的）：点导出就再做一次。还是没做成的，不拿以前那份悄悄顶上，照出片前那一道停下来，由用户选
+        if(lost()&&ctx.remake){state.textContent='正在做倒放…';const next=await ctx.remake();if(!ctx.isCurrent())throw Error('已经离开这一集了');doc=ctx.doc=next;flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
+          const why=lost()&&ctx.reverseWhy();if(why){const first=[...why.values()][0],raw=M.rawInstead(doc,ctx.posts(),w=>(why.get(M.needKey(w))||first).split('。')[0]);if(!raw)throw Error('倒放没做成：'+first);flat=M.flatten(raw,{posts:ctx.posts(),mediaDur:ctx.mediaDur});}}
+        if(lost())throw Error('倒放的片段还在做，做好了再导出');
         const {opts,versions}=job.choice;
         const base={name:st.name.trim(),quality:st.quality,...opts};
         if(!opts.sound)Object.assign(base,{height:st.height,fps:st.fps,format:st.format},custom?{bitrate:Number(number.value.trim())}:{});
@@ -286,18 +311,8 @@
         };
         await job.next();
       }catch(e){finish(job.stopped?'stopped':'failed',plain(e));}};
-    // 拦下来以后：每一段后面都有能走通的路。选完要再点一次导出
-    function drawHeld(list){heldBox.replaceChildren();heldBox.classList.remove('hidden');const many=list.length>1,seen=new Set();
-      for(const x of list){const key=x.clip+'|'+(x.ids||[x.id]).join();if(seen.has(key))continue;seen.add(key);
-        const row=el('div','cut-ex-why');row.append(el('span','',many?`${x.from} 秒「${x.file}」`:''));
-        const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
-        // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
-        const change=async(on,said)=>{if(ctx.current()!==doc&&ctx.current()!==ctx.doc||!ctx.isCurrent())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
-          if(!await ctx.setRaw([x.clip],x.ids||[x.id],on)){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;};
-        if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
-        else if(x.page&&ctx.openPost)add(heldText.page,()=>{d.close();ctx.openPost(x.id);});
-        add(heldText.raw,()=>change(true,heldText.rawDone));
-        heldBox.append(row);}}
+    const drawHeld=list=>heldRows(heldBox,list,{setRaw:ctx.setRaw,ok:()=>(ctx.current()===doc||ctx.current()===ctx.doc)&&ctx.isCurrent(),done:said=>{ctx.doc=ctx.current();state.classList.remove('bad');state.textContent=said;},
+      openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);})});
     function stop(){if(!job||job.over)return;job.stopped=true;cancel.disabled=true;state.textContent='正在停…';if(job.id||job.starting)ctx.api.cut('export-stop',{folder:ctx.folder,id:job.id||''}).catch(()=>{});}
     function finish(kind,why){if(!job)return;job.over=true;job.next=null;job.early=null;
       const saved=job.files.length?' 已存到项目里：'+job.files.join('、')+'。':'';
@@ -347,12 +362,13 @@
       }};
       if(value===null)b.onclick();
     }
-    const note=el('div','cut-ex-warn','工程文件只引用原素材，换到其他电脑打开需要重新链接素材。文字会单独导出为 SRT 字幕文件，不保留样式。以下内容不会保留：定格、变速、倒放、转场、关键帧、裁剪、蒙版、镜像、位置、缩放、旋转、透明度、调色、淡入淡出、纯色片段、分组和预览后期效果。OTIO 只会在附加信息里记录音量，导入其他软件后请核对音量。');
+    const note=el('div','cut-ex-warn','工程文件只引用素材和你在后期页处理好的画面，换到其他电脑打开需要重新链接。文字会单独导出为 SRT 字幕文件，不保留样式。以下内容不会保留：定格、变速、倒放、转场、关键帧、裁剪、蒙版、镜像、位置、缩放、旋转、透明度、调色、淡入淡出、纯色片段和分组。OTIO 只会在附加信息里记录音量，导入其他软件后请核对音量。');
     const status=el('div','cut-ex-state');
     status.setAttribute('role','status');status.style.userSelect='text';
     const foot=el('div','cut-ex-foot'),cancel=el('button','cut-ex-cancel','取消'),go=el('button','cut-ex-go','生成工程');
     cancel.type=go.type='button';foot.append(cancel,go);
-    d.append(el('h2','','导出剪辑工程'),info,el('p','cut-ex-sum','选择工程格式，每次都会在「导出/剪辑软件工程」里新建文件夹。'),formats,note,status,foot);
+    const heldBox=el('div','hidden');
+    d.append(el('h2','','导出剪辑工程'),info,el('p','cut-ex-sum','选择工程格式，每次都会在「导出/剪辑软件工程」里新建文件夹。'),formats,note,status,foot,heldBox);
     function check(){
       try{return ctx.current()?ctx.blocked():'项目或集已变化，请重新选择。';}
       catch{return '暂时核对不了保存状态，请确认已保存后再生成。';}
@@ -373,9 +389,14 @@
       try{
         const r=await ctx.api.cut('handoff',{folder,file,hash,only});
         if(d.open)finish('已存到'+r.folder+'，包含文件：'+r.files.join('、')+'。'+r.notes);
-      }catch(e){if(d.open)finish('生成失败：'+plain(e).split('\x1e')[0]);}
+      }catch(e){const said=plain(e).split('\x1e')[0];if(!d.open)return;finish('生成失败：'+said.split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola'));
+        // 后期页处理过的画面换不上：和导出成片一样，在每一段后面给能走的路。改好要等时间线存好，重新打开这个框
+        if(!ctx.setRaw||!said.includes('「'+heldText.raw+'」'))return;
+        const held=await ctx.api.cut('post-left',{folder,file,hash}).catch(()=>null);
+        if(held&&held.list&&held.list.length&&d.open)heldRows(heldBox,held.list,{setRaw:ctx.setRaw,ok:()=>ctx.here(),openPost:ctx.openPost&&(id=>{d.close();ctx.openPost(id);}),
+          done:async(said,more)=>{status.textContent=said.replace('「导出」','「生成工程」');if(more)return;await ctx.flush();if(!d.open)return;d.close();ctx.again(status.textContent);}});}
     };
-    const why=check();if(why)finish(why);
+    const why=check();if(why)finish(why);else if(ctx.said)status.textContent=ctx.said;
     transfer={folder,dialog:d};ctx.host.append(d);d.showModal();cancel.focus();
   }
   function leave(folder){

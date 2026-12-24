@@ -121,7 +121,7 @@ def call(bridge, request):
         raise ValueError(CHANGE_SWITCHED)
     if method in FOUND_FIRST:
         found_on_path()
-    if method == 'select': result = bridge.select(request['folder'], request.get('rawEvents', True))
+    if method == 'select': result = bridge.select(request['folder'], request.get('rawEvents', True), request.get('name') if isinstance(request.get('name'), str) else None)
     # 选中并取第一份快照是一件事（同在慢的道上、做完才轮到下一次选），打开 A 不会拿回 B 的快照
     elif method == 'open': result = bridge.open_project(request['folder'], request.get('rawEvents', True), request.get('legacy') is not False)
     elif method == 'ask': result = bridge.ask(request['text'], to=request.get('to','viola'), **{k: request[k] for k in ('shown', 'workflow') if request.get(k)})   # 按钮替用户发的长请求：对话里显示的短话
@@ -197,7 +197,7 @@ def call(bridge, request):
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         from cut_handoff import handoff
-        result = handoff(folder, request.get('file'), request.get('hash'), request.get('only'))
+        result = handoff(folder, request.get('file'), request.get('hash'), request.get('only'), request.get('swap'))
     elif method == 'cutPreset':
         # 按表新建只写请求所属项目。按镜更新和口播分析只读项目，其他预设只计算属性。
         if str(ROOT) not in sys.path:

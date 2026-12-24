@@ -496,6 +496,7 @@ def told(text, name=''):
         text = re.sub(r'第 (\d+) 项。', r'第 \1 步：', text).replace('项出错', '步出错').replace('项引用', '步引用')
     text = text.replace('请改好清单再运行原命令，保留版本核对参数。', '改好这几步，整批再交一次。')
     text = re.sub(r'在本项参数末尾加 "--confirm-voice"|在原命令末尾加 --confirm-voice', '给这一步加 "confirm_voice": true（先确认用户就是要剪这句话）', text)
+    text = re.sub(r'(\S+\.json) 不是时间线文件：[^\n]*', r'时间线文件「\1」的内容不对，没法读取。请让用户在小薇里打开这一集看一眼。', text)
     text = re.sub(r'(例如|例：|写法：)\s*(\[\[|cut )[^。\n]*。?', '', text)
     words = '|'.join(['集名', '片段', '"[^"]*"', rf'[A-Za-z0-9@<\-][^{MARKS}]*', *([re.escape(name)] if name else [])])   # 命令后面跟着的参数；中文说明不算
     text = re.sub(rf'[^{STOPS}\n]*cut (?!(?:{"|".join(TOOL)})\b)\w+[^{STOPS}\n]*[{STOPS}]?', '', text)   # 对方手上没有的命令：整句不说，不留半句

@@ -89,6 +89,16 @@ def talk(work, ctx, name, episode, a, b):
     return sorted(words + lines, key=lambda w: w[0]) or None
 
 
+def joined(words, a, b):
+    """a 到 b 秒里讲的，连成一句：词和词隔得开的地方断开，免得两个数连成一个。"""
+    out, last = '', None
+    for x, y, w in words or []:
+        if y > a and x < b:
+            out += ('，' if last is not None and x - last > 0.5 else '') + w
+            last = y
+    return out
+
+
 def numbers_of(scene):
     """这一场上要对的数：[(数, 单位)]。"""
     from . import templates as T
@@ -98,37 +108,94 @@ def numbers_of(scene):
     return [(T.fmt(v), p) for _, v, p in T.bars_of(text.get('bars'))]
 
 
-def rolling(said, start):
-    """数字卡滚多少毫秒：said 是成片第几秒说到（None 是没说到），start 是这张卡从成片第几秒出现。"""
+def named(scene):
+    """这一场上的数带着名字：[(数, 单位, 名字)]。数字卡的名字是底下那行说明。"""
+    from . import templates as T
+    text = scene.get('text') or {}
+    names = [str(text.get('label') or '')] if scene.get('template') == '数字' else [n for n, _, _ in T.bars_of(text.get('bars'))]
+    return [(v, u, n) for (v, u), n in zip(numbers_of(scene), names)]
+
+
+def figures_on(plan):
+    """这段动画现在的每一个数：[[场号, 300份], …]。记在分镜里，放过以后没改过数的不再对。"""
+    return [[str(s['id']), f'{v}{u}'] for s in plan['scenes'] if s.get('template') in TEMPLATES for v, u in numbers_of(s)]
+
+
+def spot(place, second):
+    """动画里第几秒，是成片第几秒。place 是 (放在成片第几秒, 从动画第几秒开始放, 速度)。"""
+    start, inn, speed = place
+    return start + (second - inn) / speed
+
+
+def check(work, ctx, plan, name, episode, places, settled=()):
+    """放进时间线以前：数字卡、柱状图上的数和它在画面上那几秒讲的对一遍。回 (对不上的 [(场号, 卡上写的, 为什么)], 那几秒没讲到的 [场号和数], 有没有对成)。
+    用户自己说过的数、settled（已经在片子里、数没改过的）不对。"""
+    from . import card_lines
+    asked = ctx.get('heard')
+    asked = list(asked()) if callable(asked) else []
+    spans, wrong, unsaid, done = W.spans(plan), [], [], True
+    for s in plan['scenes'] if callable(ctx.get('anim_said')) else ():
+        if s.get('template') not in TEMPLATES:
+            continue
+        cards = [x for x in named(s) if [str(s['id']), f'{x[0]}{x[1]}'] not in settled and not card_lines.wanted(f'{x[0]}{x[1]}', asked)]
+        if not cards:
+            continue
+        a, b = (spot(places[0], x) for x in spans[str(s['id'])])
+        words = talk(work, ctx, name, episode, a - BEFORE, b + 0.6)
+        done = done and words is not None
+        off, quiet = figures.off_talk(cards, joined(words, a - 0.3, b + 0.6), joined(words, a - BEFORE, b + 0.6))
+        wrong += [(str(s['id']), x, f'第 {s["id"]} 场写的是 {x}，那几秒讲的是 {"、".join(y)}') for x, y in off]
+        unsaid += [f'第 {s["id"]} 场的 {x}' for x in quiet]
+    return wrong, unsaid, done
+
+
+def rolling(said, place, first):
+    """数字卡在动画里滚多少毫秒：said 是成片第几秒说到（None 是没说到），first 是这一场从动画第几秒开始。片段变过速的，滚的时间跟着换算。"""
+    speed = place[2]
     if said is None:
-        return QUIET
-    room = int(round((said - start) * 1000)) - AHEAD
-    return 0 if room < LEAST else min(room, MOST)
+        return int(round(QUIET * speed))
+    room = (said - spot(place, first)) * 1000 - AHEAD   # 观众看到的毫秒
+    return 0 if room < LEAST else int(round(min(room, MOST) * speed))
 
 
-def settle(work, ctx, plan, name, episode, at, by_hand=lambda scene: False):
+def mine(plan):
+    """归这里管的几场：新做的数字卡、柱状图（分镜里有 roll 的）。"""
+    return [s for s in plan['scenes'] if s.get('template') in TEMPLATES and 'roll' in s]
+
+
+def earlier(now, before):
+    """有没有哪个数现在说到得比上次放的时候早（差 50 毫秒以内不算）。"""
+    return any(x is not None and (y is None or x < y - 50) for x, y in zip(now or [], before or [None] * len(now or [])))
+
+
+def settle(work, ctx, plan, name, episode, places, by_hand=lambda scene: False):
     """放进时间线以前：照说到每个数的那一刻，重定每一场的 roll。只管新做的（分镜里有 roll 的）。
     by_hand：这一场的场景文件成员手改过。手改过的不动（重出会把改的冲掉），只说第几秒说到，请成员自己对。
+    places：这个动画在时间线上放着的每一处 [(放在成片第几秒, 从动画第几秒开始放, 速度)]。放了几处的照最早说到的那一处定，哪一处都不会晚。
     回 (改了哪几场, 给成员的话)；成员的话只说数字卡和柱状图说到的是第几秒、停在第几秒。"""
-    mine = [s for s in plan['scenes'] if s.get('template') in TEMPLATES and 'roll' in s]
-    if not mine:
+    if not mine(plan):
         return [], ''
     spans, changed, told = W.spans(plan), [], []
-    for s in mine:
-        a, b = (x + at for x in spans[str(s['id'])])
-        words = talk(work, ctx, name, episode, a - BEFORE, b)
-        times = [said_at(words, v, u) if words else None for v, u in numbers_of(s)]
+    for s in mine(plan):
+        first, end = spans[str(s['id'])]
+        heard = []   # 每一处：每个数是成片第几秒说到的
+        for place in places:
+            a, b = spot(place, first), spot(place, end)
+            words = talk(work, ctx, name, episode, a - BEFORE, b)
+            heard.append([said_at(words, v, u) if words else None for v, u in numbers_of(s)])
+        times, a = heard[0], spot(places[0], first)
+        s['said'] = [min((int(round((t - spot(p, first)) * 1000 * p[2])) for p, ts in zip(places, heard) if (t := ts[k]) is not None), default=None) for k in range(len(times))]   # 动画里第几毫秒说到
         if by_hand(s):
             some = [f'{v}{u} 第 {round(t, 2):g} 秒' for (v, u), t in zip(numbers_of(s), times) if t is not None]
             if some:
                 told.append(f'第 {s["id"]} 场你手改过，软件没动它，口播在成片这几秒说到：{"、".join(some)}，请自己对一下，那一刻画面上要已经是这个数')
             continue
         if s['template'] == '数字':
-            roll, said, (value, unit) = rolling(times[0], a), times[0], numbers_of(s)[0]
+            roll, said, (value, unit) = min(rolling(ts[0], p, first) for p, ts in zip(places, heard)), times[0], numbers_of(s)[0]
             if said is not None:
-                told.append(f'第 {s["id"]} 场的 {value}{unit}：成片第 {round(said, 2):g} 秒说到，' + (f'第 {round(a + roll / 1000, 2):g} 秒就停稳了' if roll else '来不及滚，一出来就是整数'))
+                told.append(f'第 {s["id"]} 场的 {value}{unit}：成片第 {round(said, 2):g} 秒说到，' + (f'第 {round(a + roll / 1000 / places[0][2], 2):g} 秒就停稳了' if roll else '来不及滚，一出来就是整数'))
         else:
-            roll = [None if t is None else max(0, int(round((t - a) * 1000)) - AHEAD) for t in times]
+            roll = [None if t is None else max(0, int(t - AHEAD * places[0][2])) for t in s['said']]
             some = [f'{v}{u}（第 {round(t, 2):g} 秒）' for (v, u), t in zip(numbers_of(s), times) if t is not None]
             if some:
                 told.append(f'第 {s["id"]} 场照说到的时刻出数：{"、".join(some)}，说到以前都已经在画面上')

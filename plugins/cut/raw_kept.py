@@ -1,9 +1,12 @@
 """用户在后期页处理过（打码、去水印这类）、这次照成员写的原因用了没处理过的画面：出好以后回给成员的话，和交片时软件自己对用户说的话。
-是哪几秒由出片前那一道算（shell/cut/post-guard.cjs），它每出一次在用户文件夹里记一行（没有露着的也记），这里只念。"""
+是哪几秒由出片前那一道算（shell/cut/post-guard.cjs），每出一次片、每导一次工程（draftout、nleout、deliver 的 mended.py）在用户文件夹里记一行，没有露着的也记，这里只念。"""
 import hashlib
 import json
 import os
 from pathlib import Path
+
+
+NOUN = dict(jianying='剪映草稿', nle='剪辑工程', pr='剪辑工程', board='分镜表')   # 别的都是成片
 
 
 def _span(r):
@@ -42,7 +45,7 @@ def tells(work, started, reply=''):
     out = []
     for i, e in enumerate(films):
         later = [k for k in range(i + 1, len(films)) if (films[k]['ep'], films[k]['what'], films[k]['part']) == (e['ep'], e['what'], False)]
-        if later and (not (Path(work) / e['file']).is_file() or not given[i] and any(given[k] for k in later)):
+        if later and (not (Path(work) / e['file']).exists() or not given[i] and any(given[k] for k in later)):
             continue
-        out += [f'{"剪辑工程" if e["what"] == "project" else "成片"}「{e["name"]}」{x}' for x in e['rows']]
+        out += [f'{NOUN.get(e["what"], "成片")}「{e["name"]}」{x}' for x in e['rows']]
     return '\n'.join(dict.fromkeys(out))

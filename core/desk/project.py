@@ -750,7 +750,7 @@ def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
     called.update({n: title_of(dict(i, temp=True), n) for n, i in temps.items()})
     from .. import bases   # here, not at the top: the bases do not load with every project read
     for name, info in team.items():
-        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=info.get('about') or '', read_only=bool(info.get('read_only')), **({'effort': level} if (level := info.get('effort') or bases.level_in(info['base'], info['model'])) else {}),
+        seat = dict(seat=name, name=called[name], viola=name == 'viola', base=info['base'], model=bases.shown(info['base'], info['model']), temp=bool(info.get('temp')), about=model_kit.about_now(info.get('about')) or '', read_only=bool(info.get('read_only')), **({'effort': level} if (level := info.get('effort') or bases.level_in(info['base'], info['model'])) else {}),
                     **({'parent': info.get('parent'), 'retiring': True} if info.get('retiring') else {'parent': info.get('parent')} if info.get('temp') else {}),
                     sees_images=False if info.get('blind') else None, code='idle', job=None, round=0, doing='', act='', waiting_on=[], pushbacks=[],
                     quiet_s=0, last=None)

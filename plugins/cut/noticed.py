@@ -23,7 +23,7 @@ MOST = 12          # 一条成片最多列几种；软件自己查到的排在�
 TIMES = 6          # 同一种情况最多写出几处的秒数，再多写「等共几处」
 WHAT = dict(black='整幅画面是黑的', mostly_black='画面大部分是黑的', one_colour='整幅画面是一个颜色', silence='没有声音（这里没放声音片段，不是说话停顿）',
             retake='听着像同一句话说了两遍', level='声音突然变大或变小', under='原片的声音和解说一起响', unspoken='有字幕，没有说话声', tail='只有画面，没有声音和字幕',
-            still='画面一直停着没动', echo='字卡上的字和字幕几乎一样', boxed='图上框出来的字和这时说的话对不上',
+            echo='字卡上的字和字幕几乎一样', boxed='图上框出来的字和这时说的话对不上',
             mark='画面{corners}一直有不动的东西，可能是台标或水印', cutoff='字幕上有「{words}」，声音里没有', slip='原片这里改过口，留下的可能是说错的那遍', review='审片时提过「{say}」')
 LONG = '全片长{length}，你要的是「{asked}」'   # 不挂在哪一秒上的
 NOTED = '软件查到下面情况，请看一眼，也可能本来就该这样：{rows}。'
@@ -129,11 +129,11 @@ def heard(proof):
 
 
 def looked(proof, doc, keep=False):
-    """出片时照时间线查到的（一直不动的图、字卡和字幕同一句、框的字对不上）和后台看到的角上不动的东西。keep：用户说了台标、水印要留着。"""
+    """出片时照时间线查到的（字卡和字幕同一句、框的字对不上）和后台看到的角上不动的东西。keep：用户说了台标、水印要留着。"""
     found, out = proof.get('findings') if isinstance(proof, dict) else None, []
     pair = lambda p: isinstance(p, (list, tuple)) and len(p) == 2 and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in p)   # noqa: E731
     for f in found if isinstance(found, list) else []:
-        if not isinstance(f, dict) or f.get('kind') not in ('still', 'echo', 'boxed', 'mark') or f['kind'] == 'mark' and keep:
+        if not isinstance(f, dict) or f.get('kind') not in ('echo', 'boxed', 'mark') or f['kind'] == 'mark' and keep:
             continue
         where = [w for w in (f['where'] if isinstance(f.get('where'), list) else []) if isinstance(w, dict) and isinstance(w.get('spans'), list)]
         for w in where or [dict(spans=[[f.get('at'), f.get('to')]])]:   # 以前的记录没有 where，只有头一处
@@ -237,7 +237,7 @@ def listed(films):
 # 宁可漏：漏掉的那几处，软件自己照样对用户说；误退一次，成员就白多跑一轮。
 ABOUT = {k: re.compile(v, re.I) for k, v in dict(
     black=r'黑屏|黑场|黑画面|黑帧|是黑的|全黑', silence=r'没声|没有声音|无声|静音|断声|空白', retake=r'重说|重录|重复|说错|口误|两[遍次]', level=r'音量|响度|声音|人声|忽大忽小',
-    under=r'原声|现场声|同期声|人声|原片|一起响|重叠', unspoken=r'字幕', tail=r'片尾|结尾|收尾|空镜', still=r'推拉|静止|不动|动效|动画', echo=r'字卡', boxed=r'框|标注',
+    under=r'原声|现场声|同期声|人声|原片|一起响|重叠', unspoken=r'字幕', tail=r'片尾|结尾|收尾|空镜', echo=r'字卡', boxed=r'框|标注',
     mark=r'台标|水印|角标|logo|台徽|标识|标志|[左右][上下]角').items()}   # 回话在说哪一种情况
 END = r'(?:了|啦|的)?(?=$|[，,、）)：:]|\s(?!\s*\d))'   # 话到这里就说完了；「去掉了噪音」「裁掉了一点」后面还有别的，不算
 GAP = r'[^，,没不未无别]{0,8}'
@@ -247,7 +247,6 @@ GONE = r'(?:去掉|去除|去干净|删掉|删除|删干净|剪掉|剪干净|裁
 SOURCE = r'(?:原声|现场声|同期声|背景人声|(?:原片|原视频|素材|现场)[^，,没不未]{0,6}声音?)'
 LOGO = r'(?:台标|水印|角标|logo|台徽|(?:电视台|[左右][上下]角)的?(?:标识|标志))'
 VOICE = r'(?:声音|旁白|口播|说话|解说|人声)'
-MOVES = r'(?:推拉|缩放|动效|动起来|(?:缓慢|慢慢|逐渐)(?:放大|推近|移动))(?:动作|效果)?' + END
 DENIED = {k: re.compile('|'.join(v), re.I) for k, v in dict(
     black=(NONE + r'(?:黑屏|黑场|黑画面|黑帧|黑的地方|空画面)' + AFTER, r'(?:黑屏|黑场|黑画面|黑帧)' + GAP + GONE),
     silence=(r'(?:全程|全片|从头到尾)都?有声', r'声音(?:没有?断|不断|连贯)' + END, NONE + r'(?:静音|无声|断声|没声)' + AFTER),
@@ -259,7 +258,6 @@ DENIED = {k: re.compile('|'.join(v), re.I) for k, v in dict(
     unspoken=(r'字幕[^，,没不未]{0,4}[和跟与]' + VOICE + r'[^，,没不未的]{0,4}(?:对上|对得上|对齐|同步|一致)' + END, r'每[句条]字幕都有(?:对应的?)?(?:旁白|声音|人声|口播|配音)' + END),
     tail=(r'(?:片尾|结尾|收尾)[^，,没不未]{0,10}(?:一起|同时)(?:停|结束|收)' + END, VOICE + r'(?:说完|结束|停)' + GAP + r'画面[就也](?:停|结束|收)' + END,
           r'(?:片尾|结尾)[^，,没不未]{0,6}(?:多出|多余|空着|空镜)' + GAP + GONE),
-    still=(r'(?:每一?张|所有|全部|图片|照片)[^，,没不未]{0,6}都(?:有|加|做|会)?了?[^，,没不未]{0,4}' + MOVES, NONE + r'静止的?(?:画面|图)'),
     echo=(r'字卡[^，,]{0,6}(?:没有?|不)(?:再|和字幕)*重复(?:字幕)?' + END, r'字卡[和跟]字幕' + GAP + r'错开' + END),
     boxed=(r'(?:框|标注)' + GAP + '[和跟与]' + VOICE + GAP + r'(?:对得上|对上|对应|一致)' + END,),
     mark=(LOGO + GAP + r'(?:推出(?:画面)?|遮住|遮掉|盖住|盖掉|' + GONE + ')' + END, LOGO + r'都?(?:没有了|没了|不见了|看不[到见])' + END, NONE + r'(?:台标|水印|角标|台徽)' + AFTER, r'没有?(?:别家|别人|电视台)的?标' + END, r'(?:角落|四个?角)都?很?干净' + END)).items()}

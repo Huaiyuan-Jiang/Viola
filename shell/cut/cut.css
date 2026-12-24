@@ -83,6 +83,7 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-card{display:flex;flex-direction:column;gap:5px;cursor:grab;border-radius:8px;outline:none}
 .cut-card:focus-visible .cut-thumb{outline:2px solid var(--c-accent-text)}
 .cut-thumb{position:relative;aspect-ratio:16/10;border-radius:7px;background:#0d0e10;display:flex;align-items:center;justify-content:center;overflow:hidden;color:var(--c-audio-b)}
+.cut-nothumb{font-size:12px}
 .cut-thumb img{width:100%;height:100%;object-fit:contain}.cut-thumb svg{width:28px;height:28px}
 .cut-card:hover .cut-thumb{box-shadow:0 0 0 1px var(--g8)}
 .cut-cname{color:var(--c-dim);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -130,6 +131,10 @@ body:has(#cut-page:not(.hidden)) #ob-hint{display:none}
 .cut-icon:hover{background:var(--c-hover);color:var(--c-text)}
 .cut-toast{position:absolute;left:50%;top:52px;transform:translate(-50%,-6px);padding:7px 14px;border-radius:8px;background:var(--c-panel);color:var(--c-text);box-shadow:var(--sh-raise);border:1px solid var(--c-line);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:4}
 .cut-toast.on{opacity:1;transform:translate(-50%,0)}
+.cut-toast.back{display:flex;align-items:center;box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);padding:4px 5px 4px 14px}
+.cut-toast.back.on{pointer-events:auto}
+.cut-toast .cut-bar-btn{flex:none;margin-left:12px;color:inherit;font:inherit}
+.cut-toast:not(.on) .cut-bar-btn{visibility:hidden}
 .cut-view{position:relative}
 /* 属性栏 */
 .ci{display:flex;flex-direction:column;height:100%;min-height:0}

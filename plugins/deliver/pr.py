@@ -1,11 +1,14 @@
 """PR 工程：把一条时间线出成 FCP7 XML（Premiere 和达芬奇都能导入），素材复制进同一个文件夹，路径是相对的；文字轨另出 srt。"""
+import hashlib
 import json
+import os
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from .common import IMAGE_EXTS, VIDEO_EXTS, Bad, inside, out_path, probe_video, stamp, timeline_rel
+from .mended import Held, mended, named, noted, records
 
 MAX_LEVEL = 3.98109   # 音频电平上限（+12 dB）
 SAMPLE_RATE = 48000
@@ -90,7 +93,8 @@ def tc_node(parent, tb, ntsc):
 
 
 class Exporter:
-    def __init__(self, work, data, name, dest, copy_media):
+    def __init__(self, work, data, name, dest, copy_media, theirs=()):
+        self.theirs = theirs   # 同一个文件夹里别的工程正指着的文件名
         self.work, self.data, self.name, self.dest, self.copy = work, data, name, dest, copy_media
         cv = data['canvas']
         self.w, self.h = int(cv['width']), int(cv['height'])
@@ -130,12 +134,17 @@ class Exporter:
                 dur = dur or p['duration']
             except Bad:
                 pass
-        base = safe_name(Path(rel).name)
+        base = safe_name(named(rel))
         n = self.used_names.get(base.lower(), 0)
-        self.used_names[base.lower()] = n + 1
-        dst = base if not n else f'{Path(base).stem}_{n + 1}{Path(base).suffix}'
+        while True:
+            n += 1
+            dst = base if n == 1 else f'{Path(base).stem}_{n}{Path(base).suffix}'
+            there = self.dest / '素材' / dst
+            if src is None or dst.lower() not in self.theirs or not there.is_file() or _mark(there) == _mark(src):
+                break   # 别的工程指着的、内容又不一样的不能盖：另起一个名字
+        self.used_names[base.lower()] = n
         fid = len(self.files) + 1
-        info = {'id': f'file-{fid}', 'name': Path(rel).name, 'src': src, 'dst': dst, 'kind': kind, 'fps': fps, 'sec': dur,
+        info = {'id': f'file-{fid}', 'name': named(rel), 'src': src, 'dst': dst, 'kind': kind, 'fps': fps, 'sec': dur,
                 'has_audio': bool(meta.get('has_audio', kind != 'image')) and kind != 'image',
                 'w': int(meta.get('width') or self.w) or self.w, 'h': int(meta.get('height') or self.h) or self.h, 'used': False}
         self.files[rel] = info
@@ -368,20 +377,185 @@ def howto(name, dest_xml, srts, dropped, notes):
     return '\n'.join(lines) + '\n'
 
 
-def build(work, source, out, copy_media, allow_missing):
+class Leftovers:
+    """工程文件夹里以前留下的、没处理过的原片（和软件以前截的小片）：不拿走，整个文件夹发出去还是露着。
+    只删软件自己放进去的：每次导完在用户文件夹里记下这次复制了哪些、多大、什么时间，下次照着认。以前的版本没记过的，名字和片源一样、片源在别处好好在着才算。
+    项目里正用着的（哪条时间线指着它，或者它就是片源）、同一个文件夹里别的工程指着的，一概不删。认不准的不删，先停下来说清是哪个；成员写了原因就留着照导，记住，不再问。"""
+
+    def __init__(self, work, rel_dir, dest, swap, targets, theirs=()):
+        self.work, self.dest, self.key, self.on = Path(work), dest, rel_dir.lower(), bool(swap.bare)
+        self.drop, self.stay = [], []
+        own = self.in_use()
+        self.used = own | {_real(dest / '素材' / n) for n in theirs}
+        for name, src in targets.items():   # 同名的正被项目用着：盖上去就没了
+            t = dest / '素材' / name
+            if t.is_file() and _real(t) in own and not os.path.samefile(t, src):
+                raise Bad(f'{rel_dir}/素材/{name} 是项目里正用着的素材，这次要放进去的另一份和它同名，会把它盖掉。换一个 --out。')
+        if not self.on:
+            return
+        self.book = self.load()
+        was = self.book.get(self.key) or {}
+        self.kept = {n: v for n, v in (was.get('kept') or {}).items() if self.same(dest / n, v)}
+        placed, raws = was.get('files') or {}, {b.get('src') for b in swap.bare}
+        for f in self.every():
+            rel, top = f.relative_to(dest).as_posix(), f.parent == dest / '素材'
+            if top and f.name in targets or rel in self.kept:
+                continue
+            mark = placed.get(f.name) if top else None
+            mine = bool(mark) and self.same(f, mark)
+            clip = mine and str(mark.get('rel')).startswith(CLIPS)
+            raw = self.raw(f, swap.bare)
+            if not raw and not clip and not (mine and mark.get('rel') in raws):
+                continue
+            if _real(f) not in self.used and (mine or top and not was and self.from_before(f, raw)):
+                self.drop.append(f)
+            elif raw:
+                self.stay.append(f)
+
+    def in_use(self):
+        """项目里正用着的文件：每条时间线指着的，和每件后期的片源。有一条时间线读不出来，就当里面什么都可能有。"""
+        out, self.blind = set(), False
+        for p in [*(self.work / '时间线').glob('*.json'), *(self.work / '后期').glob('*/活.json')]:
+            try:
+                doc = json.loads(p.read_text(encoding='utf-8-sig'))
+                rels = [c.get('media') for t in doc.get('tracks') or [] for c in t.get('clips') or []] if p.parent.name == '时间线' else [(doc.get('source') or {}).get('file')]
+            except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+                self.blind = True
+                continue
+            out.update(_real(self.work / r) for r in rels if isinstance(r, str) and r)
+        return out
+
+    def every(self):
+        for folder, dirs, names in os.walk(self.dest):
+            dirs[:] = [d for d in dirs if not d.startswith('.')]
+            for n in names:
+                f = Path(folder, n)
+                if f.is_file() and not f.is_symlink():
+                    yield f
+
+    @staticmethod
+    def same(f, mark):
+        try:
+            s = f.stat()
+            return (s.st_size, s.st_mtime_ns) == (mark.get('size'), mark.get('mtime'))
+        except (OSError, AttributeError):
+            return False
+
+    @staticmethod
+    def raw(f, bare):
+        """和哪几份片源内容一样。先比大小，一样大的才读。"""
+        size = f.stat().st_size
+        near = [b for b in bare if b.get('size') in (None, size)]
+        if not near:
+            return []
+        with f.open('rb') as src:
+            sha = hashlib.file_digest(src, 'sha256').hexdigest()
+        return [b for b in near if b.get('sha') == sha]
+
+    def from_before(self, f, raw):
+        """以前的版本放进去的，没有记录：名字和片源一样，片源在别处好好在着、内容没变，才算。"""
+        for b in [] if self.blind else raw:
+            src = self.work / str(b.get('src'))
+            if f.name == safe_name(src.name) and src.is_file() and not os.path.samefile(src, f) and self.raw(src, [b]):
+                return True
+        return False
+
+    def names(self, files):
+        return '、'.join(f.relative_to(self.dest).as_posix() for f in files)
+
+    def clear(self, rel_dir, good, why):
+        """还什么都没写以前调。认不准的先停下；认准了的拿走，占着删不掉的往外抛，由外面说清是哪个。"""
+        if self.stay and not good:
+            ours = [f for f in self.stay if self.blind or _real(f) in self.used]   # 有一条时间线读不出来，就当可能正用着，不叫人挪
+            rest = [f for f in self.stay if f not in ours]
+            raise Bad('\n'.join([
+                *[f'这次没有导出剪辑工程。{rel_dir} 里有没处理过的原片：{self.names(ours)}。这些文件是项目正在用的素材，不要挪走，也不要删。请用 --out 换一个文件夹再导；'
+                  '如果确实要导在这个文件夹里，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(ours),
+                *[f'这次没有导出剪辑工程。{rel_dir} 里有没处理过的原片：{self.names(rest)}。软件没法确定是不是自己放进去的，所以没有删，也没有动别的文件。'
+                  '请把这些文件挪到别处，或者用 --out 换一个文件夹再导；如果确实要留在里面，在原来的命令后面加上 --keep-raw "一句原因" 就能照导，这些文件会原样留着。'] * bool(rest)]))
+        for f in self.drop:
+            f.unlink()
+        said = [f'上次导出时软件放进工程文件夹、这次用不着的文件已经拿走：{self.names(self.drop)}。项目里原来的素材没有动。'] if self.drop else []
+        if self.on:
+            self.kept.update({f.relative_to(self.dest).as_posix(): dict(_mark(f), why=' '.join(why.split())) for f in self.stay})
+            said += [f'{n} 是没处理过的原片，已按你写的原因留在工程文件夹里：「{v.get("why")}」。回话里请告诉用户，发给别人之前先看一眼。' for n, v in self.kept.items()]
+        return said
+
+    def file(self):
+        box = records(self.work)
+        return box / '导工程放进去的.json' if box else None
+
+    def load(self):
+        try:
+            d = json.loads(self.file().read_text(encoding='utf-8'))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def note(self, placed):
+        """导好了：记下这次放进去的。别的集也导在这个文件夹里的，它们的照旧留着。记不下来不影响这次导的，下次认不准就会停下来问。"""
+        if not self.on or not self.file():
+            return
+        old = {n: v for n, v in ((self.book.get(self.key) or {}).get('files') or {}).items() if self.same(self.dest / '素材' / n, v)}
+        self.book[self.key] = dict(files={**old, **{n: dict(_mark(self.dest / '素材' / n), rel=rel) for n, rel in placed.items()}}, kept=self.kept)
+        try:
+            f = self.file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            spare = f.with_name(f.name + '.tmp')
+            spare.write_text(json.dumps(self.book, ensure_ascii=False), encoding='utf-8')
+            os.replace(spare, f)
+        except OSError:
+            pass
+
+
+CLIPS = '时间线/处理过的素材/导工程用/'
+
+
+def pointed(dest, mine):
+    """这个文件夹里别的工程（几集导在一起的）指着哪些素材：文件名，小写。读不出来的那份不猜。"""
+    out = set()
+    for f in dest.glob('*.xml') if dest.is_dir() else []:
+        if f.name.lower() == mine.lower():
+            continue
+        try:
+            urls = [unquote(p.text or '') for p in ET.parse(f).getroot().iter('pathurl')]
+        except (OSError, ET.ParseError):
+            continue
+        out.update(u.split('/', 1)[1].lower() for u in urls if u.startswith('素材/'))
+    return out
+
+
+def _real(p):
+    return os.path.normcase(os.path.realpath(p))
+
+
+def _mark(f):
+    s = f.stat()
+    return dict(size=s.st_size, mtime=s.st_mtime_ns)
+
+
+def build(work, source, out, copy_media, allow_missing, why=''):
     norm, stem, data = load_timeline(work, source)
     name = str(data.get('name') or stem)
     rel_dir, dest = out_path(work, out, f'交付/PR工程/{safe_name(stem)}')
     if dest.exists() and not dest.is_dir():
         raise Bad(f'{rel_dir} 已经是一个文件了，输出要是一个文件夹。换个 --out。')
-    ex = Exporter(work, data, name, dest, copy_media)
+    try:   # 选过「用这一版」的几段换成处理好的画面；换不上的先退一次
+        swap = mended(work, data, stem, 'pr', why)
+        data = swap.doc
+    except Held as e:
+        raise Bad(str(e)) from None
+    xml_name = f'{safe_name(stem)}.xml'
+    theirs = pointed(dest, xml_name)
+    ex = Exporter(work, data, name, dest, copy_media, theirs)
     root, srts, n_own = ex.run()
     if ex.missing and not allow_missing:
         miss = sorted(set(ex.missing))
         raise Bad(f'时间线用到的 {len(miss)} 个素材在项目里找不到：{"、".join(miss[:6])}{"……" if len(miss) > 6 else ""}。补齐后再出；只想先要 xml 看结构就加 --allow-missing。')
     if not ex.n_item:
         raise Bad(f'{norm} 里没有能导出的片段（画面轨和声音轨上没有带素材的片段）。')
-    xml_name = f'{safe_name(stem)}.xml'
+    old = Leftovers(work, rel_dir, dest, swap, {i['dst']: i['src'] for i in ex.files.values() if i['src'] is not None and copy_media}, theirs)
+    swept = old.clear(rel_dir, swap.good, why)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / xml_name).write_bytes(to_bytes(root))
     copied = 0
@@ -390,22 +564,25 @@ def build(work, source, out, copy_media, allow_missing):
         for rel, info in ex.files.items():
             if info['src'] is not None:
                 target = dest / '素材' / info['dst']
-                if not target.exists() or target.stat().st_size != info['src'].stat().st_size:
+                if not target.exists() or _mark(target) != _mark(info['src']):   # 两份一样大的也分得开：复制时带着修改时间
                     shutil.copy2(info['src'], target)
                 copied += 1
+        old.note({i['dst']: rel for rel, i in ex.files.items() if i['src'] is not None})
     names = []
     for tname, rows in srts:
         fn = f'{safe_name(stem)}_{safe_name(tname)}.srt'
         write_srt(dest / '字幕' / fn, rows)
         names.append(fn)
     dropped = {k: v for k, v in ex.dropped.items()}
-    notes = []
+    notes = swap.written()
     if ex.missing:
         notes.append('注意：有素材在导出时没找到，xml 里按名字留了位置，打开后会显示离线：' + '、'.join(sorted(set(ex.missing))))
     (dest / KEEP_DOC).write_bytes(howto(name, xml_name, names, dropped, notes).encode('utf-8'))
     text = (f'已出 PR 工程文件夹 {rel_dir}：{xml_name}（FCP7 XML，{ex.w}×{ex.h}，{ex.tb}{" NTSC（" + format(ex.fps, ".3f") + " 帧）" if ex.ntsc else " 帧"}，'
             f'共 {ex.last} 帧、{stamp(ex.last / ex.fps)}）、素材 {copied} 份、字幕 srt {len(names)} 份、{KEEP_DOC}。'
             f'画面轨 {ex.n_video} 条，声音轨 {ex.n_audio} 条（其中 {n_own} 条是画面自带的声音）。空轨没有导出。')
+    noted(work, stem, rel_dir, 'pr', swap)
+    text += ''.join('\n' + s for s in [*swap.said(), *swept])
     if dropped:
         text += '\n没带过来的：' + '；'.join(f'{k}{" " + str(v) + " 处" if v else ""}' for k, v in dropped.items()) + '。这些在 Premiere 或达芬奇里要手动补。'
     problems = self_check(dest, xml_name, copy_media and not ex.missing)

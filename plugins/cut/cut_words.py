@@ -60,11 +60,18 @@ def run(a, b):
     return row[-1]
 
 
+def clear(c):
+    """全透明的字幕，画面上看不见。透明度打了关键帧的，有一刻看得见就算看得见。"""
+    keys = [k[1] for k in (c.get('keys') or {}).get('opacity') or [] if isinstance(k, (list, tuple)) and len(k) > 1 and type(k[1]) in (int, float)] if isinstance(c.get('keys'), dict) else []
+    now = c.get('opacity')
+    return max(keys) <= 0.02 if keys else type(now) in (int, float) and now <= 0.02
+
+
 def cues(doc):
     """看得见的字幕：[(起, 止, 字)]，照时间排。双语的第二行不算。"""
     out = [(float(c['start']), float(c['start']) + float(c['duration']), letters(c['text'])) for t in doc['tracks']
            if isinstance(t, dict) and t.get('kind') == 'text' and not t.get('hidden') and not t.get('muted') and t.get('name') != SECOND and ops.SUB_TRACK.search(str(t.get('name') or ''))
-           for c in t.get('clips') or [] if isinstance(c, dict) and str(c.get('text') or '').strip() and not c.get('hidden')]
+           for c in t.get('clips') or [] if isinstance(c, dict) and str(c.get('text') or '').strip() and not c.get('hidden') and not clear(c)]
     return sorted(x for x in out if x[2])
 
 

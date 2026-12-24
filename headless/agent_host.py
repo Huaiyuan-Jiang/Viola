@@ -39,7 +39,7 @@ WRITES = {('POST', '/v1/projects/' + x) for x in ('open', 'ask', 'tell', 'answer
                                                   'rules', 'rename')} | {('POST', '/v1/seats/' + x) for x in ('add', 'set', 'remove')} | {
     ('POST', '/v1/presets/apply')}
 _URL = re.compile(r'^http://127\.0\.0\.1:([1-9]\d{0,4})$')
-HANDOVER = '刚才这件活是别的 AI 让你做的，现在用户在窗口里打开了这个项目，换到这里接着做。已经做好的留着，不要从头重做，从停下的地方接着把剩下的做完。'
+HANDOVER = link.HANDOVER
 # what never goes from the host program (Codex, Claude Code, …) into this service: keys the window hands its own children only
 HOST_ONLY = ('CREATOR_WINDOW_RELAY', 'CREATOR_WINDOW_RELAY_TOKEN', 'CREATOR_WINDOW_KEY', 'CREATOR_BROWSER')
 # where the user's things are: taken from the caller (a test's fake home stays fake), everything else from the user's own environment
@@ -101,6 +101,11 @@ class AgentHost:
             return dict(ok=True, after_job=self.asked.get(self._key(params.get('folder'))))
         if (method, path) in WRITES and self.held_elsewhere(params.get('folder')):
             raise ValueError(LOCK_HELD)
+        if (method, path) == ('POST', '/v1/projects/cancel'):   # that program stops it itself (headless/mcp.py xiaowei_stop); marked first: a window opening now must not carry it on
+            try:
+                link.mark(normalize_folder(params.get('folder')), 'stop', jobs=self._jobs(params.get('folder')))
+            except OSError:   # no room, no right to write: stopped all the same
+                pass
         if (method, path) == ('POST', '/v1/projects/ask'):
             before = self._last_job(params.get('folder'))
             got = usual()
@@ -122,6 +127,13 @@ class AgentHost:
             return 0
         return last.get('job') if type(last.get('job')) is int else 0
 
+    def _jobs(self, folder):
+        """The numbers of the work going (or waiting for an answer) in this project now."""
+        try:
+            return [s['job'] for s in (self.engine.state(str(folder)) or {}).get('seats') or [] if s.get('code') != 'idle' and type(s.get('job')) is int]
+        except Exception:
+            return []
+
     def held_elsewhere(self, folder):
         """Whether another process (the window) holds this project now, or it was just let go to the window (YIELD_GRACE)."""
         key = self._key(folder)
@@ -137,7 +149,8 @@ class AgentHost:
 
     def let_go(self, folder, take):
         """The window wants this project. Idle here: closed, so the window takes the lock. Work going here and `take`: stopped, then
-        closed; the window says HANDOVER to carry it on. released=False only when it is busy and the window did not ask to take it."""
+        closed; the window says HANDOVER to carry it on, unless that program has just stopped it itself. released=False only when it is
+        busy and the window did not ask to take it."""
         if not isinstance(folder, str) or not folder.strip():
             raise ValueError('缺少项目文件夹。')
         target = normalize_folder(folder)
@@ -152,12 +165,13 @@ class AgentHost:
             if not self.engine.is_open(str(target)):
                 self.yielded[key] = time.monotonic()
                 return dict(ok=True, released=True, who=who)
-        busy = self.engine.busy(str(target))['busy']
+        busy, jobs = self.engine.busy(str(target))['busy'], self._jobs(target)
         if busy and not take:
             return dict(ok=True, released=False, busy=True, who=who)
         if busy:
             try:
-                self.engine.cancel(str(target), '', 'owner')
+                # the software moves it: not told as stopped by the user. Stopped by that program just now: a stop for the user, so nothing scheduled takes it up again
+                self.engine.cancel(str(target), '', 'owner' if link.stopped(link.marks(target), jobs) else 'desk')
             except Exception:
                 pass
             end = time.monotonic() + HANDOVER_WAIT
@@ -171,7 +185,13 @@ class AgentHost:
             released = not self.engine.is_open(str(target)) and key not in self.engine._opening
             if released:
                 self.yielded[key] = time.monotonic()
-        return dict(ok=True, released=released, who=who, carry_on=HANDOVER if busy else None)
+        carry = busy and released and not link.stopped(link.marks(target), jobs)
+        if carry:
+            try:
+                link.mark(target, 'move')
+            except OSError:
+                pass   # only for how the stop is shown
+        return dict(ok=True, released=released, who=who, carry_on=HANDOVER if carry else None)
 
     def _tick(self):
         """Projects idle for SESSION_IDLE are closed (their lock freed for the command line, timers, another service). With nothing

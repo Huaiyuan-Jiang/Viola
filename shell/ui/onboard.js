@@ -57,7 +57,7 @@
     },
     pickTitle: '想用哪几家的 AI？',
     // 选哪几家的引导语：写清点卡片就能选上、选一家就能开工、有哪家的账号就选哪家，钱直接付给那一家
-    pickLead: '点卡片选上。选一家就能开始，以后在设置「通用」的「新手入门」里还能加。手上有哪家的账号或 API Key，就选哪家。钱直接付给那一家，不经过这个软件。',
+    pickLead: '点卡片选一家就能开始，以后在设置「通用」的「新手入门」里还能加。有哪家的账号或 Key 就选哪家；一家都没有就选 DeepSeek，后面会带你去官网注册。钱直接付给对方，不经过小薇。',
     pickNone: '点一张卡片选上，再点一下就取消。',
     pickReady: '选的这几家这台电脑上都能用了。',
     // 点了就开始下载：按钮旁边先说清这一步会往电脑上下载程序
@@ -72,6 +72,9 @@
     keyLead: title => 'API Key 是服务商给你的一串字符，软件凭它用你在 ' + title + ' 的额度。',
     // 填 Key 的框放前面；去网站那一行写明是还没有 Key 时才需要去新建
     keyHint: '还没有 API Key 才需要去：在浏览器里登录，新建一个，复制回来。',
+    keyHintMetered: '还没有 API Key 才需要去：没账号先注册，登录后充值，再新建一个复制回来。',   // 按量付费的：没账号要先注册、要先充值
+    // 大概多少钱：和新界面 lite/home-key.js 的 home.key.cost 同一句，价钱照官网，改价两处一起改（tests/home-key.test.cjs 对着）
+    keyCost: {deepseek: '用多少扣多少。我们自己试过剪片，一件大约两三块钱，片子长、改得多会更贵。按官网 2026 年 12 月 24 日的价格，每百万 tokens（AI 计字数的单位）平时读 1 元、写 4 元，工作日白天是读 2 元、写 8 元，具体以官网当天为准。'},
     keyStore: '只存在这台电脑上，加密保存，不放进项目文件夹。',
     keyEmpty: '先把 API Key 粘贴进来。',
     keyChecking: '正在检查…',
@@ -811,7 +814,8 @@
   }
   function drawKeyField(col, p, st) {
     const get = h('div', 'ob-get');
-    get.append(btn('btn sm', '去 ' + p.title + ' 的网站拿 API Key', () => call('open', {provider: p.id, billing: st.billing}).catch(() => {})), h('span', 'ob-muted', WORDS.keyHint));
+    get.append(btn('btn sm', '去 ' + p.title + ' 的网站拿 API Key', () => call('open', {provider: p.id, billing: st.billing}).catch(() => {})), h('span', 'ob-muted', st.billing === 'metered' ? WORDS.keyHintMetered : WORDS.keyHint));
+    const cost = st.billing === 'metered' && Object.hasOwn(WORDS.keyCost, p.id) ? h('p', 'ob-muted', WORDS.keyCost[p.id]) : null;
     const last = S.at >= S.queue.length - 1;
     // 存好了：框收起来，只说存好了、给一个换的口子（存好以后整排圆点和「显示」还在，共享屏幕时可能被显示出来）
     if (st.state === 'ok') {
@@ -832,7 +836,7 @@
     // 录屏不能露密钥，框一直是密码框，不给「显示」明文的按钮（原来旁边有「显示」「隐藏」）
     const wrap = h('div', 'ob-input-row');
     wrap.append(input);
-    field.append(wrap, h('span', 'ob-muted', WORDS.keyStore)); col.append(field, get);
+    field.append(wrap, h('span', 'ob-muted', WORDS.keyStore)); col.append(field, get); if (cost) col.append(cost);   // 不能直接放空的：浏览器会画出「null」这个词
     if (st.state === 'checking') { const n = h('p', 'ob-status'); n.setAttribute('role', 'status'); n.append(h('span', 'ob-spin'), h('span', null, WORDS.keyChecking)); col.append(n); }
     else if (st.state === 'ok') { const n = h('p', 'ob-status ' + (st.code === 'used-up' || st.code === 'no-balance' || st.code === 'note' ? 'warn' : 'ok'), st.msg); n.setAttribute('role', 'status'); col.append(n); }
     else if (st.state === 'error') {

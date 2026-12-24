@@ -45,7 +45,7 @@ async function createProject({name,root,made,fs:f=fs,select,setup,open}){
   }
   // 后面的步骤没成：只说文件夹建好了、项目没打开、再按一次接着来；原因是人话就接上，程序原文（\x1e 后面的）不摆。按钮名和框里的一样（team-ui.js 的新建项目框里叫「创建」）
   const kept=e=>{const t=reason(e),raw=t.indexOf('\x1e');return '文件夹建好了，但项目没打开。'+(raw<0&&t?'原因：'+t+' ':'')+'再按一次「创建」接着来，不用换名字。';};
-  try{await select(folder);}catch(e){return {failed:kept(e),retry:true};}
+  try{await select(folder,n);}catch(e){return {failed:kept(e),retry:true};}   // 名字一起带上：核心建项目时就写好，省掉再起一个进程改名
   let setupError=null;
   try{await setup(n,folder);}catch(e){setupError='项目「'+n+'」建好了，但默认的成员还没排上：'+reason(e)+' 你第一次发话时，软件会再排一次。';}
   let value;try{value=await open(folder);}catch(e){return {failed:kept(e),retry:true};}

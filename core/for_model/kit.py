@@ -204,9 +204,18 @@ def persona_mark(part='人设卡'):
     return hashlib.sha256(persona(part).encode('utf-8')).hexdigest()[:16]
 
 
+OLD_ABOUT = '，保证画面一直有变化'   # what the role 分镜与美术 said of itself until 2026-12-24: members moved pictures about for it. A project keeps the words it was given
+
+
+def about_now(text):
+    """A seat's own part as it reads now: the words that role came with, letter for letter, without that; any the user wrote or changed as they are."""
+    return text.replace(OLD_ABOUT, '') if text == f'把口播稿拆成分镜表，找或做每个镜头要用的画面，统一画风和色调{OLD_ABOUT}。生成图片前先问用户。' else text
+
+
 def brief(kit, mates, owner, enabled, viola=True, title=None, about=None, has=(), project=None, parallel='normal', ui='classic'):
     """What a model is told when its session starts, from the sections of 说明.md: what this software is, its own part in the project,
     who else is here, its tools, what to do when stuck. Only what this seat can use. `mates` is {seat: its settings}. `project`: what the user calls it."""
+    about, mates = about_now(about), {seat: dict(info, about=about_now(info.get('about'))) for seat, info in mates.items()}
     text = (HERE / '说明.md').read_text(encoding='utf-8')
     part = {name: body.strip() for name, body in re.findall(r'^## (\S+)\n(.*?)(?=^## |\Z)', text, re.M | re.S)}
 

@@ -33,7 +33,7 @@
    "id": "visual_artist",
    "title": "分镜与美术",
    "trade": "分镜美术",
-   "about": "把口播稿拆成分镜表，找或做每个镜头要用的画面，统一画风和色调，保证画面一直有变化。生成图片前先问用户。",
+   "about": "把口播稿拆成分镜表，找或做每个镜头要用的画面，统一画风和色调。生成图片前先问用户。",
    "recommended_plugins": ["look", "assets", "gen", "skills"],
    "default_model_hint": "多模态看图型",
    "needs_image_reading": true

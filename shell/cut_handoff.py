@@ -53,7 +53,7 @@ class SavedPlan(nle.Plan):
         return media
 
 
-def _render(root, file, expected, only):
+def _render(root, file, expected, only, swap):
     path = root / '时间线' / _part(file.split('/')[1])
     info = _check(root, path, False)
     if info.st_size > 64 * 1024 * 1024:
@@ -72,6 +72,8 @@ def _render(root, file, expected, only):
             or not all(isinstance(canvas.get(k), (int, float)) and math.isfinite(canvas[k]) and canvas[k] > 0
                        for k in ('width', 'height', 'fps'))):
         raise ValueError('时间线或画布信息不完整，请回剪辑页检查。')
+    swap = nle.Swap(doc, swap if isinstance(swap, dict) else None)   # 后期页处理好的画面换上以后的那一份（主进程照同一个指纹算的）
+    doc = swap.doc
     plan = SavedPlan(root, doc)
     if not plan.tracks:
         raise ValueError('这条时间线里没有视频或音频片段，还不能生成工程。')
@@ -84,7 +86,7 @@ def _render(root, file, expected, only):
             if check(text, plan):
                 raise ValueError('内容核对不一致，这次没有写出文件。')
             files[f'{stem}.{fmt}'] = text
-    guide = nle.howto(stem, list(files), plan)
+    guide = nle.howto(stem, list(files), plan, swap)
     for i, (label, rows) in enumerate(plan.srts, 1):
         files[f'{stem}_{i}_{nle.safe_name(label)}.srt'] = nle.srt(rows)
     notes = ''
@@ -93,7 +95,7 @@ def _render(root, file, expected, only):
     if plan.dropped:
         notes += '导入其他剪辑软件后请检查这些变化：' + '，'.join(f'{k}{v}处' for k, v in plan.dropped.items()) + '。'
     files[nle.KEEP_DOC] = (guide + '\n工程不保留定格、变速、倒放、转场、关键帧、裁剪、蒙版、镜像、位置、缩放、旋转、'
-                           '透明度、调色、淡入淡出、纯色片段、分组、文字样式和预览里的后期效果。'
+                           '透明度、调色、淡入淡出、纯色片段、' + ('分组和文字样式。' if swap.swapped else '分组、文字样式和预览里的后期效果。') +
                            'OTIO 只在附加信息里记录音量。\n')
     return stem, files, notes
 
@@ -121,7 +123,7 @@ def _reserve(root, stem):
     raise ValueError('同名工程文件夹太多，先整理导出目录再试。')
 
 
-def handoff(folder, file, expected, only):
+def handoff(folder, file, expected, only, swap=None):
     if (not isinstance(file, str) or not re.fullmatch(r'时间线/[^/]+\.json', file, re.I)
             or not isinstance(expected, str) or not re.fullmatch('[a-f0-9]{40}', expected)
             or only not in (None, 'otio', 'fcpxml')):
@@ -134,7 +136,7 @@ def handoff(folder, file, expected, only):
     _plain(root, True)
     root = root.resolve(strict=True)
     try:
-        stem, files, notes = _render(root, file, expected, only)
+        stem, files, notes = _render(root, file, expected, only, swap)
     except nle.Bad as error:
         raise ValueError(str(error)) from None
     except (OSError, ArithmeticError, TypeError, AttributeError, RecursionError, json.JSONDecodeError):

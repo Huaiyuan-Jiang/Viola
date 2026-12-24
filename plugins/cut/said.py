@@ -330,10 +330,12 @@ def command(work, me, argv):
             raise Bad(f'看不懂 {x}。写法：{USAGE}')
     request = None
     if file is not None:
+        from .ops import project_entry
         path = (Path(work) / file).resolve()
         home = (Path(work) / '动画').resolve()
         if Path(file).is_absolute() or not path.is_relative_to(home) or path.suffix.lower() != '.json' or not path.is_file():
             raise Bad(f'请求文件要写 动画/ 下的 .json（anim --says 自己放的那种），相对项目写：{file}。自己问就写 {EXAMPLE}。')
+        path = project_entry(work, file)   # 逐层看过不是链接、不是目录联接：「动画」指到项目外面的，不往里写
         try:
             request = json.loads(path.read_text(encoding='utf-8-sig'))
             start, end = number(request.get('from'), 'from'), number(request.get('to'), 'to')
@@ -387,4 +389,4 @@ def card_note(work, doc, name, track, clip):
 def card_name(episode, cid):
     """照讲话出卡时给的动画名：集名加片段编号，动画名只认 40 个字以内、不带空格和路径符号的。"""
     raw = re.sub(r'[\/:*?"<>|\s.]+', '_', f'要点卡_{episode}_{cid}').strip('_')
-    return raw[:40]
+    return raw if len(raw) <= 40 else raw[:39 - min(len(str(cid)), 30)].rstrip('_') + '_' + str(cid)[-30:]   # 集名太长时截集名，片段编号留全：不然几张卡会撞进同一个动画

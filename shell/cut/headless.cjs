@@ -125,12 +125,15 @@ async function run(req,write,BrowserWindow){
   catch(e){if(strict)throw Error('未核。后期记录读取失败，请检查后期目录。');}
   const needs=M.reverseNeeds(doc,posts);
   if(strict&&needs.length)throw Error('未核。请先在剪辑页做好倒放副本，再导出。');
-  if(needs.length){const reverse=require('./reverse.cjs');let i=0;
+  if(needs.length){const reverse=require('./reverse.cjs'),failed=new Map();let i=0,none=false;
     for(const w of needs){write({state:'reverse',done:i++,total:needs.length});let r;
-      try{r=await reverse.make(folder,{media:w.media,from:w.from,len:w.len});}
-      catch(e){const why=String(e&&e.message||e);return {state:'failed',ok:false,why:'倒放副本没做成：'+why,noEncoder:e?.code==='NOENC'};}
+      try{r=await reverse.make(folder,{media:w.media,from:w.from,len:w.len,lim:w.lim});}
+      catch(e){failed.set(M.needKey(w),String(e&&e.message||e));none=none||e?.code==='NOENC';continue;}   // 一份做不成，别的照做
       const m=doc.media[w.media]||(doc.media[w.media]={kind:'video',width:0,height:0,duration:0,has_audio:true});
-      M.keepReversed(m,r,w);}}
+      M.keepReversed(m,r,w);}
+    // 没做成的：以前倒好的一份不能悄悄顶上，交给出片前那一道，先退给成员一次，它写了原因才用原片照出。以前那份也没有的，出不了
+    if(failed.size){const first=[...failed.values()][0],raw=M.rawInstead(doc,posts,w=>(failed.get(M.needKey(w))||first).split('。')[0]);
+      if(!raw)return {state:'failed',ok:false,why:'倒放副本没做成：'+first,noEncoder:none};doc=raw;}}
   const dur={},clear=new Set();   // clear：带透明的素材
   for(const t of doc.tracks)for(const c of t.clips)if(c.media&&!(c.media in dur)){const m=await exporter.mediaInfo(folder,c.media).catch(()=>null);dur[c.media]=m?m.duration:0;if(exporter.seeThrough(m))clear.add(c.media);}
   const flat=M.flatten(doc,{posts,mediaDur:rel=>dur[rel]||0});

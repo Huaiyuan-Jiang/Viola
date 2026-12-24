@@ -1943,12 +1943,12 @@ def report(m, sound=False):
     out = [head + '下面这几处要处理或确认。回话里照实说' + ('。' if lost else '，量出来有黑屏、静音的，不能说没有。'), *lost]
     for x in black:
         if x.get('timeline') == 'empty':
-            out.append(f'- 黑屏 {spans(x)}：时间线上这一段是空的，画面轨、文字轨都没有看得见的片段。补一段画面，或者把后面的片段往前挪接上，再重新出片。')
+            out.append(f'- 黑屏 {spans(x)}：时间线上这一段是空的，画面轨、文字轨都没有看得见的片段。先看是不是故意留的：换场、停一下的不用改，回话里说一句是第几秒、为什么。真漏了画面才补一段，再重新出片；不为了去掉黑屏把后面的片段往前挪，声音和字幕会错开。')
         elif x.get('timeline') == 'content':
             out.append(f'- 黑屏 {spans(x)}：时间线上这一段有内容，画面是黑的（黑底字卡、黑场、素材这里本来就黑，或者不透明度太低）。故意的就不用改，回话里说一句；不是故意的，看这一段用的素材、入点和不透明度。')
         else:
             gaps = '、'.join(f'{short(a)} 到 {short(b)} 秒' for a, b in x.get('empty') or [])
-            out.append(f'- 黑屏 {spans(x)}：其中 {gaps} 时间线上是空的，先补上；其余部分有内容但画面是黑的，确认是不是故意的。')
+            out.append(f'- 黑屏 {spans(x)}：其中 {gaps} 时间线上是空的，其余部分有内容但画面是黑的。先看是不是故意留的，故意的不用改，回话里说一句；真漏了画面才补上。')
     out.extend(f'- {spans(x)}：这几秒大部分是黑的，请看一眼。' for x in mostly)
     out.extend(plain)
     for x in silence:
@@ -2627,6 +2627,30 @@ def run(args, ctx):
         IN_LATER.reset(later)
 
 
+def figures_landed(work, target, ctx):
+    """出片以前，时间线上的数字卡照现在的口播再算一遍（anim landed）：放好以后卡挪过、变过速、口播又剪过的，说到那个数时画面上可能还没停稳。
+    回 (给成员的话, 要不要先等渲完)。换不成的照原来那一版出片，不因为一张卡出不了片。没有动画、接不上动画插件、集名不对的都当没事，后面出片自己会说。"""
+    hand = ctx.get('cut_landed')
+    name = str(target).replace('\\', '/').strip().strip('/')
+    name = (name[len(DIR) + 1:] if name.startswith(DIR + '/') else name).removesuffix('.json')
+    path = Path(work) / DIR / f'{name}.json'
+    try:
+        if not callable(hand) or '/' in name or '处理过的素材/动画/' not in path.read_text(encoding='utf-8'):
+            return '', 0
+    except (OSError, ValueError):
+        return '', 0
+    # 由剪辑这边叫动画插件时，核心只带剪辑自己的交接；动画那边要问讲话、要把卡换上，用的都是剪辑的命令，在这里给它
+    ctx.setdefault('anim_said', lambda called, file: run(['said', called, file], ctx))
+    ctx.setdefault('anim_put', lambda called, file: run(['add', called, '--rows', file, '--producer-exit', '0'], ctx))
+    began = time.monotonic()
+    text, code = hand(name, f'{DIR}/{name}.json')
+    WAIT_NOW.set(max(10, WAIT_NOW.get() - (time.monotonic() - began)))   # 换卡用掉的时间算在这一次调用里，出片少等一会儿
+    text = str(text or '').strip()
+    if code in (0, 2):   # 2：正在渲，先等一次
+        return text, code == 2
+    return f'时间线上的数字卡这次没能照口播再对一遍（{(text.splitlines() or ["没有回话"])[0].rstrip("。")}），照现在的样子出片。', False
+
+
 def run_now(args, ctx):
     if args[:1] == ['--reply']:
         from .handover import draft
@@ -2706,7 +2730,14 @@ def run_now(args, ctx):
                 work = Path(ctx['work']).absolute()
             if not str(a.loudness).strip() and ctx.get('sound_target'):
                 a.task_loudness = ctx['sound_target'](work, ctx.get('job'))[0]
-            text, code = export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
+            before, waiting = ('', False) if a.check_tail or a.audio else figures_landed(work, a.target, ctx)
+            if waiting:
+                return before + '\n这次还没出片，渲好以后原样再运行一次。', 1
+            try:
+                text, code = export(work, scratch, a, ctx.get('stopping'), ctx.get('job'))
+            except Bad as error:   # 没出成片，数字卡重定过的那句也得说
+                text, code = str(error), 1
+            text = before + '\n' * bool(before) + text
             if getattr(a, 'draft_note', ''):
                 text = a.draft_note + '\n' + text
             if "later '@cut' wait " in text or a.check_tail:

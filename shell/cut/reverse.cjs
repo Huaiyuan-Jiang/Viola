@@ -31,12 +31,19 @@ let chain=Promise.resolve();const jobs=new Set();
 // 做一份副本：回 {file, from, len}（file 是项目里的相对路径）。同一段已经做过（文件在）直接回
 function make(folder,o){const job=chain.then(()=>run(folder,o));chain=job.catch(()=>{});return job;}
 async function run(folder,o){try{return await run0(folder,o);}catch(e){throw explain(e,String(o&&o.media||''));}}
+// 卡着头尾读 [s, e)：和出成片同一种读法（export.cjs 的 readIn），只收这个范围里的帧，补成一格一帧、正好够数，再倒过来。开头落在两帧中间的，前面那一帧没越过 lim 才用
+async function reader(folder,rel){const X=require('./export.cjs'),m=await X.mediaInfo(folder,rel);if(!m)throw Error('读不出这个视频：'+rel);const lost=!!(m.early&&!m.early.v&&((await X.baseProbe()).cli||{}).lost),fps=(await info(m.abs)).fps,q=Math.min(.003,.25/fps);
+  return async(s,e,lim)=>{const ss=Math.max(0,s-q),{args,head}=X.readIn(m,ss,e-ss+1,lost),n=Math.max(1,Math.round((e-s)*fps)),a=Math.max(-1e6,(lim[0]>0?lim[0]:-1e6)-ss-q),b=e-ss-q;
+    return [...args,'-vf',`${head}select='gte(t,${a.toFixed(6)})*lt(t,${b.toFixed(6)})',fps=${fps}:start_time=0,tpad=stop_mode=clone:stop_duration=3,trim=end_frame=${n},setpts=PTS-STARTPTS,reverse,format=yuv420p`];};}
 async function run0(folder,o){
   const rel=String(o&&o.media||'');const hit=inside.stat(folder,rel);if(!hit||!hit.st.isFile()||media.kindOf(rel)!=='video')throw Error('要倒放的素材不在项目里，或者不是视频：'+rel);
   const meta=await info(hit.abs);if(!meta.fps)throw Error('读不出这个视频：'+rel);
   let from=Math.max(0,Number(o.from)||0),len=Math.max(0.04,Number(o.len)||0);if(meta.duration)len=Math.min(len,Math.max(0.04,meta.duration-from));
+  // lim：前后紧挨着用户处理过的那几秒，不许读过去（model.js 的 rev_lim）。头尾和帧对齐，倒过来以后每一帧落在哪一刻才算得准，切的时候不带进隔壁那一帧
+  const lim=Array.isArray(o.lim)&&o.lim.length===2&&o.lim.every(Number.isFinite)?o.lim:null,f=meta.fps;
+  if(lim){const end=Math.min(lim[1],Math.ceil((from+len)*f-.02)/f,meta.duration||Infinity);from=Math.max(0,lim[0],Math.floor(from*f+.02)/f);len=Math.max(1/f,end-from);}
   if(len>MAX_LEN)throw Error('倒放的一段最长 20 分钟。');
-  const key=crypto.createHash('sha1').update([hit.rel,hit.st.size,Math.round(hit.st.mtimeMs),from.toFixed(3),len.toFixed(3)].join('|')).digest('hex').slice(0,10);
+  const key=crypto.createHash('sha1').update([hit.rel,hit.st.size,Math.round(hit.st.mtimeMs),from.toFixed(3),len.toFixed(3),...(lim?['卡',...lim]:[])].join('|')).digest('hex').slice(0,10);
   const name=path.basename(rel).replace(/\.[^.]+$/,'').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').slice(0,40)||'素材';
   const outRel=DIR+'/'+name+'_倒放_'+key+'.mp4';if(inside.stat(folder,outRel))return {file:outRel,from,len};
   const encs=await probe();const enc=encs[0]||(cpu?'libx264':null);
@@ -46,9 +53,10 @@ async function run0(folder,o){
   const go=async args=>{const j=media.run(args);state.kill=j.kill;const r=await j.promise;state.kill=null;if(state.stopped)throw Error('停了');if(r.code!==0)throw Object.assign(Error('ffmpeg 没做成'),{ff:String(r.last||'')});return r;};
   try{
     // 一小截的长度取整帧，截与截之间不重帧、不掉帧
-    const step=Math.max(1,Math.round(2*meta.fps))/meta.fps,n=Math.ceil(len/step-1e-6),list=[];
-    for(let i=0;i<n;i++){const e=from+len-i*step,s=Math.max(from,e-step);const f=path.join(tmp,'v'+String(i).padStart(5,'0')+'.mp4');
-      await go(['-hide_banner','-nostdin','-loglevel','error','-y','-ss',s.toFixed(6),'-t',(e-s).toFixed(6),'-i',hit.abs,'-an','-vf','reverse,format=yuv420p','-r',String(meta.fps),'-c:v',enc,...quality(enc),'-g','15','-bf','0',f]);
+    const step=Math.max(1,Math.round(2*meta.fps))/meta.fps,n=lim?Math.max(1,Math.ceil((len-.5/f)/step)):Math.ceil(len/step-1e-6),list=[],look=lim?await reader(folder,rel):null;
+    for(let i=0;i<n;i++){const e=from+len-i*step,s=lim&&i===n-1?from:Math.max(from,e-step);const f=path.join(tmp,'v'+String(i).padStart(5,'0')+'.mp4');
+      if(lim)await go(['-hide_banner','-nostdin','-loglevel','error','-y',...await look(s,e,lim),'-an','-c:v',enc,...quality(enc),'-g','15','-bf','0',f]);
+      else await go(['-hide_banner','-nostdin','-loglevel','error','-y','-ss',s.toFixed(6),'-t',(e-s).toFixed(6),'-i',hit.abs,'-an','-vf','reverse,format=yuv420p','-r',String(meta.fps),'-c:v',enc,...quality(enc),'-g','15','-bf','0',f]);
       list.push("file '"+f.replace(/\\/g,'/').replace(/'/g,"'\\''")+"'");}
     fs.writeFileSync(path.join(tmp,'list.txt'),list.join('\n'));
     const args=['-hide_banner','-nostdin','-loglevel','error','-y','-f','concat','-safe','0','-i',path.join(tmp,'list.txt')];
@@ -58,4 +66,4 @@ async function run0(folder,o){
   finally{jobs.delete(state);try{fs.rmSync(tmp,{recursive:true,force:true});}catch{}try{const out=inside.target(folder,outRel)+'.part.mp4';if(fs.existsSync(out))fs.rmSync(out);}catch{}}}
 function stopAll(){for(const j of jobs){j.stopped=true;if(j.kill)j.kill();}}
 function _reset(){encoders=null;cpu=false;require('./export.cjs')._reset();}   // 测试用：忘掉探过的编码器
-module.exports={make,probe,stopAll,DIR,explain,WHY,NOENC,_reset};
+module.exports={quality,cpu:()=>cpu,make,probe,stopAll,DIR,explain,WHY,NOENC,_reset};

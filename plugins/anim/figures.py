@@ -112,6 +112,8 @@ def numbers(text):
 
 def shown(n):
     """写给人看：120000 写成 12 万。"""
+    if n.isdigit() and int(n) >= 100000000 and not int(n) % 1000000:
+        return f'{int(n) / 100000000:g} 亿'
     return f'{int(n) / 10000:g} 万' if n.isdigit() and int(n) >= 10000 and not int(n) % 100 else n
 
 
@@ -148,6 +150,12 @@ def same(line, said):
     return good
 
 
+def other_unit(n, unit, said):
+    """这个数那几秒讲到了，可每一次后面跟的都是别的单位：讲「用了 100 天」，卡上写 100 块。没带单位的（卖两百）算讲到了。"""
+    after = [said[m.end():m.end() + 1] for m in re.finditer(r'(?<![\d.])\d+(?:\.\d+)?', said) if canon(m[0]) == n]
+    return bool(after) and all(x and x in UNITS and x != unit for x in after)
+
+
 def clash(line, said):
     """这一行里的数字，那几秒讲了同一个单位的别的数、又没讲过这个数：[(卡上写的, 那几秒讲的)]。讲的是 8 块、5 块，卡上写 9 元；打 8 折写成 7 折。
     讲的是一段（两三天、八年多）、写的在这一段里的，不下结论。"""
@@ -155,7 +163,7 @@ def clash(line, said):
     for m in re.finditer(r'(\d+(?:\.\d+)?)([' + UNITS + '])', line):
         n, unit = canon(m[1]), m[2]
         others = with_unit(said, unit)
-        if n in told or n == '1' and unit not in '块折倍%' or worked_out(n, others) or re.search('[一二两三四五六七八九几]' + unit, said):
+        if n in told and not other_unit(n, unit, said) or n == '1' and unit not in '块折倍%' or worked_out(n, others) or re.search('[一二两三四五六七八九几]' + unit, said):
             continue
         spans = re.findall(r'(\d+(?:\.\d+)?)至(\d+(?:\.\d+)?)' + unit, said) + [(x, float(x) + 1) for x in re.findall(r'(?<![\d.])(\d+)个?' + unit + '[半多几]', said)]
         spans += [(x, float(x) * 1.5 + 1) for x in re.findall(r'(\d+)[多来几]个?' + unit, said)]   # 两百多块、十来天
@@ -172,3 +180,125 @@ def odd(line, said):
     if not any(len(n) > 1 for n in told):
         return []
     return [shown(canon(m[1])) for m in re.finditer(r'(\d+(?:\.\d+)?)(%?)', line) if (len(m[1]) > 1 or m[2]) and not reachable(canon(m[1]), told)]
+
+
+# ---- 数字卡、柱状图上的数，和那几秒讲的比 ----
+
+KINDS = [(re.compile(x), k) for x, k in (   # 数后面跟的是什么单位；写在前面的先认
+    ('%', '%'), ('块', '块'), ('折', '折'), ('倍', '倍'), ('度', '度'), ('岁', '岁'), ('个?月', '月'), ('年', '年'), ('个?(?:周|星期|礼拜)', '周'), ('个?(?:小时|钟头)', '时'),
+    ('分钟|分(?!之)|min', '分'), ('秒', '秒'), ('[天日]', '天'), ('点', '点'), ('公斤|千克|kg', '公斤'), ('斤', '斤'), ('克|g(?![a-z])', '克'), ('公里|千米|km', '公里'), ('厘米|公分|cm', '厘米'), ('毫米|mm', '毫米'),
+    ('平', '平'), ('米', '米'), ('毫升|ml', '毫升'), ('升', '升'), ('[次遍回]', '次'), ('[集期章节课页层楼级号届版步]', '第'), ('个?[人位名口]', '人'), ('[件只条张份台盒瓶袋箱单套本款户家辆部支杯双场项种句字]', '件'), ('个', '个'))]
+WHEN = {'年', '年份', '月', '周', '天', '时', '分', '秒', '点', '第', '岁', '%', '折', '倍', '度'}   # 时间、编号、比例：没写单位的数不跟它们比
+ROUGH = re.compile('(?:将近|接近|差不多|大概|大约|约|快|近|超过|不到|左右|上下)$')
+SIZES = {k: (what, size) for what, units in (('时间', {'秒': 1, '分': 60, '时': 3600, '天': 86400, '周': 604800, '月': 2592000, '年': 31536000}),   # 同一样东西的几种写法，折成最小的那个比
+                                             ('重量', {'克': 1, '斤': 500, '公斤': 1000}), ('长短', {'毫米': 1, '厘米': 10, '米': 1000, '公里': 1000000}),
+                                             ('多少水', {'毫升': 1, '升': 1000})) for k, size in units.items()}
+HALVES = [(re.compile(x), y) for x, y in (   # plain 之后还剩的「半」和「过千万」。只在卡和话比数的时候换，别处照旧
+    (r'(?<![\d.])(\d+)个半(小时|钟头|月|星期|礼拜)', r'\1.5\2'), (r'(?<![\d上下前后])半年(?!级)', '6个月'), (r'(?<!\d)半个月', '15天'), (r'(?<!\d)半个?(?:小时|钟头)', '30分钟'),
+    (r'(?<!\d)半分钟', '30秒'), (r'(?<!\d)半(?=[天秒斤]|公斤)', '0.5'), (r'(?<!\d)(?:半价|对折)', '5折'))]
+PAST = re.compile(r'(?<=[过破上近])(千亿|百亿|十亿|千万|百万|十万|亿|万|千|百)(?![\d山])')
+SPELT = {'百': 100, '千': 1000, '万': 10000, '十万': 100000, '百万': 1000000, '千万': 10000000, '亿': 100000000, '十亿': 1000000000, '百亿': 10000000000, '千亿': 100000000000}
+
+
+def talked(text):
+    """卡上的数和那几秒讲的比以前：plain 以外，再把一个半小时、半年、半价、过千万也换成数。"""
+    text = plain(text)
+    for x, y in HALVES:
+        text = x.sub(y, text)
+    return PAST.sub(lambda m: str(SPELT[m[1]]), text)
+
+
+def unit_of(after):
+    """数后面写着的单位，原样：小时、分钟、个月。认不出的不写。"""
+    return next((m[0] for x, _ in KINDS if (m := x.match(after))), '')
+
+
+def as_much(n, k, m, u):
+    """单位写法不同，说的是不是一样多：1.5 小时和 90 分钟、一斤和 500 克、半年和 180 天。"""
+    a, b = SIZES.get(k), SIZES.get(u)
+    return bool(a and b) and a[0] == b[0] and k != u and abs(float(n) * a[1] - float(m) * b[1]) <= float(n) * a[1] * (0.03 if {k, u} & {'月', '年'} else 1e-6)
+
+
+def kind(after):
+    return next((k for x, k in KINDS if x.match(after)), '')
+
+
+def counted(text):
+    """话里的每个数：[(数, 单位, 从第几个字起, 到第几个字, 是不是约数)]。text 先过 plain。"""
+    out = []
+    for m in re.finditer(r'(?<![\d.])\d+(?:\.\d+)?', text):
+        n, unit = canon(m[0]), kind(text[m.end():m.end() + 3])
+        unit = '第' if text[:m.start()].endswith('第') else '年份' if unit == '年' and len(n) == 4 and n[:2] in ('19', '20') else unit
+        out.append((n, unit, m.start(), m.end(), bool(ROUGH.search(text[:m.start()]) or re.match(r'\D{0,2}(?:左右|上下|多|几|来)', text[m.end():m.end() + 4]))))
+    return out
+
+
+def alike(a, b):
+    """这两样单位的数能不能放在一起比。"""
+    return a == b or {a, b} <= {'个', '件', ''} or {a, b} <= {'个', '人', ''} or '' in (a, b) and not {a, b} & WHEN
+
+
+def reckoned(n, unit, values):
+    """讲到的几个数算得出这个数：两个数加减、几个数加起来；百分数和倍数是两个数比出来的（两百涨到两百五，涨 25%）。"""
+    x, given = float(n), [float(v) for v in dict.fromkeys(values)]
+    if worked_out(n, values) or len(given) > 2 and abs(sum(given) - x) < 1e-6:
+        return True
+    pairs = [(a, b) for a in given for b in given if a != b and a]
+    if unit == '%':
+        return any(abs(r - x) <= max(1, x * 0.02) for a, b in pairs for r in (abs(b - a) / a * 100, b / a * 100))
+    return unit == '倍' and any(abs(b / a - x) <= max(0.1, x * 0.05) or abs((b - a) / a - x) <= max(0.1, x * 0.05) for a, b in pairs)
+
+
+def off_talk(cards, near, wide=''):
+    """卡上的数 [(数, 单位, 名字)] 和那几秒讲的比：(对不上的 [(卡上写的, 那几秒讲的几个)], 没讲到的 [卡上写的])。
+    near 是卡在画面上那几秒讲的，wide 还带上刚讲完的几秒：讲过这个数就算对上。讲的是一段（两三百）、约数、两个数加减得出来的，都不算错。
+    对不上：那几秒讲了能比的别的数，偏偏没讲这个。没讲到能比的数的，不下结论。柱子的名字讲到了，就跟紧接着名字的那个数比。"""
+    near, wide = talked(near), talked(wide or near)
+    heard, all_ = counted(near), counted(wide)
+    for x in re.finditer(r'(\d+)(?:分钟?(\d+)秒|小时(\d+)分)', wide):   # 六分四十八秒、一小时二十分：合起来是多少
+        all_.append((str(int(x[1]) * 60 + int(x[2] or x[3])), '秒' if x[2] else '分', x.start(), x.end(), False))
+    mine = []
+    for value, unit, name in cards:
+        text = talked(f'{value}{unit}')
+        n, k, *_ = (counted(text) or [(canon(str(value).lstrip('-')), '')])[0]
+        mine.append((n, k, f'{value}{unit}', re.sub(r'\W', '', plain(name or '')), str(name or '').strip()))
+    said = lambda n, k: any(n == x and (alike(k, u) or not k or not u) or as_much(n, k, x, u) for x, u, *_ in all_)   # noqa: E731
+    shown_ = lambda h: shown(h[0]) + unit_of(near[h[3]:])   # noqa: E731
+
+    def after(name, room=14):
+        """讲完这根柱子的名字，接着讲的那几个数；讲到别的柱子为止。名字没讲到回 None。"""
+        at = near.find(name) if name else -1
+        if at < 0:
+            return None
+        ends = [near.find(x[3], at + len(name)) for x in mine if x[3] and x[3] != name]
+        stop = min([e for e in ends if e >= 0] + [at + len(name) + room])
+        return [h for h in heard if at + len(name) <= h[2] < stop and h[1] not in ('第', '点', '年份')]
+    wrong, unsaid = [], []
+    follow = [after(x[3]) for x in mine]
+    if len(mine) > 1 and all(follow) and {h[0][0] for h in follow} == {x[0] for x in mine}:   # 每根柱子的名字后面都讲了数，数也都是那几个：看有没有张冠李戴
+        return [(f'{x[4]} {x[2]}', [shown_(h[0])]) for x, h in zip(mine, follow) if x[0] not in [y[0] for y in after(x[3], 40)]], []   # 甲店去年两百万，今年三百万：名字后面几个数里有就算对
+    for n, k, card, name, _ in mine:
+        if said(n, k):
+            continue
+        same_kind = [x for x, u, *_ in all_ if alike(k, u) and (len(x) > 1 or u == k)]
+        spans = [(float(x), float(y)) for x, y in re.findall(r'(\d+(?:\.\d+)?)\D?至(\d+(?:\.\d+)?)', wide)] + [(float(x) * 0.9, float(x) * (1.5 if len(x) > 1 else 2)) for x, u, _, _, rough in all_ if rough and alike(k, u)]
+        if reckoned(n, k, same_kind if k not in ('%', '倍') else [x for x, u, *_ in all_ if u not in WHEN]) or any(a <= float(n) <= b for a, b in spans):
+            continue
+        count = [float(x) for x, u, *_ in all_ if u != k and 2 <= float(x) <= 100]
+        pairs = [(float(x), y) for x, u, *_ in all_ if k and u == k for y in count]
+        if (n == '50' and k == '%' and re.search(r'(?<![\d.])1半(?![年天月小])', wide)   # 一半的人
+                or re.search('[每各均]', wide) and any(abs(x * y - float(n)) < 1e-6 for x, y in pairs)   # 每个人省两百，一家三口：六百
+                or re.search('[每各均/]|^1\\D', name + card) and any(abs(x / y - float(n)) < 1e-6 for x, y in pairs)):   # 两百块两斤，卡上写一斤一百
+            unsaid.append(card)   # 算得出来，可是没讲过这个数：不退，说一句没核对
+            continue
+        one = after(name)
+        if one is not None:
+            found = [h for h in one[:1] if alike(k, h[1])]   # 保修半年，三万多用户：后面那个数是另一样东西，不拿来比
+        else:
+            found = [h for h in heard if h[0] != '1' and alike(k, h[1]) and not any(h[0] == x[0] for x in mine) and h[1] not in ('第', '点')
+                     and (k and k == h[1] and k not in ('个', '件', '人') or len(h[0]) > 1 and len(n) > 1 and 1 / 20 <= float(h[0]) / max(float(n), 1e-9) <= 20)]
+        if found and found[0][0] != n:
+            wrong.append((card, list(dict.fromkeys(shown_(h) for h in found))[:4]))
+        else:
+            unsaid.append(card)
+    return wrong, unsaid

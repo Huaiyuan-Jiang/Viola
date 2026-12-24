@@ -282,7 +282,8 @@ def run(args, ctx):
     normal_counts = counts(n, fs, F) if a.normal == 'on' else [0] * n
     n_normal = sum(normal_counts)
     total_out = n_normal + n * hold
-    stem = a.name or f'逐帧_{re.sub(r"_?帧\d+-\d+$", "", Path(rel).stem)[:20]}_{shown + lo}-{shown + hi}'
+    source = re.sub(r'_?帧\d+-\d+$', '', Path(rel).stem)[:20]
+    stem = a.name or f'逐帧_{source}_{shown + lo}-{shown + hi}'
     out_rel, out_abs = out_path(work, stem, '.mp4')
     ox, oy, k = placed_rect(sw, sh, W, H, a.fit)
     painter = Painter(work, style, W, H, regions, names, labels, shown + lo, (ox, oy, k), slow_text(eff),

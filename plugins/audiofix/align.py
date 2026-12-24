@@ -85,7 +85,7 @@ def align(a, work, ctx):
     sure, why = grade(ratio, overlap)
     shown = round(delay, 3) + 0.0   # 加 0.0 让 -0.0 变成 0.0
     if sure == '低':
-        return (f'对不准：{first} 和 {second} 在 ±{a.max:g} 秒内找不到可靠的对应（把握低：{why}；最好的候选是 {first} 比 {second} {'晚' if delay > 0 else '早'} {abs(shown):.3f} 秒，不要用）。'
+        return (f'对不准：{first} 和 {second} 在 ±{a.max:g} 秒内找不到可靠的对应（把握低：{why}；最好的候选是 {first} 比 {second} {"晚" if delay > 0 else "早"} {abs(shown):.3f} 秒，不要用）。'
                 '可能不是同一场录音、重合太短、一边几乎只有噪声，或错位超过 --max（可以加大，最多 120）。'), 1
     if abs(delay) < 0.0005:
         move = f'两段同时开始，不用挪。'

@@ -191,7 +191,7 @@
     if(Array.isArray(d.saved_presets))out.saved_presets=clone(d.saved_presets);
     if(d.media&&typeof d.media==='object')for(const [k,v] of Object.entries(d.media))if(v&&typeof v==='object')out.media[k]={kind:['video','audio','image'].includes(v.kind)?v.kind:'video',width:num(v.width,0),height:num(v.height,0),duration:num(v.duration,0),has_audio:v.has_audio!==false};
     // 倒放用的倒着放的副本（软件自己做的，在 时间线/倒放/ 里）：[{from, len, file}]，管素材里 from 起 len 秒这一段
-    for(const [k,v] of Object.entries(out.media)){const r=d.media[k]&&d.media[k].reversed;if(Array.isArray(r)){const ok=r.filter(x=>x&&typeof x.file==='string'&&typeof x.from==='number'&&typeof x.len==='number'&&x.len>0).slice(-20).map(x=>({from:r6(x.from),len:r6(x.len),file:x.file,...(typeof x.want==='number'&&x.want>x.len?{want:r6(x.want)}:{}),...(typeof x.of==='string'?{of:x.of.slice(0,64)}:{})}));if(ok.length)v.reversed=ok;}}
+    for(const [k,v] of Object.entries(out.media)){const r=d.media[k]&&d.media[k].reversed;if(Array.isArray(r)){const ok=r.filter(x=>x&&typeof x.file==='string'&&typeof x.from==='number'&&typeof x.len==='number'&&x.len>0).slice(-20).map(x=>({from:r6(x.from),len:r6(x.len),file:x.file,...(typeof x.want==='number'&&x.want>x.len?{want:r6(x.want)}:{}),...(typeof x.of==='string'?{of:x.of.slice(0,64)}:{}),...(x.tight===true?{tight:true}:{})}));if(ok.length)v.reversed=ok;}}
     // 片段 id 在整份文档里也不能重：手写或复制出来的两个片段同一个 id 时，选中、改、拖会认错，后一个换一个新的
     const ids=new Set(),cids=new Set();
     for(const t of Array.isArray(d.tracks)?d.tracks:[]){
@@ -454,13 +454,15 @@
     for(const [t,cs] of block){const at=t.clips.filter(x=>x.start+x.duration/2<=cs[0].start).length;t.clips.splice(at,0,...cs);pack(t);}
     for(const t of d.tracks)if(t.main)t.keep=true;return tidy(d,o);}
   // 主轨联动（同剪映「联动」，默认开）：主轨开着磁吸时删、裁、拖、变速、定格会让后面的片段前后挪，挂在主轨片段上的文字、叠加画面、音频跟着一起挪；
-  // 主轨片段删掉了，挂在它上面的也一起删。「挂在上面」指开始时间落在那一段主轨片段里（锁住的轨不动）。
+  // 主轨片段删掉了，挂在它上面的也一起删。「挂在上面」指开始时间落在那一段主轨片段里（锁住的轨不动）。铺过好几段的另算，见 beds。
   // 按素材时间对应：一个挂着的片段开始在主轨片段素材的第几秒，改完以后还在那一秒（被裁掉了就贴到裁剩的开头或结尾）。
   // before、after 是改之前和改之后的文档；skip 是这一步自己动过的片段（选中删、拖的那些），不再挪。
   // 倒放开关：只给有素材、不是定格的画面片段
   function setReverse(doc,ids,on,o){const d=clone(doc);for(const t of d.tracks){if(t.kind!=='video'||t.locked)continue;for(const c of t.clips)if(ids.includes(c.id)&&c.media&&!c.freeze){if(on)c.reverse=true;else delete c.reverse;}}return tidy(d,o);}
   // 这份倒放副本管不管得住这一段：秒数盖得住；修过的成片还要是同一版（重做过的成片，照旧版倒的那份不能再用）
-  const covers=(x,c,L)=>x.from<=c.in+1e-3&&x.from+(x.want||x.len)>=c.in+L-1e-3&&(!c.post_of||x.of===c.post_of);
+  const covers=(x,c,L)=>x.from<=c.in+1e-3&&x.from+(x.want||x.len)>=c.in+L-1e-3&&(!c.post_of||x.of===c.post_of)
+    // 挨着处理过的那几秒的：只用按这一截卡着头尾做的那种（tight），或者两头离得够远的。以前做的一份管着前后好几秒，和帧对不齐，切出来会带进隔壁没处理过的一帧
+    &&(!c.rev_lim||x.lent||x.from>=c.rev_lim[0]-1e-3&&x.from+x.len<=c.rev_lim[1]+(x.tight?1e-3:-.1));
   // 这几段用不用原片（on 是用原片）：只管点到的片段，别处一个不动。以前的版本是整集一个开关（doc.post_off），碰到时先换成每一段各记各的
   function useRaw(doc,clips,ids,on,posts){const d=clone(doc),all=[];for(const t of d.tracks)for(const c of t.clips)if(c.media)all.push(c);
     const mark=(c,id,yes)=>{const l=(c.post_off||[]).filter(x=>x!==id);if(yes)l.push(id);if(l.length)c.post_off=l;else delete c.post_off;};
@@ -472,15 +474,91 @@
   // 用户在窗口里选过的（post.cjs 的 rawOk）：写的是编号，整件都算；写的是 [编号, 从, 到]，只算那几秒
   function rawAllowed(list,id,from,to){let at=from;const spans=[];for(const x of list||[])if(x===id)return true;else if(Array.isArray(x)&&x[0]===id)spans.push(x);
     for(const [,a,b] of spans.sort((p,q)=>p[1]-q[1]))if(a<=at+.05)at=Math.max(at,b);return at>=to-.05&&spans.some(([,a,b])=>a<=from+.05&&b>=from-.05);}
-  // 要哪几段倒放副本还没有：[{media, from, len, of}]（同一份素材的几段合成一段做，少做几次）。posts 给了就先换成修过的，照修过的成片去倒
+  // 要哪几段倒放副本还没有：[{media, from, len, of, lim 不许读到这个范围外面}]（同一份素材的几段合成一段做，少做几次）。posts 给了就先换成修过的，照修过的成片去倒
   function reverseNeeds(doc,posts){const want=new Map(),of=new Map();doc=useMended(clone(doc),posts);for(const t of doc.tracks)for(const c of t.clips){if(!c.reverse||c.hidden)continue;const L=c.duration*c.speed;const rs=(doc.media[c.media]&&doc.media[c.media].reversed)||[];
-      if(rs.some(x=>covers(x,c,L)))continue;if(c.post_of)of.set(c.media,c.post_of);(want.get(c.media)||want.set(c.media,[]).get(c.media)).push([c.in,c.in+L]);}
+      if(rs.some(x=>covers(x,c,L)))continue;if(c.post_of)of.set(c.media,c.post_of);const k=JSON.stringify([c.media,c.rev_lim||null]);(want.get(k)||want.set(k,[]).get(k)).push([c.in,c.in+L]);}
     // 同一份素材里离得近（隔不到 5 秒）的几段合成一段做
-    const out=[];for(const [media,spans] of want){spans.sort((a,b)=>a[0]-b[0]);let cur=null;for(const [a,b] of spans){if(cur&&a<=cur[1]+5)cur[1]=Math.max(cur[1],b);else{if(cur)out.push(cur);cur=[a,b];cur.media=media;}}if(cur)out.push(cur);}
-    return out.map(w=>({media:w.media,from:r6(w[0]),len:r6(w[1]-w[0]),...(of.has(w.media)?{of:of.get(w.media)}:{})}));}
+    const out=[];for(const [k,spans] of want){const [media,lim]=JSON.parse(k);spans.sort((a,b)=>a[0]-b[0]);let cur=null;for(const [a,b] of spans){if(cur&&a<=cur[1]+5)cur[1]=Math.max(cur[1],b);else{if(cur)out.push(cur);cur=[a,b];cur.media=media;cur.lim=lim;}}if(cur)out.push(cur);}
+    return out.map(w=>({media:w.media,from:r6(w[0]),len:r6(w[1]-w[0]),...(w.lim?{lim:w.lim}:{}),...(of.has(w.media)?{of:of.get(w.media)}:{})}));}
+  // 副本没做成：真缺副本的那几段改成用原片，用以前倒好的那份。whyOf(要做的那一份) 给它没做成的原因。只给出片前那一道去拦、去问，不写回时间线：
+  // rev_why 是原因，rev_raw 是软件自己改成用原片的那几件（不是用户选的）。以前那份也盖不住的回 null
+  const needKey=w=>JSON.stringify([w.media,w.lim||null]);
+  function rawInstead(doc,posts,whyOf){const d=clone(doc);let n=0;for(const t of d.tracks)if(t.kind==='video')for(const c of t.clips){if(!c.reverse||c.hidden||!c.media)continue;
+      const one={...d,tracks:[{...t,clips:[c]}]},lack=reverseNeeds(one,posts);if(!lack.length)continue;const was=c.post_off||[],all=(posts||[]).filter(p=>p&&p.usable&&p.kind==='replace'&&p.media===c.media&&!was.includes(p.id));
+      // 先只改没做成的那一件，别的处理过的照旧；这样还缺的，才几件一起改
+      const only=all.filter(p=>lack.some(w=>w.media===p.output||w.lim&&w.media===p.media&&(Math.abs(p.from-w.lim[1])<1e-3||Math.abs(p.from+p.duration-w.lim[0])<1e-3)));let ok=false;
+      for(const ids of [only,all]){if(!ids.length)continue;c.post_off=[...was,...ids.map(p=>p.id)];c.rev_raw=ids.map(p=>p.id);c.rev_why=whyOf(lack[0])||'';if(!reverseNeeds(one,posts).length){ok=true;break;}}
+      if(!ok)return null;n++;}
+    return n?d:null;}
   // 做好的一份（r）记进素材表，w 是当初要的那一段：同一份文件的、照旧版成片倒的都换掉。片子没有要的那么长时（少做了几帧），另记当初要的长度 want：能倒的都倒了，算盖住，不够的停在最后一帧，不然会当成没盖住、没完没了地重做
   function keepReversed(m,r,w){const of=w&&w.of,want=w&&w.len>r.len+1e-3?{want:w.len}:{};
-    m.reversed=(m.reversed||[]).filter(x=>x.file!==r.file&&(!of||x.of===of)).concat([{from:r.from,len:r.len,file:r.file,...want,...(of?{of}:{})}]);return m;}
+    m.reversed=(m.reversed||[]).filter(x=>x.file!==r.file&&(!of||x.of===of)).concat([{from:r.from,len:r.len,file:r.file,...want,...(of?{of}:{}),...(w&&w.lim?{tight:true}:{})}]);return m;}
+  // 铺过好几段的连续一条（背景音乐、环境声、长空镜、长标题）：底下有镜头删了、换了次序，它整条不动，不跟着开头那一段删、挪。底下的镜头一段没少、全都挪了同样多，才跟着挪同样多，大段旁白才不会和画面错开。
+  // 长声音底下另外有人声在，才算背景音乐（见 backing）。画面静音、只有它一条声音的当人声办，照开头那一段走；只有从头铺到底的那一条（录音上面换图），开头那一段删了它也留着。
+  // 别的都照 link 里说的，跟开头落着的那一段走：一句一个文件的旁白、分离出来的原声、录音笔配几个机位、短音效、字幕。分不清是人声还是音乐的也照那样走，不许把嘴弄错位。
+  // 什么算铺过好几段：从头盖到尾；或者够 10 秒、盖着三个以上的镜头（同一条轨上放着三个以上不同的文件，像一句一句的旁白，要够 30 秒）。
+  // 同一个文件首尾接着放的几截（音乐切了几刀、短音乐循环）当一整条，要么都跟，要么都不动。
+  // 回 Map：片段编号对应挪几秒（不动是 0），不在里面的照开头那一段办。成员用命令删和挪走 plugins/cut/ops.py 的 beds，是同一套算法，改一边要改另一边。
+  const OVER=.5,JOIN=.05,NEAR=.1,LONG=10,LONGER=30;
+  // 主轨改完以后，原来的 [从几秒, 到几秒] 里面的画面挪了几秒；删了、裁掉了的是 null
+  function shifts(bm,am,after){const now=new Map(am.clips.map(c=>[c.id,c])),segs=[];
+    for(const c of bm.clips){const n=now.get(c.id),by=n?n.start-c.start:find(after,c.id)?0:null;
+      if(!n||n.freeze||c.freeze||n.reverse||c.reverse||n.speed!==c.speed||n.media!==c.media){segs.push([c.start,end(c),by]);continue;}
+      const cut=(n.in-c.in)/c.speed,a=Math.max(c.start,c.start+cut),b=Math.min(end(c),c.start+cut+n.duration);
+      if(b-a<EPS){segs.push([c.start,end(c),null]);continue;}if(a-c.start>EPS)segs.push([c.start,a,null]);segs.push([a,b,by-cut]);if(end(c)-b>EPS)segs.push([b,end(c),null]);}
+    return segs;}
+  // 算不算一个镜头自己的：至少一半落在里面，两头伸出去都不到半秒
+  function home(ms,s,e){let m=null,most=0;for(const x of ms){if(x.start>=e)break;const n=Math.min(end(x),e)-Math.max(x.start,s);if(n>most+1e-6){most=n;m=x;}}
+    return !!m&&most>=(e-s)/2-1e-6&&s>=m.start-OVER&&e<=end(m)+OVER;}
+  // 一个声音文件是不是跟着画面切的（cs 是它在这条轨上的每一截）。2 是认得准：就是主轨哪段画面自己的声音；或者一半以上的时间，每一截的头尾都和一个镜头对齐；
+  // 或者同一个画面文件用在好几处，画面中间跳过了几秒、声音也跳过一样多（八成以上的地方差得一样）。1 是一半以上的时间一截归一个镜头，短歌、音效也会这样。0 是都不是
+  function inStep(cs,ms){const file=cs[0].media,tail=end(ms[ms.length-1]),by=new Map();let k=0,own=0,flush=0,all=0;if(ms.some(m=>m.media===file))return 2;
+    for(const c of cs){const e=cs.length>1?Math.min(end(c),tail):end(c);if(e>c.start){all+=e-c.start;if(home(ms,c.start,e))own+=e-c.start;if(ms.some(m=>Math.abs(m.start-c.start)<=OVER&&Math.abs(end(m)-e)<=OVER))flush+=e-c.start;}
+      while(k<ms.length&&end(ms[k])<=c.start+JOIN)k++;
+      for(let i=k;i<ms.length&&ms[i].start<end(c)-JOIN;i++){const m=ms[i];if(!m.media||m.freeze||m.reverse||m.speed!==c.speed)continue;
+        if(!by.has(m.media))by.set(m.media,[]);by.get(m.media).push([c.in-m.in+(m.start-c.start)*c.speed,m.in-m.start*m.speed]);}}
+    if(flush>=all/2-1e-6)return 2;
+    for(const a of by.values()){a.sort((x,y)=>x[0]-y[0]||x[1]-y[1]);let n=0,from=0;for(let i=0,j=0;j<a.length;j++){while(a[j][0]-a[i][0]>NEAR)i++;if(j-i+1>n){n=j-i+1;from=i;}}
+      const jump=a.slice(from,from+n).map(x=>x[1]);if(n>=a.length*.8&&Math.max(...jump)-Math.min(...jump)>NEAR)return 2;}
+    return own>=all/2-1e-6?1:0;}
+  // 放得出声音：和 plugins/cut/ops.py 的 audible 一样算。没静音、没隐藏、音量不是 0；画面不是图片、纯色、定格，素材带声音
+  const PIC=/\.(png|jpe?g|webp|bmp|gif|tiff?)$/i,QUARTER=.25;
+  function loud(doc,t,c){if(t.kind==='text'||t.muted||c.hidden||c.volume===0&&!(c.keys&&c.keys.volume))return false;if(t.kind==='audio')return true;
+    const m=doc.media&&doc.media[c.media];return !(c.solid||c.freeze||!c.media||PIC.test(c.media)||m&&(m.has_audio===false||m.kind==='image'));}
+  // 这条长声音是不是背景音乐：底下另外有人声，占到它四分之一以上的时间。人声是口播画面自己的声音（同一个文件切成好几段用），或者跟着画面切的、一句一个文件的声音。
+  // 画面有声音、可是每段都是不同的文件，说不准是口播还是空镜的杂音：别处没有第二条长声音才算背景音乐，有就分不清哪条是人声，不算。others 是别的长声音 [开始, 结束]，speech 是另外放着的人声
+  function backing(s,e,shots,speech,others){const need=(e-s)*QUARTER,sum=l=>l.reduce((n,[a,b])=>n+Math.max(0,Math.min(b,e)-Math.max(a,s)),0);
+    if(sum(speech)>=need||sum(shots.filter(x=>x[2]))>=need)return true;
+    return sum(shots)>=need&&!others.some(x=>sum([x])>=need);}
+  function beds(doc,segs){const main=doc.tracks.find(t=>t.main),out=new Map(),ms=main?main.clips:[];if(!ms.length)return out;const head=ms[0].start,tail=end(ms[ms.length-1]),lanes=[],speech=[],bigs=[],used=new Map();
+    for(const m of ms)used.set(m.media,(used.get(m.media)||0)+1);const shots=ms.filter(m=>loud(doc,main,m)).map(m=>[m.start,end(m),used.get(m.media)>1]);
+    for(const tr of doc.tracks){if(tr.main)continue;const sound=tr.kind==='audio',runs=[],files=new Map();
+      for(const c of tr.clips){const p=runs[runs.length-1],q=p&&p[p.length-1];if(sound){if(!files.has(c.media))files.set(c.media,[]);files.get(c.media).push(c);}
+        if(sound&&q&&q.media===c.media&&c.start-end(q)<=JOIN)p.push(c);else runs.push([c]);}
+      const far=r=>{const s=r[0].start,e=end(r[r.length-1]);return s<=head+OVER&&e>=tail-OVER||e-s>=(files.size>2?LONGER:LONG)&&ms.filter(m=>Math.min(end(m),e)-Math.max(m.start,s)>OVER).length>2;};
+      const known=new Map(),long=new Set();if(sound)for(const [f,cs] of files)known.set(f,inStep(cs,ms));for(const r of runs)if(far(r)&&!(sound?known.get(r[0].media):home(ms,r[0].start,end(r[0]))))long.add(r);
+      if(sound)for(const r of runs){const on=r.filter(c=>loud(doc,tr,c)).map(c=>[c.start,end(c)]);if(!on.length)continue;if(long.has(r))bigs.push([r[0].start,end(r[r.length-1]),r]);else if(known.get(r[0].media)||files.size>2)speech.push(...on);}
+      if(long.size&&!tr.locked)lanes.push({sound,runs,long,known});}
+    for(const {sound,runs,long,known} of lanes){const kind=new Map(),held=new Set(),rows=[];
+      for(const r of long){const s=r[0].start,e=end(r[r.length-1]),back=!sound||backing(s,e,shots,speech,bigs.filter(x=>x[2]!==r));if(back)held.add(r[0].media);if(back||s<=head+OVER&&e>=tail-OVER)kind.set(r,back);}
+      for(const r of runs){if(!kind.has(r)&&!(sound&&held.has(r[0].media)))continue;const s=r[0].start,e=end(r[r.length-1]),under=segs.filter(([a,b])=>Math.min(b,e)-Math.max(a,s)>EPS).map(x=>x[2]);if(!under.length)continue;
+        const live=under.filter(h=>h!==null),same=live.length===under.length&&Math.max(...live)-Math.min(...live)<1e-3;
+        if(!sound&&!live.length)continue;   // 字和画面底下全删了：照旧跟着删
+        // 当人声办、从头铺到底的那条：跟开头那一段走，那一段删了就留着；切成几截的不能各走各的，都不动
+        rows.push({r,by:same?live[0]:kind.get(r)===false&&r.length===1?under[0]||0:0});}
+      for(const {r,by} of rows)for(const c of r)out.set(c.id,by);
+      // 有的不动、有的跟着挪，同一条轨上的歌会和别的叠着响：全照开头落着的那一段走既不叠、也不删歌，就照那样走；不然这条轨上的歌都不动。跟着画面切的人声一直跟着画面
+      if(!sound)continue;const song=c=>known.get(c.media)!==2,all=runs.flat(),songs=all.filter(song),plain=c=>{const x=segs.find(([a,b])=>c.start>=a-EPS&&c.start<b-EPS);return x?x[2]:0;};
+      const piled=by=>{let last=-Infinity,tune=-Infinity;return all.map(c=>[c,by(c)]).filter(x=>x[1]!==null).map(([c,h])=>[c.start+h,end(c)+h,song(c)]).sort((x,y)=>x[0]-y[0]).some(([a,b,s])=>{const hit=Math.min(s?last:tune,b)-a>JOIN;last=Math.max(last,b);if(s)tune=Math.max(tune,b);return hit;});};
+      if(piled(c=>out.has(c.id)?out.get(c.id):plain(c))){const stay=songs.some(c=>plain(c)===null)||piled(plain);for(const c of songs)if(stay)out.set(c.id,0);else out.delete(c.id);}}
+    return out;}
+  // 没挪地方、可是底下的画面删了或者挪走了的字和画面（跨着刀口的字幕、长空镜），够一秒的：还对不对要请用户看一眼，回它们的编号。从头盖到尾的（角标、水印）不算，只是插进一段、切一刀的也不算
+  function strayed(before,after){const bm=before.tracks.find(t=>t.main),am=after.tracks.find(t=>t.main),out=[];if(!bm||!am||!bm.clips.length)return out;
+    const had=new Set(bm.clips.map(c=>c.id));if(am.clips.some(c=>!had.has(c.id))&&bm.clips.every(c=>find(after,c.id)))return out;
+    const segs=shifts(bm,am,after).filter(x=>x[2]===null||Math.abs(x[2])>=OVER),head=bm.clips[0].start+OVER,tail=end(bm.clips[bm.clips.length-1])-OVER;if(!segs.length)return out;
+    for(const tr of before.tracks){if(tr.main||tr.locked||tr.kind==='audio')continue;for(const c of tr.clips){if(c.start<=head&&end(c)>=tail)continue;
+      const f=find(after,c.id);if(f&&Math.abs(f.clip.start-c.start)<.01&&segs.reduce((n,[a,b])=>n+Math.max(0,Math.min(b,end(c))-Math.max(a,c.start)),0)>=1)out.push(c.id);}}
+    return out;}
   function link(before,after,skip){
     const bm=before.tracks.find(t=>t.main),am=after.tracks.find(t=>t.main);if(!bm||!am)return {doc:after,moved:0,removed:0};
     const now=new Map(am.clips.map(c=>[c.id,c]));const skipped=new Set(skip||[]);
@@ -488,12 +566,13 @@
     let changed=false;for(const c of bm.clips){const n=now.get(c.id);if(!n||Math.abs(n.start-c.start)>EPS||Math.abs(n.duration-c.duration)>EPS||Math.abs((n.in||0)-(c.in||0))>EPS||n.speed!==c.speed){changed=true;break;}}
     if(!changed)return {doc:after,moved:0,removed:0};
     const owner=t=>{const c=clipAt(bm,t);return c||null;};
-    const d=clone(after);let moved=0,removed=0;
+    const d=clone(after),gone=[],rest=beds(before,shifts(bm,am,after));let moved=0;
     for(const tr of d.tracks){if(tr.main||tr.locked)continue;const bt=before.tracks.find(x=>x.id===tr.id);if(!bt)continue;
       const keep=[];
       for(const c of tr.clips){const old=bt.clips.find(x=>x.id===c.id);if(!old||skipped.has(c.id)||Math.abs(old.start-c.start)>EPS){keep.push(c);continue;}
+        if(rest.has(c.id)){const t=Math.max(0,r6(c.start+rest.get(c.id)));if(Math.abs(t-c.start)>EPS){c.start=t;moved++;}keep.push(c);continue;}
         const o=owner(old.start);if(!o){keep.push(c);continue;}const n=now.get(o.id);
-        if(!n){if(find(after,o.id)){keep.push(c);continue;}removed++;continue;}
+        if(!n){if(find(after,o.id)){keep.push(c);continue;}gone.push(tr.kind);continue;}
         let t;if(o.freeze||n.freeze)t=n.start+Math.min(old.start-o.start,n.duration-EPS);
         else{const s=o.in+(old.start-o.start)*o.speed;
           // 分割出来的后半段是新片段：素材那一秒落在哪一段就跟哪一段
@@ -502,7 +581,7 @@
         t=Math.max(0,r6(t));if(Math.abs(t-c.start)>EPS){c.start=t;moved++;}keep.push(c);}
       tr.clips=keep;}
     // 挪完以后同一条轨上叠在一起的，照常挪到新的一条轨上（不悄悄丢）
-    const n=normalize(d).doc;n.source=d.source;return {doc:n,moved,removed};}
+    const n=normalize(d).doc;n.source=d.source;return {doc:n,moved,removed:gone.length,gone};}
   // ---- 放出来的样子（预览和导出都只认这一份）----
   // 后期修好的那几段换成修过的成片（flatten 第一步）。倒放的片段也换：记着还要倒着放，后面拿成片去倒
   function useMended(d,list){const off=new Set(d.post_off||[]),posts=(list||[]).filter(p=>p&&p.usable&&p.kind==='replace'&&!off.has(p.id));
@@ -518,6 +597,16 @@
           const m=piece(c,t.kind,a,b);m.id=c.id+'~p';m.media=p.output;m.in=r6(p.out_from+s0-p.from);m.post=p.id;if(c.reverse&&p.version)m.post_of=p.version;out.push(m);
           if(b<c.duration-EPS)out.push(Object.assign(piece(c,t.kind,b,c.duration),{id:c.id+'~b'}));}
         t.clips=out;}}
+    // 没处理过的那一截倒着放：记下前后紧挨着哪两段处理过的，做副本、挑副本都不许越过去
+    for(const t of d.tracks)if(t.kind==='video')for(const c of t.clips)if(c.reverse&&!c.post&&c.media){const lo=c.in+1e-3,hi=c.in+c.duration*c.speed-1e-3,near=posts.filter(p=>p.media===c.media&&!(c.post_off||[]).includes(p.id));
+      const a=near.map(p=>p.from+p.duration).filter(x=>x<=lo),b=near.map(p=>p.from).filter(x=>x>=hi);if(a.length||b.length)c.rev_lim=[r6(Math.max(0,...a)),r6(Math.min(1e6,...b))];}
+    return d;}
+  // 倒放的片段换成倒好的副本（flatten 第二步）
+  function useReversed(d){
+    // 倒放：换成倒着放的副本里对应的那一段（正着放）；还没有副本的先停在开头那一帧，记下 pending_reverse，页面去做副本、导出会先等它
+    for(const t of d.tracks){if(t.kind==='text')continue;for(const c of t.clips){if(!c.reverse)continue;const L=c.duration*c.speed;const rs=(d.media[c.media]&&d.media[c.media].reversed)||[];
+      const p=rs.find(x=>covers(x,c,L));delete c.reverse;delete c.rev_lim;
+      if(p){c.media=p.file;c.in=r6(Math.max(0,p.from+p.len-(c.in+L)));}else{c.pending_reverse=true;c.in=r6(Math.max(c.in,c.in+L-1e-3));c.freeze=true;}}}
     return d;}
   // flatten 把时间线文件里的「做法」换成一条条最基本的片段：后期修好的那几段换成修过的成片、转场换成两条叠在一起的片段加渐隐渐显、藏起来的片段去掉。
   // 预览和导出读的都是 flatten 出来的这一份，所以两边算的是同一个东西。o.posts 是后期那边能换进来的段（post.cjs 的 pieces），o.mediaDur(rel) 给素材长度。
@@ -528,10 +617,7 @@
     // 特效按原来这一段的开头和长度算：转场、后期换段切出来的每一截都记着
     for(const t of d.tracks)if(t.kind==='video')for(const c of t.clips)if(c.effects){c.fx_t0=c.start;c.fx_len=c.duration;c.fx_id=c.id;}
     useMended(d,o.posts);
-    // 倒放：换成倒着放的副本里对应的那一段（正着放）；还没有副本的先停在开头那一帧，记下 pending_reverse，页面去做副本、导出会先等它
-    for(const t of d.tracks){if(t.kind==='text')continue;for(const c of t.clips){if(!c.reverse)continue;const L=c.duration*c.speed;const rs=(d.media[c.media]&&d.media[c.media].reversed)||[];
-      const p=rs.find(x=>covers(x,c,L));delete c.reverse;
-      if(p){c.media=p.file;c.in=r6(Math.max(0,p.from+p.len-(c.in+L)));}else{c.pending_reverse=true;c.in=r6(Math.max(c.in,c.in+L-1e-3));c.freeze=true;}}}
+    useReversed(d);
     const tracks=[];
     for(const t of d.tracks){if(t.kind!=='video'||!t.clips.some(c=>c.transition)){tracks.push(t);continue;}
       const cs=t.clips,n=cs.length;const below={id:t.id+'~below',kind:'video',name:'',muted:true,hidden:t.hidden,locked:false,clips:[]};
@@ -625,7 +711,7 @@
     const clips=items.map(x=>Object.assign({start:x.start,duration:x.duration,text:x.text,size:7.2,color:'#ffffff',stroke_color:'#000000',stroke_width:0.35,y:-0.8},style||{}));
     d.tracks.push({kind:'text',name:'字幕',clips});const n=normalize(d).doc;return Object.assign(n,{source:d.source});}
   function folderKey(folder){return (root.CreatorMedia || require('../media-url.js')).key(folder);}
-  const api={MOVES,fxOf,fillOf,fillScale,FILL_OVER,maskOf,maskAlpha,maskAt,maskKeyed,MASK_KEYS,MASKS,BLENDS,CURVES,handles,curve,part,keyAt,keySpan,setKeyCurve,folderKey,parseSrt,addSubtitles,FORMAT,VERSION,ABOUT,LIMITS,EPS,KEYABLE,TRANS,uid,normalize,duration,clipAt,sourceTime,layout,textPx,gainAt,valueAt,alphaAt,cropBox,adjustCss,interp,cutKeys,piece,setValue,toggleKey,hasKey,flatten,link,setReverse,keepReversed,useRaw,rawSegs,rawAllowed,reverseNeeds,group,ungroup,groupOf,moveMany,transitionAt,coveredSeams,setTransition,find,split,trimTo,remove,move,resize,shrinkToMedia,setProps,setTrack,add,detachAudio,cuts,snap,snapPoints,History,timecode,emptyDoc,clone,end,pack,r6};
+  const api={MOVES,fxOf,fillOf,fillScale,FILL_OVER,maskOf,maskAlpha,maskAt,maskKeyed,MASK_KEYS,MASKS,BLENDS,CURVES,handles,curve,part,keyAt,keySpan,setKeyCurve,folderKey,parseSrt,addSubtitles,FORMAT,VERSION,ABOUT,LIMITS,EPS,KEYABLE,TRANS,uid,normalize,duration,clipAt,sourceTime,layout,textPx,gainAt,valueAt,alphaAt,cropBox,adjustCss,interp,cutKeys,piece,setValue,toggleKey,hasKey,flatten,link,strayed,setReverse,useMended,useReversed,keepReversed,rawInstead,needKey,useRaw,rawSegs,rawAllowed,reverseNeeds,group,ungroup,groupOf,moveMany,transitionAt,coveredSeams,setTransition,find,split,trimTo,remove,move,resize,shrinkToMedia,setProps,setTrack,add,detachAudio,cuts,snap,snapPoints,History,timecode,emptyDoc,clone,end,pack,r6};
   api.LABELS=LABELS;
   root.CutModel=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window==='undefined'?globalThis:window);

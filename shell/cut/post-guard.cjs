@@ -32,7 +32,7 @@ function parts(doc,opts){const back=new Map();
     if(t.muted&&(t.kind==='audio'||t.hidden))continue;
     for(const c of t.clips||[]){if(!c||c.hidden||c.solid||!c.media)continue;
       const speed=c.speed>0?c.speed:1,r=back.get(c.media),lo=c.in,hi=c.freeze?c.in:c.in+c.duration*speed;
-      out.push({id:String(c.id).split('~')[0],media:r?r.rel:c.media,start:c.start,end:c.start+c.duration,freeze:!!c.freeze,speed,silent,reverse:!!r,post:c.post||'',off:c.post_off||[],span:c.raw_span||[r?r.from+r.len-hi:lo,r?r.from+r.len-lo:hi],
+      out.push({id:String(c.id).split('~')[0],media:r?r.rel:c.media,start:c.start,end:c.start+c.duration,freeze:!!c.freeze,speed,silent,reverse:!!r,why:c.rev_why||'',swapped:c.rev_raw||[],post:c.post||'',off:c.post_off||[],span:c.raw_span||[r?r.from+r.len-hi:lo,r?r.from+r.len-lo:hi],
         lo:r?r.from+r.len-hi:lo,hi:r?r.from+r.len-lo:hi});}}
   return out;}
 // 这一截里露着的是时间线上的哪几秒；没碰到处理过的那一段给 null
@@ -47,7 +47,8 @@ async function bareAll(folder,doc,opts){
   const off=new Set(doc.post_off||[]),mayRaw=post.rawOk(folder),used=chosen;
   // 用户自己在窗口里选了这一段用原片的，不拦
   // 照片段自己原来的头尾核，转场多带出来的那一点跟着它走；只看碰到处理过的那几秒，一点没碰到的（只有转场碰到了）看整段
-  const allowed=(p,id,t)=>{if(!off.has(id)&&!p.off.includes(id))return false;const [a,b]=p.span,s0=Math.max(a,t.from),s1=Math.min(b,t.from+t.duration);return M.rawAllowed(mayRaw,id,...(s1>s0?[s0,s1]:[a,b]));};
+  const allowed=(p,id,t)=>{if(p.swapped.includes(id))return false;   // 副本没做成、软件自己改成用原片的，不算用户选的，以前选过的记录也不认
+    if(!off.has(id)&&!p.off.includes(id))return false;const [a,b]=p.span,s0=Math.max(a,t.from),s1=Math.min(b,t.from+t.duration);return M.rawAllowed(mayRaw,id,...(s1>s0?[s0,s1]:[a,b]));};
   let all=specs(folder);if(!all.length)all=strayed(folder,used.map(([id])=>id));
   const kept=post.remembered(folder),clips=parts(doc,opts),found=[],past=post.history(folder);let pieces=null;
   const done=new Set();for(const t of doc.tracks||[])for(const c of t&&t.clips||[])if(c&&c.post&&!c.hidden)done.add(c.post);
@@ -64,6 +65,9 @@ async function bareAll(folder,doc,opts){
     let home=false;for(const t of ts){
     const mine=clips.filter(p=>!p.post&&!(p.silent&&t.sound==='不变'));let hits=[];
     for(const p of mine){const h=at(p.media);if(!h||t.size&&h.st.size!==t.size)continue;const when=bare(p,t);if(when&&await post.hash(folder,h)===t.sha)hits.push({p,when});}
+    // 倒放的副本没做成、改用以前那份的：只是挨着、没压着处理过的那几秒，边上也会带出一两帧
+    for(const p of mine)if(p.swapped.includes(id)&&!hits.some(x=>x.p===p)&&same(p.media,t.src)){const w=Math.min(.1,p.end-p.start),v=w*p.speed;
+      if(Math.abs(p.hi-t.from)<.05)hits.push({p,when:[p.start,p.start+w,p.hi-v,p.hi]});else if(Math.abs(p.lo-t.from-t.duration)<.05)hits.push({p,when:[p.end-w,p.end,p.lo,p.lo+v]});}
     // 接着做的那件没了，它下面那件又顶了上来：画面处理过，可少了后面这一道，也算没换上
     if((t.below||[]).length&&!done.has(id))for(const p of clips.filter(p=>t.below.includes(p.post)&&!(p.silent&&t.sound==='不变'))){const q=(await scan()).find(x=>x.id===p.post&&x.out_from!=null);if(!q)continue;
       const at0=q.from-q.out_from,moved={...p,media:q.media,lo:p.lo+at0,hi:p.hi+at0},when=bare(moved,t);if(when)hits.push({p:moved,when,own:true,over:true});}
@@ -91,7 +95,7 @@ async function bareAll(folder,doc,opts){
     const why=!s||s.away?{kind:'gone',dir:id}:!post.fileAt(folder,await post.filmOf(folder,'后期/'+s.dir,decs[id]))?{kind:'film',dir:s.dir}
       :stale?{kind:'again'}:!p&&/^后期\//.test(s.j.src)?{kind:'below',names:[[s.j.src.split('/')[1].slice(0,3),nameOf(s.j.src.split('/')[1])]]}:!p?{kind:'other'}:p.state==='原片换了'?{kind:'changed'}:p.state==='要重新点'||p.state==='要求改了'?{kind:'again'}
       :other?{kind:'clash',ids:[id,...other[1].split('、')].sort(),names:[id,...other[1].split('、')].sort().map(x=>[x.slice(0,3),nameOf(x)])}:low?{kind:'below',names:[[low[1].slice(0,3),nameOf(low[1])]]}:above.length&&!p.usable?{kind:'above',others:above}:/读不/.test(p.why||'')?{kind:'busy'}:{kind:'other'};
-    for(const {p:c,when,changed:edited} of hits)out.push({id,clip:c.id,back:c.reverse,page:!!s&&!s.away&&s.dir===id,from:when[0],to:when[1],src:[when[2],when[3]],file:c.media.split('/').pop(),job:t.name,...(edited&&!stale?{kind:'changed'}:(off.has(id)||c.off.includes(id))&&ps.some(x=>x.usable)?{kind:'off'}:twin&&ps.some(x=>x.usable)?{kind:'twin',others:[t.src.split('/').pop()]}:why)});}
+    for(const {p:c,when,changed:edited} of hits)out.push({id,clip:c.id,back:c.reverse,media:c.media,page:!!s&&!s.away&&s.dir===id,from:when[0],to:when[1],src:[when[2],when[3]],file:c.media.split('/').pop(),job:t.name,...(c.swapped.includes(id)?{kind:'reversed',note:c.why}:edited&&!stale?{kind:'changed'}:(off.has(id)||c.off.includes(id))&&ps.some(x=>x.usable)?{kind:'off'}:twin&&ps.some(x=>x.usable)?{kind:'twin',others:[t.src.split('/').pop()]}:why)});}
   // 接着做的几件同一段都换不上：只说最上面那件，点「这段用原片」时几件一起改
   const lower=new Map(found.map(f=>[f.id,f.t.below||[]])),on=(a,b)=>a.clip===b.clip&&b.from>=a.from-.05&&b.to<=a.to+.05;
   for(const x of out){const under=lower.get(x.id).filter(id=>used.some(([u])=>u===id));if(under.length)x.ids=[...new Set([...(x.ids||[x.id]),...under])];}
@@ -123,13 +127,13 @@ async function check(folder,doc,opts){opts=opts||{};const left=await unmet(folde
   const kept=!yes.length&&!open.length||writeBook(folder,book);
   if(open.length&&!(good&&!kept))throw held(open,why&&!good?'\n'+say.WHY_AGAIN:'');   // 记不下来（用户文件夹写不进去）就认这一次写的，不让它来回退
   const reason=x=>{let r=why;for(const s of book.said)if((s[0]===key(x)||trial&&s[0]===trial+key(x))&&s[1]<x.src[1]+.05&&s[2]>x.src[0]-.05&&s[3])r=s[3];return r;};
-  return left.map(x=>({from:x.from,to:x.to,file:x.file,job:x.job,why:reason(x)}));}
+  return left.map(x=>({from:x.from,to:x.to,file:x.file,job:x.job,why:reason(x),...(opts.src?{media:x.media,src:x.src}:{})}));}
 // 像不像一句原因：空的、太短的、只说「继续」「没问题」的不算
 function sentence(t){const bare=t.replace(/[\s\p{P}\p{S}]/gu,'');return bare.length>=3&&!/^(?:请|就|先|看过|看了|不用管|知道了|这|那|要|按|直接|可以|强制|确认|已|我|都|再|了|的|吧|这样|继续|照出|照旧|导出|出片|没问题|没有问题|没毛病|跳过|忽略|通过|放行|同意|好的?|ok|yes|go|force|skip)+$/i.test(bare);}
 const bookFile=folder=>path.join(post.userDir(),'后期决定',post.projectKey(folder),'露着的.json');
 function readBook(folder){let d=null;try{d=JSON.parse(fs.readFileSync(bookFile(folder),'utf8'));}catch{}const ok=l=>(Array.isArray(l)?l:[]).filter(x=>Array.isArray(x)&&typeof x[0]==='string'&&Number.isFinite(x[1])&&Number.isFinite(x[2]));return {shown:ok(d&&d.shown),said:ok(d&&d.said)};}
 function writeBook(folder,book){const f=bookFile(folder),tmp=f+'.'+process.pid+'.tmp';try{fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(tmp,JSON.stringify({shown:book.shown.slice(-2000),said:book.said.slice(-2000)}));fs.renameSync(tmp,f);return true;}catch{return false;}}
-// 出好了：记一行，交片时软件照它对用户说（plugins/cut/raw_kept.py）。what：film 成片，sound 只有声音的，project 工程；file 是在项目里的哪个文件，ep 是哪一集，part 是只导了一段。
+// 出好了：记一行，交片时软件照它对用户说（plugins/cut/raw_kept.py）。what：film 成片，sound 只有声音的；导工程的由 mended.py 记，写的是 jianying、nle、pr、board；file 是在项目里的哪个文件，ep 是哪一集，part 是只导了一段。
 // 这一次没有露着的也记（rows 空），不然后来修好了、同名再出一次，还会拿上一次的去说。从来没露过的项目不写
 function note(folder,what,file,rows,ep,part){try{const f=path.join(path.dirname(bookFile(folder)),'用了没处理过的.jsonl');if(!rows.length&&!fs.existsSync(f))return;fs.mkdirSync(path.dirname(f),{recursive:true});fs.appendFileSync(f,JSON.stringify({at:Date.now()/1000,what,file,ep:String(ep||''),...(part?{part:true}:{}),rows})+'\n');}catch{}}
 module.exports={note,sentence,check,unmet,parts,bare};

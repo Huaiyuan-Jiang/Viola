@@ -2,9 +2,15 @@
 'use strict';
 Object.assign(window.LITE_TEXT, {
   "home.key.title": "填 DeepSeek API Key",
+  "home.key.what": "API Key 是一串字母和数字，相当于你 DeepSeek 账号的钥匙。填进来，小薇才能用你的账号请 DeepSeek 干活。",
+  "home.key.how": "去 DeepSeek 官网注册，先充值，再新建一个 Key，复制回来粘贴在下面。钱直接付给 DeepSeek，小薇不经手。",
+  // 价钱照官网写，改价了这里和 ui/onboard.js 的 keyCost 一起改。来源 https://api-docs.deepseek.com/zh-cn/quick_start/pricing ，北京时间 2026-12-24 05:26 看的；两三块钱是自己跑剪辑量的
+  "home.key.cost": "用多少扣多少。我们自己试过剪片，一件大约两三块钱，片子长、改得多会更贵。按官网 2026 年 12 月 24 日的价格，每百万 tokens（AI 计字数的单位）平时读 1 元、写 4 元，工作日白天是读 2 元、写 8 元，具体以官网当天为准。",
+  "home.key.site": "去 DeepSeek 官网拿 Key",
+  "home.key.siteFail": "没能打开浏览器，请自己打开浏览器访问 platform.deepseek.com。",
   "home.key.paste": "粘贴 DeepSeek API Key",
-  "home.key.help": "API Key 只保存在本机，只发给 DeepSeek 官方验证和调用。缺少 DeepSeek Harness 时，小薇会自动安装（约 60 MB）。",
-  "home.key.scope": "新项目优先用原来的 AI，没有可用的 AI 时用 DeepSeek。已保存默认团队时，只有本次从首页新建的下一个项目会让小薇用这把 Key。默认团队和已有项目不变。",
+  "home.key.help": "Key 只存在这台电脑上，只发给 DeepSeek。缺配套的 DeepSeek 程序会自动装上，约 60 MB。",
+  "home.key.scope": "以后新建项目会优先用你原来接好的 AI，没有别的可用时才用这把 Key。如果你存过默认团队，只有这次从首页新建的下一个项目会用这把 Key；你原来的默认团队和已有的项目都不会变。",
   "home.key.save": "同意按量收费并接入",
   "home.key.ready": "DeepSeek 已接入。新项目仍会自动选择 AI。",
   "home.key.next": "已保存。下一个从首页新建的项目会让小薇用这把 Key。关闭软件后恢复原设置。",
@@ -41,13 +47,15 @@ window.openHomeKey = function ({C, t, esc, lock, connected, cancelShared}) {
   dialog.setAttribute('closedby', 'none');
   dialog.setAttribute('aria-labelledby', 'hkTitle');
   const label = k => esc(t('home.key.' + k));
-  dialog.innerHTML = '<h2 id="hkTitle">' + label('title') + '</h2><p id="hkHelp">' + label('help') + '</p><p>' + label('scope') + '</p>' +
+  dialog.innerHTML = '<h2 id="hkTitle">' + label('title') + '</h2><p id="hkHelp">' + label('what') + '</p><p>' + label('how') + '</p>' +
+    '<button type="button" class="btn soft sm" data-k="site">' + label('site') + '</button>' +
     '<label class="keybox">' + lock + '<input autofocus type="password" autocomplete="off" spellcheck="false" aria-label="DeepSeek API Key" aria-describedby="hkHelp hkStatus" placeholder="' + label('paste') + '"></label>' +
     '<progress hidden aria-labelledby="hkStatus"></progress><div role="status" id="hkStatus"></div>' +
-    '<footer><button class="btn soft sm">' + label('cancel') + '</button><button class="btn lime sm">' + label('save') + '</button></footer>';
+    '<div class="hk-more"><p>' + label('cost') + '</p><p>' + label('help') + '</p><p>' + label('scope') + '</p></div>' +
+    '<footer><button class="btn soft sm" data-k="cancel">' + label('cancel') + '</button><button class="btn lime sm" data-k="save">' + label('save') + '</button></footer>';
   document.body.appendChild(dialog);
   const input = dialog.querySelector('input'), progress = dialog.querySelector('progress');
-  const [cancel, submit] = dialog.querySelectorAll('button');
+  const [site, cancel, submit] = ['site', 'cancel', 'save'].map(k => dialog.querySelector('[data-k=' + k + ']'));
   const status = dialog.querySelector('[role=status]');
   let attempt = null;
   function display(stage, text, bad) {
@@ -143,6 +151,14 @@ window.openHomeKey = function ({C, t, esc, lock, connected, cancelShared}) {
       if (e.stage === 'download' && e.total > 0) progress.value = e.received / e.total;
     }
   });
+  // 用电脑自己的浏览器打开官网建 Key 的那一页（没登录的先到注册登录）；打不开就把网址说出来
+  site.onclick = async () => {
+    let opened = null;
+    try { opened = await C.openLink('https://platform.deepseek.com/api_keys'); } catch { /* 下面照没打开说 */ }
+    if (attempt) return;
+    if (opened && opened.ok) { if (status.textContent === t('home.key.siteFail')) display('', ''); } else display('', t('home.key.siteFail'), true);
+    input.focus();
+  };
   cancel.onclick = stop;
   submit.onclick = start;
   dialog.onkeydown = e => {
