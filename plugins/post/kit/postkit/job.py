@@ -242,8 +242,10 @@ class Job:
             filters += [self._color("out"), 'format=yuv420p']
             # scale writes its conversion matrix as a frame tag even when
             # the source left that tag blank. Reset it on the frame itself.
-            matrix_tag = tags.get("color_space", "unknown")
-            filters += [f"setparams=colorspace={matrix_tag}"]
+            # Newer ffmpeg also takes primaries and transfer from the frame, and
+            # pictures piped in as raw RGB (each, whole frame) carry neither.
+            names = dict(colorspace="color_space", color_primaries="color_primaries", color_trc="color_transfer")
+            filters += ["setparams=" + ":".join(f'{k}={tags.get(v, "unknown")}' for k, v in names.items())]
             tags = {'color_space': 'unknown', **tags}
         graph += f';[{src}]{",".join(filters) or "null"}[{VIDEO}]' + (';' + audio_graph if audio_graph else '')
         cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', *inputs, *extra_audio_inputs, '-filter_complex', graph,

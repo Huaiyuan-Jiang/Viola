@@ -25,6 +25,7 @@ from . import live, wrap, presets, word_break, voice_guard, voice_sync
 from . import picture_facts
 from . import reply_measure
 from . import quiet_film
+from . import unmasked
 from .main import DIR, FORMAT, HIDE, Bad, inside, junction_or_link, read
 
 # 给用户看的句子：改时间线每一步的那一句（成员动态、光标牌、现场记录和时间线文件 changes 里的 what）都从这张表里取，用 fill 填变量。
@@ -2144,6 +2145,7 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
         raise Bad('--in 不能是负数：它是从素材第几秒开始用。')
     side = one_sided(mrel, mpath, inn) if kind == 'audio' and mrel not in (got or {}).get('sided', ()) else ''
     sets = [(k, repr(in_point(g, v, 'in')) if k == 'in' and v.strip().lower() not in ('null', 'none', '') else v) for k, v in sets]
+    used = {}
 
     def plan(doc):
         above = None
@@ -2187,6 +2189,8 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
         if planned and kind == 'video' and shot_number(clip.get('shot')):
             clip['shot_source'] = {k: clip[k] for k in ('media', 'shot', 'in', 'duration')}
         fits(clip, m)
+        if t['kind'] == 'video':   # 只放声音的，画面没用上
+            used.update(clip)
         if above and not usable_above(t, start, clip['duration']):
             t = above['fresh']
         free(t, start, clip['duration'])
@@ -2239,7 +2243,7 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
         change = plan(draft)
         change['apply'](draft)
         return change['new']
-    said = step(work, me, name, 'add', plan, a.why, a.force, gap=gap, near=dict(track=a.track, at=a.at))
+    said = unmasked.first(work, mrel, used, step(work, me, name, 'add', plan, a.why, a.force, gap=gap, near=dict(track=a.track, at=a.at)))
     return (brought + '\n' + said) if brought and isinstance(said, str) else said
 
 
@@ -7059,6 +7063,7 @@ def cmd_swap(work, me, argv, *, batch=None):
     inn = in_point(g, a.inn, '--in')
     if inn < 0:
         raise Bad('--in 不能是负数：它是从新素材的第几秒开始用。')
+    used = {}
 
     def plan(doc):
         t, c = clip_of(doc, a.clip)
@@ -7074,6 +7079,8 @@ def cmd_swap(work, me, argv, *, batch=None):
         related = voice_sync.follow(doc, t, c, fresh, 0) if a.sync else {}
         if a.sync:
             voice_sync.check_length(dict(doc, media={mrel: known(doc, mrel) or info}), fresh)
+        if t['kind'] == 'video':
+            used.update(fresh)
 
         def simulate(d):
             voice_sync.apply(d, related)
@@ -7093,7 +7100,7 @@ def cmd_swap(work, me, argv, *, batch=None):
             return f'换好了：{a.clip} 原来用 {old}，现在用 {mrel} 从第 {sec(inn)} 秒起，位置、长短、音量、关键帧都没动。' + rev(d)
         return dict(simulate=simulate, what=fill('cut.set', {'片段': piece_name(t, c), '改了哪些': fill('clip.media', {'素材': book(mrel), '起': s1(inn)})}),
                     track=t['id'], clip=a.clip, at=c['start'], dur=fresh['duration'], tracks=[t['id'], *related], apply=apply, say=say)
-    said = step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force, batch=batch, near=dict(clip=a.clip))
+    said = unmasked.first(work, mrel, used, step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force, batch=batch, near=dict(clip=a.clip)))
     return (brought + '\n' + said) if brought and isinstance(said, str) else said
 
 

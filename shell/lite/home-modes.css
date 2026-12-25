@@ -45,6 +45,36 @@
 :root[data-theme="dark"] .hm-detail p { color: var(--accent); }
 @keyframes hmIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
+/* 先挑样式的弹层：第一项是让小薇看着定，占一整行；下面四种样式各一张会动的样片 */
+.hm-pick { position: fixed; inset: 36px 0 0 0; z-index: 31; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--scrim); animation: hmFade .16s both; }
+.hm-pbox { outline: none; width: min(820px, 100%); max-height: 100%; overflow: auto; padding: 18px 20px 16px; border-radius: 22px; background: var(--surface); color: var(--text); box-shadow: var(--float); animation: hmIn .18s cubic-bezier(.2,.7,.2,1) both; }
+.hm-phd { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hm-phd b { font-size: 18px; font-weight: 600; line-height: 1.4; }
+.hm-px { flex: none; width: 32px; height: 32px; margin-right: -6px; border-radius: 10px; display: grid; place-items: center; color: var(--ink2); }
+.hm-px .ic { width: 18px; height: 18px; }
+.hm-px:hover { background: rgba(var(--ink), .07); color: var(--text); }
+.hm-ps { margin: 2px 0 14px; font-size: 13.5px; line-height: 1.55; color: var(--ink2); }
+.hm-pi { width: 100%; display: flex; flex-direction: column; gap: 3px; text-align: left; border-radius: 16px; color: var(--text); transition: background-color .12s; }
+.hm-pn { font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.hm-pl { font-size: 12.5px; line-height: 1.5; color: var(--ink2); }
+.hm-pauto { flex-direction: row; align-items: center; gap: 13px; padding: 13px 16px; background: var(--accent-soft); }
+.hm-pauto > .ic { flex: none; width: 26px; height: 26px; color: var(--accent-text); }
+:root[data-theme="dark"] .hm-pauto > .ic { color: var(--accent); }
+.hm-pauto .hm-pw { display: flex; flex-direction: column; gap: 2px; }
+.hm-pauto .hm-pl { font-size: 13px; }
+.hm-pauto:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.hm-plist { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.hm-plist .hm-pi { height: 100%; padding: 7px 7px 10px; background: rgba(var(--ink), .045); }
+.hm-plist .hm-pi:hover { background: rgba(var(--ink), .09); }
+.hm-plist .hm-pn, .hm-plist .hm-pl { padding: 0 4px; }
+.hm-pv { display: block; margin-bottom: 5px; aspect-ratio: 16 / 10; border-radius: 11px; overflow: hidden; background: #E2E7F7; }
+:root[data-theme="dark"] .hm-pv { background: var(--surface2); }
+.hm-pv img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.hm-pi:focus-visible, .hm-px:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hm-pmore { margin: 12px 2px 0; font-size: 12.5px; line-height: 1.5; color: var(--ink2); }
+@keyframes hmFade { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 760px) { .hm-plist { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 /* 停 20 秒没动作：卡片从左到右各抬一下（只一遍），下面淡淡出一句；一动就收 */
 .hm-idle { margin: 8px 0 0; min-height: 1.6em; font-size: 13px; color: var(--ink2); text-align: center; opacity: 0; transition: opacity .6s; }
 .hm-idle.on { opacity: 1; }
@@ -73,7 +103,7 @@
 @media (prefers-reduced-motion: reduce) {
   .hm-wave > li { animation: none; }
   .hm-wave .hm-cv { box-shadow: inset 0 0 0 2px var(--accent); }
-  .hm-cv img, .hm-detail { transition: none; animation: none; }
+  .hm-cv img, .hm-detail, .hm-pick, .hm-pbox { transition: none; animation: none; }
   .hm-card:hover .hm-cv img, .hm-card:focus-visible .hm-cv img { transform: none; }
   .hm-idle { transition: none; }
 }

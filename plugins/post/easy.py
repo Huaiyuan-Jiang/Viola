@@ -1411,5 +1411,11 @@ def run(action, work, argv, host, ctx=None):
     if action == '抠像':
         return do_chromakey(host, work, argv, ctx)
     if action in ('打码', '去水印'):
-        return do_cover(host, work, argv, action)
+        from . import tile_cover
+        said = tile_cover.say_tiled(host, work, argv) if action == '打码' else ''   # 拿拼好的画面来打码：镜子里的脸盖不全，第一句就说
+        try:
+            text, code = do_cover(host, work, argv, action)
+        except host.Bad as error:
+            raise host.Bad(said + str(error))
+        return said + ('\n' if said else '') + text, code
     return do_denoise(host, work, argv)

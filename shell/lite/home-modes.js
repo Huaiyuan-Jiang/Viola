@@ -4,18 +4,19 @@
    生成模式一家生成平台都没接时，卡片上面一张接入卡（LibTV、即梦、先不接）；首页停 20 秒没动作，卡片轻轻动一下、下面淡淡出一句提示。
    卡号对应软件自带的做法。填入的话可以改，卡号另传，清空输入或离开首页就取消。
    点卡：带预设编号的走说话框旁「预设」同一条路；要素材的先选素材，选好连同那句话一起交给 Viola；要用户补一句的（话以冒号结尾）填进说话框；
-   两样都要的，话填进说话框，用户补完按回车时先选素材（lite.js 的 submit 问 takeFiles），选好连同那句话一起发。
+   两样都要的，话填进说话框，用户补完按回车时先选素材（lite.js 的 submit 问 takeFiles），选好连同那句话一起发；
+   有几种样子可挑的（picks），先开一个弹层：第一项是让小薇看着定，后面每种一张会动的样片，挑好再选素材。
    从首页发出去的话都带上当前模式（lite-host.cjs 单独传模式和预设编号，新建的项目按模式开插件）。
    成员在对话里问「接生成服务」（问话末尾带 GEN 标记）时，窗口把那张问话换成同一张接入卡，点了接好以后替用户答复。 */
 (function (root) {
   'use strict';
   var MODES = ['mix', 'cut', 'anim', 'gen'];
   var GEN = /（接生成服务）\s*$/;
-  // files：先选素材；type：填进说话框让用户补一句（或改里面的秒数）；两样都有：先补话、回车时再选素材；preset：走软件自带的预设
+  // files：先选素材；type：填进说话框让用户补一句（或改里面的秒数）；两样都有：先补话、回车时再选素材；preset：走软件自带的预设；picks：先挑样式，第一项 auto 是让小薇定
   var CARDS = {
     mix: [{id: 'film', preset: 'film'}, {id: 'beat', files: true}, {id: 'illustrate', files: true, type: true}],
     cut: [{id: 'keyword', files: true, type: true}, {id: 'bilingual', files: true}, {id: 'title', files: true, type: true}, {id: 'points', files: true, type: true}, {id: 'chart', files: true, type: true}, {id: 'cover', files: true, type: true}],
-    anim: [{id: 'oldfilm', files: true, type: true}, {id: 'flash', files: true}, {id: 'slowmo', files: true, type: true}, {id: 'sticker', files: true}, {id: 'freeze', files: true, type: true}],
+    anim: [{id: 'oldfilm', files: true, type: true}, {id: 'flash', files: true}, {id: 'slowmo', files: true, type: true}, {id: 'sticker', files: true}, {id: 'freeze', files: true, type: true}, {id: 'tile', files: true, picks: ['auto', 'lock', 'whip', 'kaleido', 'dive']}],
     gen: [{id: 'storyboard', type: true}, {id: 'prompt', type: true}, {id: 'character', type: true}, {id: 'imageprompt', type: true, files: true}, {id: 'aigen', type: true}]
   };
   var ICON = {
@@ -27,7 +28,7 @@
   var IDLE_MS = 20000, KEY = 'lite-home-mode', IDLE_KEY = 'lite-home-idle-done';
   var focusAssumed = false;   // 只给自查用：看不见的自查窗口永远没有焦点
   var opt = null, cur = 'mix', idle = {timer: null, shown: false, done: false}, ready = null, later = false, linking = {}, said = '', justDone = false, detailFor = null, hoverTimer = null;
-  var pending = null, lastFill = '', wantFiles = '', lastFocus = null;   // 上一张卡填进说话框的话；等着选素材的那句话；最后停在哪个模式页签或卡上（大字那块重画后放回去）
+  var pending = null, lastFill = '', wantFiles = '', lastFocus = null, picking = null, pickAt = 0;   // 上一张卡填进说话框的话；等着选素材的那句话；最后停在哪个模式页签或卡上（大字那块重画后放回去）；开着的样式弹层；弹层上一次开或关的时刻
 
   function t(k, v) { return opt.t(k, v); }
   function esc(s) { return opt.esc(s); }
@@ -37,8 +38,8 @@
   function idleOver() { idle.done = true; try { sessionStorage.setItem(IDLE_KEY, '1'); } catch (e) {} }
   function save() { try { localStorage.setItem(KEY, cur); } catch (e) {} }
   function cardOf(id) { var hit = null; MODES.forEach(function (m) { CARDS[m].forEach(function (c) { if (c.id === id) hit = c; }); }); return hit; }
-  function say(c) { return t('home.card.' + c.id + '.say'); }
-  function goKey(c) { return c.type && c.files ? 'home.detail.goTypePick' : c.type ? 'home.detail.goType' : c.preset || c.files ? 'home.detail.goPick' : 'home.detail.go'; }
+  function say(c, style) { return style && style !== 'auto' ? t('home.card.' + c.id + '.sayStyle', {style: t('home.pick.' + c.id + '.' + style + '.name')}) : t('home.card.' + c.id + '.say'); }
+  function goKey(c) { return c.picks ? 'home.card.' + c.id + '.go' : c.type && c.files ? 'home.detail.goTypePick' : c.type ? 'home.detail.goType' : c.preset || c.files ? 'home.detail.goPick' : 'home.detail.go'; }
 
   // ── 上面：四个模式 ──
   function topHTML() {
@@ -179,8 +180,51 @@
     if (focus) { var tab = $('hm-tab-' + m); if (tab) tab.focus(); }
     if (opt.modeChanged) opt.modeChanged(m);
   }
-  function start(c) {
+  // ── 先挑样式的弹层：第一项让小薇看着定（开的时候焦点就在它上面），后面每种一张会动的样片。Esc、点外面、右上角的叉都是收起，不选就什么也不做 ──
+  function pickHTML(c) {
+    function key(s, k) { return 'home.pick.' + c.id + '.' + s + '.' + k; }
+    function words(s) { return '<span class="hm-pn">' + esc(t(key(s, 'name'))) + '</span><span class="hm-pl">' + esc(t(key(s, 'line'))) + '</span>'; }
+    function film(s) {   // 系统设了「减少动画」的用不会动的那张
+      var at = 'covers/' + c.id + '-' + s;
+      return '<span class="hm-pv"><picture><source media="(prefers-reduced-motion: reduce)" srcset="' + at + '.jpg"><img src="' + at + '.webp" alt="" decoding="async" draggable="false"></picture></span>';
+    }
+    return '<div class="hm-pbox" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="hm-pt" aria-describedby="hm-ps">' +
+      '<div class="hm-phd"><b id="hm-pt">' + esc(t('home.pick.' + c.id + '.title')) + '</b><button type="button" class="hm-px" data-hm-pickx aria-label="' + esc(t('home.pick.' + c.id + '.close')) + '"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+      '<p class="hm-ps" id="hm-ps">' + esc(t('home.pick.' + c.id + '.sub')) + '</p>' +
+      '<button type="button" class="hm-pi hm-pauto" data-hm-pick="' + c.picks[0] + '"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + ICON.gen + '</svg><span class="hm-pw">' + words(c.picks[0]) + '</span></button>' +
+      '<ul class="hm-plist">' + c.picks.slice(1).map(function (s) { return '<li><button type="button" class="hm-pi" data-hm-pick="' + s + '">' + film(s) + words(s) + '</button></li>'; }).join('') + '</ul>' +
+      '<p class="hm-pmore">' + esc(t('home.pick.' + c.id + '.more')) + '</p></div>';
+  }
+  function openPick(c) {
+    if (!document.createElement || !document.body || !document.body.appendChild) return false;
+    closePick();
+    var box = document.createElement('div'), from = document.activeElement;
+    box.className = 'hm-pick'; box.id = 'hm-pick'; box.innerHTML = pickHTML(c); document.body.appendChild(box);
+    picking = {card: c, box: box, from: from}; pickAt = Date.now();
+    box.addEventListener('mousedown', function (e) { if (e.target === box) closePick(true); });
+    box.addEventListener('keydown', function (e) {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return; }   // 在卡片上按住回车不放：不能接着替用户挑
+      var all = [].slice.call(box.querySelectorAll('button')), i = all.indexOf(document.activeElement);
+      if (e.key === 'Tab') { e.preventDefault(); all[(Math.max(i, e.shiftKey ? 0 : -1) + (e.shiftKey ? all.length - 1 : 1)) % all.length].focus(); return; }   // 焦点不跑到弹层底下去
+      var items = all.filter(function (b) { return b.dataset.hmPick; }), k = items.indexOf(document.activeElement), n = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+      if (n && k >= 0) { e.preventDefault(); items[(k + n + items.length) % items.length].focus(); }
+    });
+    var first = box.querySelector('[data-hm-pick]'); if (first) first.focus({preventScroll: true});
+    return true;
+  }
+  function closePick(back) {
+    if (!picking) return;
+    var p = picking; picking = null; pickAt = Date.now(); p.box.remove();
+    if (!back) return;
+    var card = p.from && p.from.isConnected ? p.from : document.querySelector('[data-hm-card="' + p.card.id + '"]');   // 弹层开着时首页重画过：原来那张卡换了一个
+    if (card && card.focus) card.focus({preventScroll: true});
+  }
+  // 双击的第二下：弹层刚开半秒内点的都不算，刚关那一下也不漏到底下的卡片上。只管人点的；挑好以后软件自己去点选文件的框，不能拦
+  function early(e) { if (!e.isTrusted) return false; var gone = Math.abs(Date.now() - pickAt); return gone < (picking ? 500 : 250) || e.detail > 1 && gone < 1000; }
+  function picked(style) { var c = picking && picking.card; if (!c || c.picks.indexOf(style) < 0) return; closePick(); start(c, style); }
+  function start(c, style) {
     hideDetail(); unnudge(); idleOver(); clearTimeout(idle.timer);
+    if (c.picks && !style && openPick(c)) return;
     var previous = lastFill;
     clearChoice(true);
     if (c.preset) {
@@ -188,7 +232,7 @@
       lastFill = '';
       return opt.preset(c.preset);
     }
-    var s = say(c);
+    var s = say(c, style);
     opt.fill(s, previous); lastFill = s;
     pending = {id: c.id, name: t('home.card.' + c.id + '.name')};
     if (c.type && c.files) wantFiles = s;   // 先补话，按回车时再选素材
@@ -230,13 +274,19 @@
     if (!$('hm-detail')) { var d = document.createElement('div'); d.id = 'hm-detail'; d.className = 'hm-detail'; d.hidden = true; d.setAttribute('aria-hidden', 'true'); document.body.appendChild(d); }
     if (!idle.timer && !idle.done) arm();
   }
-  function home(on) { if (!on) { clearChoice(); hideDetail(); clearTimeout(idle.timer); idle.timer = null; unnudge(); } else if (!idle.done && !idle.timer) arm(); }
+  function home(on) { if (!on) { clearChoice(); closePick(); hideDetail(); clearTimeout(idle.timer); idle.timer = null; unnudge(); } else if (!idle.done && !idle.timer) arm(); }
 
   function attach(o) {
     if (opt || !o) return;
     opt = o; load();
+    ['mousedown', 'click'].forEach(function (ev) { document.addEventListener(ev, function (e) { if (early(e)) { e.preventDefault(); e.stopPropagation(); } }, true); });
+    document.addEventListener('keydown', function (e) { if (picking && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePick(true); } }, true);   // 焦点在哪儿都收得掉
     document.addEventListener('click', function (e) {
       var m = e.target.closest && e.target.closest('[data-hm-mode]'); if (m) { pick(m.dataset.hmMode); return; }
+      if (picking) {
+        var s = e.target.closest && e.target.closest('[data-hm-pick]'); if (s) { picked(s.dataset.hmPick); return; }
+        if (e.target.closest && e.target.closest('[data-hm-pickx]')) { closePick(true); return; }
+      }
       var c = e.target.closest && e.target.closest('[data-hm-card]'); if (c) { var card = cardOf(c.dataset.hmCard); if (card) start(card); return; }
       var l = e.target.closest && e.target.closest('[data-hm-link]'); if (l) connect(l.dataset.hmLink, l.dataset.q != null && opt.qOf ? opt.qOf(l.dataset.q) : null);
     });
