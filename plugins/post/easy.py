@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import layout, put_layer
+from . import carry, layout, put_layer
 from .checker import Unable, check as run_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -88,6 +88,8 @@ def parse(host, action, argv, add):
     p.add_argument('--to', dest='end', default='')
     p.add_argument('--name', default='')
     p.add_argument('--redo', default='')   # 重做哪一件（没做满的）
+    p.add_argument('--without', default='')   # 前面打过的码、去过的水印哪几件不带（平常自动带着，见 carry.py），要配 --why 写一句原因
+    p.add_argument('--why', default='')
     add(p)
     return p.parse_args(argv)
 
@@ -195,7 +197,8 @@ def start_job(host, work, a, info, source, where, what, name, note, time_mode='�
     else:
         for b in where:
             argv += ['--where', ','.join(map(str, b))]
-    out = dict(moving=bool(getattr(a, 'face', False) or getattr(a, 'follow', False)))   # 码跟着东西走的，建的时候还不知道走到哪
+    out = dict(moving=bool(getattr(a, 'face', False) or getattr(a, 'follow', False)),   # 码跟着东西走的，建的时候还不知道走到哪
+               without=carry.bared(host, work, vars(a).get('without') or '', vars(a).get('why') or ''))
     host.cmd_new(work, argv, out)
     return out
 
@@ -226,7 +229,9 @@ def write_script(work, out, intro, body):
 
 
 def run_script(host, work, out, timeout=3600):
+    """跑 做.py。跑以前先把前面打过的码、去过的水印带过来（carry.py）：到这里该在原片上量的都量完了。"""
     import os
+    carry.bring(host, work, out)
     script = Path(out['script'])
     try:
         done = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(script)], cwd=work, capture_output=True, timeout=timeout,
@@ -244,13 +249,16 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
     """跑软件检查，拼回话：做了什么、量到的数、检查结论、对比图、放进时间线的命令（put 给了就用它）。返回 (文字, 退出码)。
     made 给了（人物层这类）：第一句先点它，成片.mp4 只说是给检查看的。"""
     number, job, spec = out['number'], out['job'], out['spec']
-    rng = spec['range']
+    given = spec.get('carried') or spec   # 自动带着码的，素材换成了遮好的那份：回话里说的还是用户给的那份原片
+    rng, src, whence = spec['range'], given['source'], given['range']
     try:
         result = run_check(work, number)
     except Unable as error:
         return '\n'.join([f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
-    lines, seconds = [*([out['apart']] if out.get('apart') else []), *lines], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
-    head = f'{label}{"做好了" if result["passed"] else "还没做好，下面写着哪里没过"}：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {spec["source"]["file"]} 从 {rng["first"] - (spec["source"].get("start") or 0):.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
+    told = [out['carry_said']] if out.get('carry_said') else []
+    warn = told if out.get('carry_first') else []   # 遮住的东西会露出来的，放在回话第一句
+    lines, seconds = [*([out['apart']] if out.get('apart') else []), *([] if warn else told), *lines], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
+    head = f'{label}{"做好了" if result["passed"] else "还没做好，下面写着哪里没过"}：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {src["file"]} 从 {whence["first"] - (src.get("start") or 0):.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
     kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
     if result['passed']:
         verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
@@ -260,7 +268,7 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
     put = put or (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
                   f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。'
                   '换之前先用 post list 看一下这几秒有没有别的后期。有的话它们不会跟到新文件上，要先拿旧那件的 成片.mp4 当素材，在上面接着做这一处，再换上接着做好的那份。')
-    return '\n'.join([head, *lines, verdict, *pics, *extra, put]), 0 if result['passed'] else 1
+    return '\n'.join([*warn, head, *lines, verdict, *pics, *extra, put]), 0 if result['passed'] else 1
 
 
 def probe_source(host, work, a):
@@ -441,7 +449,10 @@ report = job.each(fix, area='full')
 extra = dict(level=LEVEL, zoom=ZOOM)'''
     write_script(work, out, f'防抖：量整体平移、抹平路径、反向挪回，强度 {level}，边上{a.edge}。', body)
     run_script(host, work, out)
-    after, _, _ = detect_shake(host, numpy, Path(out['folder']) / '成片.mp4', 0, out['spec']['range']['duration'], fps, info['width'], info['height'])
+    if out['spec'].get('carried'):   # 带着码的成片上量不准：马赛克块自己在动。照每一帧挪了多少算剩下的抖动
+        after = jitter([((x + b[0] - a[0]) * zoom, (y + b[1] - a[1]) * zoom) for (x, y), a, b in zip(moves[:599], shift, shift[1:])], fps, info['width'])[0]
+    else:
+        after, _, _ = detect_shake(host, numpy, Path(out['folder']) / '成片.mp4', 0, out['spec']['range']['duration'], fps, info['width'], info['height'])
     gain = (1 - after / before) * 100 if before else 0
     lines = [f'软件量到的抖动（画面整体位移偏离平稳路径的均方根，折成 1280 宽）：防抖前 {before:.2f} 像素，防抖后 {after:.2f} 像素，' +
              (f'降了 {gain:.0f}%。' if after < before else '没降下来，这一段可能晃得不是整体平移（比如转动、变焦），调大 --level 或换一段试。'),
@@ -686,8 +697,11 @@ def do_chromakey(host, work, argv, ctx=None):
         inputs = f'[{rel!r}]'
     body = f'''FPS, DUR = f'{{job.fps.numerator}}/{{job.fps.denominator}}', float(job.duration)
 KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
+BARE = getattr(job, 'raw', job) is not job   # 前面打过码的：人的形状照没遮的那份抠，画面用带着码的，码的边上不留幕布色的方块
+person = f'chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}'
+person = f'[raw]{{person}},format=yuva444p,alphaextract[shape];[seg]null{despill}{match}[colour];[colour][shape]alphamerge[fg]' if BARE else f'[seg]{{person}}{despill}{match}[fg]'
 graph = ('{bgchain};'.format(fps=FPS, dur=DUR)
-         + f'[seg]chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}{despill}{match}[fg];[bgv][fg]overlay=shortest=1:format=auto,format=yuv420p[v]')
+         + f'{{person}};[bgv][fg]overlay=shortest=1:format=auto,format=yuv420p[v]')
 report = job.filter(complex=graph, inputs={inputs})
 extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND)'''
     write_script(work, out, f'抠像：{how}，抠掉后换上 {bg}。', body)
@@ -760,7 +774,9 @@ def chroma_layer(host, work, a, out, info, numpy, how, key, hue, similarity, ble
     body = f'''KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
 if not hasattr(job, 'layer'):
     raise SystemExit('这个项目的后期工具包是改过的旧版，没有 job.layer（出带透明的一层）。用 post reset 换回软件自带的再做。')
-graph = f'[seg]chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}{despill}[v]'
+BARE = getattr(job, 'raw', job) is not job   # 前面打过码的：人的形状照没遮的那份抠，画面用带着码的，码的边上不留幕布色的方块
+person = f'chromakey=color=0x{{KEY}}:similarity={{SIMILARITY}}:blend={{BLEND}}'
+graph = f'[raw]{{person}},format=yuva444p,alphaextract[shape];[seg]null{despill}[colour];[colour][shape]alphamerge[v]' if BARE else f'[seg]{{person}}{despill}[v]'
 report = job.layer(complex=graph, name={LAYER!r})   # {LAYER} 带透明（ProRes 4444）；成片.mp4 是它叠在灰底上，给检查看
 extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND, layer=report.get('layer'))'''
     write_script(work, out, f'抠像：{how}，抠掉后出带透明的人物层 {LAYER}。', body)
@@ -1149,6 +1165,7 @@ def showing_after(out, must, n):
     from . import faces
     cv2, _ = faces.libs()   # 认脸那一步已经载过
     job = kit_module().Job(out['folder'])
+    job = getattr(job, 'raw', job)   # 和没遮过的比：素材上已经带着别的码时，那几块和素材一样，会当成还看得清
     cap = cv2.VideoCapture(str(Path(out['folder']) / '成片.mp4'))
     def outs():
         while True:

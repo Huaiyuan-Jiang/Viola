@@ -1,6 +1,6 @@
 """追踪拼贴和打码、去水印、消除凑在一起时：别让已经遮住的东西又露出来。只看项目里 后期/ 的 活.json，只提醒，不拦。
 
-- 拿原片做拼贴，这几秒却已经有遮挡的活：点名说是哪一件、该拿哪一份来做（say_left_out）。
+- 同一份原片的这几秒里还有哪些遮挡没带上（missing）：carry.py 照它把遮挡带过来，带不了的点名说。
 - 素材就是遮过的成片：脸被码盖住认不出来，头到没遮的那一份上去认，画面仍用遮过的（bare）。
 - 对拼好的成片再打码：镜子里倒着、斜着的脸认不全，说清要先遮再拼（say_tiled，打码那条命令用）。
 """
@@ -8,9 +8,17 @@ import json
 import re
 from pathlib import Path
 
+from . import masked
+
 HIDES = ('打码', '去水印', '消除')
 TILED = '追踪拼贴'
-BROKEN = (OSError, ValueError, KeyError, TypeError, AttributeError)   # 活.json 读不出来、少东西
+BROKEN = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)   # 活.json 读不出来、少东西、套了几千层
+
+
+def hides(spec):
+    """这一件是不是遮挡：打码、去水印、消除，和自己写脚本声明了「去掉」的。是就回叫什么，不是回空的。"""
+    word = str(spec.get('note') or '').split(' ')[0]
+    return word if word in HIDES else '去掉' if (spec.get('intent') or {}).get('what') == '去掉' else ''
 
 
 def jobs(host, work):
@@ -36,69 +44,53 @@ def given_back(host, work, name):
 
 
 def covered(host, work, chain):
-    """画面里带着哪几件遮挡：一路上的每一件，和它们写明重做的（post --redo，建活时逐帧核过遮的是同一处）。
-    旧的那件后来又改过、又重跑过的不算重做：说不准遮的还是不是同一处。"""
-    got = set(chain)
-    for name in chain:
-        try:
-            spec = host.job_of(Path(work), name)
-            for old in spec.get('redo') or []:
-                was, home = (spec.get('took') or {}).get(old), Path(work) / host.HOME / old
-                if not was or host.digest(home / '活.json') == was['spec'] and (not was.get('out') or host.digest(home / '成片.mp4') == was['out']):
-                    got.add(old)
-        except BROKEN:
-            continue
-    return got
+    """画面里带着哪几件遮挡。chain 是一路上核得上指纹的那几件（reach 的 held）。和切片段、放上时间线那边是同一套（masked.py）。"""
+    return masked._covered(work, chain)
 
 
-def ground(host, work, spec):
+def reach(host, work, spec):
+    """这件活做的是最底下那份原片的哪几秒：dict(sha 原片的指纹, lo, hi, below 一路上底下是哪几件, held 其中从上往下一层层核得上指纹、画面里真带着的那几件, exact 秒数对不对得上)。
+    底下有一件变过速的，秒数对不上了：它做的那一整段都算。"""
+    lo = float(spec['range']['first'])
+    hi, exact, below, held = lo + float(spec['range']['frames']) * float(spec['range']['frame_dur']), True, [], []
+    src = spec['source']
+    while (hit := re.fullmatch(rf'{host.HOME}/([^/]+)/成片\.mp4', src['file'])) and hit[1] not in below and len(below) < 64:
+        low = host.job_of(Path(work), hit[1])
+        if len(held) == len(below) and masked._now(work, src['file'], src['sha256'], 0, ''):   # 现在的那一份还是当时用的那一份
+            held.append(hit[1])
+        below.append(hit[1])
+        first, begin = float(low['range']['first']), float(src.get('start') or 0)
+        if ((low.get('intent') or {}).get('time') or {}).get('mode', '不变') != '不变':
+            lo, hi, exact = first, first + float(low['range']['frames']) * float(low['range']['frame_dur']), False
+        else:
+            lo, hi = lo - begin + first, hi - begin + first
+        src = low['source']
+    return dict(sha=src['sha256'], lo=lo, hi=hi, below=below, held=held, exact=exact)
+
+
+def missing(host, work, spec, skip=()):
+    """同一份原片的这几秒里，已经有哪些遮挡没被这一件带上。回 (没带上的, 软件合过的底, 这一件自己的 reach)。
+    每一项：dict(name, kind, lo, hi, exact, under 它底下是哪几件, has 它的成片里带着哪几件, spec, frames, step)。"""
     try:
-        return host.ground(Path(work), spec)
+        mine = reach(host, work, spec)
     except BROKEN:   # 底下某一件被删了，或者 活.json 坏了
-        return None, 0.0, []
-
-
-def span_of(spec, add):
-    """这件活盖住最底下那份原片的第几秒到第几秒。"""
-    first = float(spec['range']['first']) + add
-    return first, first + float(spec['range']['frames']) * float(spec['range']['frame_dur'])
-
-
-def left_out(host, work, spec):
-    """同一份原片的这几秒里，已经有哪些遮挡的活没被这一件带上：([dict(name, kind, lo, hi, below)], 这件的时间加多少是原片的时间)。"""
-    sha, add, below = ground(host, work, spec)
-    if not sha:
-        return [], 0.0
-    lo, hi = span_of(spec, add)
-    out, have = [], covered(host, work, below)
+        return [], [], dict(sha='', lo=0.0, hi=0.0, below=[], held=[], exact=False)
+    lost, bases = [], []
+    have = covered(host, work, mine['held']) | set(spec.get('redo') or [])   # 写明重做的那几件，这一件自己就遮着
     for name, old in jobs(host, work):
         try:
-            if host.kind_of(old) not in HIDES or name in have or given_back(host, work, name):
+            if not hides(old) or name in have or name == spec.get('id') or name in skip:
                 continue
-            base, plus, under = ground(host, work, old)
-            a, b = span_of(old, plus)
+            got = reach(host, work, old)
+            near = min(float(old['range']['frame_dur']), float(spec['range']['frame_dur'])) / 2   # 紧挨着的两段，两边的秒对不到一模一样：叠着不到半帧的不算
+            if got['sha'] != mine['sha'] or got['lo'] >= mine['hi'] - near or got['hi'] <= mine['lo'] + near or given_back(host, work, name):
+                continue
+            row = dict(name=name, kind=hides(old), lo=got['lo'], hi=got['hi'], exact=got['exact'], under=got['below'], has=covered(host, work, [name, *got['held']]),
+                       spec=old, frames=int(old['range']['frames']), step=float(old['range']['frame_dur']))
         except BROKEN:
             continue
-        if base == sha and a < hi - 0.05 and b > lo + 0.05:
-            out.append(dict(name=name, kind=host.kind_of(old), lo=a, hi=b, below=covered(host, work, [name, *under])))
-    return out, add
-
-
-def say_left_out(host, work, spec):
-    """要放在回话第一句的提醒，没有就回空的。"""
-    lost, add = left_out(host, work, spec)
-    if not lost:
-        return ''
-    begin = float(spec['source'].get('start') or 0) + add
-    lo, hi = span_of(spec, add)
-    names = '、'.join(f'{x["name"]}（{x["kind"]}，第 {max(lo, x["lo"]) - begin:.2f} 到 {min(hi, x["hi"]) - begin:.2f} 秒）' for x in lost)
-    said = f'先看这个：{spec["source"]["file"]} 这几秒已经做过 {names}，这次用的素材里却没有带着，换上时间线以后那里遮住的东西会重新露出来。'
-    want = {y['name'] for y in lost} | {x for x in ground(host, work, spec)[2] if host.kind_of(host.job_of(Path(work), x)) in HIDES}   # 素材里已经带着的遮挡也不能丢
-    for x in sorted(lost, key=lambda x: -len(x['below'])):   # 叠着做的，最上面那件的成片里底下几件都带着
-        if want <= x['below'] and x['lo'] <= lo + 0.05 and x['hi'] >= hi - 0.05:
-            return said + (f'素材要改成处理过的那份：post {TILED} {host.HOME}/{x["name"]}/成片.mp4 --from {max(0.0, lo - x["lo"]):.3f} --to {hi - x["lo"]:.3f}，'
-                           '别的参数照旧（--parts、--at 里的秒也从那份成片的开头重新算）。')
-    return said + '先把要遮的在这几秒里一次遮满（一件接着一件做，后一件拿前一件的 成片.mp4 当素材），再拿最后那件的 成片.mp4 来拼。'
+        (bases if old.get('auto') else lost).append(row)
+    return lost, bases, mine
 
 
 def bare(host, work, spec):
@@ -108,7 +100,7 @@ def bare(host, work, spec):
     while hit := re.fullmatch(rf'{host.HOME}/([^/]+)/成片\.mp4', file):
         try:
             low = host.job_of(top, hit[1])
-            if hit[1] in seen or host.kind_of(low) not in HIDES or (low['intent'].get('time') or {}).get('mode', '不变') != '不变':
+            if hit[1] in seen or not hides(low) or (low['intent'].get('time') or {}).get('mode', '不变') != '不变':
                 break
             seen.add(hit[1])
             file, at = low['source']['file'], at + float(low['range']['first']) - float(low['source'].get('start') or 0)
@@ -123,11 +115,11 @@ def bare(host, work, spec):
 def beneath(host, work, spec):
     """素材底下有打码的活，可它上面又隔着别的后期（防抖、调色……），画面挪过、变过，没法到没遮的那一份上去认头：回 (打码那几件, 隔着的那几件)。"""
     try:
-        below = [(x, host.kind_of(host.job_of(Path(work), x))) for x in ground(host, work, spec)[2]]
+        below = [(x, hides(low) or host.kind_of(low)) for x in reach(host, work, spec)['below'] for low in [host.job_of(Path(work), x)]]
     except BROKEN:
         return [], []
     masks = [x for x, kind in below if kind == '打码']
-    return masks, [f'{x}（{kind}）' for x, kind in below if kind not in HIDES] if masks else []
+    return masks, [f'{x}（{kind}）' for x, kind in below if kind not in (*HIDES, '去掉')] if masks else []
 
 
 def tiled(host, work, file):

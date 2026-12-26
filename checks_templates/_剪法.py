@@ -556,12 +556,39 @@ def scan_gap(doc, work, args, name):
 
 # ---- 声音接口咔哒
 
+def loose(path):
+    """是不是 ts、mpg 这一类：里面没有跳转用的目录，跳过去靠估。看内容认，不看名字，下载来的常有内容是 ts、名字叫 .mp4 的；读不到内容才看名字。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        head = b''
+    if len(head) < 1024:
+        return str(path).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
+
+
+def hear_from(path, at, length=None):
+    """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
+    所以早跳 1 秒再按样本截准；不到 1.2 秒的从头读，不写 -ss（连 -ss 0 都会丢）。多出来的 0.2 秒是给带 B 帧的 flv 留的：跳到离开头太近的地方，ffmpeg 会错跳到一两秒以后。
+    1 秒在什么采样率下都是整数个样本，截出来和直接跳落在同一个样本上。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):   # 这一类照旧直接跳：不丢第一包；从头读的话，ffmpeg 会把第一声当成第 0 秒
+        seek, skip = ['-ss', f'{at:.6f}'], 0.0
+    else:
+        seek, skip = (['-ss', f'{at - 1:.6f}'], 1.0) if at > 1.2 else ([], at)
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'atrim=start={skip:.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
+
+
 def edge_level(path, t, head):
     """素材里 t 秒这个头（head）或尾边上 EDGE_SAMPLES 秒里最大的声音（0 到 1）。读不出来回 None。"""
     t0 = max(0.0, t if head else t - EDGE_SAMPLES)
+    seek, cut = hear_from(path, round(t0, 5), EDGE_SAMPLES)
     try:
-        done = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{t0:.5f}', '-t', f'{EDGE_SAMPLES:.5f}', '-i', path,
-                               '-vn', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], capture_output=True, stdin=subprocess.DEVNULL, creationflags=ff.HIDE, timeout=60)
+        done = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *seek, '-i', path,
+                               '-vn', '-af', cut, '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], capture_output=True, stdin=subprocess.DEVNULL, creationflags=ff.HIDE, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     data = done.stdout

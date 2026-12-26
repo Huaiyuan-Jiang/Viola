@@ -135,9 +135,9 @@ def beats_args(args):
 def pcm(path, start, length):
     """音乐解成 8 kHz 单声道 16 位整数（array 'h'）。"""
     cmd = [media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error']
-    if start:
-        cmd += ['-ss', f'{start:.3f}']
-    cmd += ['-i', str(path)]
+    from .audio import hear_from
+    seek, cut = hear_from(path, round(start, 3))   # 早跳 1 秒再截准
+    cmd += [*seek, '-i', str(path), '-af', cut]
     if length:
         cmd += ['-t', f'{length:.3f}']
     cmd += ['-vn', '-ac', '1', '-ar', str(RATE), '-f', 's16le', '-']
@@ -183,6 +183,107 @@ def comb(flux, period, phase):
     return total
 
 
+def tread(flux, step):
+    """每隔 step 格踩一下，平均踩到多强（挑踩得最准的起点）。"""
+    return max(comb(flux, step, ph) for ph in frange(0, step, max(0.5, step / 16))) * step / len(flux)
+
+
+def by_threes(flux, period):
+    """报出来的一拍会不会其实是一拍半：一拍里分三份比分两份踩得准，而缩到三分之二以后，每一拍照样踩在声音上。
+    鼓点踩「三三二」的歌（街舞、陷阱、雷鬼常见）会这样，三连音每一下都敲的歌也会这样，两种靠 split 分。"""
+    return tread(flux, period / 3) > 1.2 * tread(flux, period / 2) and tread(flux, period * 2 / 3) >= .82 * tread(flux, period)
+
+
+def accents(flux, loud, unit):
+    """一小格一小格地踩（一小格是半拍或三分之一拍），记每格起音多强、有多响。每 20 秒左右重新对一次起点，免得越走越偏。"""
+    n, floor, size, rows = len(flux), max(loud) - 45, int(max(2000, 26 * unit)), []
+    for a in range(0, max(1, n - size // 2), size):
+        b = min(n, a + size)
+        if b - a < 14 * unit:
+            continue
+
+        def grid(phase):
+            return [min(n - 1, int(round(a + phase + k * unit))) for k in range(int((b - 1 - a - phase) / unit) + 1)]
+        at = grid(max(frange(0, unit, .5), key=lambda phase: sum(flux[i] + .5 * max(flux[max(0, i - 2):i + 3]) for i in grid(phase))))
+        rows.append(([max(flux[max(0, i - 2):i + 3]) for i in at], [max(floor, *loud[max(0, i - 1):i + 7]) for i in at]))
+    return rows
+
+
+def split(flux, loud, unit):
+    """一拍里分两份还是分三份：2、3，听不出来回 0。看轻重隔几小格重复一遍：分两份的歌四拍一小节，隔 8、16、32 格像；
+    分三份的（三连音、12/8、6/8）隔 6、12 格像，隔 8 格反而对不上。起音和响度各看一遍，用分得更开的那一样。"""
+    rows, best, sure = accents(flux, loud, unit), 0, 0.0
+    for which in (0, 1):
+        parts = []
+        for row in rows:
+            mean = sum(row[which]) / len(row[which])
+            parts.append([v - mean for v in row[which]])
+        count = sum(len(p) for p in parts)
+        power = sum(v * v for p in parts for v in p) / max(1, count)
+        if count < 40 or power < 1e-9:
+            continue
+
+        def alike(gap):
+            pairs = sum(max(0, len(p) - gap) for p in parts)
+            return sum(x * y for p in parts for x, y in zip(p, p[gap:])) / pairs / power if pairs >= 20 else 0.0
+        two, three = max(alike(8), alike(16), alike(32)), max(alike(6), alike(12))
+        lean = (alike(3) + alike(9) - alike(2) - alike(4)) / 2
+        if three >= .2 and three - two >= .25 and lean > .1:
+            got, much = 3, three - two
+        elif two >= .3 and (two - three >= .12 or lean < -.4):
+            got, much = 2, max(two - three, -lean / 2)
+        else:
+            continue
+        if much > sure:
+            best, sure = got, much
+    return best
+
+
+def refine(flux, lag, least, tight=False):
+    """在 lag 附近细找踩得最准的周期。tight 是用户给了速度：就在它附近找，不受 200 BPM 那条线限制（否则高 BPM 的歌找不到候选周期，或被压到低速）。"""
+    best = None
+    for k in range(-60, 61):
+        period = lag + k * 0.02
+        if period < (1.0 if tight else least * 0.9):
+            continue
+        score = max(comb(flux, period, ph) for ph in frange(0, period, max(1.0, period / 16)))
+        if best is None or score > best[1]:
+            best = (period, score)
+    return best[0]
+
+
+def on_beat(flux, period):
+    return max(frange(0, period, 0.25), key=lambda ph: comb(flux, period, ph))
+
+
+def pace(flux, loud, given=None):
+    """速度、拍点和可信度：dict(period 每拍几格, phase 第一拍在第几格, tempos 候选速度, other 分不清时另一个可能的速度, contrast, grade, why)。
+    tempo 报的一拍有两种会差一半：「三三二」鼓点的歌把一拍半认成一拍，三连音的歌把三分之二拍认成一拍。
+    听得出一拍分几份才改；分不清的，另一个速度也写出来，不说可信度高。"""
+    period, tempos = tempo(flux, given)
+    least, other, moved = int(RATE / HOP * 60 / 200), None, period
+    if not given:
+        if period * 2 / 3 >= least and by_threes(flux, period):
+            parts = split(flux, loud, period / 3)
+            moved, other = (period * 2 / 3, None) if parts == 2 else (period, None if parts == 3 else period * 2 / 3)
+        else:
+            phase = on_beat(flux, period)
+            if verdict(*steadiness(flux, period, phase, True))[0] == '低' and verdict(*steadiness(flux, period, phase))[0] != '低':   # 半拍上也一样响，才算得出拍子的
+                parts, fast = split(flux, loud, period / 2), period / 2
+                if parts == 3:   # 一拍分三份的慢歌，和一小节三拍的快圆舞曲听起来一样：快的那个还在 210 以内就也写上
+                    moved, other = period * 1.5, fast if RATE / HOP * 60 / fast <= 210 else None
+                elif not parts:
+                    other = period * 1.5
+        if moved != period:
+            period = refine(flux, moved, least)
+        now, other = RATE / HOP * 60 / period, other and RATE / HOP * 60 / other
+        tempos = [now] + ([other] if other else []) + [x for x in tempos if abs(x - now) > 3 and not (other and abs(x - other) <= 3)]
+    phase = on_beat(flux, period)
+    contrast, r, spike = steadiness(flux, period, phase)
+    grade, why = verdict(contrast, r, spike)
+    return dict(period=period, phase=phase, tempos=tempos, other=other, contrast=contrast, grade='中' if other and grade == '高' else grade, why=why)
+
+
 def tempo(flux, given=None):
     """速度：(每拍几格, 候选速度列表)。自相关挑整数格，再在附近细找；偏向 120 左右的那一倍，避免报成一半或两倍。"""
     n = len(flux)
@@ -212,17 +313,8 @@ def tempo(flux, given=None):
                 lags.append(lag)
             if len(lags) == 3:
                 break
-    best = None
-    for lag in lags[:1]:
-        step = 0.02
-        for k in range(-60, 61):
-            period = lag + k * step
-            if period < (1.0 if given else lo * 0.9):   # 用户给了速度就在它附近找，不受 200 BPM 那条线限制（否则高 BPM 的歌找不到候选周期，或被压到低速）
-                continue
-            score = max(comb(flux, period, ph) for ph in frange(0, period, max(1.0, period / 16)))
-            if best is None or score > best[1]:
-                best = (period, score)
-    return best[0], [RATE / HOP * 60 / x for x in lags]
+
+    return refine(flux, lags[0], lo, bool(given)), [RATE / HOP * 60 / x for x in lags]
 
 
 def frange(a, b, step):
@@ -245,19 +337,26 @@ def downbeat(flux, loud, period, phase, beats):
     return max(range(4), key=lambda m: scores[m])
 
 
-def steadiness(flux, period, phase):
+def steadiness(flux, period, phase, strict=False):
     """这段音乐的拍子有多清楚：(拍上比拍间强几倍, 隔一拍的相似度, 起音峰值是平均的几倍)。
     纯音、噪声、一直铺着的和弦、说话，三个数里至少有一个很低；真有鼓点的音乐三个都高。"""
     n = len(flux)
     mean = sum(flux) / n
     on = comb(flux, period, phase)
-    off = sum(comb(flux, period, (phase + period * f) % period) for f in (0.25, 0.5, 0.75)) / 3
+    quarter, half, last = (comb(flux, period, (phase + period * f) % period) for f in (0.25, 0.5, 0.75))
     var = sum((v - mean) ** 2 for v in flux) / n
-    lag, r = int(round(period)), 0.0
-    if var > 0 and 0 < lag < n // 2:
+
+    def alike(gap):
+        got, lag = 0.0, int(round(gap))
         for lg in (lag - 1, lag, lag + 1):
-            if 0 < lg < n // 2:
-                r = max(r, sum((flux[i] - mean) * (flux[i + lg] - mean) for i in range(n - lg)) / (n - lg) / var)
+            if var > 0 and 0 < lg < n // 2:
+                got = max(got, sum((flux[i] - mean) * (flux[i + lg] - mean) for i in range(n - lg)) / (n - lg) / var)
+        return got
+    r = alike(period)
+    # 半拍上也一下一下地敲（八分的镲、军鼓，流行和街舞都有）不算拍子不清楚，这时只跟四分之一、四分之三拍那两处空着的比。
+    # 说话碰巧也会半拍很强，所以隔一拍或一拍半得真的相像才这么算。strict 是三处都比，半拍上一样响就算不清楚
+    eighths = not strict and half >= 0.5 * on and max(r, alike(period * 1.5)) >= 0.2
+    off = (quarter + last) / 2 if eighths else (quarter + half + last) / 3
     return on / (off + 1e-9), r, max(flux) / (mean + 1e-9)
 
 
@@ -297,11 +396,9 @@ def beats(args, ctx, background=False, deadline=None):
     loud, flux = envelopes(samples)
     if len(flux) < 400 or max(flux) <= 0:
         raise media.LookError(f'{a.src} 这一段几乎没有起伏（静音或一直一个音），找不到拍子。')
-    period, candidates = tempo(flux, a.bpm)
-    phase = max(frange(0, period, 0.25), key=lambda ph: comb(flux, period, ph))
+    found = pace(flux, loud, a.bpm)
+    period, phase, candidates, contrast, grade, why = (found[k] for k in ('period', 'phase', 'tempos', 'contrast', 'grade', 'why'))
     count = int((len(flux) - phase) / period) + 1
-    contrast, r, spike = steadiness(flux, period, phase)
-    grade, why = verdict(contrast, r, spike)
     if grade == '低' and not a.bpm:
         raise media.LookError(f'{a.src} 这一段量不出节拍：{why}（拍上比拍间强 {round(contrast, 1)} 倍，真有鼓点的一般 3.3 倍以上）。'
                               '纯音、人声、一直铺着的配乐都会这样，这时报出的速度不可信，没有写拍点表；换一段有鼓点的，或已知速度时加 --bpm 速度，按你给的速度排拍点。')
@@ -333,7 +430,9 @@ def beats(args, ctx, background=False, deadline=None):
         sure = f'节拍可信度：低（{why}）。速度是你给的 {secs(round(bpm, 1))} BPM，拍点只是照它排的，不代表音乐里真有这个拍子。'
     else:
         sure = (f'节拍可信度：{grade}（拍上比拍间强 {round(contrast, 1)} 倍）。'
-                + ('拍子清楚，速度和拍点可以直接用。' if grade == '高' else '拍子有，但不算突出，卡点前最好听一遍确认。'))
+                + (f'光听轻重分不出一拍该怎么数，速度拿不准：{secs(round(bpm, 1))} 和 {secs(round(found["other"], 1))} 都有可能，拍点是照前一个排的。'
+                   f'卡点前听一遍，要用后一个就加 --bpm {secs(round(found["other"], 1))} 重排。' if found['other'] else
+                   '拍子清楚，速度和拍点可以直接用。' if grade == '高' else '拍子有，但不算突出，卡点前最好听一遍确认。'))
     lines = [f'{a.src}：速度约 {secs(round(bpm, 1))} BPM（每拍 {secs(round(period * hop_s, 3))} 秒，每小节四拍 {secs(round(bar, 3))} 秒）'
              + (f'，拿不准时也可能是 {secs(round(others[0], 1))} BPM' if others and not a.bpm else '') + '。',
              f'第一拍在第 {secs(round(times[0], 3))} 秒，第一个小节头在第 {secs(round(heads[0], 3)) if heads else "?"} 秒（按四拍一小节估的，'

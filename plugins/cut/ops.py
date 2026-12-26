@@ -26,7 +26,7 @@ from . import picture_facts
 from . import reply_measure
 from . import quiet_film
 from . import unmasked
-from .main import DIR, FORMAT, HIDE, Bad, inside, junction_or_link, read
+from .main import DIR, FORMAT, HIDE, Bad, hear_from, inside, junction_or_link, read
 
 # 给用户看的句子：改时间线每一步的那一句（成员动态、光标牌、现场记录和时间线文件 changes 里的 what）都从这张表里取，用 fill 填变量。
 # 这张表里的句子原样给用户看，改字只改这里。
@@ -2063,9 +2063,10 @@ def side_levels(mpath, start):
     exe = shutil.which('ffmpeg')
     if not exe:
         return None
+    seek, cut = hear_from(mpath, start, 10)
     try:
-        done = subprocess.run([exe, '-v', 'info', '-nostdin', '-ss', str(max(0.0, start)), '-t', '10', '-i', str(mpath), '-filter_complex',
-                               '[0:a:0]channelsplit=channel_layout=stereo[l][r];[l]volumedetect[a];[r]volumedetect[b]', '-map', '[a]', '-f', 'null', '-', '-map', '[b]', '-f', 'null', '-'],
+        done = subprocess.run([exe, '-v', 'info', '-nostdin', *seek, '-i', str(mpath), '-filter_complex',
+                               f'[0:a:0]{cut},channelsplit=channel_layout=stereo[l][r];[l]volumedetect[a];[r]volumedetect[b]', '-map', '[a]', '-f', 'null', '-', '-map', '[b]', '-f', 'null', '-'],
                               capture_output=True, timeout=20, creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2243,7 +2244,7 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
         change = plan(draft)
         change['apply'](draft)
         return change['new']
-    said = unmasked.first(work, mrel, used, step(work, me, name, 'add', plan, a.why, a.force, gap=gap, near=dict(track=a.track, at=a.at)))
+    said = unmasked.first(work, mrel, used if got is None else {}, step(work, me, name, 'add', plan, a.why, a.force, gap=gap, near=dict(track=a.track, at=a.at)), float((info or {}).get('fps') or 0))   # 照单子放的由 add_rows 一起说一次
     return (brought + '\n' + said) if brought and isinstance(said, str) else said
 
 
@@ -2664,8 +2665,8 @@ def add_rows(work, me, argv, ctx=None):
     again = f'cut add {name} --rows {rrel}' + (f' --track {a.track}' if a.track else '') + (' --packed' if a.packed else '')   # 接着放的命令：带上原来的 --track，剩下的行才放回同一条轨
     for k, row in enumerate(todo):
         if ids and time.monotonic() - t0 > 95:   # 插件约定：一次调用两分钟内返回
-            return (f'照单子放了 {len(ids)} 段（第 {todo[0]["line"]} 到第 {todo[k - 1]["line"]} 行），快到两分钟了先停下。现在是第 {got["rev"]} 版。'
-                    f'剩下的从第 {row["line"]} 行起：把单子里放好的这几行删掉，再 {again} 接着放，放在第几秒空着的会接在放好的后面。'), 0
+            return unmasked.batch(work, doc, load_doc(path, rel), f'照单子放了 {len(ids)} 段（第 {todo[0]["line"]} 到第 {todo[k - 1]["line"]} 行），快到两分钟了先停下。现在是第 {got["rev"]} 版。'
+                                  f'剩下的从第 {row["line"]} 行起：把单子里放好的这几行删掉，再 {again} 接着放，放在第几秒空着的会接在放好的后面。'), 0
         if ids:
             pause(gap)
         argv = [name, './' + row['media'], '--track', row['track'], '--in', row['inn_arg'], '--dur', row['dur_arg'], '--at', repr(row['at']), f'--why={row["why"]}', *each_set]
@@ -2678,7 +2679,7 @@ def add_rows(work, me, argv, ctx=None):
                         f'改好第 {row["line"]} 行，再 {again}；放在第几秒空着的会接在放好的后面。')
             else:
                 then = f'改好第 {row["line"]} 行再放一次：{again}。'
-            return f'照单子放了 {len(ids)} 段以后，第 {row["line"]} 行没放成：{why} 第 {row["line"]} 行和后面的 {len(todo) - k - 1} 行都没放。' + then, 1
+            return unmasked.batch(work, doc, load_doc(path, rel), f'照单子放了 {len(ids)} 段以后，第 {row["line"]} 行没放成：{why} 第 {row["line"]} 行和后面的 {len(todo) - k - 1} 行都没放。' + then), 1
         ids.append(got['cid'])
         soft = soft or got['soft']
         if got['side'] and got['side'] not in sides:
@@ -2686,7 +2687,7 @@ def add_rows(work, me, argv, ctx=None):
         span = lanes.setdefault(row['track'], [0, row['at'], row['at'] + row['dur']])
         span[0], span[1], span[2] = span[0] + 1, min(span[1], row['at']), max(span[2], row['at'] + row['dur'])
     now = load_doc(path, rel)
-    return rows_summary(work, name, now, todo, gaps, ids, lanes, sides, soft, '', got['rev'], sheet) + quiet_film.told(name, quiet_film.together(now, set(ids)))
+    return unmasked.batch(work, doc, now, rows_summary(work, name, now, todo, gaps, ids, lanes, sides, soft, '', got['rev'], sheet) + quiet_film.told(name, quiet_film.together(now, set(ids))))
 
 
 def sound_end(doc):
@@ -6951,7 +6952,10 @@ def swap_rows(work, me, argv):
     except Bad as problem:
         raise Bad(f'{problem} 这一批没有改动。请核对四列表后重试。') from problem
 
+    was, now = {}, {}
+
     def plan(doc):
+        was.update(unmasked.pictures(doc))
         result = swap_edits(work, doc, sheet)
         edits = {e['id']: e for e in result['edits']}
         ids = list(dict.fromkeys(e['track'] for e in edits.values()))
@@ -6964,10 +6968,11 @@ def swap_rows(work, me, argv):
                     if c['id'] in edits:
                         c.update({k: v for k, v in edits[c['id']].items() if k not in ('id', 'track')})
         return dict(what=what, track=ids[0], tracks=ids, apply=apply,
-                    say=lambda d: f'{what}。{result["old"]} 换成了 {result["media"]}。剪点、其他素材、音轨和字幕都保留。'
+                    say=lambda d: now.update(doc=d) or f'{what}。{result["old"]} 换成了 {result["media"]}。剪点、其他素材、音轨和字幕都保留。'
                     + rev(d) + f'用 cut show {name} 核对。')
     try:
-        return step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force)
+        said = step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force)
+        return unmasked.batch(work, was, now.get('doc'), said)
     except Bad as problem:
         raise Noted(f'{problem} 这一批没有改动。用 cut show {name} 核对。') from problem
 
@@ -7100,7 +7105,7 @@ def cmd_swap(work, me, argv, *, batch=None):
             return f'换好了：{a.clip} 原来用 {old}，现在用 {mrel} 从第 {sec(inn)} 秒起，位置、长短、音量、关键帧都没动。' + rev(d)
         return dict(simulate=simulate, what=fill('cut.set', {'片段': piece_name(t, c), '改了哪些': fill('clip.media', {'素材': book(mrel), '起': s1(inn)})}),
                     track=t['id'], clip=a.clip, at=c['start'], dur=fresh['duration'], tracks=[t['id'], *related], apply=apply, say=say)
-    said = unmasked.first(work, mrel, used, step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force, batch=batch, near=dict(clip=a.clip)))
+    said = unmasked.first(work, mrel, used, step(work, me, name, 'set', voice_guard.guarded(plan, a, name), a.why, a.force, batch=batch, near=dict(clip=a.clip)), float((info or {}).get('fps') or 0))
     return (brought + '\n' + said) if brought and isinstance(said, str) else said
 
 

@@ -7,6 +7,7 @@
 声音照 活.json 的意图配：不变就是原片这一段的声音，换成就是说好的那段，静音就是静音。
 """
 import array
+import copy
 import hashlib
 import json
 import math
@@ -104,10 +105,32 @@ class Job:
             raise PostError(f'活.json 里{what}的位置 {rel} 在项目文件夹外面，工具包不读也不写那里。')
         return path
 
+    @property
+    def raw(self):
+        """没遮过的那一份，同样这几帧。前面打过码、去过水印的，软件把素材换成了带着码的那份（活.json 的 carried），这件活做的是它；
+        认脸、跟踪、量东西要在没遮的画面上才准，用 job.raw.read(…)、job.raw.track(…)。只拿来量，不要把它的画面写进成片。没换过素材的就是 job 自己。"""
+        was = self.spec.get('carried')
+        if not was:
+            return self
+        got, src, rng = copy.copy(self), was['source'], was['range']
+        got.spec = {k: v for k, v in self.spec.items() if k != 'carried'}
+        got.source, got.start, got.first = self._inside(src['file'], '原片'), float(src.get('start', 0)), float(rng['first'])
+        got.fill = float(rng['fill']) if rng.get('fill') is not None else None
+        got.matrix, got.range, got.tags = src.get('matrix', 'bt601'), src.get('range', 'limited'), src.get('tags', {})
+        got.times = [got.first + k / self.fps for k in range(self.n)]
+        return got
+
+    def _raw_in(self, graph, at):
+        """滤镜图里写了 [raw] 的（没遮过的那一份的同一段，照它抠形状用）：(额外的输入, 图前面加的那一段)。at 是它排在第几个输入。"""
+        if '[raw]' not in graph:
+            return [], ''
+        raw = self.raw
+        return raw._src(), f'[{at}:v:0]{raw._select()},settb=AVTB[raw];'
+
     # ---- 原片怎么进来 ----
     def _src(self):
-        at = max(0.0, (self.first if self.fill is None else min(self.first, self.fill)) - self.start - 1)
-        if self.fill is not None and at == 0:   # 从头读就不跳：跳到 0 秒会落在第一个画面上，画面比声音晚开始的，前面那一小段声音就丢了
+        at = media.early(self.source, (self.first if self.fill is None else min(self.first, self.fill)) - self.start)
+        if at < 0.0005:   # 从头读就不跳：跳到 0 秒会落在第一个画面上，画面比声音晚开始的，前面那一小段声音就丢了；新版 ffmpeg 连 -ss 0 都会丢掉第一包声音（AAC 二十几毫秒），成片的声音就早了
             return ['-copyts', '-i', str(self.source)]
         return ['-ss', f'{at:.3f}', '-copyts', '-i', str(self.source)]
 
@@ -379,7 +402,7 @@ class Job:
     # ---- ffmpeg 滤镜 ----
     def filter(self, vf=None, complex=None, inputs=(), af=None, still=False):
         """用一条 ffmpeg 滤镜做。vf：作用在这一段画面上的滤镜（比如 'eq=saturation=1.3'）。
-        complex：自己写整张图，[seg] 是这一段的画面，[sega] 是这一段原片的声音，额外的 inputs 依次是 [1:v]、[2:v]…，最后要出 [v]（要自己出声音就再出 [a]）。
+        complex：自己写整张图，[seg] 是这一段的画面，[sega] 是这一段原片的声音，[raw] 是没遮过的同一段（只拿来算形状、算位置），额外的 inputs 依次是 [1:v]、[2:v]…，最后要出 [v]（要自己出声音就再出 [a]）。
         af：作用在声音上的滤镜（意图里声音不是「不变」时才能用）。
         still：前后几帧一起算的滤镜（降噪这类）写 True：先照原片真有的帧做，再补画面停住的那几秒，停住的就一直是做好的那一帧，不会越放越回到原样。"""
         files = []
@@ -404,7 +427,9 @@ class Job:
         extra, audio_graph, labels = ([], None, []) if own_audio else self._audio(1 + len(inputs), af)
         if complex:
             sega = f'[0:a:0]{self._sound()}[sega];' if '[sega]' in complex else ''
-            graph = f'{seg};{sega}{complex}'
+            bare, more = self._raw_in(complex, 1 + len(inputs) + (1 if extra else 0))
+            extra = [*extra, *bare]
+            graph = f'{seg};{more}{sega}{complex}'
         else:
             graph = f'[0:v:0]{self._shown()},{vf},{self._held()},settb=AVTB[v]' if still and vf and self.fill is not None else f'{seg};[seg]{vf or "null"}[v]'
         name, temp, cmd = self._encode([*self._src(), *files], graph, audio_graph if not own_audio else None,
@@ -449,9 +474,11 @@ class Job:
         L = 'postkit_l'
         # 先按原片帧率重排，再分成两路：一路转成带透明的 4:4:4 编 ProRes，一路叠在底色上出成片（两路同一个时间基，底色也只做这么长）
         retime = self._steady()
-        graph = (f'{seg};{sega}{complex};[v]{retime},split[{L}0][{L}1];[{L}0]scale=out_color_matrix={self.matrix}:out_range=tv,format=yuva444p10le[{L}];'
-                 f'color=c=0x{under}:s={self.width}x{self.height}:r={rate}:d={float(self.duration) + 1:.6f},format=yuv420p,settb=AVTB[{L}bg];[{L}1]settb=AVTB[{L}2];[{L}bg][{L}2]overlay=shortest=1:format=auto[{L}pv]')
         extra, audio_graph, labels = self._audio(1 + len(inputs))
+        bare, more = self._raw_in(complex, 1 + len(inputs) + (1 if extra else 0))
+        extra = [*extra, *bare]
+        graph = (f'{seg};{more}{sega}{complex};[v]{retime},split[{L}0][{L}1];[{L}0]scale=out_color_matrix={self.matrix}:out_range=tv,format=yuva444p10le[{L}];'
+                 f'color=c=0x{under}:s={self.width}x{self.height}:r={rate}:d={float(self.duration) + 1:.6f},format=yuv420p,settb=AVTB[{L}bg];[{L}1]settb=AVTB[{L}2];[{L}bg][{L}2]overlay=shortest=1:format=auto[{L}pv]')
         if audio_graph:   # 声音两份都要：每一路分成两路
             audio_graph += ';' + ';'.join(f'[{x}]asplit=2[{x}p][{x}l]' for x in labels)
         name_enc, temp_film, cmd = self._encode([*self._src(), *files], graph, audio_graph, extra, [f'{x}p' for x in labels],
@@ -503,7 +530,8 @@ class Job:
             file, at = self.source, self.first - self.start + at
         frame, rate = 1 / float(self.fps), 16000
         window = window or frame
-        code, raw, err = media.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{max(0.0, at):.6f}', '-i', str(file),
+        seek, cut = media.hear_from(file, at)
+        code, raw, err = media.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *seek, '-i', str(file), '-af', cut,
                                     '-t', f'{float(self.duration) + 1:.6f}', '-ac', '1', '-ar', str(rate), '-f', 's16le', '-'])
         if code:
             raise PostError(f'读不出声音：{err.strip()[:200]}')
@@ -519,10 +547,10 @@ class Job:
 
     def track(self, box, at=0, search=32):
         """跟着画面上一块东西走：box 是第 at 帧上的参考区域 [x, y, w, h]（只框跟着走、自己不变的部分，不框背景）。
-        返回每一帧一项 dict(dx, dy, score)：相对第 at 帧挪了多少像素（到小数），score 是像不像（1 最像，低于 0.6 多半被挡住或跟丢了）。"""
+        跟的是没遮过的画面（job.raw），打了码也跟得住。返回每一帧一项 dict(dx, dy, score)：相对第 at 帧挪了多少像素（到小数），score 是像不像（1 最像，低于 0.6 多半被挡住或跟丢了）。"""
         x, y, w, h = map(int, box)
         region = self.area([x - search, y - search, w + 2 * search, h + 2 * search], 0)
-        frames = [(f.data, f.w, f.h) for f in self._gray(region)]
+        frames = [(f.data, f.w, f.h) for f in self.raw._gray(region)]
         return tracking.follow(frames, region, (x, y, w, h), at, search)
 
     def _gray(self, region):

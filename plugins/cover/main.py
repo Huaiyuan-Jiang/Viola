@@ -19,7 +19,7 @@ from .common import (
     parse_time_sec,
     project_fonts,
 )
-from . import poster, handover
+from . import masked, poster, handover
 from .inspect import face_requested, inspect_cover, record_layout, context_args, context_source, context_sheet, saved_context
 from .render import (
     check_template,
@@ -139,10 +139,17 @@ def _load_source_image(work, src_rel, at_str, frame_str):
                 frame_idx = int(frame_str)
             except ValueError:
                 raise Bad(f'--frame 要写整数帧号（从 0 开始），你写的是 {frame_str!r}。')
+        bare = ''
+        if (Path(work) / masked.HOME).is_dir() and (at_sec is not None or frame_idx is not None):   # 打过码、去过水印的那一帧，用遮好的画面做封面
+            fps = float(probe_video(path)['fps'] or 0)
+            film, inn, names, bare = masked.dressed(work, norm, at_sec if fps == 0 or frame_idx is None else frame_idx / fps, 1 / (fps or 25), '取封面这一帧')
+            if film != norm:
+                img, src_note = extract_frame(Path(work) / film, **(dict(frame_idx=max(0, math.ceil(inn * fps - 0.05))) if fps else dict(at_sec=inn)))
+                return norm, path, img, f'{src_note}，这一帧做过 {"、".join(names)}，用的是遮好的画面', ''
         img, src_note = extract_frame(path, at_sec=at_sec, frame_idx=frame_idx)
-        return norm, path, img, src_note
+        return norm, path, img, src_note, f'先看这个：{bare}\n' if bare else ''
     img = open_image(path, label='底图')
-    return norm, path, img, f'读取底图 {norm}（{img.width}×{img.height}）'
+    return norm, path, img, f'读取底图 {norm}（{img.width}×{img.height}）', ''
 
 
 def _parse_max_kb(raw):
@@ -425,7 +432,7 @@ def _cmd_make(args, ctx):
     inside(ctx['work'], a.src, what='底图或视频')   # 路径越界先说，不必等到查 Pillow
     need_pil()
     work = ctx['work']
-    src_norm, src_path, src_img, src_note = _load_source_image(work, a.src, a.at, a.frame)
+    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.src, a.at, a.frame)
     sizes = parse_sizes(a.sizes or '1300x731,1080x1440')
     max_kb = _parse_max_kb(a.max_kb)
     subjects = [parse_subject(s, src_img.width, src_img.height) for s in a.subject]
@@ -471,7 +478,7 @@ def _cmd_make(args, ctx):
 
     if durations(a.title):   # 封面上写时长要和成片对得上
         warnings.append('封面上写了时长「' + '」「'.join(r for r, _ in durations(a.title)) + '」：照成片量到的写，出完片用 cover check 封面 --video 成片 对一下。')
-    head = f'做好了 {len(results)} 张封面（{src_note}；{style_note}）：'
+    head = f'{bare}做好了 {len(results)} 张封面（{src_note}；{style_note}）：'
     lines = [head, *results, _where(targets), _preview(ctx, shown, stem)]
     if warnings:
         lines.append('注意：')
@@ -501,7 +508,7 @@ def _cmd_template(args, ctx):
     sizes = parse_sizes(a.sizes) if a.sizes else [(tw, th, f'{tw}x{th}')]
     check_template(tpl_img, tpl_norm, sizes)
 
-    src_norm, src_path, src_img, src_note = _load_source_image(work, a.bg, a.at, a.frame)
+    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.bg, a.at, a.frame)
     max_kb = _parse_max_kb(a.max_kb)
     subjects = [parse_subject(s, src_img.width, src_img.height) for s in a.subject]
     style, style_note = load_style(work, a.style, font_override=a.font, pos_override=a.pos)
@@ -536,7 +543,7 @@ def _cmd_template(args, ctx):
     if emit:
         emit('made', mode='template', count=len(results), files=[r[2] for r in targets])
 
-    head = f'按模板做好了 {len(results)} 张封面（模板 {tpl_norm}；{src_note}；{style_note}）：'
+    head = f'{bare}按模板做好了 {len(results)} 张封面（模板 {tpl_norm}；{src_note}；{style_note}）：'
     lines = [head, *results, _where(targets), _preview(ctx, shown, Path(tpl_norm).stem)]
     if warnings:
         lines.append('注意：')

@@ -16,9 +16,9 @@ const NOENC='这台电脑现在做不了倒放。可以请Viola换成完整版 f
 function quality(enc){if(enc==='h264_mf')return ['-hw_encoding','1','-b:v','20M'];if(enc!=='libx264'&&!/nvenc|qsv|amf/.test(enc))return ['-b:v','20M'];if(/nvenc/.test(enc))return ['-rc','vbr','-cq','18','-b:v','0','-preset','p5'];if(/qsv/.test(enc))return ['-global_quality','18','-preset','slow'];if(/amf/.test(enc))return ['-rc','cqp','-qp_i','18','-qp_p','20'];return ['-crf','17','-preset','medium'];}
 // 倒出来每秒放几帧。帧率会变的（录屏、手机）平均下来很低，照平均的做会一卡一卡的，用标称的那个；标称的高得离谱的，往上取一档平常的。隔行的标称正好是平均的两倍，照平均的
 function paceOf(avg,top){if(!(top>avg*1.02)||Math.abs(top/avg-2)<.01)return avg;return top<=60.5?top:[24,25,30,50,60].find(x=>x>=avg*.98)||avg;}
-async function info(abs){if(!ffprobe())throw Error(require('./export.cjs').NO_FFPROBE.split('【称呼】').join('Viola'));const r=await media.run(['-v','error','-show_entries','stream=codec_type,avg_frame_rate,r_frame_rate:format=duration','-of','json',abs],{exe:ffprobe()}).promise;
+async function info(abs){if(!ffprobe())throw Error(require('./export.cjs').NO_FFPROBE.split('【称呼】').join('Viola'));const r=await media.run(['-v','error','-show_entries','stream=codec_type,avg_frame_rate,r_frame_rate:format=duration,format_name','-of','json',abs],{exe:ffprobe()}).promise;
   let j={};try{j=JSON.parse(r.out.toString('utf8'));}catch{}const ss=j.streams||[];const v=ss.find(s=>s.codec_type==='video');const rate=s=>{const m=/^(\d+)\/(\d+)$/.exec(s||'');return m&&+m[2]?+m[1]/+m[2]:0;};
-  const avg=v?rate(v.avg_frame_rate)||rate(v.r_frame_rate)||30:0;return {fps:avg,pace:v?paceOf(avg,rate(v.r_frame_rate)):0,audio:ss.some(s=>s.codec_type==='audio'),duration:Number(j.format&&j.format.duration)||0};}
+  const avg=v?rate(v.avg_frame_rate)||rate(v.r_frame_rate)||30:0;return {fps:avg,pace:v?paceOf(avg,rate(v.r_frame_rate)):0,audio:ss.some(s=>s.codec_type==='audio'),duration:Number(j.format&&j.format.duration)||0,mpeg:/^mpeg(ts)?$/.test(String(j.format&&j.format.format_name||''))};}
 // 没做成时给用户看的原因（页面拼成「倒放没做成：原因」）：ffmpeg 的英文原话常带本机的完整路径，不给用户看，按原话和系统错误代号认出是哪一种，换成白话
 const WHY={src:'【素材】读不完整，可能坏了或格式不支持。换一份，或用别的软件转一遍再放进来。这段如果打过码或去过水印，换上新文件后需要重新处理一遍。',ro:'项目文件夹是只读的，或者没有写入权限。取消只读，或把项目挪到能写的文件夹。',
   busy:'别的软件占着文件，常见是网盘同步或杀毒软件。等一下或退出它，把「倒放」关了再开。',full:'磁盘满了，倒放需要和这段素材差不多的空间。腾出空间后，把「倒放」关了再开。',
@@ -72,7 +72,8 @@ async function run0(folder,o){
       list.push("file '"+part.replace(/\\/g,'/').replace(/'/g,"'\\''")+"'");}
     fs.writeFileSync(path.join(tmp,'list.txt'),list.join('\n'));
     const args=['-hide_banner','-nostdin','-loglevel','error','-y','-f','concat','-safe','0','-i',path.join(tmp,'list.txt')];
-    if(meta.audio){const wav=path.join(tmp,'a.wav');await go(['-hide_banner','-nostdin','-loglevel','error','-y','-ss',from.toFixed(6),'-t',len.toFixed(6),'-i',hit.abs,'-vn','-af','areverse','-ac','2','-ar','48000','-c:a','pcm_s16le',wav]);args.push('-i',wav,'-map','0:v:0','-map','1:a:0','-c:a','aac','-b:a','192k');}
+    if(meta.audio){const wav=path.join(tmp,'a.wav'),ts=meta.mpeg,cut=ts?0:from>1.2?1:from;   // 早跳 1 秒再截准，不到 1.2 秒的从头读：为什么见 export.cjs 的 LEAD 和 HEAD。ts、mpg 照旧直接跳：从头读会把第一声当成第 0 秒
+      await go(['-hide_banner','-nostdin','-loglevel','error','-y',...(ts||from>1.2?['-ss',(from-cut).toFixed(6)]:[]),'-i',hit.abs,'-vn','-af',`atrim=start=${cut.toFixed(6)}:end=${(cut+len).toFixed(6)},asetpts=PTS-STARTPTS,areverse`,'-ac','2','-ar','48000','-c:a','pcm_s16le',wav]);args.push('-i',wav,'-map','0:v:0','-map','1:a:0','-c:a','aac','-b:a','192k');}
     const out=inside.target(folder,outRel);args.push('-c:v','copy','-movflags','+faststart','-t',len.toFixed(6),out+'.part.mp4');await go(args);
     try{fs.renameSync(out+'.part.mp4',out);}catch(e){e.step='rename';throw e;}return {file:outRel,from,len,...(enc==='libx264'?{cpu:true}:{})};}
   finally{jobs.delete(state);try{fs.rmSync(tmp,{recursive:true,force:true});}catch{}try{const out=inside.target(folder,outRel)+'.part.mp4';if(fs.existsSync(out))fs.rmSync(out);}catch{}}}

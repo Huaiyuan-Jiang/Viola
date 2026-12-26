@@ -9,6 +9,7 @@ CREATOR_CUT_APP 里。请求、结果、那个程序自己的临时用户目录�
 import argparse
 import contextvars
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -281,6 +282,123 @@ def bitrate(text):
     if not 0.5 <= v <= 100:
         raise Bad(f'--bitrate 要在 0.5 到 100 兆之间（现在是 {v:g} 兆）。竖屏 1080p 一般 8 兆，4K 一般 35 兆。')
     return v
+
+
+def loose(path):
+    """是不是 ts、mpg 这一类：里面没有跳转用的目录，跳过去靠估。看内容认，不看名字，下载来的常有内容是 ts、名字叫 .mp4 的；读不到内容才看名字。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        head = b''
+    if len(head) < 1024:
+        return str(path).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
+
+
+def asked(*args):
+    """问 ffmpeg、ffprobe 一句，回它打出来的字；没起来、超过 20 秒没答完，回 None。"""
+    try:
+        return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, timeout=20, creationflags=HIDE).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@functools.lru_cache(maxsize=1)
+def lost():
+    """PATH 上这份 ffmpeg 是不是 6.x、7.x：只读 ts、mpg 里的一路时，照旧写 -ss 会跳错（出片那边的 lost 是同一件事）。"""
+    found = re.search(r'version n?(\d+)\.', asked('ffmpeg', '-version') or '')
+    return bool(found) and found[1] in ('6', '7')
+
+
+@functools.lru_cache(maxsize=256)
+def opening(path, stamp):
+    """ts、mpg 从哪一刻开始，画面、第一条声音各比它晚多少秒：(开始, {'v': 秒, 'a': 秒})。问不出当成都从 0 开始。"""
+    try:
+        got = json.loads(asked('ffprobe', '-v', 'error', '-show_entries', 'format=start_time:stream=codec_type,start_time', '-of', 'json', path))
+        at, late = float(got['format']['start_time']), {}
+        for s in got['streams']:
+            if s.get('codec_type') in ('video', 'audio') and str(s.get('start_time'))[:1].isdigit():
+                late.setdefault(s['codec_type'][0], max(0.0, float(s['start_time']) - at))
+        return at, late
+    except (ValueError, KeyError, TypeError):
+        return 0.0, {}
+
+
+@functools.lru_cache(maxsize=1024)
+def whole_before(path, stamp, at):
+    """第 at 秒的画面要从哪个完整帧解起：回那个完整帧在第几秒。先往前看 12 秒，没有就看 24 秒、48 秒；一直到开头都没有，或者没问成，回 0：从头读慢一些，画面不会错。"""
+    start, back = opening(path, stamp)[0], 12.0
+    while True:
+        rows = asked('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{start + max(0.0, at - back):.6f}%{start + at + 1:.6f}',
+                     '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', path)
+        if rows is None:
+            return 0.0
+        keys = [float(r.split(',')[0]) - start for r in rows.split() if re.match(r'\d+\.\d+,K', r)]
+        keys = [k for k in keys if k <= at + 0.001]
+        if keys or at <= back:
+            return max(keys, default=0.0)
+        back *= 2
+
+
+def into(path, stamp, kind, at, begin):
+    """从 ts、mpg 里只读一路（kind：v 画面，a 第一条声音），从第 begin 秒读起：(写在 -i 前面的参数, 第 at 秒落在读出来的第几秒)。
+    要的那一路还没开始，或者离开头太近，就从头读、不写 -ss：这时哪一版 ffmpeg 都拿这一路自己的第一刻当第 0 秒。
+    读声音还要等画面也开始了才跳：跳到画面开始以前，会落到画面的第一个完整帧，前面那截声音就没了。"""
+    start, late = opening(path, stamp)
+    if begin <= max(late.get('v', 0.0) if kind == 'a' else 0.0, late.get(kind, 0.0)) + 0.2:
+        return [], at - late.get(kind, 0.0)
+    return (['-seek_timestamp', '1', '-ss', f'{start + begin:.6f}'] if lost() else ['-ss', f'{begin:.6f}']), at - begin   # 绝对时刻只给会跳错的那几版：别的版本写了反而晚一截
+
+
+def stamp_of(path):
+    try:
+        s = os.stat(path)
+        return s.st_size, s.st_mtime_ns
+    except OSError:
+        return 0, 0
+
+
+def see_from(path, at, length=None, digits=3):
+    """从第 at 秒起读画面（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    这个输入只取画面，声音用 hear_from 另开一个。第二样是空的就是照旧直接跳，命令和以前一字不差（digits 是 -ss 写几位小数）；不空的自己带逗号，拼在别的滤镜前面，长度也由它管。
+    ts、mpg 直接跳会落在两个完整帧中间，画面要到下一个完整帧才有，前面停住不动或者空着：先问好起点前面那个完整帧在哪，从它前面 1 秒读起，多读的截掉。
+    带 B 帧的 flv 从最前面 0.2 秒里起，跳转会错过第一个完整帧：从头读，不写 -ss。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):
+        path, stamp = str(path), stamp_of(path)
+        seek, skip = into(path, stamp, 'v', at, whole_before(path, stamp, at) - 1)
+        seek = seek and ['-noaccurate_seek', *seek]
+    elif at < 0.2 and is_flv(path):
+        seek, skip = [], at
+    else:
+        return ['-ss', f'{at:.{digits}f}'], ''
+    if skip < 0:   # 画面比起点晚开始：前面拿它的第一帧垫上。空着的话，9.0.2 切出来开头没有画面，补帧会把后面的画面整个提前
+        return seek, f'tpad=start_mode=clone:start_duration={-skip:.6f},' + ('' if length is None else f'trim=end={length:.6f},')
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'trim=start={max(0.0, skip - 0.001):.6f}{until},setpts=PTS-({skip:.6f})/TB,'
+
+
+def is_flv(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(3) == b'FLV'
+    except OSError:
+        return False
+
+
+def hear_from(path, at, length=None):
+    """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
+    所以早跳 1 秒再按样本截准；不到 1.2 秒的从头读，不写 -ss（连 -ss 0 都会丢）。多出来的 0.2 秒是给带 B 帧的 flv 留的：跳到离开头太近的地方，ffmpeg 会错跳到一两秒以后。
+    1 秒在什么采样率下都是整数个样本，截出来和直接跳落在同一个样本上。ts、mpg 也早跳 1 秒，跳法见 into。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):
+        seek, skip = into(str(path), stamp_of(path), 'a', at, at - 1)
+    else:
+        seek, skip = (['-ss', f'{at - 1:.6f}'], 1.0) if at > 1.2 else ([], at)
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'atrim=start={max(0.0, skip):.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
 
 
 def when(text, what):
@@ -2520,7 +2638,7 @@ def finish(work, box, result):
             *[f'另有试看 {v["range"]["from"]:g} 到 {v["range"]["to"]:g} 秒，{v["file"]}。'
               for v in result.get('more', []) if request.get('ranges') and v.get('ok')],
             *dict.fromkeys(s for v in [result, *(result.get('more') or [])] if isinstance(v, dict) for s in raw_kept.said(v.get('rawKept'), trial=True)),
-            *motion_said(result, request), *cpu_said(result),
+            *raw_kept.loose(result), *motion_said(result, request), *cpu_said(result),
             '它在这件活的草稿区，不在「导出」里，不算交出去的文件；自己看效果用，回话里不要把它当成片提，也不用删。用户看不到它，跟用户说进度时不提试看片，说「我先自己看了一遍」就行。看完觉得行，再不带 --draft 整片导出。',
             *report(result.get('measured'))])
         status.write(box, 'done.txt', text.encode())
@@ -2531,7 +2649,7 @@ def finish(work, box, result):
             f'只导了时间线第 {short(float(part.get("from") or 0))} 到 {short(float(part.get("to") or 0))} 秒这一段（整集 {short(float(part.get("of") or 0))} 秒）：{file}'
             f'（{result.get("width")}×{result.get("height")}，{per}{result.get("frames")} 帧，{result.get("seconds")} 秒出完）。',
             '这一段从 0 秒开始，每一帧画面、混出来的声音和整片导出时同一位置的一样（响度是按这一段单独拉的，和整片的会差一点），给审片、预览用；'
-            '它不是成片，不要当成片交给用户。交付的成片要整片导出（不写 --from、--to）。', *raw_kept.said(result.get('rawKept')), *motion_said(result, request), *cpu_said(result), *report(result.get('measured'))])
+            '它不是成片，不要当成片交给用户。交付的成片要整片导出（不写 --from、--to）。', *raw_kept.said(result.get('rawKept')), *raw_kept.loose(result), *motion_said(result, request), *cpu_said(result), *report(result.get('measured'))])
         status.write(box, 'done.txt', text.encode())
         return text, 0
     kept = keep(work, request.get('file') or 'x.json', data, f'成片_{stem}')
@@ -2542,6 +2660,7 @@ def finish(work, box, result):
         lines = [f'成片：{file}（{result.get("width")}×{result.get("height")}，{per}{result.get("frames")} 帧，' + (f'长 {clock(total)}，' if total else '')
                  + f'用 {result.get("encoder")} 编码，{result.get("seconds")} 秒出完）。']
         lines.extend(cpu_said(result))
+    lines.extend(raw_kept.loose(result))
     lines.extend(motion_said(result, request))
     if not request.get('variants') and (older := shelve_older(work, file)) and not request.get('sound'):
         lines.append(f'上一版 {"、".join(older)} 挪进了 导出/旧版/（没删），「导出」里只留这一版，用户不会拿错；回话里说一句旧版在哪。')

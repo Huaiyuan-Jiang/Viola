@@ -544,8 +544,10 @@ def levels(work, rel, at, dur, timeout=2):
     path = media_path(work, rel)
     if not exe or path is None or dur <= 0:
         return None
+    from .main import hear_from
+    seek, cut = hear_from(path, round(at, 3), round(dur, 3))
     try:
-        done = subprocess.run([exe, '-v', 'info', '-nostdin', '-ss', f'{at:.3f}', '-t', f'{dur:.3f}', '-i', str(path), '-vn', '-af', 'volumedetect', '-f', 'null', '-'],
+        done = subprocess.run([exe, '-v', 'info', '-nostdin', *seek, '-i', str(path), '-vn', '-af', cut + ',volumedetect', '-f', 'null', '-'],
                               capture_output=True, timeout=room(timeout), creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -599,9 +601,11 @@ def peaks(work, rel, at, half=0.5, step=0.02, timeout=2):
         return None
     t0 = max(0.0, at - half)
     n = int(round(8000 * step))
+    from .main import hear_from
+    seek, cut = hear_from(path, round(t0, 3), round(at + half - t0, 3))
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-ss', f'{t0:.3f}', '-t', f'{at + half - t0:.3f}', '-i', str(path), '-vn', '-af',
-                               f'aresample=8000,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', *seek, '-i', str(path), '-vn', '-af',
+                               f'{cut},aresample=8000,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-',
                                '-f', 'null', '-'], capture_output=True, timeout=room(timeout), creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None

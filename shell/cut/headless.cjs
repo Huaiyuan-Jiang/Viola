@@ -141,7 +141,7 @@ async function run(req,write,BrowserWindow){
   // 出一版：frame 是换画幅（插件的 --frame、--also，{width, height, fill}），字照那一版的画幅画
   const G=require('./post-guard.cjs');
   const ep=path.basename(file,'.json');
-  const one=(frame,name,span)=>new Promise(async resolve=>{let rawKept=[];   // rawKept：照成员写的原因用了没处理过的画面的那几处
+  const one=(frame,name,span)=>new Promise(async resolve=>{let rawKept=[],loose=[];   // rawKept：照成员写的原因用了没处理过的画面的那几处
     const stopped=()=>resolve({state:'stopped',ok:false,why:'出片被停下了。'});if(halted)return stopped();
     const size=frame?{width:frame.width,height:frame.height}:exporter.outSize(flat.canvas,req.height||undefined);
     write({state:'texts'});let texts,encoder=null;   // encoder：引擎选定的编码器，写进进度，插件据此说「这一遍是处理器在出」
@@ -170,7 +170,7 @@ async function run(req,write,BrowserWindow){
           }finally{if(copy)await copy.drop();}};
         // 量完再核一次：还在那里的得是刚放好的那个文件，不然量的不是它，不算数。format：2 是分两遍量、每版带 stamp 的写法，以前的记录没有它
         look().catch(e=>lost(String(e&&e.message||e).slice(0,300))).finally(()=>{giveUp=null;})
-          .then(m=>exporter.sameFilm(d.stamp,exporter.stampOf(abs))?m:lost(SWAPPED)).then(measured=>{if(halted)return stopped();if(!req.draft)for(const x of [out,...(out.more||[])])G.note(folder,sound?'sound':'film',String(x.file||''),rawKept.map(x=>({...x,from:Math.round((x.from-off)*10)/10,to:Math.round((x.to-off)*10)/10})),ep,opts.from!=null||opts.to!=null);return resolve({state:'done',ok:true,...out,...(rawKept.length?{rawKept}:{}),measured:{format:2,...measured}});});}
+          .then(m=>exporter.sameFilm(d.stamp,exporter.stampOf(abs))?m:lost(SWAPPED)).then(measured=>{if(halted)return stopped();if(!req.draft)for(const x of [out,...(out.more||[])])G.note(folder,sound?'sound':'film',String(x.file||''),rawKept.map(x=>({...x,from:Math.round((x.from-off)*10)/10,to:Math.round((x.to-off)*10)/10})),ep,opts.from!=null||opts.to!=null);return resolve({state:'done',ok:true,...out,...(rawKept.length?{rawKept}:{}),...(loose.length?{loose}:{}),measured:{format:2,...measured}});});}
       else if(type==='export-failed')resolve({state:'failed',ok:false,why:d.why,detail:d.detail,encoder:d.encoder,exitCode:d.exitCode});
       else if(type==='export-stopped')resolve({state:'stopped',ok:false,why:'出片被停下了。'});};
     const opts={...(req.variants!==undefined?{variants:req.variants}:{}),sound,frame:frame||undefined,name:String(name||req.name||doc.name||'成片'),height:req.height||undefined,fps:req.fps||undefined,quality:req.quality||'standard',format:req.format==='mov'?'mov':'mp4',
@@ -183,6 +183,8 @@ async function run(req,write,BrowserWindow){
     // 出片前那一道（post-guard.cjs）：成员出的先退一次，它写了原因（--keep-raw）就照出，用了没处理过的是哪几秒记进结果
     try{rawKept=await G.check(folder,flat,{sound,from:opts.from,to:opts.to,member:{ep,why:req.keepRaw,trial:!!req.draft||opts.from!=null||opts.to!=null}});}
     catch(e){return resolve({state:'failed',ok:false,why:String(e&&e.message||e),held:e?.code==='HELD'});}
+    // 遮过的几秒这次没带着、用户又没点过「用」的：只说一声，照出
+    loose=await require('./post-loose.cjs').tell(folder,flat,{sound,from:opts.from,to:opts.to},true);
     if(halted)return stopped();
     exporter.handle('export-start',{doc:flat,opts,texts},{folder,send,changed,cancelled,guarded:true,job:path.basename(path.dirname(String(req.result||'')))}).then(r=>{encoder=r&&r.encoder||null;})
       .catch(e=>resolve({state:'failed',ok:false,why:String(e&&e.message||e),noEncoder:!!(e&&e.noEncoder),noProbe:e?.code==='NOPROBE',noAv1:e?.code==='NOAV1',held:e?.code==='HELD',busy:!!(e&&e.busy),encoders:e?.encoders}));});

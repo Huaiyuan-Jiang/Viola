@@ -104,6 +104,18 @@ require('./onboard-ipc.cjs').extendPath(process.env);
 process.env.CREATOR_CUT_APP=JSON.stringify(app.isPackaged?[process.execPath]:[process.execPath,app.getAppPath()]);
 // 真底座自查（check_home_real.cjs）用：窗口不显示、不节流，跑完 CREATOR_REAL_CHECK 指的脚本就关。必须同时给单独的用户目录才生效，平时不设。
 const hiddenCheck=!smoke&&process.env.CREATOR_HIDDEN==='1'&&!!check.userData;
+const {firstShow}=require('./first-show.cjs');
+let opened=null;   // 主窗口什么时候能露出来（first-show.cjs）；拿到前面一律叫它的 raise
+// 多久还没画好就问用户。新界面 15 秒没画好会自己换回旧界面（lite-host.cjs），要留够换过去再画一遍的时间
+const LATE_MS=60000;
+// 三种提示框（first-show.cjs 的 BUTTONS，按钮次序要一样）。cancelId：按 Esc、点右上角都只是先收掉，过一会儿还没好再问，不会退出或重开
+const ASK_BOX={
+  late:{message:'小薇还没打开好',detail:'电脑忙的时候会慢一点，可以先点「再等一会儿」。一直没出来，就点「重新打开」。',buttons:['再等一会儿','重新打开','退出'],cancelId:0},
+  lost:{message:'小薇的画面不见了',detail:'点「恢复画面」只是把窗口重新显示出来，正在做的事不会停。',buttons:['恢复画面','退出'],cancelId:2},
+  dead:{message:'小薇的画面还是出不来',detail:'这次只能把小薇整个关掉重开，正在做的事会停下来。想继续用请点「重新打开」。',buttons:['重新打开','退出'],cancelId:2}};
+// 首页一次都没画出来过，用户点「重新打开」：那一次带上 --disable-gpu，不靠显卡画（显卡驱动有毛病的电脑，照原样重开多少次都一样）。只管那一次：从那一次里再重开（更新、换设置）就不带了
+const NO_GPU='--disable-gpu',plainArgs=()=>process.argv.slice(1).filter(a=>a!==NO_GPU);
+if(process.argv.includes(NO_GPU)){const again=app.relaunch.bind(app);app.relaunch=o=>again({args:plainArgs(),...o});}
 // 只开一个：再双击一次就把已经开着的窗口拿到前面，不再起第二份（两份会抢同一个项目）。
 const first=smoke||app.requestSingleInstanceLock();
 if(!first)app.quit();
@@ -111,8 +123,8 @@ if(!first)app.quit();
 // （双击好几下只开一份：relaunch 调几次关完就起几份）
 let relaunched=false;
 let browserHost=null;   // 内置浏览器（browser/host.cjs 的 register 交回的），窗口自查要用它扮用户在浏览器里登录
-app.on('second-instance',()=>{if(closing){if(!smoke&&!hiddenCheck&&!relaunched){relaunched=true;app.relaunch();}return;}if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}});
-let talkWin=null;
+app.on('second-instance',()=>{if(closing){if(!smoke&&!hiddenCheck&&!relaunched){relaunched=true;app.relaunch();}return;}if(opened)opened.raise();});   // 页面还没画好时不把空窗口叫出来（first-show.cjs）
+let talkWin=null,talkShow=null;
 // 自查模式（smoke 或 hiddenCheck）里任何窗口都不许露出来：show、showInactive、focus、restore、maximize、minimize（最小化也会让隐藏窗口出现在任务栏）、moveTop、setFullScreen 一律不执行，只记一笔，
 // 验收最后要求这本账是空的。不靠起进程时的 windowsHide（它只吞掉第一次显示，第二次照样露）。
 const exposeAttempts=[];
@@ -193,15 +205,15 @@ async function refreshRecents(first){
 }
 // 「AI 之间的对话」窗口：只开一个，再点就拿到前面；数据走桥接的 talk（用主窗口已经取好的历史，不另外调核心）；主窗口关时一起关。
 function openTalk(){
-  if(talkWin&&!talkWin.isDestroyed()){if(smoke||hiddenCheck)return;if(talkWin.isMinimized())talkWin.restore();talkWin.show();talkWin.focus();return;}
+  if(talkWin&&!talkWin.isDestroyed()){if(smoke||hiddenCheck)return;if(!talkShow.stuck())return talkShow.raise();talkWin.destroy();}   // 很久都没画出来的那一个扔掉，重开一个
   // 先不显示、底色按深浅色定好，页面画好第一帧（ready-to-show）才显示：深色时不先闪一下白底
   talkWin=new BrowserWindow({width:760,height:820,minWidth:520,minHeight:480,frame:false,show:false,backgroundColor:WIN_BG[winTheme()],icon:APP_ICON,title:'AI 之间的对话',
     webPreferences:{preload:path.join(__dirname,'preload-ai-talk.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
   taskbarIcon(talkWin);
   keepHidden(talkWin,'ai-talk');
-  talkWin.once('ready-to-show',()=>{if(!smoke&&!hiddenCheck&&talkWin&&!talkWin.isDestroyed())talkWin.show();});
+  const w=talkWin;talkShow=firstShow(w,{quiet:smoke||hiddenCheck,auto:true,late:15000,ask:()=>new Promise(()=>{})});   // 没画好不露出来；不另外弹提示框，再点一次就重开
   talkWin.webContents.setWindowOpenHandler(()=>({action:'deny'}));talkWin.webContents.on('will-navigate',e=>e.preventDefault());
-  talkWin.on('closed',()=>{talkWin=null;});
+  w.on('closed',()=>{if(talkWin===w)talkWin=null;});
   return talkWin.loadFile('ai-talk.html');
 }
 // 选中和第一份快照在桥接里是一件事：快速连开两个项目，打开 A 拿回来的一定是 A 的快照
@@ -216,6 +228,19 @@ app.whenReady().then(async()=>{
   if(!first)return;
   // 下面所有 ipcMain.handle 出的 Node 磁盘错（EPERM、EBUSY 这类）不把英文原文和本机路径交给页面（ipc-errors.cjs）；要在第一个 handle 之前包上
   require('./ipc-errors.cjs').wrap(ipcMain);
+  // 主窗口的页面画好第一帧才露出来；以前屏幕上一直是「正在打开」的小卡片（loading.cjs），再双击叫出来的也是它。
+  // 一直画不出来（LATE_MS）就弹系统的提示框，让用户选再等、重开还是退出。从这里就开始算，建窗口以前卡住了也问得到
+  const leave=()=>{setTimeout(()=>app.exit(0),45000);realQuit();};   // 收尾也卡住时，45 秒后直接退（正常收尾里等一个卡住的后台最多 17 秒）：不然点了没反应，也不会重开
+  const isClosing=()=>closing||quitting;
+  const died=pid=>{try{process.kill(pid,0);return false;}catch(e){return !!e&&e.code==='ESRCH';}};   // 信号 0 只问不动它。明说没有这个进程才算没了，查不了、没权限都当还活着
+  let card=null;if(!smoke&&!hiddenCheck)try{card=require('./loading.cjs').openCard({BrowserWindow,screen:require('electron').screen,light:winTheme()==='light',background:WIN_BG[winTheme()],icon:APP_ICON,title:'小薇',dress:taskbarIcon,isClosing});}catch(e){console.error('加载画面没开起来：',e);}   // 开不起来不挡软件打开
+  opened=firstShow(null,{quiet:smoke||hiddenCheck,auto:true,filled:true,late:LATE_MS,card,isClosing,page:()=>front(),
+    noGpu:()=>!process.argv.includes(NO_GPU)&&!app.getAppMetrics().some(m=>m.type==='GPU'&&!died(m.pid)),   // 显卡进程没了、又没有再起的，child-process-gone 不一定报，进程表上也会一直留着它，要再核一下还活没活。带 --disable-gpu 的本来就没有这个进程
+    ask:(signal,kind)=>blockedInCheck('showMessageBox')?null:dialog.showMessageBox({type:'info',title:'小薇',defaultId:0,noLink:true,...ASK_BOX[kind],signal}),quit:leave,
+    restart:kind=>{relaunched=true;app.relaunch(kind==='late'?{args:[...plainArgs(),NO_GPU]}:undefined);leave();},
+    // 露出来以后页面进程没了：只重画页面，后台的活不停。新界面自己会换回旧界面（lite-host.cjs），不用这里动手
+    redraw:auto=>{if(auto&&liteHost&&liteHost.current!=='classic')return;if(liteHost)liteHost.redraw();else win.webContents.reload();}});
+  app.on('child-process-gone',(_e,d)=>{if(d&&d.type==='GPU'&&d.reason!=='clean-exit')opened.lose(false);});
   const pack=servePack();
   // 缩略图辅助进程一启动就起，整个会话留着（代价是一直多占约 100 MiB）。第一次要图时才起会让主进程停顿一下，所以一启动就起。
   // 启动时主进程偶尔停约半秒是 Chromium 自己读显示器颜色配置（不带辅助进程也有），不是这里。
@@ -250,8 +275,8 @@ app.whenReady().then(async()=>{
   win=new BrowserWindow({width:Math.min(1280,work.width),height:Math.min(900,work.height),minWidth:Math.min(960,work.width),minHeight:Math.min(650,work.height),frame:false,show:false,backgroundColor:WIN_BG[winTheme()],icon:APP_ICON,title:'小薇',webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
   keepHidden(win,'main');
   taskbarIcon(win);
-  // 画好第一帧才显示（深色时不先闪白底）；自查模式下 keepHidden 已把 show 换成只记一笔，这里也不去调它
-  const firstShow=new Promise(ok=>{win.once('ready-to-show',()=>{if(!smoke&&!hiddenCheck)win.show();ok();});setTimeout(ok,15000);});
+  opened.attach(win);
+  const firstShown=Promise.race([opened.ready,new Promise(ok=>setTimeout(ok,15000))]);
   ipcMain.on('creator:window-theme',(_,t)=>{if(t!=='dark'&&t!=='light')return;try{updateShellSettings(s=>{if(s.windowTheme===t)return false;s.windowTheme=t;});}catch{}
     for(const w of [win,talkWin])if(w&&!w.isDestroyed())w.setBackgroundColor(WIN_BG[t]);});
   // 软件自带的检查在页面上叫什么（check-names.cjs：只认 checks_templates 里的 title，核心也照它）：开窗口前读一次，preload 同步取走，页面一画出来就照它叫
@@ -262,7 +287,7 @@ app.whenReady().then(async()=>{
   // 首页本来每 5 秒查一次最近项目；不在首页时这里每 10 秒补查一次。自查模式下绝不弹，只记本来会弹什么。
   notifier=require('./notify-host.cjs')({Notification,checking:smoke||hiddenCheck||!!check.userData,silent:muted,icon:fs.existsSync(APP_ICON)?APP_ICON:null,exposeAttempts,userData:app.getPath('userData'),refresh:refreshRecents,
     viewing:()=>win&&!win.isDestroyed()&&win.isVisible()&&win.isFocused()&&!win.isMinimized()&&view.page==='project'?view.folder:null,
-    raise:()=>{if(win.isMinimized())win.restore();win.show();win.focus();},navigate:target=>{if(target)front().send('creator:goto',target);}});
+    raise:()=>opened.raise(),navigate:target=>{if(target)front().send('creator:goto',target);}});
   setInterval(()=>{if(Date.now()-recentsAt>9500)notifier.tick();},10000);
   // 到点的定时事项、收尾跑完的后台命令（interface_bridge.py 的 poll）原来只跟着页面那一读走，页面卡住、崩了，定时也跟着停：
   // 主进程自己每 30 秒让每个开着的项目看一遍（busy 就是先 poll 再答）
@@ -623,7 +648,7 @@ app.whenReady().then(async()=>{
     const queued=bridge.pool.gate.folders();   // 排着等开工的项目也说出来：退出了排着的话就交不出去了
     let timer;return Promise.race([bridge.pool.busyFolders(SENDS).then(folders=>({folders:folders.concat(queued.filter(q=>!folders.some(f=>keyOf(f)===keyOf(q)))),copying,unsure:false})),new Promise(ok=>{timer=setTimeout(()=>ok({folders:[],copying,unsure:true}),3000);})]).finally(()=>clearTimeout(timer));};
   const askQuit=()=>whatsWorking().then(w=>{if(!w||!w.folders.length&&w.copying===null&&!w.unsure)return realQuit();showWin();front().send('creator:quit-ask',w);});
-  const showWin=()=>{if(smoke||hiddenCheck)return;if(win.isMinimized())win.restore();win.show();win.focus();};   // 自查时窗口一直不露出来（同 openTalk）
+  const showWin=()=>opened.raise();   // 自查时窗口一直不露出来（同 openTalk）
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
     icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
   ipcMain.handle('creator:quit',()=>{realQuit();});
@@ -648,7 +673,7 @@ app.whenReady().then(async()=>{
   // 启动器自查要知道：这次用的是哪个用户目录、真底座开没开、头像包读没读上。不开项目，所以不会起模型。
   // 启动可见检查（launcher_check.py）还要知道：主窗口是不是真的显示着、多大、屏幕能用的地方多大
   const shown=()=>({visible:win.isVisible(),minimized:win.isMinimized(),bounds:win.getBounds(),workArea:require('electron').screen.getPrimaryDisplay().workArea});
-  if(!smoke&&check.status)Promise.all([bridge.call('mode'),firstShow,pack.ready]).then(([m])=>m).then(m=>fs.writeFileSync(check.status,JSON.stringify({userData:app.getPath('userData'),bridgeReal:m.real,pack,window:shown()})),e=>fs.writeFileSync(check.status,JSON.stringify({error:e.message})));
+  if(!smoke&&check.status)Promise.all([bridge.call('mode'),firstShown,pack.ready]).then(([m])=>m).then(m=>fs.writeFileSync(check.status,JSON.stringify({userData:app.getPath('userData'),bridgeReal:m.real,pack,window:shown()})),e=>fs.writeFileSync(check.status,JSON.stringify({error:e.message})));
   if(!smoke&&check.quitAfter)setTimeout(realQuit,check.quitAfter);
   if(hiddenCheck&&process.env.CREATOR_REAL_CHECK){try{await require(process.env.CREATOR_REAL_CHECK).run({app,win,bridge,thumbs,exposeAttempts,mainErrors});if(mainErrors.length)throw Error('自查时主进程有没接住的异常：'+JSON.stringify(mainErrors).slice(0,2000));}catch(e){console.error(e);exitCode=1;}finally{realQuit();}}
   if(smoke){try{await require(process.env.CREATOR_WINDOW_CHECK||'./window-check.cjs').run({app,win,bridge,thumbs,exposeAttempts,browser:browserHost,notifier,mainErrors,tray,askQuit,recentsHook:{get:()=>recents.slice(),set:v=>{recents=v;saveRecents();}}});if(mainErrors.length)throw Error('自查时主进程有没接住的异常：'+JSON.stringify(mainErrors).slice(0,2000));}catch(e){console.error(e);exitCode=1;const out=process.env.CREATOR_WINDOW_RESULT?path.dirname(process.env.CREATOR_WINDOW_RESULT):path.join(__dirname,'自查');fs.writeFileSync(path.join(out,'window-error-'+(process.env.CREATOR_CHECK_PHASE||'main')+'.json'),JSON.stringify({done:false,reason:'窗口验收失败，请看终端。'}));}finally{realQuit();}}

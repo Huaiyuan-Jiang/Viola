@@ -420,7 +420,11 @@ def silence_args(src):
 
 
 def loudness_args(src, start, dur):
-    return ['-ss', num(start), '-t', num(dur), '-i', str(src), '-af', 'ebur128', '-vn', '-c:v', 'h264_qsv', '-f', 'null', '-']
+    # 早跳 1 秒再截准：跳过去以后的第一包声音，新版 ffmpeg 会丢掉。ts、mpg 不丢，照旧直接跳
+    ts = str(src).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    skip = 0 if ts else start if start <= 1.2 else 1   # 离开头太近的不跳：带 B 帧的 flv 会错跳到一两秒以后
+    seek = ['-ss', num(start - skip)] if ts or start > 1.2 else []
+    return [*seek, '-t', num(skip + dur), '-i', str(src), '-af', f'atrim=start={num(skip)},asetpts=PTS-STARTPTS,ebur128', '-vn', '-c:v', 'h264_qsv', '-f', 'null', '-']
 
 
 def scenes(path):

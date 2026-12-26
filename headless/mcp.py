@@ -146,6 +146,7 @@ MOVED = '用户在小薇窗口里打开了这个项目，这件活正在换到�
 QUOTED = 'user_agreed 要直接写成 true，不要加引号。'
 TELL_USER = 'say_to_user 里是小薇要对用户说的话，请一字不改地转给用户。'
 RAW_USED = re.compile(r'^(第 .+?)放的是没处理过的原画面，已按你写的原因导出：「(.*)」。这句原因会原样给用户看。$')   # plugins/cut/raw_kept.py said
+MASK_LEFT = re.compile(r'^(第 .+?，这次导出的画面里没有带着，遮住的东西会露出来。)|^打过码、去过水印的那几秒这次有没有都带上，软件没能核对成。.*$')   # shell/cut/post-loose.cjs line, LOST
 RAW_HELD = re.compile(r'如果确实有问题，照上面说的把这几秒换成处理过的画面再出。.*?--keep-raw .*?不要为了避开这道提醒而删掉这一段、挪开它、换素材或改时长。', re.S)   # shell/cut/post-guard-say.js RAW_MEMBER: a member's command
 RAW_ASK = ('先告诉用户是哪几秒、为什么。要换成处理过的画面，照上面说的改好再导出；用户要是就想用没处理过的原画面，请用户在小薇的剪辑页点「导出」，在拦下来的地方点「这段用原片」。'
            '这一步要用户自己点。不要为了避开它而删掉这一段、挪开它、换素材或改时长。')
@@ -547,6 +548,9 @@ class Agent:
             raw = RAW_USED.match(x)
             if raw:
                 told.append(f'成片「{name}」{raw.group(1)}，你在后期页处理过，这次用的是没处理过的原画面。成员写的原因：「{raw.group(2)}」。')
+            elif left := MASK_LEFT.match(x):
+                told.append((left[1] + ('要带上，就到小薇的后期页给它点「用这一版」，再导出一次；' if '点「用这一版」' in x else '要带上，要拿处理过的那一份把这一段重新做一遍；')
+                             + '不要这个处理了，就在后期页点「退回原片」，以后不再提醒。') if left[1] else x)
             else:
                 lines.append(x)
         said = '\n'.join(lines)

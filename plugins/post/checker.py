@@ -12,10 +12,13 @@
 import argparse
 import array
 import contextlib
+import copy
+import functools
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -225,7 +228,8 @@ class Case:
         return '框 ' + ' 和 '.join(','.join(str(v) for v in b) for b in self.boxes) + '（左上角 x,y 和宽高，原片像素）'
 
     def src_in(self):
-        return ['-ss', f'{max(0.0, min(self.first, self.first if self.fill is None else self.fill) - self.start - 1):.3f}', '-copyts', '-i', str(self.source)]
+        at = early(self.source, min(self.first, self.first if self.fill is None else self.fill) - self.start)
+        return [*(['-ss', f'{at:.3f}'] if at >= 0.0005 else []), '-copyts', '-i', str(self.source)]   # 从头读就不写 -ss，和工具包 job.py 的 _src 一样
 
     def select(self):
         half, last = 1 / (4 * float(self.fps)), self.first + (self.n - 1) / float(self.fps)
@@ -668,6 +672,34 @@ def layout_pairs(case, out_frames):
     return pairs
 
 
+def beside(case, pairs, tw, th, sample):
+    """素材是软件换上的带码那份（carry.py）：那份已经重新压过一遍，噪点、颜色先变了一截，和它比会把做好的说成没做。
+    改和用户给的那份原片比，遮住的几块不算，差得一样多才算改了；标准不变。不是带着码做的、遮住的位置说不清的，回 False，照原来的结果。"""
+    had = case.spec.get('carried')
+    if not had:
+        return False
+    try:
+        jobs = [json.loads((case.project / HOME / name / '活.json').read_text(encoding='utf-8-sig'))['intent'] for name in had['names']]
+        if not jobs or any(x.get('where') != 'box' for x in jobs):
+            return False
+        boxes, src, rng, bare = [b for x in jobs for b in x['boxes']], had['source'], had['range'], copy.copy(case)
+        bare.source, bare.first, bare.start = inside(case.project, src['file'], '原片'), float(rng['first']), float(src.get('start') or 0)
+        bare.fill = float(rng['fill']) if rng.get('fill') is not None else None
+        bare.matrix, bare.range = src.get('matrix', 'bt601'), 'pc' if src.get('range') == 'full' else 'tv'
+        if bare.matrix not in MATRICES:
+            return False
+        kx, ky, size = tw / case.w, th / case.h, tw * th
+        seen = [i for i in range(size) if not any(x * kx - 2 < i % tw < (x + w) * kx + 1 and y * ky - 2 < i // tw < (y + h) * ky + 1 for x, y, w, h in boxes)]
+        raw = bare.pair(f"[o]select='{'+'.join(f'eq(n,{j})' for j, _ in pairs)}',{sample}[og];[s]select='{'+'.join(f'eq(n,{q})' for _, q in pairs)}',{sample}[sg];[sg][og]vstack[d]", 'gbrp')
+    except (OSError, ValueError, KeyError, TypeError, Unable):
+        return False
+    for i in range(len(raw) // (6 * size) if seen else 0):
+        frame = raw[i * 6 * size:(i + 1) * 6 * size]
+        if sum(abs(frame[2 * c * size + q] - frame[(2 * c + 1) * size + q]) for c in range(3) for q in seen) >= 3 * len(seen):
+            return True
+    return False
+
+
 def same_layout(case, problems, out_frames):
     tw, th = max(8, case.w // 8), max(8, case.h // 8)
     pairs = layout_pairs(case, out_frames)
@@ -696,9 +728,10 @@ def same_layout(case, problems, out_frames):
         problems.append(f'成片第 {j} 帧画面里东西的位置或形状变了（轮廓相关只有 {r:.2f}），意图里说只调颜色。')
     if seen < len(pairs):
         problems.append(f'只调颜色的抽查要看 {len(pairs)} 帧，成片只读出 {seen} 帧。')
-    if low and all(low):
+    none = bool(low) and all(low) and not beside(case, pairs, tw, th, sample)
+    if none:
         problems.append('意图里说要调颜色，成片和原片几乎一样，没看出调了什么。')
-    return not moved and seen == len(pairs) and not (low and all(low)), f'抽查了 {seen} 帧的轮廓'
+    return not moved and seen == len(pairs) and not none, f'抽查了 {seen} 帧的轮廓'
 
 
 # ---- 时间和颜色标签 ----
@@ -754,16 +787,112 @@ def same_tags(case, out, problems):
 
 
 # ---- 声音 ----
+def loose(path):
+    """是不是 ts、mpg 这一类：里面没有跳转用的目录，跳过去靠估。看内容认，不看名字，下载来的常有内容是 ts、名字叫 .mp4 的；读不到内容才看名字。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        head = b''
+    if len(head) < 1024:
+        return str(path).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
+
+
+def asked(*args):
+    """问 ffmpeg、ffprobe 一句，回它打出来的字；没起来、超过 20 秒没答完，回 None。"""
+    try:
+        return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, timeout=20, creationflags=HIDE).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def opening(path, stamp):
+    """ts、mpg 从哪一刻开始，画面、第一条声音各比它晚多少秒：(开始, {'v': 秒, 'a': 秒})。问不出当成都从 0 开始。"""
+    try:
+        got = json.loads(asked('ffprobe', '-v', 'error', '-show_entries', 'format=start_time:stream=codec_type,start_time', '-of', 'json', path))
+        at, late = float(got['format']['start_time']), {}
+        for s in got['streams']:
+            if s.get('codec_type') in ('video', 'audio') and str(s.get('start_time'))[:1].isdigit():
+                late.setdefault(s['codec_type'][0], max(0.0, float(s['start_time']) - at))
+        return at, late
+    except (ValueError, KeyError, TypeError):
+        return 0.0, {}
+
+
+@functools.lru_cache(maxsize=1024)
+def whole_before(path, stamp, at):
+    """第 at 秒的画面要从哪个完整帧解起：回那个完整帧在第几秒。先往前看 12 秒，没有就看 24 秒、48 秒；一直到开头都没有，或者没问成，回 0：从头读慢一些，画面不会错。"""
+    start, back = opening(path, stamp)[0], 12.0
+    while True:
+        rows = asked('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{start + max(0.0, at - back):.6f}%{start + at + 1:.6f}',
+                     '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', path)
+        if rows is None:
+            return 0.0
+        keys = [float(r.split(',')[0]) - start for r in rows.split() if re.match(r'\d+\.\d+,K', r)]
+        keys = [k for k in keys if k <= at + 0.001]
+        if keys or at <= back:
+            return max(keys, default=0.0)
+        back *= 2
+
+
+def stamp_of(path):
+    try:
+        s = os.stat(path)
+        return s.st_size, s.st_mtime_ns
+    except OSError:
+        return 0, 0
+
+
+def is_flv(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(3) == b'FLV'
+    except OSError:
+        return False
+
+
+def early(path, at):
+    """从第 at 秒做起，该跳到第几秒开始读（从文件开头数）：早 1 秒。ts、mpg 要从起点前面那个完整帧再早 1 秒，不然画面到下一个完整帧才有，帧就少了。
+    带 B 帧的 flv 离开头 0.2 秒以内不跳，从头读：跳转会错过第一个完整帧。"""
+    begin = max(0.0, min(at, whole_before(str(path), stamp_of(path), at) if at > 1 and loose(path) else at) - 1)
+    return 0.0 if 0 < begin < 0.2 and is_flv(path) else begin
+
+
+def hear_from(path, at, length=None):
+    """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
+    所以早跳 1 秒再按样本截准；不到 1.2 秒的从头读，不写 -ss（连 -ss 0 都会丢）。多出来的 0.2 秒是给带 B 帧的 flv 留的：跳到离开头太近的地方，ffmpeg 会错跳到一两秒以后。
+    1 秒在什么采样率下都是整数个样本，截出来和直接跳落在同一个样本上。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):   # 这一类照旧直接跳：不丢第一包；从头读的话，ffmpeg 会把第一声当成第 0 秒
+        seek, skip = ['-ss', f'{at:.6f}'], 0.0
+    else:
+        seek, skip = (['-ss', f'{at - 1:.6f}'], 1.0) if at > 1.2 else ([], at)
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'atrim=start={skip:.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
+
+
+def after(path, track, at):
+    """这条声音是不是过了第 at 刻才开始（差 0.05 秒以内不算）。工具包平常从读到的第一个样本算起，这样的一段声音会整个挪早；检查也那样读的话，两边一起早，就看不出来。"""
+    got = re.search(r'\d+\.\d+', asked('ffprobe', '-v', 'error', '-select_streams', f'a:{track}', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', str(path)) or '')
+    return bool(got) and float(got[0]) > at + 0.05
+
+
 def pcm(file, track=0, channels=1, start=None, length=None, whole=None):
     """一条音轨按 8 kHz、channels 个声道交错的 16 位样本。whole：帧不匀、画面比声音晚开始这类，工具包 job.py 是照帧自己的时间截声音的（_src、_sound），
-    这里给 (从哪一刻起, 先跳到哪)，用同一种读法，开头缺的补静音。跳着读和从头读，mkv 按毫秒记的时间会差出不到一毫秒，比起来就像变了声音。"""
+    这里给 (从哪一刻起, 先跳到哪)，用同一种读法，开头缺的补静音。跳着读和从头读，mkv 按毫秒记的时间会差出不到一毫秒，比起来就像变了声音。
+    ts、mpg 平常也这样读，再给一个 False：照工具包平常的写法，从读到的第一个样本算起，不补静音。它们记时间的刻度和声音的样本对不齐，两种读法会差出一个样本，高音多的声音比起来也像变了。"""
     args, shape = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error'], []
     if whole:
-        first, skip = whole
+        first, skip, held = (*whole, True)[:3]
         args += [*(['-ss', f'{skip:.3f}'] if skip > 0 else []), '-copyts', '-i', str(file)]
-        shape = ['-af', f'atrim=start={first:.6f}:end={first + length:.6f},asetpts=PTS-({first:.6f})/TB,aresample=async=1:first_pts=0']
+        shape = ['-af', f'atrim=start={first:.6f}:end={first + length:.6f},' + (f'asetpts=PTS-({first:.6f})/TB,aresample=async=1:first_pts=0' if held else 'asetpts=PTS-STARTPTS')]
     else:
-        args += [*(['-ss', f'{max(0.0, start):.6f}'] if start is not None else []), '-i', str(file), *(['-t', f'{length:.6f}'] if length is not None else [])]
+        seek, cut = hear_from(file, start) if start is not None else ([], '')
+        args += [*seek, '-i', str(file), *(['-t', f'{length:.6f}'] if length is not None else [])]
+        shape = ['-af', cut] if start is not None else []
     code, raw, err = ff([*args, '-map', f'0:a:{track}', *shape, '-ac', str(channels), '-ar', str(RATE), '-f', 's16le', '-'])
     if code:
         raise Unable(f'读不出声音：{err.strip()[:200]}')
@@ -884,7 +1013,8 @@ def sound(case, out, problems):
         if want != have:
             problems.append(f'成片{label}的声音是 {have} 个声道，原片是 {want} 个。')
             return False, '声道数不一样'
-        whole = None if case.fill is None else (case.first, max(0.0, min(case.first, case.fill) - case.start - 1))
+        held = case.fill is not None
+        whole = (case.first, early(case.source, (min(case.first, case.fill) if held else case.first) - case.start), held) if held or loose(case.source) and not after(case.source, k, case.first) else None
         expect = pcm(case.source, k, want, case.first - case.start, case.dur, whole=whole)
         if not judge_sound(expect, pcm(case.output, k, want), want, 0, frame, '原片这一段', problems, label):
             return False, '声音和原片不一样'

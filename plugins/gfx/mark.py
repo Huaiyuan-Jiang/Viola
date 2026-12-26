@@ -5,8 +5,8 @@ import math
 import re
 from pathlib import Path
 
-from . import draw
-from .common import STYLE_FILE, Bad, arg_error, color, grab, inside, load_style, out_path, pick_canvas, placed_rect, probe, scale_filter, secs
+from . import draw, masked
+from .common import STYLE_FILE, Bad, arg_error, color, grab, inside, load_style, masked_along, out_path, pick_canvas, placed_rect, probe, scale_filter, secs
 
 STILL = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
 USAGE = ('gfx mark 素材 [--frame 帧号，图片不用写] [--circle x,y,r] [--ellipse x,y,rx,ry] [--box x,y,w,h[/x,y,w,h][=框旁的字]] [--find "图上的字[@第几处][=框旁的字]"] [--arrow x1,y1,x2,y2] [--text x,y,字] '
@@ -371,13 +371,15 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
     if inside and isinstance(ctx.get('inside'), dict):   # 框内认出的原文跟着文件记进图形来源
         ctx['inside'][out_rel] = inside
     extra = ''
+    # 打过码、去过水印的那一帧，底图用遮好的：合成图里不能又露出来
+    shot = (rel, path, info, frame, 0.0, [], '') if still else masked_along(work, rel, path, info, frame, 1, '做定格标注')
     try:   # 底下那一帧：看线和底色分不分得清；--bake 时顺便合成
         if boxed:   # 原样取那一帧，自己摆：上下空处铺同一张图放大模糊的底（不留黑底）
             try:
                 from PIL import ImageFilter, ImageEnhance
             except ImportError:
                 raise Bad('这台电脑的 Python 没装 Pillow（画图用的库），标注的底图做不了。装上再试：python -m pip install pillow（软件自带的 Python 也能这样装）。') from None
-            pic = draw.Image.frombytes('RGB', (sw, sh), grab(path, info, frame, frame, f'scale={sw}:{sh}', sw * sh * 3)[0]).crop(trim)
+            pic = draw.Image.frombytes('RGB', (sw, sh), grab(shot[1], shot[2], shot[3], shot[3], f'scale={sw}:{sh}', sw * sh * 3)[0]).crop(trim)
             pw, ph = pic.size
             inner = pic.crop((pw // 12, ph // 12, pw - pw // 12, ph - ph // 12)) if trim != (0, 0, sw, sh) else pic   # 模糊底只取正文里面，不带边
             big = max(W / inner.width, H / inner.height)
@@ -386,7 +388,7 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
             under = ImageEnhance.Brightness(bed.filter(ImageFilter.GaussianBlur(max(8, W / 27)))).enhance(0.7)
             under.paste(pic.resize((round(pw * k), round(ph * k)), draw.Image.LANCZOS), (round(ox + trim[0] * k), round(oy + trim[1] * k)))
         else:
-            under = draw.Image.frombytes('RGB', (W, H), grab(path, info, frame, frame, scale_filter(sw, sh, W, H), W * H * 3)[0])
+            under = draw.Image.frombytes('RGB', (W, H), grab(shot[1], shot[2], shot[3], shot[3], scale_filter(sw, sh, W, H), W * H * 3)[0])
     except Bad:
         under = None
     if a.bake and under is None:
@@ -397,6 +399,8 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
         b_rel, b_abs = out_path(work, stem + '_合成', '.png')
         draw.save_png(base, b_abs)
         ctx['emit']('made', what='定格标注合成图', file=b_rel)   # 合成图也记进 图形来源.jsonl
+        if not still:   # 一张图从头到尾都是这一帧
+            masked.note_from(work, b_rel, [dict(file=shot[0], at=0, long=86400, speed=1e-6, **{'from': shot[4]})], '定格标注')
         if inside and isinstance(ctx.get('inside'), dict):
             ctx['inside'][b_rel] = inside
         extra = f'- 另外合好了一张不透明的定格加标注：{b_rel}（给你自己核对位置用；放进时间线请用下面分开的做法，剪辑页里才能改）。'
@@ -432,6 +436,10 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
             lines.append(f'底图已经按 scale={zoom:g} y={lift:g} 摆好，合成图无需再缩放。')
         if boxed and len(a.box) > 1:
             lines.append('这张有多处重点。若口播分开说，每句只留一个完整短语，分别出图，换句换图。')
+    if a.bake and shot[5]:
+        lines.append(f'- 这一帧做过 {"、".join(shot[5])}，合成图用的是遮好的画面。')
+    if a.bake and shot[6]:
+        lines.insert(0, f'先看这个：{shot[6]}')
     if reports:
         lines[:0] = [*reports, find.CHECK]
     return '\n'.join(x for x in lines if x), 0

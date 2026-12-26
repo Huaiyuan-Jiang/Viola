@@ -80,7 +80,8 @@ async function mend(req){
   const folder=String(req.folder||''),raw=req.doc,to=req.to,n=M.normalize(M.clone(raw)).doc,{pieces:posts}=await post.scan(folder),fps=n.canvas.fps||30;
   const flat=shown(n,posts,to==='board');let kept=[];
   try{kept=await G.check(folder,flat,{src:true,...(req.window?{window:true}:{member:{ep:req.ep,why:req.why}})});}catch(e){if(e&&e.code==='HELD')return {held:true,why:e.message};throw e;}
-  const picked=chosen(flat,n,posts),told={good:G.sentence(String(req.why||'')),raw:picked,kept:kept.map(({media:_,src:__,...x})=>x)},used=Object.entries(post.decisions(folder)).filter(([,d])=>d.state==='用').map(([id])=>id),notes=post.remembered(folder);
+  const picked=chosen(flat,n,posts),told={good:G.sentence(String(req.why||'')),raw:picked,kept:kept.map(({media:_,src:__,...x})=>x),loose:[]},used=Object.entries(post.decisions(folder)).filter(([,d])=>d.state==='用').map(([id])=>id),notes=post.remembered(folder);
+  told.loose=await require('./post-loose.cjs').tell(folder,flat,{},!req.window);   // 遮过的几秒没带着、又没点过「用」的：只说一声
   // 处理过的那几份素材，各自处理过的是哪几秒。内容一样的另一份也算：那也是同一段没处理过的画面
   const spans=new Map(),add=(rel,a,b)=>(spans.get(rel)||spans.set(rel,[]).get(rel)).push([a,b]);
   for(const p of posts)if(used.includes(p.id)&&p.kind==='replace'&&p.from!=null)add(p.media,p.from,p.from+p.duration);
@@ -153,5 +154,7 @@ async function forWindow(folder,file,hash){const sure=used(folder);if(sure===fal
   if(r.held)throw Error(r.why);return {swap:r};}
 const NOT_CUT='后期页处理过的几段没能做成剪辑工程里能用的画面文件：{原因}。先不导，免得露出没处理过的原画面。';
 async function left(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return G.unmet(folder,shown(M.normalize(doc).doc,pieces));}
-module.exports={frameAt,mend,start,forWindow,left,DIR};
+// 打开「导出剪辑工程」时只提醒的那几句：遮过的几秒没带着、又没点过「用」
+async function loose(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return require('./post-loose.cjs').tell(folder,shown(M.normalize(doc).doc,pieces),{});}
+module.exports={frameAt,mend,start,forWindow,left,loose,DIR};
 if(require.main===module)start().then(c=>process.exit(c));

@@ -455,9 +455,16 @@ const g=layerGraph(L,F0,F1,inputs.length,L.kind==='text'?txt:pic);if(!g)continue
 // 淡入淡出、音量照 gainAt（时间按片段里的第几秒算，所以段的边界切在淡入淡出中间也对），再用 adelay 放到段里的位置，各截相加
 // 带 B 帧的 flv（m.bflv）：ffmpeg 往前跳时先退 3/23 秒，退到文件开头以前就找不着，会跳到一两秒以后，开头那截声音没了。所以起点在 HEAD 秒以内的不跳，从头读，多读的在滤镜里裁掉
 const HEAD=0.2;
+// 新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 一包 1024 个样本，最多二十几毫秒）；6.1 不丢，可那一包少了前一包垫着，解出来是坏的。
+// 起点正好落在那一包里，开头就空一小截。所以早跳 LEAD 秒，再按样本截到 s0；不到 LEAD 秒的从头读，不写 -ss（连 -ss 0 都会丢）。取整 1 秒：什么采样率都是整数个样本，截出来和直接跳落在同一个样本上
+const LEAD=1;
+// 画面比声音晚开始的 mkv、ts（m.wait 记着晚多少秒）：跳到画面开始以前的地方，ffmpeg 会落到画面的第一个完整帧，前面那截声音就没了。所以这一段也从头读
 // 从素材第 s0 秒起读 len 秒声音（多读半秒，长度由后面的滤镜卡）：{args 输入怎么写, head 最前面的滤镜，出来第 0 秒就是 s0}
-function soundIn(m,s0,len,lost){const way=wayIn(m,'a',s0),whole=way==='head'||!!m.bflv&&s0<HEAD,skip=whole?Math.round(s0*SR):0;
-  return {args:[...(whole?[]:seekTo(m,s0,way&&lost)),'-t',fx((whole?s0:0)+len+0.5),'-i',m.abs],head:[...(way==='head'?[`asetpts=PTS+${fx(m.early.late.a)}/TB`]:[]),`aresample=${SR}:async=1:first_pts=0`,...(skip?[`atrim=start_sample=${skip}`,'asetpts=PTS-STARTPTS']:[])]};}
+function soundIn(m,s0,len,lost){const way=wayIn(m,'a',s0),whole=way==='head'||!!m.bflv&&s0<HEAD,tail=`aresample=${SR}:async=1:first_pts=0`,e=m.early,late=e&&!e.a&&e.late.a?[`asetpts=PTS+${fx(e.late.a)}/TB`]:[];
+  if(whole){const skip=Math.round(s0*SR);return {args:['-t',fx(s0+len+0.5),'-i',m.abs],head:[...(way==='head'?late:[]),tail,...(skip?[`atrim=start_sample=${skip}`,'asetpts=PTS-STARTPTS']:[])]};}
+  const at=Number(fx(s0)),from=at-LEAD,jump=from>(m.wait?m.wait+HEAD:m.bflv?HEAD:0)?wayIn(m,'a',from):'head',cut=x=>x>0?[`atrim=start=${fx(x)}`,`asetpts=PTS-round(${fx(x)}*SR)`]:[];
+  if(jump==='head')return {args:['-t',fx(at+len+0.5),'-i',m.abs],head:[...late,...cut(at),tail]};
+  return {args:[...seekTo(m,from,jump&&lost),'-t',fx(LEAD+len+0.5),'-i',m.abs],head:[...cut(LEAD),tail]};}
 function audioPiece(it,A0,A1,j,lost){const c=it.clip,pa=Math.max(it.a,A0),pb=Math.min(it.b,A1),L=pb-pa,sp=c.speed;const s0=srcAt(c,pa/SR),srcLen=Math.max(1,Math.round(L*sp));
   const {args:input,head:f}=soundIn(it.m,s0,srcLen/SR,lost);
   if(it.m.channels===1)f.push('pan=stereo|c0=c0|c1=c0');f.push(`aformat=sample_fmts=fltp:sample_rates=${SR}:channel_layouts=stereo`,`atrim=end_sample=${srcLen}`);
@@ -832,6 +839,7 @@ async function probeMedia(hit,j0){const key=hit.abs+'|'+hit.st.size+'|'+hit.st.m
   // 早多少、晚多少都从 ffmpeg 认的文件开头数起。没有数据的声音量不到采样率，它的开始时刻是假的，不算跟文件一起开始
   if(out.mpeg){const at=parseFloat(j.format&&j.format.start_time),late=x=>x?num(parseFloat(x.start_time)-at,0):0,on=x=>!!x&&!!x.codec_name&&(x.codec_type!=='audio'||+x.sample_rate>0)&&Math.abs(parseFloat(x.start_time)-at)<1e-5;
     if(Number.isFinite(at))out.early={v:on(v),a:on(a),at,late:{v:late(v),a:late(a)}};}
+  if(out.hasVideo&&out.hasAudio&&(out.mpeg||/matroska/.test(String(j.format.format_name||'')))){const w=num(parseFloat(v.start_time)-parseFloat(j.format.start_time),0);if(w>.05)out.wait=w;}
   if(kind==='image'&&!out.hasVideo)return null;if(kind!=='image'&&!out.hasVideo&&!out.hasAudio)return null;
   if(kind!=='image'&&out.hasVideo&&!steady&&v.has_b_frames>0){const f=String(j.format.format_name||'');out.bflv=f==='flv';if(/\b(mp4|flv)\b/.test(f))out.leaps=await leapsOf(exe,hit.abs,v.index,num(+j.format.start_time,0),duration,j0);if(out.leaps===null)return out;}
   if(mcache.size>500)mcache.delete(mcache.keys().next().value);mcache.set(key,out);return out;}

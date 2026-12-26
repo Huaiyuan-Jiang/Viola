@@ -9,7 +9,7 @@ import tempfile
 import time
 import uuid
 
-from . import history, main, ops, saved_review, word_files
+from . import history, main, masked, ops, saved_review, word_files
 from .main import Bad
 
 USAGE = {
@@ -190,6 +190,28 @@ def execute(work, mode, given, options, ctx, expected=None):
     return '\n'.join(notes), images
 
 
+def covered(work, doc, at):
+    """这一刻放着的画面，打过码、去过水印的换成遮好的那份：存出去的图不能又露出来。回 (时间线, 带不了的几句话, 带着哪几件)。不改项目里的时间线。"""
+    doc, bare, masks = json.loads(json.dumps(doc)), [], []
+    for track in doc['tracks']:
+        if track['kind'] != 'video' or track.get('hidden'):
+            continue
+        for c in track['clips']:
+            if c.get('hidden') or c.get('solid') or not c.get('media') or not c['start'] <= at < c['start'] + c['duration']:
+                continue
+            old, inn = c['media'], float(c.get('in', 0) or 0)
+            step = 1 / float(((doc.get('media') or {}).get(old) or {}).get('fps') or 25)
+            when = inn + (0 if c.get('freeze') else (at - c['start']) * float(c.get('speed', 1) or 1))
+            film, there, names, said = masked.dressed(work, old, when, step, '截图')
+            if film != old:
+                c.update(media=film, freeze=True, **{'in': there})   # 只取这一刻：定在遮好那份的同一帧上
+                doc.setdefault('media', {})[film] = dict((doc.get('media') or {}).get(old) or {})
+                masks += [x for x in names if x not in masks]
+            elif said:
+                bare.append(f'{c["id"]} {said}')
+    return doc, bare, masks
+
+
 def keep(work, doc, points, rel, ctx, notes):
     """cut still --save：一秒的整幅画面按画布原尺寸存进 导出/（预览小图不够大时用它，不用另外从原片截、丢了字幕）。不盖已有的文件。"""
     rel = rel.replace('\\', '/').strip()
@@ -199,6 +221,8 @@ def keep(work, doc, points, rel, ctx, notes):
     if target.exists():
         raise Bad(f'{rel} 已经有了，换个名字。')
     target.parent.mkdir(parents=True, exist_ok=True)
+    doc, bare, masks = covered(work, doc, points[0])
+    notes = [*([f'先看这个：{" ".join(bare)}'] if bare else []), *notes, *([f'这一秒做过 {"、".join(masks)}，图里用的是遮好的画面。'] if masks else [])]
     for image, row in render(work, doc, points, dict(ctx, full=True)):
         try:
             with target.open('xb') as stream:

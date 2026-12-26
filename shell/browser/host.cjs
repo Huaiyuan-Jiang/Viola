@@ -9,6 +9,7 @@ const net = require('node:net');
 const path = require('node:path');
 const {Drive, publishAny} = require('./drive.cjs');
 const card = require('./card.cjs');
+const {firstShow} = require('../first-show.cjs');
 
 const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
@@ -61,7 +62,7 @@ function siteOf(url, rules) { const h = nameOf(url); return (rules && rules.site
 
 function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notification, shell, checking, keepHidden, isTrusted}) {
   const rules = rulesOf();
-  let win = null, view = null, drive = null, quitting = false;
+  let win = null, opened = null, view = null, drive = null, quitting = false;
   // shown：用户叫出来过几次；summoned：成员开始用浏览器时自己弹出来过几次（自查时窗口不露出来，自查看这两个数）
   const st = {banner: null, card: null, notice: null, download: null, dlAsk: null, user: false, login: null, shown: 0, summoned: 0};
   // grant：用户在卡上点了「发出去」、或成员带的原话核对过以后，同一页上紧跟着的二次确认再放一次，一次就用掉、换页就作废
@@ -128,6 +129,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     win = new BrowserWindow({width: 1180, height: 820, minWidth: 640, minHeight: 480, show: false, title: '浏览器', autoHideMenuBar: true, icon: ICON,
       webPreferences: {preload: path.join(__dirname, 'preload-bar.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: false}});
     if (keepHidden) keepHidden(win, 'browser');
+    opened = firstShow(win, {quiet: checking, late: 5000});   // 上面那条工具栏画好了才露出来，不闪一下空窗口
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
     win.webContents.on('will-navigate', e => e.preventDefault());
@@ -164,8 +166,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     make();
     st.shown += 1;   // 叫出来过几次（自查时窗口不露出来，自查看这个数）
     if (checking) return;
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
+    opened.raise();
   }
   // 成员开始用浏览器（这一回的头一个动作）：窗口自己弹出来给用户看，不抢焦点（用户可能正在对话里打字）。
   // 用户中途把窗口关了，这一回里就不再弹；成员停手超过 LEASE_MS 以后再来用，算新的一回，再弹一次
@@ -173,7 +174,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     make();
     st.summoned += 1;
     if (checking || (win.isVisible() && !win.isMinimized())) return;
-    win.showInactive();
+    opened.raise('inactive');
   }
   // 成员停手 LEASE_MS 以后，「正在……」那一条收起（不然一直写着在干活）
   let idle = null;

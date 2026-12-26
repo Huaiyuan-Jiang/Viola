@@ -47,7 +47,11 @@ ElevenLabs、MiniMax 花用户账号里的额度。成员来用时，稿子送�
 
 ## 克隆声音要用户自己做
 
-这个插件不克隆任何人的声音。要用克隆的声音，请用户自己在服务商那里完成（取得声音本人的同意并在服务商网站或应用里做好），再用 `音色` 命令确认它出现在账号里，把它登记进音色表。
+这个插件不克隆声音，用别人的声音要先得到本人同意。要用克隆的声音，请先在 ElevenLabs、MiniMax 做好。这两家克隆可能要花钱，动手前先看清，费用以网站当时显示的为准。MiniMax 做的时候不扣费，第一次用这个音色配音时才扣克隆费，容易让人意外。做好后，用 `音色` 命令确认账号里有了，再登记进音色表。
+
+不想用这两家，可以用两个允许商用的开源工具。VoxCPM2 不用安装，在魔搭试用页就能做：https://modelscope.cn/studios/OpenBMB/VoxCPM2-Demo 。要登录魔搭账号，录音会传到魔搭。不想上传录音，就在电脑上装 GPT-SoVITS：https://github.com/bilibili/GPT-SoVITS 。它有 Windows 整合包，约 10 GB，下载方法见教程 https://www.yuque.com/baicaigongchang1145haoyuangong/ib3g1e/dkxgpiy9zb96hob4 。
+
+用这两个工具做好旁白后，下载成音频放进项目就行。这两个工具做的声音不能登记进音色表。
 
 ## 两家各需要什么
 

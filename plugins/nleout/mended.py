@@ -33,13 +33,14 @@ class Swap:
         self.doc, self.look = got.get('doc') if got.get('changed') else doc, got.get('look') or {}
         self.swapped, self.raw, self.kept, self.bare = got.get('swapped') or 0, got.get('raw') or [], got.get('kept') or [], got.get('bare') or []
         self.good = got.get('good') is True
+        self.loose = [x for x in got.get('loose') or [] if isinstance(x, str)]   # 遮过的几秒没带着、用户又没点过「用」的：只提醒
 
     def said(self):
         """回给成员的。"""
         out = [f'其中 {self.swapped} 段放的是后期页处理好的画面。'] if self.swapped else []
         if self.raw:
             out.append('按用户自己选的，以下片段放的是没处理过的原画面：' + '、'.join(_span(r) for r in self.raw) + '。')
-        return out + [f'{_span(r)}放的是没处理过的原画面，已按你写的原因导出：「{r.get("why") or ""}」。这句原因会原样给用户看。' for r in self.kept]
+        return out + [f'{_span(r)}放的是没处理过的原画面，已按你写的原因导出：「{r.get("why") or ""}」。这句原因会原样给用户看。' for r in self.kept] + self.loose
 
     def written(self):
         """写进导出文件夹的说明里：哪几秒没处理过。"""

@@ -483,7 +483,9 @@ class Writer:
         src = self.work / reg['rel']
 
         def make(dst):
-            r = subprocess.run([self.ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-ss', f'{at:.6f}', '-i', str(src), '-frames:v', '1', str(dst)],
+            from .compat import see_from
+            seek, begin = see_from(src, at, digits=6)
+            r = subprocess.run([self.ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', *seek, '-i', str(src), *(['-vf', begin.rstrip(',')] if begin else []), '-frames:v', '1', str(dst)],
                                capture_output=True, timeout=90, creationflags=HIDE)
             if r.returncode or not dst.exists():
                 raise Bad(f'从 {rel} 抽第 {at:.3f} 秒那一帧没成功：{r.stderr.decode("utf-8", "replace")[-200:]}')

@@ -104,7 +104,7 @@ async function list(folder){
   await require('./post-moved.cjs').settle(folder);   // 项目换过地方的，先把以前的决定认回来
   const out=[];
   const dirs=inside.list(folder,HOME).filter(d=>d.dir).map(d=>d.name),seen=new Set();
-  for(const d of dirs){const s=json(folder,HOME+'/'+d+'/'+SPEC,MAX_SPEC),id=s&&typeof s.id==='string'&&s.id!==d&&!dirs.includes(s.id)?s.id:d;if(!ID.test(id)||seen.has(id))continue;seen.add(id);const j=await job(folder,id);if(j)out.push(j);}
+  for(const d of dirs){const s=json(folder,HOME+'/'+d+'/'+SPEC,MAX_SPEC),id=s&&typeof s.id==='string'&&s.id!==d&&!dirs.includes(s.id)?s.id:d;if(!ID.test(id)||seen.has(id)||s&&s.auto===true)continue;seen.add(id);const j=await job(folder,id);if(j)out.push(j);}   // auto：软件把几件码合在一起当素材用的，不用你看
   return out.sort((a,b)=>b.id.localeCompare(a.id));   // 新的在前
 }
 // 点到 后期/<编号>/成片.mp4：这件活真有（活.json 好的），给它的编号；别的视频一律不认，照旧进看片页

@@ -20,6 +20,8 @@ def later_main(argv):
     if len(argv) < 2:
         print('later @clips 后面要写单子（或片源）和参数，比如 later @clips .creator/scratch/片段单子.tsv --to 交付/预切片段')
         return 1
+    if '_creator_clips' not in sys.modules:   # 被别的程序引用着跑的：main.py 要从同一个文件夹里引 masked.py，先把文件夹认成包
+        own('_creator_clips')
     main = own('_creator_clips.main')
     work, args = argv[0], argv[1:]
     got = main.run(args, {'work': work, 'scratch': '.creator/scratch', 'max_width': 1200, 'unbounded': True, 'emit': lambda *a, **k: None})
@@ -30,5 +32,4 @@ def later_main(argv):
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')   # 软件按 UTF-8 读它的输出，不然中文电脑上回话是乱码
-    own('_creator_clips')
     sys.exit(later_main(sys.argv[1:]))

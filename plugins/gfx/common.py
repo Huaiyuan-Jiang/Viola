@@ -1,5 +1,6 @@
 """gfx 各条命令共用的：报错、起 ffmpeg、量素材、按帧号取帧、选显卡编码器、样式、字体、项目里的路径、时间线画布。"""
 import json
+import math
 import os
 import re
 import shutil
@@ -8,6 +9,8 @@ import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
+
+from . import masked
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 OUT = '时间线/处理过的素材'   # 做好的图和短片放这里再放进时间线（剪辑页和导出都不读点开头的文件夹）
@@ -220,6 +223,29 @@ def first_time(path):
         return float(f.get('pts_time') if f.get('pts_time') not in (None, 'N/A') else f.get('best_effort_timestamp_time'))
     except (ValueError, IndexError, TypeError, AttributeError):
         return 0.0
+
+
+def masked_along(work, rel, path, info, first, n, what):
+    """这份素材的第 first 帧起 n 帧要做进新片子里：打过码、去过水印的，改从遮好的成片里取同样几帧。
+    回 (相对路径, 路径, 信息, 从第几帧起, 第几秒起（从文件开头数）, 带着哪几件, 带不了时要说的话)。没遮过的原样交回。"""
+    fps, bare = float(info['fps'] or 0), (rel, path, info, first, first / float(info['fps'] or 1), [], '')
+    if not fps or not (Path(work) / masked.HOME).is_dir():
+        return bare
+    done = call(['ffprobe', '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', str(path)], timeout=30)
+    try:
+        begin = float(done.stdout.decode('utf-8', 'replace').strip())
+    except ValueError:
+        begin = 0.0
+    at = max(0.0, first_time(path) - begin) + first / fps
+    film, inn, names, said = masked.dressed(work, rel, at, n / fps, what)
+    if film == rel:
+        return rel, path, info, first, at, [], said
+    made = probe(Path(work) / film)
+    k = max(0, math.ceil((inn - 0.0013) * fps - 1e-3))   # 遮好的那份里放着同一帧的那一格
+    if k + n > made['frames'] or abs(float(made['fps']) - fps) > 0.01:
+        return rel, path, info, first, at, [], (f'这几秒做过 {"、".join(names)}，{what}没能带上（遮好的那份短了几帧），遮住的东西会露出来。'
+                                                f'要遮着：先从原片把这几处照着整段重遮一遍，再{what}。用户说不用遮，才照这样用。')
+    return film, Path(work) / film, made, k, inn, names, ''
 
 
 def select_cmd(path, info, a, b, chain, fmt):

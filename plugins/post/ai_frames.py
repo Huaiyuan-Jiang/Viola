@@ -83,10 +83,11 @@ class Matte:
             a = blur(a, self.soft * 0.6)
         return a
 
-    def frame(self, rgb):
-        """rgb：(高, 宽, 3) uint8，原地换成换了背景的画面；回这一帧的透明度。"""
-        a = self.alpha(rgb)
-        g = gray(rgb.astype(np.float32))
+    def frame(self, rgb, seen=None):
+        """rgb：(高, 宽, 3) uint8，原地换成换了背景的画面；回这一帧的透明度。seen：同一帧没遮过的画面，打了码的脸认不出是人，形状照它抠。"""
+        seen = rgb if seen is None else seen
+        a = self.alpha(seen)
+        g = gray(seen.astype(np.float32))
         flick = None
         if self.prev_a is not None:
             quiet = np.clip(1 - np.abs(g - self.prev_g) / 12.0, 0, 1)   # 画面没动的程度

@@ -5,8 +5,8 @@ import re
 from fractions import Fraction
 from pathlib import Path
 
-from . import draw
-from .common import CPU, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, inside, load_style, out_path, pick_canvas, probe, scale_filter, secs, show_rate
+from . import draw, masked
+from .common import CPU, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, inside, load_style, masked_along, out_path, pick_canvas, probe, scale_filter, secs, show_rate
 from .frames import slow_of, whole
 
 USAGE = ('gfx pair 左素材 右素材 [--left-from 帧] [--right-from 帧] [--frames 帧数] [--titles "左标题|右标题"] [--layout lr|tb] '
@@ -34,6 +34,15 @@ def parser():
     p.add_argument('--name', default='')
     p.add_argument('--style', default='')
     return p
+
+
+def shares(work, way, other):
+    """这一边要换成遮好的那份，而另一边放的就是带着同一件遮挡的成片。"""
+    try:
+        chain = masked._roots(work, other, 0.0, 1.0)[0]['chain']
+        return bool(way[5]) and bool({x.split('（')[0] for x in way[5]} & masked._covered(work, chain))
+    except masked.BROKEN:
+        return False
 
 
 def run(args, ctx):
@@ -89,9 +98,16 @@ def run(args, ctx):
             draw.put(base, t, tx, ty)
     chain = scale_filter(li['width'], li['height'], cw, ch, a.fit, style['panel'])
     chain_r = scale_filter(ri['width'], ri['height'], cw, ch, a.fit, style['panel'])
-    sp_l = Spool(ctx, lpath, li, lf, lf + n - 1, chain, cw * ch * 3)
+    # 打过码、去过水印的那一边，画面用遮好的那份。一边原片、一边它的成片，是拿处理前后作比较：不换，只说一声
+    way_l = masked_along(work, lrel, lpath, li, lf, n, '做并排')
+    way_r = masked_along(work, rrel, rpath, ri, rf, n, '做并排')
+    bare = [f'{side}边的 {rel} {way[6]}' for side, rel, way in (('左' if a.layout == 'lr' else '上', lrel, way_l), ('右' if a.layout == 'lr' else '下', rrel, way_r)) if way[6]]
+    if lrel != rrel and (way_l[0] == rrel or way_r[0] == lrel or shares(work, way_l, rrel) or shares(work, way_r, lrel)):
+        bare = [f'并排里有一边是没遮过的画面，另一边是遮好的（{"、".join(dict.fromkeys([*way_l[5], *way_r[5]]))}），当成处理前后作比较来做的，没有换。遮住的东西在没遮的那一边看得见：用户不是要这样比，就两边都用遮好的那份重做。']
+        way_l, way_r = (lrel, lpath, li, lf, way_l[4], [], ''), (rrel, rpath, ri, rf, way_r[4], [], '')
+    sp_l = Spool(ctx, way_l[1], way_l[2], way_l[3], way_l[3] + n - 1, chain, cw * ch * 3)
     try:
-        sp_r = Spool(ctx, rpath, ri, rf, rf + n - 1, chain_r, cw * ch * 3)
+        sp_r = Spool(ctx, way_r[1], way_r[2], way_r[3], way_r[3] + n - 1, chain_r, cw * ch * 3)
         try:
             def feed(writer):
                 for lf_bytes, rf_bytes in zip(sp_l.frames(), sp_r.frames()):
@@ -105,8 +121,11 @@ def run(args, ctx):
     finally:
         sp_l.drop()
     ctx['emit']('made', what='并排对比', file=out_rel, seconds=round(total / float(F), 3))
-    lay = '左右' if a.layout == 'lr' else '上下'
-    lines = [f'做好了{lay}并排：{out_rel}',
+    lay, long = '左右' if a.layout == 'lr' else '上下', total / float(F)
+    masked.note_from(work, out_rel, [dict(file=way[0], at=0, long=long, speed=n / float(info['fps']) / long, **{'from': way[4]}) for way, info in ((way_l, li), (way_r, ri))], '并排')
+    masks = list(dict.fromkeys([*way_l[5], *way_r[5]]))
+    lines = [*([f'先看这个：{" ".join(bare)}'] if bare else []), f'做好了{lay}并排：{out_rel}',
+             (f'- 这几秒做过 {"、".join(masks)}，画面用的是遮好的那份，遮住的地方还遮着。' if masks else ''),
              f'- {W}×{H}，{show_rate(F)} 帧/秒，共 {secs(total / float(F))} 秒（{total} 格），没有声音。{canvas_note}。{style_note}。',
              (f'- 只做了前 {n} 帧（一次最多 {n} 帧）；后面的接着做写 --left-from {lf + n} --right-from {rf + n}。' if cut_short else ''),
              ('- ' + cpu_said(total, W, H) if used == CPU else ''),

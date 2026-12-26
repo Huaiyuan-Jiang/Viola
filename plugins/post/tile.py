@@ -12,7 +12,8 @@ import time
 from copy import copy
 from pathlib import Path
 
-from . import easy, faces, tile_cover, tile_draw, tile_look, tile_say, tile_track
+from . import carry, easy, faces, tile_cover, tile_draw, tile_look, tile_say, tile_track
+from .checker import hear_from
 
 NAMES = ('追踪拼贴', '跟拍拼贴', 'tracktile')
 STYLES = {   # 命令里写的模板名 -> tile_draw.STYLES 里的名字
@@ -112,7 +113,8 @@ def listen(np, host, source, info, start, dur):
     rate = 22050
     if not (info.get('audio') or info.get('audio_streams')):
         return tile_look.hear(np, np.zeros(0, np.float32), rate, dur)
-    code, raw, _ = easy.ff(host, ['-ss', f'{start:.4f}', '-t', f'{dur:.4f}', '-i', str(source), '-vn', '-map', '0:a:0', '-ac', '1', '-ar', str(rate), '-f', 'f32le', '-'])
+    seek, cut = hear_from(source, start, dur)
+    code, raw, _ = easy.ff(host, [*seek, '-i', str(source), '-vn', '-map', '0:a:0', '-af', cut, '-ac', '1', '-ar', str(rate), '-f', 'f32le', '-'])
     return tile_look.hear(np, np.zeros(0, np.float32) if code else np.frombuffer(raw[:len(raw) // 4 * 4], np.float32), rate, dur)
 
 
@@ -298,8 +300,12 @@ def run(action, work, argv, host, ctx):
             except Slow as slow:
                 return to_later(argv, f'照刚开头这一小截的快慢算，{"光是看一遍" if a.look else "这一条"}在这台电脑上要{tile_say.long_word(slow.args[0])}，一次调用的时间里做不完（先告诉用户）。')
             remember(where, got)
-        warn, route, heard = tile_cover.say_left_out(host, work, got['spec']), got['route'], got['heard']
-        price = lambda parts: cost(np, got, size, fps, parts, zoom)   # noqa: E731
+        route, heard = got['route'], got['heard']
+        bared = carry.bared(host, work, a.without, a.why) or {}
+        spec = dict(got['spec'], source=dict(got['spec']['source'], width=size[0], height=size[1]), intent={})
+        way = carry.plan(host, work, spec, bared.get('names') or ())   # 前面打过的码自动带着（carry.py）
+        warn = carry.say(host, work, spec, way, None) if way['way'] == '带不了' else ''
+        price = lambda parts: cost(np, got, size, fps, parts, zoom) + (guess(MS_REST, frames, size) if way['way'] == '合' else 0)   # noqa: E731   几件码要先合成一份底，多出一遍
         by_ear, moves = len(heard['beats']) >= 2, tile_draw.beats_by_move(route, fps)
         if a.look:
             route['beats'] = heard['beats'] if by_ear else moves   # 甩得多的那种最费时间，报时间要把它算进去
@@ -319,8 +325,8 @@ def run(action, work, argv, host, ctx):
             drop_job(work, out)
     lines = tile_say.made(got, parts, plan, a, start, fps, by_ear, moved)
     lines.append('这次的命令，要改一处就照抄它、只动那一个数：' + tile_say.command(a, parts, power, pace, start))
-    text, code = easy.finish(host, work, out, '追踪拼贴', lines, extra=[tile_say.back(got['spec']['source']['file'])])
-    return (warn + '\n' if warn else '') + text, code
+    text, code = easy.finish(host, work, out, '追踪拼贴', lines, extra=[tile_say.back(out['spec']['source']['file'])])
+    return text, code
 
 
 def to_later(argv, why):

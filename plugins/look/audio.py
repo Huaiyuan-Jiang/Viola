@@ -27,15 +27,42 @@ def audio_stream(info, stream=0):
     return info["audio"][stream]
 
 
+def loose(path):
+    """是不是 ts、mpg 这一类：里面没有跳转用的目录，跳过去靠估。看内容认，不看名字，下载来的常有内容是 ts、名字叫 .mp4 的；读不到内容才看名字。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        head = b''
+    if len(head) < 1024:
+        return str(path).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
+
+
+def hear_from(path, at, length=None):
+    """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
+    所以早跳 1 秒再按样本截准；不到 1.2 秒的从头读，不写 -ss（连 -ss 0 都会丢）。多出来的 0.2 秒是给带 B 帧的 flv 留的：跳到离开头太近的地方，ffmpeg 会错跳到一两秒以后。
+    1 秒在什么采样率下都是整数个样本，截出来和直接跳落在同一个样本上。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):   # 这一类照旧直接跳：不丢第一包；从头读的话，ffmpeg 会把第一声当成第 0 秒
+        seek, skip = ['-ss', f'{at:.6f}'], 0.0
+    else:
+        seek, skip = (['-ss', f'{at - 1:.6f}'], 1.0) if at > 1.2 else ([], at)
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'atrim=start={skip:.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
+
+
 def windows(src, info, start, dur, win, work, stream=0):
     """每个窗口每个声道的 RMS、峰值、峰值点数。一遍 -vn 解码，声音解码不重。"""
     a = audio_stream(info, stream)
     sr = a["sample_rate"] or 48000
     n = max(int(sr * win), 16)
     stf = f"_aw_{os.getpid()}.txt"
-    af = (f"asetnsamples=n={n}:p=0,astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=Peak_level+RMS_level+Peak_count+Flat_factor,"
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    af = (f"{cut},asetnsamples=n={n}:p=0,astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=Peak_level+RMS_level+Peak_count+Flat_factor,"
           f"ametadata=print:file={stf}")
-    args = ["-vn", "-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-map", f"0:a:{stream}", "-af", af, "-f", "null", "-"]
+    args = ["-vn", *seek, "-i", info["path"], "-map", f"0:a:{stream}", "-af", af, "-f", "null", "-"]
     code, _, err = ff.ffmpeg(args, cwd=work, timeout=900)
     path = os.path.join(work, stf)
     if code != 0 or not os.path.isfile(path):
@@ -57,7 +84,8 @@ def windows(src, info, start, dur, win, work, stream=0):
 
 def loudness(src, info, start, dur, work, stream=0):
     """整段的综合响度和真峰（对这个文件解码后的声音量，所以过完 AAC 之后的真峰是准的）。"""
-    args = ["-vn", "-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-map", f"0:a:{stream}", "-af", "ebur128=peak=true", "-f", "null", "-"]
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    args = ["-vn", *seek, "-i", info["path"], "-map", f"0:a:{stream}", "-af", cut + ",ebur128=peak=true", "-f", "null", "-"]
     code, _, err = ff.ffmpeg(args, cwd=work, timeout=900, loglevel="info")
     if code != 0:
         raise LookError(f"量响度失败：{err.strip()[-300:]}")
@@ -138,8 +166,9 @@ def waveform_png(src, info, start, dur, work, name, w, h, stream=0, fmt="png", m
     lab = f"drawtext={ff.font_option()}text='{ff.esc_filter_text(f'{start:.2f}s')}':x=4:y=4:fontsize=16:fontcolor=white:box=1:boxcolor=black@0.6," \
           f"drawtext={ff.font_option()}text='{ff.esc_filter_text(f'{start + dur:.2f}s')}':x=w-tw-4:y=4:fontsize=16:fontcolor=white:box=1:boxcolor=black@0.6"
     out = f"{name}.{fmt}"
-    fg = f"[0:a:{stream}]aformat=channel_layouts=stereo|mono,showwavespic=s={w}x{h}:split_channels=1:colors=cyan|orange,{lab},scale='min({max_width},iw)':-2[v]"
-    args = ["-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-filter_complex", fg, "-map", "[v]", "-frames:v", "1", "-y", out]
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    fg = f"[0:a:{stream}]{cut},aformat=channel_layouts=stereo|mono,showwavespic=s={w}x{h}:split_channels=1:colors=cyan|orange,{lab},scale='min({max_width},iw)':-2[v]"
+    args = [*seek, "-i", info["path"], "-filter_complex", fg, "-map", "[v]", "-frames:v", "1", "-y", out]
     code, _, err = ff.ffmpeg(args, cwd=work, timeout=300)
     if code != 0 or not os.path.isfile(os.path.join(work, out)):
         raise LookError(f"画波形失败：{err.strip()[:300]}")
@@ -148,7 +177,8 @@ def waveform_png(src, info, start, dur, work, name, w, h, stream=0, fmt="png", m
 
 def export_wav(src, info, start, dur, work, name, stream=0):
     out = f"{name}.wav"
-    args = ["-vn", "-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-map", f"0:a:{stream}", "-c:a", "pcm_s16le", "-y", out]
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    args = ["-vn", *seek, "-i", info["path"], "-map", f"0:a:{stream}", "-af", cut, "-c:a", "pcm_s16le", "-y", out]
     code, _, err = ff.ffmpeg(args, cwd=work, timeout=300)
     if code != 0 or not os.path.isfile(os.path.join(work, out)):
         raise LookError(f"导出声音失败：{err.strip()[:300]}")
@@ -163,8 +193,9 @@ SIMILAR_SECONDS = 10.0
 
 def _overall(src, info, start, dur, work, stream, chain):
     """整段（混成单声道）的 (RMS dBFS, 峰值 dBFS)；量不出抛 LookError。"""
-    args = ["-vn", "-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-map", f"0:a:{stream}",
-            "-af", "aformat=channel_layouts=mono," + chain + "astats=measure_perchannel=none:measure_overall=RMS_level+Peak_level", "-f", "null", "-"]
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    args = ["-vn", *seek, "-i", info["path"], "-map", f"0:a:{stream}",
+            "-af", cut + ",aformat=channel_layouts=mono," + chain + "astats=measure_perchannel=none:measure_overall=RMS_level+Peak_level", "-f", "null", "-"]
     code, _, err = ff.ffmpeg(args, cwd=work, timeout=300, loglevel="info")
     tail = err[err.rfind("Overall"):] if "Overall" in err else ""
     rms, peak = (re.search(rf"{k} level dB:\s*(-?[\d.]+|-inf)", tail) for k in ("RMS", "Peak"))
@@ -176,8 +207,9 @@ def _overall(src, info, start, dur, work, stream, chain):
 def _centroid(src, info, start, dur, work, stream):
     """频谱重心（Hz），按每帧的平均幅度加权；量不出是 None。"""
     stf = f"_as_{os.getpid()}.txt"
-    args = ["-vn", "-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", info["path"], "-map", f"0:a:{stream}",
-            "-af", f"aformat=channel_layouts=mono,aspectralstats=win_size=2048:measure=centroid+mean,ametadata=print:file={stf}", "-f", "null", "-"]
+    seek, cut = hear_from(info["path"], round(start, 4), round(dur, 4))
+    args = ["-vn", *seek, "-i", info["path"], "-map", f"0:a:{stream}",
+            "-af", f"{cut},aformat=channel_layouts=mono,aspectralstats=win_size=2048:measure=centroid+mean,ametadata=print:file={stf}", "-f", "null", "-"]
     code, _, _ = ff.ffmpeg(args, cwd=work, timeout=300)
     path = os.path.join(work, stf)
     if code != 0 or not os.path.isfile(path):
@@ -218,8 +250,9 @@ def attack(rows, win):
 
 def _pcm(path, start, dur, stream):
     """单声道 16 kHz 的样本（最多 SIMILAR_SECONDS 秒），用来比两段声音。"""
-    cmd = [ff.find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{start:.4f}", "-t", f"{min(dur, SIMILAR_SECONDS):.4f}",
-           "-i", path, "-map", f"0:a:{stream}", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+    seek, cut = hear_from(path, round(start, 4), round(min(dur, SIMILAR_SECONDS), 4))
+    cmd = [ff.find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", "error", *seek,
+           "-i", path, "-map", f"0:a:{stream}", "-af", cut, "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
     code, out, err = ff.run(cmd, timeout=120, binary=True)
     if code != 0 or len(out) < 3200:
         raise LookError(f"取声音样本失败（要至少 0.1 秒）：{err.decode('utf-8', 'replace').strip()[:300]}")

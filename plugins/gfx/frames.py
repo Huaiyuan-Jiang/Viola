@@ -7,8 +7,8 @@ import re
 from fractions import Fraction
 from pathlib import Path
 
-from . import draw
-from .common import (CPU, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, grab, inside, load_style, out_path, pick_canvas, probe, secs, show_rate, 
+from . import draw, masked
+from .common import (CPU, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, grab, inside, load_style, masked_along, out_path, pick_canvas, probe, secs, show_rate, 
                      scale_filter, placed_rect)
 
 try:
@@ -289,7 +289,9 @@ def run(args, ctx):
     painter = Painter(work, style, W, H, regions, names, labels, shown + lo, (ox, oy, k), slow_text(eff),
                       show_box=(a.box == 'on' or (a.box == 'auto' and bool(a.region))), strip=a.strip == 'on',
                       tag=a.tag == 'on', numbers=base is not None)
-    spool = Spool(ctx, path, info, lo, hi, scale_filter(sw, sh, W, H, a.fit), W * H * 3)
+    # 新同在素材原样上判，画面用遮好的那份：打过码、去过水印的几秒，做出来还遮着
+    drel, dpath, dinfo, dlo, at, masks, bare = masked_along(work, rel, path, info, lo, n, '做逐帧演示')
+    spool = Spool(ctx, dpath, dinfo, dlo, dlo + n - 1, scale_filter(sw, sh, W, H, a.fit), W * H * 3)
     try:
         def feed(writer):
             if n_normal:
@@ -305,12 +307,16 @@ def run(args, ctx):
     ctx['emit']('made', what='逐帧演示', file=out_rel, seconds=round(total_out / float(F), 3))
     t1 = n_normal / float(F)
     t2 = total_out / float(F)
-    lines = [f'做好了逐帧演示：{out_rel}',
+    long = n / float(fs)
+    masked.note_from(work, out_rel, [dict(file=drel, at=x, long=y - x, speed=long / (y - x), **{'from': at}) for x, y in ((0, t1), (t1, t2)) if y > x], '逐帧演示')
+    lines = [*([f'先看这个：{bare}'] if bare else []), f'做好了逐帧演示：{out_rel}',
              f'- {W}×{H}，{show_rate(F)} 帧/秒，共 {secs(t2)} 秒（{total_out} 格），没有声音。{canvas_note}。',
              (f'- 0 到 {secs(t1)} 秒是原速放一遍（{n} 帧）；{secs(t1)} 到 {secs(t2)} 秒是慢放，每一帧停 {hold} 格（{slow_text(eff)}），'
               f'共 {n * hold} 格。' if n_normal else f'- 全程慢放，每一帧停 {hold} 格（{slow_text(eff)}），共 {n * hold} 格。')
              + ('' if abs(eff - slow) < 0.02 else f'（画布帧率和素材不一样，慢放倍数取最近的整格数，实际是 {secs(eff)} 倍）'),
              f'- 素材第 {lo} 到第 {hi} 帧，一帧不插、不重影。{number_note}。{style_note}。'] + (['- ' + cpu_said(total_out, W, H)] if used == CPU else []) + table
+    if masks:
+        lines.append(f'- 这几秒做过 {"、".join(masks)}，画面用的是遮好的那份，遮住的地方还遮着。')
     if changed:
         lines.append(f'- 照 --set 改了 {changed} 处。')
     lines += [f'- 放进时间线：cut add 集名 {out_rel} --at 秒（画面大小和画布一样，不用再缩放）。原速那一遍要原声，就把原片段另外 cut add 到音频轨。',

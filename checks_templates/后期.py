@@ -46,6 +46,8 @@ def judge(work, folder):
         src = spec['source']
     except (OSError, ValueError, KeyError, TypeError):
         return [f'后期/{name} 的 活.json 读不出来，可能被手动改坏了：这次后期要从头重新开一次。'], '活.json 读不出来', None
+    if spec.get('auto') is True:   # 软件把前面几件打码合在一起、给后面的后期当素材的那份：它自己不算一件后期，用它的那件会照常查
+        return [], '软件合的底，不用查', None
     output = folder / '成片.mp4'
     if not output.is_file():
         return [], '还没有成片，这次不查', None

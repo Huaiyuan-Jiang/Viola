@@ -5,7 +5,7 @@ import json
 import re
 from copy import deepcopy
 
-from . import ops as o, quiet_film
+from . import ops as o, quiet_film, unmasked
 
 
 def check_log(work, name):
@@ -194,7 +194,7 @@ def commit(work, me, a, ctx, sets, name, doc, original, rel, raw, todo, gaps, re
 
     reasons = list(dict.fromkeys(r['why'] for r in todo if r['why']))
     why = '。'.join(reasons)
-    return o.step(work, me, name, 'add', plan, why if len(why) <= 500 else why[:499] + '…', a.force)
+    return unmasked.batch(work, doc, draft, o.step(work, me, name, 'add', plan, why if len(why) <= 500 else why[:499] + '…', a.force))
 
 
 def window(folder, edit, cancelled=lambda: False):

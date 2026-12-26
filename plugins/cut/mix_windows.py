@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from . import ops
+from .main import hear_from
 
 try:
     import numpy as np
@@ -57,7 +58,8 @@ def _decode(source, clip, local, count, until):
     if not .01 <= speed <= 100 or clip.get('reverse'):
         raise ops.Bad('无法按当前方向或速度预听')
     start = float(clip.get('in', 0)) + local * speed
-    chain = ['aresample=48000:async=1:first_pts=0']
+    seek, cut = hear_from(path, start)
+    chain = [cut, 'aresample=48000:async=1:first_pts=0']
     if mono:
         chain.append('pan=stereo|c0=c0|c1=c0')
     chain.extend(['aformat=sample_fmts=fltp:channel_layouts=stereo', f'atrim=end_sample={round(count * speed)}'])
@@ -66,7 +68,7 @@ def _decode(source, clip, local, count, until):
             chain.append('atempo=0.5')
             speed *= 2
         chain.append(f'atempo={speed:.9f}')
-    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-vn', '-ss', f'{start:.9f}', '-i', str(path),
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-vn', *seek, '-i', str(path),
            '-map', '0:a:0', '-af', ','.join(chain), '-t', f'{count/RATE:.9f}', '-f', 'f32le', '-']
     raw, _ = _run(cmd, until)
     sound = np.frombuffer(raw, dtype='<f4').reshape(-1, 2)[:count]

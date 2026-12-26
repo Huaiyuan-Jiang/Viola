@@ -121,6 +121,7 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='reverse'){const r=load('./reverse.cjs');if(!r)throw Error('倒放还没装好。');return r.make(f,{media:String(o.media||''),from:o.from,len:o.len,lim:o.lim});}
     // 出片前那一道（post-guard.cjs）拦下来以后，窗口来问是哪几段；post-raw 是用户在窗口里选了「这段用原片」
     if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};   // 带 file 的是导剪辑工程
+    if(op==='post-loose'){if(o.file)return load('./mended-out.cjs').loose(f,String(o.file),String(o.hash));const L=load('./post-loose.cjs');return L?L.tell(f,o.doc,o.opts||{}):[];}   // 导出前只提醒的那几句（遮过的几秒没带着、又没点过「用」）
     if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
     if(op==='post-shorts')return load('./post-guard.cjs').shorts(f);   // 以前没做满的，在哪几集里露着
     if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0]))).slice(0,500);return load('./post.cjs').rawKeep(f,less);}   // 用户点了「就这样用」：只记话里说过的那几秒

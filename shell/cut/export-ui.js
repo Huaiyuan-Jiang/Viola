@@ -57,6 +57,9 @@
     // 列着的好几处都看过了：一次点完，记的还是每一处写着的那几秒
     if(o.keep&&alike.size>1){const row=el('div','cut-ex-why'),b=el('button','cut-ex-again',heldText.keepAll),rows=[...alike.values()].flat(),lock=on=>{for(const r of [...rows,row])for(const x of r.querySelectorAll('button'))x.disabled=on;};b.type='button';row.append(b);box.append(row);
       b.onclick=async()=>{if(!o.ok())return;lock(true);try{await o.keep(list.flatMap(x=>x.accept||[]));}catch(e){lock(false);o.done(plain(e),left);return;}left-=rows.length;o.done(heldText.keepAllDone,left);};}}
+  // 打开导出框就问一次：打过码、去过水印的几秒这次没带着、用户又没点过「用这一版」的，说一声，不拦（post-loose.cjs）
+  async function tellLoose(ctx,box,ask){const rows=await Promise.resolve(ctx.api.cut('post-loose',{folder:ctx.folder,...ask})).catch(()=>[]);if(!Array.isArray(rows)||!rows.length||!box.isConnected)return;
+    box.textContent='导出之前提醒你：'+rows.join('\n').split(' 【称呼】 ').join(' '+((ctx.viola&&ctx.viola())||'Viola')+' ');box.classList.remove('hidden');}
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -231,6 +234,7 @@
       try{const p=await ctx.api.cut('export-retry',{folder:ctx.folder});if(d.isConnected&&!job.started)probe=p;}catch(e){if(d.isConnected&&!job.started)probe={error:plain(e)};}
       checking=false;again.disabled=false;if(d.isConnected&&!job.started)sum();};
     const warn=el('div','cut-ex-warn hidden');form.append(warn);
+    const loose=el('div','cut-ex-warn hidden');loose.setAttribute('role','note');loose.style.whiteSpace='pre-line';d.append(loose);
     const prog=el('div','cut-ex-prog hidden');const bar=el('div','cut-ex-bar');const fill=el('i');bar.append(fill);const state=el('div','cut-ex-state');state.setAttribute('role','status');
     const during=el('div','cut-ex-during hidden'),heldBox=el('div','hidden');prog.append(bar,state,during,heldBox);d.append(prog);
     const foot=el('div','cut-ex-foot');const cancel=el('button','cut-ex-cancel','取消');cancel.type='button';const go=el('button','cut-ex-go','导出');go.type='button';foot.append(cancel,go);d.append(foot);
@@ -238,6 +242,7 @@
       const [w,h]=outSize(W,H,st.height),audio=choices.audio();
       const choice=choices.read(w,h,probe);
       for(const line of [...videoRows,rateRow])line.hidden=!!audio;
+      loose.hidden=!!audio;   // 只导声音的，不说画面
       const quality=videoRows[2];
       quality.hidden=audio==='wav';
       quality.children[0].textContent=audio==='mp3'?'音质':'画质';
@@ -353,6 +358,7 @@
       }else if(type==='export-stopped')finish('stopped');else if(type==='export-failed')finish('failed',data.why);
       if(job.over&&!d.isConnected&&jobs.get(ctx.folder)===job)jobs.delete(ctx.folder);};
     ctx.host.append(d);d.showModal();name.focus();name.select();
+    tellLoose(ctx,loose,{doc:M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur})});
   }
   function event(type,data,folder){jobs.get(folder)?.event(type,data);}
   let transfer=null;
@@ -378,7 +384,8 @@
     const foot=el('div','cut-ex-foot'),cancel=el('button','cut-ex-cancel','取消'),go=el('button','cut-ex-go','生成工程');
     cancel.type=go.type='button';foot.append(cancel,go);
     const heldBox=el('div','hidden');
-    d.append(el('h2','','导出剪辑工程'),info,el('p','cut-ex-sum','选择工程格式，每次都会在「导出/剪辑软件工程」里新建文件夹。'),formats,note,status,foot,heldBox);
+    const loose=el('div','cut-ex-warn hidden');loose.setAttribute('role','note');loose.style.whiteSpace='pre-line';
+    d.append(el('h2','','导出剪辑工程'),info,el('p','cut-ex-sum','选择工程格式，每次都会在「导出/剪辑软件工程」里新建文件夹。'),formats,note,loose,status,foot,heldBox);
     function check(){
       try{return ctx.current()?ctx.blocked():'项目或集已变化，请重新选择。';}
       catch{return '暂时核对不了保存状态，请确认已保存后再生成。';}
@@ -408,6 +415,7 @@
     };
     const why=check();if(why)finish(why);else if(ctx.said)status.textContent=ctx.said;
     transfer={folder,dialog:d};ctx.host.append(d);d.showModal();cancel.focus();
+    tellLoose(ctx,loose,{folder,file,hash});
   }
   function leave(folder){
     if(transfer?.folder===folder&&transfer.dialog.open)transfer.dialog.close();

@@ -21,6 +21,11 @@ def said(rows, trial=False):
     return [f'{_span(r)}放的是没处理过的原画面，已按你写的原因导出：「{r.get("why") or ""}」。' + ('' if trial else '这句原因会原样给用户看。') for r in rows or [] if isinstance(r, dict)]
 
 
+def loose(result):
+    """打过码、去过水印的几秒这次没带着，用户又没点过「用这一版」、也没退回：片子照出，只说一声。话是软件写好的（shell/cut/post-loose.cjs）。"""
+    return list(dict.fromkeys(x for v in [result, *(result.get('more') or [])] if isinstance(v, dict) for x in v.get('loose') or [] if isinstance(x, str)))
+
+
 def tells(work, started, reply=''):
     """这件活里出过的，软件自己对用户说的那一段；没有就是空。默认都说：成片后来改了名、挪进别的文件夹、加了封面盖回去，用户拿到的还是那条。
     只有后来又出过一次顶替了它才不说：同名的后一次；或者同一集、同一种的后来又整条出过，而旧的那个文件已经不在原处，或者回话里交的是后来那条。"""

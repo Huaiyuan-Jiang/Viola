@@ -1,139 +1,160 @@
-"""换上时间线的是一件后期的成片（防抖、降噪、追踪拼贴……），它却是拿没遮过的那份做的，而这几秒的原片已经打过码、去过水印、做过消除：
-换上以后遮住的东西会重新露出来。cut swap、cut add 的回话第一句就点名说清楚，并说怎么做才对。只提醒，不拦。
+"""放上时间线的画面，会不会让打过码、去过水印、消除过的东西重新露出来。会就在回话第一句点名说清时间线第几秒、少了哪一件、怎么做才对。只提醒，不拦。
 
-只看项目里 后期/<编号>/活.json：一层层找到最底下那份原片，比这一段用到的那几秒。按哪一件比，不按种类比：两张脸各打了一件码，
-换上其中一件，另一张脸照样露。拿遮过的成片接着做的、换上去的写明是重做那件遮挡的、用户已经退回了那件遮挡的，都不多说一句。
-给的做法照着做完还差哪一件，下次照样说差哪一件。
+平常后期做新的一件（防抖、降噪、抠像……）会自动把前面的码带上（post 的 carry.py），补帧也会自己拿带着码的那份去烘（dressed）。这里管的是带不过来的：
+以前做的、做完以后才打码的、位置对不上的，和直接放没遮过的原片。
+只看项目里 后期/<编号>/活.json 和 .creator/来历/（从素材另外做出来的新文件，记着它是哪份素材的哪几秒）：一层层找到最底下那份原片，比这一段用到的那几秒。
+按哪一件比，不按种类比：两张脸各打了一件码，换上其中一件，另一张脸照样露。拿遮过的成片接着做的、写明重做那件的、用户已经退回了那件的，都不多说一句。
 """
-import hashlib
-import json
-import re
 from pathlib import Path
 
-HOME = '后期'
-HIDES = {'打码': '码会没', '去水印': '水印会回来', '消除': '擦掉的东西会回来'}
-BROKEN = (OSError, ValueError, KeyError, TypeError, AttributeError)   # 活.json 读不出来、少东西
-
-
-def _name(media):
-    """后期/<编号>/成片.mp4 里的编号，抠像出的那一层也算（它才是放上时间线的）；不是后期做出来的回空的。"""
-    hit = re.fullmatch(rf'{HOME}/([^/]+)/(?:成片\.mp4|人物层\.mov)', str(media), re.I)
-    return hit[1] if hit else ''
-
-
-def _sha(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 20), b''):
-            h.update(block)
-    return h.hexdigest()
-
-
-def _spec(work, name):
-    return json.loads((Path(work) / HOME / name / '活.json').read_text(encoding='utf-8-sig'))
-
-
-def _kind(work, name):
-    return str(_spec(work, name).get('note') or '').split(' ')[0]
-
-
-def _ground(work, name, lo=0.0, hi=float('inf')):
-    """这份成片的第 lo 到 hi 秒，一层层数下去是最底下那份原片的哪几秒：(原片的指纹, 从, 到, 一路上是哪几件, 秒数对不对得上)。"""
-    chain, sha, exact = [], '', True
-    while name and name not in chain:
-        chain.append(name)
-        spec = _spec(work, name)
-        first, long = float(spec['range']['first']), float(spec['range']['frames']) * float(spec['range']['frame_dur'])
-        if ((spec.get('intent') or {}).get('time') or {}).get('mode', '不变') != '不变':   # 变过速的，秒数对不上了：整段都算
-            lo, hi, exact = 0.0, long, False
-        lo, hi = first + lo, first + min(hi, long)
-        name, sha = _name(spec['source']['file']), spec['source']['sha256']
-    return sha, lo, hi, chain, exact
-
-
-def _covered(work, chain):
-    """画面里带着哪几件遮挡：一路上的每一件，和它们写明重做的（post --redo，建活时逐帧核过遮的是同一处）。
-    旧的那件后来又改过、又重跑过的不算重做：说不准遮的还是不是同一处。"""
-    got = set(chain)
-    for name in chain:
-        spec = _spec(work, name)
-        for old in spec.get('redo') or []:
-            was, home = (spec.get('took') or {}).get(old), Path(work) / HOME / old
-            try:
-                if not was or _sha(home / '活.json') == was['spec'] and (not was.get('out') or _sha(home / '成片.mp4') == was['out']):
-                    got.add(old)
-            except BROKEN:
-                continue
-    return got
-
-
-def _kept(work, name):
-    """做出了成片，用户也没有在后期页退回现在这一份。退回以后又重跑出新成片的，那次退回不算数了。"""
-    film = Path(work) / HOME / name / '成片.mp4'
-    if not film.is_file():
-        return False
-    try:
-        said = json.loads((film.parent / '你的决定.json').read_text(encoding='utf-8-sig'))
-        return said.get('state') != '退回' or said.get('output_sha256') != _sha(film)
-    except BROKEN:   # 用户还没点过
-        return True
+from .masked import BROKEN, FROM, HIDES, HOME, _hides, _kind, _lost, _masks, _name, _note, _pieces, _remade, _roots, _sha, _spec, _unread, dressed, note_from   # noqa: F401   认素材的那一半在 masked.py，别处照旧从这里取
 
 
 def told(work, media, start, seconds):
-    """media 从第 start 秒起用 seconds 秒，放上时间线会不会让遮过的东西露出来：会就回一句，不会回空的。"""
-    name = _name(media)
-    if not name:
-        return ''
+    """media 从第 start 秒起用 seconds 秒，放上时间线会不会让遮过的东西露出来。不会回 None，会就回 dict(from, to 会露的是 media 的哪几秒, key 同一件事的记号, say(时间线哪几秒) 要说的话)。"""
     try:
-        sha, lo, hi, chain, exact = _ground(work, name, start, start + seconds)
-        half = float(_spec(work, name)['range']['frame_dur']) / 2   # 紧挨着的两段，两边的秒对不到一模一样：叠着不到半帧的不算
-        have, kind = _covered(work, chain), _kind(work, name) or '这一件'
-        keep = [x for x in chain[1:] if _kind(work, x) in HIDES]   # 底下已经带着的遮挡，重做的时候也不能丢；头一件是最上面的
+        masks, dumb = _masks(work), _unread(work)
+        if not masks and not dumb:
+            return None
+        name = _name(media)
+        spec = _spec(work, name) if name else {}
+        roots = _roots(work, media, start, start + seconds)
+        skip = (spec.get('bared') or {}).get('names') or ()   # 写过原因不带的，做的时候已经说过
+        rows = [(r, m) for r in roots for m in _lost(work, r, masks, skip) if r['chain'] or r['file'] != str(media) or not m['used'] or _remade(work, r, m)]   # 直接放原片的：点过「用」的那件，出片时软件会自己换上
+        dumb = [x for x in dumb if any(x in (_note(work, r['file'], r['sha']).get('bared') or ()) for r in roots if not r['last'])]   # 切它的时候写了原因没带，看不出那件遮的是哪里
+        if not rows:
+            return dict({'from': start, 'to': start + seconds}, key=(name or str(media), *dumb), say=lambda when: f'先看这个：{when}，{_dumb(media, dumb)}') if dumb else None
+        lost = list({m['name']: m for _, m in rows}.values())
+        stale = {x for r in roots for x in r['stale']}   # 带着的是重做以前的那一份
+        cuts = [r['made'][-1] for r, _ in rows if r['made']]   # 素材是另外做出来的新文件，做它的时候还没有这几处
+        whole = sum(r['last'] for r in roots) > 1 or len({id(r) for r, _ in rows}) > 1 or not all(r['exact'] and m['root']['exact'] for r, m in rows)
+        on = rows[0][0]
+        k = 1.0 if whole else (on['hi'] - on['lo']) / seconds   # 补过帧的，原片走得比它慢
+        a, b = (start, start + seconds) if whole else (start + (max(on['lo'], min(m['root']['lo'] for _, m in rows)) - on['lo']) / k,
+                                                       start + (min(on['hi'], max(m['root']['hi'] for _, m in rows)) - on['lo']) / k)
+        chain = list(dict.fromkeys(x for r in roots for x in r['chain']))
+        old = [x for x in chain if any(x in m['has'] and x not in m['root']['chain'] for m in lost)]   # 画面里带着的是旧的那件，后来重做过
+        gone = [m for m in lost if any(_remade(work, r, m) for r, _ in rows)]
+        text = _apart(str(media), gone, [m for m in lost if m not in gone]) if gone else _words(name, str(media), spec, lost, old, chain, stale, cuts)
+        if dumb:
+            text = lambda when, text=text: f'{text(when)}另外，{_dumb(media, dumb)}'   # noqa: E731
     except BROKEN:
-        return ''
-    lost, newer = {}, {}   # 没带着的遮挡：{哪一件: (什么活, 它的成片里带着哪几件, 盖着原片从哪到哪, 秒数对不对得上)}；其中写明是重做这份画面里旧的那件的：{哪一件: 旧的}
-    for folder in sorted((Path(work) / HOME).glob('*')):
-        try:
-            if folder.name in have or _kind(work, folder.name) not in HIDES:
-                continue
-            base, a, b, under, sure = _ground(work, folder.name)
-            if base == sha and a < hi - half and b > lo + half and _kept(work, folder.name):
-                lost[folder.name] = _kind(work, folder.name), _covered(work, under), a, b, sure and exact
-                newer.update((folder.name, x) for x in lost[folder.name][1] - set(under) if x in chain)
-        except BROKEN:
-            continue
-    if not lost:
-        return ''
-    back = '，'.join(dict.fromkeys(HIDES[x[0]] for x in lost.values()))
-    short = [n for n, (_, _, a, b, sure) in lost.items() if not sure or a > lo + half or b < hi - half]   # 盖不满这一段的：它的成片没有这么长，当不了素材
-    whole = next((x for x in reversed(lost) if x not in short and {*keep, *lost} <= lost[x][1]), '')   # 有一件的成片里几处都遮着，就用它
-    what = '、'.join(f'{n}（{k}' + (f'，盖着这份的第 {max(a, lo) - lo + start:.2f} 到 {min(b, hi) - lo + start:.2f} 秒' if n in short and sure else '') + '）' for n, (k, _, a, b, sure) in lost.items())
-    if newer.get(whole) == name:
-        how = f'就直接换上 {HOME}/{whole}/成片.mp4。'
-    elif whole:
-        how = f'就把「{kind}」重做一次，素材换成 {HOME}/{whole}/成片.mp4，再换上新做的这份。'
-    elif kind in HIDES or keep:   # 已经带着一部分的，接着那一份往上加
-        how = f'拿 {HOME}/{name if kind in HIDES else keep[0]}/成片.mp4 当素材，从头到尾接着把还差的那一处遮上，' + ('' if kind in HIDES else f'再拿新的那份 成片.mp4 把「{kind}」重做一次，') + '换上新做的这份。'
+        return None
+    return dict({'from': a, 'to': b}, key=(name or str(media), *sorted(m['name'] for m in lost)), say=text)
+
+
+def _dumb(media, names):
+    """切的时候写了原因没带、记录又读不出来的那几件：遮的是哪里看不出来，照实说。"""
+    return (f'{media} 里没带 {"、".join(names)}，做的时候它的记录（活.json）读不出来，看不出遮的是哪里，那里遮住的东西可能露着。先看一遍这几秒。'
+            '要遮着，就把那一件照原来的要求重做一遍，再照原来的命令重新切，--why 里写明已经重做成哪一件。用户说过不用遮，才照这样用。')
+
+
+def _apart(media, lost, rest=()):
+    """码打在另外做出来的那份文件上，那份后来用同一个名字重新做过。rest 是这几秒里别的没带着的。"""
+    names, file = '、'.join(f'{m["name"]}（{m["kind"]}）' for m in lost), lost[0]['root']['file']
+    back = '，'.join(dict.fromkeys(HIDES[m['kind']] for m in (*lost, *rest)))
+    also = f'这几秒还做过 {"、".join(m["name"] for m in rest)}，也没有带着，要一起重新遮。' if rest else ''
+    return lambda when: (f'先看这个：{when}，换上以后{back}。{names} 是打在以前那份 {file} 上的，{file} 后来重新做过，对不上了，现在这份里没有。{also}'
+                         f'要遮着，就拿 {media} 当素材，照原来的要求把这几处重新遮一遍（不写 --redo），换上最后那件；已经重新遮过的，看一眼遮好了没有。都好了，再请用户在后期页把 {"、".join(m["name"] for m in lost)} 点退回。用户要是说不用遮，才照这样用。')
+
+
+def _words(name, media, spec, lost, old, chain, stale=(), cuts=()):
+    names = '、'.join(f'{m["name"]}（{m["kind"]}）' for m in lost)
+    films = '、'.join(f'{HOME}/{m["name"]}/成片.mp4' for m in lost)
+    back = '，'.join(dict.fromkeys(HIDES[m['kind']] for m in lost))
+    kind, hides = _kind(spec) or '这一件', _hides(spec)
+    stop = '用户要是说不用遮，才照这样用。'
+    if cuts and name:
+        return lambda when: (f'先看这个：{when}，换上以后{back}。{name} 是拿 {cuts[0]} 做的，{cuts[0]} 又是从别的素材另外做出来的，这几秒做过 {names}，它没有带着。'
+                             f'要遮着，就先把 {cuts[0]} 照原来的命令重新做一次，软件会自动带上，再把「{kind}」照原来的命令重做一次，换上新做的这份。{stop}')
+    if name and all(m['name'] in stale for m in lost):
+        first, no = lost[0]['name'], name.split('_')[0]
+        how = f'就拿 {HOME}/{first}/成片.mp4 当素材，把 {name} 照原来的要求重做一次，加上 --redo {no}，' if hides else f'就把「{kind}」照原来的命令重做一次，加上 --redo {no}，软件会自动带上新的，'
+        return lambda when: f'先看这个：{when}，{name} 里带着的 {names} 还是以前做的那一份，后来重做过。旧的没遮全的地方会露出来。要用新的，{how}再换上新做的这份。用户要是说就用旧的，才照这样用。'
+    failed = set((spec.get('uncarried') or {}).get('names') or ())
+    if name and old and all(set(old) & m['has'] for m in lost):
+        how = (f'就直接换上 {films}。' if name in old and len(lost) == 1 else f'就把「{kind}」照原来的命令重做一次，软件会自动带上新的，再换上新做的这份。')
+        return lambda when: f'先看这个：{when}，{"、".join(old)} 后来重做过，新的是 {"、".join(m["name"] for m in lost)}，{name} 用的却还是旧的那份，旧的没遮全的地方会露出来。要用新的，{how}用户要是说就用旧的，才照这样用。'
+    if not name and chain or not name and not chain and any(m['root']['file'].casefold() != media.casefold() for m in lost):
+        was = f'{media} 里带着的 {names} 还是以前做的那一份，后来重做过，旧的没遮全的地方会露出来。' if all(m['name'] in stale for m in lost) else f'{media} 是拿没遮过的画面另外做出来的，这几秒做过 {names}，它没有带着。'
+        return lambda when: (f'先看这个：{when}，放上去以后{back}。{was}'
+                             f'要遮着，就照原来的命令重做一次，软件会自动拿遮好的那份去做；带不过去的，拿 {films} 当素材做，再换上新做的这份。{stop}')
+    if not name:
+        return lambda when: (f'先看这个：{when}，放的是没遮过的原片，这几秒做过 {names}。请用户到后期页看过给它点「用这一版」，软件会自动换成遮好的；'
+                             f'或者直接换上 {films}。没点也没换，出片时那里遮住的东西会露出来。用户不要它了，就请他在后期页点退回。')
+    thin = [x for x in (spec.get('uncarried') or {}).get('short') or () if x in {m['name'] for m in lost}]
+    if thin:   # 没做满的不带，重做满了才带得上
+        how = f'先照原来的要求把 {"、".join(thin)} 重新做一次，命令里各自加上 {"、".join("--redo " + x.split("_")[0] for x in thin)}，再把「{kind}」照原来的命令重做一次，换上新做的这份。'
+    elif failed & {m['name'] for m in lost}:   # 自动带的时候没带上，照原样重做还是带不上
+        how = ('先从原片把这几处一次遮成一件，从头盖到尾，再照原来的命令重做一次抠像，换上新做的这份。' if media.lower().endswith('.mov')
+               else f'拿 {HOME}/{name}/成片.mp4 当素材，把这几处从头到尾重新遮一遍，换上最后那件。')
+    elif hides:
+        nos = [m['name'].split('_')[0] for m in lost]   # 遮挡自己不带别的遮挡：接着这一件，把还差的那几处遮上
+        how = (f'拿 {HOME}/{name}/成片.mp4 当素材，照原来的要求把 {"、".join(m["name"] for m in lost)} 那{"几" if len(lost) > 1 else "一"}处从头到尾再遮一次'
+               + ('，一处接一处，后一处拿前一处的 成片.mp4 当素材' if len(lost) > 1 else '') + f'，命令里{"各自" if len(lost) > 1 else ""}加上 {"、".join("--redo " + x for x in nos)}，再换上最后那件。')
     else:
-        why = ([f'{"、".join(short)} 只做了其中几秒，成片没有这一段长，当不了素材'] if short else []) + (
-            ['一件接着一件做，后一件拿前一件的 成片.mp4 当素材'] if len(lost) > 1 else [])
-        how = f'先把{"这一段从头到尾重新遮一次" if short else "几处都遮进同一份成片"}（{"；".join(why)}），再拿最后那件的 成片.mp4 把「{kind}」重做一次，换上新做的这份。'
-    if len(newer) == len(lost):
-        return (f'先看这个：{"、".join(dict.fromkeys(newer.values()))} 后来重做过，新的是 {"、".join(newer)}，{name} 用的却还是旧的那份，旧的没遮全的地方会露出来。'
-                f'要用新的，{how}用户要是说就用旧的，才照这样用。')
-    if kind in HIDES and not whole or keep:
-        mine = '、'.join(sorted({*keep, *([name] if kind in HIDES else [])}))
-        return (f'先看这个：换上以后{back}。{name} 里只遮着 {mine} 那{"几" if "、" in mine else "一"}处，还差 {what}，没有带上。要遮着，{how}'
-                '看过成片那一处已经遮住了，或者用户说不用遮，才照这样用。')
-    it = '它' if len(lost) == 1 else '它们'
-    return (f'先看这个：换上以后{back}。这几秒的原片已经做过 {what}，{name} 却不是接着{it}做的，'
-            f'{it}遮住的地方在 {name} 里露着。要遮着，{how}用户要是说不用遮，才照这样用。')
+        how = f'就把「{kind}」照原来的命令重做一次，软件会自动带上，再换上新做的这份。'
+    return lambda when: f'先看这个：{when}，换上以后{back}。这几秒做过 {names}，{name} 里没有带着，那里遮住的东西会露出来。要遮着，{how}{stop}'
 
 
-def first(work, media, clip, said):
+def _when(spans):
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + 0.05:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    said = '、'.join(f'第 {a:.1f} 到 {b:.1f} 秒' if round(b, 1) > round(a, 1) else f'第 {a:.2f} 秒' for a, b in out[:6])
+    return '时间线' + said + (f'等 {len(out)} 处' if len(out) > 6 else '')
+
+
+def _clip(work, clip, fps=0.0):
+    """这一段会露出来的：(told 的那份, 时间线从, 到)。"""
+    speed, start, long = abs(float(clip.get('speed', 1) or 1)), float(clip.get('start', 0) or 0), float(clip['duration'])
+    inn = float(clip.get('in', 0) or 0)
+    use = max(1 / fps if fps else 0.04, 0.0) if clip.get('freeze') else long * speed   # 定格只停在一帧上：照这份素材一帧有多长算
+    got = told(work, clip['media'], inn, use)
+    if not got:
+        return None
+    a, b = (0.0, long) if clip.get('freeze') else ((got['from'] - inn) / speed, (got['to'] - inn) / speed)
+    if clip.get('reverse'):
+        a, b = long - b, long - a
+    return got, start + max(0.0, a), start + min(long, b)
+
+
+def _fps(doc, media):
+    try:
+        return float(((doc or {}).get('media') or {}).get(media, {}).get('fps') or 0)
+    except BROKEN:
+        return 0.0
+
+
+def first(work, media, clip, said, fps=0.0):
     """把提醒放在回话的第一句。clip 是放上去的那一段；没做成、没有这一段的原样交回。"""
-    if not clip or not isinstance(said, str):
+    if not clip or not isinstance(said, str) or not (Path(work) / HOME).is_dir():
         return said
-    long = 0.04 if clip.get('freeze') else float(clip['duration']) * abs(float(clip.get('speed', 1) or 1))
-    note = told(work, media, float(clip.get('in', 0) or 0), long)
-    return f'{note}\n{said}' if note else said
+    got = _clip(work, dict(clip, media=media), fps)
+    return f'{got[0]["say"](_when([got[1:]]))}\n{said}' if got else said
+
+
+def pictures(doc):
+    """时间线上每一段画面用的是什么：{编号: (素材, 从第几秒, 用多久, 速度, 那一段)}。"""
+    return {c['id']: (c['media'], c.get('in', 0), c.get('duration'), c.get('speed', 1), c) for t in doc['tracks'] if t.get('kind') == 'video' and not t.get('hidden')
+            for c in t['clips'] if c.get('media') and not c.get('solid') and not c.get('hidden')}
+
+
+def batch(work, before, after, said):
+    """一次放了、换了好几段的（单子、整批换）：新放的和换过素材的每一段都看，同一件事并成一句，都放在回话最前面。before、after 是改之前、改之后的时间线（或者 pictures 的结果）。"""
+    if not isinstance(said, str) or after is None or not (Path(work) / HOME).is_dir():
+        return said
+    try:
+        old, rows = before if 'tracks' not in before else pictures(before), {}
+        for cid, now in pictures(after).items():
+            if cid in old and old[cid][:4] == now[:4]:
+                continue
+            got = _clip(work, now[4], _fps(after, now[0]))
+            if got:
+                rows.setdefault(got[0]['key'], (got[0]['say'], []))[1].append(got[1:])
+    except BROKEN:
+        return said
+    return '\n'.join([*(say(_when(spans)) for say, spans in rows.values()), said])

@@ -1,6 +1,8 @@
 """ffmpeg 和 ffprobe：找程序、不弹窗口地跑、读原片的事实、找这台电脑能用的显卡编码器。只用标准库。"""
+import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -146,6 +148,93 @@ def frame_times(path, lo, hi):
         if t not in (None, 'N/A'):
             times.add(round(float(t), 6))
     return sorted(times)
+
+
+def loose(path):
+    """是不是 ts、mpg 这一类：里面没有跳转用的目录，跳过去靠估。看内容认，不看名字，下载来的常有内容是 ts、名字叫 .mp4 的；读不到内容才看名字。"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(2048)
+    except OSError:
+        head = b''
+    if len(head) < 1024:
+        return str(path).lower().endswith(('.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob'))
+    return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
+
+
+def asked(*args):
+    """问 ffmpeg、ffprobe 一句，回它打出来的字；没起来、超过 20 秒没答完，回 None。"""
+    try:
+        return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, timeout=20, creationflags=HIDE).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def opening(path, stamp):
+    """ts、mpg 从哪一刻开始，画面、第一条声音各比它晚多少秒：(开始, {'v': 秒, 'a': 秒})。问不出当成都从 0 开始。"""
+    try:
+        got = json.loads(asked('ffprobe', '-v', 'error', '-show_entries', 'format=start_time:stream=codec_type,start_time', '-of', 'json', path))
+        at, late = float(got['format']['start_time']), {}
+        for s in got['streams']:
+            if s.get('codec_type') in ('video', 'audio') and str(s.get('start_time'))[:1].isdigit():
+                late.setdefault(s['codec_type'][0], max(0.0, float(s['start_time']) - at))
+        return at, late
+    except (ValueError, KeyError, TypeError):
+        return 0.0, {}
+
+
+@functools.lru_cache(maxsize=1024)
+def whole_before(path, stamp, at):
+    """第 at 秒的画面要从哪个完整帧解起：回那个完整帧在第几秒。先往前看 12 秒，没有就看 24 秒、48 秒；一直到开头都没有，或者没问成，回 0：从头读慢一些，画面不会错。"""
+    start, back = opening(path, stamp)[0], 12.0
+    while True:
+        rows = asked('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'{start + max(0.0, at - back):.6f}%{start + at + 1:.6f}',
+                     '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', path)
+        if rows is None:
+            return 0.0
+        keys = [float(r.split(',')[0]) - start for r in rows.split() if re.match(r'\d+\.\d+,K', r)]
+        keys = [k for k in keys if k <= at + 0.001]
+        if keys or at <= back:
+            return max(keys, default=0.0)
+        back *= 2
+
+
+def stamp_of(path):
+    try:
+        s = os.stat(path)
+        return s.st_size, s.st_mtime_ns
+    except OSError:
+        return 0, 0
+
+
+def is_flv(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(3) == b'FLV'
+    except OSError:
+        return False
+
+
+def early(path, at):
+    """从第 at 秒做起，该跳到第几秒开始读（从文件开头数）：早 1 秒。ts、mpg 要从起点前面那个完整帧再早 1 秒，不然画面到下一个完整帧才有，帧就少了。
+    带 B 帧的 flv 离开头 0.2 秒以内不跳，从头读：跳转会错过第一个完整帧。"""
+    begin = max(0.0, min(at, whole_before(str(path), stamp_of(path), at) if at > 1 and loose(path) else at) - 1)
+    return 0.0 if 0 < begin < 0.2 and is_flv(path) else begin
+
+
+def hear_from(path, at, length=None):
+    """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
+    新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
+    所以早跳 1 秒再按样本截准；不到 1.2 秒的从头读，不写 -ss（连 -ss 0 都会丢）。多出来的 0.2 秒是给带 B 帧的 flv 留的：跳到离开头太近的地方，ffmpeg 会错跳到一两秒以后。
+    1 秒在什么采样率下都是整数个样本，截出来和直接跳落在同一个样本上。"""
+    at = max(0.0, round(at, 6))
+    if loose(path):   # 这一类照旧直接跳：不丢第一包；从头读的话，ffmpeg 会把第一声当成第 0 秒
+        seek, skip = ['-ss', f'{at:.6f}'], 0.0
+    else:
+        seek, skip = (['-ss', f'{at - 1:.6f}'], 1.0) if at > 1.2 else ([], at)
+    until = '' if length is None else f':end={skip + length:.6f}'
+    return seek, f'atrim=start={skip:.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
 
 
 def encoder(width=256, height=256, hardware_only=False):

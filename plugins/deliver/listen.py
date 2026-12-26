@@ -6,7 +6,7 @@ import math
 import re
 from pathlib import Path
 
-from .common import Bad, _is_link, call, inside, out_path, tail
+from .common import Bad, _is_link, call, hear_from, inside, out_path, tail
 
 AROUND = 3.0            # 前后各留几秒
 MOST = 20               # 一次最多切几段
@@ -130,8 +130,9 @@ def build(work, source, items, around=AROUND, out='', confirm=False, scratch='.c
             name, n = f'{said(sec)}_{what}_{n}' if what else f'{said(sec)}_{n}', n + 1
         used.add(name)
         dest = folder / f'{name}.m4a'
-        done = call(['ffmpeg', '-v', 'error', '-y', '-ss', f'{start:.3f}', '-t', f'{end - start:.3f}', '-i', str(src), '-map', '0:a:0', '-vn',
-                     '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', str(dest)], timeout=120)
+        seek, cut = hear_from(src, round(start, 3), round(end - start, 3))
+        done = call(['ffmpeg', '-v', 'error', '-y', *seek, '-i', str(src), '-map', '0:a:0', '-vn',
+                     '-af', cut, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', str(dest)], timeout=120)
         if done.returncode or not dest.is_file() or dest.stat().st_size == 0:
             raise Bad(f'{clock(sec)} 那一段没切出来：{tail(done.stderr)}')
         made.append((sec, what, start, end, f'{folder_rel}/{name}.m4a'))

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" id="light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+<title>小薇</title>
+<style>
+/* 尺寸、颜色照启动器的小窗（launcher/打开.cs 的 Splash），见 loading.cjs */
+:root{--later:20000ms;--bg:#181818;--edge:#303033;--fg:#e5e5e5;--sub:#a3a3a8;--accent:#c195fb;--track:#3a3a3c}
+:root:target{--bg:#f3f3f6;--edge:#dcdce2;--fg:#1e1f25;--sub:#5f6068;--accent:#7744af;--track:#dcdce2}
+*{box-sizing:border-box;margin:0}
+body{width:380px;height:132px;overflow:hidden;background:var(--bg);border:1px solid var(--edge);font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;cursor:default;user-select:none}
+img,svg,b,p{position:absolute;white-space:nowrap}
+img{left:24px;top:26px;width:32px;height:32px}
+b{left:69px;top:27px;font-size:18.67px;line-height:25px;color:var(--fg)}
+svg{left:24px;top:82px;width:26px;height:26px;animation:turn 1.19s linear infinite;will-change:transform}
+p{left:60px;top:84px;font-size:13.33px;letter-spacing:-.3px;line-height:18px;color:var(--sub);animation:first 1ms var(--later) forwards}
+p+p{opacity:0;animation-name:second}
+@keyframes turn{to{transform:rotate(360deg)}}
+@keyframes first{to{opacity:0}}
+@keyframes second{to{opacity:1}}
+</style>
+</head>
+<body>
+<img src="icon/mark-36.png" srcset="icon/mark-54.png 1.25x" width="32" height="32" alt="">
+<b>小薇</b>
+<svg viewBox="0 0 26 26" fill="none" stroke-width="2.5"><circle cx="13" cy="13" r="9" stroke="var(--track)"/><path d="M13 4A9 9 0 0 1 21.86 14.56" stroke="var(--accent)" stroke-linecap="round"/></svg>
+<p>正在打开，稍微等一会儿</p>
+<p>还在正常打开，不用再点一次</p>
+</body>
+</html>

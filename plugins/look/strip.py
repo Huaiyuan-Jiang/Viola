@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import media, scope
+from .audio import hear_from
 
 np, Image, ImageDraw = scope.np, scope.Image, scope.ImageDraw
 
@@ -158,8 +159,9 @@ def thumb(mm, tr_c, t, w, deadline=None):
 
 def decode(path, lo, length, timeout=60):
     """这一段声音，单声道 4000 Hz 浮点。"""
-    code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{max(0.0, lo):.3f}', '-t', f'{max(0.01, length):.3f}',
-                                '-i', str(path), '-vn', '-ac', '1', '-ar', str(SR), '-f', 'f32le', '-'], binary=True, timeout=max(1, timeout))
+    seek, cut = hear_from(path, round(lo, 3), round(max(0.01, length), 3))
+    code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *seek,
+                                '-i', str(path), '-af', cut, '-vn', '-ac', '1', '-ar', str(SR), '-f', 'f32le', '-'], binary=True, timeout=max(1, timeout))
     if code != 0:
         return np.zeros(0, np.float32)
     return np.frombuffer(out, np.float32).copy()

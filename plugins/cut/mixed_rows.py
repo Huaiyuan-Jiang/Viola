@@ -4,7 +4,7 @@ import json
 import re
 from copy import deepcopy
 
-from . import atomic_rows, ops as o, quiet_film
+from . import atomic_rows, ops as o, quiet_film, unmasked
 
 ACTIONS = ('add', 'text', 'set', 'move', 'trim', 'rm', 'swap', 'split', 'motion', 'track')   # motion：anim put 带实拍放好后几层一起推近；track 只在混合编辑里加轨用（track add video …）
 EXAMPLE = '例如 [["add","素材/图.png","--dur","3"],["set","@1","x=0.1"]]。'
@@ -187,4 +187,4 @@ def commit(work, me, a, ctx, name, doc, original, timeline):
         few = ctx.get('outside') and len(actions) <= 3 and '；'.join(x for x in draft.whats if x)   # 别的 AI 直接改的一两步：改动记录里写清改了什么
         return dict(what=few or f'一起修改了 {len(actions)} 项', tracks=draft.lanes,
                     expected=hashlib.sha256(original).hexdigest(), rows=len(actions), apply=apply, say=say)
-    return o.step(work, me, name, 'add', plan, a.why, a.force)
+    return unmasked.batch(work, doc, draft.doc, o.step(work, me, name, 'add', plan, a.why, a.force))

@@ -149,6 +149,8 @@ function install(deps) {
     try { await w.loadFile(path.join(dir, PAGES.classic)); }
     catch (e) { log('fallback load failed', clean(e)); }
   }
+  // 画面没了、用户点了「恢复画面」（main.cjs）：眼前这套整页再加载一次，不换界面，后台不动。眼前是盖在上面的剪辑页、白模页：收起来回新界面，和点「回到对话」一样
+  const redraw = () => { const s = second(); if (s && s.shown) { switchTo('lite'); return; } load(current || 'classic').catch(e => log('redraw failed', clean(e))); };
   async function start() {
     const ui = mode.decide({ud: userData(), env: process.env, checking: !!deps.checking});
     const w = alive();
@@ -159,7 +161,7 @@ function install(deps) {
       w.webContents.on('did-fail-load', (_e, code, desc, _url, main) => { if (main && code !== -3 && current && current !== 'classic') fallback('页面没加载成：' + desc); });
       // Ctrl+Shift+U：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
       shortcut(w.webContents);
-      const s = second(); if (s) s.onGone = why => { if (jump) { const f = back && back.folder; jump = false; armed = false; back = null; look = null; jumpSeq++; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder: f, error: '那一页退出了：' + (why || '')}); } };
+      const s = second(); if (s) s.onGone = why => { if (jump) { const f = back && back.folder; jump = false; armed = false; back = null; look = null; jumpSeq++; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder: f, error: '那一页退出了：' + (why || '')}); const b = alive(); if (b && b.webContents.isCrashed && b.webContents.isCrashed()) load('lite').catch(e => log('redraw failed', clean(e))); } };   // 下面的新界面也没了：重新加载，不露一片空白
     }
     await load(ui);
     return ui;
@@ -217,7 +219,7 @@ function install(deps) {
     mode.write(userData(), ui, 'user'); jump = false; armed = false; jumpSeq++; switching = ui;
     // 先回话再换页：发话的那个页面马上就没了，回话要在它没了之前发出去
     setImmediate(async () => {
-      try { const w = alive(); if (current === 'classic' && ui === 'lite' && w) await w.webContents.executeJavaScript(LEAVE_JS).catch(() => {}); await load(ui); }
+      try { const w = alive(); if (current === 'classic' && ui === 'lite' && w && !(w.webContents.isCrashed && w.webContents.isCrashed())) await w.webContents.executeJavaScript(LEAVE_JS).catch(() => {}); await load(ui); }   // 页面进程没了的不等它答话：它永远不回，窗口会一直空着
       catch (e) { log('switch failed', clean(e)); }
       finally { switching = null; }
     });
@@ -478,6 +480,6 @@ function install(deps) {
   const shelf = deps.recentsHook ? require('./archive-host.cjs').install({ipcMain, isTrusted, userData, recents: deps.recentsHook, madeFolders, log, busy: busyIn, release: f => bridge.pool.drop ? bridge.pool.drop(f) : false,
     forget: f => bridge.pool.gate ? bridge.pool.gate.drop(f) : null,   // 删掉的项目：排队里记着没交成的话一起清掉
     now: archiveNow, checkOps: checking}) : null;
-  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; }};
+  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, redraw, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; }};
 }
 module.exports = {install, PAGES, CHIP_JS, CHIP_CSS, FRAME_CSS, ARM_JS, CHIP_CSS, READY_MS, gotoJs, chipJs, LEAVE_JS, COPY_CONFIRM_BYTES};

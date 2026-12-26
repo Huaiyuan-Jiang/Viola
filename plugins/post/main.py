@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import layout
+from . import layout, masked
 from .checker import Unable, asked_of, check as run_check, digest
 
 KIT = Path(__file__).resolve().parent / 'kit'   # 软件自带的那份；只复制出去，从不改它，也不把它的位置告诉别人
@@ -41,6 +41,7 @@ HELP = '''post：视频后期和特效。先看下面有没有一条命令能做
 上面的命令都做不到，才自己写（软件管按帧读原片、只把改动合回去、配声音、编码、跟踪、查成片；这一处怎么改你自己写）：
 - post kit：看这个项目的后期工具包（它放在哪、先读哪份说明，命令会告诉你）。能直接用，也能改，改了只影响这个项目。
 - post new 原片 --from 秒 --to 秒 --where 意图 [--what 去掉|换成|加上|颜色|任意] [--sound 不变|静音|任意|换成:文件@秒] [--time 不变|变速:倍数|任意] [--name 短名] [--redo 编号]
+  前面打过的码、去过的水印，做抠像、追踪拼贴、自己写的后期时，软件自动带着，不用管；再打一处码不会带着前一处，两处都要的一次写几个 --box，或者拿前一件的 成片.mp4 当素材。用户说不要哪一件，请他在后期页把它点退回；或者加 --without 编号 --why 原因。上面每条命令都一样。
   --where 写 x,y,w,h（只动这个框，可以写几次）、全画面 或 不动。软件按你声明的意图查成片，说多大就查多大。
 - post check 编号：软件查成片（原片没被改、时长和声音照意图、画面只在说的地方变、去掉的东西没留残），出放大对比图。
 - post list：这个项目的后期活和各自的状态。post reset：工具包换回软件自带的那份（改过的那份挪到旁边留着）。'''
@@ -336,8 +337,12 @@ def cmd_new(work, argv, out=None):
     p.add_argument('--name', default='')
     p.add_argument('--note', default='')
     p.add_argument('--redo', default='')   # 重做哪一件：用户给新的点了「用」，旧的就让位，不算两件撞了
+    p.add_argument('--without', default='')   # 前面打过的码、去过的水印哪几件不带，要配 --why
+    p.add_argument('--why', default='')
     a = p.parse_args(argv)
     work = Path(work).resolve()
+    alone = out is None   # 自己写 做.py 的：建好就把前面打过的码带过来；一条命令做完的，量完画面、动手做以前才带（easy.run_script）
+    out = {} if alone else out
     source = inside(work, a.source, '原片')
     rel_parts = source.relative_to(work).parts
     if (HOME in rel_parts[:1] or Path(layout.WORK).parts == rel_parts[:3]) and source.name != '成片.mp4':
@@ -374,7 +379,7 @@ def cmd_new(work, argv, out=None):
     name = re.sub(r'[\\/:*?"<>|\s.]+', '', a.name)[:12]
     number, job, folder = claim(work, name)
     spec = dict(kind='creator.post', version=1, id=job, name=a.name, note=a.note, created=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-                source=dict(file=rel, sha256=made['source']['sha256'], size=source.stat().st_size,
+                source=dict(file=rel, sha256=made['source']['sha256'], size=source.stat().st_size, **({'quick': masked._quick(source)} if source.stat().st_size > masked.BIG else {}),
                             width=info['width'], height=info['height'], fps=fps, pix_fmt=info['pix_fmt'], matrix=info['matrix'],
                             range=info['range'], tags=info['tags'], start=info['start'], duration=info['duration'], audio=bool(info['audio']),
                             audio_streams=info.get('audio_streams', 1 if info['audio'] else 0), rotation=info.get('rotation', 0)),
@@ -386,11 +391,17 @@ def cmd_new(work, argv, out=None):
     script = own(work, layout.script_rel(work, job))
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(starter(intent, work, script, kit_dir(work)), encoding='utf-8')
-    if out is not None:
-        out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=round(first - begin, 6), apart=apart)   # first：从文件开头数的
+    out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=round(first - begin, 6), apart=apart)   # first：从文件开头数的
+    if alone:
+        from . import carry
+        out['without'] = carry.bared(sys.modules[__name__], work, a.without, a.why)
+        if carry.bring(sys.modules[__name__], work, out)['way'] in ('换', '合'):
+            said = '\n'.join(x for x in (said, '认脸、跟踪、量位置，用 job.raw（没打码的原片，同样这几帧）：job.raw.read(…)、job.raw.track(…)；改画面照常用 job.each、job.filter，那份带着码。job.raw 的画面不要写进成片。') if x)
     return '\n'.join(x for x in [
-        apart,
+        out.get('carry_said') if out.get('carry_first') else '',
+        out['apart'],
         f'建好了 {HOME}/{job}/：原片 {rel} 从 {first - begin:.3f} 秒起 {count} 帧（{count * step:.2f} 秒）。',
+        '' if out.get('carry_first') else out.get('carry_said'),
         f'意图：{words(intent)}软件按这个查成片。',
         f'下一步：在 {layout.rel(work, script)} 里写这一处怎么改（开头写好了），运行它做出 成片.mp4；再用小工具运行 post check {number}，看检查结果和 检查/对比.jpg。',
         said] if x)
@@ -692,11 +703,19 @@ def status(work, folder):
     return '检查过了，等用户看' if got.get('passed') else f'检查没过（{len(got.get("problems", []))} 处）'
 
 
+def auto(work, name):
+    """软件自己合出来当素材用的那份（carry.py）。"""
+    try:
+        return bool(job_of(Path(work), name).get('auto'))
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+
+
 def cmd_list(work):
     jobs = sorted(d for d in (Path(work) / HOME).glob('*') if d.is_dir() and (d / '活.json').is_file()) if (Path(work) / HOME).is_dir() else []
     state, changed, _ = kit_state(work)
     lines = [f'工具包：{"还没放" if state == "没有" else "和软件自带的一样" if state == "原样" else "这个项目改过"}。']
-    lines += [f'- {d.name}：{status(work, d)}' for d in jobs] or ['还没有后期活。']
+    lines += [f'- {d.name}：{"软件把前面几件码合在一起的底，不用管" if auto(work, d.name) else status(work, d)}' for d in jobs] or ['还没有后期活。']
     return '\n'.join(lines)
 
 

@@ -150,8 +150,12 @@ else:
     bg = ('color', VAL)
 matte = F.Matte(session, bg, soft=SOFT, steady=STEADY, ref=768 if device == '显卡' else 512)   # 有显卡就在大一点的图上算，边缘更细
 
+seen = getattr(job, 'raw', job)   # 前面打过码的：人的形状照没遮的那份抠
+seen = seen.read(area='full') if seen is not job else None
+
+
 def fix(f):
-    matte.frame(f.array())
+    matte.frame(f.array(), next(seen).array() if seen else None)
 report = job.each(fix, area='full')
 words, nums = F.matte_report(matte.rows, H)
 extra = dict(device=device, words=words, nums=nums)'''
