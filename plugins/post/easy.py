@@ -260,6 +260,10 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
     lines, seconds = [*([out['apart']] if out.get('apart') else []), *([] if warn else told), *lines], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
     head = f'{label}{"做好了" if result["passed"] else "还没做好，下面写着哪里没过"}：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {src["file"]} 从 {whence["first"] - (src.get("start") or 0):.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
     kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
+    seen = [i for i in result['items'] if i.get('state')]
+    if seen:   # 后期页上也是这几行，回话和它说的是同一份
+        kept = [k for k in kept if not k.startswith('声音：')]
+        lines += ['做完以后把成片又看了一遍，后期页上写的也是这几行。跟用户说结果就照这几行说，没查的说没查：', *(f'- {i["name"]}：{i["detail"]}' + ''.join(n['text'] for n in i.get('notes') or ()) for i in seen)]
     if result['passed']:
         verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
     else:

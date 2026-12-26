@@ -5,6 +5,7 @@
 - 声音照意图：不变就是原片这一段的每一条音轨、每个声道（对齐到 2 毫秒以内），换成就是说好的那段（文件没被换过），静音就是静音。
 - 画面照意图：只动框里时框外没变（含整体偏色和一小块的改动）、框里确实改了；不动时哪里都没变；整张画面「任意」时确实改了；
   只调颜色时东西的位置没变（变速的也按帧对上再比）。
+- 追踪拼贴的活：每一帧的四条边有没有露出黑边、头是不是在该在的位置（tile_check.py，只提醒，不算没过）。
 - 说去掉或换成东西时：每一帧都看一遍有没有漏改（头尾、连着几帧都算），抽查的帧逐像素看边上有没有留原来那块特有的颜色、改动有没有顶到框边。
 查完写两份结论：项目隐藏草稿区里的 检查.json（给干活的 AI 看，不放在用户看得到的 后期/ 里；旧项目里已有的 后期/<编号>/检查.json 接着用），和用户文件夹（CREATOR_USER_DIR）里的验收记录（交付时只认这一份，项目里的东西写不到它）。
 从命令行跑：python -m plugins.post.checker <项目文件夹> <活编号> [--json]
@@ -28,7 +29,7 @@ from fractions import Fraction
 from operator import mul, sub
 from pathlib import Path
 
-from . import layout
+from . import layout, tile_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 HOME, OUT = '后期', '成片.mp4'
@@ -336,10 +337,10 @@ def unchanged_outside(case, problems):
     return not bad and frames == case.n, f'比了 {frames} 帧，框外变了的 {len(bad)} 帧'
 
 
-def changed_anywhere(case, problems):
-    """整张画面「任意」：至少要有一帧看得出改了。"""
-    frames = changed = 0
-    for _, count, _, shift, _ in outside(case):
+def changed_anywhere(case, problems, seen=None):
+    """整张画面「任意」：至少要有一帧看得出改了。seen 是别处已经一帧一帧比过的 (几帧, 改了几帧)，给了就不再解码一遍。"""
+    frames, changed = seen or (0, 0)
+    for _, count, _, shift, _ in () if seen else outside(case):
         frames += 1
         changed += bool(count or shift > BIAS)
     if frames != case.n:
@@ -1231,11 +1232,21 @@ def checked(case):
                 ok, note = same_layout(case, problems, out['frames'])
                 item('只变了颜色', ok, note, before)
             else:
-                ok, note = changed_anywhere(case, problems)
+                seen = None
+                if tile_check.mine(case):   # 追踪拼贴：四条边、头的位置也看一遍。只提醒，不算没过
+                    seen, told = tile_check.look(case)
+                    items += told
+                ok, note = changed_anywhere(case, problems, seen)
                 item('画面改了', ok, note, before)
             shown = strip(case, image) if mode == '不变' else []
             if shown:
                 evidence.append(dict(label=f'对比：第 {"、".join(map(str, shown))} 帧，上面原片、下面成片', image='检查/对比.jpg'))
+    if tile_check.mine(case):   # 用户在后期页直接看得到的三项：四条边、头、声音
+        heard = next(i for i in items if i['name'] == '声音')
+        heard['state'] = 'ok' if heard['passed'] else 'bad'
+        if not any(i.get('state') in ('ok', 'warn', 'none') for i in items if i is not heard):
+            items += tile_check.unseen(case, '成片和原片的帧数不一样，没法一帧对一帧看。')
+        items.sort(key=lambda i: i is heard)
     # 查的工夫成片、活.json 或原片被换了：这次的结论对不上任何一版，不写
     again = case.source.stat() if case.source.is_file() else None
     if digest(case.output) != output_sha or (case.folder / '活.json').read_bytes() != case.spec_bytes or \

@@ -228,6 +228,18 @@ class Plan:
             cv2.accumulate(self.look(size, self.camera(i, t - half + 2 * half * (k + 0.5) / n), True), total)
         return cv2.convertScaleAbs(total, alpha=1 / n)
 
+    def trail(self):
+        """出片真用的镜头，一帧一份记下来，做完以后拿成片来对（tile_check.py）。mid 是每帧正中那一刻的；镜头走得快的帧另记快门一开、一关那两刻的。plain 是「原样」、本来就不跟头的那几段帧；
+        swing 是照拍子甩过去（连落下来弹的那几下）、换模板滑过去的那几下，镜头本来就不对着头。"""
+        keys, half = ('fx', 'fy', 'ax', 'ay', 'zoom', 'turn', 'mirror', 'fold'), SHUTTER / 2 / self.fps
+        span = lambda a, b: [math.floor(a * self.fps), math.ceil(b * self.fps) + 1]   # noqa: E731
+        swing = [span(b - long / 2, b + long / 2 + 0.35) for p in self.parts for long in (HOP / math.sqrt(p['pace']),) for b, _, _ in p['hops']]
+        swing += [span(m - HALF, m + HALF) for p in self.parts[1:] for m in (p['start'] + p['how'].get('lead', 0.0),)]
+        row = lambda p: [round(float(p[k]), 6 if k == 'fold' else 5 if k == 'zoom' else 3) for k in keys]   # noqa: E731
+        return dict(keys=keys, mid=[row(self.camera(i, i / self.fps)) for i in range(self.n)],
+                    ends={i: [row(self.camera(i, i / self.fps + d)) for d in (-half, half)] for i in range(self.n) if self.looks(i) > 1},
+                    swing=swing, plain=[[round(p['start'] * self.fps), round(p['end'] * self.fps)] for p in self.parts if p['how']['move'] is plain])
+
     def look(self, size, p, soft):
         cam = (p['fx'], p['fy'], p['ax'], p['ay'], p['zoom'], p['turn'])
         corner = math.hypot(max(p['ax'], self.W - p['ax']), max(p['ay'], self.H - p['ay']))

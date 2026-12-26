@@ -871,6 +871,7 @@ def cmd_split(args):
     try:
         code, _, err = run_quiet([str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src), '-map', '0:v:0', '-an', '-c', 'copy',
                                   '-f', 'segment', '-segment_frames', ','.join(map(str, cuts)), '-reset_timestamps', '1',
+                                  '-avoid_negative_ts', 'disabled',   # 不写的话，有 B 帧时头一段整个往后推几帧才开始放
                                   '-segment_format', fmt, '-segment_format_options', 'movflags=+faststart', '%03d' + src.suffix.lower()], 300, cwd=str(work))   # 输出名只写相对的：路径里有 % 时 ffmpeg 会当成编号模板
         got = sorted(work.glob('*' + src.suffix.lower()))
         if code != 0 or len(got) != len(outs):

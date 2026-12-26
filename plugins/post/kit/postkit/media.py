@@ -137,17 +137,25 @@ def probe(path):
 
 
 def frame_times(path, lo, hi):
-    """lo 到 hi 秒附近每一帧的显示时间（排好序，按原片自己的时间）。只读包头，不解码。"""
-    code, out, err = run(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time',
-                          '-read_intervals', f'{max(lo, 0):.3f}%{hi:.3f}', path], timeout=120)
-    if code:
-        raise PostError(f'读不了 {path} 的帧时间：{err.strip()[:200]}')
-    times = set()
-    for p in json.loads(out or b'{}').get('packets', []):
-        t = p.get('pts_time') or p.get('dts_time')
-        if t not in (None, 'N/A'):
-            times.add(round(float(t), 6))
-    return sorted(times)
+    """lo 到 hi 秒附近每一帧的显示时间（排好序，按原片自己的时间）。只读包头，不解码。
+    包照解码的先后排，不照显示的先后排：有 B 帧的片子，读到第一个晚过 hi 的包就停，排在它后面、却早就该放的几帧会漏掉（一秒没几帧的、停住很久的录屏）。
+    最后读到的包解码时间到了 hi 才算读全，不到就往后多读，再把晚过 hi 的去掉。
+    没写解码时间的，读到 17 帧晚过 hi 的也算读全：编码最多让 16 帧插队。"""
+    for more in (1, 8, 60, 500, 4000):
+        code, out, err = run(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time',
+                              '-read_intervals', f'{max(lo, 0):.3f}%{hi + more:.3f}', path], timeout=120)
+        if code:
+            raise PostError(f'读不了 {path} 的帧时间：{err.strip()[:200]}')
+        times, done = set(), []
+        for p in json.loads(out or b'{}').get('packets', []):
+            t, d = p.get('pts_time') or p.get('dts_time'), p.get('dts_time')
+            if t not in (None, 'N/A'):
+                times.add(round(float(t), 6))
+            if d not in (None, 'N/A'):
+                done.append(float(d))
+        if done and max(done) >= hi or sum(t > hi for t in times) > 16:
+            break
+    return sorted(t for t in times if t <= hi + 0.0005)
 
 
 def loose(path):

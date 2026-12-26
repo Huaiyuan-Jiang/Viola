@@ -32,6 +32,8 @@ def cpu_said(frames, width, height):
     secs = frames * (width * height) / (1920 * 1080) / 25
     took = '不到半分钟' if secs < 30 else f'约 {max(1, round(secs / 60))} 分钟'
     return f'这台电脑没有可用的显卡编码，改用处理器出片，会慢一些（这样长的一段大约要{took}）。'
+EARLY = 0.0015   # 切的时刻都比那一帧早这么多秒。时刻有零头：时间线存六位小数，按毫秒计时的片子（mkv）帧和片头各差半毫秒；不提早，往上进了的那些会从下一帧才切。
+# 每秒 200 帧以内都成立：提早的加上差的最多 2.5 毫秒，不到半帧，不会倒过来多切一帧（时间线最高每秒 120 帧）。
 CHUNK = 240   # 一个 ffmpeg 进程最多切成片里这么长的一段（几句连着切，进程越少越快）
 BUDGET = 95   # 插件约定：一次调用两分钟内返回；切到这么多秒还没切完就先停，再跑一次接着切（切好的句子跳过）
 STILL = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff'}
@@ -417,7 +419,7 @@ def cut_group(ffmpeg, film, part, out, order, timeout):
     """一批连着的几句一次：从成片里这一批的起点切到终点，在每个镜头接缝上强制关键帧、按接缝分段，一个进程切完，再放进各句的文件夹。
     显卡编码挨个试。回 (用的编码器, 报错, 是不是超时了)。"""
     a0 = part[0]['a']
-    rel = [round(p['a'] - a0, 4) for p in part[1:]]
+    start, rel = max(0.0, a0 - EARLY), [p['a'] - a0 - EARLY for p in part[1:]]
     tmp = out / '.切片中'
     if is_link(tmp):
         return '', f'{tmp.name} 是链接或目录联接，不往里写也不删', False
@@ -429,11 +431,12 @@ def cut_group(ffmpeg, film, part, out, order, timeout):
             left = deadline - time.monotonic()
             if left < 3:
                 return '', '', True
-            cmd = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{a0:.4f}', '-i', str(film), '-t', f'{part[-1]["b"] - a0:.4f}',
+            cmd = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{start:.6f}', '-i', str(film), '-t', f'{part[-1]["b"] - EARLY - start:.6f}',
                    '-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', enc, *opts, '-pix_fmt', 'yuv420p']
             if rel:
-                times = ','.join(f'{t:.4f}' for t in rel)
+                times = ','.join(f'{t:.6f}' for t in rel)
                 cmd += ['-force_key_frames', times, '-f', 'segment', '-segment_times', times, '-reset_timestamps', '1',
+                        '-avoid_negative_ts', 'disabled',   # 不写的话，有 B 帧时头一段整个往后推几帧才开始放
                         '-segment_format', 'mp4', '-segment_format_options', 'movflags=+faststart']
             else:
                 cmd += ['-movflags', '+faststart']

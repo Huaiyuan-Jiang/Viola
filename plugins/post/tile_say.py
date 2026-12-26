@@ -88,14 +88,13 @@ def look(np, got, a, start, fps, size, price):
 
 
 def made(got, parts, plan, a, start, fps, by_ear, moved):
-    """做成了什么样：哪几段用了什么、跟住多少、哪几秒人不在、甩了几下。"""
+    """做成了什么样：哪几段用了什么、跟的是谁、甩了几下。"""
     route = got['route']
     how, said = route['how'], route['said']
     times = lambda ks: easy.seconds_text(ks, start, fps, most=6)   # noqa: E731
     feel = FEEL[parts[0]['style']] if by_ear else FEEL[parts[0]['style']].replace('音乐的重拍', '人的动作')
     lines = [f'整条「{parts[0]["style"]}」：{feel}。' if len(parts) == 1 else f'分了 {len(parts)} 段：开头是{parts[0]["style"]}，' + '，'.join(moved) + '。',
-             f'跟的是 --box 框住的那一块，{len(how)} 帧里跟住 {len(how) - how.count("n")} 帧。' if a.box else
-             f'{len(how)} 帧里 {how.count("f")} 帧直接认到脸，{how.count("c")} 帧（转身、被挡、甩头）按头上的花纹和前后接上。']
+             *([f'跟的是 --box 框住的那一块，{len(how)} 帧里跟住 {len(how) - how.count("n")} 帧。'] if a.box else [])]
     if got['under'] and got['under'] != '找不到':
         lines.append('素材是遮过的那份，画面用的就是它，遮住的地方没动；头是到没遮的那份上认的。')
     if who_words(said) and not a.box:
@@ -103,7 +102,7 @@ def made(got, parts, plan, a, start, fps, by_ear, moved):
     lack = {i for s, e in said.get('lack') or [] for i in range(s, e)}
     if lack:
         lines.append(f'{times(lack)}那{"几" if len(said["lack"]) > 1 else ""}个镜头里没有你说的那个人（--face {a.face}），用的是整幅原画面。')
-    gone, back = [i for i, c in enumerate(how) if c == 'n' and i not in lack], how[-1] != 'n'
+    gone = [i for i, c in enumerate(how) if c == 'n' and i not in lack]   # 跟住没有、哪几秒没跟上，做完以后的检查看着成片说（tile_check.py）；这里只说检查说不出的原因
     if gone and a.box:
         lines.append(f'{times(gone)}没跟住框里那一块（被挡住、出了画面，或者不在同一个镜头里），用的是整幅原画面。'
                      '框着跟的东西跟丢以后不会自己接回来：后面还要跟的，把那几秒分出来另做一件，--at 写它重新露出来以后的那一秒，框重新量。')
@@ -111,8 +110,6 @@ def made(got, parts, plan, a, start, fps, by_ear, moved):
         lines.append(f'{times(gone)}没认出脸：素材是遮过的，没遮的那一份找不到了，盖着的脸认不出来。这几秒用的是整幅画面；要跟就用 --box 框住他的头。')
     elif gone and got.get('masks'):
         lines.append(f'{times(gone)}没认出脸：这份素材底下打过码（{"、".join(got["masks"])}），上面又隔着别的后期，脸可能是被码盖住了，这几秒用的是整幅画面。要跟就直接拿打过码的那份来拼。')
-    elif gone:
-        lines.append(f'{times(gone)}人不在画面里（走出去了，或者完全看不出头在哪），这几秒镜头慢慢退回整幅画面{"，回来再接上" if back else ""}。')
     if any(p['style'] == '卡点翻镜' for p in parts):
         hops = [h[0] for p in plan.parts for h in p['hops']]
         why = '对着音乐的重拍。' if by_ear else {'没有声音': '这段没有声音', '没有节奏': '这段声音听不出节奏（说话、环境声这类）', '太短': '这一段太短，听不准有没有节奏'}.get(got['heard']['kind'], '这段听得出的重拍不到两下') + '，挑的是人动得最猛的那几下。'

@@ -678,6 +678,7 @@ def cmd_check(work, argv):
         return f'查不了：{scrub(error, work)}', 2
     lines = [f'{result["job"]}：' + ('过了。' if result['passed'] else f'没过，{len(result["problems"])} 处要改：')]
     lines += [f'{i}. {p}' for i, p in enumerate(result['problems'], 1)]
+    lines += [f'- {i["name"]}：{i["detail"]}' + ''.join(n['text'] for n in i.get('notes') or ()) for i in result['items'] if i.get('state')]
     lines += [f'- {e["label"]}：{Path(HOME, result["job"], e["image"]).as_posix()}（用读文件工具打开看）' for e in result['evidence']]
     return '\n'.join(lines), 0 if result['passed'] else 1
 

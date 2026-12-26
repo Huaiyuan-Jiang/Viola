@@ -118,13 +118,19 @@ function claim(folder,rel){
 const verdicts=new Map(),running=new Map();let queue=Promise.resolve();
 function keyOf(folder,j){const s=j.source_version;return [folder,j.id,j.output_sha256||'',j.spec_sha256,s?[s.size,s.mtime,s.ctime,s.ino].join(':'):'-'].join('|');}
 // 检查程序给的结果只留页面要用的几样；证据图只认这件活文件夹里的图
+// 带 state 的几项页面上一项一行直接摆出来：ok 没问题、warn 提醒（不拦着用）、none 没查、bad 没过；notes 是哪几秒怎么了，frame 是跳过去看的那一帧
+function seen(x){
+  if(!['ok','warn','none','bad'].includes(x.state))return {};
+  return {state:x.state,notes:(Array.isArray(x.notes)?x.notes:[]).filter(n=>n&&typeof n.text==='string'&&n.text.trim()).slice(0,8)
+    .map(n=>({text:n.text.trim().slice(0,200),frame:Number.isInteger(n.frame)&&n.frame>=0?n.frame:null}))};
+}
 function cleanVerdict(folder,id,d,code){
   if(!d||typeof d!=='object')return null;
   if(typeof d.error==='string'&&code===2)return {error:str(d.error,400)||'这次没查成。'};
   if(typeof d.passed!=='boolean'||(code===0)!==d.passed||!HEX.test(d.output_sha256))return null;   // 退出码和结论对不上的不认
   const lines=v=>Array.isArray(v)?v.filter(x=>typeof x==='string'&&x.trim()).slice(0,50).map(x=>x.trim().slice(0,600)):[];
   const items=Array.isArray(d.items)?d.items.filter(x=>x&&typeof x==='object'&&typeof x.name==='string').slice(0,30)
-    .map(x=>({name:x.name.slice(0,60),passed:x.passed===true,detail:str(x.detail,300),problems:lines(x.problems).slice(0,20)})):[];
+    .map(x=>({name:x.name.slice(0,60),passed:x.passed===true,detail:str(x.detail,300),problems:lines(x.problems).slice(0,20),...seen(x)})):[];
   const evidence=[];
   for(const e of Array.isArray(d.evidence)?d.evidence.slice(0,10):[]){
     if(!e||typeof e!=='object'||typeof e.image!=='string')continue;

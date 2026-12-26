@@ -90,6 +90,15 @@
     }
     return n;
   }
+  // 查的一项。带 state 的（ok 没问题、warn 提醒、none 没查、bad 没过）直接一项一行摆出来，notes 是底下哪几秒怎么了
+  function cleanItem(x) {
+    var it = {name: x.name.slice(0, 60), passed: x.passed === true, detail: typeof x.detail === 'string' ? x.detail.slice(0, 300) : ''};
+    if (['ok', 'warn', 'none', 'bad'].indexOf(x.state) < 0) return it;
+    it.state = x.state;
+    it.notes = (Array.isArray(x.notes) ? x.notes : []).filter(function (n) { return n && typeof n.text === 'string'; }).slice(0, 8)
+      .map(function (n) { return {text: n.text.slice(0, 200), frame: Number.isInteger(n.frame) && n.frame >= 0 ? n.frame : null}; });
+    return it;
+  }
   // 检查结果里能用的几样（主进程已经洗过一遍，这里再按页面要的卡一次长度）
   function cleanVerdict(v) {
     if (!v || typeof v !== 'object') return null;
@@ -97,7 +106,7 @@
     if (typeof v.passed !== 'boolean') return null;
     var lines = function (x) { return Array.isArray(x) ? x.filter(function (s) { return typeof s === 'string'; }).slice(0, 50).map(function (s) { return s.slice(0, 600); }) : []; };
     return {passed: v.passed, output_sha256: typeof v.output_sha256 === 'string' ? v.output_sha256 : '', problems: lines(v.problems),
-      items: Array.isArray(v.items) ? v.items.filter(function (x) { return x && typeof x.name === 'string'; }).slice(0, 30).map(function (x) { return {name: x.name.slice(0, 60), passed: x.passed === true, detail: typeof x.detail === 'string' ? x.detail.slice(0, 300) : ''}; }) : [],
+      items: Array.isArray(v.items) ? v.items.filter(function (x) { return x && typeof x.name === 'string'; }).slice(0, 30).map(cleanItem) : [],
       evidence: Array.isArray(v.evidence) ? v.evidence.filter(function (e) { return e && typeof e.url === 'string' && /^creator-media:\/\/f\//.test(e.url); }).slice(0, 10).map(function (e) { return {label: typeof e.label === 'string' ? e.label.slice(0, 300) : '', url: e.url}; }) : []};
   }
 
@@ -290,7 +299,9 @@
       return;
     }
     var v = verdictFor(cur); if (!v) { hd.append(el('span', 'pp-tag', '正在检查')); return; }
-    hd.append(el('span', 'pp-tag ' + (v.passed ? 'ok' : 'bad'), v.passed ? '通过' : '没通过'));
+    var seen = v.items.filter(function (it) { return it.state; }), rest = v.items.filter(function (it) { return !it.state; });
+    var warned = v.passed && seen.some(function (it) { return it.state === 'warn'; });   // 只提醒：照样能用，用的时候不多问
+    hd.append(el('span', 'pp-tag ' + (warned ? 'warn' : v.passed ? 'ok' : 'bad'), warned ? '通过，有提醒' : v.passed ? '通过' : '没通过'));
     if (!v.passed) {
       var ol = el('ol', 'pp-problems');
       v.problems.forEach(function (p) {
@@ -300,9 +311,23 @@
       });
       box.append(ol);
     }
-    if (v.items.length) {
-      var d = el('details', 'pp-items'), sm = el('summary', null, '查了哪些（' + v.items.length + ' 项）'); d.append(sm);
-      v.items.forEach(function (it) { var row = el('div', 'pp-item'); row.append(el('span', 'pp-mark ' + (it.passed ? 'ok' : 'bad'), it.passed ? '✓' : '✗'), el('b', null, it.name), el('span', null, it.detail)); d.append(row); });
+    if (seen.length) {
+      var ul = el('ul', 'pp-seen');
+      seen.forEach(function (it) {
+        var li = el('li', 'pp-line'), body = el('div'), mark = el('span', 'pp-mark ' + it.state, {ok: '✓', warn: '!', none: '–', bad: '✗'}[it.state]);
+        mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', {ok: '没问题', warn: '提醒', none: '没查', bad: '没过'}[it.state]);
+        body.append(el('b', null, it.name), el('div', 'pp-said-line', it.detail));
+        it.notes.forEach(function (n) {
+          var one = el('div', 'pp-said-line', n.text); body.append(one);
+          if (n.frame != null && sameFrames() && n.frame < cur.range.frames) one.append(button('btn sm pp-goto', '看这一帧', function () { goTo({frame: n.frame, region: null}); }, '跳到这一帧'));
+        });
+        li.append(mark, body); ul.append(li);
+      });
+      box.append(ul);
+    }
+    if (rest.length) {
+      var d = el('details', 'pp-items'), sm = el('summary', null, (seen.length ? '还查了哪些（' : '查了哪些（') + rest.length + ' 项）'); d.append(sm);
+      rest.forEach(function (it) { var row = el('div', 'pp-item'); row.append(el('span', 'pp-mark ' + (it.passed ? 'ok' : 'bad'), it.passed ? '✓' : '✗'), el('b', null, it.name), el('span', null, it.detail)); d.append(row); });
       box.append(d);
     }
     v.evidence.forEach(function (e) {

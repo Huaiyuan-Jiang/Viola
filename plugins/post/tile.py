@@ -317,7 +317,7 @@ def run(action, work, argv, host, ctx):
             return to_later(argv, f'这一条在这台电脑上要{tile_say.long_word(need)}（先告诉用户）。')
         out = out or job()
         plan = tile_draw.Plan(route, size, fps, [factor(p) for p in parts], zoom=zoom)
-        write(work, out, route, parts, zoom)
+        write(work, out, route, parts, zoom, 'box' if box else 'face' if a.face else '')
         done = True   # 脚本写好了：往后出错也留着这件活，easy.run_script 会说脚本在哪，改了能接着跑
         easy.run_script(host, work, out, timeout=None if later else 3600)
     finally:
@@ -334,7 +334,7 @@ def to_later(argv, why):
     return later_hint('追踪拼贴', argv, why)
 
 
-def write(work, out, route, parts, zoom):
+def write(work, out, route, parts, zoom, who=''):
     draft = Path(out['script']).parent
     shutil.copyfile(Path(__file__).with_name('tile_draw.py'), draft / '_tile_draw.py')
     (draft / '路线.json').write_text(json.dumps(route, ensure_ascii=False), encoding='utf-8')
@@ -354,5 +354,5 @@ def fix(f):
 
 
 report = job.each(fix, area='full')
-extra = dict(parts=PARTS)'''
+extra = dict(parts=PARTS, trail=plan.trail(), who={who!r})   # trail 是出片真用的镜头，做完以后 post check 拿它对成片：四条边、头的位置'''
     easy.write_script(work, out, '追踪拼贴（' + '、'.join(p['style'] for p in parts) + '）：镜头跟着头走，露出来的边用镜像接上。', body)

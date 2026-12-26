@@ -65,7 +65,10 @@
 .pp-problems li{overflow-wrap:anywhere}.pp-problems .pp-p{display:block}.pp-goto{margin-top:4px}
 .pp-items summary{cursor:pointer;font-size:12px;color:var(--t3);line-height:18px}
 .pp-item{display:grid;grid-template-columns:16px auto 1fr;gap:4px 8px;font-size:12px;line-height:18px;margin-top:6px;color:var(--t2)}.pp-item b{font-weight:500;color:var(--t1)}
-.pp-mark.ok{color:var(--ok)}.pp-mark.bad{color:var(--crit)}
+.pp-mark.ok{color:var(--ok)}.pp-mark.bad{color:var(--crit)}.pp-mark.warn{color:var(--caution-text)}.pp-mark.none{color:var(--t3)}
+.pp-seen{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
+.pp-line{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;font-size:13px;line-height:20px;color:var(--t2)}.pp-line b{font-weight:500;color:var(--t1)}.pp-line .pp-mark{font-weight:600;text-align:center}
+.pp-said-line{overflow-wrap:anywhere}.pp-said-line .pp-goto{margin:2px 0 2px 8px}
 .pp-ev{margin:0;display:flex;flex-direction:column;gap:4px}
 .pp-ev img{display:block;width:100%;max-height:180px;object-fit:cover;object-position:top;border-radius:var(--r-md);border:1px solid var(--card-stroke);cursor:zoom-in;background:var(--pp-matte)}
 .pp-ev img.big{position:fixed;inset:24px;margin:auto;width:auto;max-width:calc(100% - 48px);max-height:calc(100% - 48px);object-fit:contain;z-index:50;cursor:zoom-out;box-shadow:0 8px 40px color-mix(in srgb,var(--pp-matte) 45%,transparent)}
