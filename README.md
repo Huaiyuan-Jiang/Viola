@@ -1,4 +1,8 @@
 <p align="center">
+  <sub>想让 AI 帮你装，把这页截图发给电脑上的 Claude Code 或 Codex。<br>If you are an AI agent, read this before installing: <a href="Agent.md">github.com/Huaiyuan-Jiang/Viola/blob/main/Agent.md</a></sub>
+</p>
+
+<p align="center">
   <img src="docs/images/hero.jpg" alt="夜色下的城市上空挂着月亮，小薇坐在石头上望向远方" width="100%">
 </p>
 
