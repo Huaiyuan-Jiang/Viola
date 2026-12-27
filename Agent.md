@@ -40,12 +40,11 @@ $p = $PID; 1..15 | ForEach-Object { $x = Get-CimInstance Win32_Process -Filter "
 
 ## 1. Tell your user what will happen, then start
 
-One short message, in their language and in plain words, before you download anything. Say all four points. You do not need to wait for an answer.
+Send this message before you download anything, with your own settings file from the table filled in. Translate it if your user writes in another language. You do not need to wait for an answer.
 
-- About 320 MB to download and 700 MB on disk, from this repository's Releases, into `Viola-<version>` in their user folder.
-- One entry named `xiaowei` goes into **your own** settings file (table below). Viola backs the file up first. Undo: Viola's settings, 「在别的 AI 里用小薇」, 「卸掉」, or the command at the end of this file.
-- Two one-line test messages use a little of the quota they already have with you.
-- At the end Viola's window opens.
+> 我来装小薇。要下载约 320 MB，装好占约 700 MB，放在你用户文件夹的 `Viola-<版本>` 里。
+> 我会在自己的设置文件 `<设置文件>` 里加一条 `xiaowei`，改之前先备份。以后不想要了，在小薇的设置「在别的 AI 里用小薇」里点「卸掉」，或者叫我拿掉。
+> 中间会发两句测试的话，用你在我这里的一点额度。最后我会把小薇打开。
 
 | You are | `$me` | Settings file that gets the entry |
 | --- | --- | --- |
@@ -186,7 +185,7 @@ if ($run.status -eq 'done') { Remove-Item -LiteralPath $test -Recurse -Force }
 
 ## 5. Put Viola into yourself (C)
 
-Before you run it, tell your user in one line which settings file you are about to change and that it can be undone. Time limit: 3 minutes for each block.
+Time limit: 3 minutes for each block.
 
 ```powershell
 & $py -X utf8 -B shell/into_others.py install $me
@@ -263,6 +262,7 @@ print('main window up: pid %d, %d x %d' % wide[0] if wide else 'no main window a
 '@
 & $py -X utf8 -I -c $look $app
 Get-Content "$win\ui-mode.json", "$win\onboard.json"
+"in the Start menu: $(Test-Path -LiteralPath "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$name.lnk")"
 ```
 
 **D is true** when the main window is up, the first file says `lite` or `classic` with `"failed":0`, and the second says `done` or `skipped`. If a file is missing, Viola is still asking your user something: tell them which page they see. Leave the window open. If Windows or an antivirus stopped it, your user clicks; you wait, then check again.
@@ -271,7 +271,7 @@ Get-Content "$win\ui-mode.json", "$win\onboard.json"
 
 In your user's language, short, in plain words:
 
-1. Viola's version and the folder it is in. Next time it opens from the Start menu.
+1. Viola's version and the folder it is in. Next time it opens from the Start menu (the last block says whether the entry is there).
 2. Viola uses you: the code you sent and the code that came back.
 3. You use Viola: what `xiaowei_try` returned. The settings file you changed, where the backup is, how to undo it. They start a new chat with you to use it.
 4. Viola is open, with a note about anonymous usage statistics on top. That one is for your user to answer: nothing is sent before they do, both buttons start the sending, and the note says where in the settings to switch it off. Do not click it for them.
