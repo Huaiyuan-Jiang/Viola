@@ -75,7 +75,7 @@ if (!$exe -or !(Test-Path -LiteralPath $exe)) { "no installed copy found" } else
   $app = (Get-ChildItem -LiteralPath $dir -Directory | Where-Object { Test-Path -LiteralPath "$($_.FullName)\headless\link.py" } | Select-Object -First 1).FullName
   if ($app) { Set-Location -LiteralPath $app; "version " + (& "$app\runtime\python\python.exe" -X utf8 -B -c "from headless import link; print(link.version())") } else { "version too old to read" }
 }
-"running now: $(@(Get-Process | Where-Object { $_.Path -like '*\shell\node_modules\electron\dist\electron.exe' }).Count -gt 0)"
+"running now: $(Test-Path -LiteralPath "$env:LOCALAPPDATA\$name\$([char]0x7A97)$([char]0x53E3)\lockfile")"
 ```
 
 - No copy found: go on with step 2.
