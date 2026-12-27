@@ -289,4 +289,7 @@ $r = guide "{`"op`":`"own-key`",`"payload`":{`"program`":`"$me`",`"model`":`"$mo
 
 Then the rule about an AI chosen before and the `apply` block of step 4, with `own-$me` in place of `$me` in the line that starts with `$r`. Then the test, with that model as `$model`.
 
-No model named means no account or key is set up in you. OpenCode can then try its free model: `(guide '{"op":"try-free","payload":{}}').value`. Free models cannot look at pictures, so tell your user that checking footage will not work well.
+No model named means no account or key is set up in you.
+
+- OpenCode then uses its free models, and new projects in Viola start on one of them anyway. Nothing to ask and nothing to apply: do the test and leave its `$model` line as it is. Free models cannot look at pictures, so tell your user that checking footage will not work well.
+- DeepSeek Harness needs a key. Your user sets it up in DeepSeek Harness, then you run this again.
