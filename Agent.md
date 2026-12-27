@@ -40,7 +40,7 @@ $p = $PID; 1..15 | ForEach-Object { $x = Get-CimInstance Win32_Process -Filter "
 
 ## 1. Tell your user what will happen, then start
 
-One short message, in their language and in plain words. You do not need to wait for an answer.
+One short message, in their language and in plain words, before you download anything. Say all four points. You do not need to wait for an answer.
 
 - About 320 MB to download and 700 MB on disk, from this repository's Releases, into `Viola-<version>` in their user folder.
 - One entry named `xiaowei` goes into **your own** settings file (table below). Viola backs the file up first. Undo: Viola's settings, 「在别的 AI 里用小薇」, 「卸掉」, or the command at the end of this file.
@@ -125,7 +125,7 @@ Each command you run may be a new shell, so put these in front of every block be
 $dir = "$HOME\Viola-0.1.35"   # the folder from step 2
 $me  = 'codex'                # claude | codex | opencode | dsh
 $ErrorActionPreference = 'Continue'
-$utf8 = New-Object Text.UTF8Encoding $false; $OutputEncoding = $utf8; try { [Console]::OutputEncoding = $utf8 } catch {}
+$utf8 = New-Object Text.UTF8Encoding $false; $OutputEncoding = $utf8; try { [Console]::OutputEncoding = $utf8; [Console]::InputEncoding = $utf8 } catch {}   # both: without InputEncoding a pipe may add a byte order mark and step 4 fails
 $app = (Get-ChildItem -LiteralPath $dir -Directory | Where-Object { Test-Path -LiteralPath "$($_.FullName)\headless\mcp.py" } | Select-Object -First 1).FullName
 if (!$app) { throw "No Viola in $dir" }
 $py  = "$app\runtime\python\python.exe"; Set-Location -LiteralPath $app
@@ -186,7 +186,7 @@ if ($run.status -eq 'done') { Remove-Item -LiteralPath $test -Recurse -Force }
 
 ## 5. Put Viola into yourself (C)
 
-Time limit: 3 minutes for each block.
+Before you run it, tell your user in one line which settings file you are about to change and that it can be undone. Time limit: 3 minutes for each block.
 
 ```powershell
 & $py -X utf8 -B shell/into_others.py install $me
@@ -238,10 +238,30 @@ Start-Process (Get-ChildItem -LiteralPath $dir -Filter *.exe | Select-Object -Fi
 A small card saying that Viola is opening comes first. The next block waits for the main window. Time limit: 5 minutes.
 
 ```powershell
-Add-Type -Namespace Viola -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, [Out] int[] r);'
-$up = $null; 1..90 | ForEach-Object { if (!$up) { Start-Sleep 2
-  $up = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$app\") -and $_.MainWindowHandle -ne 0 } | Where-Object { $r = New-Object int[] 4; [Viola.Win]::GetWindowRect($_.MainWindowHandle, $r) | Out-Null; ($r[2] - $r[0]) -ge 600 } | Select-Object -First 1 } }
-if ($up) { "main window up, pid $($up.Id)" } else { 'no main window after 3 minutes' }
+$look = @'
+import ctypes, sys, time
+from ctypes import wintypes as w
+u, k = ctypes.windll.user32, ctypes.windll.kernel32
+k.OpenProcess.restype = w.HANDLE; k.CloseHandle.argtypes = [w.HANDLE]
+k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+app, wide = sys.argv[1].lower(), []
+def each(h, _):
+    pid, r = w.DWORD(), w.RECT()
+    if u.IsWindowVisible(h) and u.GetWindowRect(h, ctypes.byref(r)) and r.right - r.left >= 600:
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid)); p = k.OpenProcess(0x1000, False, pid.value)
+        if p:
+            name, n = ctypes.create_unicode_buffer(2000), w.DWORD(2000)
+            if k.QueryFullProcessImageNameW(p, 0, name, ctypes.byref(n)) and name.value.lower().startswith(app): wide.append((pid.value, r.right - r.left, r.bottom - r.top))
+            k.CloseHandle(p)
+    return True
+again = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(each)
+for _ in range(90):
+    u.EnumWindows(again, 0)
+    if wide: break
+    time.sleep(2)
+print('main window up: pid %d, %d x %d' % wide[0] if wide else 'no main window after 3 minutes')
+'@
+& $py -X utf8 -I -c $look $app
 Get-Content "$win\ui-mode.json", "$win\onboard.json"
 ```
 
@@ -254,7 +274,7 @@ In your user's language, short, in plain words:
 1. Viola's version and the folder it is in. Next time it opens from the Start menu.
 2. Viola uses you: the code you sent and the code that came back.
 3. You use Viola: what `xiaowei_try` returned. The settings file you changed, where the backup is, how to undo it. They start a new chat with you to use it.
-4. Viola is open. It may show a note about anonymous usage statistics. These are on by default, both buttons leave them on, and the note says where in the settings to switch them off. Do not click it for them.
+4. Viola is open, with a note about anonymous usage statistics on top. That one is for your user to answer: nothing is sent before they do, both buttons start the sending, and the note says where in the settings to switch it off. Do not click it for them.
 5. Only if you kept the AI they chose before: ask whether new projects should use you.
 6. What did not work, and the one thing they have to do. Leave this out only if A, B, C and D are all true.
 
