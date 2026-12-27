@@ -18,7 +18,7 @@ Written for Viola 0.1.35 and later.
 
 | | True when | Proof |
 | --- | --- | --- |
-| A | The latest release is unpacked | Its SHA-256 equals the one GitHub publishes |
+| A | The latest release is unpacked | Its SHA-256 equals the one GitHub publishes (step 2). If it was installed before you: its version is the latest one (step 1) |
 | B | Viola can use you | A Viola member running on you sent back the code you asked for (step 4) |
 | C | You can use Viola | A **new** session of you called `xiaowei_try` and got `"ok": true` (step 5) |
 | D | Viola is open in front of your user | Its main window is up, past the first-run guide (step 6) |
@@ -40,7 +40,7 @@ $p = $PID; 1..15 | ForEach-Object { $x = Get-CimInstance Win32_Process -Filter "
 
 ## 1. Tell your user what will happen, then start
 
-Send this message before you download anything, with your own settings file from the table filled in. Translate it if your user writes in another language. You do not need to wait for an answer.
+**Write this to your user now, as plain text in your reply, before step 2.** It is the only way they learn what you are about to change. Fill in your own settings file from the table, and translate it if your user writes in another language. You do not need to wait for an answer.
 
 > 我来装小薇。要下载约 320 MB，装好占约 700 MB，放在你用户文件夹的 `Viola-<版本>` 里。
 > 我会在自己的设置文件 `<设置文件>` 里加一条 `xiaowei`，改之前先备份。以后不想要了，在小薇的设置「在别的 AI 里用小薇」里点「卸掉」，或者叫我拿掉。
@@ -95,26 +95,27 @@ $zip = Join-Path $env:TEMP $pkg.name
 Invoke-WebRequest $pkg.browser_download_url -OutFile $zip -UseBasicParsing
 $sha = 'sha256:' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
 "published $($pkg.digest)"; "download  $sha"
-if ($sha -ne $pkg.digest) { Remove-Item -LiteralPath $zip; throw 'SHA-256 does not match. The file was removed. Do not go on with it.' } else { "A ok: $zip" }
+if ($sha -ne $pkg.digest) { Remove-Item -LiteralPath $zip; throw 'SHA-256 does not match. The file was removed. Do not go on with it.' }
+[IO.File]::WriteAllText("$env:TEMP\viola-checked.txt", $zip); "checked: $zip"
 ```
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding $false; try { [Console]::OutputEncoding = $utf8 } catch {}
-$zip = Get-ChildItem -LiteralPath $env:TEMP -Filter 'Viola-*-win-x64.zip' | Sort-Object LastWriteTime | Select-Object -Last 1
-if (!$zip) { throw 'Nothing downloaded yet.' }
+$note = "$env:TEMP\viola-checked.txt"; if (!(Test-Path -LiteralPath $note)) { throw 'Nothing downloaded and checked yet.' }
+$zip = Get-Item -LiteralPath ([IO.File]::ReadAllText($note))
 $dir = Join-Path $HOME ($zip.BaseName -replace '-win-x64$', '')
 if (Test-Path -LiteralPath $dir) { throw "$dir is already there" }
-$half = "$dir.unpacking"; if (Test-Path -LiteralPath $half) { Remove-Item -LiteralPath $half -Recurse -Force }   # left by an earlier try of this block
+$half = "$dir.unpacking-" + (Get-Random -Maximum 99999); "unpacking to $half"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $half)
 1..20 | ForEach-Object { if (!(Test-Path -LiteralPath $dir)) { try { [IO.Directory]::Move($half, $dir) } catch { Start-Sleep 3 } } }
 if (!(Test-Path -LiteralPath $dir)) { throw "could not rename $half" }
-Remove-Item -LiteralPath $zip.FullName
+Remove-Item -LiteralPath $zip.FullName, $note
 "dir = $dir"; Get-ChildItem -LiteralPath $dir | Select-Object Name
 ```
 
-Use these two blocks, not `curl.exe` or `tar`: those fail when the path has Chinese letters in it. You should see one `.exe`, one `.txt` and one folder.
+Use these two blocks, not `curl.exe` or `tar`: those fail when the path has Chinese letters in it. You should see one `.exe`, one `.txt` and one folder. If the unpacking was cut off, delete the `unpacking-` folder that block named, and only that one, then run it again.
 
 ## 3. Lines every later block starts with
 
@@ -169,16 +170,17 @@ This worked only if it shows `"ok": true`. If not, it says why; stop there.
 **The test.** A Viola member running on you has to send back a code. It takes about a minute. Time limit: 7 minutes.
 
 ```powershell
-$model = & $py -X utf8 -B -c "import sys; from core import bases; m = bases.get(sys.argv[1]).models(); print(m[0]['id'] if m else '')" $me   # OpenCode, DeepSeek Harness: $model = the one your user agreed to
+# OpenCode on an account, DeepSeek Harness: put $model = '<the model your user agreed to>' here
+if (!$model) { $model = & $py -X utf8 -B -c "import sys; from core import bases; m = bases.get(sys.argv[1]).models(); print(m[0]['id'] if m else '')" $me }
 if (!$model) { throw "Viola found no model of $me" }
 $code = 'VIOLA-' + (Get-Random -Minimum 1000 -Maximum 9999)
 $test = Join-Path $env:TEMP "viola-check-$code"; New-Item -ItemType Directory $test | Out-Null
 & $py -X utf8 -B -m headless project init $test --base $me --model $model --json 2>$null | Out-Null
 $seat = @((& $py -X utf8 -B -m headless state $test --json 2>$null | Out-String | ConvertFrom-Json).state.seats)[0]
 if ($seat.base -ne $me) { throw "the test project is not set up on $me" }
-$run = & $py -X utf8 -B -m headless run $test "Connection test. Change no files. Reply with exactly this and nothing else: $code" --timeout 300 --persist 0 --no-auto-fallback --no-install --no-watchdog --json 2>$null | Out-String | ConvertFrom-Json
-"asked $code / got $($run.reply) / status $($run.status) / member runs on $($seat.base) $($seat.model)"; $run.why; $run.error
-if ($run.status -eq 'done') { Remove-Item -LiteralPath $test -Recurse -Force }
+$run = & $py -X utf8 -B -m headless run $test "Connection test. Change no files. Reply with exactly this and nothing else: $code" --timeout 300 --persist 0 --no-auto-fallback --no-install --no-watchdog --json 2>"$test.txt" | Out-String; $raw = $run; $run = $raw | ConvertFrom-Json
+"asked $code / got $($run.reply) / status $($run.status) / member runs on $($seat.base) $($seat.model)"; $run.why
+if ($run.status -eq 'done') { Remove-Item -LiteralPath $test, "$test.txt" -Recurse -Force } elseif (!$run.status) { $raw; Get-Content -LiteralPath "$test.txt" -Tail 8 }
 ```
 
 **B is true** when `got` holds the code and `status` is `done`. `quota` means your user's quota is used up: say when it comes back.
@@ -193,7 +195,7 @@ Time limit: 3 minutes for each block.
 
 Good: in `results[0]`, `ok` is `true` (the entry is written) and `tried.ok` is `true` (Viola answered when started from it). If not, `why` tells you what to do.
 
-*Only if `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set* (`Get-ChildItem Env:CLAUDE_CONFIG_DIR, Env:CODEX_HOME -ErrorAction SilentlyContinue`): your settings are not in the usual place, so use your own command instead of the block above. Copy the settings file next to itself first and tell your user where the copy is.
+*Only if your own settings were moved*, that is, `$env:CLAUDE_CONFIG_DIR` is set and you are Claude Code, or `$env:CODEX_HOME` is set and you are Codex: use your own command instead of the block above. Copy the settings file next to itself first and tell your user where the copy is.
 
 ```powershell
 $e = & $py -X utf8 -B -m headless mcp-entry --from other | ConvertFrom-Json
@@ -293,14 +295,21 @@ In your user's language, short, in plain words:
 
 ## OpenCode and DeepSeek Harness
 
-Step 4 for these two. Viola finds you, then your user has to agree, because the model runs on their own account or key.
+Step 4 for these two. Viola's members run on the account or key set up in you, and Viola does not look at the AI programs on a PC until its user allows that. **Ask your user both things in one message:**
+
+- May Viola look at which AI programs are installed on this PC and whether they are signed in?
+- May its members use the model that is set up in you? That goes to their own account or key and may be charged per use.
+
+Only after a yes to the first. Time limit: 5 minutes, it starts every AI program it finds to look at its version and sign-in.
 
 ```powershell
+$r = guide '{"op":"look","payload":{"look":true}}'; $r.error
 $f = guide "{`"op`":`"find`",`"payload`":{`"program`":`"$me`",`"look`":true}}"; $f.error; $f.value | ConvertTo-Json
-(guide '{"op":"scan","payload":{"all":true}}').value.providers | Where-Object { $_.id -eq "own-$me" } | Select-Object -ExpandProperty own | ConvertTo-Json
+$own = (guide '{"op":"scan","payload":{"all":true}}').value.providers | Where-Object { $_.id -eq "own-$me" } | Select-Object -ExpandProperty own
+"model set up in you: $($own.model)"
 ```
 
-The second line names one `model`. **Ask your user:** may Viola's members use this model on the account or key set up in you? It may be charged per use. Only after a yes:
+`installed` is `false` although you are here: run it once more. **A model is named:** tell your user which one. After a yes to the second question, too:
 
 ```powershell
 $model = '<the model it named>'
@@ -309,7 +318,7 @@ $r = guide "{`"op`":`"own-key`",`"payload`":{`"program`":`"$me`",`"model`":`"$mo
 
 Then the rule about an AI chosen before and the `apply` block of step 4, with `own-$me` in place of `$me` in the line that starts with `$r`. Then the test, with that model as `$model`.
 
-No model named means no account or key is set up in you.
+**No model is named:** no account or key is set up in you.
 
-- OpenCode then uses its free models, and new projects in Viola start on one of them anyway. Nothing to ask and nothing to apply: do the test and leave its `$model` line as it is. Free models cannot look at pictures, so tell your user that checking footage will not work well.
+- OpenCode then uses its free models, and new projects in Viola start on one of them anyway. Nothing to apply: do the test as it is. Free models can be slow, and they cannot look at pictures, so tell your user that checking footage will not work well.
 - DeepSeek Harness needs a key. Your user sets it up in DeepSeek Harness, then you run this again.
