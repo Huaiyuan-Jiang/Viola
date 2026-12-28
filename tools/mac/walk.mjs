@@ -128,7 +128,7 @@ await walk.step('welcome', '第一次打开的几屏：选界面、先不接 AI'
   if (await pg.sees('.aiask [data-act=aiself]')) { d.ask = await walk.snap('接AI'); await pg.click('.aiask [data-act=aiself]', { name: '我自己填' }); await pg.until("!!document.querySelector('.aichip')", 30000, '各家 AI 的清单'); did.push('没让它查电脑上的 AI'); }
   if (await pg.sees('[data-act=aiskip]')) { await pg.click('[data-act=aiskip]', { name: '先跳过' }); did.push('点了先跳过'); }
   await pg.until("!!document.querySelector('#homeHero')&&document.querySelector('#dock').style.display!=='none'", 20000, '首页');
-  for (let i = 0; i < 12; i++) { if (await pg.sees('#tlHide')) { await pg.tidy(); did.push('看过了统计说明'); break; } await sleep(500); }
+  for (let i = 0; i < 12; i++) { if (await pg.sees('#tl-hide')) { await pg.tidy(); did.push('看过了统计说明'); break; } await sleep(500); }
   return (did.join('，') || '以前走过这几屏，直接到了首页') + '，到了首页。';
 }, { ms: 100000, need: ['open'] });
 

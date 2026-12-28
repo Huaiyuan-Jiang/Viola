@@ -38,7 +38,7 @@ const SPOT = `(q=>{
 })`;
 // 自己冒出来、用户会顺手关掉的几样：挡住了要点的东西时先关它
 const POPUPS = [
-  [{ sel: '#tlHide' }, '匿名用量统计的说明'],
+  [{ sel: '#tl-hide' }, '匿名用量统计的说明'],
   [{ sel: '#oth-no' }, '「要不要装进别家 AI」那一问'],
   [{ sel: '.fh-note button', text: '知道了' }, '功能说明小卡'],
 ];

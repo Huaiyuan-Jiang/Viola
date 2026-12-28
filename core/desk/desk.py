@@ -280,7 +280,8 @@ class Desk:
         got = model_kit.background(argv, cwd, env, checks) if checks is not None and argv is not command else model_kit.background(argv, cwd, env)
         if argv is command:   # a member's own command: in a job of its own, as its harness is, so the guard around the desk (which lets a plugin's keeper break away) does not let this one
             bind(got[0])
-            got[0].kept = sys.platform == 'darwin'   # kill_tree 认这个：先叫 keep.py 收
+            if sys.platform == 'darwin':
+                got[0].kept = True   # kill_tree 认这个：先叫 keep.py 收
         return got
 
     def launcher(self, seat):
