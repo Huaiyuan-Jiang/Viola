@@ -54,7 +54,7 @@ function rename(folder,rel,name){
     if(process.platform==='win32'){
       // Windows 上 os.rename 不允许替换目标。Node 的 rename 默认会覆盖，先查名字也挡不住并发写入。
       const code='import os,sys\ntry: os.rename(sys.argv[1],sys.argv[2])\nexcept OSError as e: print(e.errno);sys.exit(1)';
-      const r=require('node:child_process').spawnSync(process.env.CREATOR_PYTHON||'python',['-I','-S','-c',code,hit.abs,dst],{windowsHide:true,encoding:'utf8',timeout:15000});
+      const r=require('node:child_process').spawnSync(process.env.CREATOR_PYTHON||'python',['-I','-S','-B','-c',code,hit.abs,dst],{windowsHide:true,encoding:'utf8',timeout:15000});
       if(r.status!==0)throw Object.assign(Error(),{code:Number(r.stdout)===17?'EEXIST':'EACCES'});
     }else if(dir||there)fs.renameSync(hit.abs,dst);
     else{

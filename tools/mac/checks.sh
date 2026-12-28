@@ -21,7 +21,8 @@ fi
 
 {
   echo "== 用过以后签名还好不好（好的说明没往程序里写东西）"
-  codesign --verify --deep --strict "$APPDIR" 2>&1 && echo "签名还是好的"
+  codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | grep -v -e '^--prepared' -e '^--validated' | head -40
+  codesign --verify --deep --strict "$APPDIR" >/dev/null 2>&1 && echo "签名还是好的"
   echo "== 从网上下载的包，里面每个文件都带隔离标记：自带的小程序会不会被拦"
   rm -rf /tmp/xw-q; ditto "$APPDIR" "/tmp/xw-q/小薇.app"
   xattr -r -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "/tmp/xw-q/小薇.app"

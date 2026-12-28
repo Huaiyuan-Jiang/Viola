@@ -152,7 +152,7 @@ class Job(base.Job):
                 'm=sys.argv[2] if len(sys.argv)>2 else None;'
                 's=o.InferenceSession(m,providers=["CPUExecutionProvider"]) if m else None;'
                 'print(json.dumps(o.get_available_providers()))')
-        argv = [sys.executable, '-I', '-c', code, str(runtime_dir)] + ([str(model)] if model else [])
+        argv = [sys.executable, '-I', '-B', '-c', code, str(runtime_dir)] + ([str(model)] if model else [])
         try:
             done = subprocess.run(argv, capture_output=True, timeout=180, creationflags=HIDE, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:

@@ -74,7 +74,7 @@ function flushIn(ms, soon = false) {
   if (timer && due <= at) return;
   clearTimeout(timer); due = at; timer = setTimeout(flush, ms); if (timer.unref) timer.unref();
 }
-function args(...more) { return ['-I', '-X', 'utf8', path.join(__dirname, 'telemetry.py'), 'flush', ...more]; }
+function args(...more) { return ['-I', '-B', '-X', 'utf8', path.join(__dirname, 'telemetry.py'), 'flush', ...more]; }
 function flush() {
   timer = null;
   if (!on || quitting || state() !== 'on') return;   // 说明框还没出现过：只记着，出现时 shown 会再叫

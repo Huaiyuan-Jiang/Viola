@@ -1017,7 +1017,7 @@ function notePid(j,pid,live){
   const seen=Date.now(),tmp=j.tmp,active=()=>live()&&j.tmp===tmp&&j.pid===pid&&!j.stopped;
   const timer=setTimeout(()=>{
     if(!active())return;
-    require('node:child_process').execFile(py,['-I','-S','-c',birthScript,String(pid)],
+    require('node:child_process').execFile(py,['-I','-S','-B','-c',birthScript,String(pid)],
       {windowsHide:true,timeout:3000},(err,out)=>{
         if(err||!active()||!/^\d{18,19}$/.test(out.trim()))return;
         // 父进程收到号码后才启动的同号进程绝不能写进记录。
