@@ -138,7 +138,11 @@ await walk.step('project', '新建项目', async d => {
   if (await pg.eval('!!(' + LITE + ')')) { await pg.click('#classicBtn', { name: '换回旧界面' }); honest('还没接 AI 时，简洁界面自己建不了空项目，新建项目这一步是换到完整界面点的。'); }
   pg = await app.find(CLASSIC, 40000, '完整界面画好'); await sleep(800);
   if (!await pg.sees('#new-project-btn')) await pg.click('#nav-home', { name: '首页' });
-  await pg.click('#new-project-btn', { ms: 20000, name: '新建项目' }); await pg.fill('#np-name', name, { name: '项目名字' });
+  await pg.click('#new-project-btn', { ms: 20000, name: '新建项目' });
+  if (!await pg.until("!!document.querySelector('#np-name')", 6000, '新建项目的框').catch(() => false)) {   // 首页的横幅晚到一步，版面下移，偶尔点空
+    app.notes.push('第一次点「新建项目」没弹出框，又点了一次。'); await pg.click('#new-project-btn', { name: '新建项目' });
+  }
+  await pg.fill('#np-name', name, { name: '项目名字' });
   d.where = await pg.eval("document.querySelector('.np-where')?.innerText||''"); await pg.click('.np-sheet .mp-yes', { name: '创建' });
   const s = await pg.until(`(()=>{const s=creatorPage.getSnapshot(),e=document.querySelector('.np-err:not(.hidden)');if(e&&e.innerText)return {bad:e.innerText};return s&&s.name===${JSON.stringify(name)}&&!document.querySelector('#project-page').classList.contains('hidden')?{folder:s.folder}:null;})()`, 60000, '项目建好');
   if (s.bad) throw Error('软件说没建成：' + s.bad);
@@ -331,8 +335,10 @@ if (fake && fs.existsSync(fake)) {
       if (r === 'sent') return '电脑上的 AI 程序它已经认得，说完一句直接开工了。';
       d.said = await walk.snap('还没接上AI'); await pg.click('[data-act=goconnect]', { name: '去接 AI' });
     }
+    if (await pg.sees('#oth-no')) await pg.tidy();
     await pg.click('[data-act=aifind]', { ms: 15000, name: '帮我找找' }); let got = null, still = 0;
     for (const end = Date.now() + 60000; Date.now() < end;) {   // 找的时候清单还是旧的：有能用的就算找完；一直没有的话，不转圈以后再多等 12 秒
+      if (await pg.sees('#oth-no')) { await pg.tidy(); still = 0; }   // 「要不要装进别家 AI」那一页会整页换上来，不关掉读不到清单
       got = await pg.eval("(()=>{const l=[...document.querySelectorAll('.aichip')];return {busy:!l.length||!!document.querySelector('.aidetail .spin,.asklater,.aiask'),all:l.map(b=>b.innerText.trim()),ready:l.filter(b=>b.querySelector('.sd.ready')).map(b=>b.dataset.v)};})()");
       if (!got.busy && got.ready.length) break; if (got.busy) still = 0; else if (!still) still = Date.now(); else if (Date.now() - still > 12000) break; await sleep(300);
     }
