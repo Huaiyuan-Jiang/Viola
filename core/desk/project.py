@@ -16,6 +16,8 @@ from ..bases import consent
 from ..for_model import kit as model_kit
 from ..gate import facts
 from . import legacy as renamed
+from . import listening, priced
+from . import standing
 from .memory import read_goal   # keep project.read_goal available to older callers
 
 HOME = '.creator'
@@ -87,7 +89,7 @@ def quota_reset(base_name, is_quota=False, seen=None, now=None):
         seen[base_name] = snap
     return events.quota_state(events.extract_resets_at(seen[base_name], now=now), is_quota=is_quota, now=now)
 YOU = dict(owner='你', desk='软件')   # how the owner's own conversation names the two who are not agents
-LOST = dict(text='软件刚才断了，不确定这次操作成没成。先看一眼对话，没看到再试一次。', code=3)   # it took the request and was killed before answering
+LOST_REPLY = dict(text='软件刚才断了，不确定这次操作成没成。先看一眼对话，没看到再试一次。', code=3)   # it took the request and was killed before answering
 HELPER, GONE = ('临时帮手', '听写帮手'), '已离开的成员'   # a temporary helper given no title of its own (one that listens), and one no record names any more
 OLD_ON = dict(用户='owner', 软件='desk')   # whom a job waits for, in older records that wrote it in words; newer ones write the seat
 OLD_OWNER, OLD_STOPPED = 'c11c5f262dc7e820', '917855685844d961'   # two more old wordings, known only by digest (renamed.digest) so the words are not in the software
@@ -140,6 +142,7 @@ def fitted(usual):
 SETTINGS = ('base', 'model', 'title', 'trade', 'about', 'read_only', 'effort')   # what the user sets for a seat; the rest of its entry (session and the like) is the desk's
 CHECKED = dict(passed='已通过', failed='没通过', broken='检查出错', skipped='已跳过', waived='已放行', later='没查完', stopped='已停止', unconfirmed='待同意运行')   # the window's words (shell/check-ui.js STATE)
 WAIVED = '已放行，下次交付时这条检查没通过或出错会自动跳过一次。已经结束的任务不会自动重来，需要它重新提交就在对话里说一声。'
+WAIVED_THESE = '已放行，只认现在这一份文件，下次交付时你选中的问题会自动跳过一次。成员要是正在重做，文件变了就要在新的结果上再放行。要是已经停下了，在对话里让它再交一次。'
 SHORT = lambda path: '' if path.startswith('.creator/') else path   # noqa: E731  the software's own folder (a sheet of frames, a scratch file) is no place the user needs to know
 KIT = dict(ask='问了{who}', tell='给{who}捎了话', answer='回答了{who}的问题', wait='等{who}回话', check='自己检查了一遍', later='把一条命令放到后台去跑', cancel='停了一条后台命令', propose='记下一条你的习惯',
            frames='看了画面', listen='看了声音的起伏', material='把资料转成文字', fetch='下载素材', gen='生成图片或视频', sfx='找音效', post='做后期效果', draftcheck='查剪映草稿', wc='数了字数',
@@ -184,7 +187,7 @@ def setup(folder, base=None, model=None, team=None, plugins=None, title=None, tr
                                            trade=trade or old.get('trade'), session=old.get('session'))
     only(viola, read_only, old)
     if (viola['base'], viola['model']) != (old.get('base'), old.get('model')):
-        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # a thinking level was said for the old model
+        [viola.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort', 'no_thinking')]   # a thinking level was said for the old model
         viola['session'] = None
     for seat, info in (team or {}).items():
         fine(seat, [*project['seats'], *(team or {})])
@@ -324,7 +327,9 @@ def done_so_far(folder, now=None):
         code = re.search(r'退出码\s*(-?\d+)', got or '')
         state = ('还没有结果（在跑，或者软件关过、它已经断了）' if got is None else '完成了' if code and code.group(1) == '0' else
                  f'没成（退出码 {code.group(1)}）' if code else '超过时间上限被停了' if '时间上限' in got else '有结果了：' + got.splitlines()[0][:60])
-        jobs.append(f'第 {e.get("id")} 号 `{str(e.get("text") or "")[:80]}` {state}')
+        ran = str(e.get('text') or '')
+        ran = ran if len(ran) <= 300 else ran[:300].rsplit(' ', 1)[0] + ' ……（太长，后面没写）'   # whole where it can be: it is copied to run it again
+        jobs.append(f'第 {e.get("id")} 号 `{ran}` {state}')
     jobs and out.append('- 后台任务：' + '；'.join(jobs))
     saved = []   # what is at the top of 导出/ and 交付/: a folder (a CapCut draft package) is one thing, with how many files it holds
     for top in ('导出', '交付'):
@@ -345,26 +350,34 @@ def done_so_far(folder, now=None):
 def history(folder, seat=None, last=8, after=0, skip=0):
     """What a newcomer needs to take over from the folder alone, and every word said to its seat about work not yet done.
     after: a temporary helper's jobs before this number were another helper's of the same name. Only the jobs it tells are read.
-    skip: the job at hand, whose task goes with it anyway (told to a new conversation mid-job, it came three times)."""
+    skip: the job at hand, whose task goes with it anyway (told to a new conversation mid-job, it came three times); or several, when what
+    earlier jobs were told goes along too (job.UNSENT)."""
+    skip, *late = skip if isinstance(skip, (list, tuple)) else [skip]
     home, lines, mine = home_of(folder), [], []
     said = events.read(home)
-    for number in reversed(numbers(home)):
+    for number in reversed([n for n in numbers(home) if n not in late]):
         if len(lines) == last:
             break
         if number == skip or not (job := events.meta((path := home / 'jobs' / str(number)) / 'job.json')).get('seat'):
             continue
         result, task = events.meta(path / 'result.json'), (str(events.meta(path / 'card.json').get('task') or '').strip().splitlines() or [''])[0][:80]
+        if result.get('delivery') == 'unknown':
+            continue
         ended = f'{result.get("group")}，{result.get("why")}这件活期间变了的文件：{(result.get("changed") or [])[:6]}' if result else '断在半路，没有结束记录'
         lines.insert(0, f'第 {number} 件（{job["seat"]}）：{task} → {ended}')
     for number in reversed(seats_of(home, said).get(seat, []) if seat else []):   # the jobs of this seat since it last got something done: waiting, stopped, broken, out of quota
         if number <= after or events.meta(home / 'jobs' / str(number) / 'result.json').get('status') == 'done':
             break
-        mine.insert(0, number) if number != skip else None
+        if number not in (skip, *late) and events.meta(home / 'jobs' / str(number) / 'result.json').get('delivery') != 'unknown':
+            mine.insert(0, number)
     done = done_so_far(folder)   # what is there to go on from, said whether earlier jobs are or not (a job broken off midway has none)
     if not lines:
         return done
     got = {e.get('id'): e.get('job') for e in said if e['kind'] == 'msg.got'}   # a message handed out again belongs to the job that got it last
-    told = [f'{e.get("id")} 号，{e.get("sender")}' + (f'（更正 {e["fixes"]} 号）' if e.get('fixes') else '') + f'：{e.get("text", "")}' for e in said if e['kind'] == 'msg' and got.get(e.get('id')) in mine]
+    text = {e.get('id'): e.get('text', '') for e in said if e['kind'] == 'msg'}
+    to = lambda e: '、'.join(f'{n} 号「{text.get(n, "")}」' for n in e.get('covers') or [e['re']])   # noqa: E731  an answer names a number: this conversation never heard what it was
+    told = [f'{e.get("id")} 号，{e.get("sender")}' + (f'（更正 {e["fixes"]} 号）' if e.get('fixes') else '') + (f'（答复你的 {to(e)}）' if e.get('re') else '') + f'：{e.get("text", "")}'
+            for e in said if e['kind'] == 'msg' and got.get(e.get('id')) in mine]
     return ('这个项目之前做过的事（最近的在后）：\n' + '\n'.join(lines[-last:]) +
             f'\n完整记录在工作目录的 {HOME}/ 里：events.jsonl 是往来的消息，jobs/编号/ 是每件活的经过和结果。' +
             (f'\n\n你手上的活（第 {"、".join(map(str, mine))} 件）没有做完。当时对你说过的话按先后列在下面，后面的和前面冲突时以后面的为准：\n' + '\n'.join(told) if told else '') +
@@ -394,10 +407,10 @@ def preferences(read, home, info):
         return f'（用户的偏好这次没读到：{type(error).__name__}：{error}。照软件自带的做法做，回话里告诉用户偏好没读到。）'
 
 
-def take_over(folder, argv, card=None):
+def take_over(folder, argv, card=None, run=''):
     """The request handed to the desk running for this folder: (its answer, None). When no desk takes it, this call gets the one right
     to be that desk: (None, the hold for open_desk). Never both, and never two callers at once."""
-    while not (answer := hand(folder, argv, card)):
+    while not (answer := hand(folder, argv, card, run)):
         if hold := events.claim(home_of(folder) / 'desk.lock'):   # one closing down holds it till its heartbeat is gone
             return None, hold
         time.sleep(0.05)
@@ -422,9 +435,9 @@ def open_desk(folder, hold=None, **settings):
         raise
     desk.owner_calls['state'] = lambda: state(folder, False, {desk.number_of(seat): seat for seat in list(desk.running)},
                                               {n: dict(i) for n, i in list(desk.seats.items()) if i.get('temp')},
-                                              fallback=dict(project, seats={n: dict(i) for n, i in list(project['seats'].items())}))   # its temporary seats live only in it
+                                              fallback=dict(project, seats={n: dict(i) for n, i in list(project['seats'].items())}), decided=desk.answers.says)   # its temporary seats live only in it
     desk.owner_calls['change'] = lambda text: apply(desk, project, **json.loads(text), mailbox=True)
-    desk.owner_calls['waive'] = lambda check, reason, seat, rid: rules.waive(home, check, reason, seat or None, rid) and None
+    desk.owner_calls['waive'] = lambda check, reason, seat, rid, scope=None: rules.waive(home, check, reason, seat or None, rid, json.loads(scope) if scope else None) and None
     desk.project = project
     return desk
 
@@ -518,7 +531,7 @@ def change(folder, op, **args):
         desk.run()
 
 
-def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None, effort=None):
+def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade=None, about=None, read_only=None, stop=False, name=None, mailbox=False, on=None, defaults=None, available=None, effort=None, stop_job=None):
     """One change, checked first; a seat at work is stopped first if the user said so. Seats in a conversation are told it next time (not in the timeline)."""
     from .. import bases
     def do():
@@ -545,7 +558,9 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         if level and op != 'remove' and level not in bases.get(base or info['base']).efforts(model or info['model']):
             raise No(f'{bases.get(base or info["base"]).title} 的这个模型不支持「{level}」这一档。', 'bad_input')
         flipped = op == 'set' and read_only is not None and bool(read_only) != bool(info.get('read_only'))   # the rule changes mid-job: the old job stops first
-        stopped = free(desk, seat, title_of(info, seat), stop, '去掉' if op == 'remove' else '换' if fresh else '改只读') if fresh or flipped else None
+        if (info.get('read_only') if read_only is None else read_only) and (op == 'add' or op == 'set' and (fresh or flipped)) and getattr(kind := bases.ALL.get(base or info['base']), 'holds_read_only', None) is False:
+            raise No(bases.CANNOT.format(title=kind.title), 'bad_input')   # one set so before keeps its other settings changeable: it is stopped when it is to start (run_turn)
+        stopped = free(desk, seat, title_of(info, seat), stop, '去掉' if op == 'remove' else '换' if fresh else '改只读', stop_job) if fresh or flipped else None
         if op == 'remove':
             desk.cancel(seat) if 'open_card' in info else None   # its job that was waiting for answers ends here
             for m in [m for m in desk.msgs if m['to'] == seat and m['ask'] and not m['done']]:   # whoever asked it does not wait in vain
@@ -564,6 +579,8 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
             if fresh:
                 [info.pop(k, None) for k in ('faded', 'sent', 'heard', 'blind', 'effort')]   # one said for the old model is not the new one's
                 info['session'] = None
+            if base or model or effort is not None:   # picked again, the same or not: thinking is asked for again too
+                info.pop('no_thinking', None)
             if effort is not None:   # taken up from the next turn on; the turn at work goes on as it was (no stop)
                 info.pop('effort', None)
                 info.update({'effort': level} if level else {}, model=bases.shown(info['base'], info['model']))   # a level kept in the model's name gives way to the one picked now
@@ -590,12 +607,12 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         return no.out
 
 
-def free(desk, seat, title, stop, what):
+def free(desk, seat, title, stop, what, stop_job=None):
     """A seat at work is stopped first, if the user said so: the number of the job stopped, or None when it was not at work."""
     if seat not in desk.running:
         return None
     number = desk.number_of(seat)
-    if not stop:
+    if not stop or (stop_job is not None and stop_job != number):
         raise No(f'{title}手上有活（第 {number} 件），先让它停下才能{what}。', 'busy', job=number)
     desk.cancel(seat)
     if not desk.lock.wait_for(lambda: seat not in desk.running, 60):
@@ -603,7 +620,7 @@ def free(desk, seat, title, stop, what):
     return number
 
 
-def hand(folder, argv, card=None):
+def hand(folder, argv, card=None, run=''):
     """Pass a request to the desk already running for this folder: its answer dict(text, code), code 0 only for an answer, never for an
     error. None when no desk took it (none there, or it stopped before taking it), so the caller can do it itself without doing it twice."""
     box = home_of(folder, 'kit', 'box')
@@ -611,7 +628,7 @@ def hand(folder, argv, card=None):
     if not events.alive(box / 'alive'):
         return None
     said = dict(seat='owner', argv=list(argv), cwd=str(folder), card=card, job='')
-    events.save(name.with_suffix('.q'), dict(said, mac=events.signed(events.peek(events.owner_key(folder), ''), name.name, said)))   # signed with the user's key, not the word 'owner' (never the key itself)
+    events.save(name.with_suffix('.q'), dict(said, run=run, mac=events.signed(events.peek(events.owner_key(folder), ''), name.name, said), own=priced.proof(name.name, said)))   # signed with the user's key, not the word 'owner' (never the key itself)
     while events.alive(box / 'alive') and not (answer and answer['code'] != SHUT):   # one closing down said so: wait till it is gone
         time.sleep(0 if (answer := answer or events.peek(name.with_suffix('.a'))) and answer['code'] != SHUT else 0.05)
     if answer is None:   # the desk is gone: a request it never took is withdrawn; one it took was answered before it went (see Desk.run)
@@ -619,30 +636,31 @@ def hand(folder, argv, card=None):
             name.with_suffix('.q').unlink()
             return None
         except FileNotFoundError:
-            answer = events.peek(name.with_suffix('.a'), LOST)   # unless it was killed while at it
+            answer = events.peek(name.with_suffix('.a'), LOST_REPLY)   # unless it was killed while at it
     name.with_suffix('.a').unlink(missing_ok=True)
     return None if answer['code'] == SHUT else answer
 
 
-def send(folder, action, to, text, card=None, fixes=None, shown='', **settings):
+def send(folder, action, to, text, card=None, fixes=None, shown='', run='', **settings):
     """The owner's side of the mailbox: ask an agent, tell it something, or answer its question (to = question number).
 
     If a desk is already running for this folder the message is handed to it and this returns at once. Otherwise this
     call becomes the desk and returns when every agent has stopped; for `ask` it returns that job's result."""
-    answer, hold = take_over(folder, [action, str(to), text] + (['--fixes', str(fixes)] if fixes else []) + (['--shown', shown] if shown else []), card)
+    answer, hold = take_over(folder, [action, str(to), text] + (['--fixes', str(fixes)] if fixes else []) + (['--shown', shown] if shown else []), card, run)
     if answer:   # else no desk took it (none there, or one closing down), so this call becomes the desk
-        return dict(status='handed' if answer['code'] == 0 else 'crashed' if answer is LOST else 'blocked', why=answer['text'],
+        return dict(status='handed' if answer['code'] == 0 else 'crashed' if answer is LOST_REPLY else 'blocked', why=answer['text'],
                     **({'reach': answer['reach']} if answer.get('reach') else {}))
     from ..for_model.kit import Bad
     desk, asked = open_desk(folder, hold, **settings), None
+    desk.door.outside = not priced.USERS_OWN
     try:   # turned down here as a desk already running turns it down: in words, and this desk closes at once (no heartbeat left behind)
         if action == 'answer':
             asked = desk.msgs[int(to) - 1] if str(to).isdigit() and 0 < int(to) <= len(desk.msgs) else None
             if not asked or not asked['ask'] or asked['to'] != 'owner':
                 raise Bad('这不是发给你回答的问题。' if asked else '没有这个问题编号。')
-            desk.reply(asked, 'owner', text)
+            desk.reply(asked, 'owner', text, run=run, click=(card or {}).get('listen_click'))
         else:
-            watch = desk.post('owner', to, text, ask=action == 'ask', card=card, fixes=fixes, shown=shown)['id']
+            watch = desk.post('owner', to, text, ask=action == 'ask', card=card, fixes=fixes, shown=shown, run=run)['id']
     except Bad as problem:
         return dict(status='blocked', why=str(problem))
     finally:
@@ -673,24 +691,35 @@ def resume(folder, **settings):
     return desk.last.get(desk.viola) or next(iter(desk.last.values()), dict(status='noted', why='没有停在半路的活。'))
 
 
-def waive(folder, check, reason='', seat=None):
+RESUBMIT = '这份检查结果放行不了，它和现在的文件或检查对不上。请在对话里让成员重新交一次，再放行新的那次。'   # opening the page again changes nothing: only a new delivery is seen with what a waiver goes by
+
+
+def waive(folder, check, reason='', seat=None, scope=None):
     """The user lets one of the checks pass once: by the desk at work for the folder, else straight into the project's record. Only the user:
     a command run by a member is turned down (its programs carry CREATOR_SEAT), and members are never told the command."""
     if os.environ.get('CREATOR_SEAT'):
         raise No('只有用户能放行检查。', 'not_owner')
+    if scope and scope.get('files') and not scope.get('content_id'):
+        raise No(RESUBMIT, 'retry')   # a result kept from before the update, or a file that could not be read when it was checked
     if not (home_of(folder) / 'project.json').exists():
         raise No('这个文件夹还没建成项目。', 'no_project')
+    if scope:
+        from . import rules
+        taken = rules.read(home_of(folder), judged=True)   # as a job takes them: the software's own from before an update are the version it ran (tools/old_checks.py)
+        current = rules.listed(taken).get(check)   # none: the check folder's own fault, which no version goes with
+        if (rules.check_version(taken, *current) if current else None) != scope.get('check_version'):   # a result kept from before the update names none
+            raise No(RESUBMIT, 'retry')
     rid = uuid.uuid4().hex
-    answer, hold = take_over(folder, ['waive', check, reason, seat or '', rid])
+    answer, hold = take_over(folder, ['waive', check, reason, seat or '', rid] + ([json.dumps(scope, ensure_ascii=False)] if scope is not None else []))
     if hold:   # no desk, or it stopped just then: written here, once, with no desk starting meanwhile
         from . import rules
         try:
-            rules.waive(home_of(folder), check, reason, seat or None, rid)
+            rules.waive(home_of(folder), check, reason, seat or None, rid, scope)
         finally:
             events.let_go(hold)
     elif answer['code']:
         raise No(answer['text'], 'retry')
-    return dict(status='noted', why=WAIVED)
+    return dict(status='noted', why=WAIVED_THESE if scope else WAIVED)
 
 
 class Named(dict):
@@ -727,9 +756,10 @@ def title_of(info, seat):
     return title or ('Viola' if seat == 'viola' else HELPER[0] if info.get('temp') else seat)
 
 
-def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
+def state(folder, ask_desk=True, live={}, temps={}, fallback=None, decided=standing.decided):
     """Every seat's state, what waits for the owner, and the project as a whole. The one place a UI learns these from:
     a running desk answers for the jobs it is running (`live`) from its own memory, so what a model writes into their records changes nothing.
+    `decided`: what the user answered to a question asked once for every project, as that desk knows it (a file alone may be another's writing).
     `temps`: the running desk's temporary seats (never in project.json), listed after the others with temp True."""
     answer = hand(folder, ['state']) if ask_desk else None
     if answer and answer['code'] == 0:   # an error there is never the state: it is read from the files then
@@ -780,8 +810,9 @@ def state(folder, ask_desk=True, live={}, temps={}, fallback=None):
         seats.append(dict(seat, text=text, line=line))
     beat = home / 'kit' / 'box' / 'alive'   # a live desk keeps it fresh and writes its process id in it
     pid = events.owner(beat)   # one read: alive and its process id never disagree
-    asks = [dict(id=m['id'], sender=m['sender'], text=m['text'], t=m['t'], **{k: v for k, v in (m.get('card') or {}).items() if k in ('choices', 'lead', 'confirm')}) for m in msgs if m['to'] == 'owner' and m['ask'] and m['id'] not in answered
-            and (m['sender'] in team or pid is not None)]   # with no desk a helper is gone (it lives in one), as is one removed: the next desk closes their questions
+    asks = [dict(id=m['id'], sender=m['sender'], text=m['text'], t=m['t'], **{k: v for k, v in (standing.whole(m) or (m['card'] if listening.ours(m) else priced.card(m))).items() if k in ('choices', 'lead', 'confirm', 'listen')}, **({'only_user': True} if (whose := 'user' if standing.key_of(m) or listening.ours(m) else priced.whose(m['text'])) else {}), **({'money': True} if whose == 'money' else {})) for m in msgs if m['to'] == 'owner' and m['ask'] and m['id'] not in answered
+            and (not listening.ours(m) or listening.valid(folder, m))
+            and (m['sender'] in team or pid is not None) and not (standing.key_of(m) and (decided(standing.key_of(m)) is not None or not standing.whole(m)))]   # with no desk a helper is gone (it lives in one), as is one removed: the next desk closes their questions
     code = 'working' if any(s['code'] not in ('idle', 'waiting') for s in seats) else 'needs_you' if asks else 'idle'
     quota_seats = [s for s in seats if (s['last'] or {}).get('status') == 'quota']
     top_q = (dict(resets_at=quota_seats[0]['resets_at'], resets_text=quota_seats[0]['resets_text'], resume_hint=quota_seats[0]['resume_hint'])
@@ -826,7 +857,7 @@ def said(e, called):
     owner and the agents said to each other; 'work' is what one agent did meanwhile, in words anyone can read."""
     kind = e['kind']
     if kind == 'msg':   # a command handed to the software is said by what it is, never as typed
-        return 'work' if 'desk' in (e['sender'], e['to']) else 'chat', 'answer' if e['re'] else 'ask' if e['ask'] else 'tell', KIT['later'] if e['to'] == 'desk' else e.get('shown') or e['text']
+        return 'work' if 'desk' in (e['sender'], e['to']) else 'chat', 'answer' if e['re'] else 'ask' if e['ask'] else 'tell', KIT['later'] if e['to'] == 'desk' else e['sender'] == 'owner' and e.get('shown') or e['text']
     if kind == 'job.start':
         return 'work', 'start', '开工了'
     if kind == 'seat.add':   # what the user did to the team is said where the user talks
@@ -865,7 +896,7 @@ def said(e, called):
         return 'chat', 'checks_changed', e['text']
     if kind in ('originals.moved', 'originals.held', 'film.unchecked') and e.get('text'):   # the user's originals changed while they could not be held, a film's own look that never ran: told in the chat, not only in the work
         return 'chat', 'originals', e['text']
-    if kind == 'waive':
+    if kind in ('waive', 'waive.scoped'):
         return 'chat', 'waive', f'放行了一次检查「{e["check"]}」' + (f'（仅限{e["seat"]}）' if e.get('seat') else '') + (f'：{e["reason"]}' if e['reason'] else '')
     if kind == 'pushback':
         return 'work', 'pushback', f'交的东西没通过检查，被打回重做（第 {e["n"]} 次）：{e["why"]}'
@@ -950,6 +981,7 @@ def timeline(folder, after=None):
                 continue
             if not words or (e.get('covers') and e['re'] != e['covers'][0]):   # an answer to several questions shows once
                 continue
+            words = (*words[:2], standing.shown(e) or words[2]) if e['kind'] == 'msg' else words
             item = dict(id=f'{key}:{offset}', t=e['t'], seq=e.get('seq', 0), layer=words[0], kind=words[1], text=words[2],
                         seat=seat or e.get('sender') or e.get('seat'), job=int(key) if seat else None, **({'audience': e['audience']} if e.get('audience') else {}), **({'tool': e['name']} if e['kind'] == 'tool' else {}))
             if e['kind'] == 'msg':
@@ -959,6 +991,8 @@ def timeline(folder, after=None):
                 item.update(code=events.ENDING[e['status']], status=e['status'])
             elif e['kind'].startswith('seat.'):
                 item.update(member=e['seat'], title=title_of(e, e['seat']))
+            elif e['kind'] == 'waive.scoped':
+                item.update(scope=e['scope'])
             elif words[1] == 'checks':
                 item.update(checks=e['checks'], looked=e.get('looked') or [])   # 转给界面的检查版本：哪一版
             out.append(item)

@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from .base import LOGIN, Base, Stop, command, pre_tool_hook, user_dir, user_file, user_places
+from .base import LOGIN, Base, Stop, command, plainly, pre_tool_hook, user_dir, user_file, user_places
 
 RECIPES = Path(__file__).resolve().parents[2] / 'presets' / 'acp'
 MINE = '接入的AI'   # in the user's folder, written by the window only
@@ -174,6 +174,11 @@ class Acp(Base):
             text = text.replace(value, '***') if value else text
         return text
 
+    restart = None
+
+    def words(self, text):
+        return json.dumps([text, self.restart], ensure_ascii=False).encode('utf-8')
+
     def argv(self, prompt, session, model):
         self.end = self.error = None
         self.said = self.acted = False
@@ -233,6 +238,9 @@ class Acp(Base):
         if self.end in STOPS:
             return STOPS[self.end]
         return None if self.said or self.acted else ('empty', f'{self.title} 正常结束，但没有回复也没有任何动作。')
+
+    def told_why(self):
+        return plainly((self.error or {}).get('message'))
 
     def models(self):
         listed = self.sheet.get('models') or []

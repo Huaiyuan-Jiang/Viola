@@ -71,6 +71,7 @@
       var secs = s.secs || 0, d = secs % 86400 === 0, h = secs % 3600 === 0;
       out = d ? T('whenEveryDay', {'数': secs / 86400}) : h ? T('whenEveryHour', {'数': secs / 3600}) : T('whenEveryMin', {'数': Math.round(secs / 60)});
     } else out = T('whenDaily', {'钟点': pad(s.hh || 0) + ':' + pad(s.mm || 0)});
+    if (s.type === 'every' && item.status === 'pending' && s.at != null) out += T('firstAt', {'时刻': stamp(s.at, s.tz, true)});
     return out + (s.tzLabel ? T('tzSuffix', {'时区': s.tzLabel}) : '');
   }
   function nextText(item) {
@@ -103,7 +104,10 @@
   function missText(item) {
     return item.missed === 'skip' ? T('missSkip') : T('missCatch', {'小时数': item.grace === null ? '' : Math.round(item.grace * 10) / 10});
   }
-  function statusText(item) { return T({pending: 'stPending', active: 'stActive', paused: 'stPaused', done: 'stDone'}[item.status]); }
+  function statusText(item) {
+    if (item.status === 'done' && (!item.last || item.last.event !== 'done'))
+      return T(({waiting:'resWaiting',failed:'resFailed',sent:'stSent',skipped:'stSkipped'})[item.last && item.last.event] || 'stUnknown');
+    return T({pending: 'stPending', active: 'stActive', paused: 'stPaused', done: 'stDone'}[item.status]); }
 
   // 哪几个按钮：按状态
   var BUTTONS = {pending: ['approve', 'reject'], active: ['pause', 'remove'], paused: ['resume', 'remove'], done: ['remove']};
@@ -194,14 +198,14 @@
       c.append(facts);
     }
     var acts = el('div', 'tm-acts');
-    if (s.confirm === item.id) {
+    if (s.confirm && s.confirm.id === item.id && s.confirm.version === item.version) {
       acts.append(el('span', 'tm-ask', T('rmAsk', {'名字': item.broken ? item.id : nameOf(item)})));
       acts.append(button('btn sm tm-danger', T('rmYes'), function () { act('remove', item); }), button('btn sm', T('rmNo'), function () { s.confirm = null; draw(); }));
     } else {
       if (!item.broken && item.status === 'pending') acts.append(el('p', 'tm-hint', T((item.kind === 'cmd' ? 'approveHintCmd' : 'approveHint') + (item.sched.type === 'once' ? 'Once' : ''), {'Viola称呼': viola})));
       var row = el('div', 'tm-btns');
       buttonsOf(item).forEach(function (op) {
-        var b = button('btn sm' + (op === 'approve' ? ' accent' : ''), T(LABELS[op]), function () { if (op === 'remove') { s.confirm = item.id; draw(); } else act(op, item); }, T(TIPS[op], {'Viola称呼': viola}));
+        var b = button('btn sm' + (op === 'approve' ? ' accent' : ''), T(LABELS[op]), function () { if (op === 'remove') { s.confirm = {id:item.id,version:item.version}; draw(); } else act(op, item); }, T(TIPS[op], {'Viola称呼': viola}));
         if (s.busy[item.id]) b.disabled = true; row.append(b);
       });
       acts.append(row);
@@ -221,6 +225,7 @@
   }
   function draw() {
     if (!host || !state) return;
+    if (state.confirm && !state.data?.items.some(i=>i.id===state.confirm.id && i.version===state.confirm.version)) state.confirm=null;
     var sig = JSON.stringify([state.data, state.error, state.note, state.confirm, state.busy, state.failed, viola()]);
     if (sig === drawn && host.children.length) return;   // 十秒一读，读回来没变就不重画：按着的键、选中的字、展开的详情都不被冲掉
     drawn = sig;
@@ -275,7 +280,7 @@
     tick();
   }
   var KEYS = ['entryLabel', 'entryTipPlain', 'entryTipPending', 'pageTitle', 'backLabel', 'intro', 'empty', 'loadFail', 'refreshLabel', 'unnamed',
-    'stPending', 'stActive', 'stPaused', 'stDone', 'whatSay', 'whatCmd', 'whenLabel', 'whenDaily', 'whenEveryMin', 'whenEveryHour', 'whenEveryDay', 'whenOnce', 'tzSuffix',
+    'stPending', 'stActive', 'stPaused', 'stDone', 'stSent', 'stSkipped', 'stUnknown', 'whatSay', 'whatCmd', 'whenLabel', 'whenDaily', 'whenEveryMin', 'whenEveryHour', 'whenEveryDay', 'firstAt', 'whenOnce', 'tzSuffix',
     'nextLabel', 'nextAt', 'nextNonePending', 'nextNonePaused', 'nextNoneDone', 'lastLabel', 'lastNever', 'lastAt', 'resStarted', 'resSent', 'resDone', 'resWaiting', 'resFailed',
     'resSkipOff', 'resSkipOld', 'catchUp', 'detailLabel', 'byLabel', 'by_self', 'by_viola_approved', 'by_viola_pending', 'by_viola_pref', 'missLabel', 'missCatch', 'missSkip',
     'btnApprove', 'btnReject', 'approveHint', 'approveHintCmd', 'approveHintOnce', 'approveHintCmdOnce', 'idTag', 'secPending', 'secPendingNote', 'secActive', 'secOther', 'missTip',

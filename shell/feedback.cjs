@@ -63,11 +63,16 @@ function auto(file, {pkg = PKG, env = process.env, f = fs, checking: chk} = {}) 
 
 // 读设置：{mode:'auto', command, timeout, blocked} 没写；{mode:'local'} 写了只存本机；{mode:'command', name, command, timeout} 自己写了命令；
 // {mode:'bad', why} 写坏了（照样只存在本机）。o 给测试用：pkg 包目录、env 环境变量、checking 是不是测试模式
-function readSettings(userData, f = fs, o = {}) {
+function readSettings(userData, f = fs, o = {}, selected) {
   let raw;
   const file = settingsPath(userData);
-  try { raw = f.readFileSync(file, 'utf8'); } catch (e) { return auto(file, Object.assign({f}, o)); }
+  try { raw = f.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code !== 'ENOENT') return {mode: 'bad', file, temporary: true};
+    if (selected && selected.mode === 'auto') return selected;
+    return auto(file, Object.assign({f}, o));
+  }
   let v; try { v = JSON.parse(raw.replace(/^﻿/, '')); } catch (e) { return {mode: 'bad', file, why: '反馈设置.json 不是能读的格式。'}; }
+  if (v && typeof v === 'object' && v.mode === 'local') keepLocal(userData, f);
   if (v && typeof v === 'object' && v.mode === 'local') return {mode: 'local', file};
   const cmd = v && v.command;
   if (!Array.isArray(cmd) || !cmd.length || !cmd.every(x => typeof x === 'string' && x.length && x.length < 1000))
@@ -80,8 +85,34 @@ function readSettings(userData, f = fs, o = {}) {
   if (v.meaning && typeof v.meaning === 'object') for (const [k, t] of Object.entries(v.meaning)) if (/^\d{1,3}$/.test(k) && typeof t === 'string' && t.trim()) meaning[k] = t.trim().slice(0, 200);
   return {mode: 'command', file, name, command: cmd, timeout, meaning};
 }
+// 只比较去向，不把命令或地址交给页面。设置有变时不能借用打开面板时的确认。
+function destination(s) {
+  if (!s || !['auto','command'].includes(s.mode) || !Array.isArray(s.command) || !s.command.length) return null;
+  const target = s.mode === 'auto' ? s.command.at(-1) : s.command;
+  if (target === '{folder}' && !s.blocked) return null;
+  return require('node:crypto').createHash('sha256').update(JSON.stringify([s.mode,s.name,target])).digest('hex');
+}
+// 用户点发送时按哪份设置办。打开面板和点发送之间设置真改了，就只存本机。
+// 其中一头一时读不到不算改：打开时读不到的，面板已经说了「读到了就照设置办」；发送时读不到的，先把当时同意的去向记下，以后可以补发。
+// 两头都没读到的记 asSettings：还没定发给谁，以后读到只存本机就只留本机（keepLocal），不然由用户看过去向再点（unsure 的 unread）。
+function submission(draft, id, current) {
+  if (!draft || !id || draft.id !== id) return {mode:'local'};
+  if (current && current.temporary) {
+    const consent = draft.unreadable ? {asSettings:true} : draft.target ? {mode:draft.mode, target:draft.target} : null;
+    return consent ? Object.assign({}, current, {consent}) : {mode:'local'};
+  }
+  return destination(current) && (draft.unreadable || draft.target === destination(current)) ? current : {mode:'local'};
+}
+// 每份启动前只核对现在还准不准发。缺文件沿用已选的内置发件口，不能把别的读错当作默认设置。
+// 不准发时回原因：settings_unreadable 是这一刻读不到（以后可以补发），settings_changed 是真改了
+function notAllowed(folder, settings, f) {
+  const current = readSettings(path.dirname(path.dirname(folder)), f, {}, settings);
+  if (current.temporary) return 'settings_unreadable';
+  return current.mode === settings.mode && current.name === settings.name &&
+    JSON.stringify(current.command) === JSON.stringify(settings.command) ? '' : 'settings_changed';
+}
 // 给页面的那几样：不带命令和收件地址
-function view(s) { s = s || {}; return {mode: s.mode, name: s.name || '', why: s.why || '', file: s.file, blocked: s.blocked === true}; }
+function view(s) { s = s || {}; return {mode: s.mode, name: s.name || '', why: s.why || '', file: s.file, blocked: s.blocked === true, ...(s.temporary ? {unreadable: true} : {})}; }
 
 function stamp(d) {
   const p = n => String(n).padStart(2, '0');
@@ -161,15 +192,15 @@ const FINDER_TOO_BIG = '找程序记录超过 64 KB，没带上。';
 function finderLog(folder, f = fs, max = 64 * 1024) {
   let s = '';
   try { s = f.readFileSync(path.join(folder, FINDER), 'utf8'); } catch (e) { return {text: '', why: ''}; }
-  if (s.length <= max) return {text: s, why: ''};
+  if (Buffer.byteLength(s) <= max) return {text: s, why: ''};
   let data = null;
   try { data = JSON.parse(s.replace(/^\uFEFF/, '')); } catch (e) { return {text: '', why: FINDER_TOO_BIG}; }
   const flat = JSON.stringify(data);
-  if (flat.length <= max) return {text: flat, why: ''};
+  if (Buffer.byteLength(flat) <= max) return {text: flat, why: ''};
   const rows = data && data.programs && typeof data.programs === 'object' ? data.programs : {}, keep = {};
   for (const [k, v] of Object.entries(rows)) if (v && typeof v === 'object' && (!v.path || (Array.isArray(v.failed) && v.failed.length))) keep[k] = v;
   const small = JSON.stringify({programs: keep, dirs: Array.isArray(data.dirs) ? data.dirs : [], trimmed: '太长，只留了没找到或起不来的程序'});
-  return small.length <= max ? {text: small, why: ''} : {text: '', why: FINDER_TOO_BIG};
+  return Buffer.byteLength(small) <= max ? {text: small, why: ''} : {text: '', why: FINDER_TOO_BIG};
 }
 // 试转记录的最后一截（主进程读，交给 pack）：没有就是空字符串
 function asrProbeLog(programsDir, f = fs, max = 16 * 1024) {
@@ -189,34 +220,37 @@ function pack({include, context, version, shot, redact: base}) {
   if (inc.transcript === true && typeof c.transcript === 'string' && c.transcript.trim()) {
     parts[TRANSCRIPT] = scrub(c.transcript, redact);
   }
-  const no = notIncluded(inc, Object.assign({}, c.why && typeof c.why === 'object' ? c.why : {}, inc.errors && fin.why ? {找程序记录: fin.why} : {}));
-  if (no && inc.project === false) for (const k of Object.keys(no)) if (no[k] !== '你去掉了') no[k] = '这会儿读不到。';
+  const finder = inc.errors && typeof fin.text === 'string' && fin.text.trim() ? scrub(fin.text,redact) : '';
+  const oversized = Buffer.byteLength(finder) > 64 * 1024;
+  const no = notIncluded(inc, Object.assign({}, c.why && typeof c.why === 'object' ? c.why : {}, inc.errors && (fin.why || oversized) ? {找程序记录: fin.why || FINDER_TOO_BIG} : {}));
+  if (no && inc.project === false) for (const k of Object.keys(no)) if (no[k] !== '你去掉了' && no[k] !== FINDER_TOO_BIG) no[k] = '这会儿读不到。';
   if (no) parts['没带上的.json'] = j(no);
   if (inc.errors && c.errors) parts['最近的报错.json'] = j(c.errors);
   // 本地转写工具的试转记录（shell/onboard_install.py 的 probe_log）：只有程序输出和转出来的字，跟着「最近的报错」走，同样先脱敏
   if (inc.errors && typeof c.asrProbe === 'string' && c.asrProbe.trim()) parts[ASR_PROBE] = redact(c.asrProbe);
   // 找程序记录：跟着「最近的报错」走，路径和用户名先脱敏（和别的附件同一个 redact）
-  if (inc.errors && typeof fin.text === 'string' && fin.text.trim()) parts[FINDER] = redact(fin.text);
+  if (finder && !oversized) parts[FINDER] = finder;
   if (inc.shot && shot) parts[SHOT] = shot;
   return parts;
 }
 
 // 点开「附带内容」看的全文：和 pack 同一条路，每一样都给（用户去不去掉都能先看），截图不在里面。回 {文件名: 文字}
-function preview({context, version, redact}) {
+function preview({context, version, redact, include}) {
   const c = context && typeof context === 'object' ? context : {};
-  const parts = pack({include: {project: true, members: true, events: true, errors: true, transcript: true, shot: false}, context: c, version, shot: null, redact});
+  const parts = pack({include: include || {project: true, members: true, events: true, errors: true, transcript: true, shot: false}, context: c, version, shot: null, redact});
   const out = {};
   for (const [name, body] of Object.entries(parts)) if (typeof body === 'string') out[name] = body;
   return out;
 }
 
-function save({userData, words, parts = {}, now = new Date(), f = fs, rand = () => Math.random().toString(16).slice(2, 6)}) {
+function save({userData, words, settings, parts = {}, now = new Date(), f = fs, rand = () => Math.random().toString(16).slice(2, 6)}) {
   const text = typeof words === 'string' ? words.trim() : '';
   if (!text) throw Error('写一两句哪里不对再发。');
   if (text.length > MAX_WORDS) throw Error('写得太长了，' + MAX_WORDS + ' 个字以内。');
   const id = stamp(now) + '-' + rand();
   const folder = path.join(root(userData), id);
-  f.mkdirSync(folder, {recursive: true});
+  f.mkdirSync(root(userData), {recursive:true});
+  f.mkdirSync(folder);   // 同号时绝不复用旧附件或许可
   const files = Object.assign({[WORDS]: text + '\n'}, parts);
   for (const [name, body] of Object.entries(files)) {
     if (body === undefined || body === null) continue;
@@ -228,7 +262,10 @@ function save({userData, words, parts = {}, now = new Date(), f = fs, rand = () 
     const back = f.readFileSync(path.join(folder, name));
     if (!back.equals(Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'))) throw Error('反馈没存好：' + name + ' 写进去和读出来不一样。');
   }
-  writeJson(path.join(folder, RECORD), {id, at: now.toISOString(), sent: null, tries: []}, f);
+  const target = destination(settings);
+  const consent = target ? {mode:settings.mode, target} : settings && settings.temporary && settings.consent || null;
+  // marks：这一版起发件前先放标记，没标记又没结果就是还没交出去。没有这一样的旧记录分不出来，按「不确定寄没寄到」算
+  writeJson(path.join(folder, RECORD), {id, at:now.toISOString(), sent:null, tries:[], marks:1, consent, ...(!consent ? {kept:'local'} : {})}, f);
   return {folder, id, files: Object.keys(files).filter(n => files[n] !== undefined && files[n] !== null)};
 }
 
@@ -264,28 +301,96 @@ function killTree(child) {
 // 交出去一次（随包脚本或设置里的命令）。回 {to, state, code, id, shotDropped, tooBig, why, reason?}，state 是
 // 'local' 只存本机 | 'blocked' 测试模式不许发 | 'sent' 退出码 0 | 'kept' 去掉截图还超 5 MB | 'failed' 别的退出码或起不来 | 'unknown' 等满时限结束了它。
 // 除了 local 每次都记进 本机记录.json；why 是脚本或命令自己说的话，只给修的人看。同一个文件夹同时只跑一次投递，发到过的不再重发
-const inFlight = new Map();
-function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Date(), kill = killTree, auto: autoTry = false, retryDelays = AUTO_RETRY_DELAYS} = {}) {
-  const mode = settings && settings.mode, to = settings ? settings.name || '' : '';
+function permitted(rec, settings) {
+  const c = rec && rec.consent;
+  return !!(c && ['auto','command'].includes(c.mode) && typeof c.target === 'string' && /^[a-f0-9]{64}$/.test(c.target)
+    && (!settings || (settings.mode === c.mode && destination(settings) === c.target)));
+}
+// 写的时候打开和发送都没读到设置、到现在还没定发给谁的
+function unread(rec) { return !!(rec && rec.consent && rec.consent.asSettings === true && !rec.sent && !rec.kept && !rec.needsEdit); }
+// 读到只存本机的那一刻，这种就只留本机，以后换了设置也不再问。写不进盘的先记在心里，下次再收
+function keepLocal(userData, f) {
+  let names; try { names = f.readdirSync(root(userData)); } catch (e) { return; }
+  for (const d of names.map(n => path.join(root(userData), n))) {
+    const {rec} = ledger(d, f);
+    if (!unread(rec)) continue;
+    rec.kept = 'local';
+    try { writeJson(path.join(d, RECORD), rec, f); } catch (e) { known.set(path.resolve(d), rec); }
+  }
+}
+// 文件放在反馈目录旁边，收件命令拿不到它。里面是这一次的编号，结果记下时 本机记录.json 里也写上同一个编号（done）：
+// 两边对得上，就是结果记好了、只是标记没删掉；对不上或读不懂表示可能已经交出，不能猜测上次失败。
+// 回 {rec, unsure}：unsure 是发到一半就断了、不确定寄没寄到，软件不自己再发，摆给用户决定。正在发的 rec 是 null
+function ledger(folder, f) {
+  if (inFlight.has(path.resolve(folder))) return {rec: null, unsure: false};
+  const marker = folder + '.dispatch', key = path.resolve(folder);
+  const release = () => { try { f.unlinkSync(marker); return true; } catch (e) { return e.code === 'ENOENT'; } };
+  // 这次开着的时候已经知道结果、只是没能在盘上收拾干净的：照知道的算，顺手再收一次
+  if (known.has(key)) {
+    const rec = known.get(key);
+    try { writeJson(path.join(folder, RECORD), rec, f); if (release()) known.delete(key); } catch { /* 下次再收 */ }
+    return {rec, unsure: false};
+  }
+  const own = readJson(path.join(folder, RECORD), f);
+  const open = !!own && !own.sent && !own.kept && !own.needsEdit;
+  let raw;
+  try { raw = f.readFileSync(marker, 'utf8'); }
+  catch (e) { return {rec: own, unsure: open && (e.code !== 'ENOENT' || interrupted(own))}; }
+  // 结果替换失败时留下完整记录。读回成功才恢复原文件，读不到或写到一半都保留现场。
+  if (raw && own && own.done === raw) { release(); return {rec: own, unsure: false}; }
+  let rec = null;
+  try { rec = JSON.parse(raw); } catch { /* 空的或写了一半 */ }
+  if (!rec || rec.id !== path.basename(folder) || !rec.tries?.length) return {rec: own, unsure: open};
+  try { f.renameSync(marker, path.join(folder, RECORD)); } catch { /* 下次再换，结果先照它算 */ }
+  return {rec, unsure: false};
+}
+// 旧版没有标记：自动补发到一半留着 sendingAuto，头一次发到一半的一条结果都没有
+function interrupted(rec) { return !!rec.sendingAuto || (!rec.marks && !(rec.tries || []).length); }
+// 一条结果都没有、也没写当初同意发给谁：最早的版本只存在本机的，和旧版头一次发到一半断了的，留下的记录一模一样，分不清是哪种
+function unclear(rec) { return !rec.consent && !rec.marks && !rec.sendingAuto && !(rec.tries || []).length; }
+const inFlight = new Map(), known = new Map();
+function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Date(), kill = killTree, auto: autoTry = false, again = false, shown, retryDelays = AUTO_RETRY_DELAYS} = {}) {
+  const mode = settings && settings.mode, to = settings ? settings.name || '' : '', here = destination(settings);
   const shape = r => Object.assign({to, state: r.state, code: r.code === undefined ? null : r.code, id: r.id || null, shotDropped: r.shotDropped === true,
     tooBig: r.state === 'kept', why: r.why || ''}, r.meaning ? {meaning: r.meaning} : {}, r.reason ? {reason: r.reason} : {});
   const what = mode === 'auto' ? '随包的上传脚本' : '设置里的那条命令';
   // 记进 本机记录.json：每次的结果；发到了记编号。不再进补发清单的记 kept：太大不发了（too-big）、只存本机时存下的（local，
   // 以后设置改回默认也不补发：当初说了不发）、随包脚本说服务器不收（退出码 4，rejected：补多少次都一样）
+  const key = path.resolve(folder);
+  if (inFlight.has(key)) return inFlight.get(key);
+  const marker = folder + '.dispatch';
+  const mark = String(now().getTime()) + '-' + Math.random().toString(16).slice(2);
+  // 标记删不掉（被别的程序占着）就先记在心里，不能让这一份从清单里消失
+  const release = () => { try { f.unlinkSync(marker); } catch (e) { if (e.code !== 'ENOENT') known.set(key, Object.assign(existing, {done: mark})); } };
+  let reserved = false;
+  const seen = ledger(folder, f), unsure = seen.unsure;
+  let existing = seen.rec;
+  // 不确定寄没寄到的只有用户自己点了「再发一次」（again）才发。旧版的记录里没写当时同意发给谁，用户点了就是同意发给现在的去向；写了的换了去向不发
+  // 当时没读到设置的、旧版留下分不清断没断的也要点了才发，而且只发给他点的时候看到的那个去向（shown，页面从 unsure 的 to 拿）
+  const allowed = r => permitted(r, settings) || (again && !!r && !!here && (unread(r) || unclear(r) ? shown === undefined || shown === here : unsure && !r.consent));
+  if (!existing || existing.kept || existing.needsEdit || (unsure && !again))
+    return Promise.resolve(shape({state: 'local', reason: 'not_permitted'}));
+  // 设置一时读不到：这一份原样留着，说实情，不当成「只存本机」
+  if (settings && settings.temporary) return Promise.resolve(shape({state: 'failed', reason: 'settings_unreadable'}));
+  if (mode !== 'command' && mode !== 'auto') return Promise.resolve(shape({state: 'local', why: settings?.why}));
+  if (!allowed(existing)) return Promise.resolve(shape({state: 'local', reason: autoTry ? 'skip_auto' : 'not_permitted'}));
+  // 现在发不了就什么都不记，它还是「不确定」
+  if (unsure && settings.blocked) return Promise.resolve(shape({state: 'blocked'}));
   const note = r => {
-    const rec = readJson(path.join(folder, RECORD), f) || {tries: []}, at = now().toISOString();
+    const rec = existing, at = now().toISOString();
+    if (reserved) rec.done = mark;
     const t = {at, state: r.state, code: r.code === undefined ? null : r.code, why: r.why || '', mode};
     if (r.id) t.id = r.id;
     if (r.shotDropped) t.shotDropped = true;
     if (r.reason) t.reason = r.reason;
-    if (autoTry) t.auto = true;
+    if (autoTry && reserved) { t.auto = true; rec.autoTries = (Number(rec.autoTries) || 0) + 1; }
     rec.tries = (rec.tries || []).concat([t]).slice(-20);
     delete rec.sendingAuto;
     // 整包发出但没等到回应（noreply）或等满时限强停（unknown）：服务器可能已经收下，永久标成不再自动重发，防重复收
     if (r.state === 'unknown' || r.reason === 'noreply') rec.noAutoRetry = true;
     if (r.state === 'sent') rec.sent = Object.assign({at, to: to || mode, id: r.id || null}, r.shotDropped ? {shotDropped: true} : {});
     if (r.state === 'kept') rec.kept = 'too-big';
-    if (r.state === 'local') rec.kept = 'local';
+
     // 单独超限时用户可在当前面板修改后再发。保留被拒原包，不让批量补发夹带已撤下的对话。
     if (mode === 'auto' && r.code === 4 && r.reason === 'conversation_too_large') rec.needsEdit = r.reason;
     else { if (r.state === 'failed' && mode === 'auto' && r.code === 4) rec.kept = 'rejected'; }
@@ -297,26 +402,47 @@ function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Da
     } else {
       delete rec.nextRetryAt;
     }
-    try { writeJson(path.join(folder, RECORD), rec, f); } catch (e) { /* 记不下不改结果；自动重试已先落盘 sendingAuto，不会再重发 */ }
+    try {
+      writeJson(path.join(folder, RECORD), rec, f);
+      if (reserved) release();
+    } catch {
+      // 即使结果也写不进去，发件前留下的标记仍能拦住下一次补发。
+      if (reserved) known.set(key, rec);
+      if (reserved) try { f.writeFileSync(marker, JSON.stringify(rec), {flush: true}); } catch {}
+    }
   };
-  if (mode !== 'command' && mode !== 'auto') { const r = {state: 'local', why: mode === 'bad' ? settings.why : ''}; note(r); return Promise.resolve(shape(r)); }
   if (mode === 'auto' && settings.blocked) {
     const r = {state: 'blocked', why: '测试模式下收件地址不是本机，没有起上传脚本。'};
     note(r); return Promise.resolve(shape(r));
   }
-  const key = path.resolve(folder);
-  if (inFlight.has(key)) return inFlight.get(key);
-  const existing = readJson(path.join(folder, RECORD), f);
-  if (existing && existing.sent) return Promise.resolve(shape({state: 'sent', code: 0, id: existing.sent.id || null, shotDropped: existing.sent.shotDropped === true, why: ''}));
+  if (existing.sent) return Promise.resolve(shape({state: 'sent', code: 0, id: existing.sent.id || null, shotDropped: existing.sent.shotDropped === true, why: ''}));
   if (autoTry) {
     if (mode !== 'auto' || !canAutoRetry(existing)) {
       return Promise.resolve(shape({state: 'failed', code: null, why: '不符合自动重试条件。', reason: 'skip_auto'}));
     }
-    // 自动上传前先持久化本次尝试次数和发送中标记（write-ahead）：写盘失败不发；上传后写盘失败或中途退出，sendingAuto 仍在盘上，下次启动绝不重发
-    const pre = Object.assign({}, existing, {autoTries: (Number(existing.autoTries) || 0) + 1, sendingAuto: now().toISOString()});
-    delete pre.nextRetryAt;
-    try { writeJson(path.join(folder, RECORD), pre, f); }
-    catch (e) { return Promise.resolve(shape({state: 'failed', code: null, why: '写不了本机记录，取消本次自动重试。', reason: 'record_write_failed'})); }
+  }
+  // 所有发件路径共用一把落盘的锁。拿到锁后再读，不能用扫描时的旧记录覆盖上一份结果。
+  try { f.writeFileSync(marker, mark, {flag: unsure ? 'w' : 'wx', flush: true}); }
+  catch (e) {
+    if (!unsure && e.code !== 'EEXIST') release();   // 建了个空的又没写成：还没交出去，不留着它
+    return Promise.resolve(shape({state: 'failed', reason: 'record_write_failed'}));
+  }
+  const latest = readJson(path.join(folder, RECORD), f);
+  const no = notAllowed(folder, settings, f);
+  if (!latest || latest.sent || latest.kept || latest.needsEdit || (!unsure && interrupted(latest)) || !allowed(latest) ||
+      (autoTry && !canAutoRetry(latest)) || no) {
+    if (!unsure) release();   // 原来就不确定的，标记留着
+    return Promise.resolve(shape(no === 'settings_unreadable' ? {state: 'failed', reason: no} : {state: 'local', reason: 'settings_changed'}));
+  }
+  existing = latest;
+  reserved = true;
+  const first = !permitted(existing), old = unclear(existing);
+  if (first) existing.consent = {mode, target: here};
+  if (unsure) { existing.tries = (existing.tries || []).concat([cutOff(now, old)]); existing.noAutoRetry = true; }
+  // 头一次定下发给谁的，先写进盘再交出去：途中关了软件，以后也只认这一个
+  if (first) try { writeJson(path.join(folder, RECORD), existing, f); } catch (e) {
+    if (!unsure) release();
+    return Promise.resolve(shape({state: 'failed', reason: 'record_write_failed'}));
   }
   const args = settings.command.map(x => x === '{folder}' ? folder : x);
   const run = new Promise(resolve => {
@@ -355,15 +481,17 @@ function deliver(folder, settings, {spawn = cp.spawn, f = fs, now = () => new Da
   return run;
 }
 
+function cutOff(now, old) { return {at: now().toISOString(), state: 'unknown', code: null, why: old ? '旧版留下的，分不清是只存在本机，还是发到一半软件关了。' : '上次发到一半软件关了，不确定寄没寄到。', reason: 'interrupted'}; }
+
 // 单次结果或一条 本机记录.json 能不能自动重试：只认内置上传脚本（mode=auto）的 offline、cut、timeout、server（排除退出码 3、4）；
-// 出现过 noreply / unknown、或上次自动上传中途异常（sendingAuto）的绝不自动重发；每条最多自动重试 MAX_AUTO_TRIES 次；历史无 mode 记录留给手动补发
+// 出现过 noreply / unknown、或上次自动上传中途异常（sendingAuto）的绝不自动重发；每条最多自动重试 MAX_AUTO_TRIES 次；旧记录没有明确许可的都留在本机
 function isAutoRetryableResult(r) {
   if (!r || r.state !== 'failed') return false;
   if (r.code === 3 || r.code === 4) return false;
   return AUTO_RETRY_REASONS.has(r.reason) || (r.code === 5 && !r.reason);
 }
 function canAutoRetry(rec) {
-  if (!rec || rec.sent || rec.kept || rec.needsEdit || rec.noAutoRetry || rec.sendingAuto) return false;
+  if (!permitted(rec) || rec.consent.mode !== 'auto' || rec.sent || rec.kept || rec.needsEdit || rec.noAutoRetry || rec.sendingAuto) return false;
   if ((Number(rec.autoTries) || 0) >= MAX_AUTO_TRIES) return false;
   const tries = Array.isArray(rec.tries) ? rec.tries : [];
   if (!tries.length) return false;
@@ -374,23 +502,54 @@ function canAutoRetry(rec) {
 }
 
 // 还没发到的：有 本机记录.json、没有 sent、也没有 kept（太大不发了、只存本机时存下的、服务器说不收的）的文件夹，新的在前
-function pending(userData, f = fs) {
+function pending(userData, f = fs, settings) {
   let names; try { names = f.readdirSync(root(userData)); } catch (e) { return []; }
   return names.sort().reverse().map(n => path.join(root(userData), n))
     .filter(d => {
-      const r = readJson(path.join(d, RECORD), f);
-      if (r && r.needsEdit) return false;
+      const {rec: r, unsure} = ledger(d, f);
+      if (unsure || !permitted(r, settings) || r.needsEdit) return false;
       return r && !r.sent && !r.kept;
     });
 }
+// 发到一半断了、不确定寄没寄到的，新的在前：什么时候写的、原话的开头，让用户认得出是哪一份。
+// 给了现在的设置就顺带说 elsewhere：当初同意发去的地方和现在的不一样，不能再发，只能留在本机
+// 当时没读到设置、还没定发给谁的也摆在这里（why 是 unread），不混进批量补发；旧版留下、分不清断没断的 why 是 old。这两种的 to 是现在的去向，点的时候原样带回来
+function unsure(userData, f = fs, settings) {
+  let names; try { names = f.readdirSync(root(userData)); } catch (e) { return []; }
+  const out = [];
+  for (const id of names.sort().reverse()) {
+    const d = path.join(root(userData), id), l = ledger(d, f), why = unread(l.rec) ? 'unread' : l.unsure && unclear(l.rec) ? 'old' : '';
+    if (!l.unsure && !why) continue;
+    let words = ''; try { words = f.readFileSync(path.join(d, WORDS), 'utf8').replace(/\s+/g, ' ').trim(); } catch (e) { /* 原话读不到就只说时间 */ }
+    out.push({id, at: l.rec.at || null, words: words.length > 40 ? words.slice(0, 40) + '…' : words,
+      ...(why ? {why, to: destination(settings)} : l.rec.consent && destination(settings) && !permitted(l.rec, settings) ? {elsewhere: true} : {})});
+  }
+  return out;
+}
+// 用户点了「再发一次」或「不用再发」的那一份：只认现在还没了结的，别的编号不管
+function openOne(userData, id, f) {
+  const d = [...unsure(userData, f).map(x => path.join(root(userData), x.id)), ...pending(userData, f)].find(x => path.basename(x) === id);
+  if (!d) throw Error('这条反馈已经处理过了。');
+  return d;
+}
+async function again(userData, id, settings, opts = {}) { return deliver(openOne(userData, id, opts.f || fs), settings, Object.assign({}, opts, {again: true})); }
+function drop(userData, id, {f = fs, now = () => new Date()} = {}) {
+  const d = openOne(userData, id, f), {rec, unsure} = ledger(d, f);
+  if (unsure) rec.tries = (rec.tries || []).concat([cutOff(now, unclear(rec))]);
+  delete rec.sendingAuto; delete rec.nextRetryAt;
+  rec.kept = 'user';
+  writeJson(path.join(d, RECORD), rec, f);   // 写不进去就抛，页面照实说没记下来
+  known.delete(path.resolve(d));
+  try { f.unlinkSync(d + '.dispatch'); } catch { /* 没有标记，或者一时删不掉：kept 已经记下了 */ }
+}
 // 一次扫描同时拿到可自动重试的条目（带 folder、id、rec），避免反复读盘
-function scanAuto(userData, f = fs) {
+function scanAuto(userData, f = fs, settings) {
   let names; try { names = f.readdirSync(root(userData)); } catch (e) { return []; }
   const out = [];
   for (const n of names.sort()) {
     const d = path.join(root(userData), n);
-    const r = readJson(path.join(d, RECORD), f);
-    if (canAutoRetry(r)) out.push({folder: d, id: (r && r.id) || n, rec: r});
+    const {rec: r, unsure} = ledger(d, f);
+    if (!unsure && canAutoRetry(r) && permitted(r,settings)) out.push({folder: d, id: (r && r.id) || n, rec: r});
   }
   return out;
 }
@@ -423,11 +582,15 @@ function resend(userData, settings, opts = {}) {
       }
     }
     if (stopAfterAuto) { out.pending = pending(userData, f).length; return out; }
-    const list = pending(userData, f).filter(d => !skip.has(path.resolve(d)));
+    const list = pending(userData, f, s).filter(d => !skip.has(path.resolve(d)));
+    if (s.temporary) out.reason = 'settings_unreadable';
     if (s.mode === 'auto' && s.blocked) out.blocked = list.length;
     else if (s.mode === 'auto' || s.mode === 'command') for (const d of list) {
       if (inFlight.has(path.resolve(d))) continue;
-      const r = await deliver(d, s, opts); out.tried++;
+      const r = await deliver(d, s, opts);
+      if (r.reason === 'settings_changed') break;
+      if (r.reason === 'settings_unreadable') { out.reason = r.reason; break; }
+      out.tried++;
       if (r.state === 'failed') { const k = r.code === null ? 'null' : String(r.code); out.codes[k] = (out.codes[k] || 0) + 1; out.failed++; }
       else if (r.state in out) out[r.state]++;
       if (r.state !== 'sent' && !out.why) out.why = r.why;
@@ -452,7 +615,7 @@ function resendAuto(userData, settings, opts = {}) {
   }
   const run = (async () => {
     const nowMs = now().getTime();
-    let items = scanAuto(userData, f);
+    let items = scanAuto(userData, f, s);
     if (dueOnly) items = items.filter(x => (Number(x.rec.nextRetryAt) || 0) <= nowMs);
     items.sort((a, b) => (Number(a.rec.autoTries) || 0) - (Number(b.rec.autoTries) || 0) || (Number(a.rec.nextRetryAt) || 0) - (Number(b.rec.nextRetryAt) || 0));
     const list = items.slice(0, maxPerRound);
@@ -464,6 +627,8 @@ function resendAuto(userData, settings, opts = {}) {
       if (inFlight.has(key)) continue;
       out.triedFolders.add(key);
       const r = await deliver(item.folder, s, Object.assign({}, opts, {auto: true, now}));
+      if (r.reason === 'settings_changed') { out.skipped = true; break; }
+      if (r.reason === 'settings_unreadable') { out.reason = r.reason; break; }
       if (r.reason === 'skip_auto') continue;
       out.tried++;
       if (r.state === 'sent') out.sentIds.push(item.id);
@@ -492,15 +657,14 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
   const cancel = () => { if (timer !== null) { clearTimer(timer); timer = null; } };
   const activeSettings = () => {
     if (stopped) return null;
-    if (now().getTime() < rateLimitedUntil) return null;
-    const s = readSettings();
-    return s && s.mode === 'auto' && !s.blocked ? s : null;
+    return readSettings();
   };
-  const armNext = (minDelayMs = 0) => {
+  const armNext = (minDelayMs = 0, s = activeSettings()) => {
     cancel();
-    const s = activeSettings();
-    if (!s || !delays.length) return false;
-    const items = scanAuto(ud(), f);
+    if (stopped || !s || !delays.length || (!s.temporary && (s.mode !== 'auto' || s.blocked))) return false;
+    // 临时读错只安排下次检查。到点后仍须读到当前许可才能发。
+    if (s.temporary) minDelayMs = Math.max(minDelayMs, delays[0] || 60000);
+    const items = scanAuto(ud(), f, s.temporary ? undefined : s);
     if (!items.length) return false;
     const nowMs = now().getTime();
     let earliest = Infinity;
@@ -509,7 +673,7 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
       const due = Number.isFinite(t) && t > 0 ? t : (minDelayMs > 0 ? nowMs + minDelayMs : nowMs + delays[0]);
       if (due < earliest) earliest = due;
     }
-    const wakeAt = Math.max(nowMs + minDelayMs, cooldownUntil, earliest);
+    const wakeAt = Math.max(nowMs + minDelayMs, cooldownUntil, rateLimitedUntil, earliest);
     const delay = Math.max(0, wakeAt - nowMs);
     timer = setTimer(() => {
       timer = null;
@@ -518,10 +682,14 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
     if (timer && typeof timer.unref === 'function') timer.unref();
     return true;
   };
+  const later = () => { cooldownUntil = Math.max(cooldownUntil, now().getTime() + (delays[0] || 120000)); armNext(); };
   const run = async () => {
     if (stopped || running) return;
+    if (now().getTime() < rateLimitedUntil) { armNext(); return; }
     const s = activeSettings();
-    if (!s) return;
+    // temporary：这一次没读到，不等于改了。隔一档再看
+    if (s && s.temporary) { later(); return; }
+    if (!s || s.mode !== 'auto' || s.blocked) return;
     running = true;
     let out = null;
     try {
@@ -544,30 +712,27 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
     if (out.blocked > 0) return;
     if (out.codes && out.codes['3']) {
       rateLimitedUntil = nowMs + RATE_LIMIT_PAUSE_MS;
-      return;
+      armNext(); return;
     }
-    if (out.failed > 0 || out.unknown > 0) {
-      cooldownUntil = Math.max(cooldownUntil, nowMs + (delays[0] || 120000));
-    }
-    armNext();
+    if (out.failed > 0 || out.unknown > 0 || out.reason === 'settings_unreadable') later(); else armNext();
   };
   return {
     startup() {
       if (stopped || timer !== null || running) return false;
       return armNext(startupDelay);
     },
-    onSend(r) {
-      if (!r) return;
-      if (r.state === 'sent') { rateLimitedUntil = 0; cooldownUntil = 0; return; }
-      if (r.state === 'failed' && r.code === 3) { rateLimitedUntil = now().getTime() + RATE_LIMIT_PAUSE_MS; cancel(); return; }
-      if (isAutoRetryableResult(r) && !running) armNext();
+    onSend(r, settings) {
+      if (!r || (settings && settings.mode!=='auto')) return;
+      if (r.state === 'sent') { rateLimitedUntil = 0; cooldownUntil = 0; if(!running) armNext(0,settings); return; }
+      if (r.state === 'failed' && r.code === 3) { rateLimitedUntil = now().getTime() + RATE_LIMIT_PAUSE_MS; if(!running) armNext(0,settings); return; }
+      if (isAutoRetryableResult(r) && !running) armNext(0,settings);
     },
     onResend(out) {
       if (!out) return;
       if (out.sent > 0) { rateLimitedUntil = 0; cooldownUntil = 0; }
       if (out.blocked > 0 || (out.codes && out.codes['3'])) {
         if (out.codes && out.codes['3']) rateLimitedUntil = now().getTime() + RATE_LIMIT_PAUSE_MS;
-        cancel();
+        if(out.blocked > 0) cancel(); else if(!running) armNext();
         return;
       }
       if (!running) armNext();
@@ -577,5 +742,5 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
   };
 }
 
-module.exports = {TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, resendAuto, pending, scanAuto, pendingAuto, canAutoRetry, isAutoRetryableResult, createAutoRetry, said, reply, notIncluded, pack, preview, makeRedact,
+module.exports = {destination, submission, TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, resendAuto, pending, unsure, again, drop, scanAuto, pendingAuto, canAutoRetry, isAutoRetryableResult, createAutoRetry, said, reply, notIncluded, pack, preview, makeRedact,
   RECORD, WORDS, SHOT, MAX_WORDS, AUTO_TIMEOUT, AUTO_RETRY_DELAYS, STARTUP_RETRY_DELAY, MAX_AUTO_TRIES, MAX_AUTO_PER_ROUND, RATE_LIMIT_PAUSE_MS, AUTO_RETRY_REASONS};

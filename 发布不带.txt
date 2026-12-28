@@ -17,6 +17,7 @@ HANDOFF*.md
 # 公开主页和它用的图：只在 GitHub 上看。包里看的是 完整说明.md
 README.md
 docs/images/*
+docs/已知问题.md
 
 # 开发用的文档、界面部分的内部接口说明
 docs/features/*

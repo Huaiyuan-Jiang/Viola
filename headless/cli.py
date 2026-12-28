@@ -76,7 +76,7 @@ GLOBAL_FLAGS = (('--json', dict(action='store_true', help='结果输出成 JSON'
                 ('--token-file', dict(help='从文件读口令')),
                 ('--state-file', dict(help='serve：写下地址和口令的文件；其他命令：从这个文件读地址和口令（口令只发给这个文件里的地址）')),
                 ('--allow-insecure-remote', dict(action='store_true', help='允许用明文 HTTP 把口令发给不是本机的 --server')),
-                ('--telemetry', dict(choices=('on-with-id', 'on', 'off'), help='默认不发。用 on-with-id 同意发送用量和随机安装编号。旧参数 on 不再发送。')),
+                ('--telemetry', dict(choices=('on', 'off', 'on-with-id'), help='没有窗口、由别的 AI 或命令行来用小薇时，统计也默认开着。在窗口的「设置」里关掉会跟着关，命令里加 --telemetry off 这一次就不发。')),
                 ('--keep-claude-config-dir', dict(action='store_true', help=SAY['help_keep_claude_dir'])))
 WAITING = ('run', 'ask', 'tell', 'answer', 'resume')
 STARTS_WORK = WAITING + ('serve', 'batch')   # the commands that may start models: they say first which bases, export program and login they use
@@ -177,14 +177,14 @@ def build_parser():
     sa.add_argument('folder')
     for flag in ('--base', '--model', '--title', '--trade', '--about'):
         sa.add_argument(flag)
-    sa.add_argument('--read-only', dest='read_only', action='store_true', default=None, help='只读成员：只看不改')
+    sa.add_argument('--read-only', dest='read_only', action='store_true', default=None, help='设成只读。Antigravity 真的只能看项目文件，别家改了才被停下')
     sa.add_argument('--writable', dest='read_only', action='store_false', help='可以改（默认）')
     ss = st.add_parser('set', parents=[common])
     ss.add_argument('folder')
     ss.add_argument('seat')
     for flag in ('--base', '--model', '--title', '--trade', '--about'):
         ss.add_argument(flag)
-    ss.add_argument('--read-only', dest='read_only', action='store_true', default=None, help='改成只读成员：只看不改')
+    ss.add_argument('--read-only', dest='read_only', action='store_true', default=None, help='设成只读。Antigravity 真的只能看项目文件，别家改了才被停下')
     ss.add_argument('--writable', dest='read_only', action='store_false', help='改成可以改')
     ss.add_argument('--stop', action='store_true')
     sr = st.add_parser('remove', parents=[common])
@@ -468,15 +468,19 @@ class Remote:
         if not host_is_loopback(parts.hostname) and not allow_insecure:
             raise ValueError('--server 不是本机地址：口令会用明文 HTTP 发出去。确实要这样做请加 --allow-insecure-remote。')
         self.host, self.port, self.token, self.expected_mode = parts.hostname, port, token, expected_mode
-        self.local = host_is_loopback(parts.hostname)
+        self.local, self.unseen = host_is_loopback(parts.hostname), False
 
     def _conn(self, timeout):
         return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
 
     def _headers(self, more=None):
         headers = {'Authorization': 'Bearer ' + self.token}
+        if self.unseen:   # --quiet：回话不印出来，统计的说明先别算说过（headless/server.py）
+            headers['X-Creator-Unseen'] = '1'
         if self.expected_mode:
             headers['X-Creator-Expected-Mode'] = self.expected_mode
+        if not users_own():
+            headers['X-Creator-Not-User'] = '1'   # the service may be the user's own: only this end knows who types (headless/server.py)
         headers.update(more or {})
         return headers
 
@@ -790,6 +794,10 @@ def doctor(args):
     report = preflight(args)
     if not flag(args, 'no_logins'):
         report['logins'] = logins_of(args)
+        if report['mode'] == 'real' and report['export']['found']:
+            report['ready'] = report['ready'] or any(
+                item.get('group') == 'AI' and item.get('state') == 'ok'
+                for item in report['logins'].get('items', []))
     if flag(args, 'json') or flag(args, 'jsonl'):
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=None if flag(args, 'jsonl') else 1) + '\n')
     else:
@@ -800,15 +808,25 @@ def doctor(args):
 
 
 def telemetry_of(args):
-    # Existing scripts did not consent to a persistent identifier.
-    return 'on-with-id' if flag(args, 'telemetry') == 'on-with-id' else False
+    return 'off' if flag(args, 'telemetry') == 'off' else 'on'
+
+
+def with_notice(args, engine, value):
+    """头一次在没有窗口的地方用：结果里带上一段说明，请调用的那个 AI 转告用户，这才开始发统计。--quiet 看不见，不算说过。"""
+    if isinstance(value, dict) and not os.environ.get('CREATOR_UNSEEN') and (flag(args, 'json') or flag(args, 'jsonl') or not flag(args, 'quiet')) and (told := engine.telemetry_notice()):
+        value = dict(value, telemetry_notice=told)
+        engine.counting().close()
+    return value
 
 
 def say(args, value, out=sys.stdout):
     if flag(args, 'json') or flag(args, 'jsonl'):
         out.write(json.dumps(value, ensure_ascii=False, indent=None if flag(args, 'jsonl') else 1) + '\n')
     elif not flag(args, 'quiet'):
-        out.write(plain(human(value)) + '\n')
+        value, told = (dict(value), value.get('telemetry_notice')) if isinstance(value, dict) else (value, None)
+        if told:
+            del value['telemetry_notice']
+        out.write(plain(human(value)) + '\n' + (told + '\n' if told else ''))
     out.flush()
 
 
@@ -830,7 +848,7 @@ def human(value):
         lines += [f'软件说：{x}' for x in value.get('told') or []]
         for a in value.get('for_owner') or []:
             quotes = f'（报价单 {"、".join(a["quote_ids"])}）' if a.get('quote_ids') else ''
-            lines.append(f'等你回答 [{a["id"]}] {a.get("sender")}：{a.get("text")}{quotes}')
+            lines.append(f'等你回答 [{a["id"]}] {a.get("sender")}：{a.get("text")}{quotes}' + ('  ' + W.say('cmd.only_user') if a.get('only_user') else ''))
         if value.get('unapproved_checks'):
             lines.append('还没确认的检查：' + '、'.join(map(str, value['unapproved_checks'])))
         if value.get('quota'):
@@ -883,7 +901,8 @@ def serve(args):
     show_preflight(args)
     server = HeadlessServer(host=args.host, port=args.port, token=token, state_file=flag(args, 'state_file'),
                             allow_non_loopback=args.allow_non_loopback, real=mode_of(args), user_dir=flag(args, 'user_dir'),
-                            public_host=args.public_host, telemetry=telemetry_of(args))
+                            public_host=args.public_host, telemetry=telemetry_of(args), users=users_own())
+    server.engine.came('serve')
     info = server.info()
     if flag(args, 'json'):
         shown = dict(info) if not token and not flag(args, 'state_file') else {k: v for k, v in info.items() if k != 'token'}
@@ -922,13 +941,30 @@ ENTRY_NO_ANSWER = ('经小薇入口的命令行不收回答：成员的问题请
                    '能接外部工具的软件用 xiaowei_answer（花钱的报价那里也不收，要用户本人点头）。')
 
 
+def handed_over(args):
+    """Everything a command would say as the user. What a file or the standard input holds is read here, once."""
+    from .batch import SEPARATOR
+    if flag(args, 'prompt_file') or getattr(args, 'prompt', None) == '-':
+        args.prompt, args.prompt_file = prompt_of(args), None
+    lists = [getattr(args, k, None) for k in ('list', 'prompts')] if args.command == 'batch' else []
+    return [getattr(args, 'text', None), getattr(args, 'prompt', None), *(line.partition(SEPARATOR)[2] or line for path in lists if path for line in text_file(path, '清单文件').splitlines())]
+
+
+def users_own():
+    """Is this the user's own command line? Not when it came through the entry other AI programs are given, nor inside a Claude Code session: what comes
+    in there, to a server started there or to the user's own, never says yes for the user (core/desk/priced.py proof)."""
+    return os.environ.get('XIAOWEI_VIA_ENTRY') != 'cli' and not os.environ.get('CLAUDECODE')
+
+
 def entry_cli(args):
     """Another AI program using the entry's command line (headless/link.py VIA_ENTRY): it never answers a member's question here, the
     way a quote for paid generation could be agreed to (headless/mcp.py MONEY); the projects it hands work to are noted as its own."""
     if args.command == 'answer' or (args.command == 'run' and getattr(args, 'answer', None)):
         raise PermissionError(ENTRY_NO_ANSWER)
+    from . import link
+    if any(link.only_user(words) for words in handed_over(args)):
+        raise PermissionError(link.ONLY_USER)
     if args.command in ('run', 'ask') and getattr(args, 'folder', None):
-        from . import link
         try:
             folder = _abs(args.folder)
             link.register(folder, 'other', made=not (Path(folder) / '.creator' / 'project.json').is_file())
@@ -952,7 +988,7 @@ def main(argv=None):
     if flag(args, 'keep_claude_config_dir'):
         os.environ[KEEP_CLAUDE_DIR_KEY] = '1'   # read by common.child_env and claude_login: keep a Claude session's CLAUDE_CONFIG_DIR
     try:
-        assert_owner_caller()   # a member's program never acts as the owner here, locally or through a server
+        link.refuse_member()   # a member's program never acts as the owner here, locally or through a server
         if os.environ.get('XIAOWEI_VIA_ENTRY') == 'cli':
             entry_cli(args)
         req_real = real_of(args)
@@ -996,16 +1032,50 @@ def main(argv=None):
 RAW = '\x1e'   # between the sentence for a person and the program's own text behind it (shell/interface_bridge.py RAW)
 CONTROL = re.compile('[\x00-\x08\x0b-\x1f\x7f]')
 HUMAN = W.say('cmd.error.generic')
+ODD_KIND, ELSEWHERE, BEHIND = '没认出的种类', '别处的文件', '后台那边：'   # 占位，等定稿：出错日志里的字
+
+
+def ours(path):
+    """Is this a file of the software's own code, or of the Python it runs on? Not what a project or the user's folder holds: such a name may be the user's own words.
+    The Python that ships holds its library as .pyc (tools/python_runtime.py)."""
+    full = os.path.normcase(os.path.abspath(path))
+    return bool(re.fullmatch(r'[A-Za-z_]\w*\.py[cw]?', Path(path).name, re.A)) and '.creator' not in Path(full).parts and \
+        any(full.startswith(os.path.normcase(os.path.abspath(root)) + os.sep) for root in (Path(__file__).resolve().parents[1], sys.prefix, sys.base_prefix))
+
+
+def kinds(of=BaseException):
+    """The kinds of error that Python and the software's own code name, for one named in a program's text to be told from any other word."""
+    found, left = {'BaseException'}, [of]
+    while left:
+        for kind in left.pop().__subclasses__():
+            module = sys.modules.get(kind.__module__)
+            home = getattr(module, '__file__', None)
+            if module and kind.__module__ != '__main__' and (not home or ours(home)):   # no file: built into Python
+                found.add(kind.__name__)
+            left.append(kind)
+    return found
+
+
+def outline(kind, places):
+    """One error as the log keeps it: its kind, then each place as file and line. Never its words: they may hold what the user wrote, a path or a key."""
+    return [kind if kind in kinds() else ODD_KIND, *(f'{Path(name).name if ours(name) else ELSEWHERE}:{int(line)}' for name, line in places)]
 
 
 def keep_log(args, error, trace):
-    """Write what the person need not read (the program's own text, the call stack) in a file of the user's folder; its path, or ''."""
+    """Keep what the person need not read in a file of the user's folder: the kind of each error, and the file and line of each place it came through
+    (outline), the program's own behind RAW with them. Nothing it said and no whole path. The file's path, or ''."""
     try:
         from .common import effective_user_dir
         folder = Path(effective_user_dir(flag(args, 'user_dir'))) / '日志'
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / time.strftime('无头出错_%Y%m%d-%H%M%S.log')
-        path.write_bytes(f'{" ".join(sys.argv)}\n\n{error!r}\n\n{trace}'.encode('utf-8', 'replace'))
+        import traceback
+        lines = outline(type(error).__name__, [(f.filename, f.lineno or 0) for f in traceback.extract_tb(error.__traceback__)])
+        if RAW in (behind := str(error)):
+            behind = behind.split(RAW, 1)[1]
+            said = [m[1].rpartition('.')[2] for m in re.finditer(r'^([A-Za-z_][\w.]*)(?::|[ \t]*$)', behind, re.M | re.A)]
+            lines += [BEHIND, *outline(next((k for k in reversed(said) if k in kinds()), ''), re.findall(r'^[ \t]*File "([^"\n]*)", line (\d{1,7})', behind, re.M)[-50:])]
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         return str(path)
     except OSError:
         return ''
@@ -1013,8 +1083,8 @@ def keep_log(args, error, trace):
 
 def say_error(args, error, plain=True):
     """An error as a sentence for a person on stderr: no control character, no call stack, no program text. `plain`: the words of the
-    error are the software's own and are said as they are; else (an exception nobody planned for) only the one sentence. The whole of it goes
-    to a log file whose place is said."""
+    error are the software's own and are said as they are; else (an exception nobody planned for) only the one sentence. Its kind and where it
+    came from go to a log file whose place is said (keep_log)."""
     import traceback
     text = str(error)
     raw = RAW in text
@@ -1052,7 +1122,7 @@ def batch_cmd(args):
     if getattr(args, 'no_auto_fallback', False):   # the owner said not to swap the AI by itself: the desk's own swap (core/desk/job.py swaps) is part of that
         os.environ['CREATOR_SWAP_AI'] = '0'
     real = mode_of(args)
-    engine = HeadlessEngine(real=real, user_dir=flag(args, 'user_dir'), telemetry=telemetry_of(args))
+    engine = HeadlessEngine(real=real, user_dir=flag(args, 'user_dir'), telemetry=telemetry_of(args))   # a list is a file anyone may have written: its lines are work, never the user's own yes
 
     def one(folder, sentence):
         folder = _abs(folder)
@@ -1074,13 +1144,15 @@ def batch_cmd(args):
             sys.stderr.write(f'[{row["n"]}/{len(items)}] {row["status"]}  {Path(row["folder"]).name}\n')
             sys.stderr.flush()
     try:
+        engine.came('cli')
         result = run_batch(items, one, progress)
     finally:
         engine.shutdown(stop_jobs=True)
+    result = with_notice(args, engine, result)
     if flag(args, 'json') or flag(args, 'jsonl'):
         say(args, result)
     elif not flag(args, 'quiet'):
-        sys.stdout.write(plain(table(result)) + '\n')
+        sys.stdout.write(plain(table(result)) + '\n' + (result['telemetry_notice'] + '\n' if result.get('telemetry_notice') else ''))
     return result['exit_code']
 
 
@@ -1089,6 +1161,7 @@ def run_remote(args, remote):
         stop = threading.Event()
         remote.events(_abs(args.folder, remote.local) if args.folder else None, lambda item: _event_line(args, item), stop, args.timeout)
         return 0
+    remote.unseen = bool(flag(args, 'quiet')) and not flag(args, 'json') and not flag(args, 'jsonl')
     method, path, params = request_of(args, remote.local)
     stop, ready, failed, reader = threading.Event(), threading.Event(), threading.Event(), None
     if args.command in WAITING and flag(args, 'jsonl') and path == '/v1/projects/run':
@@ -1144,7 +1217,7 @@ def watchdog_fields(args, folder):
                 keep_claude_config_dir=bool(flag(args, 'keep_claude_config_dir')), folder=str(folder), persist=min(max(args.persist, 0), 20),
                 persist_wait=min(max(wait, 0), 7 * 24 * 3600),
                 no_auto_fallback=bool(args.no_auto_fallback), fallback=list(args.fallback), raw=bool(args.raw), to=args.to,
-                no_install=bool(args.no_install), auto_approve_checks=bool(args.auto_approve_checks))
+                no_install=bool(args.no_install), auto_approve_checks=bool(args.auto_approve_checks), telemetry=telemetry_of(args))
 
 
 def watchdog_command(args, folder):
@@ -1162,7 +1235,7 @@ def run_local(args):
     fallbacks_of(args)   # a --fallback written wrong is said now, not after the work has hit its quota
     if getattr(args, 'no_auto_fallback', False):   # the owner said not to swap the AI by itself: the desk's own swap (core/desk/job.py swaps) is part of that
         os.environ['CREATOR_SWAP_AI'] = '0'
-    engine = HeadlessEngine(real=mode_of(args), user_dir=flag(args, 'user_dir'), telemetry=telemetry_of(args))
+    engine = HeadlessEngine(real=mode_of(args), user_dir=flag(args, 'user_dir'), telemetry=telemetry_of(args), users=users_own())
     closed = False
     guard = None
     installed = None
@@ -1186,6 +1259,7 @@ def run_local(args):
         ctx = {}
         if args.command in WAITING and flag(args, 'jsonl'):
             ctx['on_event'] = lambda item: _event_line(args, item)
+        engine.came('cli')
         value = api_call(engine, method, path, params, ctx)
         if installed and isinstance(value, dict):
             value['asr_install'] = installed
@@ -1197,7 +1271,7 @@ def run_local(args):
             if value['stopped_on_exit'] and value.get('folder'):   # nothing left to cancel: carry it on, with more time
                 from .unattended import RESUME_WORDS, resume_next
                 value['next_actions'] = [resume_next(value['folder'], RESUME_WORDS['next_local_timeout'], 0)]
-        say(args, value)
+        say(args, with_notice(args, engine, value))
         return exit_of(args.command, value)
     finally:
         if guard:   # the run ends on its own, whatever the result: the watchdog has nothing to carry on

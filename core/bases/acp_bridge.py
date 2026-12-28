@@ -329,7 +329,10 @@ class Bridge:
                 finally:
                     self.replaying = False
             self.out(condition='这个程序接不上上一轮的对话，软件给它开了新对话，开场的话会重新交代。')
-            self.out(compacted=True)
+            if self.config.get('restart'):
+                self.words = self.config['restart'] + '\n\n' + self.words
+            else:
+                self.out(compacted=True)
         got = self.call('session/new', place)
         if not isinstance(got.get('sessionId'), str):
             raise Failed(dict(code=-32603, message='它没给对话编号'))
@@ -403,7 +406,7 @@ class Failed(Exception):
 
 def main():
     config = json.loads(sys.argv[1])
-    words = sys.stdin.buffer.read().decode('utf-8')
+    words, config['restart'] = json.loads(sys.stdin.buffer.read().decode('utf-8'))
     Bridge(config, words).run()
 
 

@@ -12,7 +12,7 @@ import struct
 import time
 import uuid
 from pathlib import Path
-from . import audio, media, video, jobs
+from . import audio, clock, media, traced, video, jobs
 
 BLIND = [
     '只取指定时间，未抽到的画面没有查过。没有文字识别，小角标请用 --box br,0.2 取角落放大。',
@@ -249,6 +249,8 @@ def mislabeled(work, scratch, path, cap):
     wrong = media.wrong_extension(path)
     if not wrong:
         return ''
+    from . import masked
+    masked.safe(work, path, 0, .001, '纠正图片格式', media.LookError)
     ext, real = wrong
     rel = Path(path).resolve().relative_to(work).as_posix()
     fmt = 'jpg' if real == 'JPEG' else 'png'
@@ -259,6 +261,7 @@ def mislabeled(work, scratch, path, cap):
                                '-frames:v', '1', *(['-q:v', '3'] if fmt == 'jpg' else []), '-y', str(dest)])
     if code != 0 or not dest.is_file():
         return f'{rel} 的扩展名是 {ext}，实际是 {real} 图片，有的读图工具会拒；用 look frames {rel} 出一张格式对的看。'
+    traced.keep(work, dest, [(path, 0)], '缩图')
     return f'{rel} 的扩展名是 {ext}，实际是 {real} 图片，有的读图工具会拒，给你出了一张格式对的：{dest.resolve().relative_to(work).as_posix()}，看这张就行。'
 
 
@@ -308,16 +311,18 @@ def picture_copy(a, info, work, scratch, cap, emit=None):
     out.mkdir(parents=True)
     dest = out / f'{Path(a.src).stem[:40]}_小.{fmt}'
     crop = f'crop={box[2]}:{box[3]}:{box[0]}:{box[1]},' if box else ''
-    code, _, err = media.ffmpeg(['-i', a.src, '-vf', f"{crop}scale='min(iw,{wide})':-2:flags=lanczos,format=yuvj420p" if fmt == 'jpg' else f"{crop}scale='min(iw,{wide})':-2:flags=lanczos",
+    code, _, err = media.ffmpeg(['-i', a.src, '-vf', f"{crop}format=gbrap,premultiply=inplace=1,format=gbrp,scale='min(iw,{wide})':-2:flags=lanczos,format=yuvj420p" if fmt == 'jpg' else f"{crop}scale='min(iw,{wide})':-2:flags=lanczos",
                                  '-frames:v', '1', *(['-q:v', '3'] if fmt == 'jpg' else []), '-y', str(dest)])
     if code != 0 or not dest.is_file():
         raise media.LookError(f'这张图缩不了（{err.strip()[:120]}），用读图工具直接打开看。')
     got = media.probe(str(dest)).get('video') or {}
+    traced.keep(work, dest, [(a.src, 0)], '缩图')
     rel = lambda p: Path(p).resolve().relative_to(work).as_posix()   # noqa: E731
     if getattr(a, 'ruler', False):
         from . import guides
         with_grid = out / 'ruler.jpg'
         facts = guides.inspect(dest, box or (0, 0, w, h), with_grid)
+        traced.keep(work, with_grid, [(a.src, 0)], '缩图')
         facts.update(source=rel(a.src), original=rel(dest), ruler=rel(with_grid))
         (out/'facts.json').write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding='utf8')
         if callable(emit):
@@ -334,6 +339,28 @@ def picture_copy(a, info, work, scratch, cap, emit=None):
     return (f'{rel(a.src)} 是图片，原图 {w}×{h}' + (f'，裁了 {a.box} 那一块' if box else '') + f'；缩小的一张：{rel(dest)}（{got.get("width")}×{got.get("height")}）。'
             + (f'原文件扩展名是 {wrong[0]}，实际是 {wrong[1]} 图片，有的读图工具会拒，看这张缩小的就行。' if wrong else '')
             + '用读图工具打开这张就行；要看细处加 --box 裁一块（比如 --box br,0.3），一堆图片用 look gallery 文件夹 拼成总览看。')
+
+
+def remember(work, out, src, facts, files):
+    """取出来的每张图是 src 的第几秒：单帧、秒数标注图、刻度图各记自己那一秒，拼图和总览记里面每一格的秒数。
+    记的是这一帧自己的时间，不是回话里念的三位小数；只给登记用的那几个数在这里取走，不进回话。"""
+    frames = facts.get('frames') or []
+    seen = []
+    for f in frames:
+        exact, inside = f.pop('exact_time', f['actual_time']), f.pop('masked_time', None)
+        seen.append((src, exact, f.get('requested_time')) if inside is None else (work / f['masked'], *inside))   # 这一格换成了遮好的画面：来历记那一份成片，不记原片
+    left, done = iter(seen), set()
+    for f in files:
+        kind = f.get('kind')
+        rows = ([next(left, (src, f['time']))] if kind == 'image' else [next(left, (src, x['time'])) for x in f['tiles']] if kind == 'sheet' else
+                [t if isinstance(t, tuple) else (src, t) for t in f.pop('real', None) or f['sample_times']] if kind == 'overview' else [])
+        if rows:
+            traced.keep(work, f['path'], rows, '取图')
+            done.add(Path(f['path']).name)
+    for f, row in zip(frames, seen):
+        for name in {f.get('raw'), f.get('review')} - {None} - done:
+            if (out / name).is_file():
+                traced.keep(work, out / name, [row], '取图')
 
 
 def picture(a, info, out, cap):
@@ -373,7 +400,7 @@ def picture(a, info, out, cap):
             missed.extend(ts)
             continue
         if name == 'frames':
-            for path, f in video.frames_cmd(a.src,info,ts,str(out),min(a.width,cap),box,a.format or 'png',1,missed=missed):
+            for path, f in video.frames_cmd(a.src,info,ts,str(out),min(a.width,cap),box,a.format or 'png',1,missed=missed,project=getattr(a, 'project', None)):
                 from . import guides
                 f['raw'] = Path(path).name
                 if getattr(a, 'ruler', False):
@@ -391,7 +418,7 @@ def picture(a, info, out, cap):
         else:
             ratio = (box[3] / box[2]) if box else info['video']['height'] / info['video']['width']
             cols = sheet_cols(len(ts), a.cols, a.width, sheet_cap, sheet_tall, ratio)
-            got = video.contact_sheet(a.src,info,[(t,str(k+1)) for k,t in enumerate(ts)],str(out),name,cols,a.width,sheet_cap,a.format or 'jpg',1,box,missed=missed,max_height=sheet_tall,ruler=getattr(a, 'ruler', False))
+            got = video.contact_sheet(a.src,info,[(t,str(k+1)) for k,t in enumerate(ts)],str(out),name,cols,a.width,sheet_cap,a.format or 'jpg',1,box,missed=missed,max_height=sheet_tall,ruler=getattr(a, 'ruler', False),project=getattr(a, 'project', None))
             if got is None:
                 continue
             path, fs, rows, width = got
@@ -416,7 +443,15 @@ def picture(a, info, out, cap):
     result = dict(frames=facts,video=info['video'])
     if missed:
         result['missed'] = [media.fmt_t(t) for t in missed]
-        again = f'look {a.cmd} {arg(place(a.src, Path(a.work)))} --at {",".join(map(secs, missed))}' + (' --sheet' if a.cmd == 'frames' and a.sheet else '')
+        opts = ['--at', ','.join(map(secs, missed))]
+        if a.cmd == 'frames' and a.sheet:
+            opts.append('--sheet')
+        if getattr(a, 'resume', None):
+            for key in ('width', 'sheet_width', 'cols', 'box', 'format', 'out'):
+                if (value := getattr(a, key, None)) is not None:
+                    opts.extend(['--' + key.replace('_', '-'), str(value)])
+            opts.extend('--' + key for key in ('json', 'ruler') if getattr(a, key, False))
+        again = retry(vars(a), a.cmd, [place(a.src, Path(a.work))], *opts)
         tell(a, f'时限到了，{where(missed)}没取到。要补就再运行 {again}。')
     return result,files
 
@@ -436,9 +471,9 @@ def overview(a, info, out, cap):
     elif math.ceil(dur / every) > 240:
         wanted, every = every, math.ceil(dur / 239)
         tell(a, f'每 {wanted} 秒一格要出 {math.ceil(dur / wanted)} 格，太多了，已改成每 {every} 秒一格。')
-    name = arg(place(a.src, Path(a.work)))
+    name = arg(place(a.src, Path(a.work)), vars(a))
     try:
-        made = video.overview(a.src, info, str(out), every, min(cap, SHEET_WIDTH), max(2, SHEET_HEIGHT * min(cap, SHEET_WIDTH) // SHEET_WIDTH))   # 和 sheet、gallery 一样不超过 1200 宽（原来总览图更宽，帮手又写脚本缩）
+        made = video.overview(a.src, info, str(out), every, min(cap, SHEET_WIDTH), max(2, SHEET_HEIGHT * min(cap, SHEET_WIDTH) // SHEET_WIDTH), getattr(a, 'project', None))   # 和 sheet、gallery 一样不超过 1200 宽（原来总览图更宽，帮手又写脚本缩）
     except media.TimeUp:   # fps 取格不管隔多久都要把整片解一遍码，调大间隔省不了时间，只能分段看
         raise media.TimeUp(f'时限到了，总览图一张也没出成：这部片子从头解一遍码超过了时限。请改用 look sheet {name} --range 起..止 --n 16 分段看。')
     per, ts = made['per_sheet'], made['times']
@@ -446,7 +481,7 @@ def overview(a, info, out, cap):
     for k, path in enumerate(made['files']):
         part = ts[k*per:(k+1)*per] or [k*per*every]   # 数不出格子时按每格 every 秒推
         try:
-            files.append(file_entry(path, 'overview', tiles=len(part), first=part[0], last=part[-1], sample_times=ts[k*per:(k+1)*per]))
+            files.append(file_entry(path, 'overview', tiles=len(part), first=part[0], last=part[-1], sample_times=ts[k*per:(k+1)*per], real=(made.get('real') or [])[k*per:(k+1)*per]))
         except media.LookError:   # 到时限时最后一张可能没写完
             continue
     if not files:
@@ -455,7 +490,8 @@ def overview(a, info, out, cap):
     if late > LATE:
         tell(a, f'这段片子的画面从第 {secs(late)} 秒才开始，第 1 格是那一帧。')
     if made['cut_short']:
-        tell(a, f'时限到了，只出到第 {secs(ts[-1])} 秒；后面的用 look sheet {name} --range {secs(ts[-1])}.. --n 16 接着看。')
+        again = retry(vars(a), 'sheet', [place(a.src, Path(a.work))], '--range', secs(ts[-1]) + '..', '--n', '16')
+        tell(a, f'时限到了，只出到第 {secs(ts[-1])} 秒；后面的用 {again} 接着看。')
     if made.get('keyframes'):   # 长片子只解关键帧（video.KEYFRAMES_FROM）
         tell(a, '片子长，总览只解了关键帧：每格是那一秒之前最近的关键帧，可能早几秒；要准的秒数用 look shots 片子 --around 秒数 或 look frames 片子 --at 秒数。')
     return dict(every=every, tiles=len(ts), labelled=made['labelled'], decoder=made['decoder'], cut_short=made['cut_short']), files
@@ -484,12 +520,21 @@ def place(p, work):
     return p.relative_to(work).as_posix() if p.is_relative_to(work) else p.name
 
 
-def arg(name):
-    """叫模型照抄的命令里的文件名：带空白、引号这类字时括起来，照抄也不会被 shell 拆开。"""
-    name = str(name)
-    if not re.search(r'[\s"\'`$&|;<>()]', name):
-        return name
-    return f"'{name}'" if re.search(r'["`$]', name) and "'" not in name else f'"{name}"'
+def retry(ctx, action, files, *opts):
+    if ctx.get('resume'):
+        names = ['./' + s if s.startswith('-') else s for s in files]
+        return ctx['resume']('look', action, *names, *opts, files=files)
+    return ' '.join(['look', action, *(arg(s, ctx) for s in files), *opts])
+
+
+def arg(name, ctx):
+    # 还需要填写起止秒数的说明只写占位词。独立调用者可以自己指定格式。
+    if ctx.get('resume'):
+        return '原片'
+    word = str(name)
+    if ctx.get('quote_path'):
+        return ctx['quote_path'](word)
+    return word if re.fullmatch(r'[\w./-]+', word) else f'"{word}"'   # cmd 不认单引号
 
 
 def opened(files):
@@ -530,7 +575,7 @@ def brief(a, facts, files, folder):
     if pairs:
         lines.append('原帧按取图尺寸和裁框保存，不加字。标注图上的秒数、格号或网格由工具添加。')
         for f in pairs[:4]:
-            lines.append(f"{f['source']} 第 {f['actual_time']} 秒。原帧 {folder}/{f['raw']}，标注图 {folder}/{f['review']}。")
+            lines.append(f"{f['source']} 第 {f['actual_time']} 秒{'，用的是遮好的画面' if f.get('masked') else ''}。原帧 {folder}/{f['raw']}，标注图 {folder}/{f['review']}。")
         if len(pairs) > 4:
             lines.append(f'其余 {len(pairs)-4} 格的两份文件名在同目录 facts.json 的 raw 和 review。')
     lines += getattr(a, 'notes', None) or []
@@ -554,7 +599,7 @@ def overview_brief(a, facts, files):
         lines.append(f'每格左上角印着它在片子里的秒数，相邻两格隔 {every} 秒。')
     else:
         lines.append(f'图上没印秒数：第 1 格 0 秒，每格加 {every} 秒，从左到右、从上到下数' + ('，第 2 张接着第 1 张往下数。' if len(files) > 1 else '。'))
-    lines.append(opened(files) + f'；挑中的地方再用 look sheet {arg(place(a.src, Path(a.work)))} --range 起..止 --n 16 细看。')
+    lines.append(opened(files) + f'；挑中的地方再用 look sheet {arg(place(a.src, Path(a.work)), vars(a))} --range 起..止 --n 16 细看。')
     return '\n'.join(lines)
 
 
@@ -716,13 +761,14 @@ def listen(a, info, out, cap):
     return f,files
 
 
+@traced.told
 def execute(args, ctx, background=False, deadline=None):
     if not args or any(x in ('help','--help','-h') for x in args):
         return ('look probe 文件（给文件夹、通配 素材/*.mp4 或几个文件时一文件一行：时长、宽×高、帧率、有没有声音，图片写尺寸、有没有透明）；'
                 'frames 文件 --at 1 2 [--sheet] [--ruler] [--box x,y,w,h]（--box 只看这一块、放大到 --width 宽，看小字、招牌、框标得准不准先用它；像素或四个都不超过 1 的比例都行，也可以写 br,0.2 这种角落）；'
                 'sheet 文件 --at 1,2，或者 sheet 文件 --range 0..320 --n 16（在 0 到 320 秒里均匀取 16 格）；'
                 'overview 文件 [--every 15]（整段片子每 15 秒一格拼成总览图，找镜头先用它；片长超过 3 分钟转后台）；'
-                'beats 音乐 [--from 秒 --to 秒] [--tsv 拍点.tsv]（拍点表、速度、哪几段最响，卡点剪辑先用它）；'
+                'beats 音乐 [--from 秒 --to 秒] [--tsv 拍点.tsv]（拍点表、速度、哪几段最响，卡点剪辑先用它；说量不出或没把握时不硬切，请用户自己定拍子：--marks 集名 用他在剪辑页跟着歌按 M 打的标记，或 --first 第一拍在第几秒 --bpm 速度）；'
                 'pick 视频 --dur 秒 [--near 秒]，或 pick --list 单子.tsv（挑运动足、没黑场没静帧、不跨镜头的一段，排卡点画面用）；'
                 'shots 片子或文件夹 [--min 0.5] [--tsv 镜头.tsv]（一次扫出每部片子的镜头切点，镜头表存成 .tsv，挑镜头、卡点先用它；片子加起来超过 4 分钟转后台）；'
                 'shots 片子 --around 540,600 [--span 30]（只扫这几个时间前后，说每个时间落在哪一镜，长片子挑好候选秒数以后用）；'
@@ -755,10 +801,25 @@ def execute(args, ctx, background=False, deadline=None):
         a.src = str(source)
         a.work = str(work)
         a.background = background
+        a.resume, a.quote_path = ctx.get('resume'), ctx.get('quote_path')
         before = source.stat() if callable(ctx.get('emit')) and source.is_file() else None
         info = media.probe(a.src)
+        if a.cmd in ('frames', 'sheet', 'edges', 'overview') and info.get('video'):
+            if source.suffix.lower() in PICTURES:
+                traced.mind(work, source)
+            else:
+                from . import masked
+                try:
+                    film, _, _ = masked.safe(work, source, 0, info.get('duration'), '取图', media.LookError)
+                    a.src = str(work / film)
+                except media.LookError:
+                    both = masked.compared(work, source.relative_to(work).as_posix(), 0., info.get('duration') or 1e12)
+                    if both:   # 自己做的、看处理前后的并排：有一边本来就是特意没遮的，照样给看，第一句说清
+                        a.lead = f'先看这个：这是看处理前后的并排，有一边特意没遮，{"、".join(both[1])} 遮住的东西在下面的图里看得见。只用来自己核对，别拿去做封面、发给别人。'
+                    else:
+                        a.project = str(work)   # 没有一份遮好的能盖住整片：每一格照自己那一刻核，没碰到遮挡的照旧取
         if a.cmd in ('frames', 'sheet', 'overview'):
-            hint = reel_hint(work, a.src, info, ctx['scratch'])
+            hint = reel_hint(work, a.src, info, ctx['scratch'], ctx)
             if hint:
                 tell(a, hint)
         if a.cmd in ('frames', 'sheet', 'edges', 'overview') and Path(a.src).suffix.lower() in PICTURES:   # 一张图没有时长，取帧会拿空值比大小
@@ -778,14 +839,18 @@ def execute(args, ctx, background=False, deadline=None):
             out = (inside if a.out else own_folder)(work,str(root / ('look_'+uuid.uuid4().hex[:12])))
             out.mkdir(parents=True)
             facts,files = (listen if a.cmd=='listen' else overview if a.cmd=='overview' else picture)(a,info,out,cap)
+            if a.cmd != 'listen':
+                remember(work, out, a.src, facts, files)
         # what the model reads names files by their place in the project, never a path of this machine
         shown = lambda p: Path(p).resolve().relative_to(work).as_posix() if Path(p).resolve().is_relative_to(work) else Path(p).name  # noqa: E731
         facts = dict(facts, path=shown(facts['path'])) if isinstance(facts, dict) and facts.get('path') else facts
         files = [dict(f, path=shown(f['path'])) if isinstance(f, dict) and f.get('path') else f for f in files]
         result = dict(ok=True,command=a.cmd,facts=facts,files=files,not_covered=BLIND,
-                      needs_eyes_or_ears=['吃字、内容、音质需要实际听。静音和削波只是数字提示。'] if a.cmd=='listen' else [REMINDER])
-        if getattr(a,'notes',None):
-            result['notes'] = a.notes
+                      needs_eyes_or_ears=['单靠数字不能判断是否吃字、内容和音质。静音和削波只是数字提示。'] if a.cmd=='listen' else [REMINDER])
+        lead = getattr(a, 'lead', '')
+        if lead or getattr(a,'notes',None):
+            result['notes'] = [*([lead] if lead else []), *(getattr(a, 'notes', None) or [])]
+        lead += '\n' if lead else ''
         if a.cmd != 'probe':
             result['result_json'] = shown(out/'result.json')
             (out/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -802,11 +867,11 @@ def execute(args, ctx, background=False, deadline=None):
                                  samples=list(samples(work, files, facts)))
             ctx['emit']('evidence',command=a.cmd,source=source.as_posix(),files=[f['path'] for f in files], **extra)
         if a.cmd in COMPACT and not a.json:
-            return (overview_brief(a,facts,files) if a.cmd=='overview' else brief(a,facts,files,shown(out))),0
+            return lead+(overview_brief(a,facts,files) if a.cmd=='overview' else brief(a,facts,files,shown(out))),0
         text = json.dumps(result,ensure_ascii=False,indent=2)
         if getattr(a,'json',False):   # 只有 JSON，json.load 读得了
             return text,0
-        return text+'\n'+(REMINDER if a.cmd!='listen' else '用能听声音的工具打开试听文件才算听过。'),0
+        return lead+text+'\n'+(REMINDER if a.cmd!='listen' else '成员自己不能打开录音，需要核对原声时请小薇申请听写帮手，等用户本人在听音卡上点「只发这一次」后，才由听写帮手听那一段。只看数字不算听过。'),0
     except media.Broken as exc:
         return json.dumps(dict(ok=False,error=broken(exc,ctx)),ensure_ascii=False),1
     except media.TimeUp as exc:   # 原话已经说了怎么少取，不再接「检查参数、文件和 ctx」
@@ -822,8 +887,11 @@ GALLERY_TILES = 24   # 一张总览最多几格
 GALLERY_SHEETS = 2   # 一次最多拼几张
 
 
+SHEETS = '图册总览'   # 总览要存回原图那个文件夹时，放进里面这个子文件夹
+
+
 def gallery_files(work, root, output):
-    """目录名和文件名都按数字排序。目录联接不能交给递归遍历。"""
+    """目录名和文件名都按数字排序。目录联接不能交给递归遍历。以前存回来的总览不算原图，照来历认，用户放在同一处的图照收。"""
     def order(path):
         return tuple(tuple(int(s) if s.isdecimal() else s.casefold() for s in re.split(r'(\d+)',part))
                      for part in path.relative_to(root).parts)
@@ -837,12 +905,15 @@ def gallery_files(work, root, output):
                 if item.is_dir():
                     pending.append(source_of(work,item,'图册目录'))
                 elif item.suffix.lower() in PICTURES and item.is_file():
+                    if folder != root and re.fullmatch(SHEETS + r'(_\d+)?', folder.name) and traced.kind(work, item) == '图册':
+                        continue
                     files.append(source_of(work,item,'要拼的图'))
         except OSError as exc:
             raise media.LookError(f'{folder.relative_to(work)} 未核，目录读不了。请检查权限或指定可读的章节。') from exc
     return sorted(files,key=lambda x: (order(x),x.name))
 
 
+@traced.told
 def gallery(args, ctx):
     """look gallery 文件夹或图片 [更多图片…] [--from 第几张] [--width 宽]：一堆图片（漫画页、候选封面、截图）缩成带号码的小格，
     每张总览最多 24 格、一次最多 2 张，回话只写总览图的路径和号码对应哪个文件。
@@ -861,9 +932,11 @@ def gallery(args, ctx):
         raise media.LookError(f'--out 写一个文件夹，{a.out} 是个文件。')
     width = max(400, min(a.width, int(ctx.get('max_width') or 1200), 1600))
     pics = []
+    same_folder = False
     for given in a.src:
         real = source_of(work, given, '要拼的图')
         if real.is_dir():
+            same_folder |= real == keep_in
             pics.extend(gallery_files(work, real, keep_in))
         elif real.suffix.lower() in PICTURES and real.is_file():
             pics.append(real)
@@ -891,6 +964,7 @@ def gallery(args, ctx):
         for s in range(0, len(picked), GALLERY_TILES):
             tiles = []
             for k, pic in enumerate(picked[s:s + GALLERY_TILES]):
+                traced.mind(work, pic)
                 number = a.start + s + k
                 tile = out / f'tile_{number:04d}.jpg'
                 if a.ruler:
@@ -903,7 +977,7 @@ def gallery(args, ctx):
                         continue
                     tiles.append(str(tile))
                     continue
-                fit = (f'scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,'
+                fit = (f'format=gbrap,premultiply=inplace=1,format=gbrp,scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,'
                        f'pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=0x202020,format=yuvj420p')   # 每格统一成一种像素格式：PNG（带透明的也是）和 JPG 混着拼时，格式一变 tile 就把前面凑好的格子全丢了
                 code, _, err = media.ffmpeg(['-i', str(pic), '-vf', fit + ',' + video._label_filter(str(number), tile_w), '-frames:v', '1', '-q:v', '3', '-y', str(tile)])
                 if code != 0 or not tile.is_file():   # 字体出问题时不印号码，照样拼；号码按格子顺序数
@@ -919,23 +993,31 @@ def gallery(args, ctx):
             sheet, _ = video.sheet_from_tiles(tiles, str(out), f'gallery_{len(sheets) + 1}', cols, a.format, width, tile_w)
             for t in tiles:
                 os.remove(t)
+            traced.keep(work, sheet, [(pic, 0) for pic in picked[s:s + GALLERY_TILES]], '图册')
             sheets.append((Path(sheet), a.start + s, a.start + s + len(tiles) - 1))
     finally:
         media.DEADLINE.reset(token)
     if failures:
         raise media.LookError('\n'.join(failures + ['请替换坏图，或只列可读图片，例如 look gallery 素材/01.png 素材/02.png。']))
+    beside = ''
     if keep_in is not None:
+        if same_folder:
+            # gallery_files 不收这里面的总览，下一批的 --from 仍按原图编号。
+            keep_in = inside(work, next(p for p in (keep_in / (SHEETS + (f'_{n}' if n > 1 else '')) for n in range(1, 999)) if p.is_dir() or not os.path.lexists(p)))
         keep_in.mkdir(parents=True, exist_ok=True)
-        moved = []
+        moved, beside = [], f'总览单独放在 {keep_in.relative_to(work).as_posix()} 里，和原来的图分开。' if same_folder else ''
         for sh, lo, hi in sheets:
-            dest = keep_in / sh.name
-            sh.replace(dest)
+            from .outputs import kept, publish
+            import shutil
+            dest = publish(keep_in / sh.name, lambda p: shutil.copyfile(sh, p))
+            sh.unlink()
             moved.append((dest, lo, hi))
+            beside += kept(*(p.relative_to(work).as_posix() for p in (keep_in / sh.name, dest)))
         sheets = moved
     rel = lambda x: x.relative_to(work).as_posix()   # noqa: E731
     folders = {x.parent for x in picked}
     names = [x.name if len(folders) == 1 else rel(x) for x in picked]
-    lines = ['总览：' + '、'.join(f'{rel(sh)}（第 {lo} 到 {hi} 张）' for sh, lo, hi in sheets) + '。',
+    lines = ['总览：' + '、'.join(f'{rel(sh)}（第 {lo} 到 {hi} 张）' for sh, lo, hi in sheets) + '。' + beside,
              opened([dict(path=rel(sh)) for sh, _, _ in sheets]) + ('。每格的号码对应下面的文件。' if a.ruler else '。每格左上角的号码对应下面的文件。'),
              ('都在 ' + rel(next(iter(folders))) + '/ 里：' if len(folders) == 1 else '') + '；'.join(f'{a.start + k}={n}' for k, n in enumerate(names)) + '。']
     for k, pic in enumerate(picked, a.start):
@@ -949,7 +1031,9 @@ def gallery(args, ctx):
         lines.append('、'.join(f'{item["number"]} 号 {item["state"]}' for item in measures))
     left = len(ordered) - (a.start - 1 + len(picked))
     if left > 0:
-        lines.append(f'还有 {left} 张没拼进来，接着看写 look gallery {" ".join(arg(x) for x in a.src)} --from {a.start + len(picked)}。')
+        files = [rel(p) for p in ordered] if ctx.get('resume') else a.src
+        again = retry(ctx, 'gallery', files, '--from', str(a.start + len(picked)))
+        lines.append(f'还有 {left} 张没拼进来，接着看写 {again}。')
     lines.append('挑中的再单独打开那一张看细节，不用一张张全开。')
     if callable(ctx.get('emit')):
         ctx['emit']('evidence', command='gallery', source=rel(picked[0].parent), files=[rel(sh) for sh, _, _ in sheets])
@@ -1081,7 +1165,7 @@ REEL_LONG = 900   # 片子超过这么多秒，提示改用片库（reel 也按�
 REEL_AGAIN = 3    # 同一部片子在这个项目里被 look 看到第几次时提示
 
 
-def reel_hint(work, src, info, scratch):
+def reel_hint(work, src, info, scratch, ctx):
     """项目开了片库 reel 时，长片、或者同一部片子反复看，回话里提一句改用 reel（把对着片源反复 look 换成 reel 重放，
     原来很慢的找镜头快了很多）。不是视频、项目没开 reel 回空串。"""
     try:
@@ -1106,8 +1190,11 @@ def reel_hint(work, src, info, scratch):
     why = f'这部片子有 {secs(round(dur))} 秒' if dur > REEL_LONG else (f'这部片子在这个项目里已经看了 {seen[rel]} 次' if seen[rel] >= REEL_AGAIN else '')
     if not why:
         return ''
-    return (f'{why}，每次都要从头找帧。片库更快：reel sheet {arg(rel)} --range 起..止，一两秒一张图，格子上是原片秒数；'
-            f'还没建片库就先 later \'@reel\' index {arg(rel)}（只建一次）。')
+    if not ctx.get('handoff'):
+        return ''
+    command = ctx['handoff']('reel', 'index', '--', rel, files=[rel])
+    return (f'{why}，每次都要从头找帧。片库更快：reel sheet {arg(rel, ctx)} --range 起..止，一两秒一张图，格子上是原片秒数；'
+            f'还没建片库就先 {command}（只建一次）。')
 
 
 def montage_module():
@@ -1151,10 +1238,10 @@ def cut_times(src, info, threshold, start=None, length=None):
     chain = f"scale=160:-2,select='gt(scene,{threshold:g})',showinfo"
     last = ''
     for head in ([[]] if v.get('codec') == 'av1' else (['-hwaccel', 'cuda'], [])):   # AV1 只用处理器解：不重新编码剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 shell/cut/export.cjs 的 HW_CODECS）
-        part = ['-ss', f'{start:.3f}', '-t', f'{length:.3f}', '-copyts'] if start is not None else []   # -copyts：时间照整部片子算
+        part = ['-ss', f'{start:.3f}', '-t', f'{length:.3f}', '-copyts'] if start is not None else ['-copyts']   # -copyts：时间照整部片子算
         code, _, err = media.ffmpeg(['-nostats', *head, *part, '-i', src, '-map', pick, '-an', '-vf', chain, '-f', 'null', '-'], timeout=3600, loglevel='info')
         if code == 0:
-            origin = float(v.get('start_time') or info.get('start_time') or 0)
+            origin = float(info.get('start_time') or 0)
             return sorted(float(x) - origin for x in re.findall(r'Parsed_showinfo[^\]]*\]\s*n[:]\s*\d+\s+pts:\s*\S+\s+pts_time:([-\d.eE+]+)', err))
         last = err
     raise media.LookError(f'扫镜头失败：{last.strip()[-200:]}')
@@ -1228,6 +1315,18 @@ def around_windows(times, span, full=math.inf):
     return [(lo, hi, ts) for lo, hi, ts in out]
 
 
+def shot_name(table, partial):
+    return table.with_name(table.stem + '_部分.tsv') if partial else table
+
+
+def shot_table(table, rows, partial):
+    from .new_files import save_new
+    if len(rows) < 2:
+        return None
+    table = shot_name(table, partial)
+    return table.with_name(save_new(table, '\n'.join(rows) + '\n'))
+
+
 def shots_around(a, ctx, work, film, rel, table):
     """look shots 片子 --around 540,600 [--span 30]：只扫每个时间前后 span 秒，说这一秒落在哪一镜（两小时的电影已经挑好候选秒数，只想知道那一镜从第几秒到第几秒，模型自己写 cuts.py 在每个候选秒前后扫，用了很久）。"""
     if not (math.isfinite(a.span) and 2 <= a.span <= 300):
@@ -1250,7 +1349,7 @@ def shots_around(a, ctx, work, film, rel, table):
             after = [c for c in cuts if t < c < hi - 0.05]
             out[t] = ((before[-1] if before else lo), (after[0] if after else hi), not before and lo > 0, not after and hi < full)
         return out
-    done, missed = {}, []
+    done, missed, failed = {}, [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         running = {pool.submit(contextvars.copy_context().run, one, w): w for w in around_windows(wanted, a.span, full)}
         for fut in concurrent.futures.as_completed(running):
@@ -1258,6 +1357,8 @@ def shots_around(a, ctx, work, film, rel, table):
                 done.update(fut.result())
             except media.TimeUp:
                 missed.extend(running[fut][2])
+            except (media.LookError, OSError):
+                failed.extend(running[fut][2])
     rows, lines = ['片子\t时间\t从第几秒\t到第几秒\t长度'], []
     for t in wanted:
         if t not in done:
@@ -1266,10 +1367,20 @@ def shots_around(a, ctx, work, film, rel, table):
         rows.append(f'{rel(film)}\t{secs(t)}\t{secs(round(s, 3))}\t{secs(round(e, 3))}\t{secs(round(e - s, 3))}')
         edge = '；'.join(x for x in (f'往前 {secs(a.span)} 秒里没换过镜头，开头可能更早' if open_s else '', f'往后 {secs(a.span)} 秒里没换过镜头，结尾可能更晚' if open_e else '') if x)
         lines.append(f'第 {secs(t)} 秒在第 {secs(round(s, 2))} 到 {secs(round(e, 2))} 秒这一镜（{secs(round(e - s, 2))} 秒）' + (f'，{edge}' if edge else '') + '。')
-    table.write_text('\n'.join(rows) + '\n', encoding='utf-8')
-    lines.append(f'这几镜写在 {rel(table)}（每行：片子、时间、从第几秒、到第几秒、长度）。')
+    from .outputs import kept
+    asked = shot_name(table, missed or failed)
+    table = shot_table(table, rows, missed or failed)
+    if table:
+        lines.append(f'这几镜写在 {rel(table)}（每行：片子、时间、从第几秒、到第几秒、长度）。' + kept(rel(asked), rel(table), True))
+    if failed:
+        lines.append('这些时间的画面读不出来，请检查片源。秒数为 ' + '、'.join(secs(t) for t in sorted(failed)) + '。')
     if missed:
-        lines.append('时限到了，这几个时间没扫完：' + '、'.join(secs(t) for t in missed) + f'。接着扫写 look shots {arg(rel(film))} --around {",".join(secs(t) for t in missed)}。')
+        again = retry(ctx, 'shots', [rel(film)], '--around', ','.join(secs(t) for t in missed))
+        lines.append('时限到了，这几个时间没扫完：' + '、'.join(secs(t) for t in missed) + f'。接着扫写 {again}。')
+    if not table:
+        return '\n'.join(lines + ['没有扫到镜头，未写镜头表。']), 1
+    if callable(ctx.get('emit')):
+        ctx['emit']('evidence', command='shots', source=rel(film), files=[rel(table)])
     return '\n'.join(lines), 0
 
 
@@ -1297,12 +1408,9 @@ def shots(args, ctx, background=False, deadline=None):
     token = media.DEADLINE.set(deadline if deadline is not None else time.monotonic() + (foreground(ctx) if not background else jobs.MAX_SECONDS))
     if a.around:
         try:
-            text, code = shots_around(a, ctx, work, films[0], rel, table)
+            return shots_around(a, ctx, work, films[0], rel, table)
         finally:
             media.DEADLINE.reset(token)
-        if callable(ctx.get('emit')):
-            ctx['emit']('evidence', command='shots', source=rel(films[0]), files=[rel(table)])
-        return text, code
     try:
         def one(film):   # 一部坏片只说它自己，不拖崩整批
             try:
@@ -1330,16 +1438,24 @@ def shots(args, ctx, background=False, deadline=None):
         if film not in done:
             continue
         got, why = done[film]
-        if got is None:
-            lines.append(f'{rel(film)}：{why}，没扫。')
+        if not got:
+            lines.append(f"{rel(film)}：{why or '读不出片长'}，没扫。")
             continue
         lens = [e - s for s, e in got]
         rows += [f'{rel(film)}\t{k}\t{secs(s)}\t{secs(e)}\t{secs(e - s)}' for k, (s, e) in enumerate(got, 1)]
         lines.append(f'{rel(film)}：{len(got)} 个镜头，最长 {secs(round(max(lens), 2))} 秒、最短 {secs(round(min(lens), 2))} 秒、平均 {secs(round(sum(lens) / len(lens), 2))} 秒。')
-    table.write_text('\n'.join(rows) + '\n', encoding='utf-8')
-    lines.append(f'镜头表：{rel(table)}（每行：片子、第几镜、从第几秒、到第几秒、长度）。挑中的几段再用 look sheet 片子 --range 起..止 --n 16 看画面，不用整部出总览。')
+    from .outputs import kept
+    partial = missed or any(not got for got, _ in done.values())
+    asked = shot_name(table, partial)
+    table = shot_table(table, rows, partial)
+    if not table:
+        if missed:
+            lines.append('超时没扫完：' + '、'.join(rel(f) for f in missed))
+        return '\n'.join(lines + ['没有扫到镜头，未写镜头表。']), 1
+    lines.append(f'镜头表：{rel(table)}（每行：片子、第几镜、从第几秒、到第几秒、长度）。{kept(rel(asked), rel(table), True)}挑中的几段再用 look sheet 片子 --range 起..止 --n 16 看画面，不用整部出总览。')
     if missed:
-        lines.append('时限到了，这几部没扫完：' + '、'.join(rel(x) for x in missed) + f'。接着扫写 look shots {" ".join(arg(rel(x)) for x in missed)}。')
+        again = retry(ctx, 'shots', [rel(x) for x in missed])
+        lines.append('时限到了，这几部没扫完：' + '、'.join(rel(x) for x in missed) + f'。接着扫写 {again}。')
     if callable(ctx.get('emit')):
         ctx['emit']('evidence', command='shots', source=rel(films[0]), files=[rel(table)])
     return '\n'.join(lines), 0
@@ -1350,7 +1466,7 @@ FOCUS_W = 160   # 看主体在哪时把画面缩到这么宽，按列数细节
 
 def detail_columns(src, t, w, h):
     """这一秒的画面缩小成灰度以后，每一列有多少细节（左右、上下相邻两点差多少的总和）：字、人脸、物体的边多，平的天空和底色少。读不出回 None。"""
-    code, out, _ = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{t:.3f}', '-i', src, '-frames:v', '1',
+    code, out, _ = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{t:.3f}', '-i', src, '-frames:v', '1',
                               '-vf', f'scale={w}:{h},format=gray', '-f', 'rawvideo', '-'], timeout=60, binary=True)
     if code != 0 or len(out) < w * h:
         return None
@@ -1463,6 +1579,32 @@ def rel_of(work, path):
 
 
 def run(args, ctx):
+    """看完了，看的是时刻往回跳过的 ts、mpg 的，回话后面加一句：看到的可能不是预览里的那一处。查太久、查不成的不说。"""
+    said, code = _run(args, ctx)
+    work = Path(ctx['work'])
+    for x in args if code == 0 else ():
+        try:
+            path = (work / x).resolve()
+            if path.is_file() and path.is_relative_to(work.resolve()) and jumped(path, work):
+                return f'{said}\n{clock.LOOK}', code
+        except (OSError, ValueError, TypeError):
+            continue
+    return said, code
+
+
+def jumped(path, work):
+    """时刻往回跳过没有。看图最多等 15 秒，很大的一份查不完：记一笔，同一份不再为看图从头查，不然每看一次都白等。打码、出片那边照旧要查完，查完记下来的这里也认。"""
+    st = path.stat()
+    tried = work / clock.BOOK / ('看图没查完_' + hashlib.sha1(f'{path}|{st.st_size}|{st.st_mtime_ns}'.encode()).hexdigest()[:20])
+    try:
+        return clock.jump(path, work, .05 if tried.is_file() else 15) is not None
+    except clock.Unread:
+        tried.parent.mkdir(parents=True, exist_ok=True)
+        tried.touch()
+        return False
+
+
+def _run(args, ctx):
     """前台至多等 100 秒，长活交给草稿目录中的后台任务。"""
     began = time.monotonic()
     try:
@@ -1510,7 +1652,7 @@ def run(args, ctx):
             return focus(args[1:], ctx)
         if args[0] == 'ocr':   # 估计要四分钟以上的转后台；先等着，快的当场回
             m = ocr_module()
-            slow = m.too_slow(args[1:], ctx)
+            slow = None if async_requested else m.too_slow(args[1:], ctx)
             if async_requested or slow:
                 work = Path(ctx['work']).resolve()
                 scratch = own_folder(work, ctx['scratch'])
@@ -1518,7 +1660,7 @@ def run(args, ctx):
             return m.ocr(args[1:], ctx)
         if args[0] in MONTAGE:   # 估计慢的转后台；先等着，快的当场回
             m = montage_module()
-            slow = m.too_slow(args[0], args[1:], ctx) if hasattr(m, 'too_slow') else None
+            slow = m.too_slow(args[0], args[1:], ctx) if not async_requested and hasattr(m, 'too_slow') else None
             if async_requested or slow:
                 work = Path(ctx['work']).resolve()
                 scratch = own_folder(work, ctx['scratch'])
@@ -1527,12 +1669,29 @@ def run(args, ctx):
         if args[0] == 'shots':   # 片子加起来长的转后台；先等着，快的当场回
             asked_shots = shot_args(args[1:])
             ok_span = math.isfinite(asked_shots.span) and 2 <= asked_shots.span <= 300   # 写错的 --span 留给前台说清楚，不先起后台
-            total = (0 if not ok_span else sum(hi - lo for lo, hi, _ in around_windows(at_seconds(asked_shots.around), asked_shots.span)) / 2) if asked_shots.around \
-                else sum(film_length(f) for f in shot_films(Path(ctx['work']).resolve(), asked_shots.src))   # --around：两路并着扫，每个时间扫前后两段
-            if async_requested or total > SHOTS_BACKGROUND:
+            total, why = 0, None
+            if not async_requested:
+                if asked_shots.around:
+                    if ok_span:
+                        total = sum(hi - lo for lo, hi, _ in around_windows(at_seconds(asked_shots.around), asked_shots.span)) / 2
+                else:
+                    end = began + min(8, foreground(ctx) / 2)
+                    token = media.DEADLINE.set(end)
+                    try:
+                        for film in shot_films(Path(ctx['work']).resolve(), asked_shots.src):
+                            total += film_length(film)
+                            if total > SHOTS_BACKGROUND:
+                                break
+                            if time.monotonic() >= end:
+                                why = '片长还没量完'
+                                break
+                    finally:
+                        media.DEADLINE.reset(token)
+            if async_requested or why or total > SHOTS_BACKGROUND:
                 work = Path(ctx['work']).resolve()
                 scratch = own_folder(work, ctx['scratch'])
-                why = f'片子加起来 {secs(total)} 秒' if total > SHOTS_BACKGROUND else None
+                if total > SHOTS_BACKGROUND:
+                    why = f'要扫的片段超过 {SHOTS_BACKGROUND} 秒'
                 return waiting(jobs.start(args, ctx, work, scratch, wait if async_requested else max(0.0, min(SLOW_WAIT, foreground(ctx) - 5) - (time.monotonic() - began))), work, scratch, ctx, args, why)
             return shots(args[1:], ctx)
         work = Path(ctx['work']).resolve()
@@ -1540,7 +1699,7 @@ def run(args, ctx):
         if args[0] == 'job':
             if len(args) != 2:
                 raise ValueError('取结果请写 look job 编号。')
-            return waiting(jobs.fetch(args[1],work,scratch,wait,ctx.get('emit')),work,scratch,ctx)
+            return waiting(jobs.fetch(args[1],work,scratch,wait,ctx.get('emit'),ctx),work,scratch,ctx)
         # 取帧通常很快，默认同步；明确 --wait 或整段声音改走编号。
         if '--wait' in list(map(str, args)):
             raise ValueError('--wait 不要重复填写。')

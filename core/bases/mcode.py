@@ -12,7 +12,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, command, user_dir, which
+from .base import HIDE, LOGIN, Base, Stop, command, plainly, user_dir, which
 
 PICTURES = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
 QUOTA_WORDS = re.compile(r'\b429\b|quota|usage limit|insufficient|balance|额度|余额|上限', re.I)
@@ -176,6 +176,9 @@ class Mcode(Base):
         if not t['said'] and not t['acted']:
             return 'empty', f'它花了额度（{t["tokens"]} 个计费单位），却没说话也没动手。'
         return None
+
+    def told_why(self):
+        return '' if self.t['status'] == 'timeout' else plainly(self.t['error'])
 
     def spoiled(self):   # the software's own note, not a setting of the user's (as Gemini's REFUSED): one that cannot be read is no note
         file = user_dir() / SPOILED

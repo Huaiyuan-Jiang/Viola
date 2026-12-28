@@ -2,10 +2,13 @@
 只写项目文件夹里面：路上有链接或目录联接的一律不写。"""
 import json
 import os
+import uuid
 import re
 import stat
 import time
 from pathlib import Path
+
+from .temp_folder import TempFolder
 
 HOME = '动画'                                  # 每个动画一个文件夹：动画/<名字>/
 OUT = '时间线/处理过的素材/动画'                 # 渲好的成品放这里（剪辑页和导出都读这里）
@@ -103,6 +106,75 @@ def load_plan(path):
     return plan
 
 
+def patient(do, *args):
+    """Windows 上别的进程正读着那个文件时换名会被拒，最多等两秒。"""
+    for i in range(40):
+        try:
+            return do(*args)
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(0.05)
+
+
+class Revision:
+    """先收齐页面和分镜。保存时同一动画只允许一人核对旧版、替换文件。"""
+    def __init__(self, folder):
+        self.folder = folder
+        self.before = {}
+        self.pending = {}
+        self.snapshot(folder / PLAN)
+
+    def snapshot(self, path):
+        if linked(path) or self.folder not in path.resolve().parents:
+            raise Bad(f'{path.name} 不是动画里的普通文件。')
+        if path not in self.before:
+            self.before[path] = path.read_bytes() if path.exists() else None
+        return self.before[path]
+
+    def write(self, path, text):
+        self.snapshot(path)
+        self.pending[path] = text.encode('utf8')
+
+    def commit(self, plan):
+        self.write(self.folder / PLAN, json.dumps(plan, ensure_ascii=False, indent=1) + '\n')
+        with TempFolder(dir=self.folder) as tmp:
+            pairs = {}
+            for i, (path, data) in enumerate(self.pending.items()):
+                staged, backup = Path(tmp) / str(i), Path(tmp) / f'{i}.old'
+                staged.write_bytes(data)
+                if self.before[path] is not None:
+                    backup.write_bytes(self.before[path])
+                pairs[path] = staged, backup
+            with (self.folder / '.保存.lock').open('a+b') as lock:
+                if os.name == 'nt':
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                replaced = []
+
+                def swap(path, staged):   # 每次换以前都再核一遍：等的那一会儿里别的程序可能写了它
+                    if linked(path) or self.folder not in path.resolve().parents or (path.read_bytes() if path.exists() else None) != self.before[path]:
+                        raise Bad(f'{path.name} 刚被改过，请重新读取后再试。')
+                    os.replace(staged, path)
+
+                try:
+                    for path, (staged, backup) in pairs.items():
+                        patient(swap, path, staged)
+                        replaced.append(path)
+                except (Bad, OSError):
+                    for path in reversed(replaced):
+                        if path.is_file() and path.read_bytes() == self.pending[path]:
+                            if self.before[path] is None:
+                                path.unlink()
+                            else:
+                                patient(os.replace, pairs[path][1], path)
+                    raise
+
+
 def save_plan(path, plan):
     write_text(path / PLAN, json.dumps(plan, ensure_ascii=False, indent=1) + '\n')
 
@@ -167,12 +239,22 @@ def when(plan, at=0.0):
     return '、'.join(f'第 {s["id"]} 场 {got[str(s["id"])][0] + at:g}–{got[str(s["id"])][1] + at:g} 秒' for s in plan['scenes'])
 
 
-def next_id(plan):
+def handoff(folder, kind):
+    return folder / f'.{kind}_{uuid.uuid4().hex}.json'
+
+
+def next_id(plan, folder=None, written=False):
+    """下一场的场号。已经有文件的号跳过，免得盖掉。written：手写场可以先写好文件再登记，那个号照用；移除后留着的旧文件不算（plan 的 removed）。"""
     used = {str(s.get('id')) for s in plan['scenes']}
-    n = 1
-    while f'{n:02d}' in used:
-        n += 1
-    return f'{n:02d}'
+    old = set(map(str, plan.get('removed') or []))
+    for n in range(1, 10000):
+        sid = f'{n:02d}'
+        if sid in used:
+            continue
+        page = folder / SCENES / f'{sid}.html' if folder else None
+        if not page or not os.path.lexists(page) or written and sid not in old and page.is_file() and not linked(page):
+            return sid
+    raise Bad('场号用完了，请另建一个动画。')
 
 
 def find_scene(plan, sid):

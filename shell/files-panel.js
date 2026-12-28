@@ -80,9 +80,15 @@
   // AI 往展开着的大文件夹里写文件时每秒要列好几遍。要到的项和一页一页要的一样多。
   var PAGE = 1000, PAGES = 5;
   async function load(rel, keep) {
-    var at = folder, key = folder + '|' + rel, mine = (listed.get(key) || 0) + 1, items = [], r = null, off = 0, was;
+    var at = folder, key = folder + '|' + rel, mine = (listed.get(key) || 0) + 1, items = [], r = null, off = 0, was, stamp, retries = 0;
     listed.set(key, mine);
-    do { was = off; r = await api.list(rel, off, Math.min(PAGES, Math.max(1, Math.ceil(((keep || 1) - items.length) / PAGE))) * PAGE); items = items.concat(r.items); off = nextOf(r, off); } while (items.length < (keep || 1) && r.more > 0 && off > was);
+    do { was = off; r = await api.list(rel, off, Math.min(PAGES, Math.max(1, Math.ceil(((keep || 1) - items.length) / PAGE))) * PAGE);
+      if (off && r.stamp !== stamp) {
+        if (++retries > 2 || listed.get(key) !== mine) return null;
+        items = []; off = 0; was = -1; continue;
+      }
+      stamp = r.stamp; items = items.concat(r.items); off = nextOf(r, off);
+    } while (!off && was === -1 || items.length < (keep || 1) && r.more > 0 && off > was);
     if (at !== folder || listed.get(key) !== mine) return null;
     var got = {path: r.path, items: items, next: off, total: r.total != null ? r.total : items.length + (r.more || 0), stamp: r.stamp};
     open.set(got.path, got); return got;
@@ -99,6 +105,10 @@
   async function more(rel, cur, from, atEpoch) {
     var at = folder, r = await api.list(rel, from);
     if (atEpoch !== epoch || at !== folder || open.get(rel) !== cur || (cur.next != null ? cur.next : cur.items.length) !== from) return;   // 切过项目，或别处已经接过这一页
+    if (cur.stamp !== r.stamp || (cur.total != null && r.total != null && cur.total !== r.total)) {
+      if (await load(rel, cur.items.length + r.items.length)) draw();
+      return;
+    }
     cur.items = cur.items.concat(r.items); cur.next = nextOf(r, from); cur.total = r.total; cur.stamp = r.stamp; draw();
   }
 
@@ -216,7 +226,7 @@
   }
   // o.tail：加素材、拖进来的文件放在框的最后单独一行，光标留在人写的话那里（@「加进来的素材/…」排在最前面
   // 真正的要求从第一行中间才开始）。最后一行已经全是 @「…」就接在那一行后面。框是空的就先空出第一行给人写。
-  var REFS_LINE = /^(@「[^」\n]+」 ?)+$/;
+  var REFS_LINE = /^(@「(?:「[^「」\n]*」|[^「」\n])+」 ?)+$/;
   function insert(path, o) {
     if (o && o.tail) {
       var t = prompt.value.replace(/\s+$/, ''), lines = t.split('\n'), lastLine = lines[lines.length - 1], tok = refText(path);
@@ -442,9 +452,9 @@
       folder = snapshot.folder; epoch++; paging.clear(); hide(); closeLineage(); played = new Map(); close(); open = new Map(); expanded = new Set(['']); wanted = []; thumbs = new Map(); retried = new Set(); clearRows(); if (host) host.scrollTop = 0;
       // 等新项目的根目录回来之前，先把上一个项目的行当场清掉：不留着能点的旧行去碰新项目里同名的文件
       draw(); if (note) note.textContent = '正在读这个项目的文件…';
-      try { await load(''); } catch (e) {} draw(); autoOpen(); return;   // 过期的那次 load 不动 open（见 load 里的判断），这里照常重画也只画现在这个项目的
+      try { await load(''); } catch (e) { if (snapshot.folder === folder && note) note.textContent = '文件列表暂时读不到，稍后会自动重试。'; return; } draw(); autoOpen(); return;   // 过期的那次 load 不动 open（见 load 里的判断），这里照常重画也只画现在这个项目的
     }
-    var tree = snapshot.tree || {}, changed = false;
+    var tree = snapshot.tree || {}, changed = false, stale = false;
     for (var rel of Array.from(expanded)) {
       var cur = open.get(rel), stamp = tree[rel];
       if (stamp === undefined) continue;
@@ -452,12 +462,13 @@
       if (!cur || cur.stamp !== stamp) {
         var at = folder, tried = (listed.get(at + '|' + rel) || 0) + 1;   // 这次 load 用的序号
         // 没列成：还是这个项目、也没有更新的一次列表时才收起它，旧项目晚到的错不动新项目里同名文件夹的展开
-        try { await load(rel, cur ? cur.items.length : 0); } catch (e) { if (at === folder && listed.get(at + '|' + rel) === tried) { expanded.delete(rel); open.delete(rel); } }
+        try { await load(rel, cur ? cur.items.length : 0); } catch (e) { if (at === folder && listed.get(at + '|' + rel) === tried) { if (rel) { expanded.delete(rel); open.delete(rel); } else stale = true; } }
         changed = true;
       }
       if (snapshot.folder !== folder) return;
     }
     if (changed) { draw(); mark(document.getElementById('messages')); autoOpen(); }
+    if (stale && note) note.textContent = '文件列表暂时读不到，稍后会自动重试。';
   }
   // 文件在没展开的文件夹里被改名、删掉时 tree 不会变，所以对话里有指文件的话时，每 5 秒再核对一次。
   (typeof CreatorBeat !== 'undefined' ? function (ms, fn) { return CreatorBeat.every(ms, fn); } : function (ms, fn) { return setInterval(fn, ms); })(5000, function () {   // 一秒以上的定时活走同一个心跳（beat.js）
@@ -539,7 +550,7 @@
     viewer.classList.remove('hidden'); viewer.querySelector('.viewer-x').focus();
   }
   function close() { if (!viewer || viewer.classList.contains('hidden')) return; viewer.classList.add('hidden'); viewer.querySelector('.viewer-img').removeAttribute('src'); if (viewFrom && viewFrom.isConnected) viewFrom.focus(); viewFrom = null; }
-  function textWithRefs(text) {
+  function textWithRefs(text, message) {
     text = String(text == null ? '' : text);
     var f = document.createDocumentFragment(), last = 0, seen = {}, refs = refsIn(text), names = {};
     // 小块上只写文件名，全路径在悬停提示里（两份文件都写全路径就占一行半）；同一句里有两份同名的才写全路径，分得清
@@ -547,7 +558,9 @@
     refs.forEach(function (r) {
       var p = r.path, base = p.split('/').pop();
       if (r.at > last) f.append(document.createTextNode(text.slice(last, r.at)));
-      var chip = el('span', 'fref', names[base] === true ? p : base); chip.dataset.ref = p; chip._pvFolder = shownFolder(); chip.dataset.text = text; chip.title = '指向项目里的 ' + p;
+      var chip = el('span', 'fref', names[base] === true ? p : base); chip.dataset.ref = p; chip._pvFolder = shownFolder(); chip.dataset.text = text;
+      if (message && Number.isFinite(message.at)) chip._sent = {text:message.text,at:message.at,key:JSON.stringify([message.at,message.text])};
+      chip.title = '指向项目里的 ' + p;
       if (preview) { chip.setAttribute('role', 'link'); chip.tabIndex = 0; chip.title = p + TIP; }
       else if (openVideo && kindOf({name: p}) === 'video') { chip.classList.add('fref-video'); chip.setAttribute('role', 'button'); chip.tabIndex = 0; chip.title = '点一下在软件里放，边看边记'; }
       f.append(chip); if (SHOWN.test(p)) f.append(picture(p)); else if (PLAYS.test(p)) { seen[p] = (seen[p] || 0) + 1; f.append(player(p, p + '\u0000' + seen[p] + '\u0000' + text)); } last = r.end;
@@ -564,7 +577,8 @@
   async function mark(box) {
     if (!api || !box) return;
     var chips = Array.from(box.querySelectorAll('.fref')), asked = shownFolder();
-    var texts = Array.from(new Set(chips.map(function (c) { return c.dataset.text; })));
+    var requests = new Map(chips.map(c=>[c._sent ? c._sent.key : c.dataset.text, c._sent || c.dataset.text]));
+    var texts = Array.from(requests.values());
     if (!texts.length) return;
     var states = {};
     // 桥接一次只核对 300 句（interface_bridge.py 的 refs）：多的分几次问，一句都不漏；问不到、没答的那句不动它，不当成「还在」
@@ -574,9 +588,11 @@
     // 名字里带」的：桥接认出来的路径和这里画的不一样（还没问到时猜错了），记下桥接的，把这几个小块标成 fref-stale，叫外面重画（renderer.js 的 drawChat 重建带它的消息）。
     // 同一句话只为同一份答案重画一次，不会来回画
     var stale = false, cache = cutsNow();
-    texts.forEach(function (t) {
-      var known = states[t]; if (!known || asked !== shownFolder()) return;   // 等回话的工夫换了项目：这次的不记
+    texts.forEach(function (request) {
+      var t = typeof request === 'string' ? request : request.text;
+      var known = states[typeof request === 'string' ? t : request.key]; if (!known || asked !== shownFolder()) return;   // 等回话的工夫换了项目：这次的不记
       var want = Object.keys(known).sort(), mine = chips.filter(function (c) { return c.dataset.text === t; });
+      if (!mine.length) return;
       var drawn = Array.from(new Set(mine.map(function (c) { return c.dataset.ref; }))).sort();
       if (!want.length || want.join('\n') === drawn.join('\n')) return;
       var had = cache.get(t); if (had && had.key === want.join('\n')) return;
@@ -585,7 +601,7 @@
     });
     if (stale && recut) recut();
     chips.forEach(function (c) {
-      var known = states[c.dataset.text]; if (!known || !(c.dataset.ref in known)) return;
+      var known = states[c._sent ? c._sent.key : c.dataset.text]; if (!known || !(c.dataset.ref in known)) return;
       var s = known[c.dataset.ref];
       c.classList.toggle('bad', s !== 'ok' && s !== 'edited' && s !== 'rewritten');
       var im = c.nextElementSibling; if (im && !im._broken && (im.classList.contains('fref-img') || im.classList.contains('fref-player'))) im.classList.toggle('hidden', c.classList.contains('bad')); c.classList.toggle('edited', s === 'edited' || s === 'rewritten'); c.dataset.state = s;
@@ -667,6 +683,7 @@
     }, 120);
   }
   function onKey(e) {
+    if (e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
     if (!menu || menu.classList.contains('hidden') || !hits.length) { if (e.key === 'Escape') hide(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); pick = (pick + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; show(); }
     else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); choose(pick); }

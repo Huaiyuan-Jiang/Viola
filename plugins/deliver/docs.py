@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from . import refs
+from .new_files import save_new
 from .common import Bad, inside, missing_lib, out_path
 
 try:
@@ -425,8 +426,7 @@ def fit(work, source, min_chars, max_chars, max_line, no_punc, blanks, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ('\r\n'.join(lines)+'\r\n').encode('utf-8')
     try:
-        with path.open('xb') as stream:
-            stream.write(body)
+        save_new(path, body, number=False)
     except FileExistsError:
         if path == src or not path.is_file() or path.read_bytes() != body:
             raise Bad(f'{dest} 已有文件，没有覆盖。请指定新名字，例如 --out 交付/排版新稿.txt。') from None

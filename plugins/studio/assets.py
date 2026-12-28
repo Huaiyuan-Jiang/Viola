@@ -5,7 +5,7 @@ import stat
 from . import workspace as w
 
 EXTENSIONS = set((
-    'mp4 mkv mov avi webm mxf mts mpg mpeg m4v flv ts wav wave mp3 m4a aac flac ogg opus aif aiff wma '
+    'wmv ssa mp4 mkv mov avi webm mxf mts mpg mpeg m4v flv ts wav wave mp3 m4a aac flac ogg opus aif aiff wma '
     'png jpg jpeg bmp tiff tif gif webp avif heic exr svg txt md srt vtt ass csv json pdf docx xlsx pptx '
     'psd blend glb gltf obj fbx xml fcpxml edl otio'
 ).split())
@@ -37,7 +37,8 @@ def imported(path, identity):
     readonly = (bool(getattr(st,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_READONLY) if os.name == 'nt'
                 else not st.st_mode & stat.S_IWUSR)
     return readonly and path.suffix.lower()[1:] in set(
-        'wav mp3 mp4 mkv mov webm flac m4a aac avi heic png jpg jpeg mxf mts m4v opus'.split()
+        'mp4 mov mkv webm avi m4v mts ts flv wmv mp3 wav m4a aac flac ogg opus wma '
+        'png jpg jpeg webp bmp gif tif tiff srt ass ssa vtt heic mxf'.split()
     ) and (st.st_dev, st.st_ino) == identity
 
 

@@ -160,7 +160,7 @@ def run(a, work, ctx):
             raise Bad(f'--{k.replace("_", "-")} 写 {lo} 到 {hi} 之间的秒数，你写的是 {v:g}。')
     if a.seconds > FOREGROUND and not ctx.get('later'):
         return (f'最长录 {a.seconds:g} 秒超过一次调用能等的 {FOREGROUND} 秒，在后台录（不设期限，录完回话里有结果）：\n'
-                'later @audiofix record ' + ' '.join(ctx['args'])), 0
+                + ctx['to_background']()), 0
     device = a.device
     if not device:
         good = [n for n, ok in usable() if ok]
@@ -186,9 +186,19 @@ def run(a, work, ctx):
         lufs = ff.loudness(path)['lufs']
     except Bad:
         lufs = None
+    quote = ctx.get('quote_path', str)
+    if ctx.get('resume'):
+        beauty = ctx['resume']('audiofix', 'beauty', '--', rel, files=[rel])
+        put = (ctx['resume']('cut', 'add', a.ep, rel, '--dur', f'{secs:.2f}', '--new-track', '--why', '录的旁白', files=[rel])
+               if a.ep != '集名' else '选好集名后用 cut add 把这份旁白放到新音轨。')
+    elif ctx.get('later'):
+        beauty, put = '用 audiofix beauty 处理这份录音', '用 cut add 把这份旁白放到新音轨。'
+    else:
+        beauty = 'audiofix beauty ' + quote(rel)
+        put = f'cut add {quote(a.ep)} {quote(rel)} --dur {secs:.2f} --new-track --why "录的旁白"'
     lines = [f'录好了：{rel}，{secs:.1f} 秒（{why}；开头的空白剪掉了，留 0.3 秒），48 kHz 单声道 wav。',
              f'峰值 {peak:.1f} dBFS' + ('，有削波（录得太响），请用户把麦克风音量调小一点再录' if peak > -0.3 else '')
-             + (f'，响度 {lufs:.1f} LUFS' if lufs is not None else '') + (f'（偏轻，可以 audiofix beauty {rel} 一并调到 -16）' if lufs is not None and lufs < -26 else '') + '。',
-             f'放进时间线：cut add {a.ep if a.ep != "集名" else "集名"} {rel} --dur {secs:.2f} --new-track --why "录的旁白"',
-             '想让声音更好听：audiofix beauty ' + rel + '。']
+             + (f'，响度 {lufs:.1f} LUFS' if lufs is not None else '') + (f'（偏轻，可以 {beauty} 一并调到 -16）' if lufs is not None and lufs < -26 else '') + '。',
+             '放进时间线：' + put,
+             '想让声音更好听：' + beauty + '。']
     return '\n'.join(lines), 0

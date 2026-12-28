@@ -138,9 +138,9 @@
     // 同一个文件按 obj 的 up 不同读成两份（glb 一律 Y 朝上）
     const modelKey=o=>o.file?o.file+(o.up==='z'&&/[.]obj$/i.test(o.file)?'|z':''):'';
     const modelSig=key=>{const m=key&&models.get(key);return m?m.state:'none';};
-    function wantModel(o){const key=modelKey(o);if(!key||models.has(key)||!cb.loadModel)return;models.set(key,{state:'loading'});
-      cb.loadModel(o.file,o.up).then(r=>{const m=r&&r.geo?{state:'ok',geo:r.geo,natural:r.natural}:{state:r&&r.big?'big':'bad'};models.set(key,m);if(doc)setDoc(doc);})
-        .catch(()=>{models.set(key,{state:'bad'});if(doc)setDoc(doc);});}
+    function wantModel(o){const key=modelKey(o);if(!key||models.has(key)||!cb.loadModel)return;const token={state:'loading'};models.set(key,token);
+      cb.loadModel(o.file,o.up).then(r=>{if(models.get(key)!==token)return;const m=r&&r.geo?{state:'ok',geo:r.geo,natural:r.natural}:{state:r&&r.big?'big':'bad'};models.set(key,m);if(doc)setDoc(doc);})
+        .catch(()=>{if(models.get(key)!==token)return;models.set(key,{state:'bad'});if(doc)setDoc(doc);});}
     function shapeBody(o){const g=new T.Group();if(o.kind==='group')return g;
       if(o.kind==='stairs'||o.kind==='ramp'||o.kind==='halfcyl'||o.kind==='arch'||o.kind==='torus'||o.kind==='model'){const s=o.size||[1,1,1];let geo=null,scale=true;
         if(o.kind==='stairs')geo=stairsGeo(o.steps||5);else if(o.kind==='ramp')geo=rampGeo();else if(o.kind==='halfcyl')geo=halfGeo();
@@ -313,12 +313,13 @@
     function info(){const gl=renderer.getContext();let gpu='';try{const ext=gl.getExtension('WEBGL_debug_renderer_info');gpu=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);}catch{}
       return {gpu,calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,nodes:nodes.size,size:[W,Hh]};}
     function nodeScreen(id,dz){const e=nodes.get(id);if(!e)return null;const v=e.node.getWorldPosition(new T.Vector3());v.z+=dz||0;v.project(looking?shotCam:eye);const vp=viewport();return {x:vp.x+(v.x+1)/2*vp.w,y:vp.y+(1-v.y)/2*vp.h,front:v.z<1};}
-    function dispose2(){alive=false;if(raf)cancelAnimationFrame(raf);ro.disconnect();gizmo.dispose();orbit.dispose();renderer.dispose();canvas.remove();}
+    function clearModels(){for(const m of models.values())m.geo?.dispose();models.clear();}
+    function dispose2(){clearModels();alive=false;if(raf)cancelAnimationFrame(raf);ro.disconnect();gizmo.dispose();orbit.dispose();renderer.dispose();canvas.remove();}
     function gizmoInfo(){const o=gizmo.object;return o?{joint:o.userData.joint||null,id:o===pivot?'pivot':(o.userData.id||null),mode:gizmo.mode}:null;}
     function dropAt(cx,cy){const v=ndcOf(cx,cy);if(Math.abs(v.x)>1||Math.abs(v.y)>1)return null;const h=topAt(cx,cy);if(h)return {pos:[h.point.x,h.point.y,Math.max(0,h.point.z)].map(r3),id:h.id};
       ray.setFromCamera(v,looking?shotCam:eye);const q=new T.Vector3();if(!ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,0,1),0),q))return null;return {pos:[q.x,q.y,0].map(r3),id:null};}
     function modelInfo(file,up){return models.get(modelKey({file,up}))||null;}
-    return {dropAt,modelInfo,gizmoInfo,setShadows,setJointEdit,setSnap,groundAll,setDoc,setSelection,setMode,setTime,look,setAspect,setPlaying,eyeState,target,setView,frame,flash,measure,info,nodeScreen,resize,invalidate,dispose:dispose2,canvas,
+    return {clearModels,dropAt,modelInfo,gizmoInfo,setShadows,setJointEdit,setSnap,groundAll,setDoc,setSelection,setMode,setTime,look,setAspect,setPlaying,eyeState,target,setView,frame,flash,measure,info,nodeScreen,resize,invalidate,dispose:dispose2,canvas,
       get looking(){return looking;},get mode(){return mode;},get dragging(){return gizmo.dragging;}};
   }
   root.PrevisView={create};

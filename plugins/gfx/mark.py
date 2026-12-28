@@ -5,8 +5,9 @@ import math
 import re
 from pathlib import Path
 
-from . import draw, masked
-from .common import STYLE_FILE, Bad, arg_error, color, grab, inside, load_style, masked_along, out_path, pick_canvas, placed_rect, probe, scale_filter, secs
+from . import draw, masked, traced
+from .common import staging, publish
+from .common import STYLE_FILE, Bad, arg_error, call, color, first_time, grab, inside, load_style, masked_along, out_path, pick_canvas, placed_rect, probe, scale_filter, secs
 
 STILL = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
 USAGE = ('gfx mark 素材 [--frame 帧号，图片不用写] [--circle x,y,r] [--ellipse x,y,rx,ry] [--box x,y,w,h[/x,y,w,h][=框旁的字]] [--find "图上的字[@第几处][=框旁的字]"] [--arrow x1,y1,x2,y2] [--text x,y,字] '
@@ -243,11 +244,12 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
     tl, tt, tr, tb = trim
     body = '截图正文' if trimmed else '素材画面'
     span = f'{body}在原图的比例 x {tl / sw:.2f} 到 {tr / sw:.2f}、y {tt / sh:.2f} 到 {tb / sh:.2f}（像素 x {tl} 到 {tr}、y {tt} 到 {tb}）'
-    grid_rel = ''
+    grid_rel = grid_told = ''
     if a.grid:   # 模型自己裁图画格子量坐标，从裁过的图换算回原图时算错，框悬在截图下面的模糊底上
-        grid_rel, (gw, gh) = grid_sheet(ctx, path, info, frame, trim, source_marks(circles, ellipses, boxes, arrows, texts, ratio, sw, sh), style)
+        grid_rel, (gw, gh), grid_told = grid_sheet(ctx, path, info, frame, trim, source_marks(circles, ellipses, boxes, arrows, texts, ratio, sw, sh), style)
     if not everything:
         return '\n'.join([
+            *([f'先看这个：{grid_told}'] if grid_told else []),
             f'做好了坐标格子图：{grid_rel}（{gw}×{gh}，只画了{"截图正文那一块，四周的纯色边裁掉了" if trimmed else "整个画面"}）。{span}。',
             '- 格子上标的数是整张原图的比例（0.35 就是原图宽或高的 35%），照着直接写进标注：--box x,y,w,h 的 x、y 是框的左上角，w、h 是宽和高，'
             '都写比例；--circle x,y,r 的 x、y 是圆心。打开这张图读坐标就行，不用自己裁图、画格子、换算。',
@@ -397,10 +399,10 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
         base = under.convert('RGBA')
         base.alpha_composite(layer)
         b_rel, b_abs = out_path(work, stem + '_合成', '.png')
-        draw.save_png(base, b_abs)
-        ctx['emit']('made', what='定格标注合成图', file=b_rel)   # 合成图也记进 图形来源.jsonl
-        if not still:   # 一张图从头到尾都是这一帧
-            masked.note_from(work, b_rel, [dict(file=shot[0], at=0, long=86400, speed=1e-6, **{'from': shot[4]})], '定格标注')
+        draft = staging(work, b_abs)
+        draw.save_png(base, draft)
+        publish(work, draft, b_abs, [dict(file=shot[0], at=0, long=86400, speed=1e-6, **{'from': shot[4] if shot[0] != rel else shown_at(shot[1], shot[2], shot[3])})], '定格标注')
+        ctx['emit']('made', what='定格标注合成图', file=b_rel)
         if inside and isinstance(ctx.get('inside'), dict):
             ctx['inside'][b_rel] = inside
         extra = f'- 另外合好了一张不透明的定格加标注：{b_rel}（给你自己核对位置用；放进时间线请用下面分开的做法，剪辑页里才能改）。'
@@ -438,8 +440,8 @@ def render(a, ctx, rel, path, info, frame, canvas, ocr=None, batch=False):
             lines.append('这张有多处重点。若口播分开说，每句只留一个完整短语，分别出图，换句换图。')
     if a.bake and shot[5]:
         lines.append(f'- 这一帧做过 {"、".join(shot[5])}，合成图用的是遮好的画面。')
-    if a.bake and shot[6]:
-        lines.insert(0, f'先看这个：{shot[6]}')
+    if told := a.bake and shot[6] or grid_told:
+        lines.insert(0, f'先看这个：{told}')
     if reports:
         lines[:0] = [*reports, find.CHECK]
     return '\n'.join(x for x in lines if x), 0
@@ -482,12 +484,26 @@ def source_marks(circles, ellipses, boxes, arrows, texts, ratio, sw, sh):
             + [('dot', x * fx, y * fy) for x, y, _ in texts])
 
 
+def shown_at(path, info, frame):
+    """第 frame 帧自己是第几秒（从文件开头数），记来历用：画面比声音晚开始的片子，第 0 帧不在 0 秒。图片回 0。"""
+    if Path(path).suffix.lower() in traced.KINDS or not info.get('fps'):
+        return 0.0
+    done = call(['ffprobe', '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', str(path)], timeout=30)
+    try:
+        begin = float(done.stdout.decode('utf-8', 'replace').strip())
+    except ValueError:
+        begin = 0.0
+    return max(0.0, (first_time(path) if info.get('t0') is None else info['t0']) - begin) + frame / float(info['fps'])
+
+
 def grid_sheet(ctx, path, info, frame, trim, marks, style):
     """坐标格子图：那一帧（截图只取裁掉纯色边的正文），缩到不超过 1200 宽、1600 高，每 0.05 一条线、每 0.1 标一个数，
-    数是整张原图的比例，直接能写进 --box。放在 .creator/scratch/gfx/（不进时间线）。回 (相对路径, (宽, 高))。"""
+    数是整张原图的比例，直接能写进 --box。放在 .creator/scratch/gfx/（不进时间线）。回 (相对路径, (宽, 高), 遮挡没做满、没过检查时要先说的话)。"""
     import os
     from .common import clean, own_folder
     sw, sh = info['width'], info['height']
+    rel = Path(path).relative_to(ctx['work']).as_posix()
+    took, path, info, frame, at, _, told = masked_along(ctx['work'], rel, path, info, frame, 1, '画坐标格子')
     try:
         raw = grab(path, info, frame, frame, f'scale={sw}:{sh}', sw * sh * 3)[0]
     except Bad:
@@ -534,7 +550,8 @@ def grid_sheet(ctx, path, info, frame, trim, marks, style):
     tmp = folder / (name + '.part')
     sheet.save(tmp, 'JPEG', quality=85)
     os.replace(tmp, folder / name)
-    return f'{(ctx.get("scratch") or ".creator/scratch").strip("/")}/gfx/{name}', (sheet.width, sheet.height)
+    traced.keep(ctx['work'], folder / name, [(took, at if took != rel else shown_at(path, info, frame))], '坐标格子')
+    return f'{(ctx.get("scratch") or ".creator/scratch").strip("/")}/gfx/{name}', (sheet.width, sheet.height), told
 
 
 def luma(hexcolor):

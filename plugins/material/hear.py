@@ -16,7 +16,7 @@ json 可以是条目列表，也可以是 {"segments": [...]} 或 {"utterances":
 json 里的条目可以带 "granularity": "segment"，表示这是整段的文字，不是逐句的，这样的结果不会被当成有逐句时间戳。
 找不到这条轨道的命令就照实说缺什么、要用户怎么配，不退到别的转写办法；命令里不许带 --paygo（按量付费）。
 """
-import array
+import contextlib
 import json
 import math
 import os
@@ -30,8 +30,9 @@ from collections import namedtuple
 from operator import mul
 from pathlib import Path
 
-from . import convert, keeper
+from . import consent, convert, keeper
 from .bridge_common import NOWIN, TreeBoundError, child_env, redact, run_tree
+from .edges import hear_from, holes
 from .words import KEEP_OFF, theirs
 try:   # 本机转写是插件里单独的一份文件；拿掉它（或者只拷了一部分文件的测试包），插件照旧能用，只是没有这条路
     from . import local_asr
@@ -57,16 +58,20 @@ SERVICE_KEY_ENV = 'CREATOR_MINIMAX_KEY'
 SOFTWARE = Path(__file__).resolve().parents[2]
 KEY_HOOK = 'auto'   # 'auto'：软件里有 tools/transcribe_key.py 就用它；None：不用；列表：就跑这条命令（测试用）
 HOOK_TIME = 20
+CHARGED = '录音可能已经送到，也可能已经扣费，软件没有自动再送。请用户先核对账单，要不要再转由用户定。'
+EMPTY = '没有送去转写：这份素材能正常看，只是中间断开的时间加起来超过 10 分钟，空着的也会按时长收费。请先跟小薇说「把这份素材转成 mp4，换掉时间线上原来的」，转好后空着的时间没了，就可以转写了。'
 SERVICE_SAYS = {   # asr_minimax.py 的退出码 -> (给 AI 的话, 外面是不是根本没收到)
+    29: (f'录音开始送以后，和 MiniMax 的连接断了，没有转成。{CHARGED}', False),
     20: ('软件里没有取到 MiniMax 套餐的 Key，没有转成。请用户在软件里检查 MiniMax 的 Key。', True),
     21: ('MiniMax 没有收这把套餐 Key 做转写（Key 不对、过期了，或者这个套餐不含语音转写），没有转成。'
-         '请用户在软件里检查 MiniMax 的 Key，或者在{setting}里接自己的转写程序。', True),
-    22: ('MiniMax 说套餐额度用完了或者余额不够，没有转成。请用户等额度恢复，或者在{setting}里接自己的转写程序。', True),
-    23: ('连不上 MiniMax（这台电脑没有网络，或者网络不通），隔几秒连了几次都没连上，没有转成。请用户检查网络。', True),
-    24: ('有一片录音隔几秒送了几次，每次都等了很久还没等到 MiniMax 的回话，已经停下，没有转成。MiniMax 可能已经收到一部分录音，结果不明。', False),
-    25: ('MiniMax 说这会儿请求太多，隔几秒送了几次都不收，没有转成。请用户过一会儿再用。', True),
+         '请用户在软件里检查 MiniMax 的 Key，或者在{setting}里接自己的转写程序。', False),
+    22: ('MiniMax 说套餐额度用完了或者余额不够，没有转成。请用户等额度恢复，或者在{setting}里接自己的转写程序。', False),
+    23: ('连不上 MiniMax（这台电脑没有网络，或者网络不通），隔几秒连了几次都没连上，没有转成。请用户检查网络。', False),
+    24: (f'录音送出去以后等了很久，没等到 MiniMax 的回话，没有转成。{CHARGED}', False),
+    25: ('MiniMax 说这会儿请求太多，隔几秒送了几次都不收，没有转成。请用户过一会儿再用。', False),
     26: ('MiniMax 回的结果认不出来，没有转成。', False),
-    27: ('MiniMax 那边出错了，隔几秒送了几次都出错，没有转成。', False),
+    27: (f'录音送出去以后，MiniMax 那边出错了，没有转成。{CHARGED}', False),
+    32: (EMPTY, True),
     3: ('这份文件抽不出声音（没有声音轨，或者文件坏了），没有转成。', True),
 }
 # 用户在软件里接转写程序的地方。给 AI 的话只指这里，不写环境变量名和设置文件名：AI 会把它们原样转给用户，用户用不上
@@ -91,18 +96,34 @@ DS_SCRIPT = Path(__file__).with_name('asr_deepseek.py')
 DS_HOOK = 'auto'   # 'auto'：软件里有 tools/transcribe_key.py，并且 KEY_HOOK 也是 'auto' 就用它；None：不用（测试用）；列表：就跑这条命令（测试用）
 DS_NAME = 'DeepSeek 语音识别'
 DS_TITLE = 'DeepSeek'
+
+
+class Skipped(Exception):
+    """用户选了不把声音发出去：文字是给 AI 的话，unsent 是这一次一片都没送出去。只有用户明确选了不发才抛，没问到、没答的都在等，不走这里。"""
+    def __init__(self, text, unsent=True):
+        super().__init__(text)
+        self.unsent = unsent
+
+    def __str__(self):
+        return self.args[0]
+
+
 DS_USED = 'DeepSeek 的语音识别（录音发给了 DeepSeek，按录音时长另外收费，用的是软件里存的 DeepSeek 官方 Key；句子的起止是软件照停顿量出来的，没有逐词时间）'
+DS_KEPT = '已经转好的片段留着，不用重送。'
 DS_SAYS = {   # asr_deepseek.py 的退出码 -> (给 AI 的话, 外面是不是根本没收到)
+    29: (f'录音开始送以后，和 DeepSeek 的连接断了，没有转成。{CHARGED}{DS_KEPT}', False),
     20: ('软件里没有取到 DeepSeek 的 Key，没有转成。请用户在软件里检查 DeepSeek 的 Key。', True),
-    21: ('DeepSeek 没有收这把 Key（Key 不对或者已经停用），没有转成。请用户在软件里检查 DeepSeek 的 Key，或者在{setting}里接自己的转写程序。', True),
-    22: ('DeepSeek 说账户余额不够，没有转成。送成的那几片已经收了钱、结果存着，用户充值后再说一声，不会为它们再付第二次钱。', False),
-    23: ('连不上 DeepSeek（这台电脑没有网络，或者网络不通），隔几秒连了几次都没连上，没有转成。请用户检查网络。', True),
-    24: ('有一片录音隔几秒送了几次，每次都等了很久还没等到 DeepSeek 的回话，已经停下，没有转成。DeepSeek 可能已经收到并收了一部分钱，送成的那几片结果存着，下一次不会为它们再付钱。', False),
-    25: ('DeepSeek 说这会儿请求太多或者服务繁忙，软件已经自己减速、隔几秒送了很多次都不收，没有转成。送成的那几片结果存着，过一会儿用户再说一声，不会为它们再付钱。', False),
+    21: ('DeepSeek 没有收这把 Key（Key 不对或者已经停用），没有转成。请用户在软件里检查 DeepSeek 的 Key，或者在{setting}里接自己的转写程序。', False),
+    22: ('DeepSeek 说账户余额不够，没有转成。已保存成功片段的结果，充值后可重试。实际扣费请查账单。', False),
+    23: ('连不上 DeepSeek（这台电脑没有网络，或者网络不通），隔几秒连了几次都没连上，没有转成。请用户检查网络。', False),
+    24: (f'录音送出去以后等了很久，没等到 DeepSeek 的回话，没有转成。{CHARGED}{DS_KEPT}', False),
+    25: ('DeepSeek 说这会儿请求太多，软件已经自己减速、隔几秒送了很多次都不收，没有转成。已缓存成功片段，实际扣费请查账单。', False),
     26: ('DeepSeek 不收这份录音的格式或大小，或者回的结果认不出来，没有转成。', False),
-    27: ('DeepSeek 那边出错了，隔几秒送了几次都出错，没有转成。送成的那几片结果存着，过一会儿用户再说一声，不会为它们再付钱。', False),
+    27: (f'录音送出去以后，DeepSeek 那边出错了，没有转成。{CHARGED}{DS_KEPT}', False),
+    32: (EMPTY, True),
     3: ('这份文件抽不出声音（没有声音轨，或者文件坏了），没有转成。', True),
 }
+UNSENT = '录音没有送出去，不会扣费，网络恢复后再运行一次就行。'
 DS_PRICE, DS_PROMO = 0.78, 0.39   # 元每小时，精确到秒（文档上的价，限时 0.39）
 ASK = ('「这台电脑还听不懂视频里说的话。把要显示的字直接发给我，我就照着做；想让我自己听，可以在' + SETTING + '里接好转写程序，再跟我说一声。」')
 
@@ -276,7 +297,7 @@ def start_keeper(env, root):
             return True
         except OSError:
             continue
-    (Path(root) / keeper.STATUS).unlink(missing_ok=True)   # 两种起法都被拒：别让那一笔「刚起」留着骗人
+    keeper.drop(Path(root) / keeper.STATUS)   # 两种起法都被拒：别让那一笔「刚起」留着骗人
     return False
 
 
@@ -459,10 +480,10 @@ def available_tracks(env=None):
 
 
 def deaf_text(missing, mode=None):
-    """声音转不成文字时给 AI 的话：先找能直接听音频的同伴，没有才问用户一句；不靠讲话的部分照常做。不叫 AI 整件活停下，
+    """声音转不成文字时给 AI 的话：需要核原声由小薇申请听写帮手；不靠讲话的部分照常做。不叫 AI 整件活停下，
     也不让它把环境变量名、设置文件名转给用户（用户在软件的设置页里接转写程序，见 SETTING）。"""
     return ('这份材料里的声音没法转成文字（' + '；'.join(missing) + '），所以你没有听过它，不能假装听过。'
-            '项目里有能直接听音频的同伴，就请它把讲话按时间一句一句写出来，不用问用户。没有的话，离不开讲话原文的部分（加字幕、精剪口播）先别做，'
+            '能直接听音频的同伴也不要自行打开录音。要核原声，请小薇申请听写帮手，用户本人在听音卡上点了才行。没有许可，离不开讲话原文的部分（加字幕、精剪口播）先别做，'
             '用一句大白话问用户，意思照这样说：' + ASK + '用户也可以直接把录音的文字稿放进项目；挑精华、剪短这类先凭画面和声音的起伏做完，'
             '回话里照实说一句这次没听到讲话。不靠讲话的部分照常做完。'
             + ('这台电脑上还没有本机转写程序；需要听录音时软件会自己去准备，这一次没有准备成（原因见上，或者这台电脑不能用它）。' if local_asr is not None and not local_ready() else '')
@@ -569,8 +590,12 @@ def track_line(mode, has_ms):
     return f'轨道：{mode}，逐句毫秒时间戳：' + ('有' if has_ms else '没有，不能据此定刀口')
 
 
-def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progress=None, prep=None, handed=None):
+NO_MS = '带时间的轨道没有拿到逐句毫秒时间戳（结果只有文字、只有整段，或有的句子没写起止时间）'
+
+
+def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progress=None, prep=None, handed=None, expected=None, output="transcript", verify=None, cleared=None, asking=''):
     """按轨道转写，返回 dict(lines, source, gaps, mode, has_ms, granularity, via, own)。
+    cleared(服务名, instead)：等用户答声音能不能发给这家网上的服务（consent.settled），答了才往下走。
     lines 是 [(开始, 结束, 文字)]；via 是读到命令的地方（环境变量名或文件名，不含命令内容）；own 是不是这条轨道自己的命令。"""
     env = os.environ if env is None else env
     mode = check_mode(mode)
@@ -585,6 +610,23 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
     if not found:   # 这条轨道没有命令：照实说缺什么，不退到别的转写办法
         why = prepare_blocked(Path(out_dir).parent.parent) if LOCAL is not None and PREPARE is not None else None   # 准备那边失败了（空间不够、被杀毒软件拦）：真原因放在前面，不只说「没配转写来源」
         raise Deaf((why + '\n' if why else '') + deaf_text(available(env, mode)[1], mode), pre_call=True)
+    def as_told():   # 发起时对用户说的是这一家，换成了别的就不送。改在这台电脑上转不花钱、不外发，不用拦
+        actual = (LOCAL_NAME if found.service == 'local' else DS_NAME if found.service == DS_TITLE else
+                  SERVICE_NAME if found.service else '用户配置的转写命令')
+        if expected is not None and actual != expected:
+            raise Deaf('转写方式已变，录音没有发送。再运行一次同一条命令就行。', pre_call=True)
+    as_told()
+    while found.service and found.service != 'local':
+        begun = time.monotonic()
+        may = (cleared or consent.settled)(found.service, instead=lambda: local_ready(env))
+        deadline += time.monotonic() - begun   # 等用户的工夫不算在转写的时限里
+        if may:
+            break
+        if may is False:
+            raise Skipped(consent.NO.format(name=found.service))
+        found = _source(env, mode) or found   # 等的时候本机转写装好了：不用再发出去
+        if found.service != 'local':
+            as_told()
     prepared_later = False
     if found.service == DS_TITLE:   # 用 DeepSeek 立刻开工，同时在后台把本机转写准备好：下一次免费、不出这台电脑、有逐词时间
         prepared_later = prepare_in_background(env, Path(out_dir).parent.parent)
@@ -593,16 +635,19 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
         service = found.service and found.service != 'local'
         if paid := [a for a in argv if PAYGO.search(a)]:   # 实际要跑的这条命令上统一拦，不管它是哪条轨道的、从哪里读到的
             raise Deaf(f'用户配置的转写程序带着按量付费的参数 {theirs(paid[0])}，软件不跑它。请用户到{SETTING}里换成只走订阅或免费线路的转写程序。', pre_call=True)
-        base = out_dir / 'transcript'
-        for old in out_dir.glob('transcript.*'):   # 上一次留下的结果不能当成这一次的
-            old.unlink()
+        base = out_dir / output
+        for suffix in ('.json', '.notes.json', '.txt', '.srt', '.vtt'):
+            (out_dir / (output + suffix)).unlink(missing_ok=True)
         program = shutil.which(argv[0]) or argv[0]
         filled = [a.replace('{input}', os.path.abspath(src) if service else str(src)).replace('{output}', os.path.abspath(base) if service else str(base)) for a in argv]
-        extra, key = {MODE_ENV: mode}, ''   # key stays '': nothing here ever holds the MiniMax key
+        extra, key = {MODE_ENV: mode, **({consent.FOR: asking} if service and asking else {})}, ''   # key stays '': nothing here ever holds the MiniMax key
+        if verify:
+            verify()
         if handed and found.service != 'local':   # 本机转写在这台电脑上转，没有外面收没收到的问题：中途没了可以放心重来；别的来源从这一刻起外面可能已经收到
             handed()
         try:   # 命令和它起的子进程、孙进程同一个时限：超时一起停掉，不会在背后接着转、接着花钱
-            done = run_tree([program] + filled[1:], max(1, deadline - time.monotonic()), cwd=SOFTWARE if service else out_dir, env=child_env(env, extra))   # the software's tool is run as a module, from the software's folder
+            done = run_tree([program] + filled[1:], max(1, deadline - time.monotonic()), cwd=SOFTWARE if service else out_dir, env=child_env(env, extra), log_stdout=True,
+                            waits=(lambda: consent.answer(found.service) is None) if service else None)   # the software's tool is run as a module, from the software's folder
         except subprocess.TimeoutExpired:
             raise Deaf('用户配置的转写命令超时没跑完，已经连同它起的进程一起停掉。外面可能已经转过一部分，结果不明。'
                        '要不要切成几段、换别的转写办法，由用户定。')
@@ -610,6 +655,16 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
             raise Deaf('用户配置的转写命令已启动，但没能建立进程边界，软件已经立刻停掉。外面可能已经收到请求，结果不明。要不要重试由用户定。', pre_call=False)
         except OSError as error:
             raise Deaf(f'用户配置的转写命令起不来（{theirs(error.strerror or type(error).__name__)}）。请用户检查这条命令写得对不对。', pre_call=True)
+        sent = None   # 账上一共送出去几次；没有账就是说不准
+        if service:
+            report = Path(str(base) + '.requests.json')
+            if report.is_file() and not convert.linked(report):
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    sent = json.loads(report.read_text(encoding='utf-8')).get('requests')
+                report.replace(out_dir / 'last_requests.json')
+        unsent = done.returncode == 23 and sent == 0   # 连不上，而且一次请求都没有：声音没有离开这台电脑
+        if service and done.returncode == 28:
+            raise Skipped(consent.STOPPED.format(name=found.service) + consent.NO.format(name=found.service), sent == 0)
         if done.returncode:
             log = out_dir / '转写命令的报错.txt'
             raw_err = (done.stderr or done.stdout or b'').decode('utf-8', 'replace').replace('\r\n', '\n')
@@ -621,16 +676,18 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
                 raise Deaf(said.format(setting=SETTING) + f'报错原文存在这次任务文件夹里的 {log.name}，请用户自己看。', pre_call=before)
             if found.service == DS_TITLE:
                 said, before = DS_SAYS.get(done.returncode, (f'DeepSeek 转写出错退出了（退出码 {done.returncode}），没有转成。', False))
+                said, before = (said + UNSENT, True) if unsent else (said, before)
                 raise Deaf(said.format(setting=SETTING) + f'报错原文存在这次任务文件夹里的 {log.name}，请用户自己看。', pre_call=before)
             if found.service:
                 said, before = SERVICE_SAYS.get(done.returncode, (f'MiniMax 转写出错退出了（退出码 {done.returncode}），没有转成。', False))
+                said, before = (said + UNSENT, True) if unsent else (said, before)
                 raise Deaf(said.format(setting=SETTING) + f'报错原文存在这次任务文件夹里的 {log.name}，请用户自己看。', pre_call=before)
             raise Deaf(f'用户配置的转写命令出错退出了（退出码 {done.returncode}），没有转成。它自己的报错原文没有转给你，'
                        f'存在这次任务文件夹里的 {log.name}，请用户自己看。')
         lines, notes, coarse = parse_output_full(base)
         has_ms, grain = judge(lines, coarse, mode)
         if mode == 'timed' and not has_ms:
-            notes.append('带时间的轨道没有拿到逐句毫秒时间戳（结果只有文字、只有整段，或有的句子没写起止时间）')
+            notes.append(NO_MS)
         unsaid = _mark_unheard(src, base, deadline) if mode == 'timed' and has_ms else []
         extras = word_extras(base, lines) if mode == 'timed' and has_ms else {}
         if found.service == 'local':
@@ -641,7 +698,7 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
             notes += _tight_note(base) + unsaid if mode == 'timed' and has_ms else []
             later = '；软件同时在后台准备本机转写，下一次起就不用把录音发出去、也不收费了' if prepared_later else ''
             return dict(lines=lines, source=DS_USED + _ds_bill(base) + later, gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=True,
-                        extras=word_extras(base, lines) if mode == 'timed' and has_ms else {})
+                        extras=extras)
         if found.service:
             notes += _tight_note(base) if mode == 'timed' and has_ms else []
             return dict(lines=lines, source=SERVICE_USED, gaps=notes, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=True)
@@ -649,6 +706,21 @@ def transcribe_track(src, out_dir, deadline, mode=DEFAULT_MODE, env=None, progre
             notes.append(f'{mode} 轨没有自己的转写命令，用的是通用命令（{found.where}）')
         return dict(lines=lines, source='用户配置的转写命令', gaps=notes + unsaid, mode=mode, has_ms=has_ms, granularity=grain, via=found.where, own=found.own,
                     extras=extras)
+
+
+def recovered(base, service, mode, src):
+    """转写工具把稿子写完了、软件没来得及收就没了：照盘上的收回来，和 transcribe_track 交回的一样。说明那份是工具最后写的，读得懂才算写完。"""
+    if not isinstance(json.loads(Path(str(base) + '.notes.json').read_text(encoding='utf-8')), dict):
+        raise ValueError
+    lines, notes, coarse = parse_output_full(base)
+    has_ms, grain = judge(lines, coarse, mode)
+    timed = mode == 'timed' and has_ms
+    if mode == 'timed' and not has_ms:
+        notes.append(NO_MS)
+    if timed:
+        notes += _tight_note(base) + (_mark_unheard(src, base, time.monotonic() + 60) if service == DS_NAME else [])
+    return dict(lines=lines, source=DS_USED + _ds_bill(base) if service == DS_NAME else SERVICE_USED, gaps=notes, mode=mode, has_ms=has_ms,
+                granularity=grain, via='', own=True, extras=word_extras(base, lines) if timed and service == DS_NAME else {})
 
 
 def ds_cost(seconds):
@@ -673,10 +745,16 @@ def _ds_bill(base):
     """DeepSeek 转写的账，接在「用的是……」后面：真送了几次、多少秒、大约多少钱。读不出来就不写。"""
     try:
         n = json.loads(Path(str(base) + '.notes.json').read_text(encoding='utf-8'))
+        confirmed = int(n.get('confirmed', n.get('requests')) or 0)
         sent, count = float(n.get('sent_seconds') or 0), int(n.get('requests') or 0)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return ''
-    return f'；这一次送出去 {_clock(sent)} 的声音（{count} 次请求），按时长收费，{ds_money(sent)}（送成过没付过两次钱）'
+    rejected = n.get('rejected', 0)
+    rejected = rejected if type(rejected) is int and 0 <= rejected <= count - confirmed else 0
+    unknown = f'，其中 {rejected} 次被拒收' if rejected else ''
+    if count > confirmed + rejected:
+        unknown += f'，另有 {count - confirmed - rejected} 次扣费不明'
+    return f'；这一次尝试了 {count} 次请求，{confirmed} 次成功{unknown}。成功的录音共 {_clock(sent)}，按时长收费，{ds_money(sent)}。已有结果的片段没有重发。'
 
 
 def _local_notes(base):
@@ -693,9 +771,15 @@ def _local_notes(base):
     return out
 
 
-def _listen(src, deadline):
-    """整份录音混成一路、每秒 4000 个采样，只留嗓子的低音（70 到 700 赫兹），哨声、鸟叫、掌声的嘶声先压下去。返回 (采样, 每 10 毫秒的音量)；读不出来两样都是空的。"""
-    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-i', os.path.abspath(src), '-vn', '-map', '0:a:0', '-af', 'highpass=f=70,lowpass=f=700,lowpass=f=700', '-ac', '1', '-ar', '4000', '-f', 's16le', '-']
+def _listen(src, deadline, start=None, seconds=None, broken=False):
+    """指定范围的录音混成一路、每秒 4000 个采样，只留嗓子的低音（70 到 700 赫兹），哨声、鸟叫、掌声的嘶声先压下去。返回 (采样, 每 10 毫秒的音量)；读不出来两样都是空的。"""
+    seek, cut, much = [], '', []
+    if start is not None:
+        seek, cut = hear_from(src, start)
+        cut, much = cut + ',', ['-t', f'{seconds:.6f}']
+        if broken:   # 中间断过的 ts、mpg（holes）：这一截里空着的也要补上，不然断开以后的往前挪
+            cut += 'aresample=async=1:min_hard_comp=1:first_pts=0,'
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *seek, '-i', os.path.abspath(src), '-vn', '-map', '0:a:0', *much, '-af', cut + 'highpass=f=70,lowpass=f=700,lowpass=f=700', '-ac', '1', '-ar', '4000', '-f', 's16le', '-']
     raw = b''
     for _ in range(2):   # 半路断了的那一半不能当成整份：再读一次，还不行就当没读到
         try:
@@ -704,7 +788,7 @@ def _listen(src, deadline):
             break
         except (OSError, subprocess.SubprocessError):
             continue
-    x = array.array('h', raw[:len(raw) // 80 * 80])
+    x = memoryview(raw)[:len(raw) // 80 * 80].cast('h')
     return x, [10 * math.log10(sum(map(mul, s, s)) / 40 / 32768 ** 2 + 1e-10) for s in (x[i:i + 40] for i in range(0, len(x), 40))]
 
 
@@ -784,7 +868,68 @@ def unheard(x, db, rows):
 
 
 def _unsaid(a, b):
-    return f'第 {a:.2f} 秒到第 {b:.2f} 秒还有声音、没认出字，分不清是不是人说话，请先听一遍再下刀'
+    return f'第 {a:.2f} 秒到第 {b:.2f} 秒还有声音、没认出字，分不清是不是人说话，先对照文稿和波形，拿不准就保留'
+
+
+class _AudioRange:
+    """沿用原始时间坐标。相邻切口共用一次读取，只缓存最近两个区间。"""
+    def __init__(self, read, length, scale):
+        self.read, self.length, self.scale = read, length, scale
+
+    def __len__(self):
+        return self.length * self.scale
+
+    def __getitem__(self, key):
+        single = isinstance(key, int)
+        a, b = (key, key + 1) if single else key.indices(len(self))[:2]
+        if b <= a:
+            return []
+        start, data = self.read(a // self.scale, (b + self.scale - 1) // self.scale)
+        values = data[int(self.scale == 1)]
+        offset = start * self.scale
+        if single:
+            return values[a-offset] if a-offset < len(values) else -100
+        return values[a-offset:b-offset]
+
+
+def _late(src):
+    """声音比文件开头晚多少秒才开始（有的录屏画面先走）。转写从第一个声音数起，按位置取一段却是从文件开头数起，差的就是这一截。
+    量不出来当作没差。"""
+    cmd = ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=start_time:format=start_time', '-of', 'json', os.path.abspath(src)]
+    try:
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN) as probe:
+            try:
+                raw = probe.communicate(timeout=20)[0]
+            finally:
+                probe.kill()
+        got = json.loads(raw)
+        late = float(got['streams'][0]['start_time']) - float((got.get('format') or {}).get('start_time') or 0)
+        return late if math.isfinite(late) and late > 0 else 0.0
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return 0.0
+
+
+def _near_cuts(src, rows, deadline):
+    length = math.ceil(float(rows[-1]['end']) * 100)
+    recent, late, broken = [], _late(src), bool(holes(src))   # 断没断过要把整份读一遍，只问一次
+
+    def read(a, b):
+        for start, end, data in recent:
+            if start <= a and b <= end:
+                return start, data
+        if time.monotonic() >= deadline or b - a > 6000:
+            raise ValueError('无法读取切口附近的声音')
+        # 多取前两秒给滤波和音高比较，向后缓存相邻切口，长静音直接跳过。
+        start = max(0, a - 200)
+        end = min(length, max(b + 100, a + 1500))
+        data = _listen(src, deadline, start / 100 + late, (end - start) / 100, broken)
+        if not data[1] or start + len(data[1]) < end - 50:
+            raise ValueError('声音没读全')
+        recent.insert(0, (start, end, data))
+        del recent[2:]
+        return start, data
+
+    return unheard(_AudioRange(read, length, 40), _AudioRange(read, length, 1), rows)
 
 
 def _mark_unheard(src, base, deadline):
@@ -794,10 +939,10 @@ def _mark_unheard(src, base, deadline):
         rows = json.loads(Path(str(base) + '.json').read_text(encoding='utf-8'))
         if not isinstance(rows, list) or not any(isinstance(r, dict) and r.get('words') for r in rows):
             return []
-        x, db = _listen(src, deadline)
-        if len(db) < 100 * float(rows[-1].get('end') or 0) - 50:
+        try:
+            found = _near_cuts(src, rows, deadline)
+        except (KeyError, ValueError, OverflowError):
             return ['下刀点两边有没有没认出字的声音，这次没查成（声音没读全）']
-        found = unheard(x, db, rows)
         notes = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
         if not found or not isinstance(notes, dict):
             return []
@@ -826,7 +971,7 @@ def word_extras(base, lines):
         found = {int(k): _unsaid(float(a), float(b)) for k, (a, b) in (notes.get('unheard') or {}).items()}
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         found = {}
-    words, cuts = ['句\t开始\t结束\t词'], ['句\t下一句\t下刀点\t那里的音量（dB）\t两句之间空着的秒数' + ('\t先听一遍' if found else '')]
+    words, cuts = ['句\t开始\t结束\t词'], ['句\t下一句\t下刀点\t那里的音量（dB）\t两句之间空着的秒数' + ('\t待核对' if found else '')]
     if 0 in found:   # 第一句前面没有下刀点，单给一行
         cuts.append('0\t1\t\t\t\t' + found[0])
     for i, r in enumerate(rows, 1):
@@ -1257,9 +1402,9 @@ class Transcript(tuple):
     track = None
 
 
-def transcribe(src, out_dir, deadline, env=None, progress=None, mode=DEFAULT_MODE, prep=None, handed=None):
+def transcribe(src, out_dir, deadline, env=None, progress=None, mode=DEFAULT_MODE, prep=None, handed=None, expected=None, output="transcript", verify=None, cleared=None, asking=''):
     """老接口：(段落列表, 用的来源, 没覆盖的部分)。段落是 [(开始, 结束, 文字)]。"""
-    got = transcribe_track(src, out_dir, deadline, mode, env, progress, prep, handed)
+    got = transcribe_track(src, out_dir, deadline, mode, env, progress, prep, handed, expected, output, verify, cleared, asking)
     result = Transcript((got['lines'], got['source'], got['gaps']))
     result.track = got
     return result

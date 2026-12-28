@@ -26,6 +26,7 @@
   }
   // 列表里每件活的小标签
   function tag(job) {
+    if (job && job.undone && !job.undone.dropped) return {text: '还没做成', cls: 'wait'};
     if (!job || job.state === 'none') return {text: '还没成片', cls: ''};
     if (job.state === 'used') return job.lack ? {text: '用了，没做满', cls: 'wait'} : {text: '用了', cls: 'ok'};
     if (job.state === 'returned') return {text: '退回了', cls: ''};
@@ -105,14 +106,14 @@
     if (typeof v.error === 'string') return {error: v.error.slice(0, 400)};
     if (typeof v.passed !== 'boolean') return null;
     var lines = function (x) { return Array.isArray(x) ? x.filter(function (s) { return typeof s === 'string'; }).slice(0, 50).map(function (s) { return s.slice(0, 600); }) : []; };
-    return {passed: v.passed, output_sha256: typeof v.output_sha256 === 'string' ? v.output_sha256 : '', problems: lines(v.problems),
+    return {passed: v.passed, spec_sha256: typeof v.spec_sha256 === 'string' ? v.spec_sha256 : '', output_sha256: typeof v.output_sha256 === 'string' ? v.output_sha256 : '', problems: lines(v.problems),
       items: Array.isArray(v.items) ? v.items.filter(function (x) { return x && typeof x.name === 'string'; }).slice(0, 30).map(cleanItem) : [],
       evidence: Array.isArray(v.evidence) ? v.evidence.filter(function (e) { return e && typeof e.url === 'string' && /^creator-media:\/\/f\//.test(e.url); }).slice(0, 10).map(function (e) { return {label: typeof e.label === 'string' ? e.label.slice(0, 300) : '', url: e.url}; }) : []};
   }
 
   // ---- 页面 ----
   var api = null, host = null, opt = {}, entryBtn = null;
-  var folder = null, jobs = [], cur = null, verdict = null, rechecked = '', confirmUse = false, deciding = false, error = '', polling = false, gen = 0;
+  var folder = null, jobs = [], cur = null, verdict = null, rechecked = '', confirmUse = false, confirmDrop = false, deciding = false, error = '', polling = false, gen = 0;
   var view = null, A = null, B = null, canvas = null, mask = null, maskKey = '', seekTok = 0, raf = 0;
   // 滑动对比的分界线默认放在 AI 说要改的那一块正中：一打开就看得到这块修前、修后各半；没有框的放正中
   function firstSplit(j) { var u = j && union(j.intent.boxes); return u && j.source.width ? clamp((u[0] + u[2] / 2) / j.source.width * 100, 10, 90) : 50; }
@@ -162,7 +163,9 @@
     var l = await api.post('list', {folder: f});
     if (mine !== gen) return false;
     jobs = Array.isArray(l) ? l : []; drawEntry();
-    var pick = jobs.filter(function (j) { return j.id === id; })[0] || jobs.filter(function (j) { return j.state === 'waiting'; })[0] || jobs[0];
+    var pick = jobs.filter(function (j) { return j.id === id; })[0];
+    if (id && !pick) return false;
+    if (!pick) pick = jobs.filter(function (j) { return j.state === 'waiting'; })[0] || jobs[0];
     opt.show();
     if (!pick) { cur = null; drawEmpty(); return true; }
     try { await load(pick.id, false, mine); }
@@ -182,11 +185,11 @@
     var r = await api.post('open', {folder: folder, id: id});
     if (token !== gen) return;
     var same = keep && cur && cur.id === r.id;
-    stop(); cur = r; confirmUse = false; error = '';
+    stop(); cur = r; confirmUse = false; confirmDrop = false; error = '';
     if (!same) view = freshView(r); else { view.mark = null; view.playing = false; if (r.source_missing) view.mode = 'after'; else if (!r.output_url) view.mode = 'before'; }
     verdict = cleanVerdict(r.verdict); rechecked = '';
     build();
-    if (cur.output_sha256 && !verdict) runCheck();
+    if (cur.output_sha256 && (!verdict || !verdict.error && !verdictFor(cur))) runCheck();
   }
   // 软件查一遍这一版成片（主进程起检查程序）；查的工夫成片又换了，再查一次新的
   async function runCheck() {
@@ -194,11 +197,14 @@
     verdict = {running: true}; drawVerdict(); drawDecide();
     var v; try { v = cleanVerdict(await api.post('check', {folder: folder, id: at.id})); } catch (e) { v = {error: plain(e)}; }
     if (cur !== at) return;
+    if (v && v.output_sha256 && v.spec_sha256 !== at.spec_sha256) {
+      verdict = {error: '制作要求变了，请重新检查。'}; drawVerdict(); drawDecide(); tick(); return;
+    }
     if (v && v.output_sha256 && v.output_sha256 !== at.output_sha256 && rechecked !== at.output_sha256) { rechecked = at.output_sha256; return runCheck(); }
     verdict = v || {error: '这次没查成。'};
     drawVerdict(); drawDecide();
   }
-  function verdictFor(j) { return verdict && !verdict.running && !verdict.error && verdict.output_sha256 === (j && j.output_sha256) ? verdict : null; }
+  function verdictFor(j) { return verdict && !verdict.running && !verdict.error && verdict.output_sha256 === (j && j.output_sha256) && verdict.spec_sha256 === j.spec_sha256 ? verdict : null; }
 
   async function decide(state, sure) {
     // 成片没了的只能退回（选过「用」才有得退），别的都要有成片才能定
@@ -207,13 +213,27 @@
     if (state === '用' && !sure && !(v && v.passed)) { confirmUse = true; drawDecide(); return; }
     var at = cur, f = folder; deciding = true; confirmUse = false; say(''); drawDecide();
     try {
-      var j = await api.post('decide', {folder: f, id: at.id, state: state, seen: at.output_sha256, seen_spec: at.spec_sha256});
+      var j = await api.post('decide', Object.assign({folder: f, id: at.id, state: state, seen: at.output_sha256, seen_spec: at.spec_sha256}, at.undone ? {undone: at.undone.key} : {}));
       // 回执回来时项目已经换了：这是上一个项目的，不往现在的清单里合（两个项目可能都有 001）
       if (folder !== f || (opt.folder && opt.folder() !== f)) return;
       if (cur === at && j && j.id === at.id) { cur.state = j.state; cur.redo = j.redo; cur.decision = j.decision; cur.chose = j.chose; }
       jobs = jobs.map(function (x) { return x.id === at.id && j ? Object.assign({}, x, {state: j.state, redo: j.redo, decision: j.decision}) : x; });
     } catch (e) { if (cur === at) { say(e); tick(); } }
-    finally { deciding = false; if (cur === at) { drawDecide(); drawJobs(); } drawEntry(); }
+    finally { deciding = false; if (cur) { drawDecide(); drawJobs(); } drawEntry(); }
+  }
+
+  // 没做成的遮挡，用户说不用遮了、就用上一次的：点一下再确认一次，以后导出不再提醒
+  async function drop(sure) {
+    if (!cur || !cur.undone || cur.undone.dropped || deciding) return;
+    if (!sure) { confirmDrop = true; drawDecide(); return; }
+    var at = cur, f = folder; deciding = true; confirmDrop = false; say(''); drawDecide();
+    try {
+      var j = await api.post('drop', {folder: f, id: at.id, seen: at.undone.key});
+      if (folder !== f || (opt.folder && opt.folder() !== f)) return;
+      if (cur === at && j && j.id === at.id) cur.undone = j.undone;
+      jobs = jobs.map(function (x) { return x.id === at.id && j ? Object.assign({}, x, {undone: j.undone}) : x; });
+    } catch (e) { if (cur === at) say(e); }
+    finally { deciding = false; if (cur === at) { drawDecide(); drawJobs(); drawVerdict(); } drawEntry(); }
   }
 
   // ---- 画页面 ----
@@ -252,7 +272,13 @@
     (canvas || back).focus();   // 焦点放进这一页：左右键一帧一帧看、空格放
   }
   function drawJobs() {
-    var nav = $('.pp-jobs'); if (!nav) return; nav.replaceChildren(el('div', 'pp-h', '后期活'));
+    var nav = $('.pp-jobs'), body = $('.pp-body');
+    if (!body) return;
+    var multi = jobs.length > 1 || !!(cur && jobs.length && jobs[0].id !== cur.id);
+    body.classList.toggle('with-jobs', multi);
+    if (!multi) { if (nav) nav.remove(); return; }
+    if (!nav) { nav = el('nav', 'pp-card pp-jobs'); nav.setAttribute('aria-label', '后期活'); body.prepend(nav); }
+    nav.replaceChildren(el('div', 'pp-h', '后期活'));
     jobs.forEach(function (j) {
       // 打开另一件出错：错写在这一页上，原来那件照旧显示
       var tg = tag(j), b = button('pp-job' + (cur && j.id === cur.id ? ' sel' : ''), null, function () { if (!cur || j.id !== cur.id) load(j.id).catch(say); });
@@ -264,6 +290,17 @@
   function drawDecide() {
     var box = $('.pp-decide'); if (!box || !cur) return; box.replaceChildren();
     var noOut = !cur.output_sha256 || cur.gone, checking = !!(verdict && verdict.running), v = verdictFor(cur);
+    var un = cur.undone;
+    if (confirmDrop && un && !un.dropped) {
+      box.append(el('span', 'pp-ask', un.off === '不用遮了' ? '这几秒就这样露着，以后导出也不再提醒？' : '不再重做，就用上一次的遮罩，以后导出也不再提醒？'),
+        button('btn sm accent pp-drop-sure', un.off, function () { drop(true); }), button('btn sm pp-not', '取消', function () { confirmDrop = false; drawDecide(); }));
+      return;
+    }
+    if (un) {
+      if (un.dropped) box.append(el('span', 'pp-chosen', '已选「' + un.off + '」，导出不再提醒'));
+      else { box.append(el('span', 'pp-redo', un.stale ? '改过以后还没重新做成' : '这一件还没有做成')); var dr = button('btn sm pp-drop', un.off, function () { drop(); }, '点了以后，导出时不再提醒这一件'); dr.disabled = deciding; box.append(dr); }
+      if (noOut) return;
+    }
     if (confirmUse) {
       box.append(el('span', 'pp-ask', v ? '后期检查没通过，还是用这一版？' : '后期检查没查成，还是用这一版？'),
         button('btn sm accent pp-sure', '还是用', function () { decide('用', true); }), button('btn sm pp-not', '取消', function () { confirmUse = false; drawDecide(); }));
@@ -299,7 +336,7 @@
       return;
     }
     var v = verdictFor(cur); if (!v) { hd.append(el('span', 'pp-tag', '正在检查')); return; }
-    var seen = v.items.filter(function (it) { return it.state; }), rest = v.items.filter(function (it) { return !it.state; });
+    var seen = v.items.filter(function (it) { return it.state; }), rest = v.items.filter(function (it) { return !it.state && it.name !== '请你看一眼'; });
     var warned = v.passed && seen.some(function (it) { return it.state === 'warn'; });   // 只提醒：照样能用，用的时候不多问
     hd.append(el('span', 'pp-tag ' + (warned ? 'warn' : v.passed ? 'ok' : 'bad'), warned ? '通过，有提醒' : v.passed ? '通过' : '没通过'));
     if (!v.passed) {
@@ -311,6 +348,7 @@
       });
       box.append(ol);
     }
+    v.items.forEach(function (it) { if (it.name === '请你看一眼') box.append(el('div', 'pp-note', '请你看一眼成片：' + it.detail)); });   // 软件认不准的，不收在「查了哪些」里
     if (seen.length) {
       var ul = el('ul', 'pp-seen');
       seen.forEach(function (it) {

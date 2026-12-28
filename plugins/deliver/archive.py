@@ -1,5 +1,6 @@
 """归档：把一件活的定稿归到指定位置。成片 1080p 只留一份，每一版留一份 480p，工程文件和交付文件各归各的文件夹，交付记录追加一行。"""
 import copy
+import hashlib
 import json
 import os
 import re
@@ -7,7 +8,9 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .common import VIDEO_EXTS, Bad, _is_link, call, inside, out_path, probe_video, tail
+from .new_files import candidates
+from .temp_folder import TempFolder
+from .common import VIDEO_EXTS, Bad, _is_link, call, inside, out_path, probe_video, tail, copy_new, publish, save_new
 
 ENCODE_WAIT = int(os.environ.get('DELIVER_ENCODE_WAIT') or 600)
 
@@ -78,11 +81,10 @@ def load_config(work, given):
 
 def init_config(work, out, force):
     rel, path = out_path(work, out, '归档配置.json')
-    if path.exists() and not force:
-        raise Bad(f'项目里已经有 {rel} 了。要覆盖请加 --force，或用 --out 写别的文件名。')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes((json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-    return f'已生成 {rel}。改里面的文件夹名和各子文件夹名，deliver archive 会自动读它（放在项目根目录时）。'
+    name = save_new(path, (json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+    rel = Path(rel).with_name(name).as_posix()
+    return f'已生成 {rel}。改里面的文件夹名和各子文件夹名，归档时用 --config {rel} 选这份。'
 
 
 KEPT_OUT = {'software': '软件程序文件夹', 'user': '软件设置和账号文件夹', 'prefs': '你的偏好文件夹', 'system': '系统文件夹', 'project': '别的项目的文件夹'}
@@ -169,23 +171,57 @@ def fill(template, **values):
     return template
 
 
-def find_folder(root, title, cfg, date):
-    """同一件活再次归档，沿用已有的文件夹（名字以 _标题 结尾、前面是 8 位日期），不另起一个。"""
-    if root.is_dir():
-        suffix = '_' + title
-        old = sorted(d.name for d in root.iterdir() if d.is_dir() and d.name.endswith(suffix) and re.fullmatch(r'\d{8}', d.name[:-len(suffix)] or ''))
-        if old and cfg['folder'] == DEFAULT_CONFIG['folder']:
-            return root / old[-1]
-    return root / fill(cfg['folder'], date=date.replace('-', ''), title=title)
+def owner_key(work, title, cfg):
+    # 只保存摘要。目录在原路径删掉重建后，也不能把新项目当成原来的客户。
+    path = Path(work).resolve()
+    info = path.stat()
+    identity = [os.path.normcase(str(path)), info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', 0),
+                title, cfg['folder']]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+OWNER = '.归档来源'
+
+
+def owned(folder, key):
+    marker = folder / OWNER
+    try:
+        return (not _is_link(folder) and not _is_link(marker) and marker.is_file()
+                and marker.stat().st_size == len(key) and marker.read_bytes() == key.encode('ascii'))
+    except OSError:
+        return False
+
+
+def find_folder(root, title, cfg, date, key):
+    """只认本项目同一标题的归档。无法确认来源的旧目录保持原样。"""
+    wanted = root / fill(cfg['folder'], date=date.replace('-', ''), title=title)
+    if not root.is_dir():
+        return wanted
+    for folder in sorted(root.iterdir(), reverse=True):
+        if folder.is_dir() and owned(folder, key):
+            return folder
+    return next(candidates(wanted))
+
+
+def claim(dest, key):
+    if owned(dest, key):
+        return
+    try:
+        dest.mkdir(parents=True)
+    except FileExistsError:
+        if owned(dest, key):
+            return
+        raise Bad('这个归档位置已被占用，原有文件没有动。请重试。') from None
+    save_new(dest / OWNER, key.encode('ascii'), number=False)
 
 
 def encode_preview(src, dst, height):
-    """先挨个试显卡编码（N 卡、核显、A 卡），都起不来退回处理器（没有独立显卡的电脑也要出得了片），码率和显卡出的一样。"""
-    tries = (('h264_nvenc', ['-preset', 'p4', '-b:v', '1500k']), ('h264_qsv', ['-global_quality', '30', '-preset', 'slow']),
+    """先挨个试显卡编码（N 卡、核显、A 卡），都起不来退回处理器（没有独立显卡的电脑也要出得了片），码率和显卡出的一样。核显关掉 B 帧，缘由见 clips/main.py。"""
+    tries = (('h264_nvenc', ['-preset', 'p4', '-b:v', '1500k']), ('h264_qsv', ['-global_quality', '30', '-preset', 'slow', '-bf', '0']),
              ('h264_amf', ['-quality', 'balanced', '-b:v', '1500k']), ('libx264', ['-preset', 'medium', '-b:v', '1500k', '-maxrate', '2000k', '-bufsize', '3000k']))
     last = ''
     for enc, extra in tries:
-        cmd = ['ffmpeg', '-v', 'error', '-y', '-i', str(src), '-vf', f'scale=-2:{height}', '-c:v', enc, *extra, '-pix_fmt', 'yuv420p',
+        cmd = ['ffmpeg', '-v', 'error', '-y', '-dts_delta_threshold', '1000000', '-i', str(src), '-vf', f'scale=-2:{height}', '-c:v', enc, *extra, '-pix_fmt', 'yuv420p',
                '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', str(dst)]
         done = call(cmd, timeout=ENCODE_WAIT)
         if done.returncode == 0 and Path(dst).is_file() and Path(dst).stat().st_size > 0:
@@ -197,39 +233,101 @@ def encode_preview(src, dst, height):
 
 
 def copy_in(work, paths, folder, what):
-    """把项目里的文件或文件夹复制进归档文件夹，返回份数。"""
-    n = 0
+    if not paths:
+        return []
     folder.mkdir(parents=True, exist_ok=True)
+    names = []
     for p in paths:
         rel, ab = inside(work, p, must=False, what=what, example='交付/文稿')
-        if ab.is_dir():
-            shutil.copytree(ab, folder / ab.name, dirs_exist_ok=True,
-                            ignore=lambda here, names: [n for n in names if _is_link(Path(here) / n)])   # 链接不复制
-        elif ab.is_file():
-            shutil.copy2(ab, folder / ab.name)
-        else:
-            raise Bad(f'项目里找不到 {rel}（{what}）。确认路径写对了。')
-        n += 1
-    return n
+        names.append(copy_new(ab, folder / ab.name).name)
+    return names
 
 
-def check_paths(work, paths, what):
+def check_paths(work, paths, what, dest):
     for p in paths:
         rel, ab = inside(work, p, must=False, what=what, example='交付/文稿')
+        if ab.is_dir() and dest.is_relative_to(ab.resolve()):
+            raise Bad(f'归档位置不能放在要复制的「{rel}」里，请用 --to 换个文件夹。')
         if not ab.exists():
             raise Bad(f'项目里找不到 {rel}（{what}）。确认路径写对了，没有就别写。')
 
 
 def append_record(path, date, what, where):
     row = f'| {date} | {what.replace("|", "／")} | {where.replace("|", "／")} |'
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((HEADER + row + '\n').encode('utf-8'))
-        return
-    raw = path.read_bytes()
-    nl = '\r\n' if b'\r\n' in raw else '\n'
-    tail_bytes = b'' if raw.endswith(b'\n') or not raw else nl.encode()
-    path.write_bytes(raw + tail_bytes + (row + nl).encode('utf-8'))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pattern = re.compile(re.escape(path.stem) + r'(?:_(\d+))?' + re.escape(path.suffix), re.I)
+    # 每次只争下一版。有人先写完时重读它，不能把旧内容直接另存到下一个编号。
+    while True:
+        versions = {int(m[1] or 1): p for p in path.parent.iterdir() if (m := pattern.fullmatch(p.name))}
+        n = max(versions, default=0) + 1
+        target = path if n == 1 else path.with_name(f'{path.stem}_{n}{path.suffix}')
+        raw = HEADER.encode('utf-8')
+        for _, previous in sorted(versions.items(), reverse=True):
+            if not _is_link(previous) and previous.is_file():
+                body = previous.read_bytes()
+                if body.startswith('# 交付记录'.encode('utf-8')):
+                    raw = body
+                    break
+        nl = b'\r\n' if b'\r\n' in raw else b'\n'
+        try:
+            return save_new(target, raw + (b'' if raw.endswith(b'\n') else nl) + row.encode('utf-8') + nl, number=False)
+        except FileExistsError:
+            if not os.path.lexists(target):
+                raise
+
+
+def commit_files(dest, key, files, record, date, what):
+    """先备齐全部文件。旧目录只追加，若最后一步失败，只撤回本次发布的文件。"""
+    made, folders, plan = [], [], []
+    new = not dest.exists()
+    folder = files[0][1].parent / '整份归档' if new else dest
+    claim(folder, key)
+    try:
+        for label, source, target in files:
+            target = folder / target.relative_to(dest)
+            if not target.parent.exists():
+                try:
+                    target.parent.mkdir()
+                    folders.append(target.parent)
+                except FileExistsError:
+                    if _is_link(target.parent) or not target.parent.is_dir():
+                        raise
+            stamp = source.stat()
+            actual = publish(source, target)
+            made.append((actual, source, stamp))
+            plan.append(f'{label} {actual.parent.name}/{actual.name}')
+        leftovers = [p.name for p in made[0][0].parent.iterdir() if p.is_file() and p != made[0][0]]
+        name = append_record(folder / record, date, what, str(dest))
+        if new:
+            try:
+                os.rename(folder, dest)
+            except OSError:
+                # 两人同时首次归档。只在胜出的是同一项目时，把暂存件按续版规则追加。
+                if not owned(dest, key):
+                    raise
+                pending = [(label, source, target) for (label, _, target), (source, _, _) in zip(files, made)]
+                return commit_files(dest, key, pending, record, date, what)
+    except BaseException:
+        if new:
+            raise
+        stuck = []
+        for actual, source, stamp in reversed(made):
+            try:
+                if not os.path.samestat(stamp, actual.stat()):
+                    stuck.append(actual.name)
+                    continue
+                os.rename(actual, source)
+            except OSError:
+                stuck.append(actual.name)
+        for directory in reversed(folders):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        if stuck:
+            raise Bad('归档未完成，以下新增文件被占用，未能撤回，请勿交付：' + '、'.join(stuck)) from None
+        raise
+    return plan + [f'交付记录 {name}'], leftovers
 
 
 def build(work, title, final, version, projects, delivers, to, config, note, date, dry, no_preview, force, ctx=None):
@@ -245,38 +343,41 @@ def build(work, title, final, version, projects, delivers, to, config, note, dat
     frel, fabs = inside(work, final, what='定稿成片', example='导出/成片_1080p.mp4')
     if fabs.suffix.lower() not in VIDEO_EXTS:
         raise Bad(f'定稿成片 {frel} 不是视频文件。归档的是成片；工程和交付文件用 --project、--deliver 带上。')
-    check_paths(work, projects, '工程文件')
-    check_paths(work, delivers, '交付文件')
-    info = probe_video(fabs)
     root_label, root = resolve_root(work, to, cfg, ctx)
-    dest = find_folder(root, title, cfg, date)
+    key = owner_key(work, title, cfg)
+    dest = find_folder(root, title, cfg, date, key)
+    check_paths(work, projects, '工程文件', dest.resolve())
+    check_paths(work, delivers, '交付文件', dest.resolve())
+    info = probe_video(fabs)
+    from . import masked
+    picked, _, names = masked.safe(work, fabs, 0, info.get('duration') or None, '归档', Bad)
+    if picked != frel:
+        raise Bad(f'定稿缺少遮挡 {"、".join(names)}，请核对 {picked} 再归档。')
     final_dst = dest / cfg['final_dir'] / (fill(cfg['final_name'], title=title, version=version) + fabs.suffix.lower())
     prev_dst = dest / cfg['preview_dir'] / (fill(cfg['preview_name'], title=title, version=version) + '.mp4')
-    if not no_preview and prev_dst.exists() and not force:
-        raise Bad(f'{prev_dst.name} 已经在归档里了：每一版只留一份 480p，同一版不重复转。要换掉就加 --force，或换个 --version（比如 v3）。')
-    plan = [f'成片 → {cfg["final_dir"]}/{final_dst.name}（只留这一份）']
-    if not no_preview:
-        plan.append(f'480p → {cfg["preview_dir"]}/{prev_dst.name}（{cfg["preview_height"]}p，显卡编码）')
-    if projects:
-        plan.append(f'工程文件 {len(projects)} 份 → {cfg["project_dir"]}/')
-    if delivers:
-        plan.append(f'交付文件 {len(delivers)} 份 → {cfg["delivery_dir"]}/')
-    plan.append(f'交付记录追加一行 → {cfg["record"]}')
     head = f'归档到 {dest.name}（{cnote}）'
     if dry:
-        return f'{head}。只看计划，没动任何文件：\n- ' + '\n- '.join(plan)
-    dest.mkdir(parents=True, exist_ok=True)
-    final_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(fabs, final_dst)
-    leftovers = [p.name for p in final_dst.parent.iterdir() if p.is_file() and p.name != final_dst.name]
+        return (f'{head}。只看计划，没动任何文件：成片 {cfg["final_dir"]}/{final_dst.name}。'
+                + (f'480p {cfg["preview_dir"]}/{prev_dst.name}。' if not no_preview else '')
+                + f'工程文件 {len(projects)} 份，交付文件 {len(delivers)} 份。重名时自动编号。')
+    if any(_is_link(p) for p in (dest, final_dst.parent, prev_dst.parent, dest / cfg['project_dir'], dest / cfg['delivery_dir'])):
+        raise Bad('归档里有链接或目录联接，换一个真实文件夹。')
+    what = f'{version} 定稿成片 1080p' + (' 和 480p' if not no_preview else '') + (f'，工程 {len(projects)} 份' if projects else '') + (f'，交付文件 {len(delivers)} 份' if delivers else '') + (f'（{note}）' if note else '')
     enc = ''
-    if not no_preview:
-        prev_dst.parent.mkdir(parents=True, exist_ok=True)
-        enc = encode_preview(fabs, prev_dst, cfg['preview_height'])
-    np = copy_in(work, projects, dest / cfg['project_dir'], '工程文件') if projects else 0
-    nd = copy_in(work, delivers, dest / cfg['delivery_dir'], '交付文件') if delivers else 0
-    what = f'{version} 定稿成片 1080p' + (' 和 480p' if not no_preview else '') + (f'，工程 {np} 份' if np else '') + (f'，交付文件 {nd} 份' if nd else '') + (f'（{note}）' if note else '')
-    append_record(dest / cfg['record'], date, what, str(dest))
+    root.mkdir(parents=True, exist_ok=True)
+    with TempFolder(dir=root, prefix='.归档准备-') as tmp:
+        stage = Path(tmp)
+        final_file = stage / ('final' + fabs.suffix)
+        shutil.copy2(fabs, final_file)
+        files = [('成片', final_file, final_dst)]
+        if not no_preview:
+            preview = stage / 'preview.mp4'
+            enc = encode_preview(final_file, preview, cfg['preview_height'])
+            files.append(('480p', preview, prev_dst))
+        for items, field, label in ((projects, 'project_dir', '工程文件'), (delivers, 'delivery_dir', '交付文件')):
+            for name in copy_in(work, items, stage / field, label):
+                files.append((label, stage / field / name, dest / cfg[field] / name))
+        plan, leftovers = commit_files(dest, key, files, cfg['record'], date, what)
     text = f'{head}，已完成：\n- ' + '\n- '.join(plan) + f'\n交付记录里追加了：{date}，{what}。'
     if enc:
         text += f'480p 用 {enc} 转出。'

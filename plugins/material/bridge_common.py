@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # 子进程不许自己开一个看得见的窗口
@@ -235,8 +236,9 @@ class _Tree:
             self.job = None
 
 
-def run_tree(argv, timeout, cwd=None, env=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
+def run_tree(argv, timeout, cwd=None, env=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, log_stdout=False, waits=None):
     """不弹窗地跑一条命令，它起的整棵进程树都受 timeout 管。返回 subprocess.CompletedProcess。
+    waits()：它这会儿是不是在等用户（等的工夫不算在 timeout 里）。
     要收的输出（stdout、stderr 给的是 PIPE）写进两个匿名临时文件，不用管道：逃出去的孙进程占着它们也卡不住这里。
     超时：整棵树停掉，命令本身最多再等 2 秒，然后抛 subprocess.TimeoutExpired。
     命令根本起不来时抛 OSError，那时什么都没跑；起来了却管不住（进不了作业对象）时当场结束它和它起的进程，抛 TreeBoundError
@@ -247,7 +249,14 @@ def run_tree(argv, timeout, cwd=None, env=None, stdout=subprocess.PIPE, stderr=s
                                 **({} if os.name == 'nt' else dict(start_new_session=True)))
         tree = _Tree(proc)
         try:
-            proc.wait(timeout=timeout)
+            while waits and timeout > 0:
+                begun = time.monotonic()
+                try:
+                    proc.wait(timeout=min(1, timeout))
+                    break
+                except subprocess.TimeoutExpired:
+                    timeout -= 0 if waits() else time.monotonic() - begun
+            proc.wait(timeout=max(0, timeout))
         except subprocess.TimeoutExpired:
             tree.kill()
             tree.close()
@@ -260,8 +269,14 @@ def run_tree(argv, timeout, cwd=None, env=None, stdout=subprocess.PIPE, stderr=s
             tree.close()
         got = []
         for sink, mine in zip(sinks, (out_file, err_file)):
-            mine.seek(0)
-            got.append(mine.read() if sink is mine else None)
+            if sink is not mine:
+                got.append(None)
+                continue
+            # 状态命令的标准输出是结果。日志只读尾段，开头残行可能是密钥的一部分。
+            start = max(0, mine.seek(0, 2) - 65536) if mine is err_file or log_stdout else 0
+            mine.seek(start)
+            tail = mine.read()
+            got.append(tail.partition(b'\n')[2] if start else tail)
         return subprocess.CompletedProcess(argv, proc.returncode, got[0], got[1])
 
 

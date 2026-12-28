@@ -96,10 +96,10 @@
         r.append(el(doc, 'b', 'mp-name', String(role.title || role.id || '')));
         if (role.about) r.append(el(doc, 'span', 'mp-role-about', clip(role.about, 46)));
         var hint = [];
-        if (role.plugins && role.plugins.length) hint.push('带 ' + role.plugins.length + ' 个插件');
+        if (role.plugins && role.plugins.length) hint.push('推荐 ' + role.plugins.length + ' 个插件');
         if (role.rules_preview) hint.push('工种规矩已备好');
         if (hint.length) r.append(el(doc, 'span', 'mp-note', hint.join(' · ')));
-        r.title = '把「' + (role.title || role.id) + '」加进这个项目：说明、规矩、插件都按预设配好，模型先用试过能用的';
+        r.title = '把「' + (role.title || role.id) + '」加进这个项目，沿用预设的说明和规矩。插件要另行开启。';
         r.onclick = function () { return opt.presetPick && opt.presetPick(role); };
         d.append(r);
       });

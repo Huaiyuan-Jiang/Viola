@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import shutil
 import threading
@@ -17,9 +18,11 @@ from ..events import owner_key
 from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, launch_pattern, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
-from . import memory
+from . import listening, memory
 from . import rules
 from . import job
+from . import standing
+from . import priced
 from .project import HELD, HELPER, messages, quota_reset, title_of   # a helper given no title is called so in words; the one reading of a harness's last limits, shared with state()
 
 BROWSER = getattr(sys.modules.get(__name__.split('.')[0]), 'BROWSER', '') or ''   # the built-in browser's pipe (core/__init__.py), read the way gate/facts.py reads WINDOW_KEY
@@ -27,8 +30,7 @@ LIVE_S = 0.1   # how often at most the words being said are written out for the 
 # A helper asked to listen that no AI here can give ears to is not made: otherwise a lead on a harness that cannot hear would call a 听写帮手 that could not
 # hear either and end up judging by the transcript alone. Named for listening counts as asked to listen.
 EARS_NAMED = re.compile(r'听写|听音|听录音|听声|听讲话')
-NO_EARS = ('这台电脑上没有能直接听声音的 AI，听写帮手没有叫来。录音先用 material 插件转成文字（python {kit}/tool.py material 录音文件；装了本地转写工具就在这台电脑上转，'
-           '不花额度），再拿文字去核对。要听语气、配乐这类文字里没有的，照实告诉用户这一处没人听过，请用户自己听一下。'
+NO_EARS = ('指定的 AI 现在不能听这份录音，听写帮手没有叫来。录音先按用户的转写设置用 material 插件转成文字（python {kit}/tool.py material 录音文件），再拿文字去核对。要听语气、配乐这类文字里没有的，照实告诉用户这一处没人听过，请用户自己听一下。'
            '前后两句定不下来该留哪句，就两句都留着，交片时告诉用户在第几秒，请用户听一下再定。')
 MADE_UNCHECKED = ('这件活没有交付卡，项目里也没打开交付检查，所以 check 这次一个文件都没查（不是查了没通过）。这件活里插件做出来的：{files}。'
                   '这只说明文件出来了、不是空的，没人看过画面、听过声音。回话里不提检查（不说检查过了，也不说没通过、没检查），照常交，请用户自己看一眼。')   # 「没过」会被读成查了失败；回话规矩不说内部怎么检查
@@ -150,8 +152,11 @@ class Desk:
         self.together, self.idle, self.retired_temp, self.lent, self.sessions = {}, set(), {}, {}, set()   # sessions: every one a seat of this desk had, a helper gone among them; lent: viola job -> the harness of this computer a seat that hears was opened on; job record -> the other seats at work in the folder meanwhile (what changed may be theirs); seats blocked on an answer
         # last: seat -> its latest result; stops: seat -> why its job is being stopped; commands: `later` message number -> its seat (None: must die)
         # waited: seat -> seconds it has spent waiting for answers, which do not use up its job's time
-        self.last, self.deadlines, self.stops, self.commands, self.waited, self.owner_calls = {}, {}, {}, {}, {}, dict(cancel=self.cancel)
+        self.handoffs = model_kit.Handoffs(self.work)
+        self.last, self.deadlines, self.stops, self.commands, self.waited, self.owner_calls = {}, {}, {}, {}, {}, dict(cancel=self.cancel, paid=self.paid)
         self.levels = {}   # seat -> the thinking level its turn at work started with (job.py); changed since, the user's words wait for its next turn
+        self.stood, self.standing = {}, threading.Lock()   # a question asked once for every project (standing.py) -> (since when its work waits, the card's number)
+        self.answers = standing.Held(lambda key: self.emit(self.home, 'condition', text=standing.undone(key), live=True))   # what the user answered to them, told from what anything else writes there
         self.asked_at = {}   # number of a question to a teammate -> when it was asked: one not answered within PATIENCE gets its asker told to go on
         self.home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault('CREATOR_USER_DIR', str(user_dir()))   # plugins and the commands members hand over find the user's folder by this name
@@ -162,7 +167,11 @@ class Desk:
         self.count = max([int(p.name) for p in self.home.glob('jobs/*') if p.name.isdigit()], default=0)
         logged = events.read(self.home)
         self.sequence = max([e.get('seq', 0) for e in logged] + [events.last_seq(p) for p in self.home.glob('jobs/*')], default=0)   # a job's log read from its end only
-        self.msgs = messages(logged)
+        self.msgs = model_kit.side('reopened', msgs := messages(logged), other=msgs)   # a command one member passed on to another is told as it was copied, after the software was closed too
+        self.permits = listening.Permits(self)
+        for m in self.msgs:
+            if listening.ours(m) and not listening.valid(self.work, m):
+                m['done'] = True
         self.held_told = any(e['kind'] == 'originals.held' and e.get('run', '') == os.environ.get('CREATOR_APP_RUN', '') for e in logged)   # once per opening of the app (no app: once)
         for e in logged:
             if e['kind'] == 'msg.got' and isinstance(e.get('id'), int) and 0 < e['id'] <= len(self.msgs) and isinstance(e.get('job'), int):
@@ -190,11 +199,14 @@ class Desk:
         self.open = True
         # who sent a request is known by a key only the software hands out: each seat's in its harness's environment (never on disk in
         # the folder), the user's in the user's own folder; what a request says about its sender is never believed
+        self.spend_key = priced.spend_key() or secrets.token_hex(32)   # marks the user's own yes to spending: in memory alone
+        self.door = threading.local()   # .outside: the words this thread has in hand came in by a door that is not the user's alone (priced.proof)
         self.tokens, self.owner_key, self.nonces = {}, secrets.token_hex(16), set()   # nonces: the names of the signed requests taken, each good once
         if owner:
             events.save(owner_key(self.work), self.owner_key)
         events.save(self.box / 'alive', os.getpid())   # in one step: a window reading it never finds it half written
         self.kit_reached = set()   # the jobs at least one kit command of has reached the software (heard() is what the user said)
+        [self.answers.look(key) for given in model_kit.plugins(self.plugins).values() for key in standing.keys(given)]   # before any member is at work
         self.answering, self.postman = [], threading.Thread(target=self.mailbox, daemon=True)
         self.postman.start()
 
@@ -224,7 +236,17 @@ class Desk:
         key = str(request.get('token') or '')
         return next((seat for seat, mine in keys if key and secrets.compare_digest(key, mine)), None)
 
-    def background(self, seat, command, cwd, env):
+    def users_key(self):
+        """What to mark the words in hand with as the user's own; '' when another program brought them, or nobody can tell who did (priced.proof)."""
+        return '' if getattr(self.door, 'outside', False) else self.spend_key
+
+    def paid(self, name, *args):
+        """May this one paid call of an external tool go? Asked by the software's own launcher of the user's tools (tools/mcp_launch.py), which runs
+        inside a member's harness and so never holds the key the user's yes is marked with. A yes is used up by it."""
+        said, code = model_kit.run_plugin(name, [priced.ALLOWING, *args], dict(work=str(self.work), spend_key=self.spend_key, take=priced.take))
+        return said if code else '', code   # the launcher takes any words for a no, and run_plugin may put a reminder about a film behind a yes
+
+    def background(self, seat, command, cwd, env, checks=None):
         """A `later` command (kit.background): a member's own command runs at low integrity when the user turned that on, as the member
         itself does (started here at the desk's level, a member out of the sandbox had the desk read the keys for it); a plugin's
         command (@name) is the software's and stays at the desk's level, as its keys need."""
@@ -235,7 +257,6 @@ class Desk:
         if member and argv is command and os.name == 'nt':   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox
             if lowbox.on():
-                import subprocess
                 import tempfile
                 log = tempfile.TemporaryFile()
                 try:
@@ -244,7 +265,9 @@ class Desk:
                 except OSError as error:
                     log.close()
                     raise model_kit.Bad(f'这条命令起不来：{error}。') from None
-        got = model_kit.background(argv, cwd, env)
+        if argv is not command and priced.checks(model_kit.plugins(self.plugins).get(command[0].lstrip('@')) or {}):   # the plugin's own waiter, never a member's command
+            env = dict(env, CREATOR_SPEND_KEY=self.spend_key)
+        got = model_kit.background(argv, cwd, env, checks) if checks is not None and argv is not command else model_kit.background(argv, cwd, env)
         if argv is command:   # a member's own command: in a job of its own, as its harness is, so the guard around the desk (which lets a plugin's keeper break away) does not let this one
             bind(got[0])
         return got
@@ -304,6 +327,12 @@ class Desk:
             if seat == self.viola:
                 targets |= {n for n, info in self.seats.items() if info.get('temp') and info.get('parent') == self.viola}
             hit = [name for name in self.running if (not seat or name in targets) and (not only or self.number_of(name) in only)]
+            if self.viola in hit or not only and seat in ('', self.viola):
+                self.permits.ready.clear()
+                hit.extend(n for n in self.permits.active if n in self.running and n not in hit)
+                self.permits.active.clear()
+            elif seat and (not only or seat in hit):
+                self.permits.active.pop(seat, None)
             self.stops.update({name: self.stops.get(name, by) for name in hit})   # who stopped it: the record keeps that, not only the words; the first stop's (the user's, before the software retires the helper)
             for name in [n for n in hit if self.running[n] and not self.over(n)]:   # not one handing back: that job is over
                 # what is queued for it ends with this job; a question asked from now on is its next job
@@ -314,6 +343,8 @@ class Desk:
                 if name == self.viola:
                     retire_parent = True
             self.lock.notify_all()
+        if by == 'owner' and (whose := hit if only else targets or ['*']):
+            standing.let_go(self.work, whose)
         if retire_parent:
             self.retire_temp_seats(self.viola, reason='parent_cancelled')
         return dict(status='noted', why=f'正在停：{"、".join(hit)}。' if hit else '现在没有在干的活。')
@@ -420,7 +451,7 @@ class Desk:
     def active_temp_seats(self, parent=None):
         return [n for n, info in self.seats.items() if info.get('temp') and (parent is None or info.get('parent') == parent)]
 
-    def spawn_temp_seat(self, seat, name, about='', title='', trade=None, base=None, model=None, asked_in=None, hears=False):
+    def spawn_temp_seat(self, seat, name, about='', title='', trade=None, base=None, model=None, asked_in=None, hears=False, clip=None):
         """Viola-only creation of a controlled temporary seat (max MAX_TEMP_SEATS), inheriting workspace & no-spend rules.
         asked_in: the number of Viola's job its request came from; one from a job that ended creates nothing for the next."""
         if seat != self.viola:
@@ -435,6 +466,7 @@ class Desk:
         if len(name) > 32 or len(str(title or '').strip()) > 40:   # names that fit the hard-rule card of every seat
             raise model_kit.Bad('临时帮手的名字最多 32 个字符，称呼最多 40 个字。')
         hears = hears or bool(EARS_NAMED.search(str(title or '')))
+        route = listening.scope(base, model, clip) if hears else None
         viola_info, home = self.seats[self.viola], job.home_only(self)
         base_name = base or viola_info['base']
         if base_name not in job.bases.ALL:
@@ -444,24 +476,6 @@ class Desk:
         model_name = model or viola_info['model']
         configured = {(i['base'], i['model']) for i in self.seats.copy().values() if not i.get('temp')}
         hearing = job.bases.hears(base_name, model_name)
-        here = [(n, job.ear(n)) for n in job.hearers_for(self)] if hears and not (base or model) else []   # this computer's own, logged in; domestic only for a domestic viola
-        if hears and not (base or model):
-            choices = dict.fromkeys([(base_name, model_name), *sorted(configured), *here])
-            for candidate, selected in sorted((r for r in choices if not (home and job.bases.domestic(*r) is False)), key=lambda route: not job.bases.hears(*route)):
-                if candidate not in job.bases.ALL:
-                    continue
-                driver = job.bases.get(candidate)
-                try:
-                    if driver.usable()[0] is not False:
-                        driver.preflight(selected)
-                        driver.ready_for(self.work)
-                        hearing = job.bases.hears(candidate, selected)
-                        base_name, model_name = candidate, selected
-                        break
-                except Stop:
-                    continue
-            else:
-                raise model_kit.Bad('当前项目没有能开工的临时帮手。先抽帧、生成波形，再交给能用的成员。')
         if hears and not hearing:
             raise model_kit.Bad(NO_EARS.format(kit=self.kit))
         if home and job.bases.domestic(base_name, model_name) is False:   # a domestic job's every helper domestic, not only the one that listens
@@ -469,7 +483,9 @@ class Desk:
         if base_name not in job.bases.ALL:
             raise model_kit.Bad(f'这个 AI 程序（{base_name}）已不再内置，请到成员栏换一家。')
         # the host's own check, the same as for every seat's every turn: a route the user set up for a seat of the project, or listed
-        if job.bases.ALL[base_name].billed and (base_name, model_name) not in configured and not allowed(base_name, model_name) and (base_name, model_name) not in here:
+        borrowed = hears and (base_name, model_name) not in configured
+        if job.bases.ALL[base_name].billed and (base_name, model_name) not in configured and not allowed(base_name, model_name) and not (
+                borrowed and base_name in job.hearers_for(self) and model_name == job.ear(base_name)):
             raise model_kit.Bad(f'临时帮手只能用项目里用户已经给成员设好的底座和模型，{base_name} 的 {model_name} 不在其中，用户也没把它写进允许的线路。换一个项目里已有的模型。')
 
         def still(job_then=None):   # under the lock: Viola's job that asked is the one at work, not stopped and not handing back
@@ -478,16 +494,26 @@ class Desk:
             return self.number_of(seat)
         with self.lock:
             parent_job = still(asked_in)
+            if hears:
+                permit = self.permits.request(route)
         driver = job.bases.get(base_name)
         try:   # a slow look at the harness, outside the lock: the job that asked may end meanwhile, so it is looked at again below
             driver.preflight(model_name)
+            if hears:
+                driver.ready_for(self.work)
         except Stop as why:
+            if hears:
+                raise model_kit.Bad(f'{why} ' + NO_EARS.format(kit=self.kit)) from None
             raise model_kit.Bad(f'{why} 临时帮手没有叫来。') from None
         usable, why = driver.usable()
         if usable is False:
+            if hears:
+                raise model_kit.Bad(f'{driver.title} 现在用不了：{why}。' + NO_EARS.format(kit=self.kit))
             raise model_kit.Bad(f'{driver.title} 现在用不了：{why}。临时帮手没有叫来。')
         with self.lock:
             still(parent_job)
+            if hears and (self.permits.ready.get(tuple(route)) is not permit or not listening.valid(self.work, permit, 'yes')):
+                raise model_kit.Bad(listening.EXPIRED)
             if self.linked_on_way(kit := self.work / self.kit) or not kit.resolve().is_relative_to(self.work):   # before a name in it is looked at
                 raise model_kit.Bad('项目里的 kit 文件夹是链接或目录联接，临时帮手没有叫来。')
             # one folder per seat in the kit, on a system that may not tell case apart: no name another seat, the mailbox, a device or an old folder has
@@ -507,16 +533,20 @@ class Desk:
                 (made := self.work / self.kit_of(name)).mkdir(parents=True, exist_ok=False)   # its own, new: only then is it removed with the seat
             except FileExistsError:
                 raise model_kit.Bad(f'名字 {name} 已被占用，换一个名字。') from None
-            shown_title, st, kit_st = (title or '').strip() or next(t for k in range(1, 99) if (t := HELPER[bool(hears)] + f' {k}' * (k > 1)) not in {i.get('title') for i in self.seats.values()}), os.lstat(made), os.lstat(kit)   # it, the kit it is in, and where it really is
+            shown_title, st, kit_st = (title or '').strip() or next(t for k in range(1, 99) if (t := HELPER[hears] + f' {k}' * (k > 1)) not in {i.get('title') for i in self.seats.values()}), os.lstat(made), os.lstat(kit)   # it, the kit it is in, and where it really is
             self.seats[name] = dict(base=base_name, model=model_name, session=None, title=shown_title, named=bool((title or '').strip()), about=str(about or '').strip(), trade=trade or ('听写' if hears else None), temp=True, parent=seat,
                                     parent_job=parent_job, owned_kit=[st.st_dev, st.st_ino, kit_st.st_dev, kit_st.st_ino, os.path.normcase(str(made.resolve()))],
                                     since=self.count, mail=len(self.msgs))   # jobs and words for its name before this were another helper's: never told as its own (project.history, pending)
+            if hears:
+                self.seats[name]['clip'] = clip
+                self.permits.bind(permit, name, self.seats[name])
             self.fit(name)
             self.called.add(name)
-            self.lent.update({parent_job: driver.title} if (base_name, model_name) in here and (base_name, model_name) not in configured else {})   # the user is told whose quota it spent
+            if borrowed:
+                self.lent[parent_job] = driver.title
         self.emit(self.home, 'seat.spawn', sender=seat, seat=name, title=shown_title, base=base_name, model=model_name,
                   parent=seat, parent_job=parent_job, temp=True, named=bool((title or '').strip()))   # named: Viola's own title, even one spelled like the seat
-        return dict(seat=name, title=shown_title, base=base_name, model=model_name, active=len(self.active_temp_seats()), hears=hearing, most=most)
+        return dict(seat=name, title=shown_title, base=base_name, model=model_name, active=len(self.active_temp_seats()), hears=hearing, most=most, **({'clip': clip} if hears else {}))
 
     def retire_temp_seat(self, by, name, reason='retired'):
         """Retire one temporary seat: from this moment it takes no work and still counts toward the cap; its job is stopped and questions
@@ -529,7 +559,8 @@ class Desk:
             if not info or not info.get('temp'):
                 raise model_kit.Bad(f'{name} 不是可撤回的临时帮手。')
             retiring = info.setdefault('retiring', dict(by=by, reason=reason, finishing=True))
-            retiring['finishing'] = retiring.get('finishing') and by == self.viola   # once the software or the user retired it, nothing is finished
+            self.permits.active.pop(name, None)
+            retiring['finishing'] = retiring.get('finishing') and by == self.viola and not info.get('clip')   # once the software or the user retired it, nothing is finished
             owed = self.owing(name)
             owes = [(WHO.get(m['sender']) or title_of(self.seats.get(m['sender'], {}), m['sender']), ' '.join(m['text'].split())) for m in owed]
             title, busy = info.get('title') or name, (name in self.running or 'open_card' in info) and not owed   # what it does for another is not stopped with it (配乐 lost its ear)
@@ -617,7 +648,8 @@ class Desk:
             cuts = now['cuts'] + [{k: now[k] for k in ('part', 'said', 'why')}] * (now['state'] == 'cut') if same else []
             now = self.live[seat] = dict(seat=seat, job=number, part=now['part'] + 1 if same else 1, seq=0, text='', state='speaking', said=None, why=None,
                                          cuts=cuts, shown=0, written='', timer=None)
-        now['text'] += text
+        now['raw'] = now.get('raw', '') + text
+        now['text'] = model_kit.side('recorded', now['raw'], partly=True, other=now['raw']) if '_' in now['raw'] else now['raw']   # as the record will have it
         if time.time() - now['shown'] >= LIVE_S:
             self.show(now)
         elif not now['timer']:
@@ -652,7 +684,7 @@ class Desk:
         with self.showing:   # its own turn and the timer for what came in between
             now.update(shown=time.time(), seq=now['seq'] + 1, written=now['text'], timer=None)
             try:
-                events.save(self.home / 'live' / f'{now["seat"]}.json', dict({k: v for k, v in now.items() if k not in ('shown', 'written', 'timer')}, t=round(now['shown'], 3)))
+                events.save(self.home / 'live' / f'{now["seat"]}.json', dict({k: v for k, v in now.items() if k not in ('raw', 'shown', 'written', 'timer')}, t=round(now['shown'], 3)))
             except OSError:   # held by a reader too long: only the window's view lags, the turn goes on
                 pass
 
@@ -661,7 +693,7 @@ class Desk:
 
     # ---- messages
 
-    def post(self, sender, to, text, ask=False, card=None, re=None, files=(), fixes=None, covers=None, cut=None, withdrawn=False, shown='', delivered=()):
+    def post(self, sender, to, text, ask=False, card=None, re=None, files=(), fixes=None, covers=None, cut=None, withdrawn=False, shown='', delivered=(), run='', click=None):
         with self.lock:
             if not self.open and sender == 'owner':   # the desk is on its way out: say so, the message would sit there unseen
                 raise Closed('台子正好停了，这句话没有递到，请再发一次。')
@@ -669,6 +701,12 @@ class Desk:
                 raise model_kit.Bad('项目里没有这一位了。' if to in getattr(self, 'project', {}).get('removed', {}) else f'这里没有叫 {to} 的。可以找：{"、".join(self.seats)}。')   # as serve says it
             if to in self.seats and self.seats[to].get('retiring') and not re:
                 raise model_kit.Bad(f'临时帮手 {to} 正在撤回，不再接活。')
+            if not re and self.seats.get(to, {}).get('clip') and (not self.permits.allowed(to) or ask and self.seats[to].get('assigned')):
+                raise model_kit.Bad(listening.USED)
+            if re and listening.ours(self.msgs[re - 1]) and sender != 'desk':
+                if sender != 'owner':
+                    raise model_kit.Bad(listening.ONLY)
+                text = self.permits.answer(self.msgs[re - 1], click)
             workflow = card.get('workflow') if sender == 'owner' and ask and card else None
             if workflow is not None:   # the choice travels with the message but never becomes a delivery card
                 card = {k: v for k, v in card.items() if k != 'workflow'} or None
@@ -686,31 +724,118 @@ class Desk:
                                                       what='它这次的答复照样附在下面。' if re else '这句没发出去。', how=BUDGET_HOW[self.viola in pair]))
             if fixes is not None and (not 0 < fixes <= len(self.msgs) or (self.msgs[fixes - 1]['sender'], self.msgs[fixes - 1]['to']) != (sender, to)):
                 raise model_kit.Bad(f'{fixes} 号不是你对 {to} 说过的话，更正不了。')
+            if fixes is not None and (standing.key_of(self.msgs[fixes - 1]) or listening.ours(self.msgs[fixes - 1])):
+                raise model_kit.Bad(standing.OURS.format(n=fixes))
             m = dict(id=len(self.msgs) + 1, sender=sender, to=to, text=text, ask=ask, card=card, re=re, files=list(files), fixes=fixes, covers=covers,
-                     refs=pointed(self.work, text), **({'cut': cut} if cut else {}), **({'withdrawn': True} if withdrawn else {}), **({'delivered': list(delivered)} if delivered else {}),   # which files it points at, as they are now; what its last words hand over
+                     refs=pointed(self.work, text), **({} if sender == 'owner' else model_kit.side('marked', text, other={})), **({'cut': cut} if cut else {}), **({'withdrawn': True} if withdrawn else {}), **({'delivered': list(delivered)} if delivered else {}),   # which files it points at, as they are now; what its last words hand over
                      **({'assigned_by': self.number_of(sender)} if ask and sender in self.seats and to in self.seats else {}),
                      **({'workflow': workflow} if workflow else {}),
-                     **({'shown': ' '.join(shown.split())[:200]} if sender == 'owner' and shown and shown.strip() else {}))   # shown: the user's short words for a button's long request; a member's words are always shown whole
+                     **({'shown': ' '.join(shown.split())[:200]} if sender == 'owner' and shown and shown.strip() else {}),
+                     **({'run': run} if sender == 'owner' and run else {}))   # run: which hand-over brought the user's words (what looks like a key is masked in the record, so the words alone do not tell). shown: the user's short words for a button's long request; a member's words are always shown whole
             self.emit(self.home, 'msg', **m)
-            if sender == 'owner' and re and self.owner and self.msgs[re - 1]['to'] == 'owner':   # the user's own answer, kept by the host
-                events.append_answer(self.work, dict(id=m['id'], q=re, asked=self.msgs[re - 1]['text'], said=text, t=time.time()))
+            if sender == 'owner' and self.owner:
+                if re and listening.ours(self.msgs[re - 1]):   # a listening card: its own signed receipt is the only record of the choice
+                    pass
+                elif re and self.msgs[re - 1]['to'] == 'owner':   # the user's own answer, kept by the host
+                    events.append_answer(self.work, dict(id=m['id'], q=re, asked=self.msgs[re - 1]['text'], said=text, t=time.time()), self.users_key())
+                    self.told_us(self.msgs[re - 1], text)
+                else:   # and what the user said unasked: a plugin that needs a yes looks here, the project's own log is within a member's reach
+                    events.keep_words(self.work, dict(id=m['id'], q=None, asked='', said=text, t=time.time()), self.users_key())
             self.msgs.append(dict(m, got=None, done=False))
             self.asked_at.update({m['id']: time.time()} if ask and to not in ('owner', 'desk') and sender != 'owner' else {})
             if re:
                 self.msgs[re - 1]['done'] = True
             self.lock.notify_all()
             if ask and to in self.seats:
+                if self.seats[to].get('clip'):
+                    self.seats[to]['assigned'] = True
                 self.seats[to].pop('stopped', None)
             if self.open and to in self.seats and to not in self.running and (not self.seats[to].get('retiring') or self.owing(to)) and self.wakes(to, [m]):   # one leaving wakes only for the answer to what it does for others
                 self.running[to] = None
                 threading.Thread(target=self.work_seat, args=(to,), daemon=True).start()
         return self.msgs[m['id'] - 1]
 
-    def reply(self, m, seat, text, record=None, files=(), covers=None, cut=None, delivered=()):
+    def told_us(self, asked, said):
+        """The user answered a question the software asks once for every project: a click on one of its two answers, or the button's own words typed, is kept; others leave it open."""
+        if not standing.whole(asked) or (answer := standing.picked(given := standing.spec(key := standing.key_of(asked)), said)) is None:
+            return
+        try:
+            standing.keep(self.answers, key, answer)
+            told = given['after_yes' if answer else 'after_no']
+        except OSError:
+            told = standing.NOT_KEPT
+        else:
+            # The plugin may have lost its worker when the previous desk closed. Keep this desk
+            # alive for the handover, even if the member finishes first. Never wait under the lock.
+            name = key.split('.')[0]
+            if not asked['done'] and name in self.plugins:
+                def deliver():
+                    try:
+                        hook = getattr(model_kit.loaded(name), 'after_answer', None)
+                        if hook:
+                            hook(self.work, key, answer)
+                    except Exception:
+                        traceback.print_exc()
+                    finally:
+                        with self.lock:
+                            self.commands.pop(asked['id'], None)
+                            self.lock.notify_all()
+                self.commands[asked['id']] = None  # this question number belongs to no later command
+                try:
+                    threading.Thread(target=deliver, daemon=True).start()
+                except RuntimeError:
+                    self.commands.pop(asked['id'], None)
+                    traceback.print_exc()
+        self.emit(self.home, 'film.unchecked', sender='desk', audience='owner', text=told, job=None, seat=None)   # the software's words in the chat
+
+    def stand(self):
+        """Put up the questions asked once for every project that work here waits on, one card however many wait; take down those decided in the
+        settings meanwhile. Returns what the member is told."""
+        told = []
+        with self.standing:
+            [self.answers.look(key) for key in list(self.answers.known)]
+            up = {}
+            for m in [m for m in list(self.msgs) if m['ask'] and not m['done'] and standing.key_of(m)]:
+                if standing.whole(m):
+                    up[standing.key_of(m)] = m
+                else:   # reworded in the record, or asked by another version of the software: taken down, and asked again in the software's words
+                    self.reply(m, 'desk', standing.REWORDED.format(n=m['id']))
+            for key, m in up.items():
+                if (now := self.answers.look(key)) is not None:
+                    self.reply(m, 'desk', standing.SETTLED[now])
+            for key, (seat, since) in (standing.waiting(self.work) if self.owner and self.open else {}).items():
+                if self.answers.look(key) is not None or not (given := standing.spec(key)):
+                    continue
+                last = self.stood.get(key) or (None, 0)
+                if key in up and not up[key]['done']:
+                    told.append(standing.OPEN.format(n=up[key]['id']))
+                elif last[0] == since and not any(m['re'] == last[1] and m['sender'] == 'owner' for m in list(self.msgs)):
+                    continue   # closed with the work that was stopped: not asked again till a member needs it again
+                elif standing.elsewhere(key, self.work):
+                    told.append(standing.ELSEWHERE)
+                elif hold := events.claim(standing.place(key + '.lock')):   # two projects at once: one of them asks
+                    try:
+                        if any(m['re'] == last[1] and m['sender'] == 'owner' and standing.picked(given, m['text']) is None for m in list(self.msgs) if last[1]):
+                            given = standing.explained(given)   # the user did answer, in words that say neither: never the same card again without a word
+                        asked = self.post(seat if seat in self.seats and not self.seats[seat].get('temp') else self.viola, 'owner', standing.words(given), ask=True, card=standing.card(key, given))
+                        self.stood[key] = (since, asked['id'])
+                        standing.put_up(key, self.work, asked['id'])
+                    finally:
+                        events.let_go(hold)
+                    told.append(standing.ASKED.format(n=asked['id']))
+        return '\n'.join(told)
+
+    def reply(self, m, seat, text, record=None, files=(), covers=None, cut=None, delivered=(), run='', click=None):
         """Answer a question once; returns the answer's number. What the answering job looked at counts as seen by the job that asked."""
         with self.lock:
+            if seat == 'owner' and (listening.ours(m) or click is not None):
+                if not listening.ours(m):
+                    raise model_kit.Bad(listening.EXPIRED)
+                return self.post('owner', m['sender'], text, re=m['id'], run=run, click=click)['id']
             if seat == 'owner' and m['sender'] not in self.seats:
                 raise model_kit.Bad(ASKER_GONE)
+            if seat == 'owner' and not self.users_key() and (standing.key_of(m) or priced.whose(m['text'])):
+                raise model_kit.Bad(priced.NOT_HERS)   # and the question stays open
             if m['done'] and seat != 'owner':   # the user's words are kept even for a question closed meanwhile (a stop, an answer sent twice)
                 return
             asker = self.running.get(m['sender'])
@@ -727,7 +852,7 @@ class Desk:
         with self.lock:
             if not m['done'] or seat == 'owner':
                 try:
-                    return self.post(seat, m['sender'], text, re=m['id'], files=files, covers=covers, cut=cut, delivered=delivered)['id']
+                    return self.post(seat, m['sender'], text, re=m['id'], files=files, covers=covers, cut=cut, delivered=delivered, run=run)['id']
                 except Closed:
                     raise
                 except model_kit.Bad as problem:   # over the budget, say: the answer still goes, with why it is the software's
@@ -828,7 +953,7 @@ class Desk:
             return self.render(fresh, True)
         return STILL.format(names='、'.join(self.outstanding(seat, True))) if self.outstanding(seat) else '没有在等的答复。'
 
-    def render(self, msgs, busy, incoming=False):
+    def render(self, msgs, busy, incoming=False, with_notice=True):
         note = job.follow_up(self, msgs) if job.follow_up and (busy or incoming) else ''
         out = [note] if note else []
         for m in msgs:
@@ -851,6 +976,8 @@ class Desk:
             if m.get('refs'):   # told when the sentence is handed over: what changed after that it has to see for itself
                 is_now = lambda path, was: NOW[was] if not was else '' if facts.ident(self.work, path) == was else '发话以后没有了' if not facts.ident(self.work, path) else '发话以后改过或换过'
                 out[-1] += POINTED.format(files='、'.join(path + f'（{is_now(path, was)}）' * bool(is_now(path, was)) for path, was in m['refs'].items()))
+        if with_notice and (busy or incoming) and msgs:
+            out.append(listening.notice(self, msgs[0]['to']))
         return '\n\n'.join(out)
 
     # ---- agents at work
@@ -874,6 +1001,7 @@ class Desk:
     def work_seat(self, seat):
         while True:
             with self.lock:
+                self.handoffs.pending.pop((seat, self.running.get(seat)), None)
                 msgs = self.pending(seat)
                 if seat not in self.seats or self.seats[seat].get('retiring') and not self.owing(seat) or not self.open or not self.wakes(seat, msgs):   # one leaving goes on only with what it owes others
                     self.running.pop(seat, None), self.stops.pop(seat, None)   # a stop that found nothing to stop must not hit the next job
@@ -895,10 +1023,10 @@ class Desk:
                     if info['base'] not in job.bases.ALL:
                         raise Stop(f'这位成员用的 AI 程序（{info["base"]}）已不再内置，请到成员栏换一家。')
                     if info.get('session') and job.bases.get(info['base']).lost(info['session']):   # going on with it would fail every time
-                        info['lost'] = info.pop('session')
+                        info['lost'], info['session'] = True, None   # None, never taken out: project.keep fills a missing one in from the file, the old one
                         self.remember()
                     if not info.get('session'):
-                        first = '\n\n'.join(p for p in (self.opening(seat), self.history(seat)) if p)
+                        first = '\n\n'.join(p for p in (self.opening(seat), self.history(seat, *filter(None, [info.get('unsent_jobs')]))) if p)
                     first = '\n\n'.join(p for p in (first, *info.pop('news', [])) if p)   # what changed in the team meanwhile, said once (see project.apply)
                     result = job.run(self, seat, number, msgs, first)
                 except Exception as error:   # the desk must outlive a broken job
@@ -924,14 +1052,20 @@ class Desk:
                         changed = []
                     facts.unwatch(record)
                     cut = self.hush(seat, number, record, CRASHED)   # what it was saying when it broke: not a whole piece either
-                    result = dict(status='blocked' if mine else 'crashed', group=events.GROUP['blocked' if mine else 'crashed'], why=why, reply=cut[0] if cut else '', changed=changed, rounds=0, others=self.mates(record),
+                    result = dict(status='blocked' if mine else 'crashed', group=events.GROUP['blocked' if mine else 'crashed'], why=why, reply=cut[0] if cut else '', changed=changed, rounds=0, others=self.coworkers(record),
                                   pushbacks=[], seconds=0, record=str(record), seat=seat, **({'cut': cut[1]} if cut else {}))
                 with self.lock:   # the job is over: no command outlives it, and none can be handed over for it from here on
+                    if self.permits.pinned(seat):
+                        result['listening'] = True
+                        self.permits.active.pop(seat, None)
                     self.last[seat] = result
                     self.together.pop(str(record), None)
                     self.commands.update({n: None for n, name in self.commands.items() if name == seat})
                 self.end(seat, number, result)   # while it still reads as at work: a window that sees it idle finds the answer there
                 if seat == self.viola and result['status'] != 'waiting':
+                    with self.lock:
+                        self.permits.ready.clear()
+                        self.permits.refused.clear()
                     self.retire_temp_seats(seat, reason=f'parent_{result["status"]}')
             except Exception:
                 traceback.print_exc()
@@ -961,7 +1095,7 @@ class Desk:
             if cancelled_wait and seat == self.viola:
                 self.retire_temp_seats(seat, reason='parent_cancelled')
 
-    def mates(self, record):
+    def coworkers(self, record):
         """The other seats at work in the folder at some time during that job, by the names people see."""
         return [self.seats.get(o, {}).get('title') or self.retired_temp.get(o) or o for o in sorted(self.together.get(str(record), ()))]
 
@@ -1011,6 +1145,8 @@ class Desk:
                 lent) if owner else ''   # an agent that asked hears what the software cannot tell apart; the user is spared it
             others = [o for o in result.get('others') or [] if o not in (m['sender'], self.seats.get(m['sender'], {}).get('title'))]   # never the one asking (Viola was once told Viola was at work too, Viola being the asker)
             note += '\n\n' + TOO_MANY.replace('【总数】', str(result['changed_total'])).replace('【列出】', str(len(result['changed']))) if owner and result.get('changed_total') else ''
+            if not owner and result.get('review') and result['status'] in ('done', 'waiting'):
+                note += '\n\n' + result['review']
             note += f'\n\n停下时，这件活期间项目里有 {len(result["changed"])} 个文件变了（软件分不出是谁改的），见下面列的文件。' * bool(result['changed'] and not owner and result['status'] != 'done')
             note += f'\n\n这件活期间变了哪些文件，软件没看全：{result.get("unseen")}。下面只列了看到的。' * bool(result.get('unseen') and not owner)
             note += f'\n\n这件活期间{"、".join(others)}也在这个项目里干活，下面列的文件有的可能是{"它们" if len(others) > 1 else "它"}改的。' * bool(others and result['changed'] and not owner)
@@ -1031,6 +1167,7 @@ class Desk:
             self.open = False
         facts.unwatch(work=self.work)   # a job still waiting is taken up by the next desk, which watches anew
         self.postman.join()   # it takes no request from now on, and no heartbeat can come back after the one below is gone
+        [self.answers.look(key) for key in list(self.answers.known)]   # what a member wrote there last is put back too
         for answering in self.answering:   # what it took is answered while it still reads as alive (see project.hand)
             answering.join(30)
         if self.active_temp_seats():
@@ -1055,6 +1192,11 @@ class Desk:
                     except FileNotFoundError:
                         return
                     beat = time.time()
+                    try:
+                        self.stand()
+                    except Exception as error:   # noqa: BLE001  it never stops the mail; tried again in 2 s, in the record once
+                        self.stood.get('') == repr(error) or self.emit(self.home, 'stand.fault', error=repr(error))
+                        self.stood[''] = repr(error)
                 for path in list(self.box.glob('*.q')):
                     try:
                         request = events.peek(path)
@@ -1079,6 +1221,7 @@ class Desk:
     def answer_request(self, path, request):
         reach, argv, who = None, request.get('argv') or [''], self.sender(request, Path(path).stem)
         request = dict(request, seat=who)   # the seat it claims is never believed
+        self.door.outside = not secrets.compare_digest(str(request.get('own')).encode('utf-8'), events.signed(self.spend_key, Path(path).stem, request).encode('utf-8'))
         try:
             if who is None:
                 raise model_kit.Bad('这个请求不是软件交给你的小工具发来的（没有对应的凭据），没有办。只用软件给你的 tool.py，不要自己往信箱里写文件。')
@@ -1087,19 +1230,31 @@ class Desk:
             if who == 'owner' and argv[0] in self.owner_calls:
                 text, code = json.dumps(self.owner_calls[argv[0]](*argv[1:]), ensure_ascii=False), 0
             else:
-                text, code = self.serve(who, argv, request['cwd'], request.get('card') if who == 'owner' else None, str(request.get('job', '')))
+                text, code = self.serve(who, argv, request['cwd'], request.get('card') if who == 'owner' else None, str(request.get('job', '')), str(request.get('run', '')))
         except model_kit.Bad as problem:   # turned down; or the user's, by a desk closing down: whoever sent it does it then (see project.hand)
-            text, code = str(problem) if who == 'owner' else model_kit.shelved(text=str(problem)), SHUT if request['seat'] == 'owner' and not self.open else 1
+            text, code = str(problem) if who == 'owner' else model_kit.side('as_told', said := model_kit.shelved(text=str(problem)), self.work, argv, other=said), SHUT if request['seat'] == 'owner' and not self.open else 1
         except (Exception, SystemExit) as error:   # a plugin that asks the program to end ends only this thread: whoever sent it would wait for ever
             text, code = f'小工具的 {" ".join(request["argv"][:1])} 命令自己出了错，不是你的问题：{type(error).__name__}：{error}。照常把活做完，在回报里提一句。', 0
             if request['seat'] == 'owner':   # the user's command line: an error is never handed over as an answer
                 text, code = f'运行出错：{type(error).__name__}：{error}', 2
             if self.running.get(request['seat']):
-                self.emit(self.running[request['seat']], 'kit.fault', argv=request['argv'], error=repr(error))
+                self.emit(self.running[request['seat']], 'kit.fault', argv=model_kit.side('recorded', request['argv'], other=request['argv']), error=repr(error))
         events.save(path, dict(text=text, code=code, **({'reach': reach} if reach and code == 0 else {})))
 
-    def serve(self, seat, argv, cwd, card=None, job_of=''):   # job_of: CREATOR_JOB of the program that sent it
+    def serve(self, seat, argv, cwd, card=None, job_of='', run=''):
+        """One kit command, as answered. A member's words come in and go out here: the marks it copied a name with are read back, and whatever it is
+        answered (a plugin's words, a teammate's, a background result) has commands it can copy into any shell, whatever the names."""
+        if seat == 'owner':
+            return self.served(seat, argv, cwd, card, job_of, run)
+        argv = model_kit.side('given', argv, other=argv)
+        text, code = self.served(seat, argv, cwd, card, job_of, run)
+        return model_kit.side('as_told', text, self.work, argv, other=text), code
+
+    def served(self, seat, argv, cwd, card=None, job_of='', run=''):   # job_of: CREATOR_JOB of the program that sent it; run: see post
         enabled = model_kit.plugins(self.plugins)
+        owner = seat, self.running.get(seat)
+        original, checks, skipped = argv, {}, []
+        argv = self.handoffs.expand(original, owner, checks, skipped)
         if seat != 'owner' and model_kit.shelved(argv, work=self.work):   # put away for members for now (core/for_model/先收起.json): as a command that is not there
             raise model_kit.Bad(f'没有这样写的命令：{" ".join(map(str, argv))[:80]}。运行 python tool.py {next((str(a).lstrip("@") for a in argv if a != "later"), "")} 看能用的写法；做不到的照实告诉用户。')
         action, args = model_kit.parse(argv, enabled)
@@ -1107,6 +1262,10 @@ class Desk:
         if action in ('ask', 'tell', 'cancel', 'retire') and args.name not in self.seats and args.name != 'owner':   # a helper called by its title (听写帮手) when no other has it
             hits = [n for n, i in self.seats.copy().items() if i.get('temp') and not i.get('retiring') and i.get('title') == args.name]
             args.name = hits[0] if len(hits) == 1 else args.name
+        order = priced.worded(self.work, args.text, self.spend_key) if action == 'ask' and args.name == 'owner' and seat != 'owner' else None
+        if order:   # it has the user pay, or publishes: asked in the software's words alone
+            said_so = '' if ' '.join(args.text.split()) == ' '.join(order[0].split()) else priced.OURS
+            args.text, args.choice, args.confirm = *order[:2], order[2] or getattr(args, 'confirm', False)
         if action == 'ask' and args.choice:   # ways for the user to pick from: kept as they are for the window's buttons, and written under the question for any other view of it
             args.lead, args.choice = args.text, [' '.join(c.split()) for c in args.choice]
             if args.name != 'owner' or not 2 <= len(args.choice) <= 4 or not all(0 < len(c) <= 80 for c in args.choice):
@@ -1117,11 +1276,11 @@ class Desk:
             if args.name not in names:
                 gone = args.name in getattr(self, 'project', {}).get('removed', {})   # the user took it out of the project
                 raise model_kit.Bad('项目里没有这一位了。' if gone else f'这里没有叫 {args.name} 的。可以找：{"、".join(names) or "没有别人"}。')
-            if args.name == 'owner' and action != 'cancel' and (words := self.jargon(args.text)):
+            if args.name == 'owner' and action != 'cancel' and not order and (words := self.jargon(args.text)):
                 raise model_kit.Bad(job.PLAINER_KIT.format(words='、'.join(words)))
             if args.name == 'owner' and action == 'tell' and not args.fixes and (before := self.told_before(seat, args.text)):   # the same plan twice, long apart
                 raise model_kit.Bad(f'没有发出去：这句和你前面发给用户的 {before["id"]} 号说的一模一样（只差标点或空格也算），用户已经看到了。没有新进展就不用再说；有新进展只说新的那部分（做完了第几步、剪掉了什么、片子多长）。')
-            if args.name == 'owner' and action != 'cancel' and self.foreign(args.text):
+            if args.name == 'owner' and action != 'cancel' and not order and self.foreign(args.text):
                 raise model_kit.Bad('没有发出去：对用户说的话要用用户说话的语言，也不提软件小工具的名字（用户没见过它们）。用用户的语言把这句话重写一遍再发；用户点名要的别种语言的内容（译文、字幕、文案这一类）原样留着，长的放进文件。')
         if seat != 'owner' and isinstance(args, list) and any(map(self.foreign, model_kit.side('shown_why', args, other=[]))):   # what the user watches beside its place in the cut
             raise model_kit.Bad(model_kit.side('why_words'))
@@ -1136,25 +1295,27 @@ class Desk:
                                     '交活的回报不用 ask：你这一轮最后说的话就是给用户的回报，这件活期间项目里变了哪些文件，软件会自己附上。')
             with self.lock:   # it waits from the moment it asks: the one asked does not find it at work
                 asked = self.post(seat, args.name, args.text, ask=True, card=card or (dict(deliver={p: None for p in args.deliver}) if args.deliver else None)
-                                  or (dict(choices=args.choice, lead=args.lead, **({'confirm': True} if getattr(args, 'confirm', False) else {})) if args.choice else None), shown=args.shown)
+                                  or (dict(choices=args.choice, lead=args.lead, **({'confirm': True} if getattr(args, 'confirm', False) else {})) if args.choice else None), shown=args.shown, run=run)
                 self.idle.add(seat) if not args.bg else None
             if args.bg and seat != 'owner':   # back at once with its number; the answer comes with a later kit command, a wait, or its next round
-                return ASK_BG.format(n=asked['id']), 0
-            return (self.wait(seat) + self.said_again(seat, record), 0) if seat != 'owner' else ('已交给它。', 0)
+                return ASK_BG.format(n=asked['id']) + (said_so if order else ''), 0
+            return ((said_so if order else '') + self.wait(seat) + self.said_again(seat, record), 0) if seat != 'owner' else ('已交给它。', 0)
         elif action == 'tell':
-            told = self.post(seat, args.name, args.text, fixes=args.fixes, shown=args.shown)
+            told = self.post(seat, args.name, args.text, fixes=args.fixes, shown=args.shown, run=run)
             text = (TOLD_OWNER if args.name == 'owner' else f'已记下，是 {told["id"]} 号。' +   # 对用户说的也回「它现在没在干活」，看不懂
                     ('它正在干活，下次用小工具或这一轮结束时会看到。' if args.name in self.running else '它现在没在干活，下次开工时会先看到。'))
         elif action == 'answer':
             asked = self.msgs[args.id - 1] if 0 < args.id <= len(self.msgs) else None
             if asked and asked['sender'] == seat and asked['to'] == 'owner' and asked['ask'] and not asked['done']:   # its own question to the user, taken back
+                if standing.key_of(asked) or listening.ours(asked):
+                    raise model_kit.Bad(standing.OURS.format(n=args.id))
                 if not WITHDRAW.match(args.text):   # taking it back says so; words that read as the user's answer are turned down
                     raise model_kit.Bad(FOR_OWNER.format(n=args.id))
                 text = self.post(seat, 'owner', args.text, re=args.id, withdrawn=True) and '已撤回，用户那边不再显示这个问题。'
             elif not asked or asked['to'] != seat or not asked['ask']:
                 raise model_kit.Bad(f'没有发给你的 {args.id} 号问题，你自己问用户、还没答复的问题才能撤回。')
             else:
-                self.reply(asked, seat, args.text, record)
+                self.reply(asked, seat, args.text, record, run=run, click=(card or {}).get('listen_click') if seat == 'owner' else None)
                 text = HELD if seat == 'owner' and self.seats.get(asked['sender'], {}).get('stopped') else '已答复。'
         elif action == 'wait':
             return self.wait(seat) + self.said_again(seat, record), 0
@@ -1164,8 +1325,10 @@ class Desk:
             text = self.cancel(args.name, seat)['why']
         elif action == 'spawn':
             made = self.spawn_temp_seat(seat, args.name, about=args.about, title=args.title, trade=args.trade, base=args.base, model=args.model,
-                                        asked_in=int(job_of) if job_of.isdigit() else -1, hears=args.hears)   # one with no job of its own is from no job at work
+                                        asked_in=int(job_of) if job_of.isdigit() else -1, hears=args.hears, clip=args.clip)   # one with no job of its own is from no job at work
             text = f'已叫来临时帮手 `{made["seat"]}`（{made["title"]}，当前 {made["active"]}/{made["most"]}）。用 `ask {made["seat"]}` 派活，用完用 `retire {made["seat"]}` 撤回。跟用户提到它时叫它「{made["title"]}」，不写 {made["seat"]}。'
+            if made.get('clip'):
+                text += f' 实际用的是 {job.bases.ALL[made["base"]].title}（程序 {made["base"]}，型号 {made["model"]}），本次只准它听《{made["clip"]}》。请一次交代完，听完就撤下。'
         elif action == 'retire':
             done = self.retire_temp_seat(seat, args.name, reason='retired')
             text = f'已撤回临时帮手 `{done["seat"]}`（{done["title"]}）。' if not done.get('state') else f'临时帮手 `{done["seat"]}` 不再接活，正在收尾，收完自动撤下。'
@@ -1184,30 +1347,38 @@ class Desk:
                                         + model_kit.later_names(self.plugins) + '。')
                 if len(args.command) == 2 and args.command[0] == 'wait' and any(str(n) == args.command[1] and who == seat for n, who in self.commands.items()):
                     return LATER.format(n=args.command[1]), 0
-                number = len(self.msgs) + 1   # the number post gives it next: the lock is held from here to the post
+                began, number = time.time(), len(self.msgs) + 1   # the number post gives it next: the lock is held from here to the post
                 proc, log = self.background(seat, args.command, cwd, dict(os.environ, CREATOR_SEAT=seat, CREATOR_JOB=str(self.number_of(seat)),   # still its own: a command it hands over cannot waive a check
                                                  CREATOR_SEAT_TITLE=str(title_of(self.seats.get(seat, {}), seat)),   # a plugin's own waiter learns who sent it, as ctx tells a plugin
                                                  CREATOR_LAUNCH_ID=str(number),   # the background job's number, for a plugin to keep beside what it starts (cut: its export's number)
-                                                 CREATOR_LATER_PROGRESS=str(Path(record) / f'later-{number}.txt')))   # one line a plugin's waiter writes on how far it is (see progress)
-                asked = self.post(seat, 'desk', events.command_text(args.command), ask=True)
+                                                 CREATOR_LATER_PROGRESS=str(Path(record) / f'later-{number}.txt')), checks if argv is not original else None)   # one line a plugin's waiter writes on how far it is (see progress)
+                asked = self.post(seat, 'desk', events.command_text(args.command if argv is original else [args.command[0], *original[-2:]]), ask=True)
                 self.commands[asked['id']] = seat
                 self.originals_for(f'later:{asked["id"]}', record)   # it goes on after the member's turn: what it changes in the originals is said when it ends
-            threading.Thread(target=self.watch, args=(asked, proc, log, record, Path(record) / f'later-{number}.txt'), daemon=True).start()
+            first = str(model_kit.side('sent', args.command[0].lstrip('@'), args.command[1:], str(self.work), float('inf'), '', other='')) if args.command[0].lstrip('@') in self.plugins else ''
+            # a file sent on in the background: what the user should first hear of it is said now, as for one sent at once (nothing is made yet: only what is sent on)
+            threading.Thread(target=self.watch, args=(asked, proc, log, record, Path(record) / f'later-{number}.txt', (args.command, began, first)), daemon=True).start()
         else:
             if seat in self.stops:   # as later: nothing more starts for a piece of work being stopped
                 raise model_kit.Bad('这件活正在被停下，这条命令没有运行。')
             context = dict(work=str(self.work), scratch=events.meta(Path(record) / 'job.json').get('scratch') or job.SCRATCH if record else job.SCRATCH,
                            max_width=self.image_width(seat), emit=lambda kind, **f: record and events.emit(record, f'{action}.{kind}', **f))
+            context['resume'] = lambda name, *words, files=(): self.handoffs.save(owner, name, *words, direct=True, files=files)
+            context['handoff'] = lambda name, *words, files=(): self.handoffs.save(owner, name, *words, files=files)
             context.update(seat=seat, listed=action in self.plugins, job=self.number_of(seat) or None, title='用户' if seat == 'owner' else title_of(self.seats.get(seat, {}), seat),   # who asks and its piece of work, numbered as the project's state numbers it
                            stopping=lambda: seat in self.stops or bool(record) and self.running.get(seat) != record,   # a plugin that waits long looks at it and lets go
                            once=lambda where, what, content, why='': model_kit.side('once', self.home, where, what, content, why, self.number_of(seat) or None, other=(True, '')),   # a check that sends a place back once and lets it by with a reason
-                           heard=lambda: self.heard(), mates=lambda: self.mates(seat))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked
+                           heard=lambda: self.heard(), mates=lambda: self.mates(seat), copyable=lambda text, *argv: text if seat == 'owner' else model_kit.side('safe', text, self.work, argv, other=text))   # what the user said in this piece of work: a place to archive to is theirs to give; whom it asked; commands a plugin writes into a file, made to copy as those in a reply are
             context.update(browser=BROWSER) if BROWSER and enabled[action].get('window') else None   # the window's browser pipe: only a plugin that says it drives the window
             if args[:1] == ['--reply'] and enabled[action].get('reply_check'):
                 context.update(reply_tests=(self.foreign, self.jargon, check.musing, job.overclaimed, lambda *given: model_kit.side('unlogged', *given, other=[])), reply_gate=next((e for e in reversed(events.read(record)) if e.get('kind') == 'gate'), {}) if record else {})
+            [self.answers.look(key) for key in standing.keys(enabled[action])]   # as the user left them before the plugin reads them
+            context.update(spend_key=self.spend_key, take=priced.take) if priced.checks(enabled[action]) else None
             if (sealed := self.seals.get(seat) or next(iter(self.seals.values()), None)) and any(back := facts.unseal(sealed)):   # a grant a member wrote is never what
                 # a plugin reads, the user's own call while members are at work included
                 self.restored(seat, record, back, sealed)
+                if back[1]:
+                    raise model_kit.Bad('设置尚未恢复。这条命令没有运行，请先关闭占用设置的程序再试。')
             for entry in (enabled.get(action) or {}).get('hands') or []:   # a plugin hands a file it wrote to another one's command (plugin.json hands): plugins never import each other
                 if isinstance(entry, dict) and isinstance(entry.get('as'), str) and entry.get('to') in enabled and entry['as'] not in context:
                     context[entry['as']] = lambda name, file, entry=entry: self.hand(context, record, entry, name, file)
@@ -1217,10 +1388,12 @@ class Desk:
             finally:   # what the command moved in the user's originals is watched at its new place
                 originals.settle(self.work)
             text, code = out if isinstance(out, tuple) else (str(out), 0)
+            text += '\n' + said if enabled[action].get('asks') and (said := self.stand()) else ''
         fresh = self.take(seat, self.number_of(seat), via='kit') if seat in self.seats else []
         if action == 'later':
-            waiting = len(args.command) == 3 and args.command[1] == 'wait' and args.command[0].lstrip('@') in self.plugins
-            text = ('后台第 {n} 号已经有结果了，请看下面的答复。' if any(m.get('re') == asked['id'] for m in fresh) else LATER_WAIT if waiting and not fresh else LATER).format(n=asked['id'])
+            waiting = args.command[1:-1] in (['wait'], ['wait', '--']) and args.command[0].lstrip('@') in self.plugins
+            text = ('后台第 {n} 号已经有结果了，请看下面的答复。' if any(m.get('re') == asked['id'] for m in fresh) else LATER_WAIT if waiting and not fresh else LATER).format(n=asked['id']) + first
+        text = '\n'.join([text, *skipped])
         text = text if seat == 'owner' else model_kit.shelved(text=text)
         return text + self.said_again(seat, record) + ('\n\n' + self.render(fresh, True) if fresh else ''), code
 
@@ -1257,7 +1430,17 @@ class Desk:
             self.unwatched(seat, record, '这一轮软件出了点状况，没能锁住项目里的原片。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', error)
             return None
         with self.lock:   # looked at and said in one step, as seats start side by side; out of the try: a log that cannot be written is not told as originals left unheld
-            if not self.held_told and any(e['handle'] for e in list(guard['files'].values())):   # the first time any is held: why Windows will say Python has them open
+            entries = list(guard['files'].values())
+            missing = [e['rel'] for e in entries if not e.get('handle')]
+            if missing or guard.get('partial'):
+                note = ('有原片未能锁住：' + '、'.join(missing[:6]) + (' 等' if len(missing) > 6 else '') + '。') if missing else ''
+                if guard.get('partial'):
+                    note += '原片清单未读全，其他文件也可能没锁住。'
+                if guard.get('warned') != note:
+                    self.emit(self.home, 'film.unchecked', sender='desk', audience='owner', text=note, seat=seat,
+                              job=int(Path(record).name) if record and Path(record).name.isdigit() else None)
+                    guard['warned'] = note
+            elif not self.held_told and entries:   # the first time any is held: why Windows will say Python has them open
                 self.emit(self.home, 'originals.held', sender='desk', audience='owner', text=originals.HELD_NOTE, seat=seat, run=os.environ.get('CREATOR_APP_RUN', '')); self.held_told = True   # noqa: E702
         return guard
 
@@ -1290,6 +1473,9 @@ class Desk:
         aside = f"{facts.ASIDE}/{Path(sealed['into']).name}" if sealed.get('into') else None
         if record:
             self.emit(record, 'fence.restored', files=files, failed=failed, aside=aside)   # places within the user's folders, never this computer's paths
+        if failed:
+            self.emit(record or self.home, 'condition', text='这些设置没能恢复或核实：' + '、'.join(failed) +
+                      '。请关闭占用文件的程序，核对设置后再试。', live=True)
         shown = '、'.join(files[:4]) + (' 等' if len(files) > 4 else '')
         if files:
             name = title_of(self.seats.get(seat, {}), seat) if seat in self.seats else ''
@@ -1304,28 +1490,58 @@ class Desk:
             self.emit(record, 'opening.again', via='kit', note=job.SAID_AGAIN['kit'] + job.GUESS)
         return f'{news}\n\n{job.FADED}\n\n{self.opening(seat)}'
 
-    def watch(self, asked, proc, log, record=None, note=None):
+    def watch(self, asked, proc, log, record=None, note=None, ran=None):
         """A background command an agent waits for: its end is the answer, which wakes the agent. What its waiter writes in `note` on how far it
-        is (a render's percent, a download's MB) goes to the window as the member's line, every 3 seconds at most and only when it changed."""
+        is (a render's percent, a download's MB) goes to the window as the member's line, every 3 seconds at most and only when it changed.
+        `ran`, (the command, when it began, what was said as it began of the files it sends on): what a plugin's command made in the background is looked at as one run at once is (kit.run_plugin), and what the user should first hear of it is in the answer."""
         try:
-            awake, said, at = Awake(), '', 0.0   # a render goes on after the computer slept: only its time awake counts
+            awake, said, at = Awake(), '', 0.0
             while proc.poll() is None and self.open and self.commands.get(asked['id']) and awake() < self.limit_s:
                 time.sleep(0.2)
-                if note and time.monotonic() - at > 3 and note.is_file() and (line := note.read_text(encoding='utf-8', errors='replace').strip()[:40]) and line != said:
-                    said, at = line, time.monotonic()
-                    self.emit(record, 'later.progress', text=line)
-            how = f'结束了，退出码 {proc.returncode}' if proc.poll() is not None or kill_tree(proc) else '超过时间上限，被软件停掉了'   # kill_tree returns nothing
-            log.seek(max(0, log.seek(0, 2) - 6000))
+                if note and time.monotonic() - at > 3:
+                    at = time.monotonic()
+                    try:
+                        line = note.read_text(encoding='utf-8', errors='replace').strip()[:40]
+                    except OSError:
+                        continue   # 进度只是提示，读不到也要继续看停止和超时
+                    if line and line != said:
+                        self.emit(record, 'later.progress', text=line)
+                        said = line
+            how = f'结束了，退出码 {proc.returncode}' if proc.poll() is not None else '超过时间上限，被软件停掉了'
+        except Exception:
+            how = '监看出了问题，软件已要求停止'
+        try:
+            if proc.poll() is None:
+                kill_tree(proc)
+            proc.wait(timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            how = '还不能确认已经停止，请先核对进度，不要重复执行'
+        try:
             if self.open and self.commands.get(asked['id']):
-                said = f'后台命令{how}。输出的最后一段：\n{log.read().decode("utf-8", "replace")[-1500:]}'   # only members use later; only a plugin's words are the software's
-                self.reply(asked, 'desk', model_kit.shelved(text=said) if asked['text'].split(' ')[0].lstrip('@') in self.plugins else said)
-        finally:   # the count it added to the watch over the originals is given back whatever happened above, before the desk may close
-            proc.wait()   # the originals are never let go while it still runs (a fault above left it running)
-            self.originals_done(f'later:{asked["id"]}', record)
-            with self.lock:
-                self.commands.pop(asked['id'], None)
-                self.lock.notify_all()
-        proc.wait()
+                try:
+                    log.seek(max(0, log.seek(0, 2) - 400000))
+                    whole = log.read(400000).decode('utf-8', 'replace')
+                except (OSError, ValueError):
+                    whole = '输出暂时读不到。'
+                name = asked['text'].split(' ')[0].lstrip('@')
+                said = f'后台命令{how}。输出的最后一段：\n{whole[-1500:]}'
+                if name in self.plugins and ran and not ran[2]:
+                    said += str(model_kit.side('sent', name, ran[0][1:], str(self.work), ran[1], whole, other=whole))[len(whole):]
+                self.reply(asked, 'desk', model_kit.shelved(text=said) if name in self.plugins else said)
+        finally:
+            def release_when_stopped():
+                while proc.poll() is None:
+                    time.sleep(1)
+                self.originals_done(f'later:{asked["id"]}', record)
+            try:
+                if proc.poll() is None:   # 停止未确认时只保留原片保护，成员和项目不再等这个线程。
+                    threading.Thread(target=release_when_stopped, daemon=True).start()
+                else:
+                    release_when_stopped()
+            finally:
+                with self.lock:
+                    self.commands.pop(asked['id'], None)
+                    self.lock.notify_all()
 
 
 def run_job(card, work, base_name, model, record, targets=None, session=None, kit='creator_kit', limit_s=None, after_round=None):

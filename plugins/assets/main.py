@@ -1,4 +1,5 @@
 """assets：项目素材的索引。找素材、查重复、查来源和提示词、查哪些没在剪辑工程里用过、记备注、登记项目外的素材位置。"""
+import contextlib
 import hashlib
 import json
 import os
@@ -533,6 +534,20 @@ class Store:
 
     # ---- 查
 
+    def whole(self, source):
+        """整份文件的指纹。大文件读一遍要好一会儿，大小和修改时间都没变就用上次记下的。"""
+        path = self.locate(source)
+        stat = path.stat()
+        book = self._load('整份指纹.json', {}, cache=True)
+        known = book.get(source)
+        if isinstance(known, list) and known[:2] == [stat.st_size, stat.st_mtime_ns] and len(known) == 3:
+            return known[2]
+        with path.open('rb') as f:
+            sha = hashlib.file_digest(f, 'sha256').hexdigest()
+        with contextlib.suppress(OSError):   # 记不下只是下次再读一遍，不影响这次查
+            self._save('整份指纹.json', dict(book, **{source: [stat.st_size, stat.st_mtime_ns, sha]}))
+        return sha
+
     def transcripts(self):
         """material 插件转出来的文字，按内容指纹前 10 位对上素材。只读 manifest 里列着的分段，而且分段按真实位置要在它那份
         manifest 的文件夹里，那个文件夹又要在 material 文件夹里，一路上哪一层是链接或联接都不读（成员写得到
@@ -544,7 +559,8 @@ class Store:
                 try:
                     if meta.linked(base) or meta.linked(manifest) or not meta.within(base, [folder]):
                         continue
-                    segs = json.loads(manifest.read_text(encoding='utf-8')).get('segments', [])
+                    data = json.loads(manifest.read_text(encoding='utf-8'))
+                    segs = data.get('segments', [])
                     parts = []
                     for s in segs:
                         name = s['file']
@@ -552,8 +568,16 @@ class Store:
                         if not isinstance(name, str) or not name or Path(name).is_absolute() or Path(name).drive or meta.linked(part) or not meta.within(part, [base]):
                             raise ValueError(name)
                         parts.append(part.read_text(encoding='utf-8', errors='replace'))
-                    out[base.name.rsplit('-', 1)[-1]] = '\n'.join(parts)
-                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):   # 几千层嵌套的清单当没有
+                    key = base.name.rsplit('-', 1)[-1]
+                    source, digest = data.get('source'), data.get('fingerprint')
+                    if isinstance(source, str) and source in self.index and digest:
+                        entry = self.index[source]
+                        # 大文件索引仍用头尾。这里只核实有转写的来源，避免把换过的原片认成老片。
+                        if digest != entry.get('sha') and digest != self.whole(source):
+                            continue
+                        key = ('source', source)
+                    out[key] = '\n'.join(parts)
+                except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):   # 几千层嵌套的清单当没有
                     continue
         return out
 
@@ -565,7 +589,7 @@ class Store:
         for key, e in self.index.items():
             fields = dict(名字=key, 画面=content.seen_text(seen, e), 来源=json.dumps(e.get('meta', {}), ensure_ascii=False),
                           旁车=json.dumps(e.get('sidecar', {}), ensure_ascii=False),
-                          转出的文字=heard.get(e.get('sha', '')[:10], ''),
+                          转出的文字=heard.get(('source', key), heard.get(e.get('sha', '')[:10], '')),
                           备注=' '.join(n['text'] for n in self.notes_for(key, e)))
             where = {}
             for w in words:

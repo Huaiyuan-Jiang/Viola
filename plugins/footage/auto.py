@@ -3,12 +3,12 @@
 import json
 from pathlib import Path
 import shlex
-import tempfile
+import uuid
 
 from . import batch, compare, references, script
 
 
-def draft(r, work, path, lines, videos, folder):
+def draft(r, work, path, lines, videos, folder, resume):
     sheet = folder / '定位草表.tsv'
     rows = []
     for n, line in enumerate(lines, 1):
@@ -21,14 +21,14 @@ def draft(r, work, path, lines, videos, folder):
     sheet.write_text('\n'.join(rows) + '\n', encoding='utf8')
     note = f'未核。已生成 {r.rel(work,sheet)}。把问号换成实际秒数，沿用上行画面的行可删去定位。'
     if len(videos) == 1:
-        note += (
-            '\npython .creator/kit/tool.py footage '
-            + shlex.quote(r.rel(work, videos[0]))
-            + ' --proof '
-            + shlex.quote(r.rel(work, sheet))
-            + ' --text '
-            + shlex.quote(r.rel(work, path))
-        )
+        movie, form, doc = (r.rel(work, p) for p in (videos[0], sheet, path))
+        words = ['footage', movie, '--proof', form, '--text', doc]
+        words = ['./' + s if s.startswith('-') and i in (1, 3, 5) else s for i, s in enumerate(words)]
+        if resume:
+            # 填表是这一步的目的。下一步才登记填好的表，不在这里把空表当成核对依据。
+            words[2] = '--register-proof'
+            note += '填完后运行下方命令登记核对单。'
+        note += '\npython .creator/kit/tool.py ' + (resume(*words, files=[movie, doc]) if resume else shlex.join(words))
     else:
         note += '请给出唯一的原片路径后重跑。'
     return note, 1
@@ -80,7 +80,7 @@ def render(r, work, ctx, folder, plan, frames):
         shots = [frames[movie, t] for t in times]
         paths = [r.rel(work, p) for p in stills]
         rows.append(
-            references.row(spots, r.rel(work, movie) if movie else '', times, [p.name for p in shots], paths)
+            references.row(spots, r.rel(work, movie) if movie else '', times, [f'../{batch.STILLS}/{p.name}' for p in shots], paths)
         )
         # 让页图和时间相邻。长行按组续排，所有时点和页码都保留。
         left = list(zip(shots, [f'{movie.name} {t:g} 秒' for t in times]))
@@ -110,9 +110,10 @@ def review(r, work, a, ctx):
         if src not in videos:
             raise r.Bad('未核，请指定项目里的原片。')
         videos = [src]
-    folder = Path(tempfile.mkdtemp(prefix='proof_', dir=r.store(work)))
+    folder = r.store(work) / f'proof_{uuid.uuid4().hex[:8]}'
+    folder.mkdir()   # 不用 mkdtemp：它建的夹，共用这个项目的人打不开
     if a.draft:
-        return draft(r, work, path, script.lines_of(path), videos, folder)
+        return draft(r, work, path, script.lines_of(path), videos, folder, ctx.get('resume'))
     if r.Image is None or int(ctx.get('max_width') or 1600) < 640:
         raise r.Bad('未核，生成核对页需要 Pillow 和至少 640 像素的页宽。')
     docs = [
@@ -123,20 +124,24 @@ def review(r, work, a, ctx):
     bodies = {r.rel(work, p): script.digest(p) for p in docs}
     groups = references.group({p: list(references.entries(script.lines_of(p, True))) for p in sorted(docs)})
     if not groups:
-        return draft(r, work, path, script.lines_of(path), videos, folder)
+        return draft(r, work, path, script.lines_of(path), videos, folder, ctx.get('resume'))
     plan, requests, pages = resolve(r, groups, videos, images)
     sources = {r.rel(work, p): script.stamp(p) for p in {*pages, *(m for m, _ in requests)}}
+    checksums = {name: script.content(work / name, stamp) for name, stamp in sources.items()}
     for pic in pages:
-        compare.still_hash(r, pic)
-    frames = batch.frames(r, folder, requests)
+        compare.still_hash(r, work, pic)
+    frames = batch.shown(r, work, folder, requests)
     sheet, outs = render(r, work, ctx, folder, plan, frames)
     data = dict(
         bodies=bodies,
         sources=sources,
+        source_sha256=checksums,
         table=script.digest(sheet),
-        files={p.name: script.digest(p) for p in [*outs, *frames.values()]},
+        files={p.name: script.digest(p) for p in outs},
+        stills={batch.basename(script.still_key(m, sources[r.rel(work, m)]), round(t * 1000)) + '.jpg': script.digest(p)
+                for (m, t), p in frames.items()},
     )
-    if any(script.stamp(work / name) != stamp for name, stamp in sources.items()) or any(
+    if any(not script.matches(work / name, stamp, checksums[name]) for name, stamp in sources.items()) or any(
         script.digest(work / name) != h for name, h in bodies.items()
     ):
         raise r.Bad('取图期间正文或素材有变，未核。请重跑。')

@@ -43,7 +43,7 @@ function register({ ipcMain, isTrusted, root = path.join(__dirname, '..'), pytho
   function prepare(sender, only) {
     if (job) { job.sender = sender; return { started: true }; }
     if (checking) throw Error('自查时不下载动画工具。');
-    const args = ['prepare'];
+    const args = ['prepare', '--confirm-place'];
     if (only !== undefined) {
       if (typeof only !== 'string' || !ONLY.test(only)) throw Error('要下载的东西写得不对。');
       args.push('--only', only);
@@ -63,6 +63,12 @@ function register({ ipcMain, isTrusted, root = path.join(__dirname, '..'), pytho
         let e;
         try { e = JSON.parse(line); } catch { continue; }
         if (!e || typeof e.stage !== 'string') continue;
+        if (e.stage === 'placing') {
+          job.placing = e.what;
+          if (!job.cancelled) { try { child.stdin.write('go\n'); } catch {} }
+          continue;
+        }
+        if (e.what !== job.placing) job.placing = null;
         if (e.stage === 'download') send(job.sender, { type: 'prepare', stage: 'download', what: String(e.what || ''), received: Number(e.received) || 0, total: Number(e.total) || null });
         else if (e.stage === 'verify') send(job.sender, { type: 'prepare', stage: 'verify', what: String(e.what || '') });
         else if (e.stage === 'done' || e.stage === 'failed') job.result = e;
@@ -74,14 +80,15 @@ function register({ ipcMain, isTrusted, root = path.join(__dirname, '..'), pytho
       const j = job;
       job = null;
       const r = j.result || { stage: 'failed', code: j.cancelled ? 'cancelled' : 'unknown', why: '' };
-      send(j.sender, r.stage === 'done' ? { type: 'prepare', stage: 'done' }
+      send(j.sender, !j.cancelled && r.stage === 'done' ? { type: 'prepare', stage: 'done' }
         : { type: 'prepare', stage: 'failed', code: j.cancelled ? 'cancelled' : String(r.code || 'unknown'), why: typeof r.why === 'string' ? r.why : '' });
     });
     return { started: true };
   }
 
   function cancel() {
-    if (!job) return { cancelled: false };
+    if (job?.placing) return { cancelled: false, why: '正在换入动画工具，这一步不能取消。' };
+    if (!job || job.result) return { cancelled: false };
     job.cancelled = true;
     try { job.child.stdin.write('cancel\n'); } catch {}
     return { cancelled: true };

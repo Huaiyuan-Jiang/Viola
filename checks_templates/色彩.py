@@ -26,6 +26,7 @@ given, out = ff.start()
 if not ff.pieces(given):   # 只做了剪映草稿：交来的都是草稿里的素材，记成已跳过
     ff.skip(out)
 problems, evidence = [], []
+readings = ff.Readings()
 for path in given['files']:
     if ff.in_draft(path, given['work']):   # 剪映草稿里复制的原片、原始录音是草稿的素材，不是成片（草稿旁边的成片照样查）
         continue
@@ -34,22 +35,29 @@ for path in given['files']:
     if broken:
         problems.append(broken)
         continue
-    info = ff.video_stream(path)
-    done = ff.tool(['ffprobe', '-v', 'error', '-select_streams', info['pick'], '-show_entries',
+    info = readings.attempt(f'{name} 读不出画面', ff.video_stream, path)
+    if info is None:
+        continue
+    done = readings.attempt(f'{name} 读不出画面信息', ff.tool, ['ffprobe', '-v', 'error', '-select_streams', info['pick'], '-show_entries',
                     'stream=color_space,color_transfer,color_primaries,color_range,pix_fmt', '-of', 'json', path], 120)
+    if done is None:
+        continue
     said = ff.words(done.stderr)
     if done.returncode:
         if ff.unreadable(said):
             problems.append(f'{name} 读不了，文件可能没写完或已经损坏')
             continue
-        sys.exit(f'{name} 读不出画面信息：{said[-300:]}')
+        readings.miss(f'{name} 读不出画面信息')
+        continue
     try:
         stream = (json.loads(ff.words(done.stdout) or '{}').get('streams') or [{}])[0]
     except (ValueError, AttributeError, IndexError):
-        sys.exit(f'{name} 的画面信息读不懂：{ff.words(done.stdout)[:200]}')
+        readings.miss(f'{name} 读不出画面信息')
+        continue
     if not stream:
         problems.append(f'{name} 里没有画面')
         continue
+    readings.checked += 1
     tags = {k: str(stream.get(k) or 'unknown') for k in WANT}
     missing = [NAMES[k] for k, v in tags.items() if v == 'unknown']
     wrong = [f'{NAMES[k]}是 {v}，要 {WANT[k]}' for k, v in tags.items() if v not in ('unknown', WANT[k])]
@@ -62,14 +70,19 @@ for path in given['files']:
         problems.append(f'{name} 没标明颜色格式，换手机、电脑或平台播放，颜色可能不一样')   # 缺哪几项在证据里：用户读的原因不摆标签名
     if wrong:
         problems.append(f'{name} 标的颜色格式不是最常见的那种，有的手机、平台放出来颜色会偏')
-    scale = 4 if re.search(r'1[02]', str(stream.get('pix_fmt') or '')) else 1
-    done = ff.tool(['ffmpeg', '-hide_banner', '-nostats', '-skip_frame', 'nokey', '-t', '120', '-i', path, '-map', f'0:{info["pick"]}',
+    bits = re.search(r'(?:p|gray|gbrap?|p0)(9|10|12|14|16)(?:le|be)?$', str(stream.get('pix_fmt') or ''))
+    scale = 1 << (int(bits[1]) - 8) if bits else 1
+    done = readings.attempt(f'{name} 没量出亮度范围', ff.tool, ['ffmpeg', '-hide_banner', '-nostats', '-skip_frame', 'nokey', '-t', '120', '-i', path, '-map', f'0:{info["pick"]}',
                     '-vf', 'signalstats,metadata=print', '-f', 'null', '-'], 300)
+    if done is None:
+        continue
     said = ff.words(done.stderr)
     lows = [int(v) for v in re.findall(r'lavfi\.signalstats\.YMIN=(\d+)', said)]
     highs = [int(v) for v in re.findall(r'lavfi\.signalstats\.YMAX=(\d+)', said)]
     if done.returncode or not lows or len(lows) != len(highs):
-        sys.exit(f'{name} 量不出亮度范围：{said[-300:]}')
+        readings.miss(f'{name} 没量出亮度范围')
+        continue
+    readings.checked += len(lows)
     lo, hi = (LOW - SLACK) * scale, (HIGH + SLACK) * scale
     outside = sum(a < lo or b > hi for a, b in zip(lows, highs))
     bright = f'抽看了 {len(lows)} 个画面，' + ('都在标准范围里' if not outside else f'{outside} 个超出标准范围' + ('' if outside > OUT_SHARE * len(lows) else '，不多，不算问题'))
@@ -78,4 +91,4 @@ for path in given['files']:
     if outside > OUT_SHARE * len(lows):
         problems.append(f'{name} 的画面明暗超出了标准范围，放出来暗处会一片死黑、亮处一片死白')
 evidence.append(dict(label='没量的', text='颜色好不好看、调色对不对，要人看。明暗只抽看了前两分钟里的一些画面。'))
-ff.finish(out, problems, evidence)
+ff.finish(out, problems, evidence, readings)

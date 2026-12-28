@@ -23,8 +23,8 @@ def facts(work, home, record, number, seat):
     out = dict(user=None, numbers=[], receipts=None, saved=None, owed=None, waiting=None)
     try:
         log = events.read(home)
-        mine = {e.get('id') for e in log if e['kind'] == 'msg.got' and e.get('job') == number}
-        out['user'] = [str(e.get('text') or '') for e in log if e['kind'] == 'msg' and e.get('sender') == 'owner' and (e.get('id') in mine or e.get('to') == seat)][-6:]
+        mine = {e.get('id') for e in log if e['kind'] == 'msg.got' and e.get('job') == number and e.get('via') != 'stop'}
+        out['user'] = [str(e.get('text') or '') for e in log if e['kind'] == 'msg' and e.get('sender') == 'owner' and e.get('id') in mine][-6:]
         out['numbers'] = list(dict.fromkeys(m.group(0).strip() for said in out['user'] for m in NUMBER.finditer(said)))[:12]
         answered = {e.get('re') for e in log if e['kind'] == 'msg' and e.get('re') is not None}
         out['waiting'] = [f'第 {e.get("id")} 号 `{str(e.get("text") or "")[:60]}`' for e in log if e['kind'] == 'msg' and e.get('to') == 'desk' and e.get('ask')

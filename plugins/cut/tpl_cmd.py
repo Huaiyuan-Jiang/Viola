@@ -15,12 +15,12 @@ import json
 import math
 import os
 import re
-import shutil
 import uuid
 from copy import deepcopy
+from itertools import accumulate
 from pathlib import Path
 
-from . import filters, fx, looks, looks_find, ops, presets, sticker_cmd, sticker_draw, tpl_lib, tpl_music, tpl_pick, user_store
+from . import beat_table, filters, fx, looks, looks_find, ops, presets, sticker_cmd, sticker_draw, tpl_lib, tpl_music, tpl_pick, user_store
 from .ops import Bad, r6
 
 SIDE = '.creator/cut/模板'
@@ -149,6 +149,8 @@ def materials(work, given, folder):
         rels.append(g)
     if not rels:
         raise Bad('写要放进去的素材（视频或图片），一个一个写，或者 --from 素材文件夹。')
+    if len(rels) > 60:
+        raise Bad(f'一次最多 60 份素材，你给了 {len(rels)} 份。先挑一挑。')
     out = []
     for g in rels:
         rel, path = ops.media_path(work, g)
@@ -160,8 +162,6 @@ def materials(work, given, folder):
         if not info or not info.get('width'):
             raise Bad(f'读不出 {rel} 的画面（文件坏了，或者这台电脑缺 ffprobe）。')
         out.append((rel, path, info))
-    if len(out) > 60:
-        raise Bad(f'一次最多 60 份素材，你给了 {len(out)} 份。先挑一挑。')
     return out
 
 
@@ -181,23 +181,49 @@ def measure_all(mats, budget=80.0):
 
 # ---------- 配乐和坑长 ----------
 
+OWN_BEATS = ('要踩拍就请用户自己定拍子：在剪辑页放着这首歌，跟着拍子连按 8 下以上 M 打标记，再 look beats {song} --marks 集名；'
+             '他说得出第一拍在第几秒、每分钟多少拍，就 look beats {song} --first 秒 --bpm 速度。做完照抄它回话里写的那张拍点表，加上 --grid 那张表 再套一次')
+
+
+def read_grid(work, given, song):
+    """look beats 存的拍点表：每一拍在歌里第几秒。记着没把握的不收，照它剪和瞎剪一样。"""
+    rel, path = ops.media_path(work, given)
+    if not path.is_file():
+        raise Bad(f'项目里没有拍点表 {rel}。先 look beats {song} --tsv {rel}。')
+    told = beat_table.wrong(path, rel, song)
+    if told:
+        raise Bad(told)
+    rows = [line.split('\t') for line in path.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    head = [x.strip() for x in rows[0]] if rows else []
+    if '秒' not in head:
+        raise Bad(f'{rel} 不是拍点表（第一行要有「秒」这一列）。用 look beats {song} --tsv {rel} 存一份。')
+    if '把握' in head and any(len(r) > head.index('把握') and r[head.index('把握')].strip() == '没把握' for r in rows[1:]):
+        raise Bad(f'{rel} 里记着这首歌的拍子没把握，不能照它剪。' + OWN_BEATS.format(song=song) + '。')
+    try:
+        beats = sorted(float(r[head.index('秒')]) for r in rows[1:])
+    except (ValueError, IndexError):
+        raise Bad(f'{rel} 里有一行的秒数读不出来。用 look beats {song} --tsv {rel} 重新存一份。') from None
+    if len(beats) < 8 or not all(math.isfinite(b) for b in beats) or beats[-1] <= beats[0]:
+        raise Bad(f'{rel} 里的拍点不到 8 个，不够剪一集。')
+    return beats
+
+
 def music_plan(work, spec, o, slots, beats_per):
     """回 dict(kind: synth|user|none, rel, beats（从 0 起的拍点）, bl, offset, note)。"""
     want = (o.get('music') or '').strip()
     style = spec.get('music') or '轻快'
     if spec.get('kind') == 'mine':
-        if want and spec.get('lock') and spec.get('music_file') and not o.get('force'):
+        if want and spec.get('lock') and spec.get('music') and not o.get('force'):
             raise Bad('这套模板存的时候锁了配乐（剪点是照它剪的），换歌、去掉配乐都会对不上。真要换加 --force。')
         if want.lower() in ('none', '无', '不要'):
             return dict(kind='none', note='没有配乐（--music none）')
         if not want:
-            src = spec.get('music_file')
-            if src:
-                return dict(kind='mine', file=src, offset=float(spec.get('music_in') or 0), note='用的是模板里存的配乐')
-            return dict(kind='none', note='这套模板存的时候没有配乐')
+            if spec.get('music') in tpl_music.STYLES:
+                return dict(kind='synth', style=style, note=f'重新合成自带配乐「{style}」')
+            return dict(kind='none', note='模板不带原配乐')
     if want and want != style and spec.get('lock') and not o.get('force') and not o.get('music-over'):
         raise Bad(f'{spec["label"]}的剪点是一拍一拍踩着自带「{style}」配乐剪的（模板锁了配乐），换歌会踩不准。'
-                  f'真要换就加 --force（换成你的歌时软件会重新估拍点再踩），或者换一套没锁配乐的模板（cut template list 看，带🔒的是锁了的）。')
+                  f'真要换就加 --force（换成你的歌时软件会重新找拍点，听得准才踩），或者换一套没锁配乐的模板（cut template list 看，带🔒的是锁了的）。')
     if want.lower() in ('none', '无', '不要'):
         bl = tpl_music.beat_len(tpl_music.STYLES[style]['bpm'])
         return dict(kind='none', bl=bl, beats=None, note='没有配乐（--music none），坑长照模板的拍子算成秒')
@@ -209,15 +235,23 @@ def music_plan(work, spec, o, slots, beats_per):
         if ops.media_kind(rel) not in ('audio', 'video'):
             raise Bad(f'--music 写项目里的音频（mp3、wav、m4a…），或者自带配乐的风格：{"、".join(tpl_music.STYLES)}，或者 none。')
         info = ops.probe(path) or {}
+        if o.get('grid'):
+            grid = read_grid(work, o['grid'], rel)
+            bl = (grid[-1] - grid[0]) / (len(grid) - 1)
+            return dict(kind='user', rel=rel, info=info, beats=[round(b - grid[0], 4) for b in grid], bl=bl, offset=grid[0], loose=beat_table.facts(ops.media_path(work, o['grid'])[1])[1],
+                        note=f'用你的歌 {rel}，剪点落在拍点表 {o["grid"]} 的拍子上（{60 / bl:.0f} 拍/分，从歌的 {grid[0]:g} 秒开始放）')
         tb = tpl_music.track_beats(path)
-        if tb and tb['confidence'] >= 0.3 and len(tb['beats']) > 8:
+        if tb and tb['sure'] != '没把握' and len(tb['beats']) > 8:
             off = tb['beats'][0]
             beats = [round(b - off, 4) for b in tb['beats']]
             return dict(kind='user', rel=rel, info=info, beats=beats, bl=60 / tb['bpm'], offset=off,
-                        note=f'用你的歌 {rel}：软件估的速度 {tb["bpm"]:g} 拍/分（可信度 {tb["confidence"]:.2f}），第一拍在歌的 {off:g} 秒，从那里开始放，剪点踩在估出来的拍上')
+                        note=f'用你的歌 {rel}：软件听出来的速度是 {tb["bpm"]:g} 拍/分（把握{tb["sure"]}），第一拍在歌的 {off:g} 秒，从那里开始放，剪点踩在听出来的拍上' + ('' if tb['sure'] == '高' else '，放一遍确认'))
         bl = tpl_music.beat_len(tpl_music.STYLES[style]['bpm'])
+        why = tb['why'] if tb else '太短、太安静，或者解不开'
         return dict(kind='user', rel=rel, info=info, beats=None, bl=bl, offset=0.0,
-                    note=f'用你的歌 {rel}：估不出稳定的节拍（太安静、没有鼓或节奏变来变去），剪点没踩拍，按 {bl * beats_per:.2f} 秒一段')
+                    note=f'用你的歌 {rel}：拍子听不准（{why}），剪点没有踩拍，按 {bl * beats_per:.2f} 秒一段。' + OWN_BEATS.format(song=rel))
+    if o.get('grid'):
+        raise Bad('--grid 是用户自己那首歌的拍点表，要和 --music 素材/歌.mp3 一起写。')
     if not tpl_music.ok():
         bl = tpl_music.beat_len(tpl_music.STYLES[style]['bpm'])
         return dict(kind='none', bl=bl, beats=None, note='这台电脑的 Python 缺 numpy，自带配乐合成不了，这一集先没有配乐；用 --music 素材/你的歌.mp3 加上')
@@ -261,6 +295,8 @@ def slot_lengths(spec, o, n, mus):
         secs = [r6(g[idx[i + 1]] - g[idx[i]]) for i in range(n)]
     else:
         secs = [r6(c * bl) for c in counts]
+    if mus['kind'] == 'user' and not grid:
+        return secs, f'每段 {k * bl:.2f} 秒（没有踩拍）' + (f'，开头那段多 {first * bl:.2f} 秒留给标题' if first else '')
     why = f'每段 {k} 拍（{k * bl:.2f} 秒）' + (f'，开头那段多 {first} 拍留给标题' if first else '')
     return secs, why
 
@@ -359,6 +395,15 @@ def when(at, dur, total):
 def build(work, name, spec, mats, ms, o, report):
     """按模板搭整集。回 (doc, 记录)。不写文件。"""
     values = text_pairs(o.get('text') or [])
+    if spec.get('kind') == 'mine' and values:
+        known = {item['role'] for item in spec['text_clips']}
+        renamed = {}
+        for key, value in values.items():
+            role = spec.get('_aliases', {}).get(hashlib.sha256(key.encode()).hexdigest(), key)
+            if role not in known or role in renamed:
+                raise Bad('换字位置不存在或重复。能换的字：' + ('、'.join(sorted(known)) or '没有'))
+            renamed[role] = value
+        values = renamed
     n_mats = len(mats)
     images = sum(1 for m in ms if m['kind'] == 'image')
     lo, hi = int(spec.get('lo') or 1), int(spec.get('hi') or 60)
@@ -422,14 +467,13 @@ def build(work, name, spec, mats, ms, o, report):
         if spec.get('kind') == 'mine':
             raw = (spec.get('slot_clips') or [{}])[i % max(1, len(spec.get('slot_clips') or [{}]))]
             for k, v in raw.items():
-                if k in ('transition', 'effects', 'keys', 'lut_mix', 'brightness', 'contrast', 'saturation', 'temperature', 'tint', 'light', 'highlights', 'shadows', 'fade',
-                         'sharpen', 'vignette', 'grain', 'hsl', 'curves', 'wheels', 'alpha_in', 'alpha_out', 'x', 'y', 'scale', 'rotation', 'mask', 'blur'):
+                if not k.startswith('_'):
                     c[k] = deepcopy(v)
             if 'keys' in c:   # 关键帧按新长度缩放
                 k0 = float(raw.get('_dur') or need) or need
                 c['keys'] = {p: [[r6(min(need, row[0] * need / k0))] + row[1:] for row in rows] for p, rows in c['keys'].items()}
-            if spec.get('lut_file') and 'lut' not in c and raw.get('_lut'):
-                c['lut'] = spec['lut_file']
+            if raw.get('_lut') in spec.get('_tables', {}):
+                c['lut'] = spec['_tables'][raw['_lut']]
         else:
             mv = motion[i % len(motion)]
             if mv:
@@ -463,12 +507,8 @@ def build(work, name, spec, mats, ms, o, report):
         rel, _, _, mlen = tpl_music.ensure(work, mus['style'], total + 1)
         ops.remember(doc, rel, dict(kind='audio', width=0, height=0, duration=mlen, has_audio=True))
         music = dict(id=ops.new_id(doc), start=0, duration=total, media=rel, volume=0.8, fade_out=r6(min(1.5, total / 3)), **{'in': 0})
-    elif mus['kind'] in ('user', 'mine'):
-        if mus['kind'] == 'mine':
-            rel = copy_in(work, Path(spec['_dir']) / mus['file'], f'素材/配乐/{spec["name"]}-{mus["file"]}')
-            info = ops.probe(Path(work) / rel) or {}
-        else:
-            rel, info = mus['rel'], mus['info']
+    elif mus['kind'] == 'user':
+        rel, info = mus['rel'], mus['info']
         mdur = float(info.get('duration') or total)
         use = r6(max(0.5, min(total, mdur - mus['offset'])))
         ops.remember(doc, rel, info)
@@ -506,24 +546,17 @@ def build(work, name, spec, mats, ms, o, report):
                 t0 += secs[k]
     # 贴纸
     stickers = list(spec.get('stickers') or [])
-    if spec.get('kind') == 'mine':
-        for item in spec.get('overlay_clips') or []:
-            rel = copy_in(work, Path(spec['_dir']) / item['file'], f'素材/贴纸/{spec["name"]}-{item["file"]}')
-            dest = Path(work) / rel
-            c = deepcopy(item['clip'])
-            s, d = when(item['at'], float(c['duration']), total)
-            c.update(id=ops.new_id(doc), start=s, duration=d, media=rel)
-            ops.remember(doc, rel, ops.probe(dest) or dict(kind='image'))
-            sticker_cmd.put(doc, 'video', '贴纸', c)
-    elif stickers:
+    if stickers:
         for item in stickers:
             s, d = when(item['at'], item['dur'], total)
             sticker_cmd.put(doc, 'video', '贴纸', sticker_clip(doc, work, item, s, d, canvas))
     for t in doc['tracks']:
         t['clips'].sort(key=lambda c: c['start'])
     side = dict(template=spec['name'], label=spec['label'], roles=roles, slots=slots, slot_secs=secs, music=music['media'] if music else None,
-                bpm=round(60 / mus['bl'], 2) if mus.get('bl') else None, total=total)
-    head = [f'模板：{spec["name"]} {spec["label"]}（{spec["cat"]}）。{n} 个坑，{why_len}，一共 {total:.2f} 秒。', mus['note'] + '。']
+                bpm=round(60 / mus['bl'], 2) if mus.get('bl') and (mus['kind'] != 'user' or mus['beats']) else None, total=total)
+    blind = beat_table.blind([mus['offset'] + t for t in accumulate(secs[:-1])], mus['loose']) if mus.get('loose') else 0
+    head = [f'模板：{spec["name"]} {spec["label"]}（{spec["cat"]}）。{n} 个坑，{why_len}，一共 {total:.2f} 秒。',
+            mus['note'] + '。' + (f'其中 {blind} 个剪点对着的拍子没贴上鼓点（用户定的拍子和声音里的鼓点对不上），是照他说的剪的：踩没踩准放一遍听，不能跟他说都踩准了。' if blind else '')]
     if lut:
         head.append(f'滤镜：{lut[2]}，用 {lut[1]:.0%}（{lut[0]}）。')
     report[:0] = head
@@ -789,104 +822,210 @@ def cmd_add(work, me, argv):
 
 # ---------- 存成模板 ----------
 
+# 0.1.34 只把这些主轨属性套进新片。旧模板里还有编辑原片时用过的其他属性。
+SLOT_STYLE = {'transition', 'keys', 'lut_mix', 'brightness', 'contrast', 'saturation', 'temperature', 'tint',
+              'light', 'highlights', 'shadows', 'fade', 'sharpen', 'vignette', 'grain', 'hsl', 'curves', 'wheels',
+              'alpha_in', 'alpha_out', 'x', 'y', 'scale', 'rotation', 'mask'}
+
+
+def style_fields(c, kind):
+    """只取已校验的样式。原文、关键词、文件路径和未知字段都不能过项目边界。"""
+    out = {}
+    for k in ops.ALLOWED[kind].keys() & c.keys():
+        if k in ('hidden', 'label') or (kind == 'video' and k not in SLOT_STYLE):
+            continue
+        if ops.ALLOWED[kind][k] == ops.TEXT:
+            continue
+        try:
+            out[k] = ops.check(kind, k, deepcopy(c[k]), c)
+        except (Bad, ValueError, KeyError, TypeError, IndexError):
+            continue
+    if kind == 'text':
+        out.update(duration=float(c['duration']), text='')
+        from . import more_ops
+        font = c.get('font')
+        if isinstance(font, str) and font:
+            installed = more_ops.installed_fonts() or []
+            if (font in looks.ART_FONTS or font in more_ops.ZH_FONTS or font in more_ops.ZH_FONTS.values()
+                    or font == 'Arial' or any(font.casefold() == f.casefold() for f in installed)):
+                out['font'] = font
+        for key in ('alpha_in_part', 'alpha_out_part'):
+            if isinstance(c.get(key), (int, float)) and 0 <= c[key] <= 1:
+                out[key] = c[key]
+        if isinstance(c.get('fx'), dict):
+            out['fx'] = {k: v for k, v in c['fx'].items() if k in (
+                'fill2', 'depth', 'depth_color', 'glow', 'glow_size', 'stroke2', 'stroke2_width')
+                and (isinstance(v, (float, int)) or re.fullmatch('#[a-fA-F0-9]{6}', str(v)))}
+    else:
+        if isinstance(c.get('blur'), (int, float)) and 0 <= c['blur'] <= 1:
+            out['blur'] = c['blur']
+        for e in c.get('effects') or []:
+            if not isinstance(e, dict) or e.get('kind') not in fx.EFFECT_DESC:
+                continue
+            effect = dict(kind=e['kind'], **{k: e[k] for k in ('amount', 'from', 'len') if isinstance(e.get(k), (int, float))})
+            if e.get('whole') is True:
+                effect['whole'] = True
+            if re.fullmatch(r'c_[0-9a-f]{4,32}\|[0-9]+\|(shake|glitch|film|vhs)', str(e.get('seed'))):
+                effect['seed'] = e['seed']
+            out.setdefault('effects', []).append(effect)
+    return out
+
+
+# 仅模板库定义的通用角色可以随新片写盘。旧模板的其他名字只在套用时匹配。
+ROLES = {r for s in tpl_lib.ALL.values() for i in s.get('texts', [])
+         for r in (i['role'], (i.get('sub') or ('',))[0]) if r}
+
+
+def personal(spec, *, loading=False):
+    """旧模板只在内存里取样式。角色名以前可能是原文前八个字。"""
+    name = spec['name']
+    secs = [float(v) for v in spec['slot_secs']]
+    new = spec.get('style_version') == 1
+    music = spec.get('music') if new and spec.get('music') in tpl_music.STYLES else None
+    texts, slots = [], []
+    items = [i for i in spec.get('text_clips') or [] if not i['clip'].get('hidden')]
+    names = {i.get('role') for i in items}
+    aliases, used = {}, set()
+    for n, item in enumerate(items, 1):
+        old = item.get('role')
+        role = old if old in ROLES or re.fullmatch(r'(?:(?:字|步骤)[0-9]{1,3}|第[0-9]{1,3}行)', old or '') else None
+        if not role or role in used:
+            role = '标题' if n == 1 else f'字{n}'
+            while role in used or role in names:
+                role += '2'
+        used.add(role)
+        if old and old != role:
+            aliases[hashlib.sha256(old.encode()).hexdigest()] = role
+        texts.append(dict(role=role, at=float(item['at']), clip=style_fields(item['clip'], 'text')))
+    for i, c in enumerate(spec.get('slot_clips') or []):
+        dur = secs[i % len(secs)]
+        raw = style_fields(dict(c, duration=dur), 'video')
+        table = c.get('_lut')
+        if table and not re.fullmatch(r'[a-f0-9]{64}\.cube', str(table)):
+            table = '滤镜.cube'
+        slots.append(dict(raw, _dur=dur, _lut=table or None))
+    desc = (spec.get('desc') if new else '') or f'{len(secs)} 段，{sum(secs):.1f} 秒'
+    clean = dict(name=name, label=name, kind='mine', cat=spec['cat'] if new else '我的', desc=desc, tags=desc,
+                n=len(secs), lo=1, hi=max(16, len(secs) * 3), slot_secs=secs, slot_clips=slots, text_clips=texts,
+                music=music, lock=bool(music and spec.get('lock')), style_version=1)
+    if loading and aliases:
+        clean['_aliases'] = aliases
+    return clean
+
+
+def clean_cube(path):
+    from . import grade
+    cube = grade.parse_cube(path.read_text(encoding='utf-8-sig'))
+    data = iter(cube['data'])
+    lines = [f'LUT_3D_SIZE {cube["size"]}', 'DOMAIN_MIN {} {} {}'.format(*cube['dmin']), 'DOMAIN_MAX {} {} {}'.format(*cube['dmax'])]
+    lines.extend('{} {} {}'.format(*rgb) for rgb in zip(data, data, data))
+    return ('\n'.join(lines) + '\n').encode()
+
+
 def cmd_save(work, me, argv):
     rest, o = opts(argv, flags=('--lock-music', '--replace'), keys=('--name', '--cat', '--desc'))
     if len(rest) != 1 or not o.get('name'):
         raise Bad('写集名和模板名，比如 cut template save 第1集 --name 我的旅行模板 [--cat 旅行] [--desc 一句说明] [--lock-music]。')
     tname = o['name'].strip()
-    if not user_store.mine_name_ok(tname) or tname in tpl_lib.ALL:
-        raise Bad(f'模板名「{tname}」不能用：40 个字以内，不带 \\ / : * ? " < > |，不和自带模板重名（{tname in tpl_lib.ALL and "和自带的重名了" or "有不能用的字"}）。')
-    if tname in user_store.mine_list(work) and not o.get('replace'):
-        raise Bad(f'已经存过叫「{tname}」的模板。要盖掉加 --replace，或者换个名字。')
+    if not user_store.mine_name_ok(tname) or tname.casefold() in {n.casefold() for n in tpl_lib.ALL}:
+        raise Bad(f'模板名「{tname}」不能用：40 个字以内，不带 \\ / : * ? " < > |，不和自带模板重名（{tname.casefold() in {n.casefold() for n in tpl_lib.ALL} and "和自带的重名了" or "有不能用的字"}）。')
     name, rel, path = ops.episode(work, rest[0])
     doc = ops.load_doc(path, rel)
     main = next((t for t in doc['tracks'] if t.get('main')), None)
     clips = sorted((c for c in (main or {}).get('clips') or []   # 片头片尾的底（纯色块、渐变底图）不是坑，不存成坑
-                    if not c.get('solid') and not str(c.get('media') or '').startswith(BG_FOLDER + '/')), key=lambda c: c['start'])
+                    if not main.get('hidden') and not c.get('hidden') and not c.get('solid') and not str(c.get('media') or '').startswith(BG_FOLDER + '/')), key=lambda c: c['start'])
     if not clips:
         raise Bad(f'{name} 的主轨上没有片段，存不成模板（坑位就是主轨上的一段段画面）。')
     files = {}
-    slot_clips, lut_file = [], None
+    slot_clips, by_path = [], {}
     for c in clips:
-        raw = {k: deepcopy(v) for k, v in c.items() if k not in ('id', 'start', 'media', 'in', 'shot', 'shot_source', 'freeze', 'speed', 'volume', 'reverse', 'group', 'label', 'solid')}
-        raw['_dur'] = c['duration']
+        raw = dict(c, _lut=False)
         if c.get('lut'):
-            lp = Path(work) / c['lut']
-            if lp.is_file() and lp.stat().st_size < 8_000_000:
-                files['滤镜.cube'] = lp
-                lut_file = c['lut']
-                raw['_lut'] = True
-            raw.pop('lut', None)
+            from . import word_files
+            filename = Path(c['lut']).name
+            try:
+                lp, info = word_files.checked(work, c['lut'])
+                if info.st_size >= 8_000_000:
+                    raise Bad(f'滤镜「{filename}」太大，请换用小于 8 MB 的文件。')
+                if lp not in by_path:
+                    data = clean_cube(lp)
+                    dest = hashlib.sha256(data).hexdigest() + '.cube'
+                    files[dest] = data
+                    by_path[lp] = dest
+                raw['_lut'] = by_path[lp]
+            except FileNotFoundError:
+                raise Bad(f'找不到滤镜「{filename}」，请放回原处再存模板。') from None
+            except (OSError, UnicodeError):
+                raise Bad(f'读不了滤镜「{filename}」，请检查文件后再存模板。') from None
         slot_clips.append(raw)
-    text_items = []
-    named = {cid: r for r, ids in ((load_side(work, name) or {}).get('roles') or {}).items() for cid in ids}   # 套模板做的这一集：沿用模板里的角色名
+    text_items, music = [], None
+    side = load_side(work, name)
+    roles = side.get('roles') if isinstance(side, dict) else None
+    named = {cid: role for role, ids in roles.items() if isinstance(ids, list) for cid in ids
+             if isinstance(cid, str)} if isinstance(roles, dict) else {}
     for t in doc['tracks']:
-        if t.get('kind') != 'text' or '字幕' in str(t.get('name') or ''):
+        if t.get('hidden'):
             continue
-        for c in t['clips']:
-            role = named.get(c.get('id')) or re.sub(r'\s+', '', str(c.get('text') or '')).replace('=', '＝')[:8] or f'字{len(text_items) + 1}'   # 角色名里不留 =：换字写 角色=新字
-            while any(x['role'] == role for x in text_items):
-                role += '2'
-            text_items.append(dict(role=role, at=c['start'], clip={k: deepcopy(v) for k, v in c.items() if k not in ('id', 'start', 'group')}))
-    overlays = []
-    for t in doc['tracks']:
-        if t.get('kind') != 'video' or t.get('main'):
-            continue
-        for c in t['clips']:
-            m = c.get('media') or ''
-            p = Path(work) / m
-            if m and ops.media_kind(m) == 'image' and p.is_file() and p.stat().st_size < 8_000_000:
-                fname = f'层{len(overlays) + 1}{p.suffix.lower()}'
-                files[fname] = p
-                overlays.append(dict(file=fname, at=c['start'], clip={k: deepcopy(v) for k, v in c.items() if k not in ('id', 'start', 'media', 'group')}))
-    music_file, music_in = None, 0.0
-    for t in doc['tracks']:
-        if t.get('kind') == 'audio' and any(w in str(t.get('name') or '') for w in ('音乐', '配乐', 'BGM', 'bgm')) and t['clips']:
-            c = sorted(t['clips'], key=lambda c: c['start'])[0]
-            p = Path(work) / (c.get('media') or '')
-            if p.is_file() and p.stat().st_size < 60_000_000:
-                music_file = '配乐' + p.suffix.lower()
-                files[music_file] = p
-                music_in = float(c.get('in') or 0)
-            break
+        visible = [c for c in t['clips'] if not c.get('hidden')]
+        if t['kind'] == 'text' and '字幕' not in str(t.get('name') or ''):
+            text_items.extend(dict(at=c['start'], clip=c, role=named.get(c.get('id'))) for c in visible)
+        if t['kind'] == 'audio' and visible and not t.get('muted') and any(w in t.get('name', '') for w in ('音乐', '配乐', 'BGM', 'bgm')):
+            rel = min(visible, key=lambda c: c['start']).get('media') or ''
+            music = next((k for k in tpl_music.STYLES if rel.startswith(f'{tpl_music.FOLDER}/小薇配乐-{k}-')), None)
+    if o.get('lock-music') and not music:
+        raise Bad('模板只能锁定自带配乐。去掉 --lock-music，套用时用 --music 选歌。')
     total = clips[-1]['start'] + clips[-1]['duration'] - clips[0]['start']
     base0 = clips[0]['start']   # 主轨第一段不在 0 秒（前面接了片头）时，字和叠加图的时刻也从第一段算起
 
     def rel_at(at):
         r = max(0.0, at - base0)
         return r if r < total / 2 else r - total   # 后半段的记成离结尾多少秒，套到别的长度上照样贴着结尾
-    spec = dict(name=tname, label=tname, cat=o.get('cat') or '我的', kind='mine', tags=o.get('desc') or '', desc=o.get('desc') or f'从「{name}」存的，{len(clips)} 段，{total:.1f} 秒',
-                n=len(clips), lo=1, hi=max(16, len(clips) * 3), slot_secs=[c['duration'] for c in clips], slot_clips=slot_clips,
-                text_clips=[dict(role=i['role'], at=rel_at(i['at']), clip=i['clip']) for i in text_items],
-                overlay_clips=[dict(file=i['file'], at=rel_at(i['at']), clip=i['clip']) for i in overlays],
-                music_file=music_file, music_in=music_in, lock=bool(o.get('lock-music')), lut_file=('调色/滤镜/' + tname + '.cube') if lut_file else None,
-                canvas=doc.get('canvas'), source_episode=name)
-    user_store.mine_save(work, spec, files)
+    spec = personal(dict(name=tname, style_version=1, cat=o.get('cat') or '我的', desc=o.get('desc'),
+                         slot_secs=[c['duration'] for c in clips], slot_clips=slot_clips,
+                         text_clips=[dict(i, at=rel_at(i['at'])) for i in text_items], music=music, lock=o.get('lock-music')))
+    text_items = spec['text_clips']
+    tname = user_store.mine_save(work, spec, files, replace=o.get('replace')).name
     return (f'存好了模板「{tname}」{user_store.where_said(work)}：{len(clips)} 个坑（每段长度照原来的：' + '、'.join(f'{c["duration"]:.1f}' for c in clips[:12])
             + ('…' if len(clips) > 12 else '') + f' 秒），{len(text_items)} 条字（能换：' + ('、'.join(i['role'] for i in text_items[:8]) or '没有') + f'），'
-            f'{len(overlays)} 张叠加图，配乐：{"有（" + ("锁了，套用时不让换" if spec["lock"] else "套用时能换") + "）" if music_file else "没有"}，'
-            f'滤镜：{"有" if lut_file else "没有"}。转场、动法、特效、调色都记下了，素材和原来的字不存。\n'
+            f'自带配乐：{"有（" + ("锁了，套用时不让换" if spec["lock"] else "套用时能换") + "）" if music else "没有"}，'
+            f'滤镜：{"有" if files else "没有"}。只存样式和节奏，不带原字、图片和录音。\n'
             f'套用：cut template apply 新集名 {tname} 素材1 素材2 …（--slots 改坑位数，--text 角色=字 换字）；看参数：cut template show {tname}。')
 
 
 def ensure_mine_lut(work, spec):
-    if spec.get('lut_file') and (Path(spec['_dir']) / '滤镜.cube').is_file():
-        spec['lut_file'] = copy_in(work, Path(spec['_dir']) / '滤镜.cube', spec['lut_file'])
-
-
-def copy_in(work, src, rel):
-    """把「我的模板」里的文件复制进项目，回项目里的相对路径。文件名带内容指纹：模板用 --replace 重存以后
-    拿到的是新文件，用旧模板套出来的集还指着旧文件，不会被换掉。"""
-    p = Path(rel)
-    finger = hashlib.sha256(Path(src).read_bytes()).hexdigest()[:8]
-    rel = p.with_name(f'{p.stem}-{finger}{p.suffix}').as_posix()
-    dest = Path(work) / rel
-    if not dest.is_file():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f'.{dest.stem}.{uuid.uuid4().hex}.tmp{dest.suffix}')
-        shutil.copyfile(src, tmp)
-        os.replace(tmp, dest)
-    return rel
+    tables = spec['_tables'] = {}
+    for raw in spec['slot_clips']:
+        source = raw.get('_lut')
+        if not source or source in tables:
+            continue
+        path = user_store.inside(work, Path(spec['_dir']) / source)
+        if not path.is_file():
+            raise Bad('模板里的滤镜文件不在了，请重新保存模板。')
+        try:
+            if path.stat().st_size > 32_000_000:
+                raise Bad('滤镜文件过大。')
+            data = clean_cube(path)
+        except (Bad, OSError, ValueError, IndexError):
+            raise Bad('模板里的滤镜读不了，请重新保存模板。') from None
+        if source != '滤镜.cube' and source != hashlib.sha256(data).hexdigest() + '.cube':
+            raise Bad('模板里的滤镜已被修改，请重新保存模板。')
+        rel = f'调色/滤镜/{hashlib.sha256(data).hexdigest()}.cube'
+        dest = ops.inside(Path(work), rel)
+        if dest.exists() and dest.read_bytes() != data:
+            raise Bad('项目里已有同名滤镜，请换个位置保存原文件。')
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f'.{uuid.uuid4().hex}.tmp')
+            try:
+                tmp.write_bytes(data)
+                try:
+                    (os.rename if os.name == 'nt' else os.link)(tmp, dest)
+                except FileExistsError:
+                    if dest.read_bytes() != data:
+                        raise Bad('同名滤镜已被修改，没有覆盖。') from None
+            finally:
+                tmp.unlink(missing_ok=True)
+        tables[source] = rel
 
 
 # ---------- 看 ----------
@@ -948,7 +1087,7 @@ def cmd_show(work, argv):
     if s['kind'] == 'mine':
         out.append(f'{s["name"]}（我存的，{s["cat"]}）：{s["desc"]}')
         out.append(f'坑位：默认 {s["n"]} 个（--slots 1 到 {s["hi"]}），每段长度：' + '、'.join(f'{x:.1f}' for x in s['slot_secs'][:16]) + ' 秒（--each 秒 统一改，--len 秒 按比例缩放）')
-        out.append(f'配乐：{("有，" + ("锁了" if s.get("lock") else "能换（--music 素材/歌 或 none）")) if s.get("music_file") else "没有（--music 能加）"}')
+        out.append(f'配乐：{("有，" + ("锁了" if s.get("lock") else "能换（--music 素材/歌 或 none）")) if s.get("music") else "没有（--music 能加）"}')
         out.append('能换的字：' + ('、'.join(i['role'] for i in s.get('text_clips') or []) or '没有'))
         return '\n'.join(out)
     bpm = tpl_music.STYLES[s['music']]['bpm']
@@ -957,7 +1096,7 @@ def cmd_show(work, argv):
     out.append(f'{s["name"]} {s["label"]}（{s["cat"]}）：{s["desc"]}')
     out.append(f'坑位：默认 {s["n"]} 个，能改 {s["lo"]} 到 {s["hi"]} 个（--slots）；素材比坑少时视频挑不同的段、图片轮着用。')
     out.append(f'每段：{k} 拍 = {k * bl:.2f} 秒' + (f'，第一段多 {s["first"]} 拍' if s.get('first') else '') + '（--beats 拍数、--each 秒、--len 总秒数都能改，改了仍踩拍）。')
-    out.append(f'配乐：自带合成的「{s["music"]}」{bpm} 拍/分' + ('，🔒 锁了：剪点踩着它的拍，换歌要 --force（会按你的歌重新估拍）' if s.get('lock') else '，能换：--music 风格名（' + '、'.join(tpl_music.STYLES) + '）、--music 素材/你的歌.mp3 或 --music none') + '。')
+    out.append(f'配乐：自带合成的「{s["music"]}」{bpm} 拍/分' + ('，🔒 锁了：剪点踩着它的拍，换歌要 --force（会按你的歌重新找拍点，听得准才踩）' if s.get('lock') else '，能换：--music 风格名（' + '、'.join(tpl_music.STYLES) + '）、--music 素材/你的歌.mp3 或 --music none') + '。')
     out.append('转场：' + ('、'.join(f'{a}（{looks.TRANSITION_DESC.get(a, (a,))[0]}）{b:g} 秒' for a, b in s['trans']) if s['trans'] else '硬切') +
                '；画面动法：' + '、'.join({'push': '慢推', 'pull': '慢拉', None: '不动'}[m] for m in s['motion']) +
                (f'；滤镜：{filters.lib.F[s["filter"][0]]["name"]} {s["filter"][1]:.0%}' if s.get('filter') else '') +
@@ -1003,7 +1142,7 @@ def cmd_fav(work, argv):
 # ---------- 套 ----------
 
 def cmd_apply(work, me, argv):
-    rest, o = opts(argv, flags=('--force', '--keep-sound'), keys=('--from', '--slots', '--each', '--beats', '--len', '--music', '--text', '--size', '--why'))
+    rest, o = opts(argv, flags=('--force', '--keep-sound'), keys=('--from', '--slots', '--each', '--beats', '--len', '--music', '--grid', '--text', '--size', '--why'))
     if len(rest) < 2:
         raise Bad('写新集名、模板名和素材，比如 cut template apply 海边vlog vlog-daily 素材/1.mp4 素材/2.mp4（或 --from 素材/海边）。')
     episode, tname, given = rest[0], rest[1], rest[2:]
@@ -1030,7 +1169,7 @@ RULES = [   # (模板, 打分函数, 为什么)
 
 
 def cmd_quick(work, me, argv):
-    rest, o = opts(argv, flags=('--force', '--keep-sound'), keys=('--from', '--style', '--len', '--music', '--title', '--size', '--slots', '--why'))
+    rest, o = opts(argv, flags=('--force', '--keep-sound'), keys=('--from', '--style', '--len', '--music', '--grid', '--title', '--size', '--slots', '--why'))
     if len(rest) < 1:
         raise Bad('写新集名和素材，比如 cut quick 周末 素材/1.mp4 素材/2.mp4 素材/3.jpg（或 --from 素材/周末），可加 --style vlog|卡点|旅行… --len 秒 --title 标题。')
     episode, given = rest[0], rest[1:]
@@ -1054,7 +1193,7 @@ def cmd_quick(work, me, argv):
     song = (o.get('music') or '').strip()
     if song and spec.get('lock') and song != spec.get('music'):   # 模板是 quick 自己挑的：用户给了歌就照歌重新估拍再踩，不拒
         o['music-over'] = True
-        why += f'；这套原本踩着自带的「{spec["music"]}」配乐剪，你给了 {song}，按它重新估拍点再踩'
+        why += f'；这套原本踩着自带的「{spec["music"]}」配乐剪，你给了 {song}，按它重新估拍，踩没踩上看配乐那一句'
     if o.get('title'):
         roles = [i['role'] for i in spec['texts']]
         if roles:
@@ -1101,7 +1240,7 @@ def command(work, me, argv):
 
 
 USAGE = ('cut template list [分类|片头|片尾|--fav|--mine]；cut template search 词；cut template show 名字；cut template fav 名字 [--off]；'
-         'cut template apply 新集名 模板 素材… [--from 文件夹] [--slots 坑数] [--beats 拍|--each 秒|--len 总秒] [--music 风格|素材/歌|none] [--text 角色=字] [--size 1080x1920] [--keep-sound]；'
+         'cut template apply 新集名 模板 素材… [--from 文件夹] [--slots 坑数] [--beats 拍|--each 秒|--len 总秒] [--music 风格|素材/歌|none] [--grid 拍点.tsv] [--text 角色=字] [--size 1080x1920] [--keep-sound]；'
          'cut template text 集名 角色=字 …；cut template swap 集名 坑号 素材 [--in 秒]；'
          'cut template add 集名 片头或片尾 [--text 角色=字] [--mode before|after|over]；cut template save 集名 --name 名字 [--cat 分类] [--lock-music]')
 EXAMPLE = 'cut template apply 周末vlog vlog-daily 素材/1.mp4 素材/2.mp4 素材/3.jpg --text 标题=去海边'
@@ -1109,7 +1248,7 @@ HOW = (f'成片模板 {len(tpl_lib.TEMPLATES)} 套（卡点、vlog、旅行、�
        '套模板一步建成一集：素材按坑位放（视频自动挑动得最足、最清楚、不跨硬切的一段），转场、动法、滤镜、特效、模板字、贴纸、配乐一起上；'
        '卡点类按配乐的拍子剪，剪点一帧不差。套完能换字（template text）、按坑换素材（template swap）、加片头片尾（template add）。'
        '自己剪得满意的一集用 template save 存成模板，以后照着套。不知道挑哪套：cut quick 新集名 素材…。')
-QUICK_USAGE = 'cut quick 新集名 素材… [--from 文件夹] [--style vlog|卡点|旅行…] [--len 秒] [--title 标题] [--music 风格|素材/歌|none] [--size 1080x1920]'
+QUICK_USAGE = 'cut quick 新集名 素材… [--from 文件夹] [--style vlog|卡点|旅行…] [--len 秒] [--title 标题] [--music 风格|素材/歌|none] [--grid 拍点.tsv] [--size 1080x1920]'
 QUICK_EXAMPLE = 'cut quick 周末 --from 素材/周末 --title 去海边'
 QUICK_HOW = ('一键成片：量每份素材（竖横、亮暗、冷暖、绿蓝多少、人脸、动得多少），挑一套成片模板套上，带配乐、转场、标题，一步建成一集；'
              '回话写量到的数、为什么挑这套、另外几套候选。不满意 --style 换调子，或者 cut template apply 指定模板。')

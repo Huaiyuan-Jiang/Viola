@@ -19,7 +19,7 @@ try:
 except ImportError:
     onnxruntime = None
 
-from .ff import Bad, HIDE, find_tool
+from .ff import Bad, HIDE, fill, find_tool
 
 RATE = 44100            # 这类模型按 44.1 kHz 训练
 N_FFT, HOP, DIM_F, DIM_T = 6144, 1024, 3072, 256
@@ -221,25 +221,30 @@ def istft(z):
 def estimate_music(session, y, progress=None):
     """y: (2, n) 44.1 kHz → 伴奏估计 (2, n)。按片喂给模型。"""
     n = y.shape[1]
-    pad = GEN - n % GEN
-    padded = np.pad(y, ((0, 0), (TRIM, pad + TRIM)))
+    music = np.empty((2, n), dtype=np.float64)
     name = session.get_inputs()[0].name
-    pieces = []
-    for t in range(0, n + pad, GEN):
-        z = stft(padded[:, t:t + SZ])                                         # (2, 3073, 256)
+    for t in range(0, n, GEN):
+        start, stop = t - TRIM, t + GEN + TRIM
+        piece = y[:, max(0, start):stop]
+        if start < 0 or stop > n:
+            piece = np.pad(piece, ((0, 0), (max(0, -start), max(0, stop - n))))
+        z = stft(piece)
         ri = np.stack([z.real, z.imag], axis=1).reshape(1, 4, N_FFT // 2 + 1, DIM_T)[:, :, :DIM_F, :].astype(np.float32)
         ri[:, :, :3, :] = 0
         out = np.asarray(session.run(None, {name: ri})[0])
         out = np.pad(out, ((0, 0), (0, 0), (0, 1), (0, 0))).reshape(2, 2, N_FFT // 2 + 1, DIM_T)
-        pieces.append(istft(out[:, 0] + 1j * out[:, 1])[:, TRIM:-TRIM])
+        size = min(GEN, n - t)
+        music[:, t:t + size] = istft(out[:, 0] + 1j * out[:, 1])[:, TRIM:TRIM + size]
         if progress:
-            progress(min(1.0, (t + GEN) / (n + pad)))
-    return np.concatenate(pieces, axis=1)[:, :n] * BIAS
+            progress((t + size) / n)
+    music *= BIAS
+    return music
 
 
 def read_audio(path, seconds):
     """用 ffmpeg 解成 44.1 kHz 双声道浮点，(2, 样本)。单声道复制成两边。"""
-    cmd = [find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:a:0', '-vn', '-t', str(seconds), '-ar', str(RATE), '-ac', '2', '-f', 'f32le', '-']
+    quiet = fill(path).rstrip(',')
+    cmd = [find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', '-i', str(path), '-map', '0:a:0', '-vn', '-t', str(seconds), *(['-af', quiet] if quiet else []), '-ar', str(RATE), '-ac', '2', '-f', 'f32le', '-']
     done = subprocess.run(cmd, capture_output=True, creationflags=HIDE, stdin=subprocess.DEVNULL)
     if done.returncode != 0 or not done.stdout:
         text = done.stderr.decode('utf-8', 'replace').strip().splitlines()

@@ -96,10 +96,19 @@ def answers(work):
     return [r for r in rows if isinstance(r, dict) and isinstance(r.get('asked'), str) and isinstance(r.get('said'), str) and isinstance(r.get('t'), (int, float))]
 
 
+def timing(item):
+    rule = item['sched']
+    zone = rule.get('tz')
+    first = rule.get('at', rule.get('anchor', item.get('first_due', item.get('next_due'))))
+    when = spec.show(first, zone) + ('（本机时间）' if zone is None else '')
+    missed = '错过不补' if item.get('missed') == 'skip' else f"错过不超过 {item['grace']:g} 小时补一次"
+    return f'{spec.words(rule)}，首次 {when}，{missed}'
+
+
 def asked_text(item):
     """Viola问用户的那句话，一个字都不许多：标记、几点多久一次、要做的话、「同意吗？」。只认这一整句，所以它不能把这几样埋在一个别的问题里
     （比如「开头节奏你觉得怎么样？」），再拿用户随口的一句「挺好看的」当同意。"""
-    return ' '.join(f'{TAG.format(item["id"])}{spec.words(item["sched"])}，{what_it_does(item)}。同意吗？'.split())
+    return ' '.join(f'{TAG.format(item["id"])}{timing(item)}，{what_it_does(item)}。同意吗？'.split())
 
 
 def user_said_yes(work, item):
@@ -110,17 +119,21 @@ def user_said_yes(work, item):
     return bool(last) and bool(YES.fullmatch(said)) and not NO.search(said)
 
 
-def pick(work, arg):
+def pick(work, arg, expected=None):
     row = book.read(work, arg.upper()) if arg else None
+    if expected is not None and row != expected:
+        raise Bad('定时事项已更改，请重新确认。', 3)
     if row is None:
         have = '、'.join(book.items(work)) or '这个项目还没有定时事项'
         raise Bad(f'没有叫 {arg} 的定时事项。现有：{have}。')
+    if not book.belongs(work, row):
+        raise Bad('这项定时的项目已更换或无法确认，已停用。请在原项目里重新设置。')
     return row
 
 
 def describe(item):
     what = f'对Viola说「{item["text"]}」' if item['kind'] == 'say' else f'跑命令 `{" ".join(item["argv"])}`'
-    return f'{item["id"]}{"（" + item["name"] + "）" if item.get("name") else ""}：{spec.words(item["sched"])}，{what}'
+    return f'{item["id"]}{"（" + item["name"] + "）" if item.get("name") else ""}：{timing(item)}，{what}'
 
 
 def state_words(item):
@@ -130,7 +143,9 @@ def state_words(item):
     if status == 'paused':
         return '已暂停'
     if status == 'done':
-        return '做完了（只做一次的已经到过点）'
+        event = (item.get('last') or {}).get('event')
+        return {'done':'做完了', 'sent':'已交给Viola', 'waiting':'等用户处理', 'failed':'没做成',
+                'skipped':'已跳过', 'started':'已开始，尚未确认结果'}.get(event, '结果未知') + '（不会再排）'
     return f'生效中，下一次 {spec.show(item.get("next_due"), item["sched"].get("tz"))}'
 
 
@@ -168,7 +183,10 @@ def add_locked(work, ctx, a, role):
     rule, first = spec.make(a.at, a.every, a.once, a.tz, now)
     if not 0 <= a.grace <= 24 * 366:
         raise Bad('--grace 写错过多少小时以内还补做，0 到 8784 之间。')
-    item = dict(id=book.next_id(work), work=str(Path(work).resolve()), name=' '.join(a.name.split())[:40], sched=rule, next_due=first, missed=a.missed, grace=a.grace,
+    project_id = book.identity(work)
+    if not project_id:
+        raise Bad('无法核对这个项目，暂时不能添加定时事项。')
+    item = dict(id=book.next_id(work), instance=book.secrets.token_hex(16), project_id=project_id, work=str(Path(work).resolve()), name=' '.join(a.name.split())[:40], sched=rule, first_due=first, next_due=first, missed=a.missed, grace=a.grace,
                 created_by=role, created_at=round(now), status='active')
     if a.say is not None:
         item.update(kind='say', text=clean_text(a.say, '要对Viola说的话'))
@@ -197,7 +215,7 @@ def add_locked(work, ctx, a, role):
             item['approved_by'] = f'偏好：{why}'
     else:
         item['approved_by'] = 'owner'
-    if not book.write(work, item):
+    if not item['id'] or not book.write(work, item, create=True):
         raise Bad('写不进用户文件夹，没有定下来。请用户查一下那个文件夹能不能写。')
     started = f'第一次：{spec.show(first, rule.get("tz"))}。' if item['status'] == 'active' else ''
     return (f'已记下 {describe(item)}。{started}\n软件开着的时候（窗口或无头服务）到点就做，做的结果记在项目的 .creator/timers/runs.jsonl，'
@@ -211,6 +229,9 @@ def listing(work, ctx, a):
         return '这个项目还没有定时事项。'
     out = []
     for item in rows.values():
+        if not book.belongs(work, item):
+            out.append(f'- {item["id"]} 的项目已更换或无法确认，已停用。请在原项目里重新设置。')
+            continue
         try:
             last = item.get('last') or {}
             tail = f'；上一次 {spec.show(last["t"], item["sched"].get("tz"))}：{last.get("event")}' if last.get('t') else ''   # 按事项自己的时区显示，和「下一次」是同一把尺
@@ -234,7 +255,7 @@ def approve(work, ctx, a):
 
 
 def approve_locked(work, role, a):
-    item = pick(work, a.id)
+    item = pick(work, a.id, a.expected_item)
     if item['status'] != 'pending':
         return f'{item["id"]} 本来就不在等同意（现在：{state_words(item)}）。'
     if role == 'viola' and not user_said_yes(work, item):
@@ -245,7 +266,7 @@ def approve_locked(work, role, a):
     if nxt is None:
         if not book.delete(work, item['id']):
             raise Bad(STUCK.format(item['id']))
-        raise Bad(f'{item["id"]} 写的是只做一次的时刻，等同意的时候已经过去了，已经删掉。请重新定一个。')
+        raise Bad(f'{item["id"]} 写的是只做一次的时刻，等同意的时候已经过去了，已经删掉。请重新定一个。', 4 if a.expected_item is not None else 1)
     if not book.write(work, dict(item, status='active', next_due=nxt, approved_by='owner' if role == 'owner' else '用户的答复', approved_at=round(now))):
         raise Bad(STUCK.format(item['id']))
     return f'已同意 {describe(item)}。下一次 {spec.show(nxt, item["sched"].get("tz"))}。'
@@ -261,7 +282,7 @@ def pause_resume(work, ctx, a):
 
 
 def pause_resume_locked(work, a):
-    item = pick(work, a.id)
+    item = pick(work, a.id, a.expected_item)
     if a.op == 'pause':
         if item['status'] not in ('active', 'pending'):
             return f'{item["id"]} 现在是「{state_words(item)}」，不用暂停。'
@@ -284,9 +305,15 @@ def remove(work, ctx, a):
     with book.locked(work, lock_name(a.id)) as held:
         if not held:
             raise Bad(BUSY)
-        item = pick(work, a.id)
+        item = book.read(work, a.id.upper())
+        if item is None:
+            item = pick(work, a.id, a.expected_item)   # 没有了，由它说清
+        elif a.expected_item is not None and item != a.expected_item:
+            raise Bad('定时事项已更改，请重新确认。', 3)
         if not book.delete(work, item['id']):
             raise Bad(STUCK.format(item['id']))
+    if not book.belongs(work, item):
+        return f'已删掉 {item["id"]}。'
     return f'已删掉 {describe(item)}。'
 
 
@@ -312,6 +339,7 @@ def run(args, ctx):
         return USAGE, 0
     try:
         a = parser().parse_args(list(args))
+        a.expected_item = ctx.get('expected_item')  # compare under the item's lock, after the panel checked the displayed version
         work = Path(ctx['work'])
         if a.op == 'add':
             return add(work, ctx, a)

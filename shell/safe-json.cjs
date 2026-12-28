@@ -122,7 +122,6 @@ function recentsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS} = {}) {
     if (!loaded) {
       const got = readJson(file, isRecents, {quarantine: true, f, delays});
       if (got.state === 'unreadable') return {saved: false, list: target};
-      loaded = true;
       if (got.state === 'ok') {
         const disk = Array.isArray(got.value) ? got.value : [got.value];
         const seen = new Set(target.map(x => x && x.folder));
@@ -132,8 +131,10 @@ function recentsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS} = {}) {
       }
     }
     const text = JSON.stringify(target);
-    if (text === saved) return {saved: false, list: target};
-    writeAtomic(file, text, f, delays);
+    if (text === saved) { loaded = true; return {saved: false, list: target}; }
+    try { writeAtomic(file, text, f, delays); }
+    catch (e) { sayOnce('最近项目没有保存成功，请稍后再试。'); throw e; }
+    loaded = true;
     saved = text;
     return {saved: true, list: target};
   }

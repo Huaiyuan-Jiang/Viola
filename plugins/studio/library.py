@@ -78,16 +78,16 @@ def search(work, term, limit=100):
     for d in job_dirs(work):
         if len(hits) >= limit:
             break
-        info = job_info(d)
         result = field(d, 'result')
         card = field(d, 'card')
+        seat, number = w.show(result.get('seat'), 80), int(d.name)
         for k in ('task','reply','why','checks','goal','acceptance'):
             text = w.show(result.get(k) or card.get(k), 16000)
-            if hit := match(text, info['seat'], info['job'], k):
+            if hit := match(text, seat, number, k):
                 hits.append(hit)
         changed = result.get('changed')
         for file in changed if isinstance(changed,list) else ():
-            if hit := match(w.show(file), info['seat'], info['job'], 'file'):
+            if hit := match(w.show(file), seat, number, 'file'):
                 hits.append(hit)
             if len(hits) >= limit:
                 break
@@ -141,7 +141,38 @@ def draft(work, number):
     return dict(name=info['task'].splitlines()[0][:60], text=w.clean('\n'.join(text)[:8000],8000), steps=steps, job=number)
 
 
-def lane_info(work, key, row, detail=False):
+def pending(folder):
+    # 插件不加载核心，按项目消息里的有效提问和答复计数。读不全时不报零。
+    try:
+        seats = w.read(w.safe(folder,'.creator','project.json'))['seats']
+        log = w.safe(folder,'.creator','events.jsonl')
+        if log.stat().st_nlink != 1:
+            return None
+        asks, answered, seen = {}, set(), set()
+        with log.open('rb') as stream:
+            while line := stream.readline(1024 * 1024):
+                if not line.endswith(b'\n'):
+                    return None
+                event = json.loads(line)
+                if event.get('kind') != 'msg':
+                    continue
+                key = event['id']
+                if key in seen:
+                    continue
+                seen.add(key)
+                if event.get('re'):
+                    answered.add(event['re'])
+                if event.get('ask') and event.get('to') == 'owner':
+                    asks[key] = event['sender']
+        open_ids = asks.keys() - answered
+        if any(asks[k] not in seats for k in open_ids):
+            return None
+        return len(open_ids)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def lane_info(work, key, row, detail=False, prompts=None):
     folder = w.safe(work.parent, '创作草稿-'+w.ident(key))
     if row.get('dir') != folder.name or row['identity'] != w.token(folder):
         raise ValueError
@@ -150,8 +181,13 @@ def lane_info(work, key, row, detail=False):
     status = job.get('status')
     status = ('done' if status == 'done' else 'waiting' if status == 'waiting' else
               'failed' if status else 'uncertain')
+    count = pending(folder) if prompts is None else len(prompts)
+    if count:
+        status = 'waiting'
+    elif count is None:
+        status = 'uncertain'
     value = dict(id=key, name=row['name'], text=row['text'], status=status, last=job.get('reply','')[:800],
-                 questions=0, collected=row.get('collected',[]), at=row.get('at',0))
+                 questions=count, collected=row.get('collected',[]), at=row.get('at',0))
     if detail:
         value['messages'] = list(deque(messages(folder), maxlen=80))
     return value

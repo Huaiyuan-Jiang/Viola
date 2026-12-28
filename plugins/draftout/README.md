@@ -6,7 +6,7 @@
     python {kit}/tool.py draftout 第1集 --to 交付/第1集_剪映草稿 --replace
 
 - `--to`：放哪，相对工作目录。默认 `导出/剪映草稿/集名`。
-- `--replace`：那里已经有一份这个命令导出的草稿时，删掉重导。不是这个命令导出的东西不删。
+- `--replace`：兼容旧命令。同名时新草稿和安装包都自动编号，原目录不动。
 - `--copy`：素材复制进草稿文件夹，不用硬链接。
 - `--pack`：做成给客户电脑用的免路径安装包，默认放 `导出/剪映草稿包/集名_剪映草稿安装包/`（`--to` 指的是这个包的位置）。见下面「免路径安装包」。
 
@@ -31,7 +31,7 @@
 
 - 结构照剪映 11.x 自己写的草稿：一段画面一条素材；画面片段带齐 speed、canvas、sound_channel_mapping、vocal_separation、placeholder_info 五种附属素材；素材都有 `local_material_id` 并登记进 `draft_meta_info.json`；`draft_content.json` 的 `id`、`Timelines/project.json` 的 `main_timeline_id`、`timeline_layout.json` 的 `activeTimeline` 是同一个；`Timelines/<编号>/` 下放四份内容副本，根目录放 `.bak` 和 `template-2.tmp`。
 - 素材放进草稿文件夹自己的 `video/`、`audio/`、`image/`，草稿里写剪映的占位路径 `##_draftpath_placeholder_<固定编号>_##/video/文件名`，不写盘符。整个文件夹复制进剪映的草稿目录（剪映「设置 → 草稿位置」）就能打开，换电脑也一样。
-- 素材默认硬链接（同一个盘，不多占地方），硬链接不了才复制。硬链接和项目里的原文件是同一个文件：别对草稿文件夹里的素材用 `ffmpeg -y` 原地重写。
+- 素材默认复制。只有指定 --link 才会尝试硬链接，重导不会解除旧稿里的硬链接。硬链接和项目里的原文件是同一个文件：别对草稿文件夹里的素材用 `ffmpeg -y` 原地重写。
 - 软件自己生成的素材：纯色片段做成一张画布大小的纯色 PNG；视频上的定格用 ffmpeg 抽那一帧做成 PNG。
 - 草稿文件夹里另有一份 `剪映草稿说明.txt`，写怎么打开、哪些地方和软件里不完全一样。
 - 写完自己核一遍（编号、引用、素材文件、占位路径），有问题退出码 1。

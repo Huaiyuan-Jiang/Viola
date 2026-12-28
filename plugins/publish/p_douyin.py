@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import confirm
 from .checks import Bad
 
 NAME = 'douyin'
@@ -292,10 +293,12 @@ def open_home(page, cfg, expect):
     if on_login_page(page):
         page.stop('登录', '页面停在登录页：登录已经失效。' + login_howto(cfg))
     if expect:
-        try:
-            page.pg.get_by_text(expect, exact=True).first.wait_for(state='attached', timeout=20000)
-        except page.timeout_error:
-            page.stop('核对账号', f'页面上没看到账号名「{expect}」，登录的可能是别的账号。为了不发错号，停下。')
+        confirm.account(page, site(cfg), cfg, expect)
+
+
+def without_title(text, title):
+    # 只去掉行首完整的片名。即使状态在前，也不能把「定时发布失败」删成「定时发布」。
+    return re.sub(r'^[ \t]*' + re.escape(title) + r'(?=\s|$)', ' ', text, count=1, flags=re.M) if title else text
 
 
 def row_of(page, title):
@@ -305,19 +308,44 @@ def row_of(page, title):
     cell = cell.first
     for up in ('xpath=../..', 'xpath=../../..'):
         text = cell.locator(up).inner_text()
-        if any(w in text.replace(title, ' ') for w in ('审核', '已发布', '未通过', '定时', '仅自己可见')):   # 标题自己带的字不算：标题叫「审核流程教程」，第一层就有「审核」，状态那一栏还在更外面一层
+        if any(w in without_title(text, title) for w in ('审核', '已发布', '未通过', '定时', '仅自己可见')):   # 标题自己带的字不算：标题叫「审核流程教程」，第一层就有「审核」，状态那一栏还在更外面一层
             return text
     return cell.locator('xpath=../..').inner_text()
 
 
-def read_state(text, title=''):
+def read_state(text, title='', *, bili=False):
     """作品管理页那一行的文字归成 rejected、reviewing、scheduled、published。认不出就回 unknown。
     标题自己的字不算：标题叫「定时发布技巧」的作品，不能因为行里有「定时」两个字就被认成定时的。"""
-    text = text.replace(title, ' ') if title else text
-    for word, state in (('未通过', 'rejected'), ('审核中', 'reviewing'), ('定时', 'scheduled'), ('已发布', 'published')):
-        if word in text:
-            return state
+    text = without_title(text, title)
+    if '未通过' in text:
+        return 'rejected'
+    if any(word in text for word in ('失败', '取消', '撤销', '未成功')):
+        return 'unknown'
+    if '审核中' in text:
+        return 'reviewing'
+    if '已发布' in text or (bili and '开放浏览' in text):
+        return 'published'
+    if re.search(r'(?:^|\s)(?:已设为|已)?定时发布(?:[ \t]+\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,2})?(?:[ \t]+\d\d?:\d\d)?)?[ \t]*$', text, re.M):
+        return 'scheduled'
     return 'unknown'
+
+
+def list_ready(body):
+    if re.search(r'加载中|正在加载|加载[.。…]|加载失败', body):
+        return False
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    # 状态和紧接它的日期可能分行。栏目名不算作品名，日期也不能跨过别的栏目。
+    headers = {'作品管理', '稿件管理', '已发布', '开放浏览', '未通过', '审核中', '仅自己可见', '定时发布', '全部'}
+    for i, line in enumerate(lines):
+        if line in ('暂无作品', '暂无稿件', '暂无数据', '还没有作品'):
+            return True
+        if i + 1 < len(lines):
+            if line in ('已发布','开放浏览','未通过','审核中','仅自己可见','定时发布'):
+                line += ' ' + lines[i+1]
+        if i and lines[i - 1] not in headers and re.fullmatch(
+                r'(?:已发布|开放浏览|未通过|审核中|仅自己可见|定时发布)\s+\d{4}[-/]\d\d?[-/]\d\d?\s+\d\d?:\d\d(:\d\d)?', line):
+            return True
+    return False
 
 
 def look_up(page, cfg, title):
@@ -325,7 +353,15 @@ def look_up(page, cfg, title):
     page.pause(3000)
     if on_login_page(page):
         page.stop('登录', '作品管理页停在登录页：登录已经失效。' + login_howto(cfg))
-    return row_of(page, title)
+    for _ in range(10):
+        row = row_of(page, title)
+        if row is not None:
+            return row
+        body = page.body()
+        if list_ready(body):
+            return row_of(page, title)
+        page.pause(500)
+    page.stop('查重', '作品列表还没显示完整，查不了同名作品，请稍后再试。')
 
 
 def check_login_live(cfg, shots):
@@ -362,7 +398,8 @@ def fill_form(page, cfg, sheet, files, say):
         pg.wait_for_selector('input[type=file]', state='attached', timeout=60000)
     except page.timeout_error:
         page.stop('上传', '上传页上没有选择视频的框。多半是平台改版了。')
-    pg.locator('input[type=file]').first.set_input_files(files['video'], timeout=60000)
+    confirm.account(page, site(cfg), cfg)
+    confirm.upload_video(page, files['video'])
     say('视频已交给上传框')
     page.find('等表单', pg.get_by_text('设置封面'), '「设置封面」（视频传上去后才出现）', FORM_MS)
     page.pause(2000)
@@ -373,22 +410,17 @@ def fill_form(page, cfg, sheet, files, say):
     box = page.find('标题', pg.get_by_placeholder('填写作品标题'), '标题输入框')
     box.fill(sheet['title'])
     editor = page.find('简介', pg.locator('[contenteditable=true]'), '简介输入框')
+    editor.fill('')
     editor.click()
     pg.keyboard.type(sheet['desc'] + ' ', delay=8)
     for tag in sheet['topics']:
         pg.keyboard.type('#' + tag, delay=20)
         page.pause(700)
         pg.keyboard.press('Space')
-    got = editor.inner_text()
-    lost = [t for t in sheet['topics'] if '#' + t not in got]
-    if box.input_value() != sheet['title'] or lost:
-        page.stop('标题和话题', f'填完回读不对：标题={box.input_value()!r}，缺的话题={lost}。')
+    confirm.text(page, sheet, False)
     say('标题、简介、话题已填')
     if sheet.get('collection'):
-        page.find('合集', pg.get_by_text('请选择合集'), '「请选择合集」').click()
-        page.pause(800)
-        page.find('合集', pg.locator('.semi-select-option:visible', has_text=sheet['collection']), f'合集「{sheet["collection"]}」').click()
-        page.pause(600)
+        confirm.choose(page, '合集', '.semi-select-option:visible', sheet['collection'])
         say('合集已选')
     page.find('封面', pg.get_by_text('选择封面', exact=True), '「选择封面」').click()
     page.pause(1500)
@@ -401,6 +433,7 @@ def fill_form(page, cfg, sheet, files, say):
                 slots.last.click(force=True)
         except page.timeout_error:
             page.stop(step, '点了封面上传位，没有弹出选文件的框。')
+        confirm.account(page, site(cfg), cfg)
         chooser.value.set_files(path)
         page.pause(2500)
 
@@ -440,27 +473,63 @@ def fill_form(page, cfg, sheet, files, say):
     say('视频传完，表单填好')
 
 
+def hand_over(page, stop):
+    """交还当前标签页。等用户关掉它后再退出 Playwright，否则离开 session 就会连表单一起关掉。"""
+    pg = page.pg
+    if pg.is_closed() is True:
+        return
+    try:
+        pg.bring_to_front()
+        cdp = pg.context.new_cdp_session(pg)
+        window = cdp.send('Browser.getWindowForTarget')
+        if window['bounds']['windowState'] == 'minimized':
+            cdp.send('Browser.setWindowBounds', {'windowId':window['windowId'], 'bounds':{'windowState':'normal'}})
+        cdp.detach()
+    except Exception:
+        pass
+    try:
+        pg.evaluate("""() => {
+          const note = document.createElement('button');
+          note.type = 'button';
+          note.textContent = '小薇已停止操作。请核对片子、文字、平台、账号和时间，再自行发布。不发就关掉这页。点这里收起提示。';
+          note.style.cssText = 'position:fixed;top:8px;left:5%;width:90%;z-index:2147483647;background:#fff7cf;color:#222;padding:12px;cursor:pointer';
+          note.addEventListener('click', e => { e.stopPropagation(); note.remove(); });
+          document.body.appendChild(note);
+        }""")
+    except Exception:
+        pass   # 网页限制插入提示时，也不能因此丢掉已填的内容
+    stop.handed = True
+    try:
+        pg.wait_for_event('close', timeout=0)
+    except Exception:
+        if not pg.is_closed():
+            raise
+
+
 def publish(cfg, sheet, files, shots, send, before_click, say=lambda _m: None):
     """send 为假时只填表不点发布（预检）。before_click() 在点发布按钮前调用，让调用方先记「正在发」。
     回 dict(state=published|reviewing|scheduled|unknown|dry, text, shot)；某一步走不通抛 Stop。"""
     with session(cfg) as ctx:
         page = Page(ctx.new_page(), shots, sheet['id'])
         page.pg.set_default_timeout(18000)
+        in_form = False
         try:
             open_home(page, cfg, cfg.get('页面上的账号名'))
             say('账号核对过')
             if look_up(page, cfg, sheet['title']) is not None:
                 page.stop('查重', f'作品管理页里已经有标题完全一样的「{sheet["title"]}」，为了不重复发，停下。是不是已经发过了？用 状态 --live 看。')
+            in_form = send and not cfg.get('无窗口')
             fill_form(page, cfg, sheet, files, say)
             page.shot('发布前')
             button = page.find('发布', page.pg.get_by_role('button', name='发布', exact=True), '「发布」按钮')
             if sheet.get('at'):
                 schedule_kept(page, sheet['at'], SCHEDULE_FIELD)   # 等上传、传封面那几分钟里定时可能被改回立即发布，点之前再核
+            confirm.review(page, site(cfg), cfg, sheet, False)
             if not send:
                 return dict(state='dry', text='表单填好了，没有点发布。', shot=f'{sheet["id"]}_发布前.png')
-            if page.pg.get_by_placeholder('填写作品标题').input_value() != sheet['title']:
-                page.stop('发布前核对', '点发布之前读回来的标题变了，停下。')
-            before_click()
+            confirm.final_review(page, site(cfg), cfg, sheet, False,
+                                 lambda: schedule_kept(page, sheet['at'], SCHEDULE_FIELD), before_click)
+            in_form = False
             button.click()
             try:
                 page.pg.wait_for_url('**/content/manage**', timeout=600000)
@@ -470,9 +539,15 @@ def publish(cfg, sheet, files, shots, send, before_click, say=lambda _m: None):
             text = row_of(page, sheet['title'])
             shot = page.shot('发布后')
             if text is None:
-                return dict(state='unknown', text='跳到了作品管理页，但还没在列表里看到这个标题。', shot=shot)
+                return dict(state='not_found', text='跳到了作品管理页，但还没在列表里看到这个标题。', shot=shot)
             return dict(state=read_state(text, sheet['title']), text=' '.join(text.split())[:300], shot=shot)
-        except Stop:
+        except Bad:
             raise
-        except page.timeout_error as error:
-            page.stop('页面', f'页面操作超时：{str(error).splitlines()[0][:140]}')
+        except Exception as error:
+            if not in_form and not (send and not cfg.get('无窗口') and isinstance(error, Stop) and error.step == '核对账号'):
+                if isinstance(error, page.timeout_error):
+                    page.stop('页面', '页面操作超时。')
+                raise
+            stop = error if isinstance(error, Stop) else Stop('核对表单', '网页上的控件已变化，没能完成核对。')
+            hand_over(page, stop)
+            raise stop

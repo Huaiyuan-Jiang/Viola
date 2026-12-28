@@ -75,10 +75,8 @@ function compare(timeline,draftDir){
       if(!rs)return;
       const src=rs.source_timerange,mat=mats.get(rs.material_id)||{};
       const photo=!src||mat.type==='photo';
-      for(const kl of rs.common_keyframes||[]){
-        const prop=KF[kl.property_type];if(!prop){diff(at,'认不出的关键帧',kl.property_type,'');continue;}
-        const list=(kl.keyframe_list||[]).map(k=>[photo?k.time_offset/US:(k.time_offset-src.start)/US/(rs.speed||1),k.values[0]]).sort((x,y)=>x[0]-y[0]);
-        if(!list.length)continue;out.keys.checked++;
+      const check=(prop,list)=>{
+        out.keys.checked++;
         let worst=0;
         for(let u=0;u<=c.duration+1e-9;u+=1/fps){
           const t=c.start+Math.min(u,c.duration-1e-6);const v=kfAt(list,t-c.start);
@@ -86,16 +84,20 @@ function compare(timeline,draftDir){
           const err=prop==='volume'?(v<0.01&&e<0.01?0:Math.abs(db(v)-db(e))):Math.abs(v-e);worst=Math.max(worst,err);out.keys.samples++;
           if(err>TOL[prop]){diff(at,'关键帧 '+prop+' 在片段第 '+u.toFixed(3)+' 秒',+e.toFixed(6),+v.toFixed(6));break;}}
         out.keys.worst[prop]=Math.max(out.keys.worst[prop]||0,worst);
+      };
+      const have=new Set();
+      for(const kl of rs.common_keyframes||[]){
+        const prop=KF[kl.property_type];if(!prop){diff(at,'认不出的关键帧',kl.property_type,'');continue;}
+        const list=(kl.keyframe_list||[]).map(k=>[photo?k.time_offset/US:(k.time_offset-src.start)/US/(rs.speed||1),k.values[0]]).sort((x,y)=>x[0]-y[0]);
+        if(list.length){have.add(prop);check(prop,list);}
       }
       const need=['x','y','scale','rotation'].filter(p=>keyed.has(p)).map(p=>p);
       if(w.kind!=='audio'&&(keyed.has('opacity')||c.alpha_in||c.alpha_out))need.push('alpha');
       if(w.kind!=='text'&&!(c.solid||c.freeze||(doc.media[c.media]&&doc.media[c.media].kind==='image'))&&(keyed.has('volume')||!plainFade(c)))need.push('volume');
-      const have=new Set((rs.common_keyframes||[]).map(k=>KF[k.property_type]));
       for(const p of need)if(!have.has(p)){
         // 关键帧烘出来是一条平线时导出写成静态值，这时用读回来的静态值比
         const v=p==='alpha'?b.opacity:p==='volume'?b.volume:b[p];
-        const e=p==='alpha'?M.alphaAt(c,c.start):p==='volume'?M.gainAt(c,c.start):M.valueAt(c,p,c.start);
-        out.fields++;if(Math.abs(v-e)>TOL[p])diff(at,'少了 '+p+' 的关键帧',e,v);}
+        check(p,[[0,v]]);}
     });
   }
   return out;

@@ -101,12 +101,22 @@ function boundary(folder,draft){
       throw Error(inside.OUT);
     return dir;
   }
+  function occupied(){
+    const key=n=>n.replace(/[\s.]+$/g,'').replace(/[\s.]+(?=\.[^.]+$)/,'').toUpperCase();
+    const taken=new Set(fs.readdirSync(output()).map(key));
+    const sub=files.walk(output(),['字幕']);
+    if(sub&&fs.lstatSync(sub).isDirectory())
+      for(const name of fs.readdirSync(sub))if(/\.srt$/i.test(name))taken.add(key(name));
+    return (stem,ext)=>taken.has(key(stem+'.'+ext))||taken.has(key(stem+'.srt'));
+  }
   async function publish(tmp,out,stem,ext){
+    const busy=occupied();
     const src=files.resolve(temp(tmp),out);
     if(!src||!src.st.isFile()||src.st.nlink!==1)throw Error(inside.OUT);
     // 同一卷上原子占用新名字，成功后移除临时名字。绝不 rename 到别人刚写入的路径。
     for(let k=1;k<=10000;k++){
-      const file=stem+(k===1?'':'_'+k)+'.'+ext;
+      const name=stem+(k===1?'':'_'+k),file=name+'.'+ext;
+      if(busy(name,ext))continue;
       if(invalid(file))throw Error(inside.OUT);
       const dest=path.join(output(),file);
       try{
@@ -134,38 +144,90 @@ function boundary(folder,draft){
     throw Error('同名文件太多，请换一个名称。');
   }
   // 所有成片就绪后才占用新名字。失败只撤回本次创建、身份仍相同的文件。
-  function batch(tmp,items,ext,cancelled){
+  async function batch(tmp,items,ext,cancelled){
     const pending=items.map(({out,stem})=>{
       const hit=files.resolve(temp(tmp),out);
       if(!hit||!hit.st.isFile()||hit.st.nlink!==1||!hit.st.size||invalid(stem))throw Error(inside.OUT);
-      return {hit,out,stem};
+      return {hit,out,stem,original:fs.lstatSync(hit.abs,{bigint:true})};
     });
-    const made=[];
+    const made=[],busy=occupied();
+    const version=f=>fs.lstatSync(f,{bigint:true});
+    const sameVersion=(a,b)=>a&&b&&b.isFile()&&a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&
+      a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs&&a.birthtimeNs===b.birthtimeNs&&a.nlink===b.nlink;
     try{
-      for(const {hit,out,stem} of pending){
+      for(const {hit,out,stem,original} of pending){
         for(let k=1;;k++){
           if(k>10000)throw Error('同名文件太多，请换一个名称。');
           if(cancelled())throw Error('已停止。');
           const name=stem+(k===1?'':'_'+k),file=name+'.'+ext;
+          if(busy(name,ext))continue;
           const dest=path.join(output(),file);
           // 烧进画面的字幕文件在 字幕/ 里和成片同名，那里已有同名的也算占了这个名字
           const taken=[file,name+'.srt',path.join('字幕',name+'.srt')].map(n=>fs.lstatSync(path.join(output(),n),{throwIfNoEntry:false}));
           if(taken.some(st=>st&&(!st.isFile()||st.nlink!==1)))throw Error(inside.OUT);
           if(taken.some(Boolean))continue;
           const src=files.resolve(temp(tmp),out);
-          if(!src||src.st.ino!==hit.st.ino||src.st.dev!==hit.st.dev||src.st.nlink!==1)throw Error(inside.OUT);
-          try{fs.linkSync(src.abs,dest);}catch(e){if(e.code==='EEXIST')continue;throw e;}
-          made.push({file,st:src.st});
+          if(!src||src.st.ino!==hit.st.ino||src.st.dev!==hit.st.dev||src.st.nlink!==1||!sameVersion(original,version(src.abs)))throw Error(inside.OUT);
+          try{
+            fs.linkSync(src.abs,dest);
+            const linked=version(dest);
+            if(linked.dev!==original.dev||linked.ino!==original.ino||linked.size!==original.size||linked.mtimeNs!==original.mtimeNs)throw Error(inside.OUT);
+            made.push({file,st:linked});
+          }catch(e){
+            if(e.code==='EEXIST')continue;
+            if(!['ENOTSUP','EOPNOTSUPP','EPERM','ENOSYS','EXDEV','EINVAL'].includes(e.code))throw e;
+            // 移动盘不支持硬链接。先独占目标并记下身份，写到一半失败也只撤回自己的文件。
+            let fd;
+            try{fd=await fs.promises.open(dest,'wx');}catch(err){if(err.code==='EEXIST')continue;throw err;}
+            try{
+              const st=await fd.stat();
+              const created={file};
+              made.push(created);
+              try{
+                const input=await fs.promises.open(src.abs,'r');
+                try{
+                  if(!sameVersion(original,await input.stat({bigint:true})))throw Error(inside.OUT);
+                  for await(const chunk of input.createReadStream({autoClose:false})){
+                    if(cancelled())throw Error('已停止。');
+                    await fd.writeFile(chunk);
+                  }
+                  if(!sameVersion(original,await input.stat({bigint:true})))throw Error(inside.OUT);
+                }finally{await input.close();}
+                const final=files.resolve(output(),file);
+                if(!final||!final.st.isFile()||final.st.nlink!==1||final.st.size!==hit.st.size||
+                   final.st.dev!==st.dev||final.st.ino!==st.ino)throw Error(inside.OUT);
+              }finally{
+                // Windows 关闭写句柄时才更新写入时间。之后的同名覆盖也可能沿用原文件编号。
+                const written=await fd.stat({bigint:true});
+                await fd.close();
+                const saved=version(dest);
+                if(!saved.isFile()||saved.nlink!==1n||saved.dev!==written.dev||saved.ino!==written.ino||saved.size!==written.size)throw Error(inside.OUT);
+                created.st=saved;
+              }
+            }finally{if(fd.fd!==-1)await fd.close();}
+          }
           break;
         }
       }
       if(cancelled())throw Error('已停止。');
-      for(const {hit} of pending){temp(tmp);fs.unlinkSync(hit.abs);}
+      for(const {file,st} of made)if(!sameVersion(st,version(path.join(output(),file))))throw Error(inside.OUT);
+      for(const [i,{hit,original}] of pending.entries()){
+        temp(tmp);
+        const m=made[i],linked=m.st.nlink===2n;
+        if(!sameVersion(linked?m.st:original,version(hit.abs)))throw Error(inside.OUT);
+        fs.unlinkSync(hit.abs);
+        if(linked){
+          const st=version(path.join(output(),m.file));
+          if(st.nlink!==1n||st.dev!==m.st.dev||st.ino!==m.st.ino||st.size!==m.st.size||st.mtimeNs!==m.st.mtimeNs)throw Error(inside.OUT);
+          m.st=st;
+        }
+      }
+      for(const {file,st} of made)if(!sameVersion(st,version(path.join(output(),file))))throw Error(inside.OUT);
       return made.map(m=>m.file);
     }catch(e){
       for(const {file,st} of made)try{
-        const dest=path.join(output(),file),current=fs.lstatSync(dest);
-        if(current.isFile()&&current.dev===st.dev&&current.ino===st.ino)fs.unlinkSync(dest);
+        const dest=path.join(output(),file);
+        if(sameVersion(st,version(dest)))fs.unlinkSync(dest);
       }catch{}
       throw e;
     }

@@ -306,10 +306,10 @@
     wall.append(grid);
     container.append(wall);
 
-    function call(name, arg) {
+    function call(name, arg, job) {
       var f = cb[name];
       if (typeof f !== 'function') return Promise.resolve();
-      try { return Promise.resolve(f(arg)); } catch (e) { return Promise.reject(e); }
+      try { return Promise.resolve(f(arg, job)); } catch (e) { return Promise.reject(e); }
     }
     function later(fn, ms) { var t = setTimeout(function () { timers = timers.filter(function (x) { return x !== t; }); fn(); }, ms); timers.push(t); return t; }
     function seatById(id) { for (var i = 0; i < S.seats.length; i++) if (idOf(S.seats[i]) === id) return S.seats[i]; return null; }
@@ -384,7 +384,7 @@
       view.dot.title = doing ? st.label + '：' + doing : seat.line ? st.label + '：' + clip(seat.line, 40) : st.label;
       var nameKids = [el(doc, 'b', 'bw-title', title)];
       if (isViola(seat) && title !== 'Viola') nameKids.push(el(doc, 'span', 'bw-tag bw-tag--viola', 'Viola'));
-      if (seat.read_only === true) { var ro = el(doc, 'span', 'bw-tag bw-tag--ro', '只读'); ro.title = '只看文件给建议，不改项目里的文件'; nameKids.push(ro); }
+      if (seat.read_only === true) { var ro = el(doc, 'span', 'bw-tag bw-tag--ro', '只读'); ro.title = '让它只看不改。Antigravity 真的只能看项目文件；别家改了，会停下它并告诉你，运行命令、看项目外文件不事先拦。'; nameKids.push(ro); }
       view.name.replaceChildren.apply(view.name, nameKids);
       view.about.className = 'bw-about' + (about || isViola(seat) ? '' : ' is-empty');
       view.about.textContent = about ? clip(about, ABOUT_SHOW) : isViola(seat) ? VIOLA_ABOUT : '未写分工';
@@ -542,7 +542,7 @@
       sw.setAttribute('role', 'switch'); sw.setAttribute('aria-checked', on ? 'true' : 'false'); sw.setAttribute('aria-label', '只读');
       sw.append(el(doc, 'span', 'bw-switch-knob'));
       var txt = el(doc, 'div', 'bw-switch-text');
-      txt.append(el(doc, 'b', '', '只读'), el(doc, 'span', '', '只看文件给建议，不改项目里的文件'));
+      txt.append(el(doc, 'b', '', '只读'), el(doc, 'span', '', '让它只看不改。Antigravity 真的只能看项目文件；别家改了，会停下它并告诉你，运行命令、看项目外文件不事先拦。'));
       var val = !!on;
       function set(v) { val = !!v; sw.classList.toggle('is-on', val); sw.setAttribute('aria-checked', val ? 'true' : 'false'); }
       sw.addEventListener('click', function () { set(!val); });
@@ -602,12 +602,13 @@
         stopB.disabled = !st.busy; if (!st.busy) stopB.title = '它现在没在干活';
         actions.append(logB, stopB);
         if (!isViola(seat)) {
-          var armed = false;
+          var armed = false, removeJob;
           var rmLabel = el(doc, 'span', '', '移除成员');
           var rmB = button(doc, 'bw-act bw-act--danger bw-act--remove', undefined, function () {
-            if (!armed) { armed = true; rmB.classList.add('is-armed'); rmLabel.textContent = '确认移除成员'; later(function () { if (armed) { armed = false; rmB.classList.remove('is-armed'); rmLabel.textContent = '移除成员'; } }, 4000); return; }
+            var job = seatById(id)?.job;
+            if (!armed || job !== removeJob) { armed = true; removeJob = job; rmB.classList.add('is-armed'); rmLabel.textContent = job == null ? '确认移除成员' : '停下并移除成员'; later(function () { if (armed) { armed = false; rmB.classList.remove('is-armed'); rmLabel.textContent = '移除成员'; } }, 4000); return; }
             busy(true);
-            call('onRemoveSeat', id).then(function () { closeDialog(); }, function (e) { busy(false); showErr(e); });
+            call('onRemoveSeat', id, removeJob).then(function () { if (dialog && dialog.mask === mask) closeDialog(); }, function (e) { busy(false); showErr(e); });
           });
           rmB.append(icon(doc, 'trash'), rmLabel);
           actions.append(rmB);
@@ -625,8 +626,10 @@
         var pm = picker.value();
         return running && (pm.base !== seat.base || pm.model !== seat.model || ro.value() !== (seat.read_only === true));
       }
+      var shownJob;
       function restate() {
         var m = moving();
+        shownJob = m ? seat.job : null;
         stopNote.textContent = m ? titleOf(seat) + '正在干活：保存会先让它停下手上这件，做到一半的东西留在文件夹里，再按新的设置接着用。' : '';
         stopNote.classList.toggle('hidden', !m);
         if (!sending) ok.textContent = isEdit ? (m ? '停下并保存' : '保存') : '加入项目';
@@ -667,11 +670,15 @@
         var payload = {base: v.base, model: v.model, title: v.title, trade: isEdit ? String(seat.trade || '') : '', about: v.about, read_only: ro.value()};
         if (effort.value() !== null) payload.effort = effort.value();   // 思考档：调不了的不带，核心存着的不动
         if (isEdit) payload = Object.assign({seat: id}, payload);
+        var current = isEdit && seatById(id);
+        if (current) seat = current;
         var stopping = moving();
+        if (stopping && shownJob !== seat.job) { restate(); return; }
+        if (stopping) payload.stop_job = seat.job;
         sending = true; busy(true); if (stopping) ok.textContent = '正在停下…';
         call(isEdit ? 'onUpdateSeat' : 'onAddSeat', payload).then(function (r) {
           if (r && r.ok === false) { busy(false); showErr(r.why || '没保存成，再试一次'); return; }
-          closeDialog();
+          if (dialog && dialog.mask === mask) closeDialog();
         }, function (e) { busy(false); showErr(e); }).then(function () { sending = false; restate(); }, function () { sending = false; restate(); });
       }
       function onKey(ev) {

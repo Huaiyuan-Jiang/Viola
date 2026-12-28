@@ -6,6 +6,8 @@
 ops.py 末尾把这里的 COMMANDS 并进去，cut list 借 when() 写修改时间。
 """
 import os
+import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 
 from . import history, live, ops
@@ -104,13 +106,48 @@ def template_record(work, name):
     return live.folder(work) / '模板' / f'{name}.json'
 
 
-def move_history(work, old, new_box):
-    src = history._box(work, old)
-    if src.is_dir() and not new_box.exists():
-        new_box.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(src, new_box)
-        return True
-    return False
+def move_exclusive(src, dst):
+    # Win32 改名在目标存在时失败。其他平台的普通文件用硬链接抢占名字。
+    if os.name == 'nt' or src.is_dir():
+        os.rename(src, dst)
+    else:
+        os.link(src, dst)
+        try:
+            src.unlink()
+        except OSError:
+            dst.unlink()
+            raise
+
+
+def move_group(pairs, finish=None):
+    # 现场记录、历史和时间线一起搬，最后更新显示名。中途失败就按反序还原。
+    moved = []
+    try:
+        for src, dst in pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            move_exclusive(src, dst)
+            moved.append((src, dst))
+        if finish:
+            finish()
+    except (OSError, Bad):
+        failed = []
+        for src, dst in reversed(moved):
+            try:
+                move_exclusive(dst, src)
+            except OSError:
+                failed.append(dst.name)
+        if failed:
+            raise Bad('没能全部还原，请先核对' + '、'.join(failed) + '。')
+        raise
+
+
+def free_name(work, name):
+    # 时间线和各种旧记录都没占用的名字。
+    n = 2
+    while any(os.path.lexists(p) for p in (ops.episode(work, f'{name}_{n}', must=False)[2], history._box(work, f'{name}_{n}'),
+                                           *side_files(work, f'{name}_{n}'), template_record(work, f'{name}_{n}'))):
+        n += 1
+    return f'{name}_{n}'
 
 
 def cmd_rename(work, me, argv):
@@ -124,26 +161,45 @@ def cmd_rename(work, me, argv):
     if new == name:
         raise Bad('新名字和原来一样，没改。')
     case_only = os.path.normcase(new) == os.path.normcase(name)
-    if npath.exists() and not case_only:
-        raise Bad(f'已经有一集叫 {new} 了（{nrel}），没改。换个名字，或者先 cut delete {new} 看看那一集还要不要。')
+    if case_only:
+        npath = path.with_name(new + '.json')
     jobs = exporting(work, name)
     if jobs:
         raise Bad(f'出片 {"、".join(jobs)} 正在出 {name}，没改名。等它出完（cut wait {jobs[0]}）再改。')
     holders, missed = [], []
     try:
-        with live.Lock(work, name, wait=2), live.Lock(work, new, wait=2):
+        with ExitStack() as locks:
+            for key in sorted({os.path.normcase(name), os.path.normcase(new)}):
+                locks.enter_context(live.Lock(work, key, wait=2))
+            if not case_only and os.path.lexists(npath):
+                raise Bad(f'已经有一集叫 {new} 了（{nrel}），没改。换个名字。')
+            original = history._id(ops.read_bytes(path))
             doc, clips, length, at = facts(path, rel)
-            os.replace(path, npath)
-            moved = move_history(work, name, history._box(work, new)) if not case_only else False
-            for f in side_files(work, name) + [template_record(work, name)]:
-                if f.is_file() and not case_only:
-                    target = f.with_name(new + f.name[len(name):])
-                    if not target.exists():
-                        os.replace(f, target)
-            if doc.get('name') == name:   # 剪辑页集菜单显示的是时间线里的 name：跟原集名一样（没另起显示名）才跟着改
-                doc['name'] = new
-                ops.stamp(doc, me, f'改名叫 {new}')
-                ops.write(npath, doc)
+            pairs = [(path, npath)]
+            moved = False
+            if not case_only:
+                old_box, new_box = history._box(work, name), history._box(work, new)
+                other = [(old_box, new_box)]
+                other.extend(zip(side_files(work, name), side_files(work, new)))
+                other.append((template_record(work, name), template_record(work, new)))
+                kinds = ('以前存的版本', '改动记录', '更早的改动记录', '谁在改的记录', '套模板的记录')
+                kept = [f'{kind}在 .creator/{dst.as_posix().rpartition("/.creator/")[2]}' for kind, (_, dst) in zip(kinds, other) if os.path.lexists(dst)]
+                if kept:
+                    raise Bad(f'以前有过一集叫 {new}，它的时间线文件不在了，这些旧记录还在：{"；".join(kept)}。'
+                              f'没改名，旧记录也没动，免得两集的旧版混在一起。请换个名字，比如 {free_name(work, new)}。')
+                moved = old_box.is_dir()
+                pairs.extend((src, dst) for src, dst in other if src.exists())
+
+            def finish():
+                if doc.get('name') == name:
+                    doc['name'] = new
+                    ops.stamp(doc, me, f'改名叫 {new}')
+                    ops.write(npath, doc, expected=original)
+
+            try:
+                move_group(pairs, finish)
+            except FileExistsError:
+                raise Bad(f'已经有一集叫 {new} 了，没改。换个名字。') from None
     except live.Busy:
         raise Bad(f'{name} 这会儿有别人在改，没改名。过一会儿再试。')
     # 别的集里复合片段写的集名跟着改，每集另存一版
@@ -190,16 +246,20 @@ def cmd_delete(work, me, argv):
     stamp = datetime.now(BJ).strftime('%m%d_%H%M%S')
     trash = live.folder(work) / TRASH
     trash.mkdir(parents=True, exist_ok=True)
+    stamp += '_' + uuid.uuid4().hex[:8]
     dest = trash / f'{name}_{stamp}.json'
     try:
         with live.Lock(work, name, wait=2):
-            os.replace(path, dest)
-            move_history(work, name, trash / f'{name}_{stamp}.旧版本')
+            pairs = [(path, dest)]
+            box = history._box(work, name)
+            if box.is_dir():
+                pairs.append((box, trash / f'{name}_{stamp}.旧版本'))
             for f in side_files(work, name):
                 if f.is_file():
-                    os.replace(f, trash / f'{name}_{stamp}{f.name[len(name):]}')
+                    pairs.append((f, trash / f'{name}_{stamp}{f.name[len(name):]}'))
             if template_record(work, name).is_file():
-                os.replace(template_record(work, name), trash / f'{name}_{stamp}.模板.json')
+                pairs.append((template_record(work, name), trash / f'{name}_{stamp}.模板.json'))
+            move_group(pairs)
     except live.Busy:
         raise Bad(f'{name} 这会儿有别人在改，没删。过一会儿再试。')
     back = dest.relative_to(work).as_posix() if dest.is_relative_to(work) else dest.name

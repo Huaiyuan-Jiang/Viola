@@ -1,5 +1,5 @@
 """每次剪辑落盘时，按集保存时间线。只存剪法，不复制引用的媒体文件。
-存档第一行是列表用的摘要，余下是压缩的原文。恢复时核对原文指纹，再按剪辑命令的规则校验。
+存档第一行是列表用的摘要，余下是压缩的原文或相对一份完整存档的改动。恢复时核对原文指纹，再按剪辑命令的规则校验。
 """
 import hashlib
 import json
@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import zlib
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,7 @@ USAGE = ('用 cut history list 查看集名，cut history list 集名 [--page �
          '用 cut history compare 集名 另一集名 比较两版。')
 LIMIT = 64 * 1024 * 1024   # 和剪辑页的 MAX_DOC 一致
 ID = re.compile('[0-9a-f]{64}')
+SHARE = False   # 相邻几版只存差别。0.1.35 和更早的只认整份，会说存档坏了；这一版先只学会读，等它铺开了再打开（True）
 BROKEN = '这份存档不完整，不能恢复。换一份存档试试。'
 
 
@@ -80,22 +82,62 @@ def _summary(name, digest, doc):
                 duration=round(max((ops.tail(t) for t in tracks), default=0), 6))
 
 
-def _store(box, name, raw):
+def _pack(info, raw, base):
+    # 最多七份共用一份已核对的完整原文。只省掉完全相同的整块，绝不接成链。
+    whole = zlib.compress(raw, 1)
+    if not SHARE or not base or base[2] >= 7 or len(whole) < 1024:
+        return whole
+    digest, old, step = base
+    n = min(len(old), len(raw))
+    left = right = 0
+    while left + 1024 <= n and old[left:left+1024] == raw[left:left+1024]:
+        left += 1024
+    while left + right + 1024 <= n and old[-right-1024:len(old)-right] == raw[-right-1024:len(raw)-right]:
+        right += 1024
+    # 剪辑页每次改开头的版本号、末尾的改动记录。中间不变的轨道可能整体错开了几个字节。
+    if n >= 4096 and left + right < n // 2:
+        start = len(raw) // 2
+        offset = old.find(raw[start:start+1024])
+        if offset >= 0:
+            end = start + 1024
+            while min(start, offset) >= 1024 and raw[start-1024:start] == old[offset-1024:offset]:
+                start -= 1024
+                offset -= 1024
+            while end + 1024 <= len(raw) and raw[end:end+1024] == old[offset+end-start:offset+end-start+1024]:
+                end += 1024
+            if end - start > n // 2:
+                part = zlib.compress(raw[:start] + raw[end:], 1)
+                if len(part) + 180 < len(whole):
+                    info.update(base=digest, left=0, right=0, step=step + 1, block=[start, offset, end - start])
+                    return part
+    if left or right:
+        part = zlib.compress(raw[left:len(raw)-right], 1)
+        if len(part) + 160 < len(whole):
+            info.update(base=digest, left=left, right=right, step=step + 1)
+            return part
+    return whole
+
+
+def _store(box, name, raw, *, previous=None, base=None):
     digest = _id(raw)
     dest = _plain(box / (digest + '.snap'))
     existed = dest.exists()
     if existed:
         try:
-            _unpack(dest, digest, len(raw))
+            _unpack(dest, digest, len(raw), previous=previous)
             return None
-        except (Bad, ValueError, zlib.error):
+        except (Bad, ValueError, zlib.error, FileNotFoundError, RecursionError):
             # 损坏的存档恰好有对应的原件。先用原件修复，不能让这次写入覆盖唯一好的一份。
             pass
     if len(raw) > LIMIT:
         raise Bad('这份时间线超过了剪辑页能打开的 64 MB。请先拆成几集。')
     info = _summary(name, digest, _doc(raw, name))
+    # 修复时一律写全，旧版可能正以这份为基准。
+    payload = _pack(info, raw, None if existed else base)
     header = json.dumps(info, ensure_ascii=False, allow_nan=False).encode('utf-8')
-    live.save(dest, header + b'\n' + zlib.compress(raw, 1))
+    live.save(dest, header + b'\n' + payload)
+    if previous is not None:
+        previous.append((digest, raw, 0))
     return None if existed else dest
 
 
@@ -108,9 +150,10 @@ def checkpoint(path, data):
         raise Bad('请先把时间线放在项目的时间线文件夹里。')
     box = _box(work, name)
     box.mkdir(parents=True, exist_ok=True)
+    previous = []
     if path.exists():
-        _store(box, name, _raw(path))
-    return _store(box, name, data)
+        _store(box, name, _raw(path), previous=previous)
+    return _store(box, name, data, base=previous[0] if previous else None)
 
 
 def _create(path, data):
@@ -161,7 +204,7 @@ def _version(work, name, digest):
     return _doc(_unpack(path, digest, LIMIT), name)
 
 
-def _unpack(path, digest, limit):
+def _unpack(path, digest, limit, *, previous=None, nested=False):
     with path.open('rb') as stream:
         header = stream.readline(8192)
         if not header.endswith(b'\n'):
@@ -172,19 +215,68 @@ def _unpack(path, digest, limit):
         decoder = zlib.decompressobj()
         # 不信任项目带的压缩数据，输入和输出都限长。
         raw = decoder.decompress(stream.read(limit + 1024 * 1024), limit + 1)
-        if not decoder.eof or decoder.unused_data or len(raw) > limit or _id(raw) != digest:
+        if not decoder.eof or decoder.unused_data or len(raw) > limit:
             raise Bad(BROKEN)
+    base = row.get('base')
+    if base is not None:
+        left, right, step = (row.get(k) for k in ('left', 'right', 'step'))
+        if (nested or not isinstance(base, str) or not ID.fullmatch(base) or base == digest
+                or any(type(v) is not int or v < 0 for v in (left, right, step))
+                or not 1 <= step <= 7 or left + right + len(raw) > limit):
+            raise Bad(BROKEN)
+        try:
+            old = _unpack(_plain(path.with_name(base + '.snap')), base, LIMIT, nested=True)
+        except FileNotFoundError:
+            raise Bad(BROKEN) from None
+        if left + right > len(old):
+            raise Bad(BROKEN)
+        if 'block' in row:
+            block = row['block']
+            if (left or right or not isinstance(block, list) or len(block) != 3
+                    or any(type(v) is not int or v < 0 for v in block)):
+                raise Bad(BROKEN)
+            start, offset, size = block
+            if start > len(raw) or offset + size > len(old) or len(raw) + size > limit:
+                raise Bad(BROKEN)
+            raw = raw[:start] + old[offset:offset+size] + raw[start:]
+        else:
+            raw = old[:left] + raw + old[len(old)-right:]
+    if _id(raw) != digest:
+        raise Bad(BROKEN)
+    if previous is not None:
+        previous.append((base, old, step) if base else (digest, raw, 0))
     return raw
+
+
+def _index(path):
+    # 索引只用于列表。恢复仍直接读存档、核对原文。索引损坏或不可写都不影响保存和恢复。
+    try:
+        with _plain(path).open('rb') as stream:
+            checksum, data = stream.readline(66), stream.read(16 * 1024 * 1024)
+        if checksum == _id(data).encode() + b'\n':
+            rows = json.loads(data)
+            if isinstance(rows, dict):
+                return rows
+    except (Bad, OSError, ValueError, RecursionError):
+        pass
+    return {}
 
 
 def _versions(work, name, current):
     found, skipped = [], 0
-    for path in _box(work, name).glob('*.snap'):
+    box = _box(work, name)
+    index = box / 'summaries.idx'
+    cache, updated = _index(index), {}
+    for path in box.glob('*.snap'):
         if path.stem == current or not ID.fullmatch(path.stem):
             continue
         try:
-            with _plain(path).open('rb') as stream:
-                row = json.loads(stream.readline(8192))
+            st = _plain(path).stat()
+            key = f'{path.stem}/{st.st_size}/{st.st_mtime_ns}/{st.st_ino}'
+            row = cache.get(key)
+            if not isinstance(row, dict) or row.get('id') != path.stem:
+                with path.open('rb') as stream:
+                    row = json.loads(stream.readline(8192))
             if not isinstance(row, dict) or row.get('id') != path.stem:
                 raise Bad(BROKEN)
             info = dict(id=path.stem, episode=name)
@@ -194,9 +286,17 @@ def _versions(work, name, current):
                     raise Bad(BROKEN)
                 info[field] = v
             json.dumps(info, allow_nan=False)
-            found.append((path.stat().st_mtime_ns, info))
+            updated[key] = info
+            found.append((st.st_mtime_ns, info))
         except (Bad, OSError, ValueError, RecursionError):
             skipped += 1
+    if cache != updated:
+        try:
+            data = json.dumps(updated, ensure_ascii=False, separators=(',', ':')).encode()
+            if len(data) <= 16 * 1024 * 1024:
+                live.save(_plain(index), _id(data).encode() + b'\n' + data)
+        except (Bad, OSError, ValueError):
+            pass
     return dict(versions=[v for _, v in sorted(found, key=lambda r: (r[0], r[1]['revision']), reverse=True)], skipped=skipped)
 
 
@@ -215,7 +315,22 @@ def _compare(work, left, right):
     a, x = _open(work, left)
     b, y = _open(work, right)
     old, new = _clips(x), _clips(y)
-    return dict(left=a, right=b, added=len(new.keys() - old.keys()), removed=len(old.keys() - new.keys()),
+    first, second = ({t['id']: t for t in doc['tracks']} for doc in (x, y))
+    fields = ('muted', 'hidden', 'locked', 'main')
+    tracks = {}
+    for tid in dict.fromkeys([*first, *second]):
+        if tid not in first or tid not in second:
+            tracks[tid] = ['added' if tid in second else 'removed']
+            continue
+        diff = [k for k in fields if bool(first[tid].get(k)) != bool(second[tid].get(k))]
+        diff.extend(k for k in ('kind', 'name') if first[tid].get(k) != second[tid].get(k))
+        if diff:
+            tracks[tid] = diff
+    one, two = x.get('canvas') or {}, y.get('canvas') or {}
+    canvas = sorted(k for k in one.keys() | two.keys() if one.get(k) != two.get(k))
+    order = [k for k in first if k in second] != [k for k in second if k in first]
+    return dict(left=a, right=b, tracks_changed=tracks, order_changed=order, canvas_changed=canvas,
+                added=len(new.keys() - old.keys()), removed=len(old.keys() - new.keys()),
                 changed=sum(old[k] != new[k] for k in old.keys() & new.keys()))
 
 
@@ -236,6 +351,9 @@ def _write(work, name, doc, me, expected=None):
             for track in old['tracks']:
                 ops.open_track(track)
             doc['revision'] = old['revision']
+        # 另建一集不能沿用原集的恢复副本，恢复旧版本不能换掉当前集的编号。
+        doc['episode_id'] = (old or {}).get('episode_id') or str(uuid.uuid4())
+        doc.pop('last_edit', None)
         tracks = {t['id'] for t in doc['tracks']}
         if expected is not None:
             tracks.update(t['id'] for t in old['tracks'])

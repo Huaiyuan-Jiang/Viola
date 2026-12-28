@@ -23,10 +23,10 @@
     try { ears = TS && TS.hearers ? (await TS.hearers()) || [] : []; } catch (e) { ears = []; }
     const prog = !!(tr && tr.ok !== false && (tr.timed_cmd_set === true || tr.text_cmd_set === true));
     // 软件自己能转写（存了 MiniMax 套餐 Key、没接自己的转写程序时，素材插件把录音发给 MiniMax）：transcribe-get 回 service，录音要发给的那家
-    const svc = tr && tr.ok !== false && !prog && tr.service && typeof tr.service.title === 'string' ? tr.service.title : '';
+    const svc = tr && tr.ok !== false && tr.service && (!prog || tr.service.timed || tr.service.text) && typeof tr.service.title === 'string' ? tr.service.title : '';
     // 本地转写工具装好了、这条没接自己的程序（transcribe-get 的 local 带着哪一种归它用）：转写在这台电脑上做，不用叫听写帮手
     const local = !!(tr && tr.ok !== false && !prog && tr.local && (tr.local.timed === true || tr.local.text === true));
-    return Object.assign({prog, ears: Array.isArray(ears) ? ears : []}, svc ? {service: svc} : {}, local ? {local: true} : {});
+    return Object.assign({prog, ears: Array.isArray(ears) ? ears : []}, svc ? {service: svc,...(tr.service.metered?{metered:true}:{})} : {}, local ? {local: true} : {});
   }
   const H = () => (T && T.hear) || null;
   // 检查的叫法从模板里读（check-ui.js 的 nameOf），页面不另抄一份（tests/test_rules.py 守着）
@@ -37,7 +37,12 @@
   // 录音要发到别家时说清：发给谁、花哪份额度（和设置「转写」那一节同一句）
   // 和设置「转写」那一节同一句
   const SENT = name => '需要转写讲话时，音频会离开这台电脑，上传给 ' + name + ' 转写，费用计入你的 ' + name + ' 套餐额度。';
-  const SENT_LOCAL = '做字幕、剪口播时，本地转写工具会把讲话转成文字，录音不出这台电脑，不花钱也不占套餐额度。';   // 本地转写工具装好了、没接自己的程序时第 3 步接的那一句
+  function upload(info) {
+    const own=info.prog?'你选的转写程序可能会上传音频。另一种转写方式会把音频上传给 ':'需要转写讲话时，音频会离开这台电脑，上传给 ';
+    if (info.metered) return own+info.service+' 转写，按录音时长另外收费。';
+    return info.prog ? own+info.service+'，费用计入套餐额度。' : SENT(info.service);
+  }
+  const SENT_LOCAL = '做字幕、剪口播时，本地转写工具会在这台电脑上把讲话转成文字，录音不上传，不花钱也不占套餐额度。';   // 本地转写工具装好了、没接自己的程序时第 3 步接的那一句
   // 听不到讲话时第 3 步下面的黄框：一行约 27 字、最多 3 行
   const NO_EARS = 'AI 现在拿不到视频里的讲话，只有字幕、口播这类活做不好。去设置「通用」的「转写」里选本机转写程序，也可以自己准备文字稿，放进项目文件夹或在对话里发给 AI。';
 
@@ -53,15 +58,13 @@
       examples: () => canHear() ? ['帮我剪一个 30 秒左右的精华', '给这个视频加上字幕', '再做一个适合发抖音的竖屏版'] : ['帮我剪一个 30 秒左右的精华', '再做一个适合发抖音的竖屏版']},
     {id: 'team', page: onProject, anchor: () => project() ? q('.members') : null, title: 'AI 成员',
       body: () => '每个项目默认有两位成员。Viola接你的需求、分配任务并亲自剪辑，剪完后交给审片员检查成片。点成员卡片左上角的齿轮图标，可以更换这位成员用的 AI 服务商或模型。'
-        + (!canHear() ? '' : H().prog ? '你已选了本机转写程序，对应转写不再传给 MiniMax，但程序可能把音频发到别家云端。'
-          : H().local ? SENT_LOCAL : H().service ? SENT(H().service) : '需要讲话内容时，项目里已有能听音频的成员就由它来听；没有的话，Viola会临时叫来听写帮手，做完它就离开这个项目。'),
+        + (!canHear() ? '' : H().service ? upload(H()) : H().prog ? '你已选了本机转写程序，对应转写不再传给 MiniMax，但程序可能把音频发到别家云端。'
+          : H().local ? SENT_LOCAL : '需要讲话内容、这台电脑又转不了时，软件会摆一张听音卡问你。要你本人点「只发这一次」，录音才会发到网上给临时叫来的听写帮手（软件会要求它只听卡上写的那几段，但管不住它真的只读那几段）。在场的成员不自己打开录音，在对话里说「可以」不算。'),
       note: () => H() && !canHear() ? NO_EARS : '', sample: 'team'},
     {id: 'aitalk', page: onProject, anchor: () => project() ? q('#ai-toggle') : null, title: 'AI 之间的对话',
       body: '对话区默认只显示你和成员之间的消息，成员彼此的沟通不在这里显示。打开项目页顶上的「AI 之间的对话」，可以在新窗口里查看这些消息。这个按钮要等成员之间说过话才会出现。', sample: 'aitalk'},
     {id: 'deliver', page: onProject, anchor: () => project() ? q('#check-btn') : null, title: '交付成片',
-      // 交付检查默认都关着（checks_templates/README.md）：不说「交之前软件先查一遍」，说要查的自己打开（不说软件没做的事）。
-      // 一直开着的只查 H.264 存成手机放不了的画面格式（10 位、4:2:2）；放行以后停下的活不自己接着，要让成员再交一次
-      body: '成片以卡片交回对话，能直接播放。修改会存成新版本，旧文件留在项目文件夹里，除非你明说可以删。默认只查 H.264 有没有存成很多手机放不了的画面格式。「交付检查」里的 10 项可选检查默认关闭，开启后没通过会打回重改，最多 2 次。还不过就停下，放行后要让成员再交一次。',
+      body: '成片会回到对话里，点开就能播放。修改另存为新版本。新项目默认开启 11 项交付检查，发现问题只提醒，照常交片。你可以在「交付检查」里关闭。旧项目保留原设置。',
       sample: 'deliver'},
     // 不圈关闭键：圈出来像是要你点它（会有人真的去点）
     {id: 'close', page: null, anchor: () => null, title: '关掉也接着干',

@@ -20,7 +20,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from . import curves
+from . import curves, moved
 from .mended import named
 
 
@@ -59,6 +59,14 @@ TRANSITIONS = {
 
 class Bad(Exception):
     """时间线本身写错了、或者素材找不到：照实告诉 AI，不硬出一份不对的草稿。"""
+
+
+class Exposed(Bad):
+    """要整份放进安装包的这份文件（rel）里，还有没遮好的画面。"""
+
+    def __init__(self, rel, why):
+        super().__init__(why)
+        self.rel = rel
 
 
 def uid(*parts):
@@ -297,6 +305,16 @@ def safe_rel(rel):
     return p
 
 
+def check_picture(work, rel, start=0., seconds=None):
+    # 交付文件可能包含使用区间以外的画面。已由剪辑页换过片，不能再把原片装进去。
+    from .masked import safe
+    _, _, masks = safe(work, rel, start, seconds, '导出剪映安装包', Bad)
+    if masks:
+        raise Bad(f'{Path(rel).name} 还有没遮好的画面。请先换成遮好的那份再导出。')
+    if hit := moved.bare(work, rel, start, seconds):
+        raise Bad(moved.said(work, rel, hit[0][0]))
+
+
 def which(name):
     return shutil.which(name)
 
@@ -389,7 +407,8 @@ def key_breaks(keys):
 # ---------------------------------------------------------------- 写草稿
 
 class Writer:
-    def __init__(self, tl, work, out, name, mode, ffmpeg, ffprobe):
+    def __init__(self, tl, work, out, name, mode, ffmpeg, ffprobe, pack=False):
+        self.pack = pack
         self.tl, self.work, self.out, self.name, self.mode = tl, work, out, name, mode
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
         cv = tl['canvas']
@@ -421,7 +440,7 @@ class Writer:
         return name
 
     def media_file(self, rel):
-        """项目里的一个素材放进草稿文件夹，回登记。"""
+        """先读素材信息。片段选定文件后再复制。"""
         if rel in self.files:
             return self.files[rel]
         p = safe_rel(rel)
@@ -436,13 +455,6 @@ class Writer:
         kind = kind_of(rel, self.tl['media'])
         sub = {'video': 'video', 'audio': 'audio', 'image': 'image'}[kind]
         name = self._unique(sub, named(p))
-        (self.out / sub).mkdir(exist_ok=True)
-        how = place_file(src, self.out / sub / name, self.mode)
-        if how in self.placed:
-            self.placed[how] += 1
-        self.bytes += src.stat().st_size
-        if src.suffix.lower() == '.mkv':
-            self.mkv.add(rel)
         known = self.tl['media'].get(rel) if isinstance(self.tl['media'].get(rel), dict) else {}
         info = {'width': int(num(known.get('width'), 0)), 'height': int(num(known.get('height'), 0)), 'duration': float(num(known.get('duration'), 0)),
                 'has_audio': known.get('has_audio') is not False}
@@ -460,6 +472,29 @@ class Writer:
         self.files[rel] = reg
         return reg
 
+    def place_used(self, content):
+        used = {s['material_id'] for t in content['tracks'] for s in t['segments']}
+        paths = {m['path'] for k in ('videos', 'audios') for m in self.mats[k] if m['id'] in used}
+        self.files = {k: f for k, f in self.files.items() if f['ph'] in paths}
+        for reg in self.files.values():
+            rel = reg['rel']
+            if not rel:  # 已经生成的图片
+                continue
+            if self.pack:
+                try:
+                    check_picture(self.work, rel)
+                except Bad as e:
+                    raise Exposed(rel, str(e)) from e
+            src, folder = self.work / rel, self.out / reg['sub']
+            folder.mkdir(exist_ok=True)
+            how = place_file(src, folder / reg['name'], self.mode)
+            if how not in self.placed:
+                raise Bad(f'草稿里已有同名文件 {reg["name"]}，请换个空文件夹再导出。')
+            self.placed[how] += 1
+            self.bytes += src.stat().st_size
+            if src.suffix.lower() == '.mkv':
+                self.mkv.add(rel)
+
     def made_file(self, key, base, make, info):
         """软件自己生成的素材（纯色、定格画面）放进 image/。"""
         if key in self.files:
@@ -475,6 +510,8 @@ class Writer:
     def still(self, rel, at):
         """视频定格：抽 at 秒那一帧做成 PNG。"""
         reg = self.media_file(rel)
+        if self.pack:
+            check_picture(self.work, rel, at, self.step)
         key = f'still/{reg["rel"]}/{round(at * 1000)}'
         if key in self.files:
             return self.files[key]
@@ -485,7 +522,7 @@ class Writer:
         def make(dst):
             from .compat import see_from
             seek, begin = see_from(src, at, digits=6)
-            r = subprocess.run([self.ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', *seek, '-i', str(src), *(['-vf', begin.rstrip(',')] if begin else []), '-frames:v', '1', str(dst)],
+            r = subprocess.run([self.ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-dts_delta_threshold', '1000000', *seek, '-i', str(src), *(['-vf', begin.rstrip(',')] if begin else []), '-frames:v', '1', str(dst)],
                                capture_output=True, timeout=90, creationflags=HIDE)
             if r.returncode or not dst.exists():
                 raise Bad(f'从 {rel} 抽第 {at:.3f} 秒那一帧没成功：{r.stderr.decode("utf-8", "replace")[-200:]}')
@@ -672,6 +709,8 @@ class Writer:
                 continue
             f, ln = num(r.get('from'), -1), num(r.get('len'), 0)
             if f <= a + 0.002 and f + ln >= b - 0.002 and safe_rel(r['file']) and (self.work / r['file']).is_file():
+                if self.pack:
+                    check_picture(self.work, c['media'], f, ln)
                 reg = self.media_file(r['file'])
                 return reg, max(0.0, f + ln - b)
         return None
@@ -824,6 +863,7 @@ class Writer:
     def write(self, now=None):
         now = int(now if now is not None else time.time())
         content = self.content()
+        self.place_used(content)
         text = json.dumps(content, ensure_ascii=False)
         tid = self.tid
         w = lambda rel, s: (self.out / rel).write_bytes(s.encode('utf-8'))
@@ -852,16 +892,40 @@ class Writer:
         return content
 
 
-def build(doc, work, out, *, name=None, mode='copy', ffmpeg=None, ffprobe=None, now=None):
+def build(doc, work, out, *, name=None, mode='copy', ffmpeg=None, ffprobe=None, now=None, pack=False):
     """doc：时间线文件读出来的字典；work：项目文件夹；out：草稿文件夹（要不存在或是空的）。回 (draft_content, Writer)。"""
     tl = read_timeline(doc)
     out.mkdir(parents=True, exist_ok=True)
-    wr = Writer(tl, Path(work), Path(out), name or tl['name'], mode, ffmpeg, ffprobe)
+    wr = Writer(tl, Path(work), Path(out), name or tl['name'], mode, ffmpeg, ffprobe, pack)
     content = wr.write(now)
     return content, wr
 
 
-def self_check(out):
+def _cuts(doc):
+    """按轨核对素材及源区间、落点。忽略缓存、时间戳等无关字段。"""
+    files = {m.get('id'): (m.get('path'), m.get('video_id')) for k in ('videos', 'audios')
+             for m in doc.get('materials', {}).get(k, [])}
+    return [(t.get('type'), [(s.get('material_id'), files.get(s.get('material_id')), s.get('source_timerange'),
+                             s.get('target_timerange'), s.get('speed', 1), s.get('reverse', False))
+                            for s in t.get('segments', [])]) for t in doc.get('tracks', []) if t.get('type') in ('video', 'audio')]
+
+
+def _captions(doc):
+    """只比对实际使用的文字及其出现时间，忽略排版缓存。"""
+    def text(item):
+        value = item.get('content', item.get('text', ''))
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return value
+        return value.get('text', value) if isinstance(value, dict) else value
+    items = {m.get('id'): text(m) for m in doc.get('materials', {}).get('texts', []) if isinstance(m, dict)}
+    return [[(s.get('target_timerange'), items.get(s.get('material_id'))) for s in t.get('segments', [])]
+            for t in doc.get('tracks', []) if t.get('type') == 'text']
+
+
+def self_check(out, notices=None):
     """写完自己核一遍：编号对得上、引用都在、素材文件都在草稿文件夹里、没写死盘符。回问题列表（空就是没问题）。"""
     errs = []
     try:
@@ -873,8 +937,14 @@ def self_check(out):
         return [f'草稿文件读不回来：{e}']
     if not (c.get('id') == pj.get('main_timeline_id') == lay.get('activeTimeline')):
         errs.append('时间线编号三处不一致')
-    if not (out / 'Timelines' / c['id'] / 'draft_content.json').is_file():
-        errs.append('Timelines 下少了内容副本')
+    try:
+        other = json.loads((out / 'Timelines' / c['id'] / 'draft_content.json').read_text('utf-8-sig'))
+        if other.get('id') != c['id'] or _cuts(c) != _cuts(other):
+            errs.append('Timelines 主时间线副本和根文件的剪法不一致')
+        if notices is not None and _captions(c) != _captions(other):
+            notices.append('主时间线副本和根文件的字幕不一致，请在剪映里确认。')
+    except (OSError, ValueError, TypeError, AttributeError):
+        errs.append('Timelines 下少了内容副本或副本读不出来')
     ids = {m['id'] for v in c['materials'].values() if isinstance(v, list) for m in v if isinstance(m, dict) and 'id' in m}
     for t in c['tracks']:
         for s in t['segments']:
@@ -886,8 +956,8 @@ def self_check(out):
             p = m.get('path', '')
             if not p.startswith(PLACEHOLDER + '/'):
                 errs.append(f'素材路径不是占位符：{p}')
-            elif not (out / p[len(PLACEHOLDER) + 1:]).is_file():
-                errs.append(f'素材不在草稿文件夹里：{p[len(PLACEHOLDER) + 1:]}')
+            elif not (out / p[len(PLACEHOLDER) + 1:]).is_file() or not (out / p[len(PLACEHOLDER) + 1:]).stat().st_size:
+                errs.append(f'素材不在草稿文件夹里或文件是空的：{p[len(PLACEHOLDER) + 1:]}')
     if not any(g.get('value') for g in meta.get('draft_materials', [])) and (c['materials']['videos'] or c['materials']['audios']):
         errs.append('素材没登记进 draft_meta_info.json')
     raw = (out / 'draft_content.json').read_bytes()

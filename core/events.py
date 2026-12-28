@@ -399,15 +399,37 @@ def answers_file(work):
     return _user_folder() / '答复' / (_project_id(work) + '.jsonl')
 
 
-def append_answer(work, row):
-    """One answer appended holding <hash>.lock beside the file (gen reads the answers holding it before it sends); never dropped."""
+def marked(key, work, row):
+    """The answer with the desk's mark on it (key: desk/priced.py spend_key, never on disk). The file lies where a member's command can write
+    too: what costs money or goes public takes only a yes that carries the mark, a no is a no whoever wrote it (gen, mcp, voice and publish each check
+    it the same way). Words said unasked get a mark of their own kind, so nothing is ever paid for on them."""
+    import hmac
+    said = json.dumps(['creator-kept-1' if row.get('q') else 'creator-said-1', _project_id(work), row], sort_keys=True)
+    return dict(row, mac=hmac.new(key.encode('utf-8'), said.encode('utf-8'), hashlib.sha256).hexdigest())
+
+
+def append_answer(work, row, key=''):
+    """One answer appended holding <hash>.lock beside the file (gen reads the answers holding it before it sends); never dropped. With no key
+    it carries no mark, so nothing is ever paid for on it."""
     path, end = answers_file(work), time.monotonic() + 30
+    row = marked(key, work, row) if key else row
     while not (hold := claim(path.with_suffix('.lock'))) and time.monotonic() < end:
         time.sleep(0.02)
     try:
         append_line(path, json.dumps(row, ensure_ascii=False))
     finally:
         hold and let_go(hold)
+
+
+def keep_words(work, row, key=''):
+    """What the user said unasked, beside the answers. It does not wait for gen's lock: it answers nothing gen reads, and a desk held up
+    here holds everyone. A line that cannot be written is let go: a consent is then not found, never made up."""
+    path, row = answers_file(work), redact(row)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        append_line(path, json.dumps(marked(key, work, row) if key else row, ensure_ascii=False))
+    except OSError:
+        pass
 
 
 def summary(record, live=False):

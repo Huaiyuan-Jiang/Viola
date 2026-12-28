@@ -119,7 +119,7 @@ def voice_spans(info,chosen,at,ctx,save,log):
     places = [z for z in info.get('unclear') or () if any(z['after']<=lines[i-1]['id'] and (not z['before'] or lines[i]['id']<=z['before']) for i in edges)]
     if places:   # a cut here could take a word away from the line it belongs to
         raise ValueError(f'有 {len(places)} 处分不清那几个字是哪一段的，旁边不能删句，也不能插原声：'+'；'.join(map(edit_source.doubt,places[:12]))+
-                         '。请把这几段和前后各一段连着留下，挨着它的原声组先写 skip。建好集以后自己听，再用 cut 切或插。')
+                         '。请把这几段和前后各一段连着留下，挨着它的原声组先写 skip。建好集以后对照逐词时间核实，再用 cut 切或插。')
     for sub in groups:
         for i in [sub[0],sub[-1]+1]:
             if i in requests or i in (0,len(lines)):
@@ -242,8 +242,8 @@ def look(info,spans,cache,sample=None):
 
 
 def captions(rows,at,end,text):
-    text = re.sub(r'\s+',' ',str(text)).strip().lstrip('-')
-    text = text.replace('=','＝')
+    text = re.sub(r'\s+',' ',str(text)).strip()
+    text = re.sub(r'^-\s+(?!\d)', '', text).replace('=','＝')
     if not text or end-at<.08:
         return
     n = max(1,math.ceil(len(text)/21))
@@ -251,7 +251,7 @@ def captions(rows,at,end,text):
     for i in range(n):
         a,b = round(len(text)*i/n),round(len(text)*(i+1)/n)
         start,stop = at+(end-at)*a/len(text),at+(end-at)*b/len(text)
-        words = text[a:b].strip().lstrip('-')
+        words = text[a:b].strip()
         if words:
             rows.append(dict(at=start,dur=stop-start,text=words))
 
@@ -538,7 +538,7 @@ def build(info,choices,args,ctx,save,cache,sample=None,verify=None):
                        '；'.join(f"reel edit index {info['key']} --from {a} --to {b} --seconds 60" for a,b in merged)+'，再重新 build。')
     places = [z for z in info.get('unclear') or () if set(z['ids'])&{info['lines'][i]['id'] for i in chosen}]
     if places:
-        details.append(('这几段的字幕没写，' if args.captions else '这几段')+'分不清念没念，请听过再补：'+'；'.join(map(edit_source.doubt,places))+'。')
+        details.append(('这几段的字幕没写，' if args.captions else '这几段')+'分不清念没念，请对照逐词时间核清再补：'+'；'.join(map(edit_source.doubt,places))+'。')
     if plan['repeated']:
         details.append(f"有 {len(plan['repeated'])} 处再次用到同一候选。请核对是有意回看还是需要换镜。")
     if args.plan or not all(ctx.get(k) for k in ('edit_new','edit_rows')):

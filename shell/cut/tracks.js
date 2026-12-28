@@ -261,21 +261,27 @@
       const whole=D>0&&!c.reverse&&!c.freeze&&c.duration*this.pps<tile&&c.in+c.duration*c.speed<=D+0.05;
       return {every,whole,D,key:whole?every+'|whole|'+D.toFixed(2):String(every)};
     }
+    refreshImages(changed){
+      for(const {track,drawn} of this.rowEls?.values()||[])if(track.kind==='video')for(const [id,n] of drawn){
+        const c=this.sig.get(id)?.[1];
+        if(c?.media&&changed.has(c.media.toLowerCase())&&this.isImage(c))this.stripFor(n,c);
+      }
+    }
     stripFor(n,c){
       const h=ROW.main-18;if(this.isImage(c)){const u=this.o.url(c.media);n.style.backgroundImage='url("'+u+'")';n.classList.add('img');return;}
       const {every,whole,D,key:tier}=this.stripTier(c);n._stripTier=tier;
       const from=c.in,to=c.in+c.duration*c.speed,span=from.toFixed(2)+'|'+to.toFixed(2),key=c.media+'|'+every+'|'+span;
-      const apply=(s,f0,f1)=>{if(!s)return;n.style.backgroundImage='url("'+s.url+'")';n.classList.add('strip');n._bg={from:f0,to:f1};this.bgFit(n,c);};
+      const epoch=this.mediaEpoch,apply=(s,f0,f1)=>{if(!s||epoch!==this.mediaEpoch)return;n.style.backgroundImage='url("'+s.url+'")';n.classList.add('strip');n._bg={from:f0,to:f1};this.bgFit(n,c);};
       // 片段比一张小图还窄（缩得很小时几百个短片段都在眼前）：不再一段起一个 ffmpeg，整份素材按这一档取一条，各段摆出自己那一截（bgFit）
       if(whole){const wk=c.media+'|'+tier;let w=this.strips.get(wk);
-        if(w===undefined){w=this.o.strip(c.media,{from:0,to:D,every,h}).then(s=>{this.strips.set(wk,s);return s;},()=>{this.strips.set(wk,null);return null;});this.strips.set(wk,w);}
+        if(w===undefined){w=this.o.strip(c.media,{from:0,to:D,every,h}).then(s=>{if(epoch!==this.mediaEpoch)return;this.strips.set(wk,s);return s;},()=>{if(epoch===this.mediaEpoch)this.strips.set(wk,null);return null;});this.strips.set(wk,w);}
         if(w&&w.then)w.then(s=>apply(s,0,D));else apply(w,0,D);return;}
       const hit=this.strips.get(key);if(hit&&!hit.then){apply(hit,from,to);return;}
       const near=this.nearStrip(c,span,every);if(near)apply(near.s,near.from,near.to);
       if(hit===null)return;
       if(hit===undefined&&this.whole&&near&&near.full){n._stripTier=null;return;}
       if(hit){hit.then(s=>apply(s,from,to));return;}
-      const p=this.o.strip(c.media,{from,to,every,h}).then(s=>{this.strips.set(key,s);if(s)this.keepStrip(c.media,from,to,span,every,s);return s;},()=>{this.strips.set(key,null);return null;});this.strips.set(key,p);p.then(s=>apply(s,from,to));
+      const p=this.o.strip(c.media,{from,to,every,h}).then(s=>{if(epoch!==this.mediaEpoch)return;this.strips.set(key,s);if(s)this.keepStrip(c.media,from,to,span,every,s);return s;},()=>{if(epoch===this.mediaEpoch)this.strips.set(key,null);return null;});this.strips.set(key,p);p.then(s=>apply(s,from,to));
     }
     // 素材时长还不知道时（时间线文件里没写 media，脚本或成员写的常这样）：这一集里用到这份素材的最远处，整条小图取到这里就盖住所有片段
     mediaSpan(media){if(this._spanDoc!==this.doc){this._spanDoc=this.doc;this._span=new Map();for(const t of this.doc.tracks||[])for(const c of t.clips||[])if(c.media){const e=(c.in||0)+(c.duration||0)*(c.speed||1);if(e>(this._span.get(c.media)||0))this._span.set(c.media,e);}}
@@ -299,7 +305,8 @@
       const pl=document.createElementNS(NS,'polyline');pl.setAttribute('points',pts.join(' '));pl.setAttribute('vector-effect','non-scaling-stroke');svg.append(pl);return svg;}
     waveDraw(n,c,view){
       const cv=n.querySelector('canvas.ct-wave');if(!cv)return;const w=this.waves.get(c.media);
-      if(w===undefined){if(view)return;this.waves.set(c.media,null);this.o.wave(c.media).then(r=>{this.waves.set(c.media,r||false);this.paint();},()=>this.waves.set(c.media,false));return;}
+      if(w===undefined){if(view)return;const epoch=this.mediaEpoch;this.waves.set(c.media,null);
+        this.o.wave(c.media).then(r=>{if(epoch===this.mediaEpoch){this.waves.set(c.media,r||false);this.paint();}},()=>{if(epoch===this.mediaEpoch)this.waves.set(c.media,false);});return;}
       if(!w)return;
       // 画布只盖住片段看得见的那一截，长音频也不建很宽的画布；改长短动画里片段临时占新旧两段合起来那么长，波形也画满那一段
       const P=this.pps,G=n._geo||c,sh=G.start-c.start,left=G.start*P,cw=G.duration*P,vx=view?view.x:this.scroll.scrollLeft,vw=(view?view.w:this.scroll.clientWidth)-HEAD;
@@ -358,7 +365,7 @@
         o.width=Math.ceil(w*dpr);o.height=Math.ceil(14*dpr);q=o.getContext('2d');q.scale(dpr,dpr);q.font=f;q.textBaseline='top';q.direction='ltr';q.fillStyle=ink;q.fillText(s,0,0);
         b=o;this.rulerLabels.set(k,b);}
       g.drawImage(b,Math.round(x*dpr)/dpr,Math.round(y*dpr)/dpr,b.width/dpr,b.height/dpr);}   // 按设备像素一比一贴，系统缩放 125%、150% 时不糊
-    label(s,step){const fps=this.doc.canvas.fps;const tot=Math.round(s*fps),f=tot%Math.round(fps),sec=Math.floor(tot/Math.round(fps));const mm=String(Math.floor(sec/60)).padStart(2,'0'),ss=String(sec%60).padStart(2,'0');
+    label(s,step){const fps=this.doc.canvas.fps;const tot=Math.round(s*fps),f=tot%Math.round(fps),sec=Math.floor(tot/Math.round(fps));const mm=String(Math.floor(sec/60)%60).padStart(2,'0'),ss=String(sec%60).padStart(2,'0');
       return step<1&&f?f+'f':(sec>=3600?Math.floor(sec/3600)+':':'')+mm+':'+ss;}
     placeHead(){this.head.style.transform='translateX('+(HEAD+this.t*this.pps)+'px)';}
     // 鼠标位置换成时间（秒）
@@ -442,11 +449,14 @@
     }
     scrub(e){
       const tgt=this.scroll,ends=['pointerup','pointercancel','lostpointercapture'];
-      const go=ev=>{if(ev.pointerId===e.pointerId)this.o.seek(this.timeAt(ev.clientX),true);};
+      let last;
+      const go=ev=>{if(ev.pointerId!==e.pointerId)return;
+        const t=this.timeAt(ev.clientX);if(t!==last){last=t;this.o.seek(t,true);}};
       const up=ev=>{
         if(ev.pointerId!==e.pointerId)return;
         tgt.removeEventListener('pointermove',go);
         for(const name of ends)tgt.removeEventListener(name,up);
+        if(ev.type==='pointerup'&&Number.isFinite(ev.clientX))go(ev);
         this.o.endScrub?.();
       };
       tgt.setPointerCapture(e.pointerId);go(e);
@@ -500,7 +510,7 @@
     reveal(t,trackId){const x=t*this.pps,v=this.scroll.scrollLeft,w=this.scroll.clientWidth-HEAD;if(!this.whole&&(x<v+20||x>v+w-60))this.scroll.scrollLeft=Math.max(0,x-w*0.3);this.sx=null;
       const r=trackId&&this.rowEls&&this.rowEls.get(trackId);if(r){const sb=this.scroll.getBoundingClientRect(),rb=r.row.getBoundingClientRect();if(rb.top<sb.top+RULER||rb.bottom>sb.bottom)this.scroll.scrollTop+=rb.top-sb.top-RULER-(sb.height-RULER-rb.height)/2;}}
     // 换项目：片段小图、波形的缓存按素材路径记的，清掉
-    reset(){this.strips.clear();this.waves.clear();this.stripIdx.clear();}
+    reset(){this.mediaEpoch={};this.strips.clear();this.waves.clear();this.stripIdx.clear();}
     select(ids){this.sel=new Set(ids);this.transSel=null;this.paint();}
     selectTrans(id){this.transSel=id;this.paint();}
     // 分割点上的转场：两段之间一个小方块，点它在属性栏改；方块两边一层虚线框标出转场占的时间

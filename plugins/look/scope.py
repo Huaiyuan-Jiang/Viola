@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from . import media
+from . import media, masked, guides, traced
 
 try:
     import numpy as np
@@ -35,20 +35,37 @@ def font(size):
     return ImageFont.load_default()
 
 
-def grab(path, info, t, width=WIDTH):
-    """这一刻的一帧，RGB 0 到 1 的浮点数组。图片直接读，视频用 ffmpeg 解一帧成 PNG 管道（不编码视频）。"""
+def safe_grab(work, path, info, t, width=WIDTH):
+    if path.suffix.lower() in PICTURES:
+        traced.mind(work, path)
+        return grab(path, info, t, width=width)
+    film, at, _ = masked.still(work, path, t, '取样', media.LookError, media.find_tool('ffmpeg'))
+    picked, seen = Path(work) / film, []
+    if picked != path:
+        info = media.probe(str(picked))
+    img = grab(picked, info, at, width=width, seen=seen)
+    traced.used(work, picked, seen[0] if seen else at)
+    return img
+
+
+def grab(path, info, t, width=WIDTH, seen=None):
+    """这一刻的一帧，RGB 0 到 1 的浮点数组。图片直接读，视频用 ffmpeg 解一帧成 PNG 管道（不编码视频）。给了 seen，取到的那一帧自己是第几秒放进去。"""
     if path.suffix.lower() in PICTURES:
         with Image.open(path) as f:
-            im = f.convert('RGB')
+            im = guides.visible_rgb(f)
     else:
-        vf = f"scale='min({width},iw)':-2:flags=area"
-        code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{t:.3f}', '-i', str(path),
+        vf = f"showinfo=checksum=0,scale='min({width},iw)':-2:flags=area"
+        code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-nostats', '-v', 'level+info', '-dts_delta_threshold', '1000000', '-ss', f'{t:.3f}', '-i', str(path),
                                     '-frames:v', '1', '-vf', vf, '-f', 'image2pipe', '-c:v', 'png', '-'], binary=True, timeout=60)
+        err = err.decode('utf-8', 'replace')
         if code != 0 or not out:
-            raise Bad(f'第 {t:g} 秒取不出画面：{err.decode("utf-8", "replace").strip()[:200] or "片子在这里没有画面"}。换一个秒数，或先用 look probe 看片长。')
+            wrong = ' '.join(re.sub(r'\[(error|fatal)\] ', '', x).strip() for x in err.splitlines() if '[error]' in x or '[fatal]' in x)
+            raise Bad(f'第 {t:g} 秒取不出画面：{wrong[:200] or "片子在这里没有画面"}。换一个秒数，或先用 look probe 看片长。')
+        if seen is not None:
+            seen.append(media.landed(err, round(t, 3)))
         import io
         with Image.open(io.BytesIO(out)) as f:
-            im = f.convert('RGB')
+            im = guides.visible_rgb(f)
     if im.width > width:
         im = im.resize((width, round(im.height * width / im.width)), Image.BOX)
     return np.asarray(im, dtype=np.float32) / 255
@@ -254,6 +271,7 @@ def parse(args):
     return src, at, out
 
 
+@traced.told
 def run(args, ctx, source_of, own_folder):
     if np is None:
         return '量画面要 numpy 和 Pillow，这台电脑没装。请用户装上（pip install numpy pillow）再量。', 1
@@ -287,7 +305,7 @@ def run(args, ctx, source_of, own_folder):
     stem = path.stem if not path.stem.isdigit() else f'{path.parent.name[:8]}_{path.stem}'   # cut still 出的图叫 01.png、02.png，带上文件夹名免得几批互相盖掉
     lines, facts = [], []
     for k, t in enumerate(times):
-        img = grab(path, info, t)
+        img = safe_grab(work, path, info, t)
         m = measure(img)
         notes = verdict(m)
         name = stem + ('' if pic else f'_{t:g}s')
@@ -296,16 +314,19 @@ def run(args, ctx, source_of, own_folder):
             dest = source_of(work, out if len(times) == 1 else str(given.with_name(f'{given.stem}_{t:g}s{given.suffix or ".png"}')), '输出位置', '写')
         else:
             dest = folder / f'示波器_{name}.png'
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        draw(img, m, notes, f'{src}' + ('' if pic else f'  第 {t:g} 秒')).save(dest)
+        from .outputs import kept, publish
+        asked = dest.relative_to(work).as_posix()
+        dest = publish(dest, draw(img, m, notes, f'{src}' + ('' if pic else f'  第 {t:g} 秒')).save)
+        traced.made(work, dest, '示波器')
         rel = dest.relative_to(work).as_posix()
         facts.append(dict(at=None if pic else t, image=rel, **m, notes=notes))
         when = '' if pic else f'第 {t:g} 秒：'
         lines.append(f'{when}亮度 1% 分位 {m["p1"]:g}、中位 {m["p50"]:g}、99% 分位 {m["p99"]:g}（满分 100）；溢出 {m["over"]:g}%，死黑 {m["black"]:g}%；'
                      f'{"偏暖" if m["warm"] >= 0 else "偏冷"} {abs(m["warm"]):g}、{"偏绿" if m["green"] >= 0 else "偏品红"} {abs(m["green"]):g}'
-                     f'（按{m["cast_from"]}算，暖冷 6 以内、绿品红 4 以内看不出）；平均色度 {m["sat"]:g}。判断：{"；".join(notes)}。图 {rel}')
+                     f'（按{m["cast_from"]}算，暖冷 6 以内、绿品红 4 以内看不出）；平均色度 {m["sat"]:g}。判断：{"；".join(notes)}。图 {rel}' + ('。' + kept(asked, rel) if out and asked != rel else ''))
     data = folder / f'示波器_{stem}.json'
-    data.write_text(json.dumps(dict(source=src, frames=facts), ensure_ascii=False, indent=1), encoding='utf-8')
+    from .new_files import save_new
+    data = data.with_name(save_new(data, json.dumps(dict(source=src, frames=facts), ensure_ascii=False, indent=1)))
     head = f'量了 {src} 的 {len(times)} 帧' if not pic else f'量了 {src}'
     if hdr:
         lines.append(f'注意：这是 HDR 素材（{hdr}），上面的数按没映射成普通亮度的原值算，亮度偏低、颜色偏淡，不能据此判过曝或发灰；要判断先出一帧普通画面的成片再量。')

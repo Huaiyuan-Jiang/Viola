@@ -1,6 +1,7 @@
 """Core v2 CLI transport; compatibility is presentation, never a second state reducer."""
 import ctypes
 import hashlib
+import hmac
 import json
 import os
 import queue
@@ -17,11 +18,30 @@ from contextlib import contextmanager
 from process_support import ROOT, FLAGS, contain_process, close_job, load, save, rows
 # 窗口回执的钥匙（见 user_wrote.cjs）：从本进程的环境里拿掉，只交给核心的进程（core_env），桥接起的别的程序拿不到
 WINDOW_KEY = os.environ.pop('CREATOR_WINDOW_KEY', '')
+SPEND_KEY = os.environ.pop('CREATOR_SPEND_KEY', '')
 BROWSER = os.environ.pop('CREATOR_BROWSER', '')   # 内置浏览器的管道和钥匙（shell/browser/host.cjs），同样只交给核心
 
 
-def core_env(base=None):
-    return dict(os.environ if base is None else base, **({'CREATOR_WINDOW_KEY': WINDOW_KEY} if WINDOW_KEY else {}), **({'CREATOR_BROWSER': BROWSER} if BROWSER else {}))
+def listening_view_env():
+    if not WINDOW_KEY:
+        return dict(os.environ)
+    return dict(os.environ, CREATOR_LISTEN_VIEW=hmac.digest(WINDOW_KEY.encode(), b'viola-listening-view-v1', 'sha256').hex())
+
+
+def listening_args(pick):
+    # Only the two button handlers and the signed-in phone pass this separate field.
+    if pick is None:
+        return []
+    if (not WINDOW_KEY or not isinstance(pick, list) or len(pick) != 4 or type(pick[-1]) is not int
+            or pick[-1] not in (0, 1)):
+        raise ValueError('这次点选没有生效，请在听音卡上重新点选。')
+    key = hmac.digest(WINDOW_KEY.encode(), b'viola-listening-v1', 'sha256').hex()
+    return ['--listen-click', hmac.digest(key.encode(), json.dumps(pick).encode(), 'sha256').hex()]
+
+
+def core_env(base=None, users=True):
+    """users：这次交进去的话是不是用户本人说的（窗口新旧两种界面、手机、任务板都是）；替别的程序转交的写 False，花钱、发布、发录音就不认它（core/desk/priced.py 的 proof）。"""
+    return dict(os.environ if base is None else base, **({'CREATOR_WINDOW_KEY': WINDOW_KEY, 'CREATOR_SPEND_KEY': SPEND_KEY} if WINDOW_KEY else {}), **({'CREATOR_BROWSER': BROWSER} if BROWSER else {}), CREATOR_USERS_OWN='1' if users else '')
 
 
 import work_words   # 干活记录里「运行了一条命令」换成人话
@@ -70,6 +90,50 @@ def no_answer(code):
     the words most likely did not arrive, so the page keeps them in the box."""
     if code in (0, 2): return dict(status='unconfirmed', why='不确定这句话发出去没有。')
     return dict(status='crashed', why='软件出错，这句话可能没发出去。')
+
+
+TAKEN = '这句话已经收下了。'
+
+
+def in_hand(answer):
+    """核心命令最后回的话。带着 record 的是一件活的结局：原来的台子刚好关了，这条命令自己起台子把活做了。话早就收下了，活停住、取消、
+    崩溃都不是「没送到」：说成没送到，用户会再发一遍，同一件活就做两遍。活怎么结束的，看那件活自己的记录。"""
+    return dict(status='started', why=TAKEN) if answer.get('record') else answer
+
+
+def said_at(folder, text, to=None, question=None, run=''):
+    """交话以前记下项目记录写到哪了、这句话是什么、给谁的、答的是几号、是哪一次交的（run）：核心没回话就退出时，从这里往后找它（in_record）。"""
+    try: return meta_path(Path(folder), 'events.jsonl').stat().st_size, text, to, question, run
+    except FileNotFoundError: return 0, text, to, question, run
+    except (OSError, ValueError): return None
+
+
+def said_by(folder, action, args):
+    """同上，args 是交给核心命令的那几样（launch）。"""
+    whom = args[args.index('--to') + 1] if action == 'ask' and '--to' in args else args[-2] if action == 'tell' and len(args) > 1 else None
+    return said_at(folder, args[-1] if args else None, whom, args[-2] if action == 'answer' and len(args) > 1 else None, args[1] if args[:1] == ('--run',) else '')
+
+
+def in_record(folder, said):
+    """项目记录里有没有这句话：交到某件活手里了就是收下了；写进去了、还没有活接，下次开工会先看到。都没有回 None。"""
+    if not said or not isinstance(said[1], str): return None
+    start, text, to, question, run = said   # 同样的话可以说给几个人、答几个问题：是给谁的、答的几号也要对上，别的那句到了不算这一句
+    # 像密钥的字在记录里是遮过的，原话对不上：记录里带着 run 的认 run，没带的（正在干活的是旧版）才比原话
+    same = lambda e: (e['run'] == run if run and e.get('run') else e.get('text') == text) and (str(e.get('re')) == str(question) if question is not None else to is None or e.get('to') == to and not e.get('re'))
+    ours = set()
+    try:
+        with meta_path(Path(folder), 'events.jsonl').open('rb') as f:
+            f.seek(start)
+            for line in f:
+                try: e = json.loads(line)
+                except ValueError: continue   # 写到一半的那行
+                if not isinstance(e, dict): continue
+                if e.get('kind') == 'msg' and e.get('sender') == 'owner' and same(e): ours.add(e.get('id'))
+                elif e.get('kind') == 'msg.got' and e.get('id') in ours:
+                    if e.get('via') != 'stop': return dict(status='started', why=TAKEN)
+                    ours.discard(e['id'])   # 跟着按停的那件活一起收掉的，没有人看过
+    except (OSError, ValueError): return None
+    return dict(status='noted', why='已记下，它下次开工时会先看到。') if ours else None
 
 
 def real_allowed(env):
@@ -175,10 +239,13 @@ def quota_only(now):
 # 核心里那一个函数，答案是一行 JSON；做不成时是 {"error": 一句话}。脚本从标准输入给（python -），不拼进命令行。
 CORE_PY = r'''
 import json, sys
-op, a = sys.argv[1], json.loads(sys.argv[2])
+op = sys.argv[1]
+a = json.loads(sys.stdin.buffer.read() if op == 'checks.waive' else sys.argv[2])
 def go():
     if op == 'checks.list':
         from core.desk import rules; from tools import old_checks; old_checks.install(); state = rules.approval_state(a[0]); return dict(templates=rules.list_templates(a[0]), unapproved=state['unapproved'], approval_version=state['version'])
+    if op == 'checks.waive':
+        from core.desk import project; from tools import old_checks; old_checks.install(); return project.waive(*a)
     if op == 'checks.approve':
         from core.desk import rules; return rules.approve_checks(a[0], expected=a[1])
     if op == 'checks.toggle':
@@ -266,11 +333,11 @@ def folder_stamp(path, found=None):
 def ref_rows(path):
     """The sent-sentence file marks in .creator/shell/refs.jsonl. Older rows have no 'kind', so this does
     not go through the strict event reader; a broken or half-written line is skipped instead of making the project unopenable."""
-    try: lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+    try: lines = path.read_bytes().splitlines(keepends=True)
     except OSError: return []
     out = []
     for line in lines:
-        if not line.endswith('\n'): break
+        if not line.endswith(b'\n'): continue
         try: row = json.loads(line)
         except ValueError: continue
         if isinstance(row, dict) and isinstance(row.get('text'), str): out.append(row)
@@ -400,7 +467,7 @@ class CoreWorker:
         self.proc = self.lines = self.env = None
         self.used, self.failed, self.mu = 0.0, 0, threading.Lock()
         self.hold = False   # 提前起好、还没用过的（warm）：先不按闲置关掉
-        self.argv, self.env_of = argv or [sys.executable, '-B', str(ROOT / 'shell' / 'core_worker.py')], env or (lambda: dict(os.environ))   # 只办只读的几样，不给窗口的钥匙
+        self.argv, self.env_of = argv or [sys.executable, '-B', str(ROOT / 'shell' / 'core_worker.py')], env or listening_view_env   # 只办只读的几样，不给窗口的钥匙
 
     def popen(self, argv, **kw):
         return subprocess.Popen(argv, creationflags=FLAGS, **kw)
@@ -479,7 +546,7 @@ class Bridge:
         self.emit, self.folder, self.lock = emit, None, None
         self._telemetry = None
         self.raw_events, self.seen = True, set()
-        self.runs, self.history, self.sends = {}, {}, {}
+        self.runs, self.history, self.sends, self.took = {}, {}, {}, {}
         self.watched, self.found, self.ref_marks = {''}, None, {}
         # 几条道共用一把锁（见 bridge.py serve）：held 一个请求从头拿到尾，等核心子进程时 unlocked 让出；inflight 是正在做的请求有几件
         self.mu = threading.Lock(); self.cv = threading.Condition(self.mu); self.mu_owner = None; self.inflight = 0
@@ -520,6 +587,16 @@ class Bridge:
         try: yield
         finally:
             if mine: self.mu.acquire(); self.mu_owner = threading.get_ident()
+
+    @contextmanager
+    def aside(self):
+        """只读项目里的文件、不碰桥接自己记着的东西、又要做很久的：让出锁，也不算正在做的请求，换项目、关窗口都不等它。"""
+        mine = self.mu_owner == threading.get_ident()
+        if mine: self.inflight -= 1
+        try:
+            with self.unlocked(): yield
+        finally:
+            if mine: self.inflight += 1   # 锁已经拿回来了，held 收尾时再减掉
 
     def alone(self):
         """换项目之前：等别的请求都做完（它们可能正让着锁在等核心），免得它们接着做的时候项目已经换了。"""
@@ -629,11 +706,11 @@ class Bridge:
         if self.lock:
             self.stop_telemetry()
             self.lock.close()
-        self.folder, self.lock, self.seen, self.raw_events, self.sends = target, handle, set(), raw_events, {}
+        self.folder, self.lock, self.seen, self.raw_events, self.sends, self.took = target, handle, set(), raw_events, {}, {}
         self.watched, self.found = {''}, None
-        self.ref_marks = {}
+        self.ref_marks, self.ref_versions = {}, {}
         for mark in ref_rows(self.home/'shell'/'refs.jsonl'):
-            self.ref_marks[mark['text']] = mark.get('refs') or {}
+            self.remember_refs(mark)
         self.cached_snapshot = None
         starts, ends = {}, set()
         notes = rows(self.home/'shell'/'events.jsonl')
@@ -652,6 +729,7 @@ class Bridge:
             # 进来第一眼就要看到这个项目有谁：先建好核心的默认项目（只写配置，不起模型）。建不成也照样打开，发话时再试并说清原因。
             try: self.prepare(name)
             except Exception as error: self.note('shell.note', why='新项目没建好：' + str(error)[:300])
+        elif self.real and (self.home/'默认交付检查_没开完.json').exists(): self.default_checks()   # 新建时没开成的那几条，这次补上
         if carry:   # 别的 AI 那边做到一半的活停在那边了：在这里接着做，用户眼前就看得到
             try:
                 link = other_ai()
@@ -836,6 +914,7 @@ class Bridge:
                      scope=dict(writable=self.folder.name, mode='folder-only'))
         marks = self.not_the_users(history)
         if marks: value['outside'] = marks
+        if self.took: value['took'] = list(self.took)   # 自己起台子的那几句，已经进了项目记录的（launch 的 unseen）
         # Revision changes only when something the page shows changed; the history is represented by its length, so the
         # comparison does not walk the history.
         previous = self.cached_snapshot
@@ -998,17 +1077,54 @@ class Bridge:
         hits = sorted((i for i in self.found[2] if rank(i) < 9), key=lambda i:(rank(i), i[2], len(i[0]), i[0].casefold()))[:max(1, min(int(limit), 100))]
         return dict(items=[dict(path=p, name=n, dir=d) for p, n, d in hits], partial=self.found[3])
 
-    def mark_refs(self, text):
+    def remember_refs(self, mark):
+        text, refs = mark['text'], mark.get('refs') or {}
+        self.ref_marks.setdefault(text, refs)
+        self.__dict__.setdefault('ref_versions', {}).setdefault(text, []).append(mark)
+
+    def mark_refs(self, text, submit=None):
         """Remember which file each @「…」 in a sent sentence pointed at (its identity on disk), so later the page can tell a
         renamed or deleted file, or a different file now sitting under the same name, from the one that was meant."""
         found, now = {}, time.time()
         for rel in ref_paths(text, self.names_something):
             try: path = self.inside(rel); st = path.stat(); found[rel] = [st.st_ino, st.st_size, st.st_mtime_ns, now]
             except (OSError, ValueError): found[rel] = None
-        if found:
-            self.ref_marks[text] = found
+        row = dict(t=now, kind='ref', text=text, refs=found)
+        if not submit:
+            self.save_refs(row)
+            return
+        result = submit()
+        if result.get('status') == 'pending':
+            run = result.get('run')
+            if run in self.runs:
+                self.runs[run]['ref_row'] = row
+            elif self.sends.get(run, {}).get('status') in ('handed', 'started', 'noted', 'done'):
+                self.save_refs(row)
+        elif result.get('status') in ('handed', 'started', 'noted') and result.get('submitted') is not False:
+            self.save_refs(row)
+        return result
+
+    def save_refs(self, row):
+        if not row['refs']:
+            return
+        self.remember_refs(row)
+        try:
             path = meta_path(self.folder, 'shell', 'refs.jsonl'); path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('a', encoding='utf-8') as f: f.write(json.dumps(dict(t=time.time(), kind='ref', text=text, refs=found), ensure_ascii=False)+'\n')
+            with path.open('a+b') as f:
+                end = f.tell()
+                if end:
+                    f.seek(end - 1)
+                    if f.read(1) != b'\n':
+                        f.seek(0)
+                        tail = f.read().rsplit(b'\n', 1)[-1]
+                        with path.with_name(path.name + '.' + uuid.uuid4().hex + '.bak').open('xb') as backup:
+                            backup.write(tail)
+                        if os.fstat(f.fileno()).st_size != end:
+                            raise OSError('引用记录已变化')
+                        f.truncate(end - len(tail))
+                f.write((json.dumps(row, ensure_ascii=False)+'\n').encode('utf-8'))
+        except OSError:
+            self.note('shell.note', why='素材记录未保存，请核对附件。')
 
     def refs(self, texts):
         """For each sentence, whether every file it points at is still the one it meant: ok (unchanged), edited (the same file,
@@ -1017,16 +1133,22 @@ class Bridge:
         elsewhere in the project, or a file whose content predates the sentence was moved or copied in), missing (nothing at that
         path; absent when there was no such file when the sentence was sent either) or outside (not a path in this project)."""
         out = {}
-        for text in list(texts or [])[:300]:
+        for request in list(texts or [])[:300]:
+            text = request.get('text') if isinstance(request, dict) else request
             if not isinstance(text, str): continue
-            marks, states = self.ref_marks.get(text, {}), {}
+            key, marks, states = text, self.ref_marks.get(text, {}), {}
+            if isinstance(request, dict) and isinstance(request.get('at'), (float, int)):
+                key = request.get('key') if isinstance(request.get('key'), str) else text
+                choices = (r for r in getattr(self, 'ref_versions', {}).get(text, [])
+                           if isinstance(r.get('t'), (int, float)) and round(r['t'], 3) <= round(request['at'], 3))
+                marks = max(choices, key=lambda r:r['t'], default={}).get('refs', marks)
             # 发话时记下的就照那时认出来的（核心交给 AI 时也是那一刻认的）；没记过的（AI 的回话、旧的话）照现在项目里有什么认
             for rel in (list(marks) if text in self.ref_marks else ref_paths(text, self.names_something)):
                 try: path = self.inside(rel); st = path.stat()
                 except ValueError: states[rel] = 'outside'; continue
                 except OSError: states[rel] = 'absent' if rel in marks and marks[rel] is None else 'missing'; continue   # 发话时就没有，和核心对 AI 的说法一致
                 states[rel] = self.ref_state(path, st, marks.get(rel))
-            out[text] = states
+            out[key] = states
         return out
 
     def names_something(self, rel):
@@ -1050,8 +1172,8 @@ class Bridge:
         key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns, mark[0])   # 找原文件只在文件又变了时做一次
         cache = self.__dict__.setdefault('ref_cache', {})
         if key not in cache:
+            if len(cache) >= 2000: cache.pop(next(iter(cache)))
             cache[key] = 'replaced' if self.original_elsewhere(path, mark[0]) else 'rewritten'
-            if len(cache) > 2000: cache.clear()
         return cache[key]
 
     def original_elsewhere(self, path, ino):
@@ -1103,13 +1225,8 @@ class Bridge:
         """新建项目：文件夹刚建好，马上按核心的默认一组建项目（和第一次发话时一样，见 prepare），页面一进来就看得到有谁。
         name 也交给核心存成项目名（核心：单独的 rename 命令）。核心还没有 rename 时不用管：名字就是文件夹名。
         改名没成不算新建失败（文件夹名已经是这个名字），不往外抛。"""
-        fresh = not self.settings()
-        try: self.prepare()
+        try: self.prepare(name or self.folder.name)
         except StepProject as error: raise RuntimeError(error.reason) from None
-        if fresh and self.real:   # 新项目默认开一组交付检查（原来一项都没开，第一版没检查就交了）；开不成不算新建失败
-            try:
-                from core.desk import rules; rules.default_checks(self.folder)
-            except Exception: pass
         if name and (self.settings() or {}).get('name') != name:   # 选中那一步已经带着名字建好了：不用再起一个进程
             try: self.core_new('rename', self.folder, name, '--json')
             except Exception: pass
@@ -1232,7 +1349,11 @@ class Bridge:
             with self.unlocked():
                 done = self.worker.run([op, json.dumps(args)], timeout, CORE_PY) if worker_py(op, args) else None   # 只读的几样先交给常驻进程
                 if done is None:
-                    r = subprocess.run([sys.executable, '-B', '-', op, json.dumps(args)], cwd=ROOT, input=CORE_PY.encode('utf-8'), capture_output=True,
+                    if op == 'checks.waive':  # 路径清单可能超过 Windows 命令行长度，原样交给标准输入。
+                        command, data = ['-c', CORE_PY, op], json.dumps(args, ensure_ascii=False)
+                    else:
+                        command, data = ['-', op, json.dumps(args)], CORE_PY
+                    r = subprocess.run([sys.executable, '-B', *command], cwd=ROOT, input=data.encode('utf-8'), capture_output=True,
                                        creationflags=FLAGS, timeout=timeout, env=core_env(dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')))
                     done = r.returncode, r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
         except subprocess.TimeoutExpired:
@@ -1313,8 +1434,8 @@ class Bridge:
             except (OSError, ValueError, TypeError, AttributeError, RecursionError): continue   # RecursionError：嵌套极深的 JSON
         listed = [str(k) for k in got.get('unapproved') or []] if isinstance(got.get('unapproved'), list) else []
         version = got.get('approval_version') if isinstance(got.get('approval_version'), str) else None
-        # 要用户核对的文件全列出来（最多 500 个，再多照实给个数），确认时带上这一版的 approval_version：核对以后又变了的，核心不替用户确认
-        return dict(templates=out, unapproved=listed[:500], unapproved_count=len(listed), needs_approval=bool(listed), approval_version=version)
+        # 要用户核对的文件全列出来，确认时带上这一版的 approval_version：核对以后又变了的，核心不替用户确认
+        return dict(templates=out, unapproved=listed, unapproved_count=len(listed), needs_approval=bool(listed), approval_version=version)
 
     def checks_workshop(self, op, folder=None, id=None, enabled=None, title=None, rule=None, version=None):
         """检查工坊（list 看清单、toggle 开关一个自带模板、draft 把一句话写成草稿、approve 用户确认允许运行项目里现在的检查）。都在现在打开的项目里。
@@ -1411,7 +1532,7 @@ class Bridge:
         for p in out: summary[kinds[p['pill']]] += 1
         return dict(ok=True, projects=out, summary=summary)
 
-    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None, effort=None):
+    def seat(self, op, seat=None, base=None, model=None, title=None, stop=False, trade=None, about=None, read_only=None, effort=None, stop_job=None):
         """加一位（add）、改一位的模型（set）、去掉一位（remove）。只交给核心；核心还没有这个命令时用替身或照实说还不能用。"""
         if not self.folder: raise ValueError('先选项目文件夹。')
         if op not in ('add', 'set', 'remove'): raise ValueError('软件出了问题，这一步没做成：' + RAW + '不认识的操作。')
@@ -1428,6 +1549,8 @@ class Bridge:
         args += (['--title', title] if title else []) + (['--trade', trade] if trade and op != 'remove' else []) + (['--about', about] if about is not None and op != 'remove' else [])
         args += ([] if read_only is None or op == 'remove' else ['--read-only'] if read_only else ['--writable'])
         args += ([] if effort is None or op == 'remove' else ['--effort', effort or 'default'])
+        if stop and type(stop_job) is int:
+            args += ['--stop-job', str(stop_job)]
         args += (['--stop'] if stop else []) + ['--json']
         # 带 --stop 时核心最多等 60 秒让它停住再换，桥接等 90 秒
         out = self.core_new(*args, timeout=90 if stop else 30)
@@ -1515,6 +1638,7 @@ class Bridge:
             # 新文件夹：核心的默认项目（底座、模型、插件都由核心定，见仓库根目录 README.md）。
             try: self.query('project', self.folder, *([f'--name={name}'] if name else []), timeout=60)
             except Exception as error: raise StepProject(people(error)) from None   # 里面的程序报错原文不拼进给人看的那句
+            if name: self.default_checks()
         elif not config:
             script = self.home/'shell'/'demo.json'
             # 新界面自查（lite/新界面自查.cjs）：CREATOR_FAKE_DEMO 指一份剧本 {viola:{turns}, team:{名字:{title, turns}}}，新项目一建出来就是这几位假成员，
@@ -1532,6 +1656,13 @@ class Bridge:
             try: self.query('project',self.folder,'--base','fake','--model',script,*more,timeout=60)
             except Exception as error: raise StepProject(people(error)) from None   # 里面的程序报错原文不拼进给人看的那句
 
+    def default_checks(self):
+        try:
+            from core.desk import rules
+            rules.default_checks(self.folder)
+        except (OSError, ValueError, TimeoutError):
+            self.note('shell.note', why='默认交付检查没有全部开启，请在交付检查页核对。')
+
     def launch(self, action, *args):
         self.prepare(); self.poll()
         now = self.state()
@@ -1541,13 +1672,14 @@ class Bridge:
             with self.unlocked(): time.sleep(0.1)                                               # 不自己另起一个（原来读得慢藏住了这一刻）
             now = self.state()
         run = uuid.uuid4().hex
+        if action != 'resume': args = ('--run', run, *args)   # 跟着话写进项目记录，in_record 认它
         output = meta_path(self.folder, 'shell', f'process-{run}.log').open('w+b')
         env = core_env(dict(os.environ,FAKE_HOME=str(self.home/'shell'/'fake'),PYTHONIOENCODING='utf-8'))
         if self.sending is not None and self.stop_asked is self.sending:
             # 交出去之前用户按了停（见 cancel）：不交了，话还在框里
             self.stop_asked = None; output.close(); (self.home/'shell'/f'process-{run}.log').unlink(missing_ok=True)
             return dict(submitted=False, status='cancelled', why='你让它停下了，这句话没有交出去。')
-        proc, guard = None, None
+        proc, guard, said = None, None, said_by(self.folder, action, args)
         try:
             proc = subprocess.Popen(self.cli(action,self.folder,*args),cwd=ROOT,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,
                                     creationflags=FLAGS | (4 if os.name=='nt' else 0),env=env,start_new_session=os.name!='nt')
@@ -1560,7 +1692,7 @@ class Bridge:
             close_job(guard); output.close(); raise
         # handing：下面等核心回话时让着锁，poll 在别的道上先别收这一件，等这里看完回话再说。
         # 中间出任何错（写记录时盘满等）都在 finally 里拿掉：这件活照样记在 runs 里，进程结束后 poll 收走，不会一直算「还在交」
-        self.runs[run] = dict(proc=proc, guard=guard, output=output, action=action, mayOwnDesk=not now['desk']['alive'], handing=True)
+        self.runs[run] = dict(proc=proc, guard=guard, output=output, action=action, mayOwnDesk=not now['desk']['alive'], handing=True, said=said)
         try:
             self.note('shell.start',run=run,pid=proc.pid,action=action,mayOwnDesk=not now['desk']['alive'],status='running',why='已向项目递交命令。')
             result = dict(run=run,pid=proc.pid,submitted=True,interruptsTurn=False,delivery=DELIVERY,status='started',why='这条命令自己起了台子，正在干活。')
@@ -1574,14 +1706,17 @@ class Bridge:
                     self.runs[run]['pendingSend'] = True
                 else:
                     output.seek(0)
-                    try: result.update(json.loads(output.read().decode('utf-8')))
-                    except ValueError: result.update(no_answer(proc.returncode))
+                    try: result.update(in_hand(json.loads(output.read().decode('utf-8'))))
+                    except ValueError: result.update(in_record(self.folder, said) or no_answer(proc.returncode))
+            elif action in ('ask', 'tell', 'answer'):
+                # 自己起台子的那条命令，这会儿只是起来了，话还没进项目记录：没起稳就退了，这句话就没了。进没进、退没退由 poll 看
+                result['unseen'] = self.runs[run]['unseen'] = self.runs[run]['pendingSend'] = True
         finally:
             self.runs[run].pop('handing', None)
         self.poll()
         return result
 
-    def ask(self, text, question=None, to='viola', shown='', workflow=''):
+    def ask(self, text, question=None, to='viola', shown='', workflow='', listen_pick=None):
         """shown：页面按钮替用户发长请求时，对话里只显示这一句短话，AI 照样收到整段（核心 ask 的 --shown，只认用户发的）。"""
         if not isinstance(text,str) or not text.strip() or len(text)>16000: raise ValueError('请输入 1 到 16000 字。')
         if workflow and (not isinstance(workflow, str) or not re.fullmatch(r'(mix|cut|anim|gen)(:[a-z0-9-]{1,40})?', workflow)):
@@ -1589,23 +1724,20 @@ class Bridge:
         shown = shown.strip() if isinstance(shown,str) and '\n' not in shown and len(shown)<=500 else ''
         if question is not None:
             if type(question) is not int or question<1: raise ValueError('问题编号无效。')
-            self.mark_refs(text)
-            with self.handing(to): return self.launch('answer','--',question,text)   # to：问这个问题的那位（页面给的，没给是 None）
+            with self.handing(to): return self.mark_refs(text, lambda: self.launch('answer', *listening_args(listen_pick), '--', question, text))   # to：问这个问题的那位（页面给的，没给是 None）
         with self.handing(to):
             self.prepare()
             if to not in self.state()['names'] or to in ('owner','desk'): raise ValueError('项目里没有这位成员。')
-            self.mark_refs(text)
             # 不加时间上限：一件活能跑多久、等用户等同伴算不算，归核心管。
             # 选项放在前面，话放在 -- 后面：「-_-」「--help」这种减号开头的话不被核心的命令行当成选项
-            return self.launch('ask','--to',to,*(['--shown',shown] if shown else []),*(['--workflow',workflow] if workflow else []),'--',text)
+            return self.mark_refs(text, lambda: self.launch('ask','--to',to,*(['--shown',shown] if shown else []),*(['--workflow',workflow] if workflow else []),'--',text))
 
     def tell(self, text, to='viola'):
         if not isinstance(text,str) or not text.strip() or len(text)>16000: raise ValueError('请输入 1 到 16000 字。')
         with self.handing(to):
             self.prepare()
             if to not in self.state()['names'] or to in ('owner','desk'): raise ValueError('项目里没有这位成员。')
-            self.mark_refs(text)
-            return self.launch('tell','--',to,text)
+            return self.mark_refs(text, lambda: self.launch('tell','--',to,text))
 
     def cancel(self, seat='', by='owner'):
         """by：owner 是你按的停；desk 是软件自己停的（关窗口、关机），核心不会对你说「你停掉了」。"""
@@ -1628,12 +1760,16 @@ class Bridge:
             return dict(status='stopping', why=STOP_LATER)
         return result
 
-    def waive(self, name, reason=''):
+    def waive(self, name, reason='', scope=None):
         """放行一条检查一次（交付检查页的「放行一次」）：交给核心记下，下一次这条检查在交付时没过或坏了算放行。只有用户能放行，窗口就是用户。"""
         if not self.folder: raise ValueError('先选项目文件夹。')
         if not isinstance(name, str) or not name.strip() or len(name) > 200: raise ValueError('没说放行哪条检查。')
         if not isinstance(reason, str) or len(reason) > 2000: raise ValueError('理由最多 2000 字。')
         if not (self.home/'project.json').exists(): raise ValueError('这个项目还没开始干活，没有要放行的检查。')
+        if scope is not None:
+            if not isinstance(scope, dict) or not scope.get('seat') or not isinstance(scope.get('files'), list) or not isinstance(scope.get('problems'), list):
+                raise ValueError('没认出要放行的交付，请重新打开检查。')
+            return self.core_py('checks.waive', str(self.folder), name.strip(), reason.strip(), scope['seat'], scope, timeout=WAITS['waive'])
         return self.query('waive', self.folder, name.strip(), *([reason.strip()] if reason.strip() else []), timeout=WAITS['waive'])
 
     def sends_alive(self):
@@ -1683,10 +1819,12 @@ class Bridge:
                 if hasattr(self, 'held'):   # a window request holds the lock the whole way; this thread is one more request, not a second hand on the bridge's state
                     with self.held():
                         if not same(): return False, '窗口已经切到别的项目，这一次没有交。'
-                        self.ask(text)
+                        result = self.ask(text)
                 else:
                     if not same(): return False, '窗口已经切到别的项目，这一次没有交。'
-                    self.ask(text)
+                    result = self.ask(text)
+                if result.get('submitted') is False or result.get('status') not in ('started', 'handed'):
+                    return False, result.get('why') or '未确认送达，请先核对项目对话。'
                 return True, ''
             except Exception as error: return False, f'没交成功（{type(error).__name__}）：{str(error)[:200]}'
         def go():
@@ -1719,12 +1857,18 @@ class Bridge:
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue
             proc = item['proc']
-            if proc.poll() is None: continue
+            ended = proc.poll() is not None
+            if item.get('unseen') and in_record(self.folder, item['said']):   # 写进项目记录就是收下了，不等这件活做完
+                item.update(unseen=False, pendingSend=False); self.took[run] = dict(status='started', why=TAKEN)
+                for old in list(self.took)[:-10]: del self.took[old]
+            if not ended: continue
             code = proc.returncode
             if item.get('pendingSend'):
                 item['output'].seek(0)
-                try: answer = json.loads(item['output'].read().decode('utf-8'))
-                except ValueError: answer = no_answer(code)
+                try: answer = in_hand(json.loads(item['output'].read().decode('utf-8')))
+                except ValueError: answer = in_record(self.folder, item.get('said')) or no_answer(code)
+                if item.get('ref_row') and answer.get('status') in ('handed','started','noted','done'):
+                    self.save_refs(item['ref_row'])
                 self.sends[run] = dict(status=answer.get('status') or 'unconfirmed', why=answer.get('why') or '不确定这句话发出去没有。')
                 for old in list(self.sends)[:-10]: del self.sends[old]
             close_job(item['guard']); item['output'].close(); del self.runs[run]
@@ -1752,11 +1896,13 @@ class Bridge:
         try: meta_path(self.folder, *parts); return True
         except ValueError: return False
 
-    def busy(self):
+    def busy(self, runs=()):
         # 关窗口时先问一句：本窗口起的活还有没有在跑。有就收进托盘接着跑，没有才照原来退出
         # sends：晚一点才知道收没收的那几句。窗口回收这个桥接以前留一份（bridges.cjs 的 reap）
+        # runs：问的人在等哪几句。自己起台子的那几句（launch 的 unseen）没收下照样在 sends 里，收下了的问到才说
         self.poll()
-        return dict(busy=bool(self.runs), **(dict(sends=dict(self.sends)) if self.sends else {}))
+        sends = {**self.sends, **{r: self.took[r] for r in runs if r in self.took}}
+        return dict(busy=bool(self.runs), **(dict(sends=sends) if sends else {}))
 
     def stop(self):
         self.worker.close()

@@ -19,7 +19,7 @@ const readable=(f,rel)=>{const hit=guard.resolve(f,rel);return !!hit&&hit.st.isF
 function unread(f,rel){if(media.stampOf(f,rel))return null;const p=inside.parts(rel);if(!p)return 'link';let at=f;for(const seg of p){at=path.join(at,seg);let st;try{st=fs.lstatSync(at);}catch{return 'gone';}if(st.isSymbolicLink())return fs.existsSync(at)?'link':'gone';}return 'link';}
 // 设置里「预览用小份副本」开没开（prefs.cjs 的 cutProxy）。不在 Electron 里跑（测试）时当关着
 function proxyOn(){try{const {app}=require('electron');return !!(app&&app.getPath)&&require('../prefs.cjs').get(app.getPath('userData'),'cutProxy')===true;}catch{return false;}}
-function register({onProject,protocol,showing,checking,preset,handoff,review,cutStatus,writeTimeline,fullScreen}){
+function register({onProject,protocol,showing,checking,preset,handoff,earlier,review,cutStatus,writeTimeline,fullScreen}){
   protocol.handle('creator-cut',req=>media.serve(showing(),req));
   // 小图条、波形存盘放用户目录的 cut-cache，小份副本放 cut-proxy（media.cjs）；不在 Electron 里跑（测试）时没有这个目录，就只放内存、不转副本
   try{const {app}=require('electron');if(app&&app.getPath)media.setCacheDir(app.getPath('userData'));}catch{}
@@ -57,8 +57,8 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     });
     if(op==='preset')return preset(f,o.edit);
     if(op==='episodes')return store.episodes(f);
-    if(op==='open')return store.open(f,String(o.id||''));
-    if(op==='save')return serial(()=>store.save(f,{file:o.file,doc:typeof o.text==='string'?JSON.parse(o.text):o.doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline));
+    if(op==='open')return serial(()=>store.open(f,String(o.id||''),writeTimeline));
+    if(op==='save')return serial(()=>{const doc=typeof o.text==='string'?JSON.parse(o.text):o.doc;require('../tally.cjs').edits(doc);return store.save(f,{file:o.file,doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline);});
     if(op==='backup')return serial(()=>{
       const key=typeof o.key==='string'&&o.key.length<=100?f+'\0'+o.key:null;
       const saved=store.backup(f,o.doc,typeof o.why==='string'?o.why.slice(0,20):'',(key&&backups.get(key))||(typeof o.same==='string'?o.same:null));
@@ -89,9 +89,25 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='media'){
       if(o.watchOutputs!==true)return media.list(f,lsAny);
       const stamp=outputStamp(f);
-      return {stamp,items:o.stamp===stamp?null:media.list(f,lsAny)};
+      // 图片在原处被改写时，成片目录的修改时间不变。只查预览正在用的几张。
+      const changed=Array.isArray(o.watchImages)&&o.watchImages.slice(0,32).some(it=>{
+        if(typeof it?.rel!=='string'||media.kindOf(it.rel)!=='image'||!inside.parts(it.rel))return false;
+        const st=guard.resolve(f,it.rel)?.st;
+        return !st||it.size!==st.size||it.mtime!==Math.round(st.mtimeMs);
+      });
+      return {stamp,items:o.stamp===stamp&&!changed?null:media.list(f,lsAny)};
     }
     // 导入字幕：只读项目里的 .srt 或 .vtt 文件，最多 4 MB
+    if(op==='lut'){
+      const rel=o.rel;
+      if(typeof rel!=='string'||!/\.cube$/i.test(rel)||!inside.parts(rel))throw Error('请选择项目里的 .cube 调色表。');
+      const hit=inside.stat(f,rel);
+      if(!hit?.st.isFile())throw Error('项目里找不到这份调色表。');
+      const {ino,size,mtimeMs,ctimeMs}=hit.st,stamp=[ino,size,mtimeMs,ctimeMs].join(':');
+      if(stamp===o.stamp)return null;
+      const cube=require('./grade-export.cjs').loadLuts(f,{tracks:[{clips:[{lut:rel}]}]}).get(rel);
+      return {stamp,cube};
+    }
     if(op==='srt')return media.readSubtitle(f,o.rel);
     if(op==='preview-playing'){
       if(showing()!==f||typeof o.playing!=='boolean')return false;
@@ -100,9 +116,10 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     if(op==='strip')return media.strip(f,String(o.rel||''),o);
     // 预览停着时取帧的余量（秒）：和导出同一个数（export.cjs 的 slackOf，按素材的时间单位和帧率算）
     // 只认视频；自查设了 CREATOR_CUT_NO_FFMPEG 不起 ffprobe；和字幕文件同一道关（guard）：项目里只有一个名字的普通文件或登记过的引用素材。量不到回 null，页面过一会儿再问
-    if(op==='frame-slack'){if(process.env.CREATOR_CUT_NO_FFMPEG==='1')return 0;const rel=String(o.rel||'');if(media.kindOf(rel)!=='video')return 0;
+    // file-zero：文件开头比 0 早多少秒（负数，不早的是 0），同一道关
+    if(op==='frame-slack'||op==='file-zero'){if(process.env.CREATOR_CUT_NO_FFMPEG==='1')return 0;const rel=String(o.rel||'');if(media.kindOf(rel)!=='video')return 0;
       if(!readable(f,rel))return 0;
-      exporter=exporter||load('./export.cjs');if(!exporter)return 0;const m=await exporter.mediaInfo(f,rel).catch(()=>null);return m?(m.slack>0?m.slack:0):null;}
+      exporter=exporter||load('./export.cjs');if(!exporter)return 0;const m=await exporter.mediaInfo(f,rel).catch(()=>null);return !m?null:op==='file-zero'?Math.min(0,m.start||0):m.slack>0?m.slack:0;}
     // 播放器第一次用到某份视频就来问要不要换一份放：开了小份副本（设置里的 cutProxy，默认关）给小份的；没开时只有颜色标签没写全的才换，别的回 null 放原片
     if(op==='proxy'){const rel=String(o.rel||'');if(o.bad===true)return media.dropCopy(f,rel);const at=media.stampOf(f,rel),small=proxyOn()?await media.proxy(f,rel):null;if(small||process.env.CREATOR_CUT_NO_FFMPEG==='1'||!readable(f,rel))return small;
       exporter=exporter||load('./export.cjs');const m=exporter&&await exporter.mediaInfo(f,rel).catch(()=>null);return m&&m.retag?media.tagCopy(f,rel,m.retag,at):null;}   // 颜色标签没写全的：换一份补全标签的，预览颜色才和导出一样
@@ -120,16 +137,21 @@ function register({onProject,protocol,showing,checking,preset,handoff,review,cut
     // 倒放副本（reverse.cjs）：做好回相对路径；一次只做一份
     if(op==='reverse'){const r=load('./reverse.cjs');if(!r)throw Error('倒放还没装好。');return r.make(f,{media:String(o.media||''),from:o.from,len:o.len,lim:o.lim});}
     // 出片前那一道（post-guard.cjs）拦下来以后，窗口来问是哪几段；post-raw 是用户在窗口里选了「这段用原片」
-    if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,o.opts||{})};   // 带 file 的是导剪辑工程
+    if(op==='post-left')return {list:o.file?await load('./mended-out.cjs').left(f,String(o.file),String(o.hash)):await load('./post-guard.cjs').unmet(f,o.doc,{...o.opts,exporting:true})};   // 带 file 的是导剪辑工程
     if(op==='post-loose'){if(o.file)return load('./mended-out.cjs').loose(f,String(o.file),String(o.hash));const L=load('./post-loose.cjs');return L?L.tell(f,o.doc,o.opts||{}):[];}   // 导出前只提醒的那几句（遮过的几秒没带着、又没点过「用」）
-    if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
+    if(op==='post-earlier')return earlier&&load('./post-undone.cjs').worked(f)?earlier(f,(Array.isArray(o.files)?o.files:[]).slice(0,20).map(String)):[];   // 导出好了：同一集以前出的还在、没遮好的，说是哪几份（plugins/cut/earlier.py）
+    if(op==='post-confirm')return load('../post-moved.cjs').confirm(f,Array.isArray(o.segs)?o.segs:[]);   // 项目搬来以后，用户点了「都照用」；segs 是话里说了照旧用原片的那几段
     if(op==='post-shorts')return load('./post-guard.cjs').shorts(f);   // 以前没做满的，在哪几集里露着
-    if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0]))).slice(0,500);return load('./post.cjs').rawKeep(f,less);}   // 用户点了「就这样用」：只记话里说过的那几秒
+    if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0])));return load('./post.cjs').rawKeep(f,less);}   // 用户点了「就这样用」：只记话里说过的那几秒
     if(op==='post-raw'){load('./post.cjs').rawKeep(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
-  return {close(){media.killAll();if(exporter&&exporter.stopAll)exporter.stopAll();const r=load('./reverse.cjs');if(r)r.stopAll();return chain;}};
+  return {exporting:()=>!!exporter?.current?.(),close(){
+    media.killAll();const stopped=exporter?.stopAll?.();
+    const r=load('./reverse.cjs');if(r)r.stopAll();
+    return Promise.all([chain,stopped]);
+  }};
 }
 module.exports={register,SCHEME:{scheme:'creator-cut',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}};

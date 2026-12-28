@@ -159,10 +159,10 @@
   var TRACKS = [['timed', '带时间（做字幕用）'], ['text', '只要文字']];
   // 本地转写工具（可选，装在软件自己的程序文件夹里）
   var ASRW = {name: '本地转写工具', on: '装好了', off: '没装', descOn: '已经装好，没选自己的转写程序时，转写会用它。', descOff: '在这台电脑上转写，录音不上传，不花钱，要下载约 240 兆。',
-    get: '下载安装', again: '重新安装', useLocal: '当前用本地转写工具，录音不出这台电脑，不花钱，也不占套餐额度。想换别的，可以另选转写程序。',
+    get: '下载安装', again: '重新安装', useLocal: '当前用本地转写工具，转写在这台电脑上做，录音不上传，不花钱，也不占套餐额度。如果需要 AI 直接听录音，软件会摆一张听音卡，要你本人点「只发这一次」，录音才会发到网上给临时叫来的听写帮手（软件会要求它只听卡上写的那几段，但管不住它真的只读那几段）。想换别的，可以另选转写程序。',
     useService: function (t, metered) { return metered ? '当前用 ' + t + ' 转写，录音会发给 ' + t + '，按录音时长另外收费（每小时 0.78 元，限时 0.39 元）。本地转写工具装好后就不再发出去，改在这台电脑上转。' : '当前用 ' + t + ' 转写，录音会离开这台电脑，上传给 ' + t + '，费用计入你的 ' + t + ' 套餐额度。装上本地转写工具后就不再上传，改在这台电脑上转。'; },
     useOwn: '当前用你自己选的转写程序。它会不会把录音传到网上，软件管不了。',
-    useEars: '现在没有可用的转写方式，AI 会请能听声音的成员直接听视频里的讲话，要多等一会儿，花那位成员所用 AI 的额度。装上本地转写工具就改在这台电脑上转，更快，不再花那份额度。',
+    useEars: '现在没有可用的转写方式。这台电脑上有能听录音的联网 AI：需要听录音时，软件会摆一张听音卡，要你本人点「只发这一次」，录音才会发到网上给临时叫来的听写帮手（软件会要求它只听卡上写的那几段，但管不住它真的只读那几段），会多等一会儿，花它那边的额度。在场的成员不自己打开录音，在对话里说「可以」不算。装上本地转写工具就改在这台电脑上转，更快，录音也不上传。',
     useNone: '当前没有可用的转写方式，录音转不成文字。你可以装本地转写工具、选自己的转写程序，也可以把文字稿放进项目，或在对话里把要加的字直接发给 AI。'};
   // 本机转写这一行：没装时一个装上的按钮，装的时候换成进度（进度走引导那边的 CreatorOnboard.asr，和引导最后一屏是同一份），没装上给重新下载
   function localRow(loc) {
@@ -216,7 +216,7 @@
         try { var r = await api.settings('transcribe-set', {mode: v}); if (r && r.ok === false) throw Error(r.why || '没存下'); } catch (e) { rowFail('transcribe', e); } draw(); })}];
     if (!bad) {
       var name = TRACKS.filter(function (x) { return x[0] === tr.mode; })[0][1];
-      // 没选转写程序时 AI 会不会请能听声音的帮手直接听（team-ui.js 的 hearers）：会的话不说「转不成文字」，照实说谁来听、慢一些、花哪边的额度；
+      // 没选转写程序时这台电脑上有没有能直接听声音的 AI（team-ui.js 的 hearers）：有的话不说「转不成文字」，照实说你同意了才听、录音会发给它、慢一些、花哪边的额度；
       // 不会的话照旧黄字。清单一时读不出来（第一次打开要几秒）先不下结论，读出来再画一遍（黄字说转不成，AI 却请了听写帮手听出来了）
       // 软件自己能转写（存了 MiniMax 套餐 Key、没接自己的转写程序时，素材插件把录音发给 MiniMax；transcribe-get 回 service）：不挂黄字，说清录音发给谁、花哪份额度
       // tr.sources：这一种现在实际用哪一条（own 自己的程序、local 本机转写、service MiniMax 套餐、none 都没有；main 的 transcribeInfo 按插件 hear.py 同样的顺序算）
@@ -227,6 +227,20 @@
       // 现在用哪一条就说哪一条；没有可用的转写方式时挂黄字；听写成员清单还没读出来（ears 为 null）先不下结论
       var how = useLocal ? [ASRW.useLocal] : svc ? [ASRW.useService(svc, !!(tr.service && tr.service.metered))] : set[tr.mode] ? [ASRW.useOwn] :
         ears && ears.length ? [ASRW.useEars] : ears === null ? [] : [el('div', 'set-desc set-warn', ASRW.useNone)];
+      if (tr.recording) {
+        if (svc && tr.recording[svc] !== true) how = [tr.recording[svc] === false ? '不会把声音发给 ' + svc + '。你可以安装本地转写工具。' : '第一次发给 ' + svc + ' 之前会先问你。'];
+        ['DeepSeek', 'MiniMax'].forEach(function (vendor) {
+          var value = tr.recording[vendor], key = 'transcribe-' + vendor;
+          var change = button('btn sm', '更改', async function () {
+            try { var r = await api.settings('transcribe-recording', vendor); if (!r || !r.ok) throw Error(r && r.why || '没能保存转写设置，请重试。'); }
+            catch (e) { rowFail(key, e); }
+            draw();
+          });
+          change.setAttribute('aria-label', '更改发给 ' + vendor + ' 的权限');
+          rows.push({key: key, name: '发给 ' + vendor + ' 转写', words: words + ' ' + vendor,
+            desc: ['这台电脑上所有项目共用这个选择。'], control: [pill(value === true, value === true ? '允许发送声音' : value === false ? '不发' : '尚未决定'), change]});
+        });
+      }
       rows.push({key: 'transcribe-bridge', name: '转写程序', words: words, desc: how});
       if (tr.local) rows.push(localRow(tr.local));   // 主进程回了本机转写的情况才摆这一行
       var HINT = {timed: '做字幕、对口型用这一种。', text: '整理文稿、做总结用这一种。'};
@@ -253,7 +267,14 @@
     var bad = !st || st.ok === false || !!st.problem, stops = bad || !st.stops || !st.stops.length ? '其他家的 AI' : st.stops.join('、');
     var desc = bad ? [(st && st.error) || '读不到现在的设置。'] : [(st.on ? ISO.on : ISO.off).replace('{stops}', stops)];
     var ctl = null;
-    if (!bad && S.isoAsk && !st.on) {
+    if (!bad && st.pending && !st.on) {
+      desc.push('还有文件夹没还原。请接回硬盘后再试。');
+      ctl = [button('btn sm', '重试还原', async function () {
+        try { const r = await api.settings('isolation-set', {on:false}); rowSay('isolation', r.ok ? '已还原。' : r.error, !r.ok); }
+        catch (e) { rowFail('isolation', e, '还原没完成'); }
+        draw();
+      })];
+    } else if (!bad && S.isoAsk && !st.on) {
       desc = [ISO.ask.replace('{stops}', stops)];
       ctl = [button('btn sm', '先不开', function () { S.isoAsk = false; draw(); }), button('btn sm', '确定打开', async function () {
         S.isoAsk = false;
@@ -262,7 +283,7 @@
     } else if (!bad) {
       ctl = seg('安全隔离', [['on', '开着'], ['off', '关着']], st.on ? 'on' : 'off', async function (v) {
         if (v === 'on') { S.isoAsk = true; draw(); return; }
-        try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', '没关掉：' + (r.error || '没存下来。'), true); else rowSay('isolation', ISO.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
+        try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', r.error || '还原没完成。', true); else rowSay('isolation', ISO.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
         draw(); });
     }
     return {title: ISO.title, sub: ISO.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
@@ -291,7 +312,8 @@
   }
   // 记忆（取代「AI 记下的偏好」）：做完视频自动总结的开关、等你确认的卡、已经记住的（改、删）、全部清空。
   // 数据在用户目录（tools/memory_line.py），经 userProfile(op, {memory}) 读写
-  var MEM_ASK = null;   // 正在问「删掉这条？」「清空全部记忆？」的那一处：{kind: 'remove'|'clear', text}；正在改的那条：{kind: 'edit', text, draft, topic（用户手选了才有）, clash}
+  var MEM_ASK = null, MEM_DRAFTS = new Map();
+  function forgetEdit(ed) { MEM_DRAFTS.delete(ed.key); if (MEM_ASK === ed) MEM_ASK = null; }   // 正在问「删掉这条？」「清空全部记忆？」的那一处：{kind: 'remove'|'clear', text}；正在改的那条：{kind: 'edit', text, draft, topic（用户手选了才有）, clash}
   async function profileSection() {
     var api = H.api, TITLE = '记忆', SUB = '你确认过的习惯，以后所有项目都会照着做。', words = '记忆 记住 习惯 偏好 用户偏好 跨项目 待确认 总结 知识沉淀';
     if (!api || typeof api.userProfile !== 'function') return null;
@@ -306,13 +328,15 @@
       var l = el('div', 'mem-clash'); l.append(el('span', null, String(CW.clash || '').replace('{t}', old)), button('btn sm accent', CW.keepNew, keepNew), button('btn sm', CW.keepOld, keepOld)); return l;
     };
     // 改字：没动类别下拉就不带类别，类别跟着新字走；改完和别的条冲突，先不存，问留哪条
-    var editSave = async function (m) {
+    var editSave = async function (m, ed) {
+      var turn = ed.turn = (ed.turn || 0) + 1;
       try {
         var r = await mem('edit', m);
-        if (r && Array.isArray(r.clash) && r.clash.length) { MEM_ASK.draft = m.text; MEM_ASK.clash = r.clash; draw(); return; }
+        if (ed.turn !== turn || MEM_DRAFTS.get(ed.key) !== ed || ed.draft !== m.text && ed.draft != null) return;
+        if (r && Array.isArray(r.clash) && r.clash.length) { ed.draft = m.text; ed.clash = r.clash; if (MEM_ASK === ed) draw(); return; }
         rowSay('memory-approved', '已改好。');
-      } catch (e) { fail('memory-approved', e); }
-      MEM_ASK = null; if (root.CreatorMemory) root.CreatorMemory.refresh(); draw();
+      } catch (e) { if (MEM_ASK === ed && ed.turn === turn) fail('memory-approved', e); return; }
+      forgetEdit(ed); if (root.CreatorMemory) root.CreatorMemory.refresh(); draw();
     };
     var drop = async function (texts) { try { for (var i = 0; i < texts.length; i++) await mem('remove', {old: texts[i]}); rowSay('memory-approved', '已改好。'); } catch (e) { fail('memory-approved', e); } MEM_ASK = null; if (root.CreatorMemory) root.CreatorMemory.refresh(); draw(); };
     var rows = [{key: 'memory', name: '做完视频自动总结', words: words + ' 自动总结 额度',
@@ -328,7 +352,7 @@
       if (!hit) line.append(button('btn sm accent', '记住', function () { act('memory-wait', 'approve', {itemId: it.id}, '已记住。'); }),
         button('btn sm', '不记', function () { act('memory-wait', 'reject', {itemId: it.id}); }));
       line.dataset.key = key; wait.append(line);
-      if (hit) wait.append(clashLine(it.clash[0], function () { act('memory-wait', 'approve', {itemId: it.id, replace: true}, '已记住。'); }, function () { act('memory-wait', 'reject', {itemId: it.id}); }));
+      if (hit) wait.append(clashLine(it.clash.join('」「'), function () { act('memory-wait', 'approve', {itemId: it.id, replace: true, seen: it.clash}, '已记住。'); }, function () { act('memory-wait', 'reject', {itemId: it.id}); }));
     });
     rows.push({key: 'memory-wait', name: '等你确认的', words: words, desc: cards.length || single.length ? '' : '暂时没有等你确认的。', below: cards.length || single.length ? wait : null});
     // 已经记住的：按类分组，每条改、删
@@ -348,19 +372,19 @@
             topics.forEach(function (x) { var o = el('option', null, x); o.value = x; if (x === (ed.topic || t)) o.selected = true; pick.append(o); });
             pick.onchange = function () { ed.topic = pick.value; };
             input.oninput = function () { ed.draft = input.value; ed.clash = null; };
-            input.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === 'Escape') { MEM_ASK = null; draw(); } };
-            var save = function (keep) { var m = {old: a.text, text: input.value, itemId: a.id}; if (ed.topic) m.topic = ed.topic; if (keep) m.keep = keep; editSave(m); };
+            input.onkeydown = function (ev) { ev.stopPropagation(); if (ev.key === 'Escape') { forgetEdit(ed); draw(); } };
+            var save = function (keep) { var m = {old: a.text, text: input.value, itemId: a.id}; if (ed.topic) m.topic = ed.topic; if (keep) { m.keep = keep; m.seen = ed.clash; } editSave(m, ed); };
             line.append(input, pick, button('btn sm accent', '保存', function () { save(); }),
-              button('btn sm', '取消', function () { MEM_ASK = null; draw(); }));
-            if (ed.clash) tail = clashLine(ed.clash[0], function () { save('new'); }, function () { MEM_ASK = null; draw(); });
+              button('btn sm', '取消', function () { forgetEdit(ed); draw(); }));
+            if (ed.clash) tail = clashLine(ed.clash.join('」「'), function () { save('new'); }, function () { forgetEdit(ed); draw(); });
           } else if (ask === 'remove') {
             line.append(el('span', 'mem-text', '删掉这条？以后不再照它做。'), button('btn sm accent', '删掉', function () { act('memory-approved', 'remove', {old: a.text, itemId: a.id}, '已删掉。'); }),
               button('btn sm', '取消', function () { MEM_ASK = null; draw(); }));
           } else {
             if (a.scope) line.append(el('span', 'mem-tag', a.scope + ' · ' + a.kind));
-            line.append(el('span', 'mem-text', a.text), button('btn sm', '改', function () { MEM_ASK = {kind: 'edit', text: a.text, itemId: a.id}; draw(); }),
+            line.append(el('span', 'mem-text', a.text), button('btn sm', '改', function () { var key = JSON.stringify([a.id,a.text]); MEM_ASK = MEM_DRAFTS.get(key) || {kind: 'edit', key: key, text: a.text, itemId: a.id}; MEM_DRAFTS.set(key,MEM_ASK); draw(); }),
               button('btn sm', '删', function () { MEM_ASK = {kind: 'remove', text: a.text, itemId: a.id}; draw(); }));
-            if (Array.isArray(a.clash) && a.clash.length) tail = clashLine(a.clash[0], function () { drop(a.clash); }, function () { drop([a.text]); });   // 记事本改出来的、老档案里的冲突
+            if (Array.isArray(a.clash) && a.clash.length) tail = clashLine(a.clash.join('」「'), function () { drop(a.clash); }, function () { drop([a.text]); });   // 记事本改出来的、老档案里的冲突
           }
           list.append(line); if (tail) list.append(tail);
         });

@@ -33,6 +33,7 @@ def over(gap):
     return '不到 1' if gap < 1 else f'约 {gap:.0f}'
 
 
+readings = ff.Readings()
 for path in given['files']:
     name = os.path.basename(path)
     if ff.in_draft(path, given['work']):
@@ -41,25 +42,35 @@ for path in given['files']:
     if broken:
         problems.append(broken)
         continue
-    whole_lufs, said, code = ff.loudness(path, peak=True)   # 为真峰；综合响度只用来认出整片没有声音
-    if 'does not contain any stream' in said or 'matches no streams' in said or whole_lufs is not None and whole_lufs <= ff.SILENT_LUFS:   # 做成无声的：不量
+    sound = readings.attempt(f'{name} 的声音没读完', ff.loudness, path, peak=True)
+    if sound is None:
+        continue
+    whole_lufs, said, code = sound   # 为真峰；综合响度只用来认出整片没有声音
+    state = ff.sound_state(whole_lufs, said, code)
+    if state == 'silent':
         silent.append(name)
         continue
-    if code or 'Summary:' not in said:
-        if ff.unreadable(said):
-            problems.append(f'{name} 读不了，文件可能没写完或已经损坏')
-            continue
-        sys.exit(f'{name} 量不出最响的地方：{said[-300:]}')
+    if state == 'unchecked':
+        readings.miss(f'{name} 的声音没读完')
+        continue
     peak = ff.true_peak(said)
-    evidence.append(dict(label=f'{name} 最响的地方', value='量不出（可能整段都没有声音）') if peak is None else
+    if peak is None:
+        readings.miss(f'{name} 没量出最响的地方')
+    else:
+        readings.checked += 1
+    evidence.append(dict(label=f'{name} 最响的地方', value='没量出峰值') if peak is None else
                     dict(label=f'{name} 最响的地方', value=f'太冲，比稳妥的上限高{over(peak - PEAK_MAX)} 分贝' if peak > PEAK_MAX else '没有太冲',
                          measured=f'真峰 {peak:.1f} dBTP（不能超过 {PEAK_MAX:.0f}）'))
     if peak is not None and peak > PEAK_MAX:
         problems.append(f'{name} 最响的地方太冲，传到平台再压缩一次就容易破音')   # 数值在证据里：用户读的原因不摆单位，AI 打回时连证据一起收到
-    _, whole, said_all, code_all = ff.band_levels(path)
-    low_peak, low, said_low, code_low = ff.band_levels(path, LOW_HZ)
+    levels = readings.attempt(f'{name} 没量出低音', lambda: (ff.band_levels(path), ff.band_levels(path, LOW_HZ)))
+    if levels is None:
+        continue
+    (_, whole, _, code_all), (low_peak, low, _, code_low) = levels
     if code_all or code_low or whole is None or low is None or low_peak is None:
-        sys.exit(f'{name} 量不出低音：{(said_low or said_all)[-300:]}')
+        readings.miss(f'{name} 没量出低音')
+        continue
+    readings.checked += 2  # 低音峰值和能量占比
     share = 0.0 if math.isinf(low) or math.isinf(whole) else min(100.0, 100 * 10 ** ((low - whole) / 10))
     heavy = [f'有地方冲得太猛，比稳妥的上限高{over(low_peak - LOW_PEAK_MAX)} 分贝'] * (low_peak > LOW_PEAK_MAX) + \
             [f'太重，占了整个声音的 {share:.0f}%（一半以内才合适）'] * (share > LOW_SHARE_MAX)
@@ -71,4 +82,4 @@ for path in given['files']:
         problems.append(f'{name} 的低音太重，盖住了人声和别的声音')
 if evidence or problems:
     evidence.append(dict(label='没量的', text='好不好听、低音是不是故意做重的，要人听。整体声音大小归「响度」那条检查管。'))
-ff.finish_silent(out, problems, evidence, silent)
+ff.finish_silent(out, problems, evidence, silent, readings)

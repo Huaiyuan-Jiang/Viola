@@ -16,6 +16,7 @@
 字宽用随软件带的字体的真实步进宽（字宽表），表里没有的字按剪辑页的估算。
 字体：随软件带的 Noto Sans SC（思源黑体同源，SIL OFL）常规和粗体，截成常用 6914 字；用到字体里没有的字，检查时说出来。
 """
+import errno
 import json
 import math
 import os
@@ -23,6 +24,8 @@ import re
 import shutil
 import time
 from pathlib import Path
+
+from .temp_folder import TempFolder
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / 'vendor' / 'thorvg'
@@ -370,7 +373,7 @@ def animated(ctx, clip, prop, base, conv, dims=1):
     for i, row in enumerate(rows):
         t, v = float(row[0]), float(row[1])
         f = ctx.frame(t0 + t)
-        if i == len(rows) - 1:
+        if i == len(rows) - 1 or t >= float(clip['duration']):
             out.append({'t': f, 's': conv(v)})
             break
         name = row[2] if len(row) > 2 else 'linear'
@@ -384,11 +387,17 @@ def animated(ctx, clip, prop, base, conv, dims=1):
             out.append({'t': (f + f1) / 2, 's': conv(v + (v1 - v) * 0.5), 'o': {'x': [1 / 3] * dims, 'y': [1] * dims}, 'i': {'x': [2 / 3] * dims, 'y': [1] * dims}})
         else:   # power_up、power_down、截过的曲线：在两头之间的每一个整帧烘一个直线关键帧，每一帧的值和剪辑页一样
             lin = {'o': {'x': [0] * dims, 'y': [0] * dims}, 'i': {'x': [1] * dims, 'y': [1] * dims}}
-            for fr in sorted({f, *range(int(math.ceil(f)), int(math.ceil(f1)))}):
+            stop = min(f1, ctx.frame(t0 + float(clip['duration'])))
+            for fr in sorted({f, *range(int(math.ceil(f)), int(math.ceil(stop)))}):
                 if fr < f1:
                     s = (fr - f) / (f1 - f)
                     e = part(name, row[3], row[4], s) if len(row) == 5 else curve(name, s)
                     out.append(dict({'t': fr, 's': conv(v + (v1 - v) * e)}, **lin))
+            if stop < f1:
+                s = (stop - f) / (f1 - f)
+                e = part(name, row[3], row[4], s) if len(row) == 5 else curve(name, s)
+                out.append({'t': stop, 's': conv(v + (v1 - v) * e)})
+                break
     return {'a': 1, 'k': out}
 
 
@@ -652,14 +661,60 @@ def _replace(tmp, dst):
                 pass
 
 
+def no_links(error):
+    """这个盘不支持硬链接（移动硬盘常用的 exFAT、FAT），不是名字被占或者没有权限。"""
+    return not isinstance(error, FileExistsError) and not (isinstance(error, PermissionError) and error.errno != errno.EPERM)
+
+
+def put_new(tmp, dst):
+    """把写完整的临时文件放到 dst。dst 已经有了就报 FileExistsError，不覆盖。
+    没有硬链接时改用改名。Windows 改名不会顶掉已有文件；别的系统会顶掉，所以先占住名字，再换上写完整的那份。"""
+    try:
+        os.link(tmp, dst)
+        return
+    except OSError as error:
+        if not no_links(error):
+            raise
+    if os.name == 'nt':
+        os.rename(tmp, dst)
+        return
+    os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    os.replace(tmp, dst)
+
+
 def _copy(src, dst):
     if _linked(dst):
         raise ValueError(f'{dst.name} 是链接，不覆盖。')
     if dst.is_file() and dst.stat().st_size == src.stat().st_size and dst.read_bytes() == src.read_bytes():
         return
-    tmp = dst.with_name(dst.name + f'.{os.getpid()}.tmp')
-    shutil.copyfile(src, tmp)
-    _replace(tmp, dst)
+    # 旧项目没有记录播放器来源。更新自带脚本和字体前先保留磁盘上的原件。
+    with TempFolder(dir=dst.parent) as folder:
+        tmp = Path(folder) / 'player'
+        shutil.copyfile(src, tmp)
+        if dst.is_file():
+            i = 1
+            while True:
+                backup = dst.with_name(f'{dst.name}.改前{i}')
+                try:
+                    os.link(dst, backup)
+                    break
+                except FileExistsError:
+                    i += 1
+                except OSError as error:
+                    if not no_links(error):
+                        raise
+                    kept = Path(folder) / 'old'
+                    shutil.copyfile(dst, kept)
+                    try:
+                        put_new(kept, backup)
+                        break
+                    except FileExistsError:
+                        i += 1
+            if not dst.samefile(backup) and dst.read_bytes() != backup.read_bytes():
+                raise ValueError(f'{dst.name} 刚被改过，请重试。')
+            _replace(tmp, dst)
+        else:
+            put_new(tmp, dst)
 
 
 def _write(dst, text):
@@ -670,7 +725,7 @@ def _write(dst, text):
     _replace(tmp, dst)
 
 
-def scene_files(text, size, fps, dur, scene_path, assets, bg=None, allow_example=False):
+def scene_files(text, size, fps, dur, scene_path, assets, bg=None, allow_example=False, write=_write):
     """写出一场图形动画：scene_path 是场景片段，assets 是这个动画的 素材/。回一句给成员看的中文；出错 raise ValueError。
     allow_example：加场时图形说明还不在，先放一份能用的例子告诉成员去改；检查、渲染时文件不在就照实说，不偷偷换成例子。"""
     scene_path, assets = Path(scene_path), Path(assets)
@@ -683,7 +738,7 @@ def scene_files(text, size, fps, dur, scene_path, assets, bg=None, allow_example
             raise ValueError(f'找不到图形说明 {rel}：是不是改名或删掉了？放回去，或者 anim set 这一场换一个新文件名（软件会放一份例子）。')
         path.parent.mkdir(parents=True, exist_ok=True)
         doc = example(dur)
-        _write(path, json.dumps(doc, ensure_ascii=False, indent=1))
+        write(path, json.dumps(doc, ensure_ascii=False, indent=1))
         made = f'图形说明 {rel} 原来没有，放了一份例子（框一笔画出来、标题一个字一个字出来、下划线从中间长出来），照着改成要的样子，改完 anim check。'
     items = validate(doc, float(dur))
     lottie = to_lottie(items, size, fps, float(dur))
@@ -699,9 +754,9 @@ def scene_files(text, size, fps, dur, scene_path, assets, bg=None, allow_example
         _copy(VENDOR / f['fPath'].rsplit('/', 1)[1], out / f['fPath'].rsplit('/', 1)[1])
     sid = re.sub(r'[^0-9A-Za-z_-]', '_', scene_path.stem) or 'x'
     data = out / f'图形-{sid}.json'
-    _write(data, json.dumps(lottie, ensure_ascii=False, separators=(',', ':')))
+    write(data, json.dumps(lottie, ensure_ascii=False, separators=(',', ':')))
     scene_path.parent.mkdir(parents=True, exist_ok=True)
-    _write(scene_path, fragment(f'素材/thorvg/{data.name}', sid, size, dur, bg))
+    write(scene_path, fragment(f'素材/thorvg/{data.name}', sid, size, dur, bg))
     said = f'图形动画 {scene_path.stem}：{len(items)} 个片段，{float(dur):g} 秒。'
     return (made + said + ''.join(warnings_of(items, float(dur)))).strip()
 

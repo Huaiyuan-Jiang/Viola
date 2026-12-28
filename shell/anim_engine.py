@@ -173,10 +173,10 @@ def ffmpeg_pair():
     return (Path(ff), Path(fp)) if ff and fp else (None, None)
 
 
-def run_quiet(argv, timeout, env=None, cwd=None):
+def run_quiet(argv, timeout, env=None, cwd=None, *, binary=False):
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env, cwd=cwd, creationflags=HIDE)
-        return p.returncode, (p.stdout or b'').decode('utf-8', 'replace'), (p.stderr or b'').decode('utf-8', 'replace')
+        return p.returncode, p.stdout if binary else (p.stdout or b'').decode('utf-8', 'replace'), (p.stderr or b'').decode('utf-8', 'replace')
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, '', str(error)
 
@@ -400,6 +400,7 @@ class Downloader:
     def __init__(self, env=None):
         self.root = store(env)
         self.stop = threading.Event()
+        self.permission = None
         self.received = 0
         self.total = 0
         self.what = ''
@@ -475,6 +476,22 @@ class Downloader:
             raise Failed('mismatch', '下载的文件安全核对不通过，已自动删除。可能是网络异常或下载地址出错，请稍后再试。')
         raise Failed('download', '动画工具下载失败，可能是连不上网络。请检查网络连接后再试。')
 
+    def check_cancel(self):
+        if self.stop.is_set():
+            raise Failed('cancelled', '已取消下载。')
+
+    def place(self, key, staging, final):
+        self.check_cancel()
+        # 主进程同意后才动正式目录。即使两端消息交错，已经答应的取消也不会被越过。
+        if self.permission is not None:
+            self.permission.clear()
+            say_json(stage='placing', what=key)
+            if not self.permission.wait(30):
+                raise Failed('cancelled', '已取消下载。')
+            self.check_cancel()
+        shutil.rmtree(final, ignore_errors=True)
+        os.replace(staging, final)
+
     def npm_part(self, key, part):
         """一个 npm 包组成的东西：每个包下好核过，再一起解进临时文件夹，记下每个文件的 sha256，最后改名成正式文件夹。"""
         self.what = key
@@ -496,6 +513,7 @@ class Downloader:
                 self.stop.set()
                 raise
         say_json(stage='verify', what=key)
+        self.check_cancel()
         final = self.root / part['dir']
         staging = self.root / f'.staging-{part["dir"]}-{os.getpid()}'
         shutil.rmtree(staging, ignore_errors=True)
@@ -503,15 +521,15 @@ class Downloader:
         try:
             hashes = {}
             for pkg in part['packages']:
+                self.check_cancel()
                 tgz = cache / f'{pkg["sha256"]}.tgz'
                 if sha256_file(tgz) != pkg['sha256']:   # 下好到解开之间被换掉
                     tgz.unlink(missing_ok=True)
                     raise Failed('mismatch', '下载的文件安全核对不通过，已自动删除。请重新下载。')
-                for rel, digest in extract_npm(tgz, staging / pkg['path']).items():
+                for rel, digest in extract_npm(tgz, staging / pkg['path'], self.check_cancel).items():
                     hashes[f'{pkg["path"]}/{rel}'] = digest
             record(staging, part, hashes)
-            shutil.rmtree(final, ignore_errors=True)
-            os.replace(staging, final)
+            self.place(key, staging, final)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -527,6 +545,7 @@ class Downloader:
         else:
             self.received += part['size']
         say_json(stage='verify', what=key)
+        self.check_cancel()
         final = self.root / part['dir']
         staging = self.root / f'.staging-{part["dir"]}-{os.getpid()}'
         shutil.rmtree(staging, ignore_errors=True)
@@ -535,6 +554,7 @@ class Downloader:
             base = str(staging.resolve()) + os.sep
             with zipfile.ZipFile(dest) as zf:
                 for info in zf.infolist():
+                    self.check_cancel()
                     target = (staging / info.filename).resolve()
                     if not str(target).startswith(base):
                         raise Failed('mismatch', '下载的压缩包存在安全风险，已自动删除。请稍后重新下载。')
@@ -545,19 +565,19 @@ class Downloader:
                     h = hashlib.sha256()
                     with zf.open(info) as src, open(target, 'wb') as out:
                         for chunk in iter(lambda: src.read(1 << 20), b''):
+                            self.check_cancel()
                             h.update(chunk)
                             out.write(chunk)
                     hashes[target.relative_to(staging.resolve()).as_posix()] = h.hexdigest()
             record(staging, part, hashes)
-            shutil.rmtree(final, ignore_errors=True)
-            os.replace(staging, final)
+            self.place(key, staging, final)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         dest.unlink(missing_ok=True)   # 浏览器的压缩包 120 多兆，解开核过就不留
 
 
-def extract_npm(tgz, dest):
+def extract_npm(tgz, dest, check_cancel=None):
     """npm 的 tgz 里每个文件都在 package/ 下面：去掉这一层解到 dest。只收普通文件和文件夹，不收链接，不许跑出 dest。
     回 {相对 dest 的路径: sha256}（边写边算）。"""
     dest.mkdir(parents=True, exist_ok=True)
@@ -565,6 +585,8 @@ def extract_npm(tgz, dest):
     hashes = {}
     with tarfile.open(tgz, 'r:gz') as tf:
         for member in tf.getmembers():
+            if check_cancel:
+                check_cancel()
             name = member.name.split('/', 1)[1] if '/' in member.name else ''
             if not name or not (member.isfile() or member.isdir()):
                 continue
@@ -615,10 +637,15 @@ def cmd_prepare(args):
     def listen():
         for line in sys.stdin:
             if line.strip() == 'cancel':
-                d.stop.set()
-                return
-        d.stop.set()   # 主进程没了
+                break
+            if line.strip() == 'go' and d.permission is not None:
+                d.permission.set()
+        d.stop.set()   # 取消或主进程退出
+        if d.permission is not None:
+            d.permission.set()
     if not args.no_stdin:
+        if args.confirm_place:
+            d.permission = threading.Event()
         threading.Thread(target=listen, daemon=True).start()
     lock = None
     try:
@@ -698,7 +725,7 @@ def output_check(ffprobe, path):
 def alpha_check(ffprobe, path):
     """透明叠加层：是不是 ProRes、像素格式带不带透明那一层，再抽中间一帧看透明那一层是不是整屏不透明（那样放上去会把底下的实拍整个盖掉）。
     回 (一句问题或 None, 流信息)。抽帧读不出来不挡（像素格式已经核过）。"""
-    code, out, _ = run_quiet([str(ffprobe), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt:format=duration', '-of', 'json', str(path)], 60)
+    code, out, _ = run_quiet([str(ffprobe), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt,width,height:format=duration', '-of', 'json', str(path)], 60)
     try:
         got = json.loads(out)
         s = got['streams'][0]
@@ -711,10 +738,17 @@ def alpha_check(ffprobe, path):
     except (TypeError, ValueError):
         mid = 0.0
     ffmpeg = Path(ffprobe).with_name(Path(ffprobe).name.replace('ffprobe', 'ffmpeg'))
-    _, _, err = run_quiet([str(ffmpeg), '-hide_banner', '-nostdin', '-ss', f'{mid:.3f}', '-i', str(path), '-frames:v', '1',
-                           '-vf', 'alphaextract,signalstats,metadata=mode=print', '-f', 'null', '-'], 60)
-    lo, hi = re.search(r'signalstats\.YMIN=(\d+)', err or ''), re.search(r'signalstats\.YMAX=(\d+)', err or '')
-    if lo and hi and int(lo[1]) == int(hi[1]) and int(hi[1]) > 0:
+    # signalstats 会把灰度转成视频亮度范围。直接核对原位深的透明通道，连差一档也保留。
+    fmt = s['pix_fmt']
+    depth = re.search(r'p(\d+)(?:le|be)$', fmt)
+    bits = int(depth[1]) if depth else 16 if '64' in fmt else 8
+    if bits not in (8, 9, 10, 12, 14, 16):
+        return None, s
+    full = ((1 << bits) - 1).to_bytes((bits + 7) // 8, 'big' if fmt.endswith('be') else 'little')
+    code, plane, _ = run_quiet([str(ffmpeg), '-hide_banner', '-nostdin', '-ss', f'{mid:.3f}', '-i', str(path),
+                                '-frames:v', '1', '-vf', 'alphaextract', '-f', 'rawvideo', 'pipe:1'], 60, binary=True)
+    pixels = s.get('width', 0) * s.get('height', 0)
+    if code == 0 and pixels and len(plane) == pixels * len(full) and plane == full * pixels:
         return '透明叠加层整屏都是不透明的（多半是哪一场铺了满屏的底色），放上去会把底下的实拍整个盖住。去掉那一场的底色再渲。', None
     return None, s
 
@@ -773,7 +807,7 @@ def cmd_probe(args):
             got = json.loads(out.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             got = dict(loaded=False, registered=[], errors=[], fatal='查页面的程序没交回结果')
-        say_json(**{k: got.get(k) for k in ('loaded', 'walked', 'registered', 'errors', 'fatal')})
+        say_json(**{k: got.get(k) for k in ('loaded', 'walked', 'settled', 'registered', 'errors', 'fatal')})
         return OK
     except OSError as error:
         say_json(skipped=f'查页面的程序起不来（{error.__class__.__name__}）')
@@ -1401,6 +1435,7 @@ def main(argv=None):
     p = sub.add_parser('prepare')
     p.add_argument('--only')
     p.add_argument('--no-stdin', action='store_true')
+    p.add_argument('--confirm-place', action='store_true', help=argparse.SUPPRESS)
     p = sub.add_parser('render')
     p.add_argument('project')
     p.add_argument('output')

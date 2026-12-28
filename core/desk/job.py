@@ -7,7 +7,7 @@ import sys
 import time
 
 from .. import bases, events
-from . import factcard, ledger, loops
+from . import factcard, ledger, listening, loops
 from ..bases import consent
 from ..bases.base import HIDE, SAY, Stop, user_file
 from ..for_model import kit as model_kit
@@ -76,9 +76,14 @@ STOP = dict(quota=f'它用的 AI 账号这段时间的额度用完了，这件�
 LOGGED_OUT = re.compile(r'\b(?:http|status|code|error)\b\W{0,3}40[13]\b|\b40[13] (?:unauthori|forbidden)|\bo?auth(?:entication|orization)?(?![a-z])|unauthori[sz]ed|forbidden|invalid.?(?:api.?key|subscription|token)'
                         r'|(?:subscription|token|session|credentials?|key|login) (?:has |is )?(?:expired|inactive|ended)|no (?:active )?subscription|not logged in|log ?in (?:again|required|first)|please (?:log|sign) ?in|sign ?in to [a-z]|\brun\W{0,3}[\w-]+ (?:auth )?login\b|登录|订阅|无权|过期', re.I)   # a harness's «Sign in to … Run `… login`», taken for a lost connection
 NO_LOGIN = f'它用的 AI 账号登录失效或订阅过期了，再说一遍也做不了。{GEAR}给它换一个能用的 AI，或者重新登录那个 AI 程序以后再说一句。'
+OPENING_MARKS = ('card_hash', 'turns_since_card', 'told_parallel', 'told_ui', 'told_persona')   # what desk.opening notes about a seat as it writes one
 FENCE_TRIES = 2   # times the AI is told a stopped command and goes on by itself, before the user hears of it
 SWAPPED = dict(quota='{old}额度用完了，已换成你订阅的{new}接着做。前面做好的都留着，不用你操作。以后想换回去，点工牌上的齿轮就行。',
                channel='{old}一直连不上或登录失效了，已换成你订阅的{new}接着做。前面做好的都留着，不用你操作。以后想换回去，点工牌上的齿轮就行。')   # the user's line when the software put a stopped member on another AI by itself
+ANSWERED = 'AI 服务回话说做不了：{why}'   # 占位，等定稿，下面三句也是。它明说了为什么（Base.told_why），就不说成连接断了
+ANSWERED_STOP = ANSWERED + f'。这件活停在半路。再对它说一句试试，之前对它说过的话不会丢；还不行，就{GEAR}给它换一个模型，或者换一个 AI。'
+SWAPPED_WHY = '{old}那边做不了（{why}），已换成你订阅的{new}接着做。前面做好的都留着，不用你操作。以后想换回去，点工牌上的齿轮就行。'
+NO_MORE_THINKING = '已经记下了：以后和这位成员说话都不带思考。想再试试带上，点它工牌上的齿轮，把模型或思考档重新选一次。'
 SAME_FAMILY = '备选名单里的{names}和刚停下的是同一家，这次没换过去。'   # listed ones of the stopped one's family are not left out without a word
 
 
@@ -96,6 +101,7 @@ def same_family(current):
 CLASH = '{checks}连着没过，成员重交的和上次一样，多半是你这次的要求和检查对不上。哪边算数得你定，可以改这次的要求，也可以去交付检查里点放行一次或改检查要求，再让成员重新交。'
 HANDOFF = ('这是一个新对话：这位成员原来用的 AI（{old}）停下来做不了了，软件把你换上来接着做这件活，下面把它从头交给你。'
            '先看项目里已经做好的文件和上一位留下的东西，做好的留着，从停下的地方接着做，不要从头重做。')   # the AI's words, not the user's
+SINCE = '上面是开工时交代的。这件活做到一半时又对你说过下面这些（按先后），和前面冲突时以后面的为准：'
 
 
 def swaps(current):
@@ -190,19 +196,32 @@ def home_only(desk):
 
 def hearing(desk, seat, kit, by_owner, exact=True):
     """What a seat asked for work on speech is told at once when no transcription is set up: a teammate that hears, a harness here that
-    hears for a temporary seat (Viola's to open), else one plain question for the user, or, where the user cannot be asked, what to say."""
+    hears for a temporary seat (Viola's to open), each only if the user said it may listen, else one plain question for the user, or, where the
+    user cannot be asked, what to say."""
     if bases.hears(desk.seats[seat]['base'], desk.seats[seat]['model']):
         return ''
-    if mates := [s for s, i in desk.seats.items() if s != seat and bases.hears(i['base'], i['model'])]:
-        return model_kit.side('hear', 'mate', name=mates[0], kit=kit, other='')
-    if here := hearers_for(desk):   # only Viola opens a temporary seat: another seat asks it to, never the user to install what is there
-        return model_kit.side('hear', 'spawn' if seat == desk.viola else 'viola', title=bases.get(here[0]).title, kit=kit, viola=desk.viola, other='')
+    asks = 'ask' if desk.owner and by_owner else 'alone'
+    unless = asks if exact else 'picked'   # nobody asked for what is done from the picture
+    for name, info in desk.seats.copy().items():
+        if name == seat or info.get('retiring') or not bases.hears(info['base'], info['model']):
+            continue
+        if info.get('clip'):
+            continue
+        return model_kit.side('hear', 'mate', unless, name=name, title=info.get('title') or '能听声音的那位成员', kit=kit,
+                              base=info['base'], model=info['model'], other='')
+    if here := hearers_for(desk):
+        program, model = here[0], ear(here[0]) or '待核实的型号'
+    else:
+        program = model = None
+    if program:
+        return model_kit.side('hear', 'spawn' if seat == desk.viola else 'viola', unless, title=bases.get(program).title, kit=kit,
+                              base=program, model=model, viola=desk.viola, other='')
     if not exact:   # picking by what is said, not putting the words on screen: done from the picture, nobody asked
         return model_kit.side('hear', 'none', other='')
     may = consent.may_start()   # told of none the software may not look at: only naming its models would ask for its login
     fix = next((f'{bases.get(n).fix.rstrip("。")}，' for n in listeners() if may(n) and bases.get(n).fix and (not home_only(desk) or bases.domestic(n, ear(n)) is True)),
                '在「设置 → 通用 → 转写」里接好转写程序，')   # a domestic viola's user is never told to install one from abroad
-    return model_kit.side('hear', 'ask' if desk.owner and by_owner else 'alone', fix=fix, other='')
+    return model_kit.side('hear', asks, fix=fix, other='')
 
 
 FENCE_END = '{why}软件没让它这样做，它换了几次做法还是绕不开，活停在这里了。可以再说一遍要做什么，或者换一位 AI 员工来做。'
@@ -233,7 +252,27 @@ def overclaimed(result, reply):
     if not ALL_PASSED.search(reply or ''):
         return []
     names = [c.get('title', c['name']) for c in result.get('checks') or []]
-    return [c for c in result.get('checks') or [] if c['state'] != 'passed' and not said_truly(c, reply, names)]   # result['looked']: the files sent to the checks (rules.judged)
+    return [c for c in result.get('checks') or [] if not c.get('advisory') and c['state'] != 'passed' and not said_truly(c, reply, names)]   # result['looked']: the files sent to the checks (rules.judged)
+
+
+# 一整句说的就是软件那整套检查才改。只说一项的、带条件的、文件名和引号里的一个字不动；拿不准就不改，提醒末尾会说以那里为准
+CHECKS_PASSED = re.compile(r'(?m)(?P<lead>^[ \t]*(?:[-*•][ \t]*|\d+[.、)][ \t]*)?|[。！!；;，,][ \t]*|\.\w{2,5}[ \t]+)(?P<whose>(?:(?:软件|交付)前?的? ?)*(?:(?:这|共)? ?\d+ ?项)?(?:软件|交付)?)'
+                           r'(?P<all>所有|全部)?检查(?:项目?|结果)?(?:[:：] ?)?(?:(?:全部|全都|都|均)(?:已经?)?通过|全过|项项通过)了?(?P<end>[。！!；;，,]|[ \t]*$)')
+UNSURE = re.compile('如果|要是|假如|倘若|若|只要|只有|除|一旦|等|待|直到|之前|以前|以后|之后|再|才|就|请|应该|应当|争取|希望|目标|下次|上次|上一|上回|旧版|原来|当时|但|不过|据|说|写着|显示|是指|意思')
+
+
+def put_right(reply, count):
+    """默认提醒有没过的，回话却说检查全部通过：这不值得退回重说，软件把那句改成照实的，别处一个字不动。"""
+    text = reply or ''
+
+    def mend(m):
+        left, right = text[:m.start('whose')], text[m.start('end'):]
+        around = re.split(r'[。！？!?；;\n]', left)[-1] + re.split(r'[。！？!?；;\n]', right)[0]
+        quoted = any(left.count(a) > left.count(b) for a, b in ('「」', '『』', '《》', '“”', '‘’', '（）', '()', '【】', '[]')) or left.count('`') % 2 or left.count('"') % 2
+        a_name = re.search(r'[/\\][^\s.]*$', left) or re.match(r'[，,]\S*?\.\w{2,5}\b', right)   # 逗号也可能是文件名里的
+        bare = not (m['whose'] or m['all'] or m['end'].strip())   # 单独一行「检查全部通过」：也可能是片子里的字
+        return m[0] if quoted or a_name or bare or UNSURE.search(around) else f'{m["lead"]}{m["whose"]}检查有 {count} 项要留意，见交付提醒{m["end"]}'
+    return CHECKS_PASSED.sub(mend, text)
 
 
 SAID_AS = dict(skipped='跳过|没查|未查', failed='没通过|未通过|不通过|没过|不对|没对上', broken='出错|没跑成|没跑完', later='没查完|未查完|没查', waived='放行|没通过', stopped='停|没查完', unconfirmed='没运行|没跑|没查|确认')
@@ -366,7 +405,7 @@ def strict():
     return (events.peek(events._user_folder() / STRICT_FILE, {}) or {}).get('strict') is True
 
 
-def film_owed(work, scratch, started, reply, task, mates=(), strict=False, job=None):
+def film_owed(work, scratch, started, reply, task, mates=(), strict=False, job=None, resume=None):
     """The films handed over set against the user's words, the answer and what the plugins measured (each plugin's handover.py, run as a program:
     core never imports a plugin; JSON in on stdin, a list of sentences out), never an error: a look that fails holds nothing up and is told the user. Only a turn whose answer names a new film in 导出/."""
     if not handed_since(work, started - 1):   # nothing handed over this turn
@@ -375,10 +414,14 @@ def film_owed(work, scratch, started, reply, task, mates=(), strict=False, job=N
     for program in sorted(PLUGINS.glob('*/handover.py')):   # a plugin's own look at what is handed over, found by its file name
         try:
             done = subprocess.run([sys.executable, '-B', str(program)], capture_output=True, timeout=240, creationflags=HIDE,
-                                  input=json.dumps(dict(work=str(work), scratch=scratch, started=started, reply=reply, task=task, mates=list(mates), strict=strict, job=job), ensure_ascii=False).encode('utf-8'))
+                                  input=json.dumps(dict(work=str(work), scratch=scratch, started=started, reply=reply, task=task, mates=list(mates), strict=strict, job=job, path_args=bool(resume)), ensure_ascii=False).encode('utf-8'))
             said = json.loads(done.stdout.decode('utf-8') or ('' if done.returncode else '[]'))   # died without a word: not looked at
-            out += [x if isinstance(x, dict) else str(x) for x in said] if isinstance(said, list) else []   # an item may say the member cannot mend it (fixable false)
-        except (OSError, ValueError, subprocess.SubprocessError):
+            for item in said if isinstance(said, list) else ():
+                if resume and isinstance(item, dict) and (args := item.pop('resume_args', None)):
+                    line = resume(program.parent.name, *args)
+                    item = dict(item, run=item['run'] + line, said=item['said'] + line) if 'run' in item else item['said'] + line
+                out.append(item if isinstance(item, dict) else str(item))
+        except (OSError, ValueError, subprocess.SubprocessError, model_kit.Bad):
             out.append(NOT_LOOKED)
     return out
 
@@ -423,7 +466,7 @@ def run(desk, seat, number, msgs, first, max_pushbacks=2):
         return _run(desk, seat, number, msgs, first, max_pushbacks, held, closing)
     except BaseException:   # a seat that only reads is still checked when its job broke off: the files say what the tools did not
         try:
-            closing[0] and closing[0](every=True)
+            closing[0] and closing[0]()
         except Exception:
             pass
         raise
@@ -480,41 +523,37 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             desk.lock.acquire()
             held[0] = True
 
-    judged_ro, warned = [False], [False]
+    writing, review, warned = {}, '', False
+    writes = {k for e in (events.read(earlier) if read_only and earlier else ()) if e['kind'] == 'tool_end' and e.get('ok') for k in e.get('outputs', {})}
 
-    def its(changed, every):   # of the files changed, those it may have changed: while (or just before it said so) a tool of its that can write ran
-        log = [e for r in (earlier, record) if r for e in events.read(r)]   # the user's drop or a frame the window kept in between is not its doing
-        ends = {e.get('id'): e['t'] for e in log if e['kind'] == 'tool_end'}
-        runs = [(log[i - 1]['t'] if i else e['t'], ends.get(e.get('id'), time.time())) for i, e in enumerate(log) if e['kind'] == 'tool' and e.get('canon') not in ('read', 'read_image')]
-        every = every or turn.get('detail') == RO_WRITE or any(LOOSE.search(events.command_text(e.get('args', {}).get('command') or '')) for e in log if e['kind'] == 'tool')   # all may be its
-
-        def when(rel):   # when it last came to be as it is (a copy keeps the time it was written, not when it was made); None when gone
-            try:
-                st = os.stat(desk.work / rel)
-                return max(st.st_mtime, getattr(st, 'st_birthtime', None) or st.st_ctime)
-            except OSError:
-                return None
-        return [r for r in changed if every or runs and ((t := when(r)) is None or any(a - 2 <= t <= b + 2 for a, b in runs))]   # one gone: whenever a tool of its ran
-
-    def read_issue(obs, every=False):   # the files of a read-only seat: changed ones fail it; ones that could not be seen all the way are said, never passed in silence
-        if obs.get('unseen') and not warned[0]:
-            warned[0] = True
+    def read_issue(obs):
+        nonlocal review, warned
+        if obs.get('unseen') and not warned:
+            warned = True
             emit('condition', text=UNVERIFIED.format(why=obs['unseen']), live=True)
-        if not (changed := its(obs['changed'], every)):
-            return None
-        judged_ro[0] = True
-        how = '这一轮里还有别的成员在干活，这些改动可能是它们或你之外的人改的，先确认是不是你改的再撤销。' if busy() else '请撤销对这些文件的修改。'
-        return dict(code='read_only', where='、'.join(map(str, changed[:10])) + f' 等 {len(changed)} 个' * (len(changed) > 10), problem=READ_ONLY.format(how=how))
+        # 文件变动只能证明项目变了。成员自己的工具记录才能证明它写了哪一份。
+        own, unknown = [], []
+        for r in obs['changed']:
+            (own if r.casefold() in writes else unknown).append(r)
+        names = '、'.join(unknown[:10]) + (' 等，详见改动清单' if len(unknown) > 10 else '')
+        note = f'只读成员提醒，这期间有 {len(unknown)} 个文件变了，说不准是谁改的。请小薇核对这些文件（{names}）。' if unknown else ''
+        if note and note != review:
+            emit('condition', text=note, live=True)
+        review = note
+        if own:
+            return dict(code='read_only', where='、'.join(own[:10]) + f' 等 {len(own)} 个' * (len(own) > 10), problem=READ_ONLY.format(how='请核对这些改动。只处理你自己改过的文件。'))
 
-    def close_ro(obs=None, every=False):   # where a job ends without its last round's check: stopped, or broken off (every: its tools may not all be on record)
-        if read_only and not judged_ro[0] and (issue := read_issue(obs or unlocked(lambda: facts.observe(desk.work, record, stopping)), every)):
+    def close_ro(obs=None):
+        if read_only and (issue := read_issue(obs or unlocked(lambda: facts.observe(desk.work, record, stopping)))):
             emit('condition', text=f'{issue["problem"]}（{issue["where"]}）', live=True)
     closing[0] = close_ro
+
+    told_to = lambda text: model_kit.side('as_told', text, desk.work, other=text)   # all this seat is ever sent goes through here: a command in it can be copied into any shell, whoever passed it on   # noqa: E731
 
     def more():   # what came for it while it works, as a tool's output would carry it; not what a kit command of its is waiting for
         with desk.lock:   # its thinking level changed since this turn started: the words wait for the next turn, which starts at the new level
             fresh = [] if seat in desk.idle or info.get('effort') != base.effort else desk.take(seat, number, said=False)
-        return (desk.render(fresh, True), lambda ok: desk.settle(fresh, number, ok)) if fresh else None
+        return (told_to(desk.render(fresh, True)), lambda ok: desk.settle(fresh, number, ok)) if fresh else None
 
     circles, looped = loops.Watch(), [None]   # the same thing tried and failed again and again: told while the turn goes on, or the turn stopped and told
 
@@ -527,9 +566,16 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             canon = 'delegate' if fields['name'] in base.delegates else base.canon_of(fields['name'], fields['args'])
             fields.update(canon=canon, path=facts.relkey(desk.work, path) if path else None, **({'on': desk.outstanding(seat)} if re.search(r'tool\.py\W+wait\b', events.command_text(fields['args'].get('command'))) else {}))   # whom its wait is for
             if read_only and canon == 'write':
-                raise Stop(RO_WRITE)   # a harness that tells a tool once it has run: the file may be written by now
+                if fields['path']:
+                    writes.add(fields['path'])   # 有些底座在写完后才报告工具
+                raise Stop(RO_WRITE)
+            if fields.get('id') is not None:
+                writing[fields['id']] = {fields['path']: None} if canon == 'write' and fields['path'] else facts.outputs(desk.work, fields['args'], read_only) if canon == 'shell' else {}
             if canon == 'read_image':
                 fields['sha'] = facts.sha(desk.work / path)
+        if kind == 'tool_end' and (output := writing.pop(fields.get('id'), None)) and fields.get('ok') is True:
+            writes.update(output)
+            fields.update(outputs=dict.fromkeys(output) if read_only else {k: facts.ident(desk.work, k, record, data) for k, data in output.items()})
         if kind == 'compacted':   # the harness said it condensed the conversation: the opening words are owed, no guessing
             info['faded'] = True
         desk.sessions.add(fields['id']) if kind == 'session' else None
@@ -547,7 +593,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                 info['faded'] = True   # owed before the record says so: a kit command that waits for the record finds it owed
                 desk.emit(record, 'condensed', was=info['sent'], now=size, note=CONDENSED.format(was=info['sent'], now=size))
             info['sent'], info['cached'] = (info['sent'], True) if partial else (size, fields.get('cache_read') is not None)
-        event = desk.emit(record, kind, **fields)
+        event = desk.emit(record, kind, **model_kit.side('recorded', fields, other=fields))   # the record is what the user reads: names as they are, never the marks a member copied them with
         if kind == 'say':
             desk.spoke(seat, number, event)
         if kind == 'sessions' and (alien := set(fields['others']) - desk.sessions - {s.get('session') for s in desk.seats.values()}):
@@ -595,40 +641,69 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     for touched in facts.elsewhere(desk.work, earlier, base.own, base.keeps_cd) if earlier else ():   # and what it touched outside the folder still gets told
         emit('outside', **touched)
     unanswered = [m for m in desk.msgs if m['sender'] == seat and m['ask'] and not m['done']]
-    waiting = '\n'.join(f'你之前问 {m["to"]} 的 {m["id"]} 号还没答复：{m["text"]}' for m in unanswered)
+
+    def question(q):   # one it put. A command handed to the background stands in backquotes: that is how it is known for one, and can be copied whatever the names in it (plugins/cut/copyable.py)
+        if q['to'] == 'desk':
+            return f'你之前交给后台的 {q["id"]} 号命令 `{q["text"]}`' + ('' if q['done'] else ' 还没有结果')
+        return f'你之前问 {q["to"]} 的 {q["id"]} 号{"是" if q["done"] else "还没答复"}：{q["text"]}'
+
+    waiting = '\n'.join(map(question, unanswered))
     missed = [f'对 {m["to"]}：{m["text"]}' for m in desk.msgs[info.get('heard', 0):] if m['sender'] == 'owner' and m['to'] != seat][-10:]
     info['heard'] = len(desk.msgs)   # everyone is in the group: what the user told others reaches a seat when it next starts work
     desk.remember()
+    if seat == desk.viola:
+        desk.permits.unattended = UNATTENDED in card['task'] or '【定时事项 ' in card['task']
     speech = model_kit.side('speech', card['task'], other='')
-    told = hearing(desk, seat, kit, any(m['sender'] == 'owner' for m in msgs) and UNATTENDED not in card['task'],
+    told = hearing(desk, seat, kit, any(m['sender'] == 'owner' for m in msgs) and not desk.permits.unattended,
                    speech == 'exact') if speech and deaf(PLUGINS) else ''   # said at once, not after minutes of measuring the sound
     guide, short_guide, updated = task_guidance(desk, seat, number, msgs, earlier, base, emit) if task_guidance else ('', '', '')
-    parts = [p for p in (first, '\n'.join([HEARD] + missed) if missed else '', info.pop('unlisted', ''), guide, card['task'], waiting, told) if p]
-    unsent = info.pop('unsent', '') if info.get('session') else info.pop('unsent', '') and ''   # a new conversation is told them by history()
-    message = '\n\n'.join([UNSENT + unsent] * bool(unsent) + parts)
-    whole, opened = message, bool(first)   # the work as handed over: what a new conversation gets should the old one keep breaking; opened: it carries the opening and history
+    parts = [p for p in (first if info.get('session') else '', '\n'.join([HEARD] + missed) if missed else '', info.pop('unlisted', ''), guide, card['task'], waiting, told) if p]   # first: to a conversation that goes on, what changed in the team
+    unsent, late = info.pop('unsent', ''), info.pop('unsent_jobs', [])   # late: whose words they are, which history() then leaves out
+    unsent = unsent if info.get('session') or late else ''   # kept by an older version, without its jobs: a new conversation is told them by history()
+    whole = '\n\n'.join([UNSENT + unsent] * bool(unsent) + parts)   # the work as handed over: a new conversation gets it again, should the old one keep breaking (anew)
+
+    def asked():   # 答复里只说是几号：新对话没听过当时问的是什么，把原话带上；还在等答复的也说（开工时就在等的，whole 里有）
+        answers = [m for m in desk.msgs if m['got'] in (number, *late) and m['to'] == seat] + desk.pending(seat)
+        of = {n for m in answers if m['re'] for n in m.get('covers') or [m['re']]}
+        return '\n'.join(question(q) for q in desk.msgs if q['sender'] == seat and q['ask'] and q not in unanswered and (q['id'] in of or not q['done']))
+
+    def anew(but=(), opening=True):   # what a conversation that heard nothing yet is told, each thing once; but: by number, what the turn's message carries already
+        return '\n\n'.join(p for p in (desk.opening(seat) if opening else '', desk.history(seat, (number, *late)), asked(), '' if 0 in but else whole, since(but)) if p)
+
+    message = whole if info.get('session') else '\n\n'.join(p for p in (first, asked(), whole) if p)
+    has = {0, *(m['id'] for m in msgs)}   # what `message` carries, by number: the words that came for it, 0 for the work as handed over (whole)
     plain = [m for m in msgs if m['ask'] and not m.get('card')]
     started, spent, last_sign, pushbacks, rounds, again, card_sent, persona_sent, shown = time.time(), 0, None, [], 0, False, None, None, ''
     tier_at = parallelism()   # the 并行档 the job began under, kept in result.json for the test bench
     began_with, told_crossed = {m['id'] for m in msgs if m['ask']}, set()   # the questions it started on; crossed ones put before it once
     strictly = strict()   # read once a job: one switch for its whole handover (loose: one send-back)
     opened_at = went.get('opened_at', started)   # a film a teammate made while it waited is looked at as one of its own
+
+    def since(but=()):   # 开工以后、这件活里又收到的话：换了新对话，开工时那份里没有它们。but：这一轮的消息里已经带着的，照编号认，「不要」这样的短话也不会和别的话弄混
+        later = [m for m in desk.msgs if m['got'] == number and m['to'] == seat and m not in msgs and (m['sender'] != 'desk' or m['re']) and m['id'] not in but]
+        return SINCE + '\n\n' + desk.render(later, False) if later else ''
+
+    everything = lambda: {0, *(m['id'] for m in desk.msgs if m['got'] == number and m['to'] == seat)}   # noqa: E731  a message made for a new conversation carries it all
     marks, replies, kinds_of = [*went.get('marks', ())], [*went.get('replies', ())], {**went.get('kinds', {})}   # every place sent back, under its number; each answer, with how many had one as it was written; what kind each place is
     asking = lambda: {m['sender'] for m in desk.msgs if m['to'] == seat and m['ask'] and not m['done'] and m['got']}   # who waits for this answer   # noqa: E731
     handed, left, unchecked, hinted, recorded, aloud = [], [], [], [], [], []   # what a handover was sent back over, the once it may be; what is owed at the end, what was not checked and no member can mend
     before, halted = None, ''   # the version last sent back, and why the member never got through it
     turn, result = dict(verdict='blocked', detail=NO_EYES, reply='', session=info.get('session')), dict(issues=[])
+    unheard = False   # this conversation was begun in this job, and its harness has not answered in it so far
     while seat not in desk.stops and not (rounds == 0 and info.get('blind') and needs_eyes and not desk.eyes(seat)):
         if held[0]:
             held[0] = False
             desk.lock.release()
         rounds += 1
+        if info.get('clip') and not desk.permits.allowed(seat, number):
+            turn.update(verdict='blocked', detail=listening.EXPIRED, reply='')
+            break
         binding = base.session_key(info['model'])
         if info.get('session') and info.get('session_key') != binding:
             info['session'] = None
             for key in ('sent', 'faded', 'card_hash', 'turns_since_card'):
                 info.pop(key, None)
-            message = '\n\n'.join((desk.opening(seat), message))
+            message, has = '\n\n'.join((anew(has), message)), everything()   # this conversation heard none of it, whichever turn it starts at
         if binding != info.get('session_key'):
             info['session_key'] = binding
             desk.remember()
@@ -656,35 +731,70 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message, persona_sent = '\n\n'.join((model_kit.persona(part), message)), mark   # counted as told only once its harness answers (below)
         heard[0], fence[0] = False, None
         base.effort = desk.levels[seat] = info.get('effort')   # the seat's thinking level as it is now: one the user changed mid-job counts from this turn on
-        emit('round.start', n=rounds, **({'effort': level} if (level := base.effort_for(info['model'])) else {}))   # the record shows the level each turn was handed
+        kept = info.get('no_thinking')   # its line turned thinking down before: left out from the start, with nothing to tell, until another line, model or level is picked
+        if kept and not (isinstance(kept, dict) and kept.get('how') in (1, 2) and kept.get('at') == base.line_of(info['model'])):
+            kept = info.pop('no_thinking') and None
+        if kept and kept.get('job') not in (None, number):   # nobody said why, and it was another job: asked for again, and left out for good only where it comes to this once more
+            kept = None
+        if bool(kept) != base.known:
+            base.shy, base.known, base.blamed = kept['how'] if kept else 0, bool(kept), 0
+        emit('round.start', n=rounds, **({'effort': level} if (level := None if base.shy else base.effort_for(info['model'])) else {}))   # the record shows the level each turn was handed
         began, waited = time.time(), desk.waited.get(seat, 0)   # time it waits for an answer inside a turn is not its working time
+        if hasattr(base, 'restart'):
+            base.restart = None
+            if info.get('session'):
+                # The bridge supplies this only if resuming fails, before its first prompt. Making it ready sends nothing:
+                # what this conversation was told, and how many turns ago, stays as it was (the opening counts itself as sent).
+                as_told = {k: info[k] for k in OPENING_MARKS if k in info}
+                base.restart = told_to(anew(has, not owed))
+                for k in OPENING_MARKS:
+                    info.pop(k, None)
+                info.update(as_told)
+        unheard, talk = unheard or not info.get('session'), info.get('session')
         refresh_mcp()
         sealed = unlocked(lambda: desk.seal_for(seat))   # every harness (a hook reads only the words of a call): what only the user sets, checked when the turn ends
         unlocked(lambda: desk.originals_for(seat, record))   # and the user's originals: noted and held now, before its harness starts, until the turn ends
         try:
-            turn = base.turn(message, info.get('session'), info['model'], desk.work, emit, desk.limit_s - spent,
+            if seat in desk.stops or info.get('clip') and not desk.permits.allowed(seat, number):
+                turn.update(verdict='blocked', detail=desk.stop_why(seat) or listening.EXPIRED, reply='')
+                break
+            notice = listening.notice(desk, seat)
+            turn = base.turn(told_to(message + '\n\n' + notice), info.get('session'), info['model'], desk.work, emit, desk.limit_s - spent,
                              stop=lambda: desk.stop_why(seat), waited=lambda: desk.waited.get(seat, 0) - waited,
-                             more=more, **({'spill_note': short_guide} if short_guide else {}), extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
+                             more=more, spill_note='\n'.join(filter(None, (short_guide, notice))), extra_env=dict(CREATOR_SEAT=seat, CREATOR_KIT_TOKEN=desk.token_of(seat), CREATOR_KIT_PASS=desk.token_of(seat), CREATOR_JOB=str(number)), spill=record / f'第{rounds}轮的消息.md')
         finally:   # a turn that broke off is checked too
             desk.seals.pop(seat, None)
             try:
                 back = unlocked(lambda: facts.unseal(sealed))   # changed by anything but this process (a member's command, however spelled): put back
             finally:   # the originals are let go whatever the put-back did
                 unlocked(lambda: desk.originals_done(seat, record))   # an original changed meanwhile by anything but the software: said to the user
+        if turn.get('delivery') == 'unknown':
+            turn.update(verdict='blocked', detail='', tell=turn.get('tell') or '没法确认 AI 有没有收到，请先核对对话。')
         if any(back):
             desk.restored(seat, record, back, sealed)
+        sealed = None   # over: kept, the next round's would find it still at work
         cut = desk.hush(seat, number, record, ('已停止' if turn['detail'] == desk.stop_why(seat) else turn['detail'] or SAY['blocked']) if turn['verdict'] == 'blocked' else
                         SAY[turn['verdict']] if turn['verdict'] != 'ok' else ENDED, turn['verdict'] == 'cut')   # what it was still saying when its turn ended is not a whole piece
         if cut:   # its answer ends with what was shown of it, marked; only the last turn's answer is the one handed back
             turn.update(reply='\n\n'.join(p for p in (turn['reply'], cut[0]) if p), cut=cut[1])
+        turn['reply'] = model_kit.side('recorded', turn['reply'], other=turn['reply'])
         desk.lock.acquire()
         held[0] = True
+        if turn.get('unthinking'):
+            old = info.get('no_thinking') or {}
+            sure = turn.get('named') or old and old.get('job') != number   # said to be why, known already, or the second job it comes to this in; else for this job alone
+            info['no_thinking'] = dict(at=base.line_of(info['model']), how=turn['unthinking'], **({} if sure else {'job': number}))
+            desk.remember()
+            if sure and (not old or 'job' in old):
+                emit('condition', text=NO_MORE_THINKING, live=True)
+        answered = ANSWERED.format(why=turn['cause']) if turn['verdict'] == 'channel' and turn.get('cause') else ''
         spent += turn.get('worked', time.time() - began - (desk.waited.get(seat, 0) - waited))   # a sleep of the computer meanwhile is no working time
         if owed and heard[0]:   # recorded once its harness has said something back: a turn that never started was told nothing
             emit('opening.again', via='message', note=SAID_AGAIN['message'] + GUESS)
         elif owed:   # and it is still owed
             info['faded'] = True
         by = desk.stops.get(seat) if turn['verdict'] == 'blocked' and turn['detail'] == desk.stop_why(seat) else None   # killed by that stop
+        unheard = not (heard[0] or turn.get('reply')) and (unheard or bool(getattr(base, 'restart', None)) and info.get('session') != talk)   # restart: resuming failed, and its bridge began another
         if heard[0]:   # a turn its harness never answered delivered nothing: the card stays owed and the count stays
             info['card_hash'], info['turns_since_card'] = (card_sent, 0) if card_sent else (info.get('card_hash'), info.get('turns_since_card', 0) + 1)
             info['told_persona'] = persona_sent or info.get('told_persona')
@@ -696,12 +806,14 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                 memory.save_goal(desk.home, found_goal, job=number, seat=seat)
                 desk.emit(desk.home, 'goal.saved', sender=seat, job=number, goal=found_goal.to_dict())
         detour = turn['verdict'] == 'blocked' and fence[0] and fence[1] < FENCE_TRIES and seat not in desk.stops   # its own detour: told to it, never the user's to sort out
-        emit('turn.end', verdict=turn['verdict'], detail=turn['detail'], say=SAY[turn['verdict']], **({'by': by} if by else {}), **({'detour': True} if detour else {}))
+        emit('turn.end', verdict=turn['verdict'], detail=turn['detail'], say=answered or SAY[turn['verdict']], **({'by': by} if by else {}), **({'detour': True} if detour else {}))
         if turn['verdict'] == 'channel' and tries['again'] < int(os.environ.get('CREATOR_RETRIES') or RETRIES) and seat not in desk.stops and not turn.get('tell') and not LOGGED_OUT.search(turn['detail'] or '') and not base.lost(turn.get('session') or info.get('session') or ''):   # tell: what only the user can change, never sent again
             tries['again'] += 1   # the window as the headless run: gone on with by itself, the user told only if it keeps failing
             emit('retry', n=tries['again'], verdict=turn['verdict'], detail=(turn['detail'] or '')[:300])
             unlocked(lambda: [time.sleep(0.5) for _ in range(int(float(os.environ.get('CREATOR_RETRY_S') or RETRY_S) * tries['again'] * 2)) if seat not in desk.stops])
-            message = RETRY if turn.get('session') else message   # a conversation that started has the work in it; one that did not gets it whole
+            if turn.get('delivery') == 'unsent':
+                continue   # keep this turn's exact prompt, even when resuming a previous session
+            message, has = (RETRY, set()) if turn.get('session') else (message, has)   # a conversation that started has the work in it; one that did not gets it whole
             if turn.get('session') and OUT_OF_ROOM.search(turn['detail'] or ''):   # not a lost connection: told what happened, on the same conversation
                 message = CRAMPED
             if STREAMY.search(turn['detail'] or ''):   # cut off writing at length: told to write in small pieces; twice, on a new conversation
@@ -711,11 +823,12 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                     info['session'] = None
                     for key in ('sent', 'faded', 'card_hash', 'turns_since_card'):   # what the old conversation was sent is not the new one's
                         info.pop(key, None)
-                    whole = whole if opened else '\n\n'.join(p for p in (desk.opening(seat), desk.history(seat, number)) if p) + '\n\n' + whole
-                    opened = True   # a third break, on the conversation the second one opened, must not put them in twice
-                message = AFRESH + SPLIT + '\n\n' + whole if fresh_talk else SPLIT
+                message, has = ('\n\n'.join((AFRESH + SPLIT, anew())), everything()) if fresh_talk else (SPLIT, set())
             continue
-        if turn['verdict'] in ('quota', 'channel') and not tries['swap'] and not turn.get('tell') and seat not in desk.stops and (other := unlocked(lambda: swaps(info['base']))):
+        if (turn['verdict'] in ('quota', 'channel') and not desk.permits.pinned(seat)
+                and not tries['swap'] and not turn.get('tell') and seat not in desk.stops and (other := [s for s in unlocked(lambda: swaps(info['base'])) if not read_only or bases.may_follow(info['base'], s[0])])):
+            if desk.permits.pinned(seat) or seat in desk.stops:
+                break
             tries['swap'] += 1   # once a job: still stopped on the next, it ends as it would have
             old, old_name, (name, model) = base.title, info['base'], other[0]
             try:
@@ -726,7 +839,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             except (OSError, ValueError):
                 break
             info.update(base=name, model=model, session=None)
-            for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key'):
+            for key in ('sent', 'faded', 'card_hash', 'turns_since_card', 'session_key', 'no_thinking'):
                 info.pop(key, None)
             base = bases.get(name)
             base.dir, base.read_only, base.persona = str(desk.work), read_only, model_kit.persona() if seat == desk.viola else ''
@@ -738,22 +851,25 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             desk.remember()
             emit('swap', old=old, new=base.title, base=name, model=model, why=turn['verdict'])
             same = [bases.get(n).title if n in bases.ALL else n for n in same_family(old_name)]
-            emit('condition', text=SWAPPED[turn['verdict']].format(old=old, new=base.title) + (SAME_FAMILY.format(names='、'.join(same)) if same else ''), live=True)
-            whole = whole if opened else '\n\n'.join(p for p in (desk.opening(seat), desk.history(seat, number)) if p) + '\n\n' + whole
-            opened, message = True, HANDOFF.format(old=old) + '\n\n' + whole
+            emit('condition', text=(SWAPPED_WHY if answered else SWAPPED[turn['verdict']]).format(old=old, new=base.title, why=turn.get('cause')) + (SAME_FAMILY.format(names='、'.join(same)) if same else ''), live=True)
+            message, has = '\n\n'.join((HANDOFF.format(old=old), anew())), everything()
             continue
         if detour:
             fence[1] += 1
             message = (facts.VOICE_BACK if fence[0] == facts.VOICE_WHY else FENCE_BACK.format(why=fence[0])) + ('' if info.get('session') else '\n\n' + message)
+            has = set() if info.get('session') else has
             emit('fence.back', n=fence[1], sent=message[:300])
             continue
         for m in plain:
             if m not in msgs and m['sender'] != 'owner' and turn['verdict'] == 'ok' and not flagged:
-                desk.reply(m, seat, turn['reply'] or SAY['ok'], record)
+                desk.reply(m, seat, (turn['reply'] or SAY['ok']) + ('\n\n' + review if review else ''), record)
         replies.append((len(marks), turn['reply']))
         result = dict(passed=True, fault=None, issues=[], fixed=[], feedback='', checks=[], broken=[], unconfirmed=[])
         if card.get('deliver') or ruled or not read_only:   # the user's checks hold for every job that changed their files, asked with a card or not; what phones cannot play for every job (rules.unplayable)
             result = unlocked(lambda: rules.judged(desk.work, record, stopping, said=turn['reply']))
+            if 'clean_reply' in result:
+                turn['reply'] = result.pop('clean_reply')
+                replies[-1] = (len(marks), turn['reply'])
         if flagged:   # whatever the tools were, the files say it
             result = dict(result, passed=False, feedback=f'{result["feedback"]} {flagged["problem"]}改动的是：{flagged["where"]}。'.strip(), issues=[*result['issues'], flagged])
         emit('gate', passed=result['passed'], issues=result['issues'], fixed=result['fixed'], fault=result['fault'],
@@ -776,7 +892,8 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             hinted = (['、'.join(n for n in unkept if n not in done_now) + '，' + LEFT['unlogged']] * bool(set(unkept) - set(done_now))
                       + [LEFT['words']] * wording)   # 回话措辞、补记不成的交付记录：只告诉用户
             unkept, wording = [], False
-        filmed = film_owed(desk.work, card.get('scratch', SCRATCH), opened_at, turn['reply'], card.get('task', ''), desk.mates(seat), strictly, number) + film.get('lost', []) + film.get('dark', []) if checkable else []   # the film is not what was asked or said
+        filmed = film_owed(desk.work, card.get('scratch', SCRATCH), opened_at, turn['reply'], card.get('task', ''), desk.mates(seat), strictly, number,
+                           lambda name, *args: desk.handoffs.save((seat, str(record)), name, *args, direct=True, files=[args[-1]])) + film.get('lost', []) + film.get('dark', []) if checkable else []   # the film is not what was asked or said
         found = filmed
         filmed, stood = model_kit.side('stood', desk.home, desk.work, card.get('scratch', SCRATCH), card.get('task', ''), filmed, went.get('marks', ()), other=(filmed, [])) if filmed else ([], [])   # given a reason in an earlier job, the same since and not brought up by the user, or sent back already before it waited: not sent back
         kinds_of.update(model_kit.side('sorts', [*found, *filmed], other={}) if found else {})   # as the check that found it says
@@ -811,7 +928,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             message, plain = '\n\n'.join(filter(None, (looped[0] if turn['verdict'] == 'looped' else '', crossing))), surfaced
             looped[0] = None if turn['verdict'] == 'looped' else looped[0]
         elif fresh:
-            message = '\n'.join([desk.render(fresh, False, incoming=True)] + ([result['feedback'], RECHECK.format(kit=kit) + shown] if not result['passed'] else []))
+            message = '\n'.join([desk.render(fresh, False, incoming=True, with_notice=False)] + ([result['feedback'], RECHECK.format(kit=kit) + shown] if not result['passed'] else []))
             plain = [m for m in fresh if m['ask'] and not m.get('card')]
         elif owed:
             foreign, words = desk.foreign(turn['reply']), '、'.join(desk.jargon(turn['reply']))   # the work is done; only the words for the owner are said again, once
@@ -869,6 +986,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
             emit('pushback', n=len(pushbacks), why='；'.join(([SAY['cut']] if turn['verdict'] == 'cut' else []) +
                                                          [f'{i["where"]}：{i["problem"]}' for i in result['issues']]), sent=message)
             last_sign, plain = sign, []
+        has = {m['id'] for m in fresh}
     seen = unlocked(lambda: facts.observe(desk.work, record, stopping))   # before the stop is taken in: one pressed meanwhile still stops it
     close_ro(seen)
     with desk.lock:   # one step: a stop or a question from now on is not this job's (see desk.over)
@@ -892,7 +1010,7 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
                                       if result.get('broken') else '') + (rules.held_why(result['unconfirmed']) + '。' if result.get('unconfirmed') else '')
     elif turn['verdict'] in STOP and (turn['verdict'] == 'blocked' or not card.get('deliver') or not result.get('passed') or desk.pending(seat)):
         said = (facts.VOICE_END if fence[0] == facts.VOICE_WHY else FENCE_END.format(why=turn['detail'])) if fence[0] else turn['detail'] if turn['verdict'] == 'blocked' else ''   # the harness's own words stay in the record (detail)
-        viola = NO_LOGIN if turn['verdict'] == 'channel' and LOGGED_OUT.search(turn['detail'] or '') and not turn.get('tell') else turn.get('tell') or STOP[turn['verdict']]   # tell
+        viola = NO_LOGIN if turn['verdict'] == 'channel' and LOGGED_OUT.search(turn['detail'] or '') and not turn.get('tell') else turn.get('tell') or (ANSWERED_STOP.format(why=turn['cause']) if turn['verdict'] == 'channel' and turn.get('cause') else STOP[turn['verdict']])   # tell
         unpassed = '交付没有通过检查。' if (card.get('deliver') or ruled) and not result.get('passed') and turn['verdict'] != 'blocked' else ''   # only when that is what the record says
         status, why = turn['verdict'], viola.format(limit=f'{round(desk.limit_s / 60)} 分钟' if desk.limit_s >= 120 else f'{round(desk.limit_s)} 秒') + unpassed + said
     elif result['passed'] and not desk.outstanding(seat):
@@ -908,14 +1026,21 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
         status, why = 'stuck', '打回以后还是同样的问题，再发同样的话没有用。换一个模型接手，或者把任务拆小。'
     if recorded or status == 'done' and hinted:   # 补记了什么、哪几处只告诉用户，进给用户看的那句结果
         why += f'软件替成员在 导出/交付记录.md 补记了 {"、".join(recorded)}。' * bool(recorded) + f'这里没让成员改，先跟你说一声：{"；".join(hinted)}。' * bool(status == 'done' and hinted)
+    reminders = [c['reminder'] for c in result.get('checks', []) if c.get('reminder')]
+    if status == 'done' and reminders:
+        turn = dict(turn, reply=put_right(turn['reply'], len(reminders)))
+        replies = [*replies[:-1], (replies[-1][0], turn['reply'])] if replies else replies
+        over = '。回话里说全部通过的地方，以这里为准' if ALL_PASSED.search(turn['reply'] or '') else ''   # 换了说法、软件没敢改的
+        aloud.append(dict(said='交付提醒：' + '；'.join(reminders) + over, tell=True))
+        why = why.replace('交付通过检查。', '已交付，请核对提醒。')
     owing = [x for x in left if x != LEFT['claimed']]   # that one is told in the chat, with which checks they were (claimed_told)
     above = [] if 'owner' in asking() | {m['sender'] for m in msgs} else sorted(asking() & set(desk.seats))   # only teammates wait for this one: the user is told nothing yet, what he must hear is kept for the end of theirs
     ends = model_kit.side('closing', desk.home, desk.work, card.get('scratch', SCRATCH), dict(places=marks, left=[] if halted else owing, replies=replies, kinds=kinds_of, unchecked=unchecked, said=[said_of(x) for x in aloud], settled=list(LEFT.values()), seat=seat, up=above, seats=list(desk.seats), since=opened_at),
                           other={}, failed=dict(unsure=NOT_LOOKED['said'] * bool(unchecked and not above))) if status == 'done' else {}   # the reasons kept, and what the user is told
     aloud = aloud + [dict(said=x, tell=True) for x in [ends.get('unsure')] if x and x not in map(said_of, aloud)]
     qinfo = (events.quota_state(turn['resets_at'], is_quota=True) if turn.get('resets_at') else desk.quota_reset(info['base'], is_quota=True)) if status == 'quota' else {}
-    final = dict(status=status, group=events.GROUP[status], why=why, rounds=rounds, pushbacks=pushbacks, reply=ends.get('reply', turn['reply']), cut=turn.get('cut'), issues=result['issues'],
-                 changed=seen['changed'], unseen=seen['unseen'], others=desk.mates(record), **({'changed_total': seen['total']} if seen.get('total') else {}),
+    final = dict(status=status, **({'delivery': turn['delivery']} if turn.get('delivery') else {}), group=events.GROUP[status], why=why + review, rounds=rounds, **({'review': review} if review else {}), pushbacks=pushbacks, reply=ends.get('reply', turn['reply']), cut=turn.get('cut'), issues=result['issues'],
+                 changed=seen['changed'], unseen=seen['unseen'], others=desk.coworkers(record), **({'changed_total': seen['total']} if seen.get('total') else {}),
                  delivered=sorted((c for c in seen['changed'] if Path(c).name in (turn['reply'] or '')), key=lambda c: (turn['reply'].find(Path(c).name), c)),   # what its last words hand over, in the order they name it (a card shows the first)
                  session=info.get('session'), seat=seat, base=info['base'],
                  model=info['model'], seconds=round(time.time() - started, 1), detail=turn['detail'], record=record.as_posix(), outside=facts.elsewhere(desk.work, record, base.own, base.keeps_cd), **qinfo, **({'by': by} if by else {}),
@@ -944,7 +1069,10 @@ def _run(desk, seat, number, msgs, first, max_pushbacks, held, closing):
     if status != 'waiting':   # its ending is written by desk.end, after the answers
         facts.unwatch(record)
         rules.TAKEN.pop(str(record), None)
-    if status not in ('done', 'waiting', 'cancelled') and info.get('session') and not any(e['kind'] in GOT for e in events.read(record)):   # turned down before it started (a login, a quota); never what the user or a teammate stopped
-        info['unsent'] = '\n\n'.join([unsent] * bool(unsent) + parts)   # none of it reached the model: it goes with the next words, once
+    if turn.get('delivery') != 'unknown' and status not in ('done', 'waiting', 'cancelled') and info.get('session'):   # turned down before it started (a login, a quota); never what the user or a teammate stopped
+        if not any(e['kind'] in GOT for e in events.read(record)):
+            info['unsent'], info['unsent_jobs'] = '\n\n'.join(p for p in (unsent, *parts, since()) if p), [*late, number]   # none of it reached the model: it goes with the next words, once
+        if unheard:   # nor did the opening and what came before: the next words begin a new conversation, which is told it all
+            info['session'] = None
     desk.remember()   # what the seat carries to its next piece of work: the card it waits with, how much it was last sent, whether it is owed the opening words
     return final

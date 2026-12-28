@@ -132,12 +132,42 @@ def agreed(answer):
     return not re.search('[不别没]', text) and not NO.search(text)
 
 
+PICK = r'(?<![我们你先就，,。；;\s])还是|或者|或是|或选'   # 「我还是写……」不是叫人二选一
+WHICH = r'哪(?:一)?(?:个|项|条|句|种|版|张|款)|[二两三四]选一'
+NTH = re.compile(r'(?:我|就|还是|选|用|要|写|那)*(?:第?(?P<n>[一二三四五六七八九1-9])(?:个|项|条|句|种|版|张|款)?|(?P<first>前面?那?一?[个条句种版者]|上面那?一?[个条句种版])'
+                 r'|(?P<last>最?后面?那?一?[个条句种版者]|下面那?一?[个条句种版]))(?:吧|就行|就好|好了|好|可以|了|的)*')
+
+
+def pointed(answer, question):
+    """用户答「第二个」「前面那个」时，回他指的那一项；指不清回空。没有这样答回 None。"""
+    m = NTH.fullmatch(bare(re.split(r'[，,。；;！!？?\n]', str(answer).strip())[0]))
+    if not m:
+        return None
+    listed = re.split(r'(?:^|\s|[：:])[1-9][.、](?!\d)', question)[1:]   # 1. 甲 2. 乙
+    quoted = re.findall(r'[「“"《]([^」”"》]+)[」”"》]', question)
+    options = next((x for x in (listed, quoted, [x for x in re.split(PICK + r'|[、/]', question) if bare(x)]) if len(x) > 1), [])
+    at = 0 if m['first'] else len(options) - 1 if m['last'] else int(m['n']) - 1 if m['n'].isdigit() else '一二三四五六七八九'.find(m['n'])
+    return options[at] if 0 <= at < len(options) else ''
+
+
+def approved(answer, question):
+    """用户这句答话点了头的那部分问句。叫人挑一个的，只答「好」不算挑了；说「都要」「都行」的，几样都算。"""
+    question = str(question or '')
+    if (one := pointed(answer, question)) is not None:
+        return bare(one)
+    if re.search(r'都(?:要|写|行|可以|好|放|加|上)|全都|一起', str(answer)):
+        return bare(question)
+    if re.search(WHICH, question):
+        return ''
+    return bare('。'.join(x for x in re.split(r'[。！!？?\n]', question) if not re.search(PICK, x)))
+
+
 def wanted(line, asked):
     """这一行是不是用户自己要写上去的。asked 是 [(用户的话, 问用户的那句)]：话里叫写这几个字的算，拿这一行问过、用户点了头的也算。
     加了编号、单位的认得出。用户贴了整篇稿子的不算点名：前面不远处要有「写」「标题」「卡」这样的字，或者整句话本来就很短。"""
     looks = {x for w in forms(line) for x in (w, re.sub(r'(?<=\d)块$', '', w)) if len(x) > 1}
     for answer, question in asked:
-        said, question = bare(answer), bare(question or '')
+        said, question = bare(answer), approved(answer, question)
         for x in looks:
             if x in question and agreed(answer):
                 return True

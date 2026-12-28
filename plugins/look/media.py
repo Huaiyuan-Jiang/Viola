@@ -65,7 +65,8 @@ def find_tool(name):
 
 def ffmpeg(args, cwd=None, timeout=100, priority=None, loglevel="error"):
     priority = priority or os.environ.get("LOOK_PRIORITY", "low")
-    cmd = [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", loglevel] + [str(a) for a in args]
+    # 两帧隔 10 秒以上的 ts，ffmpeg 自己会把后面的往前接，取出来的就不是那一刻的画面：关掉（见 shell/cut/export.cjs 的 GAP）
+    cmd = [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", loglevel, "-dts_delta_threshold", "1000000"] + [str(a) for a in args]
     return run(cmd, cwd=cwd, timeout=timeout, priority=priority)
 
 
@@ -151,6 +152,23 @@ def video_frame_times(src, lo=None, hi=None, stream=None):
     return sorted(set(ts))
 
 
+LOOSE = {"mpegts", "mpeg"}   # ts、m2ts、mpg、vob：里面没有跳转用的目录
+
+
+def key_before(src, at, stream=None):
+    """第 at 秒的画面要从哪个完整帧解起，回那个完整帧的时刻（两个都是文件自己的时刻）。往前一分钟都没有就回 None。"""
+    for back in (6, 20, 60):
+        lo = at - back
+        d = ffprobe_json(["-select_streams", "v:0" if stream is None else str(stream), "-show_entries", "packet=pts_time,flags",
+                          "-read_intervals", (f"{lo:.3f}" if lo > 0 else "") + f"%{at + 1:.3f}", src], timeout=120)
+        keys = [t for p in d.get("packets", []) if "K" in str(p.get("flags")) and (t := _num(p.get("pts_time"))) is not None and t <= at + 0.0005]
+        if keys:
+            return max(keys)
+        if lo <= 0:
+            break
+    return None
+
+
 def frame_index_at(times, t):
     """显示时间 t 时屏幕上的那一帧：最后一个时间 <= t 的帧（允许 1 毫秒误差）。"""
     i = bisect.bisect_right(times, t + 0.001) - 1
@@ -190,6 +208,13 @@ def parse_range(spec, duration=None):
     return lo, hi
 
 
+def landed(err, t):
+    """-ss t 以后交出来的第一帧自己是第几秒：-loglevel level+info 加 showinfo=checksum=0 时，从它的回话里读。读不出就回要的那一秒。"""
+    base = re.search(r"config in time_base:\s*(\d+)/(\d+)", err)
+    pts = re.search(r"\bn:\s*0\s+pts:\s*(-?\d+)", err)
+    return t + int(pts[1]) * int(base[1]) / int(base[2]) if base and pts and int(base[2]) else t
+
+
 def fmt_t(t):
     return round(float(t), 3)
 
@@ -209,6 +234,8 @@ def parse_metadata_print(text):
             cur = {}
             m = re.search(r"pts_time:([-\d.eE+]+)", line)
             cur["t"] = float(m.group(1)) if m else None
+            m = re.search(r"\bpts:\s*(-?\d+)", line)   # pts_time 旧版只写六位有效数字，片子长了不够用；要准的自己拿 pts 乘时间单位
+            cur["pts"] = int(m.group(1)) if m else None
             frames.append(cur)
         elif cur is not None:
             m = _KV.match(line.strip())

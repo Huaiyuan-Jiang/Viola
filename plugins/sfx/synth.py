@@ -548,26 +548,39 @@ def analyze(x):
     )
 
 
-def lufs(x):
-    """整段的响度（LUFS，照 ITU-R BS.1770：K 计权、400 毫秒一块、-70 和 -10 两道门）。K 计权在频域里乘两个二阶节的幅度，
-    只算能量，相位不影响。比 400 毫秒还短的音效整段算一块。没有声音回 None。"""
-    n = len(x)
-    if not n:
-        return None
+def _weight(n):
     f = np.fft.rfftfreq(n, 1 / SR)
     z = np.exp(-2j * np.pi * f / SR)
     h = np.ones_like(z)
     for b, a in (((1.53512485958697, -2.69169618940638, 1.19839281085285), (1.0, -1.69065929318241, 0.73248077421585)),
                  ((1.0, -2.0, 1.0), (1.0, -1.99004745483398, 0.99007225036621))):
         h = h * (b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)
-    y = np.fft.irfft(np.fft.rfft(x) * h, n)
-    block, hop = int(0.4 * SR), int(0.1 * SR)
-    if n <= block:
-        power = np.array([np.mean(y ** 2)])
+    return h
+
+
+def lufs(x):
+    """整段响度（LUFS）：K 计权、400 毫秒一块、-70 和 -10 两道门。没有声音回 None。"""
+    n = len(x)
+    if not n:
+        return None
+    hop = SR // 10
+    if n <= SR:
+        y = np.fft.irfft(np.fft.rfft(x) * _weight(n), n)
+        if n <= 4 * hop:
+            power = np.array([np.mean(y ** 2)])
+        else:
+            sq = np.concatenate([[0.0], np.cumsum(y ** 2)])
+            starts = np.arange(0, n - 4 * hop + 1, hop)
+            power = (sq[starts + 4 * hop] - sq[starts]) / (4 * hop)
     else:
-        sq = np.concatenate([[0.0], np.cumsum(y ** 2)])
-        starts = np.arange(0, n - block + 1, hop)
-        power = (sq[starts + block] - sq[starts]) / block
+        # 沿用整段 FFT 的首尾循环。两边各留 100 毫秒，滤波器尾音衰减后只取中间八格。
+        h = _weight(SR)
+        energy = []
+        for i in range(0, n, 8 * hop):
+            part = np.take(x, np.arange(i - hop, i + 9 * hop), mode='wrap')
+            y = np.fft.irfft(np.fft.rfft(part) * h, SR)[hop:-hop]
+            energy.extend(np.mean(y.reshape(8, hop) ** 2, axis=1))
+        power = np.convolve(energy[:n // hop], np.full(4, 0.25), mode='valid')
     power = power[power > 10 ** ((-70 + 0.691) / 10)]
     if not len(power):
         return None

@@ -5,6 +5,8 @@
 怎么摆（和剪辑页、导出同一套：素材按裁剪后的大小放进画布，再乘缩放、挪到 x、y）换成画布上的点；每个叠层保持那一刻它和被跟住的东西
 之间的相对位置（--size 跟着时连距离和大小一起按被跟住的东西变大变小）；最后写一张改动单，交给 cut 一次存成一版（plugin.json 的 hands）。
 """
+import hashlib
+import uuid
 import heapq
 import json
 import math
@@ -57,8 +59,8 @@ def run(work, argv, host, ctx):
     started = time.time()
     a = parse(argv, host)
     work = Path(work)
-    doc, file = load_episode(work, a['ep'], host)
-    raw_before = file.read_bytes()
+    doc, file, raw_before = load_episode(work, a['ep'], host)
+    a['snapshot'] = hashlib.sha256(raw_before).hexdigest()
     canvas = doc.get('canvas') or {}
     W, H, fps_tl = float(canvas.get('width') or 1920), float(canvas.get('height') or 1080), float(canvas.get('fps') or 30)
     video = clip_by_id(doc, a['clip'], host)
@@ -383,10 +385,11 @@ def load_episode(work, ep, host):
     if not file.is_file():
         raise host.Bad(f'没有 {ep} 这一集（时间线/{ep}.json）。用 cut show 看有哪几集。')
     try:
-        doc = json.loads(file.read_text(encoding='utf-8-sig'))
+        raw = file.read_bytes()
+        doc = json.loads(raw.decode('utf-8-sig'))
     except ValueError:
         raise host.Bad(f'时间线/{ep}.json 读不出来，先用 cut show {ep} 看看。')
-    return doc, file
+    return doc, file, raw
 
 
 def clip_by_id(doc, cid, host):
@@ -534,8 +537,11 @@ def hand_rows(work, a, rows, host, ctx):
         raise host.Bad('项目的 时间线/处理过的素材/跟踪 路上有链接（指到别处的文件夹），改动单不往那里写。')
     out_dir.mkdir(parents=True, exist_ok=True)
     name = re.sub(r'[\\/:*?"<>|\s]+', '_', f'{a["ep"]}_{a["clip"]}')
-    rows_file = out_dir / f'{name}.json'
-    rows_file.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding='utf-8')
+    if a.get('snapshot'):
+        rows = dict(timeline=a['snapshot'], rows=rows)
+    rows_file = out_dir / f'{name[:80]}_{uuid.uuid4().hex}.json'
+    with rows_file.open('x', encoding='utf-8') as fh:
+        json.dump(rows, fh, ensure_ascii=False, indent=1)
     rel = rows_file.relative_to(work).as_posix()
     hand = ctx.get('post_follow') if isinstance(ctx, dict) else None
     if not callable(hand):
@@ -637,7 +643,7 @@ def decode(host, src, s0, s1, mw, mh, k, face_k, work, cv2, np, stopping=lambda:
     big = face_k if face_k else k
     bw, bh = max(2, round(mw * big / 2) * 2), max(2, round(mh * big / 2) * 2)
     fmt = 'rgb24' if face_k else 'gray'
-    args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{s0:.6f}', '-i', str(src), '-t', f'{max(0.05, s1 - s0):.6f}', '-an', '-sn',
+    args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{s0:.6f}', '-i', str(src), '-t', f'{max(0.05, s1 - s0):.6f}', '-an', '-sn',
             '-vf', f'scale={bw}:{bh}:flags=area,format={fmt}', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', fmt, '-']   # 一帧一帧原样出，不补不丢
     det = None
     if face_k:

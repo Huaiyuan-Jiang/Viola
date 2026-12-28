@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from core.for_model.kit import MAX_WIDTH   # the width a plugin that makes pictures is told: the one the desk hands a member's call
+from core.for_model.kit import MAX_WIDTH, side   # the width a plugin that makes pictures is told: the one the desk hands a member's call
 from .common import (GENERIC_PLUGINS, OWN_PLUGINS, ROOT, Conflict, NotFound, assert_owner_caller, child_env, close_guard, effective_user_dir, fenced_gen_path,
                      fenced_meta_path, job_active, _withheld, linked, normalize_folder, resolve_real_mode, start_contained)
 
@@ -49,6 +49,7 @@ MAX_ARGS, MAX_ARG = 200, 20000
 TIMEOUT_MAX = 2_000_000   # seconds, like a run's longest finite wait (unattended.WAIT_MAX)
 JOB_MAX = 1_000_000
 USER_SAID = '用户的同意只认用户在窗口（或 headless answer）里对那条问话的答复，--user-said 不算，也不传给插件。'
+THERE = '这一单登记在正开着这个项目的小薇里，要由那边的成员往下交，这条命令没有执行它。'
 FAKE_PLUGIN = '假底座模式下插件不连真实的服务：'
 BOOT = r'''
 import importlib.util, json, sys
@@ -101,6 +102,16 @@ try:
             store.services = own_only
     out = module.run(p['args'], dict(p['ctx'], emit=emit, **{h['as']: hand(h) for h in p.get('hands') or []}))
     text, code = out if isinstance(out, tuple) else (str(out), 0)
+    if p.get('desk') and any(e['kind'] == 'elsewhere' for e in events):   # the user's yes was given to another opening of the software: the one that has this project open now can tell it, and registers the job itself
+        sys.path.insert(0, str(Path(p['plugins']).parent))
+        from core.desk import project
+        try:
+            there = project.hand(p['ctx']['work'], [p['name'], *p['args']])
+        except project.No:
+            there = None
+        if there and there['code'] == 0:
+            text, code = there['text'], 0
+            events.append(dict(kind='handed'))
     result = dict(text=str(text), code=int(code), events=events)
 except BaseException as error:
     result = dict(error=type(error).__name__, events=events)
@@ -124,7 +135,8 @@ class PluginsController:
     """env_for(folder or None) gives the child environment for a project (the engine passes its sessions' own); without one, the
     environment is built from this process with the given user folder and fake/real decision."""
 
-    def __init__(self, env_for=None, real=None, user_dir=None):
+    def __init__(self, env_for=None, real=None, user_dir=None, key=''):
+        self.spend_key = key   # as a desk hands it to a plugin that costs money (core/desk/priced.py): how it tells the user's own yes
         self.real = resolve_real_mode(real)
         self.user_dir = effective_user_dir(user_dir)
         self.env_for = env_for
@@ -255,6 +267,9 @@ class PluginsController:
         payload = dict(plugins=str(PLUGINS), name=name, args=args, ctx=dict(work=str(work), scratch=CUT_SCRATCH if cut else SCRATCH, max_width=MAX_WIDTH),
                        fake=not self.real, nowhere=str(ROOT / '.headless-fake-only'))
         payload['ctx'].update(more or {})
+        if name == 'gen':
+            payload['ctx'].update(spend_key=self.spend_key, outside=True)
+            payload['desk'] = self.real   # a call in fake mode never reaches a window that may work for real
         if name == 'anim':   # no `later` here to hand a render over to: it is waited for to its end, and a call out of time ends it with everything it started
             payload['ctx']['wait_s'] = TIMEOUT_MAX
         if name in HANDING:
@@ -263,6 +278,7 @@ class PluginsController:
         if cut and args[:1] and args[0] in CUT_WAITING:
             # the plugin's own wait, and the time the whole call answers by (starting an export can take long on a slow computer)
             payload['set'] = dict(WAIT=max(5, int(timeout) - CUT_MARGIN), CALL_END=time.time() + max(5, timeout - CUT_MARGIN))
+        since = time.time()
         script = BOOT.replace('__PAYLOAD__', repr(json.dumps(payload, ensure_ascii=False)))
         env = self._env(str(work) if folder is not None else None, user_dir, extra_env)
         if name == 'usage':   # nobody else's key gets into the process that reads quotas
@@ -280,7 +296,8 @@ class PluginsController:
             raise RuntimeError(f'插件 {name} 异常结束（退出码 {code}）。') from None
         if 'error' in got:
             raise RuntimeError(f'插件 {name} 出错了（{str(got["error"])[:80]}）。')
-        return dict(ok=got['code'] == 0, exit_code=got['code'], plugin=name, text=got['text'], events=got.get('events') or [])
+        text = got['text'] if folder is None else side('sent', name, args, str(work), since, got['text'], top=env['CREATOR_USER_DIR'], other=got['text'])   # as the desk's own calls (core/for_model/kit.py run_plugin)
+        return dict(ok=got['code'] == 0, exit_code=got['code'], plugin=name, text=text, events=got.get('events') or [])
 
     def material(self, folder, argv, mode=None, user_dir=None, timeout=180):
         args = clean_args(argv)
@@ -321,8 +338,13 @@ class PluginsController:
             rel = f'生成/.gen/jobs/{job_id}.json' if job_id else None
             out.update(job_id=job_id, job_file=rel, submitted=dict(ok=bool(out['ok'] and job_id), exit_code=out['exit_code']),
                        executed=dict(ok=False, exit_code=None, ran=False))
+            there = any(e.get('kind') == 'handed' for e in out['events'])
+            if there:
+                out['text'] += '\n' + THERE
             if execute:
-                if not job_id:
+                if there:
+                    out.update(ok=False, executed=dict(ok=False, exit_code=None, ran=False, why=THERE))
+                elif not job_id:
                     out.update(ok=False, executed=dict(ok=False, exit_code=None, ran=False, why='gen 没有给出任务号，没有执行。'))
                 else:
                     done = self.execute_gen(root, job_id, user_dir, wait_timeout)
@@ -357,7 +379,8 @@ class PluginsController:
         if not isinstance(before, dict) or before.get('id') not in (None, job_id):
             return dict(ok=False, exit_code=None, text='找不到 gen 登记的这个任务。', state=None, files=None)
         waiter = PLUGINS / 'gen' / 'wait.py'
-        code, out, err = self._child([sys.executable, '-B', str(waiter), str(root), '生成/' + '/'.join(parts)], self._env(str(root), user_dir),
+        code, out, err = self._child([sys.executable, '-B', str(waiter), str(root), '生成/' + '/'.join(parts)],
+                                     dict(self._env(str(root), user_dir), **(dict(CREATOR_SPEND_KEY=self.spend_key) if self.spend_key else {})),
                                      max(5, int(timeout)))
         text = out.decode('utf-8', 'replace').strip()[-4000:]
         try:

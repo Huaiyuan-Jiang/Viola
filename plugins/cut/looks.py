@@ -3,7 +3,7 @@
 每一种带一段写给 AI 看的说明和几个机器能读的标签，cut style 量了画面以后按标签挑，回话里说为什么。
 这里只有数据和纯计算，不读文件、不碰时间线锁；命令在 looks_cmd.py。"""
 from copy import deepcopy
-from math import isfinite
+from math import ceil, isfinite
 
 USAGE = ('cut style list [text-in|text-out|text-loop|art|clip-in|clip-out|clip-loop|transition|all]（看全部预设和适用说明）；'
          'cut style 集名 pick 片段编号 [--mood 综艺|正式|温柔|科技|紧张|复古]（量这一段底下的画面，按画面挑花字和进出场，只说不改）；'
@@ -467,6 +467,18 @@ def apply_motion(kind, clip, name, length=None, replace=False, window=None):
         if spec['period'] == 0:
             n, period = 1, span
         notes = []
+        if name == 'loop-spin':
+            base = base_at(c, 'rotation', a)
+            # 平移整圈不改变朝向。超过可表示的两百圈时，匀速转满整段。
+            turns = min(span / period, 199)
+            if turns < span / period:
+                notes.append('片段太长，已放慢到整段转 199 圈')
+            offset = max(0, ceil((base + 360 * turns - 36000) / 360))
+            rows = [(a + i * span / turns, base + 360 * (i - offset), 'linear')
+                    for i in range(ceil(turns - EPS))]
+            rows.append((z, base + 360 * (turns - offset), ''))
+            put(c, 'rotation', rows, a + EPS * 10, z, replace, why)
+            return c, notes
         for prop, pts in spec['props'].items():
             per = len(pts) - 1
             if n * per + 1 > MAX_KEYS:

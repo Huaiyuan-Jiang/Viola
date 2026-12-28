@@ -172,7 +172,12 @@ class Plan:
                 continue
             r = max(1, round(0.5 * self.fps))
             gone = np.flatnonzero(part < 0.5)
-            far = np.abs(np.arange(e - s)[:, None] - gone[None, :]).min(axis=1)
+            # 对每一帧只比较前后最近的两个离画位置。
+            frames = np.arange(e - s)
+            at = np.searchsorted(gone, frames)
+            left = gone[np.maximum(0, at - 1)]
+            right = gone[np.minimum(len(gone) - 1, at)]
+            far = np.minimum(np.abs(frames - left), np.abs(frames - right))
             out[s:e] = [ease(min(1.0, d / r)) for d in far]
         return out
 

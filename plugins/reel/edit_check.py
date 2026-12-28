@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import math
+import itertools
 import re
 import subprocess
 import tempfile
@@ -252,7 +253,7 @@ def pictures(host, work, path, batch, fps, seconds):
     with tempfile.TemporaryDirectory(dir=host.store(work)) as d:
         cmd = [host.tools()[0], '-v', 'error', '-nostdin', '-y']
         for a, b in batch:
-            cmd += ['-protocol_whitelist', 'file', '-threads', '2', '-skip_loop_filter', 'all', '-ss', f'{start(a, fps):.6f}', '-t', f'{b-start(a, fps):.6f}', '-i', str(path)]
+            cmd += ['-protocol_whitelist', 'file', '-threads', '2', '-skip_loop_filter', 'all', '-dts_delta_threshold', '1000000', '-ss', f'{start(a, fps):.6f}', '-t', f'{b-start(a, fps):.6f}', '-i', str(path)]
         cmd += ['-filter_complex', ';'.join(f'[{i}:v:0]scale=64:36:flags=area:out_range=full,format=gray,split[p{i}][t{i}]' for i in range(len(batch)))]
         begin, tick, *_ = clock_of(host, path)
         for i in range(len(batch)):
@@ -310,6 +311,19 @@ def total(doc, fps):
     return math.floor(max([num(c.get('start'))+num(c.get('duration')) for t in doc['tracks'] for c in t.get('clips') or ()], default=0.)*fps+.5)
 
 
+class _Starts:
+    __slots__ = ('values', 'end')
+
+    def __init__(self, values):
+        self.values, self.end = values, len(values)
+
+    def __iter__(self):
+        return itertools.islice(self.values, self.end)
+
+    def __eq__(self, other):
+        return list(self) == list(other)
+
+
 def slots(doc, fps):
     """{number of a clip object: (its first frame, its last, where in the film the export may have jumped to for it)}: trackSlots in shell/cut/export.cjs.
     Clips of one film that follow each other are read in one go, from the place the first of them asks for."""
@@ -321,9 +335,11 @@ def slots(doc, fps):
         for c, (a, b), (then, _) in zip(up, at, [*at[1:], (math.inf, 0)]):
             b = min(b, then-1, n-1)
             if b >= a:
-                jumps = [spot(c, a/fps)] if c.get('freeze') or before != (c.get('media'), a-1) else [*jumps, spot(c, a/fps)]
+                if c.get('freeze') or before != (c.get('media'), a-1):
+                    jumps = []
+                jumps.append(spot(c, a/fps))
                 before = c.get('media'), b
-                out[id(c)] = a, b, jumps
+                out[id(c)] = a, b, _Starts(jumps)
     return out
 
 
@@ -340,7 +356,7 @@ def taken(c, on, first, fps, jumps, ticks, known):
     It jumps anew every 300 seconds."""
     np, (begin, tick, slack, length), last = vision.np, ticks, first+len(on)-1
     up, off, part, out = np.array([spot(c, n/fps) for n in range(first, last+1)]), set(), round(300*fps), []
-    for s in [*jumps, *(spot(c, n/fps) for n in range((first//part+1)*part, last+1, part))]:
+    for s in itertools.chain(jumps, (spot(c, n/fps) for n in range((first//part+1)*part, last+1, part))):
         jump = max(0., max(0., min(s-1, length-2 if length > 0 else math.inf))-early(c.get('media')))
         off.add(round((math.floor((round(jump*1e6)+begin)/1e6/tick+.5)*tick-begin/1e6-jump if tick else 0.)+2e-6*max(1., num(c.get('speed'), 1.))+slack, 9)+1e-9)
     for x, y, k in known:
@@ -368,14 +384,9 @@ def late(host, path):
 def levels(host, path, center):
     """Loudness of every 5 ms, and where it is above what counts as quiet there."""
     np = vision.np
-    r = subprocess.run([host.tools()[0], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file', '-i', str(path), '-map', '0:a:0', '-vn', '-sn', '-dn',
-                        '-af', ('pan=mono|c0=FC,' if center else '')+'highpass=f=70,aresample=8000:async=1:first_pts=0', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
-                       capture_output=True, timeout=60, creationflags=host.HIDE)
-    x = np.frombuffer(r.stdout[:len(r.stdout)//2*2], '<i2').astype('f4')
-    n = len(x)//(8000//HZ)
-    if r.returncode or not n:
-        raise ValueError('录音读不出来')
-    db = 10*np.log10(np.maximum((x[:n*(8000//HZ)].reshape(n, -1)**2).mean(axis=1), .001)/32768**2)
+    power = edit_voice.energy(host, path, center, 70, HZ)
+    db = 10*np.log10(np.maximum(power, .001)/32768**2)
+    n = len(db)
     out = np.zeros(n, bool)
     for i in range(0, n, 20):
         near = np.sort(db[max(0, i-108):i+128])
@@ -547,7 +558,7 @@ def voice_part(info, voice, heard, loud, wanted, find, unsure, notes):
         here = [t for x, y in extra for t in where((x+y)/2)]
         if here:
             unsure.append((here[0], '，'.join(f'第 {i} 行{side}' for i, side in who)+'，录音 '+'、'.join(f'{clock(x)} 到 {clock(y)}' for x, y in extra[:4])+f' 秒有人声大小的声音，转写里没有字（时间线 {clock(here[0])} 秒）。'
-                           '可能是转写把这句记晚或记早了，字幕会跟着偏；也可能是没写下来的话。请听这一处，听不了就告诉用户。'))
+                           '可能是转写把这句记晚或记早了，字幕会跟着偏；也可能是没写下来的话。请核对文稿和波形，拿不准就告诉用户。'))
     cuts, told = [], {}
     for t, tl, side in edges:
         cuts.append(tl)
@@ -585,14 +596,14 @@ def voice_part(info, voice, heard, loud, wanted, find, unsure, notes):
         if len(why) == 1 and not spare and loud is not None and l >= 0 and r < len(heard):
             free = [x/HZ for x in range(int((heard[l][1]+.03)*HZ), int((heard[r][0]-.03)*HZ)) if not loud[max(0, x-6):x+6].any()]
             quiet = min(free, key=lambda x: abs(x-t)) if free else None
-        fix = f'挪到录音 {clock(quiet)} 秒是静的。' if quiet else f"把第 {'、'.join(map(str, dict.fromkeys(near)))} 行连着留，或者听过再定切在哪。" if near else '听过再定切在哪。'
+        fix = f'挪到录音 {clock(quiet)} 秒是静的。' if quiet else f"把第 {'、'.join(map(str, dict.fromkeys(near)))} 行连着留，或者对照逐词时间再定切在哪。" if near else '核实后再定切在哪。'
         find.append((tl, f"切口，时间线 {clock(tl)} 秒（录音 {clock(t)} 秒）："+'；'.join(why)+'。'+fix))
     for z in places:
         kept = [w for i in z['lines'] for w in [first.get(i)] if w is not None] or where((z['a']+z['b'])/2)
         if wanted is not None and not set(z['lines']) & set(wanted):
             continue
         unsure.append((min(kept) if kept else -1., f"第 {some(z['lines'])} 行，录音 {clock(z['a'])} 到 {clock(z['b'])} 秒"+(f"，转写成「{z['heard']}」" if z['heard'] else '，转写里没有字')
-                       +'：分不清这几个字是哪一句的'+(f"，第 {some(z['none'])} 行念没念也看不出来" if z['none'] else '')+'。请听这一处，听不了就告诉用户。'))
+                       +'：分不清这几个字是哪一句的'+(f"，第 {some(z['none'])} 行念没念也看不出来" if z['none'] else '')+'。请核对文稿和波形，拿不准就告诉用户。'))
     return at, own, places, start, texts, cuts, where, silent, name
 
 
@@ -840,9 +851,9 @@ def check(host, work, info, words, voice_path, episode, asked, save, stopping, s
         find.append((-1., '时间线上听不到这条录音：没放上去，或者那条轨被静音了。'))
         missed.append(UNHEARD+'、原片的声音有没有和解说一起响，都没查')
     elif may:
-        missed.append(f'这条录音换过文件，没核，因为时间线上放的是「{"」「".join(may[:4])}」，软件认不出和原来那份是不是同一条。{UNHEARD}，都没查，请自己从头听一遍，对着字幕看')
+        missed.append(f'这条录音换过文件，没核，因为时间线上放的是「{"」「".join(may[:4])}」，软件认不出和原来那份是不是同一条。{UNHEARD}，都没查，请先核对录音版本、逐词时间和字幕')
     elif (behind := late(host, voice_path)) > LATE:
-        missed.append('录音这份素材没查，念的字、切口和字幕对不对都不知道：'+(f'它的声音比文件开头晚 {behind:.2f} 秒' if behind < math.inf else '它的声音从第几秒开始读不出来')+'，转写里每个字的时间都不准，拿来核会冤枉也会放过。请自己从头听一遍，对着字幕看')
+        missed.append('录音这份素材没查，念的字、切口和字幕对不对都不知道：'+(f'它的声音比文件开头晚 {behind:.2f} 秒' if behind < math.inf else '它的声音从第几秒开始读不出来')+'，转写里每个字的时间都不准。先确认声音起点，再按正确的起点重新转写，核对切口和字幕。核不了就写清哪段没核')
     else:
         loud = None
         try:
@@ -882,7 +893,7 @@ def check(host, work, info, words, voice_path, episode, asked, save, stopping, s
     lines = [f'要改 {i}. {s}' for i, (_, s) in enumerate(find, 1)]+[f'说不准 {i}. {s}' for i, (_, s) in enumerate(unsure, 1)]
     out += lines[:SHOWN]
     if cuts:
-        notes.append('切口旁多念的单个字查不全，请听一遍这几个切口（听不了就告诉用户）：时间线 '+'、'.join(f'{t:.1f}' for t in cuts[:80])+(' 秒。' if len(cuts) <= 80 else f' 秒，一共 {len(cuts)} 个，每一个的时刻都在 '+save('-切口.txt', '\n'.join(f'{t:.2f}' for t in cuts))+'。'))
+        notes.append('切口旁多念的单个字查不全，请对照逐词时间查这几个切口（拿不准就告诉用户）：时间线 '+'、'.join(f'{t:.1f}' for t in cuts[:80])+(' 秒。' if len(cuts) <= 80 else f' 秒，一共 {len(cuts)} 个，每一个的时刻都在 '+save('-切口.txt', '\n'.join(f'{t:.2f}' for t in cuts))+'。'))
     out += notes
     if len(lines) > SHOWN:
         out.append(f'这里只写了前 {SHOWN} 条，全部在 '+save('-核对.txt', '\n'.join(lines+notes))+'。')

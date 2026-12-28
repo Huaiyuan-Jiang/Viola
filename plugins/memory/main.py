@@ -55,8 +55,6 @@ def run(args, ctx):
             return '素材要写项目里现有文件的相对路径。', 1
     if len(a.series.strip()) > 60 or len(a.asset) > 200:
         return '系列名称或素材路径过长。', 1
-    if SECRET.search(text) or SECRET.search(a.replaces) or SECRET.search(a.series) or SECRET.search(a.asset):
-        return '这条里像有账号、密码或授权码这类私密信息，记忆里不存这些。删掉后再交。', 1
     topic = a.topic if a.topic in TOPICS else '其他'
     values = {}
     for pair in a.set:
@@ -69,11 +67,15 @@ def run(args, ctx):
         except ValueError:
             pass
         values[key.strip()[:40]] = value if not isinstance(value, str) else value[:80]
+    row = dict(text=text, topic=topic, scope=a.scope, series=a.series.strip(), asset=a.asset.strip(), kind=a.kind, said=a.said, replaces=' '.join(a.replaces.split()) or None, set=values or None, seat=ctx.get('seat'), job=ctx.get('job'))
+    fields = [v for v in row.values() if isinstance(v, str)]
+    fields.extend(f'{key}={value}' for key, value in values.items())
+    if any(SECRET.search(v) for v in fields + a.set):
+        return '这条里像有账号、密码或授权码这类私密信息，记忆里不存这些。删掉后再交。', 1
     folder = Path(ctx['work']) / '.creator' / '记忆' / '提议'
     folder.mkdir(parents=True, exist_ok=True)
     if sum(1 for _ in folder.glob('*.json')) >= 40:
         return '这件活交的条目已经够多了，挑最要紧的交。', 1
-    row = dict(text=text, topic=topic, scope=a.scope, series=a.series.strip(), asset=a.asset.strip(), kind=a.kind, said=a.said, replaces=' '.join(a.replaces.split()) or None, set=values or None, seat=ctx.get('seat'), job=ctx.get('job'))
     name = folder / f'{time.strftime("%Y%m%d%H%M%S")}_{uuid.uuid4().hex[:6]}.json'
     part = name.with_suffix('.part')
     part.write_text(json.dumps(row, ensure_ascii=False), encoding='utf-8')

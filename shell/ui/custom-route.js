@@ -81,6 +81,7 @@
     const model = () => (S.models && S.models.length ? modelPick.value : modelText.value).trim();
     const busy = () => S.stage === 'probing' || S.stage === 'trying';
     function paint() {
+      for (const field of [address, key, protocol, modelPick, modelText]) field.disabled = busy();
       protocolRow.hidden = !S.probed || !!S.protocol && S.stage !== 'fail-protocol';
       pickRow.hidden = !(S.models && S.models.length);
       textRow.hidden = !S.probed || !!(S.models && S.models.length);
@@ -111,6 +112,7 @@
       const endpoint = address.value.trim(), secret = key.value;
       let r = null;
       try { r = await call('probe', {data: {base_url: endpoint}, key: secret}); } catch (e) { r = null; }
+      if (endpoint !== address.value.trim() || secret !== key.value) { S.stage = 'fill'; paint(); return; }
       S.probed = true; address.dataset.was = endpoint;
       S.protocol = r && PROTOCOLS.includes(r.protocol) ? r.protocol : null;
       S.baseUrl = r && typeof r.base_url === 'string' ? r.base_url : '';

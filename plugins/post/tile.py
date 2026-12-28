@@ -12,7 +12,7 @@ import time
 from copy import copy
 from pathlib import Path
 
-from . import carry, easy, faces, tile_cover, tile_draw, tile_look, tile_say, tile_track
+from . import beat_table, carry, easy, faces, tile_cover, tile_draw, tile_look, tile_say, tile_track
 from .checker import hear_from
 
 NAMES = ('追踪拼贴', '跟拍拼贴', 'tracktile')
@@ -118,12 +118,45 @@ def listen(np, host, source, info, start, dur):
     return tile_look.hear(np, np.zeros(0, np.float32) if code else np.frombuffer(raw[:len(raw) // 4 * 4], np.float32), rate, dur)
 
 
+def from_table(host, work, given, start, dur, source=''):
+    """用户自己定的拍子：look beats 从同一份素材存的拍点表。回这一段里的 [(时刻, 多重)]，秒从这一段开头数；小节头那一下最重。记着没把握的、别的素材的（source 是这次的素材）、后来又量过的都不收。"""
+    path = host.inside(work, given, '拍点表')
+    rows = [line.split('\t') for line in path.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    told = beat_table.wrong(path, given, source)
+    if told:
+        raise host.Bad(told)
+    head = [x.strip() for x in rows[0]] if rows else []
+    if '秒' not in head:
+        raise host.Bad(f'{given} 不是拍点表（第一行要有「秒」这一列）。用 look beats 素材 --tsv {given} 从这份素材存一份。')
+    rows = [dict(zip(head, (x.strip() for x in r))) for r in rows[1:]]
+    if any(r.get('把握') == '没把握' for r in rows):
+        raise host.Bad(f'{given} 里记着拍子没把握，不能照它甩。{tile_say.OWN}')
+    try:
+        beats = [(float(r['秒']) - start, 1.0 if r.get('小节头') == '是' else 0.7) for r in rows]
+    except (KeyError, ValueError):
+        raise host.Bad(f'{given} 里有一行的秒数读不出来。用 look beats 素材 --tsv {given} 重新存一份。') from None
+    beats = [(round(t, 3), w) for t, w in beats if 0 <= t < dur]
+    if len(beats) < 2:
+        raise host.Bad(f'{given} 里落在这一段（第 {start:.2f} 到 {start + dur:.2f} 秒）的拍子不到两下。拍点表要从同一份素材存。')
+    return beats
+
+
 def drop_job(work, out):
     """没做成（没认到人这类）、只是看一看：把刚占的这件空活收掉，不在用户的项目里留一个空文件夹。只删自己这次建的、还没有成片的。"""
     folder, script = Path(out['folder']), Path(out['script'])
     if not (folder / '成片.mp4').exists():
-        shutil.rmtree(folder, ignore_errors=True)
-        shutil.rmtree(script.parent, ignore_errors=True)
+        for path in (folder / '活.json', script):
+            try:
+                was = out.get('initial_files', {}).get(path)
+                if was and not path.is_symlink() and was == (path.stat().st_ino, hashlib.sha256(path.read_bytes()).hexdigest()):
+                    path.unlink()
+            except OSError:
+                pass
+        for parent in (folder, script.parent):
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
 
 
 def same_length(frames, n):
@@ -213,9 +246,9 @@ def study(np, host, work, a, out, source, info, start, fps, who, box, at, since=
 
 
 def memory(host, work, source, a, start, dur, box, at):
-    """跟过的头记在哪：素材没变、段落和人没换、跟头的代码没换，就是同一份。"""
+    """跟过的头和听出来的重拍记在哪：素材没变、段落和人没换、跟头和找拍子的代码没换，就是同一份。"""
     stat, here = source.stat(), Path(__file__)
-    code = hashlib.sha256(b''.join(here.with_name(n).read_bytes() for n in ('tile_track.py', 'tile_look.py', 'tile_draw.py', 'faces.py'))).hexdigest()
+    code = hashlib.sha256(b''.join(here.with_name(n).read_bytes() for n in ('tile_track.py', 'tile_look.py', 'tile_draw.py', 'faces.py', 'beatgrid.py'))).hexdigest()
     what = json.dumps([source.relative_to(Path(work).resolve()).as_posix(), stat.st_size, stat.st_mtime_ns, round(start, 4), round(dur, 4), a.face, box, at, code])
     return host.own(work, '.creator/scratch/追踪拼贴') / f'{hashlib.sha256(what.encode()).hexdigest()[:20]}.json'
 
@@ -261,10 +294,11 @@ def run(action, work, argv, host, ctx):
         return tile_say.HELP, 0 if argv else 1
 
     def add(p):
-        for name, plain in (('--style', ''), ('--parts', ''), ('--face', ''), ('--box', ''), ('--at', ''), ('--zoom', '1'), ('--power', '5'), ('--pace', '5')):
+        for name, plain in (('--style', ''), ('--parts', ''), ('--beats', ''), ('--face', ''), ('--box', ''), ('--at', ''), ('--zoom', '1'), ('--power', '5'), ('--pace', '5')):
             p.add_argument(name, default=plain)
         p.add_argument('--look', action='store_true')
     began, a = time.monotonic(), easy.parse(host, '追踪拼贴', argv, add)
+    ctx = dict(ctx, inputs=[a.source])
     np = easy.numpy_or_say(host)
     zoom, power, pace = number(host, a.zoom, '--zoom', 0.5, 2.5), number(host, a.power, '--power', 0, 10), number(host, a.pace, '--pace', 0, 10)
     if a.style and a.parts:
@@ -278,6 +312,8 @@ def run(action, work, argv, host, ctx):
     size, fps = (info['width'], info['height']), float(host.media().fraction(info['fps']))
     start, dur = easy.span(host, a, info)
     dur = min(dur, info['duration'] - start) if info['duration'] > start else dur   # --to 写过头的，只有真有的那几秒
+    table = from_table(host, work, a.beats, start, dur, source.relative_to(Path(work).resolve()).as_posix()) if a.beats else []
+    loose = [t for t in beat_table.facts(host.inside(work, a.beats, '拍点表'))[1] if start <= t < start + dur] if a.beats else []
     see_through(host, source, info, start, dur)
     parts = parts_of(host, a.parts, start, dur, power, pace) if a.parts else [dict(at=0.0, style=style_of(host, a.style or '锁头跟拍'), power=power, pace=pace)]
     box = easy.boxes_of(host, [a.box], info)[0] if a.box else None
@@ -289,7 +325,7 @@ def run(action, work, argv, host, ctx):
     frames, later, where = round(dur * fps), ctx.get('later'), memory(host, work, source, a, start, dur, box, at)
     got, out, done = recall(where), None, False
     if not later and (0 if got else guess(MS_READ, frames, size)) + (0 if a.look else guess(MS_REST, frames, size)) > LONGEST:
-        return to_later(argv, f'这一段有 {frames} 帧，一次调用的时间里做不完。')
+        return to_later(ctx, argv, f'这一段有 {frames} 帧，一次调用的时间里做不完。')
     job = lambda: easy.start_job(host, work, a, info, source, '全画面', '任意', easy.clean(a.name, '追踪拼贴'), '追踪拼贴')   # noqa: E731
     try:
         if not got:
@@ -298,8 +334,10 @@ def run(action, work, argv, host, ctx):
             try:
                 got = study(np, host, work, a, out, source, info, start, fps, who, box, at, None if later else began)
             except Slow as slow:
-                return to_later(argv, f'照刚开头这一小截的快慢算，{"光是看一遍" if a.look else "这一条"}在这台电脑上要{tile_say.long_word(slow.args[0])}，一次调用的时间里做不完（先告诉用户）。')
+                return to_later(ctx, argv, f'照刚开头这一小截的快慢算，{"光是看一遍" if a.look else "这一条"}在这台电脑上要{tile_say.long_word(slow.args[0])}，一次调用的时间里做不完（先告诉用户）。')
             remember(where, got)
+        if table:
+            got['heard'] = dict(got['heard'], kind='有节奏', beat=round((table[-1][0] - table[0][0]) / (len(table) - 1), 3), beats=table, sure=True)
         route, heard = got['route'], got['heard']
         bared = carry.bared(host, work, a.without, a.why) or {}
         spec = dict(got['spec'], source=dict(got['spec']['source'], width=size[0], height=size[1]), intent={})
@@ -309,12 +347,12 @@ def run(action, work, argv, host, ctx):
         by_ear, moves = len(heard['beats']) >= 2, tile_draw.beats_by_move(route, fps)
         if a.look:
             route['beats'] = heard['beats'] if by_ear else moves   # 甩得多的那种最费时间，报时间要把它算进去
-            return '\n'.join(x for x in (warn, tile_say.look(np, got, a, start, fps, size, price)) if x), 0
+            return '\n'.join(x for x in (warn, tile_say.look(np, got, a, start, fps, size, price), tile_say.blind(len(loose), '拍')) if x), 0
         moved = settle(host, parts, heard['beats'], moves, start, len(route['x']) / fps)
         route['beats'] = heard['beats'] if by_ear else moves if any(p['style'] == '卡点翻镜' for p in parts) else []
         need = price(parts)
         if not later and time.monotonic() - began + need > LONGEST:   # 跟头已经用掉的也算在这一次里
-            return to_later(argv, f'这一条在这台电脑上要{tile_say.long_word(need)}（先告诉用户）。')
+            return to_later(ctx, argv, f'这一条在这台电脑上要{tile_say.long_word(need)}（先告诉用户）。')
         out = out or job()
         plan = tile_draw.Plan(route, size, fps, [factor(p) for p in parts], zoom=zoom)
         write(work, out, route, parts, zoom, 'box' if box else 'face' if a.face else '')
@@ -323,15 +361,16 @@ def run(action, work, argv, host, ctx):
     finally:
         if out and not done:
             drop_job(work, out)
-    lines = tile_say.made(got, parts, plan, a, start, fps, by_ear, moved)
+    lines = tile_say.made(got, parts, plan, a, start, fps, by_ear, moved, loose)
+    a.source = out['spec']['source']['file']   # 写了完整路径的，也照项目里的位置说
     lines.append('这次的命令，要改一处就照抄它、只动那一个数：' + tile_say.command(a, parts, power, pace, start))
     text, code = easy.finish(host, work, out, '追踪拼贴', lines, extra=[tile_say.back(out['spec']['source']['file'])])
     return text, code
 
 
-def to_later(argv, why):
+def to_later(ctx, argv, why):
     from .ai_easy import later_hint
-    return later_hint('追踪拼贴', argv, why)
+    return later_hint(ctx, '追踪拼贴', argv, why)
 
 
 def write(work, out, route, parts, zoom, who=''):

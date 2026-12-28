@@ -71,8 +71,10 @@
       var r = rs.filter(function (x) { return x && Array.isArray(x.items); }).pop(); if (r) { items = r.items; paintPop(); }
     });
   }
+  var unfinished = [];
   function readList() {
     return L.archive('list').then(function (r) {
+      unfinished = (r && r.unfinished) || [];
       items = r && Array.isArray(r.items) ? r.items : []; swept = r && Array.isArray(r.swept) ? r.swept : []; day = r && r.day != null ? String(r.day) : '';
       items.forEach(function (i) { if (i.noticed) delete told[i.folder]; });   // 记上了的不用再管；主进程以后把提醒作废了，还能再提醒
       paintPop();
@@ -86,6 +88,7 @@
     }, function () {});
   }
   function left(i) {
+    if (i.protected) return '<span class="due">' + esc(t('protected')) + '</span>';
     if (i.gone) return '<span class="gone">' + esc(t('gone')) + '</span>';
     return i.soon ? '<span class="due">' + esc(i.days > 0 ? t('autoIn', {d: i.days}) : t('autoToday')) + '</span>' : '<span class="days">' + esc(t('daysLeft', {d: i.days})) + '</span>';
   }
@@ -95,6 +98,7 @@
     var r = $('rail').getBoundingClientRect(); pop.style.left = (r.right + 8) + 'px';
     pop.innerHTML = '<div class="hd"><b>' + esc(t('title')) + '</b><span>' + esc(items.length ? String(items.length) : '') + '</span></div>' +
       '<p class="rule">' + esc(t('rule')) + '</p>' +
+      (unfinished.length ? '<p class="rule">' + esc(t('unfinished',{paths:unfinished.join('、')})) + '</p>' : '') +
       (items.length ? '<div class="rows">' + items.map(function (i) {
         return '<div class="row" data-folder="' + esc(i.folder) + '"><div class="nm"><b>' + esc(i.name) + '</b>' + left(i) + '</div>' +
           '<button class="btn soft sm" data-arch="back"' + (i.gone ? ' disabled' : '') + '>' + esc(t('back')) + '</button><button class="btn quiet sm del" data-arch="del">' + esc(t('del')) + '</button></div>';
@@ -153,8 +157,10 @@
       a.busy = false;
       // 确认屏开着时文件夹变了，删的范围和上面写的不一样了：没删，重新算一遍给用户看
       if (r && r.changed) { a.plan = null; a.note = t('changed'); paintAsk(); plan(a.folder); return; }
+      if (r && r.protected) { a.note = t('protected'); paintAsk(); return; }
       if (r && r.locked) { a.note = t('locked'); paintAsk(); return; }
       if (r && r.busy) { a.note = t('delBusy'); paintAsk(); return; }
+      if (r && r.ok) S.forget(a.folder);
       ask = null; paintAsk(); readList().then(function () { toast(r && r.mode !== 'whole' && r.mode !== 'records' ? t('goneDone', {name: a.name}) : r && r.left ? t('left', {name: a.name, n: r.left}) : t('deleted', {name: a.name})); });
     }, function (err) { a.busy = false; a.note = t('fail') + why(err); paintAsk(); });
   });

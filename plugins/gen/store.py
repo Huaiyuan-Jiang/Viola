@@ -7,11 +7,14 @@ Nothing here talks to a service.
 """
 import contextlib
 import hashlib
+import hmac
 import json
 import math
 import os
 import re
 import secrets
+import socket
+import struct
 import stat
 import time
 from pathlib import Path
@@ -40,6 +43,8 @@ SAFE_KEY = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 LEDGER = '生成台账'   # in the user's own folder: trusted quotes, approved jobs, reference snapshots, the day's no-ask amounts
 DAILY = '每日免问.json'
 BUDGET_LOCK = '生成预算.lock'
+HELD_ENV, KEY = 'CREATOR_SPEND_KEY', b''   # what the desk hands gen and its waiter alone (core/desk/priced.py spend_key): the key it marks the user's yes with, never on disk
+MOVES = ('mac', 'revoked', 'charged')   # what is written into a trusted record after it was marked; that it went out is marked anew (consume)
 
 
 class UnsafePath(Exception):
@@ -509,6 +514,43 @@ def daily():
     return (load(path) or {}) if path else {}
 
 
+# The waiter runs on its own without a desk or its callbacks. Same wire format as core/desk/priced.py and shell/spend.cjs.
+def take(key, mark, was=0, now=1):
+    """Ask the holder of this key to advance one answer, or just check it (now == was). Only a signed yes lets anything out."""
+    port, sep, secret = key.partition(':')
+    if not sep:   # a desk on its own, with no parent sharing its key across processes
+        return True
+    body = secrets.token_bytes(16) + hashlib.sha256(mark.encode()).digest() + struct.pack('>QQ', was, now)
+    sign = lambda kind: hmac.digest(secret.encode(), kind + body, 'sha256')
+    with socket.create_connection(('127.0.0.1', int(port)), timeout=2) as link:
+        link.sendall(body + sign(b'take'))
+        with link.makefile('rb') as reader:
+            reply = reader.read(32)
+    if hmac.compare_digest(reply, sign(b'used')):
+        return False
+    if not hmac.compare_digest(reply, sign(b'ok')):
+        raise OSError('没有收到用掉记录的回执')
+    return True
+
+
+def hold(given):
+    """Take the desk's key. None given: no yes counts and no job goes, for nobody's word on them can be told from a member's."""
+    global KEY
+    KEY = str(given or '').encode('utf-8')
+
+
+def marked(work, row):
+    """A record with the desk's mark on it (core/events.py marked does it to the answers). The user's folder is where a member's command can write
+    too, so what lies there is taken for the software's only with the mark; the key goes with the software, so a yes, or a job not
+    sent, from before it was last opened counts no more: it is asked again, nothing is sent and nothing is lost."""
+    said = json.dumps(['creator-kept-1', proj_hash(work), {k: v for k, v in row.items() if k not in MOVES}], sort_keys=True)
+    return dict(row, mac=hmac.new(KEY, said.encode('utf-8'), hashlib.sha256).hexdigest())
+
+
+def ours(work, row):
+    return bool(KEY) and hmac.compare_digest(str(row.get('mac')).encode('utf-8'), marked(work, row)['mac'].encode('utf-8'))
+
+
 def _num(x):
     """Whether x is a real amount (a finite number, not negative); anything else is counted as the whole day."""
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0
@@ -578,9 +620,9 @@ def user_folder():
     return Path(given) if given and Path(given).is_absolute() else None
 
 
-def answers(work):
+def answers(work, whoever=False):
     """What the user answered to the questions put to the user in this project, as the host recorded it in the user's folder (never a
-    file in the project, never words a model passes on): [{id, q, asked, said, t}]."""
+    file in the project, never words a model passes on): [{id, q, asked, said, t}]. A yes without the desk's mark is left out (`whoever`: kept, to tell what is there, never to act on); a no counts whoever wrote it."""
     if user_folder() is None:
         return []
     path = user_folder() / '答复' / (hashlib.sha256(str(Path(work).resolve()).casefold().encode('utf-8')).hexdigest()[:24] + '.jsonl')
@@ -594,12 +636,13 @@ def answers(work):
             rows.append(json.loads(line))
         except ValueError:
             continue
-    return [r for r in rows if isinstance(r, dict) and isinstance(r.get('id'), int) and isinstance(r.get('asked'), str) and isinstance(r.get('said'), str)]
+    rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get('id'), int) and isinstance(r.get('asked'), str) and isinstance(r.get('said'), str) and isinstance(r.get('t'), (int, float))]
+    return [r for r in rows if whoever or not yes(r['said']) or ours(work, r)]
 
 
 def asked_about(row, q):
-    """Was this question the one about this quote: its number and its model named in it."""
-    return TAG.format(q['id']) in row['asked'] and q['model'] in row['asked']
+    """Does this question name this quote, however it is worded: enough for a no. A yes takes the software's own words (approval)."""
+    return TAG.format(q['id']) in row['asked']
 
 
 PIECE = re.compile(   # one stretch between punctuation that is nothing but agreeing: 「好的」「我同意」「可以扣积分」「那就出吧」「再出一张」「go」; 「行就出」「确认了再出」 are conditions
@@ -622,12 +665,28 @@ def yes(said):
     return len(said) <= 40 and all(PIECE.fullmatch(p) for p in re.split(r'[\s，,。.！!~～、；;👍👌]+', said))
 
 
-def approval(work, q, after=0, used=()):
-    """The user's own yes to this quote, as the host recorded it: an answer to the question about it, after the quote was made (and after
-    `after`), not already used by another job (each yes sends one job). None when there is none."""
-    rows = [r for r in answers(work) if r['t'] >= q.get('at', 0) and r['t'] > after and r['id'] not in used and asked_about(r, q)]
+def approval(work, q, after=0, used=(), words=(), whoever=False):
+    """The user's own yes to this quote, as the host recorded it: an answer to the question about it in the software's own `words` (service, model,
+    price, settings: main.question), after the quote was made (and after `after`), not already used by another job (each yes sends one job).
+    A card clicked twice is one yes, its first: that click may have said it did not go through when it had, and sent a job. None when there is none."""
+    said = [r for r in answers(work, whoever) if asked_about(r, q)]
+    past = lambda r: r['t'] <= after or r['id'] in used   # noqa: E731
+    same = lambda a, b: a.get('q') is not None and a.get('q') == b.get('q') and a['asked'] == b['asked'] and yes(a['said']) and yes(b['said'])   # noqa: E731
+    rows = [r for r in said if r['t'] >= q.get('at', 0) and not past(r) and not any(past(a) and same(a, r) for a in said)]
     last = rows[-1] if rows else None   # the user's latest word on it decides: a later no takes back an earlier yes
-    return dict(last, digest=hashlib.sha256(f'{last["id"]}|{q["fingerprint"]}|{last["said"]}'.encode('utf-8')).hexdigest()) if last and yes(last['said']) else None
+    if not last or not yes(last['said']):
+        return None
+    last = next((r for r in reversed(rows) if r['asked'] in words), None)
+    if not last or not yes(last['said']):
+        return None
+    no = max((i for i, r in enumerate(said) if not yes(r['said'])), default=-1)   # a yes from before a no stays taken back
+    last = next((r for r in said[no + 1:] if same(r, last)), last)
+    return dict(last, digest=hashlib.sha256(f'{last["id"]}|{q["fingerprint"]}|{last["said"]}'.encode('utf-8')).hexdigest())
+
+
+def reworded(work, q, after, words):
+    """Did the user say yes to a question about this quote that is not in the software's words (a member's, or an older version's)?"""
+    return any(r['t'] >= q.get('at', 0) and r['t'] > after and asked_about(r, q) and yes(r['said']) and r['asked'] not in words for r in answers(work))
 
 
 def refused(work, q, rows=None):
@@ -689,6 +748,9 @@ def within(work, q, skip=None):
 
 TRUSTED = ('quote', 'service', 'model', 'kind', 'price', 'fingerprint', 'payload_hash', 'approval')
 NOT_FOUND = '找不到用户在窗口里同意这一单的答复记录，软件不提交。'
+OTHER_WORDS = ('用户答应的那句问话不是软件照这一单写的，或者那句答应、这一单的登记不是软件这次打开以后记下的（软件更新、关掉重开以前的也算在内），不算数，这一单作废，软件不提交。'
+               '要出就重新报价、再问用户一次。')
+STALE = '这一单的登记不是软件这次打开以后记下的（可能中间关掉重开过，也可能被改过），软件不提交、没花钱。重新报价再 submit 就行。'
 
 
 def cleared(work, job):
@@ -724,6 +786,8 @@ def answers_ok(work, job, trusted=None):
     how, trusted = job.get('approval') or {}, trusted or trusted_job(work, job.get('id'))
     if not trusted:
         return '找不到这一单登记时记在用户文件夹里的同意记录，软件不提交。'
+    if not ours(work, trusted):   # written or changed by another hand than the desk's, or registered before the software was last opened
+        return STALE if how.get('by') == '免问范围' else OTHER_WORDS
     rows, quote = answers(work), dict(trusted, id=trusted['quote'])
     if how.get('by') == '免问范围':   # no question was needed, but a no the user said to this quote all the same takes it back
         if refused(work, quote, rows):
@@ -736,6 +800,8 @@ def answers_ok(work, job, trusted=None):
     row = rows[at] if at is not None else None
     if not row or not asked_about(row, quote) or not yes(row['said']) or hashlib.sha256(f'{row["id"]}|{trusted["fingerprint"]}|{row["said"]}'.encode('utf-8')).hexdigest() != how.get('digest'):
         return NOT_FOUND
+    if how.get('asked') != row['asked']:   # registered on a question worded by a member, by a version that took those
+        return OTHER_WORDS
     later = [r for i, r in enumerate(rows) if i != at and asked_about(r, quote) and (r['id'] > row['id'] or (i > at and r['t'] >= row['t']))]
     if any(not yes(r['said']) for r in later):   # the user's latest word on the quote decides: a later no takes the yes back
         save_trusted(work, 'jobs', dict(trusted, revoked=True))
@@ -747,10 +813,37 @@ class Changed(Exception):
     """A reference file is no longer what the user approved."""
 
 
+class UnsafePicture(Changed):
+    """用户同意的是原来那张图。不能把有新遮挡的旧图发出去，也不能擅自换一份。"""
+
+
+def check_picture(work, ref):
+    from . import masked
+    root = Path(work).resolve()
+    if not (root / masked.HOME).exists():
+        return
+    name = ref.get('name') or Path(ref.get('path', '')).name
+    try:
+        # 按报价时的内容找，登记后改名、移出项目或换了原文件也不能绕过检查。
+        sha = ref['sha256']
+        if not masked._note(root, name, sha):
+            return
+        path = Path(ref['path']).resolve()
+        if root not in path.parents or file_hash(path) != sha:
+            raise ValueError('原图不在原处或内容有变')
+        picked, _, _ = masked.safe(root, path, 0, .001, '核对参考图')
+        if root / picked != path:
+            raise ValueError('需要改用遮好的画面')
+    except masked.BROKEN as exc:
+        reason = str(exc) if type(exc) is ValueError else '原图或来历读不出'
+        raise UnsafePicture(f'参考图「{name}」的遮挡未核实，未提交。{reason}。请用遮好的画面重新截图、报价。') from exc
+
+
 def snapshot(work, jid, n, ref):
     """Copy one reference file, as it is now, into <user folder>/生成台账/<project>/refs/<job>/, hashing what is written; Changed
     (and nothing kept) when those bytes are not the ones the quote saw. What is sent later is this copy, never the file again."""
     name = re.sub(r'[^\w.-]+', '_', Path(ref['path']).name)[:80].strip('._') or 'ref'
+    check_picture(work, ref)
     path = ledger(work, 'refs', jid, f'{n}_{name}')
     if path is None:
         raise UnsafePath('没有用户自己的文件夹（CREATOR_USER_DIR），软件存不下参考图，不登记。')
@@ -825,6 +918,7 @@ def pin_snapshot(work, ref):
             digest.update(block)
         if not stat.S_ISREG(os.fstat(fd).st_mode) or digest.hexdigest() != ref.get('sha256'):
             raise Changed(name)
+        check_picture(work, ref)
         yield snap
     finally:
         os.close(fd)
@@ -835,14 +929,21 @@ def snapshot_bytes(work, ref):
     raw = trusted_snap_path(work, ref).read_bytes()
     if hashlib.sha256(raw).hexdigest() != ref.get('sha256'):
         raise Changed(ref.get('name') or '')
+    check_picture(work, ref)
     return raw
 
 
 def consume(work, job):
     """The trusted record says this job went out: nothing can send it a second time, whatever the project's files say."""
     trusted = trusted_job(work, job['id'])
-    if trusted:
-        save_trusted(work, 'jobs', dict(trusted, consumed=True))
+    if not trusted or not ours(work, trusted) or trusted.get('consumed'):
+        return False
+    save_trusted(work, 'jobs', marked(work, dict(trusted, consumed=True)))
+    try:
+        # Even restoring the signed, not-yet-sent job and removing its .sent file cannot send it twice.
+        return take(KEY.decode(), 'send:' + trusted['mac'])
+    except OSError:
+        return False
 
 
 def shown_ref(work, ref):
@@ -877,7 +978,7 @@ def keep(work, job, temp, suffix, source):
         Path(temp).unlink(missing_ok=True)
         raise
     about = dict(文件=path.name, 服务=job['title'], 模型=job['model'], 提示词=job['prompt'], 参数=job['params'],
-                 参考=[shown_ref(work, r) for r in job['refs']], 花费=job['price'], 同意=job['approval'], 对方任务号=job.get('remote') or [],
+                 参考=[shown_ref(work, r) for r in job['refs']], 花费=job['price'], 同意={k: v for k, v in job['approval'].items() if k != 'asked'}, 对方任务号=job.get('remote') or [],
                  本地任务=job['id'], 来源={k: scrub(v) for k, v in source.items()}, 生成于=time.strftime('%Y-%m-%d %H:%M:%S'))
     save(path.with_name(path.name + '.json'), about)
     record = folder(work, '记录.jsonl')

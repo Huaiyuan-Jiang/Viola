@@ -18,6 +18,7 @@
 import argparse
 import array
 import ctypes
+import importlib.util
 import json
 import math
 import os
@@ -38,6 +39,20 @@ CJK = re.compile(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]')
 PUNCT = set('，。？！、；：,.?!;:…')
 END_PUNCT = set('。？！?!.…')
 DOUBLE_I = re.compile(r"aiI(?=(?:['’]s)?[^A-Za-z0-9]*$)")   # 小写 ai 后面紧跟大写 I，到词尾（后面只有标点）；Hawaii 这类全小写的不会碰
+
+
+def _edges():
+    """edges.py：同一个文件夹里，这个脚本单独起的时候不在包里，按路径载入。"""
+    try:
+        from . import edges as module
+    except ImportError:
+        spec = importlib.util.spec_from_file_location('creator_asr_edges', Path(__file__).with_name('edges.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+holes = _edges().holes
 
 
 class Fail(Exception):
@@ -215,7 +230,7 @@ class Engine:
 
 def probe_channels(src):
     """每个声道的平均音量（dB）和整段的响度、底噪。用 ffmpeg 的 astats 和 ebur128，只读声音。"""
-    cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-i', str(src), '-vn', '-map', '0:a:0', '-af',
+    cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-dts_delta_threshold', '1000000', '-i', str(src), '-vn', '-map', '0:a:0', '-af',
            'astats=measure_perchannel=RMS_level+Noise_floor:measure_overall=none,ebur128=framelog=quiet', '-f', 'null', '-']
     try:
         done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NOWIN, timeout=3600)
@@ -237,11 +252,11 @@ def channel_plan(levels):
         return None, '单声道'
     best = max(range(len(ch)), key=lambda i: ch[i])
     quiet = [i for i, v in enumerate(ch) if v < ch[best] - 30]
-    if quiet:
+    if len(quiet) == len(ch) - 1:
         names = '左右' if len(ch) == 2 else None
         who = names[best] if names else f'第 {best + 1} 个'
         return f'pan=mono|c0=c{best}', f'只有{who}声道有声（其余声道比它低 30 dB 以上），只用{who}声道'
-    return None, f'{len(ch)} 个声道都有声，混成一路'
+    return None, f'{len(ch)} 个声道，混成一路'
 
 
 def frames_db(samples, offset_s):
@@ -336,6 +351,20 @@ def join(ws):
 
 # ---------- 主流程 ----------
 
+def filled(read, size, empty):
+    """一截一截交出解好的声音（一个样本 4 个字节）：(声音, 是不是录音里的)。中间断过的地方（edges.holes 量出来的）补上那么长的静音，后面的字才落在画面那一刻。"""
+    heard = 0
+    for at, long in empty:
+        stop = round(at * SR)
+        while heard < stop and (raw := read(min(size, (stop - heard) * 4))):
+            heard += len(raw) // 4
+            yield raw, True
+        for left in range(round(long * SR) * 4, 0, -size):
+            yield bytes(min(size, left)), False
+    while raw := read(size):
+        yield raw, True
+
+
 def run(args):
     folder = asr_dir(args.dir)
     lack = missing_files(folder)
@@ -346,7 +375,7 @@ def run(args):
     pan, said = channel_plan(levels)
     eng = Engine(folder, args.threads)
     af = ['-af', pan] if pan else ['-ac', '1']
-    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(args.input), '-vn', '-map', '0:a:0', *af, '-ar', str(SR), '-f', 'f32le', '-']
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-i', str(args.input), '-vn', '-map', '0:a:0', *af, '-ar', str(SR), '-f', 'f32le', '-']
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
     rows, langs, total, hist = [], {}, 0, [0] * 141   # hist：全程每 10 毫秒音量的分布，-140 到 0 dB 一格一个
 
@@ -365,14 +394,11 @@ def run(args):
 
     block = SR * 4 * 2   # 每次读 2 秒
     try:
-        while True:
-            raw = proc.stdout.read(block)
-            if not raw:
-                break
+        for raw, real in filled(proc.stdout.read, block, holes(args.input)):
             chunk = array.array('f')
             chunk.frombytes(raw[:len(raw) // 4 * 4])
             total += len(chunk)
-            for v in frames_db(chunk, 0):
+            for v in frames_db(chunk, 0) if real else ():
                 hist[min(140, max(0, int(round(-v))))] += 1
             for i in range(0, len(chunk), 512):
                 part = array.array('f', chunk[i:i + 512])

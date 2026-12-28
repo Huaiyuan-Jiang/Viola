@@ -14,9 +14,16 @@ SECOND = '字幕（第二行）'
 
 def pair(top, low):
     """[(上行序号, 下行序号)] 和两边没配上的序号。两句重叠的时间占较短那句一半以上才算一对，一句只用一次，先配重叠最多的。"""
-    cands = []
-    for i, (s1, e1, _) in enumerate(top):
-        for j, (s2, e2, _) in enumerate(low):
+    # 两份文件已各自核对过内部重叠。保留原句号，让平手时的排序与旧规则一致。
+    cands, first = [], 0
+    ordered = sorted(enumerate(low), key=lambda item: item[1][0])
+    for i, (s1, e1, _) in sorted(enumerate(top), key=lambda item: item[1][0]):
+        while first < len(ordered) and ordered[first][1][1] <= s1:
+            first += 1
+        for k in range(first, len(ordered)):
+            j, (s2, e2, _) = ordered[k]
+            if s2 >= e1:
+                break
             both = min(e1, e2) - max(s1, s2)
             short = min(e1 - s1, e2 - s2)
             if short > 0 and both >= 0.5 * short:
@@ -81,17 +88,12 @@ def cmd_bilingual(work, me, argv):
         if not 1 <= size2 <= 200:
             raise ops.Bad('--size2 写 1 到 200 之间的字号（上行默认 8，下行默认是上行的 0.72 倍）。')
         ups, downs, rows = [], [], []
-        used = {c.get('id') for t in doc['tracks'] for c in t.get('clips') or []}
+        allocate = ops.reserve_ids(doc)
         pairs.sort(key=lambda ij: min(top[ij[0]][0], low[ij[1]][0]))
         spans = [(min(top[i][0], low[j][0]), max(top[i][1], low[j][1])) for i, j in pairs]
         spans = [(s, min(e, spans[n + 1][0]) if n + 1 < len(spans) else e) for n, (s, e) in enumerate(spans)]   # 两份时间略有出入：一对从早的那句出到晚的那句收，但不压到下一对
         for (i, j), (s, e) in zip(pairs, spans):
-            ids = []
-            while len(ids) < 2:
-                cid = ops.new_id(doc)
-                if cid not in used:
-                    used.add(cid)
-                    ids.append(cid)
+            ids = [allocate('c_'), allocate('c_')]
             down = ops.apply_sets('text', dict(id=ids[1], start=s, duration=ops.r6(e - s), text=low[j][2]), look + [('size', f'{size2:g}'), ('y', f'{base_y:g}')])
             box2, rows2 = R.text_box(doc, down, s)
             up = ops.apply_sets('text', dict(id=ids[0], start=s, duration=ops.r6(e - s), text=top[i][2]), look)
@@ -103,19 +105,19 @@ def cmd_bilingual(work, me, argv):
             downs.append(down)
             rows.append((box1, box2, rows1, rows2))
         for tt, clips in ((t1, ups), (t2, downs)):
-            for c in clips:
-                try:
-                    ops.free(tt, c['start'], c['duration'])
-                except ops.Bad:
-                    hit = next((o for o in tt['clips'] if o not in clips and o['start'] < c['start'] + c['duration'] - ops.EPS and c['start'] < o['start'] + o['duration'] - ops.EPS), None)
-                    if hit is None:
-                        raise ops.Bad(f'两份字幕里有几句时间互相重叠（{ops.sec(c["start"])} 秒附近），先把字幕文件的时间理顺再放。') from None
-                    raise ops.Bad(f'{ops.label(tt)} 上 {ops.sec(c["start"])} 到 {ops.sec(c["start"] + c["duration"])} 秒已经有 {hit["id"]}，一对也没放。'
-                                  '要重放先清掉原来的（cut rm 那几段，或者 cut track 加两条新文字轨再用 --track、--track2 指过去）；字幕要往后挪就加 --offset 秒。') from None
-                tt['clips'].append(c)   # 只为下一句查重叠，doc 是这一步的草稿；真正写进去在 apply 里
-        for tt, clips in ((t1, ups), (t2, downs)):
-            for c in clips:
-                tt['clips'].remove(c)
+            old = sorted(tt['clips'], key=lambda c: c['start'])
+            k = 0
+            for n, c in enumerate(clips):
+                start, end = c['start'], c['start'] + c['duration']
+                if not 0 <= start < end <= ops.LONGEST:
+                    raise ops.Bad('双语字幕的起止时间不对，一对也没放。')
+                while k < len(old) and old[k]['start'] + old[k]['duration'] - ops.EPS <= start:
+                    k += 1
+                if k < len(old) and old[k]['start'] < end - ops.EPS:
+                    raise ops.Bad(f'{ops.label(tt)} 上 {ops.sec(start)} 到 {ops.sec(end)} 秒已经有 {old[k]["id"]}，一对也没放。'
+                                  '要重放先清掉原来的（cut rm 那几段，或者 cut track 加两条新文字轨再用 --track、--track2 指过去）；字幕要往后挪就加 --offset 秒。')
+                if n and clips[n - 1]['start'] + clips[n - 1]['duration'] - ops.EPS > start:
+                    raise ops.Bad(f'两份字幕里有几句时间互相重叠（{ops.sec(start)} 秒附近），先把字幕文件的时间理顺再放。')
 
         def apply(d):
             if made is not None:

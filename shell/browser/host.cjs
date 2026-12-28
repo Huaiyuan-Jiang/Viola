@@ -9,6 +9,7 @@ const net = require('node:net');
 const path = require('node:path');
 const {Drive, publishAny} = require('./drive.cjs');
 const card = require('./card.cjs');
+const unmade = require('./unmade.cjs');
 const {firstShow} = require('../first-show.cjs');
 
 const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
@@ -18,9 +19,9 @@ const KEY = crypto.randomBytes(32).toString('hex');
 const ENV = 'CREATOR_BROWSER';
 const KEEP_DAYS = 30;               // 网站只给了「关掉浏览器就失效」的登录（会话 Cookie）时，替它存这么多天，关掉软件再开还在
 const LEASE_MS = 120000;            // 一位成员操作完，这么久之内别的成员来用说它正在用
-const GRANT_MS = 60000;             // 用户同意发出去以后，紧跟着的二次确认（「确认发布」）用同一次同意
 const LOGIN_MS = 30 * 60000;        // 成员看到登录页以后，主窗口给「打开浏览器登录」的入口留这么久（成员再看到不是登录页就收起）
-const BAR = 48, BANNER = 36, CARD = 132, CARD_DONE = 52;
+const BAR = 48, BANNER = 36, CARD = 132, CARD_DONE = 52, WARN = 44;   // WARN：卡上多说一句，多留两行的地方
+
 const MAX_REQ = 256 * 1024;
 
 // 交给桥接的环境：多带管道名和钥匙。只给软件自己的桥接用（transport.cjs），别的程序不给
@@ -60,13 +61,35 @@ function nameOf(url) { try { return new URL(url).hostname; } catch (e) { return 
 // 给用户看的网站名：名单里有的写名字（抖音、B 站），没有的写主机名
 function siteOf(url, rules) { const h = nameOf(url); return (rules && rules.sites && rules.sites[h]) || h; }
 
+// 用户只回了一句「好」：没在回答问题，或者那个问题不是在问要不要停、要不要改（「先别发好吗」「标题换一个好吗」答「好」就不是要发）
+const YES = /^(?:好(?:的|啊|呀|吧|嘞)?|可以(?:的|了|发布?了?|发布?吧)?|行(?:吧|啊)?|嗯+|是的?|对的?|没问题|没错|确认(?:发布)?|确定|发(?:布|出去)?(?:吧|了)?|ok|okay|yes)[。！!.~～\s]*$/i;
+const NOT_JUST_SEND = /别|不|没|停|等|晚|明天|后天|改|换|取消|撤|推迟|延期|缓|草稿|先/;
+function justYes(e, asked) {
+  if (!YES.test(String(e.text || '').trim())) return false;
+  return e.re === undefined || e.re === null || asked.has(e.re) && !NOT_JUST_SEND.test(asked.get(e.re));
+}
+
+// 片名、文件名的指纹，后台发布拿发布单上的来比（plugins/publish/veto.py 的 mark，写法要一样）
+function mark(text) {
+  const tight = String(text || '').normalize('NFC').split(/\s+/).filter(Boolean).join(' ');
+  return tight ? crypto.createHash('sha256').update(tight).digest('hex') : '';
+}
+
 function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notification, shell, checking, keepHidden, isTrusted}) {
   const rules = rulesOf();
   let win = null, opened = null, view = null, drive = null, quitting = false;
   // shown：用户叫出来过几次；summoned：成员开始用浏览器时自己弹出来过几次（自查时窗口不露出来，自查看这两个数）
   const st = {banner: null, card: null, notice: null, download: null, dlAsk: null, user: false, login: null, shown: 0, summoned: 0};
-  // grant：用户在卡上点了「发出去」、或成员带的原话核对过以后，同一页上紧跟着的二次确认再放一次，一次就用掉、换页就作废
-  let who = null, whoAt = 0, grant = null, pending = null, lastCard = null;
+  let who = null, whoAt = 0, pending = null, lastCard = null;
+  let pageProject = null, clearing = false;
+  let preview = null;
+  function selectorsFor(host) {
+    const a = rules.accounts || {};
+    return [...(a[host] || []), ...(a['*'] || [])];
+  }
+  const identify = require('../parallel.cjs').projectId;
+  const projectKey = folder => typeof folder === 'string' && folder
+    ? JSON.stringify([path.resolve(folder).toLowerCase(), identify(folder)]) : '';
   const usedSaid = new Map();   // 用户的原话放行过几次：同一句话只算它在对话里出现的次数
   const aiActive = () => !!who && Date.now() - whoAt < LEASE_MS && !st.user;
   const seen = new Map();   // 管道请求的随机数，防重放
@@ -113,7 +136,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
   function layout() {
     if (!win || win.isDestroyed()) return;
     const [w, h] = win.getContentSize();
-    const top = BAR + (st.banner ? BANNER : 0), bottom = st.card ? (st.card.state === 'ask' ? CARD : CARD_DONE) : 0;
+    const top = BAR + (st.banner ? BANNER : 0), bottom = st.card ? (st.card.state === 'ask' ? CARD + WARN * (st.card.warn || []).length : CARD_DONE) : 0;
     view.setBounds({x: 0, y: top, width: w, height: Math.max(0, h - top - bottom)});
     view.setVisible(!st.notice);
   }
@@ -144,12 +167,12 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     wc.on('will-navigate', guard); wc.on('will-redirect', guard);
     // 网页要开新窗口（扫码登录有时会开弹窗）：在同一个位置打开，后退能回来。成员在操作时，指向本机和局域网的弹窗不开
     wc.setWindowOpenHandler(({url}) => { const why = refuse(url, checking, aiActive()); if (why) { st.notice = why; push(); } else wc.loadURL(url).catch(() => {}); return {action: 'deny'}; });
-    // 换了页面：编号作废；用户那一次「发出去」只管那一页的二次确认，换页就不算了
+    // 换了页面，编号和之前的预览都作废
     // 单页应用里改地址（同文档跳转）也算换页：放行作废，挂着的卡作废
     wc.on('did-start-navigation', (e) => {
       if (!e.isMainFrame) return;
       if (!e.isSameDocument) { st.notice = null; drive.forget(); }
-      grant = null;
+      preview = null;
       if (pending) { st.card = {state: 'gone', who: pending.who}; lastCard = {state: 'gone', at: Date.now()}; pending = null; push(); }
     });
     wc.on('did-fail-load', (e, code, desc, url, main) => { if (main && code !== -3) { st.notice = 'failed'; push(); } });
@@ -190,8 +213,68 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
   }
 
   // 发布前的确认卡上的「发出去」「先不发」：浏览器窗口自己的按钮（browser-bar:act）和主窗口里的新界面（browser:op 的 card、card-send、card-hold）走同一段（card.cjs）
-  const cardCtx = () => ({st, pending: () => pending, setPending: v => { pending = v; }, wc: () => view && view.webContents, drive, rules, nameOf, setGrant: v => { grant = v; }, setLast: v => { lastCard = v; }, GRANT_MS, now: Date.now, push});
-  const cardDecide = act => card.decide(act, cardCtx());
+  // 接管、超时都废掉已经在等的操作。每次向页面发指令时仍查最初那一轮。
+  let generation = 0, loading = null;
+  function revoke() {
+    generation++;
+    if (loading) { loading.stop(); loading = null; }
+    if (drive) drive.forget();
+    preview = null;
+    if (pending) { pending = null; st.card = {state:'gone'}; }
+  }
+  function guarded(epoch) {
+    return new Proxy(drive, {get(target, prop, self) {
+      if (epoch !== generation || st.user) throw Object.assign(Error('user'), {code:'user'});
+      return Reflect.get(target, prop, self);
+    }});
+  }
+  function resolved(p, act) {
+    preview = null;
+    if (act === 'hold' && path.isAbsolute(p.folder)) {
+      // 后台发布进程也要知道用户收回了同意，还要知道收回的是哪个网站、哪条片。只留时间、网站名和片名、文件名的指纹，不写对话和草稿。
+      const home = path.join(p.folder,'.creator');
+      try {
+        if (projectKey(p.folder) !== p.project || fs.lstatSync(home).isSymbolicLink()) throw Error();
+        const file = path.join(home,'publish-hold');
+        let rows = [];
+        try {
+          const old = JSON.parse(fs.readFileSync(file,'utf8'));
+          rows = Array.isArray(old) ? old : [{t:Math.min(old, Date.now()) || Date.now()}];   // 早先的记录只有一个时间
+        } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; }
+        rows.push({t:Date.now(), site:siteOf(p.url,rules), title:mark(p.draft?.title), video:mark(p.draft?.video)});
+        require('../safe-json.cjs').writeAtomic(file, JSON.stringify(rows.slice(-50)));
+      } catch { st.notice = 'holdFailed'; }
+    }
+  }
+  // 出卡以后用户又说了话，不能用旧卡猜测他的选择。只看新增的用户消息。只回一个「好」「可以」的，和点「发出去」是一个意思，不算变了。
+  function newReply(p) {
+    if (!path.isAbsolute(p.folder)) return false;
+    let fd;
+    try {
+      fd = fs.openSync(path.join(p.folder,'.creator','events.jsonl'),'r');
+      const n = fs.fstatSync(fd).size - p.logSize;
+      if (n === 0) return false;
+      if (n < 0 || n > MAX_REQ) return true;
+      const tail = Buffer.alloc(n);
+      if (fs.readSync(fd,tail,0,n,p.logSize) !== n) return true;
+      const asked = new Map();
+      return tail.toString('utf8').split('\n').some(line => {
+        if (!line) return false;
+        const e = JSON.parse(line);
+        if (e.kind !== 'msg') return false;
+        asked.set(e.id, String(e.text || ''));
+        return e.sender === 'owner' && !justYes(e, asked);
+      });
+    } catch (e) { return e.code !== 'ENOENT' || p.logSize !== 0; }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  const cardCtx = () => ({st, resolved, newReply, pending: () => pending, setPending: v => { pending = v; }, wc: () => view && view.webContents, drive: drive && guarded(generation), projectKey, rules, nameOf, setLast: v => { lastCard = v; }, now: Date.now, push});
+  const cardDecide = (act, id) => {
+    if (pending && pending.project !== projectKey(pending.folder)) {
+      pending = null; st.card = {state:'gone'}; return;
+    }
+    return card.decide(act, cardCtx(), id);
+  };
 
   // 工具栏和卡上的按钮
   ipcMain.handle('browser-bar:act', async (e, act, value) => {
@@ -207,10 +290,10 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
       const why = refuse(url, checking); st.notice = why;
       if (!why) wc.loadURL(url).catch(() => {});
     }
-    else if (act === 'takeover') { st.user = true; st.banner = {mode: 'user'}; }
+    else if (act === 'takeover') { revoke(); st.user = true; st.banner = {mode: 'user'}; }
     else if (act === 'giveback') { st.user = false; st.banner = null; }
-    else if ((act === 'send' || act === 'hold') && pending) await cardDecide(act);
-    else if (act === 'dismiss') st.card = null;
+    else if ((act === 'send' || act === 'hold') && pending) await cardDecide(act, value);
+    else if (act === 'dismiss' && !pending) st.card = null;
     else if (act === 'folder' && st.download) { if (!checking) shell.showItemInFolder(st.download.file); }
     else if ((act === 'dl-yes' || act === 'dl-no') && st.dlAsk) { const ask = st.dlAsk; st.dlAsk = null; if (act === 'dl-yes') { dlOk = {url: ask.url, until: Date.now() + 30000}; view.webContents.downloadURL(ask.url); } }
     push();
@@ -219,31 +302,60 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
 
   // 设置里的开关「对话里说了发就直接发」：默认关，关着时每次发布都出卡等用户点「发出去」。记在窗口自己的 shell-settings.json（成员写不了，见 core/gate 的 SHELL_ONLY）
   const settingsFile = () => path.join(app.getPath('userData'), 'shell-settings.json');
-  const readSettings = () => { try { const v = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };
-  const trustWords = () => readSettings().browserTrustWords === true;
-  function setTrustWords(on) { const v = readSettings(); v.browserTrustWords = !!on; fs.mkdirSync(app.getPath('userData'), {recursive: true}); fs.writeFileSync(settingsFile(), JSON.stringify(v)); }
+  const settings = require('../safe-json.cjs').shellSettingsStore(settingsFile);
+  const trustWords = () => settings.read().browserTrustWords === true;
+  function setTrustWords(on) { settings.update(v=>{v.browserTrustWords=!!on;}); }
 
   // 主窗口（左栏入口、设置那一栏）
-  ipcMain.handle('browser:op', async (e, op) => {
+  ipcMain.handle('browser:op', async (e, op, id, folder) => {
     if (isTrusted && !isTrusted(e)) return null;
     if (op === 'open') { show(); return true; }
-    if (op === 'clear') { await ses.clearStorageData(); await ses.clearCache(); return true; }
+    if (op === 'clear') {
+      if (clearing) return {failed:'storage'};
+      clearing = true;
+      revoke();
+      pageProject = Symbol('cleared');
+      who = lastCard = st.login = st.banner = st.card = st.dlAsk = dlOk = null;
+      push();
+      try {
+        if (view) {
+          const wc = view.webContents;
+          wc.stop();
+          await wc.loadURL('about:blank');
+          wc.navigationHistory.clear();
+        }
+        await ses.clearStorageData();
+        try { await ses.clearCache(); } catch { return {failed:'cache'}; }
+        return true;
+      } catch { return {failed:'storage'}; }
+      finally { clearing = false; push(); }
+    }
     if (op === 'trust-on' || op === 'trust-off') { setTrustWords(op === 'trust-on'); return true; }
     // 新界面（主窗口）要看得到、点得了发布确认卡：card 读卡（谁在发、哪个账号、要发的内容摘要），card-send、card-hold 和浏览器窗口里的两个按钮一样，回 {state, done}
-    if (op === 'card' || op === 'card-send' || op === 'card-hold') return card.handle(op, cardCtx());
+    if (who && who.project !== projectKey(folder) && ['card','card-send','card-hold'].includes(op))
+      return op === 'card' ? null : {done:false, state:'gone'};
+    if (op === 'card' || op === 'card-send' || op === 'card-hold') return card.handle(op, cardCtx(), id);
     return {open: !!(win && !win.isDestroyed() && win.isVisible()), trust: trustWords(), shown: st.shown};
   });
 
   // ── 成员的动作（经管道） ──
-  async function act(req) {
+  async function act(req, epoch = generation) {
     const {op, args = [], seat = '', title = '成员', allow = false, said = null} = req;
     // 只是问一下浏览器开着没有：不起窗口、不占着浏览器
-    if (op === 'status') return {ok: true, url: view ? bare(view.webContents.getURL()) : '', card: lastCard};
-    if (st.user) return {ok: false, code: 'user'};
-    if (who && who.seat !== seat && Date.now() - whoAt < LEASE_MS) return {ok: false, code: 'busy', who: who.title};
-    const fresh = !who || who.seat !== seat || Date.now() - whoAt >= LEASE_MS;
+    if (op === 'status') return {ok: true, url: view && who && pageProject === who.project && who.project === projectKey(req.project) ? bare(view.webContents.getURL()) : '', card: who && who.project === projectKey(req.project) ? lastCard : null};
+    if (clearing || st.user || generation !== epoch) return {ok: false, code: 'user'};
+    const project = projectKey(req.project);
+    if (!project) return {ok:false,code:'stale'};
+    const changed = who && (who.seat !== seat || who.project !== project);
+    if (changed && (pending || Date.now() - whoAt < LEASE_MS)) return {ok: false, code: 'busy', who: who.title};
+    // 轮到下个项目时，必须先成功打开自己的页面。旧页面也不留在它的后退历史里。
+    if (!pageProject) pageProject = project;
+    if (pageProject !== project && op !== 'open') return {ok:false,code:'stale'};
+    const fresh = !who || changed || Date.now() - whoAt >= LEASE_MS;
     make();
-    who = {seat, title}; whoAt = Date.now();
+    const drive = guarded(epoch);
+    if (changed) { drive.forget(); preview = lastCard = st.login = st.card = null; }
+    who = {seat, title, project}; whoAt = Date.now();
     // 横条写谁在用、在干什么（op 和网站，字由 bar.js 照 op 写）；网站名只要主机名或名单里的名字，不带网址参数
     const url = op === 'open' ? String(args[0] || '') : view.webContents.getURL();
     // wait 还带上要等的字（横条写「正在等…页面出现「…」」，bar-words.js 截到 12 个字）
@@ -264,25 +376,54 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
         try { const r = await ses.resolveHost(nameOf(args[0])); if ((r.endpoints || []).some(x => privateHost(x.address))) return {ok: false, code: 'private'}; } catch (e) { /* 解析不了：交给加载去报打不开 */ }
       }
       st.notice = null;
-      try { await Promise.race([wc.loadURL(String(args[0])), new Promise((_, no) => setTimeout(() => no(Error('timeout')), 30000))]); }
-      catch (err) { if (st.notice === 'failed' || !wc.getURL()) return {ok: false, code: 'failed'}; }
+      if (generation !== epoch) return {ok:false,code:'user'};
+      st.files = [];
+      loading = wc;
+      let timer;
+      try {
+        await Promise.race([wc.loadURL(String(args[0])), new Promise((_, no) => {
+          timer = setTimeout(() => no(Error('timeout')), 30000);
+        })]);
+      } catch {
+        if (generation === epoch && loading === wc) wc.stop();
+        return {ok:false,code:'failed'};
+      } finally {
+        clearTimeout(timer);
+        if (loading === wc && generation === epoch) loading = null;
+      }
+      if (generation !== epoch) return {ok:false,code:'user'};
       if (refuse(wc.getURL(), checking, true)) { wc.loadURL('about:blank').catch(() => {}); return {ok: false, code: 'private'}; }   // 跳到了本机或局域网
+      if (pageProject !== project) wc.navigationHistory.clear();
+      pageProject = project;
       return {ok: true, url: bare(wc.getURL()), host: hostOf(wc.getURL())};
     }
     if (op === 'back') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); await new Promise(ok => setTimeout(ok, 800)); return {ok: true, url: bare(wc.getURL())}; }
     if (!wc.getURL() || wc.getURL().startsWith('about:')) return {ok: false, code: 'empty'};
     if (op === 'look') {
+      const canPreview = !pending;   // 出卡时开始的读取，卡片处理完才返回也不能再作直发依据
       const r = await drive.look(); r.url = bare(r.url); r.host = hostOf(wc.getURL());
       // 要用户登录：窗口弹出来，主窗口（新界面）给一个打开浏览器的入口；成员再看到同一个网站不是登录页了，入口收起
+      if (generation !== epoch) return {ok:false,code:'user'};
+      // 只有看过这一版后才说的「发」，才能用于这次直发。只记消息编号。
+      if (canPreview && !pending && !r.login && trustWords() && Array.isArray(req.before)) {
+        const draft = await drive.draft(selectorsFor(nameOf(wc.getURL())), false).catch(() => null);
+        if (generation !== epoch) return {ok:false,code:'user'};
+        if (!draft || wc.getURL() !== url) preview = null;
+        else if (!preview || preview.key !== draft.key)
+          preview = {key:draft.key, before:new Set(req.before)};
+      } else preview = null;
       if (r.login) { st.login = {site: siteOf(wc.getURL(), rules), host: nameOf(wc.getURL()), who: title, until: Date.now() + LOGIN_MS}; push(); show(); }
       else if (st.login && st.login.host === nameOf(wc.getURL())) { st.login = null; push(); }
       return Object.assign({ok: true}, r);
     }
-    if (op === 'shot') return {ok: true, png: await drive.shot()};
+    if (op === 'shot') {
+      const png = await drive.shot();
+      return generation === epoch ? {ok:true,png} : {ok:false,code:'stale'};
+    }
     if (op === 'scroll') { await drive.scroll(args[0] !== 'up'); return {ok: true}; }
     if (op === 'wait') return {ok: true, found: await drive.wait(args[0], Number(args[1]) || 20)};
     if (op === 'type') { await drive.type(args[0], String(args[1] == null ? '' : args[1])); return {ok: true}; }
-    if (op === 'upload') { if (!fs.existsSync(String(args[1]))) return {ok: false, code: 'nofile'}; await drive.upload(args[0], String(args[1])); return {ok: true}; }
+    if (op === 'upload') { if (args.length !== 2) return {ok:false,code:'nofile'}; if (!fs.existsSync(String(args[1]))) return {ok: false, code: 'nofile'}; const at = Date.now(); await drive.upload(args[0], String(args[1])); st.files = [...(st.files || []), {file: String(args[1]), at}].slice(-20); return {ok: true}; }
     if (op === 'click' || op === 'key') {
       const host = nameOf(wc.getURL());
       const enter = op === 'key' && /^enter$/i.test(String(args[0]));
@@ -298,31 +439,44 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
         isPublish = !!t.unknown || (t.chains || []).some(c => publishAny(c, rules, host));
         button = t.unknown ? '回车' : (((t.chains || []).find(c => publishAny(c, rules, host)) || [])[0] || {}).name || '';
       }
-      // 放行：已核对的用户指令（同一条用户消息无论怎么截取都只放行一次），或者用户点过「发出去」后同一页紧跟着的一次
-      const words = allow && trustWords();   // 设置里没开「对话里说了发就直接发」，原话一律不算，照样出卡
-      const saidKeys = said && Array.isArray(said.keys) ? said.keys.filter(k => typeof k === 'string' && k) : null;
-      const key = said && typeof said.key === 'string' ? said.key : '';
-      const freshKey = saidKeys ? (saidKeys.find(k => !usedSaid.has(k)) || '') : '';
-      const byWords = isPublish && words && (saidKeys ? !!freshKey : (!!key && (usedSaid.get(key) || 0) < Math.max(0, Number(said.n) || 0)));
-      // 用户同意过的那一次：同一页、时限内、点的是同意以后才冒出来的按钮（页面的二次确认）。原来就在的发布按钮、回车都不算
-      // 认「是不是原来就在」看点下去牵动的整串（正中间那个和编号那个各自往外几层），有一个原来就在就不算；认不出也不算，照样出卡
-      let byGrant = isPublish && !byWords && grant && grant.left > 0 && Date.now() < grant.until && grant.url === wc.getURL() && op === 'click' && !!grant.old && !grant.old.has(node);
-      if (byGrant) { const chain = await drive.chainIds(aim).catch(() => null); byGrant = !!chain && !chain.some(id => grant.old.has(id)); }
-      if (isPublish && words && !byWords && !byGrant) return {ok: false, code: 'said'};
-      if (isPublish && !byWords && !byGrant) {
-        const accounts = rules.accounts || {};
-        const account = await drive.account([...(accounts[host] || []), ...(accounts['*'] || [])]);
-        pending = {kind: op === 'click' ? 'node' : 'enter', node, who: title, url: wc.getURL()};
-        const summary = await drive.fields().catch(() => []);   // 要发的内容摘要，给主窗口的确认卡看（只有填好的文字框，不要密码，不动成员的编号）
-        st.card = {state: 'ask', who: title, account, site: siteOf(wc.getURL(), rules), summary};
-        push(); notifyHold(title);
-        return {ok: false, code: 'hold', account, button};
-      }
-      if (byWords) { if (saidKeys) usedSaid.set(freshKey, 1); else usedSaid.set(key, (usedSaid.get(key) || 0) + 1); }
-      if (byGrant) grant.left -= 1;
-      const old = byWords ? await drive.nodeIds().catch(() => null) : null;
-      if (op === 'click') await drive.press(aim.objectId, aim); else await drive.key(args[0]);
-      if (isPublish) { grant = byWords ? {left: 1, until: Date.now() + GRANT_MS, url: wc.getURL(), old} : grant; pending = null; st.card = null; push(); }
+      if (req.confirmOnly && !isPublish) return {ok:false,code:'said'};
+      // 每次点击都要有本次的同意。网页重画按钮和第二步确认无法可靠区分。
+      const words = allow && trustWords();
+      const keys = Array.isArray(said?.keys) ? said.keys : [];
+      const original = keys.find(k => typeof k === 'string' && k && !usedSaid.has(JSON.stringify([project,k])));
+      let byWords = isPublish && words && !!original;
+      if (isPublish) {
+        const selectors = selectorsFor(host);
+        const draft = await drive.draft(selectors, enter);
+        if (generation !== epoch || url !== wc.getURL() || projectKey(req.project) !== project) return {ok:false,code:'stale'};
+        const p = {folder:req.project, project, logSize:req.logSize || 0, id:crypto.randomUUID(), kind:enter ? 'enter' : 'node', node, who:title, url:wc.getURL(), draft, selectors, button};
+        const warn = unmade.warn(st.files);   // 片子里有要遮、没遮好的几秒：说过「直接发」也出一次卡，用户看着这几句再定。那句答应不算用掉
+        if (warn.length) byWords = false;
+        if (byWords) {
+          const sites = said.targets?.[original], scope = said.scope?.[original];
+          const site = rules.sites?.[host]?.replace(/\s/g, '');
+          if (!site || sites?.length !== 1 || sites[0] !== site || !draft.account ||
+              !scope?.title || scope.title !== draft.title || scope.account !== draft.account ||
+              !draft.summary?.length || !draft.video || draft.video.replace(/\.[^.]+$/, '') !== scope.title ||
+              !preview || preview.key !== draft.key || preview.before.has(original) || !trustWords()) byWords = false;
+        }
+        preview = null;
+        if (!byWords) {
+          pending = p;
+          st.card = {state:'ask', id:p.id, who:title, account:draft.account, site:siteOf(p.url,rules), summary:draft.summary, warn};
+          push(); notifyHold(title);
+          return {ok:false,code:'hold',account:draft.account,button};
+        }
+        usedSaid.set(JSON.stringify([project, original]), 1);
+        if (generation !== epoch || !trustWords()) return {ok:false,code:'stale'};
+        const result = await card.submit(p, {...cardCtx(),drive});
+        if (result === 'unknown') {
+          st.card = {state:'unknown',who:title}; lastCard = {state:'unknown',at:Date.now()}; push();
+          return {ok:false,code:'unknown'};
+        }
+        if (!result) return {ok:false,code:'stale'};
+        st.card=null; push();
+      } else if (op === 'click') await drive.press(aim.objectId, aim); else await drive.key(args[0]);
       return {ok: true, published: isPublish, button};
     }
     return {ok: false, code: 'op'};
@@ -354,7 +508,18 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
       const body = verify(buf.slice(0, i)); buf = '';
       if (!body) { sock.end(JSON.stringify({ok: false, code: 'auth'}) + '\n'); return; }
       // 每个动作最多 70 秒：页面卡住、截图等不到画面时也一定回话，插件那头不会挂住
-      chain = chain.then(() => Promise.race([act(body), new Promise((_, no) => setTimeout(() => no(Object.assign(Error('timeout'), {code: 'error'})), 70000))]))
+      const epoch = generation;
+      chain = chain.then(async () => {
+        let timer;
+        try {
+          return await Promise.race([act(body, epoch), new Promise(resolve => {
+            timer = setTimeout(() => {
+              if (generation === epoch) { revoke(); push(); }
+              resolve({ok:false,code:['click','key'].includes(body.op) ? 'unknown' : 'error'});
+            }, 70000);
+          })]);
+        } finally { clearTimeout(timer); }
+      })
         .then(r => r, err => ({ok: false, code: err && err.code ? err.code : 'error'}))
         .then(r => { try { sock.end(JSON.stringify(r) + '\n'); } catch (e) { /* 插件那头已经走了 */ } });
     });

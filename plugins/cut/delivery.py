@@ -62,7 +62,18 @@ def reply(work, scratch, names=(), started=0, current=None):
             return '未核。' + MISSING + USAGE, 1
         events = log.records(root, scratch, started, ('cut.review', 'look.review', 'review.receipt'))
         rows = [e for e in events if e['kind'] == 'cut.review']
-        issues, _ = log.pending(root, scratch, started, rows)
+        from .saved_review import stamp as version
+        checked = {}
+
+        def digest(path):
+            path = path.absolute()
+            if path not in checked:
+                before = version(path)
+                value = log.sha(path)
+                checked[path] = before, value
+            return checked[path][1]
+
+        issues, _ = log.pending(root, scratch, started, rows, digest=digest)
         shown = set()
         lines = log.unfiled(root, scratch, started, rows)
         for key in want:
@@ -82,10 +93,10 @@ def reply(work, scratch, names=(), started=0, current=None):
             elif stamp != [st.st_ino, st.st_size, st.st_mtime_ns]:
                 lines.append('未核。交付时的文件版本缺失或已变，请重新登记。')
             latest = next((row for row in reversed(log.current(rows)) if clean(row['path']).casefold() == key), None)
-            if latest and latest['sha256'] == log.sha(path) and any(
+            if latest and latest['sha256'] == digest(path) and any(
                     i.get('archived') and log.family(i['path']) == log.family(name) for i in issues):
                 lines.append('本版有审片分歧。')
-            elif latest and latest['sha256'] == log.sha(path) and not any(
+            elif latest and latest['sha256'] == digest(path) and not any(
                     i['kind'] == 'must' and log.family(i['path']) == log.family(name) for i in issues):
                 lines.append({'pass': '审片员已核本版并登记通过。', 'fix': '本版退回意见已撤销或复核，未另行登记通过。', 'unsure': '未核。审片员拿不准。'}[latest['verdict']])
             else:
@@ -102,6 +113,8 @@ def reply(work, scratch, names=(), started=0, current=None):
         for item in issues:
             if item['kind'] == 'must' and log.family(item['path']) not in shown:
                 lines.append(log.advice(item) if item.get('archived') else '必须改尚未清。' + log.describe(item))
+        if any(version(p) != before for p, (before, _) in checked.items()):
+            return '未核。核对期间文件有变化，请重新核对。', 1
         incomplete = any(s.startswith(('未核', '必须改', '本版审片退回')) for s in lines)
         return '\n'.join(lines), int(incomplete)
     except ERRORS:

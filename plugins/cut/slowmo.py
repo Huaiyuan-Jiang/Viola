@@ -45,6 +45,8 @@ def slow_at(doc, cid, at, length, rate, linked):
     for k in ('fade_in', 'fade_out', 'alpha_in', 'alpha_out'):   # 淡入淡出、渐显渐隐也跟着拉长，接缝处不跳
         if ops.finite(mid.get(k)) and mid[k] > 0:
             mid[k] = r6(mid[k] / rate)
+    if isinstance(mid.get('effects'), list):   # 只糊其中几秒的模糊、马赛克也跟着拉长，不然慢放到一半就清楚了
+        mid['effects'] = [dict(e, **{k: r6(e[k] / rate) for k in ('from', 'len') if ops.finite(e.get(k))}) if isinstance(e, dict) else e for e in mid['effects']]
     affected = {tr['id']}
     spans = [(max(at, c['start']), c['start'] + c['duration']) for c in tr['clips'] if c['start'] + c['duration'] > at + EPS]
     for t in tracks:   # 顺延：和定格同一套（只动这一刻以后开始的；别的轨只在 --linked、主轨、没锁、挂在后段画面上时动）
@@ -78,7 +80,33 @@ def slow_at(doc, cid, at, length, rate, linked):
             last = c['start'] + c['duration']
             if last > LONGEST:
                 raise Bad(T['long'])
-    return dict(tracks=tracks, id=mid['id'], track=tr['id'], affected=sorted(affected), more=more, source=mid.get('in', 0))
+    return dict(tracks=tracks, id=mid['id'], track=tr['id'], affected=sorted(affected), more=more, source=mid.get('in', 0),
+                left=left_behind(doc, tracks, tr['id'], at) if tr['kind'] == 'video' else [])
+
+
+def left_behind(doc, tracks, tid, at):
+    """压在这条画面轨上面、到这一刻还没完，却没跟着变长、也没跟着往后挪的：[(轨, 片段, 原来的结尾)]。图片和纯色块排最前面，它们多半是拿来挡东西的。"""
+    was = {c.get('id'): c['start'] for t in doc['tracks'] for c in t.get('clips') or []}
+    i = next(n for n, t in enumerate(tracks) if t['id'] == tid)
+    rows = [(t, c) for n, t in enumerate(tracks) if (n > i and t['kind'] == 'video' or t['kind'] == 'text') and not t.get('hidden')
+            for c in t['clips'] if not c.get('hidden') and c['start'] + c['duration'] > at + EPS and abs(c['start'] - was.get(c['id'], c['start'])) <= EPS]
+    return sorted(((t['id'], c['id'], c['start'] + c['duration'], blocks(c)) for t, c in rows), key=lambda r: (not r[3], r[2]))
+
+
+def blocks(c):
+    """图片、纯色块：常拿来挡脸、挡字的。"""
+    return bool(c.get('solid')) or not c.get('text') and ops.media_kind(str(c.get('media') or '')) == 'image'
+
+
+def left_words(name, left, more):
+    front, rest = [r for r in left if r[3]], [r for r in left if not r[3]]
+    out = ''
+    if front:
+        out += T['front'].format(段='、'.join(f'{t} 的 {c}（到第 {sec(e)} 秒）' for t, c, e, _ in front[:6]) + (f' 等 {len(front)} 段' if len(front) > 6 else ''),
+                                 写法=f'cut trim "{name}" {front[0][1]} --tail -{sec(more)}')
+    if rest:
+        out += T['rest'].format(段='、'.join(f'{t} 的 {c}' for t, c, _, _ in rest[:6]) + (f' 等 {len(rest)} 段' if len(rest) > 6 else ''))
+    return out
 
 
 def cmd_slowmo(work, me, argv):
@@ -100,7 +128,7 @@ def cmd_slowmo(work, me, argv):
             d['tracks'] = result['tracks']
         return dict(what=what, track=result['track'], clip=a.clip, at=at, dur=length, tracks=result['affected'], new=cid, apply=apply,
                     say=lambda d: T['say'].format(做了=what, 段=cid, 素材秒=sec(result['source']), 多=sec(result['more']),
-                                                   轨='、'.join(result['affected'])) + ops.rev(d) + T['check'].format(集=name, 段=cid))
+                                                   轨='、'.join(result['affected'])) + left_words(name, result['left'], result['more']) + ops.rev(d) + T['check'].format(集=name, 段=cid))
     return ops.step(work, me, name, 'slowmo', plan, a.why, a.force, near=dict(clip=a.clip, at=at))
 
 
@@ -119,6 +147,8 @@ T = dict(
     long='放慢后时间线太长，没改动。',
     what='第 {秒} 秒起放慢到 {倍} 倍、拖 {长} 秒',
     say='{做了}，再接回原速。慢放的是 {段}（从素材第 {素材秒} 秒起）。成片多了 {多} 秒，后面已顺延，动到的轨：{轨}。',
+    front='注意：放慢后，上面盖着的 {段} 没变长也没后挪。要是挡脸、挡字的，底下会露出来，先看一遍这几秒；要多盖一会儿就拉长，比如 {写法}。',
+    rest='还留在原来时刻的：{段}。',
     check='用 cut show "{集}" {段} 核对。',
 )
 ops.USAGE['slowmo'] = 'cut slowmo 集名 片段 --at 时间线第几秒 [--dur 慢放几秒] [--rate 放慢到几倍] [--linked] [--why 为什么]'

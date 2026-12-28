@@ -8,22 +8,46 @@ import stat
 from pathlib import Path
 
 from plugins.nleout import main as nle
+from plugins.nleout.mended import unsure
 
 
-def _plain(path, directory):
+def _registered(root, path, info):
+    from plugins.sources.link import config_folder
+    try:
+        book = root / '.creator' / '外接片源.json'
+        if _check(root, book, False).st_size > 8 * 1024 * 1024:
+            return False
+        rows = json.loads(book.read_text(encoding='utf-8-sig'))['files']
+        for row in rows:
+            if row.get('how') != 'link' or Path(row['rel']) != path.relative_to(root):
+                continue
+            src = Path(row['src'])
+            if not src.is_absolute():
+                return False
+            src = src.resolve(strict=True)
+            if src.is_relative_to(root) or config_folder(src):
+                return False
+            return os.path.samestat(info, src.stat())
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError):
+        pass
+    return False
+
+
+def _plain(path, directory, media_root=None):
     info = path.lstat()
     if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
-            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and (info.st_nlink == 1 or
+                    media_root is not None and _registered(media_root, path, info)))):
         raise ValueError('不支持符号链接和目录联接，请换用实际文件夹或文件。')
     return info
 
 
-def _check(root, path, directory=True):
+def _check(root, path, directory=True, media=False):
     info = _plain(root, True)
     step = root
     for part in path.relative_to(root).parts:
         step /= part
-        info = _plain(step, step != path or directory)
+        info = _plain(step, step != path or directory, root if media else None)
         if step.resolve(strict=True) != step:
             raise ValueError('文件或文件夹路径已经变动，请重新确认位置。')
     return info
@@ -44,7 +68,7 @@ class SavedPlan(nle.Plan):
             if rel != rel.strip():
                 raise ValueError('素材路径开头或结尾有空格，请先去掉空格。')
             try:
-                _check(self.work, self.work.joinpath(*map(_part, parts)), False)
+                _check(self.work, self.work.joinpath(*map(_part, parts)), False, media=True)
             except FileNotFoundError:
                 raise ValueError('项目缺少原素材，先找回原素材再继续。') from None
         media = super().asset(rel)
@@ -72,11 +96,14 @@ def _render(root, file, expected, only, swap):
             or not all(isinstance(canvas.get(k), (int, float)) and math.isfinite(canvas[k]) and canvas[k] > 0
                        for k in ('width', 'height', 'fps'))):
         raise ValueError('时间线或画布信息不完整，请回剪辑页检查。')
+    kept = doc
     swap = nle.Swap(doc, swap if isinstance(swap, dict) else None)   # 后期页处理好的画面换上以后的那一份（主进程照同一个指纹算的）
     doc = swap.doc
     plan = SavedPlan(root, doc)
     if not plan.tracks:
         raise ValueError('这条时间线里没有视频或音频片段，还不能生成工程。')
+    if why := unsure(root, kept):   # 时刻往回跳过的 ts、mpg，用到说不准的那一截：和出片一样不放行。项目没用过后期的，前面那一道（mended-out.cjs 的 forWindow）不查
+        raise ValueError(why)
     stem = _part(nle.safe_name(path.stem))
     name = str(doc.get('name') or stem)
     files = {}
@@ -92,6 +119,8 @@ def _render(root, file, expected, only, swap):
     notes = ''
     if plan.srts:
         notes += f'导出完成。已生成{len(plan.srts)}份 SRT 字幕，需在剪辑软件另行导入。'
+    if plan.unseen:   # 和 nleout 回话里的是同一句。这几句直接连着显示，不带换行
+        notes += '隐藏的文字轨没放进去：' + '、'.join(f'「{n}」' for n in plan.unseen) + '。要带上，先在时间线上显示出来再导出一次。'
     if plan.dropped:
         notes += '导入其他剪辑软件后请检查这些变化：' + '，'.join(f'{k}{v}处' for k, v in plan.dropped.items()) + '。'
     files[nle.KEEP_DOC] = (guide + '\n工程不保留定格、变速、倒放、转场、关键帧、裁剪、蒙版、镜像、位置、缩放、旋转、'
@@ -156,4 +185,4 @@ def handoff(folder, file, expected, only, swap=None):
                 stream.write(text.encode('utf-8'))
     except (OSError, ValueError):
         raise ValueError(f'文件没写完，不要使用{rel}里的文件，重新生成会新建文件夹。') from None
-    return dict(folder=rel, files=list(files), notes=notes)
+    return dict(folder=rel, files=list(files), notes=notes)   # 同一集以前导的几份有没有没遮好的，窗口另外来问（bridge.py 的 cutEarlier）：要整份读素材，不在这里等

@@ -5,8 +5,8 @@ import re
 from math import ceil, floor
 from pathlib import Path
 
-from .common import Bad, clean_stem, inside, out_dir_inside, parse_sizes, parse_subject
-from .render import ImageEnhance, ImageFilter, ImageOps, cv2, np, open_image, protected_areas
+from .common import Bad, clean_stem, inside, kept, new_file, out_dir_inside, parse_sizes, parse_subject
+from .render import ImageEnhance, ImageFilter, ImageOps, cv2, np, open_image, protected_areas, visible_rgb
 
 CLEAN = ('气泡', '拟声字', '白边')
 
@@ -244,7 +244,7 @@ def prepare(im, size, analysis):
     if fill:
         crop = [l, t, r, d]
         panel = im.crop(crop)
-        bg = ImageOps.fit(panel.convert('RGB'), (max(1, w // 6), max(1, h // 6)))
+        bg = ImageOps.fit(visible_rgb(panel), (max(1, w // 6), max(1, h // 6)))
         bg = bg.filter(ImageFilter.GaussianBlur(max(2, min(w, h) / 150)))
         canvas = ImageEnhance.Brightness(bg).enhance(0.55).resize(size).convert('RGBA')
         for reserve in (0, round(h * 0.27)):
@@ -309,23 +309,28 @@ def run(parser, args, ctx):
     lines = ['疑似文字按形状估计，请看底图复核。框按左、上、右、下列出。']
     for w, h, _ in sizes:
         prefix = f'{a.out}/{clean_stem(path.stem)}_{w}x{h}'
-        rel, png = out_dir_inside(ctx['work'], prefix + '.png')
-        meta, record = out_dir_inside(ctx['work'], prefix + '.json')
+        _, png = out_dir_inside(ctx['work'], prefix + '.png')
+        _, record = out_dir_inside(ctx['work'], prefix + '.json')
         if path in (png, record) or any(p.exists() and p.stat().st_nlink > 1 for p in (png, record)):
             raise Bad('输出会覆盖原图或硬链接。请换目录，例如 --out 底图_新版。')
         canvas, data = prepare(im, (w, h), analysis)
         data.update(
-            file=rel,
             source=norm,
             checked=sorted(clean),
             status='未核' if data['subject'] == '整图中心' else '待复核',
         )
-        png.parent.mkdir(parents=True, exist_ok=True)
-        canvas.save(png)
-        record.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf8')
+        root = Path(ctx['work']).resolve()
+
+        def metadata(dest):
+            data['file'] = dest.relative_to(root).as_posix()
+            return json.dumps(data, ensure_ascii=False, indent=2)
+
+        asked = png.relative_to(root).as_posix()
+        png, _ = new_file(png, canvas.save, metadata)
+        rel, meta = data['file'], png.with_suffix('.json').relative_to(root).as_posix()
         removed = '、'.join(sorted(set(r['kind'] for r in data['removed']))) or '无'
         lines.append(
-            f"{rel} 和 {meta}。{data['subject']} {data['subject_boxes']}，文字安全框 {data['safe_text_box']}，裁去的疑似区域为 {removed}。"
+            f"{rel} 和 {meta}。{data['subject']} {data['subject_boxes']}，文字安全框 {data['safe_text_box']}，裁去的疑似区域为 {removed}。{kept(asked, rel)}"
         )
         lines.extend(data['warnings'])
         if data['subject'] != '整图中心':

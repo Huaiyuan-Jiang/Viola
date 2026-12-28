@@ -134,13 +134,15 @@ class Thumbs:
         """缓存文件夹（还不一定有）。路上有链接、联接或在项目外：ValueError。"""
         return fenced_meta_path(root, *THUMB_DIR[1:])
 
-    def want(self, root, src, at, image, front=False, make=True):
+    def want(self, root, src, at, image, front=False, make=True, seal=''):
         try:
             folder = self.folder(root)
         except ValueError:
             return None, False, None
         st = src.stat()
-        key = hashlib.sha1(json.dumps([os.path.normcase(str(src.resolve())), st.st_size, st.st_mtime_ns, round(at, 2), THUMB_HEIGHT]).encode()).hexdigest()[:24]
+        # gap：以前中间断过十几秒的 ts、mpg，后面的画面被 ffmpeg 往前接了，那样取的小图不再认（见 shell/cut/media.cjs 的 byClock）
+        gap = ['gap'] if not image and src.suffix.lower() in ('.ts', '.mts', '.m2ts', '.mpg', '.mpeg') else []
+        key = hashlib.sha1(json.dumps([os.path.normcase(str(src.resolve())), st.st_size, st.st_mtime_ns, round(at, 2), THUMB_HEIGHT, *([seal] if seal else []), *gap]).encode()).hexdigest()[:24]
         target = folder / (key + '.png')
         if target.is_file() and not linked(target):
             try:
@@ -149,8 +151,9 @@ class Thumbs:
             except OSError:
                 pass
             return rel_of(root, target), False, None
-        if not make:   # 只看有没有现成的，不排队出图
-            return None, False, None
+        if not make:   # 不发起新任务，仍报告上一轮排队的图
+            with self.lock:
+                return (None, True, key) if key in self.queued else (None, False, None)
         exe = self.ffmpeg()
         with self.lock:
             if key in self.queued:
@@ -208,14 +211,17 @@ class Thumbs:
             return False
         part = None
         try:
+            from plugins.post.masked import still
             folder = self.folder(root)
             folder.mkdir(parents=True, exist_ok=True)
             folder = self.folder(root)                 # 建好以后再核一次，路上不许冒出联接
             target, part = folder / (key + '.png'), folder / f'{key}.{os.getpid()}{TMP}'
             flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
             extra = {} if os.name == 'nt' else dict(preexec_fn=lambda: os.nice(10))
-            for seek in ([[]] if image else [['-ss', f'{max(0.0, at):.3f}']] + ([[]] if at > 0 else [])):   # 取不到那一秒就退回第一帧
-                cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error', '-threads', '1', *seek, '-i', str(src), '-frames:v', '1',
+            for t in ([None] if image else [max(0.0, at), None] if at > 0 else [0.0]):   # 取不到那一秒就退回第一帧
+                film, sec, _ = (src, None, None) if image else still(root, src, t or 0.0, '手机缩略图', exe=exe)   # 第一帧也要照遮挡核
+                film, seek = root / film, [] if sec is None or t is None and not sec else ['-ss', f'{sec:.3f}']
+                cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error', '-threads', '1', '-dts_delta_threshold', '1000000', *seek, '-i', str(film), '-frames:v', '1',
                        '-vf', f'scale=-2:{THUMB_HEIGHT}', '-c:v', 'png', '-y', str(part)]   # png：只存一张静帧，不走视频编码器
                 done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=flags, **extra)
                 if done.returncode == 0 and part.is_file() and not linked(part) and part.stat().st_size > 0:
@@ -228,7 +234,7 @@ class Thumbs:
             part = None
             self._prune(root)
             return True
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, ImportError, subprocess.SubprocessError):
             return False
         finally:
             if part is not None:
@@ -300,8 +306,12 @@ def thumb_for(root, kind, clip, front=False, make=True):
     used = num(clip.get('duration')) * (num(clip.get('speed'), 1.0) or 1.0)
     at = 0.0 if kind == 'image' else num(clip.get('in')) if clip.get('freeze') else num(clip.get('in')) + max(0.0, used) / 2
     try:
-        return THUMBS.want(root, src, at, kind == 'image', front, make)
-    except OSError:
+        from plugins.post.masked import later, safe, sure
+        if kind == 'image':
+            return THUMBS.want(root, Path(root) / safe(root, src, at, .001, '手机缩略图')[0], at, True, front, make)
+        film, at, names = sure(root, src, at, '手机缩略图')[0] or (src, at, [])   # 要解一帧才知道带不带码的，后台出图时再核，摘要不等它
+        return THUMBS.want(root, Path(root) / film, at, False, front, make, '' if names else later(root, src, 0.))
+    except (OSError, ValueError, ImportError):
         return None, False, None
 
 

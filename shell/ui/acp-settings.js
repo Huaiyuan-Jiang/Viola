@@ -90,7 +90,7 @@
     const box = input('password', '粘贴 ' + (s.label || s.name));
     box.autocomplete = 'new-password';
     box.maxLength = 2560;
-    const save = btn('存下', () => {
+    const save = btn(s.has ? '更换' : '存下', () => {
       const value = box.value.trim();
       box.value = ''; save.disabled = true;
       if (value) act(row.id, () => call('set-secret', { id: row.id, name: s.name, value }).then(() => (s.label || s.name) + ' 已存好。'), '没存下来');
@@ -99,6 +99,8 @@
     box.oninput = () => { save.disabled = !box.value.trim(); };
     const line = ui.el('div', 'acp-actions');
     line.append(box, save);
+    if (s.has) line.append(btn('清除', () => act(row.id, () =>
+      call('clear-secret', { id: row.id, name: s.name }).then(() => (s.label || s.name) + ' 已清除。'), '没清除')));
     return field((s.label || s.name) + '（API Key）', line);
   }
 
@@ -110,7 +112,7 @@
     const more = ui.el('details', 'set-more');
     more.append(ui.el('summary', '', '看启动命令'), whole(row));
     desc.push(more);
-    (row.secrets || []).filter(s => !s.has && row.confirmed).forEach(s => desc.push(keyBox(row, s)));
+    (row.secrets || []).filter(() => row.confirmed).forEach(s => desc.push(keyBox(row, s)));
     const ctl = ui.el('div', 'acp-actions');
     ctl.append(ui.el('span', 'mc-chip ' + (row.usable ? 'ok' : 'out'), row.usable ? '能用' : '还不能用'));
     if (!row.problem && row.found && !row.confirmed) {
@@ -131,7 +133,7 @@
   }
 
   // 自己加一个：名字、程序、参数（一行一个）、要填的 API Key（一行一个「变量名 说明」）、官网。存下以后在上面确认
-  const form = { open: false };
+  const form = { open: false, draft: [] };
   function addForm() {
     const box = ui.el('div', '');
     const name = input('text', '比如 Qwen Code');
@@ -140,6 +142,11 @@
     const args = ui.el('textarea', 'acp-input'); args.placeholder = '一行一个，比如\n--acp';
     const keys = ui.el('textarea', 'acp-input'); keys.placeholder = '一行一个「变量名 说明」，不用就空着，比如\nOPENAI_API_KEY 阿里云百炼的 API Key';
     const home = input('text', 'https:// 开头，可以不填');
+    const fields = [name, id, program, args, keys, home];
+    fields.forEach((field, i) => {
+      field.value = form.draft[i] || '';
+      field.oninput = () => { form.draft = fields.map(item => item.value); };
+    });
     const status = ui.el('div', 'acp-status', ' ');
     const lines = t => t.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
     const save = btn('存下', async () => {
@@ -147,7 +154,11 @@
       lines(keys).forEach(l => { const m = l.match(/^(\S+)\s*(.*)$/); if (m) secrets[m[1]] = m[2] || m[1]; });
       const sheet = { version: 1, id: id.value.trim(), title: name.value.trim(), program: program.value.trim(), args: lines(args), secrets };
       if (home.value.trim()) sheet.homepage = home.value.trim();
-      try { await call('save', { sheet }); form.open = false; said[sheet.id] = '存好了，看一眼启动命令再点「确认运行」。'; settings.draw(); }
+      const submitted = form.draft;
+      try {
+        await call('save', { sheet });
+        if (submitted === form.draft) { form.open = false; form.draft = []; }
+        said[sheet.id] = '存好了，看一眼启动命令再点「确认运行」。'; settings.draw(); }
       catch (e) { const w = human(e); status.textContent = '没存下来' + (w ? '：' + w : '，再试一次。'); }
     }, 'btn sm primary');
     box.append(ui.el('p', 'acp-note', '照这个 AI 程序官网写的「在编辑器里用 ACP 启动」那条命令填。软件不会替你安装或登录它，先在它自己的命令行里装好、登录好。'),

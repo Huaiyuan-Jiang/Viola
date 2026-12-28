@@ -400,7 +400,7 @@ def retakes(sentences, spans):
                  say=f'第 {short(s["start"])} 到 {short(o["end"])} 秒' + (
                      f'听着像同一句话说了两遍（{words(s, 30)}{"" if flat(s.get("text")) == flat(o.get("text")) else words(o, 30)}）' if n == 1 else
                      f'听着像有几句话各说了不止一遍（从{words(s, 20)}起）')
-                     + '。请听一下这几秒，是重录没剪干净，还是有意重复（比如排比）。听出来确实是重录，再剪掉多余的，保留符合原稿的完整一遍。有意重复的、拿不准的都留着，不用改。')
+                     + '。由小薇申请、用户本人在听音卡上点「只发这一次」后，请听写帮手听一下这几秒，是重录没剪干净，还是有意重复（比如排比）；成员自己不能打开录音。听出来确实是重录，再剪掉多余的，保留符合原稿的完整一遍。有意重复的、拿不准的都留着，不用改。')
             for s, o, n in groups]
 
 
@@ -458,7 +458,7 @@ def levels(raw, sentences, spans):
                 hits.append((said[j][0]['start'], after - before, str(said[j][0].get('text') or '').strip()[:16]))
     return [dict(kind='level', at=round(t, 1), to=round(t + 1, 1), must=False,
                  say=f'第 {short(t)} 秒（「{w}」）前后，声音突然{"变响" if d > 0 else "变小"}了约 {short(abs(d))} 分贝。这是连配乐、音效一起量的，不一定是人声。'
-                     '请听一下，要是说话声自己忽大忽小，再把小的那几段调响一点（口播轨用 cut set 片段 volume=…）；要是配乐或音效进来或停下引起的，不用改。')
+                     '由小薇申请、用户本人在听音卡上点「只发这一次」后，请听写帮手听一下这一段（成员自己不能打开录音）：要是说话声自己忽大忽小，再把小的那几段调响一点（口播轨用 cut set 片段 volume=…）；要是配乐或音效进来或停下引起的，不用改。')
             for t, d, w in hits]
 
 
@@ -664,13 +664,26 @@ def begin(work, box, film_rel, doc, total, size, ep=''):
     from . import saved_review
     data['exportIdentity'] = saved_review.capture(work, box, film_rel)
     lines = [f'- {x["say"]}' for x in found]
-    why = '后台自查没启动。'
+    head = ['交片自查（软件照时间线量的，交之前改好，或在回话里照实说是第几秒、为什么）：'] if found else []
+    box = Path(box)
+    film = Path(work) / film_rel
     try:
-        film = Path(work) / film_rel
-        if not film.is_file() or film.stat().st_size < SMALL:   # 不像一条真成片（出错的半截、测试里的假成片）：不起后台
-            why = '成片文件太小，后台没有听、没有看。' if film.is_file() else '成片不在原来的位置了。'
-            raise OSError('no film')
-        save(box, data)
+        # wait 可能再次收尾。同一编号只建一次，已有的检查、审片和历史都不重写。
+        with saved_review.exclusive(box):
+            try:
+                saved_review.check(box / 'proof.json')
+            except FileNotFoundError:
+                if not film.is_file() or film.stat().st_size < SMALL:
+                    why = '成片文件太小，后台没有听、没有看。' if film.is_file() else '成片不在原来的位置了。'
+                    data.update(state='done', notes=[missed(SLOW, why)])
+                save(box, data)
+            else:
+                return head + lines + [f'已有自查记录，请运行 cut proof {box.name} 查看。'], found
+    except (OSError, ValueError):
+        return head + lines + ['自查记录暂时无法写入，请稍后重试。'], found
+    if data['state'] == 'done':
+        return head + lines + [data['notes'][0] + '请看一眼画面。需要核对声音时，请小薇申请听写帮手，等用户本人在听音卡上点「只发这一次」后再由听写帮手核对，成员自己不能听。'], found
+    try:
         child = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), str(Path(box).resolve())],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=HIDE)
         try:
@@ -680,13 +693,12 @@ def begin(work, box, film_rel, doc, total, size, ep=''):
         tail = ('软件还在后台听一遍、看一遍成片，找同一句说了两遍的、前后声音大小差很多的、角上的台标水印。查到的只是提醒，交活时不会退回来。交之前运行 cut proof '
                 + Path(box).name + ' 看一眼。')
     except OSError:
-        data.update(state='done', notes=[missed(SLOW, why)])
-        tail = missed(SLOW, why) + '请自己听一下、看一眼。'
+        note = missed(SLOW, '后台自查没启动。')
+        tail = note + '请看一眼画面。需要核对声音时，请小薇申请听写帮手，等用户本人在听音卡上点「只发这一次」后再由听写帮手核对，成员自己不能听。'
         try:
-            save(box, data)
-        except OSError:
+            finish_write(box, notes=[note])
+        except (OSError, ValueError):
             pass
-    head = ['交片自查（软件照时间线量的，交之前改好，或在回话里照实说是第几秒、为什么）：'] if found else []
     return head + lines + ([tail] if tail else []), found
 
 
@@ -770,11 +782,27 @@ def finish_slow(box):
             lost(('mark',), ''.join(dark[:5]) + (f'另外还有 {len(dark) - 5} 处。' if len(dark) > 5 else ''),
                  '这次没查全' if any(read.values()) else '这次没查',   # 一格画面都没读到，不能说成只是没查全
                  ran=whole and (any(read.values()) or not failed))
-    try:   # 这期间审片员可能用 cut review 记了结论：照最新那份留着，不盖掉
-        latest = json.loads((box / 'proof.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        latest = data
-    save(box, dict(latest, state='done', findings=found, notes=notes, unchecked=left, broke=broke, frames=read, finished=time.time()))
+    finish_write(box, findings=found, notes=notes, unchecked=left, broke=broke, frames=read)
+
+
+def finish_write(box, error=None, **fields):
+    from . import saved_review
+    box = Path(box)
+    for attempt in range(51):
+        try:
+            with saved_review.exclusive(box):
+                path = box / 'proof.json'
+                raw = saved_review.read(path)
+                latest = saved_review.obj(raw)
+                if error:
+                    fields['notes'] = [*(latest.get('notes') or []), missed(SLOW, error)]
+                latest.update(fields, state='done', finished=time.time())
+                saved_review.write(box, latest, lambda: saved_review.require(saved_review.read(path) == raw))
+                return
+        except (ValueError, PermissionError):
+            if attempt == 50:
+                raise
+            time.sleep(0.05)
 
 
 VERDICTS = {'pass': '审片通过', 'fix': '要改', 'unsure': '拿不准'}
@@ -819,12 +847,16 @@ def review(box, verdict, must, suggest, confirm, by):
             path = Path(box) / 'proof.json'
             raw = saved_review.read(path)
             data = saved_review.obj(raw)
+            def verify():
+                saved_review.require(saved_review.read(path) == raw)
+                if data.get('exportIdentity'):
+                    root = path.parents[4]
+                    saved_review.require(saved_review.capture(root, Path(box), data.get('film')) == data['exportIdentity'])
+
             error = set_review(data, verdict, must, suggest, confirm, by)
             if error:
                 return error, 1
 
-            def verify():
-                saved_review.require(saved_review.read(path) == raw)
             saved_review.write(Path(box), data, verify)
     except (OSError, ValueError) as error:
         return str(error) if isinstance(error, ValueError) else '读取或保存审片记录失败。', 1
@@ -923,7 +955,7 @@ def show(box, wait_s=0):
         head += '后台还在听、看成片，下面只是照时间线量的；过一会儿再运行一次。'
     lines = [head] + [f'- {x["say"]}' for x in found] + notes
     if notes and data.get('state') == 'done':   # 有没核成的：不说整片没毛病
-        lines.append('没查的部分，请自己听一下、看一眼。')
+        lines.append('没查的部分，请看一眼画面。需要核对声音时，请小薇申请听写帮手，等用户本人在听音卡上点「只发这一次」后再由听写帮手核对，成员自己不能听。')
     elif not found:
         lines.append('没量出毛病。' if data.get('state') == 'done' else '照时间线量的没有毛病。')
     return '\n'.join(lines), 0
@@ -934,8 +966,6 @@ if __name__ == '__main__':
         finish_slow(sys.argv[1])
     except Exception as error:   # 后台的：出错也要把 state 写成 done，交活时不白等
         try:
-            p = Path(sys.argv[1]) / 'proof.json'
-            d = json.loads(p.read_text(encoding='utf-8'))
-            save(sys.argv[1], dict(d, state='done', notes=[*(d.get('notes') or []), missed(SLOW, f'后台中途出错了（{type(error).__name__}）。')]))
+            finish_write(sys.argv[1], error=f'后台中途出错了（{type(error).__name__}）。')
         except Exception:
             pass

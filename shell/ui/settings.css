@@ -200,29 +200,16 @@
 .ck-picks { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 6px; }
 .ck-pick { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 19px; color: var(--t1); cursor: pointer; overflow-wrap: anywhere; }
 .ck-pick input { accent-color: var(--accent); margin-top: 3px; flex: none; }
-/* 隐私栏和新手引导之后的统计说明（ui/telemetry-settings.js） */
+/* 隐私栏（ui/telemetry-settings.js）；说明框的样子在 ui/telemetry-notice.css */
 .tl-code { margin: 0; padding: 8px 10px; border-radius: var(--r-md); background: var(--layer); border: 1px solid var(--divider); color: var(--t1);
   font-family: var(--mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.tl-fold > .tl-code { margin: 0 12px 12px; }
-.tl-sheet { width: min(520px, 100%); }
-/* 说明框的两个按钮：「不再显示」大、是主按钮，「同意」小（定死的，别对调） */
-.btn.tl-hide { height: 40px; min-width: 168px; font-size: 15px; font-weight: 600; }
-/* 说明从标题栏下沿开始盖，标题栏的最小化、最大化、关窗口照常能点（不选择也能关软件） */
-#tl-ask.mp-host { top: 40px; }
-.tl-act { margin-top: 8px; align-items: center; gap: 12px; }
-.tl-body .mp-cp { text-wrap: pretty; }
-.tl-body .tl-both { color: var(--t1); font-weight: 600; }
-.tl-body .tl-fold > .mp-cp { margin: 0 12px 10px; }
-#tl-ask-title:focus { outline: none; }
-.tl-once { font-size: 11.5px; color: var(--t3); }
-.tl-said { color: var(--caution-text); }
 .tl-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--r-pill); font-size: 12px; white-space: nowrap; border: 1px solid var(--divider); color: var(--t2); }
 .tl-badge.sent { background: var(--ok-bg); border-color: var(--ok-stroke); color: var(--t1); }
 .tl-badge.failed { background: var(--caution-bg); border-color: var(--caution-stroke); color: var(--caution-text); }
 .tl-what { margin-top: 2px; }
-.tl-fields { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; padding: 4px 12px 12px; font-size: 13px; line-height: 19px; }
-.tl-fields dt { color: var(--t1); font-weight: 600; }
-.tl-fields dd { margin: 0; color: var(--t2); }
+.tl-what .tl-line { margin: 0; padding: 4px 12px; font-size: 13px; line-height: 20px; color: var(--t2); }
+.tl-what .tl-line:last-child { padding-bottom: 12px; }
+.tl-items { margin: 0; padding: 0 12px 4px 30px; font-size: 13px; line-height: 21px; color: var(--t1); }
 .tl-toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 8px); z-index: 60; padding: 8px 16px; border-radius: var(--r-pill);
   background: var(--card); border: 1px solid var(--card-stroke); color: var(--t1); font-size: 13px; box-shadow: var(--sh-card); opacity: 0; pointer-events: none;
   transition: opacity .18s, transform .18s; }

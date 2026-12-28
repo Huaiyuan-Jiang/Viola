@@ -4,7 +4,7 @@ import json
 import re
 from copy import deepcopy
 
-from . import atomic_rows, ops as o, quiet_film, unmasked
+from . import atomic_rows, ops as o, quiet_film, seam_cover, unmasked
 
 ACTIONS = ('add', 'text', 'set', 'move', 'trim', 'rm', 'swap', 'split', 'motion', 'track')   # motion：anim put 带实拍放好后几层一起推近；track 只在混合编辑里加轨用（track add video …）
 EXAMPLE = '例如 [["add","素材/图.png","--dur","3"],["set","@1","x=0.1"]]。'
@@ -39,6 +39,7 @@ class Draft:
         self.added = {}   # 第几行加的轨：轨号
         self.failed = set()
         self.dependent = 0
+        self.look, self.covers = seam_cover.Look(), []   # 整批合用一份认脸的时间；加转场时上层没跟着淡的那几段（ops.follow_seams 记）
 
     def source(self, rel):
         if rel not in self.refs:
@@ -178,6 +179,8 @@ def commit(work, me, a, ctx, name, doc, original, timeline):
             notes.append('新片段：' + '、'.join(f'@{i} 是 {cid}' for i, cid in sorted(draft.new.items())) + '。')
         if 'rows_producer' not in ctx and a.producer_exit is None:
             notes.append('制表脚本退出码未核。若由脚本生成，请带上 --producer-exit 和本次退出码。')
+        if draft.covers:
+            notes.append(o.cover_words(name, draft.doc, draft.covers))
         return '\n'.join(notes) + quiet_film.told(name, quiet_film.together(draft.doc, set(draft.new.values())))
 
     def plan(current):

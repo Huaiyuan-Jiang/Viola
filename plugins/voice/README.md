@@ -65,7 +65,7 @@ ElevenLabs、MiniMax 花用户账号里的额度。成员来用时，稿子送�
 ## 读工作目录以外的位置
 
 - `用户文件夹/插件密钥/elevenlabs.txt` 和 `minimax.txt`：读用户自己的服务商 API Key（一行）。用户文件夹由软件写在 `CREATOR_USER_DIR` 里。只读，密钥不会出现在回话、清单和任何文件里。
-- `用户文件夹/答复/` 和偏好文件夹里的 `不用问.md`：读用户准许过没有，只读。`用户文件夹/配音_用掉的字数.json`：记每次准许用掉了多少字符。
+- `用户文件夹/答复/` 和偏好文件夹里的 `不用问.md`：读用户准许过没有，只读；答复要带着软件的签名才算，没有签名的「好」当它没有。`用户文件夹/配音_用掉的字数.json`：记每次准许用掉了多少字符。
 - `https://api.elevenlabs.io` 和 `https://api.minimax.io`：合成、列音色、查额度；密钥只放在请求头里。
 - 代装程序文件夹（核心放在 `CREATOR_PROGRAMS_DIR`）下的 `voice-local/`：本机配音的运行库和模型，只读。可用 `CREATOR_LOCAL_TTS_DIR` 改位置。
 - 系统临时文件夹下的 `creator-voice-locks/`：存放排队用的锁文件（只有一个字节，不含密钥，文件名里只有密钥的哈希前缀）。可用 `CREATOR_VOICE_LOCK_DIR` 改位置。

@@ -1,6 +1,7 @@
 """cut filter：套小薇自己的滤镜库和调强度。滤镜烘成项目里 调色/滤镜/名字.cube，写进片段的 lut，强度是 lut_mix，
 剪辑页和导出都照这一张表算，cut set、cut key 照常能改。pick 量画面挑三种并说为什么，auto 量完直接套上第一种。"""
 import difflib
+import uuid
 import os
 from pathlib import Path
 import re
@@ -94,10 +95,11 @@ def targets(doc, ids):
     return uniq
 
 
-def ensure_cube(work, fid):
+def ensure_cube(work, fid, *, text=None):
     """把这个滤镜烘成 调色/滤镜/名字.cube（已经有一模一样的就不写），回相对路径。同名但内容不同的（用户改过、旧配方）不盖，另存 _2。"""
     from . import word_files
-    text = lib.cube_text(fid)
+    if text is None:
+        text = lib.cube_text(fid)
     name = re.sub(r'[\\/:*?"<>|\s]+', '', lib.F[fid]['name']) or fid
     folder = Path(work) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -113,9 +115,15 @@ def ensure_cube(work, fid):
             except (OSError, UnicodeDecodeError):
                 pass
             continue
-        tmp = folder / f'.{name}_{os.getpid()}.tmp'
-        tmp.write_text(text, encoding='utf-8', newline='\n')
-        os.replace(tmp, path)
+        tmp = folder / f'.{uuid.uuid4().hex}.tmp'
+        try:
+            tmp.write_text(text, encoding='utf-8', newline='\n')
+            try:
+                (os.rename if os.name == 'nt' else os.link)(tmp, path)
+            except FileExistsError:
+                continue
+        finally:
+            tmp.unlink(missing_ok=True)
         word_files.checked(work, rel)
         return rel
     raise Bad(f'{FOLDER} 里同名的 {name}.cube 太多了，清一清再试。')
@@ -281,6 +289,8 @@ def command(work, me, argv):
         return '\n'.join(texts) + f'\n只看没改。套第一种：cut filter {name} auto {" ".join(ids)}' + (f' --cat {opts["cat"]}' if opts['cat'] else '') + '；或写名字套。'
 
     def plan(doc):
+        from . import word_files
+        tables = {}
         picked = targets(doc, ids)
         changes = []
         for t, c in picked:
@@ -301,7 +311,11 @@ def command(work, me, argv):
                     raise Bad(f'{c["id"]} 是调节片段，没有自己的画面，auto 挑不了。写滤镜名套：cut filter {name} 滤镜名 {c["id"]}。')
                 rows, said = pick(work, doc, c, opts['cat'], opts['mix'] or AUTO_MIX, 1)
                 chosen, why = rows[0][1], ('；'.join(dict.fromkeys(rows[0][2])) or lib.F[rows[0][1]]['desc'])
-            rel = ensure_cube(work, chosen)
+            key = (chosen, lib.VERSION)
+            if key not in tables:
+                text = lib.cube_text(chosen)
+                tables[key] = ensure_cube(work, chosen, text=text), text
+            rel, _ = tables[key]
             mix = opts['mix'] if opts['mix'] is not None else (AUTO_MIX if action == 'auto' else 1.0)
             fresh = dict(c, lut=rel, lut_mix=round(mix, 4))
             if mix >= 1:
@@ -325,6 +339,10 @@ def command(work, me, argv):
         tracks = list(dict.fromkeys(t['id'] for t, *_ in changes))
 
         def apply(d):
+            for rel, text in tables.values():
+                path, _ = word_files.checked(work, rel)
+                if path.read_text(encoding='utf-8') != text:
+                    raise Bad('套滤镜时颜色表变了，请重新套用。')
             for t, old, fresh, *_ in changes:
                 tt, cc = ops.clip_of(d, old['id'])
                 tt['clips'][tt['clips'].index(cc)] = fresh

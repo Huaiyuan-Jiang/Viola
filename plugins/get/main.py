@@ -154,11 +154,21 @@ def agreed(spec, ctx):
     if not ctx.get('seat') or ctx['seat'] == 'owner':
         return True
     heard, yes = ctx.get('heard'), False
-    for said, asked in heard() if callable(heard) else []:
+    history = list(heard() if callable(heard) else [])
+    topic = question(spec)
+    names = [str(spec[k]) for k in ('said','title','id') if spec.get(k)]
+    others = {q.split('电脑上还没有',1)[1].split('，',1)[0] for _,q in history
+              if isinstance(q, str) and q.startswith('电脑上还没有') and not q.startswith(topic)}
+    for said, asked in history:
         said, asked = str(said or ''), str(asked or '')
         if asked.split('\n', 1)[0].strip().startswith(question(spec)):
             yes = len(said) <= 40 and bool(YES.fullmatch(re.sub(r'[\s，,。.！!~～、]+', '', said)))
-        elif not asked and NO.search(said):
+        elif NO.search(said) and re.search(r'都|全部|全都|一律|一概|所有|两个|这几[样个]', said):
+            yes = False
+        elif NO.search(said) and not (
+                (any(other and other in said for other in others) or
+                 (asked.startswith('电脑上还没有') and '现在下吗？' in asked))
+                and not any(name in said for name in names)):
             yes = False
     return yes
 

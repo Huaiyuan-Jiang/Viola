@@ -12,6 +12,13 @@ except ImportError:
     Image = None
 
 
+def visible_rgb(image):
+    rgba = image.convert('RGBA')
+    base = Image.new('RGB', rgba.size, '#202020')
+    base.paste(rgba, mask=rgba.getchannel('A'))
+    return base
+
+
 @lru_cache(maxsize=1)
 def detector():
     model = face_model()   # 按字节载（clean.face_model）：OpenCV 在中文路径上打不开级联文件
@@ -61,7 +68,7 @@ def pupils(gray):
 def composition(im, region):
     if cv2 is None:
         return {'state': '未核。缺 OpenCV 或 NumPy。'}
-    small = im.convert('RGB')
+    small = visible_rgb(im)
     small.thumbnail((480, 480))
     w, h = small.size
     if min(w, h) < 24:
@@ -130,7 +137,7 @@ def ticks(start, length, display):
 
 
 def draw(im, region, number=None, ruler=True):
-    view = im.convert('RGB')
+    view = visible_rgb(im)
     w, h = view.size
     x, y, a, b = region
     facts = {'region_xywh': list(region), 'display': [w, h], **composition(view, region)}
@@ -173,7 +180,7 @@ def stamp(path, second):
         raise media.LookError('缺 Pillow，无法画时间。')
     target = Path(path).with_suffix('.review.jpg')
     with Image.open(path) as src:
-        review = src.convert('RGB')
+        review = visible_rgb(src)
     draw = ImageDraw.Draw(review)
     try:
         font = ImageFont.truetype('consolab.ttf', max(11, min(32, review.width // 26)))
@@ -190,7 +197,7 @@ def tile(path, target, w, h, number):
     with Image.open(path) as src:
         im = ImageOps.exif_transpose(src)
         original = im.size
-        im = ImageOps.contain(im, (w, h))
+        im = ImageOps.contain(visible_rgb(im), (w, h))
         view, facts = draw(im, (0, 0, *original), number)
     sheet = Image.new('RGB', (w, h), '#202020')
     dx, dy = (w - view.width) // 2, (h - view.height) // 2

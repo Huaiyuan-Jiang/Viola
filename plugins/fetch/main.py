@@ -1,17 +1,45 @@
 """fetch：把网上的素材取进工作目录的 素材/：yt-dlp 认得的公开视频站、图片视频音频压缩包的直链、一批网址。"""
 import argparse
+import json
+import re
+import uuid
 import time
 from pathlib import Path
 
 from . import net, ytdlp
-from .common import OUT, Bad, checked_folder, human_size, safe_url
+from .common import Bad, checked_folder, human_size, safe_url
 
 USAGE = ('用法：fetch 网址 [--audio] [--max-mb 数] [--approved]；fetch probe 网址（只看能不能取、是什么，不下）；'
          'fetch batch 清单文件或几个网址（一批，逐个报成没成）。--audio 只要声音；--max-mb 直链文件的大小上限（默认 1024）；'
          '--approved 是用户已经同意下整部影视作品时才加。例如 fetch https://www.bilibili.com/video/BV1xx411c7mD')
 BUDGET = 100   # 一次调用最多等这么多秒，没下完的交给后台
 BATCH_MOST = 50
-RESUME_LIST = f'{OUT}/.fetch-续传/待取.txt'
+PENDING = '.creator/scratch/fetch'
+TTL = 24 * 3600
+
+
+def pending(work, urls=None, ident=None):
+    folder = checked_folder(work, PENDING)
+    for f in folder.glob('*.json'):
+        if re.fullmatch('[0-9a-f]{32}', f.stem) and f.lstat().st_mtime < time.time() - TTL:
+            f.unlink(missing_ok=True)
+    if urls is not None:
+        ident = uuid.uuid4().hex
+        path = folder / (ident + '.json')
+        with path.open('x', encoding='utf8') as stream:
+            json.dump(urls, stream)
+        return ident
+    if re.fullmatch('[0-9a-f]{32}', ident):
+        path = folder / (ident + '.json')
+        try:
+            if not path.is_symlink() and path.stat().st_nlink == 1 and path.stat().st_mtime >= time.time() - TTL:
+                data = json.loads(path.read_bytes())
+                if (isinstance(data, list) and 0 < len(data) <= BATCH_MOST and
+                        all(isinstance(u, str) and u.lower().startswith(('https://', 'http://')) for u in data)):
+                    return path, data
+        except (OSError, ValueError, RecursionError):
+            pass
+    raise Bad('待取记录不存在、已过期或读不出来，请重新提交网址。')
 
 
 class Parser(argparse.ArgumentParser):
@@ -86,7 +114,7 @@ def listed(item, work):
     return urls
 
 
-def batch(items, work, a, deadline):
+def batch(items, work, a, deadline, resume=None):
     urls = []
     for item in items:
         for url in ([item] if item.lower().startswith(('http://', 'https://')) else listed(item, work)):
@@ -122,14 +150,27 @@ def batch(items, work, a, deadline):
             lines.append(f'{number}. 没取完（{shown}）{said}。已下的部分留着，会续上。')
         else:
             lines.append(f'{number}. 没成（{shown}）：{said}')
-    if waiting:
-        folder = checked_folder(work, f'{OUT}/.fetch-续传')
-        (folder / '待取.txt').write_bytes(('\n'.join(waiting) + '\n').encode('utf-8'))
-        lines.append(f'剩下的 {len(waiting)} 个写进了 {RESUME_LIST}。在后台接着取（用小工具的 later 命令）：later @fetch batch {RESUME_LIST}{flags(a)}')
+    if resume:
+        if not waiting and not count['fail']:
+            resume.unlink(missing_ok=True)
+        else:
+            remaining = [url for url, status, _, _ in rows if status == 'fail'] + waiting
+            if len(remaining) < len(urls):
+                tmp = resume.with_suffix(f'.{uuid.uuid4().hex}.tmp')
+                try:
+                    with tmp.open('x', encoding='utf8') as stream:
+                        json.dump(remaining, stream)
+                    tmp.replace(resume)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            lines.append('还有网址没取到，请在一天内用同一条后台命令重试。')
+    elif waiting:
+        ident = pending(work, waiting)
+        lines.append(f'剩下的 {len(waiting)} 个请在一天内接着取：later @fetch resume {ident}{flags(a)}')
     if count['ok']:
         lines.append(source_note(files))
     ok = count['ok'] + count['have']
-    return '\n'.join(lines), files, ok > 0 or bool(waiting) and not count['fail']
+    return '\n'.join(lines), files, (not waiting and not count['fail']) if resume else (ok > 0 or bool(waiting) and not count['fail'])
 
 
 def probe_text(url, work):
@@ -173,31 +214,37 @@ def _run(args, ctx, deadline):
     try:
         a = parser().parse_args(args)
         mode, items = ('probe', a.items[1:]) if a.items[0] == 'probe' else ('batch', a.items[1:]) if a.items[0] == 'batch' else ('one', a.items)
+        resume = None
+        if deadline is None and len(items) == 2 and items[0] == 'resume':
+            resume, items = pending(work, ident=items[1])
+            mode = 'batch'
         if len(items) != 1 and mode != 'batch' or not items:
             raise Bad(f'参数写法不对（网址的个数不对）。{USAGE}')
         if mode == 'probe':
             return probe_text(items[0], work), 0
         if mode == 'batch':
-            text, files, ok = batch(items, work, a, deadline)
+            text, files, ok = batch(items, work, a, deadline, resume)
             if files and emit:
                 emit('downloaded', files=files)
             return (text, 0) if ok else (text, 1)
         url = items[0].strip()
         status, files, said = fetch_one(url, work, a, deadline)
+        if status == 'later':
+            ident = pending(work, [url])
     except Bad as error:
         return str(error), 1
     except OSError as error:
         return f'yt-dlp 起不来：{error.strerror or error}。确认它装好了、能在命令行里运行。', 1
     if status == 'later':
         if emit:
-            emit('later', url=url)
+            emit('later', resume=ident)
         return ('两分钟内没下完（已经下的部分留着，接着下会续上）。' + (said + '。' if said else '') +
-                '在后台接着下（用小工具的 later 命令）：later @fetch ' + url + flags(a)), 0
+                '请在一天内接着下：later @fetch resume ' + ident + flags(a)), 0
     if status in ('ok', 'have') and files:
         if emit and status == 'ok':
             emit('downloaded', files=files)
         verb = '下好了' if status == 'ok' else '本来就有（同一个网址取过，没重复下）'
-        return '\n'.join(f'{verb} {f}' for f in files) + '\n' + source_note(files) + '\n画面和声音都没看过：要用的话先用 look 抽几帧、听一段。'
+        return '\n'.join(f'{verb} {f}' for f in files) + '\n' + source_note(files) + '\n画面和声音都没看过：要用的话先用 look 抽几帧、查波形。'
     return said, 1
 
 

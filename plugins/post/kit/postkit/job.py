@@ -7,13 +7,20 @@
 声音照 活.json 的意图配：不变就是原片这一段的声音，换成就是说好的那段，静音就是静音。
 """
 import array
+import atexit
 import copy
+import errno
 import hashlib
 import json
 import math
 import os
 import pathlib
+import uuid
 import re
+import subprocess
+import sys
+import threading
+import time
 from fractions import Fraction
 
 from . import media
@@ -32,6 +39,64 @@ def _sha(path):
         while part := file.read(1 << 20):
             whole.update(part)
     return whole.hexdigest()
+
+
+RUNS = '开跑.json'
+_LIVE = {}   # 这个进程里正在跑的：{开跑记录在哪: 这一次的标记}
+
+
+def _kept(path):
+    try:
+        got = json.loads(path.read_text(encoding='utf-8'))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep(path, data, *, required=False):
+    """先写旁边再换名：断电、盘满了也不会留下半份。开跑那一笔必须记成，结尾没记成就留着没有下文的记录。"""
+    half = path.with_name(f'.{path.name}.{os.getpid()}.写到一半')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        half.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        for left in range(5, -1, -1):
+            try:
+                os.replace(half, path)
+                return
+            except PermissionError:   # 别的程序正好在读它
+                if not left:
+                    raise
+                time.sleep(0.05)
+    except OSError as exc:
+        try:
+            half.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if required:
+            raise PostError(f'没能保存这次后期的记录，处理还没有开始，没有动任何画面。{exc.strerror or exc}。请检查磁盘空间和草稿文件夹的写入权限，再试一次。') from exc
+
+
+def _broke(path, n, stamp=None):
+    """这个程序要退了，这一次还没做成：补上「断」。后来又跑过的（换编码器从头再来的那一遍）不动它。"""
+    run = _kept(path)
+    if run.get('n') == n and not run.get('end') and (stamp is None or run.get('stamp') == stamp):
+        _keep(path, dict(run, end='断'))
+
+
+def _beat(path, n, stamp=None):
+    """还在跑的时候隔一阵碰一下记录的时间：窗口靠它认出这一件正在跑，进程号会给别的程序用，光看它不准。"""
+    while True:
+        time.sleep(BEAT)
+        try:
+            run = _kept(path)
+            if run.get('n') != n or run.get('end') or run.get('stamp') != stamp:
+                return
+            os.utime(path)
+        except OSError:
+            pass
+
+
+BEAT = 20
 
 
 def graph_ends(graph):
@@ -67,6 +132,7 @@ class Job:
         """where：这件活的文件夹，或它里面的一个文件（脚本里写 __file__）。"""
         here = pathlib.Path(where).resolve()
         self._wrote = _sha(here) if here.is_file() and here.name == '做.py' else ''   # 软件只认 做.py，另写的脚本不记； 这一趟用的脚本是哪一份：做出成片以后和成片一起记下（_mark）
+        self._script = here if self._wrote else None
         folder = here if here.is_dir() else here.parent
         while not (folder / '活.json').is_file():
             # 新的活：做.py 在草稿区 <项目>/.creator/scratch/后期/<编号>/，活.json 和成片在用户看得到的 <项目>/后期/<编号>/
@@ -78,7 +144,7 @@ class Job:
                 raise PostError(f'{where} 不在一件后期活的文件夹里（找不到 活.json）。先用 post new 建一件活。')
             folder = folder.parent
         self.folder = folder
-        self.spec = json.loads((folder / '活.json').read_text(encoding='utf-8-sig'))
+        self._asked, self.spec = _sha(folder / '活.json'), json.loads((folder / '活.json').read_text(encoding='utf-8-sig'))
         self.project = folder.parent.parent
         self.scratch = self.project / '.creator' / 'scratch' / '后期' / folder.name   # 这件活的中间文件放这里：不放项目最外层，也不放用户看得到的 后期/
         src, rng = self.spec['source'], self.spec['range']
@@ -91,11 +157,15 @@ class Job:
         self.matrix, self.range, self.tags = src.get('matrix', 'bt601'), src.get('range', 'limited'), src.get('tags', {})
         self.has_audio, self.start = bool(src.get('audio')), float(src.get('start', 0))
         self.audio_streams = int(src.get('audio_streams', 1 if self.has_audio else 0))
+        bg = self.spec.get('background')
+        if bg and _sha(self._inside(bg['file'], '背景')) != bg['sha256']:
+            raise PostError('背景视频已经变化，请重新抠像。')
         self.intent = self.spec['intent']
         self.boxes = [list(map(int, b)) for b in self.intent.get('boxes') or []]
         self.duration = self.n / self.fps
         self.times = [self.first + k / self.fps for k in range(self.n)]
         self.warnings = []
+        self._run = self._begin() if self._wrote else 0
 
     def _inside(self, rel, what):
         """活.json 里的一个路径：按真实路径要在项目文件夹里。"""
@@ -148,7 +218,7 @@ class Job:
         last = self.first + (self.n - 1) / self.fps
         if self.fill is not None:
             return f'{self._shown()},{self._held()}'
-        return f"select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
+        return f"trim=end={last + 4 * half:.6f},select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
 
     def _color(self, way):
         return f'scale={way}_color_matrix={self.matrix}:{way}_range={"pc" if self.range == "full" else "tv"}'
@@ -182,20 +252,25 @@ class Job:
         """按顺序一帧帧给出这一段的画面（Frame，RGB），只解码要的那一块。少一帧多一帧都报错。"""
         x, y, w, h = self.area(area, margin)
         vf = f'{self._select()},{self._color("in")},format=rgb24,crop={w}:{h}:{x}:{y}'
+        yield from self._read_frames((x, y, w, h), vf, 'rgb24', 3)
+
+    def _read_frames(self, region, vf, fmt, channels):
+        x, y, w, h = region
         proc = media.start(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *self._src(), '-map', '0:v:0', '-vf', vf,
-                            '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=True)
-        size, k = w * h * 3, 0
+                            '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', fmt, '-'], stdout=True)
+        size, k = w * h * channels, 0
         watch = media.Watch(proc)   # 解码卡住太久就结束它；错误输出边跑边收，不会因为管道满了卡住
         try:
             while True:
                 watch.waiting()
                 buf = proc.stdout.read(size)
-                watch.alive()
                 if not buf:
+                    proc.wait()
                     break
+                watch.alive()
                 if len(buf) < size or k >= self.n:
                     raise PostError(f'读原片时帧数不对（第 {k} 帧）。原片可能是可变帧率，或者在这一段损坏了。')
-                yield Frame(w, h, buf, 3, x, y, k, self.times[k])
+                yield Frame(w, h, buf, channels, x, y, k, self.times[k])
                 k += 1
         finally:
             if proc.poll() is None:
@@ -205,6 +280,8 @@ class Job:
             err = watch.done()
         if watch.stalled:
             raise PostError(f'读原片卡住了 {watch.limit} 秒没动，停掉了。{err.strip()[:200]}')
+        if proc.returncode:
+            raise PostError(f'读原片没成：{err.strip()[:200]}')
         if k != self.n:
             raise PostError(f'从原片读出 {k} 帧，这一段应该是 {self.n} 帧。{err.strip()[:200]}')
 
@@ -253,7 +330,7 @@ class Job:
 
     def _encode(self, inputs, graph, audio_graph, extra_audio_inputs, labels=(AUDIO,), restore_colour=False, retime=True, src='v'):
         name, args = media.encoder(self.width, self.height)
-        temp = self.output.with_name(self.output.stem + '.写到一半' + self.output.suffix)
+        temp = self.output.with_name(self.output.stem + '.' + uuid.uuid4().hex + '.写到一半' + self.output.suffix)
         if temp.resolve() == self.source.resolve() or self.output.resolve() == self.source.resolve():
             raise PostError('成片的位置和原片是同一个文件，软件不会覆盖原片。')
         self.output.parent.mkdir(parents=True, exist_ok=True)
@@ -270,6 +347,10 @@ class Job:
             names = dict(colorspace="color_space", color_primaries="color_primaries", color_trc="color_transfer")
             filters += ["setparams=" + ":".join(f'{k}={tags.get(v, "unknown")}' for k, v in names.items())]
             tags = {'color_space': 'unknown', **tags}
+        if name == 'h264_qsv' and self.range == 'full':
+            # 英特尔核显的编码器只收 nv12。给它 yuv420p，ffmpeg 会自己插一道转换，6.1（软件自带的那份）在那里把全范围压成窄范围：黑 0 变 16、白 255 变 235，
+            # 成片却照旧标全范围，整片发灰、检查打回；8.0 以后不压。所以这里自己转好再交：两头写同一套矩阵和范围，再把原片的标签放回去
+            filters += [f'{self._color("in")}:{self._color("out").partition("=")[2]}', 'format=nv12', self._as_source()]
         graph += f';[{src}]{",".join(filters) or "null"}[{VIDEO}]' + (';' + audio_graph if audio_graph else '')
         cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', *inputs, *extra_audio_inputs, '-filter_complex', graph,
                '-map', f'[{VIDEO}]', *([x for label in labels for x in ('-map', f'[{label}]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
@@ -280,7 +361,7 @@ class Job:
     def _finish(self, proc_or_code, temp, err, name):
         if proc_or_code:
             temp.unlink(missing_ok=True)
-            raise PostError(f'编码没成（{name}）：{err.strip()[-400:]}')
+            raise PostError(f'编码没成（{name}）：{err.strip()[-400:]}{self._tried(name)}')
         before = self.output.is_file()   # 换掉以前就有成片：这一次是重跑
         try:
             os.replace(temp, self.output)
@@ -288,10 +369,62 @@ class Job:
             temp.unlink(missing_ok=True)
             raise PostError(f'编好了，但换不上 成片.mp4（{error}）：先关掉正在放它的程序，再运行一次。')
         self._mark(before)
-        return dict(output=str(self.output), frames=self.n, encoder=name, warnings=self.warnings[:5])
+        old = media.skipped()
+        return dict(output=str(self.output), frames=self.n, encoder=name, warnings=self.warnings[:5], **(dict(switched=list(old)) if old else {}))
+
+    @staticmethod
+    def _tried(name):
+        old = [x for x in media.skipped() if x != name]
+        return f'。前面用 {"、".join(old)} 也是编到一半出错' if old else ''
+
+    def _next(self, name, code, err):
+        """编码器自己断了、还有别的能用：记下它不再用，回真。指定了用哪个编码器的（POSTKIT_ENCODER）不换。"""
+        if os.environ.get('POSTKIT_ENCODER') or not media.broke(name, code, err):
+            return False
+        before = os.environ.get('POSTKIT_SKIP')
+        media.skip(name)
+        try:
+            media.encoder(self.width, self.height)
+            return True
+        except PostError:   # 没有别的了：照原来的说没做成
+            os.environ.pop('POSTKIT_SKIP') if before is None else os.environ.update(POSTKIT_SKIP=before)
+            return False
+
+    def _afresh(self):
+        """逐帧改的换了编码要从头做：前面几帧留在 fix 里的东西（跟踪、平滑）不能带进第二遍，所以整个 做.py 另起一遍，它做完就用它的结果。"""
+        main = getattr(sys.modules.get('__main__'), '__file__', None)
+        if not self._script or not main or pathlib.Path(main).resolve() != self._script:
+            return
+        args = getattr(sys, 'orig_argv', None) or [sys.executable, '-X', 'utf8', str(self._script), *sys.argv[1:]]
+        done = subprocess.run([sys.executable, *args[1:]], capture_output=True, stdin=subprocess.DEVNULL, creationflags=media.HIDE)
+        for stream, data in ((sys.stdout, done.stdout), (sys.stderr, done.stderr)):
+            stream.write(data.decode('utf-8', 'replace').replace('\r\n', '\n'))
+            stream.flush()
+        raise SystemExit(done.returncode)
+
+    # ---- 开跑记录 ----
+    # 每跑一次 做.py，一开头就在草稿区记一笔：这是第几次、做的是哪一种、照的是哪份脚本哪一版 活.json。做成了补上「成」，出错停了补上「断」；软件被关、断电来不及补的，留着一笔没有下文的。
+    # 做.py 一个字没改、原样再跑又断了的，只有这里看得出又要过一次（plugins/cut/masked.py 的 _run、shell/cut/post-undone.cjs 的 runOf 读它）。成片是照哪一份做的，照旧记在 脚本.json。
+    def _begin(self):
+        """先记下这一次。即使计数丢了又从头数，也能靠 stamp 分清两次。"""
+        note, pool = self.scratch / RUNS, sys.modules.get('multiprocessing.process')
+        if pool and (pool.parent_process() or getattr(pool.current_process(), '_inheriting', False)):   # 做.py 自己开了几个进程一起算，每个一开头都会把 做.py 读一遍：不是又跑了一次
+            return 0
+        last = _kept(note)
+        if str(note) in _LIVE and last.get('stamp') == _LIVE[str(note)] and last.get('n') and not last.get('end'):
+            self._stamp = last['stamp']   # 同一趟里又建了一个 Job
+            return last['n']
+        n = max([int(self.output.is_file())] + [d[k] for d, k in ((last, 'n'), (_kept(self.scratch / '脚本.json'), 'runs')) if isinstance(d.get(k), int)]) + 1
+        self._stamp = os.urandom(8).hex()
+        _keep(note, dict(n=n, stamp=self._stamp, note=str(self.spec.get('note') or ''), what=str(self.intent.get('what') or ''),
+                         script=self._wrote, spec=self._asked, at=time.time(), pid=os.getpid(), end=''), required=True)
+        _LIVE[str(note)] = self._stamp
+        atexit.register(_broke, note, n, self._stamp)
+        threading.Thread(target=_beat, args=(note, n, self._stamp), daemon=True).start()
+        return n
 
     def _mark(self, before):
-        """记下这份成片是哪一份脚本做的、做过几次：软件靠它认脚本后来改过没重跑，不比文件时间（网盘同步、解压会弄乱）。
+        """记下这份成片是哪一份脚本、照哪一版 活.json 做的、做过几次：软件靠它认脚本后来改过没重跑，不比文件时间（网盘同步、解压会弄乱）。
         before：以前就有成片。以前的版本没有这个记录，那一份也算一次，不然头一回重跑会当成没重跑过。记不下来不要紧。"""
         if not self._wrote:
             return
@@ -302,9 +435,14 @@ class Job:
             pass
         try:
             note.parent.mkdir(parents=True, exist_ok=True)
-            note.write_text(json.dumps(dict(script=self._wrote, film=_sha(self.output), runs=runs + 1)), encoding='utf-8')
+            note.write_text(json.dumps(dict(script=self._wrote, spec=self._asked, film=_sha(self.output), runs=runs + 1)), encoding='utf-8')
         except OSError:
             pass
+        run = _kept(self.scratch / RUNS)
+        if self._run and run.get('n') == self._run and run.get('stamp') == self._stamp:   # 做的工夫又开跑了一次的，那一次还没有下文，不动它
+            _keep(self.scratch / RUNS, dict(run, end='成'))
+        if self._run and _LIVE.get(str(self.scratch / RUNS)) == self._stamp:
+            _LIVE.pop(str(self.scratch / RUNS), None)
 
     # ---- 逐帧改 ----
     def each(self, fix, area='box', margin=16, af=None):
@@ -322,9 +460,10 @@ class Job:
             # 底先按原片自己的范围转成 yuv420p 再叠：全范围的原片（yuvj420p，手机拍的多半是）让 overlay 自己转时，ffmpeg 6.1（软件自带的那份）会把它压成窄范围，
             # 成片却照旧标全范围，框外整片偏五六级、检查打回；8.0 以后不压，所以有的电脑上看不出来。改好的那块同理直接转成 overlay 收的 yuva420p，
             # 不让 6.1 再插一道转换把框里压成窄范围（黑位抬到 16、白位压到 235，去完水印留一个方块边）
+            # 底先过一遍 fps，每一帧只放一格：停住过的片子里有的帧记着很长的时长，新版 ffmpeg 编码时照它重放那一帧，后面的就被挤掉了。要在叠以前，叠完再过会少最后一帧
             # 底那一道两头写同一套矩阵和范围：不写的话新版 ffmpeg 自己挑矩阵。叠完把原片的标签放回去（_as_source）
             same = f'{self._color("in")}:{self._color("out").partition("=")[2]}'
-            graph = (f'[0:v:0]{self._select()},{same},format=yuv420p[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuva420p[p];'
+            graph = (f'[0:v:0]{self._select()},fps={self.fps},{same},format=yuv420p[base];[1:v]settb={self.fps.denominator}/{self.fps.numerator},setpts=N,{self._color("out")},format=yuva420p[p];'
                      f'[base][p]overlay={bx}:{by}:format=yuv420:eof_action=endall,{self._as_source()}[v]')
         name, temp, cmd = self._encode(inputs, graph, audio_graph, extra, labels, restore_colour=full, retime=False)
         keep = [] if full else self._spans((cx, cy, cw, ch))
@@ -346,9 +485,15 @@ class Job:
             proc.stdin.close()
             code, err, done = proc.wait(), watch.done(), True
         except (BrokenPipeError, OSError) as error:
-            proc.kill()
-            proc.wait()
-            raise PostError(f'编码程序中途退出了：{watch.done().strip()[-300:] or error}')
+            try:   # 它自己退的，等它说完、拿到它自己的退出码
+                proc.wait(10 if isinstance(error, BrokenPipeError) or error.errno == errno.EINVAL else 0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            code, err = proc.wait(), watch.done()
+            temp.unlink(missing_ok=True)
+            if self._next(name, code, err):
+                self._afresh()
+            raise PostError(f'编码程序中途退出了（{name}）：{err.strip()[-300:] or error}{self._tried(name)}')
         finally:
             if not done:   # fix 自己报错、读原片出错、编码卡住：编码程序结束掉，写到一半的文件删掉，再把原来的错往外抛
                 if proc.poll() is None:
@@ -359,6 +504,9 @@ class Job:
         if watch.stalled:
             temp.unlink(missing_ok=True)
             raise PostError(f'编码程序卡住了 {watch.limit} 秒没动，停掉了。')
+        if code and self._next(name, code, err):
+            temp.unlink(missing_ok=True)
+            self._afresh()
         return self._finish(code, temp, err, name)
 
     def _spans(self, crop):
@@ -432,16 +580,19 @@ class Job:
             graph = f'{seg};{more}{sega}{complex}'
         else:
             graph = f'[0:v:0]{self._shown()},{vf},{self._held()},settb=AVTB[v]' if still and vf and self.fill is not None else f'{seg};[seg]{vf or "null"}[v]'
-        name, temp, cmd = self._encode([*self._src(), *files], graph, audio_graph if not own_audio else None,
-                                       extra, labels, restore_colour=True)
-        if own_audio:
-            at = cmd.index(f'[{VIDEO}]') + 1
-            cmd[at:at] = ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000']
-        try:
-            code, _, err = media.run(cmd)
-        except PostError:   # 超时：写到一半的文件不留
-            temp.unlink(missing_ok=True)
-            raise
+        while True:
+            name, temp, cmd = self._encode([*self._src(), *files], graph, audio_graph if not own_audio else None,
+                                           extra, labels, restore_colour=True)
+            if own_audio:
+                at = cmd.index(f'[{VIDEO}]') + 1
+                cmd[at:at] = ['-map', '[a]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000']
+            try:
+                code, _, err = media.run(cmd)
+            except PostError:   # 超时：写到一半的文件不留
+                temp.unlink(missing_ok=True)
+                raise
+            if not code or not self._next(name, code, err):
+                break
         return self._finish(code, temp, err, name)
 
     # ---- 带透明的一层 ----
@@ -467,7 +618,7 @@ class Job:
         out = self.folder / name
         if out.resolve() == self.source.resolve():
             raise PostError('这一层的位置和原片是同一个文件，软件不会覆盖原片。')
-        temp = out.with_name(out.stem + '.写到一半' + out.suffix)
+        temp = out.with_name(out.stem + '.' + uuid.uuid4().hex + '.写到一半' + out.suffix)
         rate = f'{self.fps.numerator}/{self.fps.denominator}'
         seg = f'[0:v:0]{self._select()},settb=AVTB[seg]'
         sega = f'[0:a:0]{self._sound()}[sega];' if '[sega]' in complex else ''
@@ -481,33 +632,62 @@ class Job:
                  f'color=c=0x{under}:s={self.width}x{self.height}:r={rate}:d={float(self.duration) + 1:.6f},format=yuv420p,settb=AVTB[{L}bg];[{L}1]settb=AVTB[{L}2];[{L}bg][{L}2]overlay=shortest=1:format=auto[{L}pv]')
         if audio_graph:   # 声音两份都要：每一路分成两路
             audio_graph += ';' + ';'.join(f'[{x}]asplit=2[{x}p][{x}l]' for x in labels)
-        name_enc, temp_film, cmd = self._encode([*self._src(), *files], graph, audio_graph, extra, [f'{x}p' for x in labels],
-                                                restore_colour=True, src=f'{L}pv')
-        cmd += ['-map', f'[{L}]', *([x for label in labels for x in ('-map', f'[{label}l]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
+        while True:
+            name_enc, temp_film, cmd = self._encode([*self._src(), *files], graph, audio_graph, extra, [f'{x}p' for x in labels],
+                                                    restore_colour=True, src=f'{L}pv')
+            cmd += ['-map', f'[{L}]', *([x for label in labels for x in ('-map', f'[{label}l]')] + ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] if audio_graph else []),
                 '-c:v', 'prores_ks', '-profile:v', '4', '-pix_fmt', 'yuva444p10le', '-vendor', 'apl0',   # 和 captions 出透明字幕同一套
                 *media.color_args(self._layer_tags()), '-fps_mode', 'cfr', '-r', rate,
                 '-frames:v', str(self.n + 1), str(temp)]   # 封顶，滤镜收尾出岔子也不会一直写下去；多留一帧，真多出来了数得出
-        try:
-            code, _, err = media.run(cmd, timeout=max(600, int(self.n / 5)))   # 处理器编 ProRes 4444 比显卡慢：按每秒至少 5 帧给时间
-        except PostError:
-            temp.unlink(missing_ok=True)
-            temp_film.unlink(missing_ok=True)
-            raise
+            try:
+                code, _, err = media.run(cmd, timeout=max(600, int(self.n / 5)))   # 处理器编 ProRes 4444 比显卡慢：按每秒至少 5 帧给时间
+            except PostError:
+                temp.unlink(missing_ok=True)
+                temp_film.unlink(missing_ok=True)
+                raise
+            if not code or not self._next(name_enc, code, err):
+                break
         if code:
             temp.unlink(missing_ok=True)
             temp_film.unlink(missing_ok=True)
             raise PostError(f'编码没成（带透明的一层用 prores_ks，成片用 {name_enc}）：{err.strip()[-400:]}')
-        try:   # 先换成片（检查看的是它），再换这一层；这一层换不上就照实说两份不配套
-            done = self._finish(0, temp_film, err, name_enc)
-        except PostError:
-            temp.unlink(missing_ok=True)
-            raise
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        lock = self.scratch / '人物层提交中'
+        receipt = self.scratch / '人物层配对.json'
+        half = receipt.with_name(uuid.uuid4().hex + '.json')
+        backups, changed = {}, []
         try:
-            os.replace(temp, out)
+            lock.mkdir()
         except OSError as error:
             temp.unlink(missing_ok=True)
-            raise PostError(f'成片.mp4 换成了新的，{name} 却换不上（{error}），两份对不上了：先关掉正在放 {name} 的程序，再运行一次。')
-        return dict(done, layer=str(out))
+            temp_film.unlink(missing_ok=True)
+            raise PostError('人物层正在保存，请稍后再试。') from error
+        try:
+            before = self.output.is_file()
+            half.write_text(json.dumps(dict(name=name, film=_sha(temp_film), layer=_sha(temp))), encoding='utf8')
+            for dst, src in ((out, temp), (self.output, temp_film)):
+                if dst.is_file():
+                    backup = dst.with_name(uuid.uuid4().hex + '.bak')
+                    os.link(dst, backup)
+                    backups[dst] = backup
+                changed.append((dst, src.stat().st_ino))
+                os.replace(src, dst)
+            os.replace(half, receipt)
+        except OSError as exc:
+            for dst, inode in reversed(changed):
+                if dst.exists() and dst.stat().st_ino == inode:
+                    old = backups.pop(dst, None)
+                    if old:
+                        os.replace(old, dst)
+                    else:
+                        dst.unlink()
+            raise PostError(f'人物层或预览保存失败，请关闭占用它们的程序再试。{exc}') from exc
+        finally:
+            lock.rmdir()
+            for p in (temp, temp_film, half, *backups.values()):
+                p.unlink(missing_ok=True)
+        self._mark(before)
+        return dict(output=str(self.output), frames=self.n, encoder=name_enc, warnings=self.warnings[:5], layer=str(out))
 
     def _layer_tags(self):
         """这一层的色彩标签：原片有的矩阵照写；原片没写时按这一层真用的那套写明（按 self.matrix 转的），
@@ -531,7 +711,7 @@ class Job:
         frame, rate = 1 / float(self.fps), 16000
         window = window or frame
         seek, cut = media.hear_from(file, at)
-        code, raw, err = media.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *seek, '-i', str(file), '-af', cut,
+        code, raw, err = media.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *seek, '-i', str(file), '-af', cut,
                                     '-t', f'{float(self.duration) + 1:.6f}', '-ac', '1', '-ar', str(rate), '-f', 's16le', '-'])
         if code:
             raise PostError(f'读不出声音：{err.strip()[:200]}')
@@ -550,17 +730,29 @@ class Job:
         跟的是没遮过的画面（job.raw），打了码也跟得住。返回每一帧一项 dict(dx, dy, score)：相对第 at 帧挪了多少像素（到小数），score 是像不像（1 最像，低于 0.6 多半被挡住或跟丢了）。"""
         x, y, w, h = map(int, box)
         region = self.area([x - search, y - search, w + 2 * search, h + 2 * search], 0)
-        frames = [(f.data, f.w, f.h) for f in self.raw._gray(region)]
+        frames = ((f.data, f.w, f.h) for f in self.raw._gray(region))
         return tracking.follow(frames, region, (x, y, w, h), at, search)
+
+    def track_many(self, boxes, search):
+        """多个首帧模板共读一遍，仍逐框裁出原来的搜索范围，保持粗找网格的起点。"""
+        regions = [self.area([x - search, y - search, w + 2 * search, h + 2 * search], 0)
+                   for x, y, w, h in boxes]
+        left, top = min(r[0] for r in regions), min(r[1] for r in regions)
+        width = max(x + w for x, y, w, h in regions) - left
+        height = max(y + h for x, y, w, h in regions) - top
+        moves, trackers = [[] for _ in boxes], []
+        for frame in self.raw._gray((left, top, width, height)):
+            for i, (x, y, w, h) in enumerate(regions):
+                data = tracking._patch(frame.data, width, x - left, y - top, w, h)
+                if len(trackers) == i:
+                    trackers.append(tracking.tracker(data, regions[i], boxes[i], search))
+                moves[i].append(trackers[i](data))
+        return moves
 
     def _gray(self, region):
         x, y, w, h = region
         vf = f'{self._select()},format=gray,crop={w}:{h}:{x}:{y}'
-        code, raw, err = media.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *self._src(), '-map', '0:v:0', '-vf', vf,
-                                    '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])
-        if code or len(raw) != w * h * self.n:
-            raise PostError(f'跟踪时读原片没成：{err.strip()[:200]}')
-        return [Frame(w, h, raw[k * w * h:(k + 1) * w * h], 1, x, y, k, self.times[k]) for k in range(self.n)]
+        yield from self._read_frames(region, vf, 'gray', 1)
 
 
 def image(path):

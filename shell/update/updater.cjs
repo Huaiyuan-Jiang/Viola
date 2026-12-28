@@ -72,7 +72,19 @@ function createUpdater({appRoot, dir, boot, ctx, fetch, env = process.env, now =
   const fail = boot.fail;
   const st = () => boot.readState(dir), save = s => boot.saveState(dir, s);
   const settingsFile = path.join(dir || '', '设置.json');
-  const auto = () => boot.readJson(settingsFile, {}).auto !== false;
+  function preferences(explicit = false) {
+    const {readJson,isPlainObject}=require('../safe-json.cjs');
+    const got=readJson(settingsFile,isPlainObject,{delays:[]});
+    if (got.state==='missing') return {auto:true};
+    if (explicit && got.state==='ok') return got.value;
+    if (explicit && got.state==='corrupt') {
+      // 留下原件，再原子替换。不能先把文件移走，中断后缺文件会默认开启。
+      fs.copyFileSync(settingsFile, settingsFile + '.bad-' + crypto.randomUUID(), fs.constants.COPYFILE_EXCL);
+      return {};
+    }
+    return got.state==='ok' && typeof got.value.auto==='boolean' ? got.value : null;
+  }
+  const auto = () => preferences()?.auto === true;
 
   function sources() {
     const out = [], seen = new Set();
@@ -130,13 +142,14 @@ function createUpdater({appRoot, dir, boot, ctx, fetch, env = process.env, now =
 
   function status() {
     const s = st(), srcs = quiet || !dir ? [] : sources(), ready = staged(), ev = s.event, last = s.last_result;
-    const base = {version: boot.appVersion(appRoot), updatedAt: boot.readJson(path.join(appRoot, '更新状态.json'), {}).applied_at || 0, hasSource: srcs.length > 0, auto: auto(), canRollback: canRollback(), rollbackTo: canRollback() ? rollbackTo() : '', lastCheck: s.last_check || 0};
+    const pref=preferences();
+    const base = {version: boot.appVersion(appRoot), updatedAt: boot.readJson(path.join(appRoot, '更新状态.json'), {}).applied_at || 0, hasSource: srcs.length > 0, auto: pref?.auto===true, autoUnreadable:!pref, canRollback: canRollback(), rollbackTo: canRollback() ? rollbackTo() : '', lastCheck: s.last_check || 0};
     if (running && !s.pending_rollback) return {...base, state: progress ? 'downloading' : 'checking', ...(progress || {})};
     if (ready) return {...base, state: 'ready', version2: ready.version, notes: ready.notes};
     if (ev && !(ev.code === 'updated' && now() - ev.at > 864e5)) return {...base, state: ev.code, version2: ev.version || '', at: ev.at};
     if (!srcs.length) return {...base, state: 'no-source'};
     if (last && ['needs-full', 'offline', 'bad-package', 'disk', 'latest'].includes(last.code)) return {...base, state: last.code, version2: last.version || ''};
-    return {...base, state: s.last_check ? 'latest' : (auto() ? 'unchecked' : 'off-unchecked')};
+    return {...base, state: s.last_check ? 'latest' : (base.auto ? 'unchecked' : 'off-unchecked')};
   }
 
   async function oneSource(src, latestOnly) {
@@ -295,7 +308,7 @@ function createUpdater({appRoot, dir, boot, ctx, fetch, env = process.env, now =
     for (const d of gone) await fsp.rm(d, {recursive: true, force: true}).catch(() => {});
     return gone.length > 0;
   }
-  function setAuto(v) { boot.writeJson(settingsFile, {...boot.readJson(settingsFile, {}), auto: v === true}); return status(); }
+  function setAuto(v) { const pref=preferences(true); if(pref) boot.writeJson(settingsFile, {...pref, auto:v===true}); return status(); }
   function rollbackNow() {
     if (!canRollback()) throw Error('现在没有可以换回的版本。');
     // boot.cjs 冻结着：重开时换回以后，待装里有 ready.json 的照样装上。所以先删掉每个 ready.json，删不掉就不算换回

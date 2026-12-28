@@ -46,16 +46,19 @@ def together(doc, ids=None):
                 continue
             a, b = c['start'], c['start'] + c['duration']
             over = [(max(a, x), min(b, y)) for x, y, i in said if min(b, y) > max(a, x) and (ids is None or c.get('id') in ids or i in ids)]
-            over = [z for z in join(over, .6) if z[1] - z[0] >= SHORT]
-            if over:
-                out.append((c, t, over[0][0], over[-1][1]))
+            spans = join(over, 0)
+            if sum(y - x for x, y in spans) >= SHORT:
+                out.extend((c, t, x, y) for x, y in spans)
     return sorted(out, key=lambda r: r[2])
 
 
 def told(name, rows):
     if not rows:
         return ''
-    whole = [c['id'] for c, _, a, b in rows if b - a > c['duration'] - SHORT]
+    covered = {}
+    for c, _, a, b in rows:
+        covered[c['id']] = covered.get(c['id'], 0) + b - a
+    whole = list(dict.fromkeys(c['id'] for c, _, _, _ in rows if covered[c['id']] > c['duration'] - SHORT))
     part = list(dict.fromkeys(t['id'] for c, t, a, b in rows if c['id'] not in whole))
     where = '、'.join(f'{c["id"]}（{a:.1f} 到 {b:.1f} 秒）' for c, _, a, b in rows[:8]) + (f' 等 {len(rows)} 段' if len(rows) > 8 else '')
     how = ([f'整段都盖着的：cut set "{name}" {whole[0]} volume=0' + ('，别的几段同样写' if len(whole) > 1 else '')] if whole else []) + (

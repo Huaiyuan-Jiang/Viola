@@ -12,13 +12,20 @@
 // 点预设时用户写的话太长、没给 shown 的，去掉末尾给 Viola 的那句（lite/lite-host.cjs 加的「照预设开工」）
 // 用户看到的那句里没写全的素材（长清单只给看短的那句）接在后面：拿回来再发，素材不会少
 const said = q => {
-  const f = q.fields || {}, s = (f.shown || f.text || '').replace(/\n（照预设开工：先运行 preset start [^\n]*）$/, '');
+  const f = q.fields || {};
+  // 现在的预设把做法单独存在 workflow。正文就是原话和完整素材路径，shown 只适合单行显示。
+  if (f.workflow && typeof f.text === 'string') return f.text;
+  const s = (f.shown || f.text || '').replace(/\n（照预设开工：先运行 preset start [^\n]*）$/, '');
   const more = f.shown ? (String(f.text || '').match(/@「[^」]+」/g) || []).filter(r => !s.includes(r)) : [];
   return more.length ? s + '\n' + more.join(' ') : s;
 };
 const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
 const {keyOf} = require('./bridges.cjs');
 
+const UNSAVED = '排队记录未能保存，请检查磁盘空间和写入权限。';
+const UNCERTAIN = '还不能确认上一句话是否送到。请先查看项目对话，再决定是否重发。';
+const problem = r => r && (r.status === 'blocked' || r.status === 'cancelled') ? r.why || '没交出去。'
+  : !r || r.submitted === false || !['started', 'handed', 'done'].includes(r.status) ? UNCERTAIN : '';
 const START = new Set(['ask', 'tell', 'resume']);
 const SENDS = new Set(['ask', 'tell', 'answer', 'resume']);
 const GB = 1024 ** 3;
@@ -29,6 +36,8 @@ const MAX = 4;
 const LOW_FREE_MB = 1500;      // 已经有项目在干活、电脑可用内存又低于这么多：再来的先排着
 const BUSY_WAIT_MS = 3000;     // 问一个桥接有没有活，这么久没回话算它有活（宁可多排一会儿，不把电脑拖死）
 const DRAIN_MS = 2000;
+const UNSURE_MS = 60000;       // 交出去这么久还没有准信：当说不准，交回给用户
+const SLOW_START_MS = 240000;  // 交的时候项目停着，后台自己从头起：机器忙时慢，多等这么久
 
 function limitFor({totalMem = os.totalmem(), cores = os.cpus().length, env = process.env} = {}) {
   const raw = String(env.CREATOR_MAX_PARALLEL || '').trim();
@@ -50,14 +59,14 @@ const QUEUE_FILE = '排着的话.json';
 function fileStore(file) {
   return {
     load() {
-      let text; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
-      try { return JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { try { fs.renameSync(file, file + '.读不通'); } catch (err) { /* 改不了名：下次照样读不通、照样不认 */ } return null; }
+      let text; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
+      try { return JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { try { fs.renameSync(file, file + '.读不通'); } catch (err) { throw err; } return null; }
     },
     save(state) {
       if (!state.queue.length && !state.failed.length) { fs.rmSync(file, {force: true}); return; }
       fs.mkdirSync(path.dirname(file), {recursive: true});
       const tmp = file + '.' + process.pid + '.tmp', fd = fs.openSync(tmp, 'w');
-      try { fs.writeSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { fs.writeFileSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       fs.renameSync(tmp, file);
     }
   };
@@ -84,25 +93,34 @@ class Gate {
     this.sending = [];           // 从队里拿出来、正在交的那几句：交完（桥接回了话）才从存的文件里去掉，交到一半软件没了，下次还在
     this.inflight = new Map();   // 项目 → 这里放行了、还没回话的交话请求有几件
     this.failed = new Map();     // 项目 → 排着的话到点交出去却没交成 {folder, why, texts, at}（页面说一次，用户再发或不等了就清掉）
-    this.unsure = [];            // 到点交出去了、核心还没回话的那几句 {key, run, q}：结果晚一点在快照的 sends 里（settle）
+    this.unsure = [];            // 到点交出去了、核心还没回话的，或者后台刚起来、话还没进项目记录的那几句 {key, run, q}：结果晚一点在快照的 sends 里（settle）
     this.lock = Promise.resolve();
     this.timer = null; this.draining = false;
     this.restore();
   }
   // 上次存下的读回来：文件坏了、不是这个样子的条目都不认（不报错，软件照常起来）
   restore() {
-    let saved = null; try { saved = this.store && this.store.load(); } catch (e) { saved = null; }
+    let saved = null; try { saved = this.store && this.store.load(); } catch (e) { this.unread = true; return; }
     if (!saved || typeof saved !== 'object') return;
     const ok = q => q && typeof q.folder === 'string' && q.folder && START.has(q.method) && q.fields && typeof q.fields === 'object' && q.fields.folder === q.folder;
-    this.queue = (Array.isArray(saved.queue) ? saved.queue : []).filter(ok).map(q => ({key: keyOf(q.folder), folder: q.folder, id: typeof q.id === 'string' ? q.id : null, method: q.method, fields: q.fields, at: Number(q.at) || this.now()}));
+    this.queue = (Array.isArray(saved.queue) ? saved.queue : []).filter(ok).map(q => ({key: keyOf(q.folder), folder: q.folder, id: typeof q.id === 'string' ? q.id : null, method: q.method, sending: q.sending === true, fields: q.fields, at: Number(q.at) || this.now()}));
     for (const f of Array.isArray(saved.failed) ? saved.failed : []) if (f && typeof f.folder === 'string' && Array.isArray(f.texts)) this.failed.set(keyOf(f.folder), {folder: f.folder, why: String(f.why || ''), texts: f.texts.map(String), at: Number(f.at) || this.now()});
+    for (const q of this.queue.filter(x => x.sending)) this.refused(q, UNCERTAIN, []);
     this.wake();
   }
-  // 每次队里有变动就整个存一遍（正在交的放最前面，下次先交它们）
+  // 正在交和等回执的都写上标记。重开时旧进程的回执无法核对，整组留给用户。
   save() {
-    if (!this.store) return;
+    if (this.unread) return false;
+    if (!this.store) return true;
     const item = q => ({folder: q.folder, id: q.id, method: q.method, fields: q.fields, at: q.at});
-    try { this.store.save({queue: [...this.sending, ...this.queue].map(item), failed: [...this.failed.values()]}); } catch (e) { /* 存不下：这一次只在内存里，照样排、照样交 */ }
+    // 旧版会重发 queue 中的每一句。未确认和依赖它的整组只写入旧版也认识的 failed。
+    const held = [...this.unsure.map(u => u.q), ...this.sending], keys = new Set(held.map(q => q.key));
+    const queue = this.queue.filter(q => !keys.has(q.key)).map(item), failed = new Map(this.failed);
+    for (const q of held.concat(this.queue.filter(x => keys.has(x.key)))) {
+      const old = failed.get(q.key);
+      failed.set(q.key, {folder:q.folder, why:UNCERTAIN, texts:[...(old ? old.texts : []), said(q)], at:q.at});
+    }
+    try { this.store.save({queue, failed: [...failed.values()]}); return true; } catch (e) { return false; }
   }
   start() { this.held = false; this.wake(); }
   // 项目的桥接开着就按它算；没开着（刚重开软件，读回来的话还没交）按文件夹算，只认队里、没交成的里有的
@@ -110,16 +128,22 @@ class Gate {
   watches(method, fields) { return START.has(method) && !!fields && typeof fields.folder === 'string'; }
   // 一件一件来：算在干活的、放行、排队都在这里面，免得两句同时发都看到「还差一个」
   serial(fn) { const p = this.lock.then(fn, fn); this.lock = p.catch(() => {}); return p; }
+  sendingNow(entry) {
+    if (!entry || entry.transport.dead) return false;
+    for (const pending of entry.transport.pending.values()) if (SENDS.has(pending.method)) return true;
+    return false;
+  }
   // 在干活的项目（key 的集合）：桥接说有活、交话的请求还没回话、这里刚放行的
-  async running() {
+  async running(unknown = new Set()) {
     const out = new Set(this.inflight.keys());
     const list = [...this.pool.byKey.entries()].filter(([, e]) => !e.transport.dead);
     await Promise.all(list.map(async ([key, e]) => {
       if (out.has(key)) return;
-      if ([...e.transport.pending.values()].some(p => SENDS.has(p.method))) { out.add(key); return; }
-      let timer;
-      const busy = await Promise.race([e.transport.call('busy').then(r => !!(r && r.busy), () => !e.transport.dead), new Promise(ok => { timer = setTimeout(() => ok(true), BUSY_WAIT_MS); })]).finally(() => clearTimeout(timer));
-      if (busy) out.add(keyOf(e.folder));
+      if (this.sendingNow(e)) { out.add(key); return; }
+      let timer; const runs = this.unsure.filter(u => u.key === key).map(u => u.run);
+      const busy = await Promise.race([e.transport.call('busy', runs.length ? {runs} : undefined).then(r => { if (r && r.sends) this.settle(e.folder, r.sends); return typeof r?.busy === 'boolean' ? r.busy : null; }, () => e.transport.dead ? false : null), new Promise(ok => { timer = setTimeout(() => ok(null), BUSY_WAIT_MS); })]).finally(() => clearTimeout(timer));
+      if (busy !== false) out.add(keyOf(e.folder));
+      if (busy === null) unknown.add(keyOf(e.folder));   // 占名额，不能凭它认定是在补话
     }));
     return out;
   }
@@ -142,10 +166,12 @@ class Gate {
       // 没交成的那几句留着等用户拿回去，不因为他又说了别的就清掉；又发的就是那一句，那句才清
       const old = this.failed.get(key), again = said({fields: clean});
       if (old && old.texts.includes(again)) { old.texts = old.texts.filter(x => x !== again); if (!old.texts.length) this.failed.delete(key); this.save(); }
-      const queued = this.queue.some(q => q.key === key);
+      const queued = this.queue.some(q => q.key === key) || this.sending.some(q => q.key === key) || this.unsure.some(q => q.key === key);
       if (!queued) {
-        const run = await this.running();
-        if (run.has(key)) return {go: true};   // 已经在干活的项目里补一句：照常交
+        // 同项目之前的话还在交，已经占了名额。前面有排队的仍先排队，新开工仍要查全。
+        if (this.inflight.has(key) || this.sendingNow(this.pool.byKey.get(key))) return {go: true};
+        const unknown = new Set(), run = await this.running(unknown);
+        if (run.has(key) && !unknown.has(key)) return {go: true};   // 已经在干活的项目里补一句：照常交
         const f = this.full(run);
         if (!f.full) { this.inflight.set(key, (this.inflight.get(key) || 0) + 1); return {go: true, reserved: true}; }   // 先占上位置，出了这一段再交
         if (!queueIt) return {result: {submitted: false, status: 'blocked', why: busyWords(f)}};
@@ -153,7 +179,11 @@ class Gate {
       // 排进队（这个项目前面已经有排着的，也跟在后面，按说的先后交）
       if (!queueIt) return {result: {submitted: false, status: 'blocked', why: '这个项目前面还有话在排队，等它交出去再发。'}};
       this.queue.push({key, folder: fields.folder, id: this.identify(fields.folder), method, fields: clean, at: this.now()});
-      this.save(); this.wake();
+      if (!this.save()) {
+        this.queue.pop();
+        return {result: {submitted: false, status: 'blocked', why: UNSAVED + '这句话没有排队。'}};
+      }
+      this.wake();
       const info = this.of(fields.folder);
       return {result: {submitted: true, status: 'queued', queued: info, why: '排上了，前面有项目做完就交出去。'}};
     }).then(d => {
@@ -166,7 +196,7 @@ class Gate {
     });
   }
   wake() {
-    if (this.timer || !this.queue.length) return;
+    if (this.timer || !(this.queue.length || this.unsure.length)) return;
     this.timer = setInterval(() => { this.drain().catch(() => {}); }, this.every);
     if (this.timer.unref) this.timer.unref();
   }
@@ -176,12 +206,11 @@ class Gate {
     try {
       for (;;) {
         const pick = await this.serial(async () => {
-          if (this.held || !this.queue.length) return null;
-          const first = this.queue[0];
-          const f = this.full(await this.running());
-          if (f.full) return null;
-          // 问桥接有没有活要等一会儿，这工夫用户可能点了「不等了」（drop 不排这把锁）：队首变了就重新来，不给拿走的项目占位置
-          if (this.queue[0] !== first) return {again: true};
+          if (this.held || !(this.queue.length || this.unsure.length)) return null;
+          const unknown = new Set(), running = await this.running(unknown);
+          for (const u of this.unsure) if (this.now() - u.since >= UNSURE_MS) this.settle(u.q.folder, {[u.run]: {status: 'unconfirmed'}});
+          const first = this.queue.find(q => !this.unsure.some(u => u.key === q.key));
+          if (!first || (!running.has(first.key) || unknown.has(first.key)) && this.full(running).full) return null;
           // 打开和交话以前都核一遍还是不是排队时的那个项目：对不上就不打开、不交，话留给用户
           if (this.identify(first.folder) !== first.id || first.id === null) {
             const gone = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
@@ -190,7 +219,12 @@ class Gate {
           }
           if (!this.pool.entry(first.folder)) return {wake: first};   // 项目的桥接没开着（重开软件读回来的、被关掉的）：先在后台打开它，不换用户眼前的项目
           const mine = this.queue.filter(q => q.key === first.key); this.queue = this.queue.filter(q => q.key !== first.key);
-          this.sending = mine; this.save();
+          this.sending = mine;
+          if (!this.save()) {
+            this.sending = [];
+            this.fail(first.key, first.folder, UNSAVED + '这次没有发送。重开软件后原队列可能继续。', mine.map(said));
+            this.save(); return null;
+          }
           this.inflight.set(first.key, (this.inflight.get(first.key) || 0) + 1);   // 出了这一段再交：先占上位置
           return {mine};
         });
@@ -210,23 +244,31 @@ class Gate {
           });
           continue;
         }
-        const key = pick.mine[0].key; let bad = null; const left = [];
+        const key = pick.mine[0].key;
         try {
           for (const q of pick.mine) {
-            if (!bad) {
-              try { const r = await this.forward(q.key, q.method, q.fields); if (r && (r.submitted === false || r.status === 'blocked' || r.status === 'cancelled')) bad = r.why || '没交出去。'; else if (r && r.status === 'pending' && r.run) this.unsure.push({key: q.key, run: r.run, q}); }
-              catch (e) { bad = String(e && e.message || e); }
+            let r;
+            try { r = await this.forward(q.key, q.method, q.fields); }
+            catch (e) { r = {status: 'blocked', why: String(e && e.message || e)}; }
+            if (r && r.run && (r.status === 'pending' || r.unseen)) {   // 后面排着的等这一句有了准信再交
+              this.unsure.push({key, run: r.run, q, since: this.now() + (r.unseen ? SLOW_START_MS : 0)});
+              this.queue.unshift(...this.sending.slice(1));
+              break;
             }
-            // 交成一句就马上从存的文件里去掉：后面那句交到一半软件没了，下次只重交没交成的
-            if (bad) left.push(q); else { this.sending = this.sending.filter(s => s !== q); this.save(); }
+            const bad = problem(r);
+            if (bad) { this.refused(q, bad, this.sending); break; }
+            this.sending = this.sending.slice(1);
+            if (!this.save()) {
+              this.refused(q, UNSAVED + '上一句已经送到，请核对后续内容。', [q, ...this.sending]);
+              break;
+            }
           }
         } finally { const n = (this.inflight.get(key) || 1) - 1; if (n > 0) this.inflight.set(key, n); else this.inflight.delete(key); }
-        if (bad) this.fail(key, pick.mine[0].folder, bad, left.map(q => said(q)));
         this.sending = []; this.save();
       }
     } finally {
       this.draining = false;
-      if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
+      if (!this.queue.length && !this.unsure.length && this.timer) { clearInterval(this.timer); this.timer = null; }
     }
   }
   // 项目收进归档、要删（Bridges.drop 先调它）：排着的话不再交、不叫醒它，记成没交成的，放回来以后页面照样说、能拿回来
@@ -244,14 +286,19 @@ class Gate {
     const old = this.failed.get(key);
     this.failed.set(key, {folder, why, texts: (old ? old.texts : []).concat(texts), at: this.now()});
   }
+  refused(q, why, batch) {
+    const rest = this.queue.filter(x => x.key === q.key);
+    this.queue = this.queue.filter(x => x.key !== q.key);
+    this.fail(q.key, q.folder, why, batch.concat(rest).map(said));
+  }
   // 每次读到一个项目的快照（bridges.cjs）：到点交出去、当时还没回话的，核心后来说没收，就记成没交成的
   settle(folder, sends) {
-    const mine = this.unsure.filter(u => u.key === keyOf(folder) && sends && sends[u.run]); if (!mine.length) return;
+    const mine = this.unsure.filter(u => u.key === keyOf(folder) && sends && sends[u.run] && sends[u.run].status !== 'pending'); if (!mine.length) return;
     this.unsure = this.unsure.filter(u => !mine.includes(u));
-    for (const u of mine) { const r = sends[u.run]; if (r.status === 'blocked' || r.status === 'cancelled') this.fail(u.key, u.q.folder, r.why || '没交出去。', [said(u.q)]); }
+    for (const u of mine) { const bad = problem(sends[u.run]); if (bad) this.refused(u.q, bad, [u.q]); }
     this.save();
   }
-  holds(key) { return this.queue.some(q => q.key === key); }
+  holds(key) { return this.queue.some(q => q.key === key) || this.unsure.some(q => q.key === key); }
   // 页面要的：这个项目排着几句、排在第几个（按项目算，同一个项目的几句算一个位置）、前面有几个项目
   of(folder) {
     const key = this.keyOf(folder); if (!key) return null;
@@ -266,13 +313,17 @@ class Gate {
   // 「不等了」：把这个项目排着的话拿回来（页面放回说话框）
   drop(folder) {
     const key = this.keyOf(folder); if (!key) return [];
-    const mine = this.queue.filter(q => q.key === key); this.queue = this.queue.filter(q => q.key !== key);
+    const before = this.queue, mine = before.filter(q => q.key === key); this.queue = before.filter(q => q.key !== key);
     const failed = this.failed.get(key); this.failed.delete(key);
-    if (!this.queue.length && this.timer) { clearInterval(this.timer); this.timer = null; }
-    if (mine.length || failed) this.save();
+    if ((mine.length || failed) && !this.save()) {
+      this.queue = before;
+      if (failed) this.failed.set(key, failed);
+      throw Error(UNSAVED + '取消排队没有成功。');
+    }
+    if (!this.queue.length && !this.unsure.length && this.timer) { clearInterval(this.timer); this.timer = null; }
     return (failed ? failed.texts : []).concat(mine.map(q => said(q)));   // 没交成的是先说的，排前面
   }
   close() { if (this.timer) clearInterval(this.timer); this.timer = null; }
 }
 
-module.exports = {limitFor, Gate, fileStore, projectId, NOT_SAME, QUEUE_FILE, busyWords, START, MAX, LOW_FREE_MB, PER_PROJECT_GB, RESERVE_GB, CORES_PER_PROJECT};
+module.exports = {limitFor, Gate, fileStore, projectId, NOT_SAME, UNCERTAIN, QUEUE_FILE, busyWords, START, MAX, LOW_FREE_MB, PER_PROJECT_GB, RESERVE_GB, CORES_PER_PROJECT};

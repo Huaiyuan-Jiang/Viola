@@ -102,9 +102,9 @@ def args_for(enc, how, src, out):
             '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', '-y', str(out)]
     head = ['-hide_banner', '-nostdin', '-loglevel', 'error']
     if how == 'cuda':
-        return [*head, '-threads', '1', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '2', '-i', str(src), '-filter_threads', '1',
+        return [*head, '-threads', '1', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '2', '-dts_delta_threshold', '1000000', '-i', str(src), '-filter_threads', '1',
                 '-vf', 'scale_cuda=-2:540:format=nv12', '-c:v', enc, '-preset', 'p1', '-rc-lookahead', '0', '-surfaces', '4', '-delay', '0', *tail]
-    return [*head, *([] if how == 'cpu' else ['-hwaccel', 'd3d11va']), '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
+    return [*head, *([] if how == 'cpu' else ['-hwaccel', 'd3d11va']), '-dts_delta_threshold', '1000000', '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
 
 
 def try_encoder(ffmpeg, enc, timeout=TRY):
@@ -136,9 +136,11 @@ def ways(enc, info):
 
 def target_of(work, rel, src, codec=''):
     """副本名里带路径、大小、修改时间（到纳秒）的指纹：不同文件夹里的同名文件、同一秒落盘的文件不会认成同一份。
-    AV1 多记一笔转法：以前用显卡解坏的那几份不再认。"""
+    AV1 多记一笔转法：以前用显卡解坏的那几份不再认。
+    ts、mpg 也多记一笔：以前中间断过十几秒的，后面的画面被 ffmpeg 往前接了，照着它报的时刻和原片对不上（见 shell/cut/media.cjs 的 byClock）。"""
     st = src.stat()
-    stamp = hashlib.sha1((f'{rel}|{st.st_size}|{st.st_mtime_ns}' + ('|av1-cpu' if codec == 'av1' else '')).encode('utf-8')).hexdigest()[:14]
+    made = ('|av1-cpu' if codec == 'av1' else '') + ('|gap' if src.suffix.lower() in ('.ts', '.mts', '.m2ts', '.mpg', '.mpeg') else '')
+    stamp = hashlib.sha1(f'{rel}|{st.st_size}|{st.st_mtime_ns}{made}'.encode('utf-8')).hexdigest()[:14]
     return work / FOLDER / f'{Path(rel).stem[:50]}_{stamp}_540p.mp4'
 
 
@@ -181,7 +183,12 @@ def run(rest, work, ctx=None):
                 fine += 1
             skipped.append(f'- {rel}：不转，{why}。')
         else:
-            todo.append((rel, work / rel, info, why))
+            from . import masked
+            try:
+                picked, _, _ = masked.safe(work, rel, 0, info['seconds'] or None, '制作代理')
+            except ValueError as exc:
+                return str(exc), 1
+            todo.append((rel, work / picked, info, why))
     lines = []
     made, saved_from, saved_to, left, failed_files = [], 0, 0, [], []
     busy = False

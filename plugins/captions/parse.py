@@ -5,6 +5,7 @@ from pathlib import Path
 from .common import Bad, parse_time
 
 SRT_TIME = re.compile(r'(\d+:\d{1,2}:\d{1,2}[,.]\d{1,3})\s*-->\s*(\d+:\d{1,2}:\d{1,2}[,.]\d{1,3})')
+SRT_PLACE = re.compile(r'(?:\s+[A-Za-z]\w*:\S+)+')   # 有的软件在时间后面写字幕摆在哪：X1:100、align:start。摆位不沿用，字和时间照读
 
 
 def read_text(path):
@@ -19,15 +20,19 @@ def read_text(path):
 
 def srt_cues(text):
     out = []
-    for block in re.split(r'\r?\n\s*\r?\n', text.strip().lstrip('﻿')):
-        lines = [x.rstrip('\r') for x in block.split('\n')]
-        for i, line in enumerate(lines):
-            m = SRT_TIME.search(line)
-            if m:
-                body = '\n'.join(x.strip() for x in lines[i + 1:] if x.strip())
-                if body:
-                    out.append((parse_time(m[1]), parse_time(m[2]), body))
-                break
+    for number, block in enumerate(re.split(r'\r?\n\s*\r?\n', text.strip().lstrip('\ufeff')), 1):
+        if not block.strip():
+            continue
+        lines = block.splitlines()
+        i = int(lines[0].strip().isdigit())
+        line = lines[i].strip() if i < len(lines) else ''
+        m = SRT_TIME.match(line)
+        if m and line[m.end():] and not SRT_PLACE.fullmatch(line, m.end()):
+            m = None
+        body = '\n'.join(x.strip() for x in lines[i+1:] if x.strip())
+        if not m or not body or re.search(r'(?m)^\s*\d+:\d+:\d+[.,]\S+\s*-->', body):
+            raise Bad(f'第 {number} 块字幕缺少文字或时间格式不对，请检查。')
+        out.append((parse_time(m[1]), parse_time(m[2]), body))
     return out
 
 

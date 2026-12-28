@@ -144,7 +144,10 @@
       var t = e.target && e.target.closest ? e.target.closest('.md-go[data-href]') : null, open = opener();
       if (!t || !open || e.type === 'keydown' && e.key !== 'Enter') return;
       e.preventDefault(); e.stopPropagation();
-      try { var r = open(t.getAttribute('data-href')); if (r && r.catch) r.catch(function () {}); } catch (x) {}
+      var warn = function (text) { if (root.errorNote) root.errorNote(Error(text)); else t.title = text; };
+      Promise.resolve().then(function () { return open(t.getAttribute('data-href')); }).then(function (r) {
+        if (r && r.ok === false) warn('这个网址不能从软件里打开。');
+      }, function () { warn('打不开系统浏览器，请检查默认浏览器设置。'); });
     };
     root.document.addEventListener('click', go, true); root.document.addEventListener('keydown', go, true);
   }

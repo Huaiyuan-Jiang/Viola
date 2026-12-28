@@ -44,9 +44,11 @@ HELD_NOTE = '检查{names}这次没运行：项目里的检查文件有新加、
 # A new project the user makes in the window starts with these on (every one off, the first film went out unchecked; the member
 # switched on 13 itself). What holds for almost any film and needs nothing extra installed; not the ones about one kind of work (停顿 for talk,
 # 过短镜头 that a beat edit trips on purpose, 重复画面), nor 人脸字幕遮挡 (OpenCV), 剪映草稿 and 后期 (only with those).
-DEFAULT_ON = ('编码器', '响度', '交付响度', '字幕时长', '字幕位置', '素材都在', '出片后黑屏静音', '画面空档', '剪开处闪帧', '声音咔哒', '成片大小', '色彩标签')
+DEFAULT_ON = ('编码器', '响度', '交付响度', '字幕时长', '字幕位置', '素材都在', '出片后黑屏静音', '画面空档', '声音咔哒', '成片大小', '色彩标签')
 RETIRED = {'480p预览': '预览.py'}   # templates no longer shipped, and their script: a project that has one on can still switch it off
+UNFINISHED = '默认交付检查_没开完.json'   # 新建项目时还没开成的那几条；用户动过开关的随即划掉，所以不会把用户关掉的又打开
 GONE = '（已被删除）'
+UNSTARTED = '检查要用的文件写不进去，这条没能启动（{error}）'
 WITHDRAWN = '"静止.py"'.encode()   # the built-in 静止画面, taken out: a picture that holds still is no fault, and members animated films to pass it. A project that has it on still has the files; they never run
 
 
@@ -158,6 +160,7 @@ def shipped(key, data):
         return False
 
 
+ours = shipped   # what counts as the software's own check as it wrote it: tools/old_checks.py adds the versions shipped before
 _MISSING = object()
 
 
@@ -170,9 +173,37 @@ def _approve(top, changes, whole=False):
         if table is not _MISSING and not isinstance(table, dict):
             raise ValueError(f'检查确认记录（{path}）现在读不到或格式不对，这次没有改，免得丢掉其他项目的确认记录。若确认文件已损坏，可先备份再删除它。')
         table, key = ({} if table is _MISSING else table), str(Path(top).resolve())
-        table[key] = {k: v for k, v in dict(table[key] if isinstance(table.get(key), dict) and not whole else {}, **changes).items() if v}
+        previous = table[key] if isinstance(table.get(key), dict) else {}
+        if whole:   # 重新批准用户的修改，不改变软件最初装入的版本。
+            previous = {k: v for k, v in previous.items() if k.startswith('默认/')}
+        table[key] = {k: v for k, v in dict(previous, **changes).items() if v}
         facts.wrote(user_dir() / APPROVED, data := (json.dumps(table, ensure_ascii=False, indent=1) + '\n').encode('utf-8'))   # what the software leaves there
         _atomic_bytes(user_dir() / APPROVED, data)   # told first to a desk at work in another process too: its put-back never falls between
+
+
+def check_version(taken, source, name):
+    """What can change the result of check `name`: its spec, the files that names, the ones those name in turn, and any file no check names (it may be
+    found some other way). Never what only other checks are made of: one of them switched on, off or changed asks nothing of this one again."""
+    files = {rel: data for (mine, rel), data in zip(map(_split, taken), taken.values()) if mine == source}
+    if f'{name}.json' not in files:
+        return None
+    texts = {rel: '' if b'\0' in data else data.decode('utf-8', 'ignore') for rel, data in files.items()}
+    texts.update({rel: re.sub(r'(?:\\u[0-9a-fA-F]{4})+', lambda m: json.loads(f'"{m[0]}"'), texts[rel]) for rel in files if rel.endswith('.json')})   # a name as json.dumps writes it unless told not to
+    named = {rel: re.compile(rf'(?<!\w){re.escape(Path(rel).name)}(?!\w)' + rf'|\b(?:import|from)\b[^\n]*(?<!\w){re.escape(Path(rel).stem)}(?!\w)' * rel.endswith('.py'))
+             for rel in files}
+
+    def reach(spec):
+        seen, todo = {spec}, [spec]
+        while todo:
+            text = texts[todo.pop()]
+            todo += (more := [rel for rel in files.keys() - seen if Path(rel).stem in text and named[rel].search(text)])
+            seen.update(more)
+        return seen
+    specs = {rel for rel in files if rel.endswith('.json') and '/' not in rel}
+    own = reach(f'{name}.json')
+    others = specs.union(*(reach(rel) for rel in specs)) | {rel for rel in files if ours(f'{source}/{rel}', files[rel])}   # a template's helper may outlive its check
+    seen = sorted((rel, hashlib.sha256(data).hexdigest()) for rel, data in files.items() if rel in own or rel not in others)
+    return hashlib.sha256(json.dumps(seen).encode()).hexdigest()
 
 
 def version(taken):
@@ -243,12 +274,17 @@ def take(home, record, earlier=None):
 
 
 def unpack(taken, source):
-    """A folder of its own, outside the project, with one source's checks as they were taken."""
-    folder = Path(tempfile.mkdtemp(prefix='creator_check_'))
-    for (mine, rel), data in zip(map(_split, taken), taken.values()):
-        if mine == source and rel:
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            (folder / rel).write_bytes(data)
+    """A folder of its own, outside the project, with one source's checks as they were taken; the error itself when they could not be written."""
+    folder = None
+    try:
+        folder = Path(tempfile.mkdtemp(prefix='creator_check_'))
+        for (mine, rel), data in zip(map(_split, taken), taken.values()):
+            if mine == source and rel:
+                (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                (folder / rel).write_bytes(data)
+    except OSError as error:   # 准备不好只算这一处的检查没能启动，别处的照跑，做好的片子照交
+        folder and shutil.rmtree(folder, ignore_errors=True)
+        return error
     return folder
 
 
@@ -278,25 +314,144 @@ def notice(home, job=None, seat=None, busy=(), carried=False):
     return text
 
 
-def waive(home, name, reason='', seat=None, rid=None):
+def waive(home, name, reason='', seat=None, rid=None, scope=None):
     """The user lets check `name` pass once (for `seat` only, when given): the next time it fails or breaks at a delivery.
     `rid`: the request's own id, so that one handed to a desk that stopped just then is not written twice."""
     with USING:
         log = events.read(home)
-        if rid and any(e.get('rid') == rid for e in log if e['kind'] == 'waive'):
+        if rid and any(e.get('rid') == rid for e in log if e['kind'] in ('waive', 'waive.scoped')):
             return None
+        if scope is not None:  # Old versions must never read a selection as a whole-check waiver.
+            return events.emit(home, 'waive.scoped', sender='owner', id=rid or uuid.uuid4().hex, check=name, reason=reason, seat=seat, rid=rid, scope=scope)
         return events.emit(home, 'waive', sender='owner', id=1 + sum(e['kind'] == 'waive' for e in log), check=name, reason=reason, seat=seat, rid=rid)
 
 
-def waiver(home, name, seat, job):
+def _stamp(work, rel):
+    try:
+        info = (Path(work) / rel).stat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    except OSError:
+        return None
+
+
+def _content_id(work, files, starting, cached):
+    """Only failed checks need an identity. Share reads within one delivery, never across submissions."""
+    hashes = []
+    for rel in files:
+        before = starting.get(rel)
+        if not before or not check.inside(work, rel) or _stamp(work, rel) != before:
+            return None
+        if rel not in cached:
+            digest = hashlib.sha256()
+            try:
+                with (Path(work) / rel).open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        digest.update(block)
+            except OSError:
+                return None
+            if _stamp(work, rel) != before:
+                return None
+            cached[rel] = digest.hexdigest()
+        hashes.append((rel, cached[rel]))
+    return hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
+
+
+def matches(event, got, job):
+    if 'scope' not in event:
+        # The old picker saved a partial selection as prose alone, with no files or member.
+        return event['kind'] == 'waive' and not str(event.get('reason', '')).startswith('只放行这几处：')
+    s = event['scope']
+    if not got or not isinstance(s, dict) or s.get('state') != got['state'] or not s.get('seat') or s['seat'] != event.get('seat'):
+        return False
+    if s.get('check_version') != got.get('check_version'):
+        return False
+    files = got.get('files', [])
+    if s.get('files') != files or (not files and str(s.get('job')) != str(job)):
+        return False
+    if files and (not got.get('content_id') or s.get('content_id') != got['content_id']):
+        return False
+    if not got['problems']:
+        return s.get('problems') == [] and s.get('why') == got['why']
+    return bool(Counter(got['problems']) & Counter(s.get('problems') or []))
+
+
+def waiver(home, name, seat, job, got=None):
     """The user's unused waiver for this check, now used by this job; None when there is none."""
     with USING:
         log = events.read(home)
         used = {e['waive'] for e in log if e['kind'] == 'waive.used'}
-        found = next((e for e in log if e['kind'] == 'waive' and e['check'] == name and e['id'] not in used and e.get('seat') in (None, seat)), None)
+        found = next((e for e in log if e['kind'] in ('waive', 'waive.scoped') and e['check'] == name and e['id'] not in used
+                      and e.get('seat') in (None, seat) and matches(e, got, job)), None)
         if found:
             events.emit(home, 'waive.used', waive=found['id'], job=job, seat=seat, check=name)
         return found
+
+
+def let_pass(home, label, seat, job, got, used):
+    """Every waiver the user gave for this very result, all used by this delivery (one place let pass in the window, another on the phone):
+    the places they name are taken out, and with none left the check is waived. A place no waiver names stays."""
+    whole, covered, reasons = got['problems'], [], []
+    while used:
+        scope, remaining = used.get('scope'), list(got['problems'])
+        reasons += [used['reason']] * bool(used['reason'])
+        if scope is not None:
+            got.setdefault('waived_round', scope.get('round'))
+            # Keep earlier choices only in the result for the remaining places.
+            # A fresh waiver must still match a newly selected place.
+            for problem in scope['problems'] + (scope.get('previous') or []):
+                if problem in remaining:
+                    remaining.remove(problem)
+                    covered.append(problem)
+        if scope is None or not remaining:
+            got.update(state='waived', problems=whole, why=f'{got["why"] or "；".join(whole)}；你放行了这一次' + (f'：{"；".join(reasons)}' if reasons else ''))
+            got.pop('waived_problems', None)
+            return
+        got.update(waived_problems=covered, problems=remaining)
+        used = waiver(home, label, seat, job, got)
+
+
+def subtitle_choices(work, record, checks, said):
+    """A numbered answer can explain only the same short captions sent back by our own template."""
+    c = next((x for x in checks if x['name'] == '字幕时长' and x.get('source') == '项目/checks'
+              and x['state'] == 'failed' and x['problems']), None)
+    if not c:
+        return said
+    taken = TAKEN.get(str(record), {})
+    try:
+        for name in ('字幕时长.json', '_剪法.py', '_ff.py'):
+            key = '项目/checks/' + name
+            if not ours(key, taken.get(key)):   # one the user changed says what it says
+                return said
+        files = []
+        for rel in c['files']:
+            info = (Path(work) / rel).stat()
+            files.append([rel, info.st_size, info.st_mtime_ns])
+        path = Path(record) / '字幕时长.json'
+        last = events.load(path, {})
+        scope = dict(files=files, problems=c['problems'], evidence=c['evidence'], version=c['check_version'])
+        same = isinstance(last, dict) and last.get('scope') == scope
+        reasons = dict(last.get('reasons', {})) if same else {}
+        numbers = {str(i) for i in range(1, len(c['problems']) + 1)}
+        keep = []
+        for line in said.splitlines():
+            m = re.fullmatch(r'\s*照样出\s*([0-9]+(?:\s*[、,，]\s*[0-9]+)*)\s*[:：]\s*(\S.*)', line)
+            selected = set(re.split(r'\s*[、,，]\s*', m[1])) if m else set()
+            if same and selected and selected <= numbers - reasons.keys():
+                reasons.update(dict.fromkeys(selected, m[2].strip()))
+            else:
+                keep.append(line)
+        events.save(path, dict(scope=scope, reasons=reasons))
+    except (OSError, ValueError, TypeError):
+        return said
+    left = [(str(i), p) for i, p in enumerate(c['problems'], 1) if str(i) not in reasons]
+    c['problems'] = [p for _, p in left]
+    if reasons:
+        c['explanations'] = reasons
+    if left:
+        c['tell'] += ' 若有意保留，单起一行写「照样出 编号：原因」。字幕编号为' + '；'.join(f'{n} {p}' for n, p in left) + '。'
+    else:
+        c.update(state='skipped', why='成员已逐处说明保留短字幕的原因')
+    return '\n'.join(keep) if reasons else said
 
 
 def judged(work, record, stop=None, kit=False, said=''):
@@ -310,6 +465,10 @@ def judged(work, record, stop=None, kit=False, said=''):
     made = [] if result['fault'] or not mine else newest(result['changed']) + (again(work, record, said) if not facts.handed(work, result['changed']) else [])   # a gate fault looks at nothing
     matched = set()
     checks = [] if result['fault'] or not mine else run(work, record, made, card.get('deliver', {}), job.get('seat'), stop, kit, matched)
+    if not kit and checks:
+        clean = subtitle_choices(work, record, checks, said)
+        if clean != said:
+            result['clean_reply'] = clean
     told = {n for c in checks if c['state'] == 'failed' for n in map(Path, made) if n.name in ''.join(c['problems'])}   # a check of the user's said it already
     made = facts.handed(work, matched)   # the batch offered to the checks, not every change in the project
     result.update(looked=made, check_counts=Counter((c['state'] for c in checks), passed=0, failed=0, skipped=0))
@@ -320,16 +479,25 @@ def judged(work, record, stop=None, kit=False, said=''):
     if not checks and not floor:
         return dict(result, checks=[], broken=[], unconfirmed=[])
     issues = list(result['issues']) + floor
+    reminders = [c for c in checks if c.get('advisory') and c['state'] in ('failed', 'broken', 'later')]
+    for c in reminders:
+        c['reminder'] = f'「{c["title"]}」' + ('；'.join(c['problems']) or c['why'] or '未能核实')
     for c in checks:
-        if c['state'] == 'failed':   # what it is told is what the check said, the sentence its writer gave and what it measured, as they are
+        if c['state'] == 'failed' and not c.get('advisory'):   # what it is told is what the check said, the sentence its writer gave and what it measured, as they are
             problem, seen = '；'.join(c['problems']).rstrip('。') or '检查未返回具体原因', '；'.join(f'{x["label"]} {x.get("measured", x["value"])}' for x in c['evidence'] if 'value' in x)
             issues.append(dict(code='rule', where=f'检查「{c.get("title", c["name"])}」', problem=problem + '。', fix=c['tell'] + f'（量到的：{seen}）' * bool(seen),
                                **({'parts': [p.rstrip('。') + '。' for p in c['problems']]} if len(c['problems']) > 1 else {}), sign=f'rule{c["name"]}{problem}{seen}'))   # the numbers are in the evidence: one that moved is something new
-    broken, later, held = ([c for c in checks if c['state'] == s] for s in ('broken', 'later', HELD))
+    broken, later, held = ([c for c in checks if c['state'] == s and not c.get('advisory')] for s in ('broken', 'later', HELD))
     shut = lambda c: ('出错了' if c in broken else '', c['why'])   # noqa: E731   the checks one reason kept from running are named together, the reason once
-    notes = ['检查' + '、'.join(f'「{c.get("title", c["name"])}」' for c in broken + later if shut(c) == (state, why)) + f'{state}（{why}），不是你的问题。' for state, why in dict.fromkeys(map(shut, broken + later))] + [
+    skipped = {}
+    for i, c in enumerate(checks):
+        if c['state'] == 'skipped' and c.get('why'):
+            why = c['why']
+            group = None if '找不到对应的时间线' in why else i
+            skipped.setdefault((group, why), []).append(f'「{c.get("title", c["name"])}」')
+    notes = [c['reminder'] for c in reminders] + ['检查' + '、'.join(f'「{c.get("title", c["name"])}」' for c in broken + later if shut(c) == (state, why)) + f'{state}（{why}），不是你的问题。' for state, why in dict.fromkeys(map(shut, broken + later))] + [
         HELD_NOTE.format(names='、'.join(f'「{c.get("title", c["name"])}」' for c in held), why=held_why(held))] * bool(held) + [   # one note for them all, the reason once
-        f'检查「{c.get("title", c["name"])}」这次跳过了：{c["why"]}。跟用户说到它时照这个原因说。' for c in checks if c['state'] == 'skipped' and c.get('why')]   # the reason is passed on, so the reply never says no reason was given
+        f'检查{"、".join(names)}这次跳过了：{why}。跟用户说到它时照这个原因说。' for (_, why), names in skipped.items()]   # the reason is passed on, so the reply never says no reason was given
     return dict(result, passed=not issues and not broken and not later and not held, issues=issues, checks=checks, broken=broken, unconfirmed=held,   # not run through is not passed
                 feedback=check.words(issues, result['fixed'], notes, held=bool(broken or later or held)))
 
@@ -338,7 +506,7 @@ held_why = lambda held: UNSURE_WHY.replace('【条数】', str(len(held))).rstri
 
 def before(work, record):
     """What earlier jobs of the project made (never the user's own material) and is still in the folder."""
-    made = {c for r in Path(record).parent.glob('*/result.json') if r.parent != Path(record) for c in events.load(r, {}).get('changed', [])}
+    made = {c for r in Path(record).parent.glob('*/result.json') if r.parent != Path(record) for c in events.meta(r).get('changed') or []}   # meta: one old job's file cut short by a power cut is passed over, never the end of every later job
     return [c for c in sorted(made) if check.inside(work, c) and (Path(work) / c).is_file()]
 
 
@@ -351,13 +519,12 @@ VERSION = re.compile(r'^(.*?)[_\-\s]*v(\d+)$', re.I)
 
 
 def newest(changed):
-    """The files a job changed but for one a later version of the same job stands in for: X_v1 when X…_v2 is there too (the newer name starts
-    with the older one's, its number bigger: a check measures the newest version only, so an older one left beside it never fails a job)."""
+    """The files a job changed but for one a later version of the same job stands in for: X_v1 when X_v2 is there too (the same stem, its number bigger: a check measures the newest version only, so an older one left beside it never fails a job)."""
     def parts(rel):
         m = VERSION.match(Path(rel).stem)
         return m and (Path(rel).parent, Path(rel).suffix.lower(), m.group(1).casefold(), int(m.group(2)))
     seen = [parts(rel) for rel in changed]
-    return [rel for rel, a in zip(changed, seen) if not (a and any(b and b[:2] == a[:2] and b[3] > a[3] and (b[2] == a[2] or b[2].startswith(a[2] + '_')) for b in seen))]
+    return [rel for rel, a in zip(changed, seen) if not (a and any(b and b[:2] == a[:2] and b[3] > a[3] and b[2] == a[2] for b in seen))]
 
 
 def hidden(work, shown):
@@ -371,6 +538,38 @@ def hidden(work, shown):
 HIDDEN = '把它放回原来的地方。上一版留在项目文件夹里，不挪不删；检查只量每份成片最新的那一版，留着的旧版不会让检查不过。用户明说不要旧版时才删。'
 
 
+def _reminders(home, taken):
+    """只认当初装进去的说明和程序。旧项目没有副本指纹时，仍要和随包文件核对。"""
+    table = events.peek(user_dir() / APPROVED, {})
+    mine = table.get(str(home.parent.resolve())) if isinstance(table, dict) else None
+    mine = mine if isinstance(mine, dict) else {}
+    try:
+        enabled = events.load(_fenced(home.parent, home.name, '默认交付检查.json'), [])
+    except (OSError, ValueError):
+        enabled = DEFAULT_ON
+    prefix = f'项目/{WORKSHOP_DIR}/'
+    reminders = set()
+    for name in DEFAULT_ON:
+        spec = f'{name}.json'
+        if prefix + spec not in taken:
+            continue
+        saved = '默认/' + spec in mine
+        if not saved and (not isinstance(enabled, (list, tuple)) or name not in enabled):
+            continue
+        try:
+            script = json.loads(taken[prefix + spec])['run'][1]
+            if not isinstance(script, str) or Path(script).name != script:
+                continue
+        except (ValueError, IndexError, KeyError, TypeError, RecursionError):
+            continue
+        files = (spec, script, '_ff.py')
+        if all(prefix + f in taken and (
+                mine.get('默认/' + f) == hashlib.sha256(taken[prefix + f]).hexdigest() if saved
+                else shipped(prefix + f, taken[prefix + f])) for f in files):
+            reminders.add(name)
+    return reminders
+
+
 def run(work, record, changed, deliver, seat, stop=None, kit=False, matched=None):
     """Each check of this job on the files it changed or delivered: [dict(name, source, rule, tell, state, problems, evidence, why, seconds)].
     state: passed, failed, broken, skipped (none of its files in this job), waived (the user let a failure pass), later (a member's own run
@@ -379,6 +578,7 @@ def run(work, record, changed, deliver, seat, stop=None, kit=False, matched=None
     taken = TAKEN.get(str(record)) or {}
     files = [rel for rel in dict.fromkeys([*changed, *deliver]) if check.inside(work, rel) and (Path(work) / rel).is_file()   # one deleted is not there to look at, one outside is never handed over
              and not any(part.startswith('.') for part in Path(rel).parts)]   # nor the software's own in a hidden folder 
+    starting, cached = {rel: _stamp(work, rel) for rel in files} if not kit else {}, {}
     end, out, places = time.time() + KIT_S if kit else None, [], {source: unpack(taken, source) for source in folders(home)}
     fault = dict(name='检查文件夹', source='项目', rule='', tell='', state='broken', problems=[], evidence=[], seconds=0)
     if BIG in taken:   # a fault of the gate on every job it holds, however many checks were read before the cap
@@ -391,18 +591,27 @@ def run(work, record, changed, deliver, seat, stop=None, kit=False, matched=None
     earlier = [str(Path(work) / rel) for rel in before(work, record) if rel not in files] if checks else []   # for a check that tells pieces from material (成片大小)
     if any(b.endswith(GONE) for b in bad) and BIG not in taken and LINKED not in taken and all(source == '用户' for _, (source, _) in checks):   # said even with no check left; nothing can be confirmed until a link is gone
         out.append(dict(fault, name='项目里的检查', state=HELD, why=''))
+    advisory = _reminders(home, taken) if checks else set()
     try:
         for label, (source, name) in checks:
             # never started when not every file of the project's is what the user stood behind; the user's own of the same name still runs
             got = dict(fault, source=source, why=LINK_WHY) if source != '用户' and LINKED in taken else dict(fault, source=source, state=HELD, why='') if (
-                source != '用户' and UNSURE in taken) else one(work, record, places[source], name, source, files, seat, stop, end, earlier, matched)
+                source != '用户' and UNSURE in taken) else dict(fault, source=source, why=UNSTARTED.format(error=places[source])) if isinstance(places[source], OSError) else one(work, record, places[source], name, source, files, seat, stop, end, earlier, matched)
+            if got['state'] == 'broken':
+                got.setdefault('files', sorted(files))
+            if got['state'] in ('failed', 'broken'):
+                got['check_version'] = check_version(taken, source, name)
             got.update(name=label, title=got.get('title', title_of(name)) + label[len(name):])
-            if not kit and got['state'] in ('failed', 'broken') and got['why'] != LINK_WHY and (used := waiver(home, label, seat, Path(record).name)):
-                got.update(state='waived', why=f'{got["why"] or "；".join(got["problems"])}；你放行了这一次' + (f'：{used["reason"]}' if used['reason'] else ''))
+            if name in advisory and source == f'项目/{WORKSHOP_DIR}' and got['state'] != HELD:
+                got['advisory'] = True
+            if not kit and got['state'] in ('failed', 'broken') and got.get('files') and not got.get('advisory'):   # a reminder holds nothing up: there is nothing to let pass
+                got['content_id'] = _content_id(work, got['files'], starting, cached)
+            if not kit and got['state'] in ('failed', 'broken') and got['why'] != LINK_WHY and not got.get('advisory') and (used := waiver(home, label, seat, Path(record).name, got)):
+                let_pass(home, label, seat, Path(record).name, got, used)
             out.append(got)
     finally:
         for folder in places.values():
-            shutil.rmtree(folder, ignore_errors=True)
+            isinstance(folder, OSError) or shutil.rmtree(folder, ignore_errors=True)
     return out
 
 
@@ -417,6 +626,7 @@ def one(work, record, folder, name, source, files, seat, stop, end, earlier=(), 
         return dict(got, why=f'{source}的检查文件 {name}.json 无法读取或格式不对（{error}）')
     got.update(rule=str(spec.get('rule', '')), tell=str(spec.get('tell', '')), title=title_of(name, spec))
     mine = [rel for rel in files if any(fnmatch.fnmatch(rel.casefold(), p.casefold()) for p in patterns)]
+    got['files'] = sorted(mine)
     if not mine:
         return dict(got, state='skipped', why='这次没有改到或交出它要查的文件')
     if stop and stop() or end and time.time() > end:   # nothing more is started once stopped, or once a member's own run is out of time
@@ -424,8 +634,11 @@ def one(work, record, folder, name, source, files, seat, stop, end, earlier=(), 
     if matched is not None:   # the files offered to this round's checks, never inferred from an earlier answer or the folder afterwards
         matched.update(mine)
     out = Path(record) / 'checks' / f'{uuid.uuid4().hex[:8]}_{name}'   # each run its own folder: a member's run and the delivery's may overlap
-    out.mkdir(parents=True)
-    events.save(out / 'input.json', dict(work=str(work), files=[str(Path(work) / rel) for rel in mine], seat=seat, job=Path(record).name, earlier=list(earlier)))
+    try:
+        out.mkdir(parents=True)
+        events.save(out / 'input.json', dict(work=str(work), files=[str(Path(work) / rel) for rel in mine], seat=seat, job=Path(record).name, earlier=list(earlier)))
+    except OSError as error:   # 结果没地方写，这条就没跑成；不能让整件活跟着断
+        return dict(got, why=UNSTARTED.format(error=error))
     program = sys.executable if run[0] in ('python', 'python3', 'py') else str(folder / run[0]) if (folder / run[0]).is_file() else run[0]
     started, deadline, late = time.time(), time.time() + min(max(limit, 1), MOST_S), None
     try:
@@ -455,7 +668,10 @@ def one(work, record, folder, name, source, files, seat, stop, end, earlier=(), 
         if type(result['passed']) is not bool:
             raise TypeError
     except (OSError, ValueError, KeyError, TypeError):   # a program that crashed exits 1 as well: only the file says passed or failed
-        tail = (out / 'output.txt').read_text(encoding='utf-8', errors='replace')[-300:].strip()
+        try:
+            tail = (out / 'output.txt').read_text(encoding='utf-8', errors='replace')[-300:].strip()
+        except OSError:
+            tail = ''
         raw = 'Traceback' in tail or 'File "' in tail   # a program's own crash goes to the evidence; a sentence a check wrote for people stays in the words
         return dict(got, why=f'这条检查自己出错了，没有查完（错误码 {proc.returncode}），不算没通过' + f'：{tail}' * bool(tail and not raw), evidence=[dict(label='检查程序最后的输出', text=tail)] * raw)
     if result['passed'] and isinstance(result.get('skipped'), str) and result['skipped'].strip():   # none of what it was given is its to look at
@@ -566,6 +782,13 @@ def toggle_template(project_dir, name, enabled):
 def _toggle(top, target, name, script_name, spec_dst, enabled):
     fence = lambda *rel: _fenced(top, target.parent.name, WORKSHOP_DIR, *rel)   # noqa: E731
     fence()
+
+    def crossed_off():
+        path = _fenced(top, target.parent.name, UNFINISHED)
+        left = events.peek(path, []) if path.exists() else []
+        if isinstance(left, list) and name in left:
+            events.save(path, [n for n in left if n != name])
+
     if enabled:
         files = [f for f in dict.fromkeys(['_ff.py', script_name, f'{name}.json']) if f and (TEMPLATES_DIR / f).is_file()]
         prev = {f: fence(f).read_bytes() if fence(f).is_file() else None for f in files}
@@ -574,13 +797,19 @@ def _toggle(top, target, name, script_name, spec_dst, enabled):
             for file in files:   # the spec last: a check is there once all it needs is
                 _atomic_bytes(fence(file), data := (TEMPLATES_DIR / file).read_bytes())
                 wrote[f'项目/{WORKSHOP_DIR}/{file}'] = hashlib.sha256(data).hexdigest()
+            defaults = events.peek(_fenced(top, target.parent.name, '默认交付检查.json'), [])
+            if name in DEFAULT_ON and isinstance(defaults, list) and name in defaults:
+                wrote.update({'默认/' + k.split('/')[-1]: v for k, v in wrote.items()})
             _approve(top, wrote)
         except BaseException:
             for file, old in reversed(list(prev.items())):
                 with contextlib.suppress(OSError, ValueError):
                     _atomic_bytes(fence(file), old) if old is not None else fence(file).unlink(missing_ok=True)
             raise
+        with contextlib.suppress(OSError):   # 没划掉也只是再开一遍同一条
+            crossed_off()
     else:   # every other spec looked at first, whatever is written in it; only then anything deleted
+        crossed_off()   # 划不掉就不关，免得下次打开项目又给他开上
         remaining_specs = [p for p in target.glob('*.json') if p.name != spec_dst.name] if target.is_dir() else []
         used_scripts = set()
         for other in remaining_specs:
@@ -612,12 +841,28 @@ def _toggle(top, target, name, script_name, spec_dst, enabled):
 def default_checks(project_dir):
     """Switch on DEFAULT_ON in a project the user has just made, as the user switching each on (toggle_template); one already there or no longer
     shipped is passed over. The names switched on."""
-    done = []
-    for name in DEFAULT_ON:
-        if (TEMPLATES_DIR / f'{name}.json').is_file() and not (_checks_dir(project_dir) / f'{name}.json').is_file():
+    home = _checks_dir(project_dir).parent
+    marker, unfinished = (_fenced(home.parent, home.name, n) for n in ('默认交付检查.json', UNFINISHED))
+    missing = lambda names: [n for n in names if (TEMPLATES_DIR / f'{n}.json').is_file() and not (_checks_dir(project_dir) / f'{n}.json').is_file()]   # noqa: E731
+    if marker.exists():   # 开过的项目只补当初没开成的，用户关掉的不动
+        left = events.load(unfinished, [])
+        new = missing([n for n in DEFAULT_ON if n in left]) if isinstance(left, list) else []
+    else:
+        new = missing(DEFAULT_ON)
+        events.save(unfinished, new)   # 先记下要开哪几条：开到一半断了，下次打开项目接着开
+        events.save(marker, new)
+    failed = None
+    for name in new:
+        try:
             toggle_template(project_dir, name, True)
-            done.append(name)
-    return done
+        except TimeoutError:   # 别的程序占着这个项目的检查，后面的也一样要等：留到下次
+            raise
+        except (ValueError, OSError) as error:   # 这一条没开成，别的照开
+            failed = failed or error
+    if failed:
+        raise failed
+    unfinished.unlink(missing_ok=True)
+    return new
 
 
 def draft_check_scaffold(project_dir, title, natural_rule, replace=False):

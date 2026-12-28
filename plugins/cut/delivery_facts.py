@@ -81,11 +81,19 @@ def receipt(messages):
     return row
 
 
-def box_data(box, name):
+def completed(box):
+    # 读的内容、核对的时间和交片记录中的文件名必须来自同一份回执。
+    return box_data(box, 'result.json', with_time=True)
+
+
+def box_data(box, name, *, with_time=False):
     """只读交片目录内指定的普通记录，目录联接或替换中的文件不读。"""
     if name not in ('timeline.json', 'proof.json', 'result.json', 'request.json'):
         raise ValueError
     path = Path(box).absolute() / name
+    if name == 'result.json':
+        from . import saved_review
+        path = saved_review.receipt(path.parent)
 
     def checked():
         if '..' in path.parts:
@@ -114,7 +122,7 @@ def box_data(box, name):
     if not isinstance(doc, dict):
         raise ValueError
     used(path)
-    return doc
+    return (doc, before.st_mtime) if with_time else doc
 
 
 def read(root, path):
@@ -175,15 +183,21 @@ def longest(subs):
 
 def voice(doc):
     """只认一份明确的录音。每段记原声起止、成片起点和倍速。"""
+    from . import audible
     spans, sources = [], set()
     for track in doc.get('tracks') or []:
         if track.get('kind') != 'audio' or track.get('muted') or track.get('volume') == 0 or not re.search('口播|配音|旁白|解说|人声|录音', track.get('name') or ''):
             continue
         for c in track.get('clips') or []:
-            if c.get('muted') or c.get('volume') == 0 or not c.get('media'):
+            if c.get('hidden'):
                 continue
-            a, t, rate, dur = (float(c.get(k, v)) for k, v in [('in', 0), ('start', 0), ('speed', 1), ('duration', 0)])
-            if not (rate > 0 and dur > 0 and all(map(math.isfinite, [a, t, rate, dur]))) or c.get('freeze'):
+            try:
+                t, end = audible.bounds(c)
+                end = audible.voice_end(doc, track, c, t, end)
+                if end is None or end <= t:
+                    continue
+                a, rate, dur = c.get('in', 0), c.get('speed', 1), end - t
+            except (ValueError, TypeError, AttributeError, OverflowError):
                 return None
             sources.add(c['media'])
             spans.append((a, a + dur * rate, t, rate))
@@ -326,7 +340,7 @@ def quote_issues(root, scratch, note, text, got, where):
             a, b = found[0]
             at = retained(spans, a, b)
             if at is not None:
-                out.append(f'{note.name} 第 {n} 行把「{quote[:40]}」列为已删，原录音 {a:.3f} 到 {b:.3f} 秒仍在{where}第 {at:.1f} 秒。核听这句，按实际取舍改说明或重新出片。')
+                out.append(f'{note.name} 第 {n} 行把「{quote[:40]}」列为已删，原录音 {a:.3f} 到 {b:.3f} 秒仍在{where}第 {at:.1f} 秒。核对这句的逐词时间，按实际取舍改说明或重新出片。')
     return out[:4]
 
 
@@ -490,9 +504,11 @@ def check(work, scratch, started, exports, proof_of, length, loudness, line_limi
             else:
                 box, total = proof_of(root, scratch, film, 0)[0], None
             doc, loud = {}, None
-            result = data(root, box / 'result.json') if box else {}
-            if result.get('file') == film.relative_to(root).as_posix() and not result.get('range') and (
-                    film.stat().st_mtime <= (box / 'result.json').stat().st_mtime + 1):
+            try:
+                result, when = completed(box) if box and box.resolve().is_relative_to(root) else ({}, 0)
+            except (OSError, ValueError, RecursionError):
+                result, when = {}, 0
+            if result.get('file') == film.relative_to(root).as_posix() and not result.get('range') and film.stat().st_mtime <= when + 1:
                 doc = data(root, box / 'timeline.json')
                 loud = loudness(box)
             cache[film] = doc, total, loud

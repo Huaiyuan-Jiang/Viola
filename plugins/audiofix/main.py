@@ -26,7 +26,7 @@ LEVELS = dict(off=('关闭', 0, 0), light=('轻', 80, 6), mid=('中', 90, 12), s
 DEESS = 'deesser=i=0.4:m=0.5:f=0.5'
 COMPRESS = 'acompressor=threshold=-24dB:ratio=2.5:attack=15:release=200:makeup=2'
 SIDE_GAP = 24        # 两边电平差超过这么多 dB，算只有一边有声
-HONEST_SPLIT = '伴奏和人声都是模型估计出来的，不是原始分轨：可能有音乐残留，也可能吃掉一点笑声、喊叫和音效。交给用户之前请先抽听几段，不要只看响度。'
+HONEST_SPLIT = '伴奏和人声都是模型估计出来的，不是原始分轨：可能有音乐残留，也可能吃掉一点笑声、喊叫和音效。需要核对音质时，由小薇申请听写帮手，用户本人在听音卡上点「只发这一次」后，才由听写帮手听那一段，成员自己不能听。没请帮手听过就说清音质还没核实。'
 CH_NAME = ('左', '右')
 
 
@@ -106,17 +106,24 @@ def f1(x):
     return '无' if x is None else f'{x:.1f}'
 
 
-def quoted(word):
-    return word if re.fullmatch(r'[^\s"]+', word) else '"' + word + '"'
+def suggested(ctx, cmd, rel, *opts):
+    if ctx.get('resume'):
+        return ctx['resume']('audiofix', cmd, *opts, '--', rel, files=[rel])
+    return ' '.join(('audiofix', cmd, '录音文件' if ctx.get('later') else rel, *opts))
 
 
-def later_hint(args, rel, seconds, limit):
+def later_hint(ctx, rel, seconds, limit):
     return (f'{rel} 有 {seconds / 60:.1f} 分钟，这条命令一次调用要在两分钟内返回，前台只做 {limit / 60:g} 分钟以内的。在后台做（不设期限，做完回话里有结果）：\n'
-            'later @audiofix ' + ' '.join(quoted(a) for a in args))
+            + ctx['to_background']())
 
 
-def add_line(ep, rel, seconds, why):
-    return f'放进时间线：cut add {quoted(ep)} {quoted(rel)} --dur {seconds:.2f} --why "{why}"'   # 带空格的名字加引号，照抄不断开
+def add_line(ep, rel, seconds, why, ctx):
+    if ctx.get('resume') or ctx.get('later'):
+        if ctx.get('later') or ep == '集名':
+            return f'把这份录音放进时间线时，用 cut add 指定集名和文件，时长 {seconds:.2f} 秒。'
+        return '放进时间线：' + ctx['resume']('cut', 'add', ep, rel, '--dur', f'{seconds:.2f}', '--why', why, files=[rel])
+    quote = ctx.get('quote_path', str)
+    return f'放进时间线：cut add {quote(ep)} {quote(rel)} --dur {seconds:.2f} --why "{why}"'
 
 
 LEDGER = '.creator/scratch/audiofix/来源.jsonl'   # 处理出来的每份记一行：由哪份来、两份各多长；cut words 读它（plugins/cut/ops.py LEDGER）
@@ -134,6 +141,14 @@ def print_of(path):
     return h.hexdigest()
 
 
+def _full_print(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for block in iter(lambda: f.read(1024**2), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
 def remember(work, out, out_rel, src_rel, src_seconds, high=None, target=None):
     """记一笔：out_rel 是由 src_rel 处理来的。cut words 找不到一份录音的转写时，
     照这笔认出它由哪份来、一样长，就用那份的逐词时间，不用再转写一遍。
@@ -143,6 +158,7 @@ def remember(work, out, out_rel, src_rel, src_seconds, high=None, target=None):
         row.update(highpass=high, target=target)
         _, source = ff.inside(work, src_rel)
         row['source_print'] = print_of(source)
+        row.update(output_sha256=_full_print(out), source_sha256=_full_print(source))
         folder = ff.own_folder(work, LEDGER.rsplit('/', 1)[0])
         ledger = folder / LEDGER.rsplit('/', 1)[1]
         if ledger.is_symlink() or ledger.exists() and ledger.stat().st_nlink != 1:
@@ -159,7 +175,8 @@ def timeout_of(ctx):
 
 def encode(src, dest, chain, timeout, extra=()):
     """src 过滤镜链 chain，出 48 kHz 24 位 wav。失败不留半截文件。"""
-    cmd = [ff.find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-i', str(src), '-map', '0:a:0', '-vn', *extra]
+    cmd = [ff.find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-dts_delta_threshold', '1000000', '-i', str(src), '-map', '0:a:0', '-vn', *extra]
+    chain = (ff.fill(src) + chain).rstrip(',')
     cmd += (['-af', chain] if chain else []) + ['-ar', '48000', '-c:a', 'pcm_s24le', str(dest)]
     done = ff.call(cmd, timeout)
     if done.returncode != 0:
@@ -219,7 +236,7 @@ def receipt(loud, target, high, reason=''):
     return acceptance(loud, target, high, reason)[0]
 
 
-def segment_report(work, a, record, path, seconds, extent, timeout):
+def segment_report(work, a, record, path, seconds, extent, timeout, ctx):
     original = a.before if a.before is not None else record.get('src')
     prior, prior_seconds, notes = None, 0, []
     if original is not None:
@@ -237,7 +254,7 @@ def segment_report(work, a, record, path, seconds, extent, timeout):
                 notes.append(f'两份实测时长不同（{actual:.3f} 和 {seconds:.3f} 秒），尾段不足时差值未核。')
             prior_seconds = max(actual, prior_seconds)
         except (Bad, OSError) as e:
-            notes.append(f'处理前未核。{scrub(e, work)} 请指定原文件重试，例子是 audiofix check {quoted(a.file)} --before 素材/口播.wav。')
+            notes.append(f'处理前未核。{scrub(e, work)} 请指定原文件重试，用 audiofix check 的 --before 指定原录音。')
     try:
         current = windows.scan(path, seconds, timeout)
     except Bad as e:
@@ -320,10 +337,10 @@ def check(a, work, ctx):
         lines.append(f'声道：左 {f1(m["rms"][0])} dBFS，右 {f1(m["rms"][1])} dBFS（平均电平），两边相关系数 {m["corr"]:.2f}。')
         if quiet:
             lines.append(f'只有一边有声：{quiet}声道几乎没有声音（比另一边低 {abs(m["rms"][0] - m["rms"][1]):.0f} dB）。')
-            todo.append(f'audiofix channels {rel}（把有声的一边摊成两边一样）')
+            todo.append(f'{suggested(ctx, "channels", rel)}（把有声的一边摊成两边一样）')
         elif flipped:
             lines.append('两边反相：左右相关系数是负的，混成单声道会互相抵消、声音变空。')
-            todo.append(f'audiofix channels {rel}（把一边反过来）')
+            todo.append(f'{suggested(ctx, "channels", rel)}（把一边反过来）')
         elif m['corr'] > 0.95:
             lines.append('两边几乎一样（相当于单声道复制），没问题。')
         else:
@@ -334,16 +351,16 @@ def check(a, work, ctx):
         lines.append(f'底噪：约 {f1(m["floor"])} dBFS（最安静的一成），说话时约 {f1(m["speech"])} dBFS，差 {m["speech"] - m["floor"]:.0f} dB。'
                      '这是按最安静的段落估的，全程没有停顿的录音会估高。')
         if m['floor'] > -45:
-            todo.append(f'audiofix clean {rel} --level mid（底噪偏大）')
+            todo.append(f'{suggested(ctx, "clean", rel, "--level", "mid")}（底噪偏大）')
         elif m['floor'] > -55:
-            todo.append(f'audiofix clean {rel}（底噪有一点，轻档就够）')
+            todo.append(f'{suggested(ctx, "clean", rel)}（底噪有一点，轻档就够）')
     if m['silent_share'] > 0.05:
         lines.append(f'有 {m["silent_share"] * 100:.0f}% 的时间是数字静音（完全没有信号），像是被硬切掉或降噪闸门关掉的。')
     lines.append(f'响度范围 {f1(loud["lra"])} LU。')
     if verdict == '不达标' and record.get('target') == target and (loud['lufs'] or 0) < target and (loud['true_peak'] or 0) <= -1:
         notes.append(f'这份已经调过响度，离 {target:g} LUFS 差的是响的地方顶住了，再调一遍也到不了，不用再调。把差多少照实告诉用户。')
     elif verdict == '不达标':
-        todo.append(f'audiofix loudness {quoted(rel)} --target {target:g}（目标上下 0.5 LU，真峰值不超过 -1 dBTP）')
+        todo.append(f'{suggested(ctx, "loudness", rel, "--target", f"{target:g}")}（目标上下 0.5 LU，真峰值不超过 -1 dBTP）')
     if m['clips']:
         lines.append(f'削波：有 {m["clips"]} 处连续满幅的采样，已经削掉的波形修不回来。请用户重录，或找没削波的原录音；降噪和响度都救不了它。')
     else:
@@ -351,8 +368,8 @@ def check(a, work, ctx):
     dc = max(abs(v) for v in m['dc'])
     if dc > 0.002:
         lines.append(f'直流偏移：有，约占满幅的 {dc * 100:.2f}%。clean 里的高通会把它去掉。')
-        if not any('clean' in t for t in todo):
-            todo.append(f'audiofix clean {rel}（去直流偏移）')
+        if m['floor'] is None or m['floor'] <= -55:
+            todo.append(f'{suggested(ctx, "clean", rel)}（去直流偏移）')
     else:
         lines.append('直流偏移：没有。')
     if info['rate'] != 48000:
@@ -363,7 +380,7 @@ def check(a, work, ctx):
         lines.append('建议：' + '；'.join(todo) + '。几条都要做时按 channels、clean、loudness 的顺序，后一条用前一条出的文件。')
     elif verdict == '达标':
         lines.append('建议：整体响度无需调整。')
-    lines.extend(segment_report(work, a, record, path, m['seconds'], info['seconds'], timeout_of(ctx)))
+    lines.extend(segment_report(work, a, record, path, m['seconds'], info['seconds'], timeout_of(ctx), ctx))
     return '\n'.join([summary] + lines + notes), 0
 
 
@@ -373,7 +390,7 @@ def channels(a, work, ctx):
     rel, path = ff.inside(work, a.file)
     info = ff.probe(path)
     if info['seconds'] > LIMITS['channels'] and not ctx.get('later'):
-        return later_hint(['channels', *ctx['args']], rel, info['seconds'], LIMITS['channels']), 0
+        return later_hint(ctx, rel, info['seconds'], LIMITS['channels']), 0
     if info['channels'] < 2:
         return f'{rel} 只有一个声道，不存在一边有声一边没声的问题，不用修。要做成两边一样的立体声，用 clean 或 loudness 出的文件放进时间线时软件会自己处理。', 0
     before = ff.measure(path, info['rate'], info['channels'])
@@ -397,7 +414,7 @@ def channels(a, work, ctx):
     lines = [f'已修声道（{why}）：{out_rel}，48 kHz 24 位 wav，原文件没动。',
              f'修之前：左 {f1(before["rms"][0])} dBFS，右 {f1(before["rms"][1])} dBFS，相关系数 {before["corr"]:.2f}；'
              f'修之后：左 {f1(after["rms"][0])} dBFS，右 {f1(after["rms"][1])} dBFS，相关系数 {after["corr"]:.2f}。',
-             add_line(a.ep, out_rel, after['seconds'], '修声道')]
+             add_line(a.ep, out_rel, after['seconds'], '修声道', ctx)]
     return '\n'.join(lines), 0
 
 
@@ -426,7 +443,7 @@ def clean(a, work, ctx):
     rel, path = ff.inside(work, a.file)
     info = ff.probe(path)
     if info['seconds'] > LIMITS['clean'] and not ctx.get('later'):
-        return later_hint(['clean', *ctx['args']], rel, info['seconds'], LIMITS['clean']), 0
+        return later_hint(ctx, rel, info['seconds'], LIMITS['clean']), 0
     word, high, nr = LEVELS[a.level]
     errors = []
     if str(getattr(a, 'highpass', '') or '').strip():   # 用户说了高通多少赫兹
@@ -438,7 +455,7 @@ def clean(a, work, ctx):
     if a.target is not None and not -30 <= a.target <= -5:
         errors.append(f'--target 写了 {a.target}，目标响度写 -30 到 -5 之间的数（LUFS）。')
     if errors:
-        raise Bad(''.join(errors) + f'请用 audiofix clean {quoted(rel)} --highpass 70 --target -16。')
+        raise Bad(''.join(errors) + f'请用 {suggested(ctx, "clean", rel, "--highpass", "70", "--target", "-16")}。')
     if a.out:
         ff.out_given(work, a.out, path)   # 先查一遍，写不了就别白清理
     before = ff.measure(path, info['rate'], info['channels'])
@@ -465,9 +482,9 @@ def clean(a, work, ctx):
     else:
         lines.append('这段太短或几乎全是静音，底噪估不出来，没法说降了多少。')
     if a.level == 'strong':
-        lines.append('强档会伤音色：声音可能发闷、带水声或金属味，请先听一遍；能用中档或轻档就不要用强档。')
+        lines.append('强档会伤音色：声音可能发闷、带水声或金属味，由小薇申请、用户本人在听音卡上点「只发这一次」后，才由听写帮手复听这段，成员自己不能听；能用中档或轻档就不要用强档。')
     elif a.level == 'mid':
-        lines.append('中档对音色有一点影响，交付前听一遍；觉得发闷就退回轻档。')
+        lines.append('中档对音色有一点影响，由小薇申请、用户本人在听音卡上点「只发这一次」后，才由听写帮手复听这段，成员自己不能听；觉得发闷就退回轻档。')
     lines.append('处理内容：' + chain.replace(',', '，') + (f'。高通 {high:g} Hz 去低频轰鸣，同时去掉了直流偏移。' if high else '。没做高通（--highpass 0）。')
                  + '指定高通用 --highpass 赫兹，调响度用 --target 目标值。')
     if a.target is not None:
@@ -485,7 +502,7 @@ def clean(a, work, ctx):
     except Bad as error:
         summary = receipt({}, goal, high, scrub(error, work))
     lines.insert(0, summary + (f' 只对照{where}定的目标，未调响度。' if where else ' 只对照默认目标，未调响度。'))
-    lines.append(add_line(a.ep, out_rel, after['seconds'], f'降噪{word}档' if nr else '修音，不降噪'))
+    lines.append(add_line(a.ep, out_rel, after['seconds'], f'降噪{word}档' if nr else '修音，不降噪', ctx))
     return '\n'.join(lines), 0
 
 
@@ -517,7 +534,7 @@ def loudness(a, work, ctx):
         raise Bad('目标响度写 -30 到 -5 之间的数（LUFS），常用 -16，短视频平台常用 -14 到 -15。')
     info = ff.probe(path)
     if info['seconds'] > LIMITS['loudness'] and not ctx.get('later'):
-        return later_hint(['loudness', *ctx['args']], rel, info['seconds'], LIMITS['loudness']), 0
+        return later_hint(ctx, rel, info['seconds'], LIMITS['loudness']), 0
     t = timeout_of(ctx)
     before = ff.loudness(path, None, t)
     if before['lufs'] <= -70:   # 全是静音（或者只有直流）
@@ -536,7 +553,7 @@ def loudness(a, work, ctx):
     lines.insert(0, receipt(after, a.target, getattr(a, 'high', None)))
     if abs(after['lufs'] - a.target) > 0.5:
         lines.append(f'注意：实际离目标差了 {after["lufs"] - a.target:+.1f} LU。再推就会压扁响的地方，所以没有硬推。把这个差值照实告诉用户，不要对出来的文件再调一遍。')
-    lines.append(add_line(a.ep, out_rel, ff.probe(out)['seconds'], f'响度 {a.target:g} LUFS'))
+    lines.append(add_line(a.ep, out_rel, ff.probe(out)['seconds'], f'响度 {a.target:g} LUFS', ctx))
     return '\n'.join(lines), 0
 
 
@@ -554,12 +571,12 @@ def split_cmd(a, work, ctx):
     if info['seconds'] > split.DEMUCS_MAX_SECONDS:
         raise Bad(f'{rel} 有 {info["seconds"] / 60:.0f} 分钟，一次最多分离 {split.DEMUCS_MAX_SECONDS // 60} 分钟（内存）。先用 cut 或 ffmpeg 切成几段再分。')
     if info['seconds'] > LIMITS['split'] and not ctx.get('later'):
-        return later_hint(['split', *ctx['args']], rel, info['seconds'], LIMITS['split']) + '\n分离在处理器上约 2 倍实时速度，所以前台只做 90 秒以内的。', 0
+        return later_hint(ctx, rel, info['seconds'], LIMITS['split']) + '\n分离在处理器上约 2 倍实时速度，所以前台只做 90 秒以内的。', 0
     if not (ai_models.ready('separate') and ai_models.ready('runtime')):
         ok, text = ai_models.prepare('separate', budget=None if ctx.get('later') else PREP_BUDGET)
         if text == 'slow':
             return (ai_models.first_time('separate') + f'{PREP_BUDGET} 秒内没下完（已经下到的留着），在后台接着下完再分离（不设期限，做完回话里有结果）：\n'
-                    'later @audiofix ' + ' '.join(quoted(x) for x in ['split', *ctx['args']])), 0
+                    + ctx['to_background']()), 0
         if not ok:
             return text, 1
     ort = ai_models.onnxruntime()
@@ -584,7 +601,7 @@ def split_cmd(a, work, ctx):
                      f'说话的地方，伴奏轨里人声频段的占比比原声低 {nums["music_voice_db"]} dB（伴奏轨里剩的人声，越大越干净）；'
                      f'两轨加回去和原声差 {nums["rebuild_db"]} dB。')
     lines += ['都是 48 kHz 24 位双声道 wav，原文件没动。' + (f'人声峰值到了满幅，整体压低了 {abs(vcut):.1f} dB。' if vcut else '') + (f'伴奏峰值到了满幅，整体压低了 {abs(mcut):.1f} dB。' if mcut else ''),
-              add_line(a.ep, voice_rel, seconds, '人声（去配乐）'), add_line(a.ep, music_rel, seconds, '伴奏（模型估计）'), HONEST_SPLIT]
+              add_line(a.ep, voice_rel, seconds, '人声（去配乐）', ctx), add_line(a.ep, music_rel, seconds, '伴奏（模型估计）', ctx), HONEST_SPLIT]
     if info['video']:
         lines.append('做无配乐版：画面用原片的，音频轨只放人声那条，原片自带的声音静音或不放。')
     return '\n'.join(lines), 0
@@ -597,7 +614,7 @@ def split_own(a, work, ctx, rel, path, found):
     if info['seconds'] > split.MAX_SECONDS:
         raise Bad(f'{rel} 有 {info["seconds"] / 60:.0f} 分钟，一次最多分离 {split.MAX_SECONDS // 60} 分钟（内存）。先用 cut 或 ffmpeg 切成几段再分。')
     if info['seconds'] > LIMITS['split'] and not ctx.get('later'):
-        return later_hint(['split', *ctx['args']], rel, info['seconds'], LIMITS['split']) + '\n分离在这台电脑上约 0.5 倍实时速度（显卡没有可用的运行库时用处理器），所以前台只做 90 秒以内的。', 0
+        return later_hint(ctx, rel, info['seconds'], LIMITS['split']) + '\n分离在这台电脑上约 0.5 倍实时速度（显卡没有可用的运行库时用处理器），所以前台只做 90 秒以内的。', 0
     voice_rel, voice = ff.out_path(work, path.stem, '人声')
     music_rel, music = ff.out_path(work, path.stem, '伴奏')
     started = time.monotonic()
@@ -611,7 +628,7 @@ def split_own(a, work, ctx, rel, path, found):
     lv, lm = ff.loudness(voice, None, timeout_of(ctx)), ff.loudness(music, None, timeout_of(ctx))
     lines = [f'已分离 {rel}（{seconds:.1f} 秒，用了 {took:.0f} 秒；模型 {model.name}，来自{how}）：', f'人声：{voice_rel}，{f1(lv["lufs"])} LUFS', f'伴奏：{music_rel}，{f1(lm["lufs"])} LUFS',
              '都是 48 kHz 24 位双声道 wav，原文件没动。' + (f'人声峰值到了满幅，整体压低了 {abs(vcut):.1f} dB。' if vcut else '') + (f'伴奏峰值到了满幅，整体压低了 {abs(mcut):.1f} dB。' if mcut else ''),
-             add_line(a.ep, voice_rel, seconds, '人声（去配乐）'), add_line(a.ep, music_rel, seconds, '伴奏（模型估计）'), HONEST_SPLIT]
+             add_line(a.ep, voice_rel, seconds, '人声（去配乐）', ctx), add_line(a.ep, music_rel, seconds, '伴奏（模型估计）', ctx), HONEST_SPLIT]
     if info['video']:
         lines.append('做无配乐版：画面用原片的，音频轨只放人声那条，原片自带的声音静音或不放。')
     return '\n'.join(lines), 0
@@ -628,7 +645,16 @@ def run(args, ctx):
         return USAGE, 0
     try:
         a = parser().parse_args(args)
-        ctx = dict(ctx, args=args[1:])
+        handoff = ctx.get('handoff')
+
+        def to_background():
+            if not handoff:
+                raise Bad('没有接到后台，请从软件里重新发起。')
+            if a.cmd == 'record':
+                return handoff('audiofix', *args)
+            return handoff('audiofix', *args, files=[a.file])
+
+        ctx = dict(ctx, to_background=to_background)
         work = ctx['work']
         return dict(check=check, channels=channels, clean=clean, loudness=loudness, split=split_cmd, align=alignment.align,
                     beauty=fxcmd.beauty, voice=fxcmd.voice, effect=fxcmd.effect, record=record.run)[a.cmd](a, work, ctx)

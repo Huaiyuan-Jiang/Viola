@@ -42,7 +42,7 @@
     var c = {video: 0, audio: 0, image: 0, text: 0}, where = {}, queue = [['', 0]], looked = 0;
     while (queue.length && looked < 40) {
       var q = queue.shift(), r; looked++;
-      try { r = await api.files('list', {folder: folder, rel: q[0]}); } catch (e) { continue; }
+      try { r = await api.files('list', {folder: folder, rel: q[0], auto: true}); } catch (e) { continue; }
       (r.items || []).forEach(function (it) {
         if (it.dir) { if (q[1] < 2 && !SKIP[it.name]) queue.push([it.path, q[1] + 1]); return; }
         var k = kindOf(it.name); if (!k) return;

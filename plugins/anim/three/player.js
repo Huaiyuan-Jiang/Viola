@@ -24,6 +24,9 @@
 
   // 关键帧：keys 按 t 排好，每帧可以只写一部分字段；每个字段单独找前后两帧插值，ease 用后一帧写的
   function track(keys, field) {
+    if (field === 'scale') {
+      keys = (keys || []).map(k => typeof k.scale === 'number' ? {...k, scale: [k.scale, k.scale, k.scale]} : k);
+    }
     const pts = (keys || []).filter((k) => k[field] !== undefined).sort((a, b) => a.t - b.t);
     return function (t, def) {
       if (!pts.length) return def;
@@ -324,9 +327,14 @@
   function modelGroup(o, ready) {
     const g = new T.Group();
     const L = window.THREE_LOADERS;
-    if (!L || !L.GLTFLoader) { g.add(shapeMesh({ shape: 'box', size: [0.6, 0.6, 0.6], color: '#888' })); return g; }
+    function failed() {
+      const message = '模型出不来：' + o.file;
+      console.error(message);
+      return new Error(message);
+    }
+    if (!L || !L.GLTFLoader) { ready.push(Promise.reject(failed())); return g; }
     const loader = new L.GLTFLoader();
-    ready.push(new Promise((res) => {
+    ready.push(new Promise((res, reject) => {
       loader.load(o.file, (gl) => {
         const m = gl.scene;
         const box = new T.Box3().setFromObject(m);
@@ -347,7 +355,7 @@
         });
         g.add(m);
         res();
-      }, undefined, () => { g.add(shapeMesh({ shape: 'box', size: [0.6, 0.6, 0.6], color: '#888' })); res(); });
+      }, undefined, () => reject(failed()));
     }));
     return g;
   }

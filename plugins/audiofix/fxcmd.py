@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 
 from . import ff, voicefx as fx
 from .ff import Bad
@@ -16,13 +15,21 @@ HOW = ('人声美化：audiofix beauty 文件 [--level light|mid|strong]（去�
        '文件可以是录音或带声音的视频；加 --ep 集名 --clip 片段 会照时间线上那一段给出换进去的照抄命令。出的文件和原来一样长，换进时间线口型、字幕都不用动。')
 
 
-def later(args, rel, seconds):
+def later(ctx, rel, seconds):
     return (f'{rel} 有 {seconds / 60:.1f} 分钟，前台一次只处理 {LIMIT // 60} 分钟以内的。在后台做（不设期限，做完回话里有结果）：\n'
-            'later @audiofix ' + ' '.join(a if re.fullmatch(r'[^\s"]+', a) else f'"{a}"' for a in args))
+            + ctx['to_background']())
 
 
-def timeline_lines(work, ep, clip_id, out_rel, seconds):
+def timeline_lines(work, ep, clip_id, out_rel, seconds, quote, ctx=None):
     """照时间线上那一段给换进去的命令（只读时间线文件）。"""
+    if ctx and (ctx.get('resume') or ctx.get('later')):
+        if not ctx.get('resume') or not ep or ep == '集名' or not clip_id:
+            return ['原来是音频片段就用 cut swap 换入这份录音，入点不变。原来是视频就把原声静音，再用 cut add 放到新音轨，对齐原片段。']
+        def cut(op, *words):
+            return ctx['resume']('cut', op, ep, *words, files=[out_rel])
+    else:
+        cut = None
+    out_rel = quote(out_rel)
     if not ep or ep == '集名' or not clip_id:
         return [f'换进时间线：原来那段是音频片段就 cut swap 集名 片段 {out_rel} --in 原来的入点（两份一样长，时间对得上）；'
                 f'原来是带声音的视频，就 cut set 集名 片段 volume=0 让它不出声，再 cut add 集名 {out_rel} --at 片段开始的秒 --in 入点 --dur 片段长 --new-track。'
@@ -30,26 +37,35 @@ def timeline_lines(work, ep, clip_id, out_rel, seconds):
     try:
         doc = json.loads((Path(work) / '时间线' / f'{ep}.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return [f'没读到 时间线/{ep}.json，换进去的命令自己照 cut show {ep} 写：cut swap {ep} {clip_id} {out_rel} --in 原来的入点。']
+        if cut:
+            return ['时间线没读到，请用 cut show 核对集名。']
+        return [f'没读到 时间线/{ep}.json，换进去的命令自己照 cut show {quote(ep)} 写：cut swap {quote(ep)} {quote(clip_id)} {out_rel} --in 原来的入点。']
     for t in doc.get('tracks') or []:
         for c in t.get('clips') or []:
             if c.get('id') == clip_id:
                 start, dur, inp, sp = c.get('start', 0), c.get('duration', 0), c.get('in', 0), c.get('speed', 1)
+                if cut and t.get('kind') == 'audio':
+                    return ['换进时间线，入点不变：' + cut('swap', clip_id, out_rel, '--in', f'{inp:g}')]
+                if cut and t.get('kind') == 'video':
+                    add = cut('add', out_rel, '--at', f'{start:g}', '--in', f'{inp:g}', '--dur', f'{dur:g}', '--new-track', *([f'speed={sp:g}'] if sp != 1 else []))
+                    return ['先关掉原声：' + cut('set', clip_id, 'volume=0'), '再把新声音放到同一位置：' + add]
                 if t.get('kind') == 'audio':
-                    return [f'换进时间线（一样长，入点不变）：cut swap {ep} {clip_id} {out_rel} --in {inp:g}']
+                    return [f'换进时间线（一样长，入点不变）：cut swap {quote(ep)} {quote(clip_id)} {out_rel} --in {inp:g}']
                 if t.get('kind') == 'video':
                     tail = f' speed={sp:g}' if sp != 1 else ''
-                    return [f'{clip_id} 是带声音的画面，换声音分两步：cut set {ep} {clip_id} volume=0（原声不出），'
-                            f'cut add {ep} {out_rel} --at {start:g} --in {inp:g} --dur {dur:g} --new-track{tail}（处理过的声音放到新的一条音轨，和画面对齐）']
+                    return [f'{clip_id} 是带声音的画面，换声音分两步：cut set {quote(ep)} {quote(clip_id)} volume=0（原声不出），'
+                            f'cut add {quote(ep)} {out_rel} --at {start:g} --in {inp:g} --dur {dur:g} --new-track{tail}（处理过的声音放到新的一条音轨，和画面对齐）']
                 return [f'{clip_id} 是文字片段，没有声音。']
-    return [f'时间线/{ep}.json 里没有 {clip_id}，用 cut show {ep} 查编号。']
+    if cut:
+        return ['时间线上没有这个片段，请用 cut show 核对编号。']
+    return [f'时间线/{ep}.json 里没有 {clip_id}，用 cut show {quote(ep)} 查编号。']
 
 
 def prepare(a, work, ctx):
     rel, path = ff.inside(work, a.file)
     info = ff.probe(path)
     if info['seconds'] > LIMIT and not ctx.get('later'):
-        return rel, path, info, later([a.cmd, *ctx['args']], rel, info['seconds'])
+        return rel, path, info, later(ctx, rel, info['seconds'])
     if a.out:
         ff.out_given(work, a.out, path)
     return rel, path, info, None
@@ -109,12 +125,12 @@ def voice(a, work, ctx):
     fx.render(path, tmp, chain, info['seconds'], t)
     note = [f'做法：音高 {pitch:+d} 个半音' + (f'、共振峰 ×{formant:g}（{"嗓子变小" if formant > 1 else "嗓子变大" if formant < 1 else "不变"}）' if formant else '、共振峰跟着音高走')
             + ('（原声本来就是低嗓音，只降了一点）' if pitch != v['pitch'] else '')
-            + ('，再加 ' + v['extra'].split('=')[0] + ' 等滤镜' if v['extra'] else '') + '；响度调回和原来一样。' + (how + '。' if how else '')]
+            + ('，再加 ' + next(x for x in v['extra'].split(',') if not x.startswith('adelay')).split('=')[0] + ' 等滤镜' if v['extra'] else '') + '；响度调回和原来一样。' + (how + '。' if how else '')]
     lines, before, after, out_rel, _ = finish(a, work, ctx, rel, path, info, tmp, f'变声{v["name"]}', target, f'变成「{v["name"]}」了', note)
     if before['f0'] and after['f0'] and pitch and abs(fx.semis(before['f0'], after['f0']) - pitch) > 2.5:
         lines.append(f'注意：量出来音高变了 {fx.semis(before["f0"], after["f0"]):+.1f} 个半音，和设定的 {pitch:+d} 差得多，'
-                     '多半是原声音高本身量不准（杂音多、几个人一起说），请听一遍。')
-    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'])), 0
+                     '多半是原声音高本身量不准（杂音多、几个人一起说），由小薇申请、用户本人在听音卡上点「只发这一次」后，才由听写帮手复听这段，成员自己不能听。')
+    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'], ctx.get('quote_path', str), ctx)), 0
 
 
 def effect(a, work, ctx):
@@ -142,8 +158,8 @@ def effect(a, work, ctx):
             if e.get('ir'):
                 fx.impulse(side, *e['ir'])
                 w = e.get('wet', 0.4)
-                graph = (f'[0:a]aresample={fx.SR},aformat=channel_layouts=stereo' + (f',{pre}' if pre else '') + '[d];'
-                         f'[d]asplit[a][b];[b]highpass=f=200[bh];[bh][1:a]afir=irnorm=2[w];[a][w]amix=inputs=2:weights=\'{1 - w * 0.5:.3f} {w:.3f}\':normalize=0')
+                graph = (f'[0:a]aresample={fx.SR},aformat=channel_layouts=stereo' + (f',{pre}' if pre else '') + ',apad=pad_dur=1[d];'   # 垫一秒：6.1 上两路在最后几十毫秒对不齐，会把人声丢掉，丢在垫的这截里，存的时候截掉
+                         f'[d]asplit[a][b];[b]highpass=f=200[bh];[bh][1:a]{fx.reverb()}[w];[a][w]amix=inputs=2:weights=\'{1 - w * 0.5:.3f} {w:.3f}\':normalize=0')
             elif e.get('crackle'):
                 fx.crackle(side, info['seconds'] + 1)
                 graph = f'[0:a]aresample={fx.SR},aformat=channel_layouts=stereo,{pre}[d];[d][1:a]amix=inputs=2:weights=\'1 1\':normalize=0:duration=first'
@@ -163,7 +179,7 @@ def effect(a, work, ctx):
         lr = fx.sway(out)
         if lr:
             lines.insert(2, f'左右声道音量差在 {lr[0]:+.0f} 到 {lr[1]:+.0f} dB 之间来回摆（正的是左边响），声音在两耳之间绕；成品是双声道。')
-    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'])), 0
+    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'], ctx.get('quote_path', str), ctx)), 0
 
 
 def beauty(a, work, ctx):
@@ -192,5 +208,5 @@ def beauty(a, work, ctx):
     lines.insert(2, f'发闷的中低频（200 到 450 赫兹）占比 {b["mud"] * 100:.1f}%→{z["mud"] * 100:.1f}%，清晰度频段（2000 到 5000 赫兹）{b["presence"] * 100:.1f}%→{z["presence"] * 100:.1f}%，'
                     f'齿音频段（5000 赫兹以上）{b["sib"] * 100:.1f}%→{z["sib"] * 100:.1f}%。')
     if a.level == 'strong':
-        lines.append('强档改得多，可能发薄、发尖，交付前听一遍；能用中档就用中档。')
-    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'])), 0
+        lines.append('强档改得多，可能发薄、发尖，由小薇申请、用户本人在听音卡上点「只发这一次」后，才由听写帮手复听这段，成员自己不能听；能用中档就用中档。')
+    return NL.join(lines + timeline_lines(work, a.ep, a.clip, out_rel, info['seconds'], ctx.get('quote_path', str), ctx)), 0

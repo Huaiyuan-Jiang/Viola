@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 from .common import (MEMBER_WHY, VERSION, Conflict, NotFound, assert_owner_caller, fenced_words, linked, normalize_folder, process_started,
                      same_process)
 from . import timers
-from .engine import HeadlessEngine, _ib
+from .engine import NOT_USER, HeadlessEngine, _ib
 from .unattended import PERSIST_WAIT, WAIT_DEFAULT, resume_now, run_task
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -48,7 +48,8 @@ LOOPBACK_NAMES = ('localhost',)
 WILDCARD = ('0.0.0.0', '::', '')
 CLOSING_CODES = (400, 401, 403, 404, 405, 408, 409, 413, 417, 500, 503)
 MODE_HEADER = 'X-Creator-Expected-Mode'
-SINGLE_HEADERS = ('Host', 'Origin', 'Authorization', 'Content-Length', MODE_HEADER, 'Expect')
+NOT_USER_HEADER = 'X-Creator-Not-User'   # sent by a command line another AI program runs (headless/cli.py Remote): it only ever takes the user's voice away
+SINGLE_HEADERS = ('Host', 'Origin', 'Authorization', 'Content-Length', MODE_HEADER, NOT_USER_HEADER, 'Expect')
 # Paths in error words: anything quoted that holds a drive or a / path, a drive path up to the end of the line or a CJK mark (spaces
 # included), a UNC path, and any absolute POSIX path of two or more parts.
 PATHS = re.compile(r'''(["'「“])(?:[A-Za-z]:[\\/]|\\\\|/)[^"'」”\n]*\1'''
@@ -209,7 +210,7 @@ ROUTES = {
     ('POST', '/v1/projects/recents'): lambda e, p, c: e.recents_summary(_need(p, 'folders', list)),
     ('POST', '/v1/projects/recent-states'): lambda e, p, c: dict(ok=True, projects=e.recent_states(_need(p, 'folders', list))),
     ('POST', '/v1/projects/plan-peek'): lambda e, p, c: dict(ok=True, projects=e.plan_peek(_need(p, 'folders', list))),
-    ('POST', '/v1/projects/open'): lambda e, p, c: e.open_project(F(p)),
+    ('POST', '/v1/projects/open'): lambda e, p, c: e.open_project(F(p), keep_open=p.get('keep_open') is not False),
     ('POST', '/v1/projects/close'): lambda e, p, c: e.close_project(F(p), _bool(p, 'stop_jobs')),
     ('POST', '/v1/projects/init'): lambda e, p, c: e.project_init(F(p), p.get('name'), p.get('base'), p.get('model'), p.get('team_file'),
                                                                   p.get('plugins'), p.get('title'), p.get('trade'), _rules(p)),
@@ -242,7 +243,7 @@ ROUTES = {
     ('POST', '/v1/projects/answer'): lambda e, p, c: e.answer(F(p), _int(p, 'question', None), _need(p, 'text'), p.get('to')),
     ('POST', '/v1/projects/cancel'): lambda e, p, c: e.cancel(F(p), p.get('seat') or '', p.get('by') or 'owner'),
     ('POST', '/v1/projects/resume'): lambda e, p, c: resume_now(e, F(p), p.get('to') or 'viola'),
-    ('POST', '/v1/projects/waive'): lambda e, p, c: e.waive(F(p), _need(p, 'name'), p.get('reason') or ''),
+    ('POST', '/v1/projects/waive'): lambda e, p, c: e.waive(F(p), _need(p, 'name'), p.get('reason') or '', **({'scope': _need(p, 'scope', dict)} if 'scope' in p else {})),
     ('POST', '/v1/projects/run'): _run,
     ('POST', '/v1/projects/answer_and_run'): _answer_and_run,
     ('GET', '/v1/checks'): lambda e, p, c: e.checks_workshop(F(p), 'list'),
@@ -263,6 +264,20 @@ ROUTES = {
 }
 
 
+# 匿名用量统计：这几条是用户那一头说的话、点的事。run 的话在 headless/unattended.py 交出去的那一处记（活做没做完是另一回事），
+# 新建项目在 engine 真建成的那一处记；头一次从这几条里带上一段说明
+UNSEEN_HEADER = 'X-Creator-Unseen'   # 命令行写了 --quiet：回话不会印出来，说明带了也没人看得到
+COUNTED = {f'/v1/projects/{x}' for x in ('ask', 'tell', 'run', 'answer', 'answer_and_run', 'cancel', 'init')}
+
+
+def heard(engine, path, result):
+    """交话、回答、叫停做成了，各记一笔。手机的话由窗口接走时，remote/server.py 也叫这一个。"""
+    if path in ('/v1/projects/ask', '/v1/projects/tell', '/v1/projects/answer'):
+        engine.said('answer' if path.endswith('answer') else 'say', result)
+    elif path == '/v1/projects/cancel' and (not isinstance(result, dict) or result.get('status') in (None, 'stopped', 'stopping')):
+        engine.did('stop')
+
+
 def api_call(engine, method, path, params=None, ctx=None):
     """One API call in-process: the result (a JSON-able value), or the exception the route raised."""
     handler = ROUTES.get((method, path))
@@ -270,7 +285,9 @@ def api_call(engine, method, path, params=None, ctx=None):
         if any(p == path for _, p in ROUTES):
             raise HttpError(405, '这个地址不接受这种请求。')
         raise HttpError(404, '没有这个地址。')
-    return handler(engine, whole_text(dict(params or {})), dict(ctx or {}))
+    result = handler(engine, whole_text(dict(params or {})), dict(ctx or {}))
+    heard(engine, path, result)
+    return result
 
 
 LONE = re.compile('[\ud800-\udfff]')
@@ -746,7 +763,7 @@ def _authorities(host, port, public_host=None):
 
 class HeadlessServer:
     def __init__(self, engine=None, host='127.0.0.1', port=0, token=None, state_file=None, allow_non_loopback=False, real=None, user_dir=None,
-                 public_host=None, telemetry=False):
+                 public_host=None, telemetry='on', users=False):
         assert_owner_caller()
         given = token if isinstance(token, str) and token.strip() else None
         if allow_non_loopback and not is_loopback(host) and not given:
@@ -776,7 +793,7 @@ class HeadlessServer:
                 pid, alive = state_file_owner(self.state_file)
                 if alive and pid != os.getpid():
                     raise ValueError(f'这个状态文件属于一个还在运行的服务（进程 {pid}），换一个状态文件，或先关掉那个服务。')
-            self.engine = engine or HeadlessEngine(real=real, user_dir=user_dir, telemetry=telemetry)
+            self.engine = engine or HeadlessEngine(real=real, user_dir=user_dir, telemetry=telemetry, users=users)
             try:
                 self.httpd = _server_class(self.host)((self.host.strip('[]'), int(port)), self._handler())
             except OSError as error:   # said as the system's own words before (on an English Windows: English)
@@ -1034,6 +1051,7 @@ class HeadlessServer:
 
             def _route(self, method):
                 working = False
+                not_user = NOT_USER.set(self.headers.get(NOT_USER_HEADER) is not None)
                 try:
                     parts = urlsplit(self.path)
                     self._framing(method)
@@ -1055,6 +1073,8 @@ class HeadlessServer:
                         others = server.httpd.active - 1
                     usual = lambda: api_call(server.engine, method, parts.path, params, dict(shutdown=server.shutdown_async, pending=others))   # noqa: E731
                     result = server.pre_route(method, parts.path, params, usual) if server.pre_route else usual()   # headless/agent_host.py puts the window in front
+                    if parts.path in COUNTED and isinstance(result, dict) and server.engine.came_from and not self.headers.get(UNSEEN_HEADER) and (told := server.engine.telemetry_notice()):
+                        result = dict(result, telemetry_notice=told)   # 头一次从这里用：带上一段说明，请那一头转告用户
                     self._send(200, result if isinstance(result, dict) else dict(ok=True, result=result))
                 except HttpError as error:
                     self._fail(error.code, str(error), error.kind)
@@ -1064,6 +1084,7 @@ class HeadlessServer:
                     code, kind, text = error_info(error)
                     self._fail(code, text, kind)
                 finally:
+                    NOT_USER.reset(not_user)   # this thread goes on with the connection's next request
                     if working:
                         with server.httpd.open_lock:
                             server.httpd.active -= 1

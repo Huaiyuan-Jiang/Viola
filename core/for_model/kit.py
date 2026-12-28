@@ -8,10 +8,14 @@ import hashlib
 import importlib.util
 import json
 import re
+import secrets
+import stat
+from contextlib import nullcontext
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -93,6 +97,84 @@ class Bad(Exception):
     """Something the model can fix; the text is for the model."""
 
 
+def version(path, most=0):
+    """A file as it is: which one, how big, when written, and what is in it for one of `most` bytes or less."""
+    try:
+        st = Path(path).stat(follow_symlinks=False)
+        if stat.S_ISREG(st.st_mode):
+            digest = ''
+            if st.st_size <= most:
+                with open(path, 'rb') as f:
+                    digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, digest]
+    except (OSError, ValueError):
+        pass
+    raise Bad(f'原文件「{Path(path).name}」已变动或无法读取，请重新发起。')
+
+
+def same(path, before):
+    """Whether a file is the one noted. Only its time changed (a netdisk does that) and what is in it did not: the same one."""
+    try:
+        now = version(path)
+    except Bad:
+        return False
+    if now[:4] == before[:4]:
+        return True
+    return now[:3] == before[:3] and bool(before[4]) and version(path, now[2])[4] == before[4]
+
+
+def verify(argv, files, work):
+    """(the command, its files, what was left out, said). Of a batch (`-- a b c`, all of them its files, each on its own) the changed
+    ones are left out; any other command with a changed file is refused."""
+    gone = [path for path, before in files.items() if not same(path, before)]
+    if not gone:
+        return argv, files, ''
+    names = '、'.join(f'「{Path(p).name}」' for p in gone[:5]) + (f'等 {len(gone)} 个' if len(gone) > 5 else '')
+    at = argv.index('--') + 1 if '--' in argv else len(argv)
+    batch = {str(Path(work, a)) for a in argv[at:]} == set(files)
+    if not batch or len(gone) == len(files):
+        raise Bad(f'原文件{names}已更换或修改，请重新发起。')
+    return ([*argv[:at], *(a for a in argv[at:] if str(Path(work, a)) not in gone)], {p: v for p, v in files.items() if p not in gone},
+            f'原文件{names}已更换或修改，这次跳过了，其余的照做。跳过的要做就单独重新发起。')
+
+
+class Handoffs:
+    MOST = 512 << 20   # bytes read at most to know the files of one command by what is in them
+
+    def __init__(self, work='.'):
+        self.work, self.pending = Path(work), {}
+
+    def save(self, owner, name, *args, direct=False, files=()):
+        if not re.fullmatch(r'[a-z][a-z0-9_]*', name) or not all(isinstance(a, str) for a in args):
+            raise Bad('续做命令的参数不对，请重新发起。')
+        argv = [name, *args] if direct else ['later', '@' + name, *args]
+        places = [next((p.relative_to(top) for top in (self.work, self.work.resolve()) if (p := Path(self.work, f)).is_relative_to(top)), None) for f in files]   # a whole path of a file in the project is that file
+        if None in places or any('..' in p.parts for p in places):
+            raise Bad('续做只接受项目里的文件。请重新发起。')
+        saved, left = {}, self.MOST
+        for path in dict.fromkeys(str(self.work / p) for p in places):
+            saved[path] = version(path, left)
+            left -= saved[path][2] if saved[path][4] else 0
+        key = secrets.token_hex(16)
+        # which command it is can be read off it: the window says what a member does by it, and one that goes on in the background is known
+        line = [name, *(a for a in args[:1] if re.fullmatch(r'\w[\w-]*', a))] if direct else ['later', name]
+        self.pending.setdefault(owner, {})[key] = argv, saved, line
+        return ' '.join([*line, '--resume-argv', key])
+
+    def expand(self, argv, owner, checks=None, skipped=None):
+        if argv[:1] != ['resume'] and '--resume-argv' not in argv:
+            return argv
+        saved = self.pending.get(owner, {}).get(argv[-1])
+        if not saved or argv[:-1] != ['resume'] and [a.strip("'@") for a in argv[:-2]] != saved[2]:
+            raise Bad('续做编号不对或已过期，没有运行。请重新发起原命令。')
+        argv, files, said = verify(list(saved[0]), saved[1], self.work)
+        if checks is not None:
+            checks.update(files)
+        if said and skipped is not None:
+            skipped.append(said)
+        return argv
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Bad(f'命令写得不对：{message}')
@@ -103,7 +185,7 @@ def plugins(enabled, has=(), brief=False):
     before such a plugin came carry no name of it), and but for the `brief` those saying "on_call" (run when called, not listed); none whose for_bases_without names what `has`."""
     found = {}
     for name in [*enabled, *(p.name for p in (sorted(PLUGINS.iterdir()) if PLUGINS.is_dir() else []) if p.name not in enabled)]:
-        if name in ('ask', 'tell', 'answer', 'wait', 'check', 'frame', 'later', 'cancel', 'spawn', 'retire', 'propose'):
+        if name in ('ask', 'tell', 'answer', 'wait', 'check', 'frame', 'later', 'resume', 'cancel', 'spawn', 'retire', 'propose'):
             continue
         try:
             spec = json.loads((PLUGINS / name / 'plugin.json').read_text(encoding='utf-8'))
@@ -156,7 +238,9 @@ def loaded(name, file='main.py', kept='plugin'):
 
 
 def run_plugin(name, args, ctx):
-    return loaded(name).run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
+    since = time.time()
+    out = loaded(name).run(args, dict(ctx, **SERVICES[name]) if name in SERVICES else ctx)
+    return side('sent', name, args, ctx.get('work'), since, out, ctx.get('seat') == 'owner', other=out)   # a file it sent or made that the user should first hear something of
 
 
 def side(ask, *given, other=None, failed=None, **more):
@@ -311,6 +395,7 @@ def parse(argv, enabled=()):
     sp.add_argument('--trade', default=None)
     sp.add_argument('--base', default=None)
     sp.add_argument('--model', default=None)
+    sp.add_argument('--clip', default=None)
     sp.add_argument('--hears', action='store_true')
     sub.add_parser('retire').add_argument('name')
     sub.add_parser('propose').add_argument('text')
@@ -346,9 +431,27 @@ def handle(argv, enabled, work):
     return [sys.executable, '-B', str(waiter), str(work), *argv[1:]]
 
 
-def background(argv, cwd, env=None):
-    """Start a command its agent wants to wait for without spending a turn: (process, where its output goes)."""
+def background(argv, cwd, env=None, checks=None):
+    """Only the desk's own waiters can read a private request in place of command-line arguments."""
     try:
-        return subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=(log := tempfile.TemporaryFile()), stderr=subprocess.STDOUT, creationflags=HIDE), log
+        with tempfile.TemporaryFile() if checks is not None else nullcontext(subprocess.DEVNULL) as request:
+            if checks is not None:
+                request.write(json.dumps([argv[2:], checks]).encode('ascii'))
+                request.seek(0)
+                argv = [sys.executable, '-I', '-B', __file__]
+            return subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=cwd, env=env, stdin=request, stdout=(log := tempfile.TemporaryFile()), stderr=subprocess.STDOUT, creationflags=HIDE), log
     except OSError as error:
         raise Bad(f'这条命令起不来：{error}。程序名和每个参数分开写，不要给整条命令加引号。')
+
+
+if __name__ == '__main__':
+    import runpy
+    sys.argv, checks = json.load(sys.stdin.buffer)
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+    try:
+        sys.argv, _, said = verify(sys.argv, checks, sys.argv[1])
+    except Bad as error:
+        sys.exit(str(error))
+    if said:
+        print(said, file=sys.stderr, flush=True)
+    runpy.run_path(sys.argv[0], run_name='__main__')

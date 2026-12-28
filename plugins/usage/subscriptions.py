@@ -37,13 +37,13 @@ def usable(limits):
     out = []
     for k in ('primary', 'secondary'):
         w = limits.get(k)
-        if isinstance(w, dict) and w:
-            try:
-                got = window(k, w.get('used_percent'), w.get('resets_at'), minutes=w.get('window_minutes'))   # how long one round is: the quota page tells 5 hours from a week by it
-            except (ValueError, TypeError):
-                continue
-            if got['used_percent'] is not None or got['reset_at'] is not None:
-                out.append(got)
+        if w is None:
+            continue
+        try:
+            got = window(k, w.get('used_percent'), w.get('resets_at'), minutes=w.get('window_minutes'))
+        except (ValueError, TypeError, AttributeError):
+            got = window(k)
+        out.append(got)
     return out
 
 def recent(sessions, most=20):
@@ -70,8 +70,9 @@ def rate_snapshot(a, last, windows):
     r = (last.get('payload') or last)['rate_limits']
     observed = times(last.get('timestamp'))
     fresh = observed and 0 <= time.time()-observed['unix'] <= 300
+    complete = windows and all(w['used_percent'] is not None for w in windows)
     return dict(a, windows=windows, plan=r.get('plan_type'), observed_at=observed,
-                source='session_snapshot', status=('known' if fresh else 'stale') if windows else 'unknown',
+                source='session_snapshot', status=('known' if fresh else 'stale') if complete else 'unknown',
                 reason='本地会话最后一次额度快照，非本次联网查询；时间取事件时间。')
 
 def query_account(env, options):
@@ -92,9 +93,9 @@ def query_account(env, options):
                         reason='软件里的 Claude 成员最后一次干活时 Claude Code 报的额度，不是这次联网查询。')
         if provider == 'codex':
             root = codex_home(env, options)
+            latest = None
             undated = None   # the newest snapshot whose event time is broken: used only when no file has one with a good time
             for p in recent(root/'sessions'):
-                last = windows = None
                 try:
                     lines = tail(p)
                 except OSError:   # moved or gone since it was listed: the next file still counts
@@ -108,11 +109,13 @@ def query_account(env, options):
                     payload = (row.get('payload') or row) if isinstance(row, dict) else None
                     found = usable(payload['rate_limits']) if isinstance(payload, dict) and isinstance(payload.get('rate_limits'), dict) else []
                     if found and times(row.get('timestamp')):   # one without a usable window or a readable time never hides the good one before it
-                        last, windows = row, found
+                        stamp = times(row['timestamp'])['unix']
+                        if latest is None or stamp >= latest[0]:
+                            latest = stamp, row, found
                     elif found and (undated is None or undated[2] == p):
                         undated = (row, found, p)
-                if last:
-                    return rate_snapshot(a, last, windows)
+            if latest:
+                return rate_snapshot(a, latest[1], latest[2])
             if undated:
                 return rate_snapshot(a, undated[0], undated[1])
             return dict(a, reason='最近二十个会话文件没有可识别额度快照。', appears_after='work')   # Codex 也只在干活时记额度

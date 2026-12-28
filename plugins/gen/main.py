@@ -16,6 +16,7 @@
 """
 import argparse
 import contextlib
+import json
 import os
 import re
 import time
@@ -23,9 +24,14 @@ from pathlib import Path
 
 from . import drive, store, web
 
-ASK = ('先用 ask owner 问用户，问题就用下面这一行，原样照抄（末尾括号里的报价单号要留着，软件靠它认出问的是哪一单）：\n'
-       '用{title}的{model}出{kind}，{price}；设置：{settings}；参考图：{refs}；提示词开头：{head}。可以出吗？{tag}\n'
-       '用户在窗口里答复同意后跑 submit {qid}（软件自己核对用户的答复，不用你转述）。')
+ASK = ('先用 ask owner 问用户，问题就用下面这一行，原样照抄（末尾括号里的报价单号要留着，软件靠它认出问的是哪一单，卡上的字由软件照这一单写）：\n'
+       '{question}\n'
+       '用户在窗口里答复同意后跑 submit {qid}（软件自己核对用户的答复，不用你转述；问话不是软件写的这一句，用户答应了也不算）。')
+QUESTION = '用{title}的{model}出{kind}，{price}；设置：{settings}；参考图：{refs}；提示词开头：{head}。可以出吗？{tag}'
+AGAIN = dict(unsure='上一单扣没扣{unit}不知道，这是另外再出一单，可能多扣一次：', lost='上一单已经扣了{unit}、结果没取回来，这是另外再出一单：',
+             going='上一单还没出结果，这是另外再出一单：', done='这份内容出过一版了，这是另外再出一版：')   # said first when the same content went out before
+REWORDED = ('用户是答应了，可那句问话不是软件照这一单写的（价钱、模型或者设置没写，或者改过字），不算数，什么都没登记、没花钱。'
+            '用 ask owner 再问一次，问题末尾带上{tag}就行，卡上的字由软件写。')
 # 用户要出图出视频、可 LibTV 和即梦一家都用不了：窗口认得这句末尾的（接生成服务），会把它换成接入卡，用户在卡上自己接、自己登录（新界面 lite/home-modes.js）
 CONNECT = ('用户要出图出视频、可 LibTV 和即梦你一家都用不了时：用 ask owner 问「要出视频得先接一家生成平台，接哪家？（接生成服务）」，'
            '原样照抄，末尾括号要留着，窗口会把这句换成接入卡（接 LibTV、接即梦、先不接），用户自己在卡上接好、登录，你不要替用户安装或登录。'
@@ -51,7 +57,7 @@ def held(work, j):
     if j['state'] == 'failed':
         return f'这份内容交过一次（任务 {j["id"]}），{"没取回来" if j.get("charged") == "yes" else "没做成"}（{j.get("why") or "没说原因"}），{drive.charge_words(j)}不要再报价再交。{drive.next_step(j)}'
     where = '，结果在：' + '、'.join(j['files']) if j.get('files') else ''
-    return f'这份内容已经交过了（任务 {j["id"]}，{STATE.get(j["state"], j["state"])}{where}），不要再交。真要再出一版，先重新问用户，再 submit 原报价单加 --again。'
+    return f'这份内容已经交过了（任务 {j["id"]}，{STATE.get(j["state"], j["state"])}{where}），不要再交。真要再出一版，先用 ask owner 重新问用户，问题末尾带上{store.TAG.format(j["quote"])}，用户答应后跑 submit {j["quote"]} --again。'
 
 
 class Bad(Exception):
@@ -82,6 +88,8 @@ def parser():
     s.add_argument('quote')
     s.add_argument('--user-said', default='')
     s.add_argument('--again', action='store_true')
+    w = sub.add_parser('question')   # the desk's: how the card about this quote is worded (plugin.json order_mark)
+    w.add_argument('quote')
     t = sub.add_parser('status')
     t.add_argument('job', nargs='?')
     k = sub.add_parser('keep')
@@ -172,6 +180,10 @@ def do_quote(work, a):
         if root in real.parents and any(part.startswith('.') for part in real.relative_to(root).parts):
             raise Bad(f'参考文件 {ref} 在 .creator 这类点开头的内部文件夹里，不能拿去上传。放进项目的普通文件夹再用。')
         refs.append(dict(path=str(path), sha256=store.file_hash(path)))
+        try:
+            store.check_picture(work, refs[-1])
+        except store.UnsafePicture as exc:
+            raise Bad(str(exc)) from exc
     fp = store.fingerprint(desc['name'], a.model, a.prompt, params, refs, a.kind)
     same = store.holding(work, fp)
     if same:
@@ -184,39 +196,87 @@ def do_quote(work, a):
                 raise Bad(f'{desc["title"]} 不认这个密钥：{drive.say(desc, str(error))} 什么都没提交、没花钱。{store.hint(desc)}')
         except web.BROKEN:
             pass   # the check only helps; it decides nothing
-    try:
-        if desc['protocol'] == 'cli-json':   # a prompt the command cannot carry is refused now, not after the job is registered
-            drive.line_of(desc, 'submit', dict(model=a.model, prompt=a.prompt, params=params, refs=refs))
-        amount, how = drive.quote(desc, dict(model=a.model, prompt=a.prompt, params=params)) if desc['protocol'] == 'cli-json' else (None, '这家没有报价接口')
-    except TimeoutError as error:
-        raise Bad(f'{desc["title"]} 报价时太久没回应（{store.scrub(error)}），什么都没发出。过一会儿再报价。')
-    except (drive.Failed,) + web.BROKEN as error:
-        raise Bad(f'{desc["title"]} 不接受这次的写法：{drive.failure_text(desc, error)}')
-    qid = 'Q' + fp[:10]
-    price = dict(amount=amount, unit=desc['unit'], how=how, complete=amount is not None and not refs)   # the service's quote leaves references out
-    q = dict(id=qid, service=desc['name'], title=desc['title'], model=a.model, kind=a.kind, prompt=a.prompt, params=params,
-             refs=refs, fingerprint=fp, price=price, unit=desc['unit'], at=time.time())
-    store.save(store.folder(work, '.gen', 'quotes', f'{qid}.json'), q)
-    if store.user_folder() is not None:   # the copy a later edit of the project's quote cannot reach; without it nothing is approved
-        store.save_trusted(work, 'quotes', dict(q, payload_hash=store.payload_hash(q)))
-    told = f'约 {amount:g} {desc["unit"]}（{how}）' if amount is not None else f'价钱查不到（{how}）'
-    if refs and amount is not None:
-        told += '；这个价钱没算参考图，带上参考图实际可能更贵'
+    q = priced(work, desc, a.model, a.prompt, params, refs, a.kind)
+    qid, told = q['id'], told_price(q)
     carried = f'参考图 {len(refs)} 张（{"、".join(ref_label(work, r) for r in refs)}）找到了，提交时会一起交给服务，这一单一定要问用户。' if refs else ''
     rule = store.limits(work).get(desc['name'])
     if isinstance(rule, dict) and len({'每次', '每天'} & set(rule)) == 1:
         carried += '用户的免问范围只写了「每次」「每天」中的一个，要两个都写才生效，现在每单都要问。'
     if store.within(work, q):
         return f'报价单 {qid}：{told}。{carried}在用户写的免问范围内，可以直接 submit {qid}。'
-    settings = '、'.join(f'{k}={v}' for k, v in params.items()) or '都用默认'
-    pictures = f'{len(refs)} 张（{"、".join(ref_label(work, r) for r in refs)}）' if refs else '没有'
-    head = ' '.join(a.prompt.split())
-    head = head if len(head) <= 30 else head[:30] + '…'   # one line, so the question is copied whole
-    return f'报价单 {qid}：{told}。{carried}' + ASK.format(title=desc['title'], model=a.model, kind=KINDS[a.kind], price=told, settings=settings,
-                                                          refs=pictures, head=head, tag=store.TAG.format(qid), qid=qid)
+    return f'报价单 {qid}：{told}。{carried}' + ASK.format(question=question(work, q), qid=qid)
 
 
-def do_submit(work, a, emit):
+def priced(work, desc, model, prompt, params, refs, kind):
+    """The quote for this content at the service's price now, written into the project and, marked as the desk's, into the user's folder."""
+    try:
+        if desc['protocol'] == 'cli-json':   # a prompt the command cannot carry is refused now, not after the job is registered
+            drive.line_of(desc, 'submit', dict(model=model, prompt=prompt, params=params, refs=refs))
+        amount, how = drive.quote(desc, dict(model=model, prompt=prompt, params=params)) if desc['protocol'] == 'cli-json' else (None, '这家没有报价接口')
+    except TimeoutError as error:
+        raise Bad(f'{desc["title"]} 报价时太久没回应（{store.scrub(error)}），什么都没发出。过一会儿再报价。')
+    except (drive.Failed,) + web.BROKEN as error:
+        raise Bad(f'{desc["title"]} 不接受这次的写法：{drive.failure_text(desc, error)}')
+    fp = store.fingerprint(desc['name'], model, prompt, params, refs, kind)
+    price = dict(amount=amount, unit=desc['unit'], how=how, complete=amount is not None and not refs)   # the service's quote leaves references out
+    q = dict(id='Q' + fp[:10], service=desc['name'], title=desc['title'], model=model, kind=kind, prompt=prompt, params=params,
+             refs=refs, fingerprint=fp, price=price, unit=desc['unit'], at=time.time())
+    store.save(store.folder(work, '.gen', 'quotes', f'{q["id"]}.json'), q)
+    if store.user_folder() is not None:   # the copy a later edit of the project's quote cannot reach; without it nothing is approved
+        store.save_trusted(work, 'quotes', store.marked(work, dict(q, payload_hash=store.payload_hash(q))))
+    return q
+
+
+def told_price(q):
+    price = q['price']
+    if price.get('amount') is None:
+        return f'价钱查不到（{price["how"]}），会扣你账号里的{q["unit"]}'
+    return f'约 {price["amount"]:g} {q["unit"]}（{price["how"]}）' + ('；这个价钱没算参考图，带上参考图实际可能更贵' if q['refs'] else '')
+
+
+def question(work, q, before=''):
+    """How the user is asked about a quote, the only words a yes counts for: all of it read from the quote. `before`: what became of the last job
+    of the same content (AGAIN)."""
+    head = ' '.join(q['prompt'].split())
+    pictures = f'{len(q["refs"])} 张（{"、".join(ref_label(work, r) for r in q["refs"])}）' if q['refs'] else '没有'
+    return AGAIN.get(before, '').format(unit=q['unit']) + QUESTION.format(
+        title=q['title'], model=q['model'], kind=KINDS[q['kind']], price=told_price(q), settings='、'.join(f'{k}={v}' for k, v in q['params'].items()) or '都用默认',
+        refs=pictures, head=head if len(head) <= 30 else head[:30] + '…', tag=store.TAG.format(q['id']))   # one line, so the question is copied whole
+
+
+def before(work, fingerprint):
+    """Which of AGAIN is true of the jobs that hold this content now: the one that matters most to who pays; '' when none does."""
+    held = [('lost' if j.get('charged') == 'yes' else 'unsure') if store.unsure(j) or j.get('state') == 'handed' else 'done' if j.get('state') == 'done' else 'going' for j in store.holding(work, fingerprint)]
+    return next((k for k in AGAIN if k in held), '')
+
+
+def do_question(work, a):
+    q = store.trusted_quote(work, a.quote)
+    if not q or q.get('id') != a.quote or store.recheck(q):
+        raise Bad(f'没有报价单 {a.quote}，或者它被改过。先跑 quote。')
+    if not store.ours(work, q):   # quoted before the software was last opened, or its price written by another hand: asked of the service anew, no card shows a price nobody can vouch for
+        q = priced(work, pick(work, q['service']), q['model'], q['prompt'], q['params'], [dict(path=r['path'], sha256=r['sha256']) for r in q['refs']], q['kind'])
+    previous = before(work, q['fingerprint'])
+    if b':' in store.KEY and not previous:
+        # Both job folders can be gone. A fresh quote has the same number for the same content.
+        recorded = store.used_answers(work)
+        for row in reversed(store.answers(work)):
+            if row['id'] not in recorded and store.asked_about(row, q) and store.yes(row['said']):
+                try:
+                    if not store.take(store.KEY.decode(), 'register:' + row['mac'], 0, 0):
+                        previous = 'unsure'
+                        break
+                except OSError:
+                    previous = 'unsure'
+                    break
+    return json.dumps(dict(text=question(work, q, previous)), ensure_ascii=False)
+
+
+ELSEWHERE = ('记录里有一句对报价单 {qid} 的答应，可不是软件这次打开时记下的，这条命令核对不了是不是用户本人答的，所以什么都没登记、没花钱。在这里照着再答一次，还是核对不了。'
+             '问、答、交要在软件的同一次打开里做完：小薇开着这个项目，就在小薇里重新问、用户答应后让成员提交；不开窗口，就先开 serve --state-file，重新问、answer、gen submit 三条都连着它跑。')
+
+
+def do_submit(work, a, emit, outside=False):
     q = store.load(store.folder(work, '.gen', 'quotes', f'{a.quote}.json')) if store.QUOTE_ID.fullmatch(a.quote) else None
     if not q or q.get('id') != a.quote:
         raise Bad(f'没有报价单 {a.quote}。先跑 quote。')
@@ -226,6 +286,9 @@ def do_submit(work, a, emit):
         if not Path(ref['path']).is_file() or store.file_hash(ref['path']) != ref['sha256']:
             raise Bad(f'参考文件报价以后变了或不见了：{ref["path"]}。重新报价。')
     desc = pick(work, q['service'])
+    kept = store.trusted_quote(work, q['id'])
+    if kept and not store.ours(work, kept) and not a.again and not (store.recheck(q) or store.differs(q, kept)) and store.within(work, q) and not store.refused(work, dict(q, at=kept['at'])):
+        q = priced(work, desc, q['model'], q['prompt'], q['params'], q['refs'], q['kind'])   # a price anyone could have written is none to go by without asking: the service is asked again, and what it says is what the limits are held to
     try:
         # the day's amounts are shared by every project: the user's lock first, then the project's (always in this order)
         with store.locked_user(store.BUDGET_LOCK), store.locked(work, 'submit.lock'):   # checking, using up the day's amount and registering are one step
@@ -240,12 +303,16 @@ def do_submit(work, a, emit):
             mine = list({j.get('id'): j for j in store.trusted_jobs(work) + store.jobs(work) if j.get('fingerprint') == q['fingerprint']}.values())
             yes = None
             fresh = dict(q, at=min(q.get('at', trusted['at']), trusted['at']))   # a quote moved later cannot stay fresh longer
-            if a.again or not store.within(work, fresh):   # only the user's own answer in the window counts, as the host recorded it
+            if a.again or not store.within(work, fresh) or not store.ours(work, trusted):   # only the user's own answer in the window counts, as the host recorded it
                 after = max((j.get('approved_t', 0) for j in mine), default=0) if a.again else 0
-                yes = store.approval(work, dict(q, at=trusted['at']), after, store.used_answers(work))   # no yes from before the quote
+                words = [question(work, trusted, b) for b in AGAIN] + ([] if a.again else [question(work, trusted)])
+                yes = store.approval(work, dict(q, at=trusted['at']), after, store.used_answers(work), words)   # no yes from before the quote
+                if not yes and outside and store.approval(work, dict(q, at=trusted['at']), after, store.used_answers(work), words, True):   # answered for another opening of the software: asking once more here would go round for ever
+                    emit('elsewhere', quote=q['id'])
+                    raise Bad(ELSEWHERE.format(qid=q['id']))
                 if not yes:
-                    raise Bad('这一单要用户点头：先用 ask owner 问（问题用报价时给的那一行，原样照抄），等用户在窗口里答复同意，再跑 submit。'
-                              '软件只认用户自己的答复，你转述的话不算。' + ('再交一版必须重新问。' if a.again else '') + ('视频每一单都要问。' if q.get('kind') == 'video' else ''))
+                    raise Bad(REWORDED.format(tag=store.TAG.format(q['id'])) if store.reworded(work, dict(q, at=trusted['at']), after, words) else '这一单要用户点头：先用 ask owner 问（问题用报价时给的那一行，原样照抄），等用户在窗口里答复同意，再跑 submit。'
+                              '软件只认用户自己的答复，你转述的话不算；软件关掉重开以前答的，也要再问一次。' + ('再交一版必须重新问。' if a.again else '') + ('视频每一单都要问。' if q.get('kind') == 'video' else ''))
             elif store.refused(work, dict(q, at=trusted['at'])):   # inside the no-ask limits, but the user said no to this very quote
                 raise Bad(f'用户对报价单 {q["id"]} 说了不（或撤回了），软件不登记、什么都没花。要出的话重新问用户。')
             tries = len(mine)   # failed ones too: every submission gets its own id, never one already used here or in the user's folder
@@ -257,7 +324,7 @@ def do_submit(work, a, emit):
                         and not os.path.lexists(drive.path_of(work, dict(id=jid)))):
                     break
                 tries += 1
-            how = dict(by='用户', answer=yes['id'], said=yes['said'], digest=yes['digest']) if yes else dict(by='免问范围', said='')
+            how = dict(by='用户', answer=yes['id'], said=yes['said'], digest=yes['digest'], asked=yes['asked']) if yes else dict(by='免问范围', said='')
             job = dict(q, id=jid, quote=q['id'], protocol=desc['protocol'], state='queued', approval=how,
                        approved_at=time.strftime('%Y-%m-%d %H:%M:%S'), approved_t=time.time())
             if desc['protocol'] == 'mcp':
@@ -265,12 +332,21 @@ def do_submit(work, a, emit):
             job['payload_hash'] = store.payload_hash(job)
             try:
                 refs = [store.snapshot(work, jid, n, ref) for n, ref in enumerate(q['refs'])]   # what is sent later is this copy
+            except store.UnsafePicture as exc:
+                raise Bad(str(exc)) from exc
             except (store.Changed, OSError):
                 raise Bad('参考文件报价以后变了或读不出来。重新报价。')
             row = dict({k: job[k] for k in ('id', 'quote', 'service', 'model', 'kind', 'prompt', 'params', 'price', 'fingerprint',
                                             'payload_hash', 'approval', 'approved_at', 'approved_t')},
                        refs=refs, at=trusted['at'], consumed=False, revoked=False, charged=None)
-            register(work, job, row)
+            if yes:
+                try:
+                    fresh = store.take(store.KEY.decode(), 'register:' + yes['mac'])
+                except OSError:
+                    raise Bad('没能和小薇窗口或后台服务核对这次同意有没有用过，这一单没有登记，也没有花钱。请重新打开软件再问用户。')
+                if not fresh:
+                    raise Bad(f'这次同意已经用过，上一单可能已经扣费。用 ask owner 重新问，问题末尾带上{store.TAG.format(q["id"])}，同意后再交。')
+            register(work, job, store.marked(work, row))
     except store.Busy:
         raise Bad('另一位同伴正在交单，过几秒再跑同一条 submit。')
     except OSError:
@@ -387,6 +463,7 @@ def kept(job):
 def run(args, ctx):
     work = ctx.get('work') or '.'
     emit = ctx.get('emit') if callable(ctx.get('emit')) else (lambda kind, **f: None)
+    store.hold(ctx.get('spend_key'))
     if list(args[:1]) == ['help'] or set(args) & {'-h', '--help'}:
         return __doc__.split('\n\n', 1)[1], 0
     try:
@@ -395,8 +472,8 @@ def run(args, ctx):
         a = parser().parse_args(list(args))
         if not a.do:
             raise Bad(__doc__.split('\n\n', 1)[1])
-        plain = dict(list=do_list, models=do_models, quote=do_quote, status=do_status)
-        out = plain[a.do](work, a) if a.do in plain else dict(submit=do_submit, keep=do_keep)[a.do](work, a, emit)
+        plain = dict(list=do_list, models=do_models, quote=do_quote, question=do_question, status=do_status)
+        out = plain[a.do](work, a) if a.do in plain else do_submit(work, a, emit, ctx.get('outside')) if a.do == 'submit' else do_keep(work, a, emit)   # outside: the user's command line, no desk
         text, code = out if isinstance(out, tuple) else (out, 0)
     except (Bad, drive.Failed, store.UnsafePath) as error:
         text, code = str(error), 1

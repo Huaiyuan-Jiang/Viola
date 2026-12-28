@@ -8,6 +8,9 @@ function here fails, a job goes on as in a project with no film work.
 - a film many phones cannot play (unplayable);
 - work on speech: which words ask for it (speech), whether anything here turns speech into words (deaf), what a seat is told (hear);
 - what a member taking over is shown of the timelines (so_far);
+- the commands a member is told to copy, and those it sends back (copyable.py: told, asked for as as_told, and given; safe for
+  those a plugin writes into a file; marked, reopened: one member passed on, told the same after the software was closed), and how what they
+  wrote is kept in the record the user reads (recorded);
 - the words of a command the user reads in the cut page (shown_why, why_words); what a cut command sets, for what is put away (settings, rows).
 
 The words a member or the user reads are settled ones. Standard library only, nothing kept from one call to the next, nothing of core imported.
@@ -19,6 +22,8 @@ import re
 import subprocess
 import time
 from pathlib import Path
+
+from .copyable import given, marked, recorded, reopened, safe, told as as_told   # noqa: F401  the core asks this file for them. This file is a package to those beside it: a name here hides the file of that name (told.py)
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -52,6 +57,22 @@ def touched(p, since):
         return p.is_file() and p.stat().st_mtime >= since
     except OSError:
         return False
+
+
+def sent(name, args, work, since, out, user=False, top=None):
+    """A plugin's command has run: what it sent on or made that shows seconds a mask was asked for, without the mask as last asked, is said after its own words (unmade.py), and so are the drafts and projects exported before that still show them (earlier.py). Only said, never held back."""
+    from . import earlier, unmade
+    text, code = out if isinstance(out, tuple) else (str(out), 0)
+    more = '\n'.join(x for x in (tell(name, args, str(text), work, since, user, top) for tell in (unmade.after, earlier.after)) if x)
+    if not more or str(text).lstrip().startswith(('{', '[')):
+        return out   # an answer that is JSON stays whole: the user is told of it at the handover
+    return (f'{text}\n{more}', code) if isinstance(out, tuple) else f'{text}\n{more}'
+
+
+def passed_on(work, path, top=None):
+    """What the user should hear of one film before passing it on, looked at from a phone: a line for each stretch a mask was asked for and this film does not carry as last asked."""
+    from . import unmade
+    return unmade.told(work, path, top)
 
 
 NO_BLACK = re.compile(r'没有[^，。；\n]{0,12}黑屏|无黑屏|不黑屏|no black', re.I)
@@ -110,13 +131,30 @@ def record_films(work, names):
     没有表格的末尾加一行字；只有一张认得出的表格（表头、分隔行、有文件那一列）就照表头的列名填一行，接在表格最后一行后面；
     几张表、没有分隔行、认不出哪列是文件的不补，回空，交给只提示。原来的编码和换行；先写同目录的临时文件再整份替换，
     替换不成原文件不动。读不出是 UTF-8 的、是链接的不碰。"""
+    from . import live
     log = Path(work) / '导出' / '交付记录.md'
     try:
-        if log.is_symlink() or not log.resolve().is_relative_to(Path(work).resolve()):
+        with live.Lock(work, '.交付记录'):
+            for _ in range(3):
+                result = _record_once(work, log, names)
+                if result is not None:
+                    return result
+    except (OSError, live.Busy, live.Bad):
+        pass
+    return []
+
+
+def _record_once(work, log, names):
+    from . import live
+    try:
+        if not live.plain_file(log) or not log.resolve().is_relative_to(Path(work).resolve()):
             return []
-        raw = log.read_bytes() if log.is_file() else b''
-        text = raw.decode('utf-8-sig')
+        raw = log.read_bytes() if log.is_file() else None
+        text = (raw or b'').decode('utf-8-sig')
     except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    names = [n for n in dict.fromkeys(names) if n not in text and n.replace('|', '\\|') not in text]
+    if not names:
         return []
     eol, day = '\r\n' if '\r\n' in text else '\n', time.strftime('%Y-%m-%d')
     lines = text.splitlines() if text else ['# 交付记录', '']
@@ -140,15 +178,25 @@ def record_films(work, names):
         added = lines[:at] + [row(n) for n in names] + lines[at:]
     else:
         added = lines + [f'- {day} {n}（{NOTED}，交到 导出/{n}）' for n in names]
-    temp = log.with_name(f'.交付记录.{os.getpid()}.{time.monotonic_ns()}.tmp')
-    try:
-        log.parent.mkdir(exist_ok=True)
-        with open(temp, 'xb') as out:
-            out.write(b'\xef\xbb\xbf' * raw.startswith(b'\xef\xbb\xbf') + (eol.join(added) + eol).encode('utf-8'))
-        os.replace(temp, log)
-    except OSError:
-        temp.unlink(missing_ok=True)
-        return []
+    from .temp_folder import TempFolder
+    log.parent.mkdir(exist_ok=True)
+    with TempFolder(dir=log.parent) as stage:
+        temp = Path(stage) / '交付记录.md'
+        temp.write_bytes(b'\xef\xbb\xbf' * (raw or b'').startswith(b'\xef\xbb\xbf') + (eol.join(added) + eol).encode('utf-8'))
+        if not live.plain_file(log) or not log.resolve().is_relative_to(Path(work).resolve()):
+            return []
+        if raw is None:
+            try:
+                if os.name == 'nt':
+                    os.rename(temp, log)
+                else:
+                    os.link(temp, log)
+            except FileExistsError:
+                return None
+        else:
+            if not log.is_file() or log.read_bytes() != raw:
+                return None
+            os.replace(temp, log)
     return list(names)
 
 
@@ -245,11 +293,15 @@ UNSPEECH = re.compile(r'(?:去掉|删掉|删除|去除|不要|别加|不加|关�
 # choosing what to keep by what is said (highlights, cutting a talk shorter): as deaf without an ear as subtitles; pictures alone cut it blind
 CONTENT = re.compile(r'精华|集锦|金句|摘要|讲了什么|说了什么|(?:挑|选|找|剪|做|留)[^，。,.\n]{0,3}(?:高光|亮点)|(?:高光|亮点)(?:片段|时刻|镜头|集锦|合集|部分|瞬间)|剪短|缩短|精简|浓缩|说话的'
                      r'|(?:剪|删|去|拿)[^，。,.\n]{0,6}(?:废话|口误|卡壳)|(?:废话|口误|卡壳)[^，。,.\n]{0,6}(?:剪|删|去|拿)|(?:剪|压|缩)(?:成|到)[^，。,.\n]{0,6}(?:秒|分钟)|highlights? (?:reel|video|clip)|shorten|summar', re.I)
-LIGHT = '请它听一遍照写，时间到半秒左右就够；剪开的地方要卡到零点几秒，拿到听写后自己用工具量，别叫它切小段、量音量、放慢重听（它每多走一步都要想一两分钟，用户在等）。录音超过 1 分钟时例外：先用 ffmpeg 切成 60 秒以内的小段，一段一段交给它，整段几分钟的声音交给它，会撑爆它的上下文、以连接断收场。'   # a hearer told 0.1 s spent 10 to 24 slow steps measuring
-HEAR_MATE = '软件查过：这台电脑没配转写，但同伴 {name} 能直接听音频。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先请它把讲话听写成带时间的文字：python {kit}/tool.py ask {name} "听 视频路径，按时间一句一句写出说的话"，不用问用户。' + LIGHT
-HEAR_SPAWN = '软件查过：这台电脑没配转写，但登录了能直接听音频的 {title}。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先叫一位能听的临时帮手：python {kit}/tool.py spawn hearer "听写讲话" --hears --title 听写帮手，再请它把讲话按时间一句一句写出来，不用问用户。' + LIGHT
-HEAR_VIOLA = ('软件查过：这台电脑没配转写，但登录了能直接听音频的 {title}，能叫它来当临时帮手的只有小薇。要按讲话来做（加字幕、挑精华、按说的话剪短这类，光看画面剪不准），先请小薇叫一位来听写：'
-             'python {kit}/tool.py ask {viola} "这件活要听视频里的讲话：请叫一位能听的临时帮手（spawn 加 --hears），把 视频路径 的讲话按时间一句一句写出来发给我，时间到半秒左右就够"，不用问用户。')
+LIGHT = '用户同意它听哪一段，就只截出那一段，请它听一遍照写，时间到半秒左右就够；剪开的地方要卡到零点几秒，拿到听写后自己用工具量，别叫它切小段、量音量、放慢重听（它每多走一步都要想一两分钟，用户在等）。用户同意它听的录音超过 1 分钟时例外：先用 ffmpeg 切成 60 秒以内的小段，一段一段交给它，整段几分钟的声音交给它，会撑爆它的上下文、以连接断收场。'   # a hearer told 0.1 s spent 10 to 24 slow steps measuring
+# an AI that hears is on the network: the recording leaves the user's computer with it, so it listens when the user said it may, never because the software says so
+SAID_SO = '录音会发到网上给它，用户同意只认本人点听音卡。项目开着 material 时先用它转一遍。'
+UNLESS = dict(ask='让 {title} 核原声前，由软件出卡。用户不发就用现成文字，或请用户在设置里装本地转写工具。',
+              alone='这次也不能再问用户，不申请帮手。先把本机能做的做完，说清哪些没核。下次可以装本地转写工具，或申请让 {title} 核原声。',
+              picked='挑精华先凭画面和声音的起伏做完，需要按讲话挑时说清哪些没核。可以装本地转写工具，或申请让 {title} 核原声。')
+HEAR_MATE = '同伴 {name} 能直接听音频。' + SAID_SO + '同伴先用文字，不自行打开原声。需要用户同意时，请小薇用这个型号申请一次听写帮手（spawn 加 --base {base} --model {model} --clip "文件名和起止时间" --hears）。' + LIGHT
+HEAR_SPAWN = '这台电脑上有能直接听音频的 {title}。' + SAID_SO + '要申请用户同意，请运行 python {kit}/tool.py spawn hearer "听写讲话" --base {base} --model {model} --clip "文件名和起止时间" --hears --title 听写帮手，几段一起写。用户点「只发这一次」后原样重试，再一次交代完。' + LIGHT
+HEAR_VIOLA = '这台电脑上有能直接听音频的 {title}。' + SAID_SO + '要申请用户同意，请运行 python {kit}/tool.py ask {viola} "请申请一次听写帮手（spawn 加 --base {base} --model {model} --clip 片段 --hears），把指定片段的讲话按时间写出来，时间到半秒左右就够"。'
 NO_EARS = ('软件查过：这台电脑没配转写，也没有能直接听音频的 AI，听不出视频里说的话。要是这件活得按讲话内容挑片段或剪短（挑精华、剪掉废话这类），先凭画面和声音的起伏做完，'
            '回话里照实说一句这次没听到讲话；用不着听讲话的活照常做，回话里不提这件事。')
 DEAF = ('软件查过：未配本机转写，当前任务没有能直接听音频的 AI 可用，听不出视频里说的话。要是按讲话来做，先别分析声音，马上问用户一句，意思照这样说：'
@@ -283,11 +335,11 @@ def speech(task):
     return 'exact' if SPEECH.search(asked) else 'picked' if CONTENT.search(asked) else ''
 
 
-def hear(kind, **facts):
+def hear(kind, unless='', **facts):
     """What a seat asked for work on speech is told when nothing here turns speech into words: a teammate hears (mate), a harness here that
     hears for a temporary seat, told to Viola (spawn) or to another seat (viola), nothing hears and it is done from the picture (none), the
-    user is asked (ask), or cannot be (alone)."""
-    return dict(mate=HEAR_MATE, spawn=HEAR_SPAWN, viola=HEAR_VIOLA, none=NO_EARS, ask=DEAF, alone=DEAF_ALONE)[kind].format(**facts)
+    user is asked (ask), or cannot be (alone). unless: what to do when something hears and the user has not said it may (UNLESS)."""
+    return (dict(mate=HEAR_MATE, spawn=HEAR_SPAWN, viola=HEAR_VIOLA, none=NO_EARS, ask=DEAF, alone=DEAF_ALONE)[kind] + UNLESS.get(unless, '')).format(**facts)
 
 
 def so_far(work, home, now):

@@ -1,0 +1,469 @@
+{
+ "说明": "匿名用量统计的字和名字，全软件只有这一份。text：给人看的字，是定好的，不要顺手改，sent 和 never 在说明框、设置页、README、完整说明、docs/headless.md、Agent.md 里一字不差。下面几组是能发的全部名字：软件只认这里写死的，服务器也只收这里有的，别的一律丢掉；加名字先让服务器换上，再发软件。",
+ "text": {
+  "title": "小薇会发送匿名用量统计",
+  "lead": "这项统计已经开着。我们靠它知道大家在用哪家 AI、新来的人卡在哪、哪里坏了，好决定先改什么。",
+  "leadAgain": "你以前关掉了统计，这一版重新打开了。点下面按钮以前一条都不发，点了才会开始发。",
+  "sentTitle": "发的是",
+  "sent": [
+   "哪天打开过小薇，自己开的还是别的 AI 开的",
+   "新手走到了哪一步（从打开到导出第一条片）",
+   "装了哪些 AI 程序，接上哪家，没接上的原因",
+   "用哪家 AI、哪个模型，每轮结果、用时和用量",
+   "用了哪些功能，哪里出了错，各多少次",
+   "软件和系统版本、内存和显卡档位、一个随机编号"
+  ],
+  "never": "不发对话、提示词、文件名、路径、素材内容、密钥、接口地址、账号、电脑名和网络地址，统计程序也不记 IP。",
+  "off": "不想发就打开「设置」，点左边「隐私」，把「发送匿名用量统计」选成「关」。关了就一直关着，以后更新也不会再打开。",
+  "both": "点「不再提醒」或「同意」，统计都开着，以后不再弹这个框。",
+  "agree": "同意",
+  "hide": "不再提醒",
+  "fail": "没存下来，请再点一次。",
+  "setting": "开着时，小薇隔几分钟发一次新的统计。选「关」马上不再发，还没发出去的当场清掉，以后更新也不会再打开。已经发出去的收不回来。",
+  "what": "会发哪些内容",
+  "last": "最近发出去的一条",
+  "none": "现在没有记录。",
+  "sentAt": "已发送 {at}",
+  "pending": "等着发",
+  "network": "最近一次没发出去，连不上统计服务器。有网时会补发。",
+  "rejected": "最近一次没发出去，统计服务器没有接收这一条。",
+  "private": "有一条里带着像文件路径的内容，没有发。",
+  "hold": "你以前关掉过统计。要等你在说明框里点过按钮，才会开始发。",
+  "turnedOn": "已打开",
+  "turnedOff": "已关掉，不会再发",
+  "headless": "请把这段话转告用户：小薇默认会发送匿名用量统计。发的是：{sent}{never}不想发就打开小薇窗口的「设置」，点左边「隐私」，把「发送匿名用量统计」选成「关」；或者在命令里加 --telemetry off，这一次就不发。这段说明只给一次。"
+ },
+ "steps": {
+  "open": "打开小薇",
+  "notice": "点过统计说明",
+  "ob-look": "开始接 AI",
+  "ob-try": "动手接一家",
+  "ai-ok": "接上 AI",
+  "project": "有了项目",
+  "media": "放进素材",
+  "say": "说第一句话",
+  "job-ok": "AI 干完一件活",
+  "export": "导出一条片"
+ },
+ "counts": {
+  "from": {
+   "window": "自己开窗口",
+   "cli": "命令行",
+   "serve": "本机服务",
+   "phone": "手机",
+   "mcp-claude-code": "Claude Code 里",
+   "mcp-codex": "Codex 里",
+   "mcp-gemini-cli": "Gemini CLI 里",
+   "mcp-opencode": "OpenCode 里",
+   "mcp-cursor": "Cursor 里",
+   "mcp-trae": "Trae 里",
+   "mcp-codebuddy": "CodeBuddy 里",
+   "mcp-dsh": "DeepSeek Harness 里",
+   "mcp-other": "别的 AI 里"
+  },
+  "found": {
+   "deepseek": "DeepSeek",
+   "claude": "Claude Code",
+   "codex": "Codex CLI",
+   "qwen-code": "Qwen Code",
+   "zhipu": "智谱 GLM",
+   "minimax": "MiniMax Code",
+   "gemini": "Gemini CLI",
+   "antigravity": "Antigravity CLI",
+   "volc-ark": "火山方舟 Coding Plan",
+   "cursor": "Cursor CLI",
+   "github-copilot": "GitHub Copilot CLI",
+   "codebuddy": "CodeBuddy Code",
+   "opencode": "OpenCode",
+   "qoder": "Qoder CLI",
+   "goose": "Goose",
+   "kiro": "Kiro CLI",
+   "grok-build": "Grok Build",
+   "junie": "Junie",
+   "mistral-vibe": "Mistral Vibe",
+   "cline": "Cline CLI",
+   "auggie": "Auggie CLI",
+   "factory-droid": "Factory Droid",
+   "devin": "Devin CLI",
+   "aliyun": "阿里云百炼",
+   "tencent": "腾讯云 Coding Plan",
+   "longcat": "美团 LongCat",
+   "mimo": "小米 MiMo",
+   "siliconflow": "硅基流动",
+   "openrouter": "OpenRouter",
+   "openai-api": "OpenAI API Key",
+   "anthropic-api": "Anthropic API Key",
+   "iflow": "iFlow CLI（心流）",
+   "trae": "Trae",
+   "agy": "Antigravity CLI",
+   "dsh": "DeepSeek Harness",
+   "mcode": "MiniMax Code",
+   "custom": "自己填的别家"
+  },
+  "on": {
+   "deepseek": "DeepSeek",
+   "claude": "Claude Code",
+   "codex": "Codex CLI",
+   "qwen-code": "Qwen Code",
+   "zhipu": "智谱 GLM",
+   "minimax": "MiniMax Code",
+   "gemini": "Gemini CLI",
+   "antigravity": "Antigravity CLI",
+   "volc-ark": "火山方舟 Coding Plan",
+   "cursor": "Cursor CLI",
+   "github-copilot": "GitHub Copilot CLI",
+   "codebuddy": "CodeBuddy Code",
+   "opencode": "OpenCode",
+   "qoder": "Qoder CLI",
+   "goose": "Goose",
+   "kiro": "Kiro CLI",
+   "grok-build": "Grok Build",
+   "junie": "Junie",
+   "mistral-vibe": "Mistral Vibe",
+   "cline": "Cline CLI",
+   "auggie": "Auggie CLI",
+   "factory-droid": "Factory Droid",
+   "devin": "Devin CLI",
+   "aliyun": "阿里云百炼",
+   "tencent": "腾讯云 Coding Plan",
+   "longcat": "美团 LongCat",
+   "mimo": "小米 MiMo",
+   "siliconflow": "硅基流动",
+   "openrouter": "OpenRouter",
+   "openai-api": "OpenAI API Key",
+   "anthropic-api": "Anthropic API Key",
+   "iflow": "iFlow CLI（心流）",
+   "trae": "Trae",
+   "agy": "Antigravity CLI",
+   "dsh": "DeepSeek Harness",
+   "mcode": "MiniMax Code",
+   "custom": "自己填的别家"
+  },
+  "link-no": {
+   "bad-key": "Key 不对",
+   "no-balance": "余额或额度不够",
+   "no-key": "没填 Key",
+   "no-program": "程序没装上",
+   "signed-out": "没登录",
+   "bad-address": "地址连不上",
+   "offline": "电脑没联网",
+   "bad-model": "没有这个模型",
+   "pick-model": "还没选模型",
+   "need-model": "还没填模型",
+   "not-api": "地址不是 AI 接口",
+   "wrong-protocol": "接口类型不对",
+   "unreachable": "对方服务出错",
+   "unchecked": "没试成",
+   "own-key": "程序用着自己的 Key",
+   "not-free": "没有免费模型",
+   "free-failed": "免费模型没试通",
+   "login": "网页登录没成",
+   "install-disk": "安装时硬盘不够",
+   "install-net": "安装时下载不下来",
+   "install-cancelled": "安装被取消",
+   "install-other": "安装没成",
+   "other": "别的原因"
+  },
+  "act": {
+   "say": "跟小薇说话",
+   "answer": "回答小薇的问题",
+   "stop": "叫停",
+   "project": "新建项目",
+   "media": "加素材",
+   "ob-skip": "跳过接 AI",
+   "feedback": "发反馈",
+   "rollback": "退回上一版"
+  },
+  "page": {
+   "cut": "剪辑页",
+   "previs": "白模页",
+   "files": "资源管理器",
+   "film": "审片页",
+   "browser": "内置浏览器",
+   "archive": "项目归档",
+   "timers": "定时",
+   "checks": "交付检查",
+   "remote": "手机远控",
+   "into-others": "装进别的 AI",
+   "ai-talk": "AI 之间的对话",
+   "skills": "技能",
+   "tools": "外部工具",
+   "memory": "记忆"
+  },
+  "cut": {
+   "add": "加素材",
+   "split": "切开",
+   "delete": "删掉",
+   "move": "挪位置",
+   "trim": "改长短",
+   "text": "文字和字幕",
+   "speed": "变速",
+   "volume": "声音大小",
+   "sound": "配乐音效",
+   "transition": "转场",
+   "picture": "画面大小位置",
+   "grade": "调色",
+   "effect": "特效动画",
+   "reverse": "倒放",
+   "mask": "蒙版抠像",
+   "undo": "撤销重做",
+   "other": "别的改动"
+  },
+  "tool": {
+   "anim": "做动画",
+   "assets": "素材库",
+   "audiofix": "修声音",
+   "beatcut": "卡点",
+   "browser": "看网页",
+   "captions": "字幕",
+   "clips": "挑片段",
+   "cover": "做封面",
+   "cut": "剪时间线",
+   "deliver": "交片",
+   "draftcheck": "查剪映草稿",
+   "draftout": "出剪映草稿",
+   "feishu": "飞书",
+   "fetch": "下载视频",
+   "footage": "看素材",
+   "gen": "生成图片视频",
+   "get": "装工具",
+   "gfx": "画图形",
+   "look": "看画面",
+   "material": "素材整理",
+   "mcp": "外部工具",
+   "memory": "记忆",
+   "metrics": "数据",
+   "netdisk": "网盘",
+   "nleout": "出别的剪辑工程",
+   "panels": "漫画分格",
+   "post": "后期",
+   "preset": "预设",
+   "previs": "白模",
+   "publish": "发布",
+   "reel": "短片",
+   "sfx": "音效",
+   "shotpack": "分镜包",
+   "skills": "技能",
+   "sources": "片源",
+   "studio": "工作室",
+   "timer": "定时",
+   "usage": "额度",
+   "voice": "配音",
+   "wc": "数字数",
+   "why": "查原因",
+   "widget": "小组件",
+   "transcribe": "转写",
+   "tell": "同伴传话",
+   "ask": "问用户"
+  },
+  "preset": {
+   "aigen": "AI 生成短片",
+   "audio": "一键剪音频",
+   "beat": "卡点混剪",
+   "bilingual": "中英双语字幕",
+   "character": "角色设定",
+   "chart": "数据柱状图",
+   "comic": "漫画图文解说",
+   "cover": "封面",
+   "film": "影视与素材解说",
+   "flash": "闪白甩镜转场",
+   "freeze": "定格",
+   "illustrate": "口播配图解",
+   "imageprompt": "参考图运镜",
+   "keyword": "重点词标亮",
+   "minimax-h3": "MiniMax H3 提示词",
+   "oldfilm": "老电影感",
+   "points": "要点总结页",
+   "prompt": "写视频提示词",
+   "revise": "按反馈改版",
+   "seedance": "Seedance 提示词",
+   "slowmo": "突然慢放",
+   "sticker": "贴纸飞入",
+   "storyboard": "短片分镜",
+   "tile": "追踪拼贴",
+   "title": "弹出大标题",
+   "voiceover": "一键剪口播",
+   "custom": "自己做的预设"
+  },
+  "export": {
+   "hand": "自己导出",
+   "ai": "AI 导出",
+   "trial": "AI 出试看片",
+   "draft": "剪映草稿",
+   "stopped": "导到一半停了"
+  },
+  "bad": {
+   "export-disk": "导出时硬盘不够",
+   "export-encoder": "导出时显卡编码出错",
+   "export-locked": "导出时文件被占着",
+   "export-memory": "导出时内存不够",
+   "export-no-ffmpeg": "导出缺 ffmpeg",
+   "export-held": "导出前检查没放行",
+   "export-other": "导出别的原因没成",
+   "page-crash": "页面崩溃",
+   "gpu-crash": "显卡进程崩溃",
+   "main-crash": "软件报错",
+   "not-closed": "上次没有正常关掉"
+  }
+ },
+ "programs": {
+  "claude": "Claude Code",
+  "codex": "Codex",
+  "antigravity": "Antigravity",
+  "gemini": "Gemini CLI",
+  "opencode": "OpenCode",
+  "dsh": "DeepSeek Harness",
+  "mcode": "MiniMax Code",
+  "codebuddy": "CodeBuddy",
+  "auggie": "Auggie CLI",
+  "cline": "Cline CLI",
+  "cursor": "Cursor CLI",
+  "devin": "Devin CLI",
+  "factory-droid": "Factory Droid",
+  "github-copilot": "GitHub Copilot CLI",
+  "goose": "Goose",
+  "grok-build": "Grok Build",
+  "junie": "Junie",
+  "kiro": "Kiro CLI",
+  "mistral-vibe": "Mistral Vibe",
+  "qoder": "Qoder CLI",
+  "qwen-code": "Qwen Code",
+  "other": "别的程序"
+ },
+ "vendors": {
+  "deepseek": [
+   "DeepSeek",
+   [
+    "deepseek.com"
+   ]
+  ],
+  "minimax": [
+   "MiniMax",
+   [
+    "minimaxi.com",
+    "minimax.io",
+    "minimax.chat",
+    "minimax.cn"
+   ]
+  ],
+  "zhipu": [
+   "智谱",
+   [
+    "bigmodel.cn",
+    "z.ai"
+   ]
+  ],
+  "aliyun": [
+   "阿里云百炼",
+   [
+    "aliyuncs.com"
+   ]
+  ],
+  "volc": [
+   "火山方舟",
+   [
+    "volces.com",
+    "volcengine.com",
+    "byteplusapi.com"
+   ]
+  ],
+  "tencent": [
+   "腾讯云",
+   [
+    "tencentcloud.com",
+    "tencent.com",
+    "myqcloud.com"
+   ]
+  ],
+  "mimo": [
+   "小米 MiMo",
+   [
+    "xiaomimimo.com",
+    "mi.com"
+   ]
+  ],
+  "longcat": [
+   "美团 LongCat",
+   [
+    "longcat.chat",
+    "meituan.com"
+   ]
+  ],
+  "moonshot": [
+   "Kimi",
+   [
+    "moonshot.cn",
+    "moonshot.ai",
+    "kimi.com"
+   ]
+  ],
+  "siliconflow": [
+   "硅基流动",
+   [
+    "siliconflow.cn",
+    "siliconflow.com"
+   ]
+  ],
+  "openrouter": [
+   "OpenRouter",
+   [
+    "openrouter.ai"
+   ]
+  ],
+  "openai": [
+   "OpenAI",
+   [
+    "openai.com"
+   ]
+  ],
+  "anthropic": [
+   "Anthropic",
+   [
+    "anthropic.com"
+   ]
+  ],
+  "google": [
+   "Google",
+   [
+    "googleapis.com"
+   ]
+  ],
+  "xai": [
+   "xAI",
+   [
+    "x.ai"
+   ]
+  ],
+  "baidu": [
+   "百度千帆",
+   [
+    "baidubce.com"
+   ]
+  ],
+  "stepfun": [
+   "阶跃星辰",
+   [
+    "stepfun.com"
+   ]
+  ],
+  "local": [
+   "本机模型",
+   [
+    "localhost",
+    "127.0.0.1"
+   ]
+  ],
+  "custom": [
+   "自定义",
+   []
+  ],
+  "login": [
+   "程序自己的登录",
+   []
+  ],
+  "free": [
+   "自带免费模型",
+   []
+  ]
+ }
+}

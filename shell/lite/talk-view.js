@@ -3,7 +3,7 @@
 //    md.js 不生成别的元素和属性，取出来的 HTML 里成员写的字全是转义过的字：脚本、外部图片、软件自己的按钮（data-act）都变不出来。
 // 2. 报错：后台给用户的「没有做成（断了）：…」、旧项目历史里的英文报错原文，换成一句人话 + 能做什么，原文收进「看细节」。
 //    这里只认出是哪一种（kind），给人看的字由 lite.js 从 界面文字.js 取。
-// 3. 正文里本机的绝对路径只留文件名（旧界面同一个办法：../chat.js 的 localLinks），旧项目里带队的旧称号换成带队现在的名字，
+// 3. 正文里本机的绝对路径只留文件名（旧界面同一个办法：../chat.js 的 localLinks），正文里的台词和文件名保留原字，
 //    末尾那段「碰过项目文件夹以外的地方」拆出来（chat.js 的 splitOutside），只读了外面的文件不说，改了才说，路径收起来。
 (function (root) {
   'use strict';
@@ -80,8 +80,10 @@
     if (f) return {err: kindOf(body, f[1], opts), detail: src.trim(), main: '', raw: '', outside: null};
     var pulled = pullRaw(body);
     // 整条都是报错原文（旧历史里成员直接甩出来的英文报错）：当报错看；本来就没有字（只交回文件、只剩项目外路径）不是报错
+    if (pulled.raw && pulled.text && !CJK.test(pulled.text) && !/^\s*Traceback \(most recent call last\):/.test(body))
+      pulled = {text: body, raw: ''};
     if (pulled.raw && (!pulled.text || !CJK.test(pulled.text))) return {err: kindOf(body, '', opts), detail: src.trim(), main: '', raw: '', outside: null};
-    return {err: null, main: names(localLinks(pulled.text), viola), raw: pulled.raw, outside: outside, detail: ''};
+    return {err: null, main: localLinks(pulled.text), raw: pulled.raw, outside: outside, detail: ''};
   }
 
   // Markdown 画成 HTML 字串：用 md.js 在一个不进页面的 div 里画，再取出来（同一句话画过就记着，不每秒重画）

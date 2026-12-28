@@ -1,9 +1,12 @@
-// 用户在新版说明框里点过按钮，或者自己在设置里打开，后台才能发送用量和随机安装编号。点以前一条都不排队、不发。
+// 匿名用量统计的开关。规矩 2026-12-27 重新定过，telemetry-notice.test.cjs 守着：
+// 默认开着。新装的、更新上来没选过的、点过旧说明框的，说明框（ui/telemetry-notice.js）出现在屏幕上以前只在本机记，出现以后就可以发，不用等点按钮。
+// 以前自己在设置里关掉过的，这一版也重新打开，但是要等他点过说明框的按钮才记、才发（hold）；他再在设置里关一次，就一直关着，以后的更新不许再动它。
+// 说明框的两个按钮点哪个都是开着，点过不再弹；没点就关了软件的，下次再弹。
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
-const prefs = require('./prefs.cjs');
+const prefs = require('./prefs.cjs'), tally = require('./tally.cjs');
+const WORDS = require('./telemetry_names.json').text;
 
-const FIELDS = ['model', 'input_tokens', 'output_tokens', 'provider', 'cache_read_tokens', 'cache_write_tokens', 'verdict', 'duration_ms', 'app_version', 'os', 'install_id'];
 const folder = (dir = prefs.coreDir()) => path.join(dir, '统计');
 
 function readJson(file, fallback) {
@@ -12,8 +15,9 @@ function readJson(file, fallback) {
 }
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), {recursive: true});
-  const tmp = file + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, text, 'utf8'); fs.renameSync(tmp, file);
+  const tmp = file + '.' + process.pid + '.tmp', nap = new Int32Array(new SharedArrayBuffer(4));
+  fs.writeFileSync(tmp, text, 'utf8');
+  for (let i = 0; ; i++) try { fs.renameSync(tmp, file); return; } catch (e) { if (i > 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; Atomics.wait(nap, 0, 0, 20); }   // telemetry.py 正读着的那一下换不了名，等一等
 }
 // 和 telemetry.py 的 Lock 同一个锁文件：新建成功才算拿到，30 秒以上的旧锁当没人用
 function locked(dir, fn) {
@@ -22,117 +26,101 @@ function locked(dir, fn) {
   for (;;) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; }
     catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
       try { if (Date.now() - fs.statSync(lock).mtimeMs > 30000) { fs.rmSync(lock, {force: true}); continue; } } catch {}
-      if (Date.now() > end) throw Error('统计队列被占着，过一会再试。');
+      if (Date.now() > end) throw Error('统计的账被占着，过一会再试。');
       Atomics.wait(nap, 0, 0, 50);
     }
   }
-  try { return fn(); } finally { fs.rmSync(lock, {force: true}); }
-}
-function pendingLines(dir) {
-  let text = ''; try { text = fs.readFileSync(path.join(dir, '待发.jsonl'), 'utf8'); } catch { return 0; }
-  return text.split('\n').filter(l => l.trim()).length;
+  try { return fn(); } finally { fs.rmSync(lock, {force: true, maxRetries: 10, retryDelay: 20}); }
 }
 
-function choice(ud) {
-  const p = prefs.all(ud);
-  return {on: p.telemetryOn && p.telemetryConsentV2 === true,
-    asked: p.telemetryConsentV2 !== null || p.telemetryOn === false};
+// prefs 里存的几样合起来是哪一种。telemetryV3：null 说明框还没出现过，shown 出现过没点，done 点过按钮或在设置里打开过，off 在这一版以后的设置里关掉。
+// 旧版的两项（telemetryOn、telemetryConsentV2）照样一起写：退回旧版也认得他关过；点过以后又在旧版里关掉的，回来照样算关
+// prefs 坏了、读不到、被删了，telemetryV3 就是空的：这时认 开关.json 里上次记下的那一种，关过的不能因为设置文件坏了又打开
+function choice(ud, dir = prefs.coreDir()) {
+  const p = prefs.all(ud), wasOff = p.telemetryOn === false || p.telemetryConsentV2 === false, had = p.telemetryV3 === null ? readJson(path.join(folder(dir), '开关.json'), null) : null;
+  if (had && had.notice_version === 3 && (had.on !== true || had.asked === true)) return {on: had.on === true, asked: true, shown: true, hold: false};
+  if (had && had.notice_version === 3) return {on: true, asked: false, shown: had.shown === true, hold: had.hold === true || wasOff};
+  if (p.telemetryV3 === 'off' || p.telemetryV3 === 'done' && wasOff) return {on: false, asked: true, shown: true, hold: false};
+  if (p.telemetryV3 === 'done') return {on: true, asked: true, shown: true, hold: false};
+  return {on: true, asked: false, shown: p.telemetryV3 === 'shown', hold: wasOff};
 }
 
-// 把 prefs 里的开关写进 开关.json：从关（或没选过）变成开，since 记成现在、以前排着的清掉；关着（含没点过）时排着的当场清掉；别的情况 since 不动
-function mirror(ud, dir = prefs.coreDir(), now = Date.now(), given = null) {
+// 攒在本机还没发的，当场清掉。老版本攒的（包括无头那份）也在这里清
+const OLD = ['待发.jsonl', '计数.json', path.join('无头', '待发.jsonl'), path.join('无头', '计数.json'), path.join('无头', '最近一条.json')];
+function wipe(f, all) {
+  let list = []; if (all) try { list = fs.readdirSync(path.join(f, '动作')); } catch {}
+  for (const n of [...list.filter(n => n.endsWith('.jsonl')).map(n => path.join('动作', n)), ...OLD, ...(all ? ['每日.json', '最近一条.json'] : [])]) fs.rmSync(path.join(f, n), {force: true, maxRetries: 5, retryDelay: 20});
+}
+// 把 prefs 的选择写进 开关.json 给 telemetry.py 和 tally.cjs 看。从不能记变成能记，since 记成现在，以前的一律不算
+function mirror(ud, dir = prefs.coreDir(), now = Date.now()) {
   const f = folder(dir), file = path.join(f, '开关.json');
   return locked(f, () => {
-    const old = readJson(file, {});
-    const {on, asked} = given || choice(ud);
-    const was = old.notice_version === 2 && old.on === true && old.asked === true, is = on && asked;
-    const changed = old.notice_version !== 2 || old.on !== on || old.asked !== asked;
-    const since = is && !was ? now : Number(old.enabled_since ?? old.since) || 0;
-    const next = {on, asked, notice_version: 2, since, enabled_since: since,
-      consent_version: (Number(old.consent_version) || 0) + Number(changed)};
-    // 从关变开：关掉以前排着没发的，打开以后后台不会再发（telemetry.py 的 claim 只认这次打开以后的）。这里当场清掉，
-    // 隐私页的「最近一条」马上写「这一条清掉了」，不等打开项目后的下一次扫描（原来一直写「待发送」）
-    const wipe = () => {
-      const had = pendingLines(f) > 0; if (had) writeAtomic(path.join(f, '待发.jsonl'), '');
-      const lastFile = path.join(f, '最近一条.json'), last = readJson(lastFile, null);
-      // 连不上服务器、等着补发的那条也在队列里，一起写成清掉了
-      const waiting = last && (last.state === 'pending' || had && last.state === 'failed' && !['cleared', 'rejected'].includes(last.why));
-      if (waiting && !(is && Number(last.at) >= since)) writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: now}));
-    };
-    if (is && !was) wipe();
-    // 清理失败时保持关闭，最后一步才允许后台发送。
-    if (changed || old.enabled_since !== since || old.consent_version !== next.consent_version) {
-      writeAtomic(file, JSON.stringify(next));
-    }
-    // 关掉：先把开关写成关，后台马上不再发，再清排着的。清不掉也不把开关退回开：剩下的后台一样不会发，隐私页写着「还有几条没发，不会再发」
-    if (!is) try { wipe(); } catch (e) { console.error('没发的统计没能清掉：', e); }
+    const had = readJson(file, null), old = had && had.notice_version === 3 ? had : null, {on, asked, shown, hold} = choice(ud, dir);
+    const may = on && !hold, could = !!old && old.on === true && old.hold !== true;
+    const fresh = old ? old.fresh : Number(!had && !fs.existsSync(path.join(f, '安装', '编号')));   // 这台电脑头一次见到小薇的统计：以前哪一版都没开过
+    const next = {notice_version: 3, on, asked, shown, hold, since: may && !could ? now : Number(old && old.since) || 0, fresh};
+    if (JSON.stringify(old) !== JSON.stringify(next)) writeAtomic(file, JSON.stringify(next));   // 先写开关再清：清不掉也不会再发
+    if (!may) wipe(f, true); else if (!old) { wipe(f, false); if (had) fs.rmSync(path.join(f, '最近一条.json'), {force: true}); }   // 老版本攒的那种格式不再发
     return next;
   });
 }
 
-// 旧版缓存可能仍有完整编号。只把遮住编号的记录交给窗口和反馈截图。
+// 本机留的那一条里编号已经遮住；读到带编号的旧格式也再遮一次
 function preview(line) {
   try {
     const event = JSON.parse(line);
     if (!event || typeof event !== 'object' || Array.isArray(event)) return '';
-    if (Object.hasOwn(event, 'install_id')) event.install_id = '已隐藏';
+    for (const k of ['id', 'install_id']) if (Object.hasOwn(event, k)) event[k] = '已隐藏';
     return JSON.stringify(event);
   } catch { return ''; }
 }
-
 function status(ud, dir = prefs.coreDir()) {
-  const f = folder(dir), last = readJson(path.join(f, '最近一条.json'), null);
-  return {
-    ...choice(ud), fields: FIELDS.slice(),
-    last: last && typeof last.line === 'string' ? {line: preview(last.line), state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')} : null,
-    pending: pendingLines(f), droppedPrivacy: Number(readJson(path.join(f, '计数.json'), {}).dropped_privacy) || 0
-  };
+  const last = readJson(path.join(folder(dir), '最近一条.json'), null);
+  return {...choice(ud, dir), words: WORDS, last: last && {line: typeof last.line === 'string' ? preview(last.line) : '', state: ['sent', 'pending', 'failed'].includes(last.state) ? last.state : 'pending', at: Number(last.at) || 0, why: String(last.why || '')}};
 }
-
-// 设置 → 隐私里的开关。关掉就一直关着，更新也不会再打开。
+function save(ud, v3, on, dir) {
+  const was = prefs.setTelemetry(ud, on, on, dir, v3);
+  try { mirror(ud, dir); } catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir, was.telemetryV3); throw e; }
+}
+// 设置 → 隐私里的开关。关掉就一直关着
 function choose(ud, on, dir = prefs.coreDir()) {
   if (typeof on !== 'boolean') throw Error('请选择是否发送统计。');
-  const was = prefs.setTelemetry(ud, on, on, dir);
-  try { mirror(ud, dir, Date.now(), {on, asked: true}); }
-  catch (e) { prefs.setTelemetry(ud, was.telemetryConsentV2, was.telemetryOn, dir); throw e; }
+  save(ud, on ? 'done' : 'off', on, dir);
   return status(ud, dir);
 }
-
-// 说明框里的两个按钮。点哪个都是看过说明、统计开着（定死的规矩：框里没有「不发送」，要关去设置里关）。
-// 点的是哪一个另外记下来，只存本机。框开着的时候用户已经在设置里选过了，就照设置里的来，关掉的不会被这一下又打开
+// 说明框真的画在屏幕上了：从这一刻起可以发（以前关掉过的除外）
+function shown(ud, dir = prefs.coreDir()) {
+  if (prefs.get(ud, 'telemetryV3') === null) { prefs.set(ud, 'telemetryV3', 'shown', dir); mirror(ud, dir); }
+  return status(ud, dir);
+}
+// 说明框里的两个按钮。点哪个都是开着，点的是哪一个只记在本机
 const NOTICE_BUTTONS = ['dismiss', 'agree'];
 function notice(ud, button, dir = prefs.coreDir()) {
   if (!NOTICE_BUTTONS.includes(button)) throw Error('软件出了问题，这一步没做成：\x1e说明框没有这个按钮。');
-  if (choice(ud).asked) return status(ud, dir);
+  if (choice(ud, dir).asked) return status(ud, dir);
   prefs.set(ud, 'telemetryNoticeButton', button, dir);
   return choose(ud, true, dir);
 }
 
-function clear(ud, dir = prefs.coreDir()) {
-  const f = folder(dir);
-  locked(f, () => {
-    const file = path.join(f, '开关.json'), old = readJson(file, {});
-    writeAtomic(file, JSON.stringify({...old, consent_version: (Number(old.consent_version) || 0) + 1}));
-    writeAtomic(path.join(f, '待发.jsonl'), '');
-    const lastFile = path.join(f, '最近一条.json'), last = readJson(lastFile, null);
-    if (last && last.state === 'pending') writeAtomic(lastFile, JSON.stringify({...last, state: 'failed', why: 'cleared', at: Date.now()}));
-  });
-  return status(ud, dir);
-}
-
-// main.cjs 一行接上；checking（自查、隐藏窗口）时页面不自动弹首次说明
-function register({ipcMain, app, checking = false}) {
+// main.cjs 一行接上；checking（自查、隐藏窗口）时当作说明框已经点过，页面不自动弹
+function register({ipcMain, app, BrowserWindow = null, checking = false}) {
   const ud = () => app.getPath('userData');
   try { mirror(ud()); } catch (e) { console.error('统计开关没能同步：', e); }
-  ipcMain.handle('creator:telemetry', (_, op, value) => {
-    if (op === 'status') return {...status(ud()), checking: !!checking};
-    if (op === 'choose') return {...choose(ud(), value), checking: !!checking};
-    if (op === 'notice') return {...notice(ud(), value), checking: !!checking};
-    if (op === 'clear') return {...clear(ud()), checking: !!checking};
+  const out = st => ({...st, checking: !!checking});
+  const out_of_sight = e => { try { const w = BrowserWindow && e && e.sender && BrowserWindow.fromWebContents(e.sender); return w && !w.isVisible() ? w : null; } catch { return null; } };
+  const seen = () => { const st = shown(ud()); tally.flushIn(300, true); return out(st); };
+  ipcMain.handle('creator:telemetry', (e, op, value) => {
+    if (op === 'status') return out(status(ud()));
+    if (op === 'shown') {   // 窗口还收着时页面自己看不出来（没露过面的窗口 document.hidden 也是 false）：等它真的露出来才算
+      const w = out_of_sight(e); if (!w) return seen();
+      w.once('show', () => { try { seen(); } catch (x) { console.error('统计开关没能同步：', x); } }); return out(status(ud()));
+    }
+    if (op === 'choose') { const st = choose(ud(), value); if (value) { tally.begin(); tally.flushIn(1000, true); } return out(st); }
+    if (op === 'notice') { const st = notice(ud(), value); tally.begin(); tally.step('notice'); return out(st); }
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
 }
 
-module.exports = {FIELDS, folder, mirror, status, choose, notice, clear, locked, register};
+module.exports = {folder, choice, mirror, status, shown, choose, notice, locked, register};

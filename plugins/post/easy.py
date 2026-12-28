@@ -15,8 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import carry, layout, put_layer
-from .checker import Unable, check as run_check
+from . import carry, layout, masked, put_layer
+from .checker import Unable, block, check as run_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 NAMES = {'stabilize': '防抖', 'chromakey': '抠像', 'mosaic': '打码', 'delogo': '去水印', 'denoise': '降噪'}
@@ -138,7 +138,8 @@ def sample_times(start, dur):
 def ff(host, args, timeout=300, cwd=None):
     m = host.media()
     try:
-        done = subprocess.run([m.tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *map(str, args)], capture_output=True, timeout=timeout,
+        # 两帧隔 10 秒以上的 ts，ffmpeg 自己会把后面的往前接，取出来的就不是那一刻的画面：关掉（见 shell/cut/export.cjs 的 GAP）
+        done = subprocess.run([m.tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *map(str, args)], capture_output=True, timeout=timeout,
                               stdin=subprocess.DEVNULL, creationflags=HIDE, cwd=cwd)
     except subprocess.TimeoutExpired:
         raise host.Bad(f'量画面跑了 {timeout} 秒还没完，停掉了。把这一段切短再做。')
@@ -149,7 +150,7 @@ def last_shown(read, at):
     """取某一刻的一帧。画面已经放完、声音还没完的那一截里没有新的帧，放着的是最后一帧：取不到就往前挪，越挪越多，直到取着。"""
     got = read(max(at, 0))
     back = 0.1
-    while not got[0] and not got[1] and back < at + 0.1:
+    while not got[0] and not got[1] and back < 2 * at + 0.1:   # 最后一次总是退到第 0 秒：整份只有一帧的，画面就在那里
         got, back = read(max(at - back, 0)), back * 2
     return got
 
@@ -199,8 +200,25 @@ def start_job(host, work, a, info, source, where, what, name, note, time_mode='�
             argv += ['--where', ','.join(map(str, b))]
     out = dict(moving=bool(getattr(a, 'face', False) or getattr(a, 'follow', False)),   # 码跟着东西走的，建的时候还不知道走到哪
                without=carry.bared(host, work, vars(a).get('without') or '', vars(a).get('why') or ''))
+    # 选帧用让过几毫秒的 end。定格要知道当时填的 --to，不能拿让过的数猜下一镜头从哪开始。
+    if note.split(' ')[0] in ('打码', '去水印', '消除') and step:
+        out['requested_end'] = host.seconds(a.end, '--to') if a.end != '' else info['duration']
     host.cmd_new(work, argv, out)
     return out
+
+
+def note_ask(out, ask):
+    path = Path(out['folder']) / '活.json'
+    out['spec']['ask'] = {k: v for k, v in ask.items() if v not in (None, '', False, [])}
+    path.write_text(json.dumps(out['spec'], ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def again(host, out, work):
+    """没认出来、没跟住的：告诉成员再做时写明是重做哪一件，不然导出时会一直提醒这一件没做成。"""
+    try:
+        return work()
+    except host.Bad as error:
+        raise host.Bad(f'{error}再做的时候在命令里加上 --redo {out["number"]}，软件才知道是重做这一件。') from None
 
 
 def header(work, out):
@@ -232,6 +250,13 @@ def run_script(host, work, out, timeout=3600):
     """跑 做.py。跑以前先把前面打过的码、去过的水印带过来（carry.py）：到这里该在原片上量的都量完了。"""
     import os
     carry.bring(host, work, out)
+    spec = out['spec']
+    if not masked._hides(spec) and not out.get('carry_first'):   # 带不上、说不准的，回话第一句说清，照做。点过「用」的遮挡不在画面里，导出前照样停（shell/cut/post-guard.cjs）
+        src, rng = spec['source'], spec['range']
+        at = max(0., float(rng['first']) - float(src.get('start') or 0))
+        picked, _, _ = masked.safe(work, src['file'], at, rng['frames'] * rng['frame_dur'], '核对前景', host.Bad)
+        if picked != src['file']:
+            raise host.Bad(f'前景遮挡没有带全，请改用 {picked} 后再做。')
     script = Path(out['script'])
     try:
         done = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(script)], cwd=work, capture_output=True, timeout=timeout,
@@ -242,7 +267,16 @@ def run_script(host, work, out, timeout=3600):
         tail = (done.stderr.decode('utf-8', 'replace').strip().splitlines() or ['（没有错误输出）'])[-3:]
         raise host.Bad('做的时候出错了：' + ' / '.join(tail)[-400:] + f'。活留在 {layout.HOME}/{out["job"]}/，脚本是 {layout.rel(work, script)}。')
     got = script.with_name('结果.json')
-    return json.loads(got.read_text(encoding='utf-8')) if got.is_file() else {}
+    made = json.loads(got.read_text(encoding='utf-8')) if got.is_file() else {}
+    out['switched'] = switched(made.get('report'))
+    return made
+
+
+def switched(report):
+    """编到一半编码器自己断了、换了一种做完的：回话里说一句。"""
+    old = report.get('switched') if isinstance(report, dict) else None
+    new = report.get('encoder') if old else ''
+    return f'编到一半 {"、".join(old)} 自己出错断了，软件已经换成{"处理器编码" if new == "libx264" else f" {new} "}从头做了一遍。' if old else ''
 
 
 def finish(host, work, out, label, lines, extra=(), put=None, made=None):
@@ -251,15 +285,21 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
     number, job, spec = out['number'], out['job'], out['spec']
     given = spec.get('carried') or spec   # 自动带着码的，素材换成了遮好的那份：回话里说的还是用户给的那份原片
     rng, src, whence = spec['range'], given['source'], given['range']
-    try:
-        result = run_check(work, number)
-    except Unable as error:
-        return '\n'.join([f'{label}做好了：{made or f"{layout.HOME}/{job}/成片.mp4"}。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
     told = [out['carry_said']] if out.get('carry_said') else []
+    if bg := spec.get('background'):
+        names = '、'.join(bg['masks'])
+        kind = '图片' if Path(bg['source']).suffix.lower() in IMAGES else '视频'
+        lines = [f'背景{kind} {bg["source"]} 用的是 {bg["file"]}。' + (f'带着遮挡 {names}。' if names else '这段没有查到遮挡。'), *lines]
     warn = told if out.get('carry_first') else []   # 遮住的东西会露出来的，放在回话第一句
-    lines, seconds = [*([out['apart']] if out.get('apart') else []), *([] if warn else told), *lines], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
+    lines, seconds = [*([out['apart']] if out.get('apart') else []), *([] if warn else told), *lines, *([out['switched']] if out.get('switched') else [])], rng['duration']   # 写了 --redo 又不是同一处的，说一声没算重做
+    try:
+        result = run_check(work, number, out.get('coverage'))
+    except (Unable, OSError) as error:
+        if out.get('coverage'):
+            warn = [*warn, out['coverage']]
+        return '\n'.join([*warn, f'{label}已生成，成片还没核过：{made or f"{layout.HOME}/{job}/成片.mp4"}。', *lines, f'软件检查没能跑：{host.scrub(error, work)}']), 2
     head = f'{label}{"做好了" if result["passed"] else "还没做好，下面写着哪里没过"}：{made or f"{layout.HOME}/{job}/成片.mp4"}（原片 {src["file"]} 从 {whence["first"] - (src.get("start") or 0):.2f} 秒起，{rng["frames"]} 帧，{seconds:.2f} 秒）。'         + (f'{layout.HOME}/{job}/成片.mp4 是它叠在灰底上，只给检查和看抠得干不干净，别拿去用。' if made else '')
-    kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音')]
+    kept = [f'{i["name"]}：{i["detail"]}' for i in result['items'] if i['name'] in ('框外没变', '画面没变', '框里改了', '画面改了', '只变了颜色', '声音', '对比图')]
     seen = [i for i in result['items'] if i.get('state')]
     if seen:   # 后期页上也是这几行，回话和它说的是同一份
         kept = [k for k in kept if not k.startswith('声音：')]
@@ -268,6 +308,7 @@ def finish(host, work, out, label, lines, extra=(), put=None, made=None):
         verdict = f'软件检查（post check {number}）过了：' + '；'.join(kept) + '。'
     else:
         verdict = f'软件检查（post check {number}）没过，{len(result["problems"])} 处要改：\n' + '\n'.join(f'{i}. {p}' for i, p in enumerate(result['problems'], 1))
+    lines = [*(f'请用户看一眼成片：{x}' for x in result.get('asks') or []), *lines]
     pics = [f'对比图：{layout.HOME}/{job}/{e["image"]}（用读文件工具打开看）' for e in result['evidence']]
     put = put or (f'放进时间线（把「集名」换成你的）：cut add 集名 {layout.HOME}/{job}/成片.mp4 --track v1 --in 0 --dur {seconds:.2f} --at 秒；'
                   f'要换掉时间线上原来那一段：cut swap 集名 片段 {layout.HOME}/{job}/成片.mp4 --in 0。'
@@ -305,12 +346,24 @@ def clean(name, default):
 def motion(numpy, raw, w, h):
     """相邻两帧之间画面整体平移了多少（相位相关，到小数像素）：raw 是 w×h 的灰度帧一帧接一帧，回 [(dx, dy)]，第 k 项是第 k 帧相对第 k-1 帧。"""
     count = len(raw) // (w * h)
-    frames = numpy.frombuffer(raw[:count * w * h], dtype='uint8').reshape(count, h, w).astype('float32')
-    win = numpy.outer(numpy.hanning(h), numpy.hanning(w)).astype('float32')
-    spec = [numpy.fft.rfft2((f - f.mean()) * win) for f in frames]
+    frames = numpy.frombuffer(raw[:count * w * h], dtype='uint8').reshape(count, h, w)
+    return _motions(numpy, frames)
+
+
+def _motions(numpy, frames):
+    previous = None
     out = []
-    for k in range(1, count):
-        cross = spec[k] * numpy.conj(spec[k - 1])
+    for gray in frames:
+        h, w = gray.shape
+        if previous is None:
+            win = numpy.outer(numpy.hanning(h), numpy.hanning(w)).astype('float32')
+        f = gray.astype('float32')
+        spec = numpy.fft.rfft2((f - f.mean()) * win)
+        if previous is None:
+            previous = spec
+            continue
+        cross = spec * numpy.conj(previous)
+        previous = spec
         corr = numpy.fft.irfft2(cross / (numpy.abs(cross) + 1e-6), s=(h, w))
         y, x = numpy.unravel_index(int(corr.argmax()), corr.shape)
 
@@ -397,12 +450,8 @@ def exact_moves(host, numpy, out, info):
     """这件活每一帧相对前一帧整体平移了多少（用工具包按帧读这一段，和做.py 读到的帧一模一样），折回原片像素。"""
     job = kit_module().Job(out['folder'])
     step = max(1, -(-info['width'] // 320))
-    grays = []
-    for f in job.read(area='full'):
-        grays.append(numpy.ascontiguousarray(f.array()[::step, ::step].mean(axis=2).astype('uint8')))
-    h, w = grays[0].shape
-    raw = b''.join(g.tobytes() for g in grays)
-    return [(dx * step, dy * step) for dx, dy in motion(numpy, raw, w, h)]
+    grays = (f.array()[::step, ::step].mean(axis=2).astype('uint8') for f in job.read(area='full'))
+    return [(dx * step, dy * step) for dx, dy in _motions(numpy, grays)]
 
 
 def plan_shifts(numpy, moves, fps, level, width, height, edge):
@@ -603,6 +652,30 @@ def placing(host, a):
     return out.get('at'), [f'{k}={out[k]:g}' for k in ('x', 'y', 'scale') if k in out], side, (tall or 0) / 100
 
 
+def background(host, work, out, rel, duration):
+    if Path(rel).suffix.lower() in IMAGES:
+        return choose_background(host, work, out, rel, .001)
+    m = host.media()
+    try:
+        length = float(m.probe(work / rel)['duration'])
+        if not (0 < length < math.inf):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, m.PostError):
+        raise host.Bad('无法确认背景视频的时长，请换一份背景。') from None
+    long = (out['spec'].get('range') or {}).get('duration') or 0   # 起止没落在整帧上时，活里收的帧比写的那几秒多出一截，最后那一帧也要查
+    return choose_background(host, work, out, rel, min(max(duration, long), length))
+
+
+def choose_background(host, work, out, rel, span):
+    film, at, names = masked.safe(work, rel, 0, span, '换背景', host.Bad)
+    if at:
+        raise host.Bad('背景遮挡起点对不上，请从头遮好再试。')
+    out['spec']['background'] = dict(source=rel, file=film, seconds=span, masks=names,
+                                      sha256=host.digest(work / film))
+    carry.save(out)
+    return film
+
+
 def do_chromakey(host, work, argv, ctx=None):
     def add(p):
         p.add_argument('--bg', default='')
@@ -684,6 +757,8 @@ def do_chromakey(host, work, argv, ctx=None):
                 despill += ',format=gbrap,colorchannelmixer=rr={:.3f}:gg={:.3f}:bb={:.3f}'.format(*gains)
                 tone = '人物的明暗、颜色按底下那段实拍调了（红 ×{:.2f}、绿 ×{:.2f}、蓝 ×{:.2f}）；不要就加 --match 关。'.format(*gains)
         return chroma_layer(host, work, a, out, info, numpy, how, key, hue, similarity, blend, despill, ctx, spot, tone, graded, dur)
+    if kind in ('image', 'video'):
+        rel = background(host, top, out, rel, dur)
     match, match_line = '', ''
     if kind != 'color' and a.match == '开':   # 人物的明暗、颜色往背景那边调一半（傍晚、夜景压暗偏冷），像在那儿拍的
         gains, match_line = match_gains(host, numpy, work / rel, kind, source, times, W, H, hue)
@@ -698,7 +773,11 @@ def do_chromakey(host, work, argv, ctx=None):
         pre = 'loop=loop=-1:size=1,' if kind == 'image' else ''
         post = '' if kind == 'image' else ',tpad=stop_mode=clone:stop_duration={dur}'
         bgchain = f"[1:v]{pre}{fit},fps={{fps}}{post},trim=duration={{dur}},setpts=PTS-STARTPTS,settb=AVTB[bgv]"
-        inputs = f'[{rel!r}]'
+        if kind == 'image':
+            # 先合到不透明底上，避免透明区隐藏的 RGB 变成背景。
+            bgchain = (f'color=c=0x202020:s={W}x{H}:r={{fps}}:d={{dur}}[mat];'
+                       f'[1:v]format=rgba,{fit}[plate];[mat][plate]overlay=format=auto,settb=AVTB[bgv]')
+        inputs = f'[job.project / {rel!r}]'
     body = f'''FPS, DUR = f'{{job.fps.numerator}}/{{job.fps.denominator}}', float(job.duration)
 KEY, SIMILARITY, BLEND = '{key}', {similarity:.3f}, {blend:.3f}   # 幕布色；越大抠得越狠；边缘柔化
 BARE = getattr(job, 'raw', job) is not job   # 前面打过码的：人的形状照没遮的那份抠，画面用带着码的，码的边上不留幕布色的方块
@@ -844,9 +923,9 @@ extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND, layer=report.get('laye
         return '没放进时间线：人物层没做好或软件检查没过，先照下面改好再做。\n' + text, code
     if r >= 0.01:   # 效果是这条命令自己量的，不够就不自己放
         return ('没放进时间线：人身上还带幕布色（下面量的数），调大 --level 或打开 --spill 再做一次，过了软件会自己放；'
-                '用户就要这一版，照下面的命令手动放。\n' + text), code
+                '用户就要这一版，照下面的命令手动放。\n' + text), 1
     if (side or tall) and not box:
-        return ('没放进时间线：量不出人在这一层的哪儿，站哪边、个头多高算不出来。看一眼 ' + rel + '（人是不是只露了一下），要放就照下面的命令手动放、自己写 x、y、scale。\n' + text), code
+        return ('没放进时间线：量不出人在这一层的哪儿，站哪边、个头多高算不出来。看一眼 ' + rel + '（人是不是只露了一下），要放就照下面的命令手动放、自己写 x、y、scale。\n' + text), 1
     want = a.put.strip()
     put = put_layer.place(work, put_layer.hand_of(ctx), rel, frames, fps, a.over.strip(), want=want, at=at, sets=stand or sets,
                           later=bool((ctx or {}).get('later')), made=made, graded=graded, secs=secs)
@@ -855,7 +934,7 @@ extra = dict(key=KEY, similarity=SIMILARITY, blend=BLEND, layer=report.get('laye
     body = text.split('\n')
     if put.get('ok') or put.get('nohand') or put.get('changed') or put.get('again'):   # 放好了、已经改了时间线、或者原样照抄会放错的，都不再给那条手动命令
         body = [x for x in body if not x.startswith('放进时间线（')]
-    return '\n'.join([put_layer.first_line(put), *body]), (1 if put.get('changed') or put.get('again') else 0)
+    return '\n'.join([put_layer.first_line(put), *body]), (0 if put.get('ok') and not put.get('changed') and not put.get('again') else 1)
 
 
 # ---- 打码、去水印 ----
@@ -896,11 +975,13 @@ def track_boxes(host, work, out, boxes, rng, info):
     job = kit.Job(out['folder'])
     W, H = info['width'], info['height']
     rects, lost, started = [], set(), time.time()
+    refs = []
     for x, y, w, h in boxes:
         rw, rh = min(120, max(8, int(w * 0.6))), min(120, max(8, int(h * 0.6)))
         rw, rh = min(rw, w), min(rh, h)
-        ref = [x + (w - rw) // 2, y + (h - rh) // 2, rw, rh]
-        moves = job.track(ref, at=0, search=rng)
+        refs.append([x + (w - rw) // 2, y + (h - rh) // 2, rw, rh])
+    paths = job.track_many(refs, rng) if len(refs) > 1 else [job.track(ref, at=0, search=rng) for ref in refs]
+    for (x, y, w, h), moves in zip(boxes, paths):
         good, per = (0.0, 0.0), []
         for k, mv in enumerate(moves):
             if mv['score'] >= LOST or k == 0:
@@ -1232,16 +1313,21 @@ def do_cover(host, work, argv, action):
                            '把框往里缩一点，或者改用 --how 糊。')
     rng = level_of(host, a.range, '--range', 4, 400, '最多能走多远，像素') if a.follow else 0
     size = level_of(host, a.size, '--size', 2, 200, '块或半径的像素数') if a.size else (8 if method == '模糊' and not a.face else None)
-    if method == '马赛克' and not size and boxes and not a.face:
-        size = max(6, min(40, round(min(min(b[2], b[3]) for b in boxes) / 6)))
+    each = [size or block(b) for b in boxes] if method == '马赛克' and not a.face else [size] * len(boxes)   # 每个框用多大：没写的按自己的大小算，不跟着旁边的小框变细
+    if mosaic and method == '模糊' and not a.size and not a.face:   # 固定糊 8 像素，1080p 的车牌、电话糊完还读得出：跟着框的大小走，框贴着字、4K 里的大字也糊没
+        each = [max(8, min(200, round(min(b[2], b[3]) / 3))) for b in boxes]
+    light = bool(a.size) and mosaic and not a.face and any(k * (4 if method == '模糊' else 5) < min(b[2], b[3]) for k, b in zip(each, boxes))   # 用户自己写的力度照用，太轻的回话里说一句
     where = [snap(b, info) for b in boxes] if not a.face else [[0, 0, info['width'], info['height']]]
     label = '打码' if mosaic else '去水印'
     what = '去掉' if method == 'delogo' else '任意'
     out = start_job(host, work, a, info, source, where, what, clean(a.name, label), f'{label} {method}')
     top = Path(work).resolve()
     lost, took, track_text, sizes, face_text, face_head, face_must, bare = [], 0.0, '', None, [], [], None, {}
+    if a.face or a.follow:   # 要遮的是谁、在哪：认脸、跟踪时就停了的，后来再做，软件靠它认出是不是同一处（main.py 的 meant）
+        at = host.seconds(a.at, '--at') if a.at else None
+        note_ask(out, dict(face=a.face, who=a.who or '', boxes=boxes, at=at, after=round(max(0.0, at - out['first']), 3) if at is not None else 0))
     if a.face:
-        rects, sizes, face_text, face_head, face_must, bare = face_rects(host, work, out, a, boxes, info, out['first'], fps, size, method)
+        rects, sizes, face_text, face_head, face_must, bare = again(host, out, lambda: face_rects(host, work, out, a, boxes, info, out['first'], fps, size, method))
         boxes = [next(r for one in rects for r in one if r)]
         allr = [r for one in rects for r in one if r]
         x0, y0 = min(r[0] for r in allr), min(r[1] for r in allr)
@@ -1280,7 +1366,7 @@ extra = dict(style={method!r}, face=True)'''.replace('{call}', call)
 extra = dict(how='补', boxes={boxes})'''
     else:
         if a.follow:
-            rects, lost, took = track_boxes(host, work, out, boxes, rng, info)
+            rects, lost, took = again(host, out, lambda: track_boxes(host, work, out, boxes, rng, info))
             allr = [r for per in rects for r in per]
             x0, y0 = min(r[0] for r in allr), min(r[1] for r in allr)
             x1, y1 = max(r[0] + r[2] for r in allr), max(r[1] + r[3] for r in allr)
@@ -1295,23 +1381,23 @@ extra = dict(how='补', boxes={boxes})'''
             track_text = f'跟踪了 {len(boxes)} 个框，{took:.1f} 秒；码走过的范围收成一个框 {tight}（软件检查按它查框外）。'
         else:
             rects = [[b] * int(out['spec']['range']['frames']) for b in boxes]
-        call = f'pixelate(sub, SIZE)' if method == '马赛克' else 'blur(sub, SIZE)'
+        call = 'pixelate(sub, size)' if method == '马赛克' else 'blur(sub, size)'
         body = f'''{EFFECTS}
 
-SIZE = {size}   # {'马赛克块的边长（像素）' if method == '马赛克' else '模糊半径（像素）'}
+SIZES = {each}   # 每个框的{'马赛克块的边长' if method == '马赛克' else '模糊半径'}（像素），和 RECTS 一一对应
 RECTS = json.loads({json.dumps(rects)!r})   # 每个框每一帧的位置 [x, y, w, h]；跟丢的帧停在最后一个跟到的位置
 
 
 def fix(f):
     a = f.array()
-    for rects in RECTS:
+    for rects, size in zip(RECTS, SIZES):
         x, y, w, h = rects[f.i]
         sub = a[y - f.y0:y - f.y0 + h, x - f.x0:x - f.x0 + w]
         {call}
 
 
 report = job.each(fix)
-extra = dict(style={method!r}, size=SIZE, lost={lost})'''
+extra = dict(style={method!r}, size=SIZES, lost={lost})'''
     write_script(work, out, f'{label}：{method}，{len(boxes)} 个框' + ('，码跟着走' if a.follow else '') + '。', body)
     run_script(host, work, out)
     times = sample_times(out['first'], out['spec']['range']['duration'])
@@ -1324,12 +1410,13 @@ extra = dict(style={method!r}, size=SIZE, lost={lost})'''
     if a.face:
         lines += face_text
     elif method == '模糊' or method == '马赛克':
-        lines.append(f'{label}用的是{method}（{"块" if method == "马赛克" else "半径"} {size} 像素），共 {len(boxes)} 个框。')
+        lines.append(f'{label}用的是{method}（{"块" if method == "马赛克" else "半径"} {"、".join(map(str, dict.fromkeys(each)))} 像素），共 {len(boxes)} 个框。')
     else:
         lines.append(f'用 delogo 补了 {len(boxes)} 个框（按四周颜色补，不是 AI 消除；背景复杂时会留痕迹）。')
     ratio = d1 / d0 if d0 else 0
     lines.append(f'软件量到的框里细节（相邻像素差，抽 3 帧取平均，第一个框{"在这三帧上的位置" if a.follow or a.face else " " + ",".join(map(str, boxes[0]))}）：原片 {d0:.2f}，成片 {d1:.2f}，剩 {ratio * 100:.0f}%'
-                 + ('（看不清了）。' if ratio < 0.5 else '（还剩不少，字或脸可能还认得出：调大 --size 或 --level）。'))
+                 + (f'。{"马赛克块" if method == "马赛克" else "模糊半径"} {size} 像素对{"这个框" if len(boxes) == 1 else "大一点的框"}偏小，字可能还读得出。先看成片，没看过不能说遮好了；遮得不够就去掉 --size 重做，软件会按框的大小自动调。' if light
+                    else '（看不清了）。' if ratio < 0.5 else '（还剩不少，字或脸可能还认得出：调大 --size 或 --level）。'))
     if track_text:
         lines.append(track_text)
     if a.follow:
@@ -1341,6 +1428,8 @@ extra = dict(style={method!r}, size=SIZE, lost={lost})'''
                    else '认出来的脸都盖住了（脸那块的细纹理和原片对不上了）。' if not unsure else '没发现露着的。')
         if unsure and not broken:
             checked += f'有 {len(unsure)} 帧脸太小或者太糊，比不出盖没盖住：{frames_text(unsure, fps)}。'
+        out['coverage'] = f'露脸检查没查成：{broken}' if broken else checked if showing else (
+            f'有 {len(unsure)} 帧脸太小或太糊，无法判断是否遮住，请人工查看原片 {seconds_text(unsure, out["first"], fps)}。' if unsure else '')
         text, code = finish(host, work, out, label, lines + [
             f'做完逐帧查过露脸：原片认到该盖住的脸的 {len(face_must)} 帧里，' + checked + '认不出脸的帧（侧过去太多、背过身）和没认出来的人，软件查不了，看对比图。'])
         text = text.replace(chr(10) + '整段里同时最多认到', '软件认脸有时会漏，而且查不出来，视频发出去之前请自己从头看一遍。整段里同时最多认到', 1)   # 提醒和认到几个人跟「做好了」放在同一行，每次都带，不会被略过
@@ -1356,6 +1445,8 @@ extra = dict(style={method!r}, size=SIZE, lost={lost})'''
             text = f'没打全：有 {len(showing)} 帧脸还看得清（原片 {seconds_text(showing, out["first"], fps)}），这一版不能用。码调大（--size）或者用 --box 框住他、--at 写那一秒再做一次。' + chr(10) + text
             code = 1
         return text, code
+    if a.follow:
+        out['coverage'] = f'跟丢了 {len(lost)} 帧（{frames_text(lost, fps)}），可能没盖住。' if lost else ''
     text, code = finish(host, work, out, label, lines)
     return not_all_covered(text, code, lost if a.follow else [], fps, mosaic)
 

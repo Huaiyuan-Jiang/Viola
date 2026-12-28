@@ -279,10 +279,22 @@ def accounts(platform):
     return rows, '' if rows else f'{ACCOUNTS} 里没有写 {platform} 的账号。'
 
 
+def paired(line, platform_aliases, account):
+    """只认读得完的整句和已经会执行的每日上限。片名、一次性授权、期限等交给用户确认。"""
+    pair = r'(抖音|douyin|B ?站|bilibili)\s*的?\s*「([^「」\r\n]+)」'
+    action = r'(?:(?:可以|允许|同意)?(?:直接|自动|公开)?发布)'
+    text = line.rstrip('。.')
+    text = re.sub(r'[,，]\s*' + PER_DAY.pattern + r'$', '', text).strip()
+    if not (re.fullmatch(action + r'到\s*' + pair + r'(?:\s*[和、]\s*' + pair + r')*', text, re.I)
+            or re.fullmatch(pair + r'\s*(?:的?发布(?:不用|不必)再?问我?|' + action + ')', text, re.I)):
+        return False
+    aliases = {a.lower() for a in platform_aliases}
+    return any(platform.lower() in aliases and name == account for platform, name in re.findall(pair, text, re.I))
+
+
 def grant(platform_aliases, account):
     """用户在「不用问.md」里有没有写明：这个平台、这个账号的发布不用问。
-    规矩：某一行同时写了平台的名字、账号名、「发布」和「不用问、可以直接发布」这类明确放行的话，而且没有「不能、不发、严禁、审核、草稿」这类否定或要人把关的话，才算允许；
-    那一行里写了「每天最多 N 条」就是每天的上限。回 dict(ok, line, per_day, file, why)。"""
+    逐对核对平台和账号，读不全的限制不放行。每天最多 N 条取各份文件里最严的数。"""
     top = prefs_folder()
     if top is not None and not trusted(top):
         return dict(ok=False, why=f'偏好文件夹（{top}）是一个链接，或者在项目文件夹里面，项目里的 AI 写得到它，里面的「不用问.md」不认。', file='', line='', per_day=None)
@@ -341,7 +353,7 @@ def grant(platform_aliases, account):
             if in_revoked_section or revoked_after[i]:
                 continue
             low = line.lower()
-            if (_has_account(line, account, platform_aliases) and '发布' in line and any(a in low for a in alias_low)
+            if (paired(line, platform_aliases, account) and any(a in low for a in alias_low)
                     and any(a in line for a in ALLOW) and not refuses(line, account, platform_aliases)):
                 # 保留旧版同行限额兜底，确保绝不放宽
                 if OLD_MENTIONS_LIMIT.search(line) and OLD_PER_DAY.search(line) is None:
@@ -350,6 +362,6 @@ def grant(platform_aliases, account):
                 if kind == 'unknown':
                     continue
                 per_day = min([c for c in (*caps, own_cap) if c is not None], default=None)
-                return dict(ok=True, line=line, per_day=per_day, file=path.name, why='')
+                return dict(ok=True, line=line, per_day=per_day, file=path.name, why='', since=path.stat().st_mtime)
     return dict(ok=False, file=files[0].name, line='', per_day=None,
                 why=f'「{files[0].name}」里没有写到「{platform_aliases[0]}」「{account}」的发布（一行里要同时写平台名、账号名和「发布」，且没有「不能、先问」这类话）。')

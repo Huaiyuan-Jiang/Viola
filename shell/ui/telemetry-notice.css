@@ -1,0 +1,25 @@
+/* 匿名用量统计的说明框（telemetry-notice.js），三个页面共用；颜色只用配色表（palettes.css）里的，跟着用户选的配色和深浅色走 */
+.tl-ask { position: fixed; inset: 40px 0 0 0; z-index: 900; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.45); -webkit-app-region: no-drag; }
+.tl-box { box-sizing: border-box; width: min(520px, 100%); max-height: 100%; overflow: auto; padding: 24px 28px 22px; border-radius: 20px; background: var(--card-solid); color: rgb(var(--ink)); box-shadow: 0 24px 64px rgba(0,0,0,.35), 0 0 0 1px rgba(var(--ink),.1); font-size: 14px; line-height: 1.65; }
+.tl-title { margin: 0 0 10px; font-size: 19px; line-height: 1.4; font-weight: 600; }
+.tl-title:focus { outline: none; }
+.tl-lead, .tl-p, .tl-sub { margin: 0; text-wrap: pretty; }
+.tl-lead { font-size: 14px; }
+.tl-again { font-size: 15px; font-weight: 600; }
+.tl-sub { margin-top: 12px; font-weight: 600; }
+.tl-list { margin: 4px 0 10px; padding: 0 0 0 18px; list-style: disc; }
+.tl-list li { margin: 0; padding: 1px 0; }
+.tl-list li::marker { color: var(--t3); }
+.tl-p + .tl-p { margin-top: 8px; }
+.tl-both { font-weight: 600; }
+.tl-act { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
+.tl-act button { box-sizing: border-box; border: 0; cursor: pointer; font: inherit; border-radius: 999px; white-space: nowrap; }
+/* 「不再提醒」大、是主按钮，「同意」小（定死的，别对调） */
+.tl-act .tl-hide { height: 44px; min-width: 176px; padding: 0 24px; font-size: 15px; font-weight: 600; background: var(--accent); color: var(--on-accent); }
+.tl-act .tl-hide:hover { background: var(--accent-hover); }
+.tl-act .tl-agree { height: 32px; padding: 0 16px; font-size: 13px; background: transparent; color: rgb(var(--ink)); box-shadow: inset 0 0 0 1px rgba(var(--ink),.24); }
+.tl-act .tl-agree:hover { background: rgba(var(--ink),.06); }
+.tl-act button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.tl-act button:disabled { opacity: .55; cursor: default; }
+.tl-said { margin: 8px 0 0; font-size: 13px; }
+.tl-said:empty { display: none; }

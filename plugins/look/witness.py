@@ -1,9 +1,9 @@
 """Prepare a small, ordered visual evidence packet without crediting unopened images."""
 from pathlib import Path
-import tempfile
 import time
+import uuid
 
-from . import main, media, video
+from . import main, media, traced, video
 
 USAGE = '核对人物和动作时用 look focus 视频 --at 秒 [--box x,y,w,h]，取原格和局部相邻三格。'
 
@@ -22,7 +22,9 @@ def extract(src, info, t, box, folder):
     actual = [f['actual_time'] for f in facts]
     if len(set(actual)) != 3 or fact['actual_time'] != actual[1] or any(abs(x-y) > .002 for x, y in zip(selected, actual)):
         raise ValueError('未核。没有取得连续三格，请改选片内时刻。')
-    return [(original, [actual[1]]), (page, actual)]
+    exact = [f.get('exact_time', f['actual_time']) for f in facts]
+    return [(original, [actual[1]], [exact[1]]), (page, actual, exact),
+            *((Path(folder) / f['raw'], [t], [x]) for f, t, x in zip(facts, actual, exact) if f.get('raw'))]   # 三格各自没标字的那一张：只登记来历，不算看过的
 
 
 def prepare(args, ctx):
@@ -35,15 +37,23 @@ def prepare(args, ctx):
     src = main.source_of(root, a.src)
     token = media.DEADLINE.set(time.monotonic() + main.foreground(ctx))
     try:
-        st = src.stat()
+        from . import masked
         info = media.probe(str(src))
+        picked, _, _ = masked.safe(root, src, 0, info['duration'], '核对动作', media.LookError)
+        if src != root / picked:
+            src = root / picked
+            info = media.probe(str(src))
+        st = src.stat()
         t = media.parse_time(a.at, info['duration'])
         box = video.parse_box(a.box, info) if a.box else None
         scratch = main.own_folder(root, ctx['scratch'])
         scratch.mkdir(parents=True, exist_ok=True)
-        folder = Path(tempfile.mkdtemp(prefix='witness-', dir=scratch))
+        folder = scratch / f'witness-{uuid.uuid4().hex[:8]}'
+        folder.mkdir()   # 不用 mkdtemp：它建的夹，共用这个项目的人打不开
         pictures = extract(src, info, t, box, folder)
-        samples = [dict(path=Path(p).relative_to(root).as_posix(), frames=ts, sha=main.digest(p)) for p, ts in pictures]
+        for p, _, exact in pictures:
+            traced.keep(root, p, [(src, x) for x in exact], '核对动作')
+        samples = [dict(path=Path(p).relative_to(root).as_posix(), frames=ts, sha=main.digest(p)) for p, ts, _ in pictures[:2]]
         now = src.stat()
         if (st.st_ino, st.st_size, st.st_mtime_ns) != (now.st_ino, now.st_size, now.st_mtime_ns):
             raise ValueError('未核。取图时片源有变化，请重新取图。')

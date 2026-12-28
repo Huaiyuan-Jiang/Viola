@@ -52,7 +52,38 @@ def _some(items):
     return '、'.join(items[:SHOW]) + (f' 等 {len(items)} 个' if len(items) > SHOW else '')
 
 
-def draft_problems(base, read, names):
+def _cuts(doc):
+    """按轨核对素材及源区间、落点。忽略缓存、时间戳等无关字段。"""
+    files = {m.get('id'): (m.get('path'), m.get('video_id')) for k in ('videos', 'audios')
+             for m in doc.get('materials', {}).get(k, [])}
+    return [(t.get('type'), [(s.get('material_id'), files.get(s.get('material_id')), s.get('source_timerange'),
+                             s.get('target_timerange'), s.get('speed', 1), s.get('reverse', False))
+                            for s in t.get('segments', [])]) for t in doc.get('tracks', []) if t.get('type') in ('video', 'audio')]
+
+
+def _captions(doc):
+    """只比对实际使用的文字及其出现时间，忽略排版缓存。"""
+    def text(item):
+        value = item.get('content', item.get('text', ''))
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return value
+        return value.get('text', value) if isinstance(value, dict) else value
+    items = {m.get('id'): text(m) for m in doc.get('materials', {}).get('texts', []) if isinstance(m, dict)}
+    return [[(s.get('target_timerange'), items.get(s.get('material_id'))) for s in t.get('segments', [])]
+            for t in doc.get('tracks', []) if t.get('type') == 'text']
+
+
+def soft_split(problems):
+    """无声片和整段配乐无需人为切开。口播是否按要求切段另由时间线检查核实。"""
+    soft = ('字幕不一致', '没有一条按剪辑点切成多段的声音轨', '只有一整段（超过 60 秒），没有剪辑点', '片源只在查草稿包')
+    hints = [p for p in problems if any(s in p for s in soft)]
+    return [p for p in problems if p not in hints], hints
+
+
+def draft_problems(base, read, names, size=None):
     """一份草稿（base 是它在 names 里的前缀）不合格的地方，每条写「在哪：什么问题。修法：怎么改」。read(相对路径) 给字节。"""
     nameset = set(names)
     main = next((base + n for n in DRAFT_NAMES if base + n in nameset), None)
@@ -69,16 +100,29 @@ def draft_problems(base, read, names):
         if not isinstance(data, dict):
             out.append(f'{copy}：读不出明文 JSON。修法：用和 {main} 同一次导出的明文副本替换它。')
             continue
+        if copy == f"{base}Timelines/{content.get('id')}/draft_content.json" and (data.get('id') != content.get('id') or _cuts(content) != _cuts(data)):
+            out.append(f'{copy}：Timelines 主时间线和 {main} 的剪法不一致。修法：请用同一次导出的主时间线副本。')
+        if copy == f"{base}Timelines/{content.get('id')}/draft_content.json" and _captions(content) != _captions(data):
+            out.append(f'{copy}：主时间线副本和根文件的字幕不一致，请打开剪映确认用的是哪一份。')
+        used = {s.get('material_id') for t in _list(data.get('tracks')) if _dict(t).get('type') in ('video', 'audio')
+                for s in _list(t.get('segments')) if isinstance(s, dict)}
+        media = _media(data)
+        used.update(a.get('video_id') for a in media if a.get('id') in used and a.get('type') == 'video_original_sound')
+        empty = [str(m.get('id')) for m in media if m.get('id') in used and m.get('type') not in ('video_original_sound', 'solid', 'color')
+                 and not (isinstance(m.get('path'), str) and m['path'].strip())]
+        if empty:
+            out.append(f'{copy}：片段引用的素材缺少素材路径：{_some(empty)}。修法：补上草稿内的素材路径。')
         paths = [m['path'] for m in _media(data) if isinstance(m.get('path'), str) and m['path']]
         loose = [p for p in paths if not PLACEHOLDER_RE.match(p)]
         if loose:
             out.append(f'{copy}：{len(loose)} 个素材路径不是占位符写法，例如 {loose[0]}。修法：写成 ##_draftpath_placeholder_<草稿编号>_##/video|audio|image/文件名，'
                        '并把文件放进草稿文件夹对应的子文件夹。')
-        missing = [p.split('_##/', 1)[1] for p in paths if PLACEHOLDER_RE.match(p) and base + p.split('_##/', 1)[1] not in nameset]
+        required = [p.split('_##/', 1)[1] for p in paths if PLACEHOLDER_RE.match(p)]
+        missing = [p for p in required if base + p not in nameset or (size and not size(base + p))]
         missing = [m for m in missing if m not in gone]
         gone.update(missing)
         if missing:
-            out.append(f'{copy}：引用的素材不在草稿文件夹里：{_some(missing)}。修法：把这些文件放进草稿文件夹对应的子文件夹。')
+            out.append(f'{copy}：引用的素材不在草稿文件夹里或文件是空的：{_some(missing)}。修法：把这些文件放进草稿文件夹对应的子文件夹。')
         mixed = [p for p in paths if '/' in p and '\\' in p]
         if mixed:
             out.append(f'{copy}：素材路径混用 / 和 \\：{mixed[0]}。修法：统一用 /。')
@@ -90,7 +134,7 @@ def draft_problems(base, read, names):
     # 媒体登记：没有 local_material_id、没登记进 draft_meta_info 的素材，换了位置在「链接媒体」里根本不出现
     unlinked = sorted({str(m['path']).replace('\\', '/').rsplit('/', 1)[-1] for m in _media(content) if m.get('path') and not m.get('local_material_id')})
     if unlinked:
-        out.append(f'{main}：素材没有 local_material_id：{_some(unlinked)}。修法：每条素材写上 local_material_id，和 draft_meta_info.json 里登记的 id 一致。')
+        out.append(f'{main}：素材没有 local_material_id：{_some(unlinked)}。修法：重新导出草稿，给每条素材写上 local_material_id，并按文件位置登记到媒体面板。')
     meta_name = base + 'draft_meta_info.json'
     meta = _load(read, meta_name) if meta_name in nameset else None
     if meta_name not in nameset:
@@ -101,6 +145,17 @@ def draft_problems(base, read, names):
         groups = [g for g in _list(meta.get('draft_materials')) if isinstance(g, dict)]
         if not any(_list(g.get('value')) for g in groups):
             out.append(f'{meta_name}：draft_materials 全是空的，素材没登记进媒体面板。修法：把草稿用到的每个素材登记进 draft_materials。')
+        else:
+            def media_key(path):
+                rel = path.replace('\\', '/').removeprefix('./')
+                return rel.split('_##/', 1)[1] if PLACEHOLDER_RE.match(rel) else rel
+
+            registered = {media_key(v['file_Path']).casefold() for g in groups for v in _list(g.get('value'))
+                          if isinstance(v, dict) and isinstance(v.get('file_Path'), str)}
+            paths = {media_key(m['path']) for m in _media(content) if isinstance(m.get('path'), str) and m['path']}
+            missing = sorted(p for p in paths if p.casefold() not in registered)
+            if missing:
+                out.append(f'{meta_name}：素材没登记进媒体面板：{_some(missing)}。修法：在 draft_materials 中补上这些素材的路径。')
         bad = [v.get('file_Path') for g in groups for v in _list(g.get('value')) if isinstance(v, dict) and v.get('file_Path')
                and not (PLACEHOLDER_RE.match(str(v['file_Path'])) or str(v['file_Path']).startswith('./'))]
         if bad:

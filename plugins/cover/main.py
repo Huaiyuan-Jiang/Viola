@@ -13,19 +13,23 @@ from .common import (
     check_not_psd,
     clean_stem,
     inside,
+    kept,
+    new_file as _new_file,
     out_dir_inside,
     parse_sizes,
     parse_subject,
     parse_time_sec,
     project_fonts,
 )
-from . import masked, poster, handover
+from . import clock, masked, poster, handover, traced
 from .inspect import face_requested, inspect_cover, record_layout, context_args, context_source, context_sheet, saved_context
 from .render import (
+    visible_rgb,
     check_template,
     protected_areas,
     reserve_title,
     _hits,
+    _lanczos,
     compose_template,
     draw_title,
     fit_background,
@@ -35,7 +39,7 @@ from .render import (
     save_cover,
 )
 from .styles import apply_pos_override, parse_len, PRESET_ALIASES, PRESET_DESC, PRESETS, find_project_style, load_style
-from .video import extract_frame, probe_video
+from .video import extract_frame, probe_video, timed_frame
 
 # 照抄改字就能用的两条
 EXAMPLES = ('横版：cover make 素材/片段.mp4 "第一次上台\\n她紧张到忘词" --at 12.5 --sizes 1300x731 --highlight 忘词 --pos 下 --style gold --out 封面/横版_v1.jpg\n'
@@ -121,7 +125,23 @@ def _add_common_render_args(p):
     p.add_argument('--out', default='')
 
 
-def _load_source_image(work, src_rel, at_str, frame_str):
+def moments(work, rel, second, img):
+    """取出来的这一帧要照哪几个时刻查遮挡：问的那一刻；它开始放的那一刻，画面停住时问的可能已经在码的后面；它停住以后才开始的码，照那件码的开头查。
+    画面比声音晚一点开始、问的比第一张还早时，取到的就是第一张，问的那一刻还没有画面，只照第一张开始放的那一刻查。"""
+    since = getattr(img, 'info', {}).get('since', second)
+    yield max(second, since)
+    if since < second:
+        yield since
+    try:
+        held = [m['root']['lo'] for m in masked._masks(work) if m['root']['file'] == rel and m['spec']['range'].get('fill') is not None
+                and abs(float(m['spec']['range']['fill']) - float(m['spec']['source'].get('start') or 0) - since) < 0.002]
+    except masked.BROKEN:
+        held = []
+    yield from held
+
+
+def _load_source_image(work, src_rel, at_str, frame_str, ctx=None):
+    ctx = {} if ctx is None else ctx
     norm, path = inside(work, src_rel, what='底图或视频')
     check_not_psd(path, label='底图')
     if at_str and frame_str:
@@ -139,17 +159,44 @@ def _load_source_image(work, src_rel, at_str, frame_str):
                 frame_idx = int(frame_str)
             except ValueError:
                 raise Bad(f'--frame 要写整数帧号（从 0 开始），你写的是 {frame_str!r}。')
-        bare = ''
+        try:
+            unsure = clock.jump(path, work)
+        except clock.Unread:   # 查不成的照取
+            unsure = None
+        if unsure is not None and (at_sec if at_sec is not None else (frame_idx or 0) / float(probe_video(path)['fps'] or 30)) >= unsure - 1e-3:   # 时刻往回跳过的 ts、mpg，这一刻说不准是哪一处
+            raise Bad(clock.said(clock.EXPORT, path))
+        bare = []
         if (Path(work) / masked.HOME).is_dir() and (at_sec is not None or frame_idx is not None):   # 打过码、去过水印的那一帧，用遮好的画面做封面
-            fps = float(probe_video(path)['fps'] or 0)
-            film, inn, names, bare = masked.dressed(work, norm, at_sec if fps == 0 or frame_idx is None else frame_idx / fps, 1 / (fps or 25), '取封面这一帧')
+            img, src_note, second, fps = timed_frame(path, at_sec, frame_idx)
+            for now in moments(work, norm, second, img):
+                told = []
+                film, inn, names = masked.safe(work, norm, now, 1 / fps, '取封面这一帧', Bad, told)
+                bare += [x for x in told if x not in bare]
+                if film != norm:
+                    break
             if film != norm:
+                fps = float(probe_video(Path(work) / film)['fps'] or 0)
                 img, src_note = extract_frame(Path(work) / film, **(dict(frame_idx=max(0, math.ceil(inn * fps - 0.05))) if fps else dict(at_sec=inn)))
-                return norm, path, img, f'{src_note}，这一帧做过 {"、".join(names)}，用的是遮好的画面', ''
-        img, src_note = extract_frame(path, at_sec=at_sec, frame_idx=frame_idx)
-        return norm, path, img, src_note, f'先看这个：{bare}\n' if bare else ''
+                second = getattr(img, 'info', {}).pop('second', None)
+                second = inn if second is None else second
+                traced.used(work, film, second, final=True)
+                ctx['shot'] = [dict(file=film, at=0, long=10000, speed=1e-6, **{'from': second})]
+                return norm, path, img, f'{src_note}，这一帧做过 {"、".join(names)}，用的是遮好的画面', f'先看这个：{" ".join(bare)}\n' if bare else ''
+        else:
+            img, src_note = extract_frame(path, at_sec=at_sec, frame_idx=frame_idx)
+            second = getattr(img, 'info', {}).pop('second', None)   # 以后要认这张封面是第几秒的：记取到的那一帧自己的时间，帧不匀的片子和要的秒数会差很多
+        traced.used(work, path, second, final=True)
+        if second is not None:
+            ctx['shot'] = [dict(file=norm, at=0, long=10000, speed=1e-6, **{'from': second})]
+        return norm, path, img, src_note, f'先看这个：{" ".join(bare)}\n' if bare else ''
     img = open_image(path, label='底图')
+    ctx['shot'] = [dict(file=norm, at=0, long=10000, speed=1e-6, **{'from': 0})]
     return norm, path, img, f'读取底图 {norm}（{img.width}×{img.height}）', ''
+
+
+def _note(ctx, rel):
+    if ctx.get('shot'):
+        masked.note_from(ctx['work'], rel, ctx['shot'], '封面')
 
 
 def _parse_max_kb(raw):
@@ -222,17 +269,31 @@ def _resolve_out_targets(work, out_arg, default_stem, sizes, fmt_arg):
     return fmt, targets
 
 
+def _save(work, image, target, fmt, max_kb):
+    path, saved = _new_file(target, lambda p: save_cover(image, p, fmt, max_kb=max_kb))
+    asked, rel = (p.relative_to(Path(work).resolve()).as_posix() for p in (target, path))
+    return rel, path, dict(saved, kept='\n  ' + kept(asked, rel) if asked != rel else '')
+
+
+def _preview_image(ctx, image, targets):
+    side = max(480, min(1200, int(ctx.get('max_width') or 1200)))
+    height = min(max(t[1] for t in targets), round(side * 4 / 3))
+    width = max(1, round(image.width * height / image.height))
+    return visible_rgb(image).resize((width, height), _lanczos())
+
+
 def _preview(ctx, images, stem):
     """这次做的几张封面并排缩成一张小图（总宽照底座能看的图宽，不超过 1200），放 scratch，回一句话；做不出就回空。
     封面是 1080×1920，原图太大，模型要看一眼效果就得自己写脚本缩图。"""
     from .common import scratch_dir
+    from .render import visible_rgb
     if not images:
         return ''
     try:
         from PIL import Image
         side = max(480, min(1200, int(ctx.get('max_width') or 1200)))
         h = min(max(im.height for im in images), round(side * 4 / 3))
-        smalls = [im.convert('RGB').resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS) for im in images]
+        smalls = [visible_rgb(im).resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS) for im in images]
         gaps = 12 * (len(smalls) - 1)
         if sum(x.width for x in smalls) + gaps > side:
             k = (side - gaps) / sum(x.width for x in smalls)
@@ -244,8 +305,8 @@ def _preview(ctx, images, stem):
             x += im.width + 12
         folder = scratch_dir(ctx)
         name = f'预览_{clean_stem(stem)[:40]}.jpg'
-        sheet.save(folder / name, 'JPEG', quality=85)
-        rel = (folder / name).relative_to(Path(ctx['work']).resolve()).as_posix()
+        path, _ = _new_file(folder / name, lambda p: sheet.save(p, 'JPEG', quality=85))
+        rel = path.relative_to(Path(ctx['work']).resolve()).as_posix()
     except (OSError, ValueError, ImportError):
         return ''
     return f'这几张并排缩成了一张小图：{rel}（{sheet.width}×{sheet.height}），要看效果打开它，不用自己写脚本缩图。'
@@ -295,6 +356,13 @@ def _recent_covers(targets):
     return top if top and top[1] >= MANY_VERSIONS else None
 
 
+def _fits(info, style, w, h):
+    left, top, right, bottom = info['intended_box']
+    limit = style.get('max_lines')
+    return (0 <= left < right <= w and 0 <= top < bottom <= h
+            and (not limit or len(info['lines']) <= limit))
+
+
 def _safe_title(canvas, work, style, title, highlights, subjects, stay, template=None):
     if not title.strip():
         return (compose_template(canvas, template) if template else canvas), None
@@ -318,6 +386,8 @@ def _safe_title(canvas, work, style, title, highlights, subjects, stay, template
         if not hit and (collision or layout['font_px'] > info['font_px']):
             rendered, info, collision = second, layout, False
             info['reframed'] = True
+    if not _fits(info, style, *rendered.size):
+        raise Bad('标题放不下，没保存这张封面。请缩短标题或调小字号。')
     if collision:
         raise Bad('实际文字或底条压住了主体框，没保存这张封面。请缩短标题、换底图或核准 --subject 的位置。')
     info.update(evidence)
@@ -326,7 +396,7 @@ def _safe_title(canvas, work, style, title, highlights, subjects, stay, template
     return rendered, info
 
 
-def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb):
+def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb, bare):
     """每个尺寸只量一次主体。试排不写文件，去重后才保存。"""
     work = ctx['work']
     made, notes, previews, failures = [], [], [], []
@@ -348,7 +418,6 @@ def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb
             place = current['position']
             name = _pos_zh(place['vertical'] + '/' + place['horizontal'])
             image, info = draw_title(canvas.copy(), work, current, a.title, highlights, avoid=boxes, stay=True)
-            l, t, r, b = info['intended_box']
             if (
                 info['moved']
                 or info['covers_subject']
@@ -356,14 +425,7 @@ def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb
             ):
                 issues.append(name + '遮挡主体或保护区')
                 continue
-            if (
-                l < 0
-                or t < 0
-                or r > w
-                or b > h
-                or info['font_px'] < floor
-                or (current.get('max_lines') and len(info['lines']) > current['max_lines'])
-            ):
+            if not _fits(info, current, w, h) or info['font_px'] < floor:
                 issues.append(name + '达到最小字号仍放不下')
                 continue
             key = tuple(info['text_box'])
@@ -374,16 +436,8 @@ def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb
             dest, path = out_dir_inside(
                 work, candidate.with_name(f'{candidate.stem}_候选{len(seen)}{candidate.suffix}').as_posix()
             )
-            if path.exists():
-                import uuid
-
-                dest, path = out_dir_inside(
-                    work,
-                    candidate.with_name(
-                        f'{candidate.stem}_候选{len(seen)}_{uuid.uuid4().hex[:10]}{candidate.suffix}'
-                    ).as_posix(),
-                )
-            saved = save_cover(image, path, fmt, max_kb=max_kb)
+            dest, path, saved = _save(work, image, path, fmt, max_kb)
+            _note(ctx, dest)
             info.update(evidence, detection=detection)
             notes.append(context_sheet(ctx,a.context,path,info))
             record_layout(ctx, dest, path, info)
@@ -393,7 +447,9 @@ def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb
             warning = '，超过文件大小限制' if saved['over_limit'] else ''
             if not boxes or (a.subject and not evidence['manual_count'] and not evidence.get('face_count')):
                 warning += '，主体遮挡未核，请补 --subject x,y,w,h'
-            notes.append(f'{dest}，{prefix}，位置 {name}，文字框 {list(key)}' + _text_note(info) + warning)
+            if bare:
+                warning += '，打码未带全'
+            notes.append(f'{dest}，{prefix}，位置 {name}，文字框 {list(key)}' + _text_note(info) + warning + saved['kept'])
             if len(seen) == a.variants:
                 break
         if issues:
@@ -410,7 +466,7 @@ def _variants(ctx, a, src_img, targets, fmt, style, highlights, subjects, max_kb
         notes.append('标题时长未核，请用 cover check 封面 --video 成片 核对。')
     if made and ctx.get('emit'):
         ctx['emit']('made', mode='make', count=len(made), files=[r[2] for r in made])
-    return '\n'.join([f'共 {len(made)} 张候选，未自动选定。', *failures, *notes, *previews]), int(bool(failures))
+    return '\n'.join([f'{bare}共 {len(made)} 张候选，未自动选定。', *failures, *notes, *previews]), int(bool(failures))
 
 
 def _cmd_make(args, ctx):
@@ -432,7 +488,7 @@ def _cmd_make(args, ctx):
     inside(ctx['work'], a.src, what='底图或视频')   # 路径越界先说，不必等到查 Pillow
     need_pil()
     work = ctx['work']
-    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.src, a.at, a.frame)
+    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.src, a.at, a.frame, ctx)
     sizes = parse_sizes(a.sizes or '1300x731,1080x1440')
     max_kb = _parse_max_kb(a.max_kb)
     subjects = [parse_subject(s, src_img.width, src_img.height) for s in a.subject]
@@ -448,16 +504,20 @@ def _cmd_make(args, ctx):
     if a.variants > 1 or a.min_px is not None:
         if not title_clean:
             raise Bad('文字候选需要标题，例如 cover make 底图.png "标题" --variants 3。')
-        return _variants(ctx,a,src_img,targets,fmt,style,highlights,subjects,max_kb)
+        text, code = _variants(ctx,a,src_img,targets,fmt,style,highlights,subjects,max_kb,bare)
+        return (src_note + '\n' if src_note and not bare else '') + text, code
 
     results = []
     warnings = []
     shown = []
-    for w, h, rel, abs_p in targets:
+    for i, (w, h, rel, abs_p) in enumerate(targets):
         canvas, fit_note, subj_boxes = fit_background(src_img, w, h, fit=a.fit, subjects=subjects)
         rendered, text_info = _safe_title(canvas, work, style, a.title, highlights, subj_boxes, stay)
-        saved = save_cover(rendered, abs_p, fmt, max_kb=max_kb)
-        shown.append(rendered)
+        rel, abs_p, saved = _save(work, rendered, abs_p, fmt, max_kb)
+        _note(ctx, rel)
+        targets[i] = w, h, rel, abs_p
+        shown.append(_preview_image(ctx, rendered, targets))
+        del rendered, canvas
         if text_info and not all(',' in raw for raw in a.subject):
             text_info['manual_count'] = 0  # 「上」「居中」是构图偏好，不能当作量过的脸框。
         layout = text_info if text_info is not None else {}
@@ -467,7 +527,7 @@ def _cmd_make(args, ctx):
         msg = f'- {rel}：{w}×{h}，{kb:.1f} KB（{fit_note}，{saved["note"]}）'
         if text_info:
             msg += _text_note(text_info)
-        results.append(msg+'\n'+compare)
+        results.append(msg + saved['kept'] + '\n' + compare)
         if saved['over_limit']:
             extra = '，建议改用 --format jpg' if fmt == 'png' else ''
             warnings.append(f'{rel} 压缩后仍有 {kb:.1f} KB，超过了上限 {max_kb:g} KB{extra}。')
@@ -497,7 +557,7 @@ def _cmd_template(args, ctx):
     a = p.parse_args(args)
 
     work = ctx['work']
-    tpl_norm, tpl_path = inside(work, a.tpl, what='模板文件')
+    tpl_norm, tpl_path = inside(work, a.tpl, what='模板文件', guess=False)
     check_not_psd(tpl_path, label='模板')
     if a.bg is None:
         raise Bad(f'缺少底图或视频参数。用法：{USAGE["template"]}')
@@ -508,7 +568,7 @@ def _cmd_template(args, ctx):
     sizes = parse_sizes(a.sizes) if a.sizes else [(tw, th, f'{tw}x{th}')]
     check_template(tpl_img, tpl_norm, sizes)
 
-    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.bg, a.at, a.frame)
+    src_norm, src_path, src_img, src_note, bare = _load_source_image(work, a.bg, a.at, a.frame, ctx)
     max_kb = _parse_max_kb(a.max_kb)
     subjects = [parse_subject(s, src_img.width, src_img.height) for s in a.subject]
     style, style_note = load_style(work, a.style, font_override=a.font, pos_override=a.pos)
@@ -522,11 +582,14 @@ def _cmd_template(args, ctx):
     results = []
     warnings = []
     shown = []
-    for w, h, rel, abs_p in targets:
+    for i, (w, h, rel, abs_p) in enumerate(targets):
         canvas, fit_note, subj_boxes = fit_background(src_img, w, h, fit=a.fit, subjects=subjects)
         rendered, text_info = _safe_title(canvas, work, style, a.title or '', highlights, subj_boxes, stay, tpl_img)
-        saved = save_cover(rendered, abs_p, fmt, max_kb=max_kb)
-        shown.append(rendered)
+        rel, abs_p, saved = _save(work, rendered, abs_p, fmt, max_kb)
+        _note(ctx, rel)
+        targets[i] = w, h, rel, abs_p
+        shown.append(_preview_image(ctx, rendered, targets))
+        del rendered, canvas
         if text_info and not all(',' in raw for raw in a.subject):
             text_info['manual_count'] = 0  # 「上」「居中」是构图偏好，不能当作量过的脸框。
         record_layout(ctx, rel, abs_p, text_info)
@@ -534,7 +597,7 @@ def _cmd_template(args, ctx):
         msg = f'- {rel}：{w}×{h}，{kb:.1f} KB（套模板 {tpl_norm}，{fit_note}，{saved["note"]}）'
         if text_info:
             msg += _text_note(text_info)
-        results.append(msg)
+        results.append(msg + saved['kept'])
         if saved['over_limit']:
             extra = '，建议改用 --format jpg' if fmt == 'png' else ''
             warnings.append(f'{rel} 压缩后仍有 {kb:.1f} KB，超过了上限 {max_kb:g} KB{extra}。')
@@ -653,9 +716,11 @@ def _cmd_check(args, ctx):
     )
     if a.require_face or face_requested(ctx):
         try:
-            handover.record(ctx, norm, path, any(p.startswith('避脸未核') for p in problems))
+            handover.record(ctx, norm, path, any(p.startswith('避脸未核') for p in problems),
+                            any(p.startswith('文字压住') for p in problems))
         except (Bad, OSError):
-            report += '\n避脸核对记录未保存，请检查草稿目录。'
+            problems.append('避脸未核，记录未保存，请检查草稿目录。')
+            report = report.replace('封面检查结果：通过', '封面检查结果：未核', 1) + '\n' + problems[-1]
     report, problems = check_duration(ctx, work, norm, path, a.video, report, problems)
     source = context_source(ctx,a)
     report += '\n' + (context_sheet(ctx,source,path,{}) if source else saved_context(ctx,norm,path))
@@ -699,6 +764,7 @@ def check_duration(ctx, work, norm, path, video, report, problems):
     return report + '\n- ' + note, problems
 
 
+@traced.told
 def run(args, ctx):
     if not args or args[0] in ('help', '-h', '--help'):
         return HELP, 0

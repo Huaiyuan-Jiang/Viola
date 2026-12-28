@@ -29,6 +29,7 @@ def short(gap):
     return '不到 1' if gap < 1 else f'约 {gap:.0f}'
 
 
+readings = ff.Readings()
 for path in given['files']:
     if path in kept:
         continue
@@ -37,19 +38,22 @@ for path in given['files']:
     if broken:
         problems.append(broken)
         continue
-    lufs, said, code = ff.loudness(path)
-    if 'does not contain any stream' in said or 'matches no streams' in said or lufs is not None and lufs <= ff.SILENT_LUFS:   # 做成无声的：不量
+    sound = readings.attempt(f'{name} 的声音没读完', ff.loudness, path)
+    if sound is None:
+        continue
+    lufs, said, code = sound
+    state = ff.sound_state(lufs, said, code)
+    if state == 'silent':
         silent.append(name)
         continue
-    if code or lufs is None:
-        if ff.unreadable(said):
-            problems.append(f'{name} 读不了，文件可能没写完或已经损坏')
-            continue
-        sys.exit(f'{name} 量不出声音大小：{said[-300:]}')   # 没写结果就退出：软件会说这条检查坏了，不算成员没过
+    if state == 'unchecked':
+        readings.miss(f'{name} 的声音没读完')
+        continue
+    readings.checked += 1
     level = (f'偏小，要再大{short(LOW - lufs)} 分贝才合适' if lufs < LOW else f'偏大，要再小{short(lufs - HIGH)} 分贝才合适' if lufs > HIGH else '合适')
     evidence.append(dict(label=f'{name} 的声音大小', value=level, measured=f'{lufs:.1f} LUFS（{fit}）'))
     if lufs < LOW:
         problems.append(f'{name} 声音偏小，在手机上要把音量开得很大才听得清')   # 数值在证据里：用户读的原因不摆单位，AI 打回时连证据一起收到
     elif lufs > HIGH:
         problems.append(f'{name} 声音偏大，听着吵，传到平台后还会被压小')
-ff.finish_silent(out, problems, evidence, silent)
+ff.finish_silent(out, problems, evidence, silent, readings)

@@ -2,6 +2,7 @@
 
 作为脚本启动时先把自己的文件夹当成包载入，main.py 才能照常用相对引用。"""
 import importlib.util
+import os
 import sys
 from pathlib import Path
 

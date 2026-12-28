@@ -11,11 +11,12 @@ import re
 import shutil
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import layout, masked
-from .checker import Unable, asked_of, check as run_check, digest
+from . import clock, layout, masked
+from .checker import COVERS, Unable, asked_of, check as run_check, digest
 
 KIT = Path(__file__).resolve().parent / 'kit'   # 软件自带的那份；只复制出去，从不改它，也不把它的位置告诉别人
 HOME, KIT_DIR, STAMP = layout.HOME, layout.KIT_DIR, '版本.json'
@@ -41,7 +42,7 @@ HELP = '''post：视频后期和特效。先看下面有没有一条命令能做
 上面的命令都做不到，才自己写（软件管按帧读原片、只把改动合回去、配声音、编码、跟踪、查成片；这一处怎么改你自己写）：
 - post kit：看这个项目的后期工具包（它放在哪、先读哪份说明，命令会告诉你）。能直接用，也能改，改了只影响这个项目。
 - post new 原片 --from 秒 --to 秒 --where 意图 [--what 去掉|换成|加上|颜色|任意] [--sound 不变|静音|任意|换成:文件@秒] [--time 不变|变速:倍数|任意] [--name 短名] [--redo 编号]
-  前面打过的码、去过的水印，做抠像、追踪拼贴、自己写的后期时，软件自动带着，不用管；再打一处码不会带着前一处，两处都要的一次写几个 --box，或者拿前一件的 成片.mp4 当素材。用户说不要哪一件，请他在后期页把它点退回；或者加 --without 编号 --why 原因。上面每条命令都一样。
+  抠像会分别核对前景、背景视频和有来历的背景图片。背景从第 0 秒用起，短片循环或停在末帧。背景只遮了部分、几处遮挡不在同一版、记录读不出，先停下，请把用到的整段遮进同一份再抠。前景的遮挡带不上、当时没做满、软件检查没过，照做，回话第一句说清是哪一件、怎么补。背景换版或后来加码要重新抠像。追踪拼贴和自写后期也要看回话里的遮挡说明。再打一处码不会带着前一处，两处都要的一次写几个 --box，或者拿前一件的 成片.mp4 当素材。用户说不要哪一件，请他在后期页把它点退回；或者加 --without 编号 --why 原因。上面每条命令都一样。
   --where 写 x,y,w,h（只动这个框，可以写几次）、全画面 或 不动。软件按你声明的意图查成片，说多大就查多大。
 - post check 编号：软件查成片（原片没被改、时长和声音照意图、画面只在说的地方变、去掉的东西没留残），出放大对比图。
 - post list：这个项目的后期活和各自的状态。post reset：工具包换回软件自带的那份（改过的那份挪到旁边留着）。'''
@@ -103,21 +104,33 @@ def place_kit(work):
     """把软件自带的工具包原样复制进项目，记下每个文件的指纹。先装进旁边的「装到一半」，装齐了才换上去：
     中途断了，项目里要么是原来那份，要么还没有，不会留下半份被当成「改过」。"""
     mine = kit_dir(work)
-    temp, old = mine.with_name(f'{KIT_DIR}.装到一半'), mine.with_name(f'{KIT_DIR}.换下来的')
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    stage = mine.parent / f'.后期升级_{uuid.uuid4().hex[:8]}'
+    stage.mkdir()   # 不用 mkdtemp：它建的夹别人打不开，挪出去的文件也跟着打不开
+    temp, old = stage / '新版', stage / '原版'
+    temp.mkdir()
     prints, version = builtin()
-    for leftover in (temp, old):
-        if leftover.exists():
-            shutil.rmtree(leftover)
     for rel in prints:
         target = temp / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(KIT / rel, target)
     (temp / STAMP).write_text(json.dumps({'自带': version, '文件': prints}, ensure_ascii=False, indent=1), encoding='utf-8')
     if mine.exists():
+        if kit_state(work)[0] != '原样':
+            raise Bad('升级期间工具包被修改，请先核对。')
         mine.rename(old)
-    temp.rename(mine)
-    if old.exists():
-        shutil.rmtree(old)
+    try:
+        temp.rename(mine)
+    except OSError:
+        if old.exists() and not mine.exists():
+            old.rename(mine)
+        raise
+    # 原版里可能同时放进用户文件，不按目录名清空。
+    if not old.exists():
+        try:
+            stage.rmdir()
+        except OSError:   # 新版已经换上了，空夹删不掉就先留着
+            pass
 
 
 def ensure_kit(work):
@@ -260,7 +273,7 @@ def media():
     return module
 
 
-REDO = ('这一份读不出每一帧的时间，没有建活。先转一份再做：ffmpeg -i 原片 -vf "fps=30,tpad=stop=-1:stop_mode=clone" -shortest 素材/转好的.mp4（30 换成原片的帧率），'
+REDO = ('这一份读不出每一帧的时间，没有建活。先转一份再做：ffmpeg -i 原片 -vf "fps=30,tpad=stop=-1:stop_mode=clone" -shortest 素材/转好的.mp4（30 换成原片的帧率；原片没有声音的，-vf 只写 fps=30，不然停不下来），'
         '再换到时间线上：cut swap 集名 片段 素材/转好的.mp4 --in 原来的入点。位置、长短、字幕、声音都不动。'
         '先用 post list 看一下原来那份有没有做过别的后期；如果有，那些处理不会跟到转好的这份上，要在转好的这份上全部重做一遍，做好再换。')
 
@@ -299,6 +312,12 @@ def lay_out(m, source, info, start, end, film=False):
     fps = pace(m, source, info)
     step, begin = float(m.fraction(fps) ** -1), info['start']
     stop = begin + info['duration'] if info['duration'] > 0 else None   # 有的文件读不出总长
+    # 超长片先看开头。按实际读到的帧数判断，不按标称帧率拒绝稀疏录屏。
+    limit = start + (MOST_FRAMES + 4) * step
+    if end > limit:
+        sample = m.frame_times(source, start - 1, limit + 1)
+        if sum(start + .0005 < t <= end + .0005 for t in sample) > MOST_FRAMES:
+            raise Bad(f'这一段超过 {MOST_FRAMES} 帧，请切成几段分别做。')
     times = m.frame_times(source, start - 1, end + 1)
     if not any(t <= start + 0.0005 for t in times) and start - 1 > begin:   # 开头那一刻放着的，可能是早就停在那里的一帧
         still = near(m, source, start + 0.0005, begin, False)
@@ -309,6 +328,8 @@ def lay_out(m, source, info, start, end, film=False):
     hi = max([t for t in times if t <= end + 0.0005] or [lo])
     picked = [t for t in times if lo - 1e-6 <= t <= hi + 1e-6]
     later = min((t for t in times if t > hi + 1e-6), default=None) or near(m, source, hi, max(stop or end, end) + 1, True)
+    if later is not None and later <= end + 0.0005:   # 这一帧在要做的那几秒里，刚才却没读到：没读全，照它排只会做出前面一小截
+        raise Bad('原片这一段的帧这次没有读全，没有建活。电脑太忙的时候会这样，把同一条命令再发一次就行；再发还是这样，' + REDO.partition('没有建活。')[2])
     earlier = any(t < lo - 1e-6 for t in times) or near(m, source, lo, begin, False) is not None
     covered = picked[0] + len(picked) * step
     # 每一帧离「第一帧加 k 个帧长」不能差太多。时间戳按毫秒存的 60 帧每秒片子帧距是 16、17 毫秒交替，每帧偏不到半毫秒，不算帧率会变
@@ -316,12 +337,20 @@ def lay_out(m, source, info, start, end, film=False):
     held = start - lo > step * 1.02 + 0.0016 or later is not None and min(end, stop or end) - covered > step / 2
     tail = stop is not None and stop - end <= NEAR_END   # 做到片尾附近的，最后一帧会一直放到片尾，一起做满；离片尾还远的只做到用户要的那一刻
     ends = later is None and not film and (stop if tail else end) - covered > 1e-4   # 后期的成片声音总比画面长一小截，那不是画面停着
-    opens = not earlier and start <= lo + step and lo - begin > 1e-4
+    # 一秒不到 24 帧的，画面只晚 0.1 秒以内才开始：从第一帧做起。从文件开头排格子，后面每一帧都要等到下一格，5 帧每秒的会晚 0.17 秒。
+    # 第一帧以前的那一小截，时间线用处理好的第一帧顶上（cut/post.cjs 的 early），取封面、截图照 masked.py 的 _open
+    slow = not earlier and step > 0.042 and lo - begin <= min(0.1, step)
+    opens = not earlier and not slow and start <= lo + step and lo - begin > 1e-4
     if even and not held and not ends and not opens:
         return dict(fps=fps, step=step, first=picked[0], count=len(picked), fill=False, shown=lo)
-    first = start if start - lo > step else lo if earlier else min(lo, begin)
+    first = start if start - lo > step else lo if earlier or slow else min(lo, begin)
     until = max(stop if tail else end, hi + step) if later is None else later if later - end <= step * 1.5 else end
-    return dict(fps=fps, step=step, first=first, count=max(1, math.ceil((until - first) / step - 1e-5)), fill=True, shown=lo)
+    count = max(1, math.ceil((until - first) / step - 1e-5))
+    # 录屏在最后一格之后换了画面又停住。按 Job._held 的 1.2 毫秒余量还没取到 hi 时，补一格给它，不能盖到下一张。
+    if not film and later is not None and later - end > step * 1.5:
+        if hi > first + (count - 1) * step + 0.0012 and first + (count + 1) * step <= later:
+            count += 1
+    return dict(fps=fps, step=step, first=first, count=count, fill=True, shown=lo)
 
 
 def cmd_new(work, argv, out=None):
@@ -354,6 +383,13 @@ def cmd_new(work, argv, out=None):
         raise Bad(str(error))
     if not info['fps']:
         raise Bad('读不出原片的帧率。')
+    try:   # 时刻往回跳过的 ts、mpg：预览和打码取的不是同一处，码会盖错地方。整条打的也一样，不留例外
+        if clock.jump(source, work) is not None:
+            raise Bad(clock.said(clock.MASK, source))
+    except clock.Slow:   # 没查完的也不放行，说的是没查完：文件是好的
+        raise Bad(clock.said(clock.LATE, source)) from None
+    except clock.Unread:   # 查不成的不放行
+        raise Bad(f'读不了 {a.source}。确认文件写完了、没坏。') from None
     if info['width'] % 2 or info['height'] % 2:
         raise Bad(f'原片是 {info["width"]}x{info["height"]}，有一边是奇数：成片要和原片一样大，常用的 4:2:0 编码做不出奇数尺寸。'
                   '先把原片转成偶数尺寸（比如裁掉一行或一列）再建活。')
@@ -385,12 +421,17 @@ def cmd_new(work, argv, out=None):
                             audio_streams=info.get('audio_streams', 1 if info['audio'] else 0), rotation=info.get('rotation', 0)),
                 range=dict(asked=[start, end], **({'from_head': True} if begin else {}), first=round(first, 6), frames=count, frame_dur=round(step, 9), duration=round(count * step, 6),
                            **({'fill': round(got['shown'], 6)} if got['fill'] else {})),   # fill：这一段帧不匀，或者有放着不动的时候，缺的帧照当时放着的那一帧补；数是开头放着的那一帧的时间。from_head：不从 0 起的文件，起止是从文件开头数了换过来的（以前的版本没换）
-                intent=intent, output=f'{HOME}/{job}/成片.mp4', **({'redo': redo, 'took': took} if redo else {}))
+                intent=intent, output=f'{HOME}/{job}/成片.mp4', **({'redo': redo, 'took': took, 'over': over(work, redo)} if redo else {}))
+    if 'requested_end' in out:
+        spec['range']['requested_end'] = out['requested_end']   # 从文件头数的秒数，和帧时间 asked 分开存
+    if out.get('moving') and (a.note.split() or [''])[0] in COVERS:   # 追踪拼贴也跟着人走，可它不遮东西，没有遮挡可核
+        spec['needs_coverage'] = True
     (folder / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
     said = ensure_kit(work)
     script = own(work, layout.script_rel(work, job))
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(starter(intent, work, script, kit_dir(work)), encoding='utf-8')
+    out['initial_files'] = {p: (p.stat().st_ino, digest(p)) for p in (folder / '活.json', script)}
     out.update(number=number, job=job, folder=folder, spec=spec, script=script, kit=kit_dir(work), step=step, first=round(first - begin, 6), apart=apart)   # first：从文件开头数的
     if alone:
         from . import carry
@@ -408,9 +449,9 @@ def cmd_new(work, argv, out=None):
 
 
 def inside_of(old, new):
-    """old 这个框有几成在 new 这几个框里（按盖得最多的那一个算）。"""
+    """至少有一个框完整盖住旧框，才算带上。"""
     x, y, w, h = old
-    return max((max(0, min(x + w, a + c) - max(x, a)) * max(0, min(y + h, b + d) - max(y, b)) for a, b, c, d in new), default=0) / max(1, w * h)
+    return w > 0 and h > 0 and any(a <= x and b <= y and a + c >= x + w and b + d >= y + h for a, b, c, d in new)
 
 
 def job_of(work, name):
@@ -475,7 +516,7 @@ def taken_over(work, made, named, rects=None):
     keep, apart, more, doubt = [], [], [], []
     first, long = float(made['range']['first']) + plus, float(made['range']['frames']) * float(made['range']['frame_dur'])
     for d in sorted((work / HOME).glob('*')):
-        if not d.is_dir() or not re.match(r'\d{3}(_|$)', d.name) or d.name in below or d.name == made.get('id'):
+        if not d.is_dir() or not re.match(r'\d{3,}(_|$)', d.name) or d.name in below or d.name == made.get('id'):
             continue
         try:
             old = job_of(work, d.name)
@@ -486,10 +527,14 @@ def taken_over(work, made, named, rects=None):
                 was, now = old['intent'], made['intent']
                 if sha != base or not near or not kind_of(old) or kind_of(old) != kind_of(made) or any(was[k] != now[k] for k in ('where', 'what', 'sound', 'time')):
                     continue
+            made_it = (work / HOME / d.name / '成片.mp4').is_file()
             if edited(work, d.name):
                 doubt += [d.name] if d.name in named else []
                 continue
-            same = same_place(work, d.name, old, made, rects, add - plus, d.name in named)
+            if not made_it and old.get('ask') and not isinstance(followed(work, d.name), list):   # 还没认出位置的，照当时的要求核
+                same = meant(old, made, rects, add - plus)
+            else:
+                same = same_place(work, d.name, old, made, rects, add - plus)
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             same = False
         if d.name in named:
@@ -507,6 +552,11 @@ def took_of(work, names):
         home = work / HOME / name
         got[name] = dict(spec=digest(home / '活.json'), out=digest(home / '成片.mp4') if (home / '成片.mp4').is_file() else '')
     return got
+
+
+def over(work, names):
+    """旧的那几件当时的要求是哪一版（masked.py 的 _tag，没做成的也有）：以后旧的又要过一次，哪怕一个字没改，这一件说的就不是那一次了（plugins/cut/unmade.py 的 same_ask）。"""
+    return {name: masked._tag(work, name) for name in names}
 
 
 def edited(work, name):
@@ -563,41 +613,55 @@ def places(work, name, spec):
     return [[b] * int(spec['range']['frames']) for b in spec['intent']['boxes']]
 
 
-def same_place(work, name, old, made, rects, shift, named):
-    """name 那件遮着的地方，这次是不是也都遮着。不是同一处的不算重做：旧的一让位，它遮的那张脸就露出来了。两件每一刻的位置对着看：
-    同一个人再认一遍只差几个像素，旧框八成以上要在新框里（框一直不动的要九成），没遮住一半的一帧也不许有。只看两件都做到的那几秒，别的那一截旧的还接着用。shift：两件的时间差多少。"""
-    was, a, rng = places(work, name, old), old['range'], made['range']
-    if was is False or was is None and not named:
-        return False   # 不知道它的码走到哪，没写 --redo 的不猜
-    enough = 0.9 if rects is None else 0.8
+def followed(work, name):
+    """做.py 里写着的、码每一帧走到哪。还没写到这一步的（认脸、跟踪时就停了）给 None。"""
+    try:
+        hit = re.search(r"^RECTS = json\.loads\('([^']*)'\)", (work / layout.script_rel(work, name)).read_text(encoding='utf-8'), re.M)
+        return json.loads(hit[1]) if hit else None
+    except (OSError, ValueError):
+        return None
 
-    def now(k):
+
+def meant(old, made, rects, shift):
+    """old 那件还没认出要遮的在哪就停了，只留着当时是怎么说的（ask）：这一次把它要遮的也遮上了没有。说不准的都当没有，以后导出照样提醒。"""
+    ask, now, rng = old['ask'], made.get('ask') or {}, made['range']
+    if not ask.get('boxes'):
+        return bool(ask.get('face') and now.get('face') and (now.get('who') == 'all' or not now.get('who') and not now.get('boxes')))
+    at = float(old['range']['first']) + float(ask.get('after') or 0) + shift
+    k = round((at - float(rng['first'])) / float(rng['frame_dur']))
+    if not 0 <= k < int(rng['frames']):
+        return False
+    here = made['intent']['boxes'] if rects is None else [one[k] for one in rects if one[k]]
+    return all(inside_of(b, here) for b in ask['boxes'])
+
+
+def same_place(work, name, old, made, rects, shift):
+    """只看两件都做到的那几秒。每一帧都要整块盖住，别的那一截旧的还接着用。"""
+    was, a, rng = places(work, name, old), old['range'], made['range']
+    if not was or any(len(line) != a['frames'] for line in was):
+        return False
+    if rects is not None and any(len(line) != rng['frames'] for line in rects):
+        return False
+    overlap = False
+    for k in range(a['frames']):
         i = round((a['first'] + shift + k * a['frame_dur'] - rng['first']) / rng['frame_dur'])
-        if not 0 <= i < rng['frames']:
-            return None
-        return made['intent']['boxes'] if rects is None else [one[i] for one in rects if one[i]]
-    both = [k for k in range(int(a['frames'])) if now(k) is not None]
-    if was is None or not both:   # 一点不挨着（只补它少做的那几秒），或者脚本不在了：看它遮的那一片
-        return all(inside_of(r, made['intent']['boxes']) >= 0.9 for r in old['intent']['boxes'])
-    for one in was:
-        one = one[both[0]:both[-1] + 1]
-        kept = [inside_of(r, now(both[0] + k)) if r else 1 for k, r in enumerate(one)]
-        if min(kept, default=1) < 0.5:   # 旧的有码、新的没遮住的，一帧也不许：晚几帧才认出脸、中间断过的，让位以后那几帧就露出来了
-            return False
-        bare = [x < enough for x in kept]   # 只差几个像素的，短短一阵、零星几帧可以
-        longest = max(len(x) for x in ''.join('1' if x else '0' for x in bare).split('0'))
-        if longest * a['frame_dur'] >= 0.5 or sum(bare) > 0.2 * sum(1 for r in one if r):
-            return False
-    return True
+        if 0 <= i < rng['frames']:
+            overlap = True
+            now = made['intent']['boxes'] if rects is None else [line[i] for line in rects if line[i]]
+            if any(line[k] and not inside_of(line[k], now) for line in was):
+                return False
+    # 只补缺的时间，没有共同帧可以比，就核整块范围。
+    return overlap or all(inside_of(r, made['intent']['boxes']) for r in old['intent']['boxes'])
 
 
 def still_redo(work, out, rects):
     """码跟着走的，认完才知道在哪：这时候再看它把哪几件旧的也遮上了。"""
     spec = out['spec']
     redo, out['apart'] = taken_over(work, spec, spec.pop('redo', []), rects)
-    spec.pop('took', None)
+    for key in ('took', 'over'):
+        spec.pop(key, None)
     if redo:
-        spec.update(redo=redo, took=took_of(work, redo))
+        spec.update(redo=redo, took=took_of(work, redo), over=over(work, redo))
     (Path(out['folder']) / '活.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
@@ -606,7 +670,7 @@ def claim(work, name):
     有就让出来换下一个，最后才换名成 编号_短名：两位成员同时 post new 也不会拿到同一个编号（原来两边各建 001_a、001_b，post check 001 只认第一个）。"""
     for _ in range(50):
         taken = [int(d.name.split('_')[0]) for home in (work / HOME, work / layout.WORK) if home.is_dir() for d in home.glob('*')
-                 if d.is_dir() and re.match(r'\d{3}(_|$)', d.name)]
+                 if d.is_dir() and re.match(r'\d{3,}(_|$)', d.name)]
         number = f'{max(taken, default=0) + 1:03d}'
         held = own(work, f'{HOME}/{number}')   # 后期/ 是指到项目外的链接或目录联接时不往那里写
         held.parent.mkdir(parents=True, exist_ok=True)
@@ -678,6 +742,7 @@ def cmd_check(work, argv):
         return f'查不了：{scrub(error, work)}', 2
     lines = [f'{result["job"]}：' + ('过了。' if result['passed'] else f'没过，{len(result["problems"])} 处要改：')]
     lines += [f'{i}. {p}' for i, p in enumerate(result['problems'], 1)]
+    lines += [f'请用户看一眼成片：{x}' for x in result.get('asks') or []]
     lines += [f'- {i["name"]}：{i["detail"]}' + ''.join(n['text'] for n in i.get('notes') or ()) for i in result['items'] if i.get('state')]
     lines += [f'- {e["label"]}：{Path(HOME, result["job"], e["image"]).as_posix()}（用读文件工具打开看）' for e in result['evidence']]
     return '\n'.join(lines), 0 if result['passed'] else 1
@@ -714,6 +779,7 @@ def auto(work, name):
 
 def cmd_list(work):
     jobs = sorted(d for d in (Path(work) / HOME).glob('*') if d.is_dir() and (d / '活.json').is_file()) if (Path(work) / HOME).is_dir() else []
+    jobs.sort(key=lambda d: int(d.name.split('_')[0]) if d.name.split('_')[0].isdecimal() else 0)
     state, changed, _ = kit_state(work)
     lines = [f'工具包：{"还没放" if state == "没有" else "和软件自带的一样" if state == "原样" else "这个项目改过"}。']
     lines += [f'- {d.name}：{"软件把前面几件码合在一起的底，不用管" if auto(work, d.name) else status(work, d)}' for d in jobs] or ['还没有后期活。']

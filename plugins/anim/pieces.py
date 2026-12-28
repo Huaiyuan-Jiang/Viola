@@ -13,7 +13,9 @@
 import hashlib
 import json
 import math
+import re
 import time
+import uuid
 from fractions import Fraction
 from pathlib import Path
 
@@ -87,47 +89,164 @@ def _sha(data):
 OURS = {*build.LIBS, 'three.js', 'three-player.js', 'three-loaders.js'}   # 软件自己抄进 素材/ 的，跟着软件更新换；thorvg/ 里的也是
 
 
-def assets_print(folder, theirs=False):
+def _asset_rows(folder, theirs=False):
     """素材/ 里所有文件的指纹（改了图、模型、播放器，用到它的段都要重渲；分不清哪段用哪个，就当都用）。theirs：只算成员放进去的，软件自己抄的不算。"""
     base = folder / W.ASSETS
     rows = []
+    # 手写场景也可引用动画根目录的配图。录入内容，避免同名换图沿用旧缓存。
+    for pic in sorted(folder.iterdir()):
+        if pic.suffix.lower() in {'.jpg', '.jpeg', '.webp', '.png', '.avif', '.gif', '.svg', '.bmp', '.tiff'} and pic.is_file():
+            h = hashlib.sha256()
+            with pic.open('rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    h.update(block)
+            rows.append(f'./{pic.name}|{h.hexdigest()}')
     if base.is_dir():
         for p in sorted(base.rglob('*')):
             try:
-                if not p.is_file() or p.name.startswith('.') or W.linked(p) or theirs and (p.name in OURS or p.relative_to(base).parts[0] == 'thorvg'):
+                rel = p.relative_to(base)
+                if theirs and (p.name in OURS or rel.parts[0] == 'thorvg'):
                     continue
-                st = p.stat()
-                rows.append(f'{p.relative_to(base).as_posix()}|{st.st_size}|' + (_sha(p.read_bytes()) if st.st_size < 8_000_000 else str(st.st_mtime_ns)))
-            except OSError:
-                rows.append(f'{p.name}|?')
-    return _sha('\n'.join(rows).encode('utf-8'))
+                if W.linked(p):
+                    raise W.Bad(f'素材 {rel} 是链接，无法核对内容。请把文件复制到素材目录。')
+                if not p.is_file():
+                    continue
+                # 换图时文件大小和时间都可能没变，大文件也逐块核对。
+                with p.open('rb') as stream:
+                    stamp = hashlib.file_digest(stream, 'sha1').hexdigest()
+                rows.append(f'{rel.as_posix()}|{p.stat().st_size}|{stamp}')
+            except OSError as error:
+                raise W.Bad(f'读不到素材 {p.name}，请检查文件。') from error
+    return rows
+
+
+def assets_print(folder, theirs=False):
+    return _sha('\n'.join(_asset_rows(folder, theirs)).encode('utf-8'))
+
+
+_IMAGE = re.compile(r'<img\b[^<>]*>', re.I)
+_ATTR = re.compile(r'''\s+([a-z]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)'|([^\s"'=<>\x60]+))''', re.I)
+_FILE = re.compile(r'(?:\./)?素材/((?:[\w -]+/)*[\w -][\w .-]*\.(?:png|jpe?g|webp|gif|bmp|avif))', re.I)
+
+
+def _static_image(tag):
+    pos, attrs = 4, {}
+    while match := _ATTR.match(tag, pos):
+        name = match[1].lower()
+        if name in attrs or name not in ('src', 'width', 'height', 'alt', 'title', 'class', 'loading', 'decoding'):
+            return None
+        attrs[name] = next(v for v in match.groups()[1:] if v is not None)
+        pos = match.end()
+    if tag[pos:].strip() not in ('>', '/>'):
+        return None
+    path = _FILE.fullmatch(attrs.get('src', ''))
+    return path[1].casefold() if path else None
+
+
+def _local_images(plan, by_id, pages):
+    # 只认独立的静态标签，不能把脚本、样式或属性中的字符串当成标签。
+    from .main import drawn
+    uses = {}
+    for sid, body in pages.items():
+        scene = by_id[sid]
+        if scene.get('template') not in T.MG:
+            return {}
+        rest = body.strip()
+        if not re.fullmatch(r'(?:[^<]|</?(?:p|div|span)>)*', _IMAGE.sub('', rest)):
+            try:
+                template = drawn(plan, scene).strip()
+            except (ValueError, KeyError, TypeError, W.Bad):
+                return {}
+            if not rest.startswith(template) or _IMAGE.search(template):
+                return {}
+            rest = rest[len(template):]
+            if _IMAGE.sub('', rest).strip():
+                return {}
+        for tag in _IMAGE.findall(rest):
+            name = _static_image(tag)
+            if not name:
+                return {}
+            uses.setdefault(name, set()).add(sid)
+    return uses
 
 
 def segments(folder, plan, full):
     """[{ids, start, end, frames, key, file}]：每段在成片里从第几秒到第几秒（对齐到帧）、指纹、缓存文件。
     指纹里的版本号：切点算法、编码参数一变就加一，旧电脑上存的段全部作废（v2：切点从 round 改取首帧、英特尔和 AMD 不再切段）。"""
     fps, quality = spec(plan, full)
-    common = json.dumps(['v2', fps, quality, plan.get('size'), build.PAGE, build.LIBS, assets_print(folder)] + (['alpha'] if alpha(plan, full) else []), ensure_ascii=False, default=str)
+    rows = _asset_rows(folder)
     by_id = {str(s['id']): s for s in plan['scenes']}
+    pages = {}
+    for sid in by_id:
+        try:
+            pages[sid] = build.scene_path(folder, sid).read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            pages[sid] = '<没有>'
+    local = _local_images(plan, by_id, pages) if any(_IMAGE.search(v) for v in pages.values()) else {}
+    common = ['v2', fps, quality, plan.get('size'), build.PAGE, build.LIBS]
+    stamps = {}
     out = []
     for g in groups(plan):
         f0, f1 = frame_at(g['start'], fps), frame_at(g['start'] + g['dur'], fps)
-        parts = [common, str(f1 - f0)]
+        subset = frozenset(name for name, ids in local.items() if not ids.isdisjoint(g['ids']))
+        if subset not in stamps:
+            skip = local.keys() - subset
+            included = [row for row in rows if row.split('|', 1)[0].casefold() not in skip]
+            stamp = _sha('\n'.join(included).encode('utf-8'))
+            stamps[subset] = json.dumps(common + [stamp] + (['alpha'] if alpha(plan, full) else []), ensure_ascii=False, default=str)
+        parts = [stamps[subset], str(f1 - f0)]
         for sid in g['ids']:
             s = by_id[sid]
-            try:
-                body = build.scene_path(folder, sid).read_text(encoding='utf-8', errors='replace')
-            except OSError:
-                body = '<没有>'
+            body = pages[sid]
             parts.append(json.dumps([s.get('template'), s.get('dur'), s.get('over'), s.get('place'), g['ids'].index(sid)], ensure_ascii=False, default=str))
             parts.append(body)
         key = _sha('\0'.join(parts).encode('utf-8'))[:24]
-        out.append({'ids': g['ids'], 'start': float(f0 / exact(fps)), 'end': float(f1 / exact(fps)), 'frames': f1 - f0, 'key': key, 'file': folder / CACHE / f'{key}{ext(plan, full)}'})
+        base = folder / CACHE
+        suffix = ext(plan, full)
+        path = next((p for p in base.glob(f'{key}.*{suffix}') if recorded(p)), None)
+        if path is None:
+            path = base / f'{key}.{uuid.uuid4().hex}{suffix}'
+        out.append({'ids': g['ids'], 'start': float(f0 / exact(fps)), 'end': float(f1 / exact(fps)), 'frames': f1 - f0, 'key': key, 'file': path})
     return out
 
 
+def mark(path):
+    return path.with_name(path.name + '.sha256')
+
+
+def recorded(path):
+    try:
+        stamp = mark(path)
+        return (not W.linked(path.parent) and all(p.is_file() and not W.linked(p) and p.stat().st_nlink == 1
+                                                for p in (path, stamp)) and stamp.stat().st_size == 64
+                and stamp.read_bytes() == hashlib.sha256((path.name + full_signature(path)['sha256']).encode()).hexdigest().encode())
+    except OSError:
+        return False
+
+
+def drop(path):
+    if recorded(path):
+        path.unlink()
+        mark(path).unlink()
+
+
+def store(source, target):
+    if W.linked(source) or W.linked(target.parent):
+        raise W.Bad('文件指向了别处，已停止保存。')
+    stamp = hashlib.sha256((target.name + full_signature(source)['sha256']).encode()).hexdigest().encode()
+    if target.exists():
+        if not recorded(target):
+            raise W.Bad(f'{target.name} 已变动或没有生成记录，请先移出再试。')
+        source.replace(target)
+        mark(target).unlink()
+    else:
+        source.rename(target)
+    with mark(target).open('xb') as f:
+        f.write(stamp)
+
+
 def todo(segs):
-    return [s for s in segs if not (s['file'].is_file() and s['file'].stat().st_size > 1000)]
+    return [s for s in segs if not (recorded(s['file']) and s['file'].stat().st_size > 1000)]
 
 
 def whole_first(segs):
@@ -144,20 +263,56 @@ def cuts(segs):
     return out
 
 
+def slot(path):
+    # 老版本没有生成记录，或者用户后来动过它，换一个位置保存。
+    for n in range(1, 1001):
+        dest = path if n == 1 else path.with_name(f'{path.stem}_{n}{path.suffix}')
+        if recorded(dest) or not any(p.exists() or W.linked(p) for p in (dest, mark(dest))):
+            return dest
+    raise W.Bad(f'{path.name} 找不到空闲位置。')
+
+
+def save_json(path, data):
+    tmp = path.with_name(f'.{uuid.uuid4().hex}.json')
+    with tmp.open('x', encoding='utf-8') as stream:
+        json.dump(data, stream, ensure_ascii=False)
+    store(tmp, path)
+
+
 def full_record(folder):
     try:
-        got = json.loads((folder / FULL).read_text(encoding='utf-8'))
+        file = slot(folder / FULL)
+        got = json.loads(file.read_text(encoding='utf-8'))
         return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def full_signature(path):
+    st = path.stat()
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return dict(size=st.st_size, mtime=st.st_mtime_ns, sha256=h.hexdigest())
 
 
 def full_is_current(work, folder, segs):
     """上一次全规格就是现在这个样子（每段指纹都一样、成品还在）：回成品相对路径，不是回 None。"""
     rec = full_record(folder)
     out = rec.get('out')
-    if rec.get('keys') == [s['key'] for s in segs] and isinstance(out, str) and (Path(work) / out).is_file():
-        return out
+    if rec.get('keys') != [s['key'] for s in segs] or not isinstance(out, str):
+        return None
+    stamp = rec.get('signature')
+    if not isinstance(stamp, dict) or Path(out).parent != Path(W.OUT) or ':' in out:
+        return None
+    try:
+        path = W.folder(work, W.OUT, make=False) / Path(out).name
+        if not W.linked(path) and path.is_file() and path.stat().st_size == stamp.get('size') and stamp['size'] >= 1000:
+            if full_signature(path)['sha256'] == stamp.get('sha256'):
+                return out
+    except (OSError, W.Bad, ValueError):
+        return None
     return None
 
 
@@ -169,14 +324,14 @@ def prune(folder, keep_keys):
     files = sorted((p for p in [*base.glob('*.mp4'), *base.glob('*.mov')]), key=lambda p: p.stat().st_mtime, reverse=True)
     left = KEEP
     for p in files:
-        if p.stem in keep_keys:
+        if p.stem.split('.')[0] in keep_keys:
             continue
         if left > 0:
             left -= 1
             continue
         for q in (p, p.with_suffix('.log')):   # 渲好的段和它的渲染日志一起清
             try:
-                q.unlink()
+                drop(q)
             except OSError:
                 pass
 

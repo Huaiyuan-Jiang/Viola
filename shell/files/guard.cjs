@@ -6,7 +6,8 @@
 'use strict';
 const fs=require('node:fs');const path=require('node:path');const inside=require('../inside.cjs');
 
-const same=(a,b)=>process.platform==='win32'||process.platform==='darwin'?a.toLowerCase()===b.toLowerCase():a===b;
+const pathKey=s=>process.platform==='win32'||process.platform==='darwin'?s.toLowerCase():s;
+const same=(a,b)=>pathKey(a)===pathKey(b);
 function base(folder){if(typeof folder!=='string'||!folder)return null;try{return fs.realpathSync.native(folder);}catch{return null;}}
 // 一段段往下走：哪一段不在、是链接，都回 null
 function walk(b,p){
@@ -44,10 +45,26 @@ function book(b){
     const key=[file,st.size,st.mtimeMs,st.ino].join('|');
     if(bookMemo.key===key)return bookMemo.files;
     const v=JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));
-    const files=v&&Array.isArray(v.files)?v.files.filter(e=>e&&e.how==='link'&&typeof e.rel==='string'&&typeof e.src==='string'):null;
+    const files=v&&Array.isArray(v.files)?new Map():null;
+    // 只索引登记的名字。重复登记仍取第一条，每次使用时照旧核对原片和当前文件的身份。
+    if(files)for(const e of v.files){
+      if(!e||e.how!=='link'||typeof e.rel!=='string'||typeof e.src!=='string')continue;
+      const name=pathKey(e.rel.replace(/\\/g,'/').replace(/^\/+|\/+$/g,''));
+      if(!files.has(name))files.set(name,e.src);
+    }
     bookMemo={key,files};
     return files;
   }catch{return null;}
+}
+function hasReference(folder,rel){
+  const b=base(folder),files=b&&book(b);
+  if(!files){
+    if(rel!=='素材/片源'&&!rel.startsWith('素材/片源/'))return false;
+    try{fs.lstatSync(path.join(b,'.creator','外接片源.json'));return true;}
+    catch(e){return e.code!=='ENOENT';}
+  }
+  const want=pathKey(rel);
+  return [...files.keys()].some(name=>name===want||name.startsWith(want+'/'));
 }
 function configFolder(real){
   let tmp=null;try{tmp=fs.realpathSync.native(require('node:os').tmpdir());}catch{}
@@ -60,9 +77,9 @@ function registered(folder,hit){
   const b=base(folder);if(!b)return false;
   const files=book(b);if(!files)return false;
   const want=hit.rel.replace(/\\/g,'/');
-  const e=files.find(x=>same(x.rel.replace(/\\/g,'/').replace(/^\/+|\/+$/g,''),want));if(!e||!path.isAbsolute(e.src))return false;
+  const original=files.get(pathKey(want));if(!original||!path.isAbsolute(original))return false;
   try{
-    const src=fs.realpathSync.native(e.src);
+    const src=fs.realpathSync.native(original);
     if(same(src,b)||inside.within(b,src)||configFolder(src))return false;
     const a=fs.statSync(hit.abs,{bigint:true}),s=fs.statSync(src,{bigint:true});
     return s.isFile()&&a.isFile()&&a.dev===s.dev&&a.ino===s.ino;
@@ -71,4 +88,4 @@ function registered(folder,hit){
 // 放片、导出能认的项目文件：只有一个名字的普通文件，或者上面那种登记过的引用素材
 function plain(folder,hit){return !!hit&&!!hit.st&&hit.st.isFile()&&(hit.st.nlink===1||registered(folder,hit));}
 
-module.exports={resolve,base,walk,same,registered,plain};
+module.exports={resolve,base,walk,same,registered,plain,hasReference};

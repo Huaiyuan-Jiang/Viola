@@ -72,7 +72,7 @@ def talk(work, ctx, name, episode, a, b):
     hand = ctx.get('anim_said')
     if not callable(hand):
         return None
-    request = W.folder(work, W.HOME) / f'.讲话_{name}.json'
+    request = W.handoff(W.folder(work, W.HOME), '讲话')
     W.write_text(request, json.dumps({'from': max(0.0, a), 'to': b, 'words': True}, ensure_ascii=False))
     try:
         _, code = hand(episode, W.rel_of(work, request))
@@ -104,7 +104,7 @@ def numbers_of(scene):
     from . import templates as T
     text = scene.get('text') or {}
     if scene.get('template') == '数字':
-        return [(T.number_of(text.get('value')), str(text.get('unit') or '').strip()[:6])]
+        return [(T.number_of(text.get('value')), T.optional(text, 'unit', '单位', 6))]
     return [(T.fmt(v), p) for _, v, p in T.bars_of(text.get('bars'))]
 
 
@@ -117,8 +117,8 @@ def named(scene):
 
 
 def figures_on(plan):
-    """这段动画现在的每一个数：[[场号, 300份], …]。记在分镜里，放过以后没改过数的不再对。"""
-    return [[str(s['id']), f'{v}{u}'] for s in plan['scenes'] if s.get('template') in TEMPLATES for v, u in numbers_of(s)]
+    """这段动画现在的每一个数：[[场号, 数, 单位, 名称], …]。记在分镜里，放过以后没改过数的不再对。"""
+    return [[str(s['id']), *x] for s in plan['scenes'] if s.get('template') in TEMPLATES for x in named(s)]
 
 
 def spot(place, second):
@@ -138,7 +138,7 @@ def check(work, ctx, plan, name, episode, places, settled=()):
     for s in plan['scenes'] if callable(ctx.get('anim_said')) else ():
         if s.get('template') not in TEMPLATES:
             continue
-        cards = [x for x in named(s) if [str(s['id']), f'{x[0]}{x[1]}'] not in settled and not card_lines.wanted(f'{x[0]}{x[1]}', asked)]
+        cards = [x for x in named(s) if [str(s['id']), *x] not in settled and not card_lines.wanted(f'{x[0]}{x[1]}', asked)]
         if not cards:
             continue
         off, quiet, heard = {}, [], False

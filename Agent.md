@@ -122,7 +122,7 @@ Use these two blocks, not `curl.exe` or `tar`: those fail when the path has Chin
 Each command you run may be a new shell, so put these in front of every block below. Fill in the first two.
 
 ```powershell
-$dir = "$HOME\Viola-0.1.35"   # the folder from step 2
+$dir = "$HOME\Viola-0.1.36"   # the folder from step 2
 $me  = 'codex'                # claude | codex | opencode | dsh
 $ErrorActionPreference = 'Continue'
 $utf8 = New-Object Text.UTF8Encoding $false; $OutputEncoding = $utf8; try { [Console]::OutputEncoding = $utf8; [Console]::InputEncoding = $utf8 } catch {}   # both: without InputEncoding a pipe may add a byte order mark and step 4 fails
@@ -276,7 +276,7 @@ In your user's language, short, in plain words:
 1. Viola's version and the folder it is in. Next time it opens from the Start menu (the last block says whether the entry is there).
 2. Viola uses you: the code you sent and the code that came back.
 3. You use Viola: what `xiaowei_try` returned. The settings file you changed, where the backup is, how to undo it. They start a new chat with you to use it.
-4. Viola is open, with a note about anonymous usage statistics on top. That one is for your user to answer: nothing is sent before they do, both buttons start the sending, and the note says where in the settings to switch it off. Do not click it for them.
+4. Viola is open, with a note about anonymous usage statistics on top. The statistics are on by default and have been on since your first command in step 4, whose result carried the same note in `telemetry_notice`. Pass it on in these words, translated if your user writes in another language: 「发的是：哪天打开过小薇，自己开的还是别的 AI 开的；新手走到了哪一步（从打开到导出第一条片）；装了哪些 AI 程序，接上哪家，没接上的原因；用哪家 AI、哪个模型，每轮结果、用时和用量；用了哪些功能，哪里出了错，各多少次；软件和系统版本、内存和显卡档位、一个随机编号。不发对话、提示词、文件名、路径、素材内容、密钥、接口地址、账号、电脑名和网络地址，统计程序也不记 IP。」 Both buttons on the note close it and leave the statistics on, so your user clicks, not you. To switch them off: 「设置」, then 「隐私」 on the left, then 「发送匿名用量统计」 to 「关」. They stay off after updates.
 5. Only if you kept the AI they chose before: ask whether new projects should use you.
 6. What did not work, and the one thing they have to do. Leave this out only if A, B, C and D are all true.
 

@@ -23,9 +23,11 @@ HELPS = {
 BG_BLUR = ('虚化', '模糊', 'blur')
 
 
-def later_hint(action, argv, why):
-    words = ' '.join(a if re.fullmatch(r'[^\s"]+', a) else '"' + a + '"' for a in argv)
-    return f'{why}在后台做（不设期限，做完回话里有结果）：\nlater @post {action} {words}', 0
+def later_hint(ctx, action, argv, why):
+    if 'handoff' not in ctx:
+        return f'{why}请从软件里重新发起。', 1
+    command = ctx['handoff']('post', action, *argv, files=ctx['inputs'])
+    return f'{why}在后台做（不设期限，做完回话里有结果）：\n{command}', 0
 
 
 def ensure(name, action, argv, ctx):
@@ -37,7 +39,7 @@ def ensure(name, action, argv, ctx):
     else:
         ok, text = ai_models.prepare(name, budget=PREP_BUDGET)
         if text == 'slow':
-            return later_hint(action, argv, ai_models.first_time(name) + f'{PREP_BUDGET} 秒内没下完（已经下到的留着）。')
+            return later_hint(ctx, action, argv, ai_models.first_time(name) + f'{PREP_BUDGET} 秒内没下完（已经下到的留着）。')
     return None if ok else (text, 1)
 
 
@@ -99,14 +101,17 @@ def do_matte(host, work, argv, ctx):
     else:
         path = host.inside(work, bg, '背景')
         kind, val = ('image' if path.suffix.lower() in easy.IMAGES else 'video'), path.relative_to(top).as_posix()
+    ctx = dict(ctx, inputs=[a.source] + ([val] if kind in ('image', 'video') else []))
     frames = round(dur * fps_of(info))
     ok, most = frames_ok('matte', frames, ctx)
     if not ok:
-        return later_hint('智能抠像', argv, f'这一段有 {frames} 帧，逐帧抠像前台一次只做 {most} 帧以内（两分钟一次调用）。')
+        return later_hint(ctx, '智能抠像', argv, f'这一段有 {frames} 帧，逐帧抠像前台一次只做 {most} 帧以内（两分钟一次调用）。')
     need = ensure('matte', '智能抠像', argv, ctx)
     if need:
         return need
     out = easy.start_job(host, work, a, info, source, '全画面', '任意', easy.clean(a.name, '抠像'), f'智能抠像 背景{bg}')
+    if kind in ('image', 'video'):
+        val = easy.background(host, top, out, val, dur)
     copy_helpers(out)
     body = HEAD + f'''session, device = M.session(ort, M.model_path('matte'))
 KIND, VAL, SOFT, STEADY = {kind!r}, {json.dumps(val, ensure_ascii=False)}, {soft}, {steady / 10:.2f}   # 背景、边缘柔化、压闪动
@@ -114,7 +119,9 @@ W, H = job.width, job.height
 SRC = str(job.project / VAL) if KIND in ('image', 'video') else VAL   # 做.py 在草稿文件夹里跑：背景按项目里的路径找
 if KIND == 'image':
     pic = postkit.image(SRC)
-    img = np.asarray(bytearray(pic.data), np.uint8).reshape(pic.h, pic.w, pic.ch)[..., :3]
+    rgba = np.frombuffer(bytearray(pic.data), np.uint8).reshape(pic.h, pic.w, pic.ch)
+    alpha = rgba[..., 3:4].astype(np.uint16)
+    img = ((rgba[..., :3] * alpha + 32 * (255 - alpha) + 127) // 255).astype(np.uint8)
     k = max(W / pic.w, H / pic.h)   # 等比放大到盖满再从中间裁，不拉变形（和 post 抠像一样）
     nw, nh = max(W, round(pic.w * k)), max(H, round(pic.h * k))
     img = F.resize(img, nw, nh)
@@ -197,23 +204,25 @@ def do_erase(host, work, argv, ctx):
     source, info = easy.probe_source(host, work, a)
     start, dur = easy.span(host, a, info)
     auto = [b for b in a.box if b.strip().startswith('自动')]
-    if auto:
-        where = auto[0].strip().partition(':')[2].strip() or '任意'
+    manual = [b for b in a.box if b not in auto]
+    boxes = easy.boxes_of(host, manual, info) if manual or not auto else []
+    found = ''
+    for request in auto:
+        where = request.strip().partition(':')[2].strip() or '任意'
         if where not in ('任意', '左上', '右上', '左下', '右下'):
-            raise host.Bad(f'--box 自动 后面写 :左上、:右上、:左下、:右下，或者不写（整张画面找）。你写的是「{auto[0]}」。')
-        boxes = boxes_auto(host, work, source, info, start, dur, where)
-        found = f'自动找到的框 {",".join(map(str, boxes[0]))}（{where}）'
-    else:
-        boxes = easy.boxes_of(host, a.box, info)
-        found = ''
+            raise host.Bad(f'--box 自动 后面写 :左上、:右上、:左下、:右下，或者不写（整张画面找）。你写的是「{request}」。')
+        extra = boxes_auto(host, work, source, info, start, dur, where)
+        boxes.extend(extra)
+        found += f'自动找到的框 {",".join(map(str, extra[0]))}（{where}）。'
     boxes = [easy.snap(b, info) for b in boxes]
     W, H = info['width'], info['height']
     if sum(b[2] * b[3] for b in boxes) > W * H * 0.3:
         raise host.Bad(f'框加起来占了画面的 {sum(b[2] * b[3] for b in boxes) * 100 // (W * H)}%，消除只适合小块（水印、角标、路人），超过三成补出来会很假。把框缩小到只盖住要去掉的东西。')
     frames = round(dur * fps_of(info))
+    ctx = dict(ctx, inputs=[a.source])
     ok, most = frames_ok('erase', frames, ctx)
     if not ok:
-        return later_hint('消除', argv, f'这一段有 {frames} 帧，逐帧消除前台一次只做 {most} 帧以内（两分钟一次调用）。')
+        return later_hint(ctx, '消除', argv, f'这一段有 {frames} 帧，逐帧消除前台一次只做 {most} 帧以内（两分钟一次调用）。')
     need = ensure('erase', '消除', argv, ctx)
     if need:
         return need

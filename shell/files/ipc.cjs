@@ -6,16 +6,44 @@ const play=require('./play.cjs');const ops=require('./ops.cjs');
 
 function register({onProject,userData}){
   play.setCacheDir(userData);
-  onProject(async(folder,op,o)=>{o=o&&typeof o==='object'?o:{};
+  const active=new Map(),watched=new WeakSet();
+  function release(sender,request){
+    const viewer=active.get(sender);
+    if(!viewer||viewer.request!==request)return {ok:true};
+    active.delete(sender);
+    viewer.cancelled=true;
+    if(viewer.probe)viewer.probe.kill();
+    return viewer.key?play.stop(viewer.folder,viewer.key,viewer):{ok:true};
+  }
+  function leave(sender){release(sender,active.get(sender)?.request);}
+  function watch(sender,folder,request){
+    if(!watched.has(sender)){
+      watched.add(sender);
+      const drop=()=>leave(sender);
+      sender.once('destroyed',drop);
+      sender.on('render-process-gone',drop);
+      sender.on('did-navigate',drop);
+    }
+    leave(sender);
+    const viewer={folder,request};
+    active.set(sender,viewer);
+    return viewer;
+  }
+  onProject(async(folder,op,o,event)=>{o=o&&typeof o==='object'?o:{};
     if(!folder||o.folder!==folder)throw Error('项目已经换了，回到那个项目再看。');
     const rel=typeof o.rel==='string'?o.rel:'';
-    if(op==='plan')return play.plan(folder,rel,{force:o.force===true,again:o.again===true});
+    if(op==='plan'){
+      const sender=event?.sender;
+      const viewer=sender&&typeof o.request==='string'&&o.request.length<=64?watch(sender,folder,o.request):null;
+      try{return await play.plan(folder,rel,{force:o.force===true,again:o.again===true,viewer});}
+      finally{if(viewer&&!viewer.key&&active.get(sender)===viewer)active.delete(sender);}
+    }
     if(op==='state')return play.state(folder,o.key);
-    if(op==='stop')return play.stop(folder,o.key);
+    if(op==='stop')return event?.sender&&typeof o.request==='string'?release(event.sender,o.request):play.stop(folder,o.key);
     if(op==='rename')return ops.rename(folder,rel,o.name);
     if(op==='list')return ops.list(folder,rel);
-    throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
-  return {serve:play.serve,close:play.stopAll};
+    throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');},release);
+  return {serve:play.serve,close(){for(const sender of active.keys())leave(sender);play.stopAll();}};
 }
 
 module.exports={register};

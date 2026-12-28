@@ -1,4 +1,5 @@
 """百度网盘列目录和下载（开放平台 xpan 接口，只用标准库）。授权令牌由用户自己放进用户文件夹；这里只读，从不续期、不刷新。"""
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -16,6 +17,8 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path, PurePosixPath
+
+from .cleanup import can_remove, locked
 
 FILE_API = 'https://pan.baidu.com/rest/2.0/xpan/file'
 META_API = 'https://pan.baidu.com/rest/2.0/xpan/multimedia'
@@ -159,15 +162,25 @@ PAGE = 1000
 MAX_ROWS = 50000
 
 
+def _version(row):
+    ident = whole(row.get('fs_id'))
+    stamp = whole(row.get('server_mtime', row.get('mtime')))
+    digest = row.get('md5')
+    if ident > 0 and stamp > 0 and isinstance(digest, str) and digest:
+        return [ident, stamp, digest]
+
+
 def listing(path, token):
     """[dict(path, name, size, folder, fs_id)]。百度一次最多回 PAGE 项，满一页就接着往后取，直到取完或到 MAX_ROWS。"""
     rows, start = [], 0
     while True:
         said = call(FILE_API, dict(method='list', dir=remote(path), start=start, limit=PAGE, order='name'), token)
-        got = said.get('list') or []
-        if not isinstance(got, list):
+        got = said.get('list')
+        if not isinstance(got, list) or any(not isinstance(e, dict) or not isinstance(e.get('path'), str)
+                                            or not e['path'] for e in got):
             raise Bad(UNREADABLE)
-        rows += [dict(path=e.get('path'), name=e.get('server_filename'), size=whole(e.get('size')), folder=bool(e.get('isdir')), fs_id=e.get('fs_id'))
+        rows += [dict(path=e.get('path'), name=e.get('server_filename'), size=whole(e.get('size')), folder=bool(e.get('isdir')), fs_id=e.get('fs_id'),
+                      version=_version(e) if e.get('isdir') == 0 else None)
                  for e in dicts(got)]
         if len(got) < PAGE:
             return rows
@@ -181,13 +194,20 @@ def find(path, token):
     parent = str(PurePosixPath(path).parent)
     hit = next((e for e in listing(parent, token) if e['path'] == path), None)
     if not hit:
-        raise Bad(f'网盘里找不到 {path}。先用 netdisk list {parent} 看看名字。')
+        raise Bad(f'网盘里找不到 {path}。请用 netdisk list 查看所在目录，目录名是「{parent}」。')
     if hit['folder']:
-        raise Bad(f'{path} 是文件夹。先用 netdisk list {path} 看里面有什么，再一个个文件下。')
+        raise Bad(f'{path} 是文件夹。先用 netdisk list 查看这个目录，再一个个文件下。')
     return hit
 
 
+def check_spelling(name):
+    # 在 Win32 规范化路径前检查每一层，避免把「底稿.」打开成「底稿」。
+    if any(part != '..' and part.endswith((' ', '.')) for part in Path(name).parts):
+        raise Bad('本机文件或文件夹名末尾有点或空格，可能认成另一个名字。请重新选择。')
+
+
 def checked_folder(work, relative, create=True):
+    check_spelling(relative)
     root = Path(os.path.abspath(work))
     folder = Path(os.path.abspath(root / relative))
     if not folder.is_relative_to(root):
@@ -311,10 +331,11 @@ def is_link(path):
 def local_path(work, text):
     """项目文件夹里的文件或文件夹（相对路径从工作目录起算）。项目外面的、符号链接、.creator 这类点开头的内部文件夹一律不传。"""
     root = Path(os.path.abspath(work)).resolve()
+    check_spelling(text)
     path = Path(text)
     path = path if path.is_absolute() else root / path
     if not path.exists():
-        raise Bad(f'本机找不到 {text}。检查名字，相对路径是从工作目录起算的。')
+        raise Bad(f'本机找不到 {path.name}。请重新选择文件，相对路径是从工作目录起算的。')
     real = path.resolve()
     if real != root and root not in real.parents:
         raise Bad(f'{Path(text).name} 在项目文件夹外面，不传。网盘只收项目里的文件；请用户把它复制进项目再传。')
@@ -336,6 +357,7 @@ def pairs(local, remote_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith('.') and not is_link(Path(folder) / d))   # 不进链接和点开头的内部文件夹
         rel = Path(folder).relative_to(local).as_posix()
         for name in sorted(files):
+            check_spelling(Path(folder) / name)
             if is_link(Path(folder) / name):
                 continue
             found.append((Path(folder) / name, top if rel == '.' else top + '/' + rel))
@@ -386,12 +408,21 @@ def load_json(path, default):
         return default
 
 
-def block_md5s(path):
+def check_stop(stopping):
+    if stopping and stopping():
+        raise Bad('已停止上传，传过的分片已保留。')
+
+
+def block_md5s(f, until, stopping):
     md5s = []
-    with open(path, 'rb') as f:
-        while block := f.read(UPLOAD_CHUNK):
-            md5s.append(hashlib.md5(block).hexdigest())
-    return md5s
+    while True:
+        check_stop(stopping)
+        if until is not None and time.monotonic() >= until:
+            return None
+        block = f.read(UPLOAD_CHUNK)
+        if not block:
+            return md5s
+        md5s.append(hashlib.md5(block).hexdigest())
 
 
 def multipart(data):
@@ -401,8 +432,17 @@ def multipart(data):
     return body, f'multipart/form-data; boundary={mark}'
 
 
-def upload_file(local, remote_dir, token, folder, overwrite=False, until=None):
-    """传一个文件。回 (结果, 远端路径, 说明)：结果是 done、exists、later 之一，出错抛 Bad。done 的说明是大小（字符串）。
+def identity(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+class SourceChanged(Bad):
+    def __init__(self, file):
+        super().__init__(f'{Path(file).name} 和排队时的文件清单不一致，已停止。请重新选择文件。')
+
+
+def upload_file(local, remote_dir, token, folder, overwrite=False, until=None, stopping=None, expected=None):
+    """传一个文件。回 (结果, 远端路径, 说明)：结果是 done、exists、later 之一，出错抛 Bad。done 的说明是创建回执。
     分片传，每传完一片记进 folder 里的续传记录；同样的命令再发就从没传的那片接着传。"""
     size = local.stat().st_size
     target = remote(remote_dir).rstrip('/') + '/' + local.name
@@ -413,8 +453,29 @@ def upload_file(local, remote_dir, token, folder, overwrite=False, until=None):
         raise Bad(f'网盘上 {target} 是个文件夹，不能用同名文件顶替。')
     if there and not overwrite:
         return 'exists', target, f'网盘上已经有 {target}（{there["size"]} 字节），没有覆盖。要覆盖请在命令里加 --overwrite。'
-    mtime = local.stat().st_mtime_ns
-    md5s = block_md5s(local)
+    # 大文件直接交后台，不在前台先把整部影片读一遍。
+    if until is not None and size >= 1 << 30:
+        return 'later', target, '大文件交给后台校验和上传。'
+    with open(local, 'rb') as f:
+        if expected is not None and identity(os.fstat(f.fileno())) != expected:
+            raise SourceChanged(local)
+        return _send_file(f, local, target, token, folder, overwrite, until, stopping)
+
+
+def _send_file(f, local, target, token, folder, overwrite, until, stopping):
+    before = os.fstat(f.fileno())
+    size, mtime = before.st_size, before.st_mtime_ns
+    md5s = block_md5s(f, until, stopping)
+    if md5s is None:
+        return 'later', target, '校验还没完成。'
+
+    def unchanged():
+        check_stop(stopping)
+        st = local.stat()
+        if not size or not os.path.samestat(before, st) or (st.st_size, st.st_mtime_ns) != (size, mtime):
+            raise Bad(f'{local.name} 在上传中变了，请重新上传。')
+
+    unchanged()
     key = folder / (hashlib.sha1(f'{target}\0{local.resolve()}'.encode('utf-8')).hexdigest()[:20] + '.json')
     mine = load_json(key, {})
     if not (mine.get('uploadid') and mine.get('size') == size and mine.get('mtime') == mtime and mine.get('md5s') == md5s):
@@ -428,34 +489,36 @@ def upload_file(local, remote_dir, token, folder, overwrite=False, until=None):
             raise Bad('网盘没给上传编号，稍后再试。')
         mine = dict(uploadid=said['uploadid'], size=size, mtime=mtime, md5s=md5s, done=[])
         key.write_bytes(json.dumps(mine).encode('utf-8'))
-    with open(local, 'rb') as f:
-        for i in range(len(md5s)):
-            if i in mine['done']:
-                continue
-            if until is not None and time.monotonic() >= until:
-                return 'later', target, f'{local.name} 传了 {len(mine["done"])}/{len(md5s)} 片，时间到了，已传好的记下了。'
-            f.seek(i * UPLOAD_CHUNK)
-            body, kind = multipart(f.read(UPLOAD_CHUNK))
-            for attempt in range(3):
-                try:
-                    said = send(PCS_API, dict(method='upload', type='tmpfile', path=target, uploadid=mine['uploadid'], partseq=i), token,
-                                body=body, content_type=kind, timeout=300)
-                    if said.get('md5') == md5s[i]:
-                        break
-                    answered(said)
-                    raise Bad(f'第 {i + 1} 片网盘收到的和本机的对不上。')
-                except Bad as error:
-                    if str(error).startswith(EXPIRED):
-                        raise
-                    if attempt == 2:
-                        if resumed:
-                            key.unlink(missing_ok=True)
-                        raise Bad(f'{local.name} 传到第 {i + 1}/{len(md5s)} 片断了（{error}）。' +
-                                  ('旧的续传记录可能失效了，已清掉，再发一次同样的命令会重新传。' if resumed else
-                                   f'已传好的 {len(mine["done"])} 片记下了，再发一次同样的命令会接着传。')) from None
-                    pause(2 * (attempt + 1))
-            mine['done'].append(i)
-            key.write_bytes(json.dumps(mine).encode('utf-8'))
+    for i in range(len(md5s)):
+        check_stop(stopping)
+        if i in mine['done']:
+            continue
+        if until is not None and time.monotonic() >= until:
+            return 'later', target, f'{local.name} 传了 {len(mine["done"])}/{len(md5s)} 片，时间到了，已传好的记下了。'
+        f.seek(i * UPLOAD_CHUNK)
+        body, kind = multipart(f.read(UPLOAD_CHUNK))
+        for attempt in range(3):
+            check_stop(stopping)
+            try:
+                said = send(PCS_API, dict(method='upload', type='tmpfile', path=target, uploadid=mine['uploadid'], partseq=i), token,
+                            body=body, content_type=kind, timeout=300)
+                if said.get('md5') == md5s[i]:
+                    break
+                answered(said)
+                raise Bad(f'第 {i + 1} 片网盘收到的和本机的对不上。')
+            except Bad as error:
+                if str(error).startswith(EXPIRED):
+                    raise
+                if attempt == 2:
+                    if resumed:
+                        key.unlink(missing_ok=True)
+                    raise Bad(f'{local.name} 传到第 {i + 1}/{len(md5s)} 片断了（{error}）。' +
+                              ('旧的续传记录可能失效了，已清掉，再发一次同样的命令会重新传。' if resumed else
+                               f'已传好的 {len(mine["done"])} 片记下了，再发一次同样的命令会接着传。')) from None
+                pause(2 * (attempt + 1))
+        mine['done'].append(i)
+        key.write_bytes(json.dumps(mine).encode('utf-8'))
+    unchanged()
     try:
         made = answered(send(FILE_API, dict(method='create'), token,
                              form=dict(path=target, size=size, isdir=0, rtype=rtype, uploadid=mine['uploadid'], block_list=json.dumps(md5s))))
@@ -466,8 +529,11 @@ def upload_file(local, remote_dir, token, folder, overwrite=False, until=None):
         raise
     if whole(made.get('size'), -1) != size:
         raise Bad(f'{local.name} 传完了，但网盘记的大小（{made.get("size")}）和本机（{size}）不一样，请用 netdisk check 再核对。')
-    key.unlink(missing_ok=True)
-    return 'done', made.get('path') or target, str(size)
+    try:
+        key.unlink(missing_ok=True)
+    except OSError:   # 网盘已经确认创建，清理分片记录失败也不能把这份再传一遍
+        pass
+    return 'done', made.get('path') or target, dict(made, blocks=md5s)
 
 
 DOWNLOAD_HOSTS = ('baidu.com', 'baidupcs.com', 'bcebos.com', 'baidubce.com')
@@ -488,45 +554,79 @@ def ledger_read(folder, token):
 
 
 def ledger_write(folder, book, token):
-    (folder / 'ledger.json').write_bytes(json.dumps(dict(book=book, sig=_sig(book, token)), ensure_ascii=False).encode('utf-8'))
+    tmp = folder / f'.{uuid.uuid4().hex}.tmp'
+    try:
+        tmp.write_bytes(json.dumps(dict(book=book, sig=_sig(book, token)), ensure_ascii=False).encode('utf-8'))
+        tmp.replace(folder / 'ledger.json')
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def ledger_add(folder, path, size, is_folder=False, token=''):
-    book = ledger_read(folder, token)
-    book[path] = dict(size=size, folder=is_folder, at=time.strftime('%Y-%m-%d %H:%M:%S'))
-    ledger_write(folder, book, token)
+@contextlib.contextmanager
+def ledger_change(folder, token):
+    # 只锁读改写这一步，不占着锁等网盘回话。
+    with open(folder / 'ledger.lock', 'a+b') as f:
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        book = ledger_read(folder, token)
+        yield book
+        ledger_write(folder, book, token)
 
 
-def upload(work, scratch, locals_, remote_dir, token, overwrite=False, until=None):
-    """把几个本机文件或文件夹传上去。回 (传好的 [(路径, 大小)], 已有没覆盖的 [说明], 失败的 [(名, 原因)], 时间到了没传完的 [本机路径])。"""
+def ledger_add(folder, path, size, is_folder=False, token='', version=None, local='', blocks=None):
+    with ledger_change(folder, token) as book:
+        book[path] = dict(size=size, folder=is_folder, version=version, local=local, blocks=blocks, at=time.strftime('%Y-%m-%d %H:%M:%S'))
+
+
+def upload_plan(work, paths, dest, stopping=None):
+    plan = []
+    for text in paths:
+        check_stop(stopping)
+        local = local_path(work, text)
+        plan.append([text, local.is_dir(), [[str(p), where, identity(os.stat(p))] for p, where in pairs(local, dest)]])
+    return plan
+
+
+def upload(work, scratch, plan, remote_dir, token, overwrite=False, until=None, stopping=None, skip=0, finished=None):
+    """把几个本机文件或文件夹传上去。回 (传好的 [(路径, 大小)], 已有没覆盖的 [说明], 失败的 [(名, 原因)], 时间到了没传完的清单和组内位置)。"""
     folder = state_dir(work, scratch)
     done, kept, failed, left = [], [], [], []
-    for n, text in enumerate(locals_):
-        local = local_path(work, text)
-        top = remote(remote_dir).rstrip('/') + '/' + local.name
-        fresh = local.is_dir() and entry(top, token) is None
-        cut = False
-        for one, where in pairs(local, remote_dir):
+    for n, (text, directory, files) in enumerate(plan):
+        check_stop(stopping)
+        top = remote(remote_dir).rstrip('/') + '/' + local_path(work, text).name
+        fresh = directory and entry(top, token) is None
+        for i, (name, where, expected) in enumerate(files):
+            if (not n and i < skip) or (finished is not None and (n, i) in finished):
+                continue
             if until is not None and time.monotonic() >= until:
-                cut = True
-                break
+                return done, kept, failed, (plan[n:], i)
+            one = local_path(work, name)
             try:
-                what, path, said = upload_file(one, where, token, folder, overwrite, until)
+                what, path, said = upload_file(one, where, token, folder, overwrite, until, stopping, expected)
+            except SourceChanged:
+                raise
             except Bad as error:
+                check_stop(stopping)
                 if str(error).startswith(EXPIRED):
                     raise
                 failed.append((one.name, str(error)))
                 continue
             if what == 'later':
-                cut = True
-                break
+                return done, kept, failed, (plan[n:], i)
+            if finished is not None:
+                finished.add((n, i))   # 同一批中间失败后，后面也可能已经传好了
             if what == 'exists':
                 kept.append(said)
                 continue
-            done.append((path, int(said)))
-            ledger_add(folder, path, int(said), token=token)
-        if cut:
-            return done, kept, failed, [text] + list(locals_[n + 1:])
+            size = int(said['size'])
+            done.append((path, size))
+            ledger_add(folder, path, size, token=token, version=_version(said),
+                       local=one.resolve().relative_to(Path(work).resolve()).as_posix(), blocks=said['blocks'])
         if fresh and not failed:
             ledger_add(folder, top, 0, True, token=token)
     return done, kept, failed, left
@@ -549,25 +649,66 @@ def compare(work, locals_, remote_dir, token):
 
 
 def remove(work, scratch, paths, token):
-    """只删这个插件自己传上去、记在账里的东西。回 (删掉的, 不让删的 [(路径, 原因)])。"""
+    """只列经核对的清单。保留旧返回格式，已删除的列表永远为空。"""
     folder = state_dir(work, scratch)
     book = ledger_read(folder, token)
     ok, refused = [], []
+    # 按路径删除、改名都可能影响核对后换来的文件或整个目录，不发写请求。
+    candidates = {}
     for path in paths:
-        if path in book:
-            ok.append(path)
-        else:
+        if path not in book:
             refused.append((path, '不是这个插件传上去的（账里没有），不删。要删别的请用户自己在网盘里删。'))
-    if ok:
-        said = answered(send(FILE_API, dict(method='filemanager', opera='delete', **{'async': 0}), token, form=dict(filelist=json.dumps(ok))))
-        bad = [i for i in dicts(said.get('info')) if i.get('errno') and i.get('errno') != -9]
-        if bad:
-            raise Bad(f'网盘没删成（errno {bad[0].get("errno")}），稍后再试。')
-        for path in ok:
-            for k in [k for k in book if k == path or k.startswith(path.rstrip('/') + '/')]:
-                del book[k]
-        ledger_write(folder, book, token)
-    return ok, refused
+        elif book[path]['folder']:
+            children = {k: v for k, v in book.items() if k.startswith(path + '/') and not v['folder']}
+            candidates.update(children)
+            if not children:
+                refused.append((path, '没有能核对的上传记录，保留文件夹。'))
+        else:
+            candidates[path] = book[path]
+    # 同目录只查一次。清单仅供用户在网盘里再次核对。
+    listed = {}
+    for path, old in candidates.items():
+        parent = str(PurePosixPath(path).parent)
+        if parent not in listed:
+            try:
+                listed[parent] = {e['path']: e for e in listing(parent, token)}
+            except Missing:
+                listed[parent] = None
+        if listed[parent] is None:
+            refused.append((path, '查不到所在目录，之前的删除结果不确定，请到网盘看一眼。'))
+            continue
+        initial = listed[parent].get(path)
+        if not initial:
+            refused.append((path, '网盘里已经没有这个文件了。'))
+            continue
+        if not old.get('version') or not old.get('local') or not old.get('blocks'):
+            refused.append((path, '缺少完整上传记录，请到网盘核对。'))
+            continue
+        if initial['version'] != old['version']:
+            refused.append((path, '无法确认还是上传时的文件，请保留。'))
+            continue
+        with contextlib.ExitStack() as stack:
+            try:
+                local = local_path(work, old['local'])
+                f = stack.enter_context(locked(local))
+                outside = [hashlib.md5(block).hexdigest() for block in iter(lambda: f.read(UPLOAD_CHUNK), b'')]
+            except (Bad, OSError):
+                refused.append((path, '本机原件无法核对，请保留。'))
+                continue
+            if (initial['folder'] or initial['size'] != old['size']
+                    or not can_remove(old['version'], initial['version'], old['blocks'], outside)):
+                refused.append((path, '网盘文件或本机原件无法核对，请保留。'))
+                continue
+            refused.append((path, '与上传记录相符，请到网盘核对后手动删除。'))
+
+    def details(path):
+        row = candidates.get(path)
+        if not row:
+            return ''
+        size = f'{row["size"]} 字节' if row.get('size') is not None else '未记录'
+        return f'上传时大小为 {size}，上传时间为 {row.get("at") or "未记录"}。'
+
+    return ok, [(path, note + details(path)) for path, note in refused]
 
 
 def mcp_call(tool, args, token, timeout=60):
@@ -678,32 +819,113 @@ def share(paths, token, days=0, pwd=None):
     return f'https://pan.baidu.com/s/1{short}?pwd={pwd}', pwd
 
 
+JOBS = '.creator/scratch/netdisk_jobs'
+MISMATCH = '后台文件清单不一致、已失效或找不到，本次没有传输。请重新选择文件和目标目录。'
+
+
+def handoff(work, token, cmd, **options):
+    """只交给后台一个编号。签名同时绑定工作目录、方向、所有文件和选项。"""
+    key = secrets.token_hex(32)
+    job = dict(work=str(Path(work).resolve()), cmd=cmd, nonce=key, finished=[], **options)
+    job['sig'] = _sig(job, 'job:' + token)
+    path = checked_folder(work, JOBS) / (key + '.json')
+    with path.open('x', encoding='utf-8') as f:
+        json.dump(job, f, ensure_ascii=False)
+    return f'later @netdisk {cmd} {key}'
+
+
 def later_main(argv, user_dir=None):
-    """later.py 用：WORK get 网盘路径… [--into 文件夹]，或 WORK put 本机路径… --to 网盘目录 [--overwrite]。不设期限一直做完。"""
-    user_dir = user_dir or os.environ.get('CREATOR_USER_DIR', '').strip()
-    rest = list(argv[2:])
-    over = '--overwrite' in rest
-    if over:
-        rest.remove('--overwrite')
-    opts = {}
-    for name in ('--into', '--to'):
-        if name in rest and rest.index(name) + 1 < len(rest):
-            at = rest.index(name)
-            opts[name] = rest[at + 1]
-            del rest[at:at + 2]
-    cmd = argv[1] if len(argv) > 1 else ''
-    if len(argv) < 3 or cmd not in ('get', 'put') or not rest or (cmd == 'put' and '--to' not in opts):
-        print('用法：later.py 工作目录 get 网盘路径… [--into 文件夹]；later.py 工作目录 put 本机路径… --to 网盘目录 [--overwrite]')
+    """只接收前台交出的清单。没有原始清单的旧命令无法核对，必须重新选择。"""
+    if len(argv) != 3 or argv[1] not in ('get', 'put') or not re.fullmatch('[0-9a-f]{64}', argv[2]):
+        print('用法：later @netdisk get 或 put 加前台给的清单编号。' + MISMATCH)
         return 1
+    work, cmd, key = argv
     try:
-        token = read_token(user_dir)
-        if cmd == 'put':
-            done, kept, failed, _ = upload(argv[0], None, rest, opts['--to'], token, overwrite=over)
-            print('\n'.join([f'传好了 {p}（{n} 字节）' for p, n in done] + kept + [f'没传成 {p}：{why}' for p, why in failed]) or '没有要传的。')
-            return 1 if failed else 0
-        done, failed, _ = download(argv[0], [remote(p) for p in rest], token, into=opts.get('--into'))
+        token = read_token(user_dir or os.environ.get('CREATOR_USER_DIR', '').strip())
+        path = checked_folder(work, JOBS, create=False) / (key + '.json')
+        active = path.with_suffix('.running')
+        if is_link(path) or not path.is_file() or os.path.lexists(active):
+            raise Bad('这份清单正在执行或上次意外中断，请先核对网盘里的文件。' if os.path.lexists(active) else MISMATCH)
+        try:
+            path.rename(active)   # 同一目录原子改名，只有取得这张清单的进程才能开始
+        except (FileNotFoundError, FileExistsError):
+            raise Bad('这份清单正在执行或已完成，没有重复传输。') from None
+        finished, job, failed = set(), {}, True
+        try:
+            failed = run_job(active, work, cmd, key, token, job, finished)
+        finally:
+            if failed:
+                if finished and sorted(finished) != list(map(tuple, job['finished'])):
+                    job['finished'] = sorted(finished)
+                    job['sig'] = _sig(job, 'job:' + token)
+                    save_progress(active, job)
+                active.rename(path)
+        if failed:
+            return 1
+        try:
+            active.unlink()
+        except OSError:
+            print('已完成，编号已作废，但未能清理后台清单。')
+        return 0
     except Bad as error:
         print(error)
         return 1
-    print('\n'.join([f'下好了 {p}' for p in done] + [f'没下成 {p}：{why}' for p, why in failed]) or '没有要下的。')
-    return 1 if failed else 0
+    except (OSError, ValueError, RecursionError):
+        print('无法读取后台清单或工作文件，请检查文件和权限后重新选择。')
+        return 1
+
+
+def save_progress(active, job):
+    # 先写完整再替换。写不进时原清单停在 .running，不能用旧进度重传。
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=active.parent, delete=False, mode='w', encoding='utf-8') as f:
+            tmp = Path(f.name)
+            json.dump(job, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(active)
+    except OSError:
+        raise Bad('没能保存上传进度，已停用这个编号。请先核对网盘里的文件。') from None
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def run_job(path, work, cmd, key, token, job, finished):
+    data = None if is_link(path) else load_json(path, None)
+    if not isinstance(data, dict):
+        raise Bad(MISMATCH)
+    sig = data.pop('sig', None)
+    # 老下载清单用原签名作编号。没有文件身份的老上传清单必须重选。
+    if sig is None and cmd == 'get':
+        sig = key
+    elif data.get('nonce') != key:
+        raise Bad(MISMATCH)
+    if (not isinstance(sig, str) or not re.fullmatch('[0-9a-f]{64}', sig)
+            or not hmac.compare_digest(sig, _sig(data, 'job:' + token))
+            or data.get('work') != str(Path(work).resolve()) or data.get('cmd') != cmd):
+        raise Bad(MISMATCH)
+    job.update(data)
+    finished.update(map(tuple, job.get('finished', [])))
+    if cmd == 'put':
+        plan, skip = job['left']
+        current = upload_plan(work, [row[0] for row in plan], job['to'])
+        if current != plan:
+            present = {p: stamp for _, _, files in current for p, _, stamp in files}
+            for _, _, files in plan:
+                for row in files:
+                    if len(row) != 3 or present.get(row[0]) != row[2]:
+                        raise SourceChanged(row[0])
+            raise Bad(MISMATCH)
+        scratch = job['scratch']
+        try:
+            checked_folder(work, Path(scratch or '.creator/scratch') / STATE, create=False)
+        except OSError:
+            raise Bad('找不到原来的续传目录，请在前台重新上传。') from None
+        done, kept, failed, _ = upload(work, scratch, current, job['to'], token, overwrite=job['overwrite'], skip=skip, finished=finished)
+        print('\n'.join([f'传好了 {p}（{n} 字节）' for p, n in done] + kept + [f'没传成 {p}：{why}' for p, why in failed]) or '没有要传的。')
+    else:
+        done, failed, _ = download(work, job['paths'], token, into=job['into'])
+        print('\n'.join([f'下好了 {p}' for p in done] + [f'没下成 {p}：{why}' for p, why in failed]) or '没有要下的。')
+    return failed

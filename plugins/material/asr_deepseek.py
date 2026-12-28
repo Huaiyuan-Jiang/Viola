@@ -9,9 +9,9 @@
 - 一片的文字按标点断成一句一句，每句的起止按「字数占这一片有声时间的比例」估，再吸到离估计点最近的停顿上：句子的结束放在停顿开头，
   下一句的开始放在停顿结尾，下刀点放在停顿正中。附近没有停顿的分界不给下刀点，记进 tight，和 MiniMax 那条路一样。
 - 所以它比本机转写少的是逐词时间：没有 words，只有句和每个分界的下刀点；分界落在停顿里的才可靠，句中间说错重来要自己量秒数。
-- 请求同时最多 --workers 个；对方说请求太多（429）、繁忙（503）就把同时的个数减一，隔几秒再送，最多再送 --busy-retries 次；
-  一时的毛病（连不上、等太久、408、504）再送 --retries 次。送成的每一片的文字先存在输出前缀旁边的 deepseek_cache 文件夹里（按这一片声音的指纹），
-  这次整条没成功时，下一次不再为这些片付第二次钱；整条成功后删掉。
+- 请求同时最多 --workers 个；对方说请求太多（429，明确没收这一片，不扣费）就把同时的个数减一，隔几秒再送，最多再送 --busy-retries 次；
+  录音还没开始送就断的（连不上）再送 --retries 次；开始送以后断了、没等到回话、对方报错或说繁忙（503）的不再送，可能已经扣费。送成的每一片的文字先存在输出前缀旁边的 deepseek_cache 文件夹里（按这一片声音的指纹），
+  这次整条没成功时，下一次不重发命中缓存的片段；整条成功后删掉。
 - Key 只从环境变量 CREATOR_DEEPSEEK_KEY 读（tools/transcribe_key.py 起这个脚本时放进它自己的环境），不写文件、不打出来、报错里抹掉。
 - 出错时 stderr 写一句不带 Key 的话，退出码见 EXIT（和 asr_minimax.py 同一套），hear.py 按退出码告诉用户。
 - timed 写 输出前缀.json：[{start, end, text, cut: {at, db}}]，另写 输出前缀.notes.json：{"tight": [...], "chunks": 片数, "seams": [...],
@@ -26,14 +26,11 @@ import math
 import os
 import re
 import shutil
-import socket
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 
@@ -52,7 +49,7 @@ def _siblings():
 
 
 mm = _siblings()
-Fail, EXIT, PASSING = mm.Fail, mm.EXIT, mm.PASSING
+Fail, EXIT = mm.Fail, mm.EXIT
 KEY_ENV = 'CREATOR_DEEPSEEK_KEY'
 NAME = 'DeepSeek'
 PIECE_MIN = 6.0         # 一片至少多少秒
@@ -134,7 +131,7 @@ def classify(status, raw):
     if status == 429:
         return Fail('busy', f'{NAME} 说同时的请求太多（HTTP 429）。')
     if status == 503:
-        return Fail('busy', f'{NAME} 说服务繁忙（HTTP 503）。')
+        return Fail('server', f'{NAME} 说服务繁忙（HTTP 503）。')   # 说不准这一片做没做，和别的报错一样只送一次
     if status in (408, 504):
         return Fail('timeout', f'一片录音{"发送" if status == 408 else "识别"}超时，{NAME} 回了 HTTP {status}。')
     if status in (400, 413, 415, 422):
@@ -150,20 +147,7 @@ def classify(status, raw):
 
 def ask(endpoint, key, wav, timeout):
     body, kind = mm.form({}, wav)
-    req = urllib.request.Request(endpoint, data=body, method='POST', headers={'Authorization': f'Bearer {key}', 'Content-Type': kind})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            status, raw = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read() or b''
-    except (socket.timeout, TimeoutError) as e:
-        raise Fail('timeout', f'一片录音 {timeout:g} 秒内没等到 {NAME} 的回话。', mm._why(e) + mm._net(endpoint))
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, (socket.timeout, TimeoutError)):
-            raise Fail('timeout', f'一片录音 {timeout:g} 秒内没等到 {NAME} 的回话。', mm._why(e) + mm._net(endpoint))
-        raise Fail('offline', f'连不上 {NAME}（没有网络，或者网络不通）。', mm._why(e) + mm._net(endpoint))
-    except (ConnectionError, OSError) as e:
-        raise Fail('offline', f'连不上 {NAME}（没有网络，或者网络不通）。', mm._why(e) + mm._net(endpoint))
+    status, raw = mm.post(NAME, endpoint, key, body, kind, timeout)
     bad = classify(status, raw)
     if bad:
         bad.detail = f'HTTP {status}，回了 {len(raw)} 字节'
@@ -207,31 +191,7 @@ class Gate:
 
 
 def ask_again(endpoint, key, wav, timeout, gate, retries=2, busy_retries=6, wait=3.0, sleep=time.sleep, log=None):
-    """送一片。一时的毛病隔几秒再送（最多 retries 次，请求太多的最多 busy_retries 次，等的时间一次比一次长，最长 20 秒）；
-    对方说请求太多就让同时的个数减一。Key 不收、余额不够、格式不收不再送。最后一次的毛病原样抛出。"""
-    tries, used, busy_used = [], 0, 0
-    while True:
-        started = time.monotonic()
-        try:
-            with gate:
-                got = ask(endpoint, key, wav, timeout)
-            gate.ok()
-            if tries and log is not None:
-                log.append(f'{Path(wav).stem}：' + '；'.join(tries) + f'；第 {len(tries) + 1} 次成了')
-            return got
-        except Fail as e:
-            tries.append(f'第 {len(tries) + 1} 次（用了 {time.monotonic() - started:.1f} 秒）：{e.kind}，{e.detail or e}')
-            if e.kind == 'busy':
-                gate.slow()
-                busy_used += 1
-                again = busy_used <= busy_retries
-            else:
-                used += 1
-                again = e.kind in PASSING and used <= retries
-            if not again:
-                e.tries = tries
-                raise
-            sleep(min(20.0, wait * (busy_used if e.kind == 'busy' else used)))
+    return mm.resend(ask, (endpoint, key, wav, timeout), wav, retries, wait, sleep, log, gate, busy_retries)
 
 
 # ---------- 一片的文字 -> 一句一句、每句的时间 ----------
@@ -367,12 +327,14 @@ def run(args):
             return text
 
         texts, first = {}, None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        with mm.pool_for(args.workers, out) as (pool, outcomes):
             futs = {pool.submit(one, pc): pc for pc in pieces}
             for f in concurrent.futures.as_completed(futs):
                 pc = futs[f]
                 try:
                     texts[pc[0]] = f.result()
+                except concurrent.futures.CancelledError:
+                    continue
                 except Fail as e:
                     e.where = f'第 {pieces.index(pc) + 1} 片（共 {len(pieces)} 片，从 {pc[1]:.1f} 秒起，{pc[3].stat().st_size} 字节）'
                     first = first or e
@@ -407,7 +369,7 @@ def run(args):
         Path(str(out) + '.txt').write_text(''.join(r['text'] + '\n' for r in rows), encoding='utf-8')
     else:
         Path(str(out) + '.json').write_text(json.dumps(rows, ensure_ascii=False), encoding='utf-8')
-    notes = dict(chunks=len(pieces), seams=cuts, retried=retried, requests=sent[0], sent_seconds=round(sent[1], 1),
+    notes = dict(chunks=len(pieces), seams=cuts, retried=retried, **mm.totals(outcomes), sent_seconds=round(sent[1], 1),
                  estimated=True, seconds=round(sound.seconds, 3))
     if os.environ.get('CREATOR_TRANSCRIBE_MODE', 'timed') != 'text':
         notes['tight'] = sorted(set(tight))

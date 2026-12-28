@@ -74,10 +74,12 @@ def inside(work, rel, what='文件'):
 
 def list_images(work, rel):
     """一个文件或一个文件夹，返回按自然顺序排好的 [(规整相对路径, 绝对路径)]。"""
+    from . import masked
     norm, path = inside(work, rel, '图片或文件夹')
     if path.is_file():
         if path.suffix.lower() not in EXTS:
             raise Bad(f'{norm} 不是常见图片格式（支持 {" ".join(EXTS)}）。')
+        masked.safe(work, path, 0, .001, '分镜', Bad)
         return [(norm, path)]
     if not path.is_dir():
         raise Bad(f'项目里找不到 {norm}。确认路径是相对项目文件夹写的，没有写错。')
@@ -85,6 +87,8 @@ def list_images(work, rel):
                    key=lambda p: natural_key(p.name))   # Mac 拷来的 ._ 资源文件、文件夹里的链接都不读
     if not files:
         raise Bad(f'{norm} 里没有图片（支持 {" ".join(EXTS)}）。')
+    for p in files:
+        masked.safe(work, p, 0, .001, '分镜', Bad)
     return [(f'{norm}/{p.name}', p) for p in files]
 
 

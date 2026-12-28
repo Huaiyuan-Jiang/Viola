@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .common import ROOT, MEMBER_KEYS, effective_user_dir, folder_key
+from .common import ROOT, MEMBER_KEYS, MEMBER_WHY, assert_owner_caller, effective_user_dir, folder_key
 
 NAME = 'xiaowei'   # the one name in every other program's configuration; members switch exactly this one off
 STUB = 'xiaowei.exe' if os.name == 'nt' else 'xiaowei'
@@ -303,6 +303,7 @@ ENTRY_ASKS = False   # this process is the entry's command line (headless/cli.py
 # said to the member when the user opens a project in the window while another program's work is going (headless/agent_host.py let_go)
 HANDOVER = '刚才这件活是别的 AI 让你做的，现在用户在窗口里打开了这个项目，换到这里接着做。已经做好的留着，不要从头重做，从停下的地方接着把剩下的做完。'
 HANDOVER_SHOWN = '别的 AI 叫的这件活，已换到这个窗口里接着做，用的是你的额度。想停就点「停下」。'   # what the conversation shows for it: shell/lite/界面文字.js out.carry, the same words
+ONLY_USER = '这件事只能由用户本人回答或点选，这里不能代答。请用户到小薇窗口或手机上自己来。'
 MOVES = (HANDOVER, HANDOVER_SHOWN)   # core's timeline gives the shown words, its record both
 YOU_STOPPED = '你停掉了。'   # core/desk/desk.py: a stop for the user, as the state tells it
 ENDED = re.compile(r'没有做成（[^（）]*）：(?:你|用户|软件)停掉了。')   # core/desk/desk.py finish
@@ -377,6 +378,12 @@ def stopped(got, jobs):
     earlier stop, of other work, says nothing about it. Stopped before the work had a number: the newest it handed over."""
     last = max((m['at'] for m in got if m['kind'] == 'taken'), default=0.0)
     return any(m['kind'] == 'stop' and m.get('by') != 'user' and (bool(_jobs(m) & set(jobs)) if _jobs(m) and jobs else m['at'] >= last) for m in got)
+
+
+def only_user(text):
+    """Whether these words settle what only the user in person may (core/desk/priced.py whose), read as the plugins read them: spaces and quotes aside."""
+    from core.desk import priced
+    return isinstance(text, str) and priced.whose(re.sub(r'[\s《》「」『』“”‘’"\']+', '', text)) == 'user'
 
 
 def called_off(got):
@@ -536,6 +543,14 @@ def member_reason(env=None):
     if os.name != 'nt':
         return None
     return 'container' if _in_app_container() else 'job' if _in_seat_job() else None
+
+
+def refuse_member():
+    """PermissionError when a member started this command line: by the identity in its environment (common.assert_owner_caller), or, that wiped, by the
+    job object its harness runs in. An AppContainer alone says nothing here: other programs may run the user's own commands in one."""
+    assert_owner_caller()
+    if os.name == 'nt' and _in_seat_job():
+        raise PermissionError(MEMBER_WHY)
 
 
 def _in_app_container():

@@ -53,7 +53,43 @@ function outside(dir = registerDir()) {
   return rows;
 }
 
-function merge(recents, {userData, dir} = {}) {
+// 只查新登记且还没见过的项目，在后台查：盘掉线时问一句可能要等很久，最多占两个文件请求。
+// 结果按文件夹记，那家 AI 又写了登记也接着用。不再等它的（已经在列表里、登记里没有了）每看一眼去掉一次。
+const checks = new Map(), waiting = new Set();
+let checking = 0;
+function checkNext() {
+  while (checking < 2 && waiting.size) {
+    const job = waiting.values().next().value;
+    waiting.delete(job);
+    checking++;
+    check(job);
+  }
+}
+async function check(job) {
+  try { job.ready = (await fs.promises.stat(job.folder)).isDirectory(); }
+  catch { job.ready = false; }
+  finally {
+    job.busy = false;
+    job.until = Date.now() + job.delay;
+    job.delay = Math.min(60000, job.delay * 2);
+    checking--;
+    checkNext();
+  }
+}
+function reachable(id, row) {
+  if (!checks.has(id)) checks.set(id, {folder: row.folder});
+  const job = checks.get(id);
+  if (job.ready || job.busy) return !!job.ready;
+  if (row.at !== job.at) Object.assign(job, {at: row.at, delay: 8000, until: 0});   // 那家又动了它：上次没查到的马上再查
+  if (Date.now() >= job.until) {
+    job.busy = true;
+    waiting.add(job);
+    checkNext();
+  }
+  return false;
+}
+
+function merge(recents, {userData, dir, background = false} = {}) {
   const rows = outside(dir);
   if (!rows.length) return recents;
   const seenFile = userData ? path.join(userData, SEEN_FILE) : null;
@@ -78,11 +114,17 @@ function merge(recents, {userData, dir} = {}) {
   }).filter(p => p !== null);
   const have = new Set(out.map(p => p && p.folder && key(p.folder)));
   const fresh = [];
+  if (background) for (const [k, job] of checks) {
+    if (have.has(k) || !(byKey.get(k)?.at > (Number(seen[k]) || 0))) { checks.delete(k); waiting.delete(job); }
+  }
   for (const r of rows) {
     const k = key(r.folder);
     if (have.has(k) || !(r.at > (Number(seen[k]) || 0))) continue;
-    let real = false; try { real = fs.statSync(r.folder).isDirectory(); } catch {}
-    if (!real) continue;
+    if (background) {
+      if (byKey.get(k) !== r || !reachable(k, r)) continue;
+    } else {
+      try { if (!fs.statSync(r.folder).isDirectory()) continue; } catch { continue; }
+    }
     // outside：窗口还没打开过它（main.cjs startBoot 不自动开它；窗口打开时 remember 换成不带这个的一条）
     fresh.push({folder: r.folder, name: typeof r.name === 'string' && r.name ? r.name : path.basename(r.folder), from: label(r), outside: true});
     seen[k] = r.at; seenChanged = true;

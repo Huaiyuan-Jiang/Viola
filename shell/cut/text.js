@@ -67,9 +67,33 @@
       ctx.fillStyle=fill||c.color||'#ffffff';ctx.fillText(text,x,y);};
     const ul=Math.max(1,px*0.06);
     if(m.vertical){
+      // 按原段落找关键词，自动换列可以跨列，手动换行不连词。
+      const f=c.fx,marked=new Set();
+      let pos=0;
+      if(f?.hl)for(const para of String(c.text).split(/\r?\n/)){
+        const s=para.replace(/\s+/g,' ');
+        for(const word of f.hl.split('|').filter(Boolean)){
+          for(let i=s.indexOf(word);i>=0;i=s.indexOf(word,i+word.length))
+            for(let j=i;j<i+word.length;j++)marked.add(pos+j);
+        }
+        pos+=s.length;
+      }
+      pos=0;
       for(let i=0;i<m.cols.length;i++){const x=m.maxW/2-m.lh*(i+0.5),n=m.cols[i].length;
         const top=align==='left'?-m.total/2:align==='right'?m.total/2-n*m.step:-n*m.step/2;
-        for(let j=0;j<n;j++)glyph(m.cols[i][j],x,top+m.step*(j+0.5));
+        for(let j=0;j<n;j++){
+          const ch=m.cols[i][j],y=top+m.step*(j+0.5),hit=marked.has(pos);
+          pos+=ch.length;
+          if(f)fxUnder(ctx,c,m,ch,x,y);
+          if(hit&&f.hl_bg&&!f.hl_line){
+            ctx.fillStyle=f.hl_bg;ctx.fillRect(x-px*.58,y-m.step/2-px*PEN,px*1.16,m.step+px*PEN*2);
+          }
+          glyph(ch,x,y,hit&&f.hl_color||fxFill(ctx,c,y,px));
+          if(hit&&f.hl_line){
+            ctx.fillStyle=f.hl_bg||f.hl_color||c.color||'#ffffff';
+            ctx.fillRect(x+px*.52,y-m.step/2,Math.max(2,px*.09),m.step);
+          }
+        }
         if(c.underline&&n){ctx.fillStyle=c.color||'#ffffff';ctx.fillRect(x+px*0.55,top,ul,n*m.step);}}
       return;}
     for(let i=0;i<m.lines.length;i++){const y=-m.total/2+m.lh*(i+0.5);

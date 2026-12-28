@@ -11,7 +11,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from .rules import DRAFT_NAMES, draft_bases, draft_problems
+from .rules import DRAFT_NAMES, draft_bases, draft_problems, soft_split
 from .timeline import LONG_NOTICE, locate_long, preflight
 
 USAGE = ('用法：draftcheck --ep 集名 [--keep 轨号] [--split 轨号[=切点秒数]] 在出片前查剪辑点，'
@@ -153,12 +153,60 @@ def torrent_sizes(raw):
     return [info[b'length']] if b'length' in info else [f[b'length'] for f in info[b'files']]
 
 
+def installer(names, bases, size, read):
+    """普通外挂片源包回 None，安装包必须在同一层找到入口、安装脚本和一份草稿。"""
+    roots = {n[:-len(PACK_BAT)] for n in names if n.rsplit('/', 1)[-1] == PACK_BAT}
+    roots.update(n.split('_setup/', 1)[0] for n in names if '/_setup/' in '/' + n)
+    if not roots:
+        return None
+    problems = []
+    for root in sorted(roots):
+        script = root + '_setup/install.ps1'
+        for n in (root + PACK_BAT, script):
+            if n not in names or not size(n):
+                problems.append(f'安装包缺少 {n} 或文件是空的，请重新打包。')
+        drafts = [b for b in bases if b.startswith(root) and b[len(root):].count('/') == 1]
+        if len(drafts) != 1:
+            problems.append(f'{root or "安装包"} 里要和安装程序并排放一份草稿。')
+        plan = root + '_setup/files.json'
+        if plan in names or script in names and size(script) <= MAX_MEMBER and b'files.json' in read(script):
+            if plan not in names or not size(plan):
+                problems.append(f'安装包缺少 {plan}，请用小薇重新导一份安装包。')
+                continue
+            if len(drafts) != 1:
+                continue
+            base = drafts[0]
+            try:
+                manifest = json.loads(read(plan)) if size(plan) <= MAX_MEMBER else {}
+                files = manifest.get('files')
+                if manifest.get('draft') != base[len(root):].rstrip('/') or not isinstance(files, dict):
+                    raise ValueError
+                for path in names:
+                    if not path.startswith(base) or path.rsplit('/', 1)[-1] != 'draft_content.json':
+                        continue
+                    if size(path) > MAX_MEMBER:
+                        raise ValueError
+                    materials = json.loads(read(path)).get('materials', {})
+                    for kind in ('videos', 'audios'):
+                        for item in materials.get(kind, []):
+                            rel = str(item.get('path') or '').partition('_##/')[2]
+                            if rel and (rel not in files or base + rel not in names or size(base + rel) != files[rel]):
+                                problems.append(f'安装清单缺少草稿引用的素材或大小不符：{rel}。请用小薇重新导一份安装包。')
+                for rel, length in files.items():
+                    if base + rel not in names or size(base + rel) != length:
+                        problems.append(f'安装清单中的 {rel} 不在包内或大小不符。')
+            except (ValueError, AttributeError, TypeError, RecursionError):
+                problems.append(f'安装清单 {plan} 和草稿对不上，请用小薇重新导一份安装包。')
+    return problems
+
+
 def package_problems(z, names, sources, bases):
     """草稿包才有的几条：导入指南和警告、片源或种子、片源大小写进指南、种子对得上片源、没有整条混音、没有 mkv。
     草稿自己 video/ 里的素材不算片源。"""
     out = []
-    if any(n.rsplit('/', 1)[-1] == PACK_BAT for n in names) and any(n.split('/')[-2:-1] == ['_setup'] or '/_setup/' in '/' + n for n in names):
-        return out   # draftout --pack 打的免路径安装包：素材都在草稿自己的文件夹里，不靠外面的片源，外挂片源包那几条不适用
+    setup = installer(names, bases, lambda n: z.getinfo(n).file_size, z.read)
+    if setup is not None:
+        return setup   # draftout --pack 打的免路径安装包：素材都在草稿自己的文件夹里，不靠外面的片源，外挂片源包那几条不适用
     own = tuple(b + sub for b in bases for sub in ('video/', 'audio/', 'image/'))
     lower = [n.lower() for n in names]
     torrents = [n for n, low in zip(names, lower) if low.endswith('.torrent')]
@@ -175,6 +223,13 @@ def package_problems(z, names, sources, bases):
         size = path.stat().st_size
         if path.name not in text or str(size) not in text:
             out.append(f'导入指南：没写片源 {path.name} 的文件名和字节大小（{size}）。修法：写进指南，客户好核对是不是同一份片源。')
+    if sources and (videos or not torrents):
+        wanted = Counter((p.name.casefold(), p.stat().st_size) for p in sources)
+        packed = Counter((n.rsplit('/', 1)[-1].casefold(), z.getinfo(n).file_size) for n in videos)
+        for (name, size), count in (wanted - packed).items():
+            out.append(f'包里：缺少与片源 {name}（{size} 字节）同名同大小的视频 {count} 份。')
+        for (name, size), count in (packed - wanted).items():
+            out.append(f'包里：视频 {name}（{size} 字节）与指定片源对不上，共 {count} 份。')
     if sources and torrents:
         sizes, bad = {}, []
         for t in torrents:
@@ -199,23 +254,16 @@ def package_problems(z, names, sources, bases):
 
 
 PACK_BAT = '双击安装剪映草稿.bat'   # draftout --pack 打的免路径安装包里一定有它和 _setup/ 文件夹（plugins/draftout/main.py 同名常量）
-SOFT = ('没有一条按剪辑点切成多段的声音轨', '只有一整段（超过 60 秒），没有剪辑点', '片源只在查草稿包')   # 最后一条：查文件夹时多带了片源参数，文件夹照样查过了   # 口径里这两条对口播精剪是毛病，对无声片、整段配乐、没剪的口播是正常的
 
 
-def soft_split(problems):
-    """(不通过的, 只提醒的)：口径那段的「没有剪辑点」两条不算不通过，只提醒（比如要无声的片子时报「没有声音轨」不通过，口播没剪、一整段音乐也一样，模型会为了过检查去加轨、切刀）。"""
-    soft = [p for p in problems if any(s in p for s in SOFT)]
-    return [p for p in problems if p not in soft], soft
-
-
-def checked(base, read, names):
+def checked(base, read, names, size=None):
     """一份草稿的问题（rules.draft_problems）。编号写成列表、时长写成字这类剪映自己不会写的值，口径那段（和内置检查逐字相同，
     不在这里改）会抛 TypeError：接住说成一条问题，不让整次检查从插件里崩出去。"""
     try:
         # 复用同一次读取的主文件，给共用口径的长段提醒补上位置。
         main = next(base + n for n in DRAFT_NAMES if base + n in names)
         raw = read(main)
-        issues = draft_problems(base, lambda n: raw if n == main else read(n), names)
+        issues = draft_problems(base, lambda n: raw if n == main else read(n), names, size)
         if any(LONG_NOTICE in p for p in issues):
             locate_long(issues, json.loads(raw.decode('utf-8-sig')))
         return issues
@@ -257,7 +305,7 @@ def read_zip(path, sources):
                 return b''
             return z.read(name)
         bases = draft_bases(names)
-        out = [p for b in bases for p in checked(b, read, names)]
+        out = [p for b in bases for p in checked(b, read, names, lambda n: z.getinfo(n).file_size)]
         if not bases:
             out.append('包里：找不到 draft_content.json。修法：把整个剪映草稿文件夹打进包里。')
         return invalid + out + package_problems(z, names, sources, bases), len(bases), len(names)
@@ -269,7 +317,8 @@ def check_folder(path):
     if not bases:
         raise Bad(f'{path.name} 里找不到 draft_content.json，不像剪映草稿文件夹。给草稿文件夹本身，或它的上一层。')
     out = [f'{link}：是链接，没有跟进去读。修法：放真文件，不放链接。' for link in links]
-    out += [p for b in bases for p in checked(b, lambda n: read_regular(path, n), names)]
+    out += [p for b in bases for p in checked(b, lambda n: read_regular(path, n), names, lambda n: regular_file(path, n).stat().st_size)]
+    out += installer(names, bases, lambda n: regular_file(path, n).stat().st_size, lambda n: read_regular(path, n)) or []
     return out, len(bases), len(names)
 
 

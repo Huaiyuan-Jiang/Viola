@@ -5,7 +5,7 @@
 """
 import math
 
-from . import tile_draw
+from . import beatgrid, tile_draw
 
 STILL, SLOW, FAST = 0.35, 1.2, 2.0   # 头每秒挪几个自己那么大：说话坐着约 0.2，慢慢摆姿势 0.5 到 0.8，走路 1.5，跳舞 2 以上
 EVEN = 0.15          # 拍子多齐才算有节奏：真歌 0.35，鼓点清楚的 0.7 以上，说话 0
@@ -13,11 +13,30 @@ DARK = 30            # 头那里的亮度（0 到 255）低于这个就太暗，
 SMALL_HEAD = 0.035   # 脸不到画面高的这么多，拼成一墙以后认不出是谁
 CELL = 0.5           # 分段时每半秒看一格
 MOST_PARTS = 6
+LONG = 6.0           # 至少要听这么多秒才定得准拍子落在哪
+ON = 0.06            # 离拍子这么近（秒）的声音算踩在拍上
 NEAR = 0.45          # 换模板的时刻往前往后多少秒以内有重拍就贴过去
 
 
+def grid(np, sound, rate):
+    """这段音乐的每一拍在第几秒，和 look beats 用同一套办法。听不准（没把握）回空的。"""
+    n = int(len(sound) / rate * beatgrid.RATE)
+    if n < LONG * beatgrid.RATE:   # 太短：一样的几拍撞上了也显得很齐
+        return []
+    run = np.concatenate([[0.0], np.cumsum(sound, dtype=np.float64)])   # 每个新采样取那一小段的平均
+    at = np.interp(np.arange(n + 1) * (rate / beatgrid.RATE), np.arange(len(run)), run)
+    samples = np.clip(np.diff(at) * (beatgrid.RATE / rate) * 32767, -32767, 32767).astype('<i2')
+    loud, flux = beatgrid.envelopes(samples)
+    line, kick = beatgrid.hits(samples, flux)
+    got = beatgrid.pace(line, loud, None, flux, kick)
+    if got['grade'] == '低' or got['other'] or got['apart']:
+        return []
+    return [(got['phase'] + k * got['period'] + .5) / beatgrid.FPS for k in range(int((len(flux) - got['phase']) / got['period']) + 1)]
+
+
 def hear(np, sound, rate, seconds):
-    """声音里有什么：有没有节奏、几秒一拍、重拍、每半秒多响。sound 是单声道 float，没有声音给空的。"""
+    """声音里有什么：有没有节奏、几秒一拍、重拍、每半秒多响。sound 是单声道 float，没有声音给空的。
+    拍子听得准时（sure），重拍只在拍上挑：两下底鼓中间的镲、反拍的贝斯再响也不算。听不准就挑声音最重的那几下，回话里照实说。"""
     if not len(sound) or float(np.abs(sound).max()) < 1e-3:
         return dict(kind='没有声音', beats=[], loud=[])
     flux = tile_draw.rises(sound, rate)
@@ -27,7 +46,12 @@ def hear(np, sound, rate, seconds):
     loud = [20 * math.log10(float(np.sqrt((sound[k:k + size] ** 2).mean())) + 1e-5) for k in range(0, max(1, len(sound) - size // 2), size)]
     if even < EVEN:
         return dict(kind='太短' if short else '没有节奏', beats=[], loud=[round(v, 1) for v in loud])
-    return dict(kind='有节奏', beat=round(beat, 3), beats=tile_draw.beats_of(flux, rate, seconds), loud=[round(v, 1) for v in loud])
+    beats = grid(np, sound, rate)
+    if beats:
+        beat = (beats[-1] - beats[0]) / (len(beats) - 1)
+        when = (np.arange(len(flux)) * max(1, round(rate / tile_draw.STEP)) + tile_draw.SIZE / 2) / rate   # 每一小格看的那一段，正中间在第几秒
+        flux = np.where(np.abs((when - beats[0] + beat / 2) % beat - beat / 2) <= ON, flux, 0)
+    return dict(kind='有节奏', beat=round(beat, 3), beats=tile_draw.beats_of(flux, rate, seconds), loud=[round(v, 1) for v in loud], sure=bool(beats))
 
 
 def cells(np, route, heard, fps):
@@ -149,7 +173,7 @@ def words(f, heard, start, box=False):
              + ('人那里太暗。' if f['head'] < DARK else '画面偏暗，人看得清。' if f['light'] < 45 else '够亮。')]
     if heard['kind'] == '有节奏':
         gaps = f'约 {heard["beat"]:.2f} 秒一拍' if heard.get('beat') else ''
-        lines.append(f'声音：有节奏，{gaps}，听得出 {f["beats"]} 下重拍。')
+        lines.append(f'声音：有节奏，{gaps}，听得出 {f["beats"]} 下重拍。' + ('' if heard.get('sure', True) else '拍子落在哪听不准，重拍挑的是声音最重的那几下，不一定在拍子上。'))
     else:
         lines.append('声音：' + ('没有。' if heard['kind'] == '没有声音' else '太短，听不准有没有节奏，不能拿来卡点。要卡点就放长到 5 秒以上。' if heard['kind'] == '太短' else '有声音但没有节奏（说话、环境声这类），不能拿来卡点。'))
     if len(f['parts']) > 1:

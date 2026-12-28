@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from core.events import patiently
+from core.gate.facts import wrote
 from plugins.skills import main as catalog
 
 RAW_BASE = 'https://raw.githubusercontent.com'
@@ -43,6 +45,7 @@ TARGETS = {
     'global-dsh': ('home', '.dsh/skills', ['dsh']),
 }
 RECORD = '已装技能.json'
+JOURNAL = '已装技能.装到一半.json'   # 正在换哪几处、换成什么。换之前写下，记录存好就删；还在，就是上次断在半路
 BLOCKED = ('foreign', 'modified', 'elsewhere')
 
 
@@ -269,11 +272,15 @@ def refuse(skill, key, folder, state, home=None):
     raise catalog.Problem(f'{destination} 这里已经有一个同名的技能，不是本软件原样装的，没有动它。要换的话请先自己处理掉。')
 
 
-def write_tree(destination, files):
-    """Write into a sibling folder first, so a failure never leaves half a skill behind."""
-    parent = destination.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    stage = parent / f'{RESIDUE_PREFIX}installing-{destination.name}-{uuid.uuid4().hex[:8]}'
+def residue(destination, kind, tag):
+    """新的一份先写在这里、旧的一份先挪到这里：在 skills 文件夹外面一层，同一个盘，改个名就能换。AI 只读 skills 里面，断在哪一刻都读不到两份同名的。"""
+    return destination.parent.parent / f'{RESIDUE_PREFIX}{kind}-{destination.name}-{tag}'
+
+
+def write_tree(destination, files, tag=None):
+    """Write into a folder beside the skills folder first, so a failure never leaves half a skill behind."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    stage = residue(destination, 'installing', tag or uuid.uuid4().hex[:8])
     try:
         for relative, data in files.items():
             path = stage.joinpath(*relative.split('/'))
@@ -291,30 +298,160 @@ def write_tree(destination, files):
 # Only names that start with this software's own prefix count. A hidden folder the user named by hand is never ours,
 # and leftovers named the old way (.name.old-xxxxxxxx) cannot be told from a user's backup, so they are left alone.
 RESIDUE_PREFIX = '.viola-skill-'
-RESIDUE = re.compile(re.escape(RESIDUE_PREFIX) + r'(?:installing|old)-[a-z0-9][a-z0-9-]*-[0-9a-f]{8}')
+RESIDUE = re.compile(re.escape(RESIDUE_PREFIX) + r'(installing|old)-([a-z0-9][a-z0-9-]*)-[0-9a-f]{8}')
 
 
-def sweep(parent, older_than=0):
-    """Delete leftovers of an interrupted install in one skills folder. Only names this software made, only real folders."""
+def sweep(parent, older_than=0, record=None, skills=(), save=None):
+    """调用者持有安装锁。旧目录仍是记录中唯一完整的一份时，先放回去。以前的版本把临时的几份放在 skills 里面，现在放在外面一层，两处都看。
+
+    skills、save：以前的版本断在「新的换上了、记录还没写」没有留条子。旧的一份和记录一样、正式的一份和推荐列表里的一样，就是装上了，把记录补上。
+    """
     parent = Path(parent)
     try:
         if not parent.is_dir() or is_link(parent):
             return
-        for item in parent.iterdir():
-            if (RESIDUE.fullmatch(item.name) and not is_link(item) and item.is_dir()
-                    and time.time() - item.stat().st_mtime >= older_than):
+        for item in [*parent.iterdir(), *parent.parent.iterdir()]:
+            match = RESIDUE.fullmatch(item.name)
+            if not match or is_link(item) or not item.is_dir():
+                continue
+            aged, keep = time.time() - item.stat().st_mtime >= older_than, False
+            if match[1] == 'old':
+                dest = parent / match[2]
+                info = next((p for p in places(record or {}, match[2]) if Path(p.get('dir', '')) == dest), None)
+                if not info or is_link(dest):
+                    continue
+                if not dest.exists():
+                    if intact(item, info):
+                        os.replace(item, dest)
+                    continue
+                if not intact(dest, info):
+                    skill = next((s for s in skills if s.get('id') == match[2] and s.get('files')), None)
+                    new = skill and placed(skill, info.get('target'), info.get('folder'), dest)
+                    if new and save and intact(item, info) and intact(dest, new):
+                        put(record, match[2], new)
+                        save()
+                        aged = True
+                    else:
+                        keep = True
+            if aged and keep and item.parent == parent:
+                os.replace(item, parent.parent / item.name)   # 正式的那份被用户改过：旧的留着，但挪到 AI 读不到的外面
+            elif aged and not keep:
                 shutil.rmtree(item, ignore_errors=True)
     except OSError:
         pass
 
 
+def placed(skill, key, folder, destination):
+    """What the record says about one spot holding this version of the skill."""
+    return dict(target=key, dir=str(destination), folder=str(folder) if folder and TARGETS.get(key, ('',))[0] == 'project' else None,
+                commit=skill['source']['commit'], tree_sha256=skill['tree_sha256'],
+                files=[entry['path'] for entry in skill['files']],
+                digests={entry['path']: entry['sha256'] for entry in skill['files']})
+
+
+def put(record, skill_id, place):
+    record[skill_id] = {'places': [*(item for item in places(record, skill_id) if item.get('dir') != place['dir']), place]}
+
+
+def unfinished(user):
+    """条子上还没结清的几处：[{id, tag, place}]。条子是整份替换着写的，格式坏了只能是外面弄的，当没有；这会儿读不到（被占着）抛 OSError，不能当没有。"""
+    path = Path(user) / JOURNAL
+    try:
+        rows = json.loads(patiently(lambda: path.read_text(encoding='utf-8')))['places']
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return []
+    return [row for row in rows if isinstance(row, dict) and isinstance(row.get('place'), dict)] if isinstance(rows, list) else []
+
+
+def note(user, rows):
+    path = Path(user) / JOURNAL
+    if not rows:
+        if path.exists():
+            wrote(path, removed=True)   # 只有用户能改的（core/gate/facts.py 的 USER_ONLY）：窗口起的进程先留回执，成员干活时不被当成成员改的放回来
+            patiently(lambda: path.unlink(missing_ok=True))
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.tmp')
+    with open(temp, 'w', encoding='utf-8') as stream:
+        json.dump({'version': 1, 'places': rows}, stream, ensure_ascii=False)
+        stream.flush()
+        os.fsync(stream.fileno())
+    wrote(path, temp.read_bytes())
+    patiently(lambda: os.replace(temp, path))
+
+
+def settle(user, save, home=None):
+    """上次装到一半断了（条子还在）：看每一处现在真正放着哪一份，把记录补成一样的；旧的挪走了、新的没换上，就把旧的放回来。
+
+    调用者持有安装锁。换上了没有，看的是临时的两份还在不在，不看内容：换上以后用户又改过的，照样认得出是装上过的，改的东西不动。
+    """
+    rows = unfinished(user)
+    if not rows:
+        return
+    record, later, spare, changed = read_record(user), [], [], False
+    for row in rows:
+        try:
+            place = row['place']
+            key, folder = place['target'], place['folder']
+            destination = target_dir(key, folder, home) / row['id']
+            stage, backup = residue(destination, 'installing', row['tag']), residue(destination, 'old', row['tag'])
+            if not SLUG.fullmatch(row['id']) or not all(RESIDUE.fullmatch(item.name) for item in (stage, backup)):
+                continue
+        except (catalog.Problem, KeyError, TypeError):
+            continue
+        try:
+            if not base_dir(key, folder, home).is_dir() or not stays_inside(key, folder, home):
+                later.append(row)   # 项目所在的盘这会儿没接上，下次再看
+                continue
+            if destination.exists() or is_link(destination):
+                old = find_place(record, row['id'], key, destination)
+                if not is_link(destination) and not stage.exists() and (backup.exists() if old else holds_ours(destination, place)):
+                    put(record, row['id'], place)
+                    changed = True
+            elif backup.is_dir() and not is_link(backup):
+                os.replace(backup, destination)
+            spare += [stage, backup]
+        except OSError:
+            later.append(row)
+    if changed:
+        save(Path(user) / RECORD, {'version': 1, 'installed': record})
+    for item in spare:
+        if not is_link(item):
+            shutil.rmtree(item, ignore_errors=True)
+    note(user, later)
+
+
+def holds_ours(path, info):
+    """True when at least one file here is still the one this software wrote."""
+    for relative, digest in (info.get('digests') or {}).items():
+        try:
+            if hashlib.sha256(path.joinpath(*relative.split('/')).read_bytes()).hexdigest() == digest:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def mend(skill, keys, folder, user, home, save):
+    """调用者持有安装锁。先结清上次断在半路的，再收拾这几处留下的，回现在的记录。"""
+    settle(user, save, home)
+    record = read_record(user)
+    for key in keys:
+        if key in TARGETS and stays_inside(key, folder, home):
+            sweep(target_dir(key, folder, home), record=record, skills=[skill] if skill else [],
+                  save=lambda: save(Path(user) / RECORD, {'version': 1, 'installed': record}))
+    return record
+
+
 def undo(steps):
-    """Put every spot back the way it was before the install began. Returns the spots that could not be restored."""
+    """Put every spot back the way it was before the install began. Returns the spots that could not be restored.
+
+    The new copy is renamed away, not deleted in place, so even an undo that is cut short never leaves half a skill to read."""
     broken = []
     for step in reversed(steps):
         try:
             if step['placed']:
-                shutil.rmtree(step['destination'])
+                os.replace(step['destination'], step['stage'])
             if step['backup'] is not None:
                 os.replace(step['backup'], step['destination'])
         except OSError:
@@ -322,72 +459,82 @@ def undo(steps):
     return broken
 
 
-def install(skill, keys, folder, user, fetch=download, home=None, lock=None, save=None):
+def install(skill, keys, folder, user, fetch=download, home=None, lock=None, save=None, before_write=None):
     """Download, verify, then write to every chosen spot. Either all spots are changed or every spot is left as it was."""
     if not isinstance(keys, list) or not keys or len(set(keys)) != len(keys) or any(key not in TARGETS for key in keys):
         raise catalog.Problem('请先选好装到哪里。')
     check_entry(skill)
     record = read_record(user)
+    if any(place_state(skill, key, folder, record, home) in BLOCKED for key in keys):
+        with lock(Path(user) / RECORD):   # 先看是不是上次断在半路，结清了再说不能装
+            record = mend(skill, keys, folder, user, home, save)
     for key in keys:
         state = place_state(skill, key, folder, record, home)
         if state in BLOCKED:
             refuse(skill, key, folder, state, home)
     files = fetch_verified(skill, fetch)
-    stages, steps = [], []
-    try:
-        with lock(Path(user) / RECORD):
-            record = read_record(user)
+    if before_write:
+        before_write()
+    stages, steps, done, earlier, tag = [], [], [], [], uuid.uuid4().hex[:8]
+    with lock(Path(user) / RECORD):
+        try:
+            record = mend(skill, keys, folder, user, home, save)
             states = {}
             for key in keys:
                 states[key] = place_state(skill, key, folder, record, home)
                 if states[key] in BLOCKED:
                     refuse(skill, key, folder, states[key], home)
-                sweep(target_dir(key, folder, home))
             for key in keys:
                 destination = target_dir(key, folder, home) / skill['id']
                 try:
-                    stages.append(write_tree(destination, files))
+                    stages.append(write_tree(destination, files, tag))
                 except OSError:
                     raise catalog.Problem(f'写不进 {destination.parent}，没有改动任何东西。') from None
-            done = []
+                done.append(placed(skill, key, folder, destination))
+            earlier = unfinished(user)
+            note(user, [*earlier, *(dict(id=skill['id'], tag=tag, place=new) for new in done)])
             for key, stage in zip(keys, stages):
                 destination = target_dir(key, folder, home) / skill['id']
-                step = dict(destination=destination, backup=None, placed=False)
+                step = dict(destination=destination, stage=stage, backup=None, placed=False)
                 if states[key] in ('same', 'older'):
-                    step['backup'] = destination.with_name(f'{RESIDUE_PREFIX}old-{destination.name}-{uuid.uuid4().hex[:8]}')
+                    step['backup'] = residue(destination, 'old', tag)
                     os.replace(destination, step['backup'])
                 steps.append(step)
                 os.replace(stage, destination)
                 step['placed'] = True
-                done.append(dict(target=key, dir=str(destination), folder=str(folder) if TARGETS[key][0] == 'project' else None,
-                                 commit=skill['source']['commit'], tree_sha256=skill['tree_sha256'],
-                                 files=[entry['path'] for entry in skill['files']],
-                                 digests={entry['path']: entry['sha256'] for entry in skill['files']}))
-            kept = [item for item in places(record, skill['id']) if all(item.get('dir') != new['dir'] for new in done)]
-            record[skill['id']] = {'places': [*kept, *done]}
+            for new in done:
+                put(record, skill['id'], new)
             save(Path(user) / RECORD, {'version': 1, 'installed': record})
-    except BaseException as error:
-        for stage in stages:
-            shutil.rmtree(stage, ignore_errors=True)
-        broken = undo(steps)
-        if broken:
-            raise catalog.Problem('没装成功，而且这些位置没能恢复成原来的样子，请检查：' + '；'.join(str(path) for path in broken)) from None
-        if isinstance(error, OSError):
-            raise catalog.Problem('写入没做完，已经恢复成原来的样子，没有改动任何东西。') from None
-        raise
-    for step in steps:
-        if step['backup'] is not None:
-            shutil.rmtree(step['backup'], ignore_errors=True)
+            try:
+                for key in keys:
+                    sweep(target_dir(key, folder, home), record=record)
+                note(user, earlier)
+            except Exception:  # 记录已经写成，清理失败也不能再回滚
+                pass
+        except BaseException as error:
+            broken = undo(steps)
+            for stage in stages:
+                shutil.rmtree(stage, ignore_errors=True)
+            if done and not broken:   # 没能恢复的留着条子，下次打开设置或再装的时候接着收拾
+                try:
+                    note(user, earlier)
+                except OSError:
+                    pass
+            if broken:
+                raise catalog.Problem('没装成功，而且这些位置没能恢复成原来的样子，请检查：' + '；'.join(str(path) for path in broken)) from None
+            if isinstance(error, OSError):
+                raise catalog.Problem('写入没做完，已经恢复成原来的样子，没有改动任何东西。') from None
+            raise
     return done
 
 
-def remove(skill_id, key, folder, user, home=None, lock=None, save=None):
+def remove(skill_id, key, folder, user, home=None, lock=None, save=None, skill=None):
     """Delete only the files this software wrote, and only while they are still exactly as written.
 
-    Anything the user added or edited stays. Returns True when something was left behind.
+    Anything the user added or edited stays. Keep the record while the entry can still be used.
     """
     with lock(Path(user) / RECORD):
-        record = read_record(user)
+        record = mend(skill, [key], folder, user, home, save)
         if key in TARGETS:
             path = target_dir(key, folder, home) / skill_id
             info = find_place(record, skill_id, key, path)
@@ -408,7 +555,15 @@ def remove(skill_id, key, folder, user, home=None, lock=None, save=None):
             raise catalog.Problem('软件没有在这里装过它，不会去删。')
         real = path.resolve()
         left = False
-        for relative in info.get('files', []):
+        # 入口改过就整份保留。删除其余文件失败也先留下入口和记录，页面还能重试。
+        entry = path / 'SKILL.md'
+        try:
+            if entry.exists() and (is_link(entry) or not entry.is_file() or
+                    hashlib.sha256(entry.read_bytes()).hexdigest() != (info.get('digests') or {}).get('SKILL.md')):
+                return dict(left_files=True, modified=True)
+        except OSError:
+            return dict(left_files=True, failed=True)
+        for relative in sorted(info.get('files', []), key=lambda name: name == 'SKILL.md'):
             try:
                 clean_relative(relative)
             except catalog.Problem:
@@ -424,7 +579,9 @@ def remove(skill_id, key, folder, user, home=None, lock=None, save=None):
                     continue
                 target.unlink()
             except OSError:
-                left = True
+                return dict(left_files=True, failed=True)
+        if entry.exists() or is_link(entry):
+            return dict(left_files=True, modified=True)
         try:
             folders = plain_folders(path)
         except OSError:
@@ -440,4 +597,4 @@ def remove(skill_id, key, folder, user, home=None, lock=None, save=None):
         else:
             record.pop(skill_id, None)
         save(Path(user) / RECORD, {'version': 1, 'installed': record})
-    return left
+    return dict(left_files=left)

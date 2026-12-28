@@ -24,7 +24,7 @@ ROOTS = ('素材', '时间线/处理过的素材')
 TL = '时间线'
 BOOK = '.creator/外接片源.json'
 FORMAT = 'creator-timeline'
-SIDE = ('.json', '.txt', '.xmp', '.yaml')   # 旁车文件：跟在素材名后面的 名字.json 这类，和素材一起改名、一起删
+SIDE = ('.json', '.txt', '.xmp', '.yaml')   # 旁车文件：跟在素材名后面的 名字.json 这类，和素材一起改名；删的时候只带走 .json
 DRAFT_FILES = ('draft_content.json', 'draft_info.json', 'draft_meta_info.json')
 LIMIT = 64 * 2 ** 20
 LOCK_WAIT = 10.0
@@ -188,19 +188,25 @@ def _refs(doc):
     return out
 
 
-def _mended(work):
-    """在后期页修过的原片：{小写位置: 那件后期的文件夹名}。这几份不能挪、不能改名：修好的那一段按原片的位置认，用户点「用」时又记下了那份
+def _mended(work, dependencies=False):
+    """在后期页修过的原片：{小写位置: 各件后期的文件夹名}。这几份不能挪、不能改名：修好的那一段按原片的位置认，用户点「用」时又记下了那份
     记录的指纹，改不得。原片一挪就认不出来，出片会悄悄换回没打码、没去水印的原片。"""
     out, folder = {}, Path(work) / '后期'
     for path in sorted(folder.glob('*/活.json')) if folder.is_dir() and not _linked(folder) else []:
         try:
-            source = json.loads(path.read_bytes().decode('utf-8-sig')).get('source')
+            job = json.loads(path.read_bytes().decode('utf-8-sig'))
+            sources = [(job.get('source'), '')]
+            if dependencies:
+                for field, key, label in [('intent', 'sound', '（换入的声音）'), ('carried', 'source', '（带码前的原片）')]:
+                    if isinstance(job.get(field), dict):
+                        sources.append((job[field].get(key), label))
         except OSError:
             raise Bad(f'{path.relative_to(work).as_posix()} 读不了，看不出哪几份素材在后期页修过，什么都没动。请用户关掉正在用它的软件。') from None
         except (ValueError, AttributeError, RecursionError):   # 坏了的记录后期页自己也不认
             continue
-        if isinstance(source, dict) and isinstance(source.get('file'), str):
-            out[_key(_norm(source['file']))] = path.parent.name
+        for source, label in sources:
+            if isinstance(source, dict) and isinstance(source.get('file'), str) and source['file']:
+                out.setdefault(_key(_norm(source['file'])), []).append(path.parent.name + label)
     return out
 
 
@@ -718,7 +724,12 @@ def delete(work, rest, ctx=None):
     targets = [a for a in rest if not a.startswith('--')]
     if not targets:
         raise Bad('写法：assets delete 素材/a.mp4 [素材/某分组] [--yes]。不加 --yes 只列出会删什么。')
-    expanded = _expand(work, targets)
+    expanded, spared = _expand(work, targets), []
+    for i, (rel, is_dir, listed) in enumerate(expanded):   # 旁边的 .txt、.xmp、.yaml 多半是用户自己写的笔记、调色，没说要删；软件记来历用的是 .json，跟着一起删
+        side = [] if is_dir else [f for f, _ in listed if f != rel and not f.lower().endswith('.json')]
+        expanded[i] = (rel, is_dir, [x for x in listed if x[0] not in side])
+        spared += [f for f in side if _key(f) not in {_key(r) for r, _, _ in expanded}]
+    kept = f'旁边的 {"、".join(spared)} 没动，要删就把它也写上。' if spared else ''
     mapping = {_key(f): (f, None) for _, _, listed in expanded for f, _ in listed}
     used = _tl_uses(work)
     blocked = {}
@@ -726,21 +737,26 @@ def delete(work, rest, ctx=None):
         for ep, n in used.get(key, {}).items():
             blocked.setdefault(ep, []).append(f'{f}（{n} 个片段）')
     drafts = _draft_uses(work, mapping)
+    mended = _mended(work, dependencies=True)
+    jobs = [job for key in mapping for job in mended.get(key, [])]
+    warning = f'后期 {"、".join(jobs)} 还要用这些原片，删除后无法复查或重做。' if jobs else ''
     if blocked or drafts:
         lines = ['有素材正被用着，没有删（时间线上的片段会变成找不到素材）：']
         lines += [f'- 「{ep}」这一集用着 {"、".join(items[:5])}' + (f' 等 {len(items)} 个' if len(items) > 5 else '') for ep, items in sorted(blocked.items())]
         lines += [f'- 剪映草稿 {d} 引用了 {n} 处' for d, n in sorted(drafts.items())]
+        if warning:
+            lines.append(warning)
         lines.append(IN_USE if member(ctx) else '先在那几集里换掉或删掉这些片段（cut swap、cut rm），或者只删没人用的那几个；确实要删被用着的，请先问用户。')
         raise Bad('\n'.join(lines))
     total = sum(s for _, _, listed in expanded for _, s in listed)
     count = sum(len(listed) for _, _, listed in expanded)
-    head = f'要删 {count} 个文件（含旁车文件），共 {_size(total)}：' + '、'.join(rel for rel, _, _ in expanded) + '。没有时间线和剪映草稿用着它们。'
+    head = f'要删 {count} 个文件（含旁车文件），共 {_size(total)}：' + '、'.join(rel for rel, _, _ in expanded) + '。没有时间线和剪映草稿用着它们。' + kept + warning
     if not yes:
         return head + '\n只列出来，没有删。确认要删就在命令后面加 --yes' + ('（要用户先在对话里确认，见 assets delete 被拒时给的那句）' if member(ctx) else '') + '。删的只是项目里的这份副本，项目外的原片不动，删了没有回收站。', [], []
     if member(ctx):
         heard = (ctx or {}).get('heard')
         if not (key := consented(heard() if callable(heard) else [], [rel for rel, _, _ in expanded], work, (ctx or {}).get('job'))):
-            raise Bad(CONSENT.format(paths='、'.join(rel for rel, _, _ in expanded)))
+            raise Bad(warning + CONSENT.format(paths='、'.join(rel for rel, _, _ in expanded)))
         spend(work, key, [rel for rel, _, _ in expanded])   # 先记上：删到一半出错也不能再用
     gone = []
     for rel, is_dir, listed in expanded:
@@ -760,7 +776,7 @@ def delete(work, rest, ctx=None):
                     Path(top).rmdir()
                 except OSError:
                     pass
-    return f'删了 {len(gone)} 个文件，共 {_size(total)}（只删了项目里的这份副本）。', [], gone
+    return f'删了 {len(gone)} 个文件，共 {_size(total)}（只删了项目里的这份副本）。' + kept + warning, [], gone
 
 
 def run(command, rest, work, ctx=None):

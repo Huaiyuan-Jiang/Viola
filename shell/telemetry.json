@@ -1,6 +1,4 @@
 {
-  "path": "/v1/usage",
-  "batchSize": 20,
-  "timeoutMs": 5000,
-  "maxQueue": 200
+  "path": "/v1/day",
+  "timeoutMs": 5000
 }

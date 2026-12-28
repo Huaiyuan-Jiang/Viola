@@ -49,14 +49,15 @@
     box.setAttribute('aria-label', title);
     const inner = el('div', 'skills-dialog-inner');
     const heading = el('div', 'skills-dialog-head');
-    const close = button('btn sm', '关闭', () => box.close());
+    const dismiss = () => box.dismiss ? box.dismiss() : box.close();
+    const close = button('btn sm', '关闭', dismiss);
     heading.append(el('h2', 'set-h', title), close);
     const body = el('div', 'skills-dialog-inner');
     body.setAttribute('aria-live', 'polite');
     inner.append(heading, body);
     box.append(inner);
-    box.addEventListener('click', event => { if (event.target === box) box.close(); });
-    box.addEventListener('cancel', event => { event.preventDefault(); box.close(); });
+    box.addEventListener('click', event => { if (event.target === box) dismiss(); });
+    box.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
     box.addEventListener('close', () => { box.remove(); opener.focus(); });
     container.append(box);
     box.showModal();
@@ -183,8 +184,12 @@
         try {
           const done = await call('remove', { id: skill.id, key: place.key, ...(folder ? { folder } : {}) });
           await refresh();
-          if (done && done.left_files) {
-            result.textContent = '已移除。这个文件夹里还有你自己放的或改过的文件，没有删。';
+          if (done && (done.failed || done.modified)) {
+            result.textContent = done.failed ? '没能移除全部文件。请关闭占用文件的程序，确认有写入权限后再试。'
+              : '技能入口改过，AI 可能还会读取。要移除，请先备份再移走这里的 SKILL.md。';
+            confirm.disabled = false;
+          } else if (done && done.left_files) {
+            result.textContent = '技能入口已移除。文件夹里还有文件，请检查。';
             confirm.hidden = true;
           } else {
             box.close();
@@ -207,7 +212,7 @@
         return;
       }
       const { box, body } = dialog('安装「' + skill.title + '」', opener, panel);
-      let closed = false;
+      let closed = false, active = false;
       box.addEventListener('close', () => { closed = true; if (job && job.id === skill.id) draw(); });
       body.append(el('p', 'skills-status', '正在读取说明…'));
       let plan;
@@ -222,11 +227,13 @@
       const go = button('btn sm', '安装到所选位置', async () => {
         if (!chosen.size || job) return;
         job = { id: skill.id, title: skill.title };
+        active = true;
         delete failed[skill.id];
         go.disabled = true;
         result.textContent = '正在从官方来源下载并核对，请稍等…';
         try {
           const done = await call('install', { id: skill.id, keys: [...chosen], agree: true, ...(folder ? { folder } : {}) });
+          active = false;
           job = null;
           if (closed) { await settle(); return; }
           await refresh();
@@ -234,13 +241,12 @@
           end.append(button('btn sm', '关闭', () => box.close()));
           body.replaceChildren(el('p', '', '已装好：'), ...done.map(item => el('pre', '', item.dir)), end);
         } catch (error) {
+          active = false;
           job = null;
           const why = error.message || '没装成功，再试一次。';
           if (closed) { failed[skill.id] = why; await settle(); return; }
           result.textContent = why;
           go.disabled = !chosen.size;
-        } finally {
-          job = null;
         }
       });
       go.disabled = true;
@@ -281,7 +287,13 @@
         })];
       };
       const foot = el('div', 'skills-foot');
-      foot.append(button('btn sm', '取消', () => box.close()), go);
+      box.dismiss = async () => {
+        if (!active) return box.close();
+        const stopped = await call('cancel', { id: skill.id }).catch(() => false);
+        if (stopped) box.close();
+        else if (active) result.textContent = '正在写入文件，已不能取消，请稍等。';
+      };
+      foot.append(button('btn sm', '取消', box.dismiss), go);
       body.replaceChildren(
         el('p', 'skills-section', '来源和许可'),
         ...plan.facts.map(line => el('p', '', line)),

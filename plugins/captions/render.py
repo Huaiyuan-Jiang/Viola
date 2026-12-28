@@ -55,6 +55,7 @@ class Painter:
         need()
         self.work, self.W, self.H = work, width, height
         self._fonts, self._layers = {}, {}
+        self._bytes = 0
 
     def font(self, st, px):
         bold = bool(st.get('bold'))
@@ -77,7 +78,8 @@ class Painter:
         sw = int(round(stroke_px))
         key = (text, st.get('font'), st.get('font_bold'), bool(st.get('bold')), int(round(px)), color, stroke_color, sw, round(shadow, 3))
         if key in self._layers:
-            return self._layers[key]
+            image, pad, _ = self._layers[key]
+            return image, pad
         f = self.font(st, px)
         asc, desc = f.getmetrics()
         blur = px * 0.05 if shadow > 0 else 0
@@ -96,10 +98,15 @@ class Painter:
         m = Image.new('L', size, 0)
         ImageDraw.Draw(m).text((pad, pad), text, font=f, fill=255)
         paint(out, m, color)
-        if len(self._layers) > 900:
-            self._layers.clear()
-        self._layers[key] = (out, pad)
-        return self._layers[key]
+        weight = size[0] * size[1] * 4
+        limit = 64 << 20
+        if weight <= limit:
+            while self._layers and (len(self._layers) >= 900 or self._bytes + weight > limit):
+                _, _, old = self._layers.pop(next(iter(self._layers)))
+                self._bytes -= old
+            self._layers[key] = out, pad, weight
+            self._bytes += weight
+        return out, pad
 
 
 def wrap_lines(painter, seg, px):

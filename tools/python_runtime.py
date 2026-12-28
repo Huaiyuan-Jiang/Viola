@@ -151,6 +151,9 @@ def build(dest, cache=None):
 
 def drop_unshipped(dest):
     """删掉做好的这一份里不随包的文件（列表里的路径相对发布包，这里换成相对 dest）。"""
+    for rel, path in release_check.walk(Path(dest) / 'Lib/site-packages'):
+        if release_check.runtime_extra(f'{release_check.RUNTIME}/Lib/site-packages/{rel}'):
+            path.unlink()
     for rel in release_check.UNSHIPPED:
         (Path(dest) / rel[len(release_check.RUNTIME) + 1:]).unlink(missing_ok=True)
 
@@ -160,7 +163,28 @@ def check(dest):
     probe = ("import sys, ssl, sqlite3, ctypes, tomllib, zipfile, pip, pypdf, numpy, cv2, docx, openpyxl, reportlab.pdfgen.canvas; "
              "from PIL import Image, ImageDraw, ImageFont; p = [x.lower() for x in sys.path]; "
              "assert sys.version_info[:3] == (%s), sys.version; "
-             "assert all(x.startswith(sys.prefix.lower()) or x in ('', '.') or 'appdata' in x for x in p), sys.path; print('ok')") % VERSION.replace('.', ', ')
+             "assert all(x.startswith(sys.prefix.lower()) or x in ('', '.') or 'appdata' in x for x in p), sys.path; ") % VERSION.replace('.', ', ')
+    probe += """
+import tempfile, pathlib, numpy.testing
+numpy.testing.assert_array_equal(numpy.arange(3) + 1, [1, 2, 3])
+xml = pathlib.Path(cv2.data.haarcascades) / 'haarcascade_frontalface_default.xml'
+store = cv2.FileStorage(xml.read_text(encoding='utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+face = cv2.CascadeClassifier()
+assert face.read(store.getFirstTopLevelNode()) and not face.empty()
+store.release()
+face.detectMultiScale(numpy.zeros((64, 64), numpy.uint8))
+with tempfile.TemporaryDirectory() as tmp:
+    path = str(pathlib.Path(tmp) / '视频读取.avi')
+    out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (64, 64))
+    assert out.isOpened()
+    out.write(numpy.zeros((64, 64, 3), numpy.uint8))
+    out.release()
+    video = cv2.VideoCapture(path)
+    ok, frame = video.read()
+    video.release()
+    assert ok and frame.shape == (64, 64, 3)
+print('ok')
+"""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('PYTHON')}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     done = subprocess.run([str(Path(dest) / 'python.exe'), '-B', '-c', probe], capture_output=True, stdin=subprocess.DEVNULL, env=env,

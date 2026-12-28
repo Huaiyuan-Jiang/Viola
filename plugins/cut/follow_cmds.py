@@ -388,7 +388,7 @@ def cmd_camera(work, me, argv):
         def apply(d2):
             for cid, keys, _ in plans:
                 _, c2 = ops.clip_of(d2, cid)
-                c2['keys'] = keys
+                c2['keys'] = {**(c2.get('keys') or {}), **{k: keys[k] for k in ('x', 'y', 'scale')}}
             return d2
         first_c = ops.clip_of(d, plans[0][0])[1]
         return dict(what=f'给 {"、".join(x[0] for x in plans)} 做跟随运镜', track=touched[0], clip=plans[0][0], tracks=list(dict.fromkeys(touched)), apply=apply,

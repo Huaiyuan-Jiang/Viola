@@ -85,7 +85,7 @@ def asked(text):
         if not kinds and word in WRITTEN:   # 「剪辑说明」「交付说明与过审风险清单」：没写格式的文字交付
             add(label, 'ext', ('.md|.docx|.txt|.pdf', word))
     if not any(k == 'film' for _, k, _ in out):   # 只要一版无字幕的，它就是主片，名字里不一定带「无字幕」
-        out = [(l, 'film' if k == 'nosub' else k, a) for l, k, a in out]
+        out = [(l, 'only_nosub' if k == 'nosub' else k, a) for l, k, a in out]
     return out
 
 
@@ -117,7 +117,7 @@ def files(folder, limit=MOST_FILES):
 
 
 def _has(kind, arg, have):
-    names = [(p, p.rsplit('/', 1)[-1], s) for p, s in have]
+    names = [(p, p.rsplit('/', 1)[-1], s) for p, s in have if s > 0]
     videos = [(p, n) for p, n, s in names if n.lower().endswith(VIDEO) and s > 0 and '试看' not in n]
     if kind == 'path':
         return any(p == arg for p, _, _ in names)
@@ -125,8 +125,8 @@ def _has(kind, arg, have):
         return any('无字幕' in n for _, n in videos)
     if kind == 'small':
         return any(SMALL_NAME.search(n) for _, n in videos)
-    if kind == 'film':
-        return any(not SMALL_NAME.search(n) and '无字幕' not in n for _, n in videos)
+    if kind in ('film', 'only_nosub'):
+        return any(not SMALL_NAME.search(n) and (kind == 'only_nosub' or '无字幕' not in n) for _, n in videos)
     if kind == 'cover':
         return sum(1 for p, n, _ in names if n.lower().endswith(IMAGE) and ('封面' in p or 'cover' in p.lower()) and '剪映' not in p) >= arg
     if kind == 'draft':

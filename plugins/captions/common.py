@@ -6,6 +6,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from fractions import Fraction
 from pathlib import Path
@@ -88,15 +89,15 @@ def own_folder(work, rel):
     return folder
 
 
-def out_path(work, stem, ext):
+def out_path(work, stem, ext, to=OUT):
     """时间线/处理过的素材/ 下一个还没有的文件名：同名的已经有了就加 _2、_3，从不盖掉已有的（它可能已经放在时间线上）。"""
     stem = clean(stem)
-    folder = own_folder(work, OUT)
+    folder = own_folder(work, to)
     n = 1
     while True:
         name = f'{stem}{"" if n == 1 else "_" + str(n)}{ext}'
         if not (folder / name).exists():
-            return f'{OUT}/{name}', folder / name
+            return f'{to}/{name}', folder / name
         n += 1
 
 
@@ -255,12 +256,17 @@ class Mov:
 
     def __init__(self, path, width, height, fps, wait=None):
         self.path, self.count, self.timed_out = Path(path), 0, False
-        self.part = self.path.with_name(self.path.stem + '.part.mov')
+        fd, name = tempfile.mkstemp(dir=self.path.parent, suffix='.part.mov')
+        os.close(fd)
+        self.part = Path(name)
         cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{width}x{height}',
                '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *mov_args(), str(self.part)]
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=HIDE)
-        except FileNotFoundError:
+        except OSError as error:
+            self.part.unlink(missing_ok=True)
+            if not isinstance(error, FileNotFoundError):
+                raise
             raise Bad('这台电脑找不到 ffmpeg。字幕要用 ffmpeg 编成透明短片，装好并放进 PATH 再试。')
         self.wait = wait or WAIT
         self.timer = threading.Timer(self.wait, self.kill)
@@ -314,7 +320,20 @@ class Mov:
         if code:
             self.part.unlink(missing_ok=True)
             raise Bad(f'编码没成功：{tail(err)}')
-        os.replace(self.part, self.path)
+        target = self.path
+        n = 1
+        while True:
+            try:
+                if os.name == 'nt':
+                    self.part.rename(target)
+                else:
+                    os.link(self.part, target)
+                    self.part.unlink()
+                self.path = target
+                break
+            except FileExistsError:
+                n += 1
+                target = self.path.with_name(f'{self.path.stem}_{n}.mov')
 
     def abort(self):
         self.timer.cancel()
@@ -342,8 +361,13 @@ def band_y(top, height, canvas_h):
     return ((canvas_h / 2) - (top + height / 2)) / (canvas_h / 2)
 
 
+def quoted(value):
+    s = str(value)
+    return '"' + s + '"' if re.search(r"[\s&|()<>^']", s) else s
+
+
 def place_cmd(ep, rel, at, dur, y, track='字幕轨编号', keys=''):
     """放进时间线的 cut 命令。这段透明片和画布一样宽（只裁了上下），x 不用动，y 把它放回原来的高度。"""
     y_text = f'{y:.6f}'.rstrip('0').rstrip('.')
     y_text = '0' if y_text in ('', '-0') else y_text
-    return f'cut add {ep} {rel} --track {track} --at {secs(at)} --dur {secs(dur)}' + (f' y={y_text}' if y_text != '0' else '') + keys
+    return f'cut add {quoted(ep)} {quoted(rel)} --track {quoted(track)} --at {secs(at)} --dur {secs(dur)}' + (f' y={y_text}' if y_text != '0' else '') + keys

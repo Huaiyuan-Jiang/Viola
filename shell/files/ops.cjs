@@ -37,6 +37,7 @@ function rename(folder,rel,name){
   const why=badName(name);if(why)throw Error(why);
   if(!dir&&ext(name)!==ext(hit.rel))throw Error('扩展名要和原来一样（.'+(ext(hit.rel)||'')+'），只改前面的名字。');
   const old=parts[parts.length-1];if(name===old)return {ok:true,rel:hit.rel,same:true};
+  if(guard.hasReference(folder,hit.rel))throw Error('这里有引用的片源，改名后会找不到，不能在这里改名。');
   const parentRel=parts.slice(0,-1).join('/');
   // 上一层要是项目里、一路没有链接的真文件夹（最外层就是项目文件夹本身）
   const b=guard.base(folder);if(!b)throw Error('项目文件夹打不开了。');
@@ -44,10 +45,20 @@ function rename(folder,rel,name){
   if(!parent||!parent.st.isDirectory()||path.dirname(hit.abs)!==parent.abs)throw Error('这个文件不在了，可能被改名、挪走或删掉了。');
   const dst=path.join(parent.abs,name);
   // 新名字那里已经有东西（不分大小写；只改大小写的那一个就是它自己）
-  let there=null;try{there=fs.lstatSync(dst);}catch{}
-  if(there&&!(guard.same(name,old)&&there.ino===hit.st.ino))throw Error('这个文件夹里已经有叫「'+name+'」的了，换个名字。');
-  try{fs.renameSync(hit.abs,dst);}
+  const taken=()=>Error('这个文件夹里已经有叫「'+name+'」的了，换个名字。');
+  let there=null;try{there=fs.lstatSync(dst);}catch(e){if(e.code!=='ENOENT')throw taken();}
+  if(there&&!(guard.same(name,old)&&there.ino===hit.st.ino))throw taken();
+  try{
+    if(process.platform==='win32'){
+      // Windows 上 os.rename 不允许替换目标。Node 的 rename 默认会覆盖，先查名字也挡不住并发写入。
+      const code='import os,sys\ntry: os.rename(sys.argv[1],sys.argv[2])\nexcept OSError as e: print(e.errno);sys.exit(1)';
+      const r=require('node:child_process').spawnSync(process.env.CREATOR_PYTHON||'python',['-I','-S','-c',code,hit.abs,dst],{windowsHide:true,encoding:'utf8',timeout:15000});
+      if(r.status!==0)throw Object.assign(Error(),{code:Number(r.stdout)===17?'EEXIST':'EACCES'});
+    }else if(dir||there)fs.renameSync(hit.abs,dst);
+    else{fs.linkSync(hit.abs,dst);fs.unlinkSync(hit.abs);}
+  }
   catch(e){
+    if(e.code==='EEXIST')throw taken();
     if(e&&(e.code==='EBUSY'||e.code==='EPERM'||e.code==='EACCES'))throw Error(ORIG.has(parts[0])?(dir?HELD_DIR:HELD_FILE):'改不了：这个'+(dir?'文件夹里有文件':'文件')+'正被别的程序（或者软件里的预览）打开着。关掉以后再试。');
     throw Error('没改成：'+String(e&&e.code||'')+'\x1e'+String(e&&e.message||e).slice(0,300));
   }

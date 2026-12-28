@@ -66,6 +66,16 @@ function store(file, f = fs) {
 }
 
 function lstat(f, p) { try { return f.lstatSync(p); } catch { return null; } }
+// 只有上级目录仍可读且确实没有这个名字，才能算删完。
+function existence(f, p) {
+  try { f.lstatSync(p); return true; }
+  catch (err) {
+    if (err.code === 'ENOENT') {
+      try { if (!f.readdirSync(path.dirname(p)).some(n => same(path.join(path.dirname(p),n),p))) return false; } catch {}
+    }
+    return null;
+  }
+}
 function readonly(st) { return (Number(st.mode) & 0o200) === 0; }
 // 文件夹的身份：在哪块盘（卷）、盘上第几号目录。收进归档时记下，提醒时、真删前都核对：换了同盘符的另一块盘、原地换成别的文件夹，号就不一样。
 // 读不出（不在了、盘不给号）回 ''，当身份不明
@@ -126,11 +136,11 @@ function nested(folder, f) {
 const kindOf = (folder, o) => kindInfo(folder, o).mode;
 
 // 接进来的片源（.creator/外接片源.json 里 how=link 的）：{rel, src, was_readonly}，只要在 素材/片源 下面的
-function linksOf(home, f = fs) {
+function linksOf(home, f = fs, copies = false) {
   let book; try { book = JSON.parse(f.readFileSync(path.join(home, BOOK), 'utf8')); } catch { return []; }
   const files = book && Array.isArray(book.files) ? book.files : [];
-  return files.filter(e => e && e.how === 'link' && typeof e.rel === 'string' && typeof e.src === 'string')
-    .map(e => ({rel: e.rel.replace(/\\/g, '/'), src: e.src, was_readonly: !!e.was_readonly}))
+  return files.filter(e => e && (e.how === 'link' || (copies && e.how === 'copy')) && typeof e.rel === 'string' && typeof e.src === 'string')
+    .map(e => ({rel: e.rel.replace(/\\/g, '/'), src: e.src, was_readonly: !!e.was_readonly, ...(e.how === 'copy' ? {copy:true,sha:e.sha} : {})}))
     .filter(e => e.rel.startsWith(INTO + '/') && e.rel.split('/').every(x => x && x !== '.' && x !== '..' && !x.includes(':')));
 }
 
@@ -145,11 +155,65 @@ function realUnder(base, rel, f) {
 // 路上不经过链接/联接、是普通文件、和 src 是同一个文件（同盘同编号）、不止一个名字；src 是网络路径（\\服务器\…）的不去碰。
 // 别的（换成了用户自己的文件、原片不在了、走到项目外面去的）一概不删，算处理完（回 0），用户的文件夹里就留着。
 // 删完把原片的只读改回：还有别的名字连着就留着只读，否则照接之前的样子。删不掉（被占着）回 1
-function unlinkOne(base, link, f = fs) {
+function external(base, link, f) {
   const p = path.join(base, link.rel), a0 = realUnder(base, link.rel, f);
-  if (!a0 || !a0.isFile() || /^[\\/]{2}/.test(link.src) || !path.isAbsolute(link.src)) return 0;
-  let a, o; try { a = f.lstatSync(p, {bigint: true}); o = f.statSync(link.src, {bigint: true}); } catch { return 0; }
-  if (!(a.ino !== 0n && o.ino === a.ino && o.dev === a.dev && a.nlink > 1n)) return 0;
+  if (!a0 || !a0.isFile() || /^[\\/]{2}/.test(link.src) || !path.isAbsolute(link.src)) return false;
+  try {
+    const src = f.realpathSync(link.src), root = f.realpathSync(base);
+    if (same(src, root) || keyOf(src).startsWith(keyOf(root) + path.sep)) return false;
+    const a = f.lstatSync(p, {bigint:true}), o = f.lstatSync(link.src, {bigint:true});
+    return o.isFile() && a.ino !== 0n && o.ino === a.ino && o.dev === a.dev && a.nlink > 1n;
+  } catch { return false; }
+}
+
+// 清整夹和续删共用。接入目录里任何无法证明确有外部原件的文件都留下，包括清单损坏的情况。
+async function safeSources(base, links, f, remove = false) {
+  const copies = [];
+  const known = new Map(links.map(l => [keyOf(path.join(base,l.rel)), l]));
+  function visit(dir) {
+    for (const n of f.readdirSync(dir)) {
+      const p = path.join(dir,n), st = f.lstatSync(p);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) { if (!visit(p)) return false; }
+      else {
+        const link = known.get(keyOf(p));
+        if (!link) return false;
+        if (link.copy) {
+          if (!link.sha || !st.isFile() || /^[\\/]{2}/.test(link.src)) return false;
+          copies.push([link.rel,link.src,link.sha]);
+        } else if (!external(base,link,f)) return false;
+      }
+    }
+    return true;
+  }
+  try {
+    let p = base;
+    for (const part of INTO.split('/')) {
+      if (!f.readdirSync(p).some(n => same(path.join(p,n),path.join(p,part)))) return true;
+      p = path.join(p,part);
+      const st = f.lstatSync(p);
+      if (st.isSymbolicLink()) return true;
+      if (!st.isDirectory()) return false;
+    }
+    if (!visit(p)) return false;
+    if (!copies.length) return true;
+    const id = idOf(f,base);
+    if (!id) return false;
+    const ok = await new Promise(resolve => {
+      const child = require('node:child_process').execFile(process.env.CREATOR_PYTHON || 'python',
+        ['-X','utf8','-B','-m','shell.archive_copies'], {cwd:path.join(__dirname,'..','..'), windowsHide:true},
+        error => resolve(!error));
+      child.stdin.on('error', () => resolve(false));
+      child.stdin.end(JSON.stringify({base,rows:copies,remove}));
+    });
+    return ok && idOf(f,base) === id;
+  } catch { return false; }
+}
+
+function unlinkOne(base, link, f = fs) {
+  if (!external(base, link, f)) return 0;
+  const p = path.join(base, link.rel), a = lstat(f, p);
+  if (!a) return 1;
   const ro = readonly(a);
   try { if (ro) f.chmodSync(p, 0o666); f.unlinkSync(p); }
   catch { if (ro) { try { f.chmodSync(p, 0o444); } catch {} } return 1; }
@@ -158,12 +222,12 @@ function unlinkOne(base, link, f = fs) {
 }
 
 // 一样样删，不跟着链接和目录联接走（删的是链接本身），只读的先去掉只读；每 BATCH 样让一下主进程。回删不掉的个数
-async function removeTree(p, f = fs) {
+async function removeTree(p, f = fs, protect = false) {
   let n = 0;
   async function one(q) {
     if (++n % BATCH === 0) await breathe();
     const st = lstat(f, q);
-    if (!st) return 0;
+    if (!st) return existence(f,q) === false ? 0 : 1;
     if (st.isSymbolicLink()) { try { f.unlinkSync(q); return 0; } catch { try { f.rmdirSync(q); return 0; } catch { return 1; } } }
     if (st.isDirectory()) {
       let left = 0, names = [];
@@ -172,6 +236,7 @@ async function removeTree(p, f = fs) {
       if (!left) { try { f.rmdirSync(q); } catch { left++; } }
       return left;
     }
+    if (protect && keyOf(q).startsWith(keyOf(path.join(p, INTO)) + path.sep)) return 1;
     try { if (readonly(st)) f.chmodSync(q, 0o666); f.unlinkSync(q); return 0; } catch { return 1; }
   }
   return one(p);
@@ -249,8 +314,8 @@ function create(deps) {
     book().write(s);   // 记下见过的时间（和 adopt、改过的 at）
     return {items: s.items.map(i => {
       const gone = !lstat(f, i.folder), days = Math.min(KEEP_DAYS, Math.max(0, Math.ceil((whenOf(i, t) - t) / DAY)));
-      return {folder: i.folder, name: i.name || path.basename(i.folder), at: i.at, gone, days, soon: !gone && soonOf(i, t), noticed: Number.isFinite(i.noticed)};
-    }), deleting: s.deleting.length, swept: s.swept.map(x => ({name: x.name, at: x.at})), adopted: n, day: Math.floor((ok ? t : s.clock) / DAY)};
+      return {folder: i.folder, protected:!!i.protected, name: i.name || path.basename(i.folder), at: i.at, gone, days, soon: !gone && soonOf(i, t), noticed: Number.isFinite(i.noticed)};
+    }), deleting: s.deleting.length, unfinished:s.deleting.map(x => x.staged), swept: s.swept.map(x => ({name: x.name, at: x.at})), adopted: n, day: Math.floor((ok ? t : s.clock) / DAY)};
   }
 
   // 页面把这一个项目的「快到期」画给了在前台的用户看（左下角冒的那句、或打开的归档里那一行）：快到期、还没记的，记下现在和这是哪种项目。
@@ -282,7 +347,7 @@ function create(deps) {
         continue;
       }
       let r; try { r = await remove(i.folder, mode, i.id); } catch (e) { log('archive sweep', String(e && e.message || e)); continue; }
-      if (!r || !r.ok) continue;   // 被占着、成员在干活：下次再试
+      if (!r || !r.ok || r.left) continue;   // 被占着、成员在干活：下次再试
       const u = book().read(true); u.swept = [...u.swept, {name: i.name || path.basename(i.folder), at: t, mode}].slice(-20); book().write(u);
       deleted.push(i.folder);
     }
@@ -331,8 +396,10 @@ function create(deps) {
   // 改名挪走以后的那一半：去掉片源链接（一口气做完，不让出去）、一样样删；全删完了才把这一条从 archive.json 里拿掉，删不完的下次接着删
   async function finish(entry) {
     let left = 0;
+    if (entry.targetId && idOf(f,entry.staged) !== entry.targetId && existence(f,entry.staged) !== false) return 1;
     const base = entry.mode === 'whole' ? entry.staged : entry.folder;
-    for (const l of entry.links || []) left += unlinkOne(base, l, f);
+    if (entry.mode === 'whole' && !await safeSources(base, entry.links || [], f, true)) return 1;
+    for (const l of entry.links || []) if (!l.copy) left += unlinkOne(base, l, f);
     if (entry.mode === 'records') {   // 用户的文件夹里：片源链接删掉以后空了的文件夹往上删，只删 素材/片源 里面的（片源本身和 素材 不删；不是空的、是链接或联接的不删）
       const into = path.join(entry.folder, INTO), inside = d => { const r = path.relative(into, d); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
       const dirs = [...new Set((entry.links || []).map(l => path.dirname(l.rel)))].sort((a, b) => b.length - a.length);
@@ -344,7 +411,8 @@ function create(deps) {
         }
       }
     }
-    left += await removeTree(entry.staged, f);
+    // 链接暂时删不掉，先留下改名后的目录和清单。否则下次只看见空位，会漏掉这一步。
+    if (!left) left = await removeTree(entry.staged, f, entry.mode === 'whole');
     const s = book().read(true);
     if (!left) s.deleting = s.deleting.filter(x => x.id !== entry.id);
     else { const e = s.deleting.find(x => x.id === entry.id); if (e) e.left = left; }
@@ -375,7 +443,15 @@ function create(deps) {
     const id = crypto.randomBytes(6).toString('hex');
     const target = mode === 'whole' ? item.folder : path.join(item.folder, HOME);
     const staged = mode === 'whole' ? path.join(path.dirname(item.folder), '.' + path.basename(item.folder) + STAGE + id) : path.join(item.folder, HOME + STAGE + id);
-    const entry = {id, folder: item.folder, name: item.name, mode, target, staged, links: linksOf(path.join(item.folder, HOME), f), step: 'moving', at: Date.now()};
+    const links = linksOf(path.join(item.folder, HOME), f, mode === 'whole');
+    if (mode === 'whole' && !await safeSources(item.folder, links, f)) {
+      item.protected = true;
+      book().write(s);
+      return {ok:false, protected:true};
+    }
+    const targetId = idOf(f,target), parentId = idOf(f,path.dirname(target));
+    if (!targetId || !parentId || !cur || idOf(f,item.folder) !== cur) return {ok:false,changed:true,mode};
+    const entry = {id, targetId, parentId, folder: item.folder, name: item.name, mode, target, staged, links, step: 'moving', at: Date.now()};
     s.deleting.push(entry); book().write(s);
     try { f.renameSync(target, staged); }
     catch (e) {
@@ -396,11 +472,23 @@ function create(deps) {
     if (!s.deleting.length) return {resumed: 0, left: 0};
     let resumed = 0, left = 0;
     for (const e of s.deleting) {
+      // 旧记录只有路径。原盘、同名文件夹或其父目录已经换过都无法分辨，只列给用户。
+      if (!e.targetId || !e.parentId) { left++; continue; }
+      const moved = existence(f,e.staged);
+      if (moved === null || idOf(f,path.dirname(e.staged)) !== e.parentId ||
+          (moved && idOf(f,e.staged) !== e.targetId)) { left++; continue; }
       if (e.step !== 'moved') {
-        const moved = !!lstat(f, e.staged), there = !!lstat(f, e.target);
+        const there = existence(f,e.target);
+        if (there === null || moved === there) { left++; continue; }
         const t = book().read(true);
         if (moved && !there) { const m = t.deleting.find(x => x.id === e.id); if (m) m.step = 'moved'; t.items = t.items.filter(i => !same(i.folder, e.folder)); book().write(t); }
         else { t.deleting = t.deleting.filter(x => x.id !== e.id); book().write(t); continue; }
+      }
+      if (moved === false) {
+        const b = book().read(true);
+        b.deleting = b.deleting.filter(x => x.id !== e.id);
+        book().write(b);
+        continue;
       }
       resumed++; left += await finish({...e, step: 'moved'});
     }

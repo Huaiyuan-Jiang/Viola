@@ -113,8 +113,14 @@ function folderPicker({open,select,setup,link,opening}){
     }catch{/* 新项目已建好。接入失败不改成复制，也不回到原目录开项目。 */}
     const count=report?.linked?.length||0;
     const partial=report&&['failed','clash','need_copy'].some(k=>report[k]?.length);
-    const notice=!count?'旁边的新项目建好了，但素材没接进来。你可以在项目里重新接入素材。':partial?'有一部分素材没能引用，软件没有替你复制。请核对一下项目里的素材。':'接入成功，已引用【数量】个素材。'.replace('【数量】',String(count));
-    return {...value,sourceNotice:{notice,problem:!count||!!partial}};
+    const failed=report?.failed||[],saved=failed.filter(f=>f.saved),other=failed.filter(f=>!f.saved);
+    const shown=failed.length<=5?saved.concat(other):saved.slice(0,5);
+    const parts=shown.map(f=>f.rel+'：'+f.why);
+    if(saved.length>5)parts.push('另有 '+(saved.length-5)+' 个文件已保留，请到项目文件夹核对');
+    if(failed.length>5&&other.length)parts.push((saved.length?'其余':'共')+' '+other.length+' 个没接上，例如 '+other[0].rel+'：'+other[0].why);
+    const failures=parts.join('；');
+    const notice=failures?'旁边的新项目建好了。以下素材未能正常接入。'+failures:!count?'旁边的新项目建好了，但素材没接进来。你可以在项目里重新接入素材。':partial?'有一部分素材没能引用，软件没有替你复制。请核对一下项目里的素材。':'接入成功，已引用【数量】个素材。'.replace('【数量】',String(count));
+    return {...value,sourceNotice:{notice,problem:!count||!!partial,linked:count}};
   }
   return {prepare,confirm,clear(){pending=null;}};
 }

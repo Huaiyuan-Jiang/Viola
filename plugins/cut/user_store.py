@@ -4,6 +4,7 @@
 它下面的 剪辑收藏/；没设（命令行里单跑、测试）就存在这个项目的 .creator/cut/收藏/，回话里说一句「只在这个项目里」。
 只写这一个文件夹，先写临时文件再换名，读坏了不拿空表盖掉原文件。
 """
+import hashlib
 import json
 import os
 import re
@@ -120,8 +121,11 @@ def _replace(tmp, path):
 def _write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-    _replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+        _replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _read(path, empty):
@@ -184,6 +188,7 @@ def mine_name_ok(name):
 
 def mine_list(work):
     folder = mine_dir(work)
+    from .tpl_cmd import personal
     out = {}
     try:
         inside(work, folder)
@@ -193,26 +198,66 @@ def mine_list(work):
         return out
     for p in sorted(folder.glob('*/模板.json')):
         try:
+            inside(work, p)
             spec = json.loads(p.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
-        if isinstance(spec, dict) and spec.get('name') == p.parent.name:
+            if not isinstance(spec, dict) or str(spec.get('name')).casefold() != p.parent.name.casefold():
+                continue
+            spec = personal(dict(spec, name=p.parent.name), loading=True)
             spec['_dir'] = str(p.parent)
             out[spec['name']] = spec
+        except (Bad, OSError, KeyError, TypeError, ValueError, AttributeError, IndexError, ZeroDivisionError):
+            continue
     return out
 
 
-def mine_save(work, spec, files):
-    """spec 写进 我的模板/名字/模板.json；files 是 {存进模板里的文件名: 项目里的文件路径}（配乐、贴纸、滤镜表）。"""
+def mine_save(work, spec, files, replace=False):
+    """先写滤镜，最后一次换掉模板说明。旧文件还可能有人在用。"""
     if not mine_name_ok(str(spec.get('name') or '')):
         raise StoreError('模板名字不能带 / \\ : * ? " < > | 这些字，不能是 . 开头，最多 40 个字。')
-    folder = inside(work, mine_dir(work) / spec['name'])
-    folder.mkdir(parents=True, exist_ok=True)
-    for dest, src in files.items():
-        data = Path(src).read_bytes()
-        target = inside(work, folder / dest)
-        tmp = folder / f'.{dest}.{uuid.uuid4().hex}.tmp'
-        tmp.write_bytes(data)
-        _replace(tmp, target)
-    _write(inside(work, folder / '模板.json'), spec)
+    root = inside(work, mine_dir(work))
+    with _locked(root):
+        name = spec['name']
+        old = next((q for q in root.iterdir() if q.name.casefold() == name.casefold()), None)
+        folder = inside(work, old or root / name)
+        if old or folder.exists():
+            if not replace:
+                raise StoreError(f'已经存过叫「{folder.name}」的模板。要盖掉加 --replace，或者换个名字。')
+            spec.update(name=folder.name, label=folder.name)
+        created = False
+        try:
+            if old is None:
+                folder.mkdir()
+                created = True
+            return _store_template(work, folder, spec, files)
+        except BaseException:
+            if created:
+                try:
+                    folder.rmdir()   # 只撤回本次新建且仍为空的目录
+                except OSError:
+                    pass
+            raise
+
+
+def _store_template(work, folder, spec, files):
+    created = []
+    try:
+        for data in files.values():
+            dest = hashlib.sha256(data).hexdigest() + '.cube'
+            target = inside(work, folder / dest)
+            if target.exists():
+                if target.read_bytes() != data:
+                    raise StoreError('已有滤镜文件内容不符，没有覆盖。')
+            else:
+                tmp = folder / f'.{uuid.uuid4().hex}.tmp'
+                try:
+                    tmp.write_bytes(data)
+                    _replace(tmp, target)
+                    created.append(target)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        _write(inside(work, folder / '模板.json'), spec)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
     return folder

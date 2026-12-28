@@ -187,7 +187,11 @@
   }
   // 换了项目（renderer.js 换项目时叫）：预览和菜单马上关，不等每 800 毫秒那次检查
   function forget() { hideMenu(false); close(); }
-  function stopMedia() { if (!body) return; body.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (e) {} }); }
+  function stopMedia() {
+    // 先让播放器放开文件，再告诉后台这份不看了：后台那时才好清掉超出上限的旧文件
+    if (body) body.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (e) {} });
+    if (cur && cur.stopPreview) { cur.stopPreview(); cur.stopPreview = null; }
+  }
   function isOpen() { return !!layer && !layer.classList.contains('hidden'); }
 
   // 头上：类型图标、名字、在哪个文件夹 · 多大 · 什么时候改的（音视频再加长短、图再加大小）；右边是这个文件能做的事
@@ -268,7 +272,9 @@
     var k = info.kind;
     // 软件里直接放不了的视频、音频、图（files/play-ui.js）：先问怎么放，要转就在这里等它转好，交回能放的地址
     if (hook.play && !info.converted && hook.play.wants(info)) {
-      var got = await hook.play.prepare(info, {folder: cur.folder, rel: cur.rel, force: !!info.force, body: body, note: note, alive: function () { return mine === seq && same(); }});
+      var got = await hook.play.prepare(info, {folder: cur.folder, rel: cur.rel, force: !!info.force, body: body, note: note,
+        onClose: function (stop) { if (mine === seq && cur) cur.stopPreview = stop; },
+        alive: function () { return mine === seq && same(); }});
       if (mine !== seq || got === false) return;
       if (got) { info = Object.assign({}, info, got); k = info.kind; var hic = head.querySelector('.pv-ic'); if (hic && got.kind) hic.innerHTML = kindIcon(k); }   // 转出来的放得了：头上的图标跟着换成视频、音频、图（原来 .avi、.wma 一直是普通文件的图标）
     }
@@ -302,7 +308,7 @@
     }
     note('none', (info.ext ? '「.' + info.ext + '」文件' : '这种文件') + '在软件里看不了', info.noOpen ? RUNS : '可以用其他程序打开它。', true);
   }
-  // 文字：Markdown 画成文稿，别的原样等宽显示；只有一两行的长 JSON 排开；只读了开头的照实说
+  // 文字：Markdown 画成文稿，别的按原文等宽显示，避免解析 JSON 时把长编号取整；只读了开头的照实说
   var MD_MAX = 400000, MD_PART = 20000;
   function drawText(kind, r, mine) {
     // Windows 上存的文件多是 \r\n 换行：先统一成 \n，不然 Markdown 的标题、列表认不出（行尾多一个 \r）
@@ -312,7 +318,6 @@
       var doc = el('div', 'pv-doc'), base = dirOf(cur.rel), f = cur.folder; box.append(doc); body.replaceChildren(box);
       return drawMd(doc, t, mine).then(function (done) { if (done) return links(doc, null, {base: base}).then(function () { if (mine === seq) pictures(doc, f); }); });
     }
-    if (/\.json$/i.test(cur.rel) && t.length < 2e6 && (t.match(/\n/g) || []).length < 3 && t.length > 200) { try { t = JSON.stringify(JSON.parse(t), null, 2); } catch (e) {} }
     var pre = el('pre', 'pv-pre'); pre.textContent = t; box.append(pre); body.replaceChildren(box);
   }
   // 按空行切成几块（代码块里的空行不切），一块一块画；画到一半关掉、换了文件就停
@@ -418,12 +423,24 @@
       same.forEach(function (j) {
         var res = fresh[j.key];
         if (j.old && JSON.stringify(j.old) === JSON.stringify(res)) return;   // 照旧画上的那份没变
+        if (j.run && j.run.isConnected && j.run._md) {
+          var a = j.run, u = a._md;
+          if (res.length === 1) {
+            mark(a, res[0], f); u.textContent = '（' + res[0].rel + '）'; a._res = res;
+          } else {
+            a.classList.remove('flink'); a.classList.remove('fl-run');
+            delete a.dataset.ref; delete a.dataset.kind; delete a.dataset.v;
+            a.removeAttribute('role'); a.removeAttribute('tabindex'); a.removeAttribute('title');
+            u.textContent = a._text; delete a._md; delete a._key;
+          }
+          return;
+        }
         if (j.run && j.run.isConnected) { if (res.length || j.run._keepSuffix) { fill(j.run, j.run._text, res, f); j.run._res = res; } else j.run.replaceWith(document.createTextNode(j.run._text)); }
         else if (j.node && j.node.isConnected && j.node.nodeValue === j.item.text) apply(j.node, res, f, j.key, j.item);
       });
     }
   }
-  // 一段字认出来的文件：整段换成一个 .fl-run，里面是字和链接；回一个 .fl-run，结果变了用 fill 重画（Markdown 整条链接那种不回）
+  // 一段字认出来的文件：整段换成一个 .fl-run，里面是字和链接；回一个 .fl-run，结果变了用 fill 重画（带说明的路径单独更新）
   function mark(a, m, f) { a._pvFolder = f; a.classList.add('flink'); a.dataset.ref = m.rel; a.dataset.kind = m.kind || 'file'; if (m.v) a.dataset.v = m.v; a.setAttribute('role', 'link'); a.tabIndex = 0; a.title = m.rel + TIP; }
   // 连续英文文件名比整行更长时，浏览器会在 mp 和 4 之间断开。
   // 只把尾部几位和后缀排成一块。保留原文、路径以及下次识别所需的完整文本。
@@ -457,9 +474,12 @@
     if (!res.length && !keepSuffix) return null;
     // Markdown 链接 [字](路径)：括号里那段整个就是这个路径时，整条链接（连同前面的字）都是能点的；括号里写成它在项目里的位置（不留 ../ 这类写法）
     if (res.length === 1 && u && u.classList.contains('md-u') && u.childNodes.length === 1 && text === '（' + text.slice(m.s, m.e) + '）' && u.parentElement && u.parentElement.classList.contains('md-a')) {
-      mark(u.parentElement, m, f); node.nodeValue = '（' + m.rel + '）';
+      var a = u.parentElement;
+      mark(a, m, f); a.classList.add('fl-run');
+      a._md = u; a._text = text; a._key = key; a._item = item; a._res = res;
+      node.nodeValue = '（' + m.rel + '）';
       if (keepSuffix) { u.replaceChildren(); appendFileText(u, node.nodeValue); }
-      return null;
+      return a;
     }
     var run = el('span', 'fl-run'); run._keepSuffix = keepSuffix; run._text = text; run._key = key; run._item = item; run._res = res; fill(run, text, res, f); node.parentNode.replaceChild(run, node); return run;
   }

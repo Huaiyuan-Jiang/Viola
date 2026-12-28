@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .base import limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir
+from .base import CANNOT, limits_snapshot as _file_limits, normalize_limits, programs_dir, user_dir
 
 CLASSES = dict(dsh='Dsh', claude='Claude', codex='Codex', opencode='OpenCode', gemini='Gemini', antigravity='Antigravity', mcode='Mcode', codebuddy='CodeBuddy', fake='Fake')
 
@@ -83,6 +83,13 @@ def __getattr__(attr):   # bases.Claude and the like, as before, loaded when nam
 
 def get(name):
     return ALL[name]()
+
+
+def may_follow(name, other):
+    """May the software by itself put a read-only seat of harness `name` on `other`: never one held to reading on one that is not, nor any on one that
+    cannot work read-only at all (Base.holds_read_only)."""
+    now, then = (getattr(ALL.get(n), 'holds_read_only', None) for n in (name, other))
+    return then is True or then is None and not now
 
 
 def limits_snapshot(name):

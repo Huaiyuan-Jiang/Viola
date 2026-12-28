@@ -92,6 +92,10 @@ def command_of(fields):
         cmd.append('--no-install')
     if flag('auto_approve_checks'):
         cmd.append('--auto-approve-checks')
+    if fields.get('telemetry') not in (None, 'on', 'off'):
+        raise ValueError('看门进程的 telemetry 不对。')
+    if fields.get('telemetry') == 'off':   # 这一次说好了不发统计，接着做的也不发
+        cmd[cmd.index('run'):cmd.index('run')] = ['--telemetry', 'off']
     return cmd
 
 
@@ -246,7 +250,8 @@ def main(argv):
     _log(folder, token, W.say('watch.log.lost', 进程号=spec['pid']))
     for n in range(1, spec['max_resumes'] + 1):
         try:
-            done_proc = subprocess.run(spec['command'], capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE, cwd=Path(__file__).resolve().parents[1])
+            done_proc = subprocess.run(spec['command'], capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE, cwd=Path(__file__).resolve().parents[1],
+                                       env=dict(os.environ, CREATOR_UNSEEN='1'))   # 它印的只有这里收着，没人看得到：统计的说明留到下一次有人看的时候再说（cli.with_notice）
         except OSError as error:
             _log(folder, token, W.say('watch.log.start_failed', 次数=n, 原因=error))
             time.sleep(spec['interval'] * 2)

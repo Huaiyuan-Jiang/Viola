@@ -38,11 +38,30 @@ function draftName(folder,rel){const p=rel.split('/');
     return (p[p.length-3]||'草稿')+(label?' · '+label:'');}
   return p[p.length-1]||'草稿';}
 // 有哪几集。时间线文件在前（用户和 AI 一起改的那份），没存成文件的草稿在后；同一份草稿内容（明文备份、多时间线的根那份）只列一次。
+const summaries=new Map();
+function episodeInfo(folder,rel){
+  const hit=fileState(folder,rel);
+  if(!hit)return null;
+  const {dev,ino,size,mtimeMs,ctimeMs}=hit.st,key=folder+'\0'+rel;
+  const version=[dev,ino,size,mtimeMs,ctimeMs].join(':');
+  const cached=summaries.get(key);
+  if(cached?.version===version)return cached.info;
+  const d=readJson(folder,rel);
+  if(!d||d.format!==M.FORMAT)return null;
+  const n=M.normalize(d).doc;
+  const info={id:rel,kind:'file',file:rel,episode_id:n.episode_id||'',name:n.name||path.basename(rel,'.json'),draft:n.source?n.source.draft:null,
+    duration:M.duration(n),canvas:n.canvas,updated_at:n.updated_at,updated_by:n.updated_by};
+  if(summaries.size>=1000)summaries.delete(summaries.keys().next().value);
+  summaries.set(key,{version,info});return info;
+}
 function episodes(folder){
   const {drafts,files,truncated}=scan(folder);const out=[],linked=new Set();
-  for(const rel of files.sort(natural)){let d=null;try{d=readJson(folder,rel);}catch{continue;}
-    if(!d||d.format!==M.FORMAT)continue;const n=M.normalize(d).doc;if(n.source)linked.add(n.source.draft);
-    out.push({id:rel,kind:'file',file:rel,name:n.name||path.basename(rel,'.json'),draft:n.source?n.source.draft:null,duration:M.duration(n),canvas:n.canvas,updated_at:n.updated_at,updated_by:n.updated_by});}
+  for(const rel of files.sort(natural)){
+    let info;try{info=episodeInfo(folder,rel);}catch{continue;}
+    if(!info)continue;
+    if(info.draft)linked.add(info.draft);
+    out.push(structuredClone(info));
+  }
   // 已经被时间线文件接走的草稿：它的内容指纹先记下，内容相同的备份也不再单列
   const seen=new Set([...linked].map(rel=>hashSafe(folder,rel)).filter(Boolean));
   for(const dir of drafts.sort((a,b)=>a.length-b.length||natural(a,b))){const rel=dir?dir+'/draft_content.json':'draft_content.json';
@@ -65,13 +84,23 @@ function importDraft(folder,draftRel,name){
   return {doc:conv.doc,outside:conv.outside,skipped:conv.skipped,fingerprint:sha(r.text),stamp:stamp(st.st)};
 }
 // 打开一集：时间线文件就读文件（顺带看它的来源草稿后来有没有被 AI 换过）；草稿就当场读成时间线，先不写盘（第一次改才存）
-function open(folder,id){
+function open(folder,id,writeTimeline){
   if(typeof id!=='string'||!id)throw Error('没说打开哪一集。');
   if(id.startsWith(DIR+'/')){const st=fileState(folder,id);if(!st)throw Error('这一集的时间线文件不在了。');
     const r=inside.readCapped(folder,id,MAX_DOC);if(!r||r.big)throw Error('时间线文件太大，读不了。');
     let raw;try{raw=JSON.parse(r.text.replace(/^﻿/,''));}catch{throw Error('时间线文件写坏了，读不出来（'+id+'）。');}
     if(!isTimeline(raw))throw Error('这个文件不是能读的时间线（少了格式标记或轨道），没有打开（'+id+'）。');
     const n=M.normalize(raw);const doc=n.doc;let draft=null;
+    // 只有编辑页打开旧集时才补编号。沿用保存锁和原文指纹，不能用整理后的文档改写旧文件。
+    if(writeTimeline&&!doc.episode_id&&!id.startsWith(BACKUP+'/')&&!Object.hasOwn(raw,'episode_id')){
+      const uid=crypto.randomUUID(),text=r.text.replace('{','{"episode_id":"'+uid+'",');
+      return Promise.resolve().then(()=>writeTimeline(folder,{file:id,text,base:sha(r.text)})).catch(()=>null).then(()=>{
+        const fresh=open(folder,id);
+        // 只读旧项目仍可编辑，写不进编号时副本独立保留，不靠同名认领。
+        if(!fresh.doc.episode_id)fresh.doc.episode_id=uid;
+        return fresh;
+      });
+    }
     if(doc.source){const ds=fileState(folder,doc.source.draft);draft={rel:doc.source.draft,exists:!!ds,stamp:ds?stamp(ds.st):'',changed:false};
       if(ds){const h=hashSafe(folder,doc.source.draft);draft.fingerprint=h;draft.changed=!!h&&h!==doc.source.fingerprint;}}
     return {id,file:id,doc,hash:sha(r.text),stamp:stamp(st.st),draft,dropped:n.dropped.length,problems:n.dropped.filter(s=>/认不出|不对|不是 2、3、5/.test(s)).slice(0,10)};}
@@ -96,11 +125,16 @@ function save(folder,o,writeTimeline){
   let backed=null,base=null;
   // 有成员在剪这一集：不写（页面上本来就改不了，这里防漏）
   if(rel&&liveStem(rel)){const c=cuttingNow(folder,rel);if(c.length)return {locked:true,cutting:c,file:rel};}
-  if(rel){const st=fileState(folder,rel);if(st){const h=hashOf(folder,rel);base=h;if(o.base!==h&&written.get(folder+'|'+rel+'|'+(key||''))!==h&&!triedHas(folder+'|'+rel+'|'+(key||''),h)){let disk=null;try{disk=M.normalize(readJson(folder,rel)).doc;}catch{}return {conflict:true,hash:h,stamp:stamp(st.st),disk,file:rel};}
+  if(rel){const st=fileState(folder,rel);if(st){const r=inside.readCapped(folder,rel,MAX_DOC),h=r?.text!=null?sha(r.text):'';base=h;
+      let prior;try{prior=JSON.parse(r.text.replace(/^﻿/,''));}catch{}
+      if(prior?.episode_id&&n.episode_id&&prior.episode_id!==n.episode_id)throw Error('这个文件名已经是另一集了，请另存一份。');
+      if(!n.episode_id&&prior?.episode_id)n.episode_id=prior.episode_id;
+      if(o.base!==h&&written.get(folder+'|'+rel+'|'+(key||''))!==h&&!triedHas(folder+'|'+rel+'|'+(key||''),h)){let disk=null;try{disk=M.normalize(readJson(folder,rel)).doc;}catch{}return {conflict:true,hash:h,stamp:stamp(st.st),disk,file:rel};}
       // 「留我的」：盖之前先把磁盘上那一份原样（不整理、写坏了也照存）拷进 时间线/备份/
       if(o.backupDisk&&o.base===h){const r=inside.readCapped(folder,rel,MAX_DOC);if(r&&r.text!=null){const t=new Date(),p=v=>String(v).padStart(2,'0');
         backed=freeName(folder,BACKUP,path.posix.basename(rel,'.json')+'_被我盖掉的_'+t.getFullYear()+p(t.getMonth()+1)+p(t.getDate())+'_'+p(t.getHours())+p(t.getMinutes())+p(t.getSeconds()));inside.write(folder,backed,r.text);}}}}
   else rel=freeName(folder,DIR,n.name);
+  if(!n.episode_id)n.episode_id=crypto.randomUUID();
   const text=JSON.stringify(n,null,1);
   const tk=folder+'|'+rel+'|'+(key||'');tryMark(tk,sha(text));
   if(!o.file&&key)created.set(key,rel);   // 请求超时了、事后才写成功：重存要进同一个文件，不另建一个
@@ -108,7 +142,7 @@ function save(folder,o,writeTimeline){
     if(!o.file&&key)created.set(key,rel);
     const h=sha(text);written.set(folder+'|'+rel+'|'+(key||''),h);
     if(written.size>2000)written.clear();if(created.size>2000)created.clear();
-    const st=fileState(folder,rel);return {file:rel,hash:h,stamp:stamp(st&&st.st),revision:n.revision,backup:backed};
+    const st=fileState(folder,rel);return {file:rel,episode_id:n.episode_id,hash:h,stamp:stamp(st&&st.st),revision:n.revision,backup:backed};
   };
   if(writeTimeline){const send=base0=>writeTimeline(folder,{file:rel,text,base:base0,backup:backed}).then(result=>{
     if(result?.conflict){

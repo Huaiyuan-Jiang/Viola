@@ -23,7 +23,7 @@ function samples(flat, times, fr=E.rational(flat.canvas.fps)) {
       throw Error('给了 ' + at + ' 秒，时间线总长 ' + duration + ' 秒。');
     const frame = Math.min(count-1, Math.floor(at * fr.num / fr.den + 1e-8));
     const time = frame * fr.den / fr.num;
-    return {frame, time, fr, slots:slots.filter(s => s.a <= frame && frame <= s.b)};
+    return {frame, time, fr, flat, count, slots:slots.filter(s => s.a <= frame && frame <= s.b)};
   });
 }
 
@@ -44,15 +44,24 @@ function graph(sample, size, info, texts, luts, cli = E.cliFor(99,0)) {   // cli
       throw Error('片段 ' + c.id + ' 缺少画面或文字，请检查素材和字轨。');
     return {...s, z, kind, m, text};
   });
+  const {flat,fr,count,frame}=sample;
+  if(flat?.canvas.fill){
+    const fill=E.fillLayers(flat,flat.tracks,flat.canvas,Object.fromEntries(info),fr,count,size.W,size.H);
+    layers.unshift(...fill.filter(l=>l.a<=frame&&frame<=l.b));
+    layers.forEach((l,i)=>{l.z=i;});
+  }
   if (layers.length > E.LIMIT.inputs) throw Error('同一帧图层太多，请先隐藏不用的轨。');
-  const g = E.videoGraph(sample.frame, sample.frame+1, layers, {...size, fr:sample.fr, rgbStill:true, luts, lost:cli.lost});
+  const seen = [];   // 每一层真正放的是素材第几秒，见 export.cjs 的 seenTap
+  const g = E.videoGraph(sample.frame, sample.frame+1, layers, {...size, fr:sample.fr, rgbStill:true, luts, lost:cli.lost, seen});
   const args = ['-hide_banner','-nostdin','-v','error','-filter_complex_threads','1',
     ...g.inputs.flat(),cli.script,'frame.txt','-map','[vout]',
     '-an','-sn','-dn','-frames:v','1','-threads','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1'];
-  return {args, script:g.script, files:g.files || []};
+  return {args, script:g.script, files:g.files || [], seen};
 }
 
-async function render({folder, doc, times, film, full}, dir, BrowserWindow) {
+async function render(request, dir, BrowserWindow) {
+  if (Array.isArray(request.maskEnds)) return maskEnds(request);
+  const {folder, doc, times, film, full} = request;
   const normalized = M.normalize(doc);
   if (normalized.dropped.length) throw Error(normalized.dropped.join('。'));
   const cv = normalized.doc.canvas;
@@ -78,6 +87,8 @@ async function render({folder, doc, times, film, full}, dir, BrowserWindow) {
   const clock = film && await F.inspect(folder,film,M.duration(flat));
   const targets = clock && times.map(at=>F.target(clock,at));
   const batch = targets ? samples(flat,targets.map(t=>t.time),clock.fr) : samples(flat,times);
+  if (!film) for (const s of batch) await require('./clock.cjs').check(folder, flat, {from:s.time, to:s.time+s.fr.den/s.fr.num});   // 时刻往回跳过的 ts、mpg，和出片一样不放行
+  if (!film && cv.fill?.kind === 'image') await load(cv.fill.media);
   const needed = new Set();
   for (const s of batch) for (const {clip:c,kind} of s.slots) {
     if (c.pending_reverse || c.reverse) throw Error('倒放未核，请改看成片。');
@@ -112,7 +123,7 @@ async function render({folder, doc, times, film, full}, dir, BrowserWindow) {
       result.push({time:s.time,frame:s.frame,layers,film:target.film,warn:clock.warn});
       continue;
     }
-    const {script,args,files} = graph(s,{W,H,bg:cv.background},info,texts,luts,cli);
+    const {script,args,files,seen} = await E.aimed([...info.values()],()=>graph(s,{W,H,bg:cv.background},info,texts,luts,cli));
     for (const [f,b] of files) fs.writeFileSync(path.join(dir,f),b);   // 调色烘出的表
     const scriptPath = path.join(dir,'frame.txt');
     fs.writeFileSync(scriptPath,script,{flag:'wx'});
@@ -120,9 +131,29 @@ async function render({folder, doc, times, film, full}, dir, BrowserWindow) {
     fs.unlinkSync(scriptPath);
     if (r.code || r.out.length !== W*H*3) throw Error('没有取到完整画面，请检查素材和 ffmpeg。');
     fs.writeFileSync(path.join(dir,result.length+'.rgb'),r.out,{flag:'wx'});
+    for (const row of seen) {   // source 是要的那一刻，shown 是真正解出来、放在图上的那一帧。整层在画布外面的没有画，也就没有记
+      if (!script.includes('file='+row.file+':')) continue;
+      const file = path.join(dir,row.file), layer = layers.find(l => l.id === row.id);
+      if (layer) layer.shown = E.seenAt(row, fs.readFileSync(file,'utf8'));
+      fs.unlinkSync(file);
+    }
     result.push({time:s.time,frame:s.frame,layers});
   }
   return {W,H,result};
+}
+
+// 和预览用同一份下一帧时刻、取帧余量和定格终点。只回时间，文件能否替换由截图的 masked.safe 核。
+async function maskEnds({folder, media:rel, freeze, maskEnds:spans}) {
+  const post = require('./post.cjs'), hit = post.fileAt(folder, rel);
+  if (!hit || !guard.same(checked(folder, rel), hit.abs) ||
+      !spans.every(s => Number.isFinite(s.end) && Number.isFinite(s.fd) && s.fd > 0))
+    throw Error('请把素材换成项目里的普通文件。' + rel);
+  const info = await post.probe(hit);
+  const until = info.video ? await post.lasting(hit, info, spans.map(({end, fd}) => ({end, fd, hide:true}))) : [];
+  return {ends:spans.map((s, i) => {
+    const stay = until[i] || s.end;
+    return freeze ? M.freezeEnd({from:0, duration:s.end, until:stay, asked:s.end+post.freezeTip(s)}) : stay;
+  })};
 }
 
 function start() {

@@ -3,23 +3,30 @@
 素材复制进草稿文件夹自己里面（写 --link 才改成同盘硬链接），整个文件夹复制进剪映的草稿目录就能打开。
 只写工作目录里的东西，不碰剪映自己的草稿目录。"""
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
+import time
 import uuid
 from pathlib import Path
 
-from .compat import CPU_SECONDS, compat, cpu_said
-from .draft import Bad, build, self_check, which
-from .mended import Held, mended, noted
+from .compat import CPU_SECONDS, compat, cpu_said, trim_sensitive
+from . import moved
+from .draft import Bad, Exposed, build, self_check, which
+from .mended import RAW_HERE, Held, mended, noted
+from .seen import Look
+from .temp_folder import TempFolder
 
-USAGE = ('用法：draftout 集名 [--to 放哪（相对工作目录，默认 导出/剪映草稿/集名）] [--pack] [--replace] [--link] [--keep-raw "一句原因"]。素材默认复制进草稿；--link 改成硬链接（同盘不占地方，但之后 cut 会拒绝读这些素材，导出和自动裁黑边都会被挡住，只在不再改片时用）。'
+USAGE = ('用法：draftout 集名 [--to 放哪（相对工作目录，默认 导出/剪映草稿/集名）] [--pack] [--replace] [--link] [--keep-raw "一句原因"]。同名时自动另存，带 --replace 也保留旧稿。素材默认复制进草稿；--link 改成硬链接（同盘不占地方，但之后 cut 会拒绝读这些素材，导出和自动裁黑边都会被挡住，只在不再改片时用）。'
          '例如 draftout 第1集，或 draftout 第1集 --to 交付/第1集_剪映草稿 --replace，或给客户用的免路径包 draftout 第1集 --pack')
 MARK = '剪映草稿说明.txt'
 PACK_DIR = Path(__file__).resolve().parent / 'pack'
 PACK_BAT = '双击安装剪映草稿.bat'
+BUSY = '正在导出'   # 临时文件夹里的占用标记：导的人一直锁着它，锁得上就是那一次已经断了
 
 
 def plain(message):
@@ -100,32 +107,107 @@ def find_episode(work, name):
     raise Bad(f'找不到 时间线/{stem}.json。' + (f'这个项目里有：{"、".join(have[:20])}。' if have else '这个项目还没有时间线，先用 cut 剪出一集。'))
 
 
-def clear_old(out, replace, pack=False):
-    if not out.exists():
-        return
-    if not out.is_dir():
-        raise Bad(f'{out.name} 已经是一个文件，换个位置（--to）。')
-    if not any(out.iterdir()):
-        return
-    if not replace:
-        raise Bad(f'{out.name} 已经有东西了。要用新导出的盖掉，加 --replace；想留着旧的，用 --to 换个位置。')
-    if pack:
-        ours = (out / '_setup' / 'install.ps1').is_file() and (out / PACK_BAT).is_file()
-    else:
-        ours = (out / 'draft_meta_info.json').is_file() and (out / MARK).is_file()
-    if not ours:
-        raise Bad(f'{out.name} 里的东西不是这个命令导出的剪映草稿{"安装包" if pack else ""}，不替你删。换个位置（--to）。')
-    # 先整个换名挪开再删：里面有文件正被别的程序打开着时换名就不成，旧草稿原样留着；直接删的话会删掉一半，
-    # 认它是不是我们导出的那几个文件没了，以后再 --replace 也不认它，只能用户手动删
-    gone = out.with_name(f'.{out.name}.删除中-{uuid.uuid4().hex[:6]}')
+def listing(top):
+    """({文件的相对路径: 它现在的样子}, [文件夹的相对路径])。链接算文件，不往里走。"""
+    files, folders, todo = {}, [], [Path(top)]
+    while todo:
+        for p in todo.pop().iterdir():
+            rel, info = p.relative_to(top).as_posix(), p.lstat()
+            if stat.S_ISDIR(info.st_mode) and not is_link(p):
+                folders.append(rel)
+                todo.append(p)
+            else:
+                files[rel] = info
+    return files, folders
+
+
+def digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def lock(f):
     try:
-        os.rename(out, gone)
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
     except OSError:
-        raise Bad(f'{out.name} 里有文件正被别的程序打开着（播放器、剪映、资源管理器的预览这类），旧的草稿没删，原样留着。关掉占着它的程序再导一次。')
-    for f in gone.rglob('*'):   # 旧草稿里有只读文件（以前硬链接来的）时，Windows 删不掉
-        if f.is_file() and not os.access(f, os.W_OK):
-            os.chmod(f, stat.S_IWRITE | stat.S_IREAD)
-    shutil.rmtree(gone, ignore_errors=True)
+        return False
+
+
+def sweep(parent):
+    """上次导到一半被关掉的，临时文件夹还在，里面可能有没遮的画面。确认那一次已经断了才收。"""
+    for p in parent.iterdir():
+        try:
+            if not re.fullmatch(r'\.draft-[a-z0-9_]{8}', p.name) or is_link(p) or not p.is_dir():
+                continue
+            if any(x.name not in ('ready', BUSY) and not re.fullmatch(r'片段_\d+_\d+(\.part)?\.(mp4|m4a)|\.片段-[a-z0-9_]{8}', x.name) for x in p.iterdir()):
+                continue
+            if (p / BUSY).is_file():
+                with (p / BUSY).open('r+b') as f:
+                    if not lock(f):
+                        continue
+            elif time.time() - p.stat().st_mtime < 86400:   # 以前的版本不留标记，分不清是不是还在导
+                continue
+        except OSError:
+            continue
+        clear(p)
+
+
+@contextlib.contextmanager
+def bench(parent):
+    """在旁边开一个临时文件夹写新的。"""
+    sweep(parent)
+    with TempFolder(prefix='.draft-', dir=parent) as temp:
+        with open(Path(temp) / BUSY, 'w+b') as f:
+            lock(f)
+            yield Path(temp)
+
+
+def clear(top):
+    """删掉自己写的一整份，只读的先去掉只读。硬链接的只读文件不动，那是项目里的原件。"""
+    try:
+        files, _ = listing(top)
+        for rel, info in files.items():
+            if not info.st_mode & stat.S_IWRITE and info.st_nlink == 1 and not is_link(top / rel):
+                os.chmod(top / rel, stat.S_IWRITE | stat.S_IREAD)
+        shutil.rmtree(top, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def rename(src, dst):
+    """刚写好的文件常被杀毒软件看一眼，过一会儿就放开：等一等再试，一共约 3 秒。"""
+    for wait in (.2, .4, .8, 1.6, 0):
+        try:
+            return os.rename(src, dst)
+        except PermissionError:
+            if not wait:
+                raise
+            time.sleep(wait)
+
+
+def publish(staged, root):
+    """放到要的位置。那里已经有东西的，原来的一样不动，新的带编号另存。回真正放到了哪儿。"""
+    taken = {p.name.rstrip(' .　').casefold() for p in root.parent.iterdir()}
+    for n in range(1, 10001):
+        dst = root if n == 1 else root.with_name(f'{root.name}_{n}')
+        if dst.name.rstrip(' .　').casefold() in taken or os.path.lexists(dst):
+            continue
+        try:
+            rename(staged, dst)  # Windows 上目标已存在时不会替换。
+            return dst
+        except FileExistsError:
+            continue
+        except PermissionError:
+            if not os.path.lexists(dst):
+                raise
+    raise FileExistsError(root.name)
 
 
 def pack_readme(name):
@@ -133,7 +215,7 @@ def pack_readme(name):
                       '1. 先把剪映完全关掉（窗口关了还不行的话，右下角托盘里右键剪映选「退出」）。',
                       f'2. 双击本文件夹里的「{PACK_BAT}」，等它显示「安装成功」，再按任意键关窗口。',
                       f'3. 重新打开剪映，首页第一个草稿就是《{name}》，双击打开。',
-                      '4. 草稿里的素材都在草稿文件夹自己里面，不依赖原来的电脑和盘符；装的时候会把草稿文件夹从这里「搬」进剪映的草稿位置，搬完这里就空了。'
+                      '4. 草稿里的素材都在草稿文件夹自己里面，不依赖原来的电脑和盘符；装的时候会把草稿文件夹从这里「搬」进剪映的草稿位置。你后来放进去的、改过的文件不会搬，会留在这里，删安装包之前先看一眼。'
                       '剪映的草稿位置在 C 盘的话，C 盘要有放得下素材的空位。装到一半断了，重新双击就能接着装。',
                       '5. 剪映打开一次就会把草稿改成它自己的加密格式，所以请先装好再打开，别拿打开过的草稿去重装。', '',
                       '只做了 Windows 版。Mac 版的剪映草稿位置和装法没做，Mac 上请自己把草稿文件夹复制进剪映的草稿位置（剪映「设置 → 草稿位置」里写着在哪）。', '',
@@ -142,12 +224,25 @@ def pack_readme(name):
 
 def make_pack(root, name):
     (root / '_setup').mkdir(parents=True, exist_ok=True)
+    draft = root / name
+    files = {p.relative_to(draft).as_posix(): p.stat().st_size for p in draft.rglob('*') if p.is_file()}
+    digests = {rel: digest(draft / rel) for rel in files}
+    manifest = dict(id=uuid.uuid4().hex, draft=name, files=files, sha256=digests)
+    (root / '_setup' / 'files.json').write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
     shutil.copyfile(PACK_DIR / 'install.ps1', root / '_setup' / 'install.ps1')
     shutil.copyfile(PACK_DIR / PACK_BAT, root / PACK_BAT)
     (root / '先看这里.txt').write_bytes(b'\xef\xbb\xbf' + pack_readme(name).replace('\n', '\r\n').encode('utf-8'))
 
 
-def guide(name, notes, raw=()):
+def rate(doc):
+    """这一集每秒几帧。写坏了的先按 25 算，后面 build() 会说。"""
+    canvas = doc.get('canvas') if isinstance(doc.get('canvas'), dict) else {}
+    fps = canvas.get('fps')
+    return fps if isinstance(fps, (int, float)) and 1 <= fps <= 1000 else 25
+
+
+def guide(name, notes, raw=(), bare=()):
+    raw = [*raw[:-1], *(f'- {x}，后期页做过遮挡，这里放的不是遮好的那一版' for x in bare), ''] if bare else raw
     lines = [f'这份剪映草稿由小薇从时间线「{name}」导出。',
              '',
              '怎么打开：先关掉剪映，把整个文件夹复制进剪映的草稿目录（剪映「设置 → 草稿位置」里写着在哪），再打开剪映，首页就有它。',
@@ -180,6 +275,7 @@ def os_said(work, e):
 
 def run(args, ctx):
     work = Path(os.path.abspath(ctx['work']))
+    moved.jobs.cache_clear()
     if not args or args[0] in ('-h', '--help') or args[0] == 'help' and not (work / '时间线' / 'help.json').exists():   # 问写法：照实打出（看到 help 被当成集名或文件名，回「找不到」）
         return USAGE, 1 if not args else 0
     try:
@@ -193,24 +289,34 @@ def run(args, ctx):
         except (ValueError, RecursionError) as e:   # 读不了（被占着）的走下面 OSError 那条，不把本机路径带出去；几千层套着的也算读不出来
             raise Bad(f'时间线/{stem}.json 读不出来（{e}）。先用 cut 看一眼这一集能不能打开。')
         swap = mended(work, doc, stem, 'jianying', o.keep_raw)   # 选过「用这一版」的几段换成处理好的画面；换不上的先退一次，旧草稿也不动
-        doc = swap.doc
-        clear_old(root, o.replace, o.pack)
-        turned, unturned = [], []
-        if o.pack:   # 给客户的包：剪映 11.5 及以前读不出的 mkv、10 位 HEVC，用到的那几段先转成 h264 mp4（compat.py）
-            CPU_SECONDS.clear()
-            doc, turned, unturned = compat(doc, work, which('ffmpeg'), which('ffprobe'))
-        try:
-            content, wr = build(doc, work, out, name=stem, mode='link' if o.link and not o.copy else 'copy', ffmpeg=which('ffmpeg'), ffprobe=which('ffprobe'))
-        except Bad:
-            if out.exists() and not (out / 'draft_meta_info.json').exists():
-                shutil.rmtree(root if o.pack else out, ignore_errors=True)
-            raise
-        (out / MARK).write_bytes(guide(stem, wr.notes, swap.written()).encode('utf-8'))
+        permissions = [*swap.raw, *swap.kept]
+        look = Look(doc, swap.doc, work, permissions, 1 / rate(doc), swap.seams)   # 露没露只由这一处判
         if o.pack:
-            make_pack(root, stem)
-        problems = self_check(out)
+            look.stop()
+        doc = swap.doc
+        turned, unturned, bare, fix = [], [], look.lines(), look.fixes()
+        CPU_SECONDS.clear()
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with bench(root.parent) as temp:
+            doc, risky = trim_sensitive(doc, work, temp, which('ffmpeg'), permissions if o.pack else None, look.spots)
+            if o.pack:
+                doc, turned, unturned = compat(doc, work, which('ffmpeg'), which('ffprobe'))
+            ready = temp / 'ready'
+            out = ready / stem if o.pack else ready
+            content, wr = build(doc, work, out, name=stem, mode='link' if o.link and not o.copy else 'copy', ffmpeg=which('ffmpeg'), ffprobe=which('ffprobe'), pack=o.pack)
+            (out / MARK).write_bytes(guide(stem, wr.notes, swap.written() or [RAW_HERE, ''] * bool(bare), bare).encode('utf-8'))
+            if o.pack:
+                make_pack(ready, stem)
+            notices = []
+            problems = self_check(out, notices)
+            if problems:
+                raise Bad('新稿自查没通过，原目录没动。' + '；'.join(problems[:5]).replace(str(out), stem))
+            wanted = root
+            root = publish(ready, wanted)
     except Held as e:
         return str(e), 1
+    except Exposed as e:
+        return f'没导出剪映草稿：{look.inside(e.rel, str(e))}', 1
     except Bad as e:
         return f'没导出剪映草稿：{e}', 1
     except OSError as e:
@@ -223,8 +329,15 @@ def run(args, ctx):
     lines = [f'剪映草稿做好了：{rel}/（{len(content["tracks"])} 条轨、{segs} 个片段，总长 {content["duration"] / 1e6:.2f} 秒，画布 {wr.W}×{wr.H}、{wr.fps:g} 帧）。',
              f'轨道：{per}。',
              f'素材 {len(wr.files)} 个放进了草稿文件夹的 video/ audio/ image/：硬链接 {p["link"]} 个、复制 {p["copy"]} 个、软件生成 {p["made"]} 个（原素材合计 {wr.bytes / 1048576:.1f} MB）。']
+    if root != wanted:
+        lines.append(f'原位置已有内容，保留原件，新稿另存为 {rel}。原来那份里可能是旧画面，不要和新的一起发给别人。')
     noted(work, stem, rel, 'jianying', swap)
-    lines += swap.said()
+    lines += swap.said() + notices
+    if bare:
+        lines.append(f'告诉用户：成片里这几处看得见没打码的原画面：{"、".join(bare[:6])}' + (f'，一共 {len(bare)} 处，全部写在草稿文件夹的 {MARK} 里' if len(bare) > 6 else '')
+                     + '。' + ''.join(fix) + '要换成打好码的，请用户在后期页对那一件点「用这一版」，再导一次。')
+    if bare or any(reg['rel'] in risky | look.files for reg in wr.files.values()):
+        lines.append('这份草稿里有没打码的原片。发给别人请导出安装包，不要直接发送草稿文件夹。')
     if wr.notes:
         lines.append('和软件里不完全一样的地方（也写在草稿文件夹的 剪映草稿说明.txt 里）：')
         lines += [f'- {w}（{n} 处）' for w, n in sorted(wr.notes.items())]
@@ -245,7 +358,7 @@ def run(args, ctx):
                      '只做了 Windows 版，Mac 没做，说明里写明了。安装脚本在这台电脑上没有在真剪映里装过，装完能不能在剪映里打开也没验。' + ('素材是硬链接，压缩时会按真实大小打进去。' if p['link'] else '素材是复制进去的独立文件。'))
     lines.append('自查：' + ('编号、引用、素材文件、占位路径都对得上。' if not problems else '有问题：' + '；'.join(problems[:5])))
     lines.append('交给用户时说清楚：把整个文件夹复制进剪映的草稿目录再打开剪映；还没在剪映里打开过的就照实说没打开过。'
-                 '交付前用 draftcheck 查一遍这个文件夹。' + ('草稿里有硬链接的素材（--link）：别对这些文件用 ffmpeg -y 原地重写，会连项目里的原素材一起改掉；项目里这几份素材 cut 也不会再读，要接着改片就去掉 --link 重新导出（加 --replace）。' if p['link'] else ''))
+                 '交付前用 draftcheck 查一遍这个文件夹。' + ('草稿里有硬链接的素材（--link）：别对这些文件用 ffmpeg -y 原地重写，会连项目里的原素材一起改掉；项目里这几份素材 cut 也不会再读，重新导出也不会解除旧稿里的硬链接。要接着改片，请用独立副本替换旧稿里的硬链接。' if p['link'] else ''))
     if callable(ctx.get('emit')):
         try:
             ctx['emit']('exported', path=rel, tracks=len(content['tracks']), segments=segs)

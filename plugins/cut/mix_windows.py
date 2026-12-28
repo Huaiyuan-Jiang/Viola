@@ -68,7 +68,7 @@ def _decode(source, clip, local, count, until):
             chain.append('atempo=0.5')
             speed *= 2
         chain.append(f'atempo={speed:.9f}')
-    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-vn', *seek, '-i', str(path),
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-vn', '-dts_delta_threshold', '1000000', *seek, '-i', str(path),
            '-map', '0:a:0', '-af', ','.join(chain), '-t', f'{count/RATE:.9f}', '-f', 'f32le', '-']
     raw, _ = _run(cmd, until)
     sound = np.frombuffer(raw, dtype='<f4').reshape(-1, 2)[:count]

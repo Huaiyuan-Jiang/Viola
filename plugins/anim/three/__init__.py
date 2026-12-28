@@ -742,7 +742,7 @@ def _put_players(assets, uses_model):
             if have == new:
                 seen[dst.name] = new
                 continue
-            if dst.name in seen and seen[dst.name] != have:   # 抄进来以后被改过：是成员的，留着
+            if seen.get(dst.name) != have:   # 抄进来以后被改过：是成员的，留着
                 kept.append(dst.name)
                 continue
         _copy(src, dst)
@@ -753,7 +753,7 @@ def _put_players(assets, uses_model):
     return kept
 
 
-def scene_files(template, text, size, dur, scene_path, assets):
+def scene_files(template, text, size, dur, scene_path, assets, write=None):
     """写出一场 3D：scene_path 是场景片段，assets 是工程的 素材/。回一句给成员看的中文；出错 raise ValueError。"""
     scene_path, assets = Path(scene_path), Path(assets)
     folder = assets.parent
@@ -771,9 +771,13 @@ def scene_files(template, text, size, dur, scene_path, assets):
     kept = _put_players(assets, uses_model)
     sid = re.sub(r'[^0-9A-Za-z_-]', '_', scene_path.stem) or 'x'
     scene_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = scene_path.with_name(f'{scene_path.name}.{os.getpid()}.tmp')   # 带进程号：check、render 同时生成同一场时不撞同一个临时文件
-    tmp.write_text(fragment(spec, sid, (W, H), float(dur), uses_model), encoding='utf-8')
-    tmp.replace(scene_path)
+    page = fragment(spec, sid, (W, H), float(dur), uses_model)
+    if write:
+        write(scene_path, page)
+    else:
+        tmp = scene_path.with_name(f'{scene_path.name}.{os.getpid()}.tmp')
+        tmp.write_text(page, encoding='utf-8')
+        tmp.replace(scene_path)
     n = len(spec['objects'])
     extra = '，用了模型' if uses_model else ''
     keep = (f'。素材/{"、".join(kept)} 你改过，留着没换成软件带的版本；要换回去就删掉它再 anim check') if kept else ''
@@ -925,6 +929,11 @@ def cmd_model(args, ctx):
         return '建模脚本超过 64 KB，拆成几个零件分别建', 2
     out_dir = _under(ctx['work'], ['动画', pos[0]] + MODEL_DIR.split('/'), '模型文件夹', make=True)
     out = out_dir / f'{name}.glb'
+    i = 1
+    while os.path.lexists(out):
+        i += 1
+        out = out_dir / f'{name}_{i}.glb'
+    name = out.stem
     emit = ctx.get('emit')
     if emit:
         emit('progress', phase='model', name=name)

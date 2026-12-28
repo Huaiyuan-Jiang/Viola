@@ -1,5 +1,9 @@
 """场景文件：在项目哪儿、读写、查名字、按时间算出每样东西在哪（格式见插件 README 和场景格式文档）。"""
 import datetime
+import errno
+import uuid
+import tempfile
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -392,14 +396,98 @@ def rev_of(doc):
     return int(r) if isinstance(r, (int, float)) and not isinstance(r, bool) and 0 <= r < 1e15 else 0
 
 
-def save(work, name, doc, who):
-    """整份写临时文件再改名；磁盘上的 rev 跟读进来时不一样（用户刚在编辑页改过）就不盖，叫重来。"""
+def _owner_dead(pid):
+    """只有能肯定进程已退出才回真。查不到权限、进程号已复用时保留锁。"""
+    if not 0 < pid <= 0xffffffff:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        api = ctypes.WinDLL('kernel32', use_last_error=True)
+        api.OpenProcess.restype = wintypes.HANDLE
+        handle = api.OpenProcess(0x00100000, False, wintypes.DWORD(pid))  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER，无此进程
+        try:
+            return api.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 0
+        finally:
+            api.CloseHandle(wintypes.HANDLE(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError):
+        pass
+    return False
+
+
+def _release(lock, marker):
+    try:
+        if _is_link(lock):
+            return
+        if marker:
+            (lock / marker).unlink()
+        lock.rmdir()
+    except OSError:
+        pass  # 不能清理时保留现场，不能把已经写好的场景报成没存成。
+
+
+def _recover(lock):
+    try:
+        if _is_link(lock):
+            return
+        with os.scandir(lock) as items:
+            entry = next(items, None)
+            if next(items, None) is not None:
+                return
+        if entry is None:
+            _release(lock, None)
+            return
+        match = re.fullmatch(r'owner-([1-9][0-9]{0,9})-[0-9a-f]{32}', entry.name)
+        if (match and entry.is_file(follow_symlinks=False) and not _is_link(Path(entry.path))
+                and entry.stat(follow_symlinks=False).st_size == 0 and _owner_dead(int(match[1]))):
+            _release(lock, entry.name)
+    except OSError:
+        pass
+
+
+@contextmanager
+def editing(work, name):
+    lock = scene_path(work, name).with_suffix('.json.saving')
+    stage = lock.parent / f'.saving-{uuid.uuid4().hex[:8]}'
+    stage.mkdir()   # 不用 mkdtemp：断在半路留下的锁，换个人就收不掉
+    marker = f'owner-{os.getpid()}-{uuid.uuid4().hex}'
+    try:
+        (stage / marker).touch(exist_ok=False)
+        for attempt in range(2):
+            try:
+                stage.rename(lock)  # 先放好标记，窗口和插件都不会看见正在建立的空锁。
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY) and not lock.exists():
+                    raise
+                if attempt:
+                    raise Bad('有人正在保存这个场景，请稍后重试。') from None
+                _recover(lock)
+    except BaseException:
+        _release(stage, marker)
+        raise
+    try:
+        yield
+    finally:
+        _release(lock, marker)
+
+
+def save(work, name, doc, who, before=None):
+    with editing(work, name):
+        save_locked(work, name, doc, who, before)
+
+
+def save_locked(work, name, doc, who, before=None):
     p = scene_path(work, name)
-    read_rev = doc.get('_rev_read')
-    if p.is_file() and read_rev is not None:
-        now = rev_of(read_scene(p))
-        if now != read_rev:
-            raise Bad('用户刚在编辑页里改了这个场景，这条命令没写进去。原样再敲一遍就会在用户改过的基础上做。')
+    now = rev_of(read_scene(p)) if p.is_file() else None
+    if now != doc.get('_rev_read'):
+        raise Bad('用户刚在编辑页里改了这个场景，这条命令没写进去。请重新读取后再试。')
     for s in doc['shots']:
         s.pop('_note', None)
     doc['rev'] = rev_of(doc) + 1
@@ -408,9 +496,19 @@ def save(work, name, doc, who):
     data = json.dumps({k: v for k, v in doc.items() if not str(k).startswith('_')}, ensure_ascii=False, indent=1).encode('utf-8')
     if len(data) > MAX_BYTES:
         raise Bad('场景超过 4 MB 了，没存。删掉一些东西再试。')
-    tmp = p.with_name(f'.{p.name}.tmp')
-    tmp.write_bytes(data)
-    os.replace(tmp, p)
+    tmp = tempfile.NamedTemporaryFile(dir=p.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        history = before() if before else None
+        try:
+            os.replace(tmp.name, p)
+        except OSError:
+            if history:
+                history.unlink(missing_ok=True)
+            raise
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
     doc['_rev_read'] = doc['rev']
 
 
@@ -438,7 +536,7 @@ def by_id(doc):
     return {o['id']: o for o in doc['objects']}
 
 
-def find(doc, name, kinds=None, pool='objects'):
+def find(doc, name, kinds=None, pool='objects', *, exact=False):
     """按名字或 id 找；找不到就列出相近的。"""
     items = sorted(doc[pool], key=lambda o: bool(o.get('parent')))   # 先找最上层的，子物体（桌腿之类）重名不要紧
     if kinds:
@@ -447,7 +545,7 @@ def find(doc, name, kinds=None, pool='objects'):
         if str(o.get('name')) == str(name) or str(o.get('id')) == str(name):
             return o
     near = [str(o.get('name')) for o in items if str(name) in str(o.get('name')) or str(o.get('name')) in str(name)]
-    if len(near) == 1:
+    if not exact and len(near) == 1:
         return next(o for o in items if str(o.get('name')) == near[0])
     allnames = [str(o.get('name')) for o in items if o.get('parent') in (None, '') or pool != 'objects']
     what = {'objects': '东西', 'cameras': '镜头', 'shots': '分镜'}[pool]

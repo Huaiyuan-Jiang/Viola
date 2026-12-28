@@ -2,14 +2,14 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var NOTICE = {blocked: '这类地址打不开，换个普通网页地址试试', failed: '这个网页打不开。检查网络后点刷新', checkonly: '自查时只能打开本机地址'};
+  var NOTICE = {holdFailed: '这页已停。没能通知后台，请检查待发布的任务。', blocked: '这类地址打不开，换个普通网页地址试试', failed: '这个网页打不开。检查网络后点刷新', checkonly: '自查时只能打开本机地址'};
   var editing = false;
   function doing(b) { return window.BarWords.doing(b); }   // 横条那句怎么拼在 bar-words.js（bar.html 先加载它）
   $('url').addEventListener('focus', function () { editing = true; this.select(); });
   $('url').addEventListener('blur', function () { editing = false; });
   $('go').addEventListener('submit', function (e) { e.preventDefault(); window.bar.act('go', $('url').value); $('url').blur(); });
   [['back', 'back'], ['forward', 'forward'], ['reload', 'reload'], ['stop', 'stop'], ['dl-folder', 'folder'], ['card-send', 'send'], ['card-hold', 'hold'], ['card-close', 'dismiss'], ['dl-yes', 'dl-yes'], ['dl-no', 'dl-no']]
-    .forEach(function (p) { $(p[0]).addEventListener('click', function () { window.bar.act(p[1]); }); });
+    .forEach(function (p) { $(p[0]).addEventListener('click', function () { window.bar.act(p[1], this.dataset.card); }); });
   $('banner-btn').addEventListener('click', function () { window.bar.act(this.dataset.act); });
 
   function draw(s) {
@@ -39,10 +39,13 @@
       var ask = c.state === 'ask';
       $('card-ask').classList.toggle('hidden', !ask); $('card-done').classList.toggle('hidden', ask);
       if (ask) {
+        $('card-send').disabled = !c.account;
+        $('card-send').dataset.card = $('card-hold').dataset.card = c.id;
         $('card-title').textContent = c.who + '填好了，等你决定发不发';
-        $('card-account').textContent = c.account ? '账号：' + c.account : '没认出登录的账号，请在网页上看一眼';
+        $('card-warn').textContent = (c.warn || []).join('\n'); $('card-warn').classList.toggle('hidden', !(c.warn || []).length);
+        $('card-account').textContent = c.account ? '账号：' + c.account : '没认出账号，请接管网页，核对后自行发布。';
       } else {
-        $('card-done-text').textContent = c.state === 'sent' ? '已经点了发布，在网页上看结果' : c.state === 'held' ? '没有发。' + c.who + '会在对话里等你' : '页面变了，没点成发布。到网页上自己点一下';
+        $('card-done-text').textContent = c.state === 'unknown' ? '发布结果不确定。请先去平台查看，不要重复发布。' : c.state === 'sent' ? '已经点了发布，在网页上看结果' : c.state === 'held' ? '没有发。' + c.who + '会在对话里等你' : '页面或答复变了，请重新确认。';
       }
     }
   }

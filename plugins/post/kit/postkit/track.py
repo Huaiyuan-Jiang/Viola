@@ -2,6 +2,7 @@
 
 参考区域只取第 at 帧那一块，不随帧更新（不会越跟越漂）；被挡住时分数会掉下来，交给调用的人决定那几帧怎么办。
 """
+from itertools import chain, islice
 from operator import sub
 
 
@@ -39,34 +40,54 @@ def _vertex(l, c, r):
 
 def follow(frames, region, box, at, search):
     """frames：[(灰度字节, 宽, 高)]，都是 region 那一块。box：第 at 帧上参考区域的整张画面坐标。返回每帧 dict(dx, dy, score)。"""
+    # 中途选模板时，模板之前的画面仍从第一帧起顺序搜索。
+    rest = iter(frames)
+    prefix = list(islice(rest, at + 1 if at >= 0 else None))
+    move = tracker(prefix[at][0], region, box, search)
+    frames = chain(prefix, rest)
+    del prefix
+    return [move(data) for data, _, _ in frames]
+
+
+def tracker(reference, region, box, search):
     rx, ry, rw, rh = region
     x, y, w, h = box
     tx, ty = x - rx, y - ry
     if tx < 0 or ty < 0 or tx + w > rw or ty + h > rh:
         raise ValueError('参考区域超出了画面。')
-    tpl = _patch(frames[at][0], rw, tx, ty, w, h)
+    tpl = _patch(reference, rw, tx, ty, w, h)
     small_tpl, sw, sh = _shrink(tpl, w, h)
-    out, cur = [], (tx, ty)
-    for data, fw, fh in frames:
+    cur = (tx, ty)
+
+    def move(data):
+        nonlocal cur
+        fw, fh = rw, rh
         small, SW, SH = _shrink(data, fw, fh)
         best, cx0, cy0 = None, cur[0] // 4, cur[1] // 4
+
+        def away(x, y):   # 旁边有一模一样的（同样的头像、图标），或者框里是一片纯色：一样像的里面取离上一次最近的
+            return abs(x - cur[0]) + abs(y - cur[1])
         reach = max(1, search // 4)
         if sw >= 2 and sh >= 2:
             for oy in range(max(0, cy0 - reach), min(SH - sh, cy0 + reach) + 1):
                 for ox in range(max(0, cx0 - reach), min(SW - sw, cx0 + reach) + 1):
-                    s = _sad(small, SW, small_tpl, sw, sh, ox, oy)
+                    s = _sad(small, SW, small_tpl, sw, sh, ox, oy), away(ox * 4, oy * 4)
                     if best is None or s < best[0]:
                         best = (s, ox * 4, oy * 4)
         gx, gy = (best[1], best[2]) if best else cur
         near = 3 if best else search   # 参考区域太小、缩小以后不到两个像素时没有粗找：直接在原尺寸上把整个搜索范围找一遍（区域小，找得快）
         costs = {}
-        for oy in range(max(0, gy - near), min(fh - h, gy + near) + 1):
-            for ox in range(max(0, gx - near), min(fw - w, gx + near) + 1):
-                costs[(ox, oy)] = _sad(data, fw, tpl, w, h, ox, oy)
-        bx, by = min(costs, key=costs.get)
+        for gx, gy in ((gx, gy), cur):   # 粗找去了远处的，上一次的位置旁边也细看一遍：缩小以后旁边那个可能凑巧更像
+            if cur in costs:
+                break
+            for oy in range(max(0, gy - near), min(fh - h, gy + near) + 1):
+                for ox in range(max(0, gx - near), min(fw - w, gx + near) + 1):
+                    costs[(ox, oy)] = _sad(data, fw, tpl, w, h, ox, oy)
+        bx, by = min(costs, key=lambda p: (costs[p], away(*p)))
         c = costs[(bx, by)]
         fx = bx + (_vertex(costs[(bx - 1, by)], c, costs[(bx + 1, by)]) if (bx - 1, by) in costs and (bx + 1, by) in costs else 0)
         fy = by + (_vertex(costs[(bx, by - 1)], c, costs[(bx, by + 1)]) if (bx, by - 1) in costs and (bx, by + 1) in costs else 0)
-        out.append(dict(dx=round(fx - tx, 3), dy=round(fy - ty, 3), score=round(_zncc(tpl, _patch(data, fw, bx, by, w, h)), 4)))
         cur = (bx, by)
-    return out
+        return dict(dx=round(fx - tx, 3), dy=round(fy - ty, 3), score=round(_zncc(tpl, _patch(data, fw, bx, by, w, h)), 4))
+
+    return move

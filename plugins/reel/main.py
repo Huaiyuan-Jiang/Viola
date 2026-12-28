@@ -4,8 +4,11 @@
 look shots --around 一条接一条地等，每条都要等上一阵；同一部片子被反复从头 seek。卡点混剪那一类（二三十个短片源）光是逐个总览就要等很久。
 reel index 一部长片只解关键帧（x265 蓝光的关键帧大多落在换镜头处），短片每秒取一格，都用显卡解码；建好以后 reel sheet、reel find 一两秒出图。"""
 import argparse
+from . import masked
+from bisect import bisect_right
 from collections import Counter
 import hashlib
+import io
 import json
 import math
 import os
@@ -14,10 +17,11 @@ import shutil
 import stat
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 try:   # 可选：拼图时写秒数、标黑屏；没装就退回 ffmpeg 拼图，秒数写在回话里
-    from PIL import Image, ImageDraw, ImageFont, ImageStat
+    from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 except ImportError:   # pragma: no cover - 机器藏库时走这里
     Image = None
 
@@ -86,7 +90,7 @@ def is_link(path):
 
 def inside(work, given, what):
     """工作目录里的一个位置；出了工作目录、进了 .creator（scratch 除外）、路上有链接或目录联接、带 NTFS 流名的都不收。"""
-    text = str(given or '').strip().strip('"')
+    text = str(given or '')
     if not text:
         raise Bad(f'少了{what}。{USAGE}')
     if ':' in text or '\x00' in text:
@@ -168,6 +172,11 @@ def probe(fp, path):
 # ---------- 一部片子的片库 ----------
 
 def key_of(work, film):
+    return hashlib.sha1(f'{rel(work, film)}|{masked._sha(film)}'.encode('utf-8')).hexdigest()[:12]
+
+
+def old_key(work, film):
+    """以前给片库文件夹起名的办法：路径、大小、修改时间。换了内容、这三样都没变的，它分不出来。"""
     st = film.stat()
     return hashlib.sha1(f'{rel(work, film)}|{st.st_size}|{int(st.st_mtime)}'.encode('utf-8')).hexdigest()[:12]
 
@@ -198,6 +207,7 @@ class Film:
         self.name = rel(work, film)
         self.dir = lib / key_of(work, film)
         self.long = info['dur'] > LONG
+        self.old = False   # 有以前建的片库，但认不准是不是现在这份画面
 
     def meta(self):
         try:
@@ -329,6 +339,44 @@ class Job:
             self.fh.close()
 
 
+def same_picture(ff, f, t, tile):
+    """片库里这一格和片子现在这一秒解出来的是不是同一幅。两张都照建片库的办法缩小、存成 jpg 再比，缩成 64×36 块逐块看。"""
+    r = subprocess.run([ff, '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *(['-skip_frame', 'nokey'] if f.long else []), '-ss', f'{max(0.0, t - 0.0025):.4f}', '-i', str(f.film),
+                        '-map', '0:v:0', '-frames:v', '1', '-vf', f'scale={THUMB_W}:-2', '-q:v', '4', '-f', 'image2pipe', '-c:v', 'mjpeg', '-'],
+                       capture_output=True, timeout=30, creationflags=HIDE)
+    if r.returncode != 0 or not r.stdout:
+        return False
+    with Image.open(io.BytesIO(r.stdout)) as now, Image.open(tile) as was:
+        now, was = (im.convert('RGB').resize((64, 36), Image.Resampling.BOX) for im in (now, was))
+    return max(hi for _, hi in ImageChops.difference(now, was).getextrema()) <= 24
+
+
+def adopt(ff, work, lib, f):
+    """以前的版本建的片库，核过是现在这份片子的，换成现在的名字接着用，不用重建。
+    核两样：片子放进来早于建片库；抽 12 格（不到 12 格的全核）和现在解出来的是同一幅。有一样不对就不用旧的，f.old 记下来。"""
+    old, new = lib / old_key(work, f.film), f.dir
+    if is_link(old) or not (old / 'meta.json').is_file():
+        return
+    f.dir = old
+    try:
+        tiles = f.tiles()
+        f.old = bool(tiles)
+        st = f.film.stat()
+        if not tiles or Image is None or f.busy() or getattr(st, 'st_birthtime', st.st_ctime) > (old / 'seg_000.log').stat().st_mtime:
+            return
+        with ThreadPoolExecutor(4) as pool:
+            same = all(pool.map(lambda x: same_picture(ff, f, *x), thin(tiles, 12)))
+        if same:
+            if new.is_dir():
+                new.rmdir()   # 只删得掉空的
+            os.replace(old, new)
+            f.old = False
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass   # 核不了的当认不准
+    finally:
+        f.dir = new
+
+
 def known_info(work, lib, film):
     """建过片库的片子不再 ffprobe：片长、起点、宽高在 meta.json 里（文件夹名按路径、大小、修改时间算，片子换了就对不上）。
     素材里几十个短视频时，每条 sheet、find 都逐个 ffprobe 要多等好几秒。"""
@@ -343,20 +391,52 @@ def known_info(work, lib, film):
     return dict(info, codec=codec) if all(math.isfinite(v) for v in info.values()) and info['dur'] > 0 else None
 
 
+def left_out(work, film, dur, why):
+    """遮过一截的片子放不进片库，不碍着别的片子：这一条为什么看不了、改用什么看。码不是直接打在它自己身上的、后期记录有毛病的，照原来那句话说。"""
+    name = rel(work, film)
+    try:
+        roots, rows = masked._roots(work, name, 0., dur), []
+        if len(roots) == 1 and roots[0]['file'].casefold() == name.casefold() and not masked.selected_problem(work, name, 0., dur):
+            rows = [m for m in masked._masks(work) if not m['auto'] and masked._same(work, roots[0], m['root'])]
+    except masked.BROKEN:
+        rows = []
+    if not rows:
+        return f'{name}：{why}'
+    spans = '、'.join(dict.fromkeys(f'第 {max(0., m["root"]["lo"]):.1f} 到 {min(dur, m["root"]["hi"]):.1f} 秒（{m["name"]}）' for m in rows))
+    said = f'"{name}"' if ' ' in name else name
+    return (f'{name}：{spans}遮过。片库要放整条片子的小图，遮住的东西会露出来，所以这一条不进片库，别的片子照常。'
+            f'看它整条用 look overview {said}，看哪一刻用 look frames {said} --at 秒数，遮过的地方给的是遮好的画面。')
+
+
+def few(lines):
+    return lines[:6] + ([f'还有 {len(lines) - 6} 条片子也遮过，同样的看法。'] if len(lines) > 6 else [])
+
+
 def films_for(work, lib, fp, given):
-    out, bad = [], []
+    """回 (能看的片子, 读不出的名字, 遮过一截进不了片库的各一句话)。一条都不能看、又有遮过的，抛 Bad。"""
+    out, bad, held, began = [], [], [], time.monotonic()
     for film in given:
         known = known_info(work, lib, film)
         info = known or probe(fp, film)
         if not info:
             bad.append(rel(work, film))
             continue
-        f = Film(work, lib, film, info)
+        try:
+            picked, at, _ = masked.safe(work, film, 0, info['dur'], '看片库', Bad)
+            if at:
+                raise Bad('片库起点和遮挡不一致，请重新遮好整段。')
+        except Bad as exc:
+            held.append(left_out(work, film, info['dur'], exc))
+            continue
+        f = Film(work, lib, Path(work) / picked, info)
+        m = f.meta()
+        if not m and time.monotonic() - began < FOREGROUND / 2:
+            adopt(tools()[0], work, lib, f)
+            m = f.meta()
         f.dir.mkdir(exist_ok=True)
         if is_link(f.dir):
             raise Bad(f'{rel(work, f.dir)} 是链接，片库不往里写。')
-        m = {} if known else f.meta()
-        if m and not f.busy():   # 以前建的没记编码：问到了补进去，下次不再问。几条命令可能同时头一次看：只读一次、只补编码，临时文件各用各的
+        if m and not known and not f.busy():   # 以前建的没记编码：问到了补进去，下次不再问。几条命令可能同时头一次看：只读一次、只补编码，临时文件各用各的
             tmp = f.dir / f'meta.json.{os.getpid()}.tmp'
             try:
                 tmp.write_text(json.dumps(dict(m, **f.info), ensure_ascii=False), encoding='utf-8')
@@ -364,7 +444,9 @@ def films_for(work, lib, fp, given):
             except OSError:   # 别人正开着这份记录，换不上：不留半截的，下次再补
                 tmp.unlink(missing_ok=True)
         out.append(f)
-    return out, bad
+    if held and not out:
+        raise Bad('\n'.join(few(held)))
+    return out, bad, held
 
 
 def mins(s):
@@ -375,18 +457,21 @@ def index(work, a, ctx):
     ff, fp = tools()
     lib = store(work)
     given = [x for p in (a.paths or ['素材']) for x in films_under(work, p)]
-    films, bad = films_for(work, lib, fp, dict.fromkeys(given))
+    films, bad, held = films_for(work, lib, fp, dict.fromkeys(given))
     later = bool(ctx.get('later'))
     stopping = ctx.get('stopping') or (lambda: False)
     budget = math.inf if later else FOREGROUND
     began = time.monotonic()
-    todo = sorted((f for f in films if not f.done() and not f.meta().get('failed') and not f.busy()), key=lambda f: f.info['dur'])   # 短的先建，先能看
+    todo = sorted((f for f in films if not f.done() and not f.busy()), key=lambda f: f.info['dur'])   # 短的先建，先能看
     others = [f for f in films if not f.done() and f.busy()]
     running, finished, failed = [], [], []
     try:
         while todo or running:
             while todo and len(running) < PARALLEL and time.monotonic() - began < budget:
-                job = Job(ff, todo.pop(0))
+                film = todo.pop(0)
+                if film.meta().get('failed'):
+                    film.save(failed='')
+                job = Job(ff, film)
                 running.append(job)
             for job in list(running):
                 (job.f.dir / 'busy').touch()
@@ -421,15 +506,19 @@ def index(work, a, ctx):
             lines.append(f'{f.name}（{mins(f.info["dur"])}，{how}）：建到 {mins(f.covered())}，还没完。')
     for b in bad:
         lines.append(f'{b}：读不出片长或没有画面，跳过。')
+    lines += held
     left = [f for f in films if not f.done() and not f.meta().get('failed') and f not in others]
     head = f'片库 {len(films)} 个片子，用了 {time.monotonic() - began:.0f} 秒。'
     if left and not stopping():
-        args = ' '.join(f'"{p}"' if ' ' in p else p for p in (a.paths or []))
+        if 'handoff' not in ctx:
+            return head + '还有片子没建完，请从软件里重新发起。', 1
+        files = [f.name for f in left]
+        command = ctx['handoff']('reel', 'index', '--', *files, files=files)
         lines.append(f'还有 {len(left)} 个没建完，放后台接着建（不占你的时间，建好的部分现在就能看）：'
-                     f'python .creator/kit/tool.py later @reel index {args}'.rstrip())
+                     f'python .creator/kit/tool.py {command}')
     lines.append('看片：reel sheet 片子 --range 起..止（格子上是原片秒数，排进时间线就写这个秒数）；'
                  '翻全部片源：reel sheet 文件夹；按台词找：reel find 关键词（要先 material 转台词）。')
-    return head + '\n' + '\n'.join(lines), 0 if not failed else 1
+    return head + '\n' + '\n'.join(lines), 0 if films and not failed else 1
 
 
 # ---------- 拼图 ----------
@@ -468,6 +557,14 @@ def font(size):
     return ImageFont.load_default()
 
 
+def visible_rgb(im):
+    """转 RGB 之前先把透明的地方铺上底：直接丢掉透明度，被透明盖掉的颜色又会露出来。"""
+    rgba = im.convert('RGBA')
+    base = Image.new('RGB', rgba.size, (32, 32, 32))
+    base.paste(rgba, mask=rgba.getchannel('A'))
+    return base
+
+
 def draw_sheet(rows, out, cols, tile_w, max_width):
     """rows: [(行标题或 None, [(秒, 小图)])]；每格左上角写秒数，太暗的格子标「黑」。回 [(秒, 是否黑)]。"""
     cols = max(1, min(cols, (max_width - 4) // (tile_w + 4)))
@@ -497,7 +594,7 @@ def draw_sheet(rows, out, cols, tile_w, max_width):
                 continue
             t, p = item[0], item[1]
             with Image.open(p) as im:
-                im = im.convert('RGB')
+                im = visible_rgb(im)
                 dark = ImageStat.Stat(im.convert('L')).mean[0] < 18
                 im.thumbnail((tile_w, tile_h))
             sheet.paste(im, (x + (tile_w - im.width) // 2, y + (tile_h - im.height) // 2))
@@ -564,16 +661,19 @@ def make_sheet(work, ctx, rows, tag, cols):
 
 
 def library_of(work, src):
-    """已经建过片库的片子：[(Film, 片子)]；没建的单独列出来。"""
+    """这个片子、这个文件夹里的片子：回 (能看片库的, 遮过一截看不了的各一句话)。"""
     _, fp = tools()
     lib = store(work)
-    films, bad = films_for(work, lib, fp, films_under(work, src))
-    return films, bad
+    films, _, held = films_for(work, lib, fp, films_under(work, src))
+    return films, held
 
 
-def need_index(names):
-    return ('这些片子还没建片库：' + '、'.join(names[:6]) + ('等' if len(names) > 6 else '') +
-            '。先跑 reel index（长片在后台建，建好的部分随时能看）。')
+def need_index(films):
+    said = ''
+    for old, head in ((False, '这些片子还没建片库：'), (True, '这些片子以前建过片库，但认不准那些小图是不是现在这份画面，先不用：')):
+        names = [f.name for f in films if f.old == old]
+        said += head + '、'.join(names[:6]) + ('等' if len(names) > 6 else '') + '。' if names else ''
+    return said + '先跑 reel index（长片在后台建，建好的部分随时能看）。'
 
 
 def sheet_args(a):
@@ -609,12 +709,12 @@ def sheet(work, a, ctx):
     if n > most:   # 窄的模型一张图少放几格
         n = most
         spans = [(t, lo, hi, min(k, most)) for t, lo, hi, k in spans] if spans else None
-    films, bad = library_of(work, a.src)
-    empty = [f.name for f in films if not f.tiles()]
+    films, held = library_of(work, a.src)
+    empty = [f for f in films if not f.tiles()]
     if len(films) > 1:   # 文件夹：每个片子一行
         have = [f for f in films if f.tiles()]
         if not have:
-            raise Bad(need_index(empty))
+            raise Bad('\n'.join([need_index(empty), *few(held)]))
         per = cols
         outs, said = [], []
         rows_per_sheet = max(1, min(PER_SHEET // per, tall // (tile_h + 26)))
@@ -631,15 +731,15 @@ def sheet(work, a, ctx):
         text.append('用读图工具打开才算看过。看中哪一段，再 reel sheet 那个片子 --range 起..止 细看。')
         if empty:
             text.append(need_index(empty))
-        return '\n'.join(text + said), 0
+        return '\n'.join(text + said + few(held)), 0
     f = films[0] if films else None
     if not f:
         raise Bad(f'{a.src} 读不出片长或没有画面。')
     tiles = f.tiles()
     if not tiles:
-        raise Bad(need_index([f.name]))
+        raise Bad('\n'.join([need_index([f]), *few(held)]))
     dur = f.info['dur']
-    notes = []
+    notes = few(held)
     rows = []
     for title, lo, hi, k in spans or [(None, 0.0, dur, n)]:
         got = [x for x in tiles if lo <= x[0] <= hi]
@@ -684,9 +784,38 @@ STAMP = re.compile(r'^\[(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\s*[–\-~]\s*(?:(\d+):)
 SRT_TIME = re.compile(r'(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)')
 
 
+def stamped(man, m):
+    """一份转写里带秒数的句子，按先后排。"""
+    out = []
+    for seg in m.get('segments') or []:
+        p = man.parent / str((seg or {}).get('file', '')) if isinstance(seg, dict) else None
+        if not p or p.parent != man.parent or not p.is_file() or is_link(p):
+            continue
+        for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+            x = STAMP.match(line.strip())
+            if x:
+                a = int(x[1] or 0) * 3600 + int(x[2]) * 60 + float(x[3])
+                b = int(x[4] or 0) * 3600 + int(x[5]) * 60 + float(x[6])
+                out.append((a, b, x[7].strip()))
+    return sorted(out)
+
+
+def ends_print(path):
+    """老版 material 给 64 MB 以上的片子记的指纹：大小和头尾各 4 MB。没那么大的当时就是整份，回空。"""
+    size, part = path.stat().st_size, 4 << 20
+    if size <= 64 << 20:
+        return ''
+    h = hashlib.sha256(str(size).encode())
+    with path.open('rb') as f:
+        for at in (0, size - part):
+            f.seek(at)
+            h.update(f.read(part))
+    return h.hexdigest()
+
+
 def speech(work, f):
     """这部片子的台词 [(起, 止, 字)]：先找 material 转好的（.creator/scratch/material/*/manifest.json 的 source 对得上），再找同名 .srt。"""
-    out = []
+    out, old, ends = [], [], None
     mat = work / '.creator' / 'scratch' / 'material'
     if mat.is_dir() and not is_link(mat):
         for man in sorted(mat.glob('*/manifest.json')):
@@ -698,18 +827,20 @@ def speech(work, f):
                 continue
             if not isinstance(m, dict) or str(m.get('source', '')).replace('\\', '/') != f.name:
                 continue
-            for seg in m.get('segments') or []:
-                p = man.parent / str((seg or {}).get('file', '')) if isinstance(seg, dict) else None
-                if not p or p.parent != man.parent or not p.is_file() or is_link(p):
-                    continue
-                for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
-                    x = STAMP.match(line.strip())
-                    if x:
-                        a = int(x[1] or 0) * 3600 + int(x[2]) * 60 + float(x[3])
-                        b = int(x[4] or 0) * 3600 + int(x[5]) * 60 + float(x[6])
-                        out.append((a, b, x[7].strip()))
-            if out:
-                return sorted(out)
+            if m.get('mode', 'timed') != 'timed':
+                continue
+            if ends is None:
+                ends = ends_print(f.film)
+            if ends and m.get('fingerprint') == ends and not m.get('confirmed_sha256'):   # 老版转的大片子，清单里只有头尾：没有整份核得上的才用它
+                old.append((man, m))
+                continue
+            if masked._sha(f.film) not in (m.get('fingerprint'), m.get('confirmed_sha256')):   # 后一个是用户说过没换过的老录音
+                continue
+            if out := stamped(man, m):
+                return out
+        for man, m in old:
+            if out := stamped(man, m):
+                return out
     srt = f.film.with_suffix('.srt')
     if srt.is_file() and not is_link(srt):
         blocks = re.split(r'\n\s*\n', srt.read_text(encoding='utf-8', errors='replace'))
@@ -732,7 +863,7 @@ def find(work, a, ctx):
     span = secs(a.span, '--span')
     if not 2 <= span <= 120:
         raise Bad('--span 写 2 到 120 秒。')
-    films, _ = library_of(work, a.src or '素材')
+    films, held = library_of(work, a.src or '素材')
     hits, no_text = [], []
     for f in films:
         lines = speech(work, f)
@@ -748,14 +879,17 @@ def find(work, a, ctx):
             msg += '这些片子还没有台词：' + '、'.join(no_text[:6]) + '。先跑 material 片子 转台词（本机转，两小时的片子两三分钟），转完再 reel find。'
         else:
             msg += '换个说法（人名、地名、动作），或者直接 reel sheet 片子 --range 翻画面。'
-        return msg, 1
+        return '\n'.join([msg, *(['下面这些没有搜：', *few(held)] if held else [])]), 1
     text = [f'找到 {len(hits)} 句：']
     text += [f'  {i + 1}. {f.name} {s:.1f}–{e:.1f} {w}' for i, (f, s, e, w) in enumerate(hits[:40])]
-    cells, missing = [], []
+    cells, missing, indexes = [], [], {}
     for i, (f, s, e, w) in enumerate(hits[:12]):
-        tiles = f.tiles()
-        before = [x for x in tiles if x[0] <= s][-1:]   # 开口说话时画面上那个镜头：它前面最近的一格
-        got = before + [x for x in tiles if s < x[0] <= s + span]
+        if f.name not in indexes:
+            indexes[f.name] = f.tiles()
+        tiles = indexes[f.name]
+        lo = bisect_right(tiles, s, key=lambda x: x[0])
+        hi = bisect_right(tiles, s + span, key=lambda x: x[0])
+        got = tiles[max(0, lo-1):hi]
         if got:
             cells.append((f'{i + 1}. {Path(f.name).stem[:16]} {s:.1f}「{w[:14]}」', (thin(got, 3) + [None, None])[:3]))
         else:
@@ -773,7 +907,7 @@ def find(work, a, ctx):
         ctx.get('emit', lambda *x, **k: None)('evidence', command='find', source=hits[0][0].name, files=[rel(work, out)])
     if missing:
         text.append('第 ' + '、'.join(map(str, missing)) + ' 句那里片库还没有画面（reel index 还没建到），建完再 reel sheet 片子 --around 秒数。')
-    return '\n'.join(text), 0
+    return '\n'.join([*text, *(['下面这些没有搜：', *few(held)] if held else [])]), 0
 
 
 # ---------- 照单子或时间线拼核对图 ----------
@@ -824,22 +958,27 @@ def shots_of_timeline(work, given, track):
     return sorted(out)
 
 
+def _table_start(lines):
+    return next((i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')), len(lines))
+
+
 def shots_of_rows(path):
     """画面单子（素材 从第几秒 用几秒 [放在第几秒] …）或挑段单子（素材 从第几秒 到第几秒 用几秒 靠近第几秒 …）。"""
     try:
         lines = path.read_text(encoding='utf-8-sig').splitlines()
     except (OSError, UnicodeDecodeError):
         raise Bad(f'{path.name} 读不了，要 UTF-8 的 .tsv。') from None
-    if not lines:
+    start = _table_start(lines)
+    if start == len(lines):
         raise Bad(f'{path.name} 是空的。')
-    head = [h.strip() for h in lines[0].split('\t')]
+    head = [h.strip() for h in lines[start].split('\t')]
     col = {h: i for i, h in enumerate(head)}
     if '素材' not in col or '从第几秒' not in col or '用几秒' not in col:
         raise Bad(f'{path.name} 的表头要有「素材」「从第几秒」「用几秒」，现在是：{"、".join(head)}。')
     at = col.get('靠近第几秒')
     out, clock, errors = [], 0.0, []
-    for number, line in enumerate(lines[1:], 2):
-        if not line.strip():
+    for number, line in enumerate(lines[start+1:], start+2):
+        if not line.strip() or line.lstrip().startswith('#'):
             continue
         cells = line.split('\t') + [''] * len(head)
         dur = finite(cells[col['用几秒']])
@@ -863,12 +1002,15 @@ def grab_one(work, media, t, folder):
     """片库里没有挨得够近的格子时，用处理器单取一帧（不带显卡参数，零点几秒）。"""
     ff = tools()[0]
     folder.mkdir(exist_ok=True)
-    out = folder / f'{hashlib.sha1(f"{media}|{t:.3f}".encode("utf-8")).hexdigest()[:12]}.jpg'
+    picked, t, _ = masked.still(work, media, t, '取核对图', Bad, ff)
+    media = Path(work) / picked
+    version = masked._sha(media)
+    out = folder / f'{hashlib.sha1(f"{media}|{version}|{t:.3f}".encode("utf-8")).hexdigest()[:12]}.jpg'
     if out.is_file():
         return out
-    r = subprocess.run([ff, '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{max(0.0, t):.3f}', '-i', str(media), '-frames:v', '1',
+    r = subprocess.run([ff, '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, t):.3f}', '-i', str(media), '-frames:v', '1',
                         '-vf', f'scale={THUMB_W}:-2', '-q:v', '4', '-y', str(out)], capture_output=True, timeout=60, creationflags=HIDE)
-    return out if r.returncode == 0 and out.is_file() else None
+    return out if r.returncode == 0 and out.is_file() and version == masked._sha(media) else None
 
 
 def board(work, a, ctx):
@@ -887,7 +1029,7 @@ def board(work, a, ctx):
     if is_link(grabbed):
         raise Bad('片库的 board 文件夹是链接，不往里写。')
     cols, _, most, _, _ = layout(ctx, COLS)
-    films, items, notes, slow = {}, [], [], 0
+    films, items, notes, unsure, slow = {}, [], [], [], 0   # unsure：认不准遮没遮好的那几镜，不放进图里，别的镜照出
     began = time.monotonic()
     for k, (start, media, cin, dur) in enumerate(shots, 1):
         label = f'{k} @{start:.1f}'
@@ -900,24 +1042,36 @@ def board(work, a, ctx):
             notes.append(f'第 {k} 镜：找不到 {media}。')
             continue
         if path.suffix.lower() in STILL:
+            try:
+                masked.safe(work, path, 0, .001, '片库核对', Bad)
+            except Bad as e:
+                unsure.append(f'第 {k} 镜：未核，{e}')
+                continue
             items.append((start, path, label))
             continue
+        if (Path(work) / masked.HOME).exists():
+            films[path] = None, []  # 邻近格子可能在遮挡区间外，只认实际入点。
         if path not in films:
-            films[path] = (films_for(work, lib, fp, [path])[0] or [None])[0]
-        f = films[path]
-        tiles = f.tiles() if f else []
-        near = [x for x in tiles if x[0] <= cin + 0.5]
-        pick = near[-1] if near else None
+            f = (films_for(work, lib, fp, [path])[0] or [None])[0]
+            films[path] = f, f.tiles() if f else []
+        f, tiles = films[path]
+        i = bisect_right(tiles, cin + .5, key=lambda x: x[0])
+        pick = tiles[i-1] if i else None
         tolerance = 1.0 if not (f and f.long) else 20.0
         if f and f.long and pick:   # 长片只有关键帧：这一镜中间要是又有关键帧，多半是换了镜头
-            inner = [x for x in tiles if cin + 0.3 < x[0] < cin + dur - 0.2]
+            j = bisect_right(tiles, cin + .3, key=lambda x: x[0])
+            inner = tiles[j:j+1] if j < len(tiles) and tiles[j][0] < cin + dur - .2 else []
             if inner:
                 notes.append(f'第 {k} 镜（{Path(media).name} {cin:.1f} 起 {dur:.1f} 秒）中间 {inner[0][0]:.1f} 秒处片子换了画面，看看要不要缩短或挪入点。')
         if not pick or cin - pick[0] > tolerance:
             if time.monotonic() - began > 60:
                 notes.append(f'第 {k} 镜：片库里没有这一秒附近的格子，时间不够没再单取。')
                 continue
-            one = grab_one(work, path, cin, grabbed)
+            try:
+                one = grab_one(work, path, cin, grabbed)
+            except Bad as e:
+                unsure.append(f'第 {k} 镜：未核，{e}')
+                continue
             slow += 1
             if not one:
                 notes.append(f'第 {k} 镜：{Path(media).name} 第 {cin:.1f} 秒取不出画面（超出片长？）。')
@@ -925,7 +1079,7 @@ def board(work, a, ctx):
             pick = (cin, one)
         items.append((start, pick[1], label))
     if not items:
-        raise Bad('一镜都拼不出来：' + '；'.join(notes[:4]))
+        raise Bad('一镜都拼不出来：' + '；'.join([*unsure, *notes][:4]))
     outs = []
     for i in range(0, len(items), most):
         out, facts = make_sheet(work, ctx, [(None, items[i:i + most])], 'board', COLS)
@@ -933,6 +1087,7 @@ def board(work, a, ctx):
         notes += [f'第 {items[i + j][2].split()[0]} 镜几乎全黑。' for j, (t, dark) in enumerate(facts) if dark]
     text = [f'核对图 {len(outs)} 张，{len(items)} 镜，每镜一格（入点那一帧，静图就是图本身），格子左上角是「第几镜 @时间线秒」：']
     text += [rel(work, o) for o in outs]
+    text += unsure
     text.append('用读图工具打开才算看过。这是挑画面用的：字幕、推拉、裁切不在图上；看字和位置才出试看。换了镜头再敲一遍这条，一两秒出图。')
     if slow:
         text.append(f'有 {slow} 镜片库里没有挨得够近的格子，单取了一帧；先 reel index 素材 建好片库会更快。')
@@ -1011,12 +1166,13 @@ def claims_of(path, shots):
         lines = path.read_text(encoding='utf-8-sig').splitlines()
     except (OSError, UnicodeDecodeError):
         raise Bad(f'{path.name} 读不了，要 UTF-8 的 .tsv。') from None
+    lines = lines[_table_start(lines):]
     head = [h.strip() for h in (lines[0].split('\t') if lines else [])]
     if '为什么' not in head:
         return {}
     why = head.index('为什么')
     rows = shots_of_rows(path)
-    texts = [c.split('\t')[why].strip() if len(c.split('\t')) > why else '' for c in lines[1:] if c.strip()]
+    texts = [c.split('\t')[why].strip() if len(c.split('\t')) > why else '' for c in lines[1:] if c.strip() and not c.lstrip().startswith('#')]
     texts = texts[:len(rows)]
     if len(rows) == len(shots):
         return {k: texts[k] for k in range(len(shots)) if k < len(texts)}
@@ -1028,17 +1184,20 @@ def claims_of(path, shots):
     return out
 
 
-def film_frame(film, t, folder):
+def film_frame(film, t, folder, work=None):
     """从成片取 t 秒那一帧（处理器，不带显卡参数）。"""
     ff = tools()[0]
     folder.mkdir(exist_ok=True)
-    st = film.stat()
-    out = folder / f'{hashlib.sha1(f"{film}|{st.st_size}|{int(st.st_mtime)}|{t:.3f}".encode("utf-8")).hexdigest()[:14]}.jpg'
+    if work is not None:
+        picked, t, _ = masked.still(work, film, t, '核对成片', Bad, ff)
+        film = Path(work) / picked
+    version = masked._sha(film)
+    out = folder / f'{hashlib.sha1(f"{film}|{version}|{t:.3f}".encode("utf-8")).hexdigest()[:14]}.jpg'
     if out.is_file():
         return out
-    r = subprocess.run([ff, '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{max(0.0, t):.3f}', '-i', str(film), '-frames:v', '1',
+    r = subprocess.run([ff, '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, t):.3f}', '-i', str(film), '-frames:v', '1',
                         '-vf', 'scale=480:-2', '-q:v', '4', '-y', str(out)], capture_output=True, timeout=60, creationflags=HIDE)
-    return out if r.returncode == 0 and out.is_file() else None
+    return out if r.returncode == 0 and out.is_file() and version == masked._sha(film) else None
 
 
 FACE_MODELS = {}   # 模型文件路径对载好的模型（载不进来是 None）
@@ -1139,7 +1298,7 @@ def draw_review(rows, out, ctx):
         x = 4
         for p in ps:
             with Image.open(p) as im:
-                im = im.convert('RGB')
+                im = visible_rgb(im)
                 im.thumbnail((tile, th))
             sheet.paste(im, (x + (tile - im.width) // 2, y + (th - im.height) // 2))
             x += tile + 4
@@ -1195,7 +1354,7 @@ def review(work, a, ctx, shots):
                 if time.monotonic() - began > 90:
                     short += 1
                     break
-                p = film_frame(film, t, folder)
+                p = film_frame(film, t, folder, work)
                 if p:
                     pics.append(p)
         else:
@@ -1204,7 +1363,9 @@ def review(work, a, ctx, shots):
                 if not path.is_file():
                     raise Bad(f'找不到 {media}，请补齐素材。')
                 still = path.suffix.lower() in STILL
-                if not still:
+                if still:
+                    masked.safe(work, path, 0, .001, '片库核对', Bad)
+                else:
                     words.append(f'素材入点 {cin:g} 秒，出点 {cin+dur:g} 秒')
                 edge = min(.08, dur / 6)
                 for label, offset in ([('静图', 0)] if still else [('首', 0), ('中', dur/2), ('尾', dur-edge)]):
@@ -1213,7 +1374,7 @@ def review(work, a, ctx, shots):
                         words.append('未核，取图超时。请分段重试。')
                         break
                     try:
-                        p = path if still else film_frame(path, cin+offset, folder)
+                        p = path if still else film_frame(path, cin+offset, folder, work)
                         if not p:
                             raise Bad('取不到帧，请核对片长和入点。')
                         with Image.open(p) as im:
@@ -1286,7 +1447,8 @@ def run(args, ctx):
         return story.run(sys.modules[__name__], args[1:], ctx)
     if not args or args[0] in ('-h', '--help', 'help'):
         return USAGE, 0 if args else 1
-    if any(x in ('-h', '--help') for x in args[1:]) or args[1:] == ['help']:   # find help 素材/a.mp4 是找「help」这个词
+    options = args[:args.index('--')] if '--' in args else args
+    if any(x in ('-h', '--help') for x in options[1:]) or args[1:] == ['help']:   # find help 素材/a.mp4 是找「help」这个词
         return USAGE, 0
     try:
         a = parser().parse_args(list(args))

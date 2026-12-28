@@ -12,6 +12,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import clock
+
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 WAIT = 1800   # 要补倒、要把片段截成小片时会久一点
 WHAT = dict(jianying='剪映草稿', nle='剪辑工程', pr='剪辑工程', board='分镜表')
@@ -33,6 +35,7 @@ class Swap:
         self.doc, self.look = got.get('doc') if got.get('changed') else doc, got.get('look') or {}
         self.swapped, self.raw, self.kept, self.bare = got.get('swapped') or 0, got.get('raw') or [], got.get('kept') or [], got.get('bare') or []
         self.good = got.get('good') is True
+        self.seams = got.get('seams') or []   # [素材, 从, 到, 取帧早了几秒]：处理好的画面真从第几秒换到第几秒。最后一个数只有时刻记到毫秒的片源才带
         self.loose = [x for x in got.get('loose') or [] if isinstance(x, str)]   # 遮过的几秒没带着、用户又没点过「用」的：只提醒
 
     def said(self):
@@ -90,8 +93,26 @@ def _used(work):
     return '没准' if any(work.glob('*/*/活.json')) else ''
 
 
+def unsure(work, doc):
+    """时间线用到了时刻往回跳过的 ts、mpg 里说不准的那一截（clock.py）：回那句话，没有回空的。藏起来的也看，工程里都带着。
+    换成后期成片的那几段，底下的原片由软件自己的程序查（shell/cut/clock.cjs）。"""
+    bad = []
+    for c in (c for t in doc.get('tracks') or [] for c in t.get('clips') or [] if c.get('media') and not c.get('solid')):
+        start = float(c.get('in') or 0)
+        end = start + (.002 if c.get('freeze') else float(c.get('duration') or 0) * float(c.get('speed') or 1))
+        try:
+            at = clock.jump(Path(work) / c['media'], work)
+        except clock.Unread:   # 没打码的照常导；打过码的，软件自己的程序那边不放行
+            continue
+        if at is not None and end > at + 1e-3 and c['media'] not in bad:
+            bad.append(c['media'])
+    return clock.said(clock.EXPORT, *bad) if bad else ''
+
+
 def mended(work, doc, name, to, why=''):
     """回 Swap。name 是集名，to：jianying、nle、pr、board，why 是成员写的原因。不用换的，时间线原样交回。"""
+    if to != 'board' and (why_not := unsure(work, doc)):
+        raise Held(why_not)
     used = _used(work)
     if not used:
         return Swap(doc)

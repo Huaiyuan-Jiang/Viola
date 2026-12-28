@@ -30,6 +30,20 @@ DENIED = '函数 {name} 会另开 AI、定时运行或给别处发消息，软�
 LATE = '外部工具 {server} 的 {name} 超过 {s} 秒没有回应，软件按超时停了这次调用。'
 
 
+AWAY = '{name} 的 {function} 会扣用户账号里的积分，要软件核对过用户的答应才能调；这会儿问不到软件，这次没有调，也没有扣。过几秒再试一次，还不行就告诉用户。'
+
+
+def allowed(name, function, project, arguments):
+    """'' 是这一次可以调；不然是给成员的那句话。用户答应没有，由正开着这个项目的软件来核对：中继跑在成员的 AI 程序里，核对签名的钥匙不能交到这边。"""
+    from core.desk import project as desk
+    try:
+        got = desk.hand(project, ['paid', 'mcp', name, function, json.dumps(arguments, ensure_ascii=False)])
+        why, code = json.loads(got['text']) if got and got['code'] == 0 else ('', 1)
+    except (OSError, ValueError, TypeError, desk.No):
+        why, code = '', 1
+    return why or (AWAY.format(name=name, function=function) if code else '')
+
+
 # ---- Windows 凭据管理器（写入和删除，给外壳导入和设置页用）
 
 def _advapi():
@@ -169,10 +183,11 @@ class Relay:
             called = str((msg.get('params') or {}).get('name') or '')
             if config.denied(called, self.words):
                 return self.error(ident, DENIED.format(name=called), -32601)
-            if self.paid is not None and (why := spend.check(self.name, called, self.project, self.paid, (msg.get('params') or {}).get('arguments'))):
+            given = (msg.get('params') or {}).get('arguments')
+            if self.paid is not None and spend.charges(self.paid, called, given if isinstance(given, dict) else {}) and (why := allowed(self.name, called, self.project, given)):
                 return self.error(ident, why)
             with self.lock:
-                self.calls[ident] = (called, time.monotonic() + self.timeout)
+                self.calls[ident] = (called, time.monotonic() + self.timeout, (msg.get('params') or {}).get('arguments'))
         elif method == 'tools/list' and ident is not None:
             with self.lock:
                 self.lists.add(ident)
@@ -201,6 +216,8 @@ class Relay:
         result = msg.get('result') if isinstance(msg.get('result'), dict) else None
         if listing and result is not None:
             result['tools'] = [t for t in result.get('tools') or [] if isinstance(t, dict) and not config.denied(t.get('name', ''), self.words)]
+        if call and result is not None and self.paid is not None:
+            spend.heard(self.name, call[0], self.project, call[2])
         if call and result is not None:
             result['content'] = self.clipped(result.get('content'))
         self.write(msg)
@@ -224,7 +241,7 @@ class Relay:
                 for ident, _ in due:
                     self.calls.pop(ident)
                     self.late.add(ident)
-            for ident, (called, _) in due:
+            for ident, (called, *_) in due:
                 self.error(ident, LATE.format(server=self.name, name=called, s=round(self.timeout)))
                 try:
                     self.link.send(dict(jsonrpc='2.0', method='notifications/cancelled', params=dict(requestId=ident, reason='timeout')))

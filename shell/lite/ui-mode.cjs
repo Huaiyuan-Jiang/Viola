@@ -28,7 +28,7 @@ function json(ud, name) { try { return JSON.parse(fs.readFileSync(path.join(ud, 
 function usedBefore(ud) {
   const recent = json(ud, 'recent.json');
   if (Array.isArray(recent) ? recent.length : recent && typeof recent === 'object' && recent.folder) return true;
-  for (const name of ['prefs.json', 'shell-settings.json']) { const v = json(ud, name); if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) return true; }
+  for (const name of ['prefs.json', 'shell-settings.json']) { const v = json(ud, name); if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => !k.startsWith('telemetry'))) return true; }   // 统计说明框（ui/telemetry-notice.js）比选界面先出，它记的那几项不算用过
   const onboard = json(ud, 'onboard.json');
   return !!onboard && (onboard.state === 'skipped' || onboard.state === 'done');
 }

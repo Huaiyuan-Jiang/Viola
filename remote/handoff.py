@@ -97,7 +97,7 @@ def _fields(kind, params):
         q = int(q) if isinstance(q, str) and q.isdigit() else q
         if type(q) is not int or q < 1:
             raise HttpError(400, '问题编号无效。')
-        return dict(question=q, text=params.get('text'), to=to)
+        return dict(question=q, text=params.get('text'), to=to, **({'listenPick': params['listenPick']} if 'listenPick' in params else {}))
     if kind == 'cancel':
         return dict(seat=params.get('seat') if isinstance(params.get('seat'), str) else '')
     if kind == 'approve':   # 「同意」 on the check list the members proposed, for the version the phone was shown
@@ -107,7 +107,12 @@ def _fields(kind, params):
     if kind == 'waive':     # 「放行」 one check that did not pass
         if not isinstance(params.get('name'), str) or not params['name'].strip():
             raise HttpError(400, '缺少要放行的检查。')
-        return dict(name=params['name'], reason=params.get('reason') if isinstance(params.get('reason'), str) else '')
+        fields = dict(name=params['name'], reason=params.get('reason') if isinstance(params.get('reason'), str) else '')
+        if 'scope' in params:
+            if not isinstance(params['scope'], dict):
+                raise HttpError(400, '没认出要放行的交付，请重新打开检查。')
+            fields['scope'] = params['scope']
+        return fields
     return None
 
 

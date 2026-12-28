@@ -46,6 +46,8 @@ import urllib.request
 import uuid
 import zipfile
 
+# 窗口回执的钥匙：进程一起来就从环境里拿掉，npm、转写试转和 ffmpeg 都拿不到；装好以后要记下装在哪，那时才交给核心（go）
+WINDOW_KEY = os.environ.pop('CREATOR_WINDOW_KEY', '')
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -389,16 +391,40 @@ class Job:
     def begin(self):
         base = self.root / '.staging'
         base.mkdir(parents=True, exist_ok=True)
-        for old in base.iterdir():   # 上次没收拾干净的（中途断电、退出时等不及被结束），不管是哪个程序留下的；主进程一次只起一个安装
-            remove(old)
+        # 只在持有本程序的锁时收拾它的目录。两种共用 Node 的安装也共用锁。
+        names = ('mcode', 'dsh', 'node') if self.program in ('mcode', 'dsh') else (self.program,)
+        for name in names:
+            kept, final = self.left(name, 'old'), self.root / name
+            if kept and not final.exists():
+                # 正式的那份不在，就是换到一半断了，最后挪开的那份一定是完整的。更早的可能是以前的版本删到一半留下的，不能拿来用
+                settle(lambda: os.replace(max(kept, key=born), final), self.stop)
+            for item in self.left(name, 'gone') + (self.left(name) if name == self.program else []):
+                remove(item)
         self.staging = base / f'{self.program}-{uuid.uuid4().hex[:8]}'
         self.staging.mkdir()
+
+    def left(self, name, kind=''):
+        """.staging 里以前留下的：装到一半的（不带 kind）、挪开的旧程序（old，都是完整的）、正在删的旧程序（gone）。不认链接。"""
+        shape = re.compile(name + (f'-{kind}' if kind else '') + r'-[0-9a-f]{8}')
+        base = self.root / '.staging'
+        return [p for p in (base.iterdir() if base.is_dir() else ()) if shape.fullmatch(p.name) and p.is_dir()
+                and not p.is_symlink() and getattr(p.lstat(), 'st_reparse_tag', 0) != 0xA0000003]
+
+    def retire(self, name):
+        """正式的那份能用了，挪开过的旧程序（这一次的，还有以前没删掉的）都收掉。先改名成 gone 再删：删到一半断了，也不会被当成完整的找回来。"""
+        for old in self.left(name, 'old'):
+            gone = old.with_name(f'{name}-gone-{uuid.uuid4().hex[:8]}')
+            try:
+                settle(lambda: os.replace(old, gone), self.stop, tries=6)
+            except OSError:
+                continue   # 被别的程序占着，整份留着，下次装的时候再收
+            remove(gone)
 
     def place(self, built, name):
         """把核对、试跑过的 built 换名成正式的 programs/<name>。原来有一份（重装）先挪开，换好再删。"""
         self.check_stop()  # 最后一次检查。开始换目录后必须换完或恢复旧目录。
         final = self.root / name
-        old = None
+        old = None   # 叫 old 的都是完整的一份（见 retire），断了能照着找回来
         if final.exists():
             old = self.root / '.staging' / f'{name}-old-{uuid.uuid4().hex[:8]}'
             settle(lambda: os.replace(final, old), self.stop)
@@ -408,8 +434,7 @@ class Job:
             if old is not None:
                 os.replace(old, final)
             raise
-        if old is not None:
-            remove(old)
+        self.retire(name)
         return final
 
     # ---- 跑命令 ----
@@ -589,6 +614,7 @@ class Job:
             raise Failed('unknown', f'{self.title} 没装完整。')
         remove(self.staging / '.npm-cache')
         self.place(built, name)
+        self.retire('node')   # 用现在这份 Node 装成了，以前挪开的 Node 也用不着了
         return got
 
     def sqlite_archive(self):
@@ -827,7 +853,8 @@ class Job:
         import msvcrt
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            self.lock = open(self.root / f'.lock-{self.program}', 'a+b')
+            owner = 'node' if self.program in ('dsh', 'mcode') else self.program
+            self.lock = open(self.root / f'.lock-{owner}', 'a+b')
             self.lock.seek(0)
             msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
             return True
@@ -846,12 +873,12 @@ class Job:
             return 1
         try:
             self.say(stage='download', received=0, total=None)
-            self.room()
-            self.root.mkdir(parents=True, exist_ok=True)
             self.begin()
+            self.room()
             version = getattr(self, self.program)()
             try:
                 from shell import onboard_host, onboard_programs
+                onboard_host.WINDOW_KEY = onboard_host.WINDOW_KEY or WINDOW_KEY
                 onboard_host.hand_key()
                 onboard_programs.keep_bundled(self.program)
             except Exception:   # noqa: BLE001  记不下来不算没装好：接这一家时还会再记一次
@@ -878,12 +905,27 @@ class Job:
             self.clean()
 
     def clean(self):
-        self.free()
         if self.staging is not None:
             remove(self.staging)
         if self.made_node and not any((self.root / n).exists() for n in ('dsh', 'mcode')):
             # 这次为它装的 Node 没有别人用（装失败或取消了）：一起删，不留半截
             remove(self.root / 'node')
+        self.free()
+
+
+def bring_back(root):
+    """上次重装换到一半就退出了：旧的一份已经挪进 .staging，正式位置空着。把它挪回去，没有网也能照常用旧的。
+    正在装的那一份不碰（锁被占着）。挪不动的留着，下次再试。"""
+    for name in (*TITLES, 'node'):
+        final = Path(root) / name
+        job = Job('dsh' if name == 'node' else name, root=root)   # Node 是 dsh 和 MiniMax Code 共用的，这两个程序装的时候拿的是同一把锁（only_one），拿一把就够
+        try:
+            if not os.path.lexists(final) and job.left(name, 'old') and job.only_one() and not os.path.lexists(final):
+                os.replace(max(job.left(name, 'old'), key=born), final)   # 留了几份就挪最近装的那一份
+        except (OSError, ValueError):   # ValueError：刚才那一份等锁的工夫被收走了
+            pass
+        finally:
+            job.free()
 
 
 def long(path):
@@ -931,6 +973,12 @@ def settle(step, stop, tries=40):
             if i == tries - 1 or stop.is_set():
                 raise
             pause(0.5)
+
+
+def born(path):
+    """文件夹是什么时候建的，改名不会变：同一个程序的几份旧的，最晚建的就是最后在用的那一份。"""
+    s = path.stat()
+    return getattr(s, 'st_birthtime', s.st_ctime)
 
 
 def remove(path):

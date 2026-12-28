@@ -18,7 +18,7 @@ def own(name, here=Path(__file__).resolve().parent):
 
 def later_main(argv):
     if len(argv) < 2:
-        print('later @clips 后面要写单子（或片源）和参数，比如 later @clips .creator/scratch/片段单子.tsv --to 交付/预切片段')
+        print('later clips 后面要写单子（或片源）和参数，比如 later clips .creator/scratch/片段单子.tsv --to 交付/预切片段')
         return 1
     if '_creator_clips' not in sys.modules:   # 被别的程序引用着跑的：main.py 要从同一个文件夹里引 masked.py，先把文件夹认成包
         own('_creator_clips')

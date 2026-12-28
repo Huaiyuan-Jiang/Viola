@@ -176,21 +176,18 @@ class Writer:
 
     def pair_rows(self, heads, pairs):
         half = self.w / 2 - 4
-        self.need(24)
-        self.y -= 10
-        _fill(self.c, GREY)
-        self.c.setFont('DZ', 7.5)
-        self.c.drawString(self.x, self.y, heads[0] if heads else '')
-        self.c.drawString(self.x + half + 8, self.y, heads[1] if len(heads) > 1 else '')
-        self.y -= 3
-        self.c.setStrokeColor(Color(*LINE))
-        self.c.line(self.x, self.y, self.x + self.w, self.y)
+        self.pair_header(heads, half)
         for a, b in pairs:
             la, lb = wrap(a, 'DZ', 10, half), wrap(b, 'DZ', 10.5, half)
             n = max(len(la), len(lb))
-            self.need(n * 15 + 8)
             top = self.y
             for j in range(n):
+                if self.y - 20 < self.bottom:
+                    if j:
+                        self.pair_end(half, top)
+                    self.new_page()
+                    self.pair_header(heads, half)
+                    top = self.y
                 self.y -= 15
                 _fill(self.c, (0.1, 0.1, 0.1))
                 if j < len(la):
@@ -199,10 +196,24 @@ class Writer:
                 if j < len(lb):
                     self.c.setFont('DZ', 10.5)
                     self.c.drawString(self.x + half + 8, self.y, lb[j])
-            self.y -= 5
-            self.c.line(self.x, self.y, self.x + self.w, self.y)
-            self.c.line(self.x + half + 4, top, self.x + half + 4, self.y)
+            self.pair_end(half, top)
         self.y -= 4
+
+    def pair_header(self, heads, half):
+        self.need(36)
+        self.y -= 10
+        _fill(self.c, GREY)
+        self.c.setFont('DZ', 7.5)
+        self.c.drawString(self.x, self.y, heads[0] if heads else '')
+        self.c.drawString(self.x + half + 8, self.y, heads[1] if len(heads) > 1 else '')
+        self.y -= 3
+        self.c.setStrokeColor(Color(*LINE))
+        self.c.line(self.x, self.y, self.x + self.w, self.y)
+
+    def pair_end(self, half, top):
+        self.y -= 5
+        self.c.line(self.x, self.y, self.x + self.w, self.y)
+        self.c.line(self.x + half + 4, top, self.x + half + 4, self.y)
 
 
 def build(work, manifest, out, font_name):

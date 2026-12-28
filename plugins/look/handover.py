@@ -216,14 +216,19 @@ def opened(root, log, ask, products, metadata):
         if path.suffix.lower() not in FILMS | AUDIO or not safe(root, path) or not path.is_file():
             continue
         st = path.stat()
+        stamp = media.get('stamp')
+        if 'stamp' in media and stamp != [st.st_size, st.st_mtime_ns]:
+            # 旧的原生读取没有保存时长。只记它来自旧版，不用现片的时长推算旧版读了多久。
+            if (media.get('kind') in ('audio', 'video') and isinstance(stamp, list) and len(stamp) == 2
+                    and all(type(v) is int and v >= 0 for v in stamp)):
+                yield dict(ref, film=name, stamp=stamp, duration=None, video_track=None, audio_track=None)
+            continue
         if st.st_mtime > read['t']:
             continue
         if path not in metadata:
             metadata[path] = probe(track(root, path))
         duration, video, audio = metadata[path]
         if not duration or media.get('kind') != ('video' if video else 'audio'):
-            continue
-        if 'stamp' in media and media['stamp'] != [st.st_size, st.st_mtime_ns]:
             continue
         lo, hi = media.get('start', 0), media.get('end', duration)
         if not all(isinstance(t, (float, int)) and math.isfinite(t) for t in (lo, hi)) or not 0 <= lo < hi <= duration:
@@ -272,6 +277,31 @@ def store(root, box, report):
     Path(f.name).replace(folder / f'{ident}.json')
 
 
+def current_versions(root, report, metadata):
+    # 只检查这次打开过的片名，不把项目里的其他导出算进这次请托。
+    groups = {}
+    for entry in report['versions']:
+        groups.setdefault(key(entry['film']), []).append(entry)
+    for entries in groups.values():
+        name = entries[-1]['film']
+        path = root / name
+        stamp = None
+        if safe(root, path) and path.is_file():
+            st = track(root, path).stat()
+            stamp = (st.st_size, st.st_mtime_ns)
+        for entry in entries:
+            entry['current'] = stamp is not None and entry['stamp'] == stamp
+        if any(v['current'] for v in entries):
+            continue
+        info = (None, None, None)
+        if stamp:
+            info = metadata.get(path) or probe(path)
+            after = path.stat()
+            if stamp != (after.st_size, after.st_mtime_ns):
+                raise ValueError('核对时换了片')
+        report['versions'].append(dict(film=name, stamp=stamp, current=True, **summary([], *info)))
+
+
 def audit(data, reports=None):
     root = Path(data['work']).resolve(strict=True)
     box = root / '.creator'
@@ -297,9 +327,11 @@ def audit(data, reports=None):
         versions = {(r['film'], tuple(r['stamp'])) for r in rows if r.get('film')}
         for film, stamp in sorted(versions):
             same = [r for r in rows if r.get('film') == film and tuple(r['stamp']) == stamp]
-            first = same[0]
+            first = next((r for r in same if r['duration']), same[0])
             coverage = summary(same, first['duration'], first['video_track'], first['audio_track'])
             report['versions'].append(dict(film=film, stamp=stamp, **coverage))
+        if 'review_job' in data:
+            current_versions(root, report, metadata)
         for p in targets:
             name = p.relative_to(root).as_posix()
             st = p.stat()
@@ -341,6 +373,15 @@ def coverage_line(version):
             gaps.append(label + ' ' + '、'.join(f'{a:g} 至 {b:g} 秒' for a, b in missing))
     first = '未核完，' + '，'.join(gaps) if gaps else '各轨均有全长读取记录'
     name = ' '.join(str(version['film']).splitlines())
+    if version.get('current') is False:
+        from datetime import datetime
+        try:
+            when = datetime.fromtimestamp(version['stamp'][1] / 1e9).strftime('%Y-%m-%d %H:%M:%S')
+        except (IndexError, TypeError, OverflowError, ValueError, OSError):
+            when = '未知'
+        return f'旧版《{name}》（修改时间 {when}）的读取不计入当前版本。'
+    if version.get('current') and not version['stamp']:
+        return f'未核完，找不到当前版本《{name}》。'
     times = sorted(set(version['frames']))
     approx = sorted(set(version['approx']) - set(times))
     frames = f'抽样 {len(times) + len(approx)} 个时刻'

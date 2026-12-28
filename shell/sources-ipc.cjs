@@ -3,6 +3,7 @@
 // 接片源（跟项目走，页面用 P 带上当时显示的项目）：creator:sources，操作 pick（选文件夹）、plan（只看不动）、add（接；copy:true 才复制）、stop、list、remove。
 // 偏好文件夹（不跟项目走）：creator:prefs-folder，操作 where、set（folder）、reset、pick（选文件夹）、open（在资源管理器里打开，默认位置还没有就先建）。
 const {spawn}=require('node:child_process');const path=require('node:path');const fs=require('node:fs');
+const {withKey}=require('./user_wrote.cjs');
 const ROOT=path.join(__dirname,'..');
 const HIDE={windowsHide:true};
 
@@ -54,7 +55,7 @@ function register({ipcMain,isTrusted,onProject,dialog,shell,win,python,userDir,b
   };
   onProject(operate);
 
-  const prefs=(...args)=>call(py,['-m','tools.prefs_folder',...args],{env:env()});
+  const prefs=(...args)=>call(py,['-m','tools.prefs_folder',...args],{env:args[0]==='where'?env():withKey(env())});   // 换到哪是用户在窗口里定的：改的时候带回执钥匙（user_wrote.cjs）
   ipcMain.handle('creator:prefs-folder',async(e,op,o)=>{
     if(!isTrusted(e))throw Error('不认识的操作。');
     o=o&&typeof o==='object'?o:{};

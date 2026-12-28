@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 from . import story_vision as vision
@@ -74,18 +75,39 @@ def descent(host, work, rows, media, wanted, original, mark):
     return ''
 
 
-def loudness(host, path, center=False):
-    """dB of every 10 ms, below the loud parts of the same file and never further down than 30: what lies deeper is noise, and cleaning takes it away."""
+def energy(host, path, center, cutoff, step):
     np = vision.np
-    r = subprocess.run([host.tools()[0], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file', '-i', str(path), '-map', '0:a:0', '-vn', '-sn', '-dn',
-                        '-af', ('pan=mono|c0=FC,' if center else '')+'highpass=f=100,aresample=8000:async=1:first_pts=0', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
-                       capture_output=True, timeout=60, creationflags=host.HIDE)
-    size = 8000//STEP
-    x = np.frombuffer(r.stdout[:len(r.stdout)//2*2], '<i2').astype('f4')
-    n = len(x)//size
-    if r.returncode or not n:
-        raise ValueError('录音读不出来')
-    db = 10*np.log10(np.maximum((x[:n*size].reshape(n, -1)**2).mean(axis=1), .1))
+    args = [host.tools()[0], '-v', 'error', '-nostdin', '-protocol_whitelist', 'file', '-dts_delta_threshold', '1000000', '-i', str(path),
+            '-map', '0:a:0', '-vn', '-sn', '-dn', '-af',
+            ('pan=mono|c0=FC,' if center else '') + f'highpass=f={cutoff},aresample=8000:async=1:first_pts=0',
+            '-ac', '1', '-ar', '8000', '-f', 's16le', '-']
+    size = 8000 // step
+    blocks, rest = [], b''
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=host.HIDE) as proc:
+        timer = threading.Timer(60, proc.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            while chunk := proc.stdout.read(2 * size * 1024):
+                buf = rest + chunk
+                n = len(buf) // (2 * size) * size
+                rest = buf[n*2:]
+                if n:
+                    x = np.frombuffer(buf, '<i2', count=n).astype('f4')
+                    blocks.append((x.reshape(-1, size)**2).mean(axis=1))
+            if proc.wait() or not blocks:
+                raise ValueError('录音读不出来')
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    return np.concatenate(blocks)
+
+
+def loudness(host, path, center=False):
+    np = vision.np
+    db = 10*np.log10(np.maximum(energy(host, path, center, 100, STEP), .1))
     return np.maximum(db-np.percentile(db, 95), -30.)
 
 

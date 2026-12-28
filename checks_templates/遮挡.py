@@ -33,12 +33,16 @@ def moments(video, total):
     if srt:
         with open(srt, encoding='utf-8-sig', errors='replace') as f:
             cues = [(seconds(*m.groups()[:4]) + seconds(*m.groups()[4:])) / 2 for m in CUE.finditer(f.read())]
-        step = max(1, len(cues) // SAMPLES + (len(cues) % SAMPLES > 0))
-        return [t for t in cues[::step] if t < total][:SAMPLES], os.path.basename(srt)
+        cues = [t for t in cues if 0 <= t < total]
+        if cues:
+            step = max(1, (len(cues) + SAMPLES - 1) // SAMPLES)
+            return cues[::step][:SAMPLES], os.path.basename(srt)
     count = max(1, min(SAMPLES, int(total // 2)))
-    return [total * (i + 0.5) / count for i in range(count)], None
+    return [total * (i + 0.5) / count for i in range(count)], '' if srt else None
 
 
+readings = ff.Readings()
+readings.failed = 0
 for video in given['files']:
     if ff.in_draft(video, given['work']):   # 剪映草稿里复制的原片、原始录音是草稿的素材，不是成片（草稿旁边的成片照样查）
         continue
@@ -46,34 +50,44 @@ for video in given['files']:
     broken = ff.bad_file(video)
     if broken:
         problems.append(broken)
+        readings.checked += 1
+        readings.failed += 1
         continue
-    info = ff.video_stream(video)
+    info = readings.attempt(f'{name} 没读出画面', ff.video_stream, video)
+    if info is None:
+        continue
     if not info['total']:
-        problems.append(f'{name} 读不出画面长度，文件可能没写完或已经损坏')
+        readings.miss(f'{name} 读不出画面长度')
         continue
-    times, srt = moments(video, info['total'])
-    evidence.append(dict(label=f'{name} 抽看的时刻', value=f'{len(times)} 个，' + (f'按字幕文件 {srt} 里每句的时间' if srt else '旁边没有同名的字幕文件（.srt），按整片都有字幕算')))
+    found = readings.attempt(f'{name} 读不出字幕时间', moments, video, info['total'])
+    if found is None:
+        continue
+    times, srt = found
+    evidence.append(dict(label=f'{name} 抽看的时刻', value=f'{len(times)} 个，' + (f'按字幕文件 {srt} 里每句的时间' if srt else '字幕里没有片内时刻，按整片抽查' if srt == '' else '旁边没有同名的字幕文件（.srt），按整片都有字幕算')))
     hits = []
     for i, at in enumerate(times):
         frame = os.path.join(out, f'{os.path.splitext(name)[0]}_{i:02d}.png')
-        done = ff.tool(['ffmpeg', '-hide_banner', '-nostats', '-ss', f'{info["start"] + at:.3f}', '-i', video, '-map', info['map'],
+        done = readings.attempt(f'{name} 有画面抽不出来', ff.tool, ['ffmpeg', '-hide_banner', '-nostats', '-ss', f'{info["start"] + at:.3f}', '-i', video, '-map', info['map'],
                         '-frames:v', '1', '-vf', f'scale={WIDTH}:-2', '-y', frame], 60)
-        if done.returncode or not os.path.isfile(frame):
-            said = ff.words(done.stderr)
-            if ff.unreadable(said):
-                problems.append(f'{name} 在 {at:.1f} 秒处读不了，文件可能损坏')
-                break
-            sys.exit(f'{name} 在 {at:.1f} 秒处抽不出画面：{said[-300:]}')
-        boxes = ff.faces(frame)
+        if done is None or done.returncode or not os.path.isfile(frame):
+            readings.miss(f'{name} 有画面抽不出来', len(times) - i - int(done is None))
+            break
+        try:
+            boxes = ff.faces(frame)
+        except (OSError, SystemExit, ValueError):
+            boxes = None
         if boxes is None:
-            sys.exit(f'{name} 在 {at:.1f} 秒处抽出的画面读不了')
+            readings.miss(f'{name} 有画面读不出来', len(times) - i)
+            break
+        readings.checked += 1
         for left, top, width, height in boxes:
             inside = max(0.0, top + height - (1 - BAND))
             if height and inside / height >= COVER:
                 hits.append(at)
                 break
     if hits:
+        readings.failed += len(hits)
         problems.append(f'{name} 有 {len(hits)} 个时刻字幕区压住了人脸：' + '、'.join(f'{t:.1f} 秒' for t in hits[:8]) +
                         f'（字幕区按画面底部 {BAND:.0%} 算）')
 evidence.append(dict(label='没量的', text='侧脸、背影、很小的脸认不出；不读画面上的字，字幕位置按底部字幕区算。'))
-ff.finish(out, problems, evidence)
+ff.finish(out, problems, evidence, readings)

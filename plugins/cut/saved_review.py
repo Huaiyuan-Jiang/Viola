@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import time
 import uuid
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -100,9 +101,30 @@ def job_dir(root, job):
     return root / SCRATCH / job
 
 
+def receipt(box):
+    """回执换名受阻时只认该导出进程的完成回执。旧记录可以没有进程号。"""
+    from . import export_status
+    check(box, True)
+    path = box / 'result.json'
+    if not any(box.glob('result.json.*.tmp')):
+        return path
+    try:
+        pid = export_status.process(box)
+    except FileNotFoundError:
+        pid = obj(read(path)).get('pid')
+        require(type(pid) is int and pid > 0)
+    result, when = export_status.result_for(box, pid)
+    require(result.get('state') in ('done', 'failed', 'stopped'))
+    tmp = box / f'result.json.{pid}.tmp'
+    if export_status.optional(path) and obj(read(path, 8 * LIMIT)) == result:
+        return path
+    require(check(tmp).st_mtime_ns == when and obj(read(tmp, 8 * LIMIT)) == result)
+    return tmp
+
+
 def metadata(root, box, file, film):
     req = obj(read(box / 'request.json'))
-    result = obj(read(box / 'result.json'))
+    result = obj(read(receipt(box), 8 * LIMIT))
     require(req.get('folder') == str(root) and req.get('file') == file
             and req.get('doc') == str(box / 'timeline.json') and req.get('result') == str(box / 'result.json')
             and all(req.get(key) is None for key in ('draft', 'sound', 'start', 'end'))
@@ -115,7 +137,7 @@ def binding(root, box, file, film, req, result, snapshot):
     identity = stamp(root / film)
     # 片子在写请求后生成，写完结果后若再被换过，不能补认成这次导出。
     require(check(box / 'request.json').st_mtime_ns <= identity[3]
-            and max(identity[3:]) <= check(box / 'result.json').st_mtime_ns)
+            and max(identity[3:]) <= check(receipt(box)).st_mtime_ns)
     return digest(str(root), box.name, file, film, req, result, snapshot, identity)
 
 
@@ -133,30 +155,184 @@ def capture(work, box, film):
         return None
 
 
-def command_boxes(root, scratch, want):
-    """成员也按项目内的普通目录找记录。保留按编号、集名或成片名查看旧记录的用法。"""
+def newest(box):
+    """这个目录里最后动过的时间。看不了就当刚动过。"""
+    try:
+        return max(p.lstat().st_mtime_ns for p in box.iterdir())
+    except (OSError, ValueError):
+        return float('inf')
+
+
+def exported(box):
+    """这次出片是什么时候出完的。回执读得全就照它的时间，出完以后又往这个目录里添的记录不算；读不全就照最后动过的时间。"""
+    try:
+        path = receipt(box)
+        if obj(read(path, 8 * LIMIT)).get('state') in (None, 'done'):
+            return path.lstat().st_mtime_ns
+    except ERRORS:
+        pass
+    return newest(box)
+
+
+def torn(box):
+    """自查文件自己坏了：文件在，也读得到，内容却不是一份自查记录。这一版只有重新导出才会再有自查。"""
+    from . import export_status
+    for left in (2, 1, 0):
+        try:
+            film = obj(read(box / 'proof.json')).get('film')
+            return not (isinstance(film, str) and film)
+        except OSError:
+            return False
+        except ERRORS:
+            if not left:
+                try:
+                    return bool(export_status.optional(box / 'proof.json'))   # 链接、联接不是坏了，照旧按读不出来说
+                except ERRORS:
+                    return False
+            time.sleep(0.05)   # 可能正好在换名
+
+
+def again(root, req, film):
+    """照那一次的写法另存一份的导出命令。片名是新的，也不带 --replace，照抄不会换掉现有的成片。画幅、不出的轨这些有一样带不准就报错。"""
+    from .main import clean, command_target, without
+    episode = Path(relative(req.get('file'), '时间线', '.json')).stem
+    require(not any(req.get(key) for key in ('draft', 'sound', 'variants', 'ranges')) and req.get('start') is None and req.get('end') is None)
+    name = clean(Path(film).stem or req.get('name') or episode)[:77] + '_重出'   # 片名最多留 80 个字，后面这三个不能被截掉
+    given = ['--name', command_target(name)]
+    size = lambda f: f'{f["width"]:d}x{f["height"]:d}'   # noqa: E731
+    frames = [f for f in (req.get('frame'), *(x['frame'] for x in req.get('also') or [])) if f]
+    if req.get('frame'):
+        given += ['--frame', size(req['frame'])]
+    if req.get('also'):
+        given += ['--also', command_target(','.join(size(x['frame']) for x in req['also']))]
+    if frames and frames[0].get('fill') == 'crop':
+        given += ['--fill', 'crop']
+    gone = req.get('without')
+    if gone:
+        tracks = ','.join(x.split('「')[0] for x in gone)
+        require(without(obj(read(root / req['file'], 64 * LIMIT)), tracks)[1] == gone)   # 现在的时间线里还得是那几条轨
+        given += ['--without', command_target(tracks)]
+    for key in ('height', 'fps', 'bitrate'):
+        if req.get(key):
+            given += ['--' + key, f'{float(req[key]):.10g}']
+    for key, usual, other in (('format', 'mp4', ('mov',)), ('quality', 'standard', ('high', 'small')), ('codec', 'h264', ('hevc',))):
+        if req.get(key, usual) != usual:
+            require(req[key] in other)
+            given += ['--' + key, req[key]]
+    if 'loudness' in req:
+        given += ['--loudness', '原样' if req['loudness'] is None else f'{float(req["loudness"]):g}']
+    if req.get('still'):
+        given.append('--fast')
+    return ' '.join(['cut export', command_target(episode), *given])
+
+
+def redo(root, box, others=''):
+    """自查坏了时说清是哪一版、怎么办。能照那一次的写法带全的，给一条另存一份的导出命令。带不全的不给，免得照抄出来是另一种样子。"""
+    from .main import Bad
+    film = command = ''
+    try:
+        film = Path(str(obj(read(receipt(box), 8 * LIMIT)).get('file') or '')).name
+    except ERRORS:
+        pass
+    try:
+        command = again(root, obj(read(box / 'request.json')), film)
+    except (*ERRORS, LookupError, AttributeError, Bad):
+        pass
+    how = (f'命令是 {command}，出来的是另存的一份，现有的成片都不动。' if command else
+           '片名写一个没用过的，不加 --replace，免得换掉现有的成片。那一次的画幅、不出的轨这些从记录里带不全，先核对清楚再写命令。')
+    return (f'{film + "（" if film else ""}导出记录 {box.name}{"）" if film else " "}的交片自查记录坏了，写编号也看不了、登记不了。'
+            f'要一版能核的，请重新导出整片，{how}重出的不一定是原来那一版，时间线、素材后来改过的，会照现在的出。看自查、登记意见都写新的那一份。'
+            + (f'另外几版读得全，有 {others}，要用请写编号。' if others else ''))
+
+
+def command_boxes(root, scratch, want, *, writing=False, showing=False):
+    """成员也按项目内的普通目录找记录。保留按编号、集名或成片名查看旧记录的用法。
+    showing 是只拿最近一版给人看，writing 是给最近一版登记意见：更新的一版读不全时都停下说明，不拿旧版顶上。"""
     folder = root / scratch / 'cut'
     require(folder.is_relative_to(root), INVALID)
     try:
         check(folder, True)
     except FileNotFoundError:
         return []
+    from . import export_status
     found = []
-    for box in folder.iterdir():
+    uncertain = []
+    by_id = folder / want if want and re.fullmatch('[0-9a-f]{8}', want) else None
+    for box in ([by_id] if by_id and by_id.is_dir() else folder.iterdir()):
         if not re.fullmatch('[0-9a-f]{8}', box.name):
             continue
+        episode = None
         try:
             path = box / 'proof.json'
-            stamp_ns = check(path).st_mtime_ns
-            if want and box.name != want:
-                episode = obj(read(box / 'request.json')).get('file')
-                if (Path(str(episode or '')).stem != want
-                        and Path(str(obj(read(path)).get('film') or '')).stem != want):
-                    continue
+            info = export_status.optional(path)
+            if want == box.name:
+                if info:
+                    obj(read(path))
+                    return [box]
+                return []
+            if not info and not writing:
+                continue
+            if not info and not export_status.optional(box / 'request.json'):
+                continue
+            req = obj(read(box / 'request.json'))
+            episode = req.get('file')
+            require(isinstance(episode, str) and episode)
+            if not info and (req.get('draft') or req.get('sound') or req.get('start') is not None or req.get('end') is not None):
+                continue
+            data = obj(read(path)) if info else {}
+            film = data.get('film')
+            if info:
+                require(isinstance(film, str) and film)
+            if want and info and want not in (Path(episode).stem, Path(film).stem):
+                continue
+            result_path = receipt(box)
+            result_info = export_status.optional(result_path)
+            result = obj(read(result_path, 8 * LIMIT)) if result_info else {}
+            if not info and result.get('state') != 'done':
+                continue
+            if want and not info and want not in (Path(episode).stem, Path(str(result.get('file') or '')).stem):
+                continue
+            if result_info:
+                require(result.get('state') in (None, 'done') and result.get('ok') is not False)
+                require(not film or result.get('file', film) == film)
+                stamp_ns = result_info.st_mtime_ns
+            else:
+                require('snapshotHash' not in req)
+                stamp_ns = int(float(data.get('started') or info.st_mtime) * 1e9)
             found.append((stamp_ns, box))
         except ERRORS:
-            continue
-    return [box for _, box in sorted(found, reverse=True)]
+            if want == box.name and (writing or showing):   # 已经写了编号，不能再叫人写编号
+                raise ValueError(redo(root, box) if torn(box) else f'导出记录 {box.name} 的交片自查记录现在读不出来，可能正被别的程序占着。'
+                                 '请稍后再试，一直这样就重新导出整片。') from None
+            uncertain.append((box, episode))
+    # 坏记录说的是别的集，或者早就有更新的好版本，就不用管它。认不出是哪一集、又比好的那一版新，不能退回旧版。仍允许直接指定另一个有效编号。
+    found.sort(reverse=True)
+
+    def listed():
+        seen = [b for _, b in found if (b / 'proof.json').is_file()][:3]
+        return '、'.join(f"{Path(str(obj(read(b / 'proof.json')).get('film'))).name}（{b.name}）" for b in seen)
+
+    if writing or showing and not by_id:
+        named = bool(want) and (root / '时间线' / f'{want}.json').is_file()
+        for box, episode in uncertain:
+            if named and isinstance(episode, str) and Path(episode).stem != want:
+                continue   # 说的是别的集
+            if found and exported(box) < found[0][0]:
+                continue   # 比能读的这一版还早
+            others = listed()
+            if torn(box):
+                raise ValueError(redo(root, box, others))
+            if writing:
+                raise ValueError(f'导出记录 {box.name} 读不全，请用编号登记审片意见。')
+            raise ValueError(f'导出记录 {box.name} 读不全，不能确定哪一版最新。请运行 cut proof {box.name} 按编号核对。'
+                             + (f'读得全的有 {others}，要看也写编号。' if others else ''))
+    for when, box in found:
+        if writing and when == found[0][0] and not (box / 'proof.json').is_file():
+            raise ValueError(f'请先运行 cut wait {box.name} 完成自查登记。')
+    if writing and len(found) > 1 and found[0][0] == found[1][0]:
+        choices = '、'.join(f"{obj(read(b / 'proof.json')).get('film')}（{b.name}）" for stamp, b in found if stamp == found[0][0])
+        raise ValueError(f'有几版同时导出，请用编号登记审片意见。{choices}')
+    return [box for _, box in found]
 
 
 def jobs(root):
@@ -201,7 +377,7 @@ def watch(root, file, film, job):
     output = root / relative(film, '导出', ('.mp4', '.mov'))
     data = obj(read(box / 'proof.json'))   # 后台没写完就没了，文件不会再变：开着的窗口也要知道
     return digest(*(stamp(p) for p in (episode, output, box / 'timeline.json', box / 'request.json',
-                                        box / 'result.json', box / 'proof.json')), data.get('state') == 'listening' and proof.gone(box, data))
+                                        receipt(box), box / 'proof.json')), data.get('state') == 'listening' and proof.gone(box, data))
 
 
 def details(root, file, snapshot, job):
@@ -265,15 +441,33 @@ def pin(directory):
 def exclusive(box):
     lock = box / '.review.lock'
     with pin(box):
+        # 持有者退出时由系统释放。Windows 的独占打开也能接管旧版崩溃留下的空锁。
+        busy = '其他人正在保存意见，请稍后再打开。'
         try:
-            handle = lock.open('xb')
-        except FileExistsError:
-            raise ValueError('其他人正在保存意见，请稍后再打开。') from None
-        try:
-            with handle:
+            require(check(lock).st_size == 0)
+        except FileNotFoundError:
+            pass
+        if os.name == 'nt':
+            import ctypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            create = kernel.CreateFileW
+            create.restype = ctypes.c_void_p
+            # DELETE, 不共享, OPEN_ALWAYS, DELETE_ON_CLOSE | OPEN_REPARSE_POINT
+            handle = create(str(lock), 0x10000, 0, None, 4, 0x04200000, None)
+            require(handle not in (None, ctypes.c_void_p(-1).value), busy)
+            try:
                 yield
-        finally:
-            lock.unlink()
+            finally:
+                kernel.CloseHandle(ctypes.c_void_p(handle))
+        else:
+            import fcntl
+            with lock.open('ab') as handle:
+                stable(lock, handle, check(lock))
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError(busy) from None
+                yield
 
 
 def write(box, data, verify):

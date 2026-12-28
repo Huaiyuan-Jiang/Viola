@@ -1,5 +1,6 @@
 """出图：look（每镜一张静帧、联系表、站位俯视图、文字体检）和 film（预演小片，显卡编码，按镜缓存，能接着出）。"""
 import csv
+import errno
 import hashlib
 import queue
 import threading
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from . import framing as fr
@@ -541,7 +543,7 @@ class Writer:
         filters = 'scale=out_color_matrix=bt709:out_range=tv'
         if stride > 1:
             filters += f',fps={fps}'
-        cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps // stride), '-i', '-',
+        cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-n', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps // stride), '-i', '-',
                '-vf', filters, '-c:v', enc, *q, '-pix_fmt', pix, '-g', str(int(fps)),
                '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-movflags', '+faststart', '-an', str(self.path)]
         try:
@@ -655,10 +657,6 @@ class Writer:
                 raise sc.EncoderUnconfirmed('未能确认本次编码器已经退出。请先核查原任务，暂勿重试。') from exc
         self.pump.join(timeout=0.2)
         self.reader.join(timeout=0.2)
-        try:
-            self.path.unlink()
-        except OSError:
-            pass
 
 
 class EncodeFail(Exception):
@@ -688,9 +686,24 @@ def encoder_order():
     return [first] + [e for e in (*ENCODERS, CPU) if e != first]   # 显卡的都起不来，最后退回处理器
 
 
-def shot_key(doc, shot, start, w, h, fps, twos=False, style=None):
+def model_hashes(work, doc):
+    from . import models
+    stamps = {}
+    for obj in doc['objects']:
+        rel = obj.get('file')
+        if obj.get('kind') != 'model' or not isinstance(rel, str) or rel in stamps:
+            continue
+        path = models.model_path(work, rel)
+        try:
+            stamps[rel] = hashlib.sha256(path.read_bytes()).hexdigest() if path and path.stat().st_size <= models.MAX_BYTES else None
+        except OSError:
+            stamps[rel] = None
+    return stamps
+
+
+def shot_key(doc, shot, start, w, h, fps, twos=False, style=None, models=None, number=None):
     cams = [c for c in doc['cameras'] if c['id'] == shot.get('camera')]
-    blob = json.dumps({'v': 5, 'o': doc['objects'], 'w': doc.get('world'), 'c': cams, 's': {k: v for k, v in shot.items() if k not in ('name', 'note')},
+    blob = json.dumps({'v': 6, 'models': models, 'number': number, 'o': doc['objects'], 'w': doc.get('world'), 'c': cams, 's': {k: v for k, v in shot.items() if k not in ('name', 'note')},
                        'n': start, 'size': [w, h], 'fps': fps, 'twos': twos, 'style': style}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(blob.encode('utf-8')).hexdigest()[:16]
 
@@ -721,7 +734,7 @@ def encode_frames(path, w, h, fps, frames_of, deadline=None, stride=1):
     """frames_of() 每次调用都从头给出全部帧；优先用硬件编码器，最后再试处理器。一个编码器编不成就换下一个从头再编。回用了哪个编码器。"""
     errors = []
     for enc in encoder_order():
-        part = path.with_name(path.stem + '.part.mp4')
+        part = path.with_name(f'.{uuid.uuid4().hex}.part.mp4')
         try:
             wr = Writer(part, w, h, fps, enc, deadline, stride) if stride > 1 else Writer(part, w, h, fps, enc, deadline)
         except Busy as e:
@@ -734,7 +747,7 @@ def encode_frames(path, w, h, fps, frames_of, deadline=None, stride=1):
                 wr.put(frame)
             wr.close()
             try:
-                os.replace(part, path)
+                os.rename(part, path)
             except OSError as e:
                 raise sc.SaveFailed(f'编码已完成，但无法保存「{path.name}」。{e.strerror}') from e
             _GOOD['enc'] = enc
@@ -795,6 +808,36 @@ def frame_stride(doc, starts, fps):
             if abs(round(key['t'] * fps) - key['t'] * fps) > 1e-7 or stride == 1:
                 return 1
     return stride
+
+
+def receipt(path):
+    h = hashlib.sha256(path.name.encode())
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.digest()
+
+
+def recorded(path):
+    mark = path.with_name(path.name + '.sha256')
+    try:
+        return (not sc._is_link(path.parent) and all(p.is_file() and not sc._is_link(p) and p.stat().st_nlink == 1
+                                                    for p in (path, mark))
+                and mark.stat().st_size == 32 and mark.read_bytes() == receipt(path))
+    except OSError:
+        return False
+
+
+def remember(path):
+    stamp = receipt(path)
+    with path.with_name(path.name + '.sha256').open('xb') as f:
+        f.write(stamp)
+
+
+def forget(path):
+    if recorded(path):
+        path.unlink()
+        path.with_name(path.name + '.sha256').unlink()
 
 
 def film(ctx, doc, name, opts, quick=False):
@@ -862,11 +905,13 @@ def film(ctx, doc, name, opts, quick=False):
         except Busy as e:
             raise sc.FilmTimeout(busy_text(name, 0, str(e)))
         return film_reply(ctx, final, w, h, fps, shots, enc, t_begin, episode, timeline)
+    models = model_hashes(ctx['work'], doc)
     parts, made, used = [], 0, set()
     for n, shot in enumerate(shots):
-        key = shot_key(doc, shot, starts[n], w, h, fps, twos, style) + ('' if label else 'c')
-        p = cache / f'{key}.mp4'
-        if not p.is_file():
+        key = shot_key(doc, shot, starts[n], w, h, fps, twos, style, models, n if label else None)
+        p = next((file for file in cache.glob(f'{key}.*.mp4') if recorded(file)), None)
+        if p is None:
+            p = cache / f'{key}.{uuid.uuid4().hex}.mp4'
             if made and time.monotonic() - t_begin > BUDGET:
                 raise sc.FilmTimeout(busy_text(name, made, f'本次出片已用完 {BUDGET:g} 秒，还剩 {len(shots) - n} 镜。'))
             if callable(ctx.get('stopping')) and ctx['stopping']():
@@ -875,11 +920,9 @@ def film(ctx, doc, name, opts, quick=False):
                 used.add(render_shot(ctx, doc, shot, n, starts[n], w, h, fps, p, label, twos, style, t_begin + 110))
             except Busy as e:
                 raise sc.FilmTimeout(busy_text(name, made, str(e)))
+            remember(p)
             made += 1
         parts.append(p)
-    listing = cache / '_清单.txt'
-    listing.write_text(''.join(f"file '{p.name}'\n" for p in parts), encoding='utf-8')
-    tmp = folder / f'.{stem}_v{version}.part.mp4'
     spent = time.monotonic() - t_begin
     if made and spent > BUDGET:
         raise sc.FilmTimeout(busy_text(name, made, f'本次出片已用完 {BUDGET:g} 秒，各镜已存好，还差拼接。'))
@@ -887,37 +930,63 @@ def film(ctx, doc, name, opts, quick=False):
         raise sc.FilmStopped('这件活被停下了，预演小片没出完。')
     if progress:
         progress('join', len(shots), len(shots))
+    if not all(recorded(p) for p in parts):
+        raise sc.SaveFailed('拼接前发现片段有变动，请重试。')
+    token = uuid.uuid4().hex
+    listing = cache / f'.{token}.txt'
+    data = ''.join(f"file '{p.name}'\n" for p in parts).encode()
+    with listing.open('xb') as f:
+        f.write(data)
+    tmp = folder / f'.{token}.part.mp4'
     try:
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy', '-movflags', '+faststart', str(tmp)],
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy', '-movflags', '+faststart', str(tmp)],
                            capture_output=True, timeout=max(5.0, 112 - spent), creationflags=HIDE)
     except OSError as e:
         raise sc.EncoderMissing(f'拼接小片时无法启动 ffmpeg。{e.strerror}。') from e
     except subprocess.TimeoutExpired:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
         raise sc.FilmTimeout(busy_text(name, made, '各镜已经编码，拼接文件超时。'))
+    finally:
+        if listing.is_file() and not sc._is_link(listing) and listing.read_bytes() == data:
+            listing.unlink()
     if r.returncode != 0 or not tmp.is_file() or not tmp.stat().st_size:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
         raise sc.EncodingFailed(busy_text(name, made, f'拼接没有生成可用文件。ffmpeg 退出码 {r.returncode}。{tail(r.stderr)}。'))
-    os.replace(tmp, final)
-    keep = {p.name for p in parts} | {'_清单.txt'}
+    if not all(recorded(p) for p in parts):
+        raise sc.SaveFailed('拼接期间片段有变动，请重试。')
+    os.rename(tmp, final)
+    keep = set(parts)
     for old in cache.glob('*.mp4'):
-        if old.name not in keep:
+        if old not in keep:
             try:
-                old.unlink()
+                forget(old)
             except OSError:
                 pass
     return film_reply(ctx, final, w, h, fps, shots, '、'.join(sorted(used)) or _GOOD.get('enc') or '缓存', t_begin, episode, timeline)
 
 
+def no_links(error):
+    """这个盘不支持硬链接（移动硬盘常用的 exFAT、FAT），不是名字被占或者没有权限。"""
+    return not isinstance(error, FileExistsError) and not (isinstance(error, PermissionError) and error.errno != errno.EPERM)
+
+
+def put_new(tmp, dst):
+    """把写完整的临时文件放到 dst。dst 已经有了就报 FileExistsError，不覆盖。
+    没有硬链接时改用改名。Windows 改名不会顶掉已有文件；别的系统会顶掉，所以先占住名字，再换上写完整的那份。"""
+    try:
+        os.link(tmp, dst)
+        return
+    except OSError as error:
+        if not no_links(error):
+            raise
+    if os.name == 'nt':
+        os.rename(tmp, dst)
+        return
+    os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    os.replace(tmp, dst)
+
+
 def film_reply(ctx, final, w, h, fps, shots, enc, t_begin, episode, timeline):
     out = rel(ctx, final)
-    plan = final.parent / '进时间线.csv'
+    plan = final.with_suffix('.csv')
     rows = []
     start, frame = 0.0, 0
     for i, shot in enumerate(shots, 1):
@@ -931,10 +1000,16 @@ def film_reply(ctx, final, w, h, fps, shots, enc, t_begin, episode, timeline):
     if sc._is_link(plan):
         raise sc.SaveFailed(f'小片已写入「{out}」。剪辑表是链接，不能写入。')
     try:
-        with plan.open('w', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            writer.writerow(['素材', '从第几秒', '用几秒', '为什么'])
-            writer.writerows(rows)
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(mode='w', dir=plan.parent, newline='', encoding='utf-8', delete=False)
+        try:
+            with tmp:
+                writer = csv.writer(tmp)
+                writer.writerow(['素材', '从第几秒', '用几秒', '为什么'])
+                writer.writerows(rows)
+            put_new(tmp.name, plan)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
     except OSError as exc:
         raise sc.SaveFailed(f'小片已写入「{out}」。剪辑表写入失败。{exc.strerror or exc}。') from exc
     info = (f'预演小片：{out}，{frame / fps:g} 秒，{w}x{h}，每秒 {fps} 帧，{len(shots)} 镜，无声。'

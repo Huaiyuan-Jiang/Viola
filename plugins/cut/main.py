@@ -22,6 +22,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .new_files import candidates, publish, save_text
+
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FORMAT, DIR, BACKUP = 'creator-timeline', '时间线', '时间线/备份'
 WAIT = 90             # 一次调用最多等几秒（底座跑一条命令常见的上限是 120 秒，留出余量）
@@ -66,6 +68,7 @@ LOUDNESS = -16.0      # 横屏和只出声音时，出片默认把整条声音�
 LOUDNESS_TALL = -14.0   # 竖屏（发抖音这类）默认；真峰值照样不过 -1 dBTP
 RUNNING = []          # 起了还没收的程序：留着引用，出完再收（不留没人管的进程对象）
 SPEC = Path(__file__).resolve().parents[2] / 'shell' / 'cut' / '时间线格式.md'   # 软件自带的格式说明，只读
+PACKAGE = SPEC.parents[1] / 'package.json'   # 软件的版本号记在这里：做包和每次更新都换，窗口里显示的、发给软件的都是它
 USAGE = ('用法：cut export 集名 [--name 成片名] [--height 短边像素] [--fps 帧率] [--from 秒 --to 秒] [--frame 宽x高] [--also 宽x高,…] [--fill blur|crop] [--bitrate 每秒多少兆] [--audio wav|mp3] [--draft] [--fast] [--replace] [--loudness 数|原样] [--without 轨,…] [--cpu]；cut wait（续做时查各版进度，长出片只按回话用 later \'@cut\' wait 编号 等一次）；cut wait 编号 --stop（只停止本次任务指定的导出，保留时间线和已保存的成片）；cut keep 集名；cut proof [编号或集名]（看交片自查：出片后软件自己量的字卡不动、字卡和字幕重复、重录没剪净、角上台标）；'
          'cut format（看时间线文件怎么写）。集名就是 时间线/ 里的文件名（不带 .json），也可以写 时间线/集名.json。\n'
          '--fps：成片每秒几帧，不写就照这一集时间线的帧率（建集时按素材定的）。写 60、30、25、24，或 23.976（也可以写 24000/1001），'
@@ -85,7 +88,7 @@ USAGE = ('用法：cut export 集名 [--name 成片名] [--height 短边像素] 
          '--fast：快出片，漫画格不带慢推（推拉），出得快一半左右，别的和成片一样；试看片本来就不带。交给用户的成片只在用户说了要快、或者不要推拉时才加；用户没说就加了，回话里要照实告诉用户这一版没带慢推。\n'
          '--draft：只出一份试看片，自己看效果用：放在这件活的草稿区（.creator/scratch/cut/编号/试看/），不进「导出」，分辨率比成片低一档，不写字幕、不另存时间线，'
          '不算交出去的文件，回话里也不要当成片提。看完觉得行，再不带 --draft 整片导出。\n'
-         '同名：「导出」里已经有同名的成片时，默认不盖，这次存成 名字_2（_3…），回话会说存成了哪个名字；要用这次的换掉旧的，加 --replace。'
+         '同名：「导出」里已经有同名的成片时，默认不盖，这次存成 名字_2（_3…），回话会说存成了哪个名字；加 --replace 也会保留原件。'
          '时间线、写法、用到的素材和后期都没变，上一份也还在的，不另出，回上一次的结果；真要重出加 --replace。'
          '同一集同样画幅在这件活里已经整片出过 3 次，第 4 次起先不出，回和上一次整片出的那版差在哪几秒；只为看改过的几处就出 --draft --from --to 的一小段，'
          '确实要整片出（比如交给用户的最后一版）加 --again。'
@@ -146,7 +149,7 @@ def parser():
     e.add_argument('--check-jianying', action='store_true')
     e.add_argument('--also', default='')    # 再多出几版别的画幅：1080x1920,1080x1080
     e.add_argument('--fill', choices=('blur', 'crop'), default='blur')
-    e.add_argument('--replace', action='store_true')   # 同名的成片换成这次出的（交给过用户的不盖）
+    e.add_argument('--replace', action='store_true')   # 重新导出，旧成片仍保留
     e.add_argument('--draft', action='store_true')   # 试看片：放草稿区、低一档分辨率、不算交付；漫画格不带慢推
     e.add_argument('--fast', action='store_true')   # 快出片：漫画格不带慢推（推拉），快一半左右；正式成片只在用户说了要快、不要推拉时用
     e.add_argument('--again', action='store_true')   # 这件活里同一集同样画幅已经整片出过 3 次，确实还要整片出
@@ -209,7 +212,7 @@ def read(path, rel, *, raw=None):
     return doc
 
 
-def problems(work, doc):
+def problems(work, doc, *, selected=False, audio=False):
     """出片前能直接看出来的错：素材不在项目里、片段长度不对。重叠、超出素材长度这类软件自己会处理，不在这里拦。"""
     out, seen = [], set()
     for t in doc['tracks']:
@@ -226,10 +229,11 @@ def problems(work, doc):
                 seen.add(key)
                 if not isinstance(media, str) or not media or media.startswith('/') or re.match(r'^[A-Za-z]:', media) or '..' in media.split('/'):
                     out.append('素材要写项目文件夹里的相对路径，用 / 分隔。')
-                elif not (work / media).is_file():
+                # 选区和纯声音由导出器展开转场、倒放和后期替换后，按实际输入核对文件。
+                elif not (selected or audio) and not (work / media).is_file():
                     out.append(f'素材不在项目里：{media}')
     fill = (doc.get('canvas') or {}).get('fill') if isinstance(doc.get('canvas'), dict) else None   # 背景图（cut canvas --fill）
-    if isinstance(fill, dict) and fill.get('kind') == 'image' and not (isinstance(fill.get('media'), str) and '..' not in fill['media'].split('/') and (work / fill['media']).is_file()):
+    if not audio and isinstance(fill, dict) and fill.get('kind') == 'image' and not (isinstance(fill.get('media'), str) and '..' not in fill['media'].split('/') and (work / fill['media']).is_file()):
         out.append(f'背景图不在项目里：{fill.get("media")}（换一张用 cut canvas 集名 --fill 素材/图名.png，不要背景图写 --fill none）')
     return out
 
@@ -419,7 +423,9 @@ def short(v):
 
 
 def clean(name):
-    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', '', str(name)).strip(' .')[:80] or '成片'
+    value = re.sub(r'[\\/:*?"<>|\x00-\x1f]', '', str(name))
+    value = re.sub(r'^[\s.]+|[\s.]+$', '', value)[:80].rstrip(' .　')
+    return '成片' if not value or re.fullmatch(r'(?i)con|prn|aux|nul|com[0-9]|lpt[0-9]', value) else value
 
 
 def _backup(work, rel, data, why, current):
@@ -442,15 +448,16 @@ def _backup(work, rel, data, why, current):
                     except (Bad, OSError):
                         continue
                 stem = clean(f'{Path(rel).stem}_{why}')
-                for n in range(1, 10001):
-                    name = f'{stem}.json' if n == 1 else f'{stem}_{n}.json'
+                for dst in candidates(box / f'{stem}.json'):
+                    if not current():
+                        raise Bad('项目或集已变化，请重新选择。')
                     try:
-                        (box / name).lstat()
-                    except FileNotFoundError:
-                        if not current():
-                            raise Bad('项目或集已变化，请重新选择。')
-                        history._create(box / name, data)
-                        return f'{BACKUP}/{name}', False
+                        history._create(dst, data)
+                    except Bad:
+                        if os.path.lexists(dst):
+                            continue
+                        raise
+                    return f'{BACKUP}/{dst.name}', False
                 raise Bad('同名备份太多。请先整理时间线里的备份。')
     except ValueError:
         raise Bad(word_files.UNSAFE) from None
@@ -522,12 +529,26 @@ def subtitles(doc):
     return ''.join(f'{n}\n{stamp(start)} --> {stamp(start + dur)}\n{text}\n\n' for n, (start, dur, text, _) in enumerate(clips, 1))
 
 
-def handed(work):
+def handed(work, names=(), ext="mp4"):
     """交给过用户的成片：各件活 result.json 里的 delivered（项目里的相对路径）。"""
     out = set()
     for f in (work / '.creator' / 'jobs').glob('*/result.json'):
         got = load(f) or {}
         out.update(str(x) for x in got.get('delivered') or [] if isinstance(x, str))
+    # 后台按原字符串查保护名单，把这次请求中同一个文件的写法也列进去。
+    keys = {os.path.normpath(p.replace('\\', '/')).casefold() for p in out}
+    for name in names:
+        wanted = f'导出/{name}.{ext}'
+        if os.path.normpath(wanted).casefold() in keys:
+            out.add(wanted)
+        elif (work / wanted).is_file():
+            for rel in list(out):
+                try:
+                    if (work / wanted).samefile(inside(work, rel)):
+                        out.add(wanted)
+                        break
+                except (OSError, Bad, ValueError):
+                    continue
     return sorted(out)
 
 
@@ -541,9 +562,8 @@ def naming(result):
     if not wanted or wanted == file:
         return []
     why = ('它已经交给过用户，不能盖掉，' if result.get('protectedName') else '要盖的那一份正被别的程序打开着，换不了，' if result.get('locked')
-           else '默认不盖已有的成片，')
-    tail = '' if result.get('protectedName') or result.get('locked') else '要用这次的换掉旧的，再导一次时加 --replace；'
-    return [f'「导出」里已经有同名的 {Path(wanted).name}，{why}这次存成了 {Path(file).name}。{tail}不要自己删成片、改名来腾名字。']
+           else '保留了已有的成片，')
+    return [f'「导出」里已经有同名的 {Path(wanted).name}，{why}这次存成了 {Path(file).name}。不要自己删成片、改名来腾名字。']
 
 
 def program():
@@ -674,19 +694,36 @@ def image(pid):
         kernel.CloseHandle(handle)
 
 
-def orphans(folder, at):
-    """出片的程序被强行结束以后还活着的 ffmpeg（它起的，记在临时文件夹的 ffmpeg.pids 里）：还在跑、是 ffmpeg、是在那次出片开始以后起的，才结束它（只按这个进程号）。"""
-    try:
-        pids = {int(x) for x in (folder / 'ffmpeg.pids').read_text(encoding='utf-8').split() if x.isdigit()}
-    except OSError:
+def _stop_ffmpeg(pid, birth, at):
+    # 持有同一个句柄核对并停止，期间号码即使被重用也不会指向别的进程。
+    if os.name != 'nt' or not 0 < pid < 2**32 or birth < (at - 1000) * 10000 + 116444736000000000:
         return
-    for pid in pids:
-        began = started(pid)
-        if alive(pid) and image(pid).startswith('ffmpeg') and began is not None and began >= at - 1000:
-            try:
-                subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, creationflags=HIDE, timeout=15) if os.name == 'nt' else os.kill(pid, 15)
-            except (OSError, subprocess.SubprocessError):
-                pass
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.windll.kernel32
+    handle = k.OpenProcess(0x1001, False, pid)
+    if not handle:
+        return
+    try:
+        times = [ctypes.c_ulonglong() for _ in range(4)]
+        buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        if (k.GetProcessTimes(handle, *map(ctypes.byref, times)) and times[0].value == birth
+                and k.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+                and os.path.basename(buf.value).lower().startswith('ffmpeg')):
+            k.TerminateProcess(handle, 1)
+    finally:
+        k.CloseHandle(handle)
+
+
+def orphans(folder, at):
+    """旧记录只有号码，无法确认身份时不结束进程。"""
+    try:
+        for row in (folder / 'ffmpeg.pids').read_text(encoding='utf-8', errors='replace').splitlines():
+            m = re.fullmatch(r'([0-9]{1,10}):([0-9]{18,19})', row)
+            if m:
+                _stop_ffmpeg(int(m[1]), int(m[2]), at)
+    except OSError:
+        pass
 
 
 def leftovers(work):
@@ -778,10 +815,11 @@ def without(doc, given):
     tracks = [t for t in doc.get('tracks') or [] if isinstance(t, dict)]
     picked, said = [], []
     for want in [x.strip() for x in re.split(r'[,，、]', str(given)) if x.strip()]:
-        t = next((x for x in tracks if x.get('id') == want), None) or next((x for x in tracks if x.get('name') == want), None)
-        if t is None:
+        if not any(want in (x.get('id'), x.get('name')) for x in tracks):
             have = '、'.join(f'{x.get("id")}「{x.get("name")}」' if x.get('name') else str(x.get('id')) for x in tracks)
             raise Bad(f'--without 写这一集里的轨号或轨名，没有 {want}。现有的轨：{have}。')
+        from .ops import track_of
+        t = track_of(doc, want)
         if t.get('id') not in picked:
             picked.append(t.get('id'))
             said.append(f'{t.get("id")}「{t.get("name")}」' if t.get('name') else str(t.get('id')))
@@ -799,7 +837,12 @@ def without(doc, given):
 # 出片中、出完的回话说清这一遍是处理器出的、会慢，成员照着告诉用户。
 def cpu_said(result, running=False):
     """这一遍用的是处理器编码（出片的程序回 encoder 是 libx264）：回给成员的一句；不是就回空。"""
-    if not isinstance(result, dict) or result.get('encoder') != 'libx264':
+    if not isinstance(result, dict):
+        return []
+    if old := [x for x in result.get('switched') or [] if isinstance(x, str)]:   # 编到一半断了、换了一种从头出完的
+        how = '处理器编码，所以慢一些' if result.get('encoder') == 'libx264' else str(result.get('encoder'))
+        return [f'出到一半 {"、".join(old)} 自己出错断了，软件已经自动换成{" " if how.startswith("h264") else ""}{how}，画面从头出了一遍，清晰度、尺寸和帧率不受影响。回话里跟用户说一句。']
+    if result.get('encoder') != 'libx264':
         return []
     if running:
         return ['这台电脑没有能用的显卡编码，这一遍软件自动改用处理器编码在出，比显卡慢几倍，出片期间电脑会卡一些。跟用户说一句在用处理器出、会慢，不用问要不要。']
@@ -877,14 +920,63 @@ def linked(path):
     return path.is_symlink() or bool(getattr(path, 'is_junction', lambda: False)())
 
 
-def shelve_older(work, rel):
+# 名字比旧的多出一截（精华_v1 → 精华_字幕拉长_v2），那一截说得清改了片子的哪里，才是同一条片子的下一版。竖版、花絮、第二天、英文配音说的都是另一条；
+# 认不准的也当另一条，两份都留在「导出」里：多留一份看得见，把用户的正片搬走他会以为丢了。
+PART = ('字幕|标题|片头|片尾|片名|开头|结尾|音乐|配乐|bgm|声音|原声|音量|响度|人声|口播|配音|旁白|音效|画面|镜头|空镜|颜色|调色|节奏|转场|时长|封面|水印|角标|贴纸|动画|特效|'
+        '字体|字号|错字|错别字|停顿|气口|黑边|黑屏|黑场')
+HOW = '改|换|修|调|加|减|删|去|补|拉长|延长|缩短|剪短|压低|提高|提前|推后|放大|缩小|挪|对齐|统一|重新|重[做配录排调]|[大小轻响快慢紧松亮暗淡长短高低]一?[点些]'
+EDITED = re.compile(rf'(?!.*(?:[竖横方版]|花絮|预告|预览|(?:去|删|加)[掉上了]?字幕$|字幕[去删]掉?$))(?:再?(?:{HOW})[掉上了正]?(?:一下)?(?:{PART}).{{0,8}}'
+                    rf'|(?:{PART})(?:位置|颜色|大小|样式|整体|往[上下左右前后]|都|再|重新)?(?:{HOW}).{{0,8}})'
+                    r'|(?:新|定|终|最终|改|修|修改|修正|修订|精修)[版稿]|修改|修正|返工|重剪|重做|重出|重导|最终|final|fix(?:ed)?', re.I)
+
+
+def next_of(base, old):
+    """base 这个名字是不是 old 那条片子的下一版（都不带版本号、都是小写）。"""
+    return base == old or base.startswith(old + '_') and all(EDITED.fullmatch(x) for x in base[len(old) + 1:].split('_'))
+
+
+def film_sizes(box):
+    """以前出过的成片各多宽多高：{不带后缀的小写名字: (宽, 高)}，照出片记录。box 是这一次的记录，别次的和它并排。"""
+    sizes = {}
+    try:
+        for b in sorted(box.parent.iterdir(), key=lambda b: b.stat().st_mtime):
+            r = final(b)
+            if r.get('ok') is True and isinstance(r.get('file'), str) and Path(r['file']).suffix.lower() in SHELVED and all(isinstance(r.get(k), (int, float)) and r[k] > 0 for k in ('width', 'height')):
+                sizes[Path(r['file']).stem.casefold()] = (r['width'], r['height'])
+    except (OSError, ValueError):
+        pass
+    return sizes
+
+
+def shelve_older(work, rel, sizes=None):
     """「导出」里同一条成片更早的版本（X_v1 旁边出了 X_v2、X_某处改了_v2），连同同名的字幕（字幕挪进 导出/旧版/字幕/），挪进 导出/旧版/，不删：
     留在导出里和新版并排，用户分不清交哪条。只挪成片和字幕；导出、导出/旧版 是链接或目录联接、指到项目外的一律不挪
-    （成员把 旧版 建成指到项目外的目录联接，就能借出片把文件搬出去）；重名的放不下就留在原处。回挪了哪些。"""
+    （成员把 旧版 建成指到项目外的目录联接，就能借出片把文件搬出去）；重名的放不下就留在原处。回挪了哪些。
+    sizes 是各条成片的宽高（见 film_sizes）：画幅和这一版不一样的（横版旁边出竖版）不是旧版，不挪。"""
     work = Path(work)
     path, out = work / rel, work / '导出'
     m = VERSIONED.match(path.stem)
     if not m or path.parent != out or linked(out) or not out.is_dir() or Path(os.path.realpath(out)) != Path(os.path.realpath(work)) / '导出':
+        return []
+    # 其他集也可能拿旧版继续剪。读不全时不自动挪文件。
+    used = set()
+    pending = [work / DIR]
+    try:
+        while pending:
+            folder = pending.pop()
+            if linked(folder):
+                return []
+            for p in folder.iterdir():
+                if p == work / BACKUP or p == work / DIR / '处理过的素材':
+                    continue
+                if linked(p):
+                    return []
+                if p.is_dir():
+                    pending.append(p)
+                elif p.suffix.lower() == '.json':
+                    doc = read(p, p.name)
+                    used.update(inside(work, m).as_posix().casefold() for m in media_used(doc))
+    except (Bad, OSError, ValueError, TypeError):
         return []
     shelf = out / '旧版'
     if os.path.lexists(shelf) and (linked(shelf) or not shelf.is_dir()):
@@ -892,10 +984,17 @@ def shelve_older(work, rel):
     from .delivery_facts import SUB_DIR
     base, n, moved = m.group(1).casefold(), int(m.group(2)), []
     subs = out / SUB_DIR   # 字幕烧进画面的成片，字幕文件在 导出/字幕/ 里；旧版的挪进 导出/旧版/字幕/，同样不和旧成片并排同名
+    mine = (sizes or {}).get(path.stem.casefold())
+
+    def other_shape(stem):
+        old = (sizes or {}).get(stem.casefold())
+        return bool(mine and old) and abs(mine[0] * old[1] - mine[1] * old[0]) > 0.01 * mine[0] * old[1]
     plain = lambda d, up: not linked(d) and d.is_dir() and Path(os.path.realpath(d)) == Path(os.path.realpath(up)) / d.name   # noqa: E731
     for other in [*sorted(out.iterdir()), *(sorted(subs.iterdir()) if plain(subs, out) else [])]:
         o = VERSIONED.match(other.stem) if other.suffix.lower() in SHELVED and not linked(other) and other.is_file() else None
-        if not o or int(o.group(2)) >= n or not (o.group(1).casefold() == base or base.startswith(o.group(1).casefold() + '_')):
+        if not o or int(o.group(2)) >= n or not next_of(base, o.group(1).casefold()) or other_shape(other.stem):
+            continue
+        if other.resolve().as_posix().casefold() in used:
             continue
         film = other.suffix.lower() not in SUBTITLES
         try:
@@ -907,11 +1006,8 @@ def shelve_older(work, rel):
                 dest.mkdir(exist_ok=True)
                 if not plain(dest, shelf):
                     continue
-            target = next((t for k in range(1, 99) if not os.path.lexists(t := dest / (other.name if k == 1 else f'{other.stem}_{k}{other.suffix}'))), None)
-            if target is None:   # 98 份同名的都在：留在原处
-                continue
-            other.replace(target)
-            moved.append(other.name if film else f'{SUB_DIR}/{other.name}')
+            target = publish(other, dest / other.name)
+            moved.append(target.relative_to(shelf).as_posix())
         except OSError:   # 正开着、被占着：留在原处
             continue
     return moved
@@ -1096,7 +1192,7 @@ def export(work, scratch, a, stopping=None, piece=None):
     if strict:
         for media in media_used(doc):
             plain_export_path(work, media)
-    wrong = problems(work, doc)
+    wrong = problems(work, doc, selected=a.start is not None or a.end is not None, audio=bool(a.audio))
     if wrong:
         raise Bad('没有开始出片，时间线里有这些要先改：\n- ' + '\n- '.join(wrong[:12]))
     if getattr(a, 'check_jianying', False):
@@ -1153,6 +1249,8 @@ def export(work, scratch, a, stopping=None, piece=None):
     want = dict(file=rel, name=name, height=height, fps=fps, start=start, end=end, quality=a.quality, format=a.format,
                 loudness=loudness, allowCpu=a.cpu, sound=a.audio, frame=framed, also=extra, draft=bool(a.draft), **({'still': True} if a.draft or a.fast else {}),
                 **({'bitrate': mbps} if (mbps := bitrate(a.bitrate)) else {}))
+    if getattr(a, 'codec', 'h264') in ('hevc', 'h265'):
+        want['codec'] = 'hevc'
     if variants:
         want['variants'] = variants
     if strict and a.changed:
@@ -1176,9 +1274,9 @@ def export(work, scratch, a, stopping=None, piece=None):
         if prior:
             return prior[0] + note, prior[1]
     if piece is not None and not (a.draft or a.audio) and start is None and end is None:
-        made = full_exports(work, scratch, rel, framed, piece)
+        made = [m for m in full_exports(work, scratch, rel, framed, piece) if same_software(load(m[1] / 'request.json'))]   # 别的版本出的不算：更新以后重导的头一份不能拦
         if len(made) >= AGAIN_FROM and not a.again:
-            return enough(a.target, data, made, now=now) + note, 1
+            return status.hide(enough(a.target, data, made, now=now) + note, want, made[-1][2]), 1
         if len(made) >= AGAIN_FROM - 1:
             note += '\n' + enough(a.target, data, made, blocked=False, now=now)
     approve_tail = reused_tail = False
@@ -1194,6 +1292,8 @@ def export(work, scratch, a, stopping=None, piece=None):
                     + f'请用 cut show {command_target(a.target)} 核对剪点。若有意留空，在原命令末尾加 --allow-tail。'), 1
         if tail:
             note += '\n片尾按时间线估算。' + tail
+    if not a.draft and not a.replace and (why := remade(work, scratch, data, now, want)):   # 放在前面几道拦下来的后面：到这里才真的要出
+        note += '\n' + why
     app, job = program(), uuid.uuid4().hex[:8]
     if not strict:
         leftovers(work)   # 上次被强行结束、软件被关时留在 导出/ 里的临时文件夹，先顺手删掉
@@ -1203,8 +1303,8 @@ def export(work, scratch, a, stopping=None, piece=None):
     status.write(box, 'timeline.json', data)
     status.write(box, 'sources.json', json.dumps(now, ensure_ascii=False).encode())
     request = dict(folder=str(work), file=rel, doc=str(box / 'timeline.json'), name=name, height=height, draft=str(box / '试看') if a.draft else None,
-                   fps=fps, start=start, end=end, quality=a.quality, format=a.format, loudness=loudness, allowCpu=a.cpu, sound=a.audio, replace=a.replace, keep=[] if strict else handed(work), frame=framed, also=extra, without=gone, result=str(box / 'result.json'), profile=str(box / 'profile'), stop=str(box / 'stop.txt'), piece=piece)
-    for key in ('variants', 'ranges'):
+                   fps=fps, start=start, end=end, quality=a.quality, format=a.format, loudness=loudness, allowCpu=a.cpu, sound=a.audio, replace=a.replace, keep=[] if strict else handed(work, [name, *(v['name'] for v in extra)], a.audio or a.format), frame=framed, also=extra, without=gone, result=str(box / 'result.json'), profile=str(box / 'profile'), stop=str(box / 'stop.txt'), piece=piece)
+    for key in ('variants', 'ranges', 'codec'):
         if key in want:
             request[key] = want[key]
     if a.draft or a.fast:
@@ -1213,14 +1313,13 @@ def export(work, scratch, a, stopping=None, piece=None):
         request['keepRaw'] = ' '.join(a.keep_raw.split())
     if want.get('bitrate'):
         request['bitrate'] = want['bitrate']
-    if getattr(a, 'codec', 'h264') in ('hevc', 'h265'):   # 多版、只出声音不支持，前面 export_codec 已拦
-        request['codec'] = 'hevc'
     if approve_tail:
         request['tailApproved'] = True
     elif reused_tail:
         request['tailApprovedBefore'] = True   # 不写 tailApproved：后面出片只认当初那一次明确的确认，那份记录坏了照旧要再确认
     if note:
         request['exportNote'] = note.strip()
+    request['software'] = software()   # 只给 same_software 看。不进 SAME 也不进 sources.json：换了版本不等于写法或素材变了，正在出的那一份也照旧认得出
     request.update(exportId=job, sourceHash=source_hash, snapshotHash=status.digest(data),
                    queuedBy=os.getpid(), queuedAt=started(os.getpid()))
     status.write(box, 'request.json', json.dumps(request, ensure_ascii=False).encode())
@@ -1237,6 +1336,7 @@ def export(work, scratch, a, stopping=None, piece=None):
     status.write(box, 'pid.txt', str(proc.pid).encode())
     RUNNING[:] = [p for p in RUNNING if p.poll() is None] + [proc]
     text, code = wait(work, scratch, job, proc, stopping)
+    note = status.hide(note, request, {})   # 这几句里也会提到片名
     return (text + note if note and note.strip() not in text else text), code
 
 
@@ -1375,16 +1475,18 @@ def _wait(work, box, req, version, pid, proc, stopping):
             code = int(not all(ok for _, ok in rows))
             if 'snapshotHash' not in req or status.optional(box / 'done.txt'):
                 # 不回放历史自由文本。它可能含旧的失败建议，也可能已被替换。
-                return summary, code
-            if '（名称已隐藏）' in summary or status.SENSITIVE.search(req['file']):
-                return status.UNKNOWN, 1
+                return status.hide('\n'.join([*proof_missing(work, box, req, result), summary]), req, result), code
             try:
                 text, rc = finish(work, box, result)
-            except (Bad, RecursionError):
+            except Bad as e:
+                raise Bad(status.hide(str(e), req, result)) from None
+            except RecursionError:
                 raise
             except Exception:   # 成片上面已经核过，在那里了。说明没写成就少说几句，不能把出好的片说成状态未知
                 text, rc = report(None)[0], 0
-            return text + '\n' + summary, rc or code
+            if status.HIDDEN in summary:
+                summary += '。片名里有像密钥的字，回话里没有写出来。文件没有改名，还是出片时起的那个名字。'
+            return status.hide(text + '\n' + summary, req, result), rc or code
         # 每一次（读对了、读错了要重试、读错太多次要放弃）都先看有没有要停。只停确实是这次出片的那个进程，不只凭进程号
         running = proc.poll() is None if proc else alive(pid) and status.matches(box, pid, started)
         if running and stopping and stopping():
@@ -1437,13 +1539,29 @@ def _wait(work, box, req, version, pid, proc, stopping):
 
 
 
-SAME = ('variants', 'ranges', 'file', 'name', 'height', 'fps', 'start', 'end', 'quality', 'format', 'loudness', 'allowCpu', 'sound', 'frame', 'also', 'still', 'bitrate')   # 这些一样才算同一种写法
+SAME = ('codec', 'variants', 'ranges', 'file', 'name', 'height', 'fps', 'start', 'end', 'quality', 'format', 'loudness', 'allowCpu', 'sound', 'frame', 'also', 'still', 'bitrate')   # 这些一样才算同一种写法
+
+
+def export_options(request):
+    options = {k: request.get(k) for k in SAME}
+    options['codec'] = 'hevc' if options['codec'] == 'h265' else options['codec'] or 'h264'
+    return options
+
+
+def background_image(doc):
+    canvas = doc.get('canvas')
+    fill = canvas.get('fill') if isinstance(canvas, dict) else None
+    if isinstance(fill, dict) and fill.get('kind') == 'image' and isinstance(fill.get('media'), str):
+        return fill['media']
 
 
 def media_used(doc):
-    """时间线上画面轨、声音轨的片段用到的素材（项目里的相对路径）。"""
-    return {c['media'] for t in doc.get('tracks') or [] if isinstance(t, dict) and t.get('kind') != 'text'
-            for c in t.get('clips') or [] if isinstance(c, dict) and isinstance(c.get('media'), str) and c['media']}
+    used = {c[k] for t in doc.get('tracks') or [] if isinstance(t, dict)
+            for c in t.get('clips') or [] if isinstance(c, dict)
+            for k in ('media', 'lut') if (k == 'lut' or t.get('kind') != 'text') and isinstance(c.get(k), str) and c[k]}
+    if bg := background_image(doc):
+        used.add(bg)
+    return used
 
 
 POST = '后期'   # 视频后期做完的片段放在这里；出片的程序会把用户点了「用」的段换进成片（shell/cut/post.cjs 的 scan）
@@ -1457,9 +1575,9 @@ def sources(work, doc, cap=5000):
     media = {}
     for m in sorted(media_used(doc)):
         try:
-            st = (work / m).stat()
+            st = inside(work, m).stat()
             media[m] = [st.st_size, st.st_mtime_ns]
-        except OSError:
+        except (Bad, OSError, ValueError):
             media[m] = None
     return dict(media=media, post=post_print(work, cap))
 
@@ -1603,7 +1721,11 @@ def audio_note(doc):
 
 
 def command_target(target):
-    return target if re.fullmatch(r'[\w./-]+', target) else "'" + target.replace("'", "''") + "'"
+    if re.fullmatch(r'[\w./-]+', target):
+        return target
+    if "'" in target and '"' not in target:   # 单引号写两遍只有 PowerShell 认，别的读出来少一个，就成了另一集
+        return f'"{target}"'
+    return "'" + target.replace("'", "''") + "'"
 
 
 def preview_commands(target, spans, total):
@@ -1773,8 +1895,11 @@ def changed_media(box, now, doc):
         return [], '缺少素材记录，不能确认素材是否换过。'
     first, last = before['media'], now['media']
     names = {m for m in first.keys() & last.keys() if first[m] != last[m]}
-    changes = [(s, e, c['media']) for _, s, e, c in clip_spans(doc).values()
-               if isinstance(c.get('media'), str) and c['media'] in names]
+    spans = clip_spans(doc).values()
+    changes = [(s, e, c[k]) for _, s, e, c in spans for k in ('media', 'lut')
+               if isinstance(c.get(k), str) and c[k] in names]
+    if (bg := background_image(doc)) in names:
+        changes.append((0, max((e for _, _, e, _ in spans), default=0), bg))
     note = ''
     if before.get('post') != now.get('post'):
         note = '后期文件有变化，需核对受影响的画面。'
@@ -1841,7 +1966,7 @@ def running_same(work, scratch, data, now, want, *, confirmed=False):
         if final(b).get('state') in END:
             continue
         old = load(b / 'request.json') or {}
-        if not isinstance(old, dict) or bool(old.get('draft')) != want['draft'] or {k: old.get(k) for k in SAME} != json.loads(json.dumps({k: want.get(k) for k in SAME})):
+        if not isinstance(old, dict) or bool(old.get('draft')) != want['draft'] or export_options(old) != json.loads(json.dumps(export_options(want))):
             continue
         if load(b / 'sources.json') != json.loads(json.dumps(now)):
             continue
@@ -1865,17 +1990,32 @@ def running_same(work, scratch, data, now, want, *, confirmed=False):
     return None
 
 
-def already(work, scratch, data, now, want):
-    """同一份成片上一次其实已经出完了：最后一次出成 导出/成片名.后缀 的那次出片结果是出成了（--also 的几版也都出成了），
-    用的时间线和这次一字不差，写法（帧率、响度、画幅这些）也一样，用到的素材和后期/ 下的文件和那次出片时记下的一样（now 是现在的，见 sources），
-    成片和另几版在那以后也没被换过。是就回 (回话, 0)，不是回 None。回话里说真要重出加 --replace。
-    那一次没收尾的（cut wait 误报中断，没写字幕文件、没另存时间线）这时补上。不然成员会照误报重出，「导出」里多一份一样的。"""
+def software():
+    """这个软件现在是哪一版，取不到回空的。"""
+    got = load(PACKAGE)
+    got = got.get('version') if isinstance(got, dict) else ''
+    return got if isinstance(got, str) else ''
+
+
+def same_software(request):
+    """那一次出片（它的 request.json）是不是现在这一版软件出的。没记版本的（0.1.35 和更早的都没记）、这会儿取不到版本的都算不是：宁可多出一次。"""
+    now = software()
+    return bool(now) and isinstance(request, dict) and request.get('software') == now
+
+
+def finished(work, scratch, data, now, want, other=False):
+    """最后一次出成 导出/成片名.后缀 的那次：出片结果是出成了（--also 的几版也都出成了），用的时间线和这次一字不差，写法（帧率、响度、画幅这些）也一样，
+    用到的素材和后期/ 下的文件和那次出片时记下的一样（now 是现在的，见 sources）。回 (那次的文件夹, 结果, request.json)，对不上回 None。
+    只找现在这一版软件出的；other 反过来，只找别的版本出的。成片在那以后有没有被换过，这里不看。"""
     target = f'导出/{want["name"]}.{want.get("sound") or want.get("format") or "mp4"}'
     boxes = export_boxes(work, scratch)
     best = None
     for b in boxes:
         r = final(b)
-        if r.get('state') == 'done' and r.get('ok') is True and r.get('file') == target:
+        actual = r.get('file')
+        numbered = r.get('wanted') == target and isinstance(actual, str) and re.fullmatch(
+            re.escape(target[:-4]) + r'_\d+' + re.escape(target[-4:]), actual)
+        if r.get('state') == 'done' and r.get('ok') is True and (actual == target or numbered):
             try:
                 at = float(r['at']) / 1000 if isinstance(r.get('at'), (int, float)) else (b / 'result.json').stat().st_mtime
             except OSError:
@@ -1886,7 +2026,7 @@ def already(work, scratch, data, now, want):
         return None
     at, b, r = best
     old = load(b / 'request.json') or {}
-    if not isinstance(old, dict) or old.get('draft') or {k: old.get(k) for k in SAME} != json.loads(json.dumps({k: want.get(k) for k in SAME})):
+    if not isinstance(old, dict) or old.get('draft') or same_software(old) is other or export_options(old) != json.loads(json.dumps(export_options(want))):
         return None
     more = r.get('more') or []
     if want.get('variants'):
@@ -1901,10 +2041,33 @@ def already(work, scratch, data, now, want):
     if now.get('post') is None or load(b / 'sources.json') != json.loads(json.dumps(now)):   # 素材、后期有一样变了，后期算不清，或者那次没记下来
         return None
     try:
-        if (b / 'timeline.json').read_bytes() != data:
-            return None
+        return None if (b / 'timeline.json').read_bytes() != data else (b, r, old)
     except OSError:
         return None
+
+
+def remade(work, scratch, data, now, want):
+    """这次重出只因为上一份是旧版软件出的：回要说的那一句，不然「导出」里怎么又多一份，没人知道为什么。
+    时间线、写法、素材变了的，旧的那一份不在原处、换过了的，说不准是哪一版出的，都回空的。"""
+    from . import export_status as status
+    number = lambda v: [int(x) for x in re.findall(r'\d+', v)] if isinstance(v, str) else []   # noqa: E731  没记的是 0.1.35 和更早的，排在最前
+    try:
+        found = finished(work, scratch, data, now, want, other=True)
+        if not found or found[2].get('software') == '' or not number(found[2].get('software')) < number(software()) or not status.describe(work, found[0], alive, started)[1]:
+            return ''
+        return f'「{status.label(found[1]["file"])}」是旧版软件导出的，新版修过导出问题，所以这次重新出了一份。旧的那份别再用了，请用新的这一份。'
+    except (Bad, *status.ERRORS):
+        return ''
+
+
+def already(work, scratch, data, now, want):
+    """同一份成片上一次其实已经出完了（见 finished），成片和另几版在那以后也没被换过。是就回 (回话, 0)，不是回 None。回话里说真要重出加 --replace。
+    那一次是别的版本的软件出的，不算出完过：出片改好了的地方（打过码的片段尾巴多露一格那种），旧的那份里没有，用户更新以后来重导，不能把旧的又交给他。
+    那一次没收尾的（cut wait 误报中断，没写字幕文件、没另存时间线）这时补上。不然成员会照误报重出，「导出」里多一份一样的。"""
+    found = finished(work, scratch, data, now, want)
+    if not found:
+        return None
+    b, r, old = found
     from . import export_status as status
     try:
         text, complete = status.describe(work, b, alive, started)
@@ -1920,10 +2083,10 @@ def already(work, scratch, data, now, want):
     except status.ERRORS:
         raise Bad('旧版出片记录未核，请先用 cut wait 核对。') from None
     if want.get('variants'):
-        return f'编号 {b.name} 已出齐同样的版本。要另出一组，请用 --name 新片名。\n' + text
-    return (f'上一次其实已经出完：{target}，不用再出。那一次是编号 {b.name} 出的，用的时间线和这次一字不差，写法也一样，用到的素材和后期也都没变。'
-            f'真要重出一份（比如上一份有问题，或者用户要求重出），加 --replace 再运行一次。下面是它出完时的结果。\n'
-            + text), 0
+        return f'编号 {b.name} 已出齐同样的版本。要另出一组，请用 --name 新片名。\n' + text, 0
+    return status.hide(f'上一次其实已经出完：{r["file"]}，不用再出。那一次是编号 {b.name} 出的，用的时间线和这次一字不差，写法也一样，用到的素材和后期也都没变。'
+                       f'真要重出一份（比如上一份有问题，或者用户要求重出），加 --replace 再运行一次。下面是它出完时的结果。\n'
+                       + text, old, r), 0
 
 
 def reap(proc):
@@ -2009,7 +2172,7 @@ def measured_film(work, scratch, film):
     rel, hits = Path(film).relative_to(work).as_posix(), []
     for box in (Path(work) / scratch / 'cut').glob('*'):
         try:
-            result, when = delivery_facts.box_data(box, 'result.json'), (box / 'result.json').stat().st_mtime
+            result, when = delivery_facts.completed(box)
             for item in [result, *(result.get('more') or [])]:
                 if not isinstance(item, dict) or item.get('file') != rel:
                     continue
@@ -2038,17 +2201,17 @@ def report(m, sound=False):
     """出片后软件自己量的黑屏、静音、整体响度（出片的程序写在结果的 measured 里，见 shell/cut/export.cjs 的 inspect）写成给成员看的几行。
     时间都是时间线上的秒；有问题的单独列，说清时间线上那一段是空的还是有内容、下一步做什么。"""
     if not isinstance(m, dict):
-        return ['这次出片的程序没量黑屏、静音和响度，回话前自己抽帧、听一遍确认，没确认的照实说没量成。']
+        return ['这次出片的程序没量黑屏、静音和响度，回话前自己抽帧看画面、用 look listen 量声音，没确认的照实说没量成。']
     m = checked_measure(m)
     black, silence, loud = m['black'], m['silence'], m['loudness'] or {}
     mostly = m['mostly_black']   # 压着字幕、角标的黑，也可能是黑底的卡、片尾：请人看，不说成黑屏
     plain = [f'- {spans(x)}：{ONE_COLOUR}' for x in m['one_colour'] or []]
     if m.get('error'):
-        return [f'出片后软件量黑屏、静音、响度没量成（{m["error"]}），回话前自己抽帧、听一遍确认，没确认的照实说没量成。',
+        return [f'出片后软件量黑屏、静音、响度没量成（{m["error"]}），回话前自己抽帧看画面、用 look listen 量声音，没确认的照实说没量成。',
                 *(f'- {spans(x)}：这几秒大部分是黑的，请看一眼。' for x in mostly or []), *plain]
     lost = [] if sound else [f'- {what}没量成，回话前自己抽帧确认。' for what, got in (('整幅黑屏', black), ('大部分是黑的画面', mostly), ('整幅纯色画面', m['one_colour']))
                              if got is None]   # 哪一遍没量成就说哪一遍，另一遍照说
-    lost += ['- 长静音没量成，回话前自己听一遍确认。'] if silence is None else []
+    lost += ['- 长静音没量成，回话前用 look listen 量一遍。'] if silence is None else []
     black, silence, mostly = black or [], silence or [], mostly or []
     # 时间线上一个出声的片段都没有（白模预演小片这类）：做成无声的，不是坏片（cut export 把无声预演当成坏片）
     mute = bool(loud.get('silent') and silence and all(isinstance(x, dict) and x.get('timeline') == 'empty' for x in silence))
@@ -2083,7 +2246,7 @@ def report(m, sound=False):
         if loud.get('silent'):
             out.append('- 整片没有声音。确认声音轨没被静音、片段音量不是 0。')
         elif loud.get('i') is None:
-            out.append('- 整体响度没量出来，自己听一遍。')
+            out.append('- 整体响度没量出来，用 look listen 量一遍。')
         else:
             out.append(f'- 整体响度 {loud.get("i")} LUFS，不在 -18 到 -12 之间，交付检查会打回。出片默认把声音调到竖屏 -14、横屏 -16；写了 --loudness 原样的，去掉再出一次。已经调过还不到的，原样再出也不会变，照上面调响度那一句做，先问用户。')
     return out
@@ -2151,7 +2314,7 @@ def under_text(path, t, box, light_text):
         return None
     x, y, w, h = box
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-ss', f'{max(0.0, t):.3f}', '-i', str(path), '-frames:v', '1', '-vf',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, t):.3f}', '-i', str(path), '-frames:v', '1', '-vf',
                                f'crop=iw*{w:.4f}:ih*{h:.4f}:iw*{x:.4f}:ih*{y:.4f},scale=64:-2,format=gray', '-f', 'rawvideo', '-'],
                               capture_output=True, timeout=30, creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -2258,8 +2421,8 @@ def measure_note(work, box, doc, file, result, total):
                     i0, sp = float(c.get('in', 0) or 0), float(c.get('speed', 1) or 1)
                     what = f'{c.get("media")} 第 {short(i0)} 到 {short(i0 + d * sp)} 秒' + ('（定格）' if c.get('freeze') else '')
                 lines.append(f'- {short(s)} 到 {short(s + d)} 秒 ← {what}')
-        note = inside(work, box / '实测.md')
-        note.write_text('\n'.join(x for x in lines if x is not None) + '\n', encoding='utf-8')
+        note = inside(work, box) / '实测.md'
+        note = save_text(note, '\n'.join(x for x in lines if x is not None) + '\n', encoding='utf-8')
         return [f'本版能核实的时长、响度、字幕行长、各轨段数和口播删留都量好写在 {note.relative_to(work.resolve()).as_posix()}。交付说明里的数字和删留照这份填，只补剪辑理由，没量到的别猜。']
     except (Bad, OSError, ValueError, TypeError, KeyError, AttributeError, ZeroDivisionError):
         return []
@@ -2341,19 +2504,34 @@ def proof_lines(work, box, file, doc, total, result, ep):
         return []
 
 
+def proof_missing(work, box, req, result):
+    """整片早收过尾，自查记录却没写成（当时那份记录正被占着）：这次补建。已有的不动，不做自查的几种照旧不做。"""
+    from . import export_status as status
+    try:
+        if ('snapshotHash' not in req or req.get('draft') or req.get('sound') or req.get('start') is not None or req.get('end') is not None
+                or result.get('range') or status.SENSITIVE.search(req['file']) or status.optional(box / 'proof.json')):
+            return []
+        doc = data_doc(status.safe.read(box / 'timeline.json', status.LIMIT))
+    except status.ERRORS:   # 成片已经核过了，补不了也照旧报
+        return []
+    return proof_lines(work, box, result['file'], doc, film_length(result, doc), result, Path(req['file']).stem)
+
+
 def proof_show(work, scratch, args):
     """cut proof [编号或集名]：看某次出片的交片自查；不写就看最近一次。后台还在听的，等一会儿。"""
+    from . import export_status as status
     from . import proof
     from . import saved_review
     want = args[0] if args else ''
     try:
-        boxes = saved_review.command_boxes(work, scratch, want)
+        boxes = saved_review.command_boxes(work, scratch, want, showing=True)
     except ValueError as error:
         return str(error), 1
     if not boxes:
         return (f'没找到{"「" + want + "」" if want else ""}的交片自查记录。它跟着整片导出做（试看片、只导一段、只出声音的不做）：'
                 '先 cut export 集名 出一版。'), 1
-    return proof.show(boxes[0], max(0, WAIT_NOW.get() - 5))
+    text, code = proof.show(boxes[0], max(0, WAIT_NOW.get() - 5))
+    return status.hide(text, load(boxes[0] / 'request.json') or {}, {}), code
 
 
 def review_usage():
@@ -2422,7 +2600,7 @@ def review_cmd(work, scratch, args, ctx):
         return review_log.submit(work, scratch, a, ctx, a.file)
     from . import saved_review
     try:
-        boxes = saved_review.command_boxes(work, scratch, a.target)
+        boxes = saved_review.command_boxes(work, scratch, a.target, writing=True)
     except ValueError as error:
         return str(error), 1
     if not boxes:
@@ -2488,7 +2666,7 @@ def make_dir(folder):
 
 def caption(work, data, file, replaced):
     """照出片用的那一版时间线（data），在成片旁边的 字幕/ 里写和成片同名的 .srt（名字带「字幕」的文字轨上的字，这些字已经烧进了画面）。回 (读出来的时间线或 None, 要说的几句)。
-    replaced：这次的成片盖掉了同名的旧成片，旧字幕也跟着换；没盖的，留在那里的旧字幕挪到旁边。"""
+    兼容旧回执的 replaced 字段。旁挂和手改字幕都留在原处。"""
     lines, doc = [], None
     try:
         doc = json.loads(data.decode('utf-8-sig'))
@@ -2501,25 +2679,24 @@ def caption(work, data, file, replaced):
         from .delivery_facts import subtitle_file
         target = subtitle_file(file)
         try:
-            here, beside = inside(work, target.as_posix()), inside(work, Path(file).with_suffix('.srt').as_posix())
+            if linked(work / target) or linked(work / Path(file).with_suffix('.srt')):
+                raise Bad('字幕是链接')
+            here = inside(work, target.parent) / target.name
         except Bad:
             return doc, lines + [f'字幕文件没写成：{target.parent.as_posix()} 指到了项目文件夹外面，成片照样出好了。']
         try:   # 成片已经出好了：字幕文件写不进去（只读、被播放器占着）只说一句，不把整次出片说成出错
-            if replaced and beside.is_file():   # 盖掉的那条旧成片旁边留着同名的字幕文件（旧版本软件写的）：新成片也烧着字幕，留着又是两套
-                beside.unlink()
-                lines.append(f'成片旁边原来那份字幕文件 {beside.name} 删了（它跟着被盖掉的旧成片，留着播放器会在烧好的字幕上再叠一套）。')
-            if here.exists() and not replaced and here.read_text(encoding='utf-8', errors='replace') != srt:   # 盖了成片的，字幕也跟着换   # 留下的是上一份同名成片的字幕：挪到旁边，不盖
-                aside, n = here.with_name(f'{target.stem}_旧字幕.srt'), 2
-                while aside.exists():
-                    aside, n = here.with_name(f'{target.stem}_旧字幕_{n}.srt'), n + 1
-                here.rename(aside)
-                lines.append(f'{target.parent.as_posix()} 里原来有一份同名的字幕文件，挪成了 {aside.name}。')
             make_dir(here.parent)
-            here.write_text(srt, encoding='utf-8')
+            actual = save_text(here, srt, encoding='utf-8')
+            if actual != here:
+                target = target.with_name(actual.name)
+                lines.append(f'原字幕已保留，新字幕另存为 {target.as_posix()}。')
             lines.append(f'字幕文件：{target.as_posix()}（照名字带「字幕」的文字轨写的，用户要单独的字幕文件、上传平台要传字幕时就是它）。'
                          '这些字已经烧进了画面，字幕文件特意放在「字幕」文件夹里、不放在成片旁边：放在旁边的话播放器会自动再叠一套，用户看到两套字幕。'
                          '跟用户提字幕文件时照这个说，不要把它挪到成片旁边。')
-        except OSError:
+        except OSError as error:
+            if error.errno == 28 or getattr(error, 'winerror', None) in (39, 112):
+                lines.append(f'成片已出好，磁盘空间不足，没能写入 {target.as_posix()}。请腾出空间后再导字幕。')
+                return doc, lines
             lines.append(f'字幕文件没写成：{target.as_posix()} 是只读的或者正被别的程序打开着，成片照样出好了。要字幕文件的话，关掉占着它的程序或去掉只读，再导一次。')
     return doc, lines
 
@@ -2568,7 +2745,7 @@ def loudness_said(loud):
     """调响度那一步的回话：整条加了多少、成片量出来多少、压没压尖峰、离目标差多少。"""
     n = {k: float(loud[k]) if isinstance(loud.get(k), (int, float)) else None for k in ('from', 'to', 'gain', 'got', 'peak')}
     if n['got'] is None or n['gain'] is None:
-        return f'整条声音调过响度（目标 {n["to"] or 0:g} LUFS），出完没量出来，自己听一遍。'
+        return f'整条声音调过响度（目标 {n["to"] or 0:g} LUFS），出完没量出来，用 look listen 量一遍。'
     said = (f'整条声音一起{"调大" if n["gain"] >= 0 else "调小"} {abs(n["gain"]):.1f} dB，从 {n["from"] or 0:.1f} LUFS 到 {n["got"]:.1f} LUFS（目标 {n["to"] or 0:g}），各处的音量比例没变'
             + (f'，真峰值 {n["peak"]:.1f} dBTP。' if n['peak'] is not None else '。'))
     if loud.get('limited'):
@@ -2662,7 +2839,7 @@ def finish(work, box, result):
         lines.extend(cpu_said(result))
     lines.extend(raw_kept.loose(result))
     lines.extend(motion_said(result, request))
-    if not request.get('variants') and (older := shelve_older(work, file)) and not request.get('sound'):
+    if not request.get('variants') and not request.get('sound') and (older := shelve_older(work, file, film_sizes(box))):   # 只要一份声音：成片还是上一版那条，不挪
         lines.append(f'上一版 {"、".join(older)} 挪进了 导出/旧版/（没删），「导出」里只留这一版，用户不会拿错；回话里说一句旧版在哪。')
     if isinstance(request.get('exportNote'), str):
         lines.append(request['exportNote'])
@@ -2705,6 +2882,15 @@ def finish(work, box, result):
             lines.extend(report(more.get('measured')))
         else:
             lines.append('另一版没出成：' + explain(more))
+    if not request.get('sound'):
+        from . import earlier, too_fine, unmade
+        made = [v for v in [result, *(result.get('more') or [])] if isinstance(v, dict) and v.get('ok') and v.get('file')]
+        for v in made:
+            unmade.film(work, [v['file']], [(r['from'], r['to']) for r in v.get('rawKept') or []])
+        if older := earlier.said(work, 'film', Path(request.get('file') or '').stem, earlier.films(work, [v['file'] for v in made])):   # 同一集以前出的还在、没遮好的
+            lines.append(older)
+        if fine := earlier.said(work, 'fine', Path(request.get('file') or '').stem, too_fine.films(work, [v['file'] for v in made])):   # 以前的版本默认打得偏细的码，又导进来了
+            lines.append(fine)
     lines.append(f'出这条成片的那一版时间线另存在 {kept}，以后改了时间线也找得回来。')
     lines.append(f'回话时告诉用户：在「剪辑」里打开「{Path(request.get("file") or "").stem}」就是出这条成片的那一版，能接着改、再导出。')
     text = '\n'.join(lines)

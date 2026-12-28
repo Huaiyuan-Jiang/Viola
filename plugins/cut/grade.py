@@ -446,7 +446,7 @@ def _frame(path, at, image, crop):
     if not exe:
         return None
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
                                '-vf', 'scale=256:-2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                               capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -605,7 +605,7 @@ def cmd_adjust(work, me, argv, *, batch=None):
                 t = new_track
         cid = ops.new_id(doc)
         clip = ops.apply_sets('video', dict(id=cid, start=ops.r6(start), duration=ops.r6(dur), media='', adjust=True), sets)
-        for k in [k for k, v in clip.items() if k in NUMS and v == 0]:
+        for k in [k for k, v in clip.items() if k in NUMS and v == (1 if k == 'lut_mix' else 0)]:
             clip.pop(k)
         if not any(clip.get(k) for k in (*FIELDS, 'brightness', 'contrast', 'saturation')) and not clip.get('keys'):
             raise Bad('写的调色参数都是 0，等于没调。')

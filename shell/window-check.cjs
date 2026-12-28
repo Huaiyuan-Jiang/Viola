@@ -801,7 +801,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   const fbHost='[data-audit-host="feedback"]',T=k=>'CreatorFeedback.TEXT['+JSON.stringify(k)+']';
   const fbOpen=async()=>{await js("document.querySelector('#feedback-fab').click()");await wait(`!!document.querySelector('${fbHost} .fb-words')`,100);};
   const fbSend=async words=>{await js(`(()=>{const t=document.querySelector('${fbHost} .fb-words');t.value=${JSON.stringify(words)};document.querySelector('${fbHost} .fb-send').click();})()`);
-    // 发给开发团队的先进确认，再按一次才发；只存本机的、自己配的命令直接发
+    // 发给开发团队的、交给自己配的命令的先进确认，再按一次才发；只存本机的直接发
     await pause(300);fbAsked.push(await js(`(()=>{const m=document.querySelector('${fbHost}'),b=m&&m.querySelector('.fb-back');if(b)m.querySelector('.fb-send').click();return !!b;})()`));
     await wait(`!!document.querySelector('${fbHost} .fb-said .fb-r1')`,900);return js(`document.querySelector('${fbHost}').innerText`);};
   const fbClose=async()=>{await js(`(()=>{const m=document.querySelector('${fbHost}');if(!m)return;const b=m.querySelector('.fb-done')||m.querySelector('.fb-x');if(b)b.click();})()`);await wait(`!document.querySelector('${fbHost}')`,50);};
@@ -842,7 +842,7 @@ exports.run=async({app,win,bridge,thumbs,exposeAttempts=[],notifier=null,mainErr
   fbSrv.close();if(fbWas===undefined)delete process.env.CREATOR_FEEDBACK_ENDPOINT;else process.env.CREATOR_FEEDBACK_ENDPOINT=fbWas;
   try{fs.rmSync(fbSet,{force:true});fs.rmSync(fbRoot,{recursive:true,force:true});}catch(e){console.error('反馈的临时文件没删掉：',e.message);}
   {const c=feedbackCheck,b=c.box,W=fbText;
-    assert.deepEqual(fbAsked,[true,true,false,false,false],'发给开发团队的两次都要先确认，只存本机和自己的命令不用：'+JSON.stringify(fbAsked));
+    assert.deepEqual(fbAsked,[true,true,false,true,true],'发给开发团队的两次、交给自己命令的两次都要先确认，只存本机的不用：'+JSON.stringify(fbAsked));
     assert(b.audit.length===0,'反馈面板开着时页面自查要干净：'+JSON.stringify(b));
     assert(b.items.length>=5&&b.shot&&!b.masked&&b.fab==='true','面板要列出会带上的东西、看得到截图、不盖遮罩、按钮是开着的样子：'+JSON.stringify(b));
     assert(b.text.includes(W.intro)&&b.where==='','第一次打开要有告知，底栏不写去向（告知里说了）：'+JSON.stringify(b));

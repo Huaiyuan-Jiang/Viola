@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import tempfile
+import uuid
 
 from . import batch
 
@@ -185,7 +185,8 @@ def subject_card(r, work, entries, frames, pics, given, template, errors, previo
     return words
 
 
-def still_hash(r, path):
+def still_hash(r, work, path):
+    r.masked.safe(work, path, 0, .001, '核对静图', r.Bad)   # 以前截的图，后来那几秒打过码的，不再贴出来
     if path.stat().st_size > 32 * 1024 * 1024:
         raise r.Bad(f'静图 {path.name} 超过 32 MB，请先导出要核的页面。')
     try:
@@ -209,7 +210,8 @@ def review(r, work, a, ctx, read):
     table = read(r, r.inside(work, a.compare, '对照表'))
     groups = rows(r, work, lines, table)
     given = verdicts(r, read(r, r.inside(work, a.checked, '核对表'))) if a.checked else {}
-    folder = Path(tempfile.mkdtemp(prefix='proof_', dir=r.store(work)))
+    folder = r.store(work) / f'proof_{uuid.uuid4().hex[:8]}'
+    folder.mkdir()   # 不用 mkdtemp：它建的夹，共用这个项目的人打不开
     fp = r.tools()[1]
     durations, images = {}, {}
     for pos, pairs in groups.items():
@@ -219,8 +221,8 @@ def review(r, work, a, ctx, read):
             if not 0 <= t < (durations[movie] or 0):
                 raise r.Bad(f'稿件第 {pos} 行原片 {movie.name} 第 {t:g} 秒越界或时长读不出。')
             if pic not in images:
-                images[pic] = still_hash(r, pic)
-    frames = batch.frames(r, folder, ((m, t) for pairs in groups.values() for m, t, _ in pairs))
+                images[pic] = still_hash(r, work, pic)
+    frames = batch.shown(r, work, folder, [(m, t) for pairs in groups.values() for m, t, _ in pairs])
     cards, details, errors, outs = [], [], [], []
     # reel 的横图格宽 240 像素。宽屏一行排两组，窄屏为正文留出空间。
     per_row = 2 if int(ctx.get('max_width') or 1600) >= 1280 else 1

@@ -127,12 +127,14 @@
     // 改到一半的字记在 drafts 里：卡被重画（记忆文件变了、别的请求回来了）时照样摊开、字不丢
     var editing = function (value, focus) {
       var input = el('input', 'mem-input'); input.value = value; input.maxLength = 200; input.dataset.item = String(item.id);
+      input.oncompositionstart = function () { input.composing = true; };
+      input.oncompositionend = function () { input.composing = false; drafts[item.id] = input.value; };
       drafts[item.id] = value; input.oninput = function () { drafts[item.id] = input.value; };
       var ok = el('button', 'btn sm accent', W.save), no = el('button', 'btn sm', W.cancel); ok.type = no.type = 'button';
       var wrap = el('span', 'mem-editing'); wrap.append(input, ok, no); text.replaceWith(wrap); change.hidden = true; if (focus) input.focus();
-      ok.onclick = function () { var v = input.value.replace(/\s+/g, ' ').trim(); delete drafts[item.id]; if (v) { edits[item.id] = v; if (pick[item.id] !== null) pick[item.id] = true; } redraw(); };   // 冲突还没选的，改字不替用户选
+      ok.onclick = function () { var v = input.value.replace(/\s+/g, ' ').trim(); if (input.composing || !v) { input.focus(); return; } delete drafts[item.id]; edits[item.id] = v; if (pick[item.id] !== null) pick[item.id] = true; redraw(); };   // 冲突还没选的，改字不替用户选
       no.onclick = function () { delete drafts[item.id]; redraw(); };
-      input.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Enter') ok.click(); else if (e.key === 'Escape') no.click(); };
+      input.onkeydown = function (e) { e.stopPropagation(); if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') ok.click(); else if (e.key === 'Escape') no.click(); };
     };
     change.onclick = function () { editing(text.textContent, true); };
     r.append(box, topic, text, tags, change);
@@ -141,7 +143,7 @@
   }
 
   // 和原来记的说法相反（tools/memory_line.py 判的）：这条下面一句话加两个按钮。「留这条」= 勾上并删掉原来那条，「留原来的」= 不勾；没选不能记
-  function clashOf(item) { return Array.isArray(item.clash) && item.clash.length ? item.clash[0] : null; }
+  function clashOf(item) { return Array.isArray(item.clash) && item.clash.length ? item.clash.join('」「') : null; }
   function clashLine(item, pick, redraw) {
     var line = el('div', 'mem-clash'); line.append(el('span', null, f(W.clash, {t: clashOf(item)})));
     [[true, W.keepNew], [false, W.keepOld]].forEach(function (x) {
@@ -180,10 +182,18 @@
     keep.onclick = function () {
       var open = c.items.filter(function (i) { return pick[i.id] === null; }).length;
       if (open) { say.textContent = f(W.clashFirst, {n: open}); return; }
-      var out = {}, swap = []; c.items.forEach(function (i) { if (pick[i.id] === true) { out[i.id] = edits[i.id] != null ? edits[i.id] : null; if (clashOf(i)) swap.push(i.id); } });
+      var out = {}, swap = [], seen = {};
+      for (var i of c.items) {
+        if (pick[i.id] !== true) continue;
+        var v = drafts[i.id] != null ? drafts[i.id].replace(/\s+/g, ' ').trim() : edits[i.id];
+        var input = box.querySelector('.mem-input[data-item="' + i.id + '"]');
+        if (v === '' || (input && input.composing)) { say.textContent = '请先把这条记忆写完。'; if (input) input.focus(); return; }
+        out[i.id] = v == null ? null : v;
+        if (clashOf(i)) { swap.push(i.id); seen[i.id] = i.clash; }
+      }
       var epoch = state.epoch;
       busy(true);
-      call('confirm', {card: c.id, keep: out, replace: swap}).then(function (r) {
+      call('confirm', {card: c.id, keep: out, replace: swap, seen: seen}).then(function (r) {
         landed(epoch, f(W.done, {n: r ? r.kept : 0, m: r ? r.dropped : 0})); if (after) after(r);
       }).catch(function (e) { busy(false); say.textContent = f(W.fail, {w: why(e)}); });
     };

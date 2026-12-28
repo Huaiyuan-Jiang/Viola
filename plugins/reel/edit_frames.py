@@ -11,10 +11,15 @@ from . import story_db, story_vision as vision
 
 RATE = 6
 WINDOW = 24
+VECTOR_BYTES = 20 * 12 * 3   # vision.signature
 
 
 @contextmanager
 def cache(host, work, film):
+    from . import masked
+    picked, _, _ = masked.safe(work, film, 0, None, '核对片库缓存')
+    if (Path(work) / picked).resolve() != Path(film).resolve():
+        raise ValueError(f'请改用带遮挡的 {picked} 建片库。')
     file = host.store(work) / ('edit-' + story_db.video_key(work, film) + '.sqlite3')
     for suffix in ('', '-wal', '-shm', '-journal'):
         path = Path(str(file) + suffix)
@@ -29,9 +34,43 @@ def cache(host, work, film):
         db.execute('CREATE TABLE IF NOT EXISTS stuck(k integer primary key)')
         db.execute('CREATE TABLE IF NOT EXISTS boundaries(t real primary key, score real)')
         db.execute('CREATE TABLE IF NOT EXISTS pictures(t real primary key, thumb blob, vector blob)')
+        db.execute('CREATE TABLE IF NOT EXISTS edges(k integer primary key, head blob, tail blob)')
+        # 旧片库每隔一帧有一份小图。只补缺少的首尾，不重读整部片子。
+        if vision.np is not None:
+            old = list(db.execute('SELECT k, stop FROM samples WHERE stop>k AND k NOT IN (SELECT k FROM edges)'))
+            with db:
+                for k, stop in old:
+                    def side(order):
+                        rows = db.execute(f'SELECT vector FROM pictures WHERE t>=? AND t<? ORDER BY t {order} LIMIT 5', (k, stop))
+                        return [v for v, in rows if isinstance(v, bytes) and len(v) == VECTOR_BYTES]
+                    save_edges(db, k, side('ASC'), side('DESC')[::-1])
         yield db
     finally:
         db.close()
+
+
+def is_cut(score, i):
+    np = vision.np
+    d = score[i]
+    if d < 14 or d < max(score[max(0,i-2):i+3]):
+        return False
+    nearby = np.r_[score[max(0,i-4):i],score[i+1:i+5]]
+    return len(nearby) and d >= np.median(nearby)*1.65 + 5
+
+
+def save_edges(db, k, head, tail):
+    # 每张是 signature 的 20 × 12 三通道缩图。两边哪边后到，都补算交界。
+    np = vision.np
+    db.execute('INSERT OR REPLACE INTO edges VALUES(?,?,?)', (k, b''.join(head), b''.join(tail)))
+    for t in (k, k + WINDOW):
+        pair = db.execute('SELECT a.tail,b.head FROM edges a,edges b WHERE a.k=? AND b.k=?', (t-WINDOW, t)).fetchone()
+        if not pair or not all(isinstance(v, bytes) and 0 < len(v) <= 5 * VECTOR_BYTES and len(v) % VECTOR_BYTES == 0 for v in pair):
+            continue
+        frames = np.frombuffer(pair[0] + pair[1], dtype='uint8').reshape(-1, VECTOR_BYTES)
+        score = np.abs(np.diff(frames.astype('int16'), axis=0)).mean(axis=1)
+        i = len(pair[0]) // VECTOR_BYTES - 1
+        if is_cut(score, i):
+            db.execute('INSERT OR REPLACE INTO boundaries VALUES(?,?)', (t, float(score[i])))
 
 
 def analyze(db, start, stop, frames):
@@ -39,13 +78,7 @@ def analyze(db, start, stop, frames):
     # Local contrast around each change suppresses camera motion and flashes.
     tiny = np.asarray([cv2.resize(im, (64, 36), interpolation=cv2.INTER_AREA) for im in frames])
     score = np.r_[0., np.abs(np.diff(tiny.astype('int16'), axis=0)).mean(axis=(1, 2, 3))]
-    cuts = []
-    for i, d in enumerate(score):
-        if d < 14 or d < max(score[max(0,i-2):i+3]):
-            continue
-        nearby = np.r_[score[max(0,i-4):i],score[i+1:i+5]]
-        if len(nearby) and d >= np.median(nearby)*1.65 + 5:
-            cuts.append((start+i/RATE, float(d)))
+    cuts = [(start+i/RATE, float(d)) for i, d in enumerate(score) if is_cut(score, i)]
     previews = []
     for i in range(0,len(frames),2):
         image = frames[i]
@@ -54,6 +87,7 @@ def analyze(db, start, stop, frames):
             raise ValueError('画面缩略图写入失败。')
         previews.append((start+i/RATE, jpg.tobytes(), vision.signature(image)))
     with db:
+        save_edges(db, start, [vision.signature(im) for im in frames[:5]], [vision.signature(im) for im in frames[-5:]])
         db.executemany('INSERT OR REPLACE INTO pictures VALUES(?,?,?)', previews)
         db.executemany('INSERT OR REPLACE INTO boundaries VALUES(?,?)', cuts)
         db.execute('INSERT OR REPLACE INTO samples VALUES(?,?)', (start,stop))

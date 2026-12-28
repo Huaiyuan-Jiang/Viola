@@ -5,6 +5,7 @@
 // 同名的已经在那里、大小和修改时间都一样，就当是同一份，不再复制；不一样就另起「名字 (2).扩展名」。复制后的文件保留原来的修改时间。
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const inside = require('./inside.cjs');
 
 // 点「添加素材」选的和拖进来的都放这里。
@@ -56,7 +57,7 @@ async function sameBytes(a, b, size, {signal, read = () => {}} = {}) {
     for (let i = 0; i < size; i += N) {
       const [m, n] = await Promise.all([x.read(p, 0, N, i), y.read(q, 0, N, i)]);
       if (signal && signal.aborted) throw Object.assign(Error('停下了'), {name: 'AbortError'});   // 读着的时候点了停下也算，最后一块也一样
-      if (m.bytesRead !== n.bytesRead || p.compare(q, 0, n.bytesRead, 0, m.bytesRead)) return false;
+      if (m.bytesRead !== Math.min(N, size - i) || m.bytesRead !== n.bytesRead || p.compare(q, 0, n.bytesRead, 0, m.bytesRead)) return false;
       read(m.bytesRead);
     }
     return true;
@@ -64,21 +65,54 @@ async function sameBytes(a, b, size, {signal, read = () => {}} = {}) {
   finally { for (const h of [x, y]) if (h) await h.close().catch(() => {}); }
 }
 
+function checkSource(f) {
+  const s = fs.statSync(f.from, {bigint: true});
+  if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(k => s[k] !== f.stat[k])) throw Error('复制时原文件变了，请等它写完后再添加。');
+}
+
+// 同目录硬链接只会新建。移动盘不支持硬链接时用 Windows 的不覆盖改名。
+async function publish(tmp, dest) {
+  try { fs.linkSync(tmp, dest); }
+  catch (e) {
+    if (process.platform !== 'win32' || !['ENOTSUP', 'ENOSYS', 'EPERM', 'EINVAL', 'UNKNOWN'].includes(e.code)) throw e;
+    const move = 'import os,sys\ntry: os.rename(*sys.argv[1:])\nexcept FileExistsError: sys.exit(17)';
+    try { await require('node:util').promisify(require('node:child_process').execFile)(process.env.CREATOR_PYTHON || 'python',
+      ['-I', '-S', '-B', '-c', move, tmp, dest], {windowsHide: true, timeout: 15000}); }
+    catch (err) { if (err.code === 17) err.code = 'EEXIST'; throw err; }
+    return;
+  }
+  try { fs.unlinkSync(tmp); } catch {}   // 正式文件已经就位
+}
+
 async function target(dir, name, size, mtimeMs, from, how) {
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
   for (let i = 1; i < 10000; i++) {
     const n = i === 1 ? name : `${stem} (${i})${ext}`, p = path.join(dir, n);
-    let st; try { st = fs.statSync(p); } catch { return {name: n, file: p, reused: false}; }
+    let st; try { st = fs.lstatSync(p); } catch (e) { if (e.code !== 'ENOENT') throw e; return {name: n, file: p, reused: false}; }
     if (st.isFile() && st.size === size && Math.abs(st.mtimeMs - mtimeMs) < 2000 && await sameBytes(from, p, size, how)) return {name: n, file: p, reused: true};
   }
   throw Error('「' + path.basename(dir) + '」里同名的文件太多了。');
+}
+
+// 只清理本机同一来源、进程确实已退出的副本。老名字、权限不足和进程号复用都保留。
+function clearParts(folder, dir, prefix) {
+  try {
+    fenced(folder, dir);
+    for (const file of fs.readdirSync(dir, {withFileTypes: true})) {
+      if (!file.isFile() || !file.name.startsWith(prefix)) continue;
+      const part = /^(\d+)-[0-9a-f-]{36}\.复制中$/.exec(file.name.slice(prefix.length));
+      if (!part) continue;
+      try { process.kill(Number(part[1]), 0); }
+      catch (e) { if (e.code === 'ESRCH') fs.unlinkSync(path.join(dir, file.name)); }
+    }
+  } catch {}   // 正式文件已经复制成功
 }
 
 // 把项目外的文件一个个复制进 FOLDER。onProgress({index, count, name, done, total})；signal 是 AbortSignal，停下时删掉没写完的那个。
 // 返回 [{from, rel, reused}]；停下时抛出 name==='AbortError' 的错，已经复制好的照样留着（rel 列在 err.done 里）。
 async function copyInto(folder, sources, {onProgress = () => {}, signal, every = 200} = {}) {
   const into = folderOf(folder), dir = path.join(folder, into);
-  const files = sources.map(p => { const st = fs.statSync(p); if (!st.isFile()) throw Error('只能复制文件，「' + path.basename(p) + '」不是文件。'); return {from: p, size: st.size, mtimeMs: st.mtimeMs, atime: st.atime, mtime: st.mtime}; });
+  const files = sources.map(p => { const st = fs.statSync(p, {bigint: true}); if (!st.isFile()) throw Error('只能复制文件，「' + path.basename(p) + '」不是文件。'); return {from: p, stat: st, size: Number(st.size), mtimeMs: Number(st.mtimeMs), atime: st.atime, mtime: st.mtime}; });
   const total = files.reduce((n, f) => n + f.size, 0);
   fs.mkdirSync(dir, {recursive: true}); fenced(folder, dir);
   const out = []; let done = 0, last = 0;
@@ -89,29 +123,42 @@ async function copyInto(folder, sources, {onProgress = () => {}, signal, every =
     try { t = await target(dir, path.basename(f.from), f.size, f.mtimeMs, f.from, {signal, read: n => { done = Math.min(from + f.size, done + n); report(i + 1, path.basename(f.from)); }}); }
     catch (e) { e.done = out; throw e; }
     done = from;
-    if (t.reused) { done += f.size; out.push({from: f.from, rel: into + '/' + t.name, reused: true}); report(i + 1, t.name, true); continue; }
-    const tmp = path.join(dir, '.' + t.name + '.复制中');
-    try { fs.rmSync(tmp, {force: true}); } catch {}   // 上次没删掉的半截（比如复制时软件被强行结束）先删掉
+    try { checkSource(f); } catch (e) { e.done = out; throw e; }
+    const prefix = '.viola-' + crypto.createHash('sha256').update(require('node:os').hostname() + '\0' + key(f.from)).digest('hex').slice(0, 24) + '-';
+    if (t.reused) { clearParts(folder, dir, prefix); done += f.size; out.push({from: f.from, rel: into + '/' + t.name, reused: true}); report(i + 1, t.name, true); continue; }
+    const tmp = path.join(dir, prefix + process.pid + '-' + crypto.randomUUID() + '.复制中');
     try {
       await new Promise((ok, bad) => {
         if (signal && signal.aborted) return bad(Object.assign(Error('停下了'), {name: 'AbortError'}));
         const r = fs.createReadStream(f.from, {highWaterMark: 4 << 20}), w = fs.createWriteStream(tmp, {flags: 'wx'});
-        // 出错或停下：两头都关掉，等写的那头真关上（Windows 上没关上的文件删不掉）再报
-        const fail = e => { if (signal) signal.removeEventListener('abort', stop); r.destroy(); if (w.closed) bad(e); else { w.once('close', () => bad(e)); w.destroy(); } };
+        // 出错或停下：两头都关掉，等写的那头真关上（Windows 上没关上的文件删不掉）再报。只认头一个原因：停下时正写着一块，写的那头随后还会报一次错，不能盖掉「停下了」
+        let why = null;
+        const fail = e => { why = why || e; if (signal) signal.removeEventListener('abort', stop); r.destroy(); if (w.closed) bad(why); else { w.once('close', () => bad(why)); w.destroy(); } };
         const stop = () => fail(Object.assign(Error('停下了'), {name: 'AbortError'}));
         if (signal) signal.addEventListener('abort', stop, {once: true});
         r.on('data', b => { done += b.length; report(i + 1, t.name); });
         r.on('error', fail); w.on('error', fail);
-        w.on('finish', () => { if (signal) signal.removeEventListener('abort', stop); ok(); });
+        w.on('close', () => { if (signal) signal.removeEventListener('abort', stop); if (w.writableFinished) ok(); });
         r.pipe(w);
       });
+      if (done - from !== f.size || fs.statSync(tmp).size !== f.size) throw Error('文件没有复制完整，请等原文件写完后再添加。');
       fs.utimesSync(tmp, f.atime, f.mtime);
-      fs.renameSync(tmp, t.file);
+      for (let attempts = 0; ; attempts++) {
+        if (signal && signal.aborted) throw Object.assign(Error('停下了'), {name: 'AbortError'});
+        fenced(folder, dir); checkSource(f);
+        try { await publish(tmp, t.file); break; }
+        catch (e) {
+          if (e.code !== 'EEXIST' || attempts >= 50) throw e;
+          t = await target(dir, path.basename(f.from), f.size, f.mtimeMs, f.from, {signal});
+          if (t.reused) { checkSource(f); fs.unlinkSync(tmp); break; }
+        }
+      }
     } catch (e) {
       try { fs.rmSync(tmp, {force: true}); } catch {}
       e.done = out; throw e;
     }
-    out.push({from: f.from, rel: into + '/' + t.name, reused: false});
+    clearParts(folder, dir, prefix);
+    out.push({from: f.from, rel: into + '/' + t.name, reused: t.reused});
     report(i + 1, t.name, true);
   }
   return out;

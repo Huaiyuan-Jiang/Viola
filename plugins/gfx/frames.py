@@ -8,7 +8,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import draw, masked
-from .common import (CPU, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, grab, inside, load_style, masked_along, out_path, pick_canvas, probe, secs, show_rate, 
+from .common import staging, publish
+from .common import (CPU, EVEN, Bad, arg_error, FRAME_LIMIT, cpu_said, Spool, encode, stream, inside, load_style, masked_along, out_path, pick_canvas, probe, secs, show_rate,
                      scale_filter, placed_rect)
 
 try:
@@ -125,17 +126,38 @@ def residual(prev, cur, w, h):
     return sum(map(abs, map(operator.sub, prev, cur))) / max(1, len(prev))
 
 
-def measure(path, info, a, b, region):
-    """这个区域里每一帧和上一帧的差：长度 b-a+1 的列表，第 a 帧是第 0 帧时没有上一帧，记 None。"""
-    _, x, y, w, h, _ = region
-    rw = min(AW, w)
-    rh = max(8, round(h * rw / w))
-    first = max(0, a - 1)
-    chain = f'crop={w}:{h}:{x}:{y},scale={rw}:{rh}:flags=area'
-    frames = grab(path, info, first, b, chain, rw * rh, gray=True)
-    diffs = [None] if a == 0 else []
-    for i in range(1, len(frames)):
-        diffs.append(residual(frames[i - 1], frames[i], rw, rh))
+def measure(path, info, a, b, regions):
+    """每组共用一次解码，先在各自原尺寸裁剪、缩放，再补到同宽。保留第 a 帧的上一帧。"""
+    diffs = {r[0]: [None] if a == 0 else [] for r in regions}
+    for start in range(0, len(regions), 8):
+        group = regions[start:start + 8]
+        widths = [min(AW, r[3]) for r in group]
+        stride = max(widths)
+        sizes, filters = [], []
+        for i, (_, x, y, w, h, _) in enumerate(group):
+            rw, rh = widths[i], max(8, round(h * widths[i] / w))
+            sizes.append((rw, rh))
+            crop = f'crop={w}:{h}:{x}:{y},scale={rw}:{rh}:flags=area,format=gray'
+            filters.append(f'[s{i}]{crop},pad={stride}:ih:0:0[g{i}]')
+        count = len(group)
+        if count == 1:
+            chain = crop
+        else:
+            inputs = ''.join(f'[s{i}]' for i in range(count))
+            outputs = ''.join(f'[g{i}]' for i in range(count))
+            chain = ';'.join([f'split={count}{inputs}', *filters, f'{outputs}vstack=inputs={count}'])
+        size = stride * sum(h for _, h in sizes)
+        previous = {}
+        for raw in stream(path, info, max(0, a - 1), b, chain, size, fmt='gray'):
+            pos = 0
+            for region, (rw, rh) in zip(group, sizes):
+                name = region[0]
+                end = pos + rh * stride
+                cur = raw[pos:end] if rw == stride else b''.join(raw[j:j + rw] for j in range(pos, end, stride))
+                if name in previous:
+                    diffs[name].append(residual(previous[name], cur, rw, rh))
+                previous[name] = cur
+                pos = end
     return diffs
 
 
@@ -221,7 +243,7 @@ def run(args, ctx):
     rel, path = inside(work, a.media, what='素材')
     info = probe(path)
     if info['vfr']:
-        raise Bad(f'{rel} 不是固定帧率（每帧的时长不一样），按帧号取帧会对不准。先转成固定帧率再做。')
+        raise Bad(f'{rel} 不是固定帧率（每帧的时长不一样），按帧号取帧会对不准。先转成固定帧率再做（{EVEN}）。')
     total = info['frames']
     lo = whole(a.a, '--from') if a.a != '' else 0
     hi = whole(a.b, '--to') if a.b != '' else total - 1
@@ -233,6 +255,8 @@ def run(args, ctx):
     n = hi - lo + 1
     if n > FRAME_LIMIT:
         raise Bad(f'一次最多 {FRAME_LIMIT} 帧，这一段 {n} 帧。拆成几段做。')
+    if not a.table and n > RENDER_LIMIT:
+        raise Bad(f'做成视频一次最多 {RENDER_LIMIT} 帧（慢放以后太长，两分钟内做不完），这一段 {n} 帧。拆成几段做，或者只取要讲的那几帧。')
     sw, sh = info['width'], info['height']
     regions = regions_of(a.region, sw, sh) if a.region else [('整个画面', 0, 0, sw, sh, None)]
     names = [r[0] for r in regions]
@@ -253,16 +277,17 @@ def run(args, ctx):
     slow = slow_of(a.slow)
 
     # 判新同
-    diffs, labels, thresholds, unsure = {}, {}, {}, {}
+    diffs = measure(path, info, lo, hi, regions)
+    labels, thresholds, unsure = {}, {}, {}
     for r in regions:
-        d = measure(path, info, lo, hi, r)
+        d = diffs[r[0]]
         thr = thr_given if thr_given is not None else auto_threshold(d)
         measured, near = judge(d, thr)
         rb = r[5] or beat
         labels[r[0]] = by_pattern(d, rb) if rb else list(measured)
         if lo == 0:
             labels[r[0]][0] = NEW
-        diffs[r[0]], thresholds[r[0]] = d, thr
+        thresholds[r[0]] = thr
         unsure[r[0]] = near if not rb else [i for i, (x, y) in enumerate(zip(measured, labels[r[0]])) if x != y and d[i] is not None]
     changed = apply_sets(a.sets, labels, names, shown + lo)
     table = report_table(regions, diffs, labels, thresholds, unsure, shown + lo, beat, a.sets)
@@ -274,8 +299,6 @@ def run(args, ctx):
     draw.need()
     style, style_note = load_style(work, a.style)
     W, H, F, canvas_note = pick_canvas(work, a.ep, (sw, sh, info['fps'], f'照素材的画面 {sw}×{sh}、{show_rate(info["fps"])} 帧/秒（没写 --ep 集名）'))
-    if n > RENDER_LIMIT:
-        raise Bad(f'做成视频一次最多 {RENDER_LIMIT} 帧（慢放以后太长，两分钟内做不完），这一段 {n} 帧。拆成几段做，或者只取要讲的那几帧。')
     fs = info['fps']
     hold = max(1, round(float(F / fs) * slow))
     eff = hold * float(fs / F)
@@ -288,7 +311,7 @@ def run(args, ctx):
     ox, oy, k = placed_rect(sw, sh, W, H, a.fit)
     painter = Painter(work, style, W, H, regions, names, labels, shown + lo, (ox, oy, k), slow_text(eff),
                       show_box=(a.box == 'on' or (a.box == 'auto' and bool(a.region))), strip=a.strip == 'on',
-                      tag=a.tag == 'on', numbers=base is not None)
+                      tag=a.tag == 'on', numbers=base is not None, source_fps=fs)
     # 新同在素材原样上判，画面用遮好的那份：打过码、去过水印的几秒，做出来还遮着
     drel, dpath, dinfo, dlo, at, masks, bare = masked_along(work, rel, path, info, lo, n, '做逐帧演示')
     spool = Spool(ctx, dpath, dinfo, dlo, dlo + n - 1, scale_filter(sw, sh, W, H, a.fit), W * H * 3)
@@ -301,14 +324,15 @@ def run(args, ctx):
                         writer.put(compose(rgbf, normal_layer, W, H), normal_counts[i])
             for i, rgbf in enumerate(spool.frames()):
                 writer.put(compose(rgbf, painter.slow(i), W, H), hold)
-        used = encode(out_abs, W, H, F, feed)
+        draft = staging(work, out_abs)
+        used = encode(draft, W, H, F, feed)
     finally:
         spool.drop()
-    ctx['emit']('made', what='逐帧演示', file=out_rel, seconds=round(total_out / float(F), 3))
     t1 = n_normal / float(F)
     t2 = total_out / float(F)
     long = n / float(fs)
-    masked.note_from(work, out_rel, [dict(file=drel, at=x, long=y - x, speed=long / (y - x), **{'from': at}) for x, y in ((0, t1), (t1, t2)) if y > x], '逐帧演示')
+    publish(work, draft, out_abs, [dict(file=drel, at=x, long=y - x, speed=long / (y - x), **{'from': at}) for x, y in ((0, t1), (t1, t2)) if y > x], '逐帧演示')
+    ctx['emit']('made', what='逐帧演示', file=out_rel, seconds=round(total_out / float(F), 3))
     lines = [*([f'先看这个：{bare}'] if bare else []), f'做好了逐帧演示：{out_rel}',
              f'- {W}×{H}，{show_rate(F)} 帧/秒，共 {secs(t2)} 秒（{total_out} 格），没有声音。{canvas_note}。',
              (f'- 0 到 {secs(t1)} 秒是原速放一遍（{n} 帧）；{secs(t1)} 到 {secs(t2)} 秒是慢放，每一帧停 {hold} 格（{slow_text(eff)}），'
@@ -375,7 +399,7 @@ def report_table(regions, diffs, labels, thresholds, unsure, first_no, beat, set
 class Painter:
     """画在每一帧上的东西：慢放标签、每个区域的新同、帧号、24 格小时间轴、区域框。"""
 
-    def __init__(self, work, style, W, H, regions, names, labels, first_no, place, slow_label, show_box, strip, tag, numbers):
+    def __init__(self, work, style, W, H, regions, names, labels, first_no, place, slow_label, show_box, strip, tag, numbers, source_fps):
         self.W, self.H, self.style, self.names, self.labels, self.first_no = W, H, style, names, labels, first_no
         self.u = H / 1080 * style['scale']
         u = self.u
@@ -411,7 +435,7 @@ class Painter:
             left = self.strip_x - pad - (120 * u if self.multi else 0)
             draw.rounded(self.static, left, self.strip_y - pad - 26 * u, self.strip_x + self.strip_w + pad, self.strip_y + rows * self.row_h + pad - 10 * u,
                          12 * u, style['panel'], style['panel_alpha'])
-            cap = draw.text_layer(self.f_tiny, '24 格 = 1 秒', style['muted'])
+            cap = draw.text_layer(self.f_tiny, f'原片 24 格 = {secs(24 / float(source_fps))} 秒', style['muted'])
             draw.put(self.static, cap, self.strip_x, self.strip_y - 30 * u)
             for r, (name, *_rest) in enumerate(self.boxes):
                 y = self.strip_y + r * self.row_h

@@ -58,7 +58,7 @@ def where(index_lines, stack, line=None, url=None):
 
 
 def check(work, name):
-    """回要拦下的话（[「第 xx 场：…」]）；没有手写场、查不了、页面没毛病都回 []。在 build.assemble 之后调。"""
+    """回要拦下的话（[「第 xx 场：…」]）；查不了回 None，无需检查或通过回 []。在 build.assemble 之后调。"""
     folder, _ = W.anim_dir(work, name)
     plan = W.load_plan(folder)
     hand = any(s.get('template') == T.HAND for s in plan['scenes'])
@@ -68,8 +68,8 @@ def check(work, name):
     try:
         page = index.read_bytes()
     except OSError:
-        return []
-    key = _sha(page + pieces.assets_print(folder).encode())
+        return None
+    key = _sha(b'settled-v2\0' + page + pieces.assets_print(folder).encode())
     try:
         rec = json.loads((folder / RECORD).read_text(encoding='utf-8'))
         if rec.get('key') == key:
@@ -78,17 +78,19 @@ def check(work, name):
         pass
     got = engine.probe(folder)
     if got is None:   # 查不了（工具没下、浏览器起不来）：不挡，也不记
-        return []
+        return None
     if not got.get('loaded') and not any(isinstance(e, dict) and e.get('kind') in ('pageerror', 'console') for e in got.get('errors') or []):
-        return []   # 页面没加载完、也没报错（浏览器的事，或加载时死循环：渲染的看门狗会停）；加载时已经报了脚本错的照样拦
+        return None   # 页面没加载完、也没报错（浏览器的事，或加载时死循环：渲染的看门狗会停）；加载时已经报了脚本错的照样拦
     if not hand:
         got['errors'] = [e for e in got.get('errors') or [] if isinstance(e, dict) and str(e.get('message') or '').startswith(MODEL)]
     bad = said(folder, plan, page.decode('utf-8', 'replace').splitlines(), got)
-    if got.get('walked') and not got.get('fatal') and got.get('settled', True):   # 查完整了才记（模型 15 秒没读完的也不记，正式渲染时还会听）（超时、走动画卡住的那次下回再查，不把半截的结论留下）
+    if got.get('walked') and not got.get('fatal') and got.get('settled') is True:   # 查完整了才记（模型 15 秒没读完的也不记，正式渲染时还会听）（超时、走动画卡住的那次下回再查，不把半截的结论留下）
         try:
             W.write_text(folder / RECORD, json.dumps({'key': key, 'bad': bad}, ensure_ascii=False))
         except OSError:
             pass
+    elif not bad:
+        return None
     return bad
 
 

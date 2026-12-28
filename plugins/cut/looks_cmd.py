@@ -72,7 +72,11 @@ def args_of(argv):
 def expand(doc, ids, clip_of):
     """片段编号原样留着；写的是轨的编号或名字时换成这条轨上的全部片段。认不出的照实说。"""
     out = []
+    clips = {c.get('id') for t in doc['tracks'] for c in t.get('clips') or []}
     for tok in ids:
+        if tok in clips:
+            out.append(tok)
+            continue
         track = next((t for t in doc['tracks'] if tok in (t.get('id'), t.get('name'))), None)
         if track is not None and not tok.startswith('c_'):
             if track.get('kind') == 'audio':
@@ -84,7 +88,7 @@ def expand(doc, ids, clip_of):
             out.append(tok)
         else:
             close = [n for n in looks.LIB if any(part in n for part in tok.split('-') if len(part) > 2)][:4]
-            raise Bad(f'没有叫 {tok} 的预设，也不是片段编号（c_ 开头）或轨的编号。'
+            raise Bad(f'没有叫 {tok} 的预设，也不是片段编号或轨的编号。'
                       + (f'你要的可能是 {"、".join(close)}。' if close else '') + '用 cut style list 看全部预设名。')
     return list(dict.fromkeys(out))
 
@@ -111,7 +115,7 @@ def grab(work, clip, t, w, h):
         return None
     src = clip.get('in', 0) if clip.get('freeze') else clip.get('in', 0) + (t - clip['start']) * clip.get('speed', 1)
     image = path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
-    cmd = [exe, '-v', 'error', '-nostdin'] + ([] if image else ['-ss', f'{max(0.0, src):.3f}']) + [
+    cmd = [exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000'] + ([] if image else ['-ss', f'{max(0.0, src):.3f}']) + [
         '-i', str(path), '-frames:v', '1', '-vf', f'scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=20, creationflags=HIDE, stdin=subprocess.DEVNULL)

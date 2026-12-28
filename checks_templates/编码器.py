@@ -1,7 +1,7 @@
 """示例检查：成片要在手机、电脑和各个平台上都能直接打开播放。
 
 量得出来的：
-- 文件的封装，按扩展名认：mp4、m4v、mov 都行；mkv、webm、avi、flv 这些很多手机和一些平台打不开。
+- 文件的封装，核对实际格式和扩展名：mp4、m4v、mov 都行；mkv、webm、avi、flv 这些很多手机和一些平台打不开。
 - 画面的格式：H.264 或 H.265（ffprobe 叫 h264、hevc）；ProRes、VP9、AV1、MPEG-4 这些很多手机放不出来。
 - 画面存颜色的方式：8 位 4:2:0（yuv420p；手机、相机常写成的 yuvj420p 也算）。10 位、4:2:2、4:4:4 很多手机放不顺或放不出来。
 - 是不是 HDR 画面（传输特性 arib-std-b67 也就是 HLG，或 smpte2084 也就是 PQ；手机常默认这样拍）：不支持 HDR 的手机、电脑和平台放出来发灰发淡。
@@ -35,17 +35,19 @@ problems, evidence = [], []
 def streams(path):
     """文件里每一条流（dict）；文件本身读不了（没写完、损坏）是 None。"""
     done = ff.tool(['ffprobe', '-v', 'error', '-show_entries',
-                    'stream=index,codec_type,codec_name,codec_tag_string,pix_fmt,color_transfer:stream_disposition=attached_pic', '-of', 'json', path], 120)
+                    'stream=index,codec_type,codec_name,codec_tag_string,pix_fmt,color_transfer:stream_disposition=attached_pic:format=format_name', '-of', 'json', path], 120)
     said = ff.words(done.stderr)
     if done.returncode:
         if ff.unreadable(said):
             return None
         sys.exit(f'{os.path.basename(path)} 的格式量不出来：{said[-300:]}')
     try:
-        found = json.loads(ff.words(done.stdout) or '{}').get('streams') or []
+        data = json.loads(ff.words(done.stdout) or '{}')
+        found = data.get('streams') or []
+        formats = str((data.get('format') or {}).get('format_name') or '').split(',')
     except (ValueError, AttributeError):
         sys.exit(f'{os.path.basename(path)} 的格式读不懂：{ff.words(done.stdout)[:200]}')
-    return [s for s in found if isinstance(s, dict)]
+    return [s for s in found if isinstance(s, dict)], formats
 
 
 def cover(stream):
@@ -54,23 +56,39 @@ def cover(stream):
 
 
 kept = [p for p in given['files'] if ff.in_draft(p, given['work'])]
+readings = ff.Readings()
+readings.failed = 0
 for path in given['files']:
     if path in kept:
         continue
     name, box = os.path.basename(path), os.path.splitext(path)[1].lower()
     broken = ff.bad_file(path)
     if broken:
+        readings.checked += 1
+        readings.failed += 1
         problems.append(broken)
         continue
-    found = streams(path)
+    try:
+        found = streams(path)
+    except (SystemExit, OSError, ValueError, TypeError):
+        readings.miss(f'{name} 没读出播放格式')
+        continue
+    readings.checked += 1
     if found is None:
+        readings.failed += 1
         problems.append(f'{name} 读不了，文件可能没写完或已经损坏')
         continue
+    found, formats = found
     picture = next((s for s in found if s.get('codec_type') == 'video' and not cover(s)), None)
     sound = next((s for s in found if s.get('codec_type') == 'audio'), None)
     shown, before = [box[1:]], len(problems)
     if box not in BOXES:
         problems.append(f'{name} 是 {box[1:]} 文件，很多手机和一些平台打不开，要存成 mp4')
+    elif not any(formats):
+        readings.miss(f'{name} 没读出实际封装格式')
+    elif not set(formats).intersection(('mov', 'mp4', 'm4v')):
+        problems.append(f'{name} 的内容和文件后缀不符，请重新封装成 mp4。')
+        shown.append(formats[0])
     if picture is None:
         problems.append(f'{name} 里没有画面，只有声音')
     else:
@@ -92,7 +110,8 @@ for path in given['files']:
         shown.append(f'声音 {SOUNDS.get(heard, heard or "认不出")}')
         if heard not in SOUNDS:
             problems.append(f'{name} 的声音格式很多手机放不出声')
-    evidence.append(dict(label=f'{name} 的格式', value=('有的手机、电脑或平台放不了' if len(problems) > before else '手机、电脑和各平台都能直接放')
+    readings.failed += int(len(problems) > before)
+    evidence.append(dict(label=f'{name} 的格式', value=('有的手机、电脑或平台放不了' if len(problems) > before else '手机、电脑和各平台都能直接放' if any(formats) else '没读出封装格式')
                          + ('，这个文件没有声音' if sound is None else ''), measured='，'.join(shown)))
 evidence.append(dict(label='没量的', text='某一台手机、某一个平台到底放不放得出来，要真放一遍才知道；这里只认最通用的几种格式。'))
-ff.finish(out, problems, evidence)
+ff.finish(out, problems, evidence, readings)

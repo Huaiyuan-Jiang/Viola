@@ -558,28 +558,37 @@ function fromLive(folder,episode,want){if(!episode||/[\\/]/.test(episode))return
   return {items,aims};}
 
 // 导出的进度：cut wait 给了编号就看那一次（.creator/scratch/cut/<编号>/result.json 的 percent），不然看这一集最近一次 cut export
-function exportBox(folder,episode,box,after){const root=path.join(folder,'.creator','scratch','cut');
-  if(!checked(folder,root,true))return null;
-  if(box){
-    const dir=path.join(root,box),req=readJson(folder,path.join(dir,'request.json'));
-    return req&&typeof req==='object'&&!Array.isArray(req)?{dir,req}:null;
+function exportBox(folder,episode,box,after,cache){
+  const root=path.join(folder,'.creator','scratch','cut');
+  if(!(cache.ok??=!!checked(folder,root,true)))return null;
+  const request=dir=>{
+    if(!cache.requests.has(dir)){
+      const req=readJson(folder,path.join(dir,'request.json'));
+      cache.requests.set(dir,req&&typeof req==='object'&&!Array.isArray(req)?{dir,req}:null);
+    }
+    return cache.requests.get(dir);
+  };
+  if(box)return request(path.join(root,box));
+  if(!cache.list){
+    cache.list=[];
+    let names;try{names=fs.readdirSync(root);}catch{return null;}
+    for(const n of names){
+      const dir=path.join(root,n),hit=checked(folder,path.join(dir,'request.json'));
+      if(hit)cache.list.push({dir,m:hit.st.mtimeMs});
+    }
+    cache.list.sort((a,b)=>a.m-b.m);
   }
-  let best=null,names=[];try{names=fs.readdirSync(root);}catch{return null;}
-  for(const n of names){
-    const dir=path.join(root,n),hit=checked(folder,path.join(dir,'request.json'));
-    if(!hit)continue;
-    const req=readJson(folder,hit.file);
-    if(!req||typeof req!=='object'||episode&&req.file!=='时间线/'+episode+'.json')continue;
-    // 看请求的创建时间，避免新一轮刚启动就拿到上一版的百分比。
-    const m=hit.st.mtimeMs;
+  // 只在本次刷新共享。按时间找最早符合的请求，下一次要能读到新进度。
+  for(const {dir,m} of cache.list){
     if(Number.isFinite(after)&&m<after*1000-2000)continue;
-    if(!best||m<best.m)best={dir,req,m};
+    const b=request(dir);
+    if(b&&(!episode||b.req.file==='时间线/'+episode+'.json'))return b;
   }
-  return best;}
+  return null;
+}
 // 这一遍用的是不是处理器编码（出片的程序选定编码器后写进 result.json，headless.cjs）
-function cpuOf(folder,dir){const res=readJson(folder,path.join(dir,'result.json'));return !!res&&typeof res==='object'&&res.encoder==='libx264'&&res.state!=='done';}
-function progressOf(folder,dir){
-  const res=readJson(folder,path.join(dir,'result.json'));
+function cpuOf(res){return !!res&&typeof res==='object'&&res.encoder==='libx264'&&res.state!=='done';}
+function progressOf(res){
   if(!res||typeof res!=='object')return null;
   if(res.state==='done')return 1;
   // 还没读到有效的进度时只显示正在导出。结束前不从四舍五入猜出 100%。
@@ -612,9 +621,13 @@ function read(folder,o){o=o||{};const seenJob=new Set();
   // 套句子表的：变量各自去掉不该给人看的，再照表重新填（what 始终正好是 fill(key, vars)）；成员自己的话、现场记录的那一句整句过一遍
   for(const it of items.concat(live.aims)){if(it.key){it.vars=Object.fromEntries(Object.entries(it.vars).map(([k,v])=>[k,typeof v==='string'?scrub(folder,v):v]));it.what=fill(it.key,it.vars);}
     else it.what=scrub(folder,it.what);it.why=scrub(folder,it.why);}
-  for(const it of items)if(it.kind==='export'){const b=exportBox(folder,it.episode||o.episode,it.box,it.t);it.progress=b?progressOf(folder,b.dir):null;
+  const cache={requests:new Map()};
+  for(const it of items)if(it.kind==='export'){
+    const b=exportBox(folder,it.episode||o.episode,it.box,it.t,cache);
+    if(b&&!('result' in b))b.result=readJson(folder,path.join(b.dir,'result.json'));
+    it.progress=progressOf(b?.result);
     const ep=b&&it.box&&typeof b.req.file==='string'?episodeOf(b.req.file):'';if(ep)Object.assign(it,line(it.kind,'export.wait',{集名:`《${ep}》`}));
-    if(b&&cpuOf(folder,b.dir)){const e2=ep||(typeof b.req.file==='string'?episodeOf(b.req.file):'');Object.assign(it,e2?line(it.kind,'export.cpu',{集名:`《${e2}》`}):line(it.kind,'export.cpu_generic',{}));it.cpu=true;}
+    if(b&&cpuOf(b.result)){const e2=ep||(typeof b.req.file==='string'?episodeOf(b.req.file):'');Object.assign(it,e2?line(it.kind,'export.cpu',{集名:`《${e2}》`}):line(it.kind,'export.cpu_generic',{}));it.cpu=true;}
     delete it.episode;delete it.box;}
   for(const it of items){delete it.phase;}
   const seats={};for(const it of items.concat(live.aims)){const s=seats[it.seat];if(!s||it.t>=s.t){const c=Object.assign({},it);delete c.seat;delete c.phase;seats[it.seat]=c;}}   // 先算每位最近一件，再截断：话多的一位不会把别人挤掉

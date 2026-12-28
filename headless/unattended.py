@@ -21,7 +21,7 @@ from . import fallback as fb
 from . import link, owed
 from . import words as W
 from .common import ERROR_WORDS, Conflict, ExitCode, fenced_words, normalize_folder, quote_tag_ids
-from .engine import JOB_MAX, LOCK_HELD, RECORD_MAX, ChecksMoved, _ib, _read_fenced, deadline, job_files, job_marks, past_deadline, safe_text
+from .engine import NO_SWAP, JOB_MAX, LOCK_HELD, RECORD_MAX, ChecksMoved, _ib, _read_fenced, deadline, job_files, job_marks, past_deadline, safe_text
 
 LIMIT = 16000
 WAIT_DEFAULT = 21600   # seconds a waiting command follows its work by default: room for a whole episode (helpers, a few full exports)
@@ -57,8 +57,9 @@ ERROR_STATUSES = ('gate_fault', 'crashed', 'channel', 'empty')
 BLOCKED_STATUSES = ('check_fault', 'blocked', 'unfinished', 'stuck', 'timeout', 'waiting')
 # How each job status core writes (core/events.py ENDING) settles; a status missing or not here is an error.
 JOB_KINDS = dict(done='done', cancelled='cancelled', quota='quota', **{s: 'blocked' for s in BLOCKED_STATUSES}, **{s: 'error' for s in ERROR_STATUSES})
+UNSENT = ('cancelled', 'blocked', 'crashed', 'unconfirmed', 'failed')   # 没收下，或者没法确认收没收
 SEND_OK = ('started', 'handed', 'done', 'noted')   # a hand-over core confirmed (started: this command became the desk and ended normally)
-RESULT_KEYS = ('status', 'group', 'why', 'reply', 'changed', 'issues', 'outside', 'resets_at', 'resets_text', 'resume_hint', 'pushbacks', 'by',
+RESULT_KEYS = ('listening', 'status', 'group', 'why', 'reply', 'changed', 'issues', 'outside', 'resets_at', 'resets_text', 'resume_hint', 'pushbacks', 'by',
                'told', 'commands')   # told: what the software itself said to the user as the job ended; commands: none of the member's software commands ran
 CHECKS_UNSURE = '没经过你确认'
 GATE_MARKS = (CHECKS_UNSURE, '链接或目录联接', '符号链接')
@@ -301,7 +302,7 @@ def _questions(engine, folder, state):
     asks = []
     for m in (state or {}).get('for_owner') or []:
         qids = quote_tag_ids(m.get('text', ''))
-        asks.append(dict(id=m.get('id'), sender=m.get('sender'), text=m.get('text'), t=m.get('t'), quote_ids=qids, is_paid_gen=bool(qids),
+        asks.append(dict(id=m.get('id'), sender=m.get('sender'), text=m.get('text'), t=m.get('t'), quote_ids=qids, is_paid_gen=bool(qids or m.get('money')), **({'only_user': True} if m.get('only_user') else {}),
                          quotes=_quote_details(engine, folder, qids) if engine is not None else []))
     return asks
 
@@ -369,7 +370,7 @@ def side_jobs(jobs, to):
         later_done = last[j.get('seat')] is not j and _kind(last[j.get('seat')]) == 'done'
         by_owner = k == 'cancelled' and (j.get('result') or {}).get('by') == 'owner'
         status = (j.get('result') or {}).get('status') if isinstance(j.get('result'), dict) else None
-        if k != 'done' and not by_owner and ((viola_done and j.get('seat') != to and status in SIDE_STATUSES) or (later_done and j.get('result'))):
+        if k != 'done' and not by_owner and ((viola_done and j.get('seat') != to and status in SIDE_STATUSES) or (later_done and status in SIDE_STATUSES)):
             side.append(j)
         else:
             keep.append(j)
@@ -402,11 +403,12 @@ def _classify(engine, folder, state, jobs, to, checks=None, crashed=None, delive
         return 'cancelled', ExitCode.CANCELLED, primary if primary is by_owner else by_owner, dict(for_owner=asks) if asks else {}, actions
     if asks:
         for a in asks:
-            reply = '<你的答复>'
+            hers = W.say('cmd.only_user') if a.get('only_user') else ''   # whoever reads this may be another AI program: it types none of these for the user
+            reply = '<用户本人的答复>' if hers else '<你的答复>'
             actions.append(_next('answer', ['answer', f, a['id'], reply], 'POST', '/v1/projects/answer', dict(folder=f, question=a['id'], text=reply),
-                                 '回答这个问题（花钱的报价单只认你自己的答复）。'))
+                                 hers or '回答这个问题（花钱的报价单只认你自己的答复）。'))
             actions.append(_next('answer_and_run', ['run', f, '--answer', a['id'], reply], 'POST', '/v1/projects/run',
-                                 dict(folder=f, answer_question=dict(id=a['id'], text=reply)), '回答后一直跑到结束。'))
+                                 dict(folder=f, answer_question=dict(id=a['id'], text=reply)), '回答后一直跑到结束。' + hers))
         return 'waiting_owner', ExitCode.WAITING_OWNER, primary, dict(for_owner=asks), actions
     sent_status = (delivery or {}).get('status')
     if sent_status not in SEND_OK:
@@ -539,17 +541,19 @@ def _timeout_result(engine, session, target, started, sent, events, before, canc
     return out
 
 
-def _delivery(session, sent):
+def _delivery(session, sent, jobs=()):
     """How core confirmed the hand-over: the answer core gave at once; a pending one by what it said later; one that made this command
-    the desk by how that command ended (normally: started; abnormally: crashed; not reaped: unconfirmed)."""
+    the desk by how that command ended (normally: started; abnormally: crashed, unless it had work going (jobs): then the words were in,
+    and it is the work that broke; not reaped: unconfirmed)."""
     run, status = sent.get('run'), sent.get('status')
     if status == 'pending':
-        return session.bridge.sends.get(run) or dict(status='unconfirmed', why='没等到核心确认这句话交到了。')
+        late = session.bridge.sends.get(run) or dict(status='unconfirmed', why='没等到核心确认这句话交到了。')
+        return late if late.get('status') in SEND_OK + UNSENT else dict(status='started')   # 原来的台子刚好关了，这条命令自己把活做了：回的是那件活怎么结束的
     if status == 'started':
         end = session.bridge.ended.get(run)
         if end is None:
             return dict(status='unconfirmed', why='交出去的命令还没结束。')
-        return dict(status='started') if end.get('code') in (0, 2) else dict(status='crashed', why=end.get('why') or '交出去的命令异常退出了。')
+        return dict(status='started') if end.get('code') in (0, 2) or jobs else dict(status='crashed', why=end.get('why') or '交出去的命令异常退出了。')
     return dict(status=status, why=sent.get('why'))
 
 
@@ -563,6 +567,7 @@ def _handed_elsewhere(engine, target, action, answer_question, final, to, rules)
         sent = engine.answer(target, qid, text, answer_to)
     else:
         sent = engine.tell(target, final, to)
+    engine.said('answer' if action == 'answer' else 'say', sent)
     ok = sent.get('status') in ('handed', 'done', 'noted')
     code = ExitCode.DONE if ok else ExitCode.BLOCKED if sent.get('status') == 'blocked' else ExitCode.ERROR
     return dict(ok=ok, status='handed' if ok else sent.get('status') or 'error', exit_code=int(code), folder=str(target), elsewhere=True, sent=sent,
@@ -603,11 +608,8 @@ def run_task_once(engine, folder, prompt=None, *, to='viola', unattended=True, a
     action = 'answer' if answer_question else 'resume' if resume_existing else 'tell' if tell_only else 'ask'
     with deadline(end_at):
         key = engine.begin_task(target)
-        try:
-            return _run_owned(engine, target, key, started, end_at, final, action, to, auto_approve_checks, answer_question, poll_interval, on_event,
-                              close_on_exit, cancel_on_timeout, card, rules, unattended, force)
-        finally:
-            engine.end_task(key)
+        return _run_owned(engine, target, key, started, end_at, final, action, to, auto_approve_checks, answer_question, poll_interval, on_event,
+                          close_on_exit, cancel_on_timeout, card, rules, unattended, force)
 
 
 WATCH_WORDS = dict(no_job=W.say('watch.no_job'), owner_stop=W.say('watch.owner_stop'))
@@ -670,7 +672,8 @@ def auto_pick(engine, folder, seat, swapped):
         have = engine.bases().get('bases') or []
     except Exception as error:
         return None, W.say('swap.cannot_list')
-    got, skipped = fb.pick(have, row.get('base') or '', prefs, tried=swapped)
+    from core import bases
+    got, skipped = fb.pick(have, row.get('base') or '', prefs, tried=swapped, fits=lambda name: not row.get('read_only') or bases.may_follow(row.get('base'), name))
     if got:
         return got[0], None
     return None, W.say('swap.none') if not skipped else W.say('swap.none_with', 全部原因=' '.join(w for _, w in skipped))
@@ -683,6 +686,8 @@ def fallback_plan(result, fallback, to='viola'):
         return None
     mine = [((j or {}).get('result') or {}) for j in result.get('jobs') or [] if (j or {}).get('seat') == to]
     last = mine[-1] if mine else {}
+    if last.get('listening'):
+        return None
     issues = last.get('issues') or []
     if last.get('status') == 'stuck' and issues and all((i or {}).get('code') == 'rule' for i in issues):
         return None   # only the owner's own checks keep failing, the same twice: their words and a check disagree, a different AI cannot settle that
@@ -693,6 +698,13 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
     """run_task_once, and when the run ends in a way that only needs "carry on" (persist_plan) and `persist` allows, say that for the owner
     after a pause (resume), up to `persist` times, inside the same overall `timeout`. The result says what was done: `auto_resumed`,
     one entry per carry-on (why it stopped, how long it waited); when it still ends badly its `why` says so."""
+    def attempt(*args, **kwargs):
+        token = NO_SWAP.set(not auto_fallback)
+        try:
+            return run_task_once(*args, **kwargs)
+        finally:
+            NO_SWAP.reset(token)
+
     began, tried, log = time.monotonic(), 0, []
     if watch:   # a scheduled look-in: carry on what stopped by itself, leave alone what the owner stopped and what only a person can answer
         target = normalize_folder(folder)
@@ -704,7 +716,7 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
             return dict(ok=True, status='noted', exit_code=0, folder=str(target), why=WATCH_WORDS['no_job'], jobs=[], next_actions=[], resumed=dict(plan))
         if plan['how'] == 'continue' and (plan.get('by') == 'owner' or plan.get('status') == 'cancelled' and link.ending(link.marks(target), (engine.timeline(target) or {}).get('events') or []) == 'user'):   # or stopped by the software as it moved into the window, and the user had stopped it
             return dict(ok=True, status='noted', exit_code=0, folder=str(target), why=WATCH_WORDS['owner_stop'], jobs=[], next_actions=[], resumed=dict(plan, how='none', kind='owner_stop'))
-    got = run_task_once(engine, folder, prompt, timeout=timeout, on_event=on_event, **kw)
+    got = attempt(engine, folder, prompt, timeout=timeout, on_event=on_event, **kw)
     fallback, force, words, swapped, failed = list(fallback or ()), False, None, [], []
     while True:
         plan = persist_plan(got, tried, persist, persist_wait, backoff, to=kw.get('to') or 'viola') if not kw.get('answer_question') and not kw.get('tell_only') else None
@@ -749,7 +761,7 @@ def run_task(engine, folder, prompt=None, *, persist=0, persist_wait=PERSIST_WAI
             tried, force, words = tried + 1, False, None
         left = (timeout - (time.monotonic() - began)) if timeout else 0
         again = {k: v for k, v in kw.items() if k not in ('card', 'rules', 'resume_existing', 'answer_question', 'tell_only')}
-        got = run_task_once(engine, folder, words, resume_existing=True, timeout=left if timeout else 0, on_event=on_event, force=force, **again)
+        got = attempt(engine, folder, words, resume_existing=True, timeout=left if timeout else 0, on_event=on_event, force=force, **again)
     if failed:
         got['fallback_failed'] = failed
         if got.get('status') != 'done':
@@ -794,7 +806,9 @@ def _tell_clock(engine, target, to, words, left, asked=None):
     owed_text, miss = _owed_words('half' if words is CLOCK_HALF else 'wrap', asked, target)
     text = words.format(left=max(1, int(left // 60)), at=time.strftime('%H:%M', time.localtime(time.time() + left)), owed=owed_text)
     try:
-        engine.tell(target, text, to, from_task=True)
+        result = engine.tell(target, text, to, from_task=True)
+        if result.get('submitted') is False or result.get('status') not in ('started', 'handed'):
+            return dict(left_s=round(left), told=False, why='未确认送达')
         return dict(left_s=round(left), told=True, **({'missing': miss} if miss is not None else {}))
     except Exception as error:   # a desk going away this instant, core slow: the run goes on, the record says why
         return dict(left_s=round(left), told=False, why=safe_text(error)[:160])
@@ -858,6 +872,7 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
             version = listed.get('approval_version')
             before = job_marks(target)
             start_state = _state(session)
+            spoke = 'answer' if action == 'answer' else 'say' if final is not None and not force else None   # 用户这次真说了话。没带话的接着做、换一家 AI 时软件自己说的（force）都不是
             feed = engine.subscribe(target)
             try:
                 if action == 'answer':
@@ -878,13 +893,18 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
                     sent = engine.tell(target, final, to, from_task=True, checks_version=version)
                 else:
                     sent = engine.ask(target, final, to, card, from_task=True, checks_version=version)
+                if spoke:
+                    engine.said(spoke, sent)
             except ChecksMoved:
                 return _blocked_checks(target, dict(unapproved=None, approval_version=None), 'changed')
-            if not sent.get('submitted', True) or sent.get('status') in ('cancelled', 'blocked', 'crashed', 'unconfirmed', 'failed'):
-                status = sent.get('status') or 'blocked'
+            def not_sent(got):
+                status = got.get('status') or 'blocked'
                 code = ExitCode.CANCELLED if status == 'cancelled' else ExitCode.BLOCKED if status == 'blocked' else ExitCode.ERROR
-                return dict(ok=False, status=status, exit_code=int(code), folder=str(target), why=sent.get('why'), sent=sent,
+                return dict(ok=False, status=status, exit_code=int(code), folder=str(target), why=got.get('why'), sent=got,
                             **(dict(blocked_kind='send') if code == ExitCode.BLOCKED else {}), next_actions=[])
+            pending = sent.get('status') == 'pending'   # 核心还没回话，不是没收：接着等它的回执，等到这次运行的时限为止
+            if not pending and (not sent.get('submitted', True) or sent.get('status') in UNSENT):
+                return not_sent(sent)
             state, settled, last_state_check, closed_ids = None, False, 0.0, []
             clock = sorted(clock_reminders(budget_s)) if unattended and action != 'tell' else []   # the time limit, told as it runs
             while True:
@@ -905,6 +925,10 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
                     _, words = clock.pop(0)
                     if not clock or now - started < clock[0][0]:   # a later reminder already due (a slow start) says it instead
                         told.append(_tell_clock(engine, target, to, words, end_at - now, _asked_text(target, final)))
+                if pending and (late := session.bridge.sends.get(sent.get('run'))):
+                    pending = False
+                    if late.get('status') in UNSENT and not job_marks(target).keys() - before.keys():   # 晚到的回执说没收，也没有新的活
+                        return not_sent(dict(sent, **late))
                 if not session.busy() and now - last_state_check >= 0.5:
                     last_state_check = now
                     settled, state = _settled(session)
@@ -926,7 +950,7 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
             jobs = _jobs(target, before)
             checks, refused = _list_checks(session)
             status, code, primary, extra, actions = classify(engine, target, state, jobs, to, checks, _crashed(target, sent.get('run')),
-                                                             _delivery(session, sent), action)
+                                                             _delivery(session, sent, jobs), action)
             result = (primary or {}).get('result') or {}
             open_now = {m.get('id') for m in (state or {}).get('for_owner') or []}
             was_open = {m.get('id') for m in (start_state or {}).get('for_owner') or []}
@@ -953,9 +977,11 @@ def _run_owned(engine, target, key, started, end_at, final, action, to, auto_app
             return timed_out()
         raise
     finally:
-        if feed is not None:
-            engine.unsubscribe(feed)
-        engine.end_task(key)   # before letting go: a project still owned by this task is never closed (run_task ends it again, harmlessly)
+        try:
+            if feed is not None:
+                engine.unsubscribe(feed)
+        finally:
+            engine.end_task(key)
         try:
             if close_on_exit and borrowed and borrowed[1] and not still:
                 engine.close_project(target, only_if_auto=True)

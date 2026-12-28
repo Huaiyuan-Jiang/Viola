@@ -202,10 +202,12 @@ def tracks(found_per_frame, fps):
     """把每帧认到的脸连成一条条轨迹（同一个人）。每条轨迹按最近两次的位置推算这一帧该在哪（两人交错走过时不换人），
     这一帧所有「脸-轨迹」配对按离推算位置多近一起排，近的先配；离推算位置不超过两张脸宽（隔一秒最多放到四张半）、大小在一半到两倍之间才算。
     隔了一秒以上没再出现就算断了。回 [每条轨迹 {帧号: 脸}]，按出现的帧数从多到少排。"""
+    from itertools import islice
     done, live = [], []
 
     def guess(t, i):
-        ks = sorted(t)[-2:]
+        # 活跃轨迹按帧号递增插入，只需最后两次出现的位置。
+        ks = list(islice(reversed(t), 2))[::-1]
         last = t[ks[-1]]
         cx, cy = _center(last)
         if len(ks) == 2 and ks[1] > ks[0]:
@@ -216,14 +218,14 @@ def tracks(found_per_frame, fps):
         return cx, cy, last
     for i, found in enumerate(found_per_frame):
         for t in list(live):
-            if i - max(t) > fps:
+            if i - next(reversed(t)) > fps:
                 live.remove(t)
                 done.append(t)
         pairs = []
         for fi, f in enumerate(found):
             for ti, t in enumerate(live):
                 cx, cy, last = guess(t, i)
-                gap = i - max(t)
+                gap = i - next(reversed(t))
                 d = ((_center(f)[0] - cx) ** 2 + (_center(f)[1] - cy) ** 2) ** 0.5
                 if d <= last[2] * (2.0 + 0.1 * min(gap, int(fps))) and 0.5 <= f[2] / max(last[2], 1) <= 2.0:
                     pairs.append((d, fi, ti))

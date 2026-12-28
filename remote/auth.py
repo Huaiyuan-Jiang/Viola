@@ -4,6 +4,7 @@ Secrets live in the Windows Credential Manager (generic credentials, this user o
 a file only this user can read (headless.server.write_state_file: a protected DACL on Windows, 0600 elsewhere). Tests use the
 in-memory store. A secret never goes into source, a log or a public API answer."""
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -25,6 +26,7 @@ MAX_GLOBAL_FAILURES = 25    # all addresses together (a client behind a proxy ca
 MAX_SESSIONS = 200
 MUTATING = ('POST', 'PUT', 'PATCH', 'DELETE')
 PASSCODE_SLOT = 'passcode'
+READ_AGAIN_SECONDS = 1.0     # how long a passcode that could not be read is tried again before everyone is signed out
 TARGET_PREFIX = 'creator-remote/'
 
 GENERIC, LOCAL_MACHINE, NOT_FOUND = 1, 2, 1168
@@ -61,6 +63,19 @@ def _advapi():
     return api
 
 
+@contextmanager
+def state_lock(path):
+    """Serialise read-modify-write across the desktop commands and the running daemon."""
+    from core import events
+    hold = events.claim(path)
+    if hold is None:
+        raise RuntimeError('远控设置正在保存，请稍后再试。')
+    try:
+        yield
+    finally:
+        events.let_go(hold)
+
+
 class SecretStore:
     """slot name -> secret text. backend: 'wcm' (Credential Manager, falling back to the private file when it fails), 'file', or
     'memory' (tests). Reads never raise: a missing or unreadable secret is None."""
@@ -74,7 +89,7 @@ class SecretStore:
         self.memory = {}
         self._lock = threading.Lock()
         self.last_error = ''
-        self.read_failed = False   # the last get() could not read the Credential Manager and found no private-file copy either
+        self.read_failed = False   # distinguish an unreadable store from first use
 
     @property
     def file(self):
@@ -116,9 +131,11 @@ class SecretStore:
     def _file_read_all(self):
         try:
             data = json.loads(self.file.read_text(encoding='utf-8'))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError, RecursionError):   # nested thousands deep reads as an unreadable file
+        except FileNotFoundError:
             return {}
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            raise ValueError('读不到已保存的口令，请稍后再试。')
+        return data
 
     def _file_write_all(self, data):
         from headless.server import write_state_file
@@ -127,27 +144,43 @@ class SecretStore:
     def set(self, slot, value):
         if not isinstance(value, str):
             raise ValueError('凭据要是文字。')
+        self.target(slot)
         with self._lock:
-            self.target(slot)
             if self.backend == 'memory':
                 self.memory[slot] = value
                 return
-            if self.backend == 'wcm':
+            try:
+                with state_lock(self.directory / 'remote-secrets.lock'):
+                    self._save(slot, value)
+                    fresh = SecretStore(self.directory, self.backend)
+                    if fresh.get(slot) != value:
+                        raise ValueError
+            except (OSError, ValueError, RecursionError):
+                raise RuntimeError('无法确认口令已保存，请稍后再试。') from None
+
+    def _save(self, slot, value):
+        data = self._file_read_all()
+        if self.backend == 'wcm':
+            primary = self._wcm_read(slot)
+            if primary is not None:
+                # Remove any obsolete fallback while the authoritative value is still valid.
+                if slot in data:
+                    del data[slot]
+                    self._file_write_all(data)
+                    if slot in self._file_read_all():
+                        raise ValueError
+                self._wcm_write(slot, value)
+                return
+            if slot not in data:
                 try:
                     self._wcm_write(slot, value)
-                    self._file_drop(slot)
                     return
-                except OSError as error:
-                    self.last_error = str(error)   # fall through to the private file
-            data = self._file_read_all()
-            data[slot] = value
-            self._file_write_all(data)
-
-    def _file_drop(self, slot):
-        data = self._file_read_all()
-        if slot in data:
-            data.pop(slot)
-            self._file_write_all(data)
+                except OSError:
+                    if self._wcm_read(slot) is not None:
+                        raise
+        # Keep file-only entries in place. Never shadow an existing system credential.
+        data[slot] = value
+        self._file_write_all(data)
 
     def get(self, slot):
         with self._lock:
@@ -155,20 +188,16 @@ class SecretStore:
             self.read_failed = False
             if self.backend == 'memory':
                 return self.memory.get(slot)
-            failed = False
-            if self.backend == 'wcm':
-                try:
+            try:
+                if self.backend == 'wcm':
                     found = self._wcm_read(slot)
                     if found is not None:
                         return found
-                except OSError as error:
-                    self.last_error = str(error)
-                    failed = True
-            value = self._file_read_all().get(slot)
-            if not isinstance(value, str):
-                self.read_failed = failed
+                return self._file_read_all().get(slot)
+            except (OSError, ValueError, RecursionError) as error:
+                self.last_error = str(error)
+                self.read_failed = True
                 return None
-            return value
 
     def delete(self, slot):
         with self._lock:
@@ -176,12 +205,13 @@ class SecretStore:
             if self.backend == 'memory':
                 self.memory.pop(slot, None)
                 return
-            if self.backend == 'wcm':
-                try:
+            with state_lock(self.directory / 'remote-secrets.lock'):
+                data = self._file_read_all()
+                if slot in data:
+                    del data[slot]
+                    self._file_write_all(data)
+                if self.backend == 'wcm':
                     self._wcm_delete(slot)
-                except OSError as error:
-                    self.last_error = str(error)
-            self._file_drop(slot)
 
 
 def _same(a, b):
@@ -206,6 +236,7 @@ class AuthManager:
         self._seen = None
         self._epoch = 0        # grows whenever the passcode changes; a sign-in only counts inside the epoch it was checked in
         self._streams = set()
+        self._unread = False   # the last look at the passcode failed to the end: the next ones do not wait again
         if self.required:
             try:
                 self.ensure_passcode()
@@ -216,17 +247,29 @@ class AuthManager:
 
     @property
     def epoch(self):
-        return self._epoch
+        # Desktop rotation runs in a separate process. Refresh at the point of use, even between watcher ticks.
+        return self._snapshot()[0] if self.required else self._epoch
+
+    def _look(self):
+        """The saved passcode, '' when there is none. A read that fails is tried again while whoever asked waits, so one failed read neither
+        signs a phone out nor cuts its film, and nothing goes out before the passcode is known to be the same; one that keeps failing is ''."""
+        until = time.monotonic() + READ_AGAIN_SECONDS
+        while True:
+            try:
+                value = self.store.get(PASSCODE_SLOT)
+                failed = value is None and getattr(self.store, 'read_failed', False)
+            except Exception:   # noqa: BLE001
+                value, failed = None, True
+            if not failed or self._unread or time.monotonic() >= until:
+                self._unread = failed
+                return value if isinstance(value, str) else ''
+            time.sleep(0.05)
 
     def _snapshot(self):
         """(epoch, passcode) read together; a passcode that differs from the last one seen starts a new epoch."""
-        try:
-            value = self.store.get(PASSCODE_SLOT)
-        except Exception:   # noqa: BLE001
-            value = None
-        value = value if isinstance(value, str) else ''
         dropped = []
         with self._lock:
+            value = self._look()
             if self._seen is not None and value != self._seen:   # changed from outside (the desktop or the command line): everyone signs in again
                 self._epoch += 1
                 self._sessions.clear()
@@ -259,6 +302,8 @@ class AuthManager:
         """A new passcode; every browser session, pairing code and open event stream from before is dropped."""
         value = secrets.token_urlsafe(24)
         self.store.set(PASSCODE_SLOT, value)
+        if self.store.get(PASSCODE_SLOT) != value:
+            raise RuntimeError('无法确认口令已保存，请稍后再试。')
         with self._lock:
             self._epoch += 1
             self._sessions.clear()
@@ -394,21 +439,30 @@ class AuthManager:
         with self._lock:
             if self._epoch != epoch or not check():
                 return None
-            return self._new_session_locked()
+            token, dropped = self._new_session_locked()
+        self._close_all(dropped)
+        return token
 
     def new_session(self):
         with self._lock:
-            return self._new_session_locked()
+            token, dropped = self._new_session_locked()
+        self._close_all(dropped)
+        return token
 
     def _new_session_locked(self):
         token = secrets.token_urlsafe(32)
         now = self.clock()
+        dropped = []
         for key in [k for k, v in self._sessions.items() if v <= now]:
-            del self._sessions[key]
+            dropped.extend(self._remove_session_locked(key))
         while len(self._sessions) >= MAX_SESSIONS:
-            self._sessions.pop(min(self._sessions, key=self._sessions.get))
+            dropped.extend(self._remove_session_locked(min(self._sessions, key=self._sessions.get)))
         self._sessions[token] = now + SESSION_SECONDS
-        return token
+        return token, dropped
+
+    def _remove_session_locked(self, token):
+        self._sessions.pop(token, None)
+        return self._take_streams(token) if token else []
 
     def valid_session(self, token):
         if not isinstance(token, str) or not token:
@@ -421,23 +475,27 @@ class AuthManager:
                     found = (key, expiry)
             if not found:
                 return False
-            if found[1] <= now:
-                del self._sessions[found[0]]
-                return False
-            return True
+            if found[1] > now:
+                return True
+            dropped = self._remove_session_locked(found[0])
+        self._close_all(dropped)
+        return False
 
     def revoke(self, token):
         with self._lock:
-            self._sessions.pop(token, None)
-            dropped = self._take_streams(token) if token else []
+            dropped = self._remove_session_locked(token)
         self._close_all(dropped)
 
     # ---- pairing codes
 
-    def mint_pair(self):
+    def mint_pair(self, epoch=None):
+        if epoch is not None and self.epoch != epoch:
+            return None
         token = 'pt_' + secrets.token_urlsafe(24)
         expires = self.clock() + PAIR_SECONDS
         with self._lock:
+            if epoch is not None and self._epoch != epoch:
+                return None
             now = self.clock()
             for key in [k for k, v in self._pairs.items() if v <= now]:
                 del self._pairs[key]
@@ -509,7 +567,16 @@ class Stream:
             self.cancel()
 
     def alive(self):
-        return not self.cancelled.is_set() and self.manager.epoch == self.epoch
+        if self.cancelled.is_set() or self.manager.epoch != self.epoch:
+            return False
+        if self.token is None:
+            return True
+        with self.manager._lock:
+            expiry = self.manager._sessions.get(self.token)
+            if expiry is not None and expiry > self.manager.clock():
+                return True
+        self.manager.revoke(self.token)
+        return False
 
     def release(self):
         with self.manager._lock:

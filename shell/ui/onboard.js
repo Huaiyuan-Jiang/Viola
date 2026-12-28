@@ -343,7 +343,11 @@
   // 一家要用户做的事：ready 什么都不用；login 为 app 的要登录；其余要填 API Key
   const needsAction = p => p && !p.ready;
   const running = j => j.stage === 'queued' || j.stage === 'download' || j.stage === 'install';
-  function installing() { return Object.values(S.installs).filter(running); }
+  function installing() {
+    const needed = p => p && !p.ready && !progOf(p).installed;
+    const wanted = S.picked.map(provider).filter(needed).map(p => progOf(p).id);
+    return Object.values(S.installs).filter(j => running(j) && (!j.bg || wanted.includes(j.program)));
+  }
   // 这个程序是给哪几家用的；每一行写程序名和给谁干活用（原来只写「MiniMax 用的程序」，看不出装的是什么，程序名只在鼠标提示里）
   function usedBy(program) { return S.picked.map(provider).filter(p => p && progOf(p).id === program).map(p => p.title).join('、'); }
   const label = j => { const who = usedBy(j.program); return who ? WORDS.rowName(j.title, who) : WORDS.rowNameOwn(j.title); };
@@ -358,6 +362,10 @@
   function onEvent(e) {
     if (!e || typeof e !== 'object') return;
     if (e.type === 'install' && e.program) {
+      if (withdrawn.has(e.program) && !S.installs[e.program]) {
+        if (e.stage !== 'queued') return;
+        withdrawn.delete(e.program);
+      }
       if (e.code === 'cancelled' && !S.installs[e.program]) return;   // 页面自己停掉、已经不列的那个，后端回的停下了不再摆回来
       // 页面没叫装、后端自己装的（ffmpeg 这类）记成 bg：不属于哪一家，引导里不会停掉它，小药丸只在它没装上时说
       const j = S.installs[e.program] || (S.installs[e.program] = {program: e.program, title: e.title || e.program, bg: true});
@@ -370,12 +378,13 @@
       changed(e.stage === 'done' || e.stage === 'failed' ? 'state' : 'progress'); return;
     } else if (e.type === 'login' && e.program) {
       if (e.signedIn) { S.logins[e.program] = 'ok'; for (const p of providers()) if (progOf(p).id === e.program && loginOf(p) === 'app') p.ready = true; if (hooks.refresh) hooks.refresh(); }   // 登录好：同上
+      else S.logins[e.program] = 'error:登录没有完成，请重试。';
     } else if (e.type === 'online') {
       if (S.scan) S.scan.online = e.online;
       if (e.online) {
         // 网通了：因为断网停下的下载自己接着装，测不了的再测一次，不用用户去点（断网不算错，AF 21 章）
         for (const j of Object.values(S.installs)) if (j.stage === 'failed' && j.code === 'offline') startInstall(j.program);
-        if (S.screen === 'done' && S.done && !S.done.checking && S.done.rows.some(r => r.retry === 'check')) { goDone(); return; }
+        if (S.screen === 'done' && S.done && !S.done.checking && (S.open || !S.done.left) && S.done.rows.some(r => r.retry === 'check')) { goDone(); return; }
       }
     } else return;
     changed();
@@ -442,21 +451,32 @@
     if (S.queue.length) { S.screen = 'key'; draw(); } else afterKeys();
   }
   // 选上的每一家照它现在的付费方式要哪个程序：没装的装上（同一个程序只装一次），没人要了的停掉（换了付费方式也走这里）
+  const withdrawn = new Set();
+  function stopInstall(id) {
+    const job = S.installs[id];
+    if (!job || job.bg || job.stage === 'done') return;
+    withdrawn.add(id);
+    delete S.installs[id];
+    if (running(job)) call('cancel-install', {program: id}).catch(() => {});
+  }
   function ensureInstalls() {
     const chosen = S.picked.map(provider).filter(p => p && !p.ready);
     const want = new Set(chosen.filter(p => !progOf(p).installed).map(p => progOf(p).id).filter(Boolean));
-    for (const id of Object.keys(S.installs)) if (!want.has(id) && !S.installs[id].bg && running(S.installs[id])) { call('cancel-install', {program: id}).catch(() => {}); delete S.installs[id]; }
+    for (const id of Object.keys(S.installs)) if (!want.has(id)) stopInstall(id);
     for (const id of want) startInstall(id, chosen.find(p => progOf(p).id === id));
   }
   async function startInstall(program, p) {
     const j = S.installs[program];
     if (j && (running(j) || j.stage === 'done')) return;
-    S.installs[program] = {program, title: (p && progOf(p).title) || (j && j.title) || (program === 'asr' ? '本地转写工具' : program), stage: 'queued', manual: !!(j && j.manual), bg: program === 'asr' || (!!(j && j.bg) && !p)};   // 本机转写是可选的：不算在引导要装的程序里
+    withdrawn.delete(program);
+    const started = S.installs[program] = {program, title: (p && progOf(p).title) || (j && j.title) || (program === 'asr' ? '本地转写工具' : program), stage: 'queued', manual: !!(j && j.manual), bg: program === 'asr' || (!!(j && j.bg) && !p)};   // 本机转写是可选的：不算在引导要装的程序里
     changed('state');
     try {
       const r = await call('install', {program});
+      if (S.installs[program] !== started) return;
       if (r && r.already) { Object.assign(S.installs[program], {stage: 'done', found: true, where: typeof r.where === 'string' ? r.where : ''}); markInstalled(program); changed(); }
     } catch (e) {
+      if (S.installs[program] !== started) return;
       Object.assign(S.installs[program], {stage: 'failed', code: 'unknown', why: human(e && e.message)}); changed();
     }
   }
@@ -470,8 +490,7 @@
     const id = S.queue[S.at], prog = progOf(provider(id)).id; S.picked = S.picked.filter(x => x !== id);
     if (S.keys[id]) delete S.keys[id];
     // 这家不接了：它要的程序别的选上的也不用，就停掉下载
-    const j = S.installs[prog];
-    if (j && !j.bg && !S.picked.some(x => progOf(provider(x)).id === prog) && running(j)) { call('cancel-install', {program: prog}).catch(() => {}); delete S.installs[prog]; }
+    if (!S.picked.some(x => progOf(provider(x)).id === prog)) stopInstall(prog);
     S.queue.splice(S.at, 1);
     if (S.at < S.queue.length) draw();
     else if (!S.picked.length) { S.screen = 'pick'; draw(); }   // 一家都不剩了：回到选哪几家，不去最后一屏说「还没有能用的 AI」
@@ -501,6 +520,7 @@
     let r;
     try { r = await call('key', Object.assign({provider: p.id, billing, key: k}, unverified ? {unverified: true} : {})); }
     catch (e) { r = {ok: false, code: 'unknown', why: human(e && e.message) || '没存下来，再试一次。'}; }
+    if (S.keys[p.id] !== st || st.billing !== billing) return;
     if (r && r.ok) {
       // 没测：是没网时用户自己选的先存下，还是后端说这家没有不花钱的测法，说法不一样
       st.state = 'ok'; st.msg = !r.unverified ? WORDS.keyOk : unverified ? (st.was === 'unreachable' ? WORDS.keyLaterUnreach : WORDS.keyLater) : WORDS.keyUntested; st.code = r.unverified ? 'later' : '';
@@ -518,15 +538,20 @@
   async function login(p) {
     const id = progOf(p).id;
     S.logins[id] = 'opening'; draw();
-    try { await call('login', {program: id}); if (S.logins[id] !== 'ok') S.logins[id] = 'opened'; }
+    try { await call('login', {program: id}); if (S.logins[id] === 'opening') S.logins[id] = 'opened'; }
     catch (e) { S.logins[id] = 'error:' + (human(e && e.message) || '没打开，再试一次。'); }
     draw();
   }
   // 登录窗口那边登好了、后端没发 login 事件时的兜底（DOET 5 章）：用户说登好了，就试一次这家能不能用
+  function checkChoice(provider,billing) {
+    return call('check',billing ? {provider,billing} : {provider});
+  }
   async function loginCheck(p) {
     const id = progOf(p).id;
     S.logins[id] = 'checking'; draw();
-    let r = null; try { r = await call('check', {provider: p.id}); } catch (e) { r = null; }
+    const st=S.keys[p.id];
+    let r = null; try { r = await checkChoice(p.id,st?.billing); } catch (e) { r = null; }
+    if (st!==S.keys[p.id]) return;
     if (r && r.ok) { S.logins[id] = 'ok'; p.ready = true; } else S.logins[id] = 'notyet';
     draw();
   }
@@ -538,16 +563,24 @@
     S.done = {checking: true, rows: chosen.map(p => ({id: p.id, title: p.title, state: 'checking', why: ''})), team: null, applyError: ''};
     draw();
     const me = S.done;
+    const billings=Object.fromEntries(me.rows.filter(r=>S.keys[r.id]?.billing).map(r=>[r.id,S.keys[r.id].billing]));
     await Promise.all(me.rows.map(async row => {
-      const p = provider(row.id), j = installOf(p);
-      if (row.id === CUSTOM) { if (S.customSaved) row.state = 'ok'; else { row.state = 'failed'; row.why = root.CreatorCustomRoute.W.failUnknown; row.retry = 'key'; } return; }
+      const p = provider(row.id);
+      const saved = row.id === CUSTOM && S.customSaved;
+      const need = saved && (saved.fix && saved.fix.kind === 'install' ? saved.fix.program : saved.program_ready === false && saved.install);
+      const j = need ? S.installs[need] : installOf(p);
       if (j && j.stage === 'failed') { row.state = 'failed'; row.why = WORDS.rowNotInstalled(j.title || progOf(p).title || '') + installLine(j); row.retry = 'install'; row.program = j.program; return; }
+      if (row.id === CUSTOM) {
+        if (saved && (!need || (j && j.stage === 'done')) && !(saved.program_ready === false && !need)) row.state = 'ok';
+        else { row.state = 'failed'; row.why = need ? WORDS.rowNotInstalled(need) : root.CreatorCustomRoute.W.failUnknown; row.retry = need ? 'install' : 'key'; row.program = need; }
+        return;
+      }
       try {
-        let r = await call('check', {provider: row.id});
+        let r = await checkChoice(row.id,billings[row.id]);
         // 那边一时没回应、网断了一下：过几秒自己再试一次，再不行才说没用起来（网络时断时续时，不然最后一屏会一下就说「还没有能用的 AI」）
         for (let again = 0; again < 2 && r && !r.ok && (r.code === 'unreachable' || r.code === 'offline'); again++) {
           await new Promise(done => root.setTimeout(done, RETRY_MS));
-          r = await call('check', {provider: row.id});
+          r = await checkChoice(row.id,billings[row.id]);
         }
         // 能用：unverified（只有花钱才问得出，一次都没问）显示已存好、第一次干活时再确认的提示；额度用完（used-up）、没余额（no-balance）照后台那句说，Key 照样算接好
         if (r && r.ok) { row.state = 'ok'; row.unverified = !!r.unverified; row.note = r.code === 'used-up' || r.code === 'no-balance' ? human(r.why) : ''; return; }
@@ -569,7 +602,7 @@
     if (me !== S.done) return;
     const ok = me.rows.filter(r => r.state === 'ok' && r.id !== CUSTOM).map(r => r.id);
     if (ok.length) {
-      try { const r = await call('apply', {providers: ok}); me.team = (r && Array.isArray(r.team)) ? r.team : []; me.note = human(r && r.note); }
+      try { const r = await call('apply', {providers: ok,billings}); me.team = (r && Array.isArray(r.team)) ? r.team : []; me.note = human(r && r.note); }
       catch (e) { me.applyError = human(e && e.message) || '新项目的成员没改成，可以在设置的「AI 服务」里改。'; }
     }
     me.checking = false;
@@ -577,7 +610,7 @@
   }
   function retryRow(row) {
     const p = provider(row.id); if (!p) return;
-    if (row.retry === 'install') { startInstall(progOf(p).id, p); S.screen = 'wait'; draw(); return; }
+    if (row.retry === 'install') { startInstall(row.program || progOf(p).id, row.id === CUSTOM ? null : p); S.screen = 'wait'; draw(); return; }
     if (row.retry === 'check') { goDone(); return; }
     // 重填、重新登录：把上一次的结果清掉，框能填、按钮能按（原来回到的那屏还写着「能用，已经存好了」，框是灰的）
     if (S.acp[p.id]) S.acp[p.id] = {};
@@ -798,7 +831,7 @@
       fs.append(h('div', 'ob-label', asks));
       const row = h('div', 'ob-pay-row');
       for (const b of p.billing) {
-        const on = st.billing === b.kind, o = btn('ob-opt' + (on ? ' on' : ''), null, () => { if (st.billing !== b.kind) { st.billing = b.kind; if (st.state !== 'ok') { st.state = ''; st.msg = ''; st.code = ''; } S.focus = '.ob-opt[data-billing="' + b.kind + '"]'; ensureInstalls(); draw(); } });
+        const on = st.billing === b.kind, o = btn('ob-opt' + (on ? ' on' : ''), null, () => { if (st.billing !== b.kind) { S.keys[p.id] = {billing:b.kind}; p.ready=false; S.focus = '.ob-opt[data-billing="' + b.kind + '"]'; ensureInstalls(); draw(); } });
         o.dataset.billing = b.kind; o.setAttribute('role', 'radio'); o.setAttribute('aria-checked', String(on));
         o.append(h('span', 'ob-opt-name', b.kind === 'plan' ? (/套餐/.test(b.name || '') ? b.name : '套餐（' + (b.name || '') + '）') : '按量付费'), h('span', 'ob-opt-desc', b.kind === 'plan' ? WORDS.plan : WORDS.metered));
         if (b.kind === 'plan' && /coding/i.test(b.name || '')) o.append(h('span', 'ob-opt-desc', WORDS.planCoding));
@@ -1026,7 +1059,7 @@
     if (r && r.ok) {
       S.picks[program] = {state: 'ok'};
       const j = S.installs[program];
-      if (j && running(j)) { call('cancel-install', {program}).catch(() => {}); delete S.installs[program]; }
+      if (j) stopInstall(program);
       markInstalled(program); peeked = null;
     } else S.picks[program] = {state: 'fail', msg: human(r && r.why)};
     changed('state');
@@ -1417,6 +1450,11 @@
   // 要试一次才知道的那几家也列上（state untried），首页照它说，不当成一家都没有
   function missing() { const d = S.done; return d && !d.checking && !d.rows.some(r => r.state === 'ok') ? d.rows.filter(r => r.state === 'failed' || r.state === 'untried').map(r => ({id: r.id, title: r.title, why: r.why, state: r.state})) : []; }
   function close(state) {
+    // 以后再接：查完的几家留着，首页那张卡照它写每家差什么；没查完的丢掉。换成新的一份，迟到的结果只会写进旧的那份，也不会去改新项目的成员（goDone 里认的是旧的）
+    if (state === 'skipped' && S.done) {
+      if (S.done.checking) { const rows = S.done.rows.filter(r => r.state !== 'checking'); S.done = rows.length ? Object.assign({}, S.done, {checking: false, rows}) : null; }
+      if (S.done) S.done.left = true;   // 用户说了以后再接：引导关着时网通了，也不自己再查
+    }
     hide();
     askedDone();   // 没答就关了（以后再接）：首页照常读成员清单。没答不算同意，后台只查用户正在用的那几家
     peeked = null;   // 引导里可能接好了几家：首页那张卡下次重认
@@ -1434,7 +1472,7 @@
     if (hooks.closed) hooks.closed(state, verified);
     if (hooks.changed) hooks.changed();
   }
-  // 打开软件时：没走过、也不是自查，等统计说明（ui/telemetry-settings.js 的 #tl-ask）收起来再弹
+  // 打开软件时：没走过、也不是自查，等统计说明（ui/telemetry-notice.js）点过收起来再弹
   async function boot(h0) {
     hooks = Object.assign({}, hooks, h0 || {});
     askFirst = true;
@@ -1444,7 +1482,7 @@
     if (!st || st.checking || st.state !== 'new' || lookChoice()) askedDone();   // 不是第一次打开，或者答过了：首页不用等
     if (!st || st.checking || st.state !== 'new') return false;
     S.booting = true; if (hooks.changed) hooks.changed();
-    try { for (let i = 0; i < 600 && doc.getElementById && doc.getElementById('tl-ask'); i++) await new Promise(r => root.setTimeout(r, 500)); }
+    try { if (root.CreatorNotice) await root.CreatorNotice.check(); }
     finally { S.booting = false; }
     return open({from: 'first'});
   }
@@ -1459,7 +1497,7 @@
 
   // 引导开着、或者还有程序在装：首页那张「还没有能用的 AI」先不出（renderer.js 的 drawOnboard）
   // 软件自己在后台装的（ffmpeg）不算（首页那张卡跟着 ffmpeg 下载一会儿没、一会儿有）；第一次打开、引导马上要自己弹出来时也算忙（统计说明还开着的那一会儿）
-  function busy() { return S.open || S.booting || installing().some(j => !j.bg) || !!(root.CreatorTour && root.CreatorTour.running && root.CreatorTour.running()); }
+  function busy() { return S.open || S.booting || installing().length > 0 || !!(root.CreatorTour && root.CreatorTour.running && root.CreatorTour.running()); }
   root.CreatorOnboard = {folderChoice, available, busy, boot, whenAsked, open, close, reopen, resume, recheck, missing, tryFree, peek, useNow, lookPref: () => readLook().then(() => lookChoice() === '1'), setLookPref: saveLook, where, pickFor, attach: h0 => { hooks = Object.assign({}, hooks, h0 || {}); },
     useBackend: b => { override = b || null; if (S.open || unlisten) listen(); },
     asr: {job: () => S.installs.asr || null, start: () => startInstall('asr'), line: j => installLine(j), percent, running, onChange: f => { listeners.push(f); return () => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); }; }},

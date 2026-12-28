@@ -153,7 +153,7 @@
         try {
           await call('validate', { data: payload.data });
           const saved = await call('save', payload);
-          if (needs(saved)) startInstall(needs(saved));   // 要的程序这台电脑上没有：直接替用户装，不用用户知道装的是什么
+          if (payload.data.enabled && needs(saved)) startInstall(needs(saved));   // 要的程序这台电脑上没有：直接替用户装，不用用户知道装的是什么
         } finally {
           delete payload.key;
         }
@@ -280,14 +280,32 @@
     keyBox.open = drafts.has(keyDraft); editBox.open = edit.unsaved;   // 有没存的字：回来时还展开着
     // 原来存了 Key 就写「已启用」，其实这条订阅要的程序这台电脑上没有，根本用不上。现在照后端给的 usable、why、fix 说：能用就说能用，
     // 用不上就在这一行直接说差什么，按钮就是解决的那一步（装程序、重填 Key、再试一次），排在这一行按钮的最前面；后端没给（老版本）时只说已存好、还没确认能不能用
-    const state = routeState(row), act = state.act ? state.act(keyBox, key) : null;
-    if (act) controls.append(act);
+    const state = routeState(row), program = needs(row);
+    let description = state.text;
+    if (program && !row.needs_rebind) {
+      description = ui.el('div', 'set-desc', state.text);
+      const action = ui.el('span', '');
+      controls.append(action);
+      description.updateInstall = fresh => {
+        if (Array.isArray(fresh)) {   // 装完重读的清单：这一行还差什么、怎么解决，以后台说的为准
+          const now = fresh.find(item => item && item.id === row.id);
+          if (now && now.program_ready) Object.assign(row, now);
+        }
+        const next = routeState(row);
+        description.textContent = next.text;
+        action.replaceChildren(...(next.act ? [next.act(keyBox, key)] : []));
+      };
+      description.updateInstall();
+      // 并发搜索可能先后画出两份。只弱引用每行，离开设置后不保留表单。
+      const live = (views.get(program) || []).filter(ref => ref.deref());
+      views.set(program, [...live, new WeakRef(description)]);
+    } else if (state.act) controls.append(state.act(keyBox, key));
     controls.append(keyBox, editBox,
       button('断开', () => confirmAction(confirmation, '会删掉保存的 API Key，并断开这条订阅。', '断开', '不断开',
         () => call('remove', { id: row.id }))), confirmation);
     return {
       key: 'route-' + row.id, name: row.name,
-      desc: [state.text, row.model, row.billing === 'metered' ? '按量' : '套餐'],
+      desc: [description, row.model, row.billing === 'metered' ? '按量' : '套餐'],
       below: controls,
     };
   }
@@ -303,9 +321,28 @@
     protocolLabel: '服务商接口类型', protocolOpenai: 'OpenAI 兼容，大多数服务商用这种接口', protocolAnthropic: 'Anthropic 兼容，Claude 官方用的接口',
     protocolResponses: 'OpenAI Responses，服务商要求用 Responses 或 /v1/responses 时选这种', addressPlaceholder: '填写服务地址',
     protocolHint: '看服务商接入说明，不要只看模型名，写着 Anthropic 或 /v1/messages 选第二种，写着 Responses 或 /v1/responses 选第三种，分不清先选第一种。', installDone: '安装完成，现在可以直接用这条订阅',
+    doneNoKey: '安装完成。还没有存 API Key，填上以后才能用。', doneFailed: '安装完成。上次试连没有成功，这条订阅还不能用，先检查 API Key、服务地址和模型名称。',
+    doneMetered: '安装完成。这条是按量付费，要在「编辑订阅」里勾选「同意按量扣费」并启用，才会用它。',
   };
-  // 代装：后台挑中的程序这台电脑上没有、软件又能代装（row.install）时，走引导装程序的同一条路 creator.onboard('install')，带进度；装完重读清单
+  // 程序装好了，这条订阅还差别的吗（先后和后台 routes_store._public 一样）：还缺 Key、上次试连没过、按量付费没确认的，不能说「可以直接用」
+  function afterInstall(row) {
+    const W = ROUTE_WORDS;
+    if (row.has_key === false) return { text: W.doneNoKey, act: rekey };
+    if (row.checked && row.checked !== 'ok' && row.checked !== 'busy') return { text: W.doneFailed };
+    if (row.billing === 'metered' && !row.metered_approved) return { text: W.doneMetered };
+    return { text: W.installDone };
+  }
+  function rekey(keyBox, key) { return button(ROUTE_WORDS.rekeyBtn, () => { keyBox.open = true; if (key.focus) key.focus(); }); }
+  // 代装：后台挑中的程序这台电脑上没有、软件又能代装（row.install）时，走引导装程序的同一条路 creator.onboard('install')，带进度，装完只更新对应的行
   const installs = {};   // 代装编号 → {stage, percent}
+  const views = new Map();
+  function updateRows(program) {
+    for (const ref of views.get(program) || []) ref.deref()?.updateInstall();
+  }
+  function installed(program) {   // 装好了：先照手上的写，再重读一遍清单，只改用到它的那几行，不重画整页
+    updateRows(program);
+    call('list').then(rows => { for (const ref of views.get(program) || []) ref.deref()?.updateInstall(rows); }).catch(() => {});
+  }
   let unlisten = null;
   function listenInstalls() {
     if (unlisten || !window.creator || typeof window.creator.onOnboard !== 'function') return;
@@ -315,7 +352,7 @@
       j.stage = e.stage;
       if (e.stage === 'download' && e.total) j.percent = Math.round(Number(e.received) / Number(e.total) * 100);
       if (e.stage === 'failed') j.why = typeof e.why === 'string' ? e.why : '';
-      if (e.stage === 'done' || e.stage === 'failed' || e.stage === 'install' || j.drawn !== j.percent) { j.drawn = j.percent; settings.draw(); }
+      if (e.stage === 'done') installed(e.program); else updateRows(e.program);
       if (e.stage === 'done' && window.creatorHomeFresh) window.creatorHomeFresh();   // 代装完：首页那张卡按最新清单重算
     });
   }
@@ -326,24 +363,25 @@
     installs[program] = { stage: 'queued', percent: null };
     listenInstalls();
     Promise.resolve().then(() => window.creator.onboard('install', { program })).then(r => {
-      if (r && r.already) { installs[program].stage = 'done'; settings.draw(); }
-    }).catch(e => { installs[program].stage = 'failed'; installs[program].why = ''; settings.draw(); });
-    settings.draw();
+      if (r && r.already) { installs[program].stage = 'done'; installed(program); }
+    }).catch(e => { installs[program].stage = 'failed'; installs[program].why = ''; updateRows(program); });
+    updateRows(program);
   }
   // 后台定的字段：usable 是 true 或 false（后台当场算），why 用不上时一句，fix 是差的那一步：
-  // install（软件要装一个程序：看到就直接装，不用用户点）、program（要的程序软件装不了）、key（还没存 API Key）、enable（没启用）、metered（按量付费还没确认）
-  function needs(row) { const f = row && row.fix && typeof row.fix === 'object' ? row.fix : null; return f && f.kind === 'install' && f.program ? f.program : row && row.program_ready === false && row.install ? row.install : null; }
+  // install（软件要装一个程序：保存并启用时安装，浏览列表时只显示按钮）、program（要的程序软件装不了）、key（还没存 API Key）、enable（没启用）、metered（按量付费还没确认）
+  function needs(row) { if (row && row.enabled === false) return null; const f = row && row.fix && typeof row.fix === 'object' ? row.fix : null; return f && f.kind === 'install' && f.program ? f.program : row && row.program_ready === false && row.install ? row.install : null; }
   function routeState(row) {
     const W = ROUTE_WORDS;
     if (row.needs_rebind) return { text: '服务地址变了，先清除旧的 API Key 再重新保存。' };
+    if (row.enabled === false && (row.fix?.kind === 'install' || row.program_ready === false)) return { text: '未启用' };
     if (typeof row.usable === 'boolean' && row.fix !== undefined) {
       const fix = row.fix && typeof row.fix === 'object' ? row.fix : {}, why = typeof row.why === 'string' ? row.why.trim() : '';
       const prog = needs(row), j = prog ? installs[prog] : null, title = String(fix.title || fix.program || row.program_title || '');
       if (row.usable) return { text: W.ok };
       if (prog) {
-        if (!j) startInstall(prog);   // 看到要装就直接装（不用用户再点），进度照引导那边的 onboard 事件摆，装完重读清单
+        if (!j) return { text: W.needInstall(title), act: () => button(W.installBtn, () => startInstall(prog)) };
         const k = installs[prog];
-        if (k && k.stage === 'done') return { text: W.installDone };
+        if (k && k.stage === 'done') return afterInstall(row);
         if (k && k.stage === 'failed') return { text: k.why || why || W.needInstall(title), act: () => button(W.installBtn, () => { delete installs[prog]; startInstall(prog); }) };
         return { text: W.installing(title) + (k && Number.isFinite(k.percent) ? '（' + k.percent + '%）' : '') };
       }
@@ -353,7 +391,7 @@
     if (!row.has_key || !row.enabled) return { text: '未启用' };
     if (typeof row.blocked === 'string') {   // 后台：blocked 是空串就是能用
       const title = String(row.program_title || row.program || ''), j = row.install ? installs[row.install] : null;
-      if (j && j.stage === 'done' && !row.program_ready) return { text: W.installDone };   // 刚装好、清单还没重读
+      if (j && j.stage === 'done' && !row.program_ready) return afterInstall(row);   // 刚装好、清单还没重读
       if (j && j.stage !== 'failed' && j.stage !== 'done') return { text: W.installing(title) + (Number.isFinite(j.percent) ? '（' + j.percent + '%）' : '') };
       if (!row.blocked.trim()) return { text: W.ok };
       if (row.program_ready === false && row.install) return { text: (j && j.why) || row.blocked, act: () => button(W.installBtn, () => startInstall(row.install)) };

@@ -97,7 +97,9 @@
     upBtn.disabled = !at;
   }
   async function load(rel, quiet) {
-    var mine = ++seq, f = folder(), r;
+    var f = folder(), r;
+    if (quiet && load.reading && load.reading.seq === seq && load.reading.folder === f && load.reading.rel === rel) return;
+    var mine = ++seq; load.reading = {seq: mine, folder: f, rel: rel};
     if (!quiet) { if (seen) seen.disconnect(); grid.replaceChildren(); info.textContent = '正在读…'; }
     try { r = await api.files('list', {folder: f, rel: rel}); }
     catch (e) {
@@ -106,6 +108,7 @@
       if (rel) { info.textContent = plain(e); return go(parentOf(rel)); }
       grid.replaceChildren(); info.textContent = plain(e); return;
     }
+    finally { if (mine === seq) load.reading = null; }
     if (mine !== seq || !isOpen() || folder() !== f || rel !== at) return;
     var sig = r.items.map(function (it) { return it.name + '|' + it.size + '|' + it.mtime; }).join('\n') + '|' + r.more + '|' + r.links;
     if (quiet && listing && listing.sig === sig) return;
@@ -172,11 +175,21 @@
   // 小图：滚到眼前的才要，一次要一张；同一个文件没改过不再要
   function want(t) {
     var it = t._it, key = atFolder + '|' + it.path + '|' + it.size + '|' + it.mtime, got = thumbs.get(key);
-    if (typeof got === 'string') return show(t, got); if (got === false) return;
+    if (typeof got === 'string') return show(t, got, key);
     wanted.push([t, it, key]); pump();
   }
   function near(t) { var g = grid.getBoundingClientRect(), r = t.getBoundingClientRect(); return r.bottom > g.top - 200 && r.top < g.bottom + 200; }
-  function show(t, url) { var th = t.querySelector('.fx-th'), img = el('img'); img.alt = ''; img.decoding = 'async'; img.draggable = false; img.onload = function () { th.classList.add('has-thumb'); }; img.onerror = function () { img.remove(); th.classList.remove('has-thumb'); }; img.src = url; th.replaceChildren(img); }
+  function show(t, url, key) {
+    var th = t.querySelector('.fx-th'), img = el('img'), mine = round;
+    img.alt = ''; img.decoding = 'async'; img.draggable = false;
+    img.onload = function () { t._retried = false; th.classList.add('has-thumb'); };
+    img.onerror = function () {
+      img.remove(); th.classList.remove('has-thumb');
+      if (thumbs.get(key) === url) thumbs.delete(key);
+      if (!t._retried && t.isConnected && mine === round) { t._retried = true; want(t); }
+    };
+    img.src = url; th.replaceChildren(img);
+  }
   // 一轮一次只要一张。换了一层（round 变了）这一轮就收手，新的一层马上另起一轮（不然上一层有一张小图取得慢，
   // 进了下一层也一张都不要）；慢的那张回来照样记着，下次不再要
   async function pump() {
@@ -184,12 +197,15 @@
     try {
       while (wanted.length && mine === round) {
         var w = wanted.shift(), t = w[0], key = w[2], f = atFolder; if (!t.isConnected) continue;
-        if (thumbs.has(key)) { if (typeof thumbs.get(key) === 'string') show(t, thumbs.get(key)); continue; }
+        if (thumbs.has(key)) { show(t, thumbs.get(key), key); continue; }
         // 排着队的时候已经滚过去了（几百个视频一路往下滚）：先不要，等它再回到眼前（重新看着它）
         if (seen && !near(t)) { seen.observe(t); continue; }
         var url = null; try { url = await api.thumb(w[1].path, 256); } catch (e) {}   // 格子比文件栏的大，要 256 的
         if (f !== atFolder) break;
-        thumbs.set(key, url || false); if (url && t.isConnected) show(t, url);
+        if (!url) continue;
+        thumbs.set(key, url);
+        if (thumbs.size > 400) thumbs.delete(thumbs.keys().next().value);
+        if (t.isConnected) show(t, url, key);
       }
     } finally { if (pumping === mine) pumping = -1; }
   }

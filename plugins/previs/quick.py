@@ -430,10 +430,11 @@ def quick(ctx, name, opts, save, film, check, contact=None):
         raise Bad('走开和追赶至少要三镜，每镜至少一秒。')
     lengths = durations * shots if len(durations) == 1 else durations
     p = sc.scene_path(ctx['work'], name)
-    if p.is_file() and not opts.get('force'):
+    existing = p.is_file()
+    if existing and not opts.get('force'):
         raise Bad(f'白模/{name}.json 已经有了。要整场重搭加 --force（旧的留在草稿区，undo 能找回）；只改一镜用 previs set {name} 镜2 rig=特写 再 previs film {name}。')
     doc = sc.blank(name)
-    if p.is_file():
+    if existing:
         doc['_rev_read'] = doc['rev'] = sc.rev_of(sc.read_scene(p))
     where = opts.get('where') or '空地'
     sc_ = pr.find('scenes', where)

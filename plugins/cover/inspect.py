@@ -5,8 +5,8 @@ import re
 import time
 from pathlib import Path
 
-from .common import Bad, ratio_label, scratch_dir
-from .render import need_pil, open_image
+from .common import Bad, is_link, ratio_label, record_lock, scratch_dir
+from .render import need_pil, open_image, visible_rgb
 
 try:
     from PIL import Image, ImageDraw, ImageFilter
@@ -27,26 +27,30 @@ def record_layout(ctx, out_rel, out_abs, text_info):
     """把本插件生成封面的文字位置与配色记进临时目录，供 cover check 精确核对。"""
     if not text_info:
         return
+    from .temp_folder import TempFolder
+
     mpath = _manifest_path(ctx)
-    try:
-        data = json.loads(mpath.read_text(encoding='utf-8')) if mpath.is_file() else {}
-    except (OSError, ValueError, RecursionError):   # 草稿区的记录被改成几千层也不崩
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    lock = mpath.with_suffix('.lock')
+    if is_link(mpath):
+        raise Bad('封面记录经过链接，请检查草稿目录。')
     st = Path(out_abs).stat()
-    data[out_rel] = {
-        'bytes': st.st_size,
-        'mtime_ns': st.st_mtime_ns,
-        'sha1': _digest(out_abs),
-        'recorded_at': int(time.time()),
-        'text_info': text_info,
-    }
-    # 只保留最近 200 条记录
-    if len(data) > 200:
-        keys = sorted(data, key=lambda k: data[k].get('recorded_at', 0))[-200:]
-        data = {k: data[k] for k in keys}
-    mpath.write_bytes(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+    entry = dict(bytes=st.st_size, mtime_ns=st.st_mtime_ns, sha1=_digest(out_abs),
+                 recorded_at=int(time.time()), text_info=text_info)
+    # 并发保存不能各自拿旧记录覆盖对方。文件关闭时系统释放锁。
+    with record_lock(lock):
+        try:
+            data = json.loads(mpath.read_bytes()) if mpath.is_file() else {}
+        except (ValueError, RecursionError):
+            data = {}
+        data = {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+        data[out_rel] = entry
+        if len(data) > 200:
+            keys = sorted(data, key=lambda k: data[k].get('recorded_at', 0))[-200:]
+            data = {k: data[k] for k in keys}
+        with TempFolder(dir=mpath.parent) as folder:
+            draft = Path(folder) / mpath.name
+            draft.write_bytes(json.dumps(data, ensure_ascii=False, indent=2).encode('utf8'))
+            draft.replace(mpath)
 
 
 def _digest(path):
@@ -61,7 +65,7 @@ def lookup_layout(ctx, rel_path, abs_path):
     """本插件做这张封面时记下的文字位置。用大小筛选，再核对内容指纹。改过名、挪过文件夹或复制过的也能认出来，
     不会因为找不到记录退到按像素估而误判。"""
     mpath = _manifest_path(ctx)
-    if not mpath.is_file():
+    if is_link(mpath) or not mpath.is_file():
         return None
     try:
         data = json.loads(mpath.read_text(encoding='utf-8'))
@@ -233,11 +237,31 @@ def _check_box_contrast_raw(rgb_img, box):
     x0, y0, x1, y1 = [max(0, min(lim, int(round(v)))) for v, lim in zip(box, (W, H, W, H))]
     if x1 <= x0 + 2 or y1 <= y0 + 2:
         return 1.0
-    crop = rgb_img.crop((x0, y0, x1, y1))
-    raw = crop.tobytes()
-    lums = sorted(rel_lum_rgb(raw[i:i + 3]) for i in range(0, len(raw) - 2, 3))
-    lo = lums[max(0, int(len(lums) * 0.05))]
-    hi = lums[min(len(lums) - 1, int(len(lums) * 0.95))]
+    count = (x1 - x0) * (y1 - y0)
+    a, b = int(count * .05), int(count * .95)
+    # 和 rel_lum_rgb 一样先乘各通道的系数，再按红绿蓝的顺序相加。
+    channels = [[weight * _srgb_to_lin(i) for i in range(256)] for weight in (.2126, .7152, .0722)]
+    red, green, blue = channels
+    if np is not None:
+        values = np.empty((y1 - y0, x1 - x0), dtype=np.float64)
+        red, green, blue = map(np.asarray, channels)
+        for y in range(y0, y1, 32):
+            band = np.asarray(rgb_img.crop((x0, y, x1, min(y1, y + 32))))
+            values[y-y0:y-y0+32] = red[band[..., 0]] + green[band[..., 1]] + blue[band[..., 2]]
+        values = values.ravel()
+        values.partition((a, b))
+        lo, hi = float(values[a]), float(values[b])
+    else:
+        # 没有 NumPy 时每次只排序一条窄带，分别从两头合并到所需名次。
+        from array import array
+        from heapq import merge
+        from itertools import islice
+        bands = []
+        for y in range(y0, y1, 16):
+            pixels = rgb_img.crop((x0, y, x1, min(y1, y + 16))).getdata()
+            bands.append(array('d', sorted(red[r] + green[g] + blue[b_] for r, g, b_ in pixels)))
+        lo = next(islice(merge(*bands), a, None))
+        hi = next(islice(merge(*(reversed(part) for part in bands), reverse=True), count - b - 1, None))
     return contrast_ratio_lum(hi, lo)
 
 
@@ -552,6 +576,7 @@ def context_sheet(ctx, source, final, info):
     def panel(label, im, x, y, w, h):
         d.text((x + 10, y), label, font=font, fill='#ffe095')
         if im is not None:
+            im = visible_rgb(im)
             im.thumbnail((w - 16, h - 40))
             sheet.paste(im, (x + (w - im.width) // 2, y + 32 + (h - 40 - im.height) // 2))
         else:
@@ -580,6 +605,8 @@ def context_sheet(ctx, source, final, info):
     rel, path = out_dir_inside(ctx['work'], f'.creator/scratch/cover/原格_{uuid.uuid4().hex}.jpg')
     path.parent.mkdir(parents=True, exist_ok=True)
     result.save(path, quality=93)
+    from . import traced
+    traced.made(ctx['work'], path, '原格对照')
     info['context'] = dict(sheet=rel, inputs={**files, rel: _digest(path)}, note=note)
     return f'原格对照 {rel}。{note}{IDENTITY}'
 
@@ -598,7 +625,7 @@ def saved_context(ctx, norm, path):
         return '缺这版原格。可补 --original 素材/原图.png --region 20,40,300,400。' + IDENTITY
     try:
         for rel, digest in data['inputs'].items():
-            if not digest or _source_stamp(inside(ctx['work'], rel)[1]) != digest:
+            if not digest or _source_stamp(inside(ctx['work'], rel, guess=None)[1]) != digest:
                 raise Bad('文件已变')
     except Bad:
         return '原图、稿子或对照图有变化，请重新指定 --original 和 --region。' + IDENTITY

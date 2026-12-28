@@ -1,10 +1,12 @@
 """panels：漫画页处理。split 分格裁图，stitch 跨页拼接，slice 条漫长图切页，check 检查一批页图。"""
 import argparse
+import json
 import os
 from pathlib import Path
 
 from . import checks, layout, tools
 from .common import Bad, cv2, inside, list_images, need, np, read_image, write_image, write_json
+from .temp_folder import TempFolder
 
 USAGE = ('用法：panels split 页或文件夹 [--direction rtl|ltr|ttb] [--size 1920x1080] [--out 文件夹]；'
          '自动切错的页手切：panels split 那一页 --boxes "x,y,w,h;x,y,w,h"（按读的顺序，写页面宽高的比例）[--out 文件夹]；'
@@ -77,36 +79,115 @@ def cmd_split(a, ctx):
     by_page = boxes_file(work, a.boxes_file, pages) if a.boxes_file else {}
     stem = Path(pages[0][1]).stem if len(pages) == 1 else Path(a.src.replace('\\', '/').rstrip('/')).name
     norm, out = out_folder(work, a.out, f'分格/{stem}')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TempFolder(dir=out.parent) as folder:
+        stage = Path(folder)
+        return split_pages(a, ctx, pages, by_page, norm, out, stage, width, height)
+
+
+def publish_pages(work, out, stage, inputs):
+    # 生成完整后才逐个换入，最后换清单。换入失败时按相反顺序还原。
+    files = sorted((p for p in stage.rglob('*') if p.is_file()), key=lambda p: p.name == '分格清单.json')
+    changes = []
+    try:
+        for src in files:
+            dst = out / src.relative_to(stage)
+            inside(work, dst.relative_to(Path(work).resolve()).as_posix())
+            if dst in inputs or dst.is_dir():
+                raise Bad('分格输出会盖住输入页或文件夹，请换个 --out。')
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            backup = None
+            if dst.exists():
+                backup = dst.with_name('.' + stage.name + dst.name)
+                if backup.exists():
+                    raise Bad('备份位置被占用，请稍后重试。')
+                dst.rename(backup)
+            changes.append((dst, backup))
+            src.replace(dst)
+    except BaseException:
+        for dst, backup in reversed(changes):
+            if backup:
+                backup.replace(dst)
+            else:
+                dst.unlink(missing_ok=True)
+        raise
+    for _, backup in changes:
+        if backup:
+            backup.unlink()
+
+
+def tile(label, crop, why):
+    h, w = crop.shape[:2]
+    k = min(1.0, tools.TILE_W / max(1, w), tools.TILE_H / max(1, h))
+    return label, cv2.resize(crop, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA) if crop.size else None, bool(why)
+
+
+def split_pages(a, ctx, pages, by_page, norm, out, stage, width, height):
+    work = ctx['work']
     manifest = dict(direction=a.direction, canvas=[width, height], max_scale=a.max_scale, source=a.src, pages=[])
+    keep = {}
+    _, previous = inside(work, f'{norm}/分格清单.json')
+    if len(pages) == 1 and previous.exists():
+        try:
+            old = json.loads(previous.read_bytes())
+            if len(old['pages']) == 1 and Path(old['pages'][0]['source']) != Path(pages[0][0]):
+                raise Bad('这个目录已有另一页的分格结果，请换个 --out。')
+            if len(old['pages']) > 1:
+                paths = [inside(work, p['source']) for p in old['pages']]
+                if pages[0][1] not in {path for _, path in paths}:
+                    raise Bad('这页不在原清单里，请换个 --out 或重新切整本。')
+                keep = {path: p for (_, path), p in zip(paths, old['pages']) if path != pages[0][1]}
+                pages = paths
+                manifest = dict(old, pages=[])
+                width, height = old['canvas']
+                a.direction, a.max_scale = old['direction'], old['max_scale']
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise Bad('原来的分格清单读不出来，请检查清单或换个 --out。') from None
+    # 旧清单可能让两页指向同一格。先保留不重切的页实际使用的文件名。
+    saved_paths = {inside(work, panel['file'])[1] for page in keep.values() for panel in page['panels']}
+    used = {path.stem.rpartition('_')[0].casefold() for path in saved_paths}
     lines, total, whole = [], 0, 0
     tiles, odd, missed = [], [], []   # 总览里的每格、看着不像一格的、页上有画却没切进任何一格的
     for number, (rel, path) in enumerate(pages, 1):
+        if path in keep:
+            entry = keep[path]
+            manifest['pages'].append(entry)
+            for panel in entry['panels']:
+                _, saved = inside(work, panel['file'])
+                label = saved.stem if saved.stem.isascii() else f'p{number}_{panel["index"]:02d}'
+                img = read_image(saved)
+                tiles.append(tile(label, img, panel.get('odd')))
+            continue
+        name = path.stem
+        suffix = 1
+        while name.casefold() in used:
+            suffix += 1
+            name = f'{path.stem}_{suffix}'
+        used.add(name.casefold())
         img = read_image(path)
         hand = a.boxes or by_page.get(rel)
         if hand:   # 自动分格切错的页，照给的框切
             panels, note = hand_boxes(hand, img.shape[1], img.shape[0]), dict(whole_page=False, reason='照你给的框切的')
         else:
             panels, note = layout.find_panels(img, a.direction)
-        name = Path(path).stem
         entry = dict(page=number, source=rel, size=[img.shape[1], img.shape[0]], whole_page=note['whole_page'], reason=note['reason'], panels=[])
         preview = img.copy()
         thick = max(3, img.shape[1] // 250)
         for i, panel in enumerate(panels, 1):
             canvas, ratio = layout.render_panel(img, panel, width, height, a.max_scale)
             file = f'{name}_{i:02d}.png'
-            write_image(out / file, canvas)
+            write_image(stage / file, canvas)
             why = '' if hand else checks.odd_cell(img, panel['box'])
             entry['panels'].append(dict(index=i, box=list(panel['box']), file=f'{norm}/{file}', scale=round(ratio, 3), **({'odd': why} if why else {})))   # material spread 照它跳过
             x, y, w, h = panel['box']
             label = f'{name}_{i:02d}' if name.isascii() else f'p{number}_{i:02d}'
             crop = img[y:y + h, x:x + w]
-            k = min(1.0, tools.TILE_W / max(1, w), tools.TILE_H / max(1, h))   # 先缩成格子总览里那么大再留着，不攒原图大小的裁块
-            tiles.append((label, cv2.resize(crop, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA) if crop.size else None, bool(why)))
+            tiles.append(tile(label, crop, why))
             if why:
                 odd.append(f'{label}（{why}）')
             cv2.rectangle(preview, (x, y), (x + w, y + h), (0, 0, 255), thick)
             cv2.putText(preview, str(i), (x + 8, y + 8 + img.shape[1] // 14), cv2.FONT_HERSHEY_SIMPLEX, img.shape[1] / 320, (255, 0, 255), thick + 1)
-        write_image(out / '对照' / f'{name}_对照.jpg', preview, 85)
+        write_image(stage / '对照' / f'{name}_对照.jpg', preview, 85)
         if not note['whole_page'] and not hand:
             ph, pw = img.shape[:2]
             have = [p['box'] for p in panels]
@@ -117,8 +198,10 @@ def cmd_split(a, ctx):
         total += len(panels)
         whole += note['whole_page']
         lines.append(f'第 {number} 页 {Path(path).name}：{len(panels)} 格' + (f'（整页当一格：{note["reason"]}）' if note['whole_page'] else ''))
-    write_json(out / '分格清单.json', manifest)
-    sheets = tools.contact_sheets(tiles, out / '总览', ctx.get('max_width') or 1200)
+    write_json(stage / '分格清单.json', manifest)
+    sheets = tools.contact_sheets(tiles, stage / '总览', ctx.get('max_width') or 1200)
+    publish_pages(work, out, stage, saved_paths | {path for _, path in pages})
+    pages = [p for p in pages if p[1] not in keep]
     emit = ctx.get('emit')
     if emit:
         emit('split', pages=len(pages), panels=total, whole_page=whole)
@@ -143,7 +226,6 @@ def cmd_split(a, ctx):
 def boxes_file(work, rel, pages):
     """--boxes-file 框.json：{"页文件名或相对路径": "x,y,w,h;x,y,w,h"}，回 {页的相对路径: 框}。好几页要手切时，
     成员原来只能自己写脚本按比例一格格切，反复改。"""
-    import json
     norm, path = inside(work, rel, '框单子')
     if not path.is_file():
         raise Bad(f'项目里找不到 {norm}。')
@@ -207,6 +289,8 @@ def cmd_stitch(a, ctx):
     result = tools.stitch(img_a, img_b, a.order, a.align, a.gap, a.fill)
     default = f'拼页/{Path(first).stem}+{Path(second).stem}.png'
     norm, path = out_folder(work, a.out, default)
+    if path.exists() and any(path.samefile(src) for src in (first, second)):
+        raise Bad('拼页会覆盖原图，请换个 --out。')
     write_image(path, result)
     side = ('右', '左') if a.order == 'rtl' else ('左', '右')
     return (f'拼好了：{norm}，{result.shape[1]}x{result.shape[0]}。{Path(first).name}（先读的页）放{side[0]}边，{Path(second).name} 放{side[1]}边'

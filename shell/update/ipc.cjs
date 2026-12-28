@@ -25,8 +25,11 @@ function register({electron, dir, ctx, boot, fetch = null, schedule = true}) {
     if (op === 'status') return up.status();
     if (op === 'check') { await up.check(true); return up.status(); }
     if (op === 'auto') return up.setAuto(value === true);
-    if (op === 'rollback') return up.rollbackNow();
-    if (op === 'restart') { if (quiet) return false; app.relaunch(); app.quit(); return true; }
+    if (op === 'rollback') { const back = await up.rollbackNow(); if (back !== false) try { require('../tally.cjs').count('act.rollback'); } catch {} return back; }   // 这个请求比统计登记得早，它听不到
+    if (op === 'restart') {
+      if (quiet) return false;
+      return new Promise(done => { if (!app.emit('creator:restart-for-update', done)) done(false); });
+    }
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
   if (schedule && !quiet) {

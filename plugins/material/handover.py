@@ -107,6 +107,7 @@ class Sources:
     def add(self, label, text):
         if self.size >= 500000:
             return
+        text = re.sub(r'^\s*[-*+]\s+', '', text)   # 「- 3月份开始卖」开头的短横是列表记号，不是负号
         for part in re.split(r'[。！？；\n]', text):
             s = screen.clean(part)
             if len(s) >= 2 and not s.isdigit():
@@ -175,7 +176,7 @@ def sources(work, scratch, products):
             if not source.is_file() or not independent(source):
                 continue
             from . import main
-            if not manifest.get('fingerprint') or main.fingerprint(source) != manifest['fingerprint']:
+            if not manifest.get('fingerprint') or not main.matches(manifest, main.fingerprint(source)):
                 continue
             used(source)
         except (*BAD, IndexError):
@@ -482,7 +483,7 @@ def recording_words(work, scratch, media):
     for p in files(work, scratch/'material', '*/manifest.json'):
         item = data(work, p)
         if isinstance(item, dict) and isinstance(item.get('source'), str):
-            tables[Path(item['source'])].append(p.with_name('逐词时间.tsv'))
+            tables[Path(item['source'])].append((item, p.with_name('逐词时间.tsv')))
     if not tables:
         return []
     ledger = []
@@ -496,15 +497,45 @@ def recording_words(work, scratch, media):
                 continue
     for _ in range(6):
         if Path(media) in tables:
-            options = tables[Path(media)]
-            return sync.timed_words(read(work, options[0])) if len(options) == 1 else []
+            from . import main
+            try:
+                path = convert._fenced(work, work / media)
+                used(path)
+                current = main.fingerprint(path)
+                options = [p for item, p in tables[Path(media)] if main.matches(item, current) and p.is_file()]
+                return sync.timed_words(read(work, options[0])) if len(options) == 1 else []
+            except BAD:
+                return []
         if not ledger:
             break
-        digest = fingerprint(work, media)
-        media = next((row['src'] for row in reversed(ledger) if row.get('print') == digest), None)
-        if not media:
-            break
+        from . import main
+        try:
+            digest = fingerprint(work, media)
+            row = next((r for r in reversed(ledger) if r.get('print') == digest), None)
+            if not row or not isinstance(row.get('src'), str):
+                return []
+            for name, full, short in [(media, 'output_sha256', 'print'), (row['src'], 'source_sha256', 'source_print')]:
+                path = convert._fenced(work, work / name)
+                if row.get(full):
+                    if main.fingerprint(path) != row[full]:
+                        return []
+                elif path.stat().st_size > 1 << 20 or row.get(short) and fingerprint(work, name) != row[short]:
+                    # 旧记录超过 1 MB 可能漏掉中间或末尾，不能用它证明来源。
+                    return []
+            media = row['src']
+        except BAD:
+            return []
     return []
+
+
+def old_words(work, scratch, media):
+    """这份口播有老版转写、只差用户说一句没换过时，交回怎么接着用；没有回空。"""
+    from . import main
+    try:
+        path = convert._fenced(work, work / media)
+        return main._old_recording(work, scratch / 'material', path, 'timed') if path.is_file() else ''
+    except BAD:
+        return ''
 
 
 def evidence(label, group, docs, media, text, stamps, mids=None, before=''):
@@ -522,7 +553,7 @@ def evidence(label, group, docs, media, text, stamps, mids=None, before=''):
         if not media:
             continue
         i, j = bisect_left(mids, a-.18), bisect_left(mids, b+.18)
-        spoken = text[i:j]
+        spoken = screen.clean(text[i:j])
         status, _, quote = screen.compare(sync.plain(line), [(media, spoken)]) if spoken else ('未核', '', '')
         if status == '原文':
             status = '实留原词相符'
@@ -590,7 +621,7 @@ def sync_rows(work, scratch, name, doc, note, products, docs, task):
     if TRACE is not None and stamps:
         TRACE['trigger'].append('本版口播保留区间与逐词转写')
     if got and not stamps:
-        rows.append(dict(位置=name, 屏上='', 结果='未核', 出处=media, reason='transcript_missing', 原句='缺本版录音的逐词时间，无法核重说、漏句和对时。请用原声对应的逐词转写核对口播。'))
+        rows.append(dict(位置=name, 屏上='', 结果='未核', 出处=media, reason='transcript_missing', 原句='缺本版录音的逐词时间，无法核重说、漏句和对时。请用原声对应的逐词转写核对口播。' + old_words(work, scratch, media)))
     if not cues and end and re.search('全程字幕|烧录字幕|带字幕|配字幕', task or ''):
         rows.append(dict(位置=name, 屏上='', 结果='未核', 出处=media, reason='subtitles_missing', 原句='缺可读的本版字幕轨或同名字幕文件，请核对字幕。'))
     # 只有拿得准的才退回：这一版口播的逐词时间在，而且现场记录里口播轨在字幕轨最后一次放好以后又改过

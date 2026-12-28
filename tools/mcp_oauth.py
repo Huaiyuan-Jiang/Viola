@@ -24,6 +24,7 @@ from tools import mcp_launch  # noqa: E402
 
 PUBLIC_FIELDS = ('resource', 'issuer', 'authorization_endpoint', 'token_endpoint', 'registration_endpoint')
 REF_FIELDS = ('token_ref', 'refresh_ref', 'client_secret_ref')
+SUFFIXES = ('oauth_access', 'oauth_refresh', 'oauth_client_secret')
 AUTH_METHODS = ('none', 'client_secret_post', 'client_secret_basic')
 NETWORK_S = 5
 
@@ -267,8 +268,35 @@ def authorization_code(public, timeout, notify):
                                    redirect_uri=redirect_uri, code_verifier=verifier)
 
 
+GROUND = {}   # 见 grounded：{文件: 用户自己的内容，没有这份是 None}
+UNSURE = '现在有活在干，外部工具的设置里哪些是你改的，软件这会儿分不清，所以这次没有改。等活都干完再来一次。'
+
+
+@contextmanager
+def grounded(change=True, later=False):
+    """用户在窗口里看、改外部工具的工夫里，要是有窗口开的活在干：读的都照用户自己的那一份（GROUND，import_mcp.raw_of），不照盘上的，盘上的成员写得了。
+    change：要改，先把盘上被成员动过的放回去。于是存下的只比用户原来的多他点的那一处，成员写的带不进来。分不清哪些是用户的，就不改，照实说；
+    later：等一会儿（测完、登录完）才改，分不清的先说，别让用户白等。没有这种活在干时什么都不做。"""
+    from core.gate import facts
+    from shell import put_back
+    own = {} if facts.SEALS else facts.users_own()   # SEALS：自己就是干活的那个进程
+    if own is None and (change or later):
+        raise config.Problem(UNSURE)
+    if own and change:
+        put_back.back_to(own)
+    outer = bool(GROUND)
+    GROUND.clear()
+    GROUND.update({facts._plain_path(config.user_dir() / name): data for name, data in (own or {}).items()})
+    try:
+        yield
+    finally:
+        if not outer:
+            GROUND.clear()
+
+
 @contextmanager
 def locked(directory):
+    """改外部工具的设置都从这里过：一次一个，改的都是用户自己的那一份（grounded）。"""
     from core.events import claim, let_go
     deadline = time.monotonic() + 25
     while not (hold := claim(directory / '.oauth.lock')):
@@ -276,7 +304,8 @@ def locked(directory):
             raise config.Problem('外部工具正在更新登录状态，请稍后再试。')
         time.sleep(0.05)
     try:
-        yield
+        with grounded():
+            yield
     finally:
         let_go(hold)
 
@@ -301,15 +330,29 @@ def logged_in(spec):
                 and (expiry(oauth) > time.time() or stored_secret(oauth.get('refresh_ref'))))
 
 
-def clear_credentials(oauth):
+def clear_credentials(oauth, used=()):
+    """删掉这份登录的几条密钥。used 是还有工具用着的（import_mcp.used_refs），不删。"""
     if not isinstance(oauth, dict):
         return
     for key in REF_FIELDS:
-        if oauth.get(key):
+        if oauth.get(key) and oauth[key].lower() not in used:
             mcp_launch.delete_chunked_secret(oauth[key])
 
 
-def update_tokens(oauth, target, response, client_secret=None):
+def entries(given, name, fresh=False):
+    """这个工具的登录存在哪几条里（条目名的前半段）。别的工具用着的、还记着没收拾的避开：Windows 认条目名不分大小写，demo 和 Demo 是两个工具，
+    不能写进同一条。fresh：自己现在用着的也避开。"""
+    from shell import import_mcp
+    taken = import_mcp.used_refs(dict(servers={k: v for k, v in given['servers'].items() if k != name or fresh})) | {ref.lower() for ref in import_mcp.noted_keys()}
+    base = target = f'{config.PREFIX}{name}'
+    n = 2
+    while any(f'{target}/{suffix}'.lower() in taken for suffix in SUFFIXES):
+        target, n = f'{base}~{n}', n + 1
+    return target
+
+
+def update_tokens(oauth, target, response, client_secret=None, directory=None):
+    from shell import import_mcp
     tokens, expires = response
     # Store a rotated refresh token first so it survives even if saving the access token fails.
     for key, value, suffix in (
@@ -319,6 +362,8 @@ def update_tokens(oauth, target, response, client_secret=None):
     ):
         if value:
             ref = oauth.get(key) or f'{target}/{suffix}'
+            if not oauth.get(key):
+                import_mcp.note_keys([ref], directory)
             mcp_launch.write_chunked_secret(ref, value)
             oauth[key] = ref
     oauth['expires_at'] = expires
@@ -351,7 +396,7 @@ def _current_token(name, expected_url, rejected=None):
             response = exchange(oauth, secret, grant_type='refresh_token', refresh_token=refresh)
         except config.Problem as error:
             raise config.Problem(f'续期失败。{error} {config.LOGIN_REQUIRED}') from None
-        update_tokens(oauth, f'{config.PREFIX}{name}', response)
+        update_tokens(oauth, entries(given, name), response, directory=directory)
         import_mcp.atomic(directory / config.TOOLS, given)
         return spec, response[0]['access_token']
 
@@ -364,6 +409,7 @@ def force_refresh(name, url, rejected):
     return _current_token(name, url, rejected)[1]
 
 
+@grounded(change=False, later=True)
 def login(directory, name, url=None, timeout=180, notify=None):
     from shell import import_mcp
     if not config.NAME.fullmatch(name):
@@ -384,18 +430,21 @@ def login(directory, name, url=None, timeout=180, notify=None):
                 or any((current or {}).get(key) != (original or {}).get(key) for key in keys)):
             raise config.Problem('登录期间工具设置已有变动，请重新登录。')
         spec = current or dict(type='http', timeout_s=config.TIMEOUT_S, **{'from': '手动添加'})
-        old = spec['oauth'] if config.oauth_enabled(spec) else {}
-        update_tokens(oauth, f'{config.PREFIX}{name}', response, secret)
-        spec.update(url=url, oauth=oauth)
-        spec.pop('probe', None)
-        default = given.setdefault('default_on', list(given['servers']))
-        if current is None or not config.oauth_enabled(original or {}):
-            if name not in default:
-                default.append(name)
-            given['strict'] = True
-        given['servers'][name] = spec
-        import_mcp.store(given, directory)
-        clear_credentials({key: ref for key, ref in old.items() if key in REF_FIELDS and not oauth.get(key)})
+        old = import_mcp.key_refs(spec)
+        try:
+            update_tokens(oauth, entries(given, name, import_mcp.facts.at_work()), response, secret, directory)   # 有活在干：原来那份登录一个字不动，设置被放回去还登着
+            spec.update(url=url, oauth=oauth)
+            spec.pop('probe', None)
+            default = given.setdefault('default_on', list(given['servers']))
+            if current is None or not config.oauth_enabled(original or {}):
+                if name not in default:
+                    default.append(name)
+                given['strict'] = True
+            given['servers'][name] = spec
+            import_mcp.let_go_keys(given, old, directory)   # 这次没再用上的几条
+            import_mcp.store(given, directory)
+        finally:
+            import_mcp.drop_keys(directory)
     return dict(ok=True, name=name, logged_in=True)
 
 
@@ -406,7 +455,8 @@ def logout(directory, name):
         spec = given['servers'].get(name)
         if spec is None:
             raise config.Problem('找不到这个外部工具。')
-        clear_credentials(spec.get('oauth') or {})
+        others = {k: v for k, v in given['servers'].items() if k != name}
+        clear_credentials(spec.get('oauth') or {}, import_mcp.used_refs(dict(servers=others)))
         if config.oauth_enabled(spec):
             spec['oauth'] = dict(enabled=True)
         spec.pop('probe', None)
@@ -448,4 +498,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from tools import mcp_oauth   # 设置页的「登录」是单独跑这一份的：用 import_mcp 认得的那一份，GROUND 只有一处
+    sys.exit(mcp_oauth.main())

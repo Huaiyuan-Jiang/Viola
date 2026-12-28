@@ -44,8 +44,7 @@ function packInfo(ud, running, env = process.env) {
     runningOk: !!running.ok, error: quiet ? null : running.error || null, fellBack: swapped && picked, restart, fixed: env.CREATOR_AVATAR_PACK !== undefined};
 }
 // 选了一个文件夹：先照头像包的规矩读一遍，读得通才记下；读不通不改，把原因带回去
-function choosePack(ud, folder) {
-  const r = readPack(folder);
+function choosePack(ud, folder, r = readPack(folder)) {
   if (r.error) return {error: r.error};
   changeLocal(ud, o => { o.avatarPack = folder; o.avatarPackPicked = folder; });   // 亲手选的：带队不叫小薇也照用（pack.cjs 的 effectivePack）
   return {ok: true};
@@ -206,17 +205,85 @@ function isolation(what, {root, env = process.env, python = process.env.CREATOR_
     {cwd: root, env: {...process.env, ...env, CREATOR_USER_DIR: require('./prefs.cjs').coreDir({...process.env, ...env}), PYTHONIOENCODING: 'utf-8'}, windowsHide: true, timeout: what === 'status' ? 20000 : 120000, encoding: 'utf8'});
   if (r.error || r.status !== 0 && what === 'status') return {ok: false, error: '读不到安全隔离现在开着还是关着。'};
   if (what === 'status') { try { return JSON.parse(String(r.stdout).trim().split('\n').pop()); } catch { return {ok: false, error: '读不到安全隔离现在开着还是关着。'}; } }
+  if (r.status !== 0 && what === 'off') return {ok:false,error:'还原没完成。请核对安全隔离状态，接回硬盘后重试。'};
   if (r.status !== 0) return {ok: false, error: '没' + (what === 'on' ? '打开' : '关掉') + '：' + String(r.stdout || r.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 200)};
   const out = isolation('status', {root, env, python, run});
   return what === 'on' ? {...out, restart: true} : out;
 }
 
-function register({ipcMain, app, dialog, win, blockedInCheck, running, notifier, resetProjectsDir, onTranscribe, materialDir = MATERIAL_DIR, shell = null, appRoot = path.join(__dirname, '..')}) {
+// 录音里的声音能不能发给网上的转写服务。第一次要发时由软件在对话里问（core/desk/standing.py），这里随时能改；两处记的是同一份：
+// 用户文件夹的 答复/只问一次/。转写每送一片以前都读它（plugins/material/consent.py），改成不发马上停。只有主进程的原生对话框能改。
+const RECORDING = {DeepSeek: 'material.send_deepseek', MiniMax: 'material.send_minimax'};
+// 这几份文件成员的命令也写得到，所以每份答案都带签名，软件只认签得对的，别的几秒内改回原样。签法和 core/desk/standing.py 一致，钥匙没有就造一把。
+function recordingChoice(dir, dialog, win, f = fs) {
+  const names = Object.keys(RECORDING), pending = new Map(), {writeAtomic} = require('./safe-json.cjs'), crypto = require('node:crypto');
+  const at = key => path.join(dir, '答复', '只问一次', key + '.json'), file = name => at(RECORDING[name]), signedBy = at('answers.send_key');
+  const load = p => { try { return JSON.parse(f.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) || {}; } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; return {}; } };
+  function signer(make) {   // {key, last}：钥匙，和每一件最近一次是什么时候答的（以前的答案原样放回来不算）
+    const by = load(signedBy);
+    if (/^[0-9a-f]{64}$/.test(by.key) && by.last && typeof by.last === 'object') return by;
+    if (!make) return {key: '', last: {}};
+    writeAtomic(signedBy, JSON.stringify({key: crypto.randomBytes(32).toString('hex'), last: {}}), f);
+    return signer(false);
+  }
+  const last = (by, name) => { const t = by.last[RECORDING[name]]; return /^\d{1,19}$/.test(t) ? BigInt(t) : 0n; };
+  const mac = (by, name, answer, t) => crypto.createHmac('sha256', by.key).update(['creator-answer-1', RECORDING[name], answer, t].join('\n')).digest('hex');
+  function get(name) {   // 用户本人最近答的那一次；没有、签得不对、读不出来是 null
+    try {
+      const v = load(file(name)), by = signer(false);
+      return by.key && /^(yes|no)$/.test(v.answer) && /^\d+$/.test(v.t) && BigInt(v.t) >= last(by, name) && v.mac === mac(by, name, v.answer, v.t) ? v.answer === 'yes' : null;
+    } catch { return null; }
+  }
+  function keep(name, yes) {
+    let text = null;
+    try {
+      const by = signer(true), now = BigInt(Date.now()) * 1000000n, was = last(by, name), t = String(now > was + 1n ? now : was + 2n), answer = yes ? 'yes' : 'no';
+      text = JSON.stringify({answer, t, mac: mac(by, name, answer, t)});
+      writeAtomic(file(name), text, f);
+      try { writeAtomic(signedBy, JSON.stringify({...by, last: {...by.last, [RECORDING[name]]: t}}), f); } catch {}   // 答案先写，它后写：反过来的话，别的项目会把还没换掉的那份当成别人写的
+      return;
+    } catch {}
+    if (yes) throw Error('「允许发送」没能存下来，还照原来的办。看看磁盘是不是满了，再试一次。');
+    // 「不发」存不进去也不能留着原来的「允许」：换不上就直接盖掉，再不行就拿掉，拿掉以后要发会重新问
+    for (const way of [() => text && f.writeFileSync(file(name), text), () => f.rmSync(file(name))]) {
+      try { way(); } catch {}
+      if (get(name) === false) return;
+    }
+    throw Error(get(name) === true ? '「不发」没能存下来，现在还是「允许发送」，声音仍然可能发给 ' + name + '。请先停下正在转写的活，看看磁盘是不是满了，再改一次。'
+      : '「不发」没能存下来，原来的「允许发送」已经作废：声音不会发出去，下次要发以前会再问你。');
+  }
+  async function choose(name) {
+    const fee = name === 'DeepSeek' ? '按录音时长另外收费，扣你的 DeepSeek 余额。' : '用的是你的 MiniMax 套餐额度。';
+    const {response} = await dialog.showMessageBox(win(), {
+      type:'question', message:'允许把声音发给 ' + name + ' 转写吗？',
+      detail:'允许后，小薇会把录音和视频里的声音发给 ' + name + ' 转成文字，' + fee + '这台电脑上所有项目以后都照办，随时能在「设置 → 通用」里改。改成不发，正在转的马上停；不发也可以装本地转写工具，声音不离开这台电脑。',
+      buttons:['不发', '允许发送', '暂不决定'], defaultId:2, cancelId:2
+    });
+    if (response === 0 || response === 1) keep(name, response === 1);
+  }
+  function change(name) {
+    if (!names.includes(name)) throw Error('未知的转写服务。');
+    if (!pending.has(name)) pending.set(name, choose(name).finally(() => pending.delete(name)));
+    return pending.get(name);
+  }
+  return {read: () => Object.fromEntries(names.map(n => [n, get(n)])), change};
+}
+
+function register({ipcMain, app, dialog, win, recording, front, blockedInCheck, running, readPackOff = readPack, notifier, resetProjectsDir, onTranscribe, materialDir = MATERIAL_DIR, shell = null, appRoot = path.join(__dirname, '..')}) {
+  let packChoice = 0;
   const ud = () => app.getPath('userData');
   ipcMain.handle('creator:settings', async (_, op, value) => {
     if (op === 'effects') return configuredEffects(ud());
     if (op === 'effects-set') return setEffects(ud(), value);
-    if (op === 'transcribe-get') return transcribeInfo(ud(), process.env, materialDir);
+    if (op === 'transcribe-get') {
+      const info = transcribeInfo(ud(), process.env, materialDir);
+      if (recording) info.recording = recording.read();
+      return info;
+    }
+    if (op === 'transcribe-recording' && recording && _.sender === front() && !blockedInCheck(op)) {
+      try { await recording.change(value); } catch (e) { return {ok: false, why: e.message}; }
+      return {ok: true};
+    }
     if (op === 'transcribe-pick') {
       trackOf(value);
       if (blockedInCheck('showOpenDialog:transcribe')) return {ok: true, canceled: true};
@@ -240,12 +307,15 @@ function register({ipcMain, app, dialog, win, blockedInCheck, running, notifier,
       if (blockedInCheck('showOpenDialog:avatar-pack')) return null;
       const picked = await dialog.showOpenDialog(win(), {properties: ['openDirectory']});
       if (picked.canceled) return null;
-      const r = choosePack(ud(), picked.filePaths[0]);
+      const choice = ++packChoice, folder = picked.filePaths[0];
+      const checked = await readPackOff(folder);
+      if (choice !== packChoice) return null;
+      const r = choosePack(ud(), folder, checked);
       if (!r.error) running.changed = true;
       return r.error ? {error: r.error} : packInfo(ud(), running);
     }
-    if (op === 'pack-reset') { resetPack(ud()); running.changed = true; return packInfo(ud(), running); }
-    if (op === 'reset') { const done = resetDevice(ud(), {notifier, resetProjectsDir}); running.changed = true; return done; }
+    if (op === 'pack-reset') { packChoice++; resetPack(ud()); running.changed = true; return packInfo(ud(), running); }
+    if (op === 'reset') { packChoice++; const done = resetDevice(ud(), {notifier, resetProjectsDir}); running.changed = true; return done; }
     if (op === 'restart') { if (blockedInCheck('relaunch')) return false; app.relaunch(); app.quit(); return true; }
     // 设置页「关于」里的软件版本（shell/package.json）
     if (op === 'version') return {version: appVersion()};
@@ -274,4 +344,4 @@ function programsInfo(dir, f = fs) {
   const where = process.env.CREATOR_PROGRAMS_DIR ? '' : '%LOCALAPPDATA%\\小薇\\programs';
   return {programs: PROGRAM_DIRS.filter(n => names.includes(n)).map(id => ({id, mb: size(path.join(dir, id))})), where};
 }
-module.exports = {transcribeMode, isolation, programsInfo, PROGRAM_DIRS, LOCAL_ASR_FILES, localOn, register, readLocal, setEffects, packInfo, choosePack, resetPack, resetDevice, transcribeInfo, setTranscribe, cmdSet, pickTranscribe, clearTranscribe, EFFECTS, TRANSCRIBE};
+module.exports = {recordingChoice, transcribeMode, isolation, programsInfo, PROGRAM_DIRS, LOCAL_ASR_FILES, localOn, register, readLocal, setEffects, packInfo, choosePack, resetPack, resetDevice, transcribeInfo, setTranscribe, cmdSet, pickTranscribe, clearTranscribe, EFFECTS, TRANSCRIBE};

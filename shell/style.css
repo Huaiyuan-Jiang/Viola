@@ -483,6 +483,11 @@ html.xr-freeze .typing-dot{animation:none;opacity:.7}
 .fb-body{flex:1 1 auto;min-height:0;overflow:auto;padding:0 16px 10px;display:flex;flex-direction:column;gap:8px}.fb-body>*{flex:none}
 .fb-body[hidden]{display:none}
 .fb-intro{margin:0;padding:6px 10px;border-radius:var(--r-md);background:var(--accent-soft);color:var(--t1);font-size:13px;line-height:20px}
+/* 发到一半断了、不确定寄没寄到的反馈：一块说明，每条一行原话开头和两个文字按钮 */
+.fb-unsure{padding:8px 10px;border-radius:var(--r-md);background:var(--accent-soft);color:var(--t1);font-size:13px;line-height:20px}
+.fb-unsure p{margin:0;overflow-wrap:anywhere}.fb-unsure-one{margin-top:6px;padding-top:6px;border-top:1px solid var(--divider)}
+.fb-unsure-acts{display:flex;gap:14px}.fb-unsure-acts .fb-link{margin:0}.fb-unsure-acts button:disabled{opacity:.5;cursor:default}
+.fb-unsure-said{color:var(--t2)}.fb-unsure-said:focus{outline:none}.fb-unsure-said:empty{display:none}
 .fb-wbox{position:relative}
 .fb-words{display:block;width:100%;box-sizing:border-box;resize:vertical;padding:6px 10px;border-radius:var(--r-ctl);border:1px solid var(--ctl-strong);background:var(--card);color:var(--t1);font:inherit;font-size:14px;line-height:1.5}
 .fb-words:focus{outline:2px solid var(--accent);outline-offset:1px}

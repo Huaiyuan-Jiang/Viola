@@ -80,6 +80,28 @@ def unclear(a, b, name):
     return f'{interval(a, b)} 的「{name}」算不出能不能出声，请检查音量关键帧、效果和音源。'
 
 
+def voice_end(doc, t, c, a, b):
+    if c.get('hidden'):
+        return None
+    if t.get('muted') or c.get('muted') or c.get('freeze'):
+        return None
+    if any((x.get('keys') or {}).get('volume') or x.get('effects') or x.get('audio_fx') for x in (t, c)):
+        raise ValueError
+    if not number(t.get('volume', 1)) or not number(c.get('volume', 1)):
+        return None
+    if not c.get('media'):
+        raise ValueError
+    info = doc.get('media', {}).get(c['media'], {})
+    if info.get('has_audio') is False or info.get('kind') == 'image':
+        return None
+    rate, offset = number(c.get('speed', 1)), number(c.get('in', 0))
+    if not rate or c.get('reverse'):
+        raise ValueError
+    if info.get('duration') is not None:
+        b = min(b, a + max(0, number(info['duration']) - offset) / rate)
+    return b
+
+
 def scan(doc):
     spans, unknown, captions = [], [], []
     found = False
@@ -98,23 +120,8 @@ def scan(doc):
                 captions.append((a, b, str(c['text'])))
                 continue
             try:
-                if t.get('muted') or c.get('muted') or c.get('freeze'):
-                    continue
-                if any((x.get('keys') or {}).get('volume') or x.get('effects') or x.get('audio_fx') for x in (t, c)):
-                    raise ValueError
-                if not number(t.get('volume', 1)) or not number(c.get('volume', 1)):
-                    continue
-                if not c.get('media'):
-                    raise ValueError
-                info = doc.get('media', {}).get(c['media'], {})
-                if info.get('has_audio') is False or info.get('kind') == 'image':
-                    continue
-                rate, offset = number(c.get('speed', 1)), number(c.get('in', 0))
-                if not rate or c.get('reverse'):
-                    raise ValueError
-                if info.get('duration') is not None:
-                    b = min(b, a + max(0, number(info['duration']) - offset) / rate)
-                spans.append((a, b))
+                if (b := voice_end(doc, t, c, a, b)) is not None:
+                    spans.append((a, b))
             except (ValueError, TypeError, AttributeError):
                 unknown.append((a, b, name + ' ' + str(c.get('id') or '')))
     return found, union(spans), unknown, sorted(captions)

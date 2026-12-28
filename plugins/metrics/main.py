@@ -118,7 +118,7 @@ def inside(work, raw, what, must_exist=False):
 def add(work, a):
     if not a.id.strip() or len(a.id) > 80:
         raise Bad('作品编号要写 1 到 80 个字。')
-    rows = ledger.tracks(work)
+    rows = ledger.tracks(work, writing=True)
     old = rows.get(a.id)
     rows[a.id] = dict(id=a.id, title=' '.join(a.title.split())[:100] or (old or {}).get('title', ''), platform=a.platform, published=when(a.published, a.tz),
                       group=' '.join(a.group.split())[:20], experiment=' '.join(a.experiment.split())[:40])
@@ -141,7 +141,7 @@ def do_fetch(work, a, now=None):
     missing = [i for i in wanted if i not in rows]
     if missing:
         raise Bad(f'没有登记这些作品：{"、".join(missing)}。现有：{"、".join(rows)}。')
-    have = {s['id'] for s in ledger.snapshots(work) if s.get('settled')}
+    have = {s['id'] for s in ledger.iter_snapshots(work) if s.get('settled')}
     now = time.time() if now is None else now
     out, failed, need = [], 0, 0
     for ident in wanted:
@@ -226,7 +226,7 @@ def do_import(work, a, now=None):
     if 'plays' not in col or not ('id' in col or 'title' in col):
         raise Bad(f'表格里要有「播放」（或播放量）这一列，以及「作品ID」或「标题」其中一列。我看到的列名是：{"、".join(head)}。')
     now = time.time() if now is None else now
-    tracks, rows_out, bad = ledger.tracks(work), [], []
+    tracks, rows_out, bad = ledger.tracks(work, writing=True), [], []
     for n, line in enumerate(body, 2):
         cell = lambda k: line[col[k]].strip() if k in col and col[k] < len(line) else ''
         ident = cell('id') or cell('title')
@@ -280,7 +280,7 @@ def do_import(work, a, now=None):
 
 
 def listing(work):
-    rows, snaps = ledger.tracks(work), ledger.latest(ledger.snapshots(work), settled=False)
+    rows, snaps = ledger.tracks(work), ledger.latest(ledger.iter_snapshots(work), settled=False)
     if not rows:
         return '还没有登记要跟踪的作品。'
     out = []
@@ -291,12 +291,11 @@ def listing(work):
     return '\n'.join(out)
 
 
-def groups_of(work, experiment):
-    rows, settled = ledger.tracks(work), ledger.latest(ledger.snapshots(work))
+def groups_of(rows, settled):
     groups = {}
     for ident, t in rows.items():
-        if t.get('experiment') == experiment and t.get('group') and ident in settled:
-            groups.setdefault(t['group'], []).append(settled[ident])
+        if t.get('experiment') and t.get('group') and ident in settled:
+            groups.setdefault(t['experiment'], {}).setdefault(t['group'], []).append(settled[ident])
     return groups
 
 
@@ -312,7 +311,7 @@ def check_rule(a):
 
 def do_compare(work, a):
     check_rule(a)
-    groups = groups_of(work, a.experiment)
+    groups = groups_of(ledger.tracks(work), ledger.latest(ledger.iter_snapshots(work))).get(a.experiment, {})
     if len(groups) < 2:
         raise Bad(f'实验「{a.experiment}」满 72 小时的作品里不到两个组（现在有：{"、".join(groups) or "没有"}）。登记作品时要写 --experiment 和 --group。')
     if a.base not in groups:
@@ -330,14 +329,17 @@ def do_report(work, a, now=None):
     tracks = ledger.tracks(work)
     if not tracks:
         raise Bad('还没有登记要跟踪的作品，没有可报告的。')
-    snaps = ledger.snapshots(work)
+    newest, settled = {}, {}
+    for row in ledger.iter_snapshots(work):
+        ledger.update_latest(newest, row)
+        if row['settled']:
+            ledger.update_latest(settled, row)
     comparisons = {}
-    for experiment in sorted({t['experiment'] for t in tracks.values() if t.get('experiment')}):
-        groups = groups_of(work, experiment)
+    for experiment, groups in sorted(groups_of(tracks, settled).items()):
         if len(groups) >= 2:
             comparisons[experiment] = stats.compare(groups, a.metric, a.base if a.base in groups else sorted(groups)[0], a.min_n, a.min_diff, a.alpha)
     stamp = datetime.fromtimestamp(time.time() if now is None else now, timezone(timedelta(minutes=BJ))).strftime('%Y-%m-%d %H:%M 北京时间')
-    text = stats.report(tracks, ledger.latest(snaps, settled=False), ledger.latest(snaps), comparisons, stamp, rule_text(a))
+    text = stats.report(tracks, newest, settled, comparisons, stamp, rule_text(a))
     out = inside(work, a.out, '报告')
     if out.suffix.lower() != '.md':
         raise Bad('报告文件要以 .md 结尾。')

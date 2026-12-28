@@ -12,13 +12,15 @@ import re
 import subprocess
 from pathlib import Path
 
-from .draft import Bad, _linked, safe_rel
+from . import masked, moved
+from .draft import Bad, _linked, safe_rel, check_picture, kind_of
+from .temp_folder import TempFolder
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FOLDER = '时间线/处理过的素材/剪映用'   # 转好的放这里：项目里看得见，下次再打包直接用
 PAD = 0.25   # 前后各多留几秒，剪映里还能微调
-ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-cq', '19']), ('h264_qsv', ['-global_quality', '20']), ('h264_amf', ['-quality', 'quality']),
-            ('libx264', ['-preset', 'medium', '-crf', '19']))   # 先挨个试显卡编码，都起不来退回处理器（没有独立显卡的电脑也要出得了片）
+ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-cq', '19']), ('h264_qsv', ['-global_quality', '20', '-bf', '0']), ('h264_amf', ['-quality', 'quality']),
+            ('libx264', ['-preset', 'medium', '-crf', '19']))   # 先挨个试显卡编码，都起不来退回处理器（没有独立显卡的电脑也要出得了片）。核显关掉 B 帧，缘由见 clips/main.py
 CPU_SECONDS = []   # 这一次打包里改用处理器转的那几段各多长（秒）：回话里明说一句
 
 
@@ -162,14 +164,51 @@ def hear_from(path, at, length=None):
     return seek, f'atrim=start={max(0.0, skip):.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
 
 
-def convert(ffmpeg, src, dst, start, length, video):
-    """转一段：画面转 h264 8 位（只用显卡编码，挨个试），声音转 aac。都不行回 False。"""
-    tmp = dst.with_name(dst.stem + '.part' + dst.suffix)
-    head, end = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error'], ['-t', f'{length:.3f}']
-    seek, cut = hear_from(src, round(start, 3))
-    hear = [*seek, '-i', str(src)]   # 声音另开一次同一个文件来读：起点和画面的不一样
-    see, begin = see_from(src, round(start, 3)) if video else ([], '')
-    tries = [[*head, *see, '-i', str(src), *hear, '-map', '0:v:0', '-map', '1:a:0?', '-af', cut, *end, '-vf', begin + 'format=yuv420p', '-c:v', enc, *opts, '-c:a', 'aac', '-b:a', '192k',
+def candidates(path):
+    # 目录枚举还要加上 Windows 的短名。最后由排他创建或不覆盖的改名裁决。
+    def key(name):
+        base, ext = os.path.splitext(name.rstrip(' .　'))
+        return (base.rstrip(' .　') + ext).casefold()
+
+    taken = {key(p.name) for p in path.parent.iterdir()}
+    for n in range(1, 10001):
+        p = path if n == 1 else path.with_name(f'{path.stem}_{n}{path.suffix}')
+        if key(p.name) not in taken and not os.path.lexists(p):
+            yield p
+    raise FileExistsError(path.name)
+
+
+def publish(src, path):
+    for dst in candidates(path):
+        try:
+            if os.name == 'nt':
+                os.rename(src, dst)  # Windows：目标已存在时失败。
+            else:
+                os.link(src, dst)
+                src.unlink()
+            return dst
+        except FileExistsError:
+            continue
+        except PermissionError:
+            if not os.path.lexists(dst):
+                raise
+
+
+def convert(ffmpeg, src, dst, start, length, video, *, exact=False):
+    with TempFolder(prefix='.片段-', dir=dst.parent) as stage:   # 断在半路的，main.py 的 sweep 照这个名字收
+        return _convert(ffmpeg, src, dst, start, length, video, Path(stage) / dst.name, exact)
+
+
+def _convert(ffmpeg, src, dst, start, length, video, tmp, exact):
+    """转一段：画面转 h264 8 位（只用显卡编码，挨个试），声音转 aac。回真正写到哪一份（同名的已经在，就另存一个编号），都不行回 False。"""
+    digits = 6 if exact else 3
+    head, end = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error'], ['-t', f'{length:.{digits}f}']
+    seek, cut = hear_from(src, start, length) if exact else hear_from(src, round(start, 3))
+    hear = ['-dts_delta_threshold', '1000000', *seek, '-i', str(src)]   # 声音另开一次同一个文件来读：起点和画面的不一样
+    see, begin = [], ''
+    if video:
+        see, begin = see_from(src, start, length, digits=6) if exact else see_from(src, round(start, 3))
+    tries = [[*head, '-dts_delta_threshold', '1000000', *see, '-i', str(src), *hear, '-map', '0:v:0', '-map', '1:a:0?', '-af', cut, *end, '-vf', begin + 'format=yuv420p', '-c:v', enc, *opts, '-c:a', 'aac', '-b:a', '192k',
               '-movflags', '+faststart', '-y', str(tmp)] for enc, opts in ENCODERS] if video else \
         [[*head, *hear, *end, '-vn', '-map', '0:a:0', '-af', cut, '-c:a', 'aac', '-b:a', '192k', '-y', str(tmp)]]
     for cmd in tries:
@@ -178,10 +217,9 @@ def convert(ffmpeg, src, dst, start, length, video):
         except (OSError, subprocess.SubprocessError):
             continue
         if done.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
-            tmp.replace(dst)
             if video and '-c:v' in cmd and cmd[cmd.index('-c:v') + 1] == 'libx264':
                 CPU_SECONDS.append(length)
-            return True
+            return publish(tmp, dst)
     tmp.unlink(missing_ok=True)
     return False
 
@@ -239,6 +277,68 @@ def given(c, key, default):
     return default if v is None else finite(v)
 
 
+def post_done(work):
+    """项目里做过后期没有，「后期」文件夹改过名的也算。"""
+    return (work / masked.HOME).is_dir() or bool(moved.jobs(work))
+
+
+def trim_sensitive(doc, work, temp, ffmpeg, permissions=None, spots=()):
+    """普通草稿只截取使用区间。无法截出时保留原来的导出方式，回话提醒。露没露由 seen.py 判：spots 是露着的第几条轨的第几段。"""
+    if not post_done(work) or permissions == []:
+        return doc, set()
+    out = copy.deepcopy(doc)
+    media = out.get('media') if isinstance(out.get('media'), dict) else {}
+    flagged, risky = {}, set()
+    for ti, track in enumerate(out.get('tracks') or []):
+        if not isinstance(track, dict) or track.get('kind') not in ('video', 'audio'):
+            continue
+        for ci, clip in enumerate(track.get('clips') or []):
+            rel = clip.get('media') if isinstance(clip, dict) else None
+            if not isinstance(rel, str) or not rel or clip.get('solid') or clip.get('freeze'):
+                continue
+            src = in_project(work, rel)
+            if not src:
+                continue
+            if rel not in flagged:
+                try:
+                    check_picture(work, rel)
+                    flagged[rel] = False
+                except Bad:
+                    flagged[rel] = True
+            if not flagged[rel]:
+                continue
+            risky.add(rel.replace('\\', '/'))
+            at, speed, duration = given(clip, 'in', 0.), given(clip, 'speed', 1.), finite(clip.get('duration'))
+            if not ffmpeg or at is None or at < 0 or not speed or speed < 0 or not duration or duration < 0 or clip.get('reverse'):
+                continue
+            if kind_of(rel, media) == 'image':
+                continue
+            length, video = duration * speed, track['kind'] == 'video'
+            if not 0 < length <= 1_000_000:
+                continue
+            dst = temp / f'片段_{ti + 1}_{ci + 1}{".mp4" if video else ".m4a"}'
+            try:
+                dst = convert(ffmpeg, src, dst, at, length, video, exact=True)
+                if not dst:
+                    continue
+            except (Bad, OSError, subprocess.SubprocessError):
+                continue
+            # 用同级临时目录，转出来的片段只供这一次导出。
+            target = dst.relative_to(work).as_posix()
+            clip.update({'media': target, 'in': 0})
+            info = media.get(rel) if isinstance(media.get(rel), dict) else {}
+            media[target] = dict(info, kind='video' if video else 'audio', duration=length)
+            out['media'] = media
+            if (ti, ci) in spots:
+                risky.add(target)
+    return out, risky
+
+
+def way(path):
+    """换过读法的片源，转好的片段名字里多记一笔，以前转的那份画面可能是错的，换个名字重转。ts、mpg 的 |gap：以前中间断过十几秒的，断开那几秒放的是后面的画面，那里打过码也会露出来。"""
+    return '|从完整帧读|gap' if loose(path) else '|从完整帧读' if is_flv(path) else ''
+
+
 def compat(doc, work, ffmpeg, ffprobe):
     """回 (给草稿用的那一份时间线, [转了的说法], [没转成的说法])。没有要转的原样交回；原来的时间线文件不动。"""
     work = Path(work)
@@ -274,11 +374,12 @@ def compat(doc, work, ffmpeg, ffprobe):
         s = max(0.0, inn - PAD)
         e = inn + used + PAD if not full else min(full, inn + used + PAD)
         video = t.get('kind') == 'video'
+        check_picture(work, rel, s, e - s)
         stem = re.sub(r'[^\w\u4e00-\u9fff-]+', '_', Path(rel).stem)[:60] or '片源'   # 文件名只留字母、数字、汉字
         real = in_project(work, rel)
         try:
             st = real.stat()
-            mark = f'{rel}|{st.st_size}|{st.st_mtime_ns}' + ('|从完整帧读' if loose(real) or is_flv(real) else '')   # 这几样以前转的，画面可能是错的：换个名字重转
+            mark = f'{rel}|{st.st_size}|{st.st_mtime_ns}{way(real)}'
         except (OSError, AttributeError):
             mark = rel
         tag = hashlib.sha1(mark.encode('utf-8')).hexdigest()[:8]   # 不同文件夹的同名片源、换过内容的片源不撞名
@@ -286,10 +387,12 @@ def compat(doc, work, ffmpeg, ffprobe):
         dst = folder / name
         if _linked(dst) or dst.parent != folder:
             raise Bad(f'{FOLDER}/{name} 是链接，转好的片段不往那里写。')
-        if not dst.is_file() and not convert(ffmpeg, in_project(work, rel), dst, s, e - s, video):
+        if not dst.is_file():
+            dst = convert(ffmpeg, in_project(work, rel), dst, s, e - s, video)
+        if not dst:
             failed.append(f'{rel} 第 {s:.1f} 到 {e:.1f} 秒（{why[rel]}）')
             continue
-        new_rel = f'{FOLDER}/{name}'
+        new_rel = f'{FOLDER}/{dst.name}'
         lane = out['tracks'][lanes[id(t)]]
         mine = next(x for x in lane['clips'] if isinstance(x, dict) and x.get('id') == c.get('id'))
         mine['media'], mine['in'] = new_rel, round(inn - s, 6)
@@ -297,5 +400,5 @@ def compat(doc, work, ffmpeg, ffprobe):
         if not isinstance(out.get('media'), dict):   # media 写成了列表之类：build() 也当没写，这里换成空的再登记转好的片段
             out['media'] = {}
         out['media'][new_rel] = dict(old, duration=round(e - s, 6))
-        done.append(f'{rel} 第 {s:.1f} 到 {e:.1f} 秒（{why[rel]}）')
+        done.append(f'{rel} 第 {s:.1f} 到 {e:.1f} 秒（{why[rel]}），存为 {dst.name}')
     return out, done, failed

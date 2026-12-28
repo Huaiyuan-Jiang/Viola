@@ -666,16 +666,29 @@ window.CreatorStudioDesk = function studioDesk(ui) {
       if(o.id&&!row)return blank(D.stale);
       const k=idKey('client',o.id),name=editor(v,k+'n',D.clientName,false,row?.name,80);
       const text=editor(v,k+'t',D.clientText,true,row?.text,8000);
+      const drafts=state(v).drafts;
+      if(row&&!drafts.has(k+'n')&&!drafts.has(k+'t'))drafts.set(k+'version',row.version);
+      const version=drafts.get(k+'version');
       const saveClient=primary(D.clientSave,()=>{
         if(!checked(v,[name,text]))return;
         const data={name:name.value.trim(),text:text.value.trim()};
-        if(row)data.id=row.id;
+        if(row){data.id=row.id;data.version=version;}
         save(v,'clientSave',data,()=>{
-          state(v).drafts.delete(k+'n');state(v).drafts.delete(k+'t');
+          drafts.delete(k+'n');drafts.delete(k+'t');drafts.delete(k+'version');
           return render(v,'clients',{message:D.saved});
         });
       },'approve');
-      root.append(back(()=>render(v,'clients')),field(D.clientName,name),field(D.clientText,text),actions(saveClient));
+      if(row&&version!==row.version){
+        root.append(hint(D.stale),hint(row.name),hint(row.text));
+        const keep=primary(D.newClient,()=>{
+          if(!checked(v,[name,text]))return;
+          save(v,'clientSave',{name:name.value.trim(),text:text.value.trim()},()=>{
+            drafts.delete(k+'n');drafts.delete(k+'t');drafts.delete(k+'version');
+            return render(v,'clients',{message:D.saved});
+          });
+        });
+        root.append(back(()=>render(v,'clients')),field(D.clientName,name),field(D.clientText,text),actions(keep));
+      }else root.append(back(()=>render(v,'clients')),field(D.clientName,name),field(D.clientText,text),actions(saveClient));
       return root;
     }
     root.append(actions(primary(D.newClient,()=>render(v,'clients',{edit:true}),'add')));

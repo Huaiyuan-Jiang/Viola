@@ -7,7 +7,7 @@
 """
 from pathlib import Path
 
-from .masked import BROKEN, FROM, HIDES, HOME, _hides, _kind, _lost, _masks, _name, _note, _pieces, _remade, _roots, _sha, _spec, _unread, dressed, note_from   # noqa: F401   认素材的那一半在 masked.py，别处照旧从这里取
+from .masked import BROKEN, FROM, HIDES, HOME, _hides, _kind, _lost, _masks, _name, _note, _pieces, _remade, _roots, _sha, _spec, _unread, compared, dressed, note_from   # noqa: F401   认素材的那一半在 masked.py，别处照旧从这里取
 
 
 def told(work, media, start, seconds):
@@ -35,7 +35,7 @@ def told(work, media, start, seconds):
         chain = list(dict.fromkeys(x for r in roots for x in r['chain']))
         old = [x for x in chain if any(x in m['has'] and x not in m['root']['chain'] for m in lost)]   # 画面里带着的是旧的那件，后来重做过
         gone = [m for m in lost if any(_remade(work, r, m) for r, _ in rows)]
-        text = _apart(str(media), gone, [m for m in lost if m not in gone]) if gone else _words(name, str(media), spec, lost, old, chain, stale, cuts)
+        text = _apart(str(media), gone, [m for m in lost if m not in gone]) if gone else _beside(name, str(media), lost, cuts[0], both[0]) if (both := compared(work, cuts[0]) if cuts else None) else _words(name, str(media), spec, lost, old, chain, stale, cuts)
         if dumb:
             text = lambda when, text=text: f'{text(when)}另外，{_dumb(media, dumb)}'   # noqa: E731
     except BROKEN:
@@ -56,6 +56,15 @@ def _apart(media, lost, rest=()):
     also = f'这几秒还做过 {"、".join(m["name"] for m in rest)}，也没有带着，要一起重新遮。' if rest else ''
     return lambda when: (f'先看这个：{when}，换上以后{back}。{names} 是打在以前那份 {file} 上的，{file} 后来重新做过，对不上了，现在这份里没有。{also}'
                          f'要遮着，就拿 {media} 当素材，照原来的要求把这几处重新遮一遍（不写 --redo），换上最后那件；已经重新遮过的，看一眼遮好了没有。都好了，再请用户在后期页把 {"、".join(m["name"] for m in lost)} 点退回。用户要是说不用遮，才照这样用。')
+
+
+def _beside(name, media, lost, pair, film):
+    """画面里有一份看处理前后的并排（gfx pair）：有一边是特意没遮的，照原来的命令重做还是那样。"""
+    names = '、'.join(f'{m["name"]}（{m["kind"]}）' for m in lost)
+    whole = f'{pair} 是' if media == pair else f'{name or media} 是从 {pair} 做出来的，那是'
+    then = '换上它' if media == pair else '照原来的命令拿它再做一次，换上新做的'
+    return lambda when: (f'先看这个：{when}，{whole}看处理前后的并排，有一边特意没遮，做过 {names} 的地方看得见。用户就是要这样比，照放。'
+                         f'不想露出来，就用 gfx pair 两边都写 {film} 重做一份，{then}。')
 
 
 def _words(name, media, spec, lost, old, chain, stale=(), cuts=()):

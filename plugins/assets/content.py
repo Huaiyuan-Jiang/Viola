@@ -41,7 +41,7 @@ class Bad(Exception):
 def _frame_at(path, t, width, height):
     h = max(2, int(round(W * height / max(1, width) / 2)) * 2)
     try:
-        done = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{max(0, t):.3f}', '-i', str(path), '-frames:v', '1', '-an', '-vf', f'scale={W}:{h}',
+        done = subprocess.run(['ffmpeg', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{max(0, t):.3f}', '-i', str(path), '-frames:v', '1', '-an', '-vf', f'scale={W}:{h}',
                                '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], capture_output=True, timeout=25, creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None

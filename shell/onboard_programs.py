@@ -266,17 +266,19 @@ def look(pid):
     """一个程序：None 是没装；装了回 {id, title, signedIn, how, problem, version, path}（path 只给后端用，不交给页面）。
     how、problem 目前只有 Codex 给（见 codex_login），别的是 None。"""
     from shell import program_finder
-    found = list(program_finder.candidates(pid))
-    if not found:
+    found = iter(program_finder.candidates(pid))
+    first = next(found, None)
+    if first is None:
         return None
-    via, path = found[0]
+    via, path = first
     out = dict(id=pid, title=PROGRAMS[pid]['title'], signedIn=None, how=None, problem=None, version=None, path=str(path), via=via, failed=[])
 
-    def ask_one(argv):
+    def ask_one(argv, *, checked=False):
         with ThreadPoolExecutor(2) as pool:
-            version = pool.submit(version_of, argv)
+            version = None if checked else pool.submit(version_of, argv)
             signed = pool.submit(LOGINS[pid], argv) if pid in LOGINS else pool.submit(signed_in, pid, argv)
-            out['version'] = version.result()
+            if version is not None:
+                out['version'] = version.result()
             got = signed.result()
             if pid in LOGINS:
                 out.update(got)
@@ -288,11 +290,11 @@ def look(pid):
         ask_one(argv)
     if out['version'] is None:   # 第一个起不来：记下来；别处还找到几份的，起得来的换上（用户装了两份，PATH 上那份坏了）
         out['failed'].append(dict(path=str(path), via=via, why='起不来或查不出版本'))
-        for via2, other in found[1:]:
+        for via2, other in found:
             ok, said = program_finder.runs(other)
             if ok and argv_of(other) is not None:
                 out.update(path=str(other), via=via2, version=said, signedIn=None, how=None, problem=None)
-                ask_one(argv_of(other))
+                ask_one(argv_of(other), checked=True)
                 break
             out['failed'].append(dict(path=str(other), via=via2, why=said))
     return out

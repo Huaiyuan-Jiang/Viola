@@ -4,7 +4,7 @@ from collections import Counter
 from pathlib import Path
 import importlib.util
 import re
-import tempfile
+import uuid
 
 from . import auto, batch, compare, handover as requirements, script as evidence
 
@@ -161,11 +161,15 @@ def clip_rows(r, work, folder, lines, table, rules):
             raise r.Bad(f'{name} 的起止秒数有误。')
         expected[name] = movie, begin, stop
     try:
-        files = requirements.inventory(folder)
+        files = requirements.inventory(folder, video=rules.get('video'))
     except ValueError as exc:
         raise r.Bad(str(exc)) from None
     errors = requirements.issues(rules, files)
     actual = {f.name for f in files}
+    for name in sorted(expected.keys() - actual):   # clips 重切的另存成 名字_2.mp4，旧的删掉以后，它就是单子上这一段。内容照样往下核
+        again = [x for x in actual - expected.keys() if re.fullmatch(re.escape(name[:-4]) + r'_\d+\.mp4', x, re.I)]
+        if len(again) == 1:
+            expected = {again[0] if k == name else k: v for k, v in expected.items()}
     errors.extend(source_issues(rules, [row[0] for name, row in expected.items() if name in actual]))
     for name in sorted(expected.keys() - actual):
         errors.append(f'缺 {name}')
@@ -173,7 +177,8 @@ def clip_rows(r, work, folder, lines, table, rules):
     for path, dur in files.items():
         name = path.name
         if name not in expected:
-            errors.append(f'单子外多了 {name}')
+            first = re.sub(r'_\d+(?=\.mp4$)', '', name, flags=re.I)
+            errors.append(f'{first} 和 {name} 是同一段切了两回，只交新切的那份。用 clips 加上 --clean 再跑一遍这张单子，按提示只留一份' if first in expected else f'单子外多了 {name}')
             continue
         if dur is None:
             continue
@@ -251,7 +256,8 @@ def review(r, work, a, ctx):
         raise r.Bad(f'一次请核 1 至 {limit} 处。')
     if int(ctx.get('max_width') or 1600) < 640:
         raise r.Bad('核对页至少需要 640 像素宽。')
-    folder = Path(tempfile.mkdtemp(prefix='proof_', dir=r.store(work)))
+    folder = r.store(work) / f'proof_{uuid.uuid4().hex[:8]}'
+    folder.mkdir()   # 不用 mkdtemp：它建的夹，共用这个项目的人打不开
     outline = read(r, r.inside(work, a.outline, '提纲')) if a.outline else []
     cards, errors, details = [], [], []
     if script:
@@ -265,9 +271,11 @@ def review(r, work, a, ctx):
         template = ['\t'.join(compare.SUBJECTS)]
         previous = ''
         evidence_frames = []
+        source_stamp = evidence.stamp(src)
+        checksum = evidence.content(src, source_stamp) if a.checked else None
     if clips and requirements.unchecked(rules):
         errors.append(requirements.unchecked(rules))
-    images = batch.frames(r, folder, (pair for _, frames, _ in rows for pair in frames))
+    images = batch.shown(r, work, folder, [pair for _, frames, _ in rows for pair in frames])
     for title, frames, words in rows:
         pics = [images[pair] for pair in frames]
         if clips:
@@ -318,7 +326,8 @@ def review(r, work, a, ctx):
         if errors:
             note += '逐句看大图，从取图秒数中选核实秒数。分别写稿中和画面里的说话人、动作人或物件，再写画面依据与结论。只有核准才写“相符”。同一主体两栏写相同称呼。字幕不能单独证明谁在说话。看不清就补前后帧或改稿，原命令加 --checked 和填好的表路径。'
         else:
-            evidence.save(work, folder, src, manuscript, lines, a.body, sheet, evidence_frames)
+            if not evidence.save(work, folder, src, manuscript, lines, a.body, sheet, evidence_frames, source_stamp, checksum):
+                raise r.Bad('片源已换或无法读取，未保存逐句凭据。请重新核对。')
             note += '逐句核对表中的主体一致，结论均已标为相符。已保存本轮逐句凭据，改稿后请按实交路径重核。'
     return '\n'.join(
         [
@@ -346,9 +355,14 @@ def load_reel(path=None):
     if not path.is_file():
         return None
     try:
-        spec = importlib.util.spec_from_file_location('footage_reel', path)
+        spec = importlib.util.spec_from_file_location('footage_reel', path, submodule_search_locations=[str(path.parent)])
+        import sys
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
     except Exception:   # reel 坏了不连累 footage 起不来，run 里照实说少了 reel
         return None
     _loaded[path] = module
@@ -381,6 +395,7 @@ def run(args, ctx):
     group.add_argument('--auto', action='store_true')
     group.add_argument('--draft', action='store_true')
     group.add_argument('--proof')
+    group.add_argument('--register-proof')
     group.add_argument('--compare')
     parser.add_argument('--checked')
     group.add_argument('--notes', action='store_true')
@@ -389,6 +404,13 @@ def run(args, ctx):
     parser.add_argument('--limits', default='')  # 兼容旧调用，不采信手填值。
     try:
         a = parser.parse_args(args)
+        if a.register_proof:
+            if not a.src or not ctx.get('resume'):
+                raise reel.Bad('请在软件中重新生成定位草表。')
+            work = Path(ctx['work']).resolve()
+            files = [reel.rel(work, reel.inside(work, name, '核对文件')) for name in (a.src, a.register_proof, a.text)]
+            line = ctx['resume']('footage', a.src, '--proof', a.register_proof, '--text', a.text, files=files)
+            return '已登记原片、填好的表和文稿。运行这条命令核对。\npython .creator/kit/tool.py ' + line, 0
         if a.auto or a.draft:
             try:
                 return auto.review(reel, Path(ctx['work']).resolve(), a, ctx)

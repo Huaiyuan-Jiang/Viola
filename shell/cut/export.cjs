@@ -56,19 +56,15 @@ const num=(v,d)=>typeof v==='number'&&Number.isFinite(v)?v:d;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 // 数字写进命令：定点小数、去掉多余的 0（不会出现 1e-7 这种写法）
 const fx=(v,d)=>{let s=Number(v).toFixed(d==null?6:d);if(s.includes('.'))s=s.replace(/0+$/,'').replace(/\.$/,'');return s==='-0'?'0':s;};
-const gcd=(a,b)=>b?gcd(b,a%b):a;
+const {rational,trackSlots}=M;
 const even=v=>Math.max(2,2*Math.round(v/2));
 
-// 帧率写成分数：29.97 这类按 30000/1001 算，第 i 帧的时刻 i×den/num 才是准的
-function rational(fps){fps=clamp(num(fps,30),1,120);const r=Math.round(fps);
-  if(r>=10&&Math.abs(fps-r)>2e-3&&Math.abs(fps-r*1000/1001)<2e-3)return {num:r*1000,den:1001};
-  if(Math.abs(fps-r)<1e-6)return {num:r,den:1};const n=Math.round(fps*1000),g=gcd(n,1000);return {num:n/g,den:1000/g};}
 // 成片大小：short 是短边像素（1080 就是横版 1920×1080、竖版 1080×1920），长边按画布比例算；宽高都取偶数。不给就用画布原尺寸
 function outSize(cv,short){const W0=cv.width,H0=cv.height;short=Math.round(num(short,0));
   if(!(short>0))return {width:even(W0),height:even(H0)};
   return W0>=H0?{width:even(W0*short/H0),height:even(short)}:{width:even(short),height:even(H0*short/W0)};}
 // 文件名：去掉 Windows 不认的字、开头结尾的点和空格；同名已有加 _2、_3
-function cleanName(n){let s=String(n||'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'').replace(/^[\s.]+|[\s.]+$/g,'').slice(0,80);
+function cleanName(n){let s=String(n||'').replace(/[\\/:*?"<>|\x00-\x1f]/g,'').replace(/^[\s.]+|[\s.]+$/g,'').slice(0,80).replace(/[\s.]+$/g,'');
   if(!s||/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s))s='成片';return s;}
 function uniqueName(base,ext,exists){let n=base+'.'+ext;for(let k=2;exists(n);k++)n=base+'_'+k+'.'+ext;return n;}
 
@@ -112,11 +108,6 @@ function hevcArgs(args,enc){const h=HEVC[enc];if(!h)throw Object.assign(Error('�
 function cliFor(major,minor){return {script:major>=7?'-/filter_complex':'-filter_complex_script',fps:major>5||major===5&&minor>=1?['-fps_mode','passthrough']:['-vsync','passthrough'],...(major===6||major===7?{lost:true}:{})};}   // lost：ts 跳完会算错时刻的那几版，见 readIn
 
 // ---- 每一帧露面的是谁 ----
-// 每条轨上每个片段在第几帧到第几帧露面（含两头）：和 model.clipAt 同一个规矩（开始 ≤ t + EPS、t < 结束 − EPS，后开始的盖住前面的）
-function trackSlots(track,fr,N){const out=[];const cs=track.clips.filter(c=>c&&!c.hidden&&c.duration>EPS).sort((a,b)=>a.start-b.start);
-  const first=c=>Math.max(0,Math.ceil((c.start-EPS)*fr.num/fr.den));const last=c=>Math.ceil((M.end(c)-EPS)*fr.num/fr.den)-1;
-  for(let i=0;i<cs.length;i++){const a=first(cs[i]);let b=Math.min(N-1,last(cs[i]));if(i+1<cs.length)b=Math.min(b,first(cs[i+1])-1);if(b>=a)out.push({clip:cs[i],a,b});}
-  return out;}
 const srcAt=(c,t)=>M.sourceTime(c,t);
 // fps 滤镜的 start_time 会把取整的网格对齐到它（按微秒截断）：写成「那一格的时刻往下取整到微秒再加半微秒」，ffmpeg 读进去截断以后正好落在那一微秒上
 const gridStart=t=>fx((Math.floor(t*1e6+1e-7)+0.5)/1e6,7);
@@ -264,7 +255,10 @@ const hwFor=(m,ctx)=>ctx.hwdec&&ctx.hwdec.length&&m&&!m.alpha&&HW_CODECS.has(m.c
 // 带 B 帧、帧距不固定的 mp4、mov、flv：跳转按解码时刻找完整帧，画面停几秒后紧跟的那个完整帧，解码时刻早好几秒，会直接跳到它、错过停着的那张。
 // m.leaps 是先问好的「从这一刻读起，落到哪一张」（leapsOf），用不晚于 S0、落到的也不晚于 S0 的最后一处；一处都没有就从头读。从头读的不写 -ss：flv 上连 -ss 0 都会跳丢，什么都读不到；ts 前面有早得多的字幕时，-ss 0 会丢掉开头两秒画面
 // ts、mpg（m.mpeg）跳不准：落在两个完整帧中间，HEVC 到下一个完整帧以前还是坏的。所以再往前 EARLY 秒开始读，多出来的时刻减掉
+// 两个完整帧也可能隔得比 EARLY 还远（每秒十来帧的录屏、网课）。这时从 EARLY 秒前读起，头一张解得出的是 S0 以后的那个完整帧，整段都停在它上面；它要是正好在用户打过码的那几秒里，放出来的就是没遮的画面。
+// 所以先问好 S0 前面最近的完整帧在哪（wholesOf 问，记在 m.whole 里），比 EARLY 远就从它前面 1 秒读起。还没问过、问不出的从头读：慢一些，画面不会错。readIn 只查记下的，没有的写进 whole.ask，由 aimed 问齐了再算一遍
 const EARLY=12;
+const wholeAt=(m,S0)=>{if(!m.whole||S0<=EARLY)return S0;const k=fx(S0),at=m.whole.at.get(k);if(at===undefined){m.whole.ask.add(k);return 0;}return at;};
 // ts、mpg 跳完，ffmpeg 要拿整个文件最早开始的那一路当开头；那一路没用到，6.0 到 7.1 就算错，要的这一路整个错开（m.early 记着文件从哪一刻开始、画面和第一条声音各晚多少，probeMedia 记的）。
 // 所以要的不是最早那一路时（used：'v' 只用画面，'a' 只用第一条声音），从 from 秒读起分两种。
 // 'abs'，这一路已经开始了：错得起的那几版（lost）把跳转写成文件里的绝对时刻，算出来就是对的；别的版本照旧写也对。
@@ -272,10 +266,14 @@ const EARLY=12;
 // 别去把最早那一路也读上：它后面没有数据、或者中间断一大截时，ffmpeg 会一直等它，几段一起取的画面全堆在内存里
 const wayIn=(m,used,from)=>{const e=m.early,late=e&&e.late[used];return !e||e[used]?'':late&&from<=late?'head':'abs';};
 const seekTo=(m,from,abs)=>abs?['-seek_timestamp','1','-ss',fx(m.early.at+from)]:['-ss',fx(from)];
+// 画面中间断了 10 秒以上的 ts、mpg（直播断过、录屏停着不动）：ffmpeg 当成钟跳了，自己把后面的往前接（-dts_delta_threshold 默认 10 秒）。断开那几秒就放成接上以后的画面，那段打过码的会露出来，
+// 接上以后的又变成黑的。把这个数放大，就照文件里自己的时刻走，断开当中停在前一帧，和 mp4 一样。钟往回跳的照旧接，不归这个数管。读用户素材的 ffmpeg 命令都要带：漏一处，两边放的就不是同一帧（tests/test_gap_reads.py 逐处查）。
+// 带 -copyts 的不用：那样 ffmpeg 本来就不接
+const GAP=['-dts_delta_threshold','1000000'];
 const readIn=(m,S0,len,lost)=>{if(m.steady)return {args:['-ss',fx(S0),'-t',fx(len),'-i',m.abs],head:''};
-  const leap=m.leaps&&m.leaps.filter(([at,on])=>at<=S0&&on<=S0).pop(),want=m.mpeg?Math.max(0,S0-EARLY):m.leaps?(leap?leap[0]:0):S0,way=wayIn(m,'v',want);
+  const leap=m.leaps&&m.leaps.filter(([at,on])=>at<=S0&&on<=S0).pop(),want=m.mpeg?Math.max(0,Math.min(S0-EARLY,wholeAt(m,S0))):m.leaps?(leap?leap[0]:0):S0,way=wayIn(m,'v',want);
   const from=way==='head'?0:want,back=S0-(way==='head'?m.early.late.v:from);
-  return {args:[...((m.leaps||m.mpeg)&&!from?[]:['-noaccurate_seek',...seekTo(m,from,way&&lost)]),'-i',m.abs],head:(back?`settb=1/1000000000,setpts=PTS${back>0?'-':'+'}${fx(Math.abs(back))}/TB,`:'')+`trim=end=${fx(len)}:end_frame=1,`};};
+  return {args:[...(m.mpeg?GAP:[]),...((m.leaps||m.mpeg)&&!from?[]:['-noaccurate_seek',...seekTo(m,from,way&&lost)]),'-i',m.abs],head:(back?`settb=1/1000000000,setpts=PTS${back>0?'-':'+'}${fx(Math.abs(back))}/TB,`:'')+`trim=end=${fx(len)}:end_frame=1,`};};
 // 显卡偶尔会把一帧只解出上半截，剩下的没写进去（亮度 16 上下、两个色度都是 0，看着是一片绿），后面的帧照着它推，一直错到下一个关键帧。
 // 这时 ffmpeg 一句错都不报，退出码也是 0（真的出过一条）。所以自己看：显卡解的每一路，用到的每一帧抽 96×54 个点，
 // 两个色度都在 8 以下的点超过百分之一就记一行。正常的画面不会有这种点：色度两样都这么低，换成红绿蓝已经超出范围。
@@ -286,6 +284,10 @@ const tornTap=(k,file)=>`split=2[w${k}a][w${k}b];[w${k}b]scale=w=96:h=54:flags=n
 // 重做的那一遍用处理器解，用不着看，旁路也拿掉：万一是旁路自己在哪台电脑上跑不起来，也不会连着坏两遍
 const noTap=(script,taps)=>taps.reduce((s,x)=>s.replace(x.graph+',',()=>''),script);
 const decIn=(m,ctx,k,S0,len)=>{const hw=hwFor(m,ctx),r=readIn(m,S0,len,ctx.lost);return {input:['-threads','2',...(hw||[]),...alphaDecoder(m),...r.args],src:`[${k}:v]`+r.head+(hw?`format=${m.pix},`:'')};};
+// 时间线截图（ctx.seen 是个空列表）：这一层解出来的每一帧是素材的第几秒，另抄一份记进文件。放出来的是时刻不晚于 to 的最后一帧，一帧都不够早的是第一帧。still.cjs 照它报实际放的是哪一帧，不照算出来的。画面那一路一个字不改
+const seenTap=(ctx,k,id,S0,to)=>{if(!ctx.seen)return '';const file='seen'+k+'.txt';ctx.seen.push({id,file,S0,to});
+  return `split=2[u${k}a][u${k}b];[u${k}b]settb=1/1000000000,metadata=mode=add:key=seen:value=1,metadata=mode=print:key=seen:file=${file}:direct=1,nullsink;[u${k}a]null,`;};
+const seenAt=(row,text)=>{const all=[...String(text).matchAll(/pts:\s*(-?\d+)/g)].map(x=>x[1]/1e9);if(!all.length)return null;const on=all.filter(t=>t<=row.to+1.5e-9);return row.S0+(on.length?Math.max(...on):Math.min(...all));};
 // 换画幅时文字放进安全区：四边各留 5%，放不下就等比缩小，再挪进来（不转的字；转了角度的照原样）
 const SAFE=0.05;
 function safeBox(s,W,H){if(normRot(s.rot))return s;const k=Math.min(1,(1-2*SAFE)*W/s.w,(1-2*SAFE)*H/s.h),w=s.w*k,h=s.h*k;
@@ -307,10 +309,10 @@ function layerGraph(L,F0,F1,k,ctx){const {W,H,fr}=ctx;const c=L.clip;const a=Mat
   if(hi<=0.002)return null;
   // 快出片（ctx.still）：图片层（漫画格）的推拉不逐帧做透视，整段停在这个片段自己第一帧的样子（按片段算，不按这一段算，段的接缝上不会跳）。
   // 字、字幕、视频、纯色的动、淡入淡出都照旧，和带推拉的那一版只差这几层动不动（出片慢的原因：perspective 每帧单线程重算整张坐标表，占画面一半时间）
-  const mask=L.kind==='text'?null:maskOf(c);   // 字没有蒙版
+  // 字没有蒙版。打了关键帧、这几帧里又没在动的（只导一段、截一格），照这一刻的位置算，不拿片段上写的那个旧位置
+  const maskDyn=L.kind!=='text'&&maskMoves(c,a,b,tOf),mask=L.kind==='text'?null:maskDyn?maskOf(c):M.maskAt(c,tOf(a));
   const pinned=!!ctx.still&&L.kind==='image'&&slowPush(c);
   const alphaDyn=hi-lo>1e-4,geoDyn=!pinned&&keysMove(c,a,b,tOf),still=L.kind!=='video';
-  const maskDyn=!!mask&&maskMoves(c,a,b,tOf);
   // 模糊（model.js 的 blur）：每一格的值；一直一样就模糊一次，在变就逐帧发命令改 gblur 的 sigma（同下面的不透明度）
   // sigma、sigmaV 两个一起改：gblur 初始化时把 sigmaV 抄成 sigma，只改 sigma 的话竖直方向一直停在开头的模糊（转场完了整段上下糊）
   const bl=new Array(nf);let bhi=0,blo=Infinity;if(L.kind!=='text'&&L.kind!=='solid')for(let i=0;i<nf;i++){const v=Math.max(0,num(M.valueAt(c,'blur',tOf(a+i)),0));bl[i]=v;if(v>bhi)bhi=v;if(v<blo)blo=v;}
@@ -334,11 +336,11 @@ function layerGraph(L,F0,F1,k,ctx){const {W,H,fr}=ctx;const c=L.clip;const a=Mat
     const sp=c.speed,sa=srcAt(c,tOf(a)),sb=srcAt(c,tOf(b)),dur=L.m.duration>0?L.m.duration:Infinity;
     const S0=Math.max(0,Math.min(sa-1,dur-2)),near=!(sb<dur-1),K=c.start-T0+(S0-c.in)/sp-(TEPS*Math.max(1,sp)+SLACK(L.m))/sp;
     const d=decIn(L.m,ctx,k,S0,sb-S0+1.5);input=d.input;
-    src=d.src+(near?`tpad=stop_mode=clone:stop_duration=${fx(Math.max(0,sb-dur)+2,3)},`:'')+
+    src=d.src+seenTap(ctx,k,c.id,S0,-K*sp)+(near?`tpad=stop_mode=clone:stop_duration=${fx(Math.max(0,sb-dur)+2,3)},`:'')+
       `settb=1/1000000000,setpts='(${fx(K,9)}+T/${fx(sp,9)})/TB',fps=fps=${fr.num}/${fr.den}:start_time=${gridStart(tOf(la))}:round=up,trim=end_pts=${lb+1}`;}
   else if(L.kind==='freeze'){const s=c.in,dur=L.m.duration>0?L.m.duration:Infinity,S0=Math.max(0,Math.min(s-1,dur-2)),near=!(s<dur-1);
     const d=decIn(L.m,ctx,k,S0,s-S0+1.5);input=d.input;
-    src=d.src+(near?`tpad=stop_mode=clone:stop_duration=${fx(Math.max(0,s-dur)+2,3)},`:'')+
+    src=d.src+seenTap(ctx,k,c.id,S0,s-S0+TEPS+SLACK(L.m))+(near?`tpad=stop_mode=clone:stop_duration=${fx(Math.max(0,s-dur)+2,3)},`:'')+
       `settb=1/1000000000,setpts='(T-${fx(s-S0+TEPS+SLACK(L.m),9)})/TB',fps=fps=${fr.num}/${fr.den}:start_time=0:round=up,trim=end_frame=1,setpts=0`;}
   else if(L.kind==='image'||L.kind==='text'){input=['-threads','1','-i',L.kind==='text'?L.text.file:L.m.abs];src=`[${k}:v]trim=end_frame=1,settb=${fr.den}/${fr.num},setpts=0`;}
   const parts=[];let x,y,info,ow=0,oh=0;
@@ -460,11 +462,11 @@ const HEAD=0.2;
 const LEAD=1;
 // 画面比声音晚开始的 mkv、ts（m.wait 记着晚多少秒）：跳到画面开始以前的地方，ffmpeg 会落到画面的第一个完整帧，前面那截声音就没了。所以这一段也从头读
 // 从素材第 s0 秒起读 len 秒声音（多读半秒，长度由后面的滤镜卡）：{args 输入怎么写, head 最前面的滤镜，出来第 0 秒就是 s0}
-function soundIn(m,s0,len,lost){const way=wayIn(m,'a',s0),whole=way==='head'||!!m.bflv&&s0<HEAD,tail=`aresample=${SR}:async=1:first_pts=0`,e=m.early,late=e&&!e.a&&e.late.a?[`asetpts=PTS+${fx(e.late.a)}/TB`]:[];
-  if(whole){const skip=Math.round(s0*SR);return {args:['-t',fx(s0+len+0.5),'-i',m.abs],head:[...(way==='head'?late:[]),tail,...(skip?[`atrim=start_sample=${skip}`,'asetpts=PTS-STARTPTS']:[])]};}
+function soundIn(m,s0,len,lost){const gap=m.mpeg?GAP:[],way=wayIn(m,'a',s0),whole=way==='head'||!!m.bflv&&s0<HEAD,tail=`aresample=${SR}:async=1:first_pts=0`,e=m.early,late=e&&!e.a&&e.late.a?[`asetpts=PTS+${fx(e.late.a)}/TB`]:[];
+  if(whole){const skip=Math.round(s0*SR);return {args:[...gap,'-t',fx(s0+len+0.5),'-i',m.abs],head:[...(way==='head'?late:[]),tail,...(skip?[`atrim=start_sample=${skip}`,'asetpts=PTS-STARTPTS']:[])]};}
   const at=Number(fx(s0)),from=at-LEAD,jump=from>(m.wait?m.wait+HEAD:m.bflv?HEAD:0)?wayIn(m,'a',from):'head',cut=x=>x>0?[`atrim=start=${fx(x)}`,`asetpts=PTS-round(${fx(x)}*SR)`]:[];
-  if(jump==='head')return {args:['-t',fx(at+len+0.5),'-i',m.abs],head:[...late,...cut(at),tail]};
-  return {args:[...seekTo(m,from,jump&&lost),'-t',fx(LEAD+len+0.5),'-i',m.abs],head:[...cut(LEAD),tail]};}
+  if(jump==='head')return {args:[...gap,'-t',fx(at+len+0.5),'-i',m.abs],head:[...late,...cut(at),tail]};
+  return {args:[...gap,...seekTo(m,from,jump&&lost),'-t',fx(LEAD+len+0.5),'-i',m.abs],head:[...cut(LEAD),tail]};}
 function audioPiece(it,A0,A1,j,lost){const c=it.clip,pa=Math.max(it.a,A0),pb=Math.min(it.b,A1),L=pb-pa,sp=c.speed;const s0=srcAt(c,pa/SR),srcLen=Math.max(1,Math.round(L*sp));
   const {args:input,head:f}=soundIn(it.m,s0,srcLen/SR,lost);
   if(it.m.channels===1)f.push('pan=stereo|c0=c0|c1=c0');f.push(`aformat=sample_fmts=fltp:sample_rates=${SR}:channel_layouts=stereo`,`atrim=end_sample=${srcLen}`);
@@ -518,19 +520,9 @@ function groupLayers(layers,fr){const D=fr.den/fr.num;
       g.push(Q);layers.splice(i+1,1);}
     if(g.length>1){L.group=g.map(x=>({clip:x.clip,a:x.a,b:x.b}));L.b=g[g.length-1].b;}}
   layers.forEach((L,i)=>{L.z=i;});}
-// ---- 算出要跑的每一条命令（不起进程） ----
-// info：素材相对路径 → {abs, kind, pw, ph（解码出来的像素，已按旋转换好）, dw, dh（显示大小）, duration, hasVideo, hasAudio, channels, matrix}
-// texts：文字片段 id → {file（临时文件夹里的名字）, w, h, scale}
-function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
+function spanOf(doc,opts){
   const cv=M.normalize({canvas:doc&&doc.canvas}).doc.canvas;const fr=rational(num(opts.fps,0)>0?opts.fps:cv.fps);
-  const fm=opts.frame&&num(opts.frame.width,0)>0&&num(opts.frame.height,0)>0?opts.frame:null;const {width:W,height:H}=fm?{width:even(fm.width),height:even(fm.height)}:outSize(cv,opts.height);
-  // 换画幅：画面先按原画布合成，合成的大小照新画幅定（blur 放得进、crop 盖得满），最长边不超过上限
-  let reframe=null;if(fm){const fill=fm.fill==='crop'?'crop':'blur',k=(fill==='crop'?Math.max:Math.min)(W/cv.width,H/cv.height),cap=Math.min(1,LIMIT.side/Math.max(cv.width*k,cv.height*k));
-    let Wp=even(cv.width*k*cap),Hp=even(cv.height*k*cap);if(fill==='crop'){Wp=Math.max(Wp,W);Hp=Math.max(Hp,H);}else{Wp=Math.min(Wp,W);Hp=Math.min(Hp,H);}reframe={W,H,Wp,Hp,fill};}
-  if(Math.max(W,H)>LIMIT.side&&opts.editorAudio!==true)throw Error(`成片最长的一边不能超过 ${LIMIT.side} 像素（显卡编码的上限），请选小一点的分辨率。`);
   const tracks=(doc&&Array.isArray(doc.tracks)?doc.tracks:[]).map(prepTrack);
-  // 倒放的片段要先换成倒放副本（flatten 做的）；副本还没做好的不能导
-  if(tracks.some(t=>t.clips.some(c=>c.reverse===true||c.pending_reverse===true)))throw Error('还有倒放的片段没准备好，等倒放副本做好再导出。');
   const D=tracks.reduce((m,t)=>t.clips.reduce((n,c)=>Math.max(n,M.end(c)),m),0);const N=Math.round(D*fr.num/fr.den);
   if(N<1)throw Error('时间线是空的，没有可以导出的东西。');
   // 只导一段（opts.from、opts.to，时间线上的秒；选区预览用）：只出第 Fa 帧到第 Fb 帧（不含）这一段，
@@ -540,7 +532,22 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
     if(a===a&&a>=D-EPS)throw Error(`只导一段：开始的 ${fx(a,3)} 秒已经在时间线结尾（${fx(D,3)} 秒）以后了。`);
     if(!(a>=0)||!(b>a))throw Error(`只导一段：开始和结束要是秒数，开始不小于 0、结束大于开始（现在是 ${opts.from} 到 ${opts.to}）。`);
     Fa=Math.min(N-1,Math.round(a*fr.num/fr.den));Fb=Math.min(N,Math.max(Fa+1,Math.round(b*fr.num/fr.den)));}
-  const TS=Math.round(N*fr.den/fr.num*SR),enc=opts.encoder||CANDIDATES[0],quality=QUAL[opts.quality]?opts.quality:'standard';
+  const sample=f=>Math.round(f*fr.den/fr.num*SR);
+  return {cv,fr,tracks,N,part,Fa,Fb,TS:sample(N),Sa:sample(Fa),Sb:sample(Fb)};
+}
+const needReverse=c=>c.reverse===true||c.pending_reverse===true;
+function checkReverse(c){if(needReverse(c))throw Error('还有倒放的片段没准备好，等倒放副本做好再导出。');}
+// ---- 算出要跑的每一条命令（不起进程） ----
+// info：素材相对路径 → {abs, kind, pw, ph（解码出来的像素，已按旋转换好）, dw, dh（显示大小）, duration, hasVideo, hasAudio, channels, matrix}
+// texts：文字片段 id → {file（临时文件夹里的名字）, w, h, scale}
+function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
+  const {cv,fr,tracks,N,part,Fa,Fb,TS,Sa,Sb}=spanOf(doc,opts);
+  const fm=opts.frame&&num(opts.frame.width,0)>0&&num(opts.frame.height,0)>0?opts.frame:null;const {width:W,height:H}=fm?{width:even(fm.width),height:even(fm.height)}:outSize(cv,opts.height);
+  // 换画幅：画面先按原画布合成，合成的大小照新画幅定（blur 放得进、crop 盖得满），最长边不超过上限
+  let reframe=null;if(fm){const fill=fm.fill==='crop'?'crop':'blur',k=(fill==='crop'?Math.max:Math.min)(W/cv.width,H/cv.height),cap=Math.min(1,LIMIT.side/Math.max(cv.width*k,cv.height*k));
+    let Wp=even(cv.width*k*cap),Hp=even(cv.height*k*cap);if(fill==='crop'){Wp=Math.max(Wp,W);Hp=Math.max(Hp,H);}else{Wp=Math.min(Wp,W);Hp=Math.min(Hp,H);}reframe={W,H,Wp,Hp,fill};}
+  if(Math.max(W,H)>LIMIT.side&&opts.editorAudio!==true)throw Error(`成片最长的一边不能超过 ${LIMIT.side} 像素（显卡编码的上限），请选小一点的分辨率。`);
+  const enc=opts.encoder||CANDIDATES[0],quality=QUAL[opts.quality]?opts.quality:'standard';
   // 只出声音（opts.sound 是 wav 或 mp3，插件出片的 --audio）：不画画面、不用显卡，声音照整片的算法混、照样调响度
   const sound=opts.sound==='wav'||opts.sound==='mp3'?opts.sound:null,fmt=sound||(opts.format==='mov'?'mov':'mp4');
   const cli=opts.cli||cliFor(99,0),ctx={lost:cli.lost,W,H,fr,bg:cv.background,pix:enc==='h264_qsv'?'nv12':'yuv420p',reframe,hwdec:Array.isArray(opts.hwdec)?opts.hwdec:null,still:opts.still===true,luts:opts.luts instanceof Map?opts.luts:null};
@@ -548,8 +555,12 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
   const layers=[],skipped=[];
   for(const kind of sound?[]:['video','text'])for(const tr of tracks){if(tr.kind!==kind||tr.hidden)continue;
     for(const {clip:c,a,b} of trackSlots(tr,fr,N)){let k,m=null,text=null;
+      if(kind==='text'&&(a>=Fb||b<Fa))continue;
       if(kind==='text'){text=texts[c.id];if(!text){skipped.push(c.id);continue;}k='text';}
-      else if(c.solid)k='solid';else if(c.adjust){if(!GR.active(c))continue;k='adjust';}else{m=info[c.media];if(!m||!m.hasVideo)continue;k=m.kind==='image'?'image':c.freeze?'freeze':'video';}
+      else if(c.solid)k='solid';else if(c.adjust){if(!GR.active(c))continue;k='adjust';}else{m=info[c.media];
+        if(b>=Fa&&a<Fb)checkReverse(c);
+        if(b>=Fa&&a<Fb&&m?.hasAudio&&!m.hasVideo)throw Error(`画面轨第 ${fx(c.start,3)} 秒的片段 ${c.id} 需要素材 ${c.media} 的画面，但文件只有声音，请换回有画面的素材。`);
+        if(!m||!m.hasVideo)continue;k=m.kind==='image'?'image':c.freeze?'freeze':'video';}
       layers.push({caption:k==='text'&&String(doc.tracks[tracks.indexOf(tr)].name).includes('字幕'),z:layers.length,tr:tracks.indexOf(tr),kind:k,clip:c,a,b,m,text,cost:k==='solid'||k==='adjust'?0:1,video:k==='video'||k==='freeze'?videoWeight(m):0});}}
   layers.unshift(...fillLayers(doc,tracks,cv,info,fr,N,W,H));layers.forEach((L,i)=>{L.z=i;});
   groupLayers(layers,fr);
@@ -582,11 +593,10 @@ function plan(doc,opts,info,texts){opts=opts||{};info=info||{};texts=texts||{};
     throw Error('未核。没有可见的字幕画面，请检查字幕时长和透明度。');
   const aitems=[];
   for(const tr of tracks){if(tr.kind==='text'||tr.muted)continue;
-    for(const c of tr.clips){if(c.hidden||c.solid||c.freeze||!c.media)continue;const m=info[c.media];if(!m||!m.hasAudio)continue;
-      if(!(c.keys&&c.keys.volume&&c.keys.volume.length)&&!(num(c.volume,1)>0))continue;
-      const pa=Math.max(0,Math.round(c.start*SR)),pb=Math.min(TS,Math.round(M.end(c)*SR));if(pb<=pa)continue;
+    for(const c of tr.clips){if(!audible(c,Sa,Sb))continue;
+      checkReverse(c);const m=info[c.media];if(!m||!m.hasAudio)continue;
+      const pa=Math.max(0,Math.round(c.start*SR)),pb=Math.min(TS,Math.round(M.end(c)*SR));
       if(m.duration>0&&srcAt(c,pa/SR)>=m.duration)continue;aitems.push({clip:c,m,a:pa,b:pb,cost:1});}}
-  const Sa=Math.round(Fa*fr.den/fr.num*SR),Sb=Fb===N?TS:Math.round(Fb*fr.den/fr.num*SR);
   const audio=chunks(aitems,Sb,LIMIT.audioInputs,Infinity,LIMIT.audioSec*SR,Sa).map(([A0,A1],i)=>{const name='a'+String(i+1).padStart(4,'0'),g=audioGraph(A0,A1,aitems,cli.lost);
     if(!g)return {name,from:A0,samples:A1-A0,silent:true,inputs:0};
     return {name,from:A0,samples:A1-A0,silent:false,inputs:g.inputs.length,script:g.script,
@@ -810,10 +820,35 @@ const mcache=new Map();
 async function leapsOf(exe,abs,index,begin,duration,j){if(j&&j.stopped)return null;const step=Math.max(2,Math.ceil(duration/400)),at=Array.from({length:Math.max(1,Math.ceil(duration/step))},(_,i)=>i*step);
   let off;try{const job=media.run(['-v','error','-select_streams',String(index),'-read_intervals',at.map(t=>(t+begin).toFixed(6)+'%+#1').join(','),'-show_entries','packet=pts_time','-of','csv=p=0',abs],{exe,max:1e6});if(j)off=track(j,job);const r=await job.promise;
     if(r.code!==0||r.killed)return null;const on=r.out.toString('utf8').split(/\s+/).filter(Boolean).map(l=>parseFloat(l)-begin);return on.length&&on.length<=at.length&&on.every(Number.isFinite)?on.map((x,i)=>[at[i],x]):undefined;}catch{return null;}finally{if(off)off();}}
+// ts、mpg：whole.ask 里那几个时刻，前面最近的完整帧各在哪，记下该从第几秒读起（它的解码时刻再往前 1 秒；ts 跳转认的是解码时刻，帧率低、带 B 帧时比画面的时刻早不少）。
+// 先看前面 3 秒，没有再看 13、26、52 秒……每回只读还没读过的那一截，所有时刻一次问完；一直到开头都没有、没问成的记 0，从头读。按停杀掉的不记
+async function wholesOf(m,j){const w=m.whole,exe=media.ffprobe(),zero=m.early?m.early.at:0;let left=[...w.ask].map(k=>({k,s:+k,lo:+k}));w.ask.clear();
+  for(let back=3;left.length;back=back<13?13:back*2){const spans=[];
+    for(const [a,b] of left.map(x=>[Math.max(0,x.s-back),x.lo+(x.lo<x.s?2:.01)]).sort((p,q)=>p[0]-q[0])){const last=spans[spans.length-1];if(last&&a<=last[1]+2)last[1]=Math.max(last[1],b);else spans.push([a,b]);}
+    const keys=[];let ok=true;for(let i=0;ok&&i<spans.length;i+=400){if(j&&j.stopped)return;let off;try{
+      const job=media.run(['-v','error','-select_streams','v:0','-read_intervals',spans.slice(i,i+400).map(([a,b])=>(a+zero).toFixed(6)+'%'+(b+zero).toFixed(6)).join(','),'-show_entries','packet=pts_time,dts_time,flags','-of','csv=p=0',m.abs],{exe,max:64e6});
+      if(j)off=track(j,job);const r=await job.promise;ok=r.code===0&&!r.killed;for(const x of r.out.toString('utf8').matchAll(/^(-?[\d.]+|N\/A),(-?[\d.]+|N\/A),K/gm)){const p=parseFloat(x[1]),d=parseFloat(x[2]),t=(p===p?p:d)-zero;if(t===t)keys.push([t,(d===d?Math.min(d-zero,t):t)-1]);}}
+      catch{ok=false;}finally{if(off)off();}}
+    if(j&&j.stopped)return;
+    keys.sort((a,b)=>a[0]-b[0]);left=left.filter(x=>{let i=0,n=keys.length;while(i<n){const c=(i+n)>>1;if(keys[c][0]<=x.s+.001)i=c+1;else n=c;}const hit=keys[i-1];x.lo=Math.max(0,x.s-back);
+      if(hit&&hit[0]>=x.lo-1||!x.lo){w.at.set(x.k,hit?Math.max(0,hit[1]):0);return false;}return true;});
+    if(!ok){for(const x of left)w.at.set(x.k,0);return;}}}
+// 要起的命令先空算一遍，看这几份素材里的 ts、mpg 各要从哪些时刻读起，问齐了再真算。没有这类素材、都问过的只算一遍。同时最多问 4 份，摄像机一次拍几十份也不会一下起几十个 ffprobe
+async function aimed(infos,make,j){const out=make(),todo=[...new Set(infos)].filter(m=>m&&m.whole&&m.whole.ask.size);if(!todo.length)return out;await pool(todo,4,m=>wholesOf(m,j));return make();}
+// 单独读一处用这个，不直接叫 readIn
+const readAt=(m,S0,len,lost)=>aimed([m],()=>readIn(m,S0,len,lost));
 // 读一份素材的大小、长度、有没有声音（按文件的大小和修改时间记住；落点没问成的不记，下次再问）
 async function probeMedia(hit,j0){const key=hit.abs+'|'+hit.st.size+'|'+hit.st.mtimeMs;if(mcache.has(key))return mcache.get(key);
   const exe=media.ffprobe();if(!exe)throw noProbeError();
-  let r;try{r=await media.run(['-v','error','-print_format','json','-show_streams','-show_format',hit.abs],{exe,max:8e6}).promise;}catch(e){if(e&&e.code==='NOFFMPEG')throw noProbeError();return null;}
+  let r,off,timer;
+  try{
+    const probe=media.run(['-v','error','-print_format','json','-show_streams','-show_format',hit.abs],{exe,max:8e6});
+    if(j0)off=track(j0,probe);
+    timer=setTimeout(()=>probe.kill(),60000);
+    r=await probe.promise;
+    if(r.killed||j0?.stopped)return null;
+  }catch(e){if(e&&e.code==='NOFFMPEG')throw noProbeError();return null;}
+  finally{clearTimeout(timer);off?.();}
   if(r.code!==0)return null;let j;try{j=JSON.parse(r.out.toString('utf8'));}catch{return null;}
   const ss=Array.isArray(j.streams)?j.streams:[];const v=ss.find(s=>s.codec_type==='video'&&!(s.disposition&&s.disposition.attached_pic));const a=ss.find(s=>s.codec_type==='audio');
   const kind=media.kindOf(hit.abs);let pw=v?+v.width||0:0,ph=v?+v.height||0:0;
@@ -835,19 +870,39 @@ async function probeMedia(hit,j0){const key=hit.abs+'|'+hit.st.size+'|'+hit.st.m
   const codes={bt709:1,fcc:4,bt470bg:5,smpte170m:6,smpte240m:7,bt2020nc:9},real=v&&known(cs)?cs:v&&+v.height>=720?'bt709':'smpte170m',family=m=>/^(bt470bg|smpte170m)$/.test(m)?'bt601':m;
   const retag=v&&kind==='video'&&!hdr&&/^(h264|hevc)$/.test(v.codec_name||'')&&codes[real]&&!(known(cs)&&known(v.color_primaries)&&known(v.color_transfer))&&
     (full||family(real)!==(+v.height>=720?'bt709':'bt601'))&&Math.abs(num(+(j.format&&j.format.start_time),0))<=.001?{codec:v.codec_name,matrix:codes[real],full}:null;
-  const out={alpha,retag,codec:v?String(v.codec_name||''):'',pix:v?String(v.pix_fmt||''):'',abs:hit.abs,kind,pw,ph,dw,dh,duration:kind==='image'?0:duration,hasVideo:!!v&&pw>0&&ph>0,hasAudio:kind!=='image'&&!!a,channels:a?+a.channels||2:0,matrix,hdr,slack,steady,mpeg:/^mpeg(ts)?$/.test(String(j.format&&j.format.format_name||''))};
+  const out={alpha,retag,codec:v?String(v.codec_name||''):'',pix:v?String(v.pix_fmt||''):'',abs:hit.abs,kind,pw,ph,dw,dh,duration:kind==='image'?0:duration,hasVideo:!!v&&pw>0&&ph>0,hasAudio:kind!=='image'&&!!a,channels:a?+a.channels||2:0,matrix,hdr,slack,steady,start:num(+(j.format&&j.format.start_time),0),mpeg:/^mpeg(ts)?$/.test(String(j.format&&j.format.format_name||''))};
   // 早多少、晚多少都从 ffmpeg 认的文件开头数起。没有数据的声音量不到采样率，它的开始时刻是假的，不算跟文件一起开始
   if(out.mpeg){const at=parseFloat(j.format&&j.format.start_time),late=x=>x?num(parseFloat(x.start_time)-at,0):0,on=x=>!!x&&!!x.codec_name&&(x.codec_type!=='audio'||+x.sample_rate>0)&&Math.abs(parseFloat(x.start_time)-at)<1e-5;
-    if(Number.isFinite(at))out.early={v:on(v),a:on(a),at,late:{v:late(v),a:late(a)}};}
+    if(Number.isFinite(at))out.early={v:on(v),a:on(a),at,late:{v:late(v),a:late(a)}};if(out.hasVideo)out.whole={at:new Map(),ask:new Set()};}
   if(out.hasVideo&&out.hasAudio&&(out.mpeg||/matroska/.test(String(j.format.format_name||'')))){const w=num(parseFloat(v.start_time)-parseFloat(j.format.start_time),0);if(w>.05)out.wait=w;}
   if(kind==='image'&&!out.hasVideo)return null;if(kind!=='image'&&!out.hasVideo&&!out.hasAudio)return null;
   if(kind!=='image'&&out.hasVideo&&!steady&&v.has_b_frames>0){const f=String(j.format.format_name||'');out.bflv=f==='flv';if(/\b(mp4|flv)\b/.test(f))out.leaps=await leapsOf(exe,hit.abs,v.index,num(+j.format.start_time,0),duration,j0);if(out.leaps===null)return out;}
   if(mcache.size>500)mcache.delete(mcache.keys().next().value);mcache.set(key,out);return out;}
 // 这一份时间线真正要用到的素材：画出来的、出声的（muted 的轨上的音频、隐藏又不出声的画面不算）
-function usedMedia(doc,seen){const s=new Set();const fl=M.fillOf(doc.canvas);if(fl&&fl.kind==='image')s.add(fl.media);   // 背景图
-  for(const t of doc.tracks||[]){if(!t||t.kind==='text')continue;
-  for(const c of t.clips||[]){if(!c||c.hidden||c.solid||typeof c.media!=='string'||!c.media)continue;
-    const sound=!t.muted&&!c.freeze&&(num(c.volume,1)>0||c.keys&&c.keys.volume&&c.keys.volume.length);if(t.kind==='audio'?sound&&!seen:!t.hidden||sound&&!seen)s.add(c.media);}}return [...s];}
+function audible(c,Sa,Sb){
+  return !c.hidden&&!c.solid&&(!c.freeze||needReverse(c))&&c.media&&media.kindOf(c.media)!=='image'&&
+    (num(c.volume,1)>0||c.keys?.volume?.length)&&Math.max(Sa,Math.round(c.start*SR))<Math.min(Sb,Math.round(M.end(c)*SR));
+}
+// 用展开过转场和后期替换的时间线。画面按实际占用的帧，声音按样本，隐藏的画面轨仍可出声。
+function inputsFor(doc,opts,pending){
+  const {cv,fr,tracks,N,Fa,Fb,Sa,Sb}=spanOf(doc,opts),pictures=new Set(),all=new Set(),looks=[];
+  const video=opts.sound!=='wav'&&opts.sound!=='mp3';
+  if(video&&cv.fill?.kind==='image')pictures.add(cv.fill.media);
+  for(const t of tracks){
+    if(video&&t.kind==='video'&&!t.hidden)for(const {clip:c,a,b} of trackSlots(t,fr,N)){
+      if(b<Fa||a>=Fb)continue;
+      if(needReverse(c))pending?.add(c.pending_id||c.id);
+      if(c.lut)looks.push(c);
+      if(!c.solid&&!c.adjust&&c.media)pictures.add(c.media);
+    }
+    if(t.kind!=='text'&&!t.muted)for(const c of t.clips)if(audible(c,Sa,Sb)){
+      if(needReverse(c))pending?.add(c.pending_id||c.id);
+      all.add(c.media);
+    }
+  }
+  return {pictures:[...pictures],all:[...new Set([...pictures,...all])],looks};
+}
+function usedMedia(doc,seen,opts={},pending){const deps=inputsFor(doc,opts,pending);return seen?deps.pictures:deps.all;}
 async function pool(list,n,fn){let i=0;await Promise.all(Array.from({length:Math.min(n,list.length)},async()=>{while(i<list.length)await fn(list[i++]);}));}
 const names=list=>list.slice(0,8).join('、')+(list.length>8?` 等 ${list.length} 个`:'');
 function pngSize(b){if(!b||b.length<24||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(12)!==0x49484452)return null;const w=b.readUInt32BE(16),h=b.readUInt32BE(20);return w>0&&h>0&&w<=16384&&h<=16384?{w,h}:null;}
@@ -874,7 +929,7 @@ function sweep(dir){let list=[];try{list=fs.readdirSync(dir,{withFileTypes:true}
   if(gone)try{fs.rmSync(p,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}}}
 // 软件被关时（进程退出）正在导出的那一个：临时文件夹同步删一遍（ffmpeg 还占着的删不掉，下次导出前 sweep 再删）
 process.on('exit',()=>{dropCopies();const j=cur;if(j&&j.tmp)try{fs.rmSync(j.guard?j.guard.temp(j.tmp):j.tmp,{recursive:true,force:true});}catch{}});
-async function start(o,ctx){if(cur)throw Error('上一个还在导出。');
+async function start(o,ctx){if(cur)throw Object.assign(Error('上一个还在导出。'),{code:'BUSY'});
   const id='x'+Date.now().toString(36)+crypto.randomBytes(3).toString('hex');let done;const me={id,folder:ctx.folder,stopped:false,run:null,pid:null,finished:new Promise(r=>{done=r;}),stage:'prepare',framesDone:0,cur:0};
   cur=me;let tmp=null;
   try{const folder=ctx.folder,doc=o.doc;if(!doc||!Array.isArray(doc.tracks))throw Error('没收到时间线。');const editor=ctx.editor?require('./export-options.cjs'):null;
@@ -888,54 +943,87 @@ async function start(o,ctx){if(cur)throw Error('上一个还在导出。');
           t.clips.some(c=>!c.hidden&&String(c.text||'').trim())))
         throw Error('未核。无字幕版需要先有字幕轨，当前没有。请在「字幕」轨添加字幕。');
     }
-    const rels=usedMedia(doc),info=Object.create(null),bad=[];
+    const {all:rels,pictures,looks}=inputsFor(doc,opts),info=Object.create(null),bad=[];
     if(guard)for(const rel of rels){
       try{guard.source(rel);}catch{bad.push(rel);}
     }
     if(bad.length)throw Error('这些素材不在项目里、不存在或含有链接，没有开始导出：'+names(bad.sort()));
     await pool(rels,4,async rel=>{if(me.stopped)return;const hit=inside.parts(rel)&&media.kindOf(rel)?(guard?guard.source(rel):inside.stat(folder,rel)):null;const m=hit&&hit.st.isFile()?await probeMedia(hit,me):null;if(m)info[rel]=m;else bad.push(rel);});
+    if(me.stopped)throw STOP;
     if(bad.length)throw Error('这些素材在项目外、不存在或读不出来，没有开始导出：'+names(bad.sort()));
+    // 用到了时刻往回跳过的 ts、mpg 里说不准的那一截：不出片（clock.cjs）。很大的一份要查一会儿，先让窗口说一声，按停也马上停
+    if(!ctx.guarded)await Promise.race([require('./clock.cjs').check(folder,doc,{sound:opts.sound,from:opts.from,to:opts.to,slow:()=>{try{ctx.send('export-progress',{id,stage:'check',percent:0});}catch{}}}),new Promise(r=>{me.wake=r;})]);
+    if(me.stopped)throw STOP;
     // 用户点过「用这一版」的地方还露着没处理过的原片：不出片，说清楚（窗口和后台都走这里）
     if(!ctx.guarded)await require('./post-guard.cjs').check(folder,doc,{sound:opts.sound,from:opts.from,to:opts.to,window:!!ctx.editor});   // guarded：headless.cjs 自己已经过了，带着成员写的原因
     if(me.stopped)throw STOP;
     // 试显卡编码可能要等几分钟（机器忙），这期间按停照样马上停
     // 只出声音不编画面，不用试显卡编码
     const sound=opts.sound==='wav'||opts.sound==='mp3';
-    const stopped=()=>me.stopped,av1=usedMedia(doc,true).filter(rel=>info[rel].codec==='av1'&&info[rel].hasVideo);
+    const stopped=()=>me.stopped,av1=pictures.filter(rel=>info[rel].codec==='av1'&&info[rel].hasVideo);
     const p=sound?await baseProbe():await Promise.race([pick(stopped).then(p=>forAv1(p,av1,stopped)),new Promise(r=>{me.wake=r;})]);if(me.stopped||!p)throw STOP;
     if(sound&&!p.ffmpeg)throw Error('没找到 ffmpeg，导不了声音。');if(opts.sound==='mp3'&&!p.mp3)throw Error('这台电脑的 ffmpeg 里没有 mp3 编码（libmp3lame），出不了 mp3，可以改出 wav。');
     const ch=sound?{encoder:null}:chooseEncoder(p);if(ch.error)throw Object.assign(Error(ch.error),{noEncoder:!!ch.noEncoder,busy:!!ch.busy,encoders:p.ffmpeg&&!ch.busy?[...p.encoders,...(p.cpu?['libx264']:[])]:undefined});me.ffmpegId=p.id;
-    const hdr=sound?[]:rels.filter(rel=>info[rel].hdr);if(hdr.length&&!p.hdr)throw Error('没开始导出。这台电脑的导出工具转不了 HDR 画面，直接导会发灰。可以找Viola帮忙换完整版导出工具、重启软件，或先从时间线拿掉后再导。HDR 素材：'+names(hdr.sort()));
+    const hdr=pictures.filter(rel=>info[rel].hdr);if(hdr.length&&!p.hdr)throw Error('没开始导出。这台电脑的导出工具转不了 HDR 画面，直接导会发灰。可以找Viola帮忙换完整版导出工具、重启软件，或先从时间线拿掉后再导。HDR 素材：'+names(hdr.sort()));
     if(opts.loudness!=null&&!p.loud)throw Error('没开始导出，因为这台电脑的导出工具不支持调整响度。可以选「保持原样」直接导出，或换成完整版导出工具后再试。');
     const texts=Object.create(null),bufs=[];let n=0;
     for(const t of Array.isArray(o.texts)?o.texts:[]){if(!t||typeof t.id!=='string'||!(t.png instanceof Uint8Array))continue;const b=Buffer.from(t.png.buffer,t.png.byteOffset,t.png.byteLength),d=pngSize(b);if(!d)continue;
       const file='t'+String(++n).padStart(5,'0')+'.png';texts[t.id]={file,w:d.w,h:d.h,scale:num(t.scale,1)>0?t.scale:1};bufs.push([file,b]);}
-    const pl=plan(doc,{...opts,editorAudio:!!guard&&sound,encoder:ch.encoder,cli:p.cli,hwdec:sound?null:hwDec(ch.encoder),luts:GX.loadLuts(folder,doc)},info,texts);
+    const how={...opts,editorAudio:!!guard&&sound,encoder:ch.encoder,cli:p.cli,hwdec:sound?null:hwDec(ch.encoder),luts:GX.loadLuts(folder,{tracks:[{clips:looks}]})};
+    const pl=await aimed(Object.values(info),()=>plan(doc,how,info,texts),me);if(me.stopped)throw STOP;
     if(guard)for(const rel of rels)guard.source(rel);
     const baseName=cleanName(opts.name||doc.name),dir=guard?guard.directory():opts.draftDir?draftDirOf(folder,opts.draftDir):dirOf(folder,'导出/'+baseName+'.'+pl.format);if(!guard)sweep(dir);   // 页面只清理自己创建的临时目录。
     const relDir=path.relative(fs.realpathSync.native(folder),dir).split(path.sep).join('/');
-    // 同名的成片已经有了：默认不盖，另存成 _2、_3；opts.replace（插件出片的 --replace）才盖，但 opts.keep 里列的（交给过用户的）无论如何不盖
+    // 强制重出只跳过复用。最后占名字时，普通出片和剪辑页一样保留原件。
     const wanted=baseName+'.'+pl.format,keepRel=new Set((Array.isArray(opts.keep)?opts.keep:[]).map(String));
-    const relOf=n=>path.relative(fs.realpathSync.native(folder),path.join(dir,n)).split(path.sep).join('/');
-    const replace=opts.replace===true&&!keepRel.has(relOf(wanted));
-    const file=pl.branches?wanted:replace?wanted:uniqueName(baseName,pl.format,x=>fs.existsSync(path.join(dir,x)));
+    const file=pl.branches?wanted:uniqueName(baseName,pl.format,x=>fs.existsSync(path.join(dir,x)));
+    me.publisher=guard||require('./export-options.cjs').boundary(folder,opts.draftDir);
     tmp=fs.mkdtempSync(path.join(dir,'.creator-export-'));if(!inside.within(fs.realpathSync.native(folder),fs.realpathSync.native(tmp)))throw Error(inside.OUT);
     if(guard)guard.temp(tmp);
     fs.writeFileSync(path.join(tmp,'owner.txt'),'creator-export pid='+process.pid+' at='+Date.now()+'\n');for(const [f,b] of bufs)fs.writeFileSync(path.join(tmp,f),b);
     if(me.stopped)throw STOP;
-    Object.assign(me,{tmp,dir,relDir,file,wanted,replace,protectedName:opts.replace===true&&!replace,plan:pl,encoder:ch.encoder,t0:Date.now()});
+    me.filmed=files=>require('./post-film.cjs').keep(folder,doc,{from:opts.from,to:opts.to,sound:opts.sound},files);   // 记下成片从头到尾用了哪份素材的哪几秒
+    // 编到一半编码器自己断了：换下一种，画面从头再出（声音已经做好了，不用重来）
+    if(!sound)me.swap=async()=>{const gone=[...(me.switched||[]),me.encoder],enc=await following(gone,p);if(!enc||me.stopped)return false;
+      const next={...how,encoder:enc,hwdec:hwDec(enc)},again=await aimed(Object.values(info),()=>plan(doc,next,info,texts),me);if(me.stopped)return false;
+      for(const k of ['encoder','video','direct','mux','extraMux'])pl[k]=again[k];Object.assign(me,{encoder:enc,switched:gone});return true;};
+    Object.assign(me,{tmp,dir,relDir,file,wanted,protectedName:keepRel.has(relDir+'/'+wanted),plan:pl,encoder:ch.encoder,t0:Date.now()});
     if(pl.branches||ctx.changed)me.strict=true;
     runJob(me,ctx).finally(done);
     return {id,file:relDir+'/'+file,width:pl.width,height:pl.height,frames:pl.frames,encoder:ch.encoder,cpu:!!ch.cpu};   // cpu：这一遍是处理器编码（会慢），页面和插件据此说一句
   }catch(e){
     if(o?.opts?.variants!==undefined&&e!==STOP&&e instanceof Error&&!e.message.includes('未核'))e.message='未核。'+e.message;
-    if(tmp)try{fs.rmSync(me.guard?me.guard.temp(tmp):tmp,{recursive:true,force:true});}catch{}if(cur===me)cur=null;done();if(e===STOP)throw Error('已经停了。');throw e;}}
+    if(tmp)try{fs.rmSync(me.guard?me.guard.temp(tmp):tmp,{recursive:true,force:true});}catch{}if(cur===me)cur=null;done();if(e===STOP)throw Object.assign(Error('已经停了。'),{code:'STOPPED'});throw e;}}
 function progress(j){const pl=j.plan,total=pl?pl.frames:0,v=j.framesDone+j.cur;const ad=pl&&pl.audio.length?j.audioDone/pl.audio.length:0;
   const pct=j.stage==='audio'?5*ad:j.stage==='loud'?5:j.stage==='video'?5+92*(total?v/total:0):j.stage==='mux'?97+3*clamp(j.muxDone||0,0,1):j.stage==='done'?100:0;
   return {id:j.id,done:j.stage==='audio'?0:Math.min(total,v),total,stage:j.stage,percent:Math.round(clamp(pct,0,100)*10)/10};}
 // 起一个 ffmpeg（经 media.run，在临时文件夹里跑）。-progress 的 frame= 记成进度，别的行留最后几行当出错原因
 // 起过的 ffmpeg 记进临时文件夹的 ffmpeg.pids：出片的程序被强行结束时它们可能还活着、占着临时文件，插件那边（plugins/cut/main.py 的 leftovers）照这份结束它们再删
-function notePid(j,pid){try{if(j.tmp)fs.appendFileSync(path.join(j.tmp,'ffmpeg.pids'),pid+'\n');}catch{}}
+// 只给长任务查一次进程创建时间。短任务结束后取消查询，避免每个小片段都启动 Python。
+const birthScript=`import ctypes,sys
+k=ctypes.windll.kernel32
+h=k.OpenProcess(0x1000,False,int(sys.argv[1]))
+if h:
+ t=[ctypes.c_ulonglong() for _ in range(4)]
+ if k.GetProcessTimes(h,*map(ctypes.byref,t)):print(t[0].value)
+ k.CloseHandle(h)`;
+function notePid(j,pid,live){
+  const py=process.env.CREATOR_PYTHON;
+  if(process.platform!=='win32'||!py||!path.isAbsolute(py)||!j.tmp)return;
+  const seen=Date.now(),tmp=j.tmp,active=()=>live()&&j.tmp===tmp&&j.pid===pid&&!j.stopped;
+  const timer=setTimeout(()=>{
+    if(!active())return;
+    require('node:child_process').execFile(py,['-I','-S','-c',birthScript,String(pid)],
+      {windowsHide:true,timeout:3000},(err,out)=>{
+        if(err||!active()||!/^\d{18,19}$/.test(out.trim()))return;
+        // 父进程收到号码后才启动的同号进程绝不能写进记录。
+        if((BigInt(out.trim())-116444736000000000n)/10000n>BigInt(seen))return;
+        try{fs.appendFileSync(path.join(tmp,'ffmpeg.pids'),pid+':'+out.trim()+'\n');}catch{}
+      });
+  },1000);
+  timer.unref();
+  return timer;
+}
 function track(j,r){(j.runs||(j.runs=new Set())).add(r);j.run=r;const off=()=>{j.runs.delete(r);if(j.run===r)j.run=null;};return off;}
 function checkedRun(j,args,options){
   if(j.strict){
@@ -948,20 +1036,47 @@ function checkedRun(j,args,options){
       }
     }
   }
-  return media.run(args,options);
+  let timer,live=true;
+  const run=media.run(args,{...options,onPid:pid=>{
+    j.pid=pid;timer=notePid(j,pid,()=>live);
+  }});
+  const done=()=>{live=false;clearTimeout(timer);};
+  run.promise.then(done,done);return run;
 }
-function exec(j,args,onFrame){const tail=[];const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},
+function exec(j,args,onFrame){const tail=[];const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,
   onLine:l=>{const m=/^frame=(\d+)/.exec(l);if(m){if(onFrame)onFrame(+m[1]);}else if(!/^\w+=/.test(l)){tail.push(l);if(tail.length>12)tail.shift();}}});
   const off=track(j,r);return r.promise.then(x=>{off();if(j.stopped)throw STOP;if(x.code!==0)throw Object.assign(Error('ffmpeg 出错'),{exitCode:x.code,detail:tail.join('\n')||x.last});return x;},
     e=>{off();if(j.stopped)throw STOP;throw e;});}
 // 量响度：loudnorm 第一遍把量到的数以 JSON 打在最后几行，收下全部输出（最多 400 行）再取最后那一块
 // both：回 {json, lines}（混音顺手量的那条要全部输出，最多 4000 行）
-function measure(j,args,both){const lines=[],cap=both?4000:400;const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},onLine:l=>{lines.push(l);if(lines.length>cap)lines.shift();}});
+// 静音区间单独收，日志只留结尾给响度和错误提示用。
+function silenceLine(state,line){
+  const m=/silence_(start|end):\s*(-?[\d.]+)/.exec(line);
+  if(!m)return false;
+  const at=Math.max(0,+m[2]);
+  if(m[1]==='start'){
+    if(state.open!=null)state.bad=true;
+    state.open=at;
+  }else{
+    if(state.open==null||at<state.open)state.bad=true;
+    else state.spans.push([state.open,at]);
+    state.open=null;
+  }
+  return true;
+}
+function audioLog(){
+  const lines=[],state={spans:[]};lines.silences=state;
+  return {lines,onLine:l=>{
+    if(silenceLine(state,l))return;
+    lines.push(l);if(lines.length>400)lines.shift();
+  }};
+}
+function measure(j,args,both){const {lines,onLine}=audioLog();const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onLine});
   const off=track(j,r);return r.promise.then(x=>{off();if(j.stopped)throw STOP;if(x.code!==0)throw Object.assign(Error('ffmpeg 出错'),{detail:lines.slice(-12).join('\n')});
     const text=lines.join('\n'),a=text.lastIndexOf('{'),b=text.lastIndexOf('}');let json=null;try{json=a>=0&&b>a?JSON.parse(text.slice(a,b+1)):null;}catch{}return both?{json,lines}:json;},
     e=>{off();if(j.stopped)throw STOP;throw e;});}
-// 出完的声音量静音和整体响度（和画面同时做）：收下全部输出（最多 4000 行）
-function listen(j,args){const lines=[];const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onPid:pid=>{j.pid=pid;notePid(j,pid);},onLine:l=>{lines.push(l);if(lines.length>4000)lines.shift();}});
+// 出完的声音量静音和整体响度（和画面同时做）
+function listen(j,args){const {lines,onLine}=audioLog();const r=checkedRun(j,args,{mode:'lines',cwd:j.tmp,max:1e6,onLine});
   const off=track(j,r);return r.promise.then(x=>{off();if(j.stopped)throw STOP;return x.code===0?lines:null;},e=>{off();if(j.stopped)throw STOP;return null;});}
 // 编画面时顺手量黑屏：每一段的 metadata 文件里 lavfi.black_start、black_end 是这一段里的秒（一段开头是 0）；接成整片的秒，段与段接着黑的连起来，只留 0.25 秒以上的
 function blackFrom(texts,offs,end){const segs=[];let open=null;
@@ -986,6 +1101,16 @@ function markedRight(text,length){if(!text)return true;if(!text.endsWith('\n'))r
 async function silence(file,samples){const bytes=samples*4,h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+bytes,4);h.write('WAVEfmt ',8);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(2,22);
   h.writeUInt32LE(SR,24);h.writeUInt32LE(SR*4,28);h.writeUInt16LE(4,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(bytes,40);
   const fh=await fs.promises.open(file,'w');try{await fh.write(h);const z=Buffer.alloc(1<<20);for(let left=bytes;left>0;left-=z.length)await fh.write(z,0,Math.min(left,z.length));}finally{await fh.close();}}
+// 编到一半是不是编码器自己断的：和后期工具包 postkit/media.py 的 broke 同一套。被人停掉的（没留一句话就退了）、硬盘满、滤镜写错、素材坏，都不算，换一种编码也一样
+function broke(enc,e){const text=String(e&&(e.detail??e.ff??e.last)||''),code=e&&(e.exitCode??e.code),name=String(enc||'').replace(/^h264_/,'(?:h264|hevc)_');
+  if(!enc||code===0||/No space left|ENOSPC|Permission denied|Access is denied|Read-only file system/i.test(text))return false;
+  if(/video encoding failed|Error (?:submitting (?:a )?(?:video )?frame to the encoder|encoding a frame)|OpenEncodeSession|EncodePicture/i.test(text))return true;
+  if(/Error (?:writing|muxing|closing file|opening (?:input|output))|filter|before EOF|Error (?:while )?decoding|Invalid NAL|moov atom|not divisible/i.test(text))return false;
+  return new RegExp('\\[(?:vost#\\S*/)?'+name+' @ [^\\n]*(?:error|fail|invalid)','i').test(text)||!text.trim()&&(code>=0xC0000000&&code<0xD0000000&&code!==0xC000013A&&code!==0xC0000142||[-4,-6,-7,-8,-11].includes(code));}
+// 断了以后换哪一种：同一份 ffmpeg 里挨个试没断过的显卡编码，都不行用处理器；没有别的了回 null
+async function following(gone,p=lastProbe&&lastProbe.p){if(!p||!p.ffmpeg)return null;
+  for(const e of wanted(p))if(!gone.includes(e)&&await tryEncoder(e,p)==='ok')return e;
+  return p.cpu&&!gone.includes('libx264')?'libx264':null;}
 const encoderBroke=d=>/nvenc|qsv|amf|libx264|encoder/i.test(String(d||''))&&/init|open|fail|error/i.test(String(d||''));
 function why(e,stage){const d=String(e&&(e.detail||e.message)||'');
   if(/No space left|ENOSPC|not enough space/i.test(d))return '磁盘空间不够，没有导出完。';
@@ -1018,13 +1143,16 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
       if(m&&Number(m.input_i)>-70){await setLoudness(j,pl,{i:Number(m.input_i),peak:Number(m.input_tp)},T);return;}}
     const src=['-f','concat','-safe','0','-i','a.ffconcat'];t0=Date.now();
     j.heard=await listen(j,['-hide_banner','-nostdin','-nostats',...src,'-vn','-af',LISTEN(),'-f','null','-']);j.heardSec=(Date.now()-t0)/1000;};
-  const picture=async()=>{j.stage='video';
+  const picture=async()=>{for(;;)try{return await shoot();}catch(e){
+    if(e===STOP||j.stopped||!j.swap||!broke(j.encoder,e))throw e;
+    if(j.ffmpegId)forget(j.ffmpegId,j.encoder);if(!await j.swap())throw e;j.framesDone=0;j.cur=0;}};
+  const shoot=async()=>{j.stage='video';
     for(const v of pl.video){if(j.stopped||j.failed)throw STOP;
       fs.writeFileSync(T(v.name+'.txt'),v.script);for(const [f,b] of v.files||[])fs.writeFileSync(T(f),b);let got=-1;const go=args=>exec(j,args,f=>{got=f;j.cur=Math.min(f,v.frames);});
       // 只有一段画面：这一条直接出成片（带上做好的声音），后面不再合成
       const args=pl.direct?pl.direct(j.loud?['-i',pl.loud.file]:['-f','concat','-safe','0','-i','a.ffconcat'],!!j.loud):v.args;
       const torn=()=>v.hw&&v.taps.some(x=>fs.statSync(T(x.file),{throwIfNoEntry:false})?.size>0);
-      try{await go(args);if(torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn)throw e;
+      try{await go(args);if(torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn||broke(j.encoder,e))throw e;
         // 显卡解码起不来（驱动坏了、显卡被别的程序占满、被关掉），或者解出来的画面缺了一块：这一段换处理器解码重做一遍，编码照旧用显卡；滤镜图里的 format 在处理器解码时什么都不做，
         // 出的画面和显卡解的一样。起不来的，以后这次运行不再试显卡解码；缺一块的可能只是碰巧那一下，下次照旧用显卡（每次都有旁路看着），再缺一次才不试了。结果里 decoder 照实写 cpu
         if(!e.torn||tornBefore)hwOff=true;else tornBefore=true;j.cpuDecoded=true;got=-1;j.cur=0;fs.writeFileSync(T(v.name+'.txt'),noTap(v.script,v.taps));await go(noHw(args));}
@@ -1036,37 +1164,31 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
       await exec(j,j.loud?pl.loud.mux:pl.mux,f=>{j.muxDone=f/pl.frames;});
       if(pl.extraMux&&!j.stopped)await exec(j,pl.extraMux);}
     if(j.stopped)throw STOP;
-    // 导出途中别人放了同名文件进来：不盖（要盖的那种照盖）。要盖的被别的程序占着、换不了名：另存，照实说
     let file=j.file,replaced=false;
     let more;
     if(pl.branches){
       const stem=path.basename(j.wanted,'.'+pl.format);
       const items=pl.branches.map(v=>({out:v.out,stem:v.id?stem.slice(0,70)+v.suffix:stem}));
-      const files=j.guard.batch(j.tmp,items,pl.format,()=>j.stopped||ctx.cancelled?.());
+      const files=await j.guard.batch(j.tmp,items,pl.format,()=>j.stopped||ctx.cancelled?.());
       file=files[0];
       more=pl.branches.slice(1).map(v=>({state:'done',ok:true,variant:v.kind,file:j.relDir+'/'+files[v.id],stamp:stampOf(path.join(j.dir,files[v.id]),ctx.job),
         width:v.width,height:v.height,frames:pl.frames,fps:[pl.fps.num,pl.fps.den],rate:v.rate,
         seconds:Math.round((Date.now()-j.t0)/100)/10,measured:{error:'未核。黑屏只量了有字幕主版。'}}));
-    }else if(j.guard){
-      file=await j.guard.publish(j.tmp,pl.out,path.basename(j.wanted,'.'+pl.format),pl.format);
     }else{
-    const existed=fs.existsSync(path.join(j.dir,file));
-    const other=()=>uniqueName(cleanName(path.basename(j.wanted,'.'+pl.format)),pl.format,x=>fs.existsSync(path.join(j.dir,x)));
-    if(existed&&!j.replace)file=other();
-    try{fs.renameSync(T(pl.out),path.join(j.dir,file));replaced=j.replace&&existed;}catch(e){if(!j.replace)throw e;file=other();fs.renameSync(T(pl.out),path.join(j.dir,file));j.locked=true;}
+      file=await j.publisher.publish(j.tmp,pl.out,path.basename(j.wanted,'.'+pl.format),pl.format);
     }
     j.stage='done';
     const v0=pl.video.length?pl.video[0].from:0,fps=pl.fps.num/pl.fps.den;
     const black=readMarks(pl.video.map(v=>T(v.name)),pl.video.map(v=>(v.from-v0)/fps),pl.duration);   // null 是没量成
     const heard=j.heard?parseMeasure(j.heard,pl.samples/SR):null;
-    result=['export-done',{...(more?{variant:'有字幕',more}:{}),id:j.id,file:j.relDir+'/'+file,wanted:j.relDir+'/'+j.wanted,replaced,protectedName:!!j.protectedName,locked:!!j.locked,abs:path.join(j.dir,file),stamp:stampOf(path.join(j.dir,file),ctx.job),raw:heard?{black,silence:heard.loudness==null?null:heard.silence,loudness:heard.loudness,seconds:Math.round((j.heardSec||0)*10)/10}:null,seconds:Math.round((Date.now()-j.t0)/100)/10,encoder:j.encoder,cpu:j.encoder==='libx264',motion:pl.motion,frames:pl.frames,width:pl.width,height:pl.height,fps:[pl.fps.num,pl.fps.den],range:pl.range,frame:pl.frame,rate:pl.rate,loudness:j.loud||null,decoder:!pl.video.some(v=>v.hw)?'cpu':j.cpuDecoded?'cpu-after-gpu-failed':'gpu'}];
+    result=['export-done',{...(more?{variant:'有字幕',more}:{}),id:j.id,file:j.relDir+'/'+file,wanted:j.relDir+'/'+j.wanted,replaced,protectedName:!!j.protectedName,locked:!!j.locked,abs:path.join(j.dir,file),stamp:stampOf(path.join(j.dir,file),ctx.job),raw:heard?{black,silence:heard.loudness==null?null:heard.silence,loudness:heard.loudness,seconds:Math.round((j.heardSec||0)*10)/10}:null,seconds:Math.round((Date.now()-j.t0)/100)/10,encoder:j.encoder,cpu:j.encoder==='libx264',...(j.switched?{switched:j.switched}:{}),motion:pl.motion,frames:pl.frames,width:pl.width,height:pl.height,fps:[pl.fps.num,pl.fps.den],range:pl.range,frame:pl.frame,rate:pl.rate,loudness:j.loud||null,decoder:!pl.video.some(v=>v.hw)?'cpu':j.cpuDecoded?'cpu-after-gpu-failed':'gpu'}];
   }catch(e){result=e===STOP||j.stopped?['export-stopped',{id:j.id}]:['export-failed',{id:j.id,encoder:j.encoder,exitCode:e?.exitCode,why:pl.branches?'未核。多版导出失败，请检查编码器并行能力和磁盘是否支持硬链接，或单独导出主版。':j.guard&&e?.publish?e.message:why(e,e&&e.stage||j.stage),detail:String(e&&(e.detail||e.message)||'').slice(0,2000)}];
     // 编画面时编码器自己出错（驱动坏了、显卡被关掉）：不再信它试成过，下次导出重新试
     if(result[0]==='export-failed'&&(e&&e.stage||j.stage)==='video'&&j.ffmpegId&&encoderBroke(result[1].detail))forget(j.ffmpegId,j.encoder);}
   finally{clearInterval(tick);
     try{await fs.promises.rm(j.guard?j.guard.temp(j.tmp):j.tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{}
-    if(cur===j)cur=null;if(result[0]==='export-done'&&!ctx.guarded)require('./post-guard.cjs').note(ctx.folder,'film',result[1].file,[]);send(...result);}}   // 用户自己在窗口里又出了一次同名的：成员以前那条不再说
-function killAll(j){if(j.run)j.run.kill();for(const r of j.runs||[])r.kill();}
+    if(cur===j)cur=null;if(result[0]==='export-done'&&j.filmed)j.filmed([result[1].file,...(result[1].more||[]).map(v=>v.file)]);if(result[0]==='export-done'&&!ctx.guarded)require('./post-guard.cjs').note(ctx.folder,'film',result[1].file,[]);require('../tally.cjs').exported(...result,{ai:!!ctx.guarded,trial:/^\.creator\//.test(j.relDir||'')});send(...result);}}   // 用户自己在窗口里又出了一次同名的：成员以前那条不再说
+function killAll(j){if(j.run&&!j.runs?.has(j.run))j.run.kill();for(const r of j.runs||[])r.kill();}
 async function stop(id){const j=cur;if(!j||id&&j.id!==id)return {stopped:false};j.stopped=true;killAll(j);if(j.wake)j.wake();await j.finished;return {stopped:true};}
 function stopAll(){const j=cur;if(!j)return Promise.resolve();j.stopped=true;killAll(j);if(j.wake)j.wake();return j.finished;}
 // 现在在导出的那一个（测试核进程号、临时文件夹用）
@@ -1075,7 +1197,7 @@ function current(){return cur?{id:cur.id,pid:cur.pid,tmp:cur.tmp||null,stage:cur
 // 从项目里一份视频取第 t 秒那一帧（时刻不晚于 t 的最后一帧，同 video 元素），缩到 w×h 给出 RGBA。只解码不编码视频（rawvideo）
 async function grab(folder,o){const rel=String(o.file||'');const hit=inside.parts(rel)?inside.stat(folder,rel):null;if(!hit||!hit.st.isFile())throw Error('没找到这份视频。');
   const m=await probeMedia(hit);let w=Math.round(num(o.w,0)),h=Math.round(num(o.h,0));if(!(w>0&&h>0)){if(!m||!m.hasVideo)throw Error('这份文件里没有画面。');w=m.pw;h=m.ph;}
-  w=clamp(w,1,8192);h=clamp(h,1,8192);const t=Math.max(0,num(o.t,0)),S0=Math.max(0,t-1),from=readIn(m||{abs:hit.abs},S0,t-S0+1,!!(m&&m.early&&!m.early.v&&((await baseProbe()).cli||{}).lost));
+  w=clamp(w,1,8192);h=clamp(h,1,8192);const t=Math.max(0,num(o.t,0)),S0=Math.max(0,t-1),from=await readAt(m||{abs:hit.abs},S0,t-S0+1,!!(m&&m.early&&!m.early.v&&((await baseProbe()).cli||{}).lost));
   const vf=from.head+`settb=1/1000000000,setpts='(T-${fx(t-S0+TEPS,9)})/TB',fps=fps=30:start_time=0:round=up,scale=${w}:${h}:flags=bicubic,format=rgba`;
   const r=await media.run(['-hide_banner','-nostdin','-loglevel','error',...from.args,'-an','-sn','-dn',
     '-vf',vf,'-frames:v','1','-f','rawvideo','-c:v','rawvideo','-'],{max:w*h*4+16}).promise;
@@ -1083,7 +1205,7 @@ async function grab(folder,o){const rel=String(o.file||'');const hit=inside.part
 
 // ---- 出完片自己量黑屏、静音和响度（短的黑屏看片时容易漏） ----
 // 只处理声音的 ffmpeg 都带 -vn：给 ffmpeg 排队的程序一般把带 -vn 的算小活，处理器不太忙就放行，不和编画面的重活抢名额
-// 一遍 ffmpeg：能用显卡解码就用（-hwaccel auto，用不了自动退回），画面缩成 160×90 再找黑屏（0.25 秒以上），声音找 -50 dB 以下 1.5 秒以上的静音，再量整体响度
+// 一遍 ffmpeg：先带着显卡解码读（-hwaccel auto）。有的核显上它一起就崩，不会自己退回：退出码不是 0 就不带显卡从头再读一遍（readTwice）。画面缩成 160×90 再找黑屏（0.25 秒以上），声音找 -50 dB 以下 1.5 秒以上的静音，再量整体响度
 const MEASURE={blackSec:0.25,pixTh:0.10,picTh:0.98,silenceDb:-50,silenceSec:1.5,loud:[-18,-12]};
 // 黑的画面上压着字幕、角标、小人时，黑的不到 98%，上面那条量不出来。成片放好以后另外读一遍来量：画面缩成 160×90，接近纯黑（离全黑不到 4%）的点记成 255，别的记成 0，
 // 再把画面正中那块放大一份接在下面，等于正中多算两遍（夜景里的人和东西在正中，字幕、角标不在）。每一帧吐一个平均数，83% 以上是黑的算「大部分是黑的」。
@@ -1142,23 +1264,29 @@ function timed(run,stallMs,allMs){if(readsOff)return Promise.resolve({killed:tru
   const one={kill:()=>job.kill(),gone:job.promise.then(r=>r,error=>({error}))};reads.add(one);one.gone.then(()=>reads.delete(one));
   let timer;const late=new Promise(ok=>{timer=setInterval(()=>{const now=Date.now();if(now-last<=stallMs&&now-t0<=allMs)return;clearInterval(timer);job.kill();quitted([one.gone]).then(()=>ok({late:true}));},Math.max(10,Math.min(5000,stallMs/4,allMs/4)));});
   return Promise.race([one.gone,late]).finally(()=>clearInterval(timer));}
+// 带显卡的那一遍自己断了（退出码不是 0），不带显卡从头再读一遍。被叫停的（killed：不带 over 的 stopReads 也算）、等太久停掉的、软件要退了的、没起来的，都不再起；本来就不带显卡的（只听声音）不重来。
+// fresh 每一遍叫一次，回这一遍的行往哪儿记，两遍不混。allMs 是两遍一共的
+async function readTwice(args,fresh,stallMs,allMs){const t0=Date.now(),r=await readFilm(args,fresh(),stallMs,allMs),left=allMs-(Date.now()-t0);
+  if(r.code===0||r.killed||r.late||r.error||readsOff||left<=0||!args.includes('-hwaccel'))return r;return readFilm(noHw(args),fresh(),stallMs,left);}
 // 停掉正在抄、正在读的，回「是不是都退了」。over：软件要退了，后面的也不再起
 function stopReads(over){if(over)readsOff=true;const all=[...reads];all.forEach(r=>r.kill());return quitted(all.map(r=>r.gone));}
 // 读一遍成片（出片时给的是它的副本），回大部分是黑的那几段（成片里的秒）和整幅一个颜色的那几段（plain）；是 null 就是没量成，不往外抛
-async function covered(abs,frames,fps,onStep){const t0=Date.now(),rec=coverRecord(frames);let segs=null,plain=null;
-  try{const r=await readFilm(coverArgs(abs),l=>{rec.line(l);if(onStep)onStep(rec.count);},LIMIT.readStallMs,Infinity);if(r.code===0&&!r.late){segs=rec.segs(fps);plain=rec.plain(fps);}}catch{}
+async function covered(abs,frames,fps,onStep){const t0=Date.now();let rec,segs=null,plain=null;
+  const fresh=()=>{const mine=rec=coverRecord(frames);return l=>{mine.line(l);if(onStep)onStep(mine.count);};};
+  try{const r=await readTwice(coverArgs(abs),fresh,LIMIT.readStallMs,Infinity);if(r.code===0&&!r.late){segs=rec.segs(fps);plain=rec.plain(fps);}}catch{}
   return {segs,plain,seconds:(Date.now()-t0)/1000};}
 const LISTEN=()=>`silencedetect=n=${MEASURE.silenceDb}dB:d=${MEASURE.silenceSec},ebur128=framelog=quiet`;
 function measureArgs(abs,sound){if(sound)return ['-hide_banner','-nostdin','-nostats','-i',abs,'-vn','-af',`silencedetect=n=${MEASURE.silenceDb}dB:d=${MEASURE.silenceSec},ebur128=framelog=quiet`,'-f','null','-'];
   return ['-hide_banner','-nostdin','-nostats','-hwaccel','auto','-i',abs,
   '-vf',`scale=160:90,blackdetect=d=${MEASURE.blackSec}:pic_th=${MEASURE.picTh}:pix_th=${MEASURE.pixTh}`,'-af',`silencedetect=n=${MEASURE.silenceDb}dB:d=${MEASURE.silenceSec},ebur128=framelog=quiet`,'-f','null','-'];}
 // ffmpeg 打出来的那几行 → {black:[[起,止]], silence:[[起,止]], loudness}（成片里的秒）。静音到结尾没收尾的，止 = 成片长度
-function parseMeasure(lines,duration){const black=[],silence=[];let open=null,lufs=null,summary=false;
+function parseMeasure(lines,duration){const black=[],state=lines.silences||{spans:[]};let lufs=null,summary=false;
   for(const l of lines){let m=/black_start:\s*([\d.]+)\s+black_end:\s*([\d.]+)/.exec(l);if(m){black.push([+m[1],+m[2]]);continue;}
-    m=/silence_start:\s*(-?[\d.]+)/.exec(l);if(m){open=Math.max(0,+m[1]);continue;}
-    m=/silence_end:\s*([\d.]+)/.exec(l);if(m){silence.push([open==null?0:open,+m[1]]);open=null;continue;}
+    if(!lines.silences&&silenceLine(state,l))continue;
     if(/Summary:/.test(l))summary=true;m=/^\s*I:\s*(-?[\d.]+|-inf)\s*LUFS/.exec(l);if(m&&summary)lufs=m[1]==='-inf'?-Infinity:+m[1];}
-  if(open!=null&&duration>open+MEASURE.silenceSec-1e-3)silence.push([open,duration]);return {black,silence,loudness:lufs};}
+  const {open,spans,bad}=state,silence=spans.slice();
+  if(open!=null&&duration>open+MEASURE.silenceSec-1e-3)silence.push([open,duration]);
+  return {black,silence:bad?null:silence,loudness:lufs};}
 // 时间线这一刻有没有看得见的画面、有没有声音（flat 过的时间线；和预览同一套 alphaAt、gainAt）。声音轨上有片段就算有（音量压到 0 也算，回话说「有片段但静」）；
 // 画面里的原声音量是 0 不算（画面片段关了声音是常事）
 function shownAt(doc,t){for(const tr of doc.tracks){if(tr.hidden||tr.kind==='audio')continue;
@@ -1220,8 +1348,8 @@ function oneColour(plain,doc,offset,fps,clear=()=>false){try{if(!plain)return nu
 // 退出码是 0 还不够：ffmpeg 收尾那行写着画面走到了最后一帧、声音走到了结尾，才算真量过
 function ranThrough(lines,frames,duration){let n=null,t=null;for(const l of lines){let m=/\bframe=\s*(\d+)/.exec(l);if(m)n=+m[1];m=/\btime=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(l);if(m)t=m[1]*3600+m[2]*60+ +m[3];}
   return {picture:n===frames,sound:t!=null&&t>=duration-0.5};}
-async function inspect(abs,doc,offset,duration,fps,sound){const t0=Date.now(),lines=[];
-  const r=await readFilm(measureArgs(abs,sound),l=>lines.push(l),Infinity,LIMIT.inspectMs);if(r.error)throw r.error;
+async function inspect(abs,doc,offset,duration,fps,sound){const t0=Date.now();let lines;
+  const r=await readTwice(measureArgs(abs,sound),()=>{const mine=lines=[];return l=>mine.push(l);},Infinity,LIMIT.inspectMs);if(r.error)throw r.error;
   if(r.late)return {error:'量得太久，没等它量完',seconds:Math.round((Date.now()-t0)/100)/10};
   if(r.code!==0)return {error:'量的时候 ffmpeg 出错了：'+(lines.slice(-3).join(' ')||r.last||'').slice(0,300),seconds:Math.round((Date.now()-t0)/100)/10};
   const raw=parseMeasure(lines,duration),ran=ranThrough(lines,Math.round(duration*fps),duration);
@@ -1251,4 +1379,4 @@ function handle(op,o,ctx){o=o&&typeof o==='object'?o:{};ctx=ctx||{};
 // 项目里一份素材的大小、长度、有没有声音、是不是 HDR（隐藏窗口出片时给 flatten 算长度用）；不在项目里、读不出来回 null
 async function mediaInfo(folder,rel){const hit=inside.parts(rel)&&media.kindOf(rel)?inside.stat(folder,rel):null;return hit&&hit.st.isFile()?probeMedia(hit):null;}
 
-module.exports={readIn,soundIn,slackOf,steadyOf,cliFor,baseProbe,_hevcArgsForTest:()=>({qsv:hevcArgs(encoderArgs('h264_qsv','standard',{num:30,den:1},8e6),'h264_qsv'),nvenc:hevcArgs(encoderArgs('h264_nvenc','standard',{num:30,den:1},8e6),'h264_nvenc')}),hevcArgs,NO_FFPROBE,diagnosisProbe,ENC_WORDS,whyFailed,diagnosis,readLog,reason,retry,retryNow,setInstaller,probeReply,wanted,videoGraph,ownRate,BITRATE,maskOf,maskExpr,maskFilter,blackFrom,_draftDirOf:draftDirOf,inspect,judge,parseMeasure,measureArgs,MEASURE,_sweep:sweep,_reset,probe,pick,forget,encoderBroke,TRY_MS,KEEP_MS,BUSY,curveExpr,partExpr,fadeInExpr,fadeOutExpr,rateFor,mediaInfo,gainFilter,gainFor,spots,hold,nextGain,solid,setLoudness,hdrChain,LOUD,handle,stopAll,current,ffprobe,chooseEncoder,plan,rational,outSize,cleanName,uniqueName,trackSlots,placeStatic,shapeAt,slowPush,srcRect,adjustFilters,interpExpr,chunks,usedMedia,encoderArgs,pngSize,CANDIDATES,LIMIT,SR,readMarks,coverArgs,coverRecord,covered,mostlyBlack,oneColour,seeThrough,stopReads,stampOf,sameFilm,copyFilm,dropCopies,sweepCopies,_copiesDir:copiesDir,_forAv1:forAv1};
+module.exports={fillLayers,broke,following,readIn,readAt,aimed,seenAt,soundIn,slackOf,steadyOf,cliFor,baseProbe,_hevcArgsForTest:()=>({qsv:hevcArgs(encoderArgs('h264_qsv','standard',{num:30,den:1},8e6),'h264_qsv'),nvenc:hevcArgs(encoderArgs('h264_nvenc','standard',{num:30,den:1},8e6),'h264_nvenc')}),hevcArgs,NO_FFPROBE,diagnosisProbe,ENC_WORDS,whyFailed,diagnosis,readLog,reason,retry,retryNow,setInstaller,probeReply,wanted,videoGraph,ownRate,BITRATE,maskOf,maskExpr,maskFilter,blackFrom,_draftDirOf:draftDirOf,inspect,judge,parseMeasure,measureArgs,MEASURE,_sweep:sweep,_reset,probe,pick,forget,encoderBroke,TRY_MS,KEEP_MS,BUSY,curveExpr,partExpr,fadeInExpr,fadeOutExpr,rateFor,mediaInfo,gainFilter,gainFor,spots,hold,nextGain,solid,setLoudness,hdrChain,LOUD,handle,stopAll,current,ffprobe,chooseEncoder,plan,rational,outSize,cleanName,uniqueName,trackSlots,placeStatic,shapeAt,slowPush,srcRect,adjustFilters,interpExpr,chunks,usedMedia,encoderArgs,pngSize,CANDIDATES,LIMIT,SR,readMarks,coverArgs,coverRecord,covered,mostlyBlack,oneColour,seeThrough,stopReads,stampOf,sameFilm,copyFilm,dropCopies,sweepCopies,_copiesDir:copiesDir,_forAv1:forAv1};

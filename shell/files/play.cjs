@@ -39,12 +39,14 @@ const noFfmpeg=()=>process.env.CREATOR_CUT_NO_FFMPEG==='1'||process.env.CREATOR_
 // ---- 看清楚是什么 ----
 const probes=new Map();const PROBE_MAX=500;
 const idOf=hit=>[hit.abs,hit.st.size,hit.st.mtimeMs,hit.st.ino].join('|');
-async function probe(hit){
+async function probe(hit,viewer){
   const id=idOf(hit);if(probes.has(id))return probes.get(id);
   const job=cutMedia.run(['-v','error','-print_format','json','-show_streams','-show_format','-i',hit.abs],{exe:ffprobe(),max:4e6});
   const timer=setTimeout(()=>job.kill(),20000);   // 网络盘上卡住的：20 秒还没看完就不看了
-  let r;try{r=await job.promise;}catch(e){clearTimeout(timer);if(e&&e.code==='NOFFMPEG')return {noTool:true};return null;}
-  clearTimeout(timer);
+  if(viewer)viewer.probe=job;
+  let r;try{r=await job.promise;}catch(e){if(e&&e.code==='NOFFMPEG')return {noTool:true};return null;}
+  finally{clearTimeout(timer);if(viewer)viewer.probe=null;}
+  if(viewer?.cancelled)return null;
   let data=null;try{data=JSON.parse(r.out.toString('utf8'));}catch{}
   if(!data||!Array.isArray(data.streams))return null;
   if(probes.size>=PROBE_MAX)probes.delete(probes.keys().next().value);
@@ -89,19 +91,47 @@ function setCacheDir(userData){dir=userData?path.join(userData,'files-play'):nul
 const OUT_EXT={video:'mp4',remux:'mp4',audio:'m4a',image:'png'};
 const TYPE={mp4:'video/mp4',m4a:'audio/mp4',png:'image/png'};
 const jobs=new Map();   // 名字 -> {state:'queued'|'running'|'done'|'failed', pct, file, kind, tag, why, job}
-const ready=new Map();  // 项目记号/名字 -> 转好的文件（serve 只给这里有的）
+const JOB_MAX=500;
+let playing=null,overBudget=false;   // 播放器最近取的那份，拖动进度条还会再取
 let chain=Promise.resolve(),encoderOk=null;
 const ENCODERS=['h264_nvenc','h264_qsv','h264_amf'];
 function encoders(){const want=process.env.CREATOR_FILES_ENCODER;if(want&&ENCODERS.includes(want))return [want];return encoderOk?[encoderOk,...ENCODERS.filter(x=>x!==encoderOk)]:ENCODERS.slice();}
 const sizeOf=f=>{try{return fs.statSync(f).size;}catch{return 0;}};
-function prune(){try{const all=fs.readdirSync(dir).filter(n=>/\.(mp4|m4a|png)$/.test(n)).map(n=>{const f=path.join(dir,n);const st=fs.statSync(f);return {f,size:st.size,t:st.mtimeMs};}).sort((a,b)=>a.t-b.t);
-  let total=all.reduce((n,x)=>n+x.size,0);for(const x of all){if(total<=DIR_MAX)break;try{fs.unlinkSync(x.f);total-=x.size;}catch{}}}catch{}}
+function cachedJob(key){
+  const rec=jobs.get(key);
+  if(rec&&rec.state==='done'){
+    jobs.delete(key);
+    if(!sizeOf(rec.file))return;
+    jobs.set(key,rec);   // 再点过的留到后面淘汰
+  }
+  return rec;
+}
+function trimJobs(current){
+  if(jobs.size<=JOB_MAX)return;
+  for(const [key,r] of jobs){
+    if(r===current||key===current.headKey||r.file===playing||r.state==='running'||r.state==='queued')continue;
+    jobs.delete(key);
+    if(jobs.size<=JOB_MAX)break;
+  }
+}
+function prune(current={}){try{const all=fs.readdirSync(dir).filter(n=>/\.(mp4|m4a|png)$/.test(n)).map(n=>{const f=path.join(dir,n);const st=fs.statSync(f);return {f,size:st.size,t:st.mtimeMs};}).sort((a,b)=>a.t-b.t);
+  let total=all.reduce((n,x)=>n+x.size,0);
+  for(const x of all){
+    if(total<=DIR_MAX)break;
+    const key=path.parse(x.f).name;
+    if(x.f===playing||x.f===current.file||key===current.headKey)continue;
+    if(key.endsWith('.part')&&jobs.get(key.slice(0,-5))?.state==='running')continue;
+    try{fs.unlinkSync(x.f);total-=x.size;if(jobs.get(key)?.file===x.f)jobs.delete(key);}catch{}
+  }
+  overBudget=total>DIR_MAX;
+}catch{}}
 
 // ---- 转 ----
-const HEAD=['-hide_banner','-nostdin','-loglevel','error','-stats','-stats_period','0.5'];
+// 最后那个数：中间断过十几秒的 ts 照原来的时刻放，不让 ffmpeg 自己把后面的往前接（cut/export.cjs 的 GAP）
+const HEAD=['-hide_banner','-nostdin','-loglevel','error','-stats','-stats_period','0.5','-dts_delta_threshold','1000000'];
 function encArgs(enc){
   if(enc==='h264_nvenc')return ['-c:v','h264_nvenc','-preset','p4','-rc','vbr','-cq','23','-b:v','0','-maxrate','20M','-bufsize','40M'];
-  if(enc==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality','23'];
+  if(enc==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality','23','-bf','0'];   // 不带 B 帧：有一帧停了很久的录屏，带着会把停住前后那两帧的时刻写错
   if(enc==='h264_amf')return ['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','22','-qp_p','24'];
   return ['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','20M','-bufsize','40M'];
 }
@@ -112,7 +142,7 @@ const AAC=['-c:a','aac','-b:a','160k','-ac','2'];
 function heightOf(v){const w=Number(v&&v.width)||0,h=Number(v&&v.height)||0,r=Math.abs(rotation(v))%180===90;const shown=r?w:h;const t=Math.min(1080,shown||1080);return Math.max(2,t-(t%2));}
 // AV1 只用处理器解：不重新编码剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 cut/export.cjs 的 HW_CODECS）。
 // 以前转坏的副本不再认：名字里多记一笔
-const av1=v=>String(v&&v.codec_name||'')==='av1',made=data=>data&&av1(streams(data).v)?'|av1-cpu':'';
+const av1=v=>String(v&&v.codec_name||'')==='av1',made=data=>(data&&av1(streams(data).v)?'|av1-cpu':'')+(/^mpeg(ts)?$/.test(String(data&&data.format&&data.format.format_name||''))?'|gap':'');   // gap：中间断过十几秒的 ts，以前转的那份后面往前接了
 function videoArgs(enc,how,abs,out,v,hasAudio,limit){
   const H=heightOf(v),map=['-map','0:v:0',...(hasAudio?['-map','0:a:0']:[]),...(limit>0?['-t',String(limit)]:[])],audio=hasAudio?AAC:['-an'];
   if(how==='cuda')return [...HEAD,'-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','4','-i',abs,...map,'-vf','scale_cuda=-2:'+H+':format=nv12',...encArgs(enc),'-g','50',...audio,...TAIL(out)];
@@ -134,7 +164,7 @@ async function once(rec,args,duration){
 async function convert(rec,hit,plan,data){
   fs.mkdirSync(dir,{recursive:true});const tmp=rec.file+'.part'+path.extname(rec.file);
   const {v,a}=streams(data),full=durationOf(data),dur=rec.limit>0&&full>0?Math.min(full,rec.limit):full;rec.started=Date.now();
-  const done=()=>{if(sizeOf(tmp)>0){fs.renameSync(tmp,rec.file);prune();return true;}return false;};
+  const done=()=>{if(sizeOf(tmp)>0){fs.renameSync(tmp,rec.file);prune(rec);return true;}return false;};
   const clean=()=>{try{fs.unlinkSync(tmp);}catch{}};
   const tries=[];
   if(plan.how==='image')tries.push(()=>imageArgs(hit.abs,tmp));
@@ -158,7 +188,6 @@ async function convert(rec,hit,plan,data){
 }
 
 // ---- 给页面的几件事 ----
-function tagged(folder,key){return tags.key(folder)+'/'+key;}
 function urlOf(folder,key,file){return 'creator-media://x/'+tags.key(folder)+'/'+key+path.extname(file);}
 // eta：照已经用的时间和转到的百分比估还要几秒（转到 3% 以后才估，太早估不准）；head：长视频先转好的那一段
 // 每份转码记着是哪几个项目要的（项目记号）。别的项目拿着名字来问、来停、来要地址，一律当没有（只按名字认的话，
@@ -167,11 +196,15 @@ function own(rec,folder){if(!rec)return;if(!rec.owners)rec.owners=new Set();rec.
 function mine(rec,folder){return !!(rec&&rec.owners&&folder&&rec.owners.has(tags.key(folder)));}
 function view(folder,key,rec){
   const out={key,state:rec.state,pct:rec.pct||0,kind:rec.kind,how:rec.how};
-  if(rec.state==='done')out.url=urlOf(folder,key,rec.file);
+  if(rec.state==='done'){
+    if(!rec.ready)rec.ready=new Set();
+    rec.ready.add(tags.key(folder));
+    out.url=urlOf(folder,key,rec.file);
+  }
   if(rec.state==='failed'){out.why=rec.why||'gpu';}
   if(rec.cpu)out.cpu=true;   // 显卡编码都起不来，是处理器转的（页面照它说一句会慢些）
   if(rec.state==='running'&&rec.started&&out.pct>=3){const used=(Date.now()-rec.started)/1000;out.eta=Math.round(used*(100-out.pct)/out.pct);}
-  if(rec.headKey){const h=jobs.get(rec.headKey);if(h&&mine(h,folder)){if(h.state==='done'&&sizeOf(h.file)>0)ready.set(tagged(folder,rec.headKey),h.file);const hv=view(folder,rec.headKey,h);hv.seconds=h.limit;out.head=hv;}}
+  if(rec.headKey){const h=cachedJob(rec.headKey);if(h&&mine(h,folder)){const hv=view(folder,rec.headKey,h);hv.seconds=h.limit;out.head=hv;}}
   return out;
 }
 // 长视频（超过 HEAD_MIN 秒）要整条转码时，先单独转开头 HEAD_SEC 秒，转好就先放这一段，整条转好再换上（接着放到的地方）。
@@ -183,45 +216,54 @@ async function plan(folder,rel,o){
   const e=ext(hit.rel),kind=kindOfExt(e);if(!kind)return {how:'none'};
   if(noFfmpeg())return {how:'none',why:'off'};
   let data=null;
-  if(kind!=='image'){data=await probe(hit);if(data&&data.noTool)return {how:'none',why:'noffmpeg'};if(!data)return {how:'none',why:'unreadable'};}
+  if(kind!=='image'){data=await probe(hit,o.viewer);if(o.viewer?.cancelled)return {how:'none'};if(data&&data.noTool)return {how:'none',why:'noffmpeg'};if(!data)return {how:'none',why:'unreadable'};}
   const p=decide(e,data,o.force===true);
   if(p.how==='none'||p.how==='direct'||p.how==='try')return {how:p.how,kind:p.kind||kind,why:p.why};
   if(!dir)return {how:'none',why:'off'};
   const key=crypto.createHash('sha1').update(idOf(hit)+'|'+p.how+made(data)).digest('hex').slice(0,24),file=path.join(dir,key+'.'+OUT_EXT[p.how]);
-  const tag=tagged(folder,key);
-  let rec=jobs.get(key);
+  let rec=cachedJob(key);
   if(!rec||(rec.state==='failed'&&o.again)||rec.state==='stopped'){
     rec={state:'queued',pct:0,file,kind:p.kind,how:p.how};jobs.set(key,rec);
     if(sizeOf(file)>0){rec.state='done';rec.pct=100;const now=new Date();try{fs.utimesSync(file,now,now);}catch{}}
     else{
       if(p.how==='video'&&durationOf(data)>HEAD_MIN){
         const hk=crypto.createHash('sha1').update(idOf(hit)+'|head'+HEAD_SEC+made(data)).digest('hex').slice(0,24),hf=path.join(dir,hk+'.mp4');
-        let h=jobs.get(hk);
+        let h=cachedJob(hk);
         if(!h||h.state==='failed'||h.state==='stopped'){h={state:'queued',pct:0,file:hf,kind:'video',how:'video',limit:HEAD_SEC};jobs.set(hk,h);
           if(sizeOf(hf)>0){h.state='done';h.pct=100;}
           else{const goHead=async()=>{if(h.stopped||rec.stopped)return;h.state='running';let ok=false;try{ok=await convert(h,hit,p,data);}catch(e){h.detail=String(e&&e.message||e).slice(0,300);}h.state=ok?'done':h.stopped?'stopped':'failed';if(ok)h.pct=100;};chain=chain.then(goHead,goHead);}}
         own(h,folder);rec.headKey=hk;
       }
       const go=async()=>{if(rec.stopped)return;rec.state='running';let ok=false;try{ok=await convert(rec,hit,p,data);}catch(e){rec.detail=String(e&&e.message||e).slice(0,300);}
-        rec.state=ok?'done':rec.stopped?'stopped':'failed';if(ok)rec.pct=100;};
+        rec.state=ok?'done':rec.stopped?'stopped':'failed';if(ok)rec.pct=100;trimJobs(rec);};
       chain=chain.then(go,go);
     }
   }
   own(rec,folder);if(rec.headKey)own(jobs.get(rec.headKey),folder);   // 这个项目要的：记上（同一份原文件只会在一个项目里，guard 只认项目里的路径）
-  if(rec.state==='done')ready.set(tag,rec.file);
+  // 哪几个页面在看：转好了也记着，最后一个关掉时才解除保护、清旧文件
+  if(o.viewer){(rec.viewers??=new Set()).add(o.viewer);o.viewer.key=key;}
+  else if(rec.state==='queued'||rec.state==='running')rec.untracked=true;
+  trimJobs(rec);
   return {how:'convert',...view(folder,key,rec)};
 }
 // 转到哪了
 function state(folder,key){
   if(typeof key!=='string'||!/^[0-9a-f]{24}$/.test(key))return {state:'gone'};
-  const rec=jobs.get(key);if(!rec||!mine(rec,folder))return {state:'gone'};   // 不是这个项目要的：当没有
-  if(rec.state==='done'){if(sizeOf(rec.file)>0)ready.set(tagged(folder,key),rec.file);else{jobs.delete(key);return {state:'gone'};}}
+  const rec=cachedJob(key);if(!rec||!mine(rec,folder))return {state:'gone'};   // 不是这个项目要的：当没有
   return view(folder,key,rec);
 }
 // 页面关了预览：还没转完的停下（排着的不再转，在转的按自己起的进程结束），半份删掉
-function stop(folder,key){
-  const rec=typeof key==='string'&&jobs.get(key);if(!rec||!mine(rec,folder)||rec.state==='done'||rec.state==='failed')return {ok:true};   // 别的项目的不停
-  const h=rec.headKey&&jobs.get(rec.headKey);if(h&&mine(h,folder)&&(h.state==='queued'||h.state==='running')){h.stopped=true;h.state='stopped';if(h.job)h.job.kill();}
+function stop(folder,key,viewer){
+  const rec=typeof key==='string'&&jobs.get(key);if(!mine(rec,folder))return {ok:true};   // 别的项目的不停
+  // 同一份转码可以被两个页面共用。迟到的旧请求也不能停掉后来重开的那一份。
+  if(viewer){if(!rec.viewers?.delete(viewer))return {ok:true};}
+  else rec.untracked=false;
+  if(rec.viewers?.size)return {ok:true};
+  const h=rec.headKey&&jobs.get(rec.headKey);
+  if(playing===rec.file||playing===h?.file)playing=null;
+  if(overBudget)prune();
+  if(rec.state==='done'||rec.state==='failed'||rec.untracked)return {ok:true};
+  if(h&&mine(h,folder)&&(h.state==='queued'||h.state==='running')){h.stopped=true;h.state='stopped';if(h.job)h.job.kill();}
   rec.stopped=true;rec.state='stopped';if(rec.job)rec.job.kill();return {ok:true};
 }
 function stopAll(){for(const rec of jobs.values())if(rec.state==='queued'||rec.state==='running'){rec.stopped=true;rec.state='stopped';if(rec.job)rec.job.kill();}}
@@ -231,10 +273,13 @@ function serve(folder,req){
   let u;try{u=new URL(req.url);}catch{return null;}
   if(u.host!=='x')return null;
   const [,tag,name]=u.pathname.split('/');const m=/^([0-9a-f]{24})\.(mp4|m4a|png)$/.exec(name||'');
-  const file=folder&&m&&tag===tags.key(folder)&&ready.get(tag+'/'+m[1]);
+  const rec=folder&&m&&tag===tags.key(folder)&&jobs.get(m[1]);
+  const file=rec&&rec.state==='done'&&rec.ready?.has(tag)&&rec.file;
   if(!file||path.basename(file)!==name)return new Response('',{status:404});
-  let st;try{st=fs.statSync(file);}catch{ready.delete(tag+'/'+m[1]);return new Response('',{status:404});}
-  const size=st.size,head={'content-type':TYPE[m[2]],'accept-ranges':'bytes','cache-control':'no-cache','x-content-type-options':'nosniff'};
+  const size=sizeOf(file);
+  if(!size){jobs.delete(m[1]);return new Response('',{status:404});}
+  if(playing!==file){playing=file;if(overBudget&&!rec.limit)prune();}   // 播开头时整条可能刚转好，等切到整条再清
+  const head={'content-type':TYPE[m[2]],'accept-ranges':'bytes','cache-control':'no-cache','x-content-type-options':'nosniff'};
   const r=/^bytes=(\d*)-(\d*)$/.exec(String(req.headers.get('range')||'').trim());let start=0,end=size-1,status=200;
   if(r&&(r[1]||r[2])){if(r[1]){start=Number(r[1]);end=r[2]?Math.min(Number(r[2]),size-1):size-1;}else start=Math.max(0,size-Number(r[2]));
     if(start>end||start>=size)return new Response('',{status:416,headers:{...head,'content-range':'bytes */'+size}});status=206;head['content-range']='bytes '+start+'-'+end+'/'+size;}

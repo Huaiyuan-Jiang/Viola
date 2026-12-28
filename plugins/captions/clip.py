@@ -4,7 +4,7 @@ import math
 import re
 
 from . import render
-from .common import Bad, Mov, band_y, canvas_from, frame_count, out_path, place_cmd, secs, show_rate
+from .common import Bad, quoted, Mov, band_y, canvas_from, frame_count, out_path, place_cmd, secs, show_rate
 from .style import load_style
 
 TONES = ('auto', 'light', 'dark')
@@ -79,7 +79,7 @@ def write_mov(work, stem, W, bh, fps, seconds, frame_at):
     except BaseException:
         mov.abort()
         raise
-    return rel, n
+    return rel.rsplit('/', 1)[0] + '/' + mov.path.name, n
 
 
 def advice(a, ep, rel, at, dur, W, H, top, bh, fps, n, why, extra=()):
@@ -87,7 +87,7 @@ def advice(a, ep, rel, at, dur, W, H, top, bh, fps, n, why, extra=()):
     cmd = place_cmd(ep, rel, at, dur, y, a.track)
     lines = [f'{rel}：透明字幕片（ProRes 4444，带透明底），{W}×{bh}，{secs(dur)} 秒，{n} 帧，{show_rate(fps)} 帧/秒；'
              f'它是整个 {W}×{H} 画布里从第 {top} 行起的一条（只裁了上下，宽度和画布一样），{why}。',
-             f'- 先 cut track {ep} add video --name 字幕 加一条叠在最上面的画面轨（已经有就不用加），cut show {ep} 看编号，下面 --track 写它：',
+             f'- 先 cut track {quoted(ep)} add video --name 字幕 加一条叠在最上面的画面轨（已经有就不用加），cut show {quoted(ep)} 看编号，下面 --track 写它：',
              f'  {cmd}',
              '- y 把这一条放回它在画面上的原位，不要改；--at 是这段字幕在时间线上开始的秒（照录音原样放在时间线上才对得上；口播剪过的，把时间表里的秒数先换成时间线上的秒数）。',
              '- 剪辑页的播放窗口认不认 ProRes 看那台电脑的浏览器，不认就先别急：以 cut export 导出的片子为准，导出器能正确叠加这种透明片。']

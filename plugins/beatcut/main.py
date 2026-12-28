@@ -2,6 +2,8 @@
 
 只用 Python 标准库与可选 ffprobe，不联网、不改写时间线 JSON，严格限制在项目工作目录内读写。"""
 import argparse
+import contextvars
+from itertools import accumulate, combinations
 import json
 import math
 import os
@@ -12,6 +14,9 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from pathlib import Path, PureWindowsPath
 
+from . import beat_table
+from .new_files import candidates, save_new
+
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 MAX_BYTES = 10 * 1024 * 1024   # 10 MiB 文本/JSON 上限
 USAGE = (
@@ -20,7 +25,7 @@ USAGE = (
     '- beatcut lyrics 歌词文档 --in 起 --dur 长 [--beats 拍点.tsv] [--skip 词1,词2] [--out .creator/scratch/歌词.srt]\n'
     '- beatcut plan --lyrics 歌词.srt --shots 2,3 --dur 10 --bpm 120 --min 1 --max 3 [--candidates 候选.tsv --max-use 1] [--out 排拍.tsv] 按每句镜数分拍。\n'
     '- beatcut snap 单子.tsv --dur 目标秒 [--min 1 --max 3] [--beats 拍点.tsv --in 起 | --bpm 速度] [--max-window 14] [--batch-rows 12] [--batch-span 150] [--out .creator/scratch/挑段单子_踩拍.tsv]\n'
-    '- beatcut check 单子.tsv --dur 目标秒 [--bpm 速度 | --beats 拍点.tsv] [--max-shots 48] [--max-span 1500]\n'
+    '- beatcut check 单子.tsv --dur 目标秒 [--in 音乐入点] [--bpm 速度 | --beats 拍点.tsv] [--max-shots 48] [--max-span 1500]\n'
     '- beatcut merge 原挑段单子.tsv 画面单子1.tsv [画面单子2.tsv …] [--dur 目标秒] [--out .creator/scratch/画面单子_全.tsv]\n'
     '- beatcut audit 集名 [--beats 拍点.tsv] [--in 起] [--dur 目标秒]'
 )
@@ -32,7 +37,7 @@ PICK_COLS = {
     'dur': ('用几秒', 'dur', '长度'),
     'near': ('靠近第几秒', 'near', '靠近'),
     'at': ('放在第几秒', 'at'),
-    'why': ('为什么', 'why', '理由'),
+    'why': ('为什么', 'why', '理由'), 'origin': ('原行号',),
 }
 
 TIME_TOKEN = r'(?:\d{1,2}:)?\d+(?:\.\d+)?'
@@ -61,6 +66,11 @@ class Parser(argparse.ArgumentParser):
 
     def error(self, message):
         raise Bad(f'参数写法不对（{message}）。\n{self.usage_text}')
+
+
+def quoted(value):
+    s = str(value)
+    return '"' + s + '"' if re.search(r"[\s&|()<>^']", s) else s
 
 
 def secs(v):
@@ -166,9 +176,29 @@ def write_small(path, rel, content, what):
         raise Bad(f'{what}路径是符号链接或目录联接，拒绝写入：{rel}。')
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding='utf-8')
+        return Path(rel).with_name(save_new(path, content)).as_posix()
     except OSError as e:
         raise Bad(f'写不了{what}（{rel}）：{e.strerror or type(e).__name__}。') from None
+
+
+HINTS = contextvars.ContextVar('beatcut_hints', default=None)   # 这条命令要附在回话末尾的话
+
+
+def hint(text):
+    box = HINTS.get()
+    if box is not None and text not in box:
+        box.append(text)
+
+
+def reruns(path):
+    """同一条命令重跑，名字已经有了就另存成 名字_2、名字_3。回从这一份起越来越新的几份，它自己在最前。"""
+    own, born, found = path.stem.casefold(), path.stat().st_mtime_ns, []
+    for p in path.parent.iterdir():
+        stem = p.stem.casefold()
+        if (stem.startswith(own) and re.fullmatch(r'(_[1-9]\d*)+', stem[len(own):]) and p.suffix.casefold() == path.suffix.casefold()
+                and p.is_file() and not is_link(p) and p.stat().st_mtime_ns >= born):
+            found.append((p.stat().st_mtime_ns, [int(n) for n in stem[len(own) + 1:].split('_')], p))
+    return [path] + [p for *_, p in sorted(found)]
 
 
 def find_ffprobe():
@@ -221,9 +251,29 @@ def read_beats_tsv(work, rel_path):
                 continue
     if len(beats) < 2:
         raise Bad(f'拍点表 {rel_path} 里没读到足够的拍点秒数（至少 2 行）。')
+    later = reruns(path)[-1]
+    if later != path and not beat_table.facts(path)[0]:   # 记着歌名的，该不该换由 newest 看
+        hint(f'{path.name} 后来又找过一次拍点，更新的是 {later.name}，这次读的还是 {path.name}。要用新的，把 --beats 换成 {later.relative_to(work).as_posix()} 再跑一次。')
     diffs = sorted(b - a for a, b in zip(beats, beats[1:]) if b - a > 0.05)
     beat_len = diffs[len(diffs) // 2] if diffs else 0.5
     return beats, beat_len
+
+
+ASK = ('先告诉用户这首歌的拍子听不准，请他自己定：把歌放进时间线，在剪辑页放到想卡的地方，跟着拍子连按 8 下以上 M 打标记，再跑 look beats 音乐 --marks 集名；'
+       '或者请他说第一拍在第几秒、每分钟多少拍，再跑 look beats 音乐 --bpm 速度 --first 秒。后面都用它回话里写的那张新拍点表。')
+
+
+def newest(work, rel_path):
+    """这首歌后来又量过、新的另存了一张的，不照旧的那张走。"""
+    path, rel = inside(work, rel_path, '拍点表')
+    told = beat_table.wrong(path, rel)
+    if told:
+        raise Bad(told)
+
+
+def shaky(work, rel_path):
+    """拍点表「把握」那一列（look beats 写的）是「没把握」的，回 True。用户自己定的、量得准的、没有这一列的旧表都回 False。"""
+    return beat_table.facts(inside(work, rel_path, '拍点表')[0])[4]
 
 
 # ---------------- 1. lyrics ----------------
@@ -266,7 +316,7 @@ def parse_lyrics_doc(text):
                 try:
                     st, ed = parse_clock(cols[0]), parse_clock(cols[1])
                     if ed > st and cols[2]:
-                        rows.append((st, ed, cols[2]))
+                        rows.append((st, ed, cols[2], True))
                         continue
                 except Bad:
                     pass
@@ -355,10 +405,14 @@ def cmd_lyrics(work, args):
         raise Bad(f'从 {src_rel} 里没解析出带时间范围的歌词行（支持「01 20.55–24.11 歌词」、TSV 或 .srt）。')
 
     beat_list = None
+    kept, warnings = [], []
     if a.beats:
         beat_list, _ = read_beats_tsv(work, a.beats)
+        newest(work, a.beats)
+        if shaky(work, a.beats):
+            beat_list = None
+            warnings.append(f'拍点表 {a.beats} 没把握，歌词没有往拍点上靠，用的是歌词自己的时间。')
 
-    kept, warnings = [], []
     for st, ed, w in all_rows:
         if ed <= in_s + 0.1 or st >= end_s - 0.25:
             continue
@@ -398,7 +452,7 @@ def cmd_lyrics(work, args):
     blocks = []
     for idx, (s, e, w) in enumerate(kept, 1):
         blocks.append(f'{idx}\n{srt_clock(s)} --> {srt_clock(e)}\n{w}\n')
-    write_small(out_path, out_rel, '\n'.join(blocks), '输出字幕')
+    out_rel = write_small(out_path, out_rel, '\n'.join(blocks), '输出字幕')
 
     reply = [
         f'已从 {src_rel} 截取第 {secs(in_s)} 到 {secs(end_s)} 秒（共 {secs(dur)} 秒）的 {len(kept)} 句歌词，写入 {out_rel}（已全部减起点 {secs(in_s)} 秒、无重叠）：'
@@ -409,7 +463,7 @@ def cmd_lyrics(work, args):
         reply.append('提醒：' + warn)
     reply.append(
         f'放上时间线（若片源含底部新闻条或自带字幕，直接放顶部避压字）：'
-        f'cut subs 集名 {out_rel} --track t1 --replace y=0.83 size=7.5 bold=true color=#FFD84D stroke_color=#000000 stroke_width=0.35 bg_color=#000000 bg_alpha=0.65 --why "卡拍歌词放顶部避压字"'
+        f'cut subs 集名 {quoted(out_rel)} --track t1 --replace y=0.83 size=7.5 bold=true color=#FFD84D stroke_color=#000000 stroke_width=0.35 bg_color=#000000 bg_alpha=0.65 --why "卡拍歌词放顶部避压字"'
     )
     return '\n'.join(reply), 0
 
@@ -702,7 +756,7 @@ def cmd_plan(work, args):
         content, note = plan_candidates(work, a.candidates, data, int(a.max_use or n))
     else:
         content, note = timing_table(data), '未核素材。只排了时间，配素材请加 --candidates 候选.tsv。'
-    write_small(out, rel, content, '排拍表')
+    rel = write_small(out, rel, content, '排拍表')
     reply = [f'已排 {n} 镜，共 {len(grid)-1} 拍，合计 {secs(duration)} 秒，写入 {rel}。', *summary]
     if note:
         reply.append(note)
@@ -745,6 +799,9 @@ def cmd_snap(work, args):
 
     if a.beats:
         beat_list, beat_len = read_beats_tsv(work, a.beats)
+        newest(work, a.beats)
+        if shaky(work, a.beats):
+            raise Bad(f'没有对齐：拍点表 {a.beats} 写着没把握，照它切很可能刀刀落在两下鼓点中间。{ASK}')
         raw_grid = [round(bt - in_s, 3) for bt in beat_list if 0.05 < bt - in_s < target_dur - 0.05]
     elif a.bpm:
         bpm = parse_num(a.bpm, '--bpm', 40, 240)
@@ -816,6 +873,9 @@ def cmd_snap(work, args):
     if n >= 1:
         new_durs[-1] = round(target_dur - sum(new_durs[:-1]), 3)
 
+    blind = beat_table.blind([b + in_s for b in bounds[1:-1]], beat_table.facts(inside(work, a.beats, '拍点表')[0])[1]) if a.beats else 0
+    unsaid = f'其中 {blind} 刀对着的拍子没贴上鼓点（用户定的拍子和声音里的鼓点对不上）：照他说的切了，踩没踩准要放一遍听，不能跟他说都踩准了。' if blind else ''
+
     if a.min_dur is not None or a.max_dur is not None:
         outside = [f'第 {r["line"]} 行 {secs(d)} 秒' for r, d in zip(rows, new_durs)
                    if not min_dur <= d <= max_dur]
@@ -825,14 +885,13 @@ def cmd_snap(work, args):
     if kind == 'timing':
         data = [(r['group'], r['why'], start, stop, j - i)
                 for r, start, stop, i, j in zip(rows, bounds, bounds[1:], indices, indices[1:])]
-        write_small(out_path, out_rel, timing_table(data), '排拍表')
-        return warning + f'已对齐 {n} 镜，共 {secs(target_dur)} 秒，写入 {out_rel}。未核素材，排拍表没有素材列。', 0
+        out_rel = write_small(out_path, out_rel, timing_table(data), '排拍表')
+        return warning + f'已对齐 {n} 镜，共 {secs(target_dur)} 秒，写入 {out_rel}。未核素材，排拍表没有素材列。' + unsaid, 0
 
     unprobed = set()
     probe_cache = {}
     errors, out_rows = [], []
     spans = []
-    norm = lambda s: str(s).replace('\\', '/').lstrip('./')   # noqa: E731
     for r, nd in zip(rows, new_durs):
         ln = r['line']
         if nd < 0.2:
@@ -883,18 +942,18 @@ def cmd_snap(work, args):
                 errors.append(f'第 {ln} 行窗口({secs(lo)} 到 {secs(hi)} 秒)不够用 {secs(nd)} 秒。')
                 continue
             spans.append(hi - lo)
-            out_rows.append((norm(mrel), secs(lo), secs(hi), secs(nd), secs(near_v), r['why']))
+            out_rows.append((mrel, secs(lo), secs(hi), secs(nd), secs(near_v), r['why'], r['origin'] or str(len(out_rows) + 2)))
         else:
             if fdur is not None and lo + nd > fdur:
                 lo = max(0.0, round(fdur - nd, 3))
             spans.append(nd)
-            out_rows.append((norm(mrel), secs(lo), secs(nd), '', r['why']))
+            out_rows.append((mrel, secs(lo), secs(nd), '', r['why']))
 
     if errors:
         return warning + '对齐未完成，有必改问题：\n' + '\n'.join(f'- {e}' for e in errors), 1
 
-    header = PICK_HEADER if kind == 'pick' else '素材\t从第几秒\t用几秒\t放在第几秒\t为什么'
-    write_small(out_path, out_rel, '\n'.join([header] + ['\t'.join(row) for row in out_rows]) + '\n', '对齐单子')
+    header = PICK_HEADER + '\t原行号' if kind == 'pick' else '素材\t从第几秒\t用几秒\t放在第几秒\t为什么'
+    out_rel = write_small(out_path, out_rel, '\n'.join([header] + ['\t'.join(row) for row in out_rows]) + '\n', '对齐单子')
 
     reply = [
         f'已将 {n} 镜全部按拍点对齐并写入 {out_rel}（总长精确 {secs(sum(new_durs))} 秒，单镜 {secs(min(new_durs))} 到 {secs(max(new_durs))} 秒，累计最大偏移 {secs(max_drift)} 秒'
@@ -902,6 +961,8 @@ def cmd_snap(work, args):
     ]
     if warning:
         reply.insert(0, warning.rstrip())
+    if unsaid:
+        reply.append(unsaid)
     if unprobed:
         reply.append('未核素材片长，ffprobe 没读到时长。请检查这些文件后重试。' + '、'.join(sorted(unprobed)))
     if kind == 'pick' and (batch_rows > 0 or batch_span > 0):
@@ -917,24 +978,25 @@ def cmd_snap(work, args):
             cur_span += sp
         if cur_rows:
             batches.append((cur_rows, cur_span))
-        stem = out_path.stem
+        stem = Path(out_rel).stem
         parent_rel = Path(out_rel).parent.as_posix()
         pick_cmds, merge_inputs = [], []
         for bi, (brows, bspan) in enumerate(batches, 1):
             b_rel_raw = f'{parent_rel}/{stem}_批{bi}.tsv' if parent_rel != '.' else f'{stem}_批{bi}.tsv'
             bp, brel = inside(work, b_rel_raw, f'第 {bi} 批单子', for_write=True)
-            write_small(bp, brel, '\n'.join([header] + ['\t'.join(row) for row in brows]) + '\n', f'第 {bi} 批单子')
+            brel = write_small(bp, brel, '\n'.join([header] + ['\t'.join(row) for row in brows]) + '\n', f'第 {bi} 批单子')
             shot_rel = f'{parent_rel}/画面单子_批{bi}.tsv' if parent_rel != '.' else f'画面单子_批{bi}.tsv'
-            pick_cmds.append(f'look pick --list {brel} --tsv {shot_rel}（{len(brows)} 镜，扫描 {secs(bspan)} 秒）')
-            merge_inputs.append(shot_rel)
+            shot_rel = next(candidates(work / shot_rel)).relative_to(work).as_posix()
+            pick_cmds.append(f'look pick --list {quoted(brel)} --tsv {quoted(shot_rel)} （{len(brows)} 镜，扫描 {secs(bspan)} 秒）')
+            merge_inputs.append(quoted(shot_rel))
         reply.append(f'已按单批上限自动拆成 {len(batches)} 批，分批跑 look pick（每批约 1 到 2 分钟，最多同时挂 2 批）：')
         reply += [f'- {c}' for c in pick_cmds]
-        reply.append(f'全部挑完后按原顺序合并：beatcut merge {out_rel} {" ".join(merge_inputs)} --dur {secs(target_dur)} --out .creator/scratch/画面单子_全.tsv')
+        reply.append(f'全部挑完后按原顺序合并：beatcut merge {quoted(out_rel)} {" ".join(merge_inputs)} --dur {secs(target_dur)} --out .creator/scratch/画面单子_全.tsv')
     elif kind == 'pick':
-        tempo = f'--beats "{a.beats}"' if a.beats else f'--bpm {a.bpm}'
+        tempo = f'--beats "{a.beats}" --in {secs(in_s)}' if a.beats else f'--bpm {a.bpm}'
         reply.append(f'下一步核对并挑段：beatcut check "{out_rel}" --dur {secs(target_dur)} {tempo}')
     else:
-        reply.append(f'下一步一次上轨：cut add 集名 --rows {out_rel} --track v1 --packed --replace volume=0 --why "照拍点排镜头"')
+        reply.append(f'下一步一次上轨：cut add 集名 --rows {quoted(out_rel)} --track v1 --packed --replace volume=0 --why "照拍点排镜头"')
     return '\n'.join(reply), 0
 
 
@@ -977,7 +1039,7 @@ def parse_tsv_sheet(work, rel_path, what):
     for ln, r in data_rows:
         get = lambda k: r[named[k]] if k in named and named[k] < len(r) else ''   # noqa: E731
         parsed.append({
-            'line': ln, 'group': get('group'), 'src': get('src'), 'lo': get('lo'), 'hi': get('hi'),
+            'line': ln, 'origin': get('origin'), 'group': get('group'), 'src': get('src'), 'lo': get('lo'), 'hi': get('hi'),
             'dur': get('dur'), 'near': get('near'), 'at': get('at'), 'why': get('why'),
         })
     return rel, kind, has_head, head, parsed
@@ -985,6 +1047,7 @@ def parse_tsv_sheet(work, rel_path, what):
 
 def cmd_check(work, args):
     p = Parser(prog='beatcut check')
+    p.add_argument('--in', dest='inn', default='0')
     p.add_argument('table')
     p.add_argument('--dur', required=True)
     p.add_argument('--bpm', default='')
@@ -996,18 +1059,24 @@ def cmd_check(work, args):
     target_dur = parse_num(a.dur, '--dur', 1, 3600)
     max_shots = int(parse_num(a.max_shots, '--max-shots', 1, 200))
     max_span = parse_num(a.max_span, '--max-span', 10, 10000)
-    beat_len = None
-    if a.bpm:
+    beat_len, grid = None, []
+    in_s = parse_num(a.inn, '--in', 0, 360000)
+    if a.beats:
+        beats, beat_len = read_beats_tsv(work, a.beats)
+        newest(work, a.beats)
+        grid = sorted(t - in_s for t in beats)
+    elif a.bpm:
         bpm = parse_num(a.bpm, '--bpm', 40, 240)
         beat_len = 60.0 / bpm
-    elif a.beats:
-        _, beat_len = read_beats_tsv(work, a.beats)
+    unsure = bool(a.beats and shaky(work, a.beats))
 
     rel, kind, _, _, rows = parse_tsv_sheet(work, a.table, '单子')
     if not rows:
         raise Bad(f'{rel} 只有表头，没有镜头行。')
 
-    errors, warnings = [], []
+    errors, warnings = [], [f'拍点表 {a.beats} 没把握，镜长对上它不等于踩在鼓点上。{ASK}'] if unsure else []
+    if a.beats and beat_table.facts(inside(work, a.beats, '拍点表')[0])[1]:
+        warnings.append(f'拍点表 {a.beats} 里有几拍没贴上鼓点（用户定的拍子和声音里的鼓点对不上），镜长对上它不等于都踩在鼓点上，放一遍确认。')
     probe_cache = {}
     total_dur = 0.0
     total_span = 0.0
@@ -1030,7 +1099,11 @@ def cmd_check(work, args):
             errors.append(str(e))
             continue
         total_dur += d
-        if beat_len:
+        if grid and r is not rows[-1]:
+            i = bisect_left(grid, total_dur)
+            if min(abs(total_dur-t) for t in grid[max(0, i-1):i+1]) > .080001:
+                off_beat.append(f'第 {ln} 行末尾 {secs(total_dur)} 秒')
+        elif not grid and beat_len:
             ratio = d / beat_len
             if abs(ratio - round(ratio)) > 0.08:
                 off_beat.append(f'第 {ln} 行({secs(d)}s)')
@@ -1084,7 +1157,9 @@ def cmd_check(work, args):
         direction = f'多出 {secs(diff)} 秒' if diff > 0 else f'少了 {secs(-diff)} 秒（片尾会留出黑屏）'
         errors.append(f'全部 {len(rows)} 镜「用几秒」合计 {secs(total_dur)} 秒，和目标时长 {secs(target_dur)} 秒相比{direction}。')
 
-    if off_beat:
+    if off_beat and grid:
+        warnings.append('切点偏离实际拍点超过 0.08 秒：' + '、'.join(off_beat[:8]))
+    elif off_beat:
         warnings.append(f'有 {len(off_beat)} 镜时长不是拍长({secs(beat_len)}s)的整数倍：{"、".join(off_beat[:8])}{"…" if len(off_beat) > 8 else ""}。')
     if unprobed:
         warnings.append('当前环境未找到 ffprobe，跳过了素材片长越界核对。')
@@ -1101,10 +1176,38 @@ def cmd_check(work, args):
     out = [f'核对通过：{rel}（{kind_cn}，共 {len(rows)} 镜，合计 {secs(total_dur)} 秒，精确对上目标 {secs(target_dur)} 秒' + (f'，总扫描跨度 {secs(total_span)} 秒' if kind == 'pick' else '') + '）。']
     out += [f'提醒：{w}' for w in warnings[:6]]
     if kind == 'pick':
-        out.append(f'下一步跑挑段：look pick --list {rel} --tsv .creator/scratch/画面单子.tsv')
+        out.append(f'下一步跑挑段：look pick --list {quoted(rel)} --tsv .creator/scratch/画面单子.tsv')
     else:
-        out.append(f'下一步上轨：cut add 集名 --rows {rel} --track v1 --packed --replace volume=0 --why "照拍点排镜头"')
+        out.append(f'下一步上轨：cut add 集名 --rows {quoted(rel)} --track v1 --packed --replace volume=0 --why "照拍点排镜头"')
     return '\n'.join(out), 0
+
+
+def picked_sheets(work, picks, plan_rows, norm):
+    """每份画面单子的行：[(单子, 行)]。照同一个名字重挑过的（另存成 名字_2），重挑的那几行用新的，别的行还用原来那份的。"""
+    ours = {(r['origin'] or str(r['line']), norm(r['src'])) for r in plan_rows}
+    sheets = {}
+    for pk in picks:
+        sheets.setdefault(inside(work, pk, '画面单子')[0], (pk, parse_tsv_sheet(work, pk, '画面单子')[4]))
+    for path in list(sheets):
+        older = [path]
+        for p in reruns(path)[1:]:
+            listed = p in sheets
+            if not listed:
+                rel = p.relative_to(work).as_posix()
+                try:
+                    rows = parse_tsv_sheet(work, rel, '画面单子')[4]
+                except Bad:
+                    continue
+                if not any((r['origin'], norm(r['src'])) in ours for r in rows):
+                    continue   # 别的活碰巧同名，不是这一批重挑的
+                sheets[p] = rel, rows
+            lines = [r['origin'] for r in sheets[p][1] if r['origin']]
+            for old in older:
+                sheets[old] = sheets[old][0], [r for r in sheets[old][1] if r['origin'] not in lines]
+            older.append(p)
+            if not listed:
+                hint(f'{path.name} 后来重挑过：原第 {"、".join(lines)} 行用的是 {p.name} 里新挑的，原来那份没动。要用原来挑的，把 {path.name} 另存成别的名字，再用那个名字合并。')
+    return list(sheets.values())
 
 
 def cmd_merge(work, args):
@@ -1121,21 +1224,15 @@ def cmd_merge(work, args):
         raise Bad('--out 必须以 .tsv 结尾。')
     target_dur = parse_num(a.dur, '--dur', 1, 3600) if a.dur else None
 
-    norm = lambda s: str(s).replace('\\', '/').lstrip('./')   # noqa: E731
-    pool_exact = {}
-    pool_loose = {}
-    for pk in a.picks:
-        _, _, _, _, prows = parse_tsv_sheet(work, pk, '画面单子')
+    norm = lambda s: PureWindowsPath(s).as_posix()   # noqa: E731
+    pool = {}
+    for pk, prows in picked_sheets(work, a.picks, plan_rows, norm):
         for r in prows:
             if not r['src'] or not r['dur']:
                 continue
             d_key = secs(parse_num(r['dur'], f'{pk} 第 {r["line"]} 行用几秒', 0.2, 60))
-            ns = norm(r['src'])
-            k1 = (ns, d_key, r['why'])
-            k2 = (ns, d_key)
-            item = dict(r, _used=False)
-            pool_exact.setdefault(k1, []).append(item)
-            pool_loose.setdefault(k2, []).append(item)
+            r['start'] = parse_num(r['lo'] or '0', f'{pk} 第 {r["line"]} 行从第几秒', 0, 360000)
+            pool.setdefault((norm(r['src']), d_key), []).append(r)
 
     merged, missing = [], []
     total_dur = 0.0
@@ -1143,16 +1240,18 @@ def cmd_merge(work, args):
         d_val = parse_num(pr['dur'], f'原单第 {pr["line"]} 行用几秒', 0.2, 60)
         d_key = secs(d_val)
         ns = norm(pr['src'])
-        hit = None
-        for cand in pool_exact.get((ns, d_key, pr['why']), ()):
-            if not cand['_used']:
-                hit = cand
-                break
-        if hit is None:
-            for cand in pool_loose.get((ns, d_key), ()):
-                if not cand['_used']:
-                    hit = cand
-                    break
+        candidates = pool.get((ns, d_key), ())
+        origin = pr['origin'] or str(pr['line'])
+        matches = [c for c in candidates if c['origin'] == origin]
+        if not matches:
+            # 旧画面单没有原行号。挑段起点四舍五入到百分之一秒。
+            lo = parse_num(pr['lo'] or '0', '从第几秒', 0, 360000)
+            hi = parse_num(pr['hi'] or '360000', '到第几秒', lo, 360000)
+            possible = [c for c in candidates if not c['origin'] and lo - .0051 <= c['start'] <= hi - d_val + .0051]
+            matches = [c for c in possible if c['why'] == pr['why']] or possible
+        if len(matches) > 1 or matches and matches[0].get('_used'):
+            raise Bad(f'原第 {pr["line"]} 行的镜头对不上唯一一段，请在画面单的「原行号」列写明对应的行号再合并。')
+        hit = matches[0] if matches else None
         if hit is None:
             missing.append(f'原第 {pr["line"]} 行（{pr["src"]}，用 {d_key} 秒，{pr["why"] or "无说明"}）')
         else:
@@ -1164,13 +1263,13 @@ def cmd_merge(work, args):
         return (
             f'合并未完成：照 {plan_rel}（共 {len(plan_rows)} 镜）匹配到 {len(merged)} 镜，还缺 {len(missing)} 镜：\n'
             + '\n'.join(f'- {m}' for m in missing[:12])
-            + '\n把缺少的这几行放宽范围补挑一次，再和原来的画面单子一起传给 beatcut merge。'
+            + '\n保留「原行号」列（没有就填上原单行号），放宽这几行的范围补挑一次，再和原来的画面单子一起传给 beatcut merge。'
         ), 1
 
     lines = ['素材\t从第几秒\t用几秒\t放在第几秒\t为什么']
     for row in merged:
         lines.append('\t'.join(row))
-    write_small(out_path, out_rel, '\n'.join(lines) + '\n', '合并单子')
+    out_rel = write_small(out_path, out_rel, '\n'.join(lines) + '\n', '合并单子')
 
     if target_dur is not None and abs(total_dur - target_dur) > 0.05:
         return (
@@ -1179,7 +1278,7 @@ def cmd_merge(work, args):
 
     return (
         f'合并完成：{len(merged)}/{len(plan_rows)} 镜全部按原顺序对齐，合计 {secs(total_dur)} 秒，写入 {out_rel}。\n'
-        f'一次上轨并静音原声：cut add 集名 --rows {out_rel} --track v1 --packed --replace volume=0 --why "照拍点排镜头"; cut track 集名 mute v1'
+        f'一次上轨并静音原声：cut add 集名 --rows {quoted(out_rel)} --track v1 --packed --replace volume=0 --why "照拍点排镜头"; cut track 集名 mute v1'
     ), 0
 
 
@@ -1261,8 +1360,30 @@ def cmd_audit(work, args):
 
     v_end = 0.0
     a_end = 0.0
+    def audible(item, track=False):
+        # 导出时整轨隐藏只关画面，单段隐藏才会同时关掉声音。
+        return (isinstance(item, dict) and (track or not item.get('hidden')) and not item.get('muted')
+                and num_or(item.get('volume'), 1) > 0)
+
+    for track in v_tracks:
+        if not audible(track, track=True):
+            continue
+        for c in track.get('clips', []):
+            if not audible(c) or num_or(c.get('duration')) <= 0 or c.get('freeze'):
+                continue
+            begin = num_or(c.get('start'))
+            errors.append(f'画面轨 {track.get("id")} 从 {secs(begin)} 到 {secs(begin + num_or(c.get("duration")))} 秒未静音，'
+                          f'原片是否有声未核。请检查 volume=0 或运行 cut track {quoted(name)} mute {track.get("id")}。')
     if a1:
-        a_clips = [c for c in a1.get('clips') or [] if isinstance(c, dict) and not c.get('hidden')]
+        a_clips = [c for c in a1.get('clips') or [] if audible(a1, track=True) and audible(c)]
+        cursor = 0.
+        if not a_clips:
+            errors.append('音乐轨没有可听片段。')
+        for c in sorted(a_clips, key=lambda c: num_or(c.get('start'))):
+            begin = num_or(c.get('start'))
+            if begin > cursor + .05:
+                errors.append(f'音乐 {secs(cursor)} 到 {secs(begin)} 秒没有声音。')
+            cursor = max(cursor, begin + num_or(c.get('duration')))
         a_end = max((num_or(c.get('start')) + max(0.0, num_or(c.get('duration')))) for c in a_clips) if a_clips else 0.0
         if len(a_clips) > 3:
             warnings.append(f'{a1.get("id")} 音乐轨被拼成了 {len(a_clips)} 段，请确认没有把多余音乐接在后面拉长成片。')
@@ -1283,17 +1404,32 @@ def cmd_audit(work, args):
                 errors.append(f'主轨 {v1.get("id")} 在 {secs(pe)} 到 {secs(cs)} 秒之间有 {secs(cs - pe)} 秒空档（{prev.get("id")} 与 {cur.get("id")} 之间会黑屏）。')
             elif pe - cs > 0.05:
                 errors.append(f'主轨 {v1.get("id")} 在 {secs(cs)} 秒处片段重叠（{prev.get("id")} 与 {cur.get("id")}）。')
-        # 检查是否静音原声
-        if not v1.get('muted'):
-            unmuted = [c.get('id') for c in v_clips if c.get('volume') not in (0, 0.0)]
-            if unmuted:
-                errors.append(f'主轨 {v1.get("id")} 没有整轨静音，且有 {len(unmuted)} 个画面片段未设 volume=0（会混进原片人声）；请运行 cut track {name} mute {v1.get("id")}。')
         # 拍点贴合度
-        if beat_list and v_clips:
-            tl_beats = [bt - in_s for bt in beat_list if bt >= in_s - 0.1]
+        path, table = inside(work, a.beats, '拍点表') if a.beats else (None, '')
+        whose, loose = beat_table.facts(path)[:2] if a.beats else ('', [])
+        laid = [str(c.get('media') or '') for c in (a1 or {}).get('clips') or [] if isinstance(c, dict) and not c.get('hidden')]
+        song = next((m for m in laid if beat_table.same(m, whose)), laid[0] if laid else '')
+        told = beat_table.wrong(path, table, song) if a.beats else ''
+        if told:
+            on_beat_str = '，踩没踩在拍子上没有核'
+            warnings.append(told)
+        elif beat_list and v_clips:
+            tl_beats = sorted(bt - in_s for bt in beat_list if bt >= in_s - 0.1)
             if tl_beats:
-                hits = sum(1 for c in v_clips if min(abs(num_or(c.get('start')) - tb) for tb in tl_beats) <= 0.08)
-                on_beat_str = f'，踩拍 {hits}/{len(v_clips)} 镜'
+                on = []
+                for c in v_clips:
+                    t = num_or(c.get('start'))
+                    i = bisect_left(tl_beats, t)
+                    near = min(tl_beats[max(0, i-1):i+1], key=lambda b: abs(t - b))
+                    if abs(t - near) <= .08:
+                        on.append(near)
+                hits, blind = len(on), beat_table.blind([tb + in_s for tb in on], loose)
+                on_beat_str = f'，踩拍 {hits - blind}/{len(v_clips)} 镜' + (f'，另有 {blind} 镜对着的拍子没贴上鼓点' if blind else '')
+                if blind:
+                    warnings.append(f'拍点表 {a.beats} 里，这 {blind} 镜对着的拍子是照用户说的排的，和声音里的鼓点对不上：放一遍确认，不能跟用户说都踩准了。要对准就请他重新定拍子，速度、第一拍报准一点，歌中间换了速度的前后分开定。')
+                if shaky(work, a.beats):
+                    on_beat_str = '，踩没踩在鼓点上不知道'
+                    warnings.append(f'拍点表 {a.beats} 没把握：{hits}/{len(v_clips)} 镜对得上它，但它自己可能差半拍，不能跟用户说踩准了。{ASK}')
                 if hits < len(v_clips) * 0.7:
                     warnings.append(f'只有 {hits}/{len(v_clips)} 镜起切点落在拍点 0.08 秒内，确认 --in 是否与音乐轨一致。')
 
@@ -1334,20 +1470,25 @@ def cmd_audit(work, args):
         if oob:
             errors.append(f'文字轨 {tr.get("id")} 有 {len(oob)} 条坐标超出 -1 到 1 可见画布（例如 {oob[0]}）。')
 
-    # 两条文字轨是否同高度撞车
-    if len(t_tracks) >= 2:
-        t0_clips = [c for c in t_tracks[0].get('clips') or [] if isinstance(c, dict) and not c.get('hidden')]
-        t1_clips = [c for c in t_tracks[1].get('clips') or [] if isinstance(c, dict) and not c.get('hidden')]
+    def intervals(track):
+        for c in track.get('clips') or []:
+            if isinstance(c, dict) and not c.get('hidden'):
+                start = num_or(c.get('start'))
+                yield start, start + num_or(c.get('duration')), num_or(c.get('y'), -.8)
+
+    layers = [(t.get('id'), sorted(intervals(t))) for t in t_tracks]
+    for (left, first), (right, second) in combinations(layers, 2):
+        starts = [s for s, _, _ in second]
+        ends = list(accumulate((e for _, e, _ in second), max))
         clash_cnt = 0
-        for c0 in t0_clips:
-            s0, e0, y0 = num_or(c0.get('start')), num_or(c0.get('start')) + num_or(c0.get('duration')), num_or(c0.get('y'), -0.8)
-            for c1 in t1_clips:
-                s1, e1, y1 = num_or(c1.get('start')), num_or(c1.get('start')) + num_or(c1.get('duration')), num_or(c1.get('y'), -0.8)
+        for s0, e0, y0 in first:
+            for i in range(bisect_right(ends, s0), bisect_left(starts, e0)):
+                s1, e1, y1 = second[i]
                 if min(e0, e1) - max(s0, s1) > 0.1 and abs(y0 - y1) < 0.22:
                     clash_cnt += 1
                     break
         if clash_cnt:
-            warnings.append(f'两条文字轨（{t_tracks[0].get("id")} 与 {t_tracks[1].get("id")}）有 {clash_cnt} 处同时出现且垂直位置接近，容易上下压字。')
+            warnings.append(f'两条文字轨（{left} 与 {right}）有 {clash_cnt} 处同时出现且垂直位置接近，容易上下压字。')
 
     summary = f'{rel}（音乐 {secs(a_end)} 秒，画面 {secs(v_end)} 秒，{len(v1.get("clips") or []) if v1 else 0} 镜{on_beat_str}，文字轨 {len(t_tracks)} 条）'
     if errors:
@@ -1358,11 +1499,20 @@ def cmd_audit(work, args):
 
     out = [f'体检通过：{summary}，无空档、无尾差、原声已静音。']
     out += [f'提醒：{w}' for w in warnings]
-    out.append(f'可以出一版低清试看核对画面：cut export {name} --draft --height 480')
+    out.append(f'可以出一版低清试看核对画面：cut export {quoted(name)} --draft --height 480')
     return '\n'.join(out), 0
 
 
 def run(args, ctx):
+    box = HINTS.set([])
+    try:
+        text, code = command(args, ctx)
+        return '\n'.join([text, *HINTS.get()]), code
+    finally:
+        HINTS.reset(box)
+
+
+def command(args, ctx):
     if not args or args[0] in ('-h', '--help', 'help'):
         return USAGE, 0
     sub, rest = args[0], args[1:]

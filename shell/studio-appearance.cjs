@@ -20,14 +20,14 @@ const uuid=()=>randomUUID().replaceAll('-','');
 const id=x=>typeof x==='string'&&/^[0-9a-f]{32}$/.test(x);
 function checked(data){
   if(!record(data)||data.schema!==1||!id(data.rev)||!Array.isArray(data.items)||data.items.length>20||
-    !Array.isArray(data.dismissed)||data.dismissed.length>20||!data.dismissed.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))return fresh();
+    !Array.isArray(data.dismissed)||data.dismissed.length>20||!data.dismissed.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))return null;
   const seen=new Set(['factory']),items=[];
   for(const row of data.items){
     if(!record(row)||!id(row.id)||seen.has(row.id)||!seen.has(row.parent)||!valid(row.style)||
-      !Number.isSafeInteger(row.time)||row.time<=0||row.time>8640000000000000)return fresh();
+      !Number.isSafeInteger(row.time)||row.time<=0||row.time>8640000000000000)return null;
     seen.add(row.id);items.push({id:row.id,parent:row.parent,time:row.time,style:row.style});
   }
-  return seen.has(data.current)?{...fresh(),items,current:data.current,rev:data.rev,dismissed:data.dismissed}:fresh();
+  return seen.has(data.current)?{...fresh(),items,current:data.current,rev:data.rev,dismissed:data.dismissed}:null;
 }
 async function read(file,limit){
   const st=await fs.lstat(file);
@@ -35,7 +35,8 @@ async function read(file,limit){
   const handle=await fs.open(file,'r');
   try{
     const now=await handle.stat();
-    if(now.ino!==st.ino||now.dev!==st.dev||now.nlink!==1||!now.isFile())return null;
+    // 打开时文件正好被换掉：这一次不算读到，不能当成内容坏了
+    if(now.ino!==st.ino||now.dev!==st.dev||now.nlink!==1||!now.isFile())throw Object.assign(Error('文件刚被换掉'),{code:'EBUSY'});
     const buf=Buffer.alloc(limit+1);
     const {bytesRead}=await handle.read(buf,0,buf.length,0);
     return bytesRead<=limit?JSON.parse(buf.toString('utf8',0,bytesRead)):null;
@@ -53,7 +54,12 @@ async function proposal(folder){
 }
 function create(userData){
   const file=path.resolve(userData,'studio-appearance.json');
-  const state=async()=>checked(await read(file,16384).catch(()=>null));
+  // 没有记录、内容坏了：当成没设过，读的时候不动文件，用户确认换外观时才盖掉。
+  // 暂时读不到（被占用、没有权限、正在被换）：抛出去停下，不能当成没设过，不然会盖掉好的记录。
+  const state=async()=>{
+    try{return checked(await read(file,16384))||fresh();}
+    catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return fresh();throw e;}
+  };
   const describe=(s,p)=>({ok:true,rev:s.rev,current:s.current,items:s.items,
     style:s.items.find(x=>x.id===s.current)?.style||presets.standard,
     presets,proposal:p&&!s.dismissed.includes(p.id)?p:null});
@@ -90,7 +96,7 @@ function create(userData){
     if(await fs.realpath(path.dirname(file))!==path.dirname(file))return {ok:false};
     try{
       await fs.writeFile(tmp,JSON.stringify(s),{flag:'wx',mode:0o600});
-      if(!here())return {ok:false,code:'stale'};
+      if((await state()).rev!==o.rev||!here())return {ok:false,code:'stale'};
       await fs.rename(tmp,file);
     } finally {await fs.unlink(tmp).catch(()=>{});}
     return describe(s,candidate);

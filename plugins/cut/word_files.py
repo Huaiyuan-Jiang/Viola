@@ -11,6 +11,7 @@ from .main import Bad, junction_or_link
 from .ops import project_entry
 
 UNSAFE = '请使用项目里的普通文件和文件夹。'
+WHOLE = {}   # 整份读过的指纹（whole_print）
 
 
 def _plain(path, directory, names=False):
@@ -119,20 +120,57 @@ def fingerprint(work, media):
         return stream_print(f)
 
 
-def material_print(work, media):
-    """和 material 转写时记在清单里的指纹同一个算法（plugins/material/main.py fingerprint）：64 MB 以内整份，再大取大小和头尾各 4 MB。"""
-    h = hashlib.sha256()
+def still(work, media, row, full, short):
+    """media 现在的内容是不是修音记这一笔时的那份（和 material 的 sheet.still 同一个规矩）。有整份指纹就比整份；
+    老记录只有头尾的就比头尾；都没记的核不了，照旧认。文件已经不在的也照旧认：没有别的录音顶着它的名字。"""
+    path = root(work) / media
+    if not os.path.lexists(path) and path.resolve().is_relative_to(root(work).resolve()):
+        return True
     with opened(work, media) as f:
-        size = os.fstat(f.fileno()).st_size
-        if size <= 64 << 20:
-            for block in iter(lambda: f.read(1 << 20), b''):
-                h.update(block)
-        else:
-            h.update(str(size).encode())
-            h.update(f.read(4 << 20))
-            f.seek(-(4 << 20), 2)
-            h.update(f.read())
+        if row.get(full):
+            return whole_print(f) == row[full]
+        return not row.get(short) or stream_print(f) == row[short]
+
+
+def whole_print(f):
+    """打开着的这份文件整份的指纹。几个 GB 的视频读一遍要几十秒，文件号、大小、修改时间都没变就用上次算好的。"""
+    def mark():
+        info = os.fstat(f.fileno())
+        return f.name, info.st_ino, info.st_size, info.st_mtime_ns
+    key = mark()
+    if key in WHOLE:
+        return WHOLE[key]
+    f.seek(0)
+    got = hashlib.file_digest(f, 'sha256').hexdigest()
+    if mark() == key:   # 读的时候还有人在写：这次算的不留
+        WHOLE[key] = got
+    return got
+
+
+def ends_print(f):
+    """老版 material 给 64 MB 以上的录音记的指纹：大小和头尾各 4 MB（plugins/material/main.py _old_trace）。没那么大的当时就是整份，回空。"""
+    size, part = os.fstat(f.fileno()).st_size, 4 << 20
+    if size <= 64 << 20:
+        return ''
+    h = hashlib.sha256(str(size).encode())
+    for at in (0, size - part):
+        f.seek(at)
+        h.update(f.read(part))
     return h.hexdigest()
+
+
+def material_print(work, media):
+    """和 material 转写时记在清单里的指纹同一个算法（plugins/material/main.py fingerprint）：不管多大都是整份。"""
+    with opened(work, media) as f:
+        return whole_print(f)
+
+
+def transcribed(work, media, info):
+    """这份转写清单（info）写的是不是 media 现在的内容。先比便宜的：老版只记了头尾的，读 8 MB 就认得出，认不出才整份读。
+    用户说过没换过的（confirmed_sha256）只认那时记下的整份：头尾一样、中间后来换了的不算。"""
+    given, sure = info.get('fingerprint'), info.get('confirmed_sha256')
+    with opened(work, media) as f:
+        return bool(not sure and given and ends_print(f) == given) or whole_print(f) in (given, sure)
 
 
 def save_new(work, name, data):

@@ -39,6 +39,7 @@
     'oth.copied': '已复制。',
     'oth.loading': '正在检查…',
     'oth.stuck': '上次没改完，设置文件现在读不了，小薇没再动它，点「退回原样」可恢复。',
+    'oth.unverified': '这里已有「xiaowei」设置，但和安装记录对不上，小薇没动它。要重新装，请先在 {name} 的设置里删掉它，再点「再试一次」。',
     'oth.restore': '退回原样',
     'oth.forget': '我改好了',
     'oth.restored': '{name}：已退回原样。',
@@ -47,7 +48,7 @@
   // 电脑上认出来、还没装的都列；刚在选 AI 那页选的那一家默认勾上、排最前，其余默认不勾
   function candidates(status, picked) {
     var id = String(picked || '').replace(/^own-/, '').split(':')[0];
-    var list = ((status && status.hosts) || []).filter(function (h) { return h.found && !h.installed && !h.stuck; }).map(function (h) {
+    var list = ((status && status.hosts) || []).filter(function (h) { return h.found && !h.installed && !h.unverified && !h.stuck; }).map(function (h) {
       var o = {}; Object.keys(h).forEach(function (k) { o[k] = h[k]; }); o.checked = (h.providers || []).indexOf(id) >= 0; return o;
     });
     return list.filter(function (h) { return h.checked; }).concat(list.filter(function (h) { return !h.checked; }));
@@ -125,14 +126,15 @@
       if (busy) btns = '<span class="spin"></span>';
       else if (h.stuck) btns = '<button class="btn soft sm" data-act="othrestore" data-v="' + esc(h.id) + '">' + esc(t('oth.restore')) + '</button><button class="btn quiet sm" data-act="othforget" data-v="' + esc(h.id) + '">' + esc(t('oth.forget')) + '</button>';   // 上次没改完又收拾不了：让用户看得见、自己定
       else if (h.installed) btns = '<span class="small">' + esc(t('oth.installed')) + '</span><button class="btn soft sm" data-act="othtry" data-v="' + esc(h.id) + '">' + esc(t('oth.retry')) + '</button><button class="btn quiet sm" data-act="othoff" data-v="' + esc(h.id) + '">' + esc(t('oth.uninstall')) + '</button>';
+      else if (h.unverified) btns = '<button class="btn soft sm" data-act="othreload">' + esc(t('oth.again')) + '</button>';   // 不出「装上」：点了也只会说同名
       else if (h.auto) btns = '<button class="btn lime sm" data-act="othon" data-v="' + esc(h.id) + '">' + esc(t('oth.install')) + '</button>';
       else btns = '<button class="btn soft sm" data-act="othcopy" data-v="' + esc(h.id) + '">' + esc(t('oth.copy')) + '</button>';   // 不能替他写文件的（Trae、CodeBuddy）：复制好，告诉他去哪填
-      return '<div class="srow" data-host="' + esc(h.id) + '"><div class="k">' + esc(h.title) + '</div>' + (h.stuck ? '<div class="v keystate bad">' + esc(t('oth.stuck')) + '</div>' : '') + (!h.stuck && !h.installed && !h.auto ? '<div class="v">' + esc(t('oth.manualSub', {name: h.title})) + '</div>' : '') +
+      return '<div class="srow" data-host="' + esc(h.id) + '"><div class="k">' + esc(h.title) + '</div>' + (h.stuck ? '<div class="v keystate bad">' + esc(t('oth.stuck')) + '</div>' : '') + (!h.stuck && h.unverified ? '<div class="v keystate bad">' + esc(t('oth.unverified', {name: h.title})) + '</div>' : '') + (!h.stuck && !h.installed && !h.unverified && !h.auto ? '<div class="v">' + esc(t('oth.manualSub', {name: h.title})) + '</div>' : '') +
         (h.id === 'codebuddy' ? '<div class="v" data-note="codebuddy">' + esc(t('oth.codebuddyNote')) + '</div>' : '') + '<div class="r">' + btns + '</div></div>';
     }
     function panelHTML() {
       var hosts = st.status ? st.status.hosts : null, seen = !st.blind || !!st.found;
-      var rows = hosts ? hosts.filter(function (h) { return h.found || h.installed || h.stuck; }) : null;
+      var rows = hosts ? hosts.filter(function (h) { return h.found || h.installed || h.unverified || h.stuck; }) : null;
       var list = !rows && st.loadErr ? '<div class="keystate bad">' + esc(st.loadErr) + '</div><div class="row"><button class="btn soft sm" data-act="othreload">' + esc(t('oth.again')) + '</button></div>'
         : !rows ? '<div class="keystate"><span class="spin"></span>' + esc(t('oth.loading')) + '</div>' : rows.map(hostRow).join('') || (seen ? '<div class="small">' + esc(t('oth.none')) + '</div>' : '');
       // 用户没点头让看电脑上装了哪些 AI：先不找，给一个按钮，点一次查一次

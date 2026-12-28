@@ -6,17 +6,22 @@
 写完自己读回来核一遍：每个片段在第几帧开始、多长、从素材第几帧起，和时间线一样。
 """
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
 import stat
+import time
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
 
-from .mended import ONLY_THESE, RAW_HERE, Held, Swap, mended, noted
+from .new_files import candidates, publish, save_new
+from .temp_folder import TempFolder
+from .mended import ONLY_THESE, RAW_HERE, Held, Swap, mended, named, noted
 
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.ts', '.m4v', '.flv', '.wmv', '.mpg', '.mpeg', '.mxf'}
@@ -119,9 +124,10 @@ class Plan:
         self.w, self.h = int(cv['width']), int(cv['height'])
         self.frame, self.fps = rate_of(cv['fps'])
         self.media, self.dropped, self.missing, self.srts = {}, {}, [], []
+        self.unseen = []   # 整条藏起来的文字轨：多半是内部备注，不带进要交出去的文件，只在回话里点名
         self.lost = {'otio': {}, 'fcpxml': {}}   # 只有某一种文件没写的：{格式: {什么: 处数}}
-        self.carried = {}                          # 写进去了、但要提醒的：什么 -> 处数
         self.tracks = []   # [{kind, name, enabled, clips: [{start, dur, src_in, media, name, enabled, volume}]}]
+        self.details = {}
         self.read()
 
     def F(self, sec):
@@ -130,12 +136,13 @@ class Plan:
             raise Bad(f'时间线里有一个时间写成了 {sec:g} 秒，超过一周，不像真的时间。先把时间线里这个数改对再出。')
         return int(round(sec / float(self.frame)))
 
-    def drop(self, what, only=None):
+    def drop(self, what, only=None, recorded=False):
+        self.details.setdefault((only, what, 'record' if recorded else 'redo'), set()).add(self.where)
         for table in ([self.dropped] if only is None else [self.lost[only]]):
             table[what] = table.get(what, 0) + 1
 
-    def carry(self, what):
-        self.carried[what] = self.carried.get(what, 0) + 1
+    def carry(self, what, only=None):
+        self.details.setdefault((only, what, 'check'), set()).add(self.where)
 
     def asset(self, rel):
         if rel in self.media:
@@ -155,8 +162,8 @@ class Plan:
         self.media[rel] = info
         return info
 
-    NOT_CARRIED = (('reverse', '倒放'), ('transition', '转场'), ('effects', '画面特效'), ('blur', '模糊'), ('crop', '裁剪'), ('flip_h', '镜像'), ('flip_v', '镜像'), ('x', '位置'), ('y', '位置'),
-                   ('rotation', '旋转'), ('fade_in', '声音淡入淡出'), ('fade_out', '声音淡入淡出'), ('alpha_in', '画面渐显渐隐'), ('alpha_out', '画面渐显渐隐'),
+    NOT_CARRIED = (('reverse', '倒放'), ('grade', '调色'), ('effects', '画面特效'), ('blur', '模糊'), ('crop', '裁剪'), ('flip_h', '镜像'), ('flip_v', '镜像'), ('x', '位置'), ('y', '位置'),
+                   ('rotation', '旋转'),
                    ('brightness', '调色'), ('contrast', '调色'), ('saturation', '调色'), ('blend', '混合模式'), ('mask', '蒙版'), ('adjust', '调节片段'),
                    ('temperature', '调色'), ('tint', '调色'), ('light', '调色'), ('highlights', '调色'), ('shadows', '调色'), ('fade', '调色'), ('sharpen', '调色'),
                    ('vignette', '调色'), ('grain', '调色'), ('hsl', '调色'), ('curves', '调色'), ('wheels', '调色'), ('lut', '调色'))
@@ -165,23 +172,38 @@ class Plan:
         """没写进交换文件的东西记在这里。变速两种文件都写；不透明度、缩放和音量、不透明度、缩放的关键帧只有 FCPXML 写（OTIO 没有对应的标准写法）。"""
         speed = self.speed_of(c)
         if abs(speed - 1) > 1e-9:
-            self.carry('变速（OTIO 写成 LinearTimeWarp，FCPXML 写成 timeMap）')
+            self.carry(f'变速 {speed:g} 倍（LinearTimeWarp）', 'otio')
+            self.carry(f'变速 {speed:g} 倍（timeMap）', 'fcpxml')
+        if c.get('pitch'):
+            self.drop(f'音调调整（{c["pitch"]} 个半音）')
+        if c.get('freeze') and kind == 'video' and self.asset(c['media'])['kind'] == 'video':
+            self.drop('视频定格')
+        seen = set()
         for k, label in self.NOT_CARRIED:
-            if c.get(k) not in (None, 0, 0.0, False, '', 'none', {}, []) and not (k in ('x', 'y', 'rotation') and c.get(k) == 0):
-                self.drop(label)
-        for k, label in (('opacity', '不透明度'), ('scale', '缩放')):
+            if c.get(k) not in (None, 0, 0.0, False, '', 'none', {}, []) and label not in seen:
+                self.drop(label, recorded=k in ('x', 'y', 'rotation'))
+                seen.add(label)
+        for k, label in (('opacity', '不透明度'), ('scale', '缩放'), ('volume', '音量')):
             if c.get(k) not in (None, 1, 1.0):
-                self.drop(label, 'otio')
+                self.drop(label, 'otio', recorded=True)
         keys = c.get('keys') if isinstance(c.get('keys'), dict) else {}
         for prop, raw in keys.items():
             if not raw:
                 continue
             if prop in KEY_PROPS and kind != 'audio' or prop == 'volume':
-                self.drop({'volume': '音量关键帧', 'opacity': '不透明度关键帧', 'scale': '缩放关键帧'}[prop], 'otio')
+                label = {'volume': '音量关键帧', 'opacity': '不透明度关键帧', 'scale': '缩放关键帧'}[prop]
+                self.drop(label, 'otio', recorded=True)
                 if abs(speed - 1) > 1e-9:
-                    self.drop('变速片段上的关键帧（变速和关键帧叠在一起时间对不准，没写）', 'fcpxml')
+                    self.drop(f'变速片段上的关键帧（{label}）', 'fcpxml')
             else:
-                self.drop({'x': '位置关键帧', 'y': '位置关键帧', 'rotation': '旋转关键帧'}.get(prop, f'关键帧（{prop}）'))
+                if prop.startswith('mask.'):
+                    self.drop('蒙版关键帧', recorded=True)
+                elif prop == 'blur':
+                    self.drop('模糊关键帧', recorded=True)
+                elif prop == 'lut_mix' or (prop, '调色') in self.NOT_CARRIED:
+                    self.drop(f'调色关键帧（{prop}）', recorded=True)
+                else:
+                    self.drop({'x': '位置关键帧', 'y': '位置关键帧', 'rotation': '旋转关键帧'}.get(prop, f'关键帧（{prop}）'), recorded=True)
         if c.get('keep_pitch') is False and abs(speed - 1) > 1e-9:
             self.drop('变速时跟着变调（keep_pitch=false）')
 
@@ -195,7 +217,11 @@ class Plan:
             kind, clips = tr.get('kind'), [c for c in tr.get('clips') or [] if isinstance(c, dict)]
             if kind == 'text':
                 rows = [(finite(c.get('start')), finite(c.get('duration')), str(c.get('text'))) for c in clips if str(c.get('text') or '').strip() and not c.get('hidden')]
-                if rows:
+                if rows and tr.get('hidden'):
+                    name = str(tr.get('name') or '文字')   # 没起名字的，叫法和剪辑页轨头上写的一样
+                    if name not in self.unseen:
+                        self.unseen.append(name)
+                elif rows:
                     self.srts.append((str(tr.get('name') or '字幕'), rows))
                 continue
             if kind not in ('video', 'audio'):
@@ -203,6 +229,8 @@ class Plan:
             lanes = []   # 每条子轨上最后一段的结尾帧
             enabled = not ((tr.get('hidden') and kind == 'video') or (tr.get('muted') and kind == 'audio'))
             for c in sorted(clips, key=lambda c: finite(c.get('start'))):
+                a = finite(c.get('start'))
+                self.where = f'{c.get("id", "")} {named(c.get("media") or "")}（{a:g} 到 {a+finite(c.get("duration")):g} 秒）'
                 if c.get('solid'):
                     self.drop('纯色片段（没有素材，跳过了）')
                     continue
@@ -217,6 +245,9 @@ class Plan:
                     continue
                 self.note(c, kind)
                 info = self.asset(c['media'])
+                muted = bool(kind == 'video' and tr.get('muted') and info['has_audio'])
+                if muted:
+                    self.drop('画面轨原声静音，请在导入后关闭该片段原声', 'otio', recorded=True)
                 if kind == 'video' and info['kind'] == 'audio':
                     raise Bad(f'画面轨「{tr.get("name", "")}」里放了音频文件 {c["media"]}，时间线有问题，先修好再出。')
                 lane = next((i for i, end in enumerate(lanes) if end <= start), None)
@@ -224,20 +255,77 @@ class Plan:
                     lanes.append(0)
                     lane = len(lanes) - 1
                     if lane:
-                        self.drop('同一条轨上叠着的片段（挪到了紧跟着的新轨上）')
+                        self.carry('重叠片段已挪到新轨，请核对上下层顺序')
                     self.tracks.append(dict(kind=kind, name=str(tr.get('name') or ('画面' if kind == 'video' else '声音')) + (f' {lane + 1}' if lane else ''),
                                             enabled=enabled, clips=[], src=id(tr), lane=lane))
                 lanes[lane] = start + dur
                 target = next(t for t in self.tracks if t['src'] == id(tr) and t['lane'] == lane)
-                target['clips'].append(dict(start=start, dur=dur, src_in=0 if info['kind'] == 'image' else self.F(c.get('in') or 0), media=info, name=info['name'],
+                target['clips'].append(dict(original=c, where=self.where, muted=muted, start=start, dur=dur, src_in=0 if info['kind'] == 'image' else self.F(c.get('in') or 0), media=info, name=info['name'],
                                             enabled=not c.get('hidden'), volume=finite(c.get('volume'), 1.0) if c.get('volume') is not None else 1.0,
                                             speed=Fraction(self.speed_of(c)).limit_denominator(1000), keys=c.get('keys') if isinstance(c.get('keys'), dict) else {},
                                             opacity=min(1.0, max(0.0, finite(c.get('opacity'), 1.0))), scale=min(20.0, max(0.01, finite(c.get('scale'), 1.0)))))
         for t in self.tracks:
             t.pop('src')
+            self.transitions(t)
         self.total = max((c['start'] + c['dur'] for t in self.tracks for c in t['clips']), default=0)
         self.markers = [(self.F(m['t']), str(m.get('label') or '')) for m in self.data.get('markers') or []
                         if isinstance(m, dict) and isinstance(m.get('t'), (int, float)) and 0 <= finite(m['t'], -1)]
+
+    def transitions(self, t):
+        for i, clip in enumerate(t['clips']):
+            spec = clip['original'].get('transition')
+            if not spec:
+                continue
+            self.where = clip['where']
+            nxt = t['clips'][i+1] if i+1 < len(t['clips']) else None
+            if (t['kind'] == 'video' and isinstance(spec, dict) and spec.get('kind') == 'dissolve' and nxt and
+                    clip['start'] + clip['dur'] == nxt['start'] and clip['enabled'] and nxt['enabled']):
+                length = min(clip['dur'], nxt['dur'], self.F(spec.get('duration', .5)))
+                if length > 0:
+                    before, after = length//2, (length+1)//2
+                    if nxt['media']['kind'] != 'image':
+                        before = min(before, int(nxt['src_in']/nxt['speed']))
+                    if clip['media']['kind'] != 'image':
+                        available = int((clip['media']['frames']-clip['src_in'])/clip['speed']) - clip['dur']
+                        after = min(after, max(0, available))
+                    if not before+after:
+                        self.drop('叠化前后都没有多余素材，已改为直接切换', recorded=True)
+                        continue
+                    if before and after and before+after < length:
+                        before = after = min(before, after)
+                    if before+after < length:
+                        self.carry(f'叠化素材不足，已从 {length} 帧缩短到 {before+after} 帧', 'otio')
+                    clip['dissolve'] = before, after
+                    self.drop('叠化转场', 'fcpxml')
+                    if clip['media']['has_audio'] or nxt['media']['has_audio']:
+                        self.drop('视频原声的交叉淡变', 'otio')
+                    continue
+            kind = spec.get('kind', '') if isinstance(spec, dict) else ''
+            label = {'black': '闪黑', 'white': '闪白', 'wipe-left': '向左擦除', 'dissolve': '叠化'}.get(kind, kind)
+            self.drop(f'{label}转场', recorded=True)
+        for i, clip in enumerate(t['clips']):
+            self.where = clip['where']
+            raw = clip['original']
+            left = t['clips'][i-1].get('dissolve', (0, 0))[1] if i else 0
+            right = clip.get('dissolve', (0, 0))[0]
+            clip['edges'] = {}
+            for prefix, label in [('alpha', '画面渐显渐隐'), ('fade', '声音淡入淡出')]:
+                total = sum(self.F(raw.get(prefix+'_'+side)) for side in ('in', 'out'))
+                for side, bound, overlap in [('in', 'from', i and 'dissolve' in t['clips'][i-1]), ('out', 'to', 'dissolve' in clip)]:
+                    field = prefix+'_'+side
+                    length = self.F(raw.get(field))
+                    if not raw.get(field):
+                        continue
+                    # OTIO 可以和零长的透明空段叠化。视频自带声音不能在视频轨上单独叠化。
+                    if ((t['kind'] == 'audio') == (prefix == 'fade') and not overlap and length > 0
+                            and total + left + right <= clip['dur']
+                            and raw.get(field+'_curve', 'linear') == 'linear' and not raw.get(field+'_'+bound)):
+                        clip['edges'][field] = (0, length) if side == 'in' else (length, 0)
+                        self.drop(label, 'fcpxml')
+                    else:
+                        self.drop(label, recorded=True)
+            if 'dissolve' in clip:
+                clip['edges']['transition'] = clip['dissolve']
 
     def url(self, info):
         return Path(info['path']).resolve().as_uri() if info['path'] is not None else 'file:///' + quote(info['rel'])
@@ -339,16 +427,28 @@ def tr_(start, dur, rate):
 
 def otio(plan, name):
     rate = plan.fps
+    def gap(n):
+        return {'OTIO_SCHEMA': 'Gap.1', 'name': '', 'source_range': tr_(0, n, rate), 'effects': [], 'markers': [], 'enabled': True, 'metadata': {}}
+
+    def dissolve(before, after):
+        return {'OTIO_SCHEMA': 'Transition.1', 'name': 'Cross Dissolve', 'transition_type': 'SMPTE_Dissolve',
+                'in_offset': rt(before, rate), 'out_offset': rt(after, rate), 'metadata': {}}
+
     tracks = []
     for t in plan.tracks:
         children, at = [], 0
         for c in t['clips']:
-            if c['start'] > at:
-                children.append({'OTIO_SCHEMA': 'Gap.1', 'name': '', 'source_range': tr_(0, c['start'] - at, rate), 'effects': [], 'markers': [], 'enabled': True, 'metadata': {}})
+            head = c['edges'].get('alpha_in') or c['edges'].get('fade_in')
+            if c['start'] > at or head:
+                children.append(gap(c['start'] - at))
+            if head:
+                children.append(dissolve(*head))
             m = c['media']
             ref = {'OTIO_SCHEMA': 'ExternalReference.1', 'name': m['name'], 'target_url': plan.url(m), 'metadata': {},
                    'available_range': tr_(0, m['frames'], rate) if m['frames'] > 0 and m['kind'] != 'image' else None, 'available_image_bounds': None}
             info = {'media': m['rel']}
+            if c['muted']:
+                info['audio_muted'] = True
             if abs(c['volume'] - 1) > 1e-9:
                 info['volume'] = c['volume']
             effects = []
@@ -358,7 +458,15 @@ def otio(plan, name):
                 effects.append({'OTIO_SCHEMA': 'LinearTimeWarp.1', 'name': '', 'effect_name': 'LinearTimeWarp', 'time_scalar': float(c['speed']), 'metadata': {}})
                 info['speed'] = float(c['speed'])
                 info['source_frames_used'] = float(c['dur'] * c['speed'])
-            kept = {k: v for k, v in c['keys'].items() if k in KEY_PROPS and clean_keys(v)}
+            raw = c['original']
+            for key, val in raw.items():
+                if any(key.startswith(field) for field in c['edges']):
+                    continue
+                if val and (key in ('x', 'y', 'rotation') or key.startswith(('fade_in', 'fade_out', 'alpha_in', 'alpha_out'))):
+                    info[key + '_not_applied'] = val
+            if raw.get('transition') and not c.get('dissolve'):
+                info['transition_not_applied'] = raw['transition']
+            kept = {k: v for k, v in c['keys'].items() if v}
             if kept:   # OTIO 没有关键帧的标准写法：原样记在 metadata 里，导入软件不会照着动，要在软件里重新打
                 info['keyframes_not_applied'] = kept
             if c['opacity'] != 1:
@@ -368,6 +476,12 @@ def otio(plan, name):
             meta = {'creator_interface': info}
             children.append({'OTIO_SCHEMA': 'Clip.2', 'name': c['name'], 'source_range': tr_(c['src_in'], c['dur'], rate), 'effects': effects, 'markers': [],
                              'enabled': bool(c['enabled']), 'metadata': meta, 'media_references': {'DEFAULT_MEDIA': ref}, 'active_media_reference_key': 'DEFAULT_MEDIA'})
+            for field, edge in c['edges'].items():
+                if field.endswith('_in'):
+                    continue
+                children.append(dissolve(*edge))
+                if field.endswith('_out'):
+                    children.append(gap(0))
             at = c['start'] + c['dur']
         tracks.append({'OTIO_SCHEMA': 'Track.1', 'name': t['name'], 'kind': 'Video' if t['kind'] == 'video' else 'Audio', 'children': children,
                        'source_range': None, 'effects': [], 'markers': [], 'enabled': bool(t['enabled']), 'metadata': {}})
@@ -450,6 +564,8 @@ def clip_node(parent, c, frame, offset, lane, enabled, fps):
         attrs['format'] = 'r1'
     if not (enabled and c['enabled']):
         attrs['enabled'] = '0'
+    if c['muted']:
+        attrs['srcEnable'] = 'video'
     if lane is not None and lane < 0:   # on a sound track: only its sound, even from a video file
         attrs['audioRole'] = 'dialogue'
         if m['kind'] != 'audio':
@@ -475,6 +591,8 @@ def clip_node(parent, c, frame, offset, lane, enabled, fps):
                 anim = ET.SubElement(ET.SubElement(bl, 'param', name='amount'), 'keyframeAnimation')
                 for f, v in ok:
                     ET.SubElement(anim, 'keyframe', time=ft(c['src_in'] + f, frame), value=f'{min(1.0, max(0.0, v)):.6g}')
+    if c['muted']:
+        return node
     vk = baked(c['keys'].get('volume'), 'volume', c['dur'], fps) if keys_ok and m['has_audio'] else []
     if m['has_audio'] and (vk or abs(c['volume'] - 1) > 1e-9):
         db = lambda g: -96.0 if g <= 0.0001 else 20 * math.log10(g)   # noqa: E731
@@ -490,15 +608,23 @@ def clip_node(parent, c, frame, offset, lane, enabled, fps):
 def check_otio(text, plan):
     doc = json.loads(text)
     got = []
+    dissolves = []
     for t in doc['tracks']['children']:
         at = 0
         for ch in t['children']:
+            if ch['OTIO_SCHEMA'].startswith('Transition'):
+                dissolves.append((t['kind'][0].lower(), at, ch['transition_type'], ch['in_offset']['value'], ch['out_offset']['value']))
+                continue
             d = round(ch['source_range']['duration']['value'])
             if ch['OTIO_SCHEMA'].startswith('Clip'):
                 speed = next((e['time_scalar'] for e in ch['effects'] if e['OTIO_SCHEMA'].startswith('LinearTimeWarp')), 1.0)
-                got.append((t['kind'][0].lower(), at, d, round(ch['source_range']['start_time']['value']), round(speed, 3)))
+                got.append((t['kind'][0].lower(), at, d, round(ch['source_range']['start_time']['value']), round(speed, 3), ch['metadata']['creator_interface'].get('audio_muted', False)))
             at += d
-    want = [(t['kind'][0], c['start'], c['dur'], c['src_in'], round(float(c['speed']), 3)) for t in plan.tracks for c in t['clips']]
+    edges = [(t['kind'][0], c['start'] + (0 if k.endswith('_in') else c['dur']), 'SMPTE_Dissolve', *edge)
+             for t in plan.tracks for c in t['clips'] for k, edge in c['edges'].items()]
+    if sorted(edges) != sorted(dissolves):
+        return ['OTIO 读回来的叠化位置或时长和时间线对不上']
+    want = [(t['kind'][0], c['start'], c['dur'], c['src_in'], round(float(c['speed']), 3), c['muted']) for t in plan.tracks for c in t['clips']]
     return [] if sorted(got) == sorted(want) else [f'OTIO 读回来的片段和时间线对不上（{len(got)} 段对 {len(want)} 段）']
 
 
@@ -514,11 +640,11 @@ def check_fcpxml(text, plan):
     for item in root.find('library/event/project/sequence/spine'):
         item_at, item_start = sec(item.get('offset')), sec(item.get('start'))
         if item.tag == 'asset-clip':   # the primary storyline: the first picture track
-            got.append(('v', item_at, sec(item.get('duration')), item_start, speed_of(item)))
+            got.append(('v', item_at, sec(item.get('duration')), item_start, speed_of(item), item.get('srcEnable') == 'video'))
         for child in item.findall('asset-clip'):   # connected: a positive lane is picture, a negative one sound
             kind = 'a' if int(child.get('lane') or 0) < 0 else 'v'
-            got.append((kind, item_at + sec(child.get('offset')) - item_start, sec(child.get('duration')), sec(child.get('start')), speed_of(child)))
-    want = [(t['kind'][0], c['start'] * frame, c['dur'] * frame, c['src_in'] * frame, c['speed']) for t in plan.tracks for c in t['clips']]
+            got.append((kind, item_at + sec(child.get('offset')) - item_start, sec(child.get('duration')), sec(child.get('start')), speed_of(child), child.get('srcEnable') == 'video'))
+    want = [(t['kind'][0], c['start'] * frame, c['dur'] * frame, c['src_in'] * frame, c['speed'], c['muted']) for t in plan.tracks for c in t['clips']]
     return [] if sorted(got) == sorted(want) else [f'FCPXML 读回来的片段和时间线对不上（{len(got)} 段对 {len(want)} 段）']
 
 
@@ -532,48 +658,132 @@ def srt(rows):
     return '\n'.join(f'{n}\n{ts(s)} --> {ts(s + d)}\n{t.strip()}\n' for n, (s, d, t) in enumerate(sorted(rows), 1))
 
 
-def lost_lines(plan, files):
-    """没带过去的，一项一行：[(说明, 处数)]。只列这次真出了的那几种文件里没写的。"""
-    rows = dict(plan.dropped)
-    for kind, ext in (('otio', '.otio'), ('fcpxml', '.fcpxml')):
-        if any(f.endswith(ext) for f in files):
-            for what, n in plan.lost[kind].items():
-                rows[f'{what}（{ext} 里没写）' if len(files) > 1 else what] = n
-    return list(rows.items())
+def loss_details(plan, files):
+    lines = []
+    for filename in files:
+        kind = filename.rsplit('.', 1)[-1]
+        groups = {'redo': {}, 'check': {}, 'record': {}}
+        for (only, label, status), places in plan.details.items():
+            if only and only != kind:
+                continue
+            if status == 'record' and kind != 'otio':
+                status = 'redo'
+            for place in sorted(places):
+                groups[status].setdefault(place, []).append(label)
+        for key, title in [('redo', '没带过去，要重做'), ('check', '带过去了，请核对'),
+                           ('record', '只记了数，不会动。导入后不会自动生效，请照着数值补做')]:
+            if groups[key]:
+                lines.append(f'{filename}  {title}')
+                lines.extend(f'- {place} ' + '、'.join(dict.fromkeys(labels)) + '。' for place, labels in groups[key].items())
+    return lines
 
 
-def last_time(dest, stem, files):
-    """这次没重导的那种格式，上次的说明里写了什么：[(文件名, 它那一节, 里面没处理过的那几秒)]，和上次列的、只该拷过去的那些文件。它还在文件夹里，提示不能跟着没了。"""
-    left = [f'{stem}{ext}' for ext in ('.otio', '.fcpxml') if f'{stem}{ext}' not in files and (dest / f'{stem}{ext}').is_file()]
-    try:
-        text = (dest / KEEP_DOC).read_text(encoding='utf-8') if left else ''
-    except (OSError, ValueError):
-        text = ''
-    if RAW_HERE not in text and ONLY_THESE not in text:   # 上次那份没有要提醒的：说明照旧只写这次导的
+def export_history(dest, source, stem, files):
+    """时间线改名后原处可以新建另一集。用真实文件编号认来源，另记同目录旧工程的风险。"""
+    info = source.stat()
+    identity = (os.path.normcase(str(source)), info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', 0))
+    key = hashlib.sha256(repr(identity).encode('utf-8')).hexdigest()[:16]
+    evidence = {}
+    history = []
+    version = 0
+    for guide in dest.glob('怎么打开*.txt'):
+        if _is_link(guide) or not guide.is_file():
+            continue
+        try:
+            text = guide.read_text(encoding='utf-8-sig')
+            modified = guide.stat().st_mtime_ns
+        except (OSError, ValueError):
+            continue
+        blocks = [b.strip().splitlines() for b in text.split('\n\n') if b.strip()]
+        if not blocks or not blocks[0][0].endswith('」给别的剪辑软件的交换文件'):
+            continue
+        # 风险提醒按实际文件名保留，即使本集已经不能沿用那份拷贝清单。
+        for section in blocks[1:3]:
+            heading = re.fullmatch(r'(.+\.(?:otio|fcpxml))（(?:OpenTimelineIO|FCPXML [^）]+)）：', section[0])
+            if heading:
+                previous = heading[1]
+                rows = next((b[1:] for b in blocks if b[0] in (previous + '：' + RAW_HERE, RAW_HERE)), [])
+                evidence[previous] = rows or evidence.get(previous, [])
+        if blocks[0][0] != f'「{stem}」给别的剪辑软件的交换文件':
+            continue
+        if modified < getattr(info, 'st_birthtime_ns', 0):
+            continue
+        if len(blocks[0]) == 1:   # 旧说明没有编号，只按完整集名和说明中明确列出的文件认领。
+            history.append((0, modified, blocks, ()))
+        elif match := re.fullmatch(rf'导出编号 {key} / ([1-9][0-9]{{0,17}})（(OTIO|FCPXML|OTIO、FCPXML)）', blocks[0][1]):
+            number = int(match[1])
+            version = max(version, number)
+            history.append((number, 0, blocks, match[2].split('、')))
+    history.sort(key=lambda row: row[:2], reverse=True)
+    formats = '、'.join(Path(n).suffix[1:].upper() for n in files)
+    return f'导出编号 {key} / {version + 1}（{formats}）', history, evidence
+
+
+def old_warnings(dest, evidence, past):
+    reported = {name for name, _, rows in past[0] if rows}
+    notices = []
+    for path in sorted(dest.iterdir()):
+        if path.suffix.lower() not in ('.otio', '.fcpxml') or path.name in reported:
+            continue
+        if not _is_link(path) and path.is_dir():
+            continue
+        rows = evidence.get(path.name)
+        if rows is None or _is_link(path):
+            notices.append(f'「{path.name}」这份旧工程查不到记录，发之前先看一眼。')
+        elif rows:
+            spans = re.findall(r'第 [0-9.]+ 秒到 [0-9.]+ 秒', ' '.join(rows))
+            notices.append(f'旧工程「{path.name}」含没处理过的原画面{"（" + "、".join(spans) + "）" if spans else ""}，发之前先看一眼。')
+    return notices
+
+
+def last_time(dest, history, files, stem):
+    """只补一种格式时，找同一条时间线另一种格式的最近记录和原画面提示。"""
+    if len(files) != 1:
         return [], []
-    blocks = [b.splitlines() for b in text.replace('\r\n', '\n').split('\n\n')]
-    raw = next((b for b in blocks if b and b[0] == RAW_HERE), [])
-    out = []
-    for name in left:
-        mine = next((b for b in blocks if b and b[0].startswith(name + '（')), [])
-        own = next((b[1:] for b in blocks if b and b[0] == f'{name}：{RAW_HERE}'), None)
-        if mine:
-            out.append((name, mine, own if own is not None else raw[1:]))
-    return out, [x[2:] for b in blocks if any(ONLY_THESE in y for y in b) for x in b if x.startswith('- ')]
+    ext = '.fcpxml' if next(iter(files)).endswith('.otio') else '.otio'
+    label = ext + ('（OpenTimelineIO）：' if ext == '.otio' else '（FCPXML ')
+    carried = None
+    for _, _, blocks, formats in history:
+        mine = next((b for b in blocks[1:3] if label in b[0] and b[0].endswith('）：')), None)
+        if not mine:
+            continue
+        name = mine[0].rsplit(ext + '（', 1)[0] + ext
+        named_raw = next((b[1:] for b in blocks if b[0] == name + '：' + RAW_HERE), [])
+        # 0.1.34 覆盖唯一的说明。第二节里明确点名的原画面也算，不能把两份共用的拷贝清单带过来。
+        inherited = not formats and mine is not blocks[1] and (ext == '.otio' or any(
+            b[0] in (name + '：' + RAW_HERE, name + '：' + ONLY_THESE) for b in blocks))
+        if inherited and (name != stem + ext or not named_raw):
+            continue
+        if Path(name).name != name or _is_link(dest / name) or not (dest / name).is_file():
+            continue
+        if inherited or formats and ext[1:].upper() not in formats:
+            # 优先用原始说明；原始说明被删仍保留点名的警告，不继承旧清单。
+            if named_raw and not carried:
+                carried = [(name, mine, named_raw)]
+            continue
+        raw = named_raw or next((b[1:] for b in blocks if b[0] == RAW_HERE), [])
+        # 新说明按文件列清单。旧说明两种格式共用一张清单。
+        paths = [x[2:] for b in blocks if ONLY_THESE in b[0] and
+                 (b[0].startswith('素材写的是') or name in b[0].split('：', 1)[0].split('、'))
+                 for x in b[1:] if x.startswith('- ')]
+        return ([(name, mine, raw)], paths) if raw or paths else ([], [])
+    return carried or [], []
 
 
-def howto(stem, files, plan, swap=None, before=((), ())):
+def howto(stem, files, plan, swap=None, before=((), ()), record=None):
     others, past = before
-    only = list(dict.fromkeys([*(swap.files() if swap else []), *past]))
-    if only and past and swap and not swap.files():
-        only += [f for f in dict.fromkeys(c['media']['rel'] for t in plan.tracks for c in t['clips']) if f not in only]
-    lines = [f'「{stem}」给别的剪辑软件的交换文件', '']
-    if f'{stem}.otio' in files:
-        lines += [f'{stem}.otio（OpenTimelineIO）：',
+    only = swap.files() if swap else []
+    if past and not only:
+        only = list(dict.fromkeys(c['media']['rel'] for t in plan.tracks for c in t['clips']))
+    lines = [f'「{stem}」给别的剪辑软件的交换文件', *([record] if record else []), '']
+    otio_name = next((n for n in files if n.endswith('.otio')), '')
+    if otio_name:
+        lines += [f'{otio_name}（OpenTimelineIO）：',
                   '- Premiere Pro：文件，导入，选这个文件（要支持 OTIO 的版本）。',
                   '- 达芬奇（18.5 起）：文件，导入，时间线，选这个文件。', '']
-    if f'{stem}.fcpxml' in files:
-        lines += [f'{stem}.fcpxml（FCPXML {FCPXML_VERSION}）：',
+    xml_name = next((n for n in files if n.endswith('.fcpxml')), '')
+    if xml_name:
+        lines += [f'{xml_name}（FCPXML {FCPXML_VERSION}）：',
                   '- Final Cut Pro：文件，导入，XML，选这个文件。第一条画面轨在主故事情节里，其余的轨是接在它下面的片段。',
                   '- 达芬奇：文件，导入，时间线，选这个文件。', '']
     for _, section, _ in others:
@@ -584,21 +794,72 @@ def howto(stem, files, plan, swap=None, before=((), ())):
     lines += mine
     for name, _, rows in others:
         lines += [f'{name}：{RAW_HERE}', *rows, ''] if rows else []
-    lines += [*(['素材写的是这台电脑上的完整路径，没有复制。' + ONLY_THESE, *(f'- {f}' for f in only), ''] if only else
-                ['素材写的是这台电脑上的完整路径，没有复制。换一台电脑打开时，剪辑软件会说素材离线，把项目里的素材文件夹一起拷过去，再在软件里重新链接。']),
-              '要 Premiere 老版本也能打开的 FCP7 XML、素材打包在一起，用 deliver pr。', '']
+    lines += ['素材写的是这台电脑上的完整路径，没有复制。', '']
+    if only or past:
+        for label, paths in [('、'.join(files), only), ('、'.join(name for name, _, _ in others), past)]:
+            if paths:
+                lines += [label + '：' + ONLY_THESE, *(f'- {f}' for f in paths), '']
+    else:
+        lines += ['换电脑时请一起拷贝素材，在剪辑软件里重新链接。', '']
     if plan.srts:
-        lines += ['文字轨没有写进这两份文件，每条文字轨另出了一份 srt，在剪辑软件里按字幕导入。', '']
-    rows = lost_lines(plan, files)
-    if rows:
-        lines += ['没带过去的（交换文件里没写）：'] + [f'- {k}：{v} 处' for k, v in rows] + ['']
-    if plan.carried:
-        lines += ['带过去了、但要留意的：'] + [f'- {k}：{v} 处' for k, v in plan.carried.items()] + [
-            '  变速：.otio 里片段在轨上的长度是时间线上的长度，素材用掉多少 = 长度 × 倍数；.fcpxml 用 timeMap 写。导入软件认不认、算得对不对，还没有在真软件里核过，第一次打开请看一眼变速的片段。', '']
-    if any(c['keys'] for t in plan.tracks for c in t['clips']):
-        lines += ['关键帧：.fcpxml 写了音量、不透明度、缩放的关键帧（弯的曲线烘成了更密的直线点，变速的片段除外）；.otio 没有关键帧的标准写法，原样记在片段 metadata 的 keyframes_not_applied 里，导入后不会自己动。位置和转角的关键帧两种文件都没写。', '']
-    lines += ['这两份文件的片段位置、长度、入点和变速，写完在内存里读回来核过；变速和关键帧还没有在真的 Premiere、达芬奇、Final Cut Pro 里打开验证过。第一次打开时看一眼片段位置和变速对不对得上。']
+        lines += ['文字轨已另存为 srt，请按字幕导入。', '']
+    lines += loss_details(plan, files)
+    lines += ['导入后请核对剪点。还没有在剪辑软件里实际打开过。']
     return '\n'.join(lines) + '\n'
+
+
+@contextmanager
+def writing(dest):
+    """从读上一版到写好整套文件，同一个目录里只让一份工程选名字。"""
+    lock = dest / '.nleout-writing'
+    end = time.monotonic() + 10
+    temporary = getattr(os, 'O_TEMPORARY', 0)
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | temporary)
+            break
+        except (FileExistsError, PermissionError) as error:
+            if isinstance(error, PermissionError) and not os.path.lexists(lock) and getattr(error, 'winerror', 0) != 32:
+                raise
+            if time.monotonic() >= end:
+                raise Bad('这个文件夹正在写工程，请稍后再导。')
+            time.sleep(.05)
+    try:
+        with TempFolder(prefix='.nle-', dir=dest) as box:
+            yield Path(box)
+    finally:
+        os.close(fd)
+        if not temporary:
+            lock.unlink(missing_ok=True)
+
+
+def publish_set(dest, stage, names):
+    # 说明先就位，工程最后才可见。后续改名失败，只撤回本次放入且没有被换过的文件。
+    written = []
+    try:
+        for name in names:
+            src, target = stage / name, dest / name
+            before = src.stat()
+            publish(src, target, number=False)
+            written.append((target, before))
+    except BaseException:
+        stuck = []
+        for path, before in reversed(written):
+            if stuck and path.name == names[0]:   # 有文件被占着，原画面提示必须跟它一起留下。
+                break
+            try:
+                now = path.lstat()
+                if os.path.samestat(before, now) and before.st_mtime_ns == now.st_mtime_ns and before.st_size == now.st_size:
+                    path.unlink()
+                else:
+                    stuck.append(path.name)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                stuck.append(path.name)
+        if stuck:
+            raise Bad('工程没写完，以下文件没能撤回，请勿交付。' + '、'.join(stuck)) from None
+        raise
 
 
 def build(work, given, to=None, only=None, why=''):
@@ -624,30 +885,44 @@ def build(work, given, to=None, only=None, why=''):
     if problems:
         raise Bad('写出来的文件自检没过，没有落盘：' + '；'.join(problems))
     dest.mkdir(parents=True, exist_ok=True)
-    for fn, (text, _) in outputs.items():
-        (dest / fn).write_bytes(text.encode('utf-8'))
-    srts = []
-    for tname, rows in plan.srts:
-        fn = f'{safe_name(stem)}_{safe_name(tname)}.srt'
-        n = 2
-        while fn in srts:   # two text tracks with one name: each keeps a file of its own
-            fn = f'{safe_name(stem)}_{safe_name(tname)}_{n}.srt'
-            n += 1
-        (dest / fn).write_bytes(srt(rows).encode('utf-8'))
-        srts.append(fn)
-    (dest / KEEP_DOC).write_bytes(howto(safe_name(stem), list(outputs), plan, swap, last_time(dest, safe_name(stem), outputs)).encode('utf-8'))
-    noted(work, stem, rel_dir, 'nle', swap, list(outputs))
+    with writing(dest) as stage:
+        pending, reserved = {}, set()
+
+        def prepare(filename, content):
+            # 名字还要避开这一批里的其他字幕，大小写不同也算重名。
+            path = next(p for p in candidates(dest / filename) if p.name.casefold() not in reserved)
+            reserved.add(path.name.casefold())
+            pending[path.name] = content
+            return path.name
+
+        record, history, evidence = export_history(dest, Path(work).resolve() / norm, safe_name(stem), outputs)
+        past = last_time(dest, history, outputs, safe_name(stem))
+        warnings = old_warnings(dest, evidence, past)
+        outputs = [prepare(fn, text) for fn, (text, _) in outputs.items()]
+        srts = [prepare(f'{safe_name(stem)}_{safe_name(tname)}.srt', srt(rows)) for tname, rows in plan.srts]
+        doc = howto(safe_name(stem), outputs, plan, swap, past, record)
+        if srts:
+            doc += '字幕文件：' + '、'.join(srts) + '。\n'
+        doc += ''.join('\n' + line + '\n' for line in warnings)
+        guide = prepare(KEEP_DOC, doc)
+        names = [guide, *srts, *outputs]
+        for filename in names:   # 连临时目录也要先写好说明，才写可能指向原画面的工程。
+            save_new(stage / filename, pending[filename].encode('utf-8'))
+        publish_set(dest, stage, names)
+        noted(work, stem, rel_dir, 'nle', swap, list(outputs))
     n = sum(len(t['clips']) for t in plan.tracks)
-    text = (f'已出 {rel_dir}：{"、".join(outputs)}{"、" + "、".join(srts) if srts else ""}、{KEEP_DOC}。{plan.w}×{plan.h}，{plan.fps:g} 帧，'
+    text = (f'已出 {rel_dir}：{"、".join(outputs)}{"、" + "、".join(srts) if srts else ""}、{guide}。{plan.w}×{plan.h}，{plan.fps:g} 帧，'
             f'共 {plan.total} 帧，画面轨和声音轨 {len(plan.tracks)} 条、片段 {n} 段。自检过了：读回来每段的起点、长度、素材入点都和时间线一样。')
     text += ''.join('\n' + s for s in swap.said())
+    text += ''.join('\n' + line for line in warnings)
+    for old_name, _, rows in past[0]:
+        if rows:
+            text += '\n' + old_name + '：' + RAW_HERE + '\n' + '\n'.join(rows)
     if plan.missing:
         text += f'\n有 {len(set(plan.missing))} 个素材在项目里没找到，按名字留了位置，打开后会显示离线：{"、".join(sorted(set(plan.missing))[:6])}。'
-    rows = lost_lines(plan, list(outputs))
-    if rows:
-        text += '\n没带过去的：' + '；'.join(f'{k} {v} 处' for k, v in rows) + '。'
-    if plan.carried:
-        text += '\n带过去了：' + '；'.join(f'{k} {v} 处' for k, v in plan.carried.items()) + '。变速的写法没在真软件里核过，第一次打开请看一眼变速的片段。'
+    if plan.unseen:
+        text += '\n隐藏的文字轨没放进去：' + '、'.join(f'「{n}」' for n in plan.unseen) + '。要带上，先在时间线上显示出来再导出一次。'
+    text += ''.join('\n' + line for line in loss_details(plan, outputs))
     text += '\n还没有在真的 Premiere、达芬奇、Final Cut Pro 里打开过。'
     return text
 
@@ -676,3 +951,5 @@ def run(args, ctx):
         return build(ctx['work'], o.episode, o.to, o.only, o.keep_raw), 0
     except Bad as why:
         return str(why), 1
+    except OSError as e:
+        return f'没有写完交换工程，请检查磁盘空间和文件夹权限。{e.strerror or str(e)}', 1

@@ -129,6 +129,14 @@ def seconds(m):
     return value * 60 if unit.startswith('分') else value
 
 
+NOTED = re.compile(r'我看完了 @「.+?」，有 [0-9]+ 处要改：.*?（审片单 [0-9a-f]{8}）', re.S)   # shell/film-review/talk.cjs 的 message()
+
+
+def overall(task):
+    """The task without the notes the user made while watching a film: each is about one place in it (这一段剪到 2 秒, 这里不要字幕), never the whole film."""
+    return NOTED.sub('', task or '')
+
+
 def asked_lengths(task):
     """[(lo, hi, words)]: how long the user said the film should be. Only a length said of the whole film (片子剪成 70 到 80 秒, 60 秒以内,
     做成 1 分钟左右的视频); a time of one part (每句, 第 30 秒, 开头 5 秒) is not that."""
@@ -183,6 +191,17 @@ def claimed_lengths(reply):
         s = (float(m.group(1)) * 60 + float(m.group(2)) if m.group(1) else float(m.group(3)) * 60 + float(m.group(4)) if m.group(3) else float(m.group(5)))
         out.append((s, m.group(0)))
     return out
+
+
+def length_issues(line, named, lengths, final=False):
+    for seconds_, raw in claimed_lengths(reply_files.folded(line)):
+        if len(named) > 1:
+            yield f'未核。「{raw}」可能对应多版，请把片名和总时长写在同一行。'
+        elif named and (actual := lengths[named[0]]) and abs(actual-seconds_) > max(2, .04*actual):
+            if final:
+                yield f'回话说成片「{raw}」，量到的是 {named[0].name} 长 {clock(actual)}。回话里的时长照量到的说。'
+                continue
+            yield f'{named[0].name} 实长 {clock(actual)}，请更正「{raw}」。'
 
 
 def times_said(reply):
@@ -256,18 +275,87 @@ def clock(s):
     return f'{int(s // 60)} 分 {short(s % 60)} 秒（{short(s)} 秒）' if s >= 60 else f'{short(s)} 秒'
 
 
+def folded_with_places(original):
+    """转成统一写法的字，和其中每个字在原文里的起止。圈码、带浊点的半角假名会一个变两个、两个变一个，不能拿转换后的下标去截原文。"""
+    text, places, at = '', [], 0
+    while at < len(original):
+        stop, piece = at + 1, reply_files.folded(original[at])
+        while stop < len(original) and (whole := reply_files.folded(original[at:stop+1])) != piece + reply_files.folded(original[stop]):
+            stop, piece = stop + 1, whole
+        text += piece
+        places += [(at, stop)] * len(piece)
+        at = stop
+    return text, places
+
+
+def mentioned(films, reply):
+    """按每次出现的位置取最长片名。短片名在另一处单独出现时仍要核对。"""
+    original = reply or ''
+    text, places = folded_with_places(original)
+    groups, hits = {}, []
+    for film in films:
+        groups.setdefault(reply_files.folded(film.name), []).append(film)
+    for name, group in groups.items():
+        pos = text.find(name)
+        while pos >= 0:
+            hits.append((pos, pos + len(name), group))
+            pos = text.find(name, pos + len(name))
+    named = set()
+    end = -1
+    for start, stop, group in sorted(hits, key=lambda h: (h[0], -h[1])):
+        if start >= end:
+            # 磁盘上两版恰好只差全半角时，优先按原写法认。仍分不清就留给未核提示。
+            written = original[places[start][0]:places[stop-1][1]].casefold()
+            exact = [f for f in group if f.name.casefold() == written]
+            named.update(exact or group)
+            end = stop
+    return [f for f in films if f in named]
+
+
 def handed(work, started, reply):
     """Films this job put in 导出/ and its answer names, newest version only as the answer names them (as desk_side.unlogged finds them)."""
     folder = Path(work) / '导出'
     try:
-        return [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in FILMS and p.name in (reply or '') and p.stat().st_mtime >= started - 1
+        films = [p for p in folder.iterdir() if reply_files.folded(p.suffix) in FILMS]
+        return [p for p in mentioned(films, reply) if p.is_file() and p.stat().st_mtime >= started - 1
                 and p.resolve().is_relative_to(Path(work).resolve())]
     except OSError:
         return []
 
 
+def cut_short(box, film):
+    """这次整片导出没留下读得全的完成回执，而这条成片是它出的：片名对得上，又是它开始以后才有的。还在正常出的、没启动起来的不算。"""
+    from . import export_status, main
+    try:
+        req, asked = delivery_facts.box_data(box, 'request.json', with_time=True)
+        made = film.stat().st_mtime
+        if made < asked - 1 or any(req.get(k) for k in ('draft', 'sound')) or any(req.get(k) is not None for k in ('start', 'end')):
+            return False
+        if isinstance(req.get('name'), str) and req['name']:
+            if not re.fullmatch(re.escape(req['name']) + r'(?:_\d+)?', film.stem):
+                return False
+        elif made > max(p.stat().st_mtime for p in box.iterdir()) + 1:   # 老记录没写片名，只认这次导出期间出来的
+            return False
+        try:
+            if delivery_facts.completed(box)[0].get('state') in (None, 'done', 'failed', 'stopped'):
+                return False
+        except FileNotFoundError:
+            if not (box / 'pid.txt').is_file() or (box / 'exit.json').is_file():
+                return False
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            pass   # 写坏了，或者只写了一半
+        try:
+            pid = export_status.process(box)
+            return not (main.alive(pid) and export_status.matches(box, pid, main.started))
+        except (OSError, ValueError):
+            return True
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        return False
+
+
 def proof_of(work, scratch, film, wait_s):
-    """cut's own look at this film (proof.json in the export's box, the newest naming it), waited for while it is still listening."""
+    """cut's own look at this film (proof.json in the export's box, the newest naming it), waited for while it is still listening.
+    An export of this film cut short, with no such look: its box and None, never (None, None) as for a film made elsewhere."""
     rel = film.relative_to(Path(work)).as_posix()
     boxes = Path(work) / scratch / 'cut'
     end = time.time() + wait_s
@@ -279,32 +367,39 @@ def proof_of(work, scratch, film, wait_s):
                 continue
             try:
                 try:
-                    d = delivery_facts.box_data(box, 'proof.json')
+                    d, proof_time = delivery_facts.box_data(box, 'proof.json', with_time=True)
                 except (OSError, ValueError, RecursionError):
-                    d = {}
+                    d, proof_time = {}, 0
                 proof = d if d.get('film') == rel else None
                 try:
-                    result = delivery_facts.box_data(box, 'result.json')
-                    stamp = (box/'result.json').stat().st_mtime
-                except FileNotFoundError:
-                    result = {}
-                    stamp = (box/'proof.json').stat().st_mtime
+                    result, stamp = delivery_facts.completed(box)
+                    incomplete = result.get('state') not in (None, 'done') or result.get('ok') is False
+                except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
+                    if not proof:
+                        continue
+                    # 旧自查可以没有回执。回执损坏时，仍要核对同一成片已有的意见。
+                    result, stamp = {}, proof_time
+                    incomplete = not isinstance(error, FileNotFoundError) or 'exportIdentity' in proof
                 if result.get('range') or result.get('file', rel if proof else None) != rel:
                     continue
+                if proof and incomplete:
+                    stamp = proof.get('started') if type(proof.get('started')) in (int, float) else proof_time
                 if stamp+1 >= film.stat().st_mtime:
-                    found.append((stamp, box, proof))
+                    found.append((stamp, box, proof, incomplete))
             except (OSError, ValueError, RecursionError):
                 continue
-        if not found:
-            return None, None
-        _, box, d = max(found, key=lambda x: x[0])
+        if not found:   # 没有一份读得全的回执说出过它：回执写坏、又没有自查的那次也要认出来，不能当成不是这里出的
+            lost = [((box / 'request.json').stat().st_mtime, box) for box in (boxes.glob('*') if boxes.is_dir() else [])
+                    if box.absolute().is_relative_to(Path(work).absolute()) and cut_short(box, film)]
+            return (max(lost)[1] if lost else None), None
+        _, box, d, incomplete = max(found, key=lambda x: x[0])
         if not d:
             return box, None
         from .proof import settled
         d = settled(box, d)
         started = d.get('started')
         if d.get('state') == 'done' or time.time() >= end or type(started) not in (int, float) or not time.time() - WAIT_S * 2 <= started <= time.time() + WAIT_S:
-            return box, d
+            return box, dict(d, receiptIncomplete=True) if incomplete else d
         time.sleep(2)
 
 
@@ -341,7 +436,7 @@ TALL_LOUD = (-15.5, -12.5)   # 竖屏短视频（发抖音这类）整体响度�
 def loudness(box, film=None):
     """整体响度（LUFS）：出片时量到的；成片不是 cut 出的就自己量一遍声音；量不到回 None。"""
     try:
-        loud = json.loads((box / 'result.json').read_text(encoding='utf-8')).get('measured', {}).get('loudness') or {} if box is not None else {}
+        loud = delivery_facts.completed(box)[0].get('measured', {}).get('loudness') or {} if box is not None else {}
     except (OSError, ValueError, AttributeError):
         loud = {}
     i = loud.get('i')
@@ -359,7 +454,7 @@ def loudness(box, film=None):
 def held(box):
     """出片时已经调过响度，是响的地方顶住了才没到目标：原样再出多少遍都一样，不退回。"""
     try:
-        loud = json.loads((box / 'result.json').read_text(encoding='utf-8')).get('loudness') or {} if box is not None else {}
+        loud = delivery_facts.completed(box)[0].get('loudness') or {} if box is not None else {}
         return float(loud['to']) - float(loud['got']) > 0.5
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return False
@@ -367,7 +462,7 @@ def held(box):
 
 def silent(box):
     try:
-        loud = json.loads((box / 'result.json').read_text(encoding='utf-8')).get('measured', {}).get('loudness') or {}
+        loud = delivery_facts.completed(box)[0].get('measured', {}).get('loudness') or {}
     except (OSError, ValueError, AttributeError):
         return None
     return bool(loud.get('silent') or isinstance(loud.get('i'), (int, float)) and loud['i'] <= -60) if loud else None   # -91 dB 的空音轨会量成 i=-70、silent=False
@@ -528,7 +623,8 @@ def draft(args, ctx):
         gate = {}
     missing = unlogged(root, 0, reply) if films else []
     denied = overclaimed(gate, reply)
-    found = reply_files.absent(root, reply)   # 和交片一样有上限；只走一遍项目
+    rest = []   # 去掉写对的路径以后的各行：同一个文件名一处写对、一处写错时，点名写错的那一行
+    found = reply_files.absent(root, reply, rest)   # 和交片一样有上限；只走一遍项目
     absent, more = {raw: said for raw, said, _ in found[:DRAFT_FILES]}, max(0, len(found) - DRAFT_FILES)
     for number, line in enumerate(reply.splitlines(), 1):
         if not line.strip():
@@ -545,13 +641,9 @@ def draft(args, ctx):
         for name in missing:
             if name in line:
                 wrong.append(f'请把 {name} 记进导出/交付记录.md。')
-        wrong.extend(absent.pop(name) for name in reply_files.names(line) if name in absent)
-        named = [f for f in films if f.name in line] or films
-        for seconds_, raw in claimed_lengths(line):
-            if len(named) > 1:
-                wrong.append(f'未核。「{raw}」可能对应多版，请把片名和总时长写在同一行。')
-            elif named and (actual := lengths[named[0]]) and abs(actual-seconds_) > max(2, .04*actual):
-                wrong.append(f'{named[0].name} 实长 {clock(actual)}，请更正「{raw}」。')
+        wrong.extend(absent.pop(name) for name in (reply_files.names(rest[number - 1]) if absent else ()) if name in absent)
+        named = mentioned(films, line) or films
+        wrong.extend(length_issues(line, named, lengths))
         if NO_BLACK.search(line):
             wrong.extend(filter(None, (black_denied(f, measured[f]) for f in named)))
         checks = delivery_facts.checked_claims(rel, line, gate, [f.relative_to(root).as_posix() for f in named])
@@ -648,6 +740,7 @@ def note_compared(box, film, found, rows, number):
 def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=None, *, strict=False, job=None):
     """What is wrong with the films this job hands over that the answer does not tell the user: [sentence]."""
     from . import review_log
+    task = overall(task)
     notices, dismissed, standing, reminders = [], set(), set(), []   # reminders：后台自查的提醒，两档都不退回成员
     seen, unrun, unheard, differ = {}, {}, [], []   # 软件自己对用户说的：成片名 -> 还在的几处（noticed.py）；没跑成的几样 -> 哪几条成片；没装转写；回话和自查对不上的几条
     out = review_log.warnings(work, scratch, started, notices=notices, dismissed=dismissed, standing=standing, mates=mates, reply=reply)
@@ -688,11 +781,11 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
     if not films:
         return grouped(out + notes())
     # 直接交片的回话说没有黑屏，和 check --reply 用同一个判断。量到整幅黑的由核心逐段退回（desk_side.py 的 black_denied），这里不重复
-    for film in dict.fromkeys(f for line in (reply or '').splitlines() if NO_BLACK.search(line) for f in ([f for f in films if f.name in line] or films)):
+    for film in dict.fromkeys(f for line in (reply or '').splitlines() if NO_BLACK.search(line) for f in (mentioned(films, line) or films)):
         from .main import measured_film
         if (got := measured_film(work, scratch, film)) and not got['black']:
             out += filter(None, [black_denied(film, got)])
-    asked, claims, wish = asked_lengths(task), claimed_lengths(reply), sound_wish(task)
+    asked, wish = asked_lengths(task), sound_wish(task)
     lengths, until = {}, time.time() + wait_s   # 几条成片一共等这么久：各等各的会超过 job.py 给的时间，整个核对被停掉，什么都说不出来
     for film in films:
         lengths[film], sound = delivery_facts.probe_length(film, length)
@@ -700,12 +793,16 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
         if total:
             delivery_facts.used(film)
         box, proof = proof_of(work, scratch, film, max(0.0, until - time.time()))
+        if proof and proof.get('receiptIncomplete'):
+            reminders.append(f'{film.name} 的导出回执读不全，这一版没核成。请按编号 {box.name} 核对。')
+        if lost := bool(box and not proof and cut_short(box, film)):
+            reminders.append(f'{film.name} 的导出回执读不全，也没有自查记录，这一版没查过。请自己从头看一遍、听一遍，或者重新导出整片。')
         exports[film] = box, total
-        kinds = not_run(proof) if box else ()
+        kinds = not_run(proof) if box and not lost else ()
         wish_mark = mark_wish(task) if proof else None
         note, lame = noticed.film(work, scratch, box, proof, total, wish['整片无声'], wish_mark == '保留') if box else ([], [])
         seen[film.name] = note
-        if known := (*(n for n in kinds if n in SLOW), *lame):
+        if not lost and (known := (*(n for n in kinds if n in SLOW), *lame)):
             unrun.setdefault(known, []).append(film.name)
         unheard += [NO_ASR] * ('asr' in kinds and not unheard)
         if total and not wish['整片无声'] and wish['人声'] != '去掉':
@@ -789,11 +886,9 @@ def unsaid(work, scratch, started, reply, task, wait_s=WAIT_S, mates=(), gate=No
                    f'（python .creator/kit/tool.py ask {m.get("seat")} "看 导出/成片名.mp4，核对……"），它说必须改的改好再交。')
     if (inner := INNER.search(reply or '')):   # 「能交，必须改 0 条」是审片员的内部说法
         out.append(f'回话里「{inner.group(0)}」是审片的内部说法，用户读不懂。说成「审片通过，没有必须改的」这样的大白话（和成片卡片旁边那一行同一句）。')
-    for s, words in claims:
-        if lengths and all(lengths.values()) and not any(t and abs(t - s) <= max(2.0, t * 0.04) for t in lengths.values()):
-            real = '、'.join(f'{f.name} 长 {clock(t)}' for f, t in lengths.items() if t)
-            if real:
-                out.append(AddedCheck(f'回话说成片「{words}」，量到的是 {real}。回话里的时长照量到的说。'))   # 这两类常误报，宽档只提示，攒够认得准的记录再升
+    for line in (reply or '').splitlines():
+        named = mentioned(films, line) or films
+        out.extend(AddedCheck(issue) for issue in length_issues(line, named, lengths, final=True))
     return grouped(out)
 
 

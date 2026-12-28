@@ -4,8 +4,10 @@ It listens on 127.0.0.1 only. The ways in from outside are Tailscale Serve on :8
 land here as local connections. Routes: /api/auth/*, /api/nodes, and
 /api/nodes/<node>/(v1|api)/... where <node> is this machine (answered here, the headless route table is reused) or a paired
 computer (forwarded, event streams included, with that computer's token)."""
+import hmac
 import json
 import mimetypes
+import secrets
 import os
 import queue
 import re
@@ -17,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from headless.common import VERSION, linked, process_started
+from core.for_model.kit import side
+from headless.common import USER_DIR_NAME, VERSION, effective_user_dir, linked, process_started
 from headless.engine import HeadlessEngine
-from headless.server import HttpError, api_call, error_info, state_file_owner, write_state_file
+from headless.server import ROUTES, HttpError, api_call, error_info, heard, state_file_owner, write_state_file
 
 from . import auth as authmod
 from . import handoff
@@ -48,6 +51,20 @@ AVATAR_FILE = re.compile(r'^[a-zA-Z0-9_-]+\.(webp|png|jpg)$')
 RANGE = re.compile(r'^bytes=(\d*)-(\d*)$')
 NODE_PATH = re.compile(r'^/api/nodes/([^/]+)/(v1|api)(/.*)?$')
 MUTATING = authmod.MUTATING
+CAME_THROUGH = ('x-forwarded-', 'x-real-ip', 'forwarded', 'via', 'cf-', 'cdn-loop', 'tailscale-', peermod.HOP_HEADER.lower())   # what a tunnel or another computer adds
+# 从外面进来的（手机网页、安卓壳里的同一个网页、联机的另一台电脑）只叫得到这几条，别的一律 403。加手机功能时要来这里加，
+# 加之前想一遍：丢了的手机也叫得到它。考题 tests/test_phone_door.py 拿网页里写的接口和这张名单对，漏了、多了都会红。
+FROM_OUTSIDE = frozenset((
+    '/v1/health', '/v1/bases', '/v1/events', '/v1/projects', '/v1/projects/open', '/v1/projects/init', '/v1/projects/state', '/v1/projects/timeline',
+    '/v1/projects/talk', '/v1/projects/ask', '/v1/projects/tell', '/v1/projects/answer', '/v1/projects/cancel', '/v1/projects/waive', '/v1/projects/files',
+    '/v1/projects/find', '/v1/projects/mobile/timeline', '/v1/projects/mobile/previs', '/v1/checks/approve', '/v1/seats/add', '/v1/seats/set',
+    '/v1/seats/remove', '/api/projects/recent', '/api/progress', '/api/widget-key', '/api/files/raw', '/api/files/unmade', '/api/tunnels/status',
+    '/api/tunnels/tailscale', '/api/tunnels/cloudflare'))   # 和 /api/avatars/ 下面的头像
+NOT_OPEN = '这个文件夹不是已打开或最近的项目。'
+NEW_HERE = '手机上新建项目，只能放在电脑上小薇的项目文件夹里。请把新项目建在这里面：'   # 后面接那个文件夹
+NONE_YET = '手机上新建项目，只能放在电脑上小薇的项目文件夹里。这个文件夹还没有，先在电脑上用小薇建一个项目就有了，再到手机上新建。'
+PHONE_READS = ('.creator', '手机只读')   # the one hidden folder the phone page reads (headless/mobile.py)
+KEYS = '插件密钥'
 REPARSE = 0x400
 
 
@@ -80,6 +97,10 @@ def parse_range(header, size):
 
 def _norm(path):
     return os.path.normcase(os.path.abspath(path))
+
+
+def _below(path, top):
+    return _norm(path).startswith(_norm(top).rstrip('\\/') + os.sep)
 
 
 def is_linked(path):
@@ -122,7 +143,7 @@ def fenced_file(folder, rel, allowed):
     if not os.path.isdir(base):
         raise HttpError(404, '没有这个文件夹。', 'not_found')
     if _norm(base) not in allowed:
-        raise HttpError(403, '这个文件夹不是已打开或最近的项目。', 'forbidden')
+        raise HttpError(403, NOT_OPEN, 'forbidden')
     if not isinstance(rel, str) or not rel or '\0' in rel or len(rel) > 1000:
         raise HttpError(400, 'rel 要写文件在项目里的相对路径。', 'refused')
     text = rel.replace('\\', '/')
@@ -155,6 +176,23 @@ def _inside(root, target):
         return os.path.commonpath([base, real]) == base
     except ValueError:
         return False
+
+
+def shown_outside(folder, rel, listed=False):
+    """Whether something in a project may be seen from outside this computer: nothing hidden and no plugin keys, by the name asked for and
+    by what is really there (a short name, a link), save the phone's own .creator/手机只读. listed: a name in a list of files, where only
+    the folder it is in has to be inside."""
+    def plain(parts):
+        rest = parts[2:] if tuple(parts[:2]) == PHONE_READS else parts
+        return not any(p.startswith('.') or p.rstrip('. ') == KEYS for p in rest)
+    asked = [p for p in rel.replace('\\', '/').split('/') if p not in ('', '.')]
+    if '\0' in rel or ':' in rel or not plain(asked):
+        return False
+    try:
+        there = os.path.relpath(os.path.realpath(os.path.join(folder, *(asked[:-1] if listed else asked))), os.path.realpath(folder))
+    except (OSError, ValueError):
+        return False
+    return there == '.' or plain(there.split(os.sep))
 
 
 def proxy_policy(kind, rest, query):
@@ -225,6 +263,7 @@ class RemoteDaemon:
         self.directory = Path(directory) if directory else authmod.state_dir()
         self.secrets = secrets_store or authmod.SecretStore(self.directory)
         self.auth = authmod.AuthManager(self.secrets, enabled=auth_enabled)   # authentication is on unless a test says otherwise
+        self._probe_key = secrets.token_bytes(32)
         self._progress_lock, self._progress_cache = threading.Lock(), None   # progress(): one answer for a few seconds
         given = os.environ.get('CREATOR_REMOTE_TRUST_PROXY') if trust_proxy is None else ('1' if trust_proxy else '0')
         self._trust = None if given not in ('0', '1') else given == '1'   # None: believe proxy headers only while a tunnel started here is up
@@ -237,7 +276,8 @@ class RemoteDaemon:
         self.stopping = threading.Event()
         # the window that started this daemon, if any (handoff.py); its token leaves os.environ before the engine starts any program
         self.window = handoff.WindowRelay.from_env(os.environ) if window is False else window
-        self.engine = engine or HeadlessEngine(real=real, user_dir=user_dir)
+        self.engine = engine or HeadlessEngine(real=real, user_dir=user_dir, users=True)   # who comes in here has the user's passcode
+        self.engine.came_from = 'phone'   # 匿名用量统计：手机上真的做了事才记，只是开着不记
         self._own_engine = engine is None
         self._watches = handoff.Watches(self.engine)
         self._bases = (0.0, 0)
@@ -405,6 +445,91 @@ class RemoteDaemon:
         """Project roots a phone may read files from: listed as open or recent, and themselves not a link, junction or reparse point."""
         return {_norm(item['folder']) for item in self.recent_folders() if not is_linked(item['folder'])}
 
+    # ---- the door: what a phone, a web page or another computer may name on this one
+
+    def door(self, path, params):
+        """(params, the folder's key) for a request from outside this computer, or HttpError. Every folder in it has to be a project this
+        computer has open or lists as recent, and is passed on as this computer writes it, not as it was asked for. All requests come
+        through here (Handler._here), so a route added later is behind it as long as it calls its folder `folder` or `folders`."""
+        if path not in FROM_OUTSIDE and not path.startswith('/api/avatars/') and (path.startswith('/api/') or any(p == path for _, p in ROUTES)):
+            raise HttpError(403, '没有权限。', 'forbidden')   # one there is none of goes on to its 404: the page tells an older computer by it
+        params, key = dict(params), None
+        if params.get('team_file') is not None:   # a file anywhere on this computer
+            raise HttpError(403, '路径越出了项目文件夹。', 'fence')
+        if params.get('folders') is not None:
+            if not isinstance(params['folders'], list):
+                raise HttpError(400, 'folder 要是完整的文件夹路径。', 'refused')
+            params['folders'] = [self.known_project(f) for f in params['folders']]
+        if params.get('folder') not in (None, ''):
+            params['folder'] = self.known_project(params['folder'], new=path == '/v1/projects/init')
+            key = _norm(params['folder'])
+            rel = params.get('rel')
+            if isinstance(rel, str) and not shown_outside(params['folder'], rel):
+                raise HttpError(403, '路径越出了项目文件夹。', 'fence')
+        return params, key
+
+    def known_project(self, given, new=False):
+        """The folder of a project a request from outside may touch, or HttpError. Taken: a 小薇 project (.creator/project.json) that is open
+        or recent here, or sits in the folder new projects go into (where the ones made from the phone are). new: also a folder in there
+        that is not a project yet. Never a whole drive or share, nor 小薇's own data. An address on the network that is not one of
+        these is refused before anything is sent to it."""
+        if not isinstance(given, str) or '\0' in given or len(given) > 1000 or not os.path.isabs(given):
+            raise HttpError(400, 'folder 要是完整的文件夹路径。', 'refused')
+        where = self.new_projects_in() if new else ''
+        no = HttpError(403, (NEW_HERE + where if where else NONE_YET) if new else NOT_OPEN, 'forbidden')
+        asked = os.path.abspath(given)
+        listed = {_norm(item['folder']): item['folder'] for item in self.recent_folders()}
+        roots = self.project_roots()
+        named = _norm(asked) in listed or any(_below(asked, r) for r in roots)
+        if os.name == 'nt' and (':' in os.path.splitdrive(asked)[1] or asked.startswith('\\\\') and not named):
+            raise no
+        try:
+            real = os.path.realpath(asked, strict=True)
+        except (OSError, ValueError):
+            raise HttpError(404, '没有这个文件夹。', 'not_found') if named else no from None
+        folder = listed.get(_norm(asked)) or listed.get(_norm(real))
+        root = None if folder and not new else next((r for r in map(os.path.realpath, roots) if _below(real, r) and shown_outside(r, os.path.relpath(real, r))), None)
+        if folder is None and root:
+            folder = real
+        if folder is None or is_linked(asked) or is_linked(folder) or not os.path.isdir(real) or os.path.dirname(real) == real:
+            raise no
+        own = [self.engine.user_dir, self.directory] + [os.path.join(os.environ[k], USER_DIR_NAME) for k in ('APPDATA', 'LOCALAPPDATA') if os.environ.get(k)]
+        if any(_inside(d, real) or _inside(real, d) for d in own):
+            raise no
+        meta = os.path.join(real, '.creator')
+        if os.path.isfile(os.path.join(meta, 'project.json')) and not is_linked(meta) and not is_linked(os.path.join(meta, 'project.json')):
+            return folder
+        if not new or not root:
+            raise no
+        from headless.mcp import _too_broad
+        if _too_broad(Path(root)) and any(n != '.creator' for n in os.listdir(real)):   # new projects go straight onto a drive or the desktop: only an empty folder there
+            raise HttpError(403, NOT_OPEN, 'forbidden')
+        return folder
+
+    def project_roots(self):
+        """Where new projects go on this computer (shell/main.cjs projectsDir): the folder set in the settings, else the one of its own under
+        文档 or the user's folder (shell/projects.cjs defaultRoot chooses between the two; either is only ever ours)."""
+        try:
+            given = json.loads((self.directory / 'shell-settings.json').read_text(encoding='utf-8')).get('projectsDir')
+        except (OSError, ValueError, AttributeError):
+            given = None
+        given = given if isinstance(given, str) and os.path.isabs(given) else os.environ.get('CREATOR_PROJECTS_DIR')
+        if given:
+            return [os.path.abspath(given)]
+        parents = [Path.home(), Path.home() / 'Documents']
+        if os.name == 'nt':
+            import winreg
+            try:   # 文档 moved to another place
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as k:
+                    parents.append(Path(os.path.expandvars(winreg.QueryValueEx(k, 'Personal')[0])))
+            except (OSError, TypeError):
+                pass
+        return [str(p / n) for p in parents if p.is_absolute() for n in ('小薇项目', '创作者项目')]
+
+    def new_projects_in(self):
+        """The one of them that is there, to tell the phone; '' when none has been made yet."""
+        return next((r for r in self.project_roots() if os.path.isdir(r)), '')
+
     def progress(self, limit=3):
         """How far the latest work has got in the most recent projects (remote/progress.py), busiest first: the phone's first screen
         and the widget read this. Only real progress: a project that cannot be read is left out, not guessed. Cached for a few seconds,
@@ -462,7 +587,7 @@ class RemoteDaemon:
             projects.append(dict(folder=item['folder'], name=str(known.get('name') or item['name'] or os.path.basename(item['folder'].rstrip('\\/')) or item['folder']),
                                  open=session is not None, running=int(known.get('active_seats') or 0), waiting=int(known.get('pending_questions') or 0),
                                  seats=seats, updated=updated))
-        return dict(ok=True, projects=projects)
+        return dict(ok=True, projects=projects, newProjectsIn=self.new_projects_in())
 
     def self_node(self):
         sessions = self.engine.list_sessions()
@@ -506,7 +631,10 @@ class RemoteDaemon:
         return out
 
     def nodes(self):
-        shots = self.peers.snapshot()   # each token read together with the address it belongs to
+        try:
+            shots = self.peers.snapshot(strict=True)   # keep the last list on the phone during a read error
+        except peermod.PeerError as error:
+            raise HttpError(503, str(error), 'peers_unreadable') from None
         peers = [p for p, _ in shots]
         results = [None] * len(peers)
 
@@ -561,6 +689,11 @@ class RemoteDaemon:
 
     # ---- the handler
 
+    def entry_proof(self, challenge):
+        if challenge and re.fullmatch('[a-f0-9]{64}', challenge):
+            return hmac.digest(self._probe_key, challenge.encode('ascii'), 'sha256').hex()
+        return None
+
     def _handler(self):
         daemon = self
 
@@ -579,7 +712,12 @@ class RemoteDaemon:
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Referrer-Policy', 'no-referrer')
 
+            def _current(self):
+                return self._epoch0 is None or self._epoch0 == daemon.auth.epoch
+
             def _send(self, code, value, cookies=(), close=False):
+                if code < 400 and not self._current():
+                    return self._fail(401, '需要先登录。', 'unauthorized', close=True)
                 body = json.dumps(value, ensure_ascii=False).encode('utf-8')
                 self.send_response(code)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -632,6 +770,23 @@ class RemoteDaemon:
                     raise HttpError(400, '请求体比 Content-Length 短。', 'refused')
                 return data
 
+            def _sink(self):
+                """A refused request's body is still on its way in: take it and throw it away before closing. Closed with bytes unread, Windows
+                resets the connection and the caller never gets to read why it was refused. Only a plainly stated small one, two seconds at most."""
+                lengths = self.headers.get_all('Content-Length') or []
+                size = lengths[0].strip() if len(lengths) == 1 and not self.headers.get('Transfer-Encoding') else ''
+                left = int(size) if size.isascii() and size.isdigit() and len(size) < 6 else 0
+                end = time.monotonic() + 2
+                try:
+                    while left > 0 and (wait := end - time.monotonic()) > 0:
+                        self.connection.settimeout(wait)
+                        got = self.rfile.read1(left)
+                        if not got:
+                            return
+                        left -= len(got)
+                except OSError:   # gone, or too slow: closing is all that is left to do
+                    pass
+
             def _json_body(self, data):
                 if not data:
                     return {}
@@ -646,6 +801,7 @@ class RemoteDaemon:
             # -- entry
 
             def _route(self):
+                self._epoch0 = None
                 try:
                     parts = urlsplit(self.path)
                     path = parts.path
@@ -663,6 +819,8 @@ class RemoteDaemon:
                     known = path in ('/api/health', '/api/auth/me') and daemon.auth.identify(self.headers) is not None   # one not signed
                     mine = dict(nodeId=daemon.node_id, nodeName=daemon.node_name) if known else {}   # in learns only that the service is up and wants
                     if path == '/api/health' and method in ('GET', 'HEAD'):   # a sign-in: no computer's or user's name, no version (a quick tunnel is public)
+                        if known and (proof := daemon.entry_proof(query.get('probe'))):
+                            return self._send(200, dict(proof=proof))
                         return self._send(200, dict(ok=True, **mine, **(dict(version=VERSION) if known else {})))
                     if path == '/api/auth/me' and method in ('GET', 'HEAD'):
                         return self._send(200, dict(authenticated=known, authEnabled=daemon.auth.required, **mine))
@@ -673,9 +831,9 @@ class RemoteDaemon:
                     if not (path.startswith('/api/') or path.startswith('/v1/')):
                         raise HttpError(404, '没有这个地址。', 'not_found')
                     daemon.tunnels.guard()
+                    self._epoch0 = daemon.auth.epoch
                     if path == '/api/widget/progress':   # the phone's desktop widget: its own read-only key, this one address only
                         return self._widget(method)
-                    self._epoch0 = daemon.auth.epoch
                     who = self._who = daemon.auth.identify(self.headers)
                     if who is None:
                         raise HttpError(401, '需要先登录。', 'unauthorized')
@@ -685,6 +843,8 @@ class RemoteDaemon:
                     self._body_read = self._body_read or method in MUTATING
                     if daemon.stopping.is_set():
                         raise HttpError(503, '服务正在关闭。', 'busy')
+                    if not self._current():
+                        raise HttpError(401, '需要先登录。', 'unauthorized')
                     return self._authed(method, path, parts.query, query, body)
                 except HttpError as error:
                     self._fail(error.code, str(error), error.kind, close=not self._body_read)
@@ -701,6 +861,7 @@ class RemoteDaemon:
                 finally:
                     if not getattr(self, '_body_read', False):
                         self.close_connection = True
+                        self._sink()
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _route
 
@@ -743,6 +904,9 @@ class RemoteDaemon:
                     self.send_header('Service-Worker-Allowed', '/')
                 if name == 'index.html':
                     self.send_header('X-Frame-Options', 'DENY')
+                    proof = daemon.entry_proof(self.headers.get('X-Creator-Probe'))
+                    if proof:
+                        self.send_header('X-Creator-Proof', proof)
                 self._security()
                 self.end_headers()
                 if self.command != 'HEAD':
@@ -763,6 +927,12 @@ class RemoteDaemon:
             def _cookie_token(self):
                 return daemon.auth.cookie_value(self.headers.get('Cookie'))
 
+            def _from_here(self):
+                """This computer's own command line (python -m remote): the passcode, straight to the loopback address. A phone and a web page
+                have a cookie; what comes through a tunnel or from another computer carries their headers and the outside name."""
+                host = re.fullmatch(r'(127\.0\.0\.1|localhost|\[::1\])(:\d+)?', (self.headers.get('Host') or '').strip().lower())
+                return self._who == 'bearer' and bool(host) and not any(k.lower().startswith(CAME_THROUGH) for k in self.headers.keys())
+
             # -- authenticated routes
 
             def _authed(self, method, path, raw_query, query, body):
@@ -772,9 +942,14 @@ class RemoteDaemon:
                         daemon.auth.revoke(token)
                     return self._send(200, dict(ok=True), cookies=[authmod.clear_cookie_header(self._secure())])
                 if path == '/api/auth/pair-token' and method == 'POST':
-                    token, expires = daemon.auth.mint_pair()
+                    issued = daemon.auth.mint_pair(epoch=self._epoch0)
+                    if not issued:
+                        raise HttpError(401, '需要先登录。', 'unauthorized')
+                    token, expires = issued
                     return self._send(200, dict(ok=True, pairToken=token, expiresAt=expires))
                 if path == '/api/admin/shutdown' and method == 'POST':
+                    if not self._from_here():
+                        raise HttpError(403, '不能通过远控关掉电脑上的服务。', 'forbidden')
                     self._send(200, dict(ok=True, shuttingDown=True, pid=os.getpid()), close=True)
                     daemon.shutdown_async()
                     return
@@ -792,15 +967,13 @@ class RemoteDaemon:
                         raise HttpError(404, '没有这台电脑。', 'not_found')
                     return self._send(200, dict(ok=True))
                 if path.startswith('/v1/'):
-                    return self._local_v1(method, path, query, body)
+                    return self._here(method, 'v1', path[3:], query, body)
                 match = NODE_PATH.match(path)
                 if not match:
                     raise HttpError(404, '没有这个地址。', 'not_found')
                 node, kind, rest = match.group(1), match.group(2), match.group(3) or ''
                 if node in (daemon.node_id, *peermod.SELF_ALIASES):
-                    if kind == 'v1':
-                        return self._local_v1(method, '/v1' + rest, query, body)
-                    return self._local_api(method, rest, query, body)
+                    return self._here(method, kind, rest, query, body)
                 peer, token = daemon.peers.credentials(node)   # address and token from one state of the peer list
                 if peer is None:
                     raise HttpError(404, '没有这台电脑。', 'not_found')
@@ -808,12 +981,11 @@ class RemoteDaemon:
                     raise HttpError(508, '请求在电脑之间绕圈了，已停下。', 'loop_detected')
                 target = f'/api/nodes/self/{kind}{rest}' + (f'?{raw_query}' if raw_query else '')
                 policy = proxy_policy(kind, rest, query)
-                stream = self._open_stream() if policy.get('sse') else None
+                stream = self._open_stream()
                 try:
                     peermod.forward_to_peer(self, peer['url'], token, target, body if method in MUTATING else None, policy, stream)
                 finally:
-                    if stream is not None:
-                        stream.release()
+                    stream.release()
 
             def _add_node(self, body):
                 wanted = body.get('id') if isinstance(body.get('id'), str) and body.get('id') else None
@@ -823,9 +995,20 @@ class RemoteDaemon:
                     raise HttpError(getattr(error, 'status', 400), str(error), 'peer_unreachable' if getattr(error, 'status', 400) == 502 else 'refused') from None
                 self._send(200, dict(ok=True, node=daemon.peer_node(saved)))
 
+            # -- this machine: the one way in to everything below
+
+            def _here(self, method, kind, rest, query, body):
+                params, key = self._json_body(body) if method == 'POST' else dict(query), None
+                outside = not self._from_here()
+                if outside:
+                    params, key = daemon.door(f'/{kind}{rest}', params)
+                if kind == 'v1':
+                    return self._local_v1(method, '/v1' + rest, params, outside)
+                return self._local_api(method, rest, params, {key} if key else None)
+
             # -- this machine: the headless route table
 
-            def _local_v1(self, method, path, query, body):
+            def _local_v1(self, method, path, params, outside):
                 if path == '/v1/shutdown':
                     raise HttpError(403, '不能通过远控关掉电脑上的服务。', 'forbidden')
                 expected = self.headers.get('X-Creator-Expected-Mode')
@@ -836,14 +1019,21 @@ class RemoteDaemon:
                     if expected.strip().lower() != mine:
                         raise HttpError(409, f'模式不一致：当前服务是 {mine} 模式。', 'conflict')
                 if method == 'GET' and path == '/v1/events':
-                    return self._events(query)
-                params = self._json_body(body) if method == 'POST' else dict(query)
+                    return self._events(params)
                 if method not in ('GET', 'POST'):
                     raise HttpError(405, '这个地址不接受这种请求。', 'http_405')
+                if 'listenPick' in params and (self._who != 'cookie' or path != '/v1/projects/answer'):
+                    raise HttpError(403, '请在电脑或登录后的手机上点听音卡。', 'forbidden')
                 usual = lambda: api_call(daemon.engine, method, path, params, {})   # noqa: E731
                 result = handoff.route(daemon, daemon.engine, method, path, params, usual)
+                if result is None and 'listenPick' in params:
+                    raise HttpError(409, '没能把选择交给小薇，请在电脑上点听音卡。', 'window_unavailable')
                 if result is None:
                     result = usual()
+                elif path != '/v1/projects/init':   # 窗口接走了：没经过 api_call，在这里记（新建项目是 route 自己走的 api_call）
+                    heard(daemon.engine, path, result)
+                if outside and path in ('/v1/projects/files', '/v1/projects/find'):
+                    result['items'] = [i for i in result['items'] if shown_outside(params['folder'], i['path'], True)]
                 self._send(200, result if isinstance(result, dict) else dict(ok=True, result=result))
 
             def _events(self, query):
@@ -874,6 +1064,8 @@ class RemoteDaemon:
                                 self.wfile.flush()
                                 last = time.monotonic()
                             continue
+                        if not handle.alive():
+                            break
                         if feed.dropped != dropped:
                             dropped = feed.dropped
                             self.wfile.write(f'event: overflow\ndata: {json.dumps(dict(dropped=dropped))}\n\n'.encode('utf-8'))
@@ -891,7 +1083,7 @@ class RemoteDaemon:
 
             # -- this machine: remote-only endpoints
 
-            def _local_api(self, method, rest, query, body):
+            def _local_api(self, method, rest, query, let_in):   # let_in: the folder the door let through, if it did
                 if rest == '/projects/recent' and method == 'GET':
                     return self._send(200, daemon.projects_recent())
                 if rest == '/progress' and method == 'GET':
@@ -899,7 +1091,10 @@ class RemoteDaemon:
                 if rest == '/widget-key' and method == 'GET':   # signed in on the phone: hand the widget app its read-only key
                     return self._send(200, dict(ok=True, key=daemon.auth.widget_key(), nodeName=daemon.node_name))
                 if rest == '/files/raw' and method in ('GET', 'HEAD'):
-                    return self._file_raw(query)
+                    return self._file_raw(query, let_in)
+                if rest == '/files/unmade' and method == 'GET':   # said over the film before it is saved or passed on from the phone
+                    path, _ = fenced_file(query.get('folder'), query.get('rel'), let_in or daemon.allowed_folders())
+                    return self._send(200, dict(ok=True, said=side('passed_on', os.path.abspath(query.get('folder')), path, str(effective_user_dir()), other=[])))
                 if rest == '/avatars/manifest.json' and method in ('GET', 'HEAD'):
                     root = daemon.avatar_root()
                     if root is None:
@@ -921,9 +1116,9 @@ class RemoteDaemon:
                 if rest == '/tunnels/status' and method == 'GET':
                     return self._send(200, daemon.tunnels_status())
                 if rest == '/tunnels/tailscale' and method == 'POST':
-                    return self._tunnel_action(self._json_body(body), 'tailscale')
+                    return self._tunnel_action(query, 'tailscale')
                 if rest == '/tunnels/cloudflare' and method == 'POST':
-                    return self._tunnel_action(self._json_body(body), 'cloudflare')
+                    return self._tunnel_action(query, 'cloudflare')
                 raise HttpError(404, '没有这个地址。', 'not_found')
 
             def _tunnel_action(self, body, which):
@@ -932,7 +1127,7 @@ class RemoteDaemon:
                     raise HttpError(400, 'action 要是 start 或 stop。', 'refused')
                 try:
                     if which == 'tailscale':
-                        result = daemon.tunnels.tailscale.start(daemon.port) if action == 'start' else daemon.tunnels.tailscale.stop()
+                        result = daemon.tunnels.tailscale.start(daemon.port) if action == 'start' else daemon.tunnels.tailscale.stop(daemon.port)
                     else:
                         cf = daemon.tunnels.cloudflare
                         if action == 'start':
@@ -946,8 +1141,8 @@ class RemoteDaemon:
                     raise HttpError(403 if refused else 409, str(error), 'auth_required' if refused else 'tunnel_failed') from None
                 self._send(200, dict(ok=True, **{which: result}))
 
-            def _file_raw(self, query):
-                path, size = fenced_file(query.get('folder'), query.get('rel'), daemon.allowed_folders())
+            def _file_raw(self, query, let_in):
+                path, size = fenced_file(query.get('folder'), query.get('rel'), let_in or daemon.allowed_folders())
                 self._serve_file(Path(path), content_type(path), size=size, ranged=True, root=os.path.abspath(query.get('folder')))
 
             def _serve_file(self, path, ctype, size=None, ranged=False, public=False, root=None):
@@ -979,7 +1174,7 @@ class RemoteDaemon:
                     self.send_header('Accept-Ranges', 'bytes')
                     if window:
                         self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
-                    self.send_header('Cache-Control', 'private, max-age=60' if ranged else 'public, max-age=3600')
+                    self.send_header('Cache-Control', 'private, no-store' if ranged else 'public, max-age=3600')
                     self.send_header('Content-Disposition', 'inline')
                     self.send_header('Content-Security-Policy', "default-src 'none'; sandbox")
                     self._security()
@@ -990,7 +1185,8 @@ class RemoteDaemon:
                     left = length
                     while left > 0:
                         chunk = f.read(min(65536, left))
-                        if not chunk:
+                        if not chunk or not self._current():
+                            self.close_connection = True
                             break
                         self.wfile.write(chunk)
                         left -= len(chunk)

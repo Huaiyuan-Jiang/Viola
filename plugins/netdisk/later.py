@@ -1,4 +1,4 @@
-"""软件的 later 在插件外面跑它：python -B later.py 工作目录 get 网盘路径…（下进 素材/网盘/），或 put 本机路径… --to 网盘目录，不设两分钟的期限，一直做完。"""
+"""后台按前台核对过的清单继续上传或下载。参数是工作目录、get 或 put 和清单编号。"""
 import importlib.util
 import sys
 from pathlib import Path

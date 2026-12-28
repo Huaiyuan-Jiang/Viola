@@ -66,9 +66,10 @@ def save(path, value):
 
 def rows(path):
     try:
-        content = path.read_text(encoding='utf-8')
+        content = path.read_bytes()
     except FileNotFoundError:
         return []
+    content = content[:content.rfind(b'\n') + 1].decode('utf-8')   # a last line cut off by a power cut may stop inside a character: left out before decoding
     out = []
     for i, line in enumerate(content.splitlines(keepends=True)):
         if not line.endswith('\n'):

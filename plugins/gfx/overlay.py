@@ -5,7 +5,7 @@ import json
 import re
 import struct
 
-from . import draw
+from . import draw, traced
 from .common import Bad, arg_error, canvas_of, inside, load_episode, out_path, secs, OUT
 from .place import arg
 
@@ -83,6 +83,7 @@ def trimmed(work, rel, path):
             return rel, path, im.width, im.height
         out_rel, out_abs = out_path(work, f'{path.stem}_裁边', '.png')
         draw.save_png(im.crop(box), out_abs)
+        traced.made(work, out_abs, '裁边')
         return out_rel, out_abs, box[2] - box[0], box[3] - box[1]
 
 
@@ -97,7 +98,11 @@ def run(args, ctx):
     at, dur = num(a.at, '--at', 0, 1e5), num(a.dur, '--dur', 0.1, 1e5)
     tin, tout = num(a.tin, '--in', 0, 30), num(a.tout, '--out', 0, 30)
     margin = num(a.margin, '--margin', 0, min(W, H) / 2)
-    if (a.enter != 'none' and tin > 0 and a.exit != 'none' and tout > 0) and tin + tout > dur + 1e-9:
+    if a.enter == 'none':
+        tin = 0
+    if a.exit == 'none':
+        tout = 0
+    if tin + tout > dur + 1e-9:
         raise Bad(f'进场 {secs(tin)} 秒加出场 {secs(tout)} 秒比这一段（{secs(dur)} 秒）还长。缩短 --in、--out，或者加长 --dur。')
     note = ''
     if a.trim:

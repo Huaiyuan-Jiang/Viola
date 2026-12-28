@@ -65,6 +65,13 @@ def _lanczos():
     return res.LANCZOS
 
 
+def visible_rgb(image):
+    rgba = image.convert('RGBA')
+    base = Image.new('RGB', rgba.size, '#202020')
+    base.paste(rgba, mask=rgba.getchannel('A'))
+    return base
+
+
 def open_image(path, label='图片'):
     need_pil()
     try:
@@ -94,6 +101,26 @@ def _center_of(subjects, sw, sh):
     return x + w / 2.0, y + h / 2.0
 
 
+def _window(src, w, h, x, y, W, H):
+    # 同尺寸 resize 原样复制。直接裁切也保留完全透明处的 RGB 和半透明边缘。
+    if (w, h) == src.size:
+        return src.crop((x, y, x + W, y + H))
+    if w * h <= 2 * W * H:
+        return src.resize((w, h), _lanczos()).crop((x, y, x + W, y + H))
+    # 用取整后的整图宽高反算，四周的 Lanczos 采样仍取原图像素。
+    box = (x * src.width / w, y * src.height / h, (x + W) * src.width / w, (y + H) * src.height / h)
+    if h > src.height and H < src.height:
+        # 长截图放大时仍先横后纵；直接按小窗口缩放会让 Pillow 先纵后横，锐边颜色会变。
+        mode = src.mode
+        y0, y1 = max(0, int(box[1]) - 4), min(src.height, int(box[3]) + 5)
+        band = src.crop((0, y0, src.width, y1))
+        if mode == 'RGBA':
+            band = band.convert('RGBa')
+        band = band.resize((W, band.height), _lanczos(), box=(box[0], 0, box[2], band.height))
+        return band.resize((W, H), _lanczos(), box=(0, box[1] - y0, W, box[3] - y0)).convert(mode)
+    return src.resize((W, H), _lanczos(), box=box)
+
+
 def fit_background(src_rgba, W, H, fit='crop', subjects=()):
     """把底图按指定方式放进 W×H 画布，绝不拉伸变形。返回 (RGBA 图, 说明, 主体框在画布上的位置列表)。
     subjects 是底图上的主体框 [(x, y, 宽, 高), ...]：裁切时以它们的中心为准，换算到画布上后交给文字排版去避开。"""
@@ -106,7 +133,6 @@ def fit_background(src_rgba, W, H, fit='crop', subjects=()):
         # 背景层：等比放大铺满并强模糊压暗
         k_bg = max(W / sw, H / sh)
         bw, bh = max(W, round(sw * k_bg)), max(H, round(sh * k_bg))
-        bg = src_rgba.convert('RGB').resize((bw, bh), lanczos)
         if subjects:
             cx, cy = _center_of(subjects, sw, sh)
             bx0 = int(round(max(0, min(bw - W, cx * k_bg - W / 2))))
@@ -114,7 +140,7 @@ def fit_background(src_rgba, W, H, fit='crop', subjects=()):
         else:
             bx0 = (bw - W) // 2
             by0 = (bh - H) // 2
-        bg = bg.crop((bx0, by0, bx0 + W, by0 + H))
+        bg = _window(visible_rgb(src_rgba), bw, bh, bx0, by0, W, H)
         blur_r = max(12, int(min(W, H) * 0.028))
         bg = bg.filter(ImageFilter.GaussianBlur(blur_r))
         bg = ImageEnhance.Brightness(bg).enhance(0.70).convert('RGBA')
@@ -136,12 +162,11 @@ def fit_background(src_rgba, W, H, fit='crop', subjects=()):
             sh_layer.putalpha(sh_mask)
             _composite_clipped(bg, sh_layer, fx - pad, fy - pad + max(4, pad // 4))
         _composite_clipped(bg, fg, fx, fy)
-        return bg, f'模糊放大衬底加完整原图（原图 {sw}×{sh}）', _map_boxes(subjects, k_fg, fx, fy, W, H)
+        return bg, f'模糊放大衬底加完整原图（原图 {sw}×{sh}）', _map_boxes(subjects, k_fg, -fx, -fy, W, H)
 
     # 默认 crop：等比放大铺满画布后按主体居中裁切
     k = max(W / sw, H / sh)
     nw, nh = max(W, round(sw * k)), max(H, round(sh * k))
-    scaled = src_rgba.resize((nw, nh), lanczos)
     if subjects:
         cx, cy = _center_of(subjects, sw, sh)
         x0 = int(round(max(0, min(nw - W, cx * k - W / 2))))
@@ -151,7 +176,7 @@ def fit_background(src_rgba, W, H, fit='crop', subjects=()):
         x0 = (nw - W) // 2
         y0 = (nh - H) // 2
         note = f'居中裁切（原图 {sw}×{sh}）'
-    return scaled.crop((x0, y0, x0 + W, y0 + H)), note, _map_boxes(subjects, k, x0, y0, W, H)
+    return _window(src_rgba, nw, nh, x0, y0, W, H), note, _map_boxes(subjects, k, x0, y0, W, H)
 
 
 def check_template(tpl_img, name, sizes):
@@ -393,7 +418,7 @@ def protected_areas(canvas, subjects, evidence=None):
     boxes, note = list(subjects), ''
     if cv2 is None or np is None:
         return boxes, '未安装 OpenCV 或 NumPy，未自动检查人脸和主体'
-    small = canvas.convert('RGB')
+    small = visible_rgb(canvas)
     small.thumbnail((640, 640))
     w, h = small.size
     if min(w, h) < 32:
@@ -557,9 +582,7 @@ def draw_title(canvas, work, style, title_text, highlight_items, avoid=(), stay=
         canvas = Image.alpha_composite(canvas, box_layer)
 
     # 先统一画描边遮罩，再画阴影，最后按颜色分批画填色，避免相邻字描边压住前一字的字心
-    stroke_mask = Image.new('L', (W, H), 0)
-    sd = ImageDraw.Draw(stroke_mask)
-    fill_masks = {}
+    strokes, fills = [], []
     probe_draw = ImageDraw.Draw(Image.new('L', (1, 1), 0))
     ink_boxes = []
 
@@ -577,7 +600,7 @@ def draw_title(canvas, work, style, title_text, highlight_items, avoid=(), stay=
         if line_str:
             ink_boxes.append(probe_draw.textbbox((lx, ly), line_str, font=font, stroke_width=stroke_px))
         if stroke_px > 0 and line_str:
-            sd.text((lx, ly), line_str, font=font, fill=255, stroke_width=stroke_px, stroke_fill=255)
+            strokes.append((lx, ly, line_str))
 
         # 把同色连续字合成一段，保持字距一致
         runs = []
@@ -594,38 +617,59 @@ def draw_title(canvas, work, style, title_text, highlight_items, avoid=(), stay=
             if not seg:
                 continue
             rx = lx + font.getlength(line_str[:i0])
-            if col not in fill_masks:
-                fill_masks[col] = Image.new('L', (W, H), 0)
-            fd = ImageDraw.Draw(fill_masks[col])
-            fd.text((rx, ly), seg, font=font, fill=255)
+            fills.append((rx, ly, seg, col))
+
+    # 先量每段实际墨迹，给偏移和三次盒式模糊留边。贴回时还原整图坐标。
+    ox = int(round(parse_len(sh_cfg['offset_x'], px, what='shadow.offset_x', allow_neg=True))) if sh_cfg['alpha'] > 0 else 0
+    oy = int(round(parse_len(sh_cfg['offset_y'], px, what='shadow.offset_y', allow_neg=True))) if sh_cfg['alpha'] > 0 else 0
+    blur_r = parse_len(sh_cfg['blur'], px, what='shadow.blur') if sh_cfg['alpha'] > 0 else 0
+    bounds = ink_boxes + [probe_draw.textbbox((x, y), text, font=font) for x, y, text, _ in fills]
+    pad = 5 + int(4 * blur_r) + max(abs(ox), abs(oy))
+    left, top, right, bottom = 0, 0, W, H
+    if bounds:
+        left = max(0, int(min(b[0] for b in bounds)) - pad)
+        top = max(0, int(min(b[1] for b in bounds)) - pad)
+        right = min(W, int(max(b[2] for b in bounds)) + pad)
+        bottom = min(H, int(max(b[3] for b in bounds)) + pad)
+    if right <= left or bottom <= top:
+        left, top, right, bottom = 0, 0, W, H
+    base = canvas
+    canvas = base.crop((left, top, right, bottom))
+    size = canvas.size
+    stroke_mask = Image.new('L', size, 0)
+    sd = ImageDraw.Draw(stroke_mask)
+    for x, y, text in strokes:
+        sd.text((x - left, y - top), text, font=font, fill=255, stroke_width=stroke_px, stroke_fill=255)
+    fill_masks = {}
+    for x, y, text, col in fills:
+        if col not in fill_masks:
+            fill_masks[col] = Image.new('L', size, 0)
+        ImageDraw.Draw(fill_masks[col]).text((x - left, y - top), text, font=font, fill=255)
 
     # 合并阴影基底：若有描边用描边遮罩，否则用全部填色遮罩
-    union_mask = stroke_mask if stroke_px > 0 else Image.new('L', (W, H), 0)
+    union_mask = stroke_mask if stroke_px > 0 else Image.new('L', size, 0)
     if stroke_px == 0:
         for fm in fill_masks.values():
             union_mask = _max_mask(union_mask, fm)
 
     if sh_cfg['alpha'] > 0:
-        ox = int(round(parse_len(sh_cfg['offset_x'], px, what='shadow.offset_x', allow_neg=True)))
-        oy = int(round(parse_len(sh_cfg['offset_y'], px, what='shadow.offset_y', allow_neg=True)))
-        blur_r = parse_len(sh_cfg['blur'], px, what='shadow.blur')
-        sh_alpha = Image.new('L', (W, H), 0)
+        sh_alpha = Image.new('L', size, 0)
         sh_alpha.paste(union_mask, (ox, oy))
         if blur_r > 0:
             sh_alpha = sh_alpha.filter(ImageFilter.GaussianBlur(blur_r))
         a_scale = float(sh_cfg['alpha'])
         sh_alpha = sh_alpha.point(lambda v: int(v * a_scale + 0.5))
-        sh_layer = Image.new('RGBA', (W, H), rgb(sh_cfg['color'], 0))
+        sh_layer = Image.new('RGBA', size, rgb(sh_cfg['color'], 0))
         sh_layer.putalpha(sh_alpha)
         canvas = Image.alpha_composite(canvas, sh_layer)
 
     if stroke_px > 0:
-        st_layer = Image.new('RGBA', (W, H), rgb(style['stroke_color'], 0))
+        st_layer = Image.new('RGBA', size, rgb(style['stroke_color'], 0))
         st_layer.putalpha(stroke_mask)
         canvas = Image.alpha_composite(canvas, st_layer)
 
     for col, fm in fill_masks.items():
-        fl_layer = Image.new('RGBA', (W, H), rgb(col, 0))
+        fl_layer = Image.new('RGBA', size, rgb(col, 0))
         fl_layer.putalpha(fm)
         canvas = Image.alpha_composite(canvas, fl_layer)
 
@@ -645,6 +689,11 @@ def draw_title(canvas, work, style, title_text, highlight_items, avoid=(), stay=
     actual_bbox = bbox_mask.getbbox()
     if actual_bbox is None:
         actual_bbox = tuple(unclipped_box)
+    else:
+        actual_bbox = tuple(v + delta for v, delta in zip(actual_bbox, (left, top, left, top)))
+    result = base.copy()
+    result.paste(canvas, (left, top))
+    canvas = result
 
     info = {
         'font_file': font_path.name,
@@ -683,7 +732,7 @@ def save_cover(rgba_img, out_path, fmt, max_kb=None):
     max_bytes = int(max_kb * 1024) if max_kb is not None else None
 
     if fmt in ('jpg', 'jpeg'):
-        rgb_img = rgba_img.convert('RGB')
+        rgb_img = visible_rgb(rgba_img)
         best_data = None
         used_q = 95
         sub = 0

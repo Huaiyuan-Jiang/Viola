@@ -10,6 +10,7 @@ import time
 
 from core.bases.base import user_dir
 from core.events import claim, let_go, patiently
+from core.gate.facts import wrote
 from plugins.skills import main as catalog
 from shell import skills_install as install
 
@@ -50,6 +51,7 @@ def save(path, value):
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())
+        wrote(path, Path(temp).read_bytes())   # 先留回执再换上：用户在窗口里装的，成员干活时一轮结束不被当成成员改的放回去
         patiently(lambda: os.replace(temp, path))
     finally:
         Path(temp).unlink(missing_ok=True)
@@ -129,6 +131,8 @@ def target_rows(skill, folder, record, home):
 
 
 class SkillsStore:
+    before_write = None
+
     def __init__(self, root=None, user=None, home=None, fetch=install.download):
         self.root = Path(root).resolve() if root is not None else catalog.skill_root()
         self.user = Path(user) if user is not None else user_dir()
@@ -155,12 +159,19 @@ class SkillsStore:
     def status(self, folder=None):
         folder = project_folder(folder)
         record = install.read_record(self.user)
-        for row in record.values():
-            for place in row['places']:
-                try:
-                    install.sweep(Path(place.get('dir', '.')).parent, older_than=3600)
-                except Exception:  # 清理残留只是顺手的事，出什么意外都不能让整页打不开
-                    pass
+        try:
+            if record or install.unfinished(self.user):
+                with locked(Path(self.user) / install.RECORD):
+                    install.settle(self.user, save, self.home)
+                    record = install.read_record(self.user)
+                    keys = {p.get('target') for row in record.values() for p in row['places']
+                            if p.get('folder') in (None, folder)}
+                    for key in keys & install.TARGETS.keys():
+                        if install.stays_inside(key, folder, self.home):
+                            install.sweep(install.target_dir(key, folder, self.home), older_than=3600, record=record, skills=self.index['skills'],
+                                          save=lambda: save(Path(self.user) / install.RECORD, {'version': 1, 'installed': record}))
+        except Exception:  # 恢复失败保留原件，仍能查看列表
+            pass
         rows = []
         for skill in self.index['skills']:
             row = {field: skill.get(field, '') for field in PUBLIC_FIELDS}
@@ -205,13 +216,13 @@ class SkillsStore:
         if agree is not True:
             raise catalog.Problem('需要你先点确认，才会往电脑里写东西。')
         folder = project_folder(folder)
-        done = install.install(skill, keys, folder, self.user, fetch=self.fetch, home=self.home, lock=locked, save=save)
+        done = install.install(skill, keys, folder, self.user, fetch=self.fetch, home=self.home, lock=locked, save=save,
+                               before_write=self.before_write)
         return [dict(key=item['target'], dir=item['dir']) for item in done]
 
     def remove(self, name, key, folder=None):
         skill = self.skill(name)
-        left = install.remove(skill['id'], key, project_folder(folder), self.user, home=self.home, lock=locked, save=save)
-        return {'left_files': left}
+        return install.remove(skill['id'], key, project_folder(folder), self.user, home=self.home, lock=locked, save=save, skill=skill)
 
 
 # 页面上叫 id，方法里叫 name
@@ -234,12 +245,21 @@ def dispatch(store, op, payload):
     return getattr(store, method)(**{NAMES.get(key, key): value for key, value in payload.items()})
 
 
+def confirm_write():
+    print('ready', flush=True)
+    if sys.stdin.readline(8).strip() != 'go':
+        raise catalog.Problem('已取消安装。')
+
+
 def main():
     try:
-        request = json.loads(sys.stdin.read(24_577))
+        request = json.loads(sys.stdin.readline(24_577))
         if not isinstance(request, dict):
             raise catalog.Problem('技能操作有误。')
-        value = dispatch(SkillsStore(), request.get('op'), request.get('payload', {}))
+        store = SkillsStore()
+        if request.get('confirm') is True:
+            store.before_write = confirm_write
+        value = dispatch(store, request.get('op'), request.get('payload', {}))
         result = {'ok': True, 'value': value}
     except catalog.Problem as error:
         result = {'ok': False, 'error': str(error)}

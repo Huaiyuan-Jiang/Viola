@@ -74,7 +74,15 @@
     }
     const poll=setInterval(recheck,3000);
     const watch=setInterval(()=>{
-      if(!d.open||!ctx.current()){clearInterval(watch);if(d.open)d.close();}
+      if(d.open&&ctx.current())return;
+      clearInterval(watch);clearInterval(poll);
+      if(!d.open)return;
+      if(!dirty)return d.close();
+      ++serial;view=null;lock(false);
+      save.hidden=true;refresh.disabled=true;if(version)version.disabled=true;
+      for(const node of body.querySelectorAll('button,select,input'))node.disabled=true;
+      for(const node of body.querySelectorAll('textarea'))node.readOnly=true;
+      tell('时间线已变化或正在剪辑，请复制未保存的意见后再关闭。',true);
     },250);
     d.addEventListener('close',()=>{++serial;clearInterval(watch);clearInterval(poll);d.remove();});
     ctx.host.append(d);d.showModal();reset();

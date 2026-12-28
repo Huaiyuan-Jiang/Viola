@@ -1,13 +1,13 @@
 """任意静图和视频时刻放在同一张编号图里，失败的输入原位保号。"""
 
 import json
-import os
 import re
 from pathlib import Path
 import tempfile
 import uuid
 
-from . import media, video
+from .outputs import kept, publish
+from . import media, video, guides, traced
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -27,9 +27,10 @@ def frame(path, sec, folder, crop, width):
     )
     with Image.open(out) as im:
         return (
-            im.convert('RGB'),
+            guides.visible_rgb(im),
             box or (0, 0, meta['video']['width'], meta['video']['height']),
             facts['actual_time'],
+            facts.get('exact_time', facts['actual_time']),
         )
 
 
@@ -46,9 +47,10 @@ def tile(path, sec, crop, folder, width):
         x, y, a, b = video.parse_box(crop, {'video': {'width': w, 'height': h}}) or (0, 0, w, h)
         if not (a and b) or x + a > w or y + b > h:
             raise ValueError('裁切范围太小，请至少取 2×2 像素')
-        return im.crop((x, y, x + a, y + b)).convert('RGB'), (x, y, a, b), None
+        return guides.visible_rgb(im.crop((x, y, x + a, y + b))), (x, y, a, b), None, 0
 
 
+@traced.told
 def run(parser, args, ctx, source_of):
     parser.add_argument('items', nargs='+')
     parser.add_argument('--crop', action='append', default=[])
@@ -72,7 +74,10 @@ def run(parser, args, ctx, source_of):
     out = source_of(work, a.out or tmp / f'compose_{uuid.uuid4().hex[:12]}.jpg')
     if out.suffix.lower() not in ('.jpg', '.jpeg', '.png'):
         raise ValueError('输出图请写 --out 对照.jpg 或 --out 对照.png。')
-    table = source_of(work, out.with_suffix('.sources.json'))
+    def sources(dest):
+        return dest.with_name(dest.name + '.sources.json')
+
+    table = source_of(work, sources(out))
     items = []
     for token in a.items:
         file, sep, sec = token.rpartition('@')
@@ -82,6 +87,13 @@ def run(parser, args, ctx, source_of):
             path = source_of(work, file)
         except media.LookError:
             path = None
+        if path and path.is_file():
+            if sec:
+                t = media.parse_time(sec, media.probe(str(path)).get('duration'))
+                film, at, _ = video.covered(work, path, t, '拼图')
+                path, sec = Path(work) / film, str(at)
+            else:
+                traced.mind(work, path)
         if path in (out, table):
             raise ValueError('输出不能覆盖输入，请换 --out 对照_新版.jpg。')
         items.append((path, sec))
@@ -95,10 +107,10 @@ def run(parser, args, ctx, source_of):
         font = ImageFont.truetype('msyh.ttc', 16)
     except OSError:
         font = ImageFont.load_default()
-    results = []
+    results, seen = [], []
     lines = []
     tmp.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=tmp) as folder:
+    with tempfile.TemporaryDirectory(dir=tmp, ignore_cleanup_errors=True) as folder:
         for i, (path, sec) in enumerate(items, 1):
             x, y = ((i - 1) % cols) * tw, ((i - 1) // cols) * (th + 28)
             src = path.relative_to(work).as_posix() if path else '无效路径'
@@ -110,7 +122,15 @@ def run(parser, args, ctx, source_of):
             try:
                 if not path:
                     raise ValueError('路径越界或经过链接，请放进项目')
-                im, box, actual = tile(path, sec, entry['crop'], Path(folder), tw)
+                took, moment = path, sec
+                try:
+                    im, box, actual, exact = tile(path, sec, entry['crop'], Path(folder), tw)
+                except video.Late as late:   # 那一刻解不出画面：给往后第一张解得出的，遮挡照那一张重新核
+                    film, at, _ = video.covered(work, path, late.now, '拼图')
+                    took, moment = Path(work) / film, f'{at:.6f}'
+                    im, box, actual, exact = tile(took, moment, entry['crop'], Path(folder), tw)
+                    entry['source'] = film
+                seen.append((took, exact, media.parse_time(moment) if sec else None))   # 来历记真正取的那一份
                 entry.update(box=box, actual_time=actual)
                 scale = min((tw - 6) / im.width, (th - 6) / im.height)
                 shown = im.resize(
@@ -128,21 +148,20 @@ def run(parser, args, ctx, source_of):
             ImageDraw.Draw(header).text((4, 3), label, fill='#fada73', font=font)
             canvas.paste(header, (x, y))
             lines.append(f'{i}. {src}' + (f'@{sec}' if sec else '') + f'，{msg}。')
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent) as folder:
-        img = Path(folder) / out.name
-        data = Path(folder) / table.name
-        canvas.save(img, quality=94)
-        data.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf8')
-        os.replace(img, out)
-        os.replace(data, table)
+    failed = any('error' in r for r in results)
+    if failed:
+        out = out.with_name(f'{out.stem}_未核{out.suffix}')
+    asked = out.relative_to(work).as_posix()
+    out = publish(out, lambda p: canvas.save(p, quality=94),
+                  (sources, json.dumps(results, ensure_ascii=False, indent=2)))
+    traced.keep(work, out, seen, '拼图')
+    table = sources(out)
     rel = out.relative_to(work).as_posix()
     if ctx.get('emit'):
         ctx['emit']('evidence', command='compose', source='拼图', files=[rel])
     lines.insert(
-        0, f'编号图 {rel}，逐格来源和原图裁框（左、上、宽、高）在 {table.relative_to(work).as_posix()}。'
+        0, f'编号图 {rel}，逐格来源和原图裁框（左、上、宽、高）在 {table.relative_to(work).as_posix()}。' + kept(asked, rel)
     )
-    failed = any('error' in r for r in results)
     if failed:
         lines.append(
             '请按格号补文件或改框后重拼，例如 look compose 图片.png 视频.mp4@1 --crop 1:0,0,200,200 --cols 2。'

@@ -33,7 +33,8 @@
     "before": "这次用处理器出片，会慢很多，导出时电脑可能会卡。照常导出就行。",
     "none": "这台电脑导不出视频，现在可以只导出声音。要导出视频，请【称呼】换成完整版 ffmpeg，换好后退出软件重开。",
     "during": "现在用处理器出片，慢是正常的。想停可以点「停止导出」。",
-    "done": "这次用处理器出片耗时较长，花了【用时】。换到显卡能用的电脑通常会更快。"
+    "done": "这次用处理器出片耗时较长，花了【用时】。换到显卡能用的电脑通常会更快。",
+    "switched": "导出到一半显卡编码出错了，软件已经自动换了一种，画面从头出了一遍。"
 };
   // 显卡用不上时那一句旁边的按钮：让软件重新检测一遍；那一句本身由主进程按原因给（export.cjs 的 ENC_WORDS）
   // 出片前拦下来以后，每一段后面的按钮和点了以后的话（post-guard-say.js 是上面那段话）
@@ -45,14 +46,15 @@
       const row=el('div','cut-ex-why');row.append(el('span','',x.said||(many?`${x.from} 秒「${x.file}」`:'')));
       const add=(text,fn)=>{const b=el('button','cut-ex-again',text);b.type='button';b.onclick=fn;row.append(b);};
       // 只改拦下来的这一段，别处不动。撞在一起的、接着做的几件一起改，只改一件另一件还是用不上；记好了才说改好
-      const change=async(on,said)=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
-        if(!await o.setRaw([x.clip],x.ids||[x.id],on)){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}o.done(said,--left);};left++;
+      const change=async(on,said,films=[])=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;
+        if(!await o.setRaw([x.clip],x.ids||[x.id],on,...(films.length?[films]:[]))){for(const b of row.querySelectorAll('button'))b.disabled=false;return;}o.done(said,--left);};left++;
       if(x.kind==='moved'&&o.confirm)add(heldText.confirm,()=>{for(const b of box.querySelectorAll('button'))b.disabled=true;for(const r of box.children)for(const b of r.querySelectorAll('button'))b.disabled=true;return o.confirm(list.flatMap(y=>y.raw||[]));});
       else if(x.kind==='off')add(heldText.back,()=>change(false,heldText.backDone));
       else if(x.page&&o.openPost)add(heldText.page,()=>o.openPost(x.id));
       if(x.accept&&o.keep)add(heldText.keep,async()=>{if(!o.ok())return;for(const b of row.querySelectorAll('button'))b.disabled=true;try{await o.keep(x.accept);}catch(e){for(const b of row.querySelectorAll('button'))b.disabled=false;o.done(plain(e),left);return;}
         const rows=alike.get(JSON.stringify(x.accept));for(const r of rows)for(const b of r.querySelectorAll('button'))b.disabled=true;left-=rows.length;o.done(heldText.keepDone,left);});
-      else add(heldText.raw,()=>change(true,heldText.rawDone));
+      // films：这几份成片的记号（post-guard.cjs）。同一个片段的几行只留一个按钮，记号都带上
+      else add(heldText.raw,()=>change(true,heldText.rawDone,list.filter(y=>y.clip===x.clip&&(y.ids||[y.id]).join()===(x.ids||[x.id]).join()).flatMap(y=>y.films||[])));
       if(x.accept){const k=JSON.stringify(x.accept);alike.set(k,[...(alike.get(k)||[]),row]);}box.append(row);}
     // 列着的好几处都看过了：一次点完，记的还是每一处写着的那几秒
     if(o.keep&&alike.size>1){const row=el('div','cut-ex-why'),b=el('button','cut-ex-again',heldText.keepAll),rows=[...alike.values()].flat(),lock=on=>{for(const r of [...rows,row])for(const x of r.querySelectorAll('button'))x.disabled=on;};b.type='button';row.append(b);box.append(row);
@@ -60,6 +62,10 @@
   // 打开导出框就问一次：打过码、去过水印的几秒这次没带着、用户又没点过「用这一版」的，说一声，不拦（post-loose.cjs）
   async function tellLoose(ctx,box,ask){const rows=await Promise.resolve(ctx.api.cut('post-loose',{folder:ctx.folder,...ask})).catch(()=>[]);if(!Array.isArray(rows)||!rows.length||!box.isConnected)return;
     box.textContent='导出之前提醒你：'+rows.join('\n').split(' 【称呼】 ').join(' '+((ctx.viola&&ctx.viola())||'Viola')+' ');box.classList.remove('hidden');}
+  // 成片、剪辑工程导出好了再问一次：同一集以前导出的几份还在、里面没带着后来做的遮挡的，接着说一声（plugins/cut/earlier.py）。问不成就不说，不算没导成；查的时候框已经关了的，交给剪辑页说（ctx.later）
+  async function tellEarlier(ctx,box,files){const rows=await Promise.resolve(ctx.api.cut('post-earlier',{folder:ctx.folder,files})).catch(()=>[]);if(!Array.isArray(rows)||!rows.length)return;
+    if(!box.isConnected){if(ctx.later)ctx.later(rows);return;}
+    box.textContent=[box.textContent,...rows].filter(Boolean).join('\n');box.classList.remove('hidden');}
   const retryText={"button": "检测显卡", "checking": "正在检测显卡，请稍等。"};
   const took=s=>{s=Math.max(1,Math.round(Number(s)||0));return s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+(s%60)+' 秒':'');};
   function estimateRate(w,h,fps,quality){
@@ -73,7 +79,9 @@
   // 成片的宽高：short 是短边像素，长边按画布比例，都取偶数（主进程照同一个算法）
   function outSize(W,H,short){if(!short)return [W-W%2,H-H%2];if(W>=H)return [Math.round(short*W/H/2)*2,short-short%2];return [short-short%2,Math.round(short*H/W/2)*2];}
   // 文字画成透明图：一条一条画，每画 20 条让一下界面
-  async function textImages(flat,OW,OH,onStep){const out=[];const all=[];for(const t of flat.tracks)if(t.kind==='text'&&!t.hidden)for(const c of t.clips)if(c.text&&!c.hidden)all.push(c);
+  async function textImages(flat,OW,OH,onStep,opts){
+    flat=M.exportTexts(flat,opts);
+    const out=[];const all=[];for(const t of flat.tracks)if(t.kind==='text'&&!t.hidden)for(const c of t.clips)if(c.text&&!c.hidden)all.push(c);
     for(let i=0;i<all.length;i++){const c=all[i];const r=TX.image(c,OW,OH,flat);const blob=await new Promise(ok=>r.canvas.toBlob(ok,'image/png'));
       out.push({id:c.id,png:new Uint8Array(await blob.arrayBuffer()),scale:r.scale});if(i%20===19){onStep(i+1,all.length);await new Promise(ok=>setTimeout(ok,0));}}
     return out;}
@@ -282,15 +290,20 @@
       try{state.textContent='正在存最后的改动…';await ctx.flush();
         if(!ctx.isCurrent()||ctx.current()!==doc)throw Error('已经离开这一集了');
         let flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
-        const lost=()=>flat.tracks.some(t=>t.clips.some(c=>c.pending_reverse));
+        const {opts,versions}=job.choice;
+        const fps=opts.sound?flat.canvas.fps:st.fps;
+        const lo=Math.round((opts.from||0)*fps)/fps,hi=opts.to==null?Infinity:Math.max(lo+1/fps,Math.round(opts.to*fps)/fps);
+        const pending=new Set();
+        const lost=()=>{pending.clear();for(const t of flat.tracks)for(const c of t.clips)if(c.pending_reverse&&c.start<hi&&M.end(c)>lo&&
+          (!opts.sound&&t.kind==='video'&&!t.hidden||!t.muted&&(c.volume>0||c.keys?.volume?.length)))pending.add(c.pending_id||c.id);
+          return pending.size>0;};
         // 缺倒放的副本（上次磁盘满了这类没做成的）：点导出就再做一次。还是没做成的，不拿以前那份悄悄顶上，照出片前那一道停下来，由用户选
         if(lost()&&ctx.remake){if(job.stopped)throw Error('停了');state.textContent='正在做倒放…';
           // 等它的时候点了「停止导出」就不等了，还没做完的留在后台做完，下次用得上；等的时候时间线被改动过（成员在剪），不当成你刚才核对过的，停下来
-          const seen=d=>JSON.stringify({...d,media:0,changes:0,revision:0,updated_at:0,updated_by:0}),was=seen(doc),next=await Promise.race([ctx.remake(),new Promise(ok=>{job.halt=ok;})]);job.halt=null;
+          const seen=d=>JSON.stringify({...d,media:0,changes:0,revision:0,updated_at:0,updated_by:0}),was=seen(doc),next=await Promise.race([ctx.remake(pending),new Promise(ok=>{job.halt=ok;})]);job.halt=null;
           if(job.stopped)throw Error('停了');if(!ctx.isCurrent())throw Error('已经离开这一集了');if(seen(next)!==was){ctx.doc=next;throw Error('时间线已改动，请重新核对导出范围。');}doc=ctx.doc=next;flat=M.flatten(doc,{posts:ctx.posts(),mediaDur:ctx.mediaDur});
-          const why=lost()&&ctx.reverseWhy();if(why){const first=[...why.values()][0],raw=M.rawInstead(doc,ctx.posts(),w=>(why.get(M.needKey(w))||first).split('。')[0]);if(!raw)throw Error('倒放没做成：'+first);flat=M.flatten(raw,{posts:ctx.posts(),mediaDur:ctx.mediaDur});}}
+          const why=lost()&&ctx.reverseWhy();if(why){const first=[...why.values()][0],raw=M.rawInstead(doc,ctx.posts(),w=>(why.get(M.needKey(w))||first).split('。')[0],pending);if(!raw)throw Error('倒放没做成：'+first);flat=M.flatten(raw,{posts:ctx.posts(),mediaDur:ctx.mediaDur});}}
         if(lost())throw Error('倒放的片段还在做，做好了再导出');
-        const {opts,versions}=job.choice;
         const base={name:st.name.trim(),quality:st.quality,...opts};
         if(!opts.sound)Object.assign(base,{height:st.height,fps:st.fps,format:st.format},custom?{bitrate:Number(number.value.trim())}:{});
         const queue=[base,...versions.map(frame=>({...base,frame,name:base.name+'_'+frame.width+'x'+frame.height}))];
@@ -309,7 +322,7 @@
             const texts=opts.sound?[]:await textImages(flat,w,h,(i,n)=>{
               if(job.stopped)throw Error('停了');
               state.textContent=job.prefix+'正在准备文字 '+i+' / '+n;fill.style.width=Math.round(4*i/n)+'%';
-            });
+            },opts);
             checkCurrent();
             job.starting=true;
             const r=await ctx.api.cut('export-start',{folder:ctx.folder,doc:flat,opts,texts});
@@ -332,14 +345,15 @@
     function finish(kind,why){if(!job)return;job.over=true;job.next=null;job.early=null;
       const saved=job.files.length?' 已存到项目里：'+job.files.join('、')+'。':'';
       cancel.disabled=false;cancel.textContent='关闭';go.disabled=false;
-      during.classList.add('hidden');
-      if(kind==='done'){fill.style.width='100%';job.file=job.files[0];state.textContent='导出好了：'+job.files.join('、')+(job.cpu?' '+cpuText.done.split('【用时】').join(took(job.seconds)):'')+(job.quiet?' '+job.quiet:'');go.textContent=job.choice.opts.sound?'打开音频':job.files.length>1?'打开主版本':'打开成片';go.dataset.open='1';go.disabled=!ctx.api.openFile;if(ctx.hasProject())ctx.toast('导出好了：'+job.file);}
+      during.classList.add('hidden');if(job.files.length&&!job.choice.opts.sound)tellEarlier(ctx,loose,job.files);
+      if(kind==='done'){fill.style.width='100%';job.file=job.files[0];state.textContent='导出好了：'+job.files.join('、')+(job.switched?' '+cpuText.switched:'')+(job.cpu?' '+cpuText.done.split('【用时】').join(took(job.seconds)):'')+(job.quiet?' '+job.quiet:'');go.textContent=job.choice.opts.sound?'打开音频':job.files.length>1?'打开主版本':'打开成片';go.dataset.open='1';go.disabled=!ctx.api.openFile;if(ctx.hasProject())ctx.toast('导出好了：'+job.file);}
       else if(kind==='stopped'){state.textContent='已停止导出。'+saved;go.textContent='重新导出';delete go.dataset.open;job.file=null;
         go.onclick=()=>{d.close();open(ctx);};}
       else{state.classList.add('bad');state.textContent='没导出来：'+(why||'不知道哪里出了错').split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola')+saved;go.textContent='重新导出';delete go.dataset.open;go.onclick=()=>{d.close();open(ctx);};}}
     const job={dialog:d,over:true};jobs.set(ctx.folder,job);visible=job;
     // 主进程发来的进度
     job.event=(type,data)=>{if(!data||job.over)return;
+      if(!job.id&&data.stage==='check'){if(job.starting&&!job.stopped)state.textContent=job.prefix+'正在核对素材…';return;}   // 很大的 ts 要查一会儿（clock.cjs）
       if(!job.id){if(job.starting)job.early=[type,data];return;}
       if(data.id!==job.id)return;
       if(type==='export-progress'){const p=Number.isFinite(data.percent)&&Math.round(data.percent)>0?Math.min(99,Math.round(data.percent)):null;
@@ -347,7 +361,7 @@
         fill.style.width=p+'%';const progressFps=job.choice.opts.sound?doc.canvas.fps:st.fps;
         state.textContent=job.prefix+(data.stage==='mux'?'正在合成':'正在导出')+'「'+(job.file||'')+'」… '+p+'%'+(data.total?'（'+M.timecode((data.done||0)/progressFps,progressFps).slice(0,8)+' / '+M.timecode(data.total/progressFps,progressFps).slice(0,8)+'）':'');}
       else if(type==='export-done'){
-        if(data.cpu)job.cpu=true;if(Number.isFinite(data.seconds))job.seconds+=data.seconds;
+        if(data.cpu)job.cpu=true;if(data.switched)job.switched=true;if(Number.isFinite(data.seconds))job.seconds+=data.seconds;
         const l=data.loudness,gap=l&&Number.isFinite(l.got)?l.to-l.got:0;
         if(gap>0.5)job.quiet='声音没达到你选的 '+l.to+' LUFS，实际是 '+l.got.toFixed(1)+' LUFS，还差 '+gap.toFixed(1)+'。再调大会把响的地方压扁，所以停在这里。';
         job.files.push(data.file||job.file,...(data.more||[]).map(v=>v.file));
@@ -406,6 +420,7 @@
       try{
         const r=await ctx.api.cut('handoff',{folder,file,hash,only});
         if(d.open)finish('已存到'+r.folder+'，包含文件：'+r.files.join('、')+'。'+r.notes);
+        void tellEarlier(ctx,loose,r.files.map(f=>r.folder+'/'+f));   // 工程已经写好、话也说了：查旧的那几份要整份读素材，慢慢查，不等它
       }catch(e){const said=plain(e).split('\x1e')[0];if(!d.open)return;finish('生成失败：'+said.split('【称呼】').join((ctx.viola&&ctx.viola())||'Viola'));
         // 后期页处理过的画面换不上：和导出成片一样，在每一段后面给能走的路。改好要等时间线存好，重新打开这个框
         if(!ctx.setRaw||![heldText.raw,heldText.keep,heldText.keepAll].some(x=>said.includes('「'+x+'」')))return;

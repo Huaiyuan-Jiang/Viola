@@ -2,7 +2,7 @@
 一场一个小文件：成员写到一半断了，只有那一场是坏的，检查会点名是哪一场、缺什么，重写那一场就行，别的场不动。"""
 import html
 import re
-import shutil
+import hashlib
 from pathlib import Path
 
 from . import work as W
@@ -132,11 +132,22 @@ def assemble(folder, plan, only=None, name='index.html', total=None):
     不用 HyperFrames 的 --start/--end 截一段：截段时它不再边抓帧边编码，每段多花 5 到 16 秒；单独一页还只载这一段要用的库。"""
     w, h = plan['size']
     assets = W.folder(folder.parent.parent, f'{W.HOME}/{folder.name}/{W.ASSETS}')
+    head_scripts, sections, at, starts, layers = [], [], 0.0, {}, []
     for lib in LIBS:
-        src, dst = VENDOR / lib, assets / lib
-        if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
-            shutil.copyfile(src, dst)
-    head_scripts, sections, at, starts, layers = ['素材/anime.umd.min.js'], [], 0.0, {}, []
+        data = (VENDOR / lib).read_bytes()
+        dst = assets / lib
+        if W.linked(dst) or (dst.exists() and (not dst.is_file() or dst.read_bytes() != data)):
+            root = W.folder(folder.parent.parent, f'{W.HOME}/{folder.name}/{W.ASSETS}/自带')
+            dst = root / f'{hashlib.sha256(data).hexdigest()[:16]}-{lib}'
+        if not dst.exists() and not W.linked(dst):
+            try:
+                with dst.open('xb') as stream:
+                    stream.write(data)
+            except FileExistsError:
+                pass
+        if W.linked(dst) or not dst.is_file() or dst.read_bytes() != data:
+            raise W.Bad(f'{dst.name} 与自带脚本不同，请另存后再检查。')
+        head_scripts.append(dst.relative_to(folder).as_posix())
     for s in plan['scenes']:   # 普通的场一场接一场；叠层（--over）放在它底下那一场的同一段时间，画在上面
         if not s.get('over'):
             starts[str(s['id'])] = (at, float(s['dur']))

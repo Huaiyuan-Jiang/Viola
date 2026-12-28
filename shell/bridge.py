@@ -16,11 +16,22 @@ from interface_bridge import Bridge, CoreSlow, real_allowed, CORE_FAILED, RAW, p
 FOUND_FIRST = ('bases', 'setup', 'seat', 'ask', 'tell', 'answer', 'resume', 'open', 'select', 'caps', 'defaults', 'warm')
 
 
+def put_back(root):
+    """上次重装 AI 程序换到一半就退出的，旧的那份还在备份里、正式位置空着：先挪回原处，不用等用户去开「选 AI」那一页。没有备份就只看一眼。"""
+    try:
+        if any((root / '.staging').glob('*-old-*')):
+            from shell.onboard_install import bring_back
+            bring_back(root)
+    except Exception:   # noqa: BLE001  挪不动的留着，下次再试
+        pass
+
+
 def found_on_path():
     try:
         if str(ROOT) not in sys.path:
             sys.path.append(str(ROOT))
-        from shell.onboard_programs import path_dirs
+        from shell.onboard_programs import path_dirs, programs_dir
+        put_back(programs_dir())
         have = {os.path.normcase(os.path.abspath(d)) for d in os.environ.get('PATH', '').split(os.pathsep) if d}
         add = [d for d in path_dirs() if os.path.normcase(os.path.abspath(d)) not in have]
     except Exception:   # noqa: BLE001  补不上只是要重开软件才找得到
@@ -35,13 +46,15 @@ def told(error):
     return people(error)
 
 
-# 请求分三条道：一个慢的请求不能把别的卡住到用户看得出来。
+# 请求分四条道：一个慢的请求不能把别的卡住到用户看得出来。
 # - 停（cancel）单独一条：按了停，一秒左右就交到核心手里，不排在交话后面。
 # - 慢的（发话、建项目、选项目、读模型清单、改成员）一条，彼此照顺序来：同一时间只有一件在改项目。
+# - 查旧成片、旧剪辑工程（cutEarlier）一条：要把后期的成片整份读一遍，素材大的项目几十秒。核对完是不是开着的项目就让出锁，也不算正在做的请求（Bridge.aside），停、存时间线、发话、换项目、关窗口都不等它。
 # - 其余（读状态、读对话、读文件……）一条。
 # 主线程只管把请求分到道上、空下来时 poll，自己不做请求（关窗口的 stop、shutdown 除外）：主线程一做慢的请求，后面来的停就分不出去。
-# 三条道共用 Bridge 的一把锁（Bridge.held）；等核心子进程时让出（Bridge.unlocked），所以一条道在等核心时别的道照常走。
+# 四条道共用 Bridge 的一把锁（Bridge.held）；等核心子进程时让出（Bridge.unlocked），所以一条道在等核心时别的道照常走。
 STOP_LANE = {'cancel'}
+LOOK_LANE = {'cutEarlier'}
 # 新项目默认一组、问核心有哪些命令（caps、defaults、defaultsSet、defaultsReset）和 bases 一样要起核心进程、慢电脑上几十秒：放慢的道，不堵首页读最近项目那条读的道
 SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'modePlugins', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset'}
 
@@ -126,10 +139,11 @@ def call(bridge, request):
     elif method == 'open': result = bridge.open_project(request['folder'], request.get('rawEvents', True), request.get('legacy') is not False, request.get('known'))
     elif method == 'ask': result = bridge.ask(request['text'], to=request.get('to','viola'), **{k: request[k] for k in ('shown', 'workflow') if request.get(k)})   # 按钮替用户发的长请求：对话里显示的短话
     elif method == 'tell': result = bridge.tell(request['text'], request.get('to','viola'))
-    elif method == 'answer': result = bridge.ask(request['text'], request['question'], to=request.get('to') if isinstance(request.get('to'), str) else None)
+    elif method == 'answer': result = bridge.ask(request['text'], request['question'], to=request.get('to') if isinstance(request.get('to'), str) else None,
+                                                **({'listen_pick': request['listenPick']} if 'listenPick' in request else {}))
     elif method == 'cancel': result = bridge.cancel(request.get('seat',''))
     elif method == 'resume': result = bridge.resume()
-    elif method == 'waive': result = bridge.waive(request.get('name'), request.get('reason') or '')
+    elif method == 'waive': result = bridge.waive(request.get('name'), request.get('reason') or '', **({'scope': request['scope']} if 'scope' in request else {}))
     elif method == 'state': result = bridge.state(request.get('folder'))
     elif method == 'recentStates': result = bridge.recent_states(request['folders'])
     elif method == 'planPeek': result = bridge.plan_peek(request['folders'])
@@ -143,7 +157,7 @@ def call(bridge, request):
     elif method == 'defaults': result = bridge.defaults()
     elif method == 'defaultsSet': result = bridge.defaults_set(request.get('data'))
     elif method == 'defaultsReset': result = bridge.defaults_reset()
-    elif method == 'seat': result = bridge.seat(request.get('op'), request.get('seat'), request.get('base'), request.get('model'), request.get('title'), request.get('stop') is True, request.get('trade'), request.get('about'), request.get('read_only'), request.get('effort'))
+    elif method == 'seat': result = bridge.seat(request.get('op'), request.get('seat'), request.get('base'), request.get('model'), request.get('title'), request.get('stop') is True, request.get('trade'), request.get('about'), request.get('read_only'), request.get('effort'), request.get('stop_job'))
     # 岗位预设、检查工坊、用户偏好、目标卡、素材来历、最近项目摘要
     elif method == 'presets': result = bridge.presets()
     elif method == 'presetApply': result = bridge.preset_apply(request.get('folder'), request.get('role_id'), request.get('base'), request.get('model'))
@@ -198,6 +212,14 @@ def call(bridge, request):
             sys.path.insert(0, str(ROOT))
         from cut_handoff import handoff
         result = handoff(folder, request.get('file'), request.get('hash'), request.get('only'), request.get('swap'))
+    elif method == 'cutEarlier':
+        folder = request.get('folder')
+        if not isinstance(folder, str) or not bridge.same_folder(folder):
+            raise ValueError(CHANGE_SWITCHED)
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from plugins.cut import earlier
+        with bridge.aside(): result = earlier.asked(folder, request.get('files') or [])
     elif method == 'cutPreset':
         # 按表新建只写请求所属项目。按镜更新和口播分析只读项目，其他预设只计算属性。
         if str(ROOT) not in sys.path:
@@ -305,7 +327,7 @@ def call(bridge, request):
             from plugins.cut.presets import reply
             folder = request.get('folder')   # 粘贴、套预设带来的 LUT 文件要在这个项目里（presets.luts_there）
             result = reply(dict(edit, work=folder) if isinstance(folder, str) and bridge.same_folder(folder) else edit)
-    elif method == 'busy': result = bridge.busy()
+    elif method == 'busy': result = bridge.busy([r for r in request['runs'] if isinstance(r, str)]) if isinstance(request.get('runs'), list) else bridge.busy()
     elif method == 'warm': result = dict(ready=bridge.worker.warm())   # 备着的桥接：把读状态进程也先起好
     elif method == 'snapshot': result = bridge.snapshot(request.get('force',False), request.get('known'), request.get('legacy') is not False)   # 窗口带 legacy:false，不要旧格式那两份
     elif method in ('stop','shutdown'): result = bridge.stop()
@@ -339,7 +361,7 @@ def serve(bridge, inbox, emit, lanes=True, ready=None):
             answer(request)
     queues = {}
     if lanes:
-        for name in ('stop', 'slow', 'read'):
+        for name in ('stop', 'slow', 'look', 'read'):
             queues[name] = queue.Queue(); threading.Thread(target=worker, args=(queues[name],), daemon=True).start()
     if ready: ready()
     try:
@@ -359,7 +381,7 @@ def serve(bridge, inbox, emit, lanes=True, ready=None):
                 emit(dict(type='response', id=None, error=str(error))); continue
             if queues and method not in ('stop', 'shutdown'):
                 emit(dict(type='queued', id=request.get('id')))   # 收到了、排进道里了：界面知道后台活着，不在排队时报没回应
-                queues['stop' if method in STOP_LANE else 'slow' if method in SLOW_LANE else 'read'].put(request); continue
+                queues['stop' if method in STOP_LANE else 'slow' if method in SLOW_LANE else 'look' if method in LOOK_LANE else 'read'].put(request); continue
             answer(request)
             if method == 'shutdown': break
     finally:

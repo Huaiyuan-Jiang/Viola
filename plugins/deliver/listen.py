@@ -131,7 +131,7 @@ def build(work, source, items, around=AROUND, out='', confirm=False, scratch='.c
         used.add(name)
         dest = folder / f'{name}.m4a'
         seek, cut = hear_from(src, round(start, 3), round(end - start, 3))
-        done = call(['ffmpeg', '-v', 'error', '-y', *seek, '-i', str(src), '-map', '0:a:0', '-vn',
+        done = call(['ffmpeg', '-v', 'error', '-y', '-dts_delta_threshold', '1000000', *seek, '-i', str(src), '-map', '0:a:0', '-vn',
                      '-af', cut, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', str(dest)], timeout=120)
         if done.returncode or not dest.is_file() or dest.stat().st_size == 0:
             raise Bad(f'{clock(sec)} 那一段没切出来：{tail(done.stderr)}')

@@ -41,6 +41,20 @@
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function plain(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '').split('\x1e')[0]; }
 
+  // 「打开小薇就允许手机连」：默认关（手机能连进来是作者自己点开才算，remote-ipc.cjs 的 phoneAuto），只管以后打开软件时开不开远控服务
+  function autoRow(api) {
+    var wrap = el('div', 'phn-auto'), lab = el('label', 'phn-auto-row'), sw = el('input'), note = el('p', 'phn-note', T.autoNote);
+    sw.type = 'checkbox'; sw.setAttribute('role', 'switch'); sw.checked = false; sw.disabled = true;
+    lab.append(sw, el('span', '', T.autoName)); wrap.append(lab, note);
+    api('phone-auto').then(function (r) { sw.checked = !!(r && r.on); sw.disabled = false; }, function () { sw.disabled = false; });
+    sw.addEventListener('change', function () {
+      var want = sw.checked; sw.disabled = true;
+      api('phone-auto', want).then(function (r) { sw.checked = !!(r && r.on); sw.disabled = false; note.textContent = T.autoNote; },
+        function () { sw.checked = !want; sw.disabled = false; note.textContent = T.autoFail; });
+    });
+    return wrap;
+  }
+
   function mount(box, opts) {
     var o = opts || {}, api = o.api || function () { return Promise.reject(Error('这个版本没有接上远控。')); };
     var open = o.open || function () {}, timer = null, gone = false, busy = false, readyAt = 0;
@@ -53,10 +67,15 @@
     // 设置页重画时这一块会被暂时摘下再挂回去：回来的结果照样画上；只有到点换新二维码时不在页面上，才先不换（挂回来时 wake 再换）
     function alive() { return !gone; }
     function shown() { return box.isConnected !== false; }
-    function stop() { gone = true; clearTimeout(timer); }
+    function release() {
+      var img=body.querySelector('.phn-qr img');
+      if (img && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+    }
+    function stop() { gone = true; clearTimeout(timer); release(); body.textContent=''; }
     function button(text, cls, fn) { var b = el('button', 'btn sm ' + (cls || ''), text); b.type = 'button'; b.addEventListener('click', fn); return b; }
 
     function paintBusy() {
+      release();
       body.textContent = '';
       var w = el('div', 'phn-ready is-busy');
       var qr = el('div', 'phn-qr phn-qr-wait'); qr.setAttribute('aria-hidden', 'true');
@@ -73,7 +92,7 @@
       var side = el('div', 'phn-side'), ol = el('ol', 'phn-steps');
       var s1 = el('li', '', T.step1 + ' '), dl = el('a', 'phn-link', T.step1Link); dl.href = DOWNLOAD; dl.addEventListener('click', function (e) { e.preventDefault(); open(DOWNLOAD); }); s1.append(dl);
       ol.append(s1, el('li', '', T.step2), el('li', '', T.step3));
-      side.append(ol, autoRow());
+      side.append(ol, autoRow(api));
       if (r.url) {
         var more = el('details', 'phn-more'), sum = el('summary', '', T.addr.replace(/：$/, ''));
         var line = el('div', 'phn-addr'), code = el('code', '', r.url), cp = button(T.copy, 'soft', function () {
@@ -84,21 +103,8 @@
       w.append(qr, side); body.append(w);
     }
 
-    // 「打开小薇就允许手机连」：默认关（手机能连进来是作者自己点开才算，remote-ipc.cjs 的 phoneAuto），只管以后打开软件时开不开远控服务
-    function autoRow() {
-      var wrap = el('div', 'phn-auto'), lab = el('label', 'phn-auto-row'), sw = el('input'), note = el('p', 'phn-note', T.autoNote);
-      sw.type = 'checkbox'; sw.setAttribute('role', 'switch'); sw.checked = false; sw.disabled = true;
-      lab.append(sw, el('span', '', T.autoName)); wrap.append(lab, note);
-      api('phone-auto').then(function (r) { sw.checked = !!(r && r.on); sw.disabled = false; }, function () { sw.disabled = false; });
-      sw.addEventListener('change', function () {
-        var want = sw.checked; sw.disabled = true;
-        api('phone-auto', want).then(function (r) { sw.checked = !!(r && r.on); sw.disabled = false; note.textContent = T.autoNote; },
-          function () { sw.checked = !want; sw.disabled = false; note.textContent = T.autoFail; });
-      });
-      return wrap;
-    }
-
     function paintStuck(r) {
+      release();
       body.textContent = '';
       var key = r.state === 'serve' && r.link ? 'serveLink' : T[r.state] ? r.state : 'failed', words = T[key];
       var w = el('div', 'phn-stuck'); w.setAttribute('role', 'status');
@@ -109,14 +115,14 @@
       row.append(button(T.retry, key === 'missing' || key === 'serveLink' ? 'soft' : 'primary', function () { go(true); }));
       w.append(row);
       if (r.detail) { var d = el('details', 'phn-more'); d.append(el('summary', '', T.raw), el('code', 'phn-raw', r.detail)); w.append(d); }
-      body.append(w);
+      body.append(w, autoRow(api));
     }
 
     function go(fresh) {
       if (busy || !alive()) return;
       busy = true; clearTimeout(timer);
       if (fresh) paintBusy();
-      api('phone').then(function (r) {
+      (fresh ? api('phone') : api('phone','renew')).then(function (r) {
         busy = false; if (!alive()) return;
         if (r && r.state === 'ready') { paintReady(r, fresh); readyAt = Date.now(); timer = setTimeout(function () { timer = null; if (shown()) go(false); }, RENEW_MS); }
         else paintStuck(r || {state: 'failed'});
@@ -134,5 +140,5 @@
     return {stop: stop, retry: function () { go(true); }, wake: wake};
   }
 
-  root.CreatorPhone = {mount: mount, TEXT: T};
+  root.CreatorPhone = {mount: mount, autoRow: autoRow, TEXT: T};
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -6,6 +6,7 @@ const fs = require('node:fs'), path = require('node:path');
 const mode = require('./ui-mode.cjs'), names = require('./project-name.cjs'), workKind = require('./work-kind.cjs');
 const bringWords = require('../bring.cjs'), {thumbable} = require('../thumbs.cjs'), presetIpc = require('../preset-ipc.cjs'), defaultTeam = require('../default-team.cjs');
 
+const {mayLeave} = require('../second-page.cjs');
 const PAGES = {classic: 'index.html', lite: 'lite/index.html', choose: 'lite/choose.html'};
 const READY_MS = 15000;   // 新界面这么久还没说「画好了」，当它坏了
 // 小按钮的样式和新界面标题栏里小房子、「换回旧界面」是同一份文件（lite/top-switch.css），两边长得一样、在同一个位置；注释去掉再插
@@ -117,8 +118,9 @@ function install(deps) {
   const face = () => { if (deps.coreDir) mode.tellCore(deps.coreDir(), current === 'lite' || current === 'classic' && jump ? 'lite' : 'classic'); };
   function clearTimer() { if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; } }
 
-  async function load(ui) {
+  async function load(ui, accepted) {
     const w = alive(); if (!w) return;
+    if (current === 'classic' && !await mayLeave(w.webContents, false, undefined, accepted)) return;
     const mine = ++token; clearTimer();
     current = ui; history.push({ui, at: Date.now()}); face(); if (ui === 'lite') liteLoads++;
     // 自查窗口里给新界面带 ?check=1：页面只在这时挂自查用的 window.liteDebug
@@ -141,8 +143,8 @@ function install(deps) {
   }
   // 新界面坏了：记一笔，这一次回旧界面。连续坏两次以后启动时直接开旧界面（ui-mode.cjs）。
   async function fallback(why) {
-    const s = second(); if (s) { s.drop(); look = null; }
     if (current === 'classic') return;
+    const s = second(); if (s) { if (await s.drop() === false) return; look = null; }
     mode.recordFallback(userData(), why); log('lite fallback', why); jump = false; armed = false; back = null;
     const w = alive(); if (!w) return;
     const mine = ++token; clearTimer(); current = 'classic'; history.push({ui: 'classic', at: Date.now(), fallback: String(why).slice(0, 200)}); face();
@@ -191,7 +193,7 @@ function install(deps) {
   // 备好后面那一页：加载、插上「回到对话」那几颗按钮和外框样式，都只做一次
   async function behind() {
     const s = second(); if (!s) return null;
-    if (s.page && s.ready && look !== null) { const now = await s.page.executeJavaScript(LOOK_JS).catch(() => ''); if (now !== look && !s.shown) s.drop(); }
+    if (s.page && s.ready && look !== null) { const now = await s.page.executeJavaScript(LOOK_JS).catch(() => ''); if (now !== look && !s.shown && await s.drop() === false) return s; }
     const fresh = !s.ready; if (!await s.prepare()) return null;
     if (fresh || look === null) { const wc = s.page; if (!wc) return null; look = await wc.executeJavaScript(LOOK_JS); await wc.insertCSS(CHIP_CSS + FRAME_CSS); await wc.executeJavaScript(BACK_JS()); shortcut(wc); }
     return s;
@@ -210,16 +212,18 @@ function install(deps) {
     if (wc && !wc.isDestroyed()) wc.executeJavaScript(DISARM_JS).then(() => wc.executeJavaScript(LEAVE_JS)).catch(() => {});
     return true;
   }
-  function switchTo(ui, to) {
+  async function switchTo(ui, to) {
     if (!mode.UIS.includes(ui)) throw Error('没有这套界面。');
     if (ui === 'lite' && uncover(to)) { mode.write(userData(), ui, 'user'); return {ok: true, ui}; }
-    if (ui === 'classic') { const s = second(); if (s) { s.drop(); look = null; } }   // 真的换到旧界面：主窗口自己加载它，备着的那一页不留
+    const accepted = [];
+    if (current === 'classic' && !await mayLeave(alive()?.webContents, 'switch', undefined, accepted)) return {ok: false};
+    if (ui === 'classic') { const s = second(); if (s) { if (await s.drop('switch') === false) return {ok: false}; look = null; } }   // 真的换到旧界面：主窗口自己加载它，备着的那一页不留
     if (switching) { if (switching === 'lite' && ui === 'lite' && to === 'home' && back) back.to = 'home'; return {ok: true, ui: switching}; }
     if (ui === 'lite' && jump && back) back.to = to === 'home' ? 'home' : 'chat'; else back = null;
     mode.write(userData(), ui, 'user'); jump = false; armed = false; jumpSeq++; switching = ui;
     // 先回话再换页：发话的那个页面马上就没了，回话要在它没了之前发出去
     setImmediate(async () => {
-      try { const w = alive(); if (current === 'classic' && ui === 'lite' && w && !(w.webContents.isCrashed && w.webContents.isCrashed())) await w.webContents.executeJavaScript(LEAVE_JS).catch(() => {}); await load(ui); }   // 页面进程没了的不等它答话：它永远不回，窗口会一直空着
+      try { const w = alive(); if (current === 'classic' && ui === 'lite' && w && !(w.webContents.isCrashed && w.webContents.isCrashed())) await w.webContents.executeJavaScript(LEAVE_JS).catch(() => {}); await load(ui, accepted); }   // 页面进程没了的不等它答话：它永远不回，窗口会一直空着
       catch (e) { log('switch failed', clean(e)); }
       finally { switching = null; }
     });
@@ -341,9 +345,10 @@ function install(deps) {
       title: null, trade: null, about: null, read_only: null, stop: false});
     return r.value.folder;
   }
+  const {projectId} = require('../parallel.cjs');
   async function doSay(o) {
     let {text, paths, folder} = o;
-    text = typeof text === 'string' ? text.trim() : '';
+    text = typeof text === 'string' && text.trim() ? text : '';
     paths = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && p);
     let preset = null;
     if (o.preset != null) { preset = presets().find(p => p.id === o.preset) || null; if (!preset) throw Error(word('preset.gone', '这个预设找不到了，重新点「预设」看看。')); }
@@ -362,8 +367,9 @@ function install(deps) {
         f = (await deps.open(folder)).folder;
       } else throw Error('这个项目不在最近的项目里了，先选一个项目，或者不指定项目让软件新建一个。');
     }
+    if (f && o.projectId && o.projectId !== projectId(f)) throw Error('项目已更换或暂时读不到，请重新打开。');
     // 文件：项目里的直接引用，项目外的复制进项目（原文件不动）。项目外的加起来很大时先问用户（回 needConfirm，页面带 copy:'yes' 再说一遍），复制有进度（lite:copy-progress）、能取消（lite:cancel-copy）
-    const rels = [], took = {}; let skipped = pre.skipped, copyError = null, cancelled = false;   // took：真实路径 → 项目里的相对路径，重名改过名的也对得上
+    let rels = [], brought = 0; const took = {}; let skipped = pre.skipped, copyError = null, cancelled = false;   // took：真实路径 → 项目里的相对路径，重名改过名的也对得上
     if (paths.length) {
       const items = f ? bring.classify(f, usable) : usable.map(p => ({path: p, inside: false}));
       const outside = [];
@@ -383,7 +389,7 @@ function install(deps) {
       else if (outside.length) {
         const ctl = new AbortController(); ctl.folder = f; copying = ctl; tellStep('copy', outside.length);
         const tell = p => { const w = alive(); if (w) w.webContents.send('lite:copy-progress', {folder: f, ...p}); };
-        const placed = list => { for (const c of list || []) if (c && typeof c.rel === 'string') { rels.push(c.rel); took[c.from] = c.rel; } };
+        const placed = list => { for (const c of list || []) if (c && typeof c.rel === 'string') { rels.push(c.rel); took[c.from] = c.rel; brought++; } };
         try { placed(await bring.copyInto(f, outside, {signal: ctl.signal, onProgress: tell})); if (ctl.signal.aborted) cancelled = true; }   // 停下已经答应了，就算刚好都放好了也不发
         catch (e) {
           placed(e && e.done);   // 停下、出错之前已经复制好的照样算
@@ -396,28 +402,39 @@ function install(deps) {
     const homeMode = !o.folder && typeof o.mode === 'string' && Object.prototype.hasOwnProperty.call(HOME_MODES, o.mode) ? HOME_MODES[o.mode] : null;
     let modeOn = !!homeMode;   // 插件没开成就不给 Viola 加那句模式的话，免得叫它用没开的插件
     if (created && homeMode) { try { const r = await bridge.call('modePlugins', {folder: f, add: homeMode.plugins}); if (r && r.ok === false) modeOn = false; } catch (e) { modeOn = false; log("首页模式开插件没成：" + clean(e)); } }
+    rels = usable.map(p => took[p]).filter(Boolean);
     const refs = rels.map(r => '@「' + r + '」').join(' ');
     // 点了预设：对话里这句是「用预设「名字」开工。」，用户在说话框里另外写的跟在后面；项目名照旧从用户自己的话或文件取
     const said = preset ? word('preset.say', '用预设「{name}」开工。').replace('{name}', preset.name) + (text ? '\n' + text : '') : text;
     let body = said ? (refs ? said + '\n' + refs : said) : refs ? '这是我放进来的素材：' + refs : '';
     if (body.length > 16000 && preset && text) body = text + (refs ? '\n' + refs : '');
     if (body.length > 16000) throw Error('文字和素材路径合计超过 16000 个字，请缩短文字或分批添加素材。');
-    const out = {ok: true, folder: f, name: path.basename(f), created, copied: rels, skipped, copyError, asked: false, error: null,
+    const currentProject = projectId(f);
+    if (o.projectId && o.projectId !== currentProject) throw Error('项目已更换或暂时读不到，请重新打开。');
+    const out = {ok: true, projectId:currentProject, folder: f, name: path.basename(f), created, copied: rels, brought, skipped, copyError, asked: false, error: null,
       files: paths.map(p => ({path: p, rel: took[pre.realOf[p]] || null}))};   // rel 是空的：这一个没放进来，页面把它留在输入框上面
     if (cancelled) { out.ok = false; out.cancelled = true; out.error = '复制停下了，已经复制好的留在项目里，话没有发出去。'; return out; }
+    if (copyError || skipped || out.files.some(file => !file.rel)) {
+      out.ok = false;
+      out.error = (copyError || '有素材没能放进项目。') + '这句话没发。请检查附件，去掉不需要的再发。';
+      return out;
+    }
     if (!body) { out.ok = false; out.error = copyError || '文件没放进来。'; return out; }
     tellStep('hand');
-    // 有问题等用户回答时，输入框里的话就是回答（和旧界面一样）：交 answer，核心把问题拿掉，选项卡跟着收起。
-    // 问题在这期间已经被答掉（点了选项、另一处答了）：核心说没有这号问题，改成一句新话交给 Viola，话不丢。
+    // 说话框上面写着在回答哪一条时，页面带着那条的号（answer）交过来：核心把问题拿掉，选项卡跟着收起。没带的就是一句普通的话。
+    // 问题在这期间已经被答掉（点了选项、另一处答了）：核心说没有这号问题，留给用户决定是否另发。
     // 核心回了没递到（blocked、cancelled）：照实说，话留在框里，页面把卡放回去（和旧界面 NOT_SENT 一样）
     const q = preset ? NaN : Number(o.answer);   // 点预设是开一件新活，不当成回答
-    if (text && !created && Number.isInteger(q) && q > 0) {
+    if (!created && Number.isInteger(q) && q > 0) {
       const gone = e => /没有等你回答|没有这个问题编号|这不是发给你回答的问题|没有发给你的 \d+ 号问题/.test(String(e && (e.why || e.message) || e || ''));
       try {
         const r = await bridge.call('answer', {question: q, text: body, folder: f, to: typeof o.to === 'string' && o.to ? o.to : null});
-        if (!(r && (r.status === 'blocked' || r.status === 'cancelled'))) { out.asked = true; out.answered = q; if (r && r.status === 'pending') out.run = r.run; return out; }
+        if (!(r && (r.submitted === false || ['blocked', 'cancelled', 'crashed', 'unconfirmed'].includes(r.status)))) { out.asked = true; out.answered = q; if (r && (r.status === 'pending' || r.unseen)) out.run = r.run; return out; }
         if (!gone(r)) { out.ok = false; out.error = clean(r.why || '没递到。'); return out; }
       } catch (e) { if (!gone(e)) { out.ok = false; out.error = clean(e); return out; } }
+      out.ok = false;
+      out.error = '这个问题已经处理过了，回复没发。要另发一条，请再点发送。';
+      return out;
     }
     // queue：同时在剪的项目到了上限时这句排进队，前面做完一个就自己交出去（parallel.cjs）；页面从快照的 queued 画「排队中」
     // 后台明说没交出去（status blocked，比如项目刚换了）：原来当成交出去了、清了说话框，现在照实说、话留在框里
@@ -432,8 +449,8 @@ function install(deps) {
         else if (preset && title && title.length <= 200) ask.shown = title;
       }
       const r = await bridge.call('ask', ask);
-      if (r && (r.submitted === false || r.status === 'blocked' || r.status === 'cancelled')) { out.ok = false; out.error = clean(r.why || '这句话没有交出去。'); }
-      else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; if (r && r.status === 'pending') out.run = r.run; }   // pending：核心还没回话，结果晚一点在快照的 sends 里，页面按 run 对
+      if (r && (r.submitted === false || ['blocked', 'cancelled', 'crashed', 'unconfirmed'].includes(r.status))) { out.ok = false; out.error = clean(r.why || '这句话没有交出去。'); }
+      else { out.asked = true; if (r && r.status === 'queued') out.queued = r.queued || true; if (r && (r.status === 'pending' || r.unseen)) out.run = r.run; }   // pending：核心还没回话；unseen：项目停着，后台刚起来，话还没进项目记录。结果晚一点在快照的 sends 里，页面按 run 对
     }
     catch (e) { out.ok = false; out.error = clean(e); }   // 项目已经建好了，话没交出去：把项目告诉页面，话由页面留着
     return out;
@@ -463,6 +480,7 @@ function install(deps) {
   ipcMain.handle('lite:set-ui', guard((ui, to) => switchTo(ui, to)));
   ipcMain.handle('lite:ready', guard(() => { if (current === 'lite') { readyAt = token; clearTimer(); mode.recordReady(userData()); payBack(); } return true; }));
   ipcMain.handle('lite:fail', guard(why => { if (current === 'lite') fallback('页面自己报错：' + String(why || '').slice(0, 300)); return true; }));
+  ipcMain.handle('lite:project-id', guard(folder => projectId(knownFolder(folder))));
   ipcMain.handle('lite:say', guard(o => say(o)));
   ipcMain.handle('lite:warm', guard(() => { if (bridge.pool.warm) bridge.pool.warm(); return true; }));   // 用户在首页开始写字了：先起好下一个新项目要用的后台
   ipcMain.handle('lite:cancel-copy', guard(() => { if (copying) copying.abort(); return !!copying; }));
@@ -480,6 +498,7 @@ function install(deps) {
   const shelf = deps.recentsHook ? require('./archive-host.cjs').install({ipcMain, isTrusted, userData, recents: deps.recentsHook, madeFolders, log, busy: busyIn, release: f => bridge.pool.drop ? bridge.pool.drop(f) : false,
     forget: f => bridge.pool.gate ? bridge.pool.gate.drop(f) : null,   // 删掉的项目：排队里记着没交成的话一起清掉
     now: archiveNow, checkOps: checking}) : null;
-  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, redraw, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; }};
+  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, redraw, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; },
+    get inLite() { return current === 'lite' || current === 'classic' && jump; }};   // 新界面，或者从它那里进的剪辑页、白模页
 }
 module.exports = {install, PAGES, CHIP_JS, CHIP_CSS, FRAME_CSS, ARM_JS, CHIP_CSS, READY_MS, gotoJs, chipJs, LEAVE_JS, COPY_CONFIRM_BYTES};

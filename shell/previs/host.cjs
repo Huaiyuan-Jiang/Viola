@@ -21,16 +21,91 @@ function open(f,name){if(!nameOk(name))throw Error('这一场的名字不对。'
   const st=inside.stat(f,rel(name));return {text:r.text,hash:hash(r.text),mtime:st?st.st.mtimeMs:0,size:st?st.st.size:0};}
 // 页面每秒来看一眼：只给大小和改动时间，变了页面再来 open
 function peek(f,name){if(!nameOk(name))return null;const st=inside.stat(f,rel(name));return st?{mtime:st.st.mtimeMs,size:st.st.size}:{gone:true};}
+// 与插件的 editing 共用规则。一次改名放入整把锁，别让别人看见刚建的空目录。
+function release(lock,marker){
+  const st=fs.lstatSync(lock);
+  if(!st.isDirectory()||st.isSymbolicLink())return;
+  if(marker)fs.unlinkSync(path.join(lock,marker));
+  fs.rmdirSync(lock);
+}
+function recover(lock){
+  try{
+    const dir=fs.lstatSync(lock);
+    if(!dir.isDirectory()||dir.isSymbolicLink())return;
+    const names=fs.readdirSync(lock);
+    if(!names.length)return release(lock);
+    if(names.length!==1)return;
+    const match=/^owner-([1-9][0-9]{0,9})-[0-9a-f]{32}$/.exec(names[0]);
+    if(!match||Number(match[1])>0xffffffff)return;
+    const st=fs.lstatSync(path.join(lock,names[0]));
+    if(!st.isFile()||st.isSymbolicLink()||st.size)return;
+    try{process.kill(Number(match[1]),0);}
+    catch(e){if(e.code==='ESRCH')release(lock,names[0]);}
+  }catch{} // 没查清、别人已经收走，或文件仍被占用，都不强删。
+}
+// 只重试本进程上次没删掉的那枚标记。下一位写入者的标记不可能相同。
+const unfinished=new Map();
+// 对方刚放手、正要读或正在换文件的那一瞬间，Windows 也回「不允许」。先等一小会儿再试
+const BUSY=new Set(['EPERM','EACCES','EBUSY']),PAUSES=[10,30,60,100];
+const nap=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+const readOnly=file=>{try{fs.accessSync(file,fs.constants.W_OK);return false;}catch(e){return e.code!=='ENOENT';}};
+// 再等也不会好的：文件夹或文件不让写。和「有人正在保存」分开说
+const NOT_ALLOWED=new Set(['EPERM','EACCES','EROFS']);
+const denied=(what,file)=>Object.assign(Error((file?what+'的文件不让写入，没有存上。':'项目的文件夹不让写入，'+what+'没有存上。')+'可能设成了只读，或者这个电脑账户没有权限。'),{code:'EPERM'});
+const cannotOpen=file=>{try{fs.closeSync(fs.openSync(file,'r+'));return false;}catch(e){return NOT_ALLOWED.has(e.code);}};
+function withLock(file,what,write){
+  const dir=path.dirname(file),lock=file+'.saving';
+  let stage;
+  try{fs.mkdirSync(dir,{recursive:true});stage=fs.mkdtempSync(path.join(dir,'.saving-'));}
+  catch(e){throw NOT_ALLOWED.has(e.code)?denied(what):e;}
+  const marker='owner-'+process.pid+'-'+crypto.randomBytes(16).toString('hex');
+  const busy=()=>Error('有人正在保存'+what+'，请稍后重试。');
+  let acquired=false;
+  try{
+    fs.writeFileSync(path.join(stage,marker),'',{flag:'wx'});
+    for(let held=0,missed=0;;){
+      try{fs.renameSync(stage,lock);acquired=true;break;}
+      catch(e){
+        if(!fs.existsSync(lock)){
+          if(!BUSY.has(e.code))throw e;
+          if(missed>=PAUSES.length){   // 换个别的名字也不行，就不是撞上了，是这个文件夹能建不能改
+            try{fs.renameSync(stage,stage+'x');stage+='x';}catch(x){if(NOT_ALLOWED.has(x.code))throw denied(what);}
+            throw busy();
+          }
+          nap(PAUSES[missed++]);continue;
+        }
+        if(held++)throw busy();
+        const previous=unfinished.get(lock);
+        if(previous)try{release(lock,previous);}catch{}
+        recover(lock);
+      }
+    }
+    unfinished.delete(lock);
+    for(let i=0;;i++)try{return write();}catch(e){
+      if(!BUSY.has(e.code))throw e;
+      if(readOnly(file))throw denied(what,true);
+      if(i>=PAUSES.length)throw cannotOpen(file)?denied(what,true):busy();
+      nap(PAUSES[i]);
+    }
+  }finally{
+    try{release(acquired?lock:stage,marker);}
+    catch{if(acquired)unfinished.set(lock,marker);}
+  }
+}
 // 存：text 是整份场景；base 是页面上次读到（或存下）的那份的 hash，新建时是 null。磁盘上那份已经变了就不写，把它交回去
 function save(f,o){const name=String(o.name||'');if(!nameOk(name))throw Error('这一场的名字不对。');
   const text=typeof o.text==='string'?o.text:'';if(!text||Buffer.byteLength(text)>MAX)throw Error('这一场太大了，没有存。');
   let doc;try{doc=JSON.parse(text);}catch{throw Error('软件出了问题，这一步没做成：\x1e存的内容坏了。');}
   if(!doc||typeof doc!=='object'||Array.isArray(doc)||doc.format!=='creator-previs')throw Error('软件出了问题，这一步没做成：\x1e存的内容不是场景。');
+  return withLock(inside.target(f,rel(name)),'这个场景',()=>saveLocked(f,name,o,text));}
+function saveLocked(f,name,o,text){
   const cur=inside.readCapped(f,rel(name),MAX);
   if(cur&&cur.big)return {conflict:true,big:true};
   if(cur&&o.base!==hash(cur.text))return {conflict:true,text:cur.text,hash:hash(cur.text)};
   if(!cur&&o.base)return {conflict:true,gone:true};
-  inside.write(f,rel(name),text);const st=inside.stat(f,rel(name));return {hash:hash(text),mtime:st?st.st.mtimeMs:0,size:st?st.st.size:0};}
+  inside.write(f,rel(name),text);
+  let st;try{st=inside.stat(f,rel(name));}catch{} // 文件已经换好，时间戳可以等下次再读。
+  return {hash:hash(text),mtime:st?st.st.mtimeMs:0,size:st?st.st.size:0};}
 // ---- 改名、删除（删除是挪进 白模/已删除/，能找回来） ----
 function rename(f,name,to){if(!nameOk(name)||!nameOk(to))throw Error('这一场的名字不对。');if(name===to)return {ok:true};
   const src=inside.find(f,rel(name));if(!src)return {gone:true};if(inside.find(f,rel(to)))return {exists:true};
@@ -44,6 +119,8 @@ const MINE=DIR+'/道具库/道具库.json';
 function mine(f){const r=inside.readCapped(f,MINE,MAX);if(!r)return {text:null,hash:null};if(r.big)return {big:true};return {text:r.text,hash:hash(r.text)};}
 function mineSave(f,o){const text=typeof o.text==='string'?o.text:'';if(!text||Buffer.byteLength(text)>MAX)throw Error('道具库太大了，没有存。');
   let doc;try{doc=JSON.parse(text);}catch{throw Error('软件出了问题，这一步没做成：\x1e存的内容坏了。');}if(!doc||doc.format!=='creator-previs-props')throw Error('软件出了问题，这一步没做成：\x1e存的内容不是道具库。');
+  return withLock(inside.target(f,MINE),'道具库',()=>mineSaveLocked(f,o,text));}
+function mineSaveLocked(f,o,text){
   const cur=inside.readCapped(f,MINE,MAX);if(cur&&cur.big)return {conflict:true};if(cur&&o.base!==hash(cur.text))return {conflict:true,text:cur.text,hash:hash(cur.text)};if(!cur&&o.base)return {conflict:true,text:null,hash:null};
   inside.write(f,MINE,text);return {hash:hash(text)};}
 // ---- 出成品：调插件 previs 的 look（联系表）和 film（预演小片），在这台电脑上算，不联网 ----
@@ -80,7 +157,7 @@ function output(f,r){if(typeof r!=='string'||!OUTFILE.test(r)||!/\.(png|jpe?g)$/
 // ---- 导入的模型：只放 白模/模型/ 这一层的 .obj、.glb，最大 20 MB ----
 const MODEL_MAX=20*1024*1024;const MODEL_RE=/^白模\/模型\/(?!\.)[^/\\\x00-\x1f]{1,120}\.(obj|glb)$/i;
 function model(f,r){if(typeof r!=='string'||!MODEL_RE.test(r)||!inside.parts(r))throw Error('这个路径不在项目文件夹里，没有读写它。');const hit=inside.find(f,r);if(!hit)return null;
-  const st=fs.statSync(hit.abs);if(!st.isFile())return null;if(st.size>MODEL_MAX)return {big:true};return {bytes:new Uint8Array(fs.readFileSync(hit.abs)),mtime:st.mtimeMs};}
+  const st=fs.statSync(hit.abs);if(!st.isFile())return null;if(st.size>MODEL_MAX)return {big:true,mtime:st.mtimeMs};return {bytes:new Uint8Array(fs.readFileSync(hit.abs)),mtime:st.mtimeMs};}
 // 用户选的或拖进来的模型文件（页面读好字节交过来）：复制进 白模/模型/，名字只留文件名、去掉不能用的符号，重名接 _2、_3
 function modelImport(f,o){const raw=String(o.name||'').split(/[\\/]/).pop();const m=/^(.*)\.(obj|glb)$/i.exec(raw);if(!m)return {bad:true};
   const base=m[1].replace(/[\\/:*?"<>|\x00-\x1f]/g,'').replace(/^[.\s]+|[.\s]+$/g,'').slice(0,100)||'model';const ext=m[2].toLowerCase();
@@ -104,7 +181,7 @@ function register({onProject,python,openPath,reveal}){
     if(op==='delete')return serial(()=>remove(f,String(o.name||'')));
     if(op==='mine')return mine(f);
     if(op==='mine-save')return serial(()=>mineSave(f,o));
-    if(op==='render'){if(jobs.has(f))return {running:true};const job={child:null,stopped:false};jobs.set(f,job);
+    if(op==='render'){if(o.base&&open(f,o.name).hash!==o.base)return {failed:true};if(jobs.has(f))return {running:true};const job={child:null,stopped:false};jobs.set(f,job);
       try{return await render(f,String(o.name||''),String(o.kind||''),job,python||process.env.CREATOR_PYTHON||'python');}
       catch(e){console.error('白模出成品没成：',e&&e.detail||e);return {failed:true,busy:!!(e&&e.busy),reason:e&&FAIL_REASON[e.code]||null};}finally{jobs.delete(f);}}
     // 在系统的文件夹窗口里把做好的图或小片选中给用户看（只认 白模/出图/ 下的）
@@ -113,6 +190,10 @@ function register({onProject,python,openPath,reveal}){
     if(op==='render-status'){const job=jobs.get(f);return job?{running:true,progress:job.progress||null}:{running:false};}
     if(op==='render-stop'){const job=jobs.get(f);if(job){job.stopped=true;if(job.child)try{job.child.kill();}catch{}}return {ok:true};}
     if(op==='output')return output(f,String(o.rel||''));
+    if(op==='model-times'&&Array.isArray(o.files))return o.files.slice(0,2000).map(r=>{
+      if(typeof r!=='string'||!MODEL_RE.test(r)||!inside.parts(r))return null;
+      return inside.stat(f,r)?.st.mtimeMs??null;
+    });
     if(op==='model')return model(f,String(o.rel||''));
     if(op==='model-import')return serial(()=>modelImport(f,o));
     if(op==='open-output'){const r=String(o.rel||'');if(!OUTFILE.test(r)||!inside.parts(r))throw Error('这个路径不在项目文件夹里，没有读写它。');const hit=inside.find(f,r);if(!hit)return {gone:true};

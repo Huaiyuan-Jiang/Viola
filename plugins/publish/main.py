@@ -1,29 +1,30 @@
-"""publish：把成片发到视频平台。命令：准备、发、状态。发布是对外公开的动作：要带确认参数，并且用户在偏好文件夹的「不用问.md」里预先写明允许。"""
+"""publish：把成片发到视频平台。命令：准备、发、状态、没发。发布是对外公开的动作：要带确认参数，并且用户在偏好文件夹的「不用问.md」里预先写明允许。"""
 import argparse
 import hashlib
 import json
 import os
 import re
 import stat
+import shutil
+import tempfile
+import time
+import secrets
+from datetime import datetime
 from pathlib import Path
 
-from . import checks, grant, ledger, p_bilibili, p_douyin
-from .checks import Bad
-
-
-class Wait(Bad):
-    """Stop and wait for user approval (returns EXIT_WAIT)."""
+from . import confirm, checks, grant, ledger, p_bilibili, p_douyin, said, veto
+from .checks import Bad, Wait
 
 USAGE = ('用法：publish 准备 --platform douyin --account 账号名 --video 成片 --title 标题 [--desc 简介] [--topics 话题1,话题2] [--collection 合集名] '
          '--cover-h 横封面 --cover-v 竖封面 --ai yes|no [--at "2030-01-01 20:00"]；'
-         'publish 发 发布单 --confirm-publish [--dry]；publish 状态 [发布单] [--platform douyin] [--live]。'
+         'publish 发 发布单 --confirm-publish [--dry]；publish 状态 [发布单] [--platform douyin] [--live]；publish 没发 发布单（用户去平台看过，确认没发出去）。'
          '「准备」只在本机检查并写发布单，不联网；「发」才真发或设定时。例如先 publish 准备 …，再 publish 发 20300101-200000-douyin --confirm-publish')
 PLATFORMS = {m.NAME: m for m in (p_douyin, p_bilibili)}
 FOLDER = '发布'
 LIVE_STATES = ('sending', 'sent', 'scheduled', 'sent_unconfirmed')
 EXIT_WAIT = 2   # 要用户做点什么（预先同意、扫码登录）才能往下，和无头模式里「等你回答」同一个码
 LOOK = {'rejected': '没通过审核', 'reviewing': '审核中', 'scheduled': '已设成定时，等到点发出', 'published': '已发布（页面上没看到审核中的字样）',
-        'unknown': '页面上能找到，但认不出是什么状态，看下面摘的原文', 'not_found': '作品管理页里没找到这个标题', 'blocked': '没查成'}
+        'unknown': '尚未确认发布状态，请查看页面原文', 'not_found': '作品管理页里没找到这个标题', 'blocked': '没查成'}
 
 
 class Parser(argparse.ArgumentParser):
@@ -55,6 +56,10 @@ def parser():
     t.add_argument('sheet', nargs='?', default='')
     t.add_argument('--platform', default='')
     t.add_argument('--live', action='store_true')
+    n = sub.add_parser('没发', add_help=False)
+    n.add_argument('sheet')
+    q = sub.add_parser('question', add_help=False)   # 台子用的：这张单的卡上写什么（plugin.json 的 order_mark）
+    q.add_argument('sheet')
     return p
 
 
@@ -90,7 +95,14 @@ def pick_account(platform, name):
         name = next(iter(rows))
     if name not in rows:
         raise Bad(f'{platform.LABEL}账号里没有「{name}」。有：{"、".join(rows)}。')
-    return name, rows[name]
+    cfg = rows[name]
+    nickname = str(cfg.get('页面上的账号名') or '').strip()
+    same = [row for row in rows.values() if nickname and str(row.get('页面上的账号名') or '').strip() == nickname]
+    if len(same) > 1:
+        uid = str(cfg.get('账号编号') or '').strip()
+        if not uid or sum(str(row.get('账号编号') or '').strip() == uid for row in same) != 1:
+            raise Bad('这个平台有同名账号，请在发布账号设置里给要用的账号填写唯一的账号编号。')
+    return name, cfg
 
 
 def scratch_of(work, ctx):
@@ -110,20 +122,62 @@ def sheet_dir(work):
 
 def seal_of(sheet):
     body = {k: sheet[k] for k in ('platform', 'account', 'video', 'title', 'desc', 'topics', 'collection', 'cover_h', 'cover_v', 'ai', 'at', 'facts', 'files')}
+    if 'target' in sheet:
+        body['target'] = sheet['target']
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
 
 def stamp(path):
-    st = Path(path).stat()
-    return [st.st_size, st.st_mtime_ns]
+    with Path(path).open('rb') as stream:
+        st = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    return [st.st_size, st.st_mtime_ns, digest]
 
 
-def save(work, sheet):
+class Upload(dict):
+    # 网页每次要文件时才交出只读副本，原片换了也要重新确认。
+    def __init__(self, root, work, sheet):
+        super().__init__()
+        self.work, self.sheet = work, sheet
+        for key in ('video','cover_h','cover_v'):
+            src = inside(work, sheet[key], key)
+            dest = Path(root) / key / src.name
+            dest.parent.mkdir()
+            shutil.copyfile(src, dest)
+            dest.chmod(stat.S_IREAD)
+            self[key] = str(dest)
+
+    def verify(self, only=None):
+        for key, dest in self.items():
+            if only and key != only:
+                continue
+            rel = self.sheet[key]
+            expected = self.sheet['files'][rel]
+            if stamp(inside(self.work, rel, key)) != expected or stamp(dest)[-1] != expected[-1]:
+                raise Bad(f'{rel} 和发布单不一样了，请重新准备并确认。')
+
+    def __getitem__(self, key):
+        self.verify(key)
+        return super().__getitem__(key)
+
+
+def save(work, sheet, create=False):
     folder = sheet_dir(work)
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / f'.{sheet["id"]}.tmp'
-    tmp.write_bytes(json.dumps(sheet, ensure_ascii=False, indent=2).encode('utf-8'))
-    os.replace(tmp, folder / f'{sheet["id"]}.json')
+    out = folder / f'{sheet["id"]}.json'
+    tmp = folder / f'.{sheet["id"]}.{secrets.token_hex(12)}.tmp'
+    try:
+        with tmp.open('xb') as f:
+            f.write(json.dumps(sheet, ensure_ascii=False, indent=2).encode('utf-8'))
+        if create:
+            if os.name == 'nt':
+                os.rename(tmp, out)  # Windows 上目的名已存在时失败
+            else:
+                os.link(tmp, out)
+        else:
+            os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def keep(work, sheet):
@@ -152,6 +206,9 @@ def load(work, raw, strict=False):
     kept = ledger.read(work, sheet['id'])
     if kept is not None and kept.get('seal') != sheet['seal']:
         raise Bad(f'发布单 {path.name} 和用户文件夹里记下的那一份对不上，被改动过。发布单不能手改，重新用 publish 准备 做一份。')
+    if kept is not None and kept.get('cleared_at') and kept.get('state') == 'prepared' and sheet.get('state') in LIVE_STATES:
+        sheet['state'] = 'prepared'   # 用户去平台看过没发出去，台账已经改回还没发，副本跟着改
+        sheet.pop('sent_at', None)
     if kept is None and strict:
         raise Bad(f'用户自己的文件夹里没有发布单 {path.name} 的记录（不是这个软件的 publish 准备 做出来的，或者是更早以前做的）。重新用 publish 准备 做一份。')
     return sheet
@@ -191,6 +248,7 @@ def prepare(a, work, ctx):
     cover_h, cover_v = inside(work, a.cover_h, '横封面'), inside(work, a.cover_v, '竖封面')
     topics = [t.strip().lstrip('#') for t in re.split(r'[,，、\s]+', a.topics) if t.strip()]
     title = a.title.strip()   # 首尾的空格平台会削掉，页面上读回来的标题和发布单对不上，传完视频才停下；这里先削
+    initial = {p: stamp(p) for p in (video, cover_h, cover_v)}
     errors = checks.check_text(title, a.desc, topics, mod.LIMITS)
     facts_v, bad, notes = checks.check_video(video, mod.LIMITS)
     errors += bad
@@ -204,19 +262,21 @@ def prepare(a, work, ctx):
     if errors:
         return '没有做发布单，本机检查没过：\n' + '\n'.join(f'- {e}' for e in errors) + '\n改好以后重发同一条 准备 命令。', 1
     rel = lambda p: p.relative_to(work.resolve()).as_posix()
+    if any(stamp(p) != old for p, old in initial.items()):
+        return '检查期间文件变了，请重新准备发布单。', 1
     stamp_id = checks.now().strftime('%Y%m%d-%H%M%S')
-    sid, n = f'{stamp_id}-{mod.NAME}', 1
-    while (sheet_dir(work) / f'{sid}.json').exists():
-        n += 1
-        sid = f'{stamp_id}-{mod.NAME}-{n}'
-    sheet = dict(id=sid, platform=mod.NAME, account=account, video=rel(video), title=title, desc=a.desc, topics=topics, collection=a.collection,
+    sid = f'{stamp_id}-{mod.NAME}-{secrets.token_hex(10)}'
+    sheet = dict(id=sid, target=confirm.target(cfg), platform=mod.NAME, account=account, video=rel(video), title=title, desc=a.desc, topics=topics, collection=a.collection,
                  cover_h=rel(cover_h), cover_v=rel(cover_v), ai=a.ai == 'yes', at=a.at,
                  facts=dict(video=facts_v, cover_h=list(size_h), cover_v=list(size_v)),
-                 files={rel(p): stamp(p) for p in (video, cover_h, cover_v)}, created=checks.now().strftime('%Y-%m-%d %H:%M'), state='prepared')
+                 files={rel(p): old for p, old in initial.items()}, created=checks.now().strftime('%Y-%m-%d %H:%M'), state='prepared')
     sheet['seal'] = seal_of(sheet)
-    if not ledger.write(work, dict(id=sid, seal=sheet['seal'], platform=mod.NAME, account=account, state='prepared', created=sheet['created'])):
+    if not ledger.write(work, dict(id=sid, seal=sheet['seal'], prepared_at=time.time(), video_hash=initial[video][-1], title=title, project=work.name,
+                                   platform=mod.NAME, account=account, state='prepared', created=sheet['created']), create=True):
         return '没有做发布单：软件写不进用户自己的文件夹，记不下这份发布单的封印，做了也发不出去。请用户检查软件的用户文件夹。', 1
-    save(work, sheet)
+    save(work, sheet, create=True)
+    if load(work, sid, strict=True)['seal'] != sheet['seal']:
+        raise Bad('发布单没能核对，请重新准备。')
     ok = grant.grant(mod.ALIASES, account)
     lines = ['发布单做好了，本机检查全过（时长、大小、画面比例、标题字数、封面尺寸和比例、定时时间都核对过）。要发的内容原样如下：', listing(sheet)]
     if notes:
@@ -227,24 +287,96 @@ def prepare(a, work, ctx):
     lines.append(f'下一步：publish 发 {sid} --confirm-publish（会交给后台做，上传视频要几分钟）。想先看页面能不能填满而不点发布，加 --dry。')
     if ctx.get('emit'):
         ctx['emit']('prepared', sheet=sid, platform=mod.NAME)
-    note = expiry_note(mod, cfg, account, scratch_of(work, ctx))
-    return '\n'.join(lines + ([note] if note else [])), 0
+    notes = [confirm.NameOnly(work, mod, cfg).line(), expiry_note(mod, cfg, account, scratch_of(work, ctx))]
+    return '\n'.join(lines + [n for n in notes if n]), 0
 
 
 def today_count(work, sheet):
     """今天这个账号已经发了几条：数项目里的发布单，也数用户文件夹里的台账（删掉或改写项目里的发布单抹不掉台账）。"""
     day = checks.now().strftime('%Y-%m-%d')
-    rows = {}
+    rows, kept_rows = {}, ledger.entries(work)
     for path in sheet_dir(work).glob('*.json'):
+        if kept_rows.get(path.stem, {}).get('cleared_at') and kept_rows[path.stem].get('state') == 'prepared':
+            continue
         try:
             other = json.loads(path.read_text(encoding='utf-8'))
             rows.setdefault(path.stem, []).append(dict(other, time=other.get('result', {}).get('time', other.get('sent_at', ''))))
         except (OSError, ValueError, AttributeError):
             continue
-    for sid, kept in ledger.entries(work).items():
+    for sid, kept in kept_rows.items():
         rows.setdefault(sid, []).append(dict(kept, time=kept.get('time') or kept.get('sent_at', '')))
     return sum(1 for got in rows.values() if any((r.get('platform'), r.get('account')) == (sheet['platform'], sheet['account']) and r.get('state') in LIVE_STATES
                                                    and str(r.get('time', ''))[:10] == day for r in got))
+
+
+def about(one, sheet):
+    """说清是哪条片、哪个项目、哪张单。"""
+    place = f'项目「{one["project"]}」' if one['project'] else '另一个项目'
+    if one['broken']:
+        return f'{place}的发布记录「{one["sid"]}」坏了，看不出那次发出去没有'
+    film = f'《{one["title"]}》' if one['title'] else '一条看不出片名的片'
+    when = datetime.fromtimestamp(one['since'], checks.BJ).strftime('%m-%d %H:%M')
+    return f'{film}在{place}里点过一次发布（{when}，北京时间，发布单 {one["sid"]}），结果还没查清'
+
+
+def ask_look(work, sheet, mod, one=None):
+    question = said.gone(one and one['title'] or sheet['title'], sheet, mod)   # 问点发布那时用的片名
+    again = one and veto.last(work, question, one['since'], whoever=True)[0]
+    return f'请用户去{mod.LABEL}的作品管理里看一眼。' + veto.how(question, '没有', again, f'然后运行 publish 没发 {sheet["id"]}，就能再发。已经在了就不用再发。')
+
+
+def check_previous(work, sheet, cfg, mod):
+    """这条片在这个账号上点过发布的，回结果还没查清的那几条。"""
+    try:
+        found = ledger.earlier(work, sheet, cfg)
+    except OSError:
+        raise Wait('没有发：用户文件夹里的发布记录这会儿读不了，没法核对这条片发过没有。等一会儿重新运行同一条命令。')
+    for one in found:
+        if one['sent']:
+            raise Bad(f'没有发：做好这张发布单以后，《{one["title"]}》已经用发布单 {one["sid"]} 发到这个账号了，旧的这张不能再发。真要再发一条，重新用 publish 准备 做一份。')
+    return [one for one in found if not one['cleared'] or veto.last(work, said.gone(one['title'] or sheet['title'], sheet, mod), one['cleared'])[0] is False]
+
+
+def stop_unless_clear(work, sheet, cfg, mod):
+    if found := check_previous(work, sheet, cfg, mod):
+        one = found[0]
+        first = f'可以先运行 publish 状态 {one["sid"]} --live 查一次。' if one['mine'] and not one['broken'] and one['sid'] != sheet['id'] else ''
+        raise Wait(f'没有发，等用户确认：{about(one, sheet)}，再发可能会重复公开。\n{first}{ask_look(work, sheet, mod, one)}')
+
+
+def not_sent(a, work, ctx):
+    """用户自己去平台看过，这条片没发出去：把查不清的记录解开。只认用户在对话里亲口说的，不发任何东西。"""
+    sheet = load(work, a.sheet, strict=True)
+    mod = platform_of(sheet['platform'])
+    account, cfg = pick_account(mod, sheet['account'])
+    with ledger.account_lock(work, sheet['platform'], account) as locked:
+        if not locked:
+            return '没有改：同一个账号正在发别的片，或者用户文件夹写不进去。等一会儿重新运行同一条命令。', 1
+        now, found = time.time(), check_previous(work, sheet, cfg, mod)
+        if not found:
+            return f'《{sheet["title"]}》没有查不清的发布记录，不用解开。', 0
+        for one in found:
+            if ledger.busy(one):
+                return f'没有改：{about(one, sheet)}，还有任务正在等平台的回话。等它做完再运行同一条命令；要是那个任务已经意外中断，一小时后这个占用会自己解开。', 1
+            if not veto.last(work, said.gone(one['title'] or sheet['title'], sheet, mod), one['since'])[0]:
+                return f'没有改，等用户确认：{about(one, sheet)}。\n{ask_look(work, sheet, mod, one)}', EXIT_WAIT
+        if not ledger.clear(work, sheet, found, now):
+            return '没有改：用户文件夹里的发布记录写不进去。请用户查一下那个文件夹是不是只读，或被别的程序占着。', 1
+    for one in found:
+        if one['mine'] and one['same']:
+            try:
+                keep(work, load(work, one['sid']))
+            except Bad:
+                pass   # 项目里的副本没了也不要紧，算数的是台账
+    return f'记下了：用户看过，《{sheet["title"]}》没有发出去。现在可以再发：publish 发 {sheet["id"]} --confirm-publish', 0
+
+
+def question(a, work, ctx):
+    """成员带着这张单的记号去问用户时，台子来要卡上的字和按钮。发过的、正在发的没有卡。"""
+    sheet = load(work, a.sheet, strict=True)
+    if (ledger.read(work, sheet['id']) or {}).get('state') in LIVE_STATES:
+        raise Bad(f'发布单 {sheet["id"]} 已经发过或正在发，不用再问。')
+    return json.dumps(dict(text=veto.card(sheet, platform_of(sheet['platform'])), choices=veto.CHOICES, confirm=True), ensure_ascii=False), 0
 
 
 def send(a, work, ctx):
@@ -253,7 +385,9 @@ def send(a, work, ctx):
     path = f'{FOLDER}/{sheet["id"]}.json'
     kept_state = (ledger.read(work, sheet['id']) or {}).get('state')
     if sheet['state'] in LIVE_STATES or kept_state in LIVE_STATES:
-        return (f'没有发：发布单 {sheet["id"]} 的状态是「{kept_state if kept_state in LIVE_STATES else sheet["state"]}」，已经发过或正在发。重发会重复公开，先用 publish 状态 {sheet["id"]} --live 看现在的情况。', 1)
+        now = kept_state if kept_state in LIVE_STATES else sheet['state']
+        return (f'没有发：发布单 {sheet["id"]} 的状态是「{now}」，已经发过或正在发。重发会重复公开，先用 publish 状态 {sheet["id"]} --live 看现在的情况。'
+                + (f'在平台上查不到的话，{ask_look(work, sheet, mod)}' if now in ('sending', 'sent_unconfirmed') else ''), 1)
     real = {}
     for what, rel in (('成片', sheet['video']), ('横封面', sheet['cover_h']), ('竖封面', sheet['cover_v'])):
         try:
@@ -266,21 +400,27 @@ def send(a, work, ctx):
     if problems:
         return '没有发：' + problems[0] + '请重新 publish 准备（改定时的时间）。', 1
     account, cfg = pick_account(mod, sheet['account'])
+    if sheet.get('target') != confirm.target(cfg):
+        return '账号设置变了或发布单缺少账号信息，请重新准备并确认。', 1
     ok = grant.grant(mod.ALIASES, account)
     if not ok['ok']:
-        return (f'没有发，停在等用户：{ok["why"]}\n发布是对外公开的动作，要用户事先写明才能不问。请用户在偏好文件夹的「不用问.md」里加一行，'
+        return (f'没有发，等用户确认：{ok["why"]}\n发布是对外公开的动作，要用户事先写明才能不问。请用户在偏好文件夹的「不用问.md」里加一行，'
                 f'例如「可以直接发布到{mod.LABEL}「{account}」，每天最多 2 条」；或者用 ask owner 问用户这一条。这次问不了用户就先不发，在回话里写明要用户定什么。\n'
                 f'要发的内容在 {path}，用户可以先看：\n{listing(sheet)}'), EXIT_WAIT
+    talk = veto.Talk(work, sheet, mod)
+    talk.check(ctx.get('heard'))
+    stop_unless_clear(work, sheet, cfg, mod)
     if ok['per_day'] is not None and today_count(work, sheet) >= ok['per_day']:
-        return (f'没有发，停在等用户：「{ok["file"]}」里写的上限是每天 {ok["per_day"]} 条，今天这个账号已经发了 {today_count(work, sheet)} 条（只数这个项目里发布单记下的）。'
+        return (f'没有发，等用户确认：「{ok["file"]}」里写的上限是每天 {ok["per_day"]} 条，今天这个账号已经发了 {today_count(work, sheet)} 条（只数这个项目里发布单记下的）。'
                 f'要多发请用户改上限或亲口同意。发布单在 {path}。'), EXIT_WAIT
     if not a.confirm_publish and not a.dry:
-        return (f'预览，还没发。会发的内容：\n{listing(sheet)}\n用户预先同意：{ok["line"]}\n'
+        checked = confirm.NameOnly(work, mod, cfg).line()
+        return (f'预览，还没发。会发的内容：\n{listing(sheet)}\n' + (checked + '\n' if checked else '') + f'用户预先同意：{ok["line"]}\n'
                 '确认无误后，原命令加上 --confirm-publish 才会真发（只想看页面能不能填满、不点发布，加 --dry）。'), 1
     scratch = scratch_of(work, ctx)
     state = mod.login_state(cfg, scratch)
     if state['state'] in ('missing', 'expired'):
-        return f'没有发，停在等用户：{mod.LABEL}账号「{account}」没有登录（{state["why"]}）。{mod.login_howto(cfg)}', EXIT_WAIT
+        return f'没有发，等用户确认：{mod.LABEL}账号「{account}」没有登录（{state["why"]}）。{mod.login_howto(cfg)}', EXIT_WAIT
     if not cfg.get('页面上的账号名'):
         return (f'没有发：{grant.ACCOUNTS} 里账号「{account}」没写「页面上的账号名」。发之前要核对页面上登录的真是这个号，免得发错号。'
                 '请用户补上（写创作者中心里显示的昵称）。'), 1
@@ -295,42 +435,75 @@ def send(a, work, ctx):
         kept_state = (ledger.read(work, sheet['id']) or {}).get('state')   # 等到轮到自己了再看一遍：前一个任务可能刚刚发完
         if kept_state in LIVE_STATES:
             return (f'没有发：发布单 {sheet["id"]} 的状态刚刚变成「{kept_state}」，已经发过或正在发。先用 publish 状态 {sheet["id"]} --live 看现在的情况。', 1)
-        return send_now(a, work, ctx, sheet, mod, cfg, account, scratch, real)
+        if not scratch.resolve().is_relative_to(work.resolve()):
+            raise Bad('发布暂存目录不在项目里，已停止上传。')
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix='upload-', ignore_cleanup_errors=True) as temp:
+            copies = Upload(temp, work, sheet)
+            return send_now(a, work, ctx, sheet, mod, cfg, account, scratch, copies, talk)
 
 
-def send_now(a, work, ctx, sheet, mod, cfg, account, scratch, real):
-    files = dict(video=str(real['成片']), cover_h=str(real['横封面']), cover_v=str(real['竖封面']))
+def send_now(a, work, ctx, sheet, mod, cfg, account, scratch, real, talk=None):
+    files = real if isinstance(real, Upload) else dict(video=str(real['成片']), cover_h=str(real['横封面']), cover_v=str(real['竖封面']))
     shots = scratch / 'shots'
 
     def before_click():
+        files.verify()
+        if confirm.target(pick_account(mod, account)[1]) != sheet['target']:
+            raise Bad('账号设置变了，请重新确认。')
+        if load(work, sheet['id'], strict=True)['seal'] != sheet['seal']:
+            raise Bad('发布单已经换了，请重新确认。')
         with ledger.account_lock(work, sheet['platform'], account) as locked:
             if not locked:
                 raise Bad('没有点投稿：同账号正在核对当日额度，或用户文件夹写不进去。发布按钮没点过，什么都没发出去。')
             kept_now = (ledger.read(work, sheet['id']) or {}).get('state')
             if kept_now in LIVE_STATES:
                 raise Bad(f'没有点投稿：发布单 {sheet["id"]} 的状态已经是「{kept_now}」，不会重发。发布按钮没点过，什么都没发出去。')
+            stop_unless_clear(work, sheet, cfg, mod)
             ok_now = grant.grant(mod.ALIASES, account)
             if not ok_now['ok']:
-                raise Wait(f'没有点投稿，停在等用户：{ok_now["why"]}发布按钮没点过，什么都没发出去。')
+                raise Wait(f'没有发，等用户确认：{ok_now["why"]}发布按钮没点过，什么都没发出去。')
             if ok_now['per_day'] is not None:
                 used = today_count(work, sheet)
                 if used >= ok_now['per_day']:
-                    raise Wait(f'没有点投稿，停在等用户：文件「{ok_now["file"]}」里写的上限是每天 {ok_now["per_day"]} 条，今天这个账号已经发了 {used} 条（只数这个项目里发布单记下的）。'
+                    raise Wait(f'没有发，等用户确认：文件「{ok_now["file"]}」里写的上限是每天 {ok_now["per_day"]} 条，今天这个账号已经发了 {used} 条（只数这个项目里发布单记下的）。'
                                f'要多发请用户改上限或亲口同意。发布按钮没点过，什么都没发出去。')
+            talk.check(ctx.get('heard'))
             sent_at = checks.now().strftime('%Y-%m-%d %H:%M:%S')
+            was = ledger.read(work, sheet['id'])
             # first in the user's folder: what the day's count and the resend check go by. 记不下就不点：点了以后没有「正在发」的记录，防重复和每天几条的数都靠不住
-            if not ledger.mark(work, sheet['id'], state='sending', sent_at=sent_at, time=sent_at):
+            if not ledger.mark(work, sheet['id'], state='sending', user_hash=ledger.identity(cfg),
+                               video_hash=sheet['files'][sheet['video']][-1], sent_at=sent_at, sent_t=time.time(), time=sent_at, **talk.book(was or {})):
                 raise Bad('没有点投稿：用户文件夹里的发布台账写不进去，记不下「正在发」，点了以后就没法防重复发。请用户查一下软件的用户文件夹（是不是只读，或被别的程序占着）。发布按钮没点过，什么都没发出去。')
             sheet['state'], sheet['sent_at'] = 'sending', sent_at
             keep(work, sheet)
 
+        def cancel():
+            # 只在调用按钮前的检查失败时撤销占位。已经交给网页的点击绝不解锁。
+            sheet['state'] = 'prepared'
+            sheet.pop('sent_at', None)
+            now = ledger.read(work, sheet['id']) or {}   # 最后这一下听见用户叫停，刚记下的 held 别盖掉
+            if not ledger.write(work, dict(was, held=now.get('held') or was.get('held'))) or not keep(work, sheet):
+                raise Bad('还没点发布，但没能更新发布记录。请先检查磁盘。')
+
+        def last():
+            talk.check(ctx.get('heard'))
+            talk.spend()
+
+        return confirm.Reservation(last, cancel)
+
+    names = confirm.NameOnly(work, mod, cfg, ask=not a.dry)
     try:
-        result = mod.publish(cfg, sheet, files, shots, send=not a.dry, before_click=before_click)
+        result = mod.publish({**cfg, confirm.NAME_ONLY: names}, sheet, files, shots, send=not a.dry, before_click=before_click)
+        if a.dry:
+            files.verify()
     except mod.Stop as stop:
         sheet['last_stop'] = dict(step=stop.step, why=stop.why, shot=stop.shot, time=checks.now().strftime('%Y-%m-%d %H:%M:%S'))
         keep(work, sheet)
         where = f'截图在 {(shots / stop.shot).relative_to(work).as_posix()}。' if stop.shot else '没截到图。'
         sent = '注意：发布按钮已经点过，发没发出去不确定，不要重发，先用 publish 状态 --live 查。' if sheet['state'] == 'sending' else '发布按钮没点过，什么都没发出去。'
+        if getattr(stop, 'handed', False):
+            sent = '小薇没有点发布。页面已交给你操作，结果请先到平台核对，不要重复发布。'
         return f'停在「{stop.step}」这一步：{stop.why}\n{where}{sent}', 1
     except Bad:
         raise
@@ -338,17 +511,23 @@ def send_now(a, work, ctx, sheet, mod, cfg, account, scratch, real):
         sent = '注意：发布按钮已经点过，发没发出去不确定，不要重发，先用 publish 状态 --live 查。' if sheet['state'] == 'sending' else '发布按钮没点过，什么都没发出去。'
         return f'没做完：页面操作出了没想到的错（{type(error).__name__}）。{sent}', 1
     if a.dry:
-        return (f'预检做完：{result["text"]}截图 {(shots / result["shot"]).relative_to(work).as_posix()}。真发时再用 --confirm-publish。'), 0
-    sheet['state'] = {'scheduled': 'scheduled', 'unknown': 'sent_unconfirmed'}.get(result['state'], 'sent')
+        return (f'预检做完：{result["text"]}{names.line()}截图 {(shots / result["shot"]).relative_to(work).as_posix()}。真发时再用 --confirm-publish。'), 0
+    sheet['state'] = {'scheduled': 'scheduled', 'unknown': 'sent_unconfirmed', 'not_found': 'sent_unconfirmed'}.get(result['state'], 'sent')
     sheet['result'] = dict(state=result['state'], text=result['text'], shot=result['shot'], time=checks.now().strftime('%Y-%m-%d %H:%M:%S'))
     ledger.mark(work, sheet['id'], state=sheet['state'], time=sheet['result']['time'])
     saved = keep(work, sheet)
     if ctx.get('emit'):
         ctx['emit']('published', sheet=sheet['id'], platform=sheet['platform'], state=result['state'])
-    word = '定时已设好' if sheet['at'] else '已点发布'
+    word = '定时已设好' if result['state'] == 'scheduled' else '已点发布'
+    if sheet['state'] == 'sent_unconfirmed':
+        word = '已点发布，结果尚未确认，请先查状态，不要重发'
+    elif sheet['at'] and result['state'] == 'published':
+        word = '平台显示已发布'
+    elif result['state'] == 'rejected':
+        word = '没通过审核'
     return (('' if saved else f'（项目里 {FOLDER}/{sheet["id"]}.json 这份副本没写成：文件是只读的，或被别的程序占着。用户文件夹里的台账已经记上，不会重发。）\n')
             + f'{word}：{sheet["title"]}（{mod.LABEL}「{account}」）。作品管理页上看到的状态：{LOOK.get(result["state"], result["state"])}。'
-            f'页面原文摘要：{result["text"]}\n截图 {(shots / result["shot"]).relative_to(work).as_posix()}。过审要等平台，之后用 publish 状态 {sheet["id"]} --live 再查。'
+            f'{names.line()}页面原文摘要：{result["text"]}\n截图 {(shots / result["shot"]).relative_to(work).as_posix()}。过审要等平台，之后用 publish 状态 {sheet["id"]} --live 再查。'
             '回话里请写明发到了哪个账号、什么时间。'), 0
 
 
@@ -390,9 +569,11 @@ def status(a, work, ctx):
         if got['state'] in ('rejected', 'reviewing', 'scheduled', 'published') and sheet['state'] in ('sending', 'sent_unconfirmed'):
             sheet['state'] = 'scheduled' if got['state'] == 'scheduled' else 'sent'
             sheet['result'] = dict(state=got['state'], text=got['text'], shot='', time=checks.now().strftime('%Y-%m-%d %H:%M:%S'))
-            ledger.mark(work, sheet['id'], state=sheet['state'])
+            ledger.mark(work, sheet['id'], state=sheet['state'], sent_t=time.time())   # 这时才知道发出去了：在这以前做好的别的发布单不能再发
             keep(work, sheet)
             lines.append('已把发布单的状态更新成查到的结果。')
+        elif got['state'] == 'not_found' and sheet['state'] in ('sending', 'sent_unconfirmed'):
+            lines.append('不能只凭这次没找到就当成没发出去。' + ask_look(work, sheet, mod))
     else:
         lines.append('这是本机记的状态，没联网。要看平台上现在怎样，加 --live。')
     return '\n'.join(lines), 0
@@ -419,15 +600,20 @@ def live_login(mod, cfg, scratch):
 def run(args, ctx):
     if args and args[0] in ('help', '--help', '-h'):
         return USAGE, 0
-    if not args or args[0] not in ('准备', '发', '状态'):
+    if not args or args[0] not in ('准备', '发', '状态', '没发', 'question'):
         return USAGE, 1
     work = Path(ctx['work'])
+    veto.hold(ctx.get('spend_key'))
     try:
         a = parser().parse_args(args)
         if a.cmd == '准备':
             return prepare(a, work, ctx)
         if a.cmd == '发':
             return send(a, work, ctx)
+        if a.cmd == '没发':
+            return not_sent(a, work, ctx)
+        if a.cmd == 'question':
+            return question(a, work, ctx)
         return status(a, work, ctx)
     except Wait as error:
         return str(error), EXIT_WAIT
@@ -443,6 +629,6 @@ def later_main(argv):
     if len(argv) < 3 or argv[1] != '发':
         print('用法：later.py 工作目录 发 发布单 --confirm-publish [--dry]')
         return 1
-    text, code = run(list(argv[1:]) + ['--now'], dict(work=argv[0]))
+    text, code = run(list(argv[1:]) + ['--now'], dict(work=argv[0], spend_key=os.environ.pop(veto.HELD_ENV, None)))   # 钥匙一启动就从环境里拿掉
     print(text)
     return code

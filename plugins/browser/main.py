@@ -118,6 +118,7 @@ PUB_AGAIN = re.compile(
 NO_UNDO = re.compile(r'(?:这一步)?(?:发出去|发布)?(?:了|后|以后)?就?(?:不能|无法|没法|不可|不可以)撤回')
 
 MSG = {
+    'unknown': '发布结果不确定。请先去平台查看，不要重复发布。',
     'hold': '这一步是公开发布，用户还没说要发。已停在发布前，浏览器里出了确认卡。用 ask owner 问用户，或等用户回复',
     'said': '未点发布：你引用的原话在这次对话里找不到，或带有「先别、等我、如果」这类保留意思，或不全是叫你现在就公开发布。不带这句原话再点一次，浏览器会出确认卡，由用户自己定',
     'gone': '浏览器要在软件窗口开着时才能用。先照常把其余工作做完，汇报时说明这一点',
@@ -229,7 +230,15 @@ def puts_off(said, asked):
     return bool(PUB_AGAIN.search(text)) and not says_now(said)
 
 
-def heard_keys(quote, heard):
+def message_keys(messages):
+    counts = {}
+    for said, asked in messages:
+        sig = hashlib.sha256(f'{str(said or "").strip()}\0{str(asked or "").strip()}'.encode('utf-8')).hexdigest()[:32]
+        counts[sig] = counts.get(sig, 0) + 1
+        yield f'{sig}#{counts[sig]}'
+
+
+def heard_keys(quote, heard, targets=None, scope=None):
     """返回本次对话中与原话匹配且未被撤回的用户消息唯一编号列表（按整条用户消息与出现序号生成，同一条消息无论怎么截取都得到同一个编号）。"""
     q = (quote or '').strip()
     if not q:
@@ -237,26 +246,34 @@ def heard_keys(quote, heard):
     said_all = [(str(s or ''), str(a or '')) for s, a in heard or []]
     # 从后往前线性计算每句之后是否发生过否定或撤回
     revoked_after = [False] * len(said_all)
-    seen_revoke = False
+    seen_revoke, first = False, len(said_all)   # first：最早一次叫停是第几句
     for i in range(len(said_all) - 1, -1, -1):
         revoked_after[i] = seen_revoke
         later_said, later_asked = said_all[i]
         stripped = later_said.strip()
         if refuses(later_said) or puts_off(later_said, later_asked) or (YES_FOLLOW.match(stripped) and _ask_about_pub(later_asked) and refuses_ask(later_asked)):
-            seen_revoke = True
-    keys, counts = [], {}
+            seen_revoke, first = True, i
+    keys = []
+    ids = list(message_keys(said_all))
     for i, (said, asked) in enumerate(said_all):
         stripped = said.strip()
-        sig = hashlib.sha256(f'{stripped}\0{asked.strip()}'.encode('utf-8')).hexdigest()[:32]
-        occ = counts.get(sig, 0) + 1
-        counts[sig] = occ
         if revoked_after[i] or refuses(said):
             continue
         whole = q == stripped
         own = (len(q) >= 4 or whole) and _quote_sends(q, said) and says_now(said, asked)
         answer = whole and YES.match(stripped) and sends(asked) and not refuses_ask(asked) and asks_now(asked)
         if own or answer:
-            keys.append(f'{sig}#{occ}')
+            keys.append(ids[i])
+            if targets is not None:
+                words = ''.join((asked if answer else said).split())
+                # 只有能完整读出片名、平台和账号的一问一答可以直发。原样保留名字里的空格。叫停过的、答应以后又说了话的，都不直发，由窗口出它自己的确认卡。
+                if scope is not None and answer and i < first and i == len(said_all) - 1:
+                    pair = re.fullmatch(rf'现在把《([^《》\r\n]+)》发布到({_PLAT}|B 站)「([^「」\r\n]+)」吗[？?]', asked.strip(), re.I)
+                    if pair:
+                        scope[ids[i]] = dict(title=pair[1], account=pair[3])
+                names = re.findall(_PLAT, words, re.I)
+                aliases = {'哔哩哔哩':'B站','bilibili':'B站','b站':'B站','微信视频号':'视频号','油管':'YouTube','youtube':'YouTube'}
+                targets[keys[-1]] = sorted({aliases.get(s.lower(), s) for s in names})
     return keys
 
 
@@ -335,30 +352,50 @@ def run(args, ctx):
     if not line:
         return MSG['gone'], 1
     emit = ctx.get('emit') or (lambda *a, **k: None)
-    req = dict(op=op, args=rest, seat=str(ctx.get('seat') or ''), title=str(ctx.get('title') or '成员'))
+    req = dict(op=op, args=rest, project=str(Path(ctx['work']).resolve()), seat=str(ctx.get('seat') or ''), title=str(ctx.get('title') or '成员'))
     said = None
+    if op in ('click', 'key'):
+        try:
+            req['logSize'] = (Path(ctx['work']) / '.creator' / 'events.jsonl').stat().st_size
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return MSG['said'], 1
+    if op == 'look':
+        heard = ctx.get('heard')
+        if callable(heard):
+            before = list(message_keys(heard() or []))
+            if len(before) <= 1000:
+                req['before'] = before
     if op == 'click' and '--user-said' in rest:
         i = rest.index('--user-said')
         said = rest[i + 1] if i + 1 < len(rest) else ''
         rest = rest[:i] + rest[i + 2:]
         heard = ctx.get('heard')
-        keys = heard_keys(said, heard() if callable(heard) else [])
-        if not keys:
+        targets, scope = {}, {}
+        history = list(heard() or []) if callable(heard) else []
+        keys = heard_keys(said, history, targets, scope)
+        if keys:
+            req.update(args=rest, allow=True, said=dict(key=keys[0], keys=keys, targets=targets, scope=scope, n=len(keys)))
+        elif said and any(said in str(text) for text, _ in history):
+            req.update(args=rest, confirmOnly=True)
+        else:
             return MSG['said'], 1
-        req.update(args=rest, allow=True, said=dict(key=keys[0], keys=keys, n=len(keys)))
     need = {'open': 1, 'click': 1, 'type': 1, 'upload': 2, 'key': 1, 'wait': 1}
     if op not in ('open', 'look', 'click', 'type', 'upload', 'key', 'scroll', 'wait', 'shot', 'back', 'status') or len(rest) < need.get(op, 0):
         return USAGE, 1
     if op == 'type':
         req['args'] = [rest[0], ' '.join(rest[1:])]
     if op == 'upload':
+        if len(rest) != 2:
+            return '上传只收一个文件。路径里有空格，请用双引号把整个路径括起来。', 1
         full, why = inside(ctx['work'], rest[1])
         if not full:
             return MSG[why], 1
         req['args'] = [rest[0], full]
     r = ask(line, req)
     if r is None:
-        return MSG['gone'], 1
+        return MSG['unknown' if op in ('key','click') else 'gone'], 1
     if not r.get('ok'):
         code = r.get('code') or 'error'
         if code == 'hold':
@@ -376,7 +413,7 @@ def run(args, ctx):
     if op == 'click':
         if r.get('published'):
             emit('published', button=r.get('button', ''))
-            return f'点了「{r.get("button", "")}」（发布）。用 look 或 shot 看结果；页面要二次确认的话，紧接着点确认按钮。'
+            return f'点了「{r.get("button", "")}」（发布）。用 look 或 shot 看结果；如果还要确认，请再问用户。'
         return '点好了。页面可能变了，先 look 再做下一步。'
     if op == 'type':
         emit('typed', chars=len(req['args'][1]))
@@ -401,5 +438,5 @@ def run(args, ctx):
     if op == 'back':
         return f'后退了，现在在 {r.get("url", "")}。'
     card = r.get('card') or {}
-    words = {'sent': '用户在卡上点了「发出去」，已经替用户点了发布', 'held': '用户在卡上点了「先不发」', 'gone': '用户点了「发出去」，但页面变了没点成，请用户自己点'}
+    words = {'unknown': MSG['unknown'], 'sent': '用户在卡上点了「发出去」，已经替用户点了发布', 'held': '用户在卡上点了「先不发」', 'gone': '用户点了「发出去」，但页面变了没点成，请重新确认'}
     return f'浏览器开着，现在在 {r.get("url") or "空白页"}。' + (f'最近一张发布卡：{words.get(card.get("state"), "")}。' if card.get('state') else '')

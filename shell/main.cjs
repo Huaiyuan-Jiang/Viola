@@ -108,11 +108,12 @@ const {firstShow}=require('./first-show.cjs');
 let opened=null;   // 主窗口什么时候能露出来（first-show.cjs）；拿到前面一律叫它的 raise
 // 多久还没画好就问用户。新界面 15 秒没画好会自己换回旧界面（lite-host.cjs），要留够换过去再画一遍的时间
 const LATE_MS=60000;
-// 三种提示框（first-show.cjs 的 BUTTONS，按钮次序要一样）。cancelId：按 Esc、点右上角都只是先收掉，过一会儿还没好再问，不会退出或重开
+// 几种提示框（first-show.cjs 的 BUTTONS，按钮次序要一样）。cancelId：按 Esc、点右上角都只是先收掉，过一会儿还没好再问，不会退出或重开
 const ASK_BOX={
   late:{message:'小薇还没打开好',detail:'电脑忙的时候会慢一点，可以先点「再等一会儿」。一直没出来，就点「重新打开」。',buttons:['再等一会儿','重新打开','退出'],cancelId:0},
   lost:{message:'小薇的画面不见了',detail:'点「恢复画面」只是把窗口重新显示出来，正在做的事不会停。',buttons:['恢复画面','退出'],cancelId:2},
   dead:{message:'小薇的画面还是出不来',detail:'这次只能把小薇整个关掉重开，正在做的事会停下来。想继续用请点「重新打开」。',buttons:['重新打开','退出'],cancelId:2}};
+ASK_BOX.gone={message:'小薇的画面暂时出不来',detail:'有时过几秒自己会好，先点「再等一会儿」。点「重新打开」会整个关掉重开，正在做的事会停下来。',buttons:ASK_BOX.late.buttons,cancelId:0};   // 用着用着显卡进程没了
 // 首页一次都没画出来过，用户点「重新打开」：那一次带上 --disable-gpu，不靠显卡画（显卡驱动有毛病的电脑，照原样重开多少次都一样）。只管那一次：从那一次里再重开（更新、换设置）就不带了
 const NO_GPU='--disable-gpu',plainArgs=()=>process.argv.slice(1).filter(a=>a!==NO_GPU);
 if(process.argv.includes(NO_GPU)){const again=app.relaunch.bind(app);app.relaunch=o=>again({args:plainArgs(),...o});}
@@ -185,7 +186,7 @@ function recentFields(value){return {folder:value.folder,name:value.name,latest:
 // 多到 MAX_RECENTS 个才去掉最久没打开、手上没事的（projects-nav.js 的 trim，还在干活、在等你回复的不去掉）。
 // 查状态不跟着变多：每次只查最近的 READ_HEAD 个、在干活和等你回复的，其余的轮着查 READ_MORE 个（projects-nav.js 的 toRead）
 const MAX_RECENTS=200,READ_HEAD=12,READ_MORE=3,Nav=require('./projects-nav.js'),AgentLink=require('./agent-link.cjs');let readAt=0;
-function remember(value){const was=recents.find(p=>p.folder===value.folder);recents=Nav.trim([{...recentFields(value),...(was&&was.from?{from:was.from}:{})},...recents.filter(p=>p.folder!==value.folder)],MAX_RECENTS);saveRecents();}   // from：别的 AI 建的项目，首页标出来自哪家（agent-link.cjs）
+function remember(value){const was=recents.find(p=>p.folder===value.folder);recents=Nav.trim([{...recentFields(value),...(was&&was.from?{from:was.from}:{})},...recents.filter(p=>p.folder!==value.folder)],MAX_RECENTS);try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}}   // 存不下（C 盘满了）不耽误打开项目。from：别的 AI 建的项目，首页标出来自哪家（agent-link.cjs）
 // 左栏用的最近项目：后台桥接停了的那几个标上（只给页面看，不存盘）
 // 有话排着等开工的项目（parallel.cjs）也标上 queued，新界面左栏画「排队中」
 function withDown(){const q=bridge&&bridge.pool&&bridge.pool.gate?bridge.pool.gate.folders().map(keyOf):[];if(!bgDown.size&&!q.length)return recents;return recents.map(p=>{const d=bgDown.has(p.folder),w=q.includes(keyOf(p.folder));return d||w?{...p,...(d?{down:true}:{}),...(w?{queued:true}:{})}:p;});}
@@ -193,7 +194,7 @@ async function refreshRecents(first){
   // 桥接一次最多读三个，打开过的项目多了就分几次读（左栏要看到每个项目现在怎么样）
   // first：只读前面这几个（打开软件时先读首页三张卡要的，见 creator:bootstrap；其余的页面画好后再读全部）
   if(closing||bridge.dead)return recents;   // 正在关窗口：左栏那几秒一次的查询不再去问已经在停的后台
-  recents=AgentLink.merge(recents,{userData:app.getPath('userData')});   // 别的 AI 建的、接着做的项目并进来（agent-link.cjs）
+  recents=AgentLink.merge(recents,{userData:app.getPath('userData'),background:true});   // 别的 AI 建的、接着做的项目并进来（agent-link.cjs）
   let folders;if(first>0)folders=recents.slice(0,first).map(p=>p.folder);else{const r=Nav.toRead(recents,READ_HEAD,readAt,READ_MORE);folders=r.folders;readAt=r.at;}
   const states=[];for(let i=0;i<folders.length;i+=3)states.push(...await bridge.call('recentStates',{folders:folders.slice(i,i+3)}));if(!(first>0))recentsAt=Date.now();
   recents=recents.map(p=>Nav.merge(p,states.find(s=>s.folder===p.folder)));
@@ -230,18 +231,23 @@ app.whenReady().then(async()=>{
   require('./ipc-errors.cjs').wrap(ipcMain);
   // 主窗口的页面画好第一帧才露出来；以前屏幕上一直是「正在打开」的小卡片（loading.cjs），再双击叫出来的也是它。
   // 一直画不出来（LATE_MS）就弹系统的提示框，让用户选再等、重开还是退出。从这里就开始算，建窗口以前卡住了也问得到
-  const leave=()=>{setTimeout(()=>app.exit(0),45000);realQuit();};   // 收尾也卡住时，45 秒后直接退（正常收尾里等一个卡住的后台最多 17 秒）：不然点了没反应，也不会重开
+  const leave=()=>{setTimeout(()=>{if(closing||quitting)app.exit(0);},45000);realQuit();};   // 收尾也卡住时，45 秒后直接退（正常收尾里等一个卡住的后台最多 17 秒）：不然点了没反应，也不会重开
   const isClosing=()=>closing||quitting;
   const died=pid=>{try{process.kill(pid,0);return false;}catch(e){return !!e&&e.code==='ESRCH';}};   // 信号 0 只问不动它。明说没有这个进程才算没了，查不了、没权限都当还活着
-  let card=null;if(!smoke&&!hiddenCheck)try{card=require('./loading.cjs').openCard({BrowserWindow,screen:require('electron').screen,light:winTheme()==='light',background:WIN_BG[winTheme()],icon:APP_ICON,title:'小薇',dress:taskbarIcon,isClosing});}catch(e){console.error('加载画面没开起来：',e);}   // 开不起来不挡软件打开
+  // 卡片和主窗口属于同一次启动，设置暂时被占用时只等一轮。后来新开的窗口仍读最新主题。
+  let openingTheme;
+  const startupTheme=()=>openingTheme??=winTheme();
+  let card=null;if(!smoke&&!hiddenCheck)try{card=require('./loading.cjs').openCard({BrowserWindow,screen:require('electron').screen,light:startupTheme()==='light',background:WIN_BG[startupTheme()],icon:APP_ICON,title:'小薇',dress:taskbarIcon,isClosing});}catch(e){console.error('加载画面没开起来：',e);}   // 开不起来不挡软件打开
   opened=firstShow(null,{quiet:smoke||hiddenCheck,auto:true,filled:true,late:LATE_MS,card,isClosing,page:()=>front(),
-    noGpu:()=>!process.argv.includes(NO_GPU)&&!app.getAppMetrics().some(m=>m.type==='GPU'&&!died(m.pid)),   // 显卡进程没了、又没有再起的，child-process-gone 不一定报，进程表上也会一直留着它，要再核一下还活没活。带 --disable-gpu 的本来就没有这个进程
+    gpu:()=>{if(process.argv.includes(NO_GPU))return '';const g=app.getAppMetrics().filter(m=>m.type==='GPU');return !g.length?'none':g.some(m=>!died(m.pid))?'alive':'dead';},   // 显卡进程没了、又没有再起的，child-process-gone 不一定报，进程表上也会一直留着它，要再核一下还活没活。带 --disable-gpu 的不靠它画，不问
     ask:(signal,kind)=>blockedInCheck('showMessageBox')?null:dialog.showMessageBox({type:'info',title:'小薇',defaultId:0,noLink:true,...ASK_BOX[kind],signal}),quit:leave,
     restart:kind=>{relaunched=true;app.relaunch(kind==='late'?{args:[...plainArgs(),NO_GPU]}:undefined);leave();},
     // 露出来以后页面进程没了：只重画页面，后台的活不停。新界面自己会换回旧界面（lite-host.cjs），不用这里动手
     redraw:auto=>{if(auto&&liteHost&&liteHost.current!=='classic')return;if(liteHost)liteHost.redraw();else win.webContents.reload();}});
   app.on('child-process-gone',(_e,d)=>{if(d&&d.type==='GPU'&&d.reason!=='clean-exit')opened.lose(false);});
   const pack=servePack();
+  const tally=require('./tally.cjs');tally.start({app,checking:smoke||hiddenCheck||!!check.userData,python:process.env.CREATOR_PYTHON||'python',front});tally.listen(ipcMain);   // 匿名用量统计：在各处登记频道以前接上，做完一件事在旁边记一笔（tally.cjs）
+  require('./telemetry-ipc.cjs').register({ipcMain,app,BrowserWindow,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_TELEMETRY_SHOW!=='1'});tally.opened();tally.watch(app);   // 统计的开关先对好，再起后台。CREATOR_TELEMETRY_SHOW=1 时自查里也照常弹说明框，只给隐身桌面里走真窗口用
   // 缩略图辅助进程一启动就起，整个会话留着（代价是一直多占约 100 MiB）。第一次要图时才起会让主进程停顿一下，所以一启动就起。
   // 启动时主进程偶尔停约半秒是 Chromium 自己读显示器颜色配置（不带辅助进程也有），不是这里。
   // 辅助进程不画东西，关掉它自己的显卡进程（只在这个辅助进程上关，主窗口照旧用显卡）：它整个从 101 MB 降到 56 MB，取缩略图用的是 Windows 外壳，不走 Chromium 的显卡
@@ -257,7 +263,9 @@ app.whenReady().then(async()=>{
   else{recents=recentStore.load();}
   // 最近项目的清单在哪，告诉后台（core/bases/consent.py 的 projects）：用户没点头让看电脑上的 AI 时，只照常查他项目里正在用的那几家。要在下面起桥接之前
   process.env.CREATOR_RECENTS=recentFile();
-  recents=AgentLink.merge(recents,{userData:app.getPath('userData')});   // 别的 AI 建的、接着做的项目并进首页（agent-link.cjs）
+  const settingsMod=require('./settings.cjs');
+  const recording=settingsMod.recordingChoice(require('./prefs.cjs').coreDir(),dialog,()=>win);
+  recents=AgentLink.merge(recents,{userData:app.getPath('userData'),background:true});   // 别的 AI 建的、接着做的项目并进首页（agent-link.cjs）
   // 后台项目的桥接报的错不打扰眼前的页面：记下来，左栏那个项目标出了问题（bgDown），切回去时重新起一个
   const pool=new Bridges({make:()=>new Transport({real:!smoke}),onMessage:(t,msg,folder)=>{if(msg.type!=='error')return;if(t===pool.general||t===pool.active){if(win&&!win.isDestroyed())front().send('creator:event',msg);}else if(folder&&t.dead){bgDown.add(folder);console.error('后台项目的桥接：',folder,msg.message);}}});
   // 同时干活的项目有个上限（parallel.cjs）：叫停着的项目开工前先看有几个在干活，到了上限新界面的话排队、别的入口回 blocked
@@ -272,7 +280,7 @@ app.whenReady().then(async()=>{
   let early=startBoot();early.catch(()=>{});
   // 正常打开时窗口不比屏幕能用的地方大（小屏幕上 900 高会伸到任务栏下面去，只有真显示时才看得见，自查一直用固定尺寸）
   const work=(!smoke&&!hiddenCheck)?require('electron').screen.getPrimaryDisplay().workAreaSize:{width:Infinity,height:Infinity};
-  win=new BrowserWindow({width:Math.min(1280,work.width),height:Math.min(900,work.height),minWidth:Math.min(960,work.width),minHeight:Math.min(650,work.height),frame:false,show:false,backgroundColor:WIN_BG[winTheme()],icon:APP_ICON,title:'小薇',webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
+  win=new BrowserWindow({width:Math.min(1280,work.width),height:Math.min(900,work.height),minWidth:Math.min(960,work.width),minHeight:Math.min(650,work.height),frame:false,show:false,backgroundColor:WIN_BG[startupTheme()],icon:APP_ICON,title:'小薇',webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
   keepHidden(win,'main');
   taskbarIcon(win);
   opened.attach(win);
@@ -287,22 +295,29 @@ app.whenReady().then(async()=>{
   // 首页本来每 5 秒查一次最近项目；不在首页时这里每 10 秒补查一次。自查模式下绝不弹，只记本来会弹什么。
   notifier=require('./notify-host.cjs')({Notification,checking:smoke||hiddenCheck||!!check.userData,silent:muted,icon:fs.existsSync(APP_ICON)?APP_ICON:null,exposeAttempts,userData:app.getPath('userData'),refresh:refreshRecents,
     viewing:()=>win&&!win.isDestroyed()&&win.isVisible()&&win.isFocused()&&!win.isMinimized()&&view.page==='project'?view.folder:null,
-    raise:()=>opened.raise(),navigate:target=>{if(target)front().send('creator:goto',target);}});
+    raise:()=>opened.raise(),navigate:target=>{if(target&&target.film)filmHost.go(target);else if(target)front().send('creator:goto',target);},film:{begin:(f,s)=>filmHost.begin(f,s),ended:(e,idle)=>filmHost.ended(e,idle)}});
+  // 审片（film-review/install.cjs）：成片做好了怎么叫人、审片页存意见交意见、改完对着看。poke：对话里刚出来的成片，马上再问一次这个项目做完没有，不等首页那几秒一轮
+  const filmHost=require('./film-review/install.cjs').install({ipcMain,isTrusted:e=>isTrusted(e),project:f=>inProject(f),bridge,win:()=>win,front,lite:()=>liteHost,notice:n=>notifier.filmed(n),run:(a,o)=>require('./cut/media.cjs').run(a,o),
+    thumb:(f,rel)=>thumbs.get(f,rel,256),poke:async f=>{const s=await bridge.call('recentStates',{folders:[f]});if(!closing)notifier.observe(s.map(x=>({...x,name:(recents.find(p=>p.folder===x.folder)||{}).name})));}});
   setInterval(()=>{if(Date.now()-recentsAt>9500)notifier.tick();},10000);
   // 到点的定时事项、收尾跑完的后台命令（interface_bridge.py 的 poll）原来只跟着页面那一读走，页面卡住、崩了，定时也跟着停：
   // 主进程自己每 30 秒让每个开着的项目看一遍（busy 就是先 poll 再答）
   setInterval(()=>{if(!smoke)for(const t of bridge.pool.transports())if(t&&!t.dead&&t!==bridge.pool.general)t.call('busy').catch(()=>{});},TICK_MS);
   // 两页同时在的时候各记各的，只认前面那一页的；前后一换，照换上来的那一页说过的来
   const told={view:new Map(),show:new Map()};
+  const pageId=sender=>{
+    const id=sender.id;
+    if(!told.view.has(id)&&!told.show.has(id))sender.once('destroyed',()=>{told.view.delete(id);told.show.delete(id);});
+    return id;
+  };
   const seeing=(page,folder)=>{view={page:String(page||''),folder:typeof folder==='string'?folder:null};};
   const paints=folder=>{pageFolder=typeof folder==='string'?folder:null;if(pageFolder)bridge.pool.show(pageFolder);};
-  ipcMain.on('creator:viewing',(e,page,folder)=>{told.view.set(e.sender.id,[page,folder]);if(e.sender===front())seeing(page,folder);});
+  ipcMain.on('creator:viewing',(e,page,folder)=>{told.view.set(pageId(e.sender),[page,folder]);if(e.sender===front())seeing(page,folder);});
   // 页面画出来的是哪个项目（preload 的 showing）：放视频看图、「AI 之间的对话」窗口跟它走；它也算眼前这个，不被回收
-  ipcMain.on('creator:showing',(e,folder)=>{told.show.set(e.sender.id,folder);if(e.sender===front()){paints(folder);const now=showing();if(now)require('./cut/media.cjs').keepProxies(now);}});   // 换了项目：上一个项目还在转的预览小片停掉
+  ipcMain.on('creator:showing',(e,folder)=>{told.show.set(pageId(e.sender),folder);if(e.sender===front()){paints(folder);const now=showing();if(now)require('./cut/media.cjs').keepProxies(now);}});   // 换了项目：上一个项目还在转的预览小片停掉
   ipcMain.handle('creator:notify',(_,action,value)=>action==='mode'?notifier.setMode(value):action==='test'?notifier.test():notifier.status());
   // 设置页（ui/settings.js）要主进程做的：动效、头像包、恢复默认、重开（settings.cjs）
-  const settingsMod=require('./settings.cjs');
-  settingsMod.register({ipcMain,app,dialog,win:()=>win,blockedInCheck,running:pack,notifier,resetProjectsDir,onTranscribe:pushTranscribe});
+  settingsMod.register({recording,front,ipcMain,app,dialog,win:()=>win,blockedInCheck,running:pack,readPackOff,notifier,resetProjectsDir,onTranscribe:pushTranscribe});
   pushTranscribe(settingsMod.transcribeMode(app.getPath('userData')));   // 只读选的那一档：transcribeInfo 会同步起 Python 查转写服务，在这里会把窗口卡住十几秒（settings.cjs）
   // 设置里的开关和档位（prefs.cjs）：时间线开关、AI 干活时说多少
   require('./prefs.cjs').register({ipcMain,app,BrowserWindow});
@@ -351,17 +366,29 @@ app.whenReady().then(async()=>{
     if(op==='check'||op==='retry')return cutExport.handle(op==='retry'?'export-retry':'export-probe',{},{});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
   const remote=require('./remote-ipc.cjs');remote.register({ipcMain,app,rootDir:path.join(__dirname,'..'),getPython:()=>process.env.CREATOR_PYTHON||'python',isTrusted,isClosing:()=>closing||quitting,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_REMOTE_AUTO_SHOW!=='1'});   // 手机远控守护进程（设置里的「手机远控」），退出时 shutDown 里一起收掉（一开始退出就不再接受新的启动），见 remote-ipc.cjs
-  require('./telemetry-ipc.cjs').register({ipcMain,app,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_TELEMETRY_SHOW!=='1'});   // 匿名用量统计的开关和状态；CREATOR_TELEMETRY_SHOW=1 时自查里也照常弹首次说明，只给隐身桌面里走真窗口用（和 CREATOR_ONBOARD_SHOW 一样）
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
   // 打开软件先开上次那个项目。文件夹已经不在了（改名、挪走、删掉）就不开，首页卡片和左栏写着「找不到文件夹」，点它再问要不要从列表里去掉，
   // 不在每次启动时挂一条「项目里的文件都还在，再试一次」。别的原因没开成：照实说是上次那个项目没开成；程序原文接在记号后面，页面不显示
   // 开项目和读首页三张卡要的状态同时做（两个桥接各读各的），不再先开项目、再一个个读完最多 12 个最近项目才画首页。
   // 左栏其余项目的状态由页面画好首页后马上补读（creator:recents），读到以前左栏照上次记下的样子。
   function startBoot(){let project=null,restoreError=null;const last=recents.find(p=>p&&!p.outside);   // 别的 AI 建的、窗口还没开过的不自动开（agent-link.cjs）
-    const opening=last&&fs.existsSync(last.folder)?open(last.folder,true).then(v=>{project=v;},e=>{const m=String(e&&e.message||e),raw=m.indexOf('\x1e'),name=last.name||path.basename(last.folder);
-      restoreError='上次打开的「'+name+'」这次没打开'+(raw<0?'：'+m:'。点首页上它的卡片再开一次；还不行就退出软件再打开。'+m.slice(raw));}):null;
+    const restore=async()=>{
+      if(!last)return;
+      const mine=opening;
+      try{await fs.promises.access(last.folder);}catch{return;}
+      // 查慢盘的工夫，用户可能已经自己开了另一个项目，或从最近项目里移除了它。
+      if(mine!==opening||closing||quitting||!recents.some(p=>p.folder===last.folder))return;
+      const job=open(last.folder,true),started=opening;
+      try{const value=await job;if(started===opening&&!closing&&!quitting)project=value;}
+      catch(e){
+        if(started!==opening||closing||quitting)return;
+        const m=String(e&&e.message||e),raw=m.indexOf('\x1e'),name=last.name||path.basename(last.folder);
+        restoreError='上次打开的「'+name+'」这次没打开'+(raw<0?'：'+m:'。点首页上它的卡片再开一次；还不行就退出软件再打开。'+m.slice(raw));
+      }
+    };
+    const restoring=restore();
     const reading=refreshRecents(3);reading.catch(()=>{});   // 先挂上接住：开项目还没完时它就出错，也不算没人接的出错，下面照样等完开项目再报
-    return Promise.resolve(opening).then(()=>reading).then(()=>({project,restoreError}));}   // 两样都做完再取：开项目记下的那份也在里面
+    return restoring.then(()=>reading).then(()=>({project,restoreError}));}   // 两样都做完再取：开项目记下的那份也在里面
   // 页面第一次要时用软件一起来就开始做的那一份（early），以后（页面重新加载）照原样现做
   ipcMain.handle('creator:bootstrap',async()=>{const job=early||startBoot();early=null;const r=await job;return {recents:withDown(),project:r.project,restoreError:r.restoreError,more:recents.length>3};});
   // 首页先画出来、能点：只要记在本机的最近项目（不等开项目、不读状态），上次的项目在后面接着开（creator:bootstrap），开好了页面再换进来
@@ -434,10 +461,17 @@ app.whenReady().then(async()=>{
     writeTimeline:(folder,timeline)=>bridge.call('cutWrite',{folder,timeline}),
     cutStatus:folder=>bridge.call('cutStatus',{folder}),
     review:(folder,review)=>bridge.call('cutReview',{folder,review}),
+    earlier:(folder,files)=>bridge.call('cutEarlier',{folder,files}),
     handoff:async(folder,file,hash,only)=>bridge.call('cutHandoff',{folder,file,hash,only,...await require('./cut/mended-out.cjs').forWindow(folder,file,hash)}),   // 后期页处理好的画面先换上，换不上的在这里停下
     // 剪辑页预览全屏：把窗口设成全屏或退出，回窗口现在是不是全屏。自查模式里 win.setFullScreen 被换成只记一笔（keepHidden），窗口不会露出来
     fullScreen:on=>{if(!win||win.isDestroyed())return false;win.setFullScreen(!!on);return win.isFullScreen();}});
-  const filesHost=require('./files/ipc.cjs').register({onProject:fn=>onProject('creator:files',fn),userData:app.getPath('userData')});   // 资源管理器（files/ipc.cjs）：怎么放、转码进度、改名、列一层
+  const filesHost=require('./files/ipc.cjs').register({userData:app.getPath('userData'),
+    onProject:(fn,release)=>ipcMain.handle('creator:files',(e,op,o,tag)=>{
+      if(!isTrusted(e))throw Error('这个页面不能操作项目文件。');
+      // 切项目后只准交还本页刚才发起的预览。项目和任务由主进程记，不用页面传来的路径。
+      if(op==='stop'&&typeof o?.request==='string')return release(e.sender,o.request);
+      return fn(inProject(tag),op,o,e);
+    })});   // 资源管理器（files/ipc.cjs）：怎么放、转码进度、改名、列一层
   // 出联系表、出预演小片用软件自己的 Python；打开小片、打开文件夹在自查和截图时不真弹窗口
   const previsHost=require('./previs/host.cjs').register({onProject:fn=>onProject('creator:previs',fn),python:process.env.CREATOR_PYTHON||'python',
     openPath:p=>blockedInCheck('openPath:previs')?'':shell.openPath(p),reveal:p=>{if(!blockedInCheck('reveal:previs'))shell.showItemInFolder(p);}});   // 白模预演页（previs/host.cjs）：只读写项目 白模/ 这一层的场景文件
@@ -449,8 +483,9 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:studio-present',e=>isTrusted(e)&&!!studioHost&&fs.existsSync(path.join(__dirname,'studio.js')));
   const sourcesHost=require('./sources-ipc.cjs').register({ipcMain,isTrusted,onProject:fn=>onProject('creator:sources',fn),dialog,shell,win:()=>win,python:process.env.CREATOR_PYTHON||'python',userDir:()=>require('./prefs.cjs').coreDir(),blockedInCheck});   // 片源文件夹接进项目、用户偏好文件夹，见 sources-ipc.cjs
   const ui4aHost=ui4a.register({
-    onProject:fn=>onProject('creator:ui4a',fn), protocol, showing,
+    onProject:fn=>onProject('creator:ui4a',fn), protocol, showing, userData:app.getPath('userData'),
     sendEvent:value=>{if(win&&!win.isDestroyed())front().send('creator:ui4a-event',value);},
+    notice:message=>{if(win&&!win.isDestroyed())front().send('creator:event',{type:'notice',message});},
   });
   ui4aHost.guard(win.webContents);
   const updateUi4aWatch=e=>{if(isTrusted(e))ui4aHost.watch(view.page==='project'?showing():null);};
@@ -461,7 +496,8 @@ app.whenReady().then(async()=>{
     // 最近项目只在它的字段真变了才写盘，不每秒写一次。
     if(record){const next=recentFields(value);if(JSON.stringify(next)!==JSON.stringify(recentFields(record))){Object.assign(record,next);try{saveRecents();}catch(e){console.error('保存最近项目失败：',e);}}}
     value.queued=bridge.pool.gate.of(value.folder);return value;});   // 这个项目有话排着等开工：排第几个、排的是哪几句（parallel.cjs 的 of）
-  onProject('creator:unqueue',f=>bridge.pool.gate.drop(f));   // 「不等了」：排着的话拿回来，页面放回说话框
+  onProject('creator:ack-sends',(f,folder,ids)=>{if(folder===f)bridge.pool.acknowledge(f,ids);});
+  onProject('creator:unqueue',f=>filmHost.back(f,bridge.pool.gate.drop(f)));   // 「不等了」：排着的话拿回来，页面放回说话框；审片交出去的那几条放回审片的单子上（film-review/host.cjs）
   // 发话、回答、放行：页面给了发话时显示的项目就交给它（首页发话给的是选好的那个），没给就用页面现在显示的
   const said=(folder,tag)=>inProject(typeof folder==='string'?folder:tag);
   ipcMain.handle('creator:ask',(_,text,to,folder,shown,tag)=>bridge.call('ask',{text,to:to||'viola',folder:said(folder,tag),...(typeof shown==='string'&&shown?{shown}:{})}));
@@ -471,10 +507,10 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:outside-stop',(_,folder,jobs)=>{const p=recents.find(r=>r.folder===folder);if(!p)throw Error('左栏里没有这个项目了。');
     const ids=(Array.isArray(jobs)?jobs:[]).filter(n=>Number.isSafeInteger(n)&&n>0);if(!ids.length)throw Error('没说停哪一件。');return AgentLink.stop(p.folder,ids);});
   onProject('creator:resume',f=>bridge.call('resume',{folder:f}));
-  ipcMain.handle('creator:waive',(_,name,reason,folder,tag)=>bridge.call('waive',{name:typeof name==='string'?name:'',reason:typeof reason==='string'?reason:'',folder:said(folder,tag)}));
+  ipcMain.handle('creator:waive',(_,name,reason,folder,scope,tag)=>bridge.call('waive',{scope,name:typeof name==='string'?name:'',reason:typeof reason==='string'?reason:'',folder:said(folder,tag)}));
   onProject('creator:timeline',(f,after)=>bridge.call('timeline',{after,folder:f}));
   onProject('creator:state',f=>bridge.call('state',{folder:f}));
-  ipcMain.handle('creator:answer',(_,question,text,folder,to,tag)=>bridge.call('answer',{question,text,folder:said(folder,tag),to:typeof to==='string'?to:null}));
+  ipcMain.handle('creator:answer',(_,question,text,folder,to,tag,pick)=>bridge.call('answer',{question,text,folder:said(folder,tag),to:typeof to==='string'?to:null,...(pick?{listenPick:pick}:{})}));
   onProject('creator:folder',async f=>{if(blockedInCheck('openPath:folder'))return;const error=await shell.openPath(f);if(error)throw Error(error);});
   onProject('creator:list',(f,rel,offset,limit)=>bridge.call('list',{path:typeof rel==='string'?rel:'',offset:Number.isInteger(offset)&&offset>0?offset:0,...(Number.isInteger(limit)&&limit>0?{limit}:{}),folder:f}));   // limit：文件栏重列时一次要几页（桥接最多给 5000 项）
   onProject('creator:thumb',(f,rel,size)=>thumbs.get(f,rel,size));   // size：资源管理器的大窗口要大一点的小图
@@ -534,7 +570,7 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:new-project',(_,name,once,keep)=>{const root=typeof once==='string'&&pickedRoots.has(once)?once:projectsDir();
     if(root===once&&keep===true)updateShellSettings(s=>{s.projectsDir=root;});   // 勾了「以后新建的也放这里」
     return createProject({name,root,made:madeFolders,...projectSteps});});
-  // 反馈：prepare 在按下按钮、框还没画时拍窗口；send 存进用户目录的「反馈」，再按用户自己的设置交给外部命令；
+  // 反馈：prepare 在按下按钮、框还没画时拍窗口，审片单上的截图盖掉（film-review/shot.cjs）；send 存进用户目录的「反馈」，再按用户自己的设置交给外部命令；
   // resend 补发没发到的；open 打开放反馈的文件夹。发到哪只读用户目录里的 反馈设置.json，不读项目文件夹里的任何东西。
   const feedback=require('./feedback.cjs');let fbShot=null;
   const fbVersion=()=>{let pkg={};try{pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8'));}catch(e){}
@@ -556,29 +592,42 @@ app.whenReady().then(async()=>{
   ipcMain.handle('creator:feedback',async(_,op,o)=>{
     const ud=app.getPath('userData');
     if(op==='prepare'){let png=null,small=null;
-      try{const img=await front().capturePage();png=img.toPNG();const w=Math.min(360,img.getSize().width);const t=img.resize({width:w});const sz=t.getSize();
+      try{const img=await require('./film-review/shot.cjs')(front(),nativeImage);png=img.toPNG();const w=Math.min(360,img.getSize().width);const t=img.resize({width:w});const sz=t.getSize();
         const bgra=t.toBitmap();for(let i=0;i<bgra.length;i+=4){const b=bgra[i];bgra[i]=bgra[i+2];bgra[i+2]=b;}small={width:sz.width,height:sz.height,rgba:bgra};}catch(e){png=null;small=null;}
-      fbShot=png?{png,at:Date.now()}:null;
-      return {settings:fbSettings(),version:fbVersion(),thumb:small,pending:feedback.pending(ud).length,root:feedback.root(ud)};}
-    if(op==='send'){o=o&&typeof o==='object'?o:{};const inc=o.include&&typeof o.include==='object'?o.include:{};const c=Object.assign({},o.context&&typeof o.context==='object'?o.context:{},{asrProbe:fbProbe(),finder:fbFinder()});
+      const settings=fbRead(ud);
+      fbShot={png,at:Date.now(),id:require('node:crypto').randomUUID(),mode:settings.mode,unreadable:settings.temporary===true,target:feedback.destination(settings),
+        version:Object.assign(fbVersion(),{at:new Date().toISOString()}),asrProbe:fbProbe(),finder:fbFinder()};
+      return {draft:fbShot.id,settings:feedback.view(settings),version:fbShot.version,thumb:small,pending:feedback.pending(ud).length,unsure:feedback.unsure(ud,undefined,settings),root:feedback.root(ud)};}
+    if(op==='send'){o=o&&typeof o==='object'?o:{};const inc=o.include&&typeof o.include==='object'?o.include:{};
+      const draft=fbShot&&o.draft===fbShot.id?fbShot:null;
+      if(inc.shot&&!draft?.png)throw Error('原截图已失效，请去掉截图或重新打开反馈。');
+      const c={...o.context,asrProbe:draft?.asrProbe,finder:draft?.finder};
       // 附件怎么装在 feedback.cjs 的 pack：文字附件都先脱敏，用户去掉了「项目」时没带上的原因不带报错原文
-      const parts=feedback.pack({include:inc,context:c,version:Object.assign(fbVersion(),{at:new Date().toISOString()}),redact,
-        shot:fbShot&&Date.now()-fbShot.at<30*60000?fbShot.png:null});
-      const saved=feedback.save({userData:ud,words:o.words,parts});
+      const parts=feedback.pack({include:inc,context:c,version:draft?.version||fbVersion(),redact,
+        shot:draft?.png});
+      const settings=feedback.submission(fbShot,o.draft,fbRead(ud));
+      const saved=feedback.save({userData:ud,words:o.words,parts,settings});
       const submittedShot=fbShot;
       // 回 state、code、id、shotDropped、tooBig、reason 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
-      const r=await feedback.deliver(saved.folder,fbRead(ud));
-      fbRetry.onSend(r);
-      // 对话被单独拒收时仍在编辑同一份反馈。保留原截图和原期限，重发时重新检查勾选项。
+      const r=await feedback.deliver(saved.folder,settings);
+      fbRetry.onSend(r,settings);
+      // 对话被单独拒收时仍在编辑同一份反馈。保留这份草稿的截图，重发时重新检查勾选项。
       // 若用户已打开另一份反馈，不清掉后来拍的截图。
       if(fbShot===submittedShot&&!(inc.transcript===true&&r.reason==='conversation_too_large'))fbShot=null;
-      return Object.assign({folder:saved.folder,localId:saved.id,files:saved.files,pending:feedback.pending(ud).length},r);}
+      const finderOmitted=!!(inc.errors && !parts[feedback.FINDER] && (c.finder?.why || c.finder?.text?.trim()));
+      return Object.assign({finderOmitted,folder:saved.folder,localId:saved.id,files:saved.files,pending:feedback.pending(ud).length},r);}
     // 点开「附带内容」看全文：和 send 里 pack 同一条路（路径、密钥、邮箱处理过的样子），每一样都给，不存盘不发送
-    if(op==='preview'){o=o&&typeof o==='object'?o:{};const c=Object.assign({},o.context&&typeof o.context==='object'?o.context:{},{asrProbe:fbProbe(),finder:fbFinder()});
-      return {files:feedback.preview({context:c,version:Object.assign(fbVersion(),{at:new Date().toISOString()}),redact})};}
+    if(op==='preview'){o=o&&typeof o==='object'?o:{};
+      if(!fbShot||fbShot.id!==o.draft)throw Error('反馈草稿已更换，请重新打开。');
+      const c={...o.context,asrProbe:fbShot.asrProbe,finder:fbShot.finder};
+      return {files:feedback.preview({context:c,version:fbShot.version,include:o.include,redact})};}
+    // 发到一半断了的那一份：用户点「再发一次」或「不用再发」，软件自己不替他定
+    // 还没定发给谁的，页面带回 {id, to}：to 是点的时候摆着的去向，和现在的不一样就不发
+    if(op==='again'){const one=o&&typeof o==='object'?o:{id:o},now=fbRead(ud),r=await feedback.again(ud,one.id,now,{shown:one.to||null});fbRetry.onSend(r,now);return r;}
+    if(op==='drop')return feedback.drop(ud,o);
     if(op==='resend'){const out=await feedback.resend(ud,fbRead(ud));fbRetry.onResend(out);return out;}
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
-    if(op==='settings')return Object.assign(fbSettings(),{root:feedback.root(ud),pending:feedback.pending(ud).length});
+    if(op==='settings'){const now=fbRead(ud);return Object.assign(feedback.view(now),{root:feedback.root(ud),pending:feedback.pending(ud).length,unsure:feedback.unsure(ud,undefined,now)});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
   ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true,folder:showing()}));
   ipcMain.handle('creator:seat',(_,op,o)=>bridge.call('seat',ARGS.seat(op,o)));
@@ -627,18 +676,36 @@ app.whenReady().then(async()=>{
     if(action==='minimize')w.minimize();else if(action==='maximize')w.isMaximized()?w.unmaximize():w.maximize();else if(action==='close')w.close();});
   ipcMain.handle('creator:window',(_,action)=>{if(action==='minimize')win.minimize();else if(action==='maximize')win.isMaximized()?win.unmaximize():win.maximize();else if(action==='close')win.close();});
   // 关窗口：还有 AI 在干活就收进托盘，活接着跑；没活、或者这次是真退出，照原来停下自己的活再退出。
-  // 停下自己的活（shutDown）：先停拖进来还在复制的文件，再让桥接经核心停掉本窗口起的活、关掉后台。
+  // 停下自己的活（stop，剪辑页答应退出以后才走到）：先把窗口收起来、不再出声，开始算 45 秒，后台一直收不完到点也退（同上面的 leave）。这三样要排在读盘的前面：项目在网络盘上、网断着时，读一次盘会卡很久。
+  // 再停拖进来还在复制的文件，让桥接经核心停掉本窗口起的活、关掉后台。
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
-  const shutDown=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).finally(()=>{if(second)second.drop();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  // destroy 不触发 beforeunload。先等剪辑页回话，新版界面背后还可能有一页。
+  const shutDown=async(restart=false)=>{
+    if(deciding||closing||restart&&cutHost.exporting?.())return false;
+    deciding=true;
+    try{
+      const {mayLeave}=require('./second-page.cjs');
+      for(const page of [win.webContents,second?.page])if(!await mayLeave(page,true))return false;
+      if((restart||!quitting)&&cutHost.exporting?.())return false;   // 等页面回话时也可能开始导出
+      // relaunch 一旦安排就撤不回。两个页面都同意退出后，才能为这次更新安排重启。
+      if(restart&&!relaunched){app.relaunch();relaunched=true;}
+      win.setEnabled(false);
+      stop();
+      return true;
+    }catch(e){console.error(e);return false;}
+    finally{deciding=false;if(!closing){quitting=false;showWin();}}
+  };
+  app.on('creator:restart-for-update',done=>done(shutDown(true)));
+  const stop=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();tally.close({restarting:relaunched});win.hide();for(const wc of require('electron').webContents.getAllWebContents())wc.setAudioMuted(true);if(!smoke&&!hiddenCheck)setTimeout(()=>app.exit(exitCode),45000);anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();const canvasDone=ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>canvasDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).then(()=>ui4aHost.close()).catch(e=>console.error(e)).finally(()=>{if(second)second.dispose();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
-  const stillWorking=()=>{if(bridge.dead)return Promise.resolve(false);if(bringing||(liteHost&&liteHost.copyingFolder()!==null)||bridge.pool.gate.queue.length)return Promise.resolve(true);   // 有话排着等开工也算：收进托盘，轮到了照样交
+  const stillWorking=()=>{if(cutHost.exporting?.())return Promise.resolve(true);if(bridge.dead)return Promise.resolve(false);if(bringing||(liteHost&&liteHost.copyingFolder()!==null)||bridge.pool.gate.queue.length)return Promise.resolve(true);   // 有话排着等开工也算：收进托盘，轮到了照样交
     let timer;return Promise.race([bridge.pool.busy(SENDS),new Promise(ok=>{timer=setTimeout(()=>ok(true),3000);})]).finally(()=>clearTimeout(timer));};
   const toTray=async()=>{if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();win.hide();
-    try{await tray.show();}catch(e){console.error(e);quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
-    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
-  win.on('close',e=>{if(closing)return;e.preventDefault();if(quitting)return shutDown();if(deciding)return;deciding=true;
+    try{await tray.show();}catch(e){console.error(e);if(cutHost.exporting?.())return showWin();quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
+    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:cutHost.exporting?.()?'还在导出，重新打开软件就能看到进度。':'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
+  win.on('close',e=>{e.preventDefault();if(closing)return;if(quitting)return shutDown();if(deciding)return;deciding=true;
     stillWorking().then(busy=>{deciding=false;if(closing)return;if(busy&&!quitting)toTray();else shutDown();});});
   win.on('show',()=>{if(tray)tray.hide();});
   // 托盘里点退出：没活就退；还有活先把窗口拿出来，在页面上问一句（停下并退出、不退出），页面答了再经 creator:quit 真退出
@@ -647,12 +714,16 @@ app.whenReady().then(async()=>{
   const whatsWorking=()=>{if(bridge.dead)return Promise.resolve(null);const copying=bringing?bringing.folder||'':liteHost?liteHost.copyingFolder():null;
     const queued=bridge.pool.gate.folders();   // 排着等开工的项目也说出来：退出了排着的话就交不出去了
     let timer;return Promise.race([bridge.pool.busyFolders(SENDS).then(folders=>({folders:folders.concat(queued.filter(q=>!folders.some(f=>keyOf(f)===keyOf(q)))),copying,unsure:false})),new Promise(ok=>{timer=setTimeout(()=>ok({folders:[],copying,unsure:true}),3000);})]).finally(()=>clearTimeout(timer));};
-  const askQuit=()=>whatsWorking().then(w=>{if(!w||!w.folders.length&&w.copying===null&&!w.unsure)return realQuit();showWin();front().send('creator:quit-ask',w);});
+  const askQuit=()=>whatsWorking().then(w=>{
+    if(cutHost.exporting?.())w={folders:[],copying:null,...w,exporting:true};
+    if(!w||!w.folders.length&&w.copying===null&&!w.unsure&&!w.exporting)return realQuit();showWin();front().send('creator:quit-ask',w);
+  });
   const showWin=()=>opened.raise();   // 自查时窗口一直不露出来（同 openTalk）
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
     icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
   ipcMain.handle('creator:quit',()=>{realQuit();});
-  win.on('session-end',()=>{quitting=true;});app.on('before-quit',()=>{quitting=true;});
+  win.on('session-end',()=>{quitting=true;});app.on('before-quit',()=>{quitting=true;});win.on('session-end',()=>tally.close({restarting:true}));
+  win.on('session-end',()=>{ui4aHost.close().catch(e=>console.error(e));});   // 关机、注销等不到收尾：画布没写完的当场先记下，下次打开补写
   if(probe)probe.mark('windowCreated');
   // 两套界面（shell/lite/）：用户选的是哪套就开哪套，没选过（新用户）先开选择页；新界面坏了自动退回旧界面。旧界面（index.html 那一套）原样不动
   // 剪辑页、白模页那一页备在新界面后面（second-page.cjs）。自查（smoke、hiddenCheck）照原来整页换，那些脚本按一页写的

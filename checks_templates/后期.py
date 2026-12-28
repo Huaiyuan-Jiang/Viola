@@ -69,10 +69,14 @@ def judge(work, folder):
     now = digest(source) if source and source.is_file() else None
     if not now or now != src.get('sha256') or now != got.get('source_sha256'):
         problems.append(f'后期/{name} 的原片 {src.get("file")} 不在了、在项目外面或被改过：后期只能出新的成片，原片要保持原样。')
+    if pair := got.get('layer_pair'):
+        layer = inside(folder, pair['name'])
+        if not layer or not layer.is_file() or digest(layer) != pair['layer']:
+            problems.append(f'后期/{name} 的人物层与预览不配套，请重新抠像。')
     sound = (spec.get('intent') or {}).get('sound') or {}
     if sound.get('mode') == '换成':
         file = inside(work, sound.get('file', ''))
-        if not file or not file.is_file() or digest(file) != got.get('sound_sha256'):
+        if not file or not file.is_file() or digest(file) != got.get('sound_sha256') or (sound.get('sha256') and sound['sha256'] != got.get('sound_sha256')):
             problems.append(f'后期/{name} 换成的声音文件 {sound.get("file")} 在检查以后被换过或不在了，{again}。')
     if not problems and not got.get('passed'):
         problems += [f'后期/{name}：{p}' for p in got.get('problems', []) if isinstance(p, str)] or [f'后期/{name} 的后期检查没过。']

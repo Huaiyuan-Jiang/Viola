@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 
@@ -26,28 +27,49 @@ def loose(result):
     return list(dict.fromkeys(x for v in [result, *(result.get('more') or [])] if isinstance(v, dict) for x in v.get('loose') or [] if isinstance(x, str)))
 
 
+def home(work, top=None):
+    """用户文件夹里这个项目的那一格；没设用户文件夹的给 None。"""
+    top = str(top or os.environ.get('CREATOR_USER_DIR', '')).strip()
+    key = hashlib.sha256(os.path.normcase(str(Path(work).resolve())).encode('utf-8')).hexdigest()[:16]   # 和 shell/post-store.cjs 的 keyOf 同一个算法
+    return Path(top) / '后期决定' / key if top else None
+
+
+def keep(work, what, file, lines, top=None):
+    """要遮、可是没做成的几秒（unmade.py）：出一条片、送一份文件记一行，交片时照念。这一次没有的也记，不然还会拿上一次的去说；从来没有过的不写。"""
+    box = home(work, top)
+    book = box / '用了没处理过的.jsonl' if box else None
+    try:
+        if not book or not lines and not (book.is_file() and '"undone"' in book.read_text(encoding='utf-8', errors='replace')):
+            return
+        box.mkdir(parents=True, exist_ok=True)
+        with book.open('a', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(dict(at=time.time(), what='undone:' + what, file=str(file), ep='undone:' + str(file), rows=[], undone=list(lines)), ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+
+
 def tells(work, started, reply=''):
     """这件活里出过的，软件自己对用户说的那一段；没有就是空。默认都说：成片后来改了名、挪进别的文件夹、加了封面盖回去，用户拿到的还是那条。
     只有后来又出过一次顶替了它才不说：同名的后一次；或者同一集、同一种的后来又整条出过，而旧的那个文件已经不在原处，或者回话里交的是后来那条。"""
-    top = os.environ.get('CREATOR_USER_DIR', '').strip()
-    if not top:
+    box = home(work)
+    if not box:
         return ''
-    key = hashlib.sha256(os.path.normcase(str(Path(work).resolve())).encode('utf-8')).hexdigest()[:16]   # 和 shell/post-store.cjs 的 keyOf 同一个算法
     last = {}
     try:
-        lines = (Path(top) / '后期决定' / key / '用了没处理过的.jsonl').read_text(encoding='utf-8', errors='replace').splitlines()
+        lines = (box / '用了没处理过的.jsonl').read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError:
         return ''
     for line in lines:
         try:
             e = json.loads(line)
             e = dict(at=float(e['at']), what=str(e['what']), file=str(e['file']), ep=str(e['ep']), part=e.get('part') is True, parts=[str(x) for x in e.get('parts') or []],
-                     rows=[f'{_span(r)}，{OLDER if r.get("older") else RAW}。成员写的原因：「{r.get("why") or ""}」。' for r in e['rows']])
+                     rows=[f'{_span(r)}，{OLDER if r.get("older") else RAW}。成员写的原因：「{r.get("why") or ""}」。' for r in e['rows']], undone=[str(x) for x in e.get('undone') or []])
         except (ValueError, KeyError, TypeError, AttributeError):   # 写了一半的行
             continue
         if e['at'] >= started - 1:
             for one in e['parts'] or ['']:   # 一次导几种格式的（nleout），各记各的：只重导了一种，另一种还是上次那份
                 last.pop((e['what'], e['file'], one), None)
+                last.pop(('undone:' + e['what'], e['file'], one), None)   # 同名的又出了一次，以前那条的不再说；这一次的记在后面
                 last[e['what'], e['file'], one] = dict(e, one=one)
     films = []
     for e in last.values():
@@ -60,4 +82,6 @@ def tells(work, started, reply=''):
         if later and (not (Path(work) / e['file']).exists() or not given[i] and any(given[k] for k in later)):
             continue
         out += [f'{NOUN.get(e["what"], "成片")}「{e["name"]}」{x}' for x in e['rows']]
+        noun = NOUN.get(e['what'].partition(':')[2])
+        out += [f'{noun}里{x}' if noun else x for x in e['undone']]
     return '\n'.join(dict.fromkeys(out))

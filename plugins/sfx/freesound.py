@@ -155,20 +155,30 @@ def regular(target):
     return True
 
 
-def publish(work, target, data):
+def publish(work, target, data, *, exclusive=False):
     folder = checked_folder(work, OUT, create=False)
     fd, name = tempfile.mkstemp(prefix='.freesound-', dir=folder)
     temp = Path(name)
+    written = None
     try:
         with os.fdopen(fd, 'wb') as stream:
             if not regular(temp) or not os.path.samestat(os.fstat(stream.fileno()), temp.lstat()):
                 raise Bad('音效暂存文件刚被换过。')
             stream.write(data)
+            stream.flush()
+            written = os.fstat(stream.fileno())
         checked_folder(work, OUT, create=False)
         regular(target)
-        os.replace(temp, target)
+        if not regular(temp) or not os.path.samestat(written, temp.lstat()) or temp.read_bytes() != data:
+            raise Bad('音效暂存文件有变动，已保留。')
+        if exclusive:
+            # Windows 的 rename 遇到同名文件会失败，其他平台用硬链接独占创建。
+            (os.rename if os.name == 'nt' else os.link)(temp, target)
+        else:
+            os.replace(temp, target)
     finally:
-        if checked_folder(work, OUT, create=False) == temp.parent:
+        if (written and checked_folder(work, OUT, create=False) == temp.parent and temp.is_file()
+                and os.path.samestat(written, temp.lstat()) and temp.read_bytes() == data):
             temp.unlink(missing_ok=True)
 
 

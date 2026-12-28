@@ -37,6 +37,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 
 APP = '小薇'   # 和 core/bases/base.py 的 USER_DIR_NAME、onboard_programs.APP 同一个名字
 REMEMBERED = '程序位置.json'
@@ -609,24 +611,85 @@ def remember(pid, path):
     ok, said = runs(p, spec.get('version') or '--version')
     if not ok:
         return dict(ok=False, why=WORDS['failed'].replace('【原因】', str(said)))
-    data = remembered()
-    data[pid] = str(p)
-    folder = user_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp, raw = folder / (REMEMBERED + '.tmp'), json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8')
-    vouch(folder / REMEMBERED, raw)
-    tmp.write_bytes(raw)
-    tmp.replace(folder / REMEMBERED)
-    return dict(ok=True, version=said)
+    return _update_position(pid, str(p)) or dict(ok=True, version=said)
 
 
 def forget(pid):
-    data = remembered()
-    if data.pop(pid, None) is not None:
+    return _update_position(pid, None) or dict(ok=True)
+
+
+def _kept(raw):
+    """(程序位置.json 里读得出的项, 整份是不是好的)。坏了的（写了一半、格式不对、有一项不是文字）把还完整的「编号: 位置」挑出来，别的几家不用跟着重选。"""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        part, data = r'("(?:[^"\\\r\n]|\\.)*")', {}
+        for k, v in re.findall(part + r'\s*:\s*' + part, raw.decode('utf-8-sig', 'replace')):
+            try:
+                data[json.loads(k)] = json.loads(v)
+            except ValueError:
+                pass
+        return {k: v for k, v in data.items() if '\ufffd' not in k + v}, False
+    good = {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+    return good, isinstance(data, dict) and len(good) == len(data)
+
+
+def _set_aside(path, raw):
+    """坏掉的那份原样另存在旁边（<名字>.bad-时间，和窗口那边的 safe-json.cjs 同一个叫法），不盖掉以前留的。存不下就抛 OSError，原来那份不动。"""
+    if any(p.read_bytes() == raw for p in path.parent.glob(path.name + '.bad-*')):
+        return   # 上一次另存过、后面没存成的，不再存一份
+    base, n = f'{path.name}.bad-{time.strftime("%Y%m%d-%H%M%S")}', 0
+    while (spare := path.with_name(base + (f'-{n}' if n else ''))).exists():
+        n += 1
+    try:
+        with open(spare, 'xb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError:
+        spare.unlink(missing_ok=True)
+        raise
+
+
+def _update_position(pid, value):
+    from core.events import claim, let_go, patiently
+    folder = user_dir()
+    path = folder / REMEMBERED
+    hold = None
+    try:
+        deadline = time.monotonic() + 5
+        while (hold := claim(folder / (REMEMBERED + '.lock'))) is None:
+            if time.monotonic() >= deadline:
+                return dict(ok=False, why='正在保存程序位置，稍后再试。')
+            time.sleep(0.05)
+        try:
+            was = patiently(path.read_bytes)   # 读不到（被别的程序占着）就不存：看不见里面有什么，不能盖
+        except FileNotFoundError:
+            was = b'{}'
+        data, whole = _kept(was)
+        if value is None:
+            if data.pop(pid, None) is None:
+                return
+        else:
+            data[pid] = value
+        if not whole:
+            _set_aside(path, was)
         raw = json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8')
-        vouch(user_dir() / REMEMBERED, raw)
-        (user_dir() / REMEMBERED).write_bytes(raw)
-    return dict(ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            vouch(path, raw)
+            patiently(lambda: os.replace(tmp, path))
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    except OSError:
+        return dict(ok=False, why='程序位置没能保存，请稍后再试。')
+    finally:
+        if hold is not None:
+            let_go(hold)
 
 
 def record(results):

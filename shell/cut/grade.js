@@ -160,16 +160,46 @@
 
   // ---- 预览（player.js 调）：这一层先画到一块和它在画布上一样大的离屏画布上，按 applyImage 改好再交回去贴。
   // 用户带的 .cube 第一次要先读，读好之前这一层不调（读好会叫 kick 重画）。表按参数缓存，静止的 33 格、打了关键帧在变的 17 格（导出同样）
-  const CACHE=new Map(),CUBES=new Map();
-  function cubeFor(player,rel){let e=CUBES.get(rel);if(e)return e;e={ok:false,data:null};CUBES.set(rel,e);
-    try{fetch(player.url(rel)).then(r=>r.text()).then(t=>{e.data=parseCube(t);e.ok=true;player.kick&&player.kick();}).catch(()=>{e.bad=true;});}catch{e.bad=true;}return e;}
+  const CACHE=new Map();
+  let serial=0;
+  async function readCube(player,rel,e){
+    if(e.loading)return;
+    const current=()=>player.luts?.get(rel)===e&&e.folder===player.lutFolder();
+    e.loading=true;
+    try{
+      const result=await player.readLut(rel,e.stamp);
+      if(!current()||!result)return;
+      Object.assign(e,{data:result.cube,stamp:result.stamp,version:++serial,ok:true,bad:false});
+      player.kick?.();
+    }catch{
+      if(!current()||e.bad)return;
+      Object.assign(e,{ok:false,bad:true,data:null,stamp:null});
+      player.warn?.('预览没有套用调色表「'+rel+'」，请检查文件。软件会自动重试。');
+      player.kick?.();
+    }finally{e.loading=false;}
+  }
+  function cubeFor(player,rel){
+    const folder=player.lutFolder(),map=player.luts||(player.luts=new Map());
+    let e=map.get(rel);
+    if(!e||e.folder!==folder){
+      e={folder};map.set(rel,e);readCube(player,rel,e);
+    }
+    e.visible=true;e.used=Date.now();return e;
+  }
+  async function refreshLuts(player){
+    for(const [rel,e] of [...player.luts]){
+      if(player.luts?.get(rel)!==e)continue;
+      if(e.folder!==player.lutFolder()||!e.visible&&Date.now()-e.used>3000)player.luts.delete(rel);
+      else if(e.visible)await readCube(player,rel,e);
+    }
+  }
   function view(player,c,src,L,k,t,fps,interp){if(!active(c)||typeof document==='undefined')return null;
     let cube=null;if(c.lut){const e=cubeFor(player,c.lut);if(!e.ok)return null;cube=e.data;}
     const w=Math.max(1,Math.min(2048,Math.round(L.w*k))),h=Math.max(1,Math.min(2048,Math.round(L.h*k)));
     const cv=player.gradeCanvas||(player.gradeCanvas=document.createElement('canvas'));if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
     const g=cv.getContext('2d',{willReadFrequently:true});g.clearRect(0,0,w,h);const b=L.crop;g.imageSmoothingQuality='high';g.drawImage(src,b.sx,b.sy,b.sw,b.sh,0,0,w,h);
     const p=paramsAt(c,t,interp);let table=null;
-    if(colorActive(c)){const n=dynamic(c)?17:33,key=n+'|'+JSON.stringify(p)+'|'+(c.lut||'');table=CACHE.get(key);
+    if(colorActive(c)){const n=dynamic(c)?17:33,key=n+'|'+JSON.stringify(p)+'|'+(c.lut?player.luts.get(c.lut).version:'');table=CACHE.get(key);
       if(!table){table=lut(p,n,cube);CACHE.set(key,table);if(CACHE.size>24)CACHE.delete(CACHE.keys().next().value);}}
     const img=g.getImageData(0,0,w,h);applyImage(img,p,table,1+Math.floor(t*(fps||30)));g.putImageData(img,0,0);
     return {canvas:cv,crop:{sx:0,sy:0,sw:w,sh:h}};}
@@ -177,10 +207,10 @@
   function adjustCanvas(player,c,ctx,cw,ch,t,fps,interp){if(!active(c)||cw<1||ch<1)return false;
     let cube=null;if(c.lut){const e=cubeFor(player,c.lut);if(!e.ok)return false;cube=e.data;}
     const p=paramsAt(c,t,interp);let table=null;
-    if(colorActive(c)){const n=dynamic(c)?17:33,key=n+'|'+JSON.stringify(p)+'|'+(c.lut||'');table=CACHE.get(key);
+    if(colorActive(c)){const n=dynamic(c)?17:33,key=n+'|'+JSON.stringify(p)+'|'+(c.lut?player.luts.get(c.lut).version:'');table=CACHE.get(key);
       if(!table){table=lut(p,n,cube);CACHE.set(key,table);if(CACHE.size>24)CACHE.delete(CACHE.keys().next().value);}}
     const img=ctx.getImageData(0,0,cw,ch);applyImage(img,p,table,7+Math.floor(t*(fps||30)));ctx.putImageData(img,0,0);return true;}
   const api={NUMS,KEYS,KEYRANGE,BANDS,CENTER,WHEELS,CHANNELS,FIELDS,COLOR_FIELDS,SPATIAL,clean,active,colorActive,dynamic,paramsAt,prepare,pixel,lut,cubeText,parseCube,sampleCube,
-    spline,bandWeights,vignetteWeight,grainAmp,sharpenAmount,applyImage,rgb2hsl,hsl2rgb,view,adjustCanvas};
+    spline,bandWeights,vignetteWeight,grainAmp,sharpenAmount,applyImage,rgb2hsl,hsl2rgb,view,adjustCanvas,refreshLuts};
   root.CutGrade=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window==='undefined'?globalThis:window);

@@ -52,7 +52,7 @@ const COLLECT = `(() => {
 // （点里面的字、图标，事件会冒泡到外层）。外层只看名字短的（20 个字以内），整块表单那种大容器的字不算。
 // 名字依次取 aria-label、按钮的 value、文字、title、alt，没有字就看里面的图片 alt（只有图标的按钮）。
 const DESCRIBE = `function () {
-  const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const norm = s => String(s || '').replace(/\\s+/g, ' ').trim();
   const BTN = 'button,a[href],[role=button],[role=link],[role=menuitem],input[type=submit],input[type=button],input[type=image]';
   const nameOf = (e, max) => {
     let n = e.getAttribute('aria-label') || (e.tagName === 'INPUT' ? e.value || e.getAttribute('alt') : '') || e.innerText || e.getAttribute('title') || e.getAttribute('alt') || '';
@@ -113,6 +113,48 @@ const KEYS = {Enter: [13, '\r'], Tab: [9, ''], Escape: [27, ''], ArrowUp: [38, '
 const ALIAS = {enter: 'Enter', tab: 'Tab', esc: 'Escape', escape: 'Escape', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', pageup: 'PageUp', pagedown: 'PageDown'};
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 
+// 在隔离世界里给文件和焦点对象编号，正文按完整值比。只把截短的预览送给界面。
+function capture(selectors, enter) {
+  const ids = window.__draftIds || (window.__draftIds = new WeakMap());
+  const id = obj => {
+    if (!ids.has(obj)) ids.set(obj, ++window.__draftSerial);
+    return ids.get(obj);
+  };
+  if (!window.__draftSerial) window.__draftSerial = 1;
+  const visible = e => !!e.getClientRects().length && getComputedStyle(e).visibility === 'visible';
+  const accounts = [...new Set(selectors.flatMap(s => [...document.querySelectorAll(s)]).filter(visible)
+    .map(e => [e.innerText.trim(), e.dataset.uid || e.dataset.accountId || e.dataset.account || ''])
+    .filter(a => a[0]).map(a => JSON.stringify(a)))];
+  const account = accounts.length === 1 ? JSON.parse(accounts[0])[0] : '';
+  const fields = [], summary = [], titles = [], videos = [];
+  for (const e of document.querySelectorAll('input,textarea,select,[contenteditable],[role=textbox],video,[data-draft-id]')) {
+    const name = e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.placeholder || e.name || '';
+    if (/password|passwd|pwd|密码|口令|验证码|otp/i.test([name,e.type,e.autocomplete,e.id,e.name].join(' '))) continue;
+    if (e.type === 'file') {
+      for (const f of e.files) {
+        fields.push([id(f),f.name,f.size,f.lastModified]);
+        if (/^video\//i.test(f.type) || /\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name)) videos.push(f.name);
+        summary.push({name:name || '文件',value:f.name.slice(0,80)});
+      }
+    } else if (e.tagName === 'VIDEO') fields.push([e.currentSrc,e.src,e.poster]);
+    else if (e.hasAttribute('data-draft-id')) fields.push([e.dataset.draftId,e.innerText]);
+    else if (visible(e) && !['button','submit','reset','image'].includes(e.type)) {
+      const value = e.value ?? e.innerText;
+      fields.push([name,value,e.checked]);
+      if (/标题|^title$/i.test(name) && value) titles.push(value);
+      if (value && ['text','textarea','search',undefined].includes(e.type))
+        summary.push({name:name.slice(0,40),value:value.slice(0,80)});
+    }
+  }
+  const focus = enter ? [document.activeElement,...(document.activeElement.form?.elements || [])]
+    .map(e => [id(e), e.type === 'password' ? '' : e.innerText, e.formAction]) : null;
+  return {key:JSON.stringify([location.href,accounts,fields,focus]),account,summary:summary.slice(0,5),
+    title:titles.length===1 ? titles[0] : '', video:videos.length===1 ? videos[0] : ''};
+}
+
+// 按钮的样子写成一串，点之前比两次一样不一样。窗口交回来的对象里几项的先后会变，所以挑出来照固定的先后排，不拿整个对象写成的字串比
+const flatten = list => JSON.stringify(list.map(x => [x.kind, x.name, !!x.inLabel, !!x.first]));
+
 class Drive {
   constructor(wc) { this.wc = wc; this.refs = []; this.page = 0; }
   async cdp(method, params) {
@@ -137,13 +179,9 @@ class Drive {
     const got = await this.evaluate(COLLECT, ctx);
     const arr = await this.cdp('Runtime.evaluate', {expression: 'window.__v', contextId: ctx, objectGroup: 'viola'});
     const props = await this.cdp('Runtime.getProperties', {objectId: arr.result.objectId, ownProperties: true});
-    const refs = [];
-    for (const p of props.result) {
-      if (!/^\d+$/.test(p.name) || !p.value || !p.value.objectId) continue;
-      const n = await this.cdp('DOM.describeNode', {objectId: p.value.objectId});
-      refs[Number(p.name)] = n.node.backendNodeId;
-    }
-    await this.cdp('Runtime.releaseObjectGroup', {objectGroup: 'viola'}).catch(() => {});
+    let refs;
+    try { refs = await this.describeAll(props); }
+    finally { await this.cdp('Runtime.releaseObjectGroup', {objectGroup: 'viola'}).catch(() => {}); }
     this.refs = refs; this.page = this.wc.getURL();
     return {title: got.title, url: this.wc.getURL(), items: got.items, text: got.text, login: got.login};
   }
@@ -288,49 +326,47 @@ class Drive {
     }
     throw Object.assign(Error('shot'), {code: 'error'});
   }
-  // 页面上的账号名：照名单里这个网站的几个位置找（presets/browser_publish.json 的 accounts），找不到回空
-  async account(selectors) {
-    if (!selectors || !selectors.length) return '';
-    try {
-      const ctx = await this.world();
-      return await this.evaluate(`(() => { for (const s of ${JSON.stringify(selectors)}) { try { const e = document.querySelector(s); const t = e && String(e.innerText || e.textContent || '').trim(); if (t) return t.slice(0, 40); } catch (e) {} } return ''; })()`, ctx) || '';
-    } catch (e) { return ''; }
-  }
-  // 卡上点「发出去」时：那个按钮还在、还是发布按钮，才替用户点
-  async clickNode(backendNodeId, rules, host) {
+  async draft(selectors, enter) {
     const ctx = await this.world();
-    let obj;
-    try { obj = await this.cdp('DOM.resolveNode', {backendNodeId, executionContextId: ctx}); } catch (e) { return false; }
-    if (!(await this.call(obj.object.objectId, 'function () { return this.isConnected; }'))) return false;
-    if (!publishAny(await this.call(obj.object.objectId, DESCRIBE), rules, host)) return false;
-    const at = await this.call(obj.object.objectId, `function () { this.scrollIntoView({block: 'center'}); const r = this.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; }`);
-    await this.press(obj.object.objectId, at);
-    return true;
+    return this.evaluate(`(${capture})(${JSON.stringify(selectors)},${!!enter})`, ctx);
   }
-  // 现在页面上填好的文字框（名字和内容），最多 5 项：发布确认卡上给用户看「要发什么」。不看密码框，不改成员手里的编号（不走 look）
-  async fields() {
+  async clickNode(backendNodeId, rules, host, draft, selectors, button) {
     const ctx = await this.world();
-    return this.evaluate(`(() => { const out = []; const secret = /password|passwd|pwd|密码|口令|验证码|otp/i;
-      for (const el of document.querySelectorAll('input,textarea,[contenteditable=true],[role=textbox]')) {
-        if (out.length >= 5) break;
-        const t = (el.getAttribute('type') || '').toLowerCase(); if (el.tagName === 'INPUT' && !['', 'text', 'search'].includes(t)) continue;
-        if (secret.test([el.getAttribute('autocomplete'), el.getAttribute('name'), el.id, el.getAttribute('placeholder')].join(' '))) continue;
-        const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue;
-        const value = String(el.isContentEditable ? el.innerText : el.value || '').trim().slice(0, 80); if (!value) continue;
-        const name = String(el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('placeholder') || '').trim().slice(0, 40);
-        out.push({name, value}); }
-      return out; })()`, ctx);
+    const obj = await this.cdp('DOM.resolveNode', {backendNodeId, executionContextId: ctx});
+    const target = obj.object.objectId;
+    const chain = await this.call(target, DESCRIBE);
+    if (!publishAny(chain, rules, host) || (chain[0]?.name || '') !== button) return false;
+    return this.call(target, `function () {
+      if (!this.isConnected || this.disabled) return false;
+      this.scrollIntoView({block:'center'});
+      const r = this.getBoundingClientRect(), hit = document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      if (!(hit === this || this.contains(hit))) return false;
+      if ((${flatten})((${DESCRIBE}).call(this)) !== ${JSON.stringify(flatten(chain))}) return false;
+      if ((${capture})(${JSON.stringify(selectors)},false).key !== ${JSON.stringify(draft.key)}) return false;
+      this.click(); return true;
+    }`);
   }
-  // 页面上现在看得见的能点的东西（按钮、链接、带点击的块）的编号（藏着的二次确认框里的按钮不算，它要等点完才露出来）：用户同意发出去时记下来，之后的那一次放行只给这以后才冒出来的（页面的二次确认），
-  // 原来就在的发布按钮再点照样要问
+  // 枚举页面上可见的控件。新出现的按钮也要单独确认。
+  async describeAll(props) {
+    const rows = props.result.filter(p => /^\d+$/.test(p.name) && p.value && p.value.objectId);
+    const refs = [];
+    for (let i = 0; i < rows.length; i += 32) {
+      await Promise.all(rows.slice(i, i + 32).map(async p => {
+        const {node} = await this.cdp('DOM.describeNode', {objectId:p.value.objectId});
+        if (!node || !Number.isInteger(node.backendNodeId)) throw Error('stale');
+        refs[Number(p.name)] = node.backendNodeId;
+      }));
+    }
+    return refs;
+  }
   async nodeIds() {
     const ctx = await this.world();
-    const arr = await this.cdp('Runtime.evaluate', {expression: `Array.from(document.querySelectorAll('button,a[href],input[type=submit],input[type=button],input[type=image],[role=button],[role=link],[role=menuitem],[onclick],[tabindex]')).concat(Array.from(document.querySelectorAll('div,span,li,p,img,svg')).filter(e => getComputedStyle(e).cursor === 'pointer')).filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width >= 1 && r.height >= 1 && s.visibility !== 'hidden' && s.display !== 'none'; }).slice(0, 2000)`, contextId: ctx, objectGroup: 'viola-ids'});
-    const props = await this.cdp('Runtime.getProperties', {objectId: arr.result.objectId, ownProperties: true});
-    const ids = new Set();
-    for (const p of props.result) if (/^\d+$/.test(p.name) && p.value && p.value.objectId) ids.add((await this.cdp('DOM.describeNode', {objectId: p.value.objectId})).node.backendNodeId);
-    await this.cdp('Runtime.releaseObjectGroup', {objectGroup: 'viola-ids'}).catch(() => {});
-    return ids;
+    const arr = await this.cdp('Runtime.evaluate', {expression: `Array.from(new Set(Array.from(document.querySelectorAll('button,a[href],input[type=submit],input[type=button],input[type=image],[role=button],[role=link],[role=menuitem],[onclick],[tabindex]')).concat(Array.from(document.querySelectorAll('div,span,li,p,img,svg')).filter(e => getComputedStyle(e).cursor === 'pointer')))).filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width >= 1 && r.height >= 1 && s.visibility !== 'hidden' && s.display !== 'none'; }).slice(0, 2001)`, contextId: ctx, objectGroup: 'viola-ids'});
+    try {
+      const props = await this.cdp('Runtime.getProperties', {objectId: arr.result.objectId, ownProperties: true});
+      if (props.result.length > 2001) return null;
+      return new Set(await this.describeAll(props));
+    } finally { await this.cdp('Runtime.releaseObjectGroup', {objectGroup: 'viola-ids'}).catch(() => {}); }
   }
   forget() { this.refs = []; this.page = 0; }
 }

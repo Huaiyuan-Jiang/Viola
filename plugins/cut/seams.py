@@ -62,7 +62,7 @@ def read_audio(work, rel):
             raise Bad('当前不能解码。请用本地可读的录音。')
         args = [ff, '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file,pipe',
                 '-format_whitelist', 'wav,mov,mp4,m4a,3gp,3g2,mj2,mp3,flac,ogg,aac,matroska,webm,avi,asf,aiff',
-                '-vn', '-sn', '-dn', '-i', str(path), '-map', '0:a:0', '-vn', '-ar', str(RATE),
+                '-vn', '-sn', '-dn', '-dts_delta_threshold', '1000000', '-i', str(path), '-map', '0:a:0', '-vn', '-ar', str(RATE),
                 '-ac', '1', '-t', '3600.1', '-f', 's16le', 'pipe:1']
         p = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            timeout=180, creationflags=HIDE)
@@ -121,7 +121,7 @@ class Signal:
             risk.append('可能切掉擦音' if hiss and head else '可能切掉起音' if head else '出点仍有声')
         # 词头的擦音有时比转写早几十毫秒，淡入也可能削弱这段起音。
         elif head and word and not self.silent(pos, min(len(self.data), pos+6*BLOCK)):
-            risk.append('起音距入点不足 30 毫秒，请听淡入')
+            risk.append('起音距入点不足 30 毫秒，请核对淡入范围')
         if unsure:
             risk.append('词界未核，转写缺失或置信度低')
         valley = next((ms for ms in offsets(1000)
@@ -307,7 +307,7 @@ def analyze(work, doc, track, options, reel=None, stamps=None):
         if move:
             warnings.append(f'可挪{move:+d}毫秒')
         elif tail['risk'] or head['risk']:
-            warnings.append('未找到可安全移动的落点，请试听，连读可试10毫秒交叉淡化')
+            warnings.append('未找到可安全移动的落点，请先保留原样，连读可试10毫秒交叉淡化')
         detail = f'第{i+1}处 {at:.3f}秒 {left["id"]}「{tail["word"][-4:]}」接{right["id"]}「{head["word"][:4]}」。'
         detail += f'出点{tail["detail"]}，入点{head["detail"]}，停顿{pause*1000:.0f}毫秒。'
         detail += '，'.join(dict.fromkeys(warnings)) or '未见异常'
@@ -328,13 +328,13 @@ def analyze(work, doc, track, options, reel=None, stamps=None):
     places = {c['id']: [c['start'], c.get('in', 0), c['duration']] for c, old in zip(edits, clips) if c != old}
     if places:
         ops.apply_word_cuts(deepcopy(lane), places)
-    summary = f'共 {len(rows)} 个刀口，{issues} 个有问题或需复听，其中 {unknown} 个词界未核。超过 {long:g} 秒的空白有 {len(blanks)} 处。'
+    summary = f'共 {len(rows)} 个刀口，{issues} 个有问题或待核对，其中 {unknown} 个词界未核。超过 {long:g} 秒的空白有 {len(blanks)} 处。'
     if not rows:
         summary += '轨上只有一段，没有相邻剪口可比。'
     if any('未核' in n['text'] for n in notes) or unknown:
-        summary += '缺逐词时间请先用 material 转写，低置信度处请听原声。'
+        summary += '缺逐词时间请先用 material 转写，低置信度处请对照文稿和波形。'
     return dict(summary=summary, track=lane['id'], rows=rows+notes+blanks, places=places, changes=changes,
-                legend='出入点按原声计秒。斜线两边是前后各40毫秒的电平（dBFS）。转写可能偏0.05到0.1秒，擦音和起音需要试听确认。')
+                legend='出入点按原声计秒。斜线两边是前后各40毫秒的电平（dBFS）。转写可能偏0.05到0.1秒，擦音和起音靠数字无法确认。')
 
 
 def preview(folder, edit, cancelled=None):

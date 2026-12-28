@@ -165,6 +165,8 @@ def report(doc, spec, work, seen, issues, fixed):
         where = f'{spec["file"]}/{spec["viewed"]}'
         if not (Path(work) / rel).is_file():
             issues.append(dict(code='viewed', where=where, problem=f'写了看过 {rel}，但没有这个文件。', fix='把路径写对，或者从列表里拿掉。'))
+        elif seen['reads'] is not None and (old := seen['reads'].get(facts.relkey(work, rel))) and old != facts.sha(Path(work) / rel):
+            issues.append(dict(code='viewed', where=where, problem=f'{rel} 已变更或无法核对，读图记录对应的是旧版。', fix='请重新打开这张图再确认。'))
         elif seen['reads'] is not None and facts.relkey(work, rel) not in seen['reads']:
             twin = twins.get(facts.sha(Path(work) / rel))   # the same picture opened under another path: the record names that file, not this one
             issues.append(dict(code='viewed', where=where, problem=f'写了看过 {rel}，但运行记录里你没有用读图工具打开过它' + (f'（你打开的是内容相同的 {twin}）。' if twin else '。'),

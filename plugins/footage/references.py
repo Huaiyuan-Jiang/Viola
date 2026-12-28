@@ -14,13 +14,10 @@ CHAPTER = re.compile(r'第\s*(\d{1,5})\s*[话章卷]')
 IMAGES = {'.jpg', '.png', '.jpeg', '.webp', '.bmp'}
 
 
-def command(path, draft=False):
-    return (
-        'python .creator/kit/tool.py footage '
-        + ('--draft' if draft else '--auto')
-        + ' --text '
-        + shlex.quote(path)
-    )
+def command(path, draft=False, *, path_args=False):
+    prefix = 'python .creator/kit/tool.py footage ' + ('--draft' if draft else '--auto') + ' --text '
+    # 桌面进程接收单独的路径。只给独立检查的 shlex 调用方保留原来的文字格式。
+    return 'python .creator/kit/tool.py ' if path_args else prefix + shlex.quote('./' + path if path.startswith('-') else path)
 
 
 def citations(line):

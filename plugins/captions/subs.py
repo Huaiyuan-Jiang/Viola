@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from . import clip, parse, render
-from .common import Bad, MAX_SECONDS, out_path, parse_time, place_cmd, band_y, readable, secs
+from .common import Bad, quoted, MAX_SECONDS, out_path, parse_time, place_cmd, band_y, readable, secs
 from .tone import Sampler
 
 USAGE_SRT = ('captions srt 字幕.srt [--chars 每行字数] [--words 逐词时间.tsv] [--from 秒] [--to 秒] [--preset 名] [--style 样式.json] [--name 名] [--format mov|png] '
@@ -145,23 +145,34 @@ def run(args, ctx, two):
         extra.extend(warns)
     if two:
         merged_rel, merged_abs = out_path(work, name, '.srt')
-        merged_abs.write_bytes(merged_srt(pairs).encode('utf-8'))
-        extra.append(f'- 合并好的双语 srt：{merged_rel}（上面一行、下面一行，时间用上面那份的；要用时间线自带的文字轨就 cut subs {ep} {merged_rel}）。')
+        with merged_abs.open('xb') as sink:
+            sink.write(merged_srt(pairs).encode('utf-8'))
+        extra.append(f'- 合并好的双语 srt：{merged_rel}（上面一行、下面一行，时间用上面那份的；要用时间线自带的文字轨就 cut subs {quoted(ep)} {quoted(merged_rel)} --offset {secs(at)}）。')
         extra += [f'- 注意：{w}。' for w in warns[:10]]
     if a.format == 'png':
         return png_out(ctx, a, ep, name, at, cues, blocks, tones, W, H, top_y, bh, why, extra, painter)
     cache = {}
     blank = clip.blank_frame(W, bh)
-    ends = [(c[0], c[1]) for c in cues]
+    # 字幕按开始时间排列。后一句先结束时，仍要能回到被它盖住的长句。
+    active = []
+    cursor, last = 0, -1
 
     def frame_at(f):
+        nonlocal cursor, last
+        if f < last:
+            active.clear()
+            cursor = 0
+        last = f
         t = (f + 0.5) / float(fps)
-        k = -1
-        for i, (s, e) in enumerate(ends):
-            if s <= t < e:
-                k = i      # 几条重叠时留最晚开始的那条
-        if k < 0:
+        while active and cues[active[-1]][1] <= t:
+            active.pop()
+        while cursor < len(cues) and cues[cursor][0] <= t:
+            if t < cues[cursor][1]:
+                active.append(cursor)
+            cursor += 1
+        if not active:
             return blank
+        k = active[-1]
         key = (k, tones[k])
         if key not in cache:
             cache.clear()   # 状态按时间往前走，不会回头：只留最近一个，长片不占内存
@@ -203,13 +214,16 @@ def png_out(ctx, a, ep, name, at, cues, blocks, tones, W, H, top, bh, why, extra
         img = render.Image.new('RGBA', (W, bh), (0, 0, 0, 0))
         b.draw(img, top, None, tones[k - 1] == 'dark')
         rel, path = out_path(work, f'{name}_{k:03d}', '.png')
-        img.save(path, 'PNG')
+        with path.open('xb') as sink:
+            img.save(sink, 'PNG')
         first = first or rel
         cmds.append(place_cmd(ep, rel, at + c[0], c[1] - c[0], y, a.track))
-    list_rel, list_abs = out_path(work, f'{name}_放置命令', '.txt')
-    list_abs.write_bytes(('\n'.join(cmds) + '\n').encode('utf-8'))
+    list_rel, list_abs = out_path(work, f'{name}_放置命令', '.txt', ctx.get('scratch', '.creator/scratch'))   # 给成员照抄的，不放在用户看得到的素材里
+    copyable = ctx.get('copyable', lambda text, *argv: text)   # 写进文件的命令不经过软件回话那一处，用软件给的这个换好，名字里带什么符号都能照抄
+    with list_abs.open('xb') as sink:
+        sink.write((copyable('\n'.join(cmds), ep) + '\n').encode('utf-8'))
     lines = [f'{len(cues)} 张透明字幕图（PNG，带透明底）：{first} 起，每张 {W}×{bh}，是 {W}×{H} 画布里从第 {top} 行起的一条（只裁了上下）。{why}。',
-             f'- 先 cut track {ep} add video --name 字幕 加一条叠在最上面的画面轨（已经有就不用加），cut show {ep} 看编号，--track 写它。',
+             f'- 先 cut track {quoted(ep)} add video --name 字幕 加一条叠在最上面的画面轨（已经有就不用加），cut show {quoted(ep)} 看编号，--track 写它。',
              f'- 每条字幕一行 cut 命令，都写在 {list_rel}，一行一条照着敲（前面加 python {{kit}}/tool.py）。第一条：',
              f'  {cmds[0]}',
              '- y 把图放回它在画面上的原位，不要改；--at 是这条字幕在时间线上开始的秒。']

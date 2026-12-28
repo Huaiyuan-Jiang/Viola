@@ -9,7 +9,7 @@ let shown=null;const P=(channel,...args)=>inv(channel,...args,shown);
 contextBridge.exposeInMainWorld('creator',{
   showing:folder=>{const f=typeof folder==='string'?folder:null;if(f===shown)return;shown=f;ipcRenderer.send('creator:showing',f);},
   bootstrap:()=>inv('creator:bootstrap'),
-  browser:op=>inv('browser:op',String(op||'')),   // 内置浏览器：open 打开窗口、clear 清除所有登录（browser/host.cjs）
+  browser:(op,id)=>inv('browser:op',String(op||''),id,shown),   // 内置浏览器：open 打开窗口、clear 清除所有登录（browser/host.cjs）
   bootRecents:()=>inv('creator:boot-recents'),   // 首页先画：只拿记在本机的最近项目，不等上次的项目开完
   // 软件自带的检查在页面上的叫法 {文件名: 叫法}（main.cjs 的 creator:check-names，来源是 checks_templates 里的 title）：check-ui.js 载入时就要用，所以同步取一次
   studioGuard:(()=>{try{return ipcRenderer.sendSync('creator:studio-guard')===true;}catch(e){return false;}})(),   // studio-guard.js 在不在（同步，页面脚本跑之前就知道）
@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld('creator',{
   prefs:()=>inv('creator:pref','all'),
   setPref:(key,value)=>inv('creator:pref','set',String(key||''),value),
   resetPrefs:()=>inv('creator:pref','reset'),
-  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、最近一条记录（编号已隐藏）、待发几条；telemetry('notice','dismiss'|'agree') 说明框里点了哪个按钮（都是开着）；telemetry('choose',true|false) 设置里的开关；telemetry('clear') 清掉没发的
+  // 匿名用量统计（telemetry-ipc.cjs）：telemetry('status') 看开关、界面字和最近一条（编号已隐藏）；telemetry('shown') 说明框画出来了；telemetry('notice','dismiss'|'agree') 说明框里点了哪个按钮（都是开着）；telemetry('choose',true|false) 设置里的开关
   // 手机远控守护进程（remote-ipc.cjs）：remote('status'|'serve-start'|…)
   remote: (op, ...a) => inv('creator:remote:' + String(op || ''), ...a),
   telemetry:(op,value)=>inv('creator:telemetry',String(op||''),value),
@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('creator',{
   zoom:f=>{const n=Number(f);if(n>=0.5&&n<=2)webFrame.setZoomFactor(n);return webFrame.getZoomFactor();},
   // 两套界面（shell/lite/lite-host.cjs）：ui() 现在是哪套、setUi('classic'|'lite') 换、ready() 新界面画好了、fail(原因) 新界面自己坏了（会退回旧界面）、
   // say({text,paths,folder}) 说一句话或拖进文件：没有项目就自己建一个再交给 Viola；answer/to：这句是回答那个项目里等着的哪号问题、谁问的
-  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),say:o=>inv('lite:say',o&&typeof o==='object'?{text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
+  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),projectId:folder=>inv('lite:project-id',folder),say:o=>inv('lite:say',o&&typeof o==='object'?{projectId:o.projectId,text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
     cancelCopy:()=>inv('lite:cancel-copy'),warm:()=>inv('lite:warm'),onCopyProgress:fn=>{const h=(_,p)=>fn(p);ipcRenderer.on('lite:copy-progress',h);return()=>ipcRenderer.removeListener('lite:copy-progress',h);},
     prepareCut:folder=>inv('lite:prepare',{folder}),onCovered:fn=>{ipcRenderer.on('lite:covered',(_,m)=>fn(m&&typeof m==='object'?m:{}));},   // 剪辑页那一页备好（second-page.cjs）；被它盖住、露出来
     openClassic:o=>inv('lite:open-classic',o&&typeof o==='object'?{page:o.page,folder:o.folder}:{}),workKind:folder=>inv('lite:work-kind',{folder}),cover:folder=>inv('lite:cover',{folder}),
@@ -123,7 +123,7 @@ contextBridge.exposeInMainWorld('creator',{
   projectsDir:op=>inv('creator:projects-dir',String(op||'get')),
   encoders:op=>inv('creator:encoders',String(op||'status')),   // 导出能不能用显卡编码：status、check、retry（设置里那一行）
   bases:fresh=>inv('creator:bases',fresh===true),
-  // 反馈：feedback('prepare') 按下那一刻拍窗口；('send',{words,include,context}) 存下再交给设置里的命令；('resend') 补发；('open') 打开放反馈的文件夹；('settings') 发到哪
+  // 反馈：feedback('prepare') 按下那一刻拍窗口；('send',{words,include,context}) 存下再交给设置里的命令；('resend') 补发；('again',编号或 {id,to})、('drop',编号) 发到一半断了、还没定发给谁的那一份再发一次、不用再发；('open') 打开放反馈的文件夹；('settings') 发到哪
   feedback:(op,o)=>inv('creator:feedback',String(op||''),o),
   onFeedbackAuto:listener=>{const handler=(_,info)=>listener(info&&typeof info==='object'?info:null);ipcRenderer.on('creator:feedback-auto',handler);return()=>ipcRenderer.removeListener('creator:feedback-auto',handler);},
   seat:(op,o)=>inv('creator:seat',op,o),
@@ -143,6 +143,7 @@ contextBridge.exposeInMainWorld('creator',{
   openRecent:(folder,known)=>inv('creator:open-recent',folder,known&&typeof known==='object'?{history:known.history,count:known.count}:undefined),   // known：页面手上已经有的对话（同 snapshot），后台只给新来的
   forgetRecent:folder=>inv('creator:forget-recent',folder),
   snapshot:(force,known)=>P('creator:snapshot',force,known),
+  ackSends:(folder,ids)=>P('creator:ack-sends',folder,ids),
   // more.shown：对话里只显示这一句短话，AI 照样收到整段（按钮替用户发的长请求用）；第四个参数不是这样的对象就当没有
   ask:(text,to,folder,more)=>P('creator:ask',text,to,folder,more&&typeof more==='object'&&typeof more.shown==='string'?more.shown:''),
   tell:(text,to)=>P('creator:tell',text,to),
@@ -150,10 +151,10 @@ contextBridge.exposeInMainWorld('creator',{
   outsideStop:(folder,jobs)=>inv('creator:outside-stop',String(folder||''),jobs),
   resume:()=>P('creator:resume'),
   unqueue:()=>P('creator:unqueue'),   // 排着等开工的话不等了，拿回来（parallel.cjs）
-  waive:(name,reason,folder)=>P('creator:waive',name,reason,folder),
+  waive:(name,reason,folder,scope)=>P('creator:waive',name,reason,folder,scope),
   timeline:after=>P('creator:timeline',after),
   state:()=>P('creator:state'),
-  answer:(question,text,folder,to)=>P('creator:answer',question,text,folder,to),
+  answer:(question,text,folder,to,pick)=>pick?inv('creator:answer',question,text,folder,to,shown,pick):P('creator:answer',question,text,folder,to),
   openFolder:()=>P('creator:folder'),
   windowControl:action=>inv('creator:window',action),
   // 关窗口不丢活：托盘里点退出、还有 AI 在干活时主进程叫页面问一句（onQuitAsk），答了停下并退出就调 quit()
@@ -164,6 +165,7 @@ contextBridge.exposeInMainWorld('creator',{
   // 系统通知：notify() 查现在哪一档、上次有没有发出去；notify('mode','all'|'ask'|'off') 换档；notify('test') 试发一条。
   notify:(action,value)=>inv('creator:notify',action||'status',value),
   viewing:(page,folder)=>ipcRenderer.send('creator:viewing',page,folder),
+  film:(op,o)=>inv('creator:film',String(op||''),o&&typeof o==='object'?o:{}),onFilm:fn=>{const h=(_,m)=>fn(m&&typeof m==='object'?m:{});ipcRenderer.on('creator:film-event',h);return()=>ipcRenderer.removeListener('creator:film-event',h);},   // 审片（film-review/install.cjs）：要哪个项目都写在 o.folder 里
   onGoto:listener=>{const handler=(_,target)=>listener(target);ipcRenderer.on('creator:goto',handler);return()=>ipcRenderer.removeListener('creator:goto',handler);},
   onEvent:listener=>{const handler=(_,message)=>listener(message);ipcRenderer.on('creator:event',handler);return()=>ipcRenderer.removeListener('creator:event',handler);}
 });

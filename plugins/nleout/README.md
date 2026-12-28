@@ -25,12 +25,9 @@
 
 - 变速：OTIO 里片段带一个 `LinearTimeWarp.1` 特效，`time_scalar` 是倍数；片段在轨上的长度（`source_range` 的 duration）仍是时间线上的长度，轨上的位置不会错，素材用掉多少 = 长度 × 倍数，也写在 metadata 的 `source_frames_used`。FCPXML 里是 `timeMap`，两个点：`time=0s value=0s`、`time=片段长度 value=片段长度×倍数`，`start` 管素材从哪里起。倍数按千分之一取分数，所有时间仍是整帧的整数倍。
 - 关键帧：FCPXML 写音量（`adjust-volume`，分贝）、不透明度（`adjust-blend`）、缩放（`adjust-transform`）的 `keyframeAnimation`，时间从素材入点起算。曲线（六种内置加 `bezier:a:b`，算式和 `shell/cut/model.js` 一样）在弯的那一段中间补点，烘成更密的直线关键帧；音量里 `in`、`out`、`in_out` 那几段在分贝上走。静态的缩放、不透明度也写（`adjust-transform scale`、`adjust-blend amount`）。变速的片段不写关键帧（两样叠在一起时间要换算，没法核对），说明里写明。
-- OTIO 没有关键帧的标准写法：原样记在片段 `metadata.creator_interface.keyframes_not_applied`（以及 `opacity_not_applied`、`scale_not_applied`），导入后不会自己动，回话和说明里写「音量关键帧（.otio 里没写）」这样的话。
-- 位置、转角（包括它们的关键帧）：FCPXML 的单位和转向没有核对，两种文件都没写，照实列出。
-- 时间线上后来加的新属性（混合模式、蒙版、调色、调节片段等）两种文件都带不过去，回话和 `怎么打开.txt` 逐项列出处数，不悄悄丢。
-- 没有重新用 OpenTimelineIO 读取库和 FCPXML 的 DTD 核对过变速和关键帧，也没在真软件里打开过。元素先后（timeMap、adjust-transform、adjust-blend、adjust-volume、接在上面的片段、标记）照 FCPXML 1.10 的写法排，测试里按这个先后核。
-
-带不过去的会在回话和 `怎么打开.txt` 里逐项列出：倒放、转场、裁剪、镜像、位置和旋转（含关键帧）、声音淡入淡出、渐显渐隐、调色、混合模式、蒙版、纯色片段，OTIO 里还有不透明度、缩放和各种关键帧；文字只在 srt 里。
+- OTIO 把相接的叠化写成标准转场。画面渐显渐隐和独立声音轨的线性淡入淡出可以和透明空段叠化。与转场重叠的淡变、非线性淡变、视频原声的独立淡变只留数据。
+- OTIO 没有通用的运动和音量关键帧写法。片段的 `metadata.creator_interface.keyframes_not_applied` 保存原始关键帧。位置、缩放、旋转、不透明度、音量的静态数值也只作记录，导入后不会自动生效。需要在 Premiere 里继续改动作，请用 `deliver pr`。
+- FCPXML 没有写位置、转角、转场和淡变。两种格式都不能还原蒙版、调色、模糊、镜像、裁剪等效果。回话和 `怎么打开.txt` 会列出要补的片段和时间。文字另出 srt。
 
 ## 自检和验证
 
@@ -47,3 +44,5 @@
 ## 后期页处理过的画面
 
 用户在后期页处理过、也选了用的那几秒（打码、去水印这类），导出来的是处理好的画面；用到同一份素材别处的，只截用到的那几秒放进去，不带没处理过的。做好的小片在 `时间线/处理过的素材/导工程用/`，下次直接用。有几秒换不上的先退一次，说清第几秒、为什么；看过没问题、或者用户就要原画面，在原来的命令后面加 `--keep-raw "一句原因"` 照导，和 `cut export` 是同一个规矩、同一份记录。换哪几段只由软件自己的程序算（`shell/cut/mended-out.cjs`），插件里的 `mended.py` 只去问。
+
+画面轨静音时，FCPXML 只启用画面，保留其他轨道的声音。OTIO 在片段数据里标明原声静音，导入后请按说明关闭这些片段的原声。

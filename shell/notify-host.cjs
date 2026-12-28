@@ -10,17 +10,24 @@ const N = require('./notify.cjs');
 const MERGE_MS = 6000, MERGE_MAX_MS = 15000;
 
 // refresh：让主进程把最近几个项目重查一遍（查完它会调 observe）。viewing：窗口在前面、正开着哪个项目，不在前面就是 null。
-module.exports = function notifyHost({Notification, checking, silent = false, icon = null, exposeAttempts, userData, refresh, viewing, raise, navigate}) {
+// film：审片那头（film-review/install.cjs）{begin(文件夹, state), ended(一件事, 没人在干活了)}：带队做完一件先问它，出了成片它自己叫（在软件里，或者从下面的 filmed 过来），这里就不说「已完成」了
+module.exports = function notifyHost({Notification, checking, silent = false, icon = null, exposeAttempts, userData, refresh, viewing, raise, navigate, film = null}) {
   // 自查模式下的替身：谁 new 了它、调了 show，都只记一笔，不碰系统。
   class Recorder { static isSupported() { return true; } constructor(o) { this.o = o; } on() { return this; } show() { exposeAttempts.push({window: 'notification', call: 'show', at: Date.now(), title: this.o && this.o.title}); } }
   const Toast = checking ? Recorder : Notification;
   const file = path.join(userData, 'notify.json'), wouldShow = [], alive = new Set();
   let mode = 'all', seen = {}, pending = [], timer = null, firstAt = 0, busy = false, problem = null, sentAt = 0, pretend;   // pretend：只在自查时用，假装窗口在前面、正看着哪个项目
-  try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (N.MODES.includes(saved.mode)) mode = saved.mode; } catch {}
+  const safe = require('./safe-json.cjs');
+  function readMode() {
+    const r=safe.readJson(file,v=>v && N.MODES.includes(v.mode),{delays:[]});
+    mode=r.state==='missing'?'all':r.state==='ok'?r.value.mode:'off';
+    return mode;
+  }
+  readMode();
   function setMode(next) {
     if (!N.MODES.includes(next)) throw Error('没有这一档。');
-    mode = next; fs.mkdirSync(userData, {recursive: true}); fs.writeFileSync(file, JSON.stringify({mode}));
-    if (mode === 'off') { pending = []; clearTimeout(timer); timer = null; }
+    fs.mkdirSync(userData, {recursive: true}); safe.writeAtomic(file,JSON.stringify({mode:next})); mode=next;
+    prune();
     return status();
   }
   function deliver(n) {
@@ -34,18 +41,34 @@ module.exports = function notifyHost({Notification, checking, silent = false, ic
     t.on('show', () => { problem = null; sentAt = Date.now(); });
     t.show();
   }
-  function flush() { clearTimeout(timer); timer = null; const n = N.compose(pending); pending = []; if (n) deliver(n); }
+  function allowed(events) {
+    return N.pick(events,{mode:readMode(),viewing:checking && pretend!==undefined ? pretend : viewing()});
+  }
+  // 还排着的只留眼下该弹的：通知关了、正看着那个项目、问题已经答过的都去掉
+  function prune() {
+    pending = allowed(pending).filter(e => e.kind !== 'ask' || seen[e.folder]?.asks.includes(e.question));
+    if (!pending.length) { clearTimeout(timer); timer = null; }
+  }
+  function flush() { prune(); clearTimeout(timer); timer = null; const n = N.compose(pending); pending = []; if (n) deliver(n); }
   // 每次拿到最近几个项目的 state 都过一遍（首页刷新和定时重查都会进来）。
   function observe(rows) {
+    if (film) for (const r of rows || []) if (r && r.folder && r.state && !seen[r.folder]) film.begin(r.folder, r.state);
     const got = N.look(seen, rows); seen = got.seen;
-    const take = N.pick(got.events, {mode, viewing: checking && pretend !== undefined ? pretend : viewing()});
+    prune();
+    const made = film ? got.events.filter(e => e.kind === 'done') : [];
+    hold(allowed(got.events.filter(e => !made.includes(e))));
+    for (const e of made) film.ended(e, !seen[e.folder].busy).catch(() => false).then(took => { if (!took) hold(allowed([e])); });
+  }
+  // 成片做好了那一句：title、body 是审片那头写的，点了直接进那条片子。通知关着、只提醒要回复的、弹不了：回 false，它改在软件里说
+  function filmed(e) { if (readMode() !== 'all' || !checking && !Toast.isSupported()) return false; hold([Object.assign({}, e, {kind: 'film'})]); return true; }
+  function hold(take) {
     if (!take.length) return;
     if (!pending.length) firstAt = Date.now();
     pending.push(...take); clearTimeout(timer);
     timer = setTimeout(flush, Math.max(0, Math.min(MERGE_MS, firstAt + MERGE_MAX_MS - Date.now())));
   }
   async function tick() {
-    if (mode === 'off' || busy) return;
+    if (busy || readMode() === 'off') return;
     busy = true; try { await refresh(); } catch {} finally { busy = false; }
   }
   function test() {
@@ -53,7 +76,7 @@ module.exports = function notifyHost({Notification, checking, silent = false, ic
     return status();
   }
   // 软件自己要说的一句（关窗口收进托盘时那句）：通知关了就不说
-  function say(n) { if (mode !== 'off') deliver(n); }
-  function status() { return {mode, supported: checking ? true : Toast.isSupported(), problem, sentAt}; }
-  return {observe, tick, setMode, test, say, status, wouldShow, flush, get pending() { return pending.length; }, get toastClass() { return Toast; }, pretend(folder) { if (checking) pretend = folder; }, get mode() { return mode; }};
+  function say(n) { if (readMode() !== 'off') deliver(n); }
+  function status() { return {mode:readMode(), supported: checking ? true : Toast.isSupported(), problem, sentAt}; }
+  return {observe, filmed, tick, setMode, test, say, status, wouldShow, flush, get pending() { return pending.length; }, get toastClass() { return Toast; }, pretend(folder) { if (checking) pretend = folder; }, get mode() { return mode; }};
 };

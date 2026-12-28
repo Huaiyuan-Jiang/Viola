@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import wave
 from pathlib import Path
 
@@ -26,7 +27,23 @@ LEXICON = Path('配音') / '读法.json'
 VOICE_ID = re.compile(r'[\w.\-]{1,100}')   # 音色编号拼进服务商的网址，不许带斜杠、问号、空格这类能改写网址的字
 UNREADABLE = (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError)   # 服务商回的内容形状不对（不是 JSON、缺字段、不是对象、数大到 int() 变不了）
 SAMPLE_RATE = '48000'
-ctx_stopping = None   # 这件活被停下时回 True 的函数（ctx 里的 stopping），本机配音念的时候隔一会儿看一次
+NOW = threading.local()   # 这条命令的 ctx 里的 stopping。一条命令一个线程，两位成员同时配音各看各的，不会看成别人的
+
+
+def ctx_stopping():
+    """这件活被停下了没有：本机配音念的时候隔一会儿看一次，云端每句送出去以前看。"""
+    look = getattr(NOW, 'stopping', None)
+    return bool(look and look())
+
+
+class Unsent(Bad):
+    """准许的字数不够或没记下来，这一句没有送出去。"""
+
+
+def unless_stopped(action):
+    if ctx_stopping():
+        raise Bad('配音已停下，这一句没有发出去。')
+    return action()
 
 
 class Parser(argparse.ArgumentParser):
@@ -184,17 +201,41 @@ def seconds_of(path):
 GAP = 0.35   # 整段里句与句之间留的停顿（秒）
 
 
-def join_all(out, files, stem):
+def own(work, out):
+    """锁和还没拼完的整段放在软件自己的文件夹里，用户翻配音文件夹看不到。回它们的名字开头：一个配音文件夹一个，位置换种写法也是同一个。"""
+    box = Path(os.path.realpath(work)) / '.creator' / 'scratch' / '配音'
+    box.mkdir(parents=True, exist_ok=True)
+    if Path(os.path.realpath(box)) != box:
+        raise Bad('.creator/scratch/配音 这一路上有指到别处的链接，没有往里写，也没有发给任何服务。请用户把它删掉再合成。')
+    return box / hashlib.sha256(os.path.realpath(out).casefold().encode()).hexdigest()[:16]
+
+
+def sweep(out, spare):
+    """上次软件中途被关掉留下的，锁在手里的时候收掉。软件文件夹里的认名字；以前的版本放在配音文件夹里，只收认得准的：
+    空的 .正在出，和开头写的长度跟实际对不上的 .整段_（没写完的都这样）。别的都不动；还有人开着的删不掉，也不动。"""
+    def half(p):
+        with p.open('rb') as f:
+            head = f.read(44)
+        return not head or head[:4] == b'RIFF' and head[36:40] == b'data' and int.from_bytes(head[40:44], 'little') + 44 != p.stat().st_size
+
+    for p in [*spare.parent.glob(spare.name + '_*'), out / '.正在出', *out.glob('.整段_' + '[a-z0-9_]' * 8 + '.wav')]:
+        with contextlib.suppress(OSError):
+            if p.parent == spare.parent or p.is_file() and (half(p) if p.suffix else not p.stat().st_size):
+                p.unlink()
+
+
+def join_all(work, out, files, stem):
     """每句都出好了：按顺序接成一份 <文稿名>_整段.wav（句间留 GAP 秒），用户要「一个音频文件」时直接给它。格式对不上就不接，回 None。
     那个名字已经有了就一点都不动它（可能是用户修过、放上时间线的，或者他自己放的）：内容一样就用它，不一样，这次的叫 _整段_2、_整段_3。"""
-    part, n = None, 1
+    part, created, stamp, n = None, None, None, 1
+    spare = own(work, out)
     try:
         with wave.open(str(files[0]), 'rb') as first:
             params = first.getparams()
-        hold, name = tempfile.mkstemp(prefix='.整段_', suffix='.wav', dir=out)   # 自己新建的一个，不碰用户的，也不和别的任务共用
-        os.close(hold)
+        hold, name = tempfile.mkstemp(prefix=spare.name + '_', suffix='.wav', dir=spare.parent)   # 自己新建的一个，不碰用户的，也不和别的任务共用
         part = Path(name)
-        with wave.open(str(part), 'wb') as w:
+        with os.fdopen(hold, 'w+b') as stream, wave.open(stream, 'wb') as w:
+            created = os.fstat(stream.fileno())
             w.setparams(params)
             gap = bytes(int(params.framerate * GAP) * params.sampwidth * params.nchannels)   # 静音
             for i, f in enumerate(files):
@@ -202,6 +243,10 @@ def join_all(out, files, stem):
                     if (r.getframerate(), r.getsampwidth(), r.getnchannels()) != (params.framerate, params.sampwidth, params.nchannels):
                         raise ValueError
                     w.writeframes((gap if i else b'') + r.readframes(r.getnframes()))
+        if not os.path.samestat(created, part.lstat()):
+            return None
+        with part.open('rb') as stream:
+            stamp = hashlib.file_digest(stream, 'sha256').digest()
         while True:
             target = out / (f'{stem}_整段.wav' if n == 1 else f'{stem}_整段_{n}.wav')
             if target.is_file() and filecmp.cmp(part, target, shallow=False):
@@ -216,30 +261,70 @@ def join_all(out, files, stem):
     finally:
         if part is not None:
             with contextlib.suppress(OSError):
-                part.unlink(missing_ok=True)
+                if created and os.path.samestat(created, part.lstat()):   # 还是自己建的那个
+                    same = not stamp   # 没拼完就停了：半截的，没人用得上
+                    if stamp:
+                        with part.open('rb') as stream:
+                            same = hashlib.file_digest(stream, 'sha256').digest() == stamp
+                    if same:
+                        part.unlink()
 
 
 def write_manifest(out, data):
-    (out / '清单.json').write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+    def encoded(name, doc):
+        raw = name.encode() + json.dumps(doc, ensure_ascii=False).encode()
+        stamped = dict(doc, written_sha256=hashlib.sha256(raw).hexdigest())
+        return (json.dumps(stamped, ensure_ascii=False, indent=2) + '\n').encode()
+
+    for n in range(1, 1001):
+        path = out / ('清单.json' if n == 1 else f'清单_{n}.json')
+        old = None
+        if os.path.lexists(path):
+            if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
+                continue
+            try:
+                old = path.read_bytes()
+                doc = json.loads(old)
+                doc.pop('written_sha256')
+                if old != encoded(path.name, doc):
+                    continue
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+        raw = encoded(path.name, data)
+        with tempfile.NamedTemporaryFile(dir=out, delete=False) as f:
+            f.write(raw)
+        src = Path(f.name)
+        if src.read_bytes() != raw or old is not None and (path.is_symlink() or path.read_bytes() != old):
+            raise Bad('写入期间配音清单有变动，已保留。')
+        if old is None:
+            src.rename(path)
+        else:
+            src.replace(path)
+        return path
+    raise Bad('没有空闲的清单文件名，已有文件都保留了。')
 
 
 @contextlib.contextmanager
-def alone(out):
+def alone(work, out):
     """同一个配音文件夹同一时刻只出一份：两个成员给同一份稿子试两个声音，清单和整段会互相盖。进程没了锁就放开。"""
+    spare = own(work, out)
     if os.name != 'nt':
         yield
         return
     import msvcrt
-    path = out / '.正在出'
-    with open(path, 'a+b') as lock:
-        try:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            raise Bad('这份文稿正在配音（另一条命令还没做完）。等它做完再运行；要同时试别的声音，用 --out 换一个文件夹。') from None
-        yield
-    with contextlib.suppress(OSError):
-        path.unlink()
+    path = spare.with_name(spare.name + '.lock')
+    try:
+        with open(path, 'a+b') as lock:
+            try:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise Bad('这份文稿正在配音（另一条命令还没做完）。等它做完再运行；要同时试别的声音，用 --out 换一个文件夹。') from None
+            sweep(out, spare)
+            yield
+    finally:
+        with contextlib.suppress(OSError):   # 别人正开着（拿着锁，或者正来拿）就删不掉，留给他删
+            path.unlink()
 
 
 def synthesize(a, work, user_dir, ctx):
@@ -275,9 +360,51 @@ def synthesize(a, work, user_dir, ctx):
             raise Bad(f'第 {i} 句有 {len(spoken)} 个字符，超过 {mod.NAME} 单次上限 {mod.MAX_TEXT}，请先拆短。')
         key = cache_key(mod.NAME, model, voice_id, spoken)
         items.append(dict(index=i, text=text, spoken=spoken, key=key, file=(sounds / f'{key}.wav')))
+    with alone(work, out):
+        return produce(a, work, out, sounds, script, items, model, voice_id, project, why, user_dir, ctx)
+
+
+def pending_name(key, audio):
+    stamp = hashlib.sha256(key.encode() + audio).hexdigest()
+    return f'.{key}.{stamp}.待转码.mp3'
+
+
+def keep_raw(work, out, sounds, key, audio):
+    """花钱出的原音：先在软件自己的文件夹里写全、落到硬盘，再换成「待转码」的名字。写到一半停了（硬盘满、断电），
+    那个名字下面不会有半截的，不然 checked_raw 会当成别人改过，整份文稿再也配不了。断电留下的半截由 sweep 收。"""
+    spare, raw = own(work, out), sounds / pending_name(key, audio)
+    hold, name = tempfile.mkstemp(prefix=spare.name + '_', suffix='.mp3', dir=spare.parent)
+    try:
+        with os.fdopen(hold, 'wb') as stream:
+            stream.write(audio)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.rename(name, raw)   # 不用 replace：已经有同名的不盖
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
+    return raw
+
+
+def checked_raw(sounds, key):
+    candidates = list(sounds.glob(f'.{key}.*待转码.mp3'))
+    if not candidates:
+        return None
+    raw = candidates[0]
+    if (len(candidates) != 1 or raw.resolve() != raw or not raw.is_file() or raw.stat().st_nlink != 1
+            or raw.name != pending_name(key, raw.read_bytes())):
+        raise Bad('待转码录音有变动或来源不明，已保留，未重新合成。请先核对声音目录里的原音。')
+    return raw
+
+
+def produce(a, work, out, sounds, script, items, model, voice_id, project, why, user_dir, ctx):
+    mod, local = a.mod, getattr(a.mod, 'LOCAL', False)
     todo, need = {}, 0
     for it in items:
-        if not it['file'].is_file() and it['key'] not in todo:
+        it['cached'] = it['file'].is_file()
+        it['raw'] = None if local or it['cached'] else checked_raw(sounds, it['key'])
+        if not it['cached'] and it['key'] not in todo and it['raw'] is None:
             todo[it['key']] = it
             need += mod.estimate(it['spoken'])
     if not local and need > a.max_chars:
@@ -285,35 +412,64 @@ def synthesize(a, work, user_dir, ctx):
                 f'确认要这么多就调高 --max-chars，或者先拆文稿。'), 1
 
     if local:   # 一批念完，只载入一次模型；没念完的下次接着念
-        with alone(out):
-            for it in items:
-                it['cached'] = it['file'].is_file()
-            made, why_not = mod.batch(list(todo.values()), sounds, a.voice, convert, ctx_stopping)
-            for it in todo.values():
-                it['cached'] = False
-            return finish(work, out, sounds, items, mod, a, model, project, 0, made, f'还没念完：{why_not}' if why_not else '', why)
+        made, why_not = mod.batch(list(todo.values()), sounds, a.voice, convert, ctx_stopping)
+        return finish(work, out, sounds, items, mod, a, model, project, 0, made, f'还没念完：{why_not}' if why_not else '', why)
+    if any(not it['cached'] for it in items) and not shutil.which('ffmpeg'):
+        raise Bad(NO_FFMPEG)
     spend, words = allow.check(work, ctx, script.relative_to(work).as_posix(), mod.NAME, a.max_chars, need, [model, voice_id, *(it['spoken'] for it in items)]) if todo else (None, '')   # 项目开着 voice、成员填了上限，都不是用户的准许
     if words:
         return words, 1
-    key = net.read_key(user_dir, mod.KEY_FILE, mod.NAME)
-    call = lambda action: net.call(mod.NAME, key, action)
-    used, made, failure = 0, 0, ''
+    key = net.read_key(user_dir, mod.KEY_FILE, mod.NAME) if todo else None
+    used, made, failure, owed = 0, 0, '', 0   # owed：正在出的这一句还没记的字数
+
+    def count():
+        nonlocal owed
+        if owed and (not spend or not spend(owed)):
+            raise Unsent('用户准许的字数用完了，或者用掉多少没能记下来。再运行同一条命令看要不要再问他。')
+        owed = 0   # 服务商说忙、再送一次的，不多记
+
+    def send(action):   # 排到号、真要送出去的那一刻：叫停了就不送也不记，没停才记字数，记下了才送
+        unless_stopped(count)
+        return action()
+    call = lambda action: net.call(mod.NAME, key, lambda: send(action))
     for it in items:
+        if not it['file'].is_file() and ctx_stopping():   # 叫停以后一句都不再送，也不再记字数
+            failure = f'配音已停下，第 {it["index"]} 句没有发出去。'
+            break
         it['cached'] = it['file'].is_file()
         if it['cached']:
             continue
-        if not spend(mod.estimate(it['spoken'])):
-            failure = f'第 {it["index"]} 句没有送出去：用户准许的字数用完了，或者用掉多少没能记下来。再运行同一条命令看要不要再问他。'
-            break
+        raw = it['raw']
+        resume = raw is not None
         try:
-            audio, ext, chars = mod.synth(key, call, a.voice, it['spoken'], model)
-            raw = sounds / f'.{it["key"]}.{ext}'
-            raw.write_bytes(audio)
+            if not resume:
+                owed = mod.estimate(it['spoken'])
+                audio, _, chars = mod.synth(key, call, a.voice, it['spoken'], model)
+                used += chars
+                raw = keep_raw(work, out, sounds, it['key'], audio)
+                count()   # 服务商那份没走 call 的，也不漏记
+            if checked_raw(sounds, it['key']) != raw:
+                raise Bad('找不到待转码的原音。')
+            with tempfile.NamedTemporaryFile(dir=sounds, suffix='.wav', delete=False) as temp:
+                target = Path(temp.name)
+                original = os.fstat(temp.fileno())
             try:
-                convert(raw, sounds / f'.{it["key"]}.wav')
+                convert(raw, target)
+                converted = target.read_bytes()
+                if seconds_of(target) <= 0:
+                    raise Bad('转出的录音没有声音，已保留原音。')
+                if (not os.path.samestat(original, target.lstat()) or target.read_bytes() != converted
+                        or checked_raw(sounds, it['key']) != raw):
+                    raise Bad('转码时文件有变动，已保留。')
+                os.rename(target, it['file'])
+                if checked_raw(sounds, it['key']) == raw:
+                    raw.unlink()
             finally:
-                raw.unlink(missing_ok=True)
-            os.replace(sounds / f'.{it["key"]}.wav', it['file'])
+                if target.is_file() and os.path.samestat(original, target.lstat()) and not target.stat().st_size:
+                    target.unlink()
+        except Unsent as error:
+            failure = f'第 {it["index"]} 句没有发出去：{error}'
+            break
         except Bad as error:
             failure = f'第 {it["index"]} 句出声失败：{error}'
             break
@@ -323,7 +479,6 @@ def synthesize(a, work, user_dir, ctx):
         except OSError:
             failure = f'第 {it["index"]} 句出声失败：声音文件写不进配音文件夹（只读、被别的程序占着，或磁盘满了）。'
             break
-        used += chars
         made += 1
         it['cached'] = False
         # 同一份文稿里重复的句子，前面出好了后面就是缓存
@@ -334,15 +489,16 @@ def finish(work, out, sounds, items, mod, a, model, project, used, made, failure
     local = getattr(mod, 'LOCAL', False)
     rows = []
     for it in items:
+        it.setdefault('cached', True)   # 停下以后没轮到的，有声音就是以前出好的
         if not it['file'].is_file():
             continue
         rows.append(dict(index=it['index'], text=it['text'], spoken=it['spoken'], file=it['file'].relative_to(work).as_posix(),
                          seconds=seconds_of(it['file']), cached=it['cached']))
-    whole = join_all(out, [work / r['file'] for r in rows], Path(a.script).stem) if rows and len(rows) == len(items) and not failure else None
+    whole = join_all(work, out, [work / r['file'] for r in rows], Path(a.script).stem) if rows and len(rows) == len(items) and not failure else None
     old = [] if whole else sorted(p.relative_to(work).as_posix() for p in out.glob('*.wav') if p.name.startswith(f'{Path(a.script).stem}_整段'))
-    write_manifest(out, dict(provider=mod.NAME, voice=a.voice, model=model, project=project, used_chars=used, items=rows,
+    report = write_manifest(out, dict(provider=mod.NAME, voice=a.voice, model=model, project=project, used_chars=used, items=rows,
                              **({'whole': whole.relative_to(work).as_posix()} if whole else {})))
-    manifest = (out / '清单.json').relative_to(work).as_posix()
+    manifest = report.relative_to(work).as_posix()
     note = ('\n' + why) if why else ''
     if old:   # 没拼成新的：以前那份留着，说清楚不是这次的
         note += f'\n{"、".join(old)} 是以前的旧录音，不是这次出的，别当成品交给用户，也别删。'
@@ -358,11 +514,13 @@ def finish(work, out, sounds, items, mod, a, model, project, used, made, failure
 def run(args, ctx):
     if args and args[0] in ('help', '--help', '-h'):
         return USAGE, 0
+    if len(args) == 2 and args[0] == 'question':   # 软件自己来拿：带着这个核对码的问话怎么写（plugin.json 的 order_mark）
+        said = allow.kept_question(ctx['work'], args[1])
+        return (json.dumps(said, ensure_ascii=False), 0) if said else ('没有这一单的问话。把同一条配音命令再跑一次，软件会重新写好。', 1)
     if not args or args[0] not in ('合成', '音色', '额度'):
         return USAGE, 1
-    global ctx_stopping
     work, user_dir = Path(ctx['work']), os.environ.get('CREATOR_USER_DIR', '').strip()
-    ctx_stopping = ctx.get('stopping')
+    NOW.stopping = ctx.get('stopping')
     try:
         a = parser().parse_args(args)
         a.provider = ALIASES.get(a.provider, a.provider)

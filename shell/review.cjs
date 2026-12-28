@@ -78,53 +78,67 @@ function boxOf(box,size){
 }
 function cleanText(text){const t=typeof text==='string'?text.replace(/\r\n?/g,'\n').trim():'';if(!t)throw Error('这一条还没写字。');return t.slice(0,MAX_TEXT);}
 
+// 看片记录下面这一个文件夹里的记录。有坏条目的那一份给 null，跳过：不让一份坏记录挡住打开别的视频、列对比候选
+function recordIn(folder,d){
+  if(!d.dir)return null;let data;try{const got=inside.readCapped(folder,DIR+'/'+d.name+'/'+FILE,MAX_RECORD);if(!got||got.big)return null;data=JSON.parse(got.text);}catch{return null;}
+  return goodData(data)&&typeof data.video==='string'&&dirOf(data.video)===DIR+'/'+d.name?data:null;
+}
+// 每份记录各读一遍，只要字，不看帧图：{video, notes}，每条带 old。读完一份让开一下，记过很多片子的项目也不会把软件卡住（审片的卡和「没交的」用）
+async function* each(folder){
+  for(const d of inside.list(folder,DIR)){await new Promise(ok=>setImmediate(ok));const data=recordIn(folder,d);if(!data||!data.notes.length)continue;
+    const hit=video(folder,data.video),now=hit?versionOf(hit.st):null;yield {video:data.video,notes:data.notes.map(n=>({...n,old:!now||!sameVersion(n.version,now)}))};}
+}
 // 项目里所有记过条目的视频：给看片页列「别的视频上记的」。视频没了的也列（记录还在，点开照样看、删、发）；条目删光了、只剩图的也列，好进去清掉。
 function index(folder){
   const out=[];
-  for(const d of inside.list(folder,DIR)){if(!d.dir)continue;let data;try{const got=inside.readCapped(folder,DIR+'/'+d.name+'/'+FILE,MAX_RECORD);if(!got||got.big)continue;data=JSON.parse(got.text);}catch{continue;}
-    // 有坏条目的那一份跳过：不让一份坏记录挡住打开别的视频、列对比候选
-    if(!goodData(data)||typeof data.video!=='string'||dirOf(data.video)!==DIR+'/'+d.name)continue;
+  for(const d of inside.list(folder,DIR)){const data=recordIn(folder,d);if(!data)continue;
     const loose=data.notes.length?0:frames(folder,data.video,[]).loose.length;if(!data.notes.length&&!loose)continue;
     out.push({video:data.video,count:data.notes.length,loose,unsent:data.notes.filter(n=>!n.sent).length,exists:!!video(folder,data.video)});}
   return out.sort((a,b)=>a.video.localeCompare(b.video,'zh'));
 }
-function open(folder,rel){
+// alone：只要这一条的，不列「别的视频上记的」（那要把每份记录都读一遍）
+function open(folder,rel,alone){
   const w=which(folder,rel),data=read(folder,w.rel);
   if(!w.st&&!data.notes.length&&!frames(folder,w.rel,[]).loose.length)throw Error('这个视频找不到了，可能被挪走或删掉了。');
   return {video:w.rel,name:w.rel.split('/').pop(),missing:!w.st,version:w.st?versionOf(w.st):null,url:w.st?mediaUrl(w.rel,w.st,folder):null,
-    ...view(folder,w.rel,data,w.st),others:index(folder).filter(x=>x.video!==w.rel)};
+    ...view(folder,w.rel,data,w.st),others:alone===true?[]:index(folder).filter(x=>x.video!==w.rel)};
 }
 // 记一条：jpeg 是页面画好的那一帧；seen 是页面打开时这个文件的大小和修改时间（帧是从那一版里取的）。
 // 存的时候再看一次文件：已经被换成新的一版了，这一条照样记在页面正在放的那一版上，回 changed 让页面照实说。
+// gone：审片那边用的，正看着的那一份被收走了也照样记，记在它原来的路径上、写明是 seen 那一版（film-review/host.cjs）。
+// bare：也是审片那边用的，图还没取到人就离开了，明说没有图的先记下字和位置，图以后补（picture）；没明说的照旧不记。
+function jpegOf(x){if(!(x instanceof Uint8Array)||x.length<4||x.length>MAX_JPEG||x[0]!==0xFF||x[1]!==0xD8)throw Error('这一帧的图没取到。');return x;}
 function save(folder,rel,o){
-  const hit=video(folder,rel);if(!hit)throw Error('这个视频找不到了，可能被挪走或删掉了。');
+  const had=!!(o&&o.seen&&Number.isFinite(o.seen.size)&&Number.isFinite(o.seen.mtime)),hit=video(folder,rel)||(o&&o.gone===true&&had?which(folder,rel):null);if(!hit)throw Error('这个视频找不到了，可能被挪走或删掉了。');
   // 页面说了这一帧是从哪个视频上取的：和要记到的这个不是同一个，就不记（取帧的工夫换了视频）
   if(o&&o.from!=null&&String(o.from).toLowerCase()!==String(rel).toLowerCase()&&String(o.from).toLowerCase()!==hit.rel.toLowerCase())throw Error('这一帧是在别的视频上取的，没有记到这个视频上。');
   const text=cleanText(o&&o.text),t=Number(o&&o.t);if(!Number.isFinite(t)||t<0||t>MAX_T)throw Error('这一刻的时间不对。');
   // 记一段（有结束时间）：end_t 不写或 null 就是记一刻，和以前一样；写了就必须是数字、比开始晚、不过上限，不对就不记（不悄悄当成没写）。
   const hasEnd=o&&o.end_t!=null,endT=hasEnd?Math.round(o.end_t*1e6)/1e6:null;
   if(hasEnd&&!(Number.isFinite(o.end_t)&&o.end_t>t&&o.end_t<=MAX_T&&endT>Math.round(t*1e6)/1e6))throw Error('这一段的结束时间不对。');
-  const jpeg=o&&o.jpeg instanceof Uint8Array?o.jpeg:null;
-  if(!jpeg||jpeg.length<4||jpeg.length>MAX_JPEG||jpeg[0]!==0xFF||jpeg[1]!==0xD8)throw Error('这一帧的图没取到。');
-  const seen=o&&o.seen&&Number.isFinite(o.seen.size)&&Number.isFinite(o.seen.mtime)?{size:o.seen.size,mtime:o.seen.mtime}:versionOf(hit.st);
+  const jpeg=o&&o.bare===true&&o.jpeg==null?null:jpegOf(o&&o.jpeg);
+  const seen=had?{size:o.seen.size,mtime:o.seen.mtime}:versionOf(hit.st);
   // 画面上框出的一处：不带就和以前一样；带了就必须是视频原尺寸里的整数像素框、在画面里，不对就不记（不悄悄丢掉框）
   const boxed=o&&o.box!=null?boxOf(o.box,o.size):null;if(o&&o.box!=null&&!boxed)throw Error('画面上框的那一处不对，没有记。');
   const data=read(folder,hit.rel);if(data.notes.length>=MAX_NOTES)throw Error('这个视频上记的条目太多了，先删掉一些。');
-  const id=crypto.randomBytes(4).toString('hex'),frame=dirOf(hit.rel)+'/'+id+'_'+stamp(t)+'.jpg';
-  inside.write(folder,frame,jpeg);
+  const id=crypto.randomBytes(4).toString('hex'),frame=jpeg&&dirOf(hit.rel)+'/'+id+'_'+stamp(t)+'.jpg';
+  if(frame)inside.write(folder,frame,jpeg);
   data.notes.push({id,t:Math.round(t*1e6)/1e6,...(hasEnd?{end_t:endT}:{}),...(boxed||{}),text,frame,at:new Date().toISOString(),version:seen,sent:null});
   write(folder,hit.rel,data);
-  return {...view(folder,hit.rel,data,hit.st),id,changed:!sameVersion(seen,versionOf(hit.st))};
+  return {...view(folder,hit.rel,data,hit.st),id,changed:!hit.st||!sameVersion(seen,versionOf(hit.st))};
 }
 // 改、删、标发过、清图：对着记录做，视频不在了也能做。
-function change(folder,rel,fn){const w=which(folder,rel),data=read(folder,w.rel);fn(data,w.rel);write(folder,w.rel,data);return view(folder,w.rel,data,w.st);}
+function change(folder,rel,fn){const w=which(folder,rel),data=read(folder,w.rel);const after=fn(data,w.rel);write(folder,w.rel,data);if(after)after();return view(folder,w.rel,data,w.st);}
 // 发出去以后又改了字的条目记下改的时间（edited_at），「只发有变化的」时用它认出来；没发过的条目不用记，它本来就还没发。
 function edit(folder,rel,id,text){const t=cleanText(text);return change(folder,rel,data=>{const n=data.notes.find(x=>x.id===id);if(!n)throw Error('这一条已经不在了。');if(n.sent&&n.text!==t)n.edited_at=new Date().toISOString();n.text=t;});}
+// 给没有图的那一条补上图；已经有图的不动。
+function picture(folder,rel,id,jpeg){const pic=jpegOf(jpeg);return change(folder,rel,(data,v)=>{const n=data.notes.find(x=>x.id===id);if(!n||present(folder,v,n))return;n.frame=dirOf(v)+'/'+id+'_'+stamp(n.t)+'.jpg';inside.write(folder,n.frame,pic);});}
 // 删：从记录里拿掉。发出去过的条目，帧图留着（发出去的话里还指着它，「清掉」时才删）；没发过的连帧图一起删。
 function remove(folder,rel,ids){
   const want=new Set(Array.isArray(ids)?ids.filter(x=>typeof x==='string'):[]);
   return change(folder,rel,(data,v)=>{const gone=data.notes.filter(n=>want.has(n.id));data.notes=data.notes.filter(n=>!want.has(n.id));
-    for(const n of gone){const f=!n.sent&&frameOf(v,n);if(f)inside.remove(folder,f);}});
+    const keep=new Set(data.notes.map(n=>frameOf(v,n)));
+    return ()=>{for(const n of gone){const f=!n.sent&&frameOf(v,n);if(f&&!keep.has(f))inside.remove(folder,f);}};});
 }
 // 发出去了：这几条记下发的时间。只在核心收下这句话以后调；核心当时还没确认递到（unconfirmed）的也照实记下。
 // changedOnly（只发有变化的）：除了还没发过的，发出去以后又改过字的条目（edited_at）也再标一次，发的时间换成这一次；不带它时和以前完全一样。
@@ -137,8 +151,10 @@ function sent(folder,rel,ids,at,unconfirmed,changedOnly){
   return change(folder,rel,data=>{for(const n of data.notes){if(!want.has(n.id)||!same(n,want.get(n.id)))continue;
     if(!n.sent||(changedOnly===true&&n.edited_at)){n.sent=when;delete n.edited_at;if(unconfirmed)n.unconfirmed=true;else delete n.unconfirmed;}}});
 }
+// 排着队还没交出去就拿回来的：这几条改回没发过
+function unsent(folder,rel,ids){const want=new Set(ids);return change(folder,rel,data=>{for(const n of data.notes)if(want.has(n.id)){n.sent=null;delete n.unconfirmed;}});}
 // 清掉条目已经删掉、只剩下的帧图（以前发出去的话里指着它们的，清掉以后就打不开了，页面上照实说）。
-function tidy(folder,rel){return change(folder,rel,(data,v)=>{for(const f of frames(folder,v,data.notes).loose)inside.remove(folder,f);});}
+function tidy(folder,rel){return change(folder,rel,(data,v)=>()=>{for(const f of frames(folder,v,data.notes).loose)inside.remove(folder,f);});}
 
 // 并排对比两个视频（基准、对比）：两个都得是项目里真有的视频（路径过 inside.cjs，不许 ..、隐藏目录、项目外、不是视频），各给一个能放的地址。
 // clips 是可以换着拿来对比的别的视频：两个视频各自所在文件夹里的视频、看片页记过条的视频，加上调用方另给的（extra，比如项目根目录下的，inside.cjs 不列根目录）；
@@ -169,9 +185,12 @@ function serve(folder,req){
   const p=inside.parts(rel),name=p?p[p.length-1]:'';
   const ok=p&&(isVideo(name)||isPicture(name));
   // 检查的证据图在 .creator 里（parts 不给点开头的）：只认 inside.evidence 那一种路径，而且得是图
-  const hit=!folder?null:ok?inside.stat(folder,p.join('/')):!p&&isPicture(rel.split('/').pop())?inside.evidence(folder,rel):null;
+  let hit=!folder?null:ok?inside.stat(folder,p.join('/')):!p&&isPicture(rel.split('/').pop())?inside.evidence(folder,rel):null;
+  const v=u.searchParams.get('v'),one=v&&/^(\d+)-(\d+)$/.exec(v);
+  // 正放着的这一版刚被新的一版挤进「旧版」：照记号里的时间和大小找回同一份接着给，不断在半截（film-review/films.cjs 的 where）
+  if(folder&&ok&&one&&(!hit||v!==mediaVersion(hit.st))){const to=require('./film-review/films.cjs').where(folder,{rel:p.join('/'),size:Number(one[2]),mtime:Number(one[1])});if(to)hit=inside.stat(folder,to);}
   if(!hit||!hit.st.isFile())return new Response('',{status:404});
-  const v=u.searchParams.get('v');if(v&&v!==mediaVersion(hit.st))return new Response('',{status:404});
+  if(v&&v!==mediaVersion(hit.st))return new Response('',{status:404});
   const size=hit.st.size,head={'content-type':TYPE[ext(name)]||'application/octet-stream','accept-ranges':'bytes','access-control-allow-origin':'*','cache-control':'no-cache'};
   const m=/^bytes=(\d*)-(\d*)$/.exec(String(req.headers.get('range')||'').trim());
   let start=0,end=size-1,status=200;
@@ -184,4 +203,4 @@ function serve(folder,req){
   return new Response(size?inside.stream(hit,start,end):null,{status,headers:head});
 }
 
-module.exports={boxOf,mayWrite,DIR,FILE,present,isPicture,open,save,edit,remove,sent,tidy,index,compare,serve,stamp,dirOf,frameOf,isVideo,versionOf,mediaUrl,goodNote,MAX_NOTES,MAX_T,MAX_RECORD};
+module.exports={boxOf,mayWrite,DIR,FILE,present,isPicture,open,save,edit,picture,remove,sent,unsent,tidy,index,each,compare,serve,stamp,dirOf,frameOf,isVideo,versionOf,mediaUrl,goodNote,MAX_NOTES,MAX_T,MAX_RECORD};

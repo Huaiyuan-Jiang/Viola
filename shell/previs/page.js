@@ -43,10 +43,24 @@
   function loaders(){if(root.THREE_LOADERS&&root.THREE_LOADERS.GLTFLoader)return Promise.resolve();if(loadersP)return loadersP;
     loadersP=new Promise((ok,no)=>{const s=document.createElement('script');s.src=BASE+'vendor/loaders.js';s.onload=ok;s.onerror=()=>{loadersP=null;no(Error('nolib'));};document.head.append(s);});return loadersP;}
   // 读一个导入的模型：并成一个几何体，glb 从 Y 朝上换成 Z 朝上，缩到外框 1×1×1（底面中心在原点）；超过 20 万个三角面算太大
-  const MAX_TRIS=200000;const modelJobs=new Map();
+  const MAX_TRIS=200000;const modelJobs=new Map(),modelTimes=new Map();
   // glb 一律 Y 朝上；obj 默认 Y 朝上，场景里写了 up:"z" 的照原样（场景格式「导入的模型」）
   function readModel(file,up){const zUp=up==='z'&&/[.]obj$/i.test(file);const key=file+(zUp?'|z':'');if(modelJobs.has(key))return modelJobs.get(key);
-    const job=(async()=>{const r=await api('model',{rel:file});if(!r)return null;if(r.big)return {big:true};return parseModel(r.bytes,/[.]glb$/i.test(file),zUp);})().catch(()=>null);modelJobs.set(key,job);return job;}
+    const job=(async()=>{const r=await api('model',{rel:file});if(modelJobs.get(key)!==job)return null;
+      modelTimes.set(file,r?r.mtime:null);if(!r)return null;if(r.big)return {big:true};return parseModel(r.bytes,/[.]glb$/i.test(file),zUp);
+    })().catch(()=>null).then(m=>{
+      if(modelJobs.get(key)!==job){m?.geo?.dispose();return null;}
+      if(!m)modelJobs.delete(key);return m;
+    });modelJobs.set(key,job);return job;}
+  async function refreshModels(){
+    const doc=S.doc,files=[...new Set((doc?.objects||[]).filter(x=>x.kind==='model'&&x.file).map(x=>x.file))];
+    if(!files.length||!view)return;
+    const times=await api('model-times',{files});
+    if(doc!==S.doc||!Array.isArray(times))return;
+    if(files.some((file,i)=>modelTimes.get(file)!==times[i])){
+      clearView();view.setDoc(doc);view.setSelection(S.sel);view.setTime(S.t);if(S.looking)lookNow();
+    }
+  }
   async function parseModel(bytes,glb,zUp){const T=root.THREE;await loaders();let scene;
       if(glb)scene=await new Promise((ok,no)=>{try{new root.THREE_LOADERS.GLTFLoader().parse(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'',g=>ok(g.scene),no);}catch(e){no(e);}});
       else scene=new root.THREE_LOADERS.OBJLoader().parse(new TextDecoder().decode(bytes));
@@ -60,12 +74,14 @@
       geo.translate(-(bb.min.x+bb.max.x)/2,-(bb.min.y+bb.max.y)/2,-bb.min.z);geo.scale(1/Math.max(ext[0],1e-6),1/Math.max(ext[1],1e-6),1/Math.max(ext[2],1e-6));geo.computeVertexNormals();geo.computeBoundingSphere();
       return {geo,natural:ext};}
   // 导入：选的或拖进来的文件，读成字节交给主进程复制进 白模/模型/，读一遍拿到原样大小，放到画面中间
-  async function importModel(file){if(!S.doc||S.readOnly||!file)return;const fname=String(file.name||'');if(!/\.(obj|glb)$/i.test(fname)){note(W('model_bad',{文件名:fname}));return;}
+  async function importModel(file){const state=S,name=S.name;if(!S.doc||S.readOnly||!file)return;const fname=String(file.name||'');if(!/\.(obj|glb)$/i.test(fname)){note(W('model_bad',{文件名:fname}));return;}
     if(file.size>20*1024*1024){note(W('model_too_big',{文件名:fname}));return;}
     // 先在页面里读一遍：读不了、面太多就不复制进项目
     let bytes,m;try{bytes=new Uint8Array(await file.arrayBuffer());m=await parseModel(bytes,/\.glb$/i.test(fname));}catch(e){m=null;}
+    if(state!==S||S.name!==name){m?.geo?.dispose();return;}
     if(!m||m.big){note(W(m&&m.big?'model_too_big':'model_bad',{文件名:fname}));return;}
     let r;try{r=await api('model-import',{name:fname,bytes});}catch(e){note(W('model_bad',{文件名:fname}));return;}
+    if(state!==S||S.name!==name){m.geo.dispose();return;}
     if(!r||r.big){note(W('model_too_big',{文件名:fname}));return;}if(!r.rel){note(W('model_bad',{文件名:fname}));return;}
     modelJobs.set(r.rel,Promise.resolve(m));
     const size=m.natural.map(e=>Math.min(1000,Math.max(0.001,Math.round(e*1000)/1000)));const word=fname.replace(/\.(obj|glb)$/i,'').replace(/[_ ]\d+$/,'').slice(0,40)||W('kind_model');
@@ -81,38 +97,71 @@
   function attach(opts){o=opts||{};if(o.host){o.host.classList.remove('pv');o.host.classList.add('bm');}if(o.button){o.button.textContent=W('entry');o.button.title=W('entry_tip');o.button.onclick=()=>open().catch(fail);o.button.classList.remove('hidden');}
     document.addEventListener('keydown',keydown,true);}
   function fail(e){if(o.fail)o.fail(e);else console.error(e);}
-  async function open(name){const folder=o.folder&&o.folder();if(!folder)return;try{await libs();}catch(e){}build();if(S.folder!==folder){stop();S=S0();S.folder=folder;clearView();}
+  async function open(name){const folder=o.folder&&o.folder();if(!folder)return;try{await libs();}catch(e){}build();if(S.folder!==folder){
+      forget(folder);S=drafts.get(folder)||S0();drafts.delete(folder);S.folder=folder;clearView();
+      if(S.doc&&view){view.setAspect(M.aspectOf(S.doc.aspect));view.setDoc(S.doc);view.setTime(S.t);view.setSelection(S.sel);}
+      if((S.pending||S.failed)&&!S.saving&&!S.gone)queueSave();
+    }
     visible=true;if(o.show)o.show();if(view)view.resize();
     if(!S.mine)loadMine().then(drawPresets);
     if(!S.presets)api('presets').then(t=>{S.presets=S.presets||loadPresets(t);drawPresets();drawProps();}).catch(()=>{S.presets=loadPresets(null);});
     await refreshList();const want=name||S.name||(S.scenes[0]&&S.scenes[0].name);if(want&&!(S.doc&&want===S.name))await load(want);else drawAll();schedule();}
-  function leave(){visible=false;stopPlay();clearTimeout(S.timer);S.timer=0;flush();}
+  // 等着存的马上存；已经没存上的，页面收起来以后也接着看文件、接着补
+  function leave(){visible=false;stopPlay();schedule();flush();}
   // 换了项目：上一个项目的场景不留在画面里
-  function clearView(){if(view){view.look(null);view.setSelection([]);view.setDoc(M.emptyScene(''));}}
-  function forget(folder){if(S.folder&&S.folder!==folder){stop();S=S0();clearView();if(built)drawAll();}}
+  function clearView(){modelJobs.clear();modelTimes.clear();if(view){view.look(null);view.setSelection([]);view.setDoc(M.emptyScene(''));view.clearModels();}}
+  const drafts=new Map();
+  const dirty=s=>s.doc&&(s.failed||s.saving||s.pending||s.gone);
+  function forget(folder){if(S.folder&&S.folder!==folder){
+    stop();clearTimeout(saveTimer);saveTimer=0;
+    if(dirty(S)){
+      if(S.pending){S.pending=S.saving;S.failed=true;S.why='切换项目时还没写入文件。';}
+      S.render=S.result=null;drafts.set(S.folder,S);
+    }
+    S=S0();clearView();if(built)drawAll();
+  }}
   function stop(){clearTimeout(S.timer);S.timer=0;stopPlay();}
   function loadPresets(text){let raw=null;try{raw=text?JSON.parse(text):null;}catch{raw=null;}const out=M.presets(raw);
     if(!out.poses.length)out.poses.push({id:'_stand',name:'站',about:'',joints:{}});return out;}
   // ---------- 读、存、看文件 ----------
   async function refreshList(){try{const l=await api('list');S.scenes=Array.isArray(l)?l:[];}catch(e){S.scenes=[];}drawTop();}
-  async function load(name){const gen=++S.gen;flush();let r;try{r=await api('open',{name});}catch(e){fail(e);return;}if(gen!==S.gen)return;
-    S.name=name;S.undo=[];S.redo=[];S.sel=[];S.shot=null;S.t=0;S.looking=false;S.notice=null;S.failed=false;
+  async function load(name){const state=S,gen=++S.gen;if(!await settle())return;if(state!==S||gen!==S.gen||dirty(S))return;
+    let r;try{r=await api('open',{name});}catch(e){fail(e);return;}if(state!==S||gen!==S.gen||dirty(S))return;
+    S.name=name;S.result=null;S.undo=[];S.redo=[];S.sel=[];S.shot=null;S.t=0;S.looking=false;S.notice=null;S.failed=false;S.gone=false;
     if(!r||r.gone){S.doc=null;S.notice={k:'open_failed'};}
     else if(r.big){S.doc=null;S.notice={k:'too_big'};}
     else{const p=M.parse(r.text);if(!p.doc){S.doc=null;S.notice={k:'open_failed'};}else{S.doc=p.doc;S.base=p.doc;S.baseHash=r.hash;S.stat={mtime:r.mtime,size:r.size};S.readOnly=!!p.readOnly;if(p.fixed)S.notice={k:'fixed_some',v:{个数:p.fixed}};S.shot=p.doc.shots[0]?p.doc.shots[0].id:null;}}
     if(view){view.look(null);view.setSelection([]);if(S.doc){view.setAspect(M.aspectOf(S.doc.aspect));view.setDoc(S.doc);view.setTime(0);view.frame([]);}else view.setDoc(M.emptyScene(''));}
     drawAll();}
   // 每秒看一眼：文件变了（成员改的）就读进来
-  function schedule(){clearTimeout(S.timer);if(!visible)return;S.timer=setTimeout(()=>tick().catch(()=>{}).finally(schedule),1000);}
+  // 没存上的时候，页面收起来了也接着看，好自己补存
+  function schedule(){clearTimeout(S.timer);S.timer=0;if(!visible&&!(S.doc&&S.failed))return;S.timer=setTimeout(()=>tick().catch(()=>{}).finally(schedule),1000);}
   async function tick(){if(!S.folder)return;drawActivity();if(!S.name){await refreshList();if(S.scenes.length&&!S.doc)await load(S.scenes[0].name);return;}
-    if(S.saving||S.pending)return;const seen=S.baseHash;const st=await api('peek',{name:S.name});if(!st||st.gone)return;if(S.stat&&st.mtime===S.stat.mtime&&st.size===S.stat.size)return;
-    const name=S.name;const r=await api('open',{name});if(name!==S.name||S.saving||S.pending||S.baseHash!==seen)return;   // 读的这段时间里自己存过、换了场，这一回不算
+    if(visible)await refreshModels();if(!S.name)return;   // 页面收起来以后只补存，不看模型
+    const stuck=()=>S.failed&&!S.saving&&!S.pending&&!S.gone;
+    if(dirty(S)&&!stuck())return;const seen=S.baseHash,was=S;const st=await api('peek',{name:S.name});if(was!==S||!st||st.gone)return;
+    if(stuck())return retry(st);
+    if(S.stat&&st.mtime===S.stat.mtime&&st.size===S.stat.size)return;
+    const name=S.name;const r=await api('open',{name});if(name!==S.name||dirty(S)||S.baseHash!==seen)return;   // 读的这段时间里自己存过、换了场，这一回不算
     if(!r||!r.text||r.hash===S.baseHash){if(r&&r.text)S.stat={mtime:r.mtime,size:r.size};return;}
     const p=M.parse(r.text);if(!p.doc)return;S.stat={mtime:r.mtime,size:r.size};takeTheirs(p.doc,r.hash,p.readOnly);}
+  // 上次没存上：文件一变就马上补存，存的时候会把两边的改动合在一起；没变就隔一会儿再试，越试越慢，最慢半分钟一次
+  async function retry(st){const key=st.mtime+'/'+st.size,now=Date.now();if(S.tried===key&&now<S.retryAt)return;
+    S.retryWait=S.tried===key?Math.min(30000,S.retryWait*2):2000;S.tried=key;S.retryAt=now+S.retryWait;await save();}
   // 磁盘上来了别人（成员）改过的一份：页面上没有没存的改动就直接换上；有就三方合并
+  function mergedWith(base,theirs){
+    const m=M.merge(base,S.doc,theirs),r=m.renumber;
+    if(r){
+      S.sel=S.sel.map(r.ref);S.shot=r.shot(S.shot);
+      // 撤销里也要用新编号，否则撤销用户新增的方块会删掉对方新增的小人。
+      const docs=new Map(),fix=d=>{if(!docs.has(d))docs.set(d,r.rewrite(d));return docs.get(d);};
+      for(const h of [...S.undo,...S.redo]){h.before=fix(h.before);h.after=fix(h.after);}
+    }
+    return m;
+  }
   function takeTheirs(theirs,hash,readOnly){const old=S.doc;const changedIds=M.changed(S.base,theirs);let merged=theirs,clashes=0;
-    if(old&&S.base&&!same(old,S.base)){const m=M.merge(S.base,old,theirs);merged=m.doc;clashes=m.clashes;}
-    S.base=theirs;S.baseHash=hash;S.readOnly=!!readOnly;S.doc=merged;
+    if(old&&S.base&&!same(old,S.base)){const m=mergedWith(S.base,theirs);merged=m.doc;clashes=m.clashes;}
+    aged();S.base=theirs;S.baseHash=hash;S.readOnly=!!readOnly;S.doc=merged;
     const who=theirs.updated_by;S.activity={who:who&&who!=='user'?who:null,n:changedIds.length,at:Date.now(),merged:!!(old&&!same(old,theirs)&&clashes>=0&&merged!==theirs)};
     if(view){view.setAspect(M.aspectOf(merged.aspect));view.setDoc(merged);view.setSelection(S.sel=S.sel.filter(id=>exists(id)));view.flash(changedIds.filter(id=>exists(id)),1600);}
     if(!merged.shots.some(s=>s.id===S.shot))S.shot=merged.shots[0]?merged.shots[0].id:null;
@@ -120,24 +169,34 @@
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   const exists=id=>!!S.doc&&(S.doc.objects.some(x=>x.id===id)||S.doc.cameras.some(x=>x.id===id));
   let saveTimer=0;
-  function queueSave(){if(S.readOnly||!S.doc||!S.name)return;S.pending=true;clearTimeout(saveTimer);saveTimer=setTimeout(()=>save().catch(()=>{}),250);drawSave();}
+  // 场景改了：做好的小片还在，标成改之前的那一版；没做成的那句收掉
+  const aged=()=>{S.result=S.result&&S.result.kind==='film'?{...S.result,old:true}:null;};
+  function queueSave(){if(S.readOnly||!S.doc||!S.name||S.gone)return;aged();S.pending=true;clearTimeout(saveTimer);saveTimer=setTimeout(()=>save().catch(()=>{}),250);drawSave();}
   function flush(){if(saveTimer&&S.pending){clearTimeout(saveTimer);saveTimer=0;save().catch(()=>{});}}
   async function save(tries){saveTimer=0;if(S.saving){S.pending=true;return;}if(!S.doc||!S.name||S.readOnly){S.pending=false;return;}
-    const name=S.name,folder=S.folder,sent=S.doc;S.saving=true;S.pending=false;drawSave();
+    const state=S,name=S.name,folder=S.folder,sent=S.doc;S.saving=true;S.pending=false;drawSave();
     const out={...S.doc,rev:(S.base?S.base.rev:0)+1,updated_by:'user',updated_at:new Date().toISOString()};const text=M.serialize(out);
-    try{const r=await o.api.previs('save',{folder,name,text,base:S.baseHash});
-      if(folder!==S.folder||name!==S.name)return;
-      if(r&&r.conflict){if(r.text){const p=M.parse(r.text);if(p.doc){const m=M.merge(S.base||p.doc,S.doc,p.doc);const changedIds=M.changed(S.base,p.doc);S.base=p.doc;S.baseHash=r.hash;S.doc=m.doc;
+    try{const r=await o.api.previs('save',{folder,name,text,base:S.baseHash});state.denied=false;
+      if(name!==state.name)return;
+      if(!r?.hash||r.conflict)state.why=r?.gone?'找不到原场景文件，可能已改名或移走。':r?.big?'磁盘上的场景文件太大。':'场景文件有变化，没能合并。';
+      if(state!==S){
+        if(r?.hash&&!r.conflict){
+          state.baseHash=r.hash;state.base=M.parse(text).doc;
+          if(state.doc===sent&&drafts.get(folder)===state)drafts.delete(folder);
+        }else state.failed=true;
+        return;
+      }
+      if(r&&r.conflict){if(r.gone){S.gone=true;S.pending=false;clearTimeout(saveTimer);saveTimer=0;}if(r.text){const p=M.parse(r.text);if(p.doc&&!p.readOnly){const m=mergedWith(S.base||p.doc,p.doc);const changedIds=M.changed(S.base,p.doc);S.base=p.doc;S.baseHash=r.hash;S.doc=m.doc;
             S.activity={who:p.doc.updated_by&&p.doc.updated_by!=='user'?p.doc.updated_by:null,n:changedIds.length,at:Date.now(),merged:true};
-            if(view){view.setDoc(S.doc);view.flash(changedIds.filter(exists),1600);}drawAll();if((tries||0)<4){S.saving=false;return save((tries||0)+1);}}}
+            if(view){view.setDoc(S.doc);view.flash(changedIds.filter(exists),1600);}drawAll();if((tries||0)<4){S.saving=false;return await save((tries||0)+1);}}}
         S.failed=true;}
       else if(r&&r.hash){S.baseHash=r.hash;S.base=M.parse(text).doc;S.doc=S.doc===sent?S.base:{...S.doc,rev:out.rev,updated_by:'user',updated_at:out.updated_at};S.stat={mtime:r.mtime,size:r.size};S.failed=false;
-        if(!S.scenes.some(x=>x.name===name))refreshList();}}
-    catch(e){S.failed=true;}
-    finally{S.saving=false;drawSave();if(S.pending&&!saveTimer)queueSave();}}
+        if(!S.scenes.some(x=>x.name===name))refreshList();}else S.failed=true;}
+    catch(e){state.failed=true;state.why=e.message||String(e);state.denied=/不让写入/.test(state.why);}   // 这四个字是 host.cjs 的 denied 说的
+    finally{state.saving=false;if(state===S){drawSave();if(S.pending&&!saveTimer)queueSave();if(S.failed){if(!S.timer)schedule();}else S.tried=null;}}}
   // ---------- 改动和撤销 ----------
   // 每一步：记下前后两份，换上新的，存
-  function commit(next,keepSel){if(!next||next===S.doc||S.readOnly)return;const before=S.doc;S.undo.push({before,after:next});if(S.undo.length>200)S.undo.shift();S.redo=[];S.doc=next;
+  function commit(next,keepSel){if(!next||next===S.doc||S.readOnly)return;if(M.overLimit(next)){note(W('scene_full'));return;}const before=S.doc;S.undo.push({before,after:next});if(S.undo.length>200)S.undo.shift();S.redo=[];S.doc=next;
     if(keepSel)S.sel=keepSel;S.sel=S.sel.filter(exists);if(!S.doc.shots.some(s=>s.id===S.shot))S.shot=S.doc.shots[0]?S.doc.shots[0].id:null;
     if(view){view.setDoc(S.doc);view.setSelection(S.sel);followLook();if(S.looking)lookNow();}queueSave();drawAll();}
   function undo(){const h=S.undo.pop();if(!h||S.readOnly)return;const m=M.merge(h.after,h.before,S.doc);S.redo.push(h);S.doc=m.doc;after();}
@@ -153,7 +212,7 @@
   function addCamera(){if(!S.doc)return;const st=view?view.eyeState():null;const r=M.addCamera(S.doc,W('kind_camera'),M.cameraInside(S.doc,st));if(r.id)commit(r.doc,[r.id]);}
   function del(){if(!S.sel.length)return;commit(M.remove(S.doc,S.sel).doc,[]);}
   function dup(){if(!S.sel.length)return;const r=M.duplicate(S.doc,S.sel);if(r.ids.length)commit(r.doc,r.ids);}
-  function grp(){const ids=S.sel.filter(id=>!isCam(id));if(!ids.length)return;const r=M.group(S.doc,ids,W('kind_group'));if(r.id)commit(r.doc,[r.id]);}
+  function grp(){const ids=S.sel.filter(id=>!isCam(id));if(!ids.length)return;const r=M.group(S.doc,ids,W('kind_group'));if(r.id)commit(r.doc,[r.id]);else if(r.why==='full')note(W('scene_full'));}
   function ungrp(){const g=S.sel.map(find).find(x=>x&&x.kind==='group');if(!g)return;const r=M.ungroup(S.doc,g.id);commit(r.doc,r.ids);}
   function toggle(field){if(!S.sel.length)return;const on=!S.sel.every(id=>{const x=find(id);return x&&x[field];});let d=S.doc;for(const id of S.sel)d=M.setProps(d,id,{[field]:on});commit(d);}
   // 镜头这一刻的样子：拖条落在用这个镜头、又有机位点的那一镜里时按机位点算，不然就是镜头自己
@@ -188,7 +247,7 @@
     const n=M.setShot(r.doc,r.id,{name:W('shot_default',{序号:d.shots.length+1})});S.shot=r.id;commit(n);}
   function delShot(){const s=curShot();if(!s)return;commit(M.removeShot(S.doc,s.id));}
   function shotKey(atEnd){const s=curShot();if(!s||!view)return;const cam=S.doc.cameras.find(c=>c.id===s.camera);if(!cam)return;
-    const st={pos:cam.pos,look_at:cam.look_at||null,rot:cam.look_at?null:cam.rot,lens:cam.lens,roll:cam.roll||0};commit(M.setShotKey(S.doc,s.id,atEnd?1:0,st));}
+    const st={pos:cam.pos,look_at:cam.look_at||null,rot:cam.look_at?null:cam.rot,lens:cam.lens,roll:cam.roll||0};const d=M.setShotKey(S.doc,s.id,atEnd?1:0,st);if(d===S.doc)note(W('scene_full'));else commit(d);}
   // ---------- 播放 ----------
   let playT0=0,playFrom=0,raf=0;
   function play(){if(!S.doc||!S.doc.shots.length)return;if(S.playing){stopPlay();return;}const tot=M.total(S.doc);if(S.t>=tot-1e-3)S.t=0;
@@ -214,7 +273,7 @@
   async function newScene(){if(!S.folder)return;const used=new Set(S.scenes.map(x=>x.name));let n=S.scenes.length+1;let def=W('scene_new_default',{序号:n});while(used.has(def)&&n<999)def=W('scene_new_default',{序号:++n});
     const name=await ask(W('scene_new_name'),def,W('scene_new'));if(name==null)return;const nm=name.trim();
     if(!M.nameOk(nm)){note(W('scene_bad_name'));return;}if(used.has(nm)){note(W('scene_exists'));return;}
-    flush();const doc=M.emptyScene(nm);const text=M.serialize({...doc,rev:1,updated_by:'user',updated_at:new Date().toISOString()});
+    if(!await settle())return;const doc=M.emptyScene(nm);const text=M.serialize({...doc,rev:1,updated_by:'user',updated_at:new Date().toISOString()});
     try{const r=await api('save',{name:nm,text,base:null});if(r&&r.conflict){note(W('scene_exists'));return;}}catch(e){fail(e);return;}
     await refreshList();await load(nm);}
   // 页内的小输入框（不用系统的 prompt）
@@ -227,54 +286,94 @@
   // ---------- 改名、删除这一场 ----------
   const membersBusy=()=>{const rows=o.seats?(o.seats()||[]):[];const A={starting:1,working:1,checking:1,fixing:1};return Array.isArray(rows)&&rows.some(r=>r&&A[r.code]);};
   // 等手上的存盘做完（改名、删除、出成品之前）
-  async function settle(){flush();for(let i=0;i<60&&(S.saving||S.pending||saveTimer);i++)await new Promise(r=>setTimeout(r,100));}
-  async function renameScene(){if(!S.name)return;if(membersBusy()){note(W('scene_renamed_busy'));return;}const to=await ask(W('scene_rename_q'),S.name,W('ok'));if(to==null)return;const nm=to.trim();if(nm===S.name)return;
-    if(!M.nameOk(nm)){note(W('scene_bad_name'));return;}await settle();let r;try{r=await api('rename',{name:S.name,to:nm});}catch(e){fail(e);return;}
+  async function settle(){
+    const state=S,name=S.name;
+    if(S.gone)return false;
+    if(S.failed&&!S.saving&&!saveTimer)queueSave();
+    flush();
+    for(let i=0;i<60&&state===S&&(S.saving||S.pending||saveTimer);i++)await new Promise(r=>setTimeout(r,100));
+    return state===S&&name===S.name&&!S.failed&&!S.saving&&!S.pending&&!saveTimer;
+  }
+  async function renameScene(){if(!S.name)return;if(membersBusy()){note(W('scene_renamed_busy'));return;}const state=S,to=await ask(W(S.gone?'scene_copy_q':'scene_rename_q'),S.name,W('ok'));if(to==null||state!==S)return;const nm=to.trim();if(nm===S.name)return;
+    if(!M.nameOk(nm)){note(W('scene_bad_name'));return;}if(!await settle()){
+      if(!S.gone||state!==S||S.saving)return;
+      const sent=S.doc,copy={...sent,name:nm,rev:1,updated_by:'user',updated_at:new Date().toISOString()};
+      S.saving=true;
+      try{
+        const r=await api('save',{name:nm,text:M.serialize(copy),base:null});
+        if(state!==S)return;
+        if(!r||r.conflict||!r.hash){if(built)note(W(r&&r.conflict?'scene_exists':'save_failed'));return;}
+        S.name=nm;S.base=copy;S.baseHash=r.hash;S.stat={mtime:r.mtime,size:r.size};S.failed=S.gone=false;
+        if(S.doc===sent)S.doc=copy;else{S.doc={...S.doc,name:nm};queueSave();}
+        refreshList();
+      }catch(e){fail(e);}finally{if(state===S){S.saving=false;drawSave();}}
+      return;
+    }
+    let r;try{r=await api('rename',{name:S.name,to:nm});}catch(e){fail(e);return;}
     if(r&&r.exists){note(W('scene_exists'));return;}await refreshList();await load(nm);}
   async function deleteScene(){if(!S.name)return;if(membersBusy()){note(W('scene_renamed_busy'));return;}if(!await confirmBox(W('scene_delete_q',{场景名:S.name}),W('scene_delete_ok')))return;
-    await settle();try{await api('delete',{name:S.name});}catch(e){fail(e);return;}S.name=null;S.doc=null;S.base=null;S.baseHash=null;await refreshList();
+    if(!await settle())return;try{await api('delete',{name:S.name});}catch(e){fail(e);return;}S.name=null;S.doc=null;S.base=null;S.baseHash=null;await refreshList();
     if(S.scenes.length)await load(S.scenes[0].name);else{if(view)view.setDoc(M.emptyScene(''));drawAll();}}
   // ---------- 出成品（插件 previs 的 look、film，在这台电脑上算） ----------
   async function render(kind){if(!S.doc||!S.name||S.render)return;if(!S.doc.shots.length){note(W('render_need_shots'));return;}
-    await settle();const name=S.name,folder=S.folder;S.render={kind};S.result=null;drawRender();let r;
+    if(!await settle()||S.render||!S.baseHash)return;const state=S,name=S.name,folder=S.folder,base=S.baseHash;S.render={kind};S.result=null;drawRender();let r;
     // 出的时候每秒问一次插件报到哪一步了（准备、第几镜、写文件、拼接），有字就显示
     const poll=setInterval(()=>{if(!S.render)return;api('render-status').then(st=>{if(S.render&&st&&st.progress){S.render.progress=st.progress;drawRender();}}).catch(()=>{});},1000);
-    try{r=await api('render',{name,kind});}catch(e){r={failed:true};}finally{clearInterval(poll);}
-    if(folder!==S.folder)return;S.render=null;
-    if(r&&r.running){if(r.other)S.result={name,kind:'other',what:kind};drawRender();return;}
-    if(!r||r.failed)S.result={name,kind:r&&r.busy?'busy':'failed',what:kind,reason:r&&r.reason||null};else if(r.stopped)S.result={name,kind:'stopped'};
-    else if(kind==='look'&&r.file){S.result=null;await showSheet(r.file,name);}else if(r.file)S.result={name,kind:'film',file:r.file};
+    try{r=await api('render',{name,kind,base});}catch(e){r={failed:true};}finally{clearInterval(poll);}
+    if(state!==S||folder!==S.folder)return;S.render=null;
+    // 出的时候用户接着改了，或者换到别的场：做好没做好都照样说，标明是哪一场、是不是改之前的
+    const here=name===S.name,tag={name:S.name,of:here?null:name,old:here&&(base!==S.baseHash||S.pending||S.saving||S.failed)};
+    if(r&&r.running){if(r.other)S.result={...tag,kind:'other',what:kind};drawRender();return;}
+    if(!r||r.failed)S.result={...tag,kind:r&&r.busy?'busy':'failed',what:kind,reason:r&&r.reason||null};else if(r.stopped)S.result={...tag,kind:'stopped'};
+    else if(kind==='look'&&r.file){S.result=null;await showSheet(r.file,name,tag.old);}else if(r.file)S.result={...tag,kind:'film',file:r.file};
     drawRender();}
   const REASONS={no_shots:'render_fail_no_shots',tools:'render_fail_tools',encode:'render_fail_encode',write:'render_fail_write'};
   function stopRender(){api('render-stop').catch(()=>{});}
   let sheetUrl=null;
-  async function showSheet(rel,name){let r;try{r=await api('output',{rel});}catch(e){return;}if(!r||!r.bytes)return;if(sheetUrl)URL.revokeObjectURL(sheetUrl);sheetUrl=URL.createObjectURL(new Blob([r.bytes],{type:r.type}));
+  async function showSheet(rel,name,old){let r;try{r=await api('output',{rel});}catch(e){return;}if(!r||!r.bytes)return;if(sheetUrl)URL.revokeObjectURL(sheetUrl);sheetUrl=URL.createObjectURL(new Blob([r.bytes],{type:r.type}));
     const P=R.sheet;P.replaceChildren();const card=el('div','bm-pr-card bm-sheet-card');const hd=el('div','bm-pr-hd');hd.append(el('h2',null,W('render_look_title',{场景名:name})));const x=btn('bm-btn',W('close'));x.onclick=()=>P.classList.add('hidden');hd.append(x);
-    const img=el('img','bm-sheet-img');img.src=sheetUrl;img.alt=W('render_look_title',{场景名:name});const at2=el('p','bm-pr-hint',W('render_look_saved',{位置:rel}));card.append(hd,at2,img);P.append(card);P.classList.remove('hidden');}
+    const img=el('img','bm-sheet-img');img.src=sheetUrl;img.alt=W('render_look_title',{场景名:name});const at2=el('p','bm-pr-hint',W('render_look_saved',{位置:rel})+(old?W('render_before_edit'):''));card.append(hd,at2,img);P.append(card);P.classList.remove('hidden');}
   function openFilm(){const f=S.result&&S.result.file;if(!f)return;if(o.openFile)Promise.resolve(o.openFile(f)).catch(fail);else api('open-output',{rel:f}).catch(fail);}
   function revealFilm(){const f=S.result&&S.result.file;if(f)api('reveal',{rel:f}).catch(fail);}
   function drawRender(){if(!built)return;const busy=!!S.render;R.lookOut.disabled=busy||!S.doc;R.filmOut.disabled=busy||!S.doc;R.renderLine.replaceChildren();
     if(busy){const pg=S.render.progress;const PG={prepare:'render_prog_prepare',render:'render_prog_shot',write:'render_prog_write',join:'render_prog_join'};const pk=pg&&S.render.kind==='film'&&PG[pg.phase];   // 这几句说的是预演小片，出总览图时照旧
       const ptxt=pk&&Wd()[pk]?W(pk,{第几:pg.shot||1,总数:pg.total||'?'}):W(S.render.kind==='look'?'render_busy_look':'render_busy_film');R.renderLine.append(el('span',null,ptxt));const s=btn('bm-btn bm-small',W('render_stop'));s.onclick=stopRender;R.renderLine.append(s);}
     const res=S.result&&S.result.name===S.name?S.result:null;
-    if(!busy&&res){const line=el('span',res.kind==='film'?null:'bad',res.kind==='film'?W(Wd().render_film_saved_short&&Wd().render_film_to_cut?'render_film_saved_short':'render_film_saved',{位置:res.file}):res.kind==='busy'?W('render_busy_failed'):res.kind==='stopped'?W('render_stopped'):res.kind==='other'&&Wd().render_running_other?W('render_running_other'):res.reason&&REASONS[res.reason]?W(REASONS[res.reason]):res.what==='look'?W('render_failed'):W('render_failed_long'));line.title=line.textContent;R.renderLine.append(line);
+    if(!busy&&res){const line=el('span',res.kind==='film'?null:'bad',res.kind==='film'?W(Wd().render_film_saved_short&&Wd().render_film_to_cut?'render_film_saved_short':'render_film_saved',{位置:res.file}):res.kind==='busy'?W('render_busy_failed'):res.kind==='stopped'?W('render_stopped'):res.kind==='other'&&Wd().render_running_other?W('render_running_other'):res.reason&&REASONS[res.reason]?W(REASONS[res.reason]):res.what==='look'?W('render_failed'):W('render_failed_long'));
+      line.textContent=(res.of?W('render_of',{场景名:res.of}):'')+line.textContent+(res.kind==='film'&&res.old?'。'+W('render_before_edit'):'');line.title=line.textContent;R.renderLine.append(line);
       if(res.kind==='film'){const b=btn('bm-btn bm-small',W('render_open'));b.onclick=openFilm;const v=btn('bm-btn bm-small',W('render_reveal'));v.onclick=revealFilm;R.renderLine.append(b,v);}
       const x=btn('bm-btn bm-small',W('close'));x.onclick=()=>{S.result=null;drawRender();};R.renderLine.append(x);}
     R.renderLine.classList.toggle('hidden',!busy&&!res);
     // 出片做好了：存在哪、接到剪辑页的做法放在画面右下角的小卡片上，不用悬停就看得到，点顶栏「关闭」或再出一次才收（原来跟在顶栏那句后面，被截成省略号）
     const toCut=!busy&&res&&res.kind==='film'&&Wd().render_film_saved_short&&Wd().render_film_to_cut;if(!R.filmTip&&toCut){R.filmTip=el('div','bm-notice bm-film-tip hidden');R.filmTip.setAttribute('role','status');R.notice.after(R.filmTip);}
-    if(R.filmTip){R.filmTip.classList.toggle('hidden',!toCut);if(toCut)R.filmTip.textContent=W('render_film_saved_short',{位置:res.file})+'\n'+W('render_film_to_cut');}}   // 顶栏挤的时候位置会被截，卡片上两句都完整写
+    if(R.filmTip){R.filmTip.classList.toggle('hidden',!toCut);if(toCut)R.filmTip.textContent=W('render_film_saved_short',{位置:res.file})+'\n'+(res.old?W('render_before_edit')+'\n':'')+W('render_film_to_cut');}}   // 顶栏挤的时候位置会被截，卡片上两句都完整写
   // ---------- 这个项目自己的道具库 ----------
-  async function loadMine(){try{const r=await api('mine');if(!r||r.big){S.mine={props:[],hash:null};return;}let raw=null;try{raw=r.text?JSON.parse(r.text):null;}catch{raw=null;}
-      S.mine={props:M.presets({props:raw&&Array.isArray(raw.props)?raw.props:[]}).props,hash:r.hash};}catch(e){S.mine={props:[],hash:null};}}
-  async function writeMine(change){for(let i=0;i<3;i++){await loadMine();const props=change(S.mine.props.slice());if(!props)return false;
-      const text=JSON.stringify({format:'creator-previs-props',version:1,props},null,1);const r=await api('mine-save',{text,base:S.mine.hash});if(r&&r.hash){S.mine={props,hash:r.hash};return true;}}
+  async function loadMine(){const state=S;try{
+      const r=await api('mine');if(state!==S||!r||r.big)return null;
+      const raw=r.text===null&&r.hash===null?{format:'creator-previs-props',version:1,props:[]}:JSON.parse(r.text);
+      return S.mine=library(raw,r.hash);
+    }catch(e){return null;}}
+  function library(raw,hash){
+    if(raw?.format!=='creator-previs-props'||raw.version!==1||!Array.isArray(raw.props))throw Error('道具库读不出来。');
+    const props=[];
+    for(let i=0;i<raw.props.length;i+=500)props.push(...M.presets({props:raw.props.slice(i,i+500)}).props);
+    if(props.length!==raw.props.length)throw Error('道具库读不出来。');
+    return {props,raw,hash};
+  }
+  async function writeMine(change){const state=S;for(let i=0;i<3;i++){
+      const previous=await loadMine();if(!previous||S!==state)return false;
+      const props=change(previous.raw.props.slice());if(!props)return false;
+      const raw={...previous.raw,props},text=JSON.stringify(raw,null,1);
+      const r=await api('mine-save',{text,base:previous.hash});if(S!==state)return false;
+      if(r&&r.hash){S.mine=library(raw,r.hash);return true;}}
     return false;}
   async function saveProp(){const ids=S.sel.filter(id=>!isCam(id));if(!ids.length)return;const objs=M.extractProp(S.doc,ids);if(!objs)return;
     const name=await ask(W('save_prop_q'),'',W('ok'),40);if(name==null)return;const nm=name.trim().slice(0,40);if(!nm)return;
     let dup=false;const ok=await writeMine(props=>{if(props.some(p=>p.name===nm)){dup=true;return null;}const used=new Set(props.map(p=>p.id));let n=props.length+1;while(used.has('m'+n))n++;props.push({id:'m'+n,name:nm,about:'',objects:objs});return props;});
-    note(dup?W('mine_exists'):ok?W('prop_saved',{名字:nm}):W('save_failed'));drawPresets();}
-  async function dropMine(id){await writeMine(props=>props.filter(p=>p.id!==id));drawPresets();}
+    note(dup?W('mine_exists'):ok?W('prop_saved',{名字:nm}):W('mine_failed'));drawPresets();}
+  // 删了就没有了，撤销也管不到道具库：先问一句。问着的时候换了项目就不删（两个项目的道具编号会一样）
+  async function askDropMine(p){const state=S;if(await confirmBox(W('mine_delete_q',{名字:p.name}),W('mine_delete'))&&state===S)await dropMine(p.id);}
+  async function dropMine(id){if(!await writeMine(props=>props.filter(p=>p.id!==id)))note(W('mine_failed'));drawPresets();}
   // 一行提示（导入好了、名字不能用这类）：6 秒后自己收起；打开时的读不出、跳过了几样这类留着，直到换一场
   let noteTimer=0;
   // 工具栏「镜头视角」和小键盘 0：按下去找不到能看的镜头时，画面下方说下一步（原来什么反应都没有）
@@ -353,13 +452,15 @@
   function toggleMenu(){if(!R.menu.classList.contains('hidden')){R.menu.classList.add('hidden');return;}R.menu.replaceChildren();
     for(const sc of S.scenes){const b=btn('bm-mi'+(sc.name===S.name?' on':''),sc.name);b.setAttribute('role','menuitem');b.onclick=()=>{R.menu.classList.add('hidden');load(sc.name).catch(fail);};R.menu.append(b);}
     const nb=btn('bm-mi bm-mi-new',W('scene_new'));nb.onclick=()=>{R.menu.classList.add('hidden');newScene().catch(fail);};R.menu.append(nb);
-    if(S.name&&S.doc){const rn=btn('bm-mi',W('scene_rename'));rn.onclick=()=>{R.menu.classList.add('hidden');renameScene().catch(fail);};const dl=btn('bm-mi bm-mi-bad',W('scene_delete'));dl.onclick=()=>{R.menu.classList.add('hidden');deleteScene().catch(fail);};R.menu.append(rn,dl);}R.menu.classList.remove('hidden');}
+    if(S.name&&S.doc){const rn=btn('bm-mi',W(S.gone?'scene_copy':'scene_rename'));rn.onclick=()=>{R.menu.classList.add('hidden');renameScene().catch(fail);};const dl=btn('bm-mi bm-mi-bad',W('scene_delete'));dl.onclick=()=>{R.menu.classList.add('hidden');deleteScene().catch(fail);};R.menu.append(rn,dl);}R.menu.classList.remove('hidden');}
   function toggleAdd(){R.addMenu.classList.toggle('hidden');}
   function drawAll(){if(!built)return;drawKeys();drawTop();drawRender();drawStage();drawList();drawProps();drawShots();drawShotProps();drawTime();drawPlay();drawSave();drawNotice();drawLooking();drawActivity();}
   function drawTop(){if(!built)return;R.pickName.textContent=S.name||W('page_title');R.pick.disabled=!S.scenes.length;R.undo.disabled=!S.undo.length||S.readOnly;R.redo.disabled=!S.redo.length||S.readOnly;R.presetsBtn.disabled=!S.doc||S.readOnly;}
   function drawStage(){const none=!S.doc&&!S.notice;R.empty.classList.toggle('hidden',!(none&&!S.scenes.length));R.addBtn.disabled=!S.doc||S.readOnly;R.shotAdd.disabled=!S.doc||S.readOnly;}
   function drawNotice(){if(!built)return;const n=S.notice;R.notice.classList.toggle('hidden',!n);if(n)R.notice.textContent=n.text||W(n.k,n.v);}
-  function drawSave(){if(!built)return;R.save.textContent=!S.doc?'':S.failed?W('save_failed'):(S.saving||S.pending)?W('saving'):W('saved');R.save.classList.toggle('bad',!!S.failed);drawTop();}
+  // 顶栏放不下长句：不让写的只说哪里不对，原因和怎么办放在悬停的提示里
+  const saveSaid=()=>!S.doc?{text:'',tip:''}:S.gone?{text:W('scene_gone'),tip:W('scene_gone')}:!S.failed?{text:W(S.saving||S.pending?'saving':'saved'),tip:''}:S.denied?{text:W('save_denied'),tip:S.why+W('save_denied_tip')}:{text:W('save_failed'),tip:W('save_failed')};
+  function drawSave(){if(!built)return;const s=saveSaid();R.save.textContent=s.text;R.save.title=s.tip;R.save.classList.toggle('bad',!!S.failed);drawTop();}
   function drawActivity(){if(!built)return;const rows=o.seats?(o.seats()||[]):[];const ACTIVE={starting:1,working:1,checking:1,fixing:1};const busy=Array.isArray(rows)?rows.filter(r=>r&&ACTIVE[r.code]):[];
     const nm=seat=>(o.name&&o.name(seat))||'';let text='';const a=S.activity;
     if(a&&Date.now()-a.at<8000){text=a.merged?W('merged'):a.who&&nm(a.who)?W('member_changed',{称呼:nm(a.who),个数:a.n}):W('member_changed_unknown',{个数:a.n});}
@@ -527,7 +628,7 @@
     card.append(hd,sr,tabs,R.prHints,R.prNote,R.prList);P.append(card);drawPresetList();}
   function presetRow(k,p){const r=el('div','bm-pr-item');const t=el('div','bm-pr-t');t.append(el('b',null,p.name));if(p.about)t.append(el('span',null,p.about));const ap=btn('bm-btn bm-small',W('preset_apply'));ap.onclick=()=>applyPreset(k,p);r.append(t,ap);
     if(k!=='rigs'&&k!=='moves'){r.draggable=true;r.classList.add('bm-drag');r.ondragstart=e=>{dragging={k,p};e.dataTransfer.setData(DRAG_TYPE,k);e.dataTransfer.effectAllowed='copy';};r.ondragend=()=>{dragging=null;};}
-    if(k==='mine'){const dl=btn('bm-btn bm-small',W('mine_delete'));dl.onclick=()=>dropMine(p.id).catch(fail);r.append(dl);}return r;}
+    if(k==='mine'){const dl=btn('bm-btn bm-small',W('mine_delete'));dl.onclick=()=>askDropMine(p).catch(fail);r.append(dl);}return r;}
   // 一组：标题带件数，点一下收起展开（记在 prOpen 里，换分页、重画都不丢）
   function presetGroup(list,key,name,rows,openDefault){const g=el('div','bm-pr-group');const open=prOpen.has(key)?prOpen.get(key):openDefault;const h=btn('bm-pr-gh'+(open?' on':''),'',W('preset_group_toggle'));
     h.setAttribute('aria-expanded',String(open));h.append(el('span','bm-pr-gname',name),el('span','bm-pr-gcount',String(rows.length)));const body=el('div','bm-pr-gbody'+(open?'':' hidden'));for(const r of rows)body.append(r);
@@ -594,6 +695,19 @@
     else done=false;
     if(done){e.preventDefault();e.stopPropagation();}}
   // ---------- 给入口和自查用 ----------
-  root.PrevisPage={attach,open,leave,forget,pause:stopPlay,get visible(){return visible;},
-    _test:{state:()=>S,view:()=>view,select,addKind,addCamera,del,dup,grp,ungrp,undo,redo,setProp,play,stopPlay,toggleLook,addShot,shotKey,seekShot,applyPreset,openPresets,tick,flush,commit,setMode,load,newScene,seek,ground,render,renameScene,dropPreset,shapeItems,delKey,shotKeyHere,keyDrag,importModel,readModel,deleteScene,saveProp,loadMine,confirmBox}};
+  function pendingScenes(){
+    return [...drafts.values(),S].filter(dirty).map(s=>({
+      folder:s.folder,name:s.name,text:M.serialize(s.doc),
+      why:s.gone?'找不到原场景文件，可能已改名或移走。':s.saving||s.pending?'保存还没完成。':s.why||'没能写入项目文件夹。'
+    }));
+  }
+  async function prepareQuit(){
+    const state=S,active=document.activeElement;
+    if(active&&o.host?.contains(active))active.blur();
+    if(S.failed&&!S.gone&&!S.saving&&!saveTimer)queueSave();
+    await settle();
+    return state===S&&!dirty(S)&&!saveTimer&&![...drafts.values()].some(dirty);
+  }
+  root.PrevisPage={attach,open,leave,forget,prepareQuit,pendingScenes,pause:stopPlay,get visible(){return visible;},
+    _test:{state:()=>S,saveSaid,view:()=>view,select,addKind,addCamera,del,dup,grp,ungrp,undo,redo,setProp,play,stopPlay,toggleLook,addShot,shotKey,seekShot,applyPreset,openPresets,tick,flush,commit,setMode,load,newScene,seek,ground,render,renameScene,dropPreset,shapeItems,delKey,shotKeyHere,keyDrag,importModel,readModel,deleteScene,saveProp,loadMine,confirmBox}};
 })(window);

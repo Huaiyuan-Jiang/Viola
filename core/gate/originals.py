@@ -159,24 +159,30 @@ def _audit(event, args):
 
 
 def start(work):
-    """一位开始干活（或它的后台命令开始跑）：第一位时记下几处原片文件夹下已有的文件，之后计数加一。不开句柄，见 hold。回看守。"""
+    """每位开工前补登记新来的原片。已有的记录、句柄和正在改名的文件交给原来的看守处理。"""
     key = _plain(work)
-    with LOCK:
-        if key in ACTIVE:
-            ACTIVE[key]['users'] += 1
-            return ACTIVE[key]
     found, partial = listing(work)   # 锁外列：素材多、网络盘慢时不挡别的线程
     with LOCK:
-        if key in ACTIVE:   # 列的时候别的线程已经开了
-            ACTIVE[key]['users'] += 1
-            return ACTIVE[key]
         if not HOOKED:
             sys.addaudithook(_audit)
             HOOKED.append(True)
-        guard = dict(work=Path(work), users=1, tools=set(), moves=[], touched={}, partial=partial,
-                     roots=tuple(_plain(Path(work) / r) + os.sep for r in ROOTS),
-                     files={p: dict(rel=rel, sig=_sig(st), handle=None, cloud=bool(getattr(st, 'st_file_attributes', 0) & CLOUD)) for p, (rel, st) in found.items()})
-        ACTIVE[key] = guard
+        guard = ACTIVE.setdefault(key, dict(work=Path(work), users=0, tools=set(), moves=[], touched={}, partial=False,
+                                           roots=tuple(_plain(Path(work) / r) + os.sep for r in ROOTS), files={}))
+        files = guard['files']
+        if missing := [p for p, e in files.items() if p not in found and p not in guard['touched'] and not e['handle']]:
+            _rejoin(guard, missing, found)
+        guard['partial'] |= partial
+        for p, (rel, st) in found.items():
+            if p in files:
+                files[p]['cloud'] = bool(getattr(st, 'st_file_attributes', 0) & CLOUD)
+                continue
+            if any(p == dst or p.startswith(dst + os.sep) for _, dst in guard['moves']):
+                continue
+            if len(files) >= MOST:
+                guard['partial'] = True
+                break
+            files[p] = dict(rel=rel, sig=_sig(st), handle=None, cloud=bool(getattr(st, 'st_file_attributes', 0) & CLOUD))
+        guard['users'] += 1
         return guard
 
 
@@ -196,9 +202,9 @@ def hold(guard, tool):
         _rejoin(guard, missing)
 
 
-def _rejoin(guard, missing):
+def _rejoin(guard, missing, found=None):
     """不在原处的原片：重列一遍（锁外列），新出现的文件里大小和修改时间只有一个对得上的，就是它改名、挪过去的，接到新位置；还有命令在跑就开上句柄。"""
-    found, _ = listing(guard['work'])
+    found = listing(guard['work'])[0] if found is None else found
     with LOCK:
         fresh, want = {}, {}
         for p, (rel, st) in found.items():
@@ -211,7 +217,8 @@ def _rejoin(guard, missing):
             if len(olds) == 1 and len(fresh.get(sig, ())) == 1:
                 (p, rel), = fresh[sig]
                 entry = guard['files'].pop(olds[0])
-                guard['files'][p] = dict(entry, rel=rel, handle=_hold(p) if guard['tools'] and not entry['cloud'] else None)
+                cloud = bool(getattr(found[p][1], 'st_file_attributes', 0) & CLOUD)
+                guard['files'][p] = dict(entry, rel=rel, cloud=cloud, handle=_hold(p) if guard['tools'] and not cloud else None)
 
 
 def unhold(guard, tool):

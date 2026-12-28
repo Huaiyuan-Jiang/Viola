@@ -147,6 +147,78 @@ def canvas(w, h, hexcolor=None, alpha=0):
     return Image.new('RGBA', (w, h), rgb(hexcolor or '#000000', alpha))
 
 
+def fill_center(im, w, h, filter_):
+    """从等比放大后的居中窗口反算源区域，沿用整图的取整和滤镜。"""
+    k = max(w / im.width, h / im.height)
+    width, height = max(w, round(im.width * k)), max(h, round(im.height * k))
+    x, y = (width - w) // 2, (height - h) // 2
+    if (width, height) == im.size:
+        return im.crop((x, y, x + w, y + h))
+    if width * height <= 2 * w * h:
+        return im.resize((width, height), filter_).crop((x, y, x + w, y + h))
+    # 直接用 resize(box=...) 时，Pillow 把大坐标存成单精度，透明边缘会差几个色阶。
+    # 短边照旧缩放，长边按原图上的采样中心只计算最后保留的行或列。
+    vertical = height > h
+    src, dst, start, length = (im.height, height, y, h) if vertical else (im.width, width, x, w)
+    scale = src / dst
+    radius = max(1., scale) * 3
+    lo = max(0, int(start * scale - radius))
+    hi = min(src, int((start + length) * scale + radius) + 1)
+    area = (0, lo, im.width, hi) if vertical else (lo, 0, hi, im.height)
+    band = im.crop(area)
+    if im.mode == 'RGBA':
+        band = band.convert('RGBa')
+    if vertical:
+        band = band.resize((w, band.height), filter_)
+    band = _center_axis(band, vertical, lo, scale, start, length, filter_)
+    if not vertical:
+        band = band.resize((w, h), filter_)
+    return band if im.mode == band.mode else band.convert(im.mode)
+
+
+def _center_axis(band, vertical, offset, scale, start, length, filter_):
+    import math
+    try:
+        import numpy as np
+    except ImportError:
+        # 只有 Pillow 时也先裁掉无用部分，把坐标限制在可见区域附近。
+        a, b = start * scale - offset, (start + length) * scale - offset
+        if vertical:
+            return band.resize((band.width, length), filter_, box=(0, a, band.width, b))
+        return band.resize((length, band.height), filter_, box=(a, 0, b, band.height))
+
+    def weight(t):
+        t = abs(t)
+        if filter_ == Image.BICUBIC:
+            if t < 1:
+                return ((1.5 * t - 2.5) * t) * t + 1
+            return ((-.5 * t + 2.5) * t - 4) * t + 2 if t < 2 else 0
+        if not t or t >= 3:
+            return 1. if not t else 0.
+        angle = math.pi * t
+        return math.sin(angle) / angle * (math.sin(angle / 3) / (angle / 3))
+
+    pixels = np.asarray(band)
+    if not vertical:
+        pixels = pixels.swapaxes(0, 1)
+    result = np.empty((length, *pixels.shape[1:]), dtype=np.uint8)
+    # Pillow 的八位通道按 22 位小数取整。保留预乘颜色，最后一步才还原透明度。
+    unit = 1 << 22
+    span = max(scale, 1.)
+    for j in range(length):
+        center = (start + j + .5) * scale
+        a = max(offset, int(center - 3 * span + .5))
+        b = min(offset + len(pixels), int(center + 3 * span + .5))
+        weights = [weight((i + .5 - center) / span) for i in range(a, b)]
+        total = sum(weights)
+        coeff = np.array([round(v * unit / total) for v in weights], dtype=np.int32)
+        sums = np.einsum('i,ijk->jk', coeff, pixels[a-offset:b-offset], dtype=np.int32)
+        result[j] = np.clip((sums + unit // 2) >> 22, 0, 255)
+    if not vertical:
+        result = result.swapaxes(0, 1)
+    return Image.frombytes(band.mode, (result.shape[1], result.shape[0]), result.tobytes())
+
+
 def background(work, w, h, bg, style):
     """卡片的底：'透明'、#颜色、或项目里的一张图（撑满画布、居中裁掉多的）。回 (RGBA 图, 说明)。"""
     from .common import inside, color
@@ -163,10 +235,7 @@ def background(work, w, h, bg, style):
     except OSError:
         raise Bad(f'{norm} 打不开，不像一张图片。底图要是 png、jpg 这类图片；视频上的半透明卡用 --bg 透明，再把卡叠在视频上面。')
     im = im.convert('RGBA')
-    k = max(w / im.width, h / im.height)
-    im = im.resize((max(w, round(im.width * k)), max(h, round(im.height * k))), Image.LANCZOS)
-    l, t = (im.width - w) // 2, (im.height - h) // 2
-    return im.crop((l, t, l + w, t + h)), f'底图 {norm}'
+    return fill_center(im, w, h, Image.LANCZOS), f'底图 {norm}'
 
 
 def wrap(f, text, max_w):

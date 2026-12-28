@@ -119,25 +119,37 @@ def rows_of(routes, preset):
     return [r for r in routes.list() if r['preset_id'] == preset and routes.at_vendor(preset, r['harness'], r['endpoint'])]
 
 
+def switched_on(row):
+    """A key is kept on this row and the user left it on (and said yes to paying by use, where it is that). A row that is off keeps its key
+    for the user only: nothing here uses it, or counts it as connected."""
+    return row['has_key'] and row['enabled'] and (row['billing'] != 'metered' or row['metered_approved'])
+
+
 def has_key(provider, billing):
     _, way = entry(provider, billing)
-    return any(r['has_key'] for r in rows_of(store(), way['preset']))
+    return any(switched_on(r) for r in rows_of(store(), way['preset']))
 
 
 def kept_key(routes, preset):
     """The key kept for this vendor and way of paying, read inside this process only (to give a new route of it the same key)."""
-    row = next((r for r in rows_of(routes, preset) if r['has_key']), None)
+    row = next((r for r in rows_of(routes, preset) if switched_on(r)), None)
     return routes.vault.read(routes._slot(row)) if row else None
 
 
-def route(routes, preset, program, model, key):
-    """The route of this vendor on this program and model, made (with the key) when it is not there yet: its seat's model name."""
+def route(routes, preset, program, model, key, typed=False):
+    """The route of this vendor on this program and model, made (with the key) when it is not there yet: its seat's model name.
+    One the user switched off is left off; only the key typed for it in the guide just now (typed) turns it on again."""
     harness = CHANNEL.get(program, program)
-    row = next((r for r in rows_of(routes, preset) if r['harness'] == harness and r['model'] == model), None)
-    if row and row['has_key']:
-        return row['selector']
+    mine = [r for r in rows_of(routes, preset) if r['harness'] == harness and r['model'] == model]
+    row = next((r for r in mine if switched_on(r)), None)
     if row:
-        return routes.set_key(row['id'], key, endpoint=row['endpoint'])['selector']
+        return row['selector']
+    row = next((r for r in mine if typed or r['enabled']), None)
+    if row:
+        if not row['has_key']:
+            routes.set_key(row['id'], key, endpoint=row['endpoint'])
+        return routes.save({f: row[f] for f in ('name', 'preset_id', 'harness', 'base_url', 'model', 'protocol')} | dict(enabled=True), route_id=row['id'],
+                           approve_metered=routes.presets[preset]['billing'] == 'metered')['selector']
     data = dict(preset_id=preset, harness=harness, model=model, enabled=True, name=routes.presets[preset]['title'])
     return routes.save(data, key=key, approve_metered=routes.presets[preset]['billing'] == 'metered')['selector']
 
@@ -201,7 +213,7 @@ def save_key(provider, billing, key, unverified=False, program=None):
         if row['has_key']:
             routes.set_key(row['id'], key, endpoint=row['endpoint'])
     try:
-        route(routes, way['preset'], holder, preset['models'][0]['id'], key)
+        route(routes, way['preset'], holder, preset['models'][0]['id'], key, typed=True)
     except ValueError as error:
         return dict(ok=False, code='bad-key', why=str(error))
     return dict(ok=True, unverified=True) if late else found   # a right key whose plan is spent for now, or with no money, says so, kept all the same

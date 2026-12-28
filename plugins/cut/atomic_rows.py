@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import zlib
 from copy import deepcopy
 
 from . import ops as o, quiet_film, unmasked
@@ -29,16 +30,43 @@ def snapshot(work, given, *, mixed=False):
     return rel, raw
 
 
+def changed_since(work, name, doc, revision, lanes):
+    '''从那一版到现在，这几条轨里哪几条变了。那一版没存下来就回 None，分不清。'''
+    from . import history
+    try:
+        old = [history._version(work, name, v['id']) for v in history._versions(work, name, '')['versions'] if v['revision'] == revision]
+    except (o.Bad, OSError, ValueError, KeyError, zlib.error):
+        return None
+    now = {t['id']: t for t in doc['tracks']}
+    return None if not old else [tid for tid in lanes if any(next((t for t in d['tracks'] if t['id'] == tid), None) != now.get(tid) for d in old)]
+
+
+def same_lanes(work, a, rel, name, doc, todo):
+    '''版号对不上时，只看这次要用的轨：要换掉的，和排画面时照着的声音（写了 --fit 会照现在的声音重算，不用比）。'''
+    if a.expect_version is None or int(a.expect_version) == doc['revision']:
+        return
+    lanes = list(dict.fromkeys([r['track'] for r in todo] + ([] if a.fit else [t['id'] for t in doc['tracks'] if t['kind'] == 'audio'])))
+    moved = changed_since(work, name, doc, int(a.expect_version), lanes)
+    if moved == []:
+        return
+    now = [o.track_of(doc, tid) for tid in moved or () if any(t['id'] == tid for t in doc['tracks'])]
+    raise o.Bad(f'{rel} 没有写入时间线。预期第 {a.expect_version} 版，实际第 {doc["revision"]} 版，'
+                + (f'这中间 {"、".join(o.label(t) for t in now) or "、".join(moved)} 变了。' if moved else '那一版没有存档，分不清哪条轨变了。')
+                + f'先用 cut show "{name}" 核对，确定还照这张单子放，就把命令里的 --expect-version {a.expect_version} 改成 --expect-version {doc["revision"]} 再发。单子没变，不用重新制表。')
+
+
 def verify(a, ctx, rel, raw, timeline, original):
-    errors = []
-    current = json.loads(original.decode('utf-8-sig')).get('revision')
+    errors, again = [], ''
+    data = json.loads(original.decode('utf-8-sig'))
+    current = data.get('revision')
     if type(current) is not int or current < 0:
         errors.append(f'{timeline} 的 revision 缺失或无效，版本未核。')
     elif a.expect_version is not None:
         if not re.fullmatch('[0-9]+', a.expect_version):
             errors.append(f'--expect-version {a.expect_version!r} 要填非负整数。')
-        elif str(current) != (a.expect_version.lstrip('0') or '0'):
+        elif int(a.expect_version) != current and (int(a.expect_version) > current or not a.replace):
             errors.append(f'{timeline} 预期第 {a.expect_version} 版，实际第 {current} 版。')
+            again = f'清单没变、核对过还要放，就把 --expect-version {a.expect_version} 改成 --expect-version {current} 再发。'
     if a.producer_exit is not None:
         if not re.fullmatch(r'-?[0-9]{1,10}', a.producer_exit):
             errors.append(f'--producer-exit {a.producer_exit!r} 应填制表脚本的整数退出码，只有 0 表示成功。')
@@ -60,7 +88,7 @@ def verify(a, ctx, rel, raw, timeline, original):
             errors.append('未核，本次制表的文件路径或摘要缺失或不符。')
     if errors:
         raise o.Bad(f'{rel} 没有写入时间线。' + ''.join(errors) +
-                    f'先用 cut show "{a.episode}" 核对版本，重新制表成功后用本次输出重试。')
+                    f'先用 cut show "{a.episode}" 核对版本。' + (again if again and len(errors) == 1 else '重新制表成功后用本次输出重试。'))
 
 
 def identity(work, rel):

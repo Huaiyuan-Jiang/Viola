@@ -95,7 +95,7 @@ class LocalGuard:
                 if not p or abs(p['created']-created) > .02:
                     mismatches.append({'pid': pid, 'reason': '进程已退出、PID 被复用或身份不可读，账本不能证明现在仍冻结。'})
                     continue
-                jobs.append({**job, 'pid': pid, 'command': p.get('command'),
+                jobs.append({**job, 'pid': pid, 'name': p.get('name'), 'command': p.get('command'),
                              'cwd': p.get('cwd') if self.snapshot is not None else machine.cwd(pid),
                              'suspended': p.get('suspended'), 'ledger_frozen': (pid, created) in frozen,
                              'wait_seconds': round(time.time()-job['since']) if job['state'] == 'waiting' else 0})
@@ -218,6 +218,42 @@ class LocalGuard:
                 'next': '对不上的原因不知道。提供完整 stderr 和执行器结束事件。' if not matches else '以上仅解释提供的文本；多种问题可同时存在。'}
 
 
+def public(result, action):
+    # 原始命令和日志仅供本机分类。两个输出入口只接收可以公开的字段。
+    def task(row):
+        visible = {key:row[key] for key in ('pid','suspended','ledger_frozen','wait_seconds') if key in row}
+        if row.get('state') in ('waiting','running','frozen'):
+            visible['state'] = row['state']
+        else:
+            visible['state'] = 'unknown'
+        visible['name'] = Path(str(row.get('name') or '')).name[:60]
+        return visible
+
+    out = dict(result)
+    if action == 'state':
+        q = result.get('queue', {})
+        out['queue'] = dict(waiting=q.get('waiting'), board_age_seconds=q.get('board_age_seconds'),
+                            pause={'active':q.get('pause',{}).get('active')}, jobs=[task(x) for x in q.get('jobs',[])],
+                            untracked_candidates=[task(x) for x in q.get('untracked_candidates',[])],
+                            stale_records=[{} for _ in q.get('stale_records',[])])
+        out['guard_processes'] = [task(p) for p in out.get('guard_processes', [])]
+        out['hardware'] = {k:{'status':v.get('status')} for k,v in out.get('hardware',{}).items() if k in ('h264_nvenc','h264_qsv') and isinstance(v,dict)}
+        out['unknown'] = ['有部分记录无法核实。'] if out.get('unknown') else []
+        out.pop('rules',None)
+        out.pop('background_limit',None)
+    if action == 'diagnose':
+        if 'job' in out:
+            out['job'] = task(out['job'])
+        for key in ('board','evidence','events','pause'):
+            out.pop(key,None)
+        if 'matches' in out:
+            out['matches'] = [{k:v for k,v in entry.items() if k != 'evidence'} for entry in out['matches']]
+            for match in out['matches']:
+                if match['kind'] == 'cpu_guard_refusal':
+                    match['reason'] = '命令被处理器使用规则拦下。'
+    return out
+
+
 def compact(result, action):
     """默认答案最多十行；原始现场只由 --detail 返回。"""
     lines = []
@@ -240,7 +276,7 @@ def compact(result, action):
             lines.append('看板原文：' + q['board'].splitlines()[0])
         candidates = q.get('jobs', []) + q.get('untracked_candidates', [])
         for p in candidates[:2]:
-            lines.append(f"PID {p['pid']}，目录 {p.get('cwd') or '无法读取'}，挂起 {p.get('suspended')}，命令 {str(p.get('command', p.get('what', '')))[:160]}。")
+            lines.append(f"PID {p['pid']}，程序 {p.get('name') or '未知'}，挂起 {p.get('suspended')}，等待 {p.get('wait_seconds',0)} 秒。")
         if q.get('stale_records'):
             lines.append(f"另有 {len(q['stale_records'])} 条账本身份不符，未计入排队；现场可能正在变化。")
         h = result.get('hardware', {})
@@ -265,7 +301,7 @@ def compact(result, action):
                 lines.append('历史依据在 ' + e['source'])
         if result.get('job'):
             j = result['job']
-            lines.append(f"PID {j['pid']}，账本状态 {j['state']}，挂起 {j.get('suspended')}，目录 {j.get('cwd') or '无法读取'}。")
+            lines.append(f"PID {j['pid']}，账本状态 {j['state']}，挂起 {j.get('suspended')}。")
         lines.extend(result.get('events', [])[:2])
         if isinstance(result.get('evidence'), str):
             lines.append('依据在 ' + result['evidence'])
@@ -318,7 +354,7 @@ def run(args, ctx):
             if log and not log.is_absolute():
                 log = work / log
             result = adapter.diagnose(tail(log) if log else a.text, a.pid)
-        # 一次结果保持一行 JSON。证据引文保留转义换行。
+        result = public(result, a.action)
         return json.dumps(result if a.detail else compact(result, a.action), ensure_ascii=False)
     except SystemExit:
         return json.dumps({'status': 'error', 'reason': '参数不完整或不认识。', 'next': '写法：why check --command 命令 | why state [--probe] | why diagnose --pid 进程号（或 --text 报错文字、--log 日志文件）。'}, ensure_ascii=False), 2

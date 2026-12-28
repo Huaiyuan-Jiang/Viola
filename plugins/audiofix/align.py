@@ -14,8 +14,9 @@ GAP = 0.05            # 算「别处最高的峰」时，跳过主峰前后这�
 
 
 def decode(path, seconds=SPAN):
-    cmd = [ff.find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:a:0', '-vn', '-t', f'{seconds:g}',
-           '-ac', '1', '-ar', str(RATE), '-f', 'f32le', '-']
+    quiet = ff.fill(path).rstrip(',')
+    cmd = [ff.find_tool('ffmpeg'), '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', '-i', str(path), '-map', '0:a:0', '-vn', '-t', f'{seconds:g}',
+           *(['-af', quiet] if quiet else []), '-ac', '1', '-ar', str(RATE), '-f', 'f32le', '-']
     done = ff.call(cmd, ff.WAIT)
     if done.returncode != 0:
         raise Bad(f'ffmpeg 解不开这个文件：{ff.tail(done.stderr)}。确认文件没坏。')

@@ -110,7 +110,24 @@ def alive(request):
                 identity(request['pid']) == request['identity'])
 
 
-def fetch(job, work, scratch, wait=0, emit=None):
+def resolve_hints(result, ctx):
+    # 子进程不持有主进程的函数。取回结果只准登记建片库或继续看片。
+    text = result['text']
+    for mark, (kind, path) in result.get('hints', {}).items():
+        if kind == 'index' and ctx.get('handoff'):
+            word = ctx['handoff']('reel', 'index', '--', path, files=[path])
+        elif kind == 'view' and ctx.get('resume') and path[0] in ('frames', 'sheet', 'gallery', 'shots'):
+            action, args, files = path
+            word = ctx['resume']('look', action, *args, files=files)
+        elif kind == 'path' and ctx.get('quote_path'):
+            word = ctx['quote_path'](path)
+        else:
+            raise ValueError('无法取回看片命令，请重新查看素材。')
+        text = text.replace(mark, json.dumps(word, ensure_ascii=False)[1:-1] if text.startswith('{') else word)
+    return text
+
+
+def fetch(job, work, scratch, wait=0, emit=None, ctx=None):
     if not re.fullmatch(r'[a-f0-9]{24}',job):
         raise ValueError('任务编号不对，请复制启动时给的编号。')
     root = (scratch/'look_jobs'/job).resolve()
@@ -126,10 +143,10 @@ def fetch(job, work, scratch, wait=0, emit=None):
                 process.wait(timeout=5)
             if callable(emit) and not d['code'] and isinstance(d.get('evidence'), dict):
                 fields = d['evidence']
-                if fields.get('command') in ('frames', 'sheet', 'overview', 'listen', 'resize'):
+                if fields.get('command') in ('frames', 'sheet', 'overview', 'listen', 'resize', 'shots'):
                     emit('evidence', **{k: fields[k] for k in ('command', 'source', 'files', 'film', 'stamp', 'duration',
                                                               'samples', 'original', 'resized', 'video_track', 'audio_track') if k in fields})
-            return d['text'],d['code']
+            return resolve_hints(d, ctx or {}),d['code']
         request = json.loads((root/'request.json').read_text(encoding='utf-8'))
         if not alive(request) or time.time() > request['expires'] + GRACE:
             if result.is_file():   # 刚好在这一刻写完
@@ -150,6 +167,8 @@ def start(args, ctx, work, scratch, wait):
     with admission(folder):
         running, busy = 0, []
         for path in folder.glob('*/request.json'):
+            if (path.parent / 'response.json').is_file():
+                continue
             if not path.resolve().is_relative_to(work):
                 raise ValueError('任务目录越界，请检查草稿目录中的链接。')
             try:   # a record cut short (a stop mid-write) or broken: left on disk to look at, never counted, never in the way
@@ -170,7 +189,8 @@ def start(args, ctx, work, scratch, wait):
         root = folder/job
         root.mkdir()
         context = {k:ctx[k] for k in ('work','scratch','max_width')}
-        request = dict(args=args,ctx=context,expires=time.time()+MAX_SECONDS)
+        request = dict(args=args,ctx=context,expires=time.time()+MAX_SECONDS,
+                       hints=bool(ctx.get('resume') and ctx.get('handoff')))
         first = root/'request.part'   # written whole, then put in place: a stop half way leaves no cut record
         first.write_text(json.dumps(request),encoding='utf-8')
         put(first, root/'request.json')
@@ -186,7 +206,7 @@ def start(args, ctx, work, scratch, wait):
         ACTIVE[job] = process
     if callable(ctx.get('emit')):
         ctx['emit']('started',job=job,pid=process.pid)
-    return fetch(job,work,scratch,wait,ctx.get('emit'))
+    return fetch(job,work,scratch,wait,ctx.get('emit'),ctx)
 
 
 def readable(error):
@@ -197,7 +217,12 @@ def readable(error):
 def worker(root):
     root = Path(root)
     main = request = None
-    evidence = {}
+    evidence, hints = {}, {}
+
+    def hint(kind, path):
+        mark = uuid.uuid4().hex
+        hints[mark] = kind, path
+        return mark
     try:
         package = '_creator_look_worker'
         folder = Path(__file__).resolve().parent
@@ -213,6 +238,9 @@ def worker(root):
             if kind == 'evidence':
                 evidence.update(fields)
         request['ctx']['emit'] = collect
+        if request.get('hints'):
+            request['ctx'].update(resume=lambda plugin, action, *args, files: hint('view', (action, args, files)),
+                                  handoff=lambda plugin, action, end, path, files: hint('index', path))
         text,code = main.execute(request['args'],request['ctx'],background=True,
                                  deadline=time.monotonic()+max(0,request['expires']-time.time()-FINISH))
     except Exception as error:
@@ -227,7 +255,7 @@ def worker(root):
             said = main.scrub(last[0], work) if main is not None else last[0]
             text,code = f'后台取证失败（{said[:300]}）。检查文件和媒体程序后重新提交；还是这样就换一种写法，回话里照实说。',1
     temp = root/'response.part'
-    temp.write_text(json.dumps(dict(text=text,code=code,evidence=evidence),ensure_ascii=False),encoding='utf-8')
+    temp.write_text(json.dumps(dict(text=text,code=code,evidence=evidence,hints={m:v for m,v in hints.items() if m in text}),ensure_ascii=False),encoding='utf-8')
     put(temp, root/'response.json')
 
 

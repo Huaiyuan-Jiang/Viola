@@ -11,11 +11,12 @@ import os
 import re
 import shutil
 import time
+import tempfile
 import uuid
 from collections import Counter
 from pathlib import Path
 
-from . import jobs, media, video
+from . import jobs, media, traced, video
 
 USAGE = 'look ocr 视频 [--range 起..止] [--every 0.5] [--box bottom,0.3] [--lang zh-Hans-CN] [--any] [--tsv 存成.tsv]'
 EVERY = 0.5          # 默认每隔几秒认一格：字幕一句常见一到三秒，半秒一格不漏句
@@ -155,7 +156,7 @@ def best(texts):
     return max(texts, key=lambda t: (counted[t], len(t)))
 
 
-def merge(read, every, end, independent=None):
+def merge(read, every, end, independent=None, keep_short=False):
     """read：[(秒, 字)]，按时间排好，字为空的是那一格没认出字。相邻几格像同一句的并成一行：(起, 止, 字)。"""
     rows, group = [], []
 
@@ -183,7 +184,8 @@ def merge(read, every, end, independent=None):
         close(t)
         group = [(t, text)]
     close(read[-1][0] + every if read else end)
-    return [(s, e, w) for s, e, w in rows if len(key(w)) >= 2]   # 只认出一个字或几个符号的多半是画面里的杂纹，不要
+    minimum = 1 if keep_short else 2
+    return [(s, e, w) for s, e, w in rows if len(key(w)) >= minimum]
 
 
 def tiny_frames(raw, n):
@@ -209,7 +211,7 @@ def to_read(frames):
     return use
 
 
-def strip_pages(work, folder, frames, keep, lo, every):
+def strip_pages(work, folder, frames, keep, lo, every, film=None, first=0):
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:   # 插件约定：第三方库可选，没装时照实说
@@ -219,7 +221,13 @@ def strip_pages(work, folder, frames, keep, lo, every):
         font = ImageFont.load_default(size=20)
     except TypeError:
         font = ImageFont.load_default()
-    canvas = None
+    canvas, cells = None, []
+
+    def done():
+        canvas.crop((0, 0, canvas.width, y)).save(work / pages[-1], quality=90)
+        if film:
+            traced.keep(work, pages[-1], [(film, first + c * every) for c in cells], '认字')
+        cells.clear()
     for k in keep:
         try:
             with Image.open(frames[k]) as im:
@@ -230,15 +238,16 @@ def strip_pages(work, folder, frames, keep, lo, every):
             continue
         if canvas is None or y + tile.height > 2400:
             if canvas is not None:
-                canvas.crop((0, 0, canvas.width, y)).save(work / pages[-1], quality=90)
+                done()
             pages.append((folder / f'字幕条_{len(pages)+1:03d}.jpg').relative_to(work).as_posix())
             canvas = Image.new('L', (tile.width + 126, 2400), 24)
             y = 0
+        cells.append(k)
         canvas.paste(tile, (126, y))
         ImageDraw.Draw(canvas).text((4, y), f'{lo+k*every:.2f}s', font=font, fill=255)
         y += max(26, tile.height) + 3
     if canvas is not None:
-        canvas.crop((0, 0, canvas.width, y)).save(work / pages[-1], quality=90)
+        done()
     return pages, errors
 
 
@@ -255,16 +264,24 @@ def ocr(args, ctx, background=False, deadline=None):
     missing = ''
     if not shell or not SCRIPT.is_file():
         missing = '找不到 Windows PowerShell 或认字脚本'
-    token = media.DEADLINE.set(deadline if deadline is not None else time.monotonic() + (jobs.MAX_SECONDS if background else main.foreground(ctx)))
     folder = main.own_folder(work, str(main.own_folder(work, ctx['scratch']) / ('look_' + uuid.uuid4().hex[:12])))
-    shots = folder / '认字用的图'
-    shots.mkdir(parents=True)
+    folder.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix='认字用的图_', ignore_cleanup_errors=True) as shots:   # 不挪出去：取的图只给认字用，用完就收
+        return read_frames(a, ctx, work, src, given, shell, missing, folder, Path(shots), background, deadline)
+
+
+def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, background, deadline):
+    main = paths()
+    token = media.DEADLINE.set(deadline if deadline is not None else time.monotonic() + (jobs.MAX_SECONDS if background else main.foreground(ctx)))
     notes, data, code, err, upto = [], {'rows': []}, 0, '', None
     try:
         info = media.probe(str(src))
         if not info.get('video'):
             raise media.LookError(f'{a.src} 里没有画面。')
         lo, hi = span_of(a, info)
+        from . import masked
+        film, first, _ = masked.safe(work, src, lo, hi - lo, '认字', media.LookError)
+        src = work / film
         every = a.every or (EVERY if hi - lo <= LONG else EVERY_LONG)
         if not a.every and every != EVERY:
             notes.append(f'片段有 {main.secs(round(hi - lo))} 秒，超过 {LONG // 60} 分钟，这次每 {main.secs(every)} 秒认一格（要更密写 --every 0.5）。')
@@ -276,8 +293,8 @@ def ocr(args, ctx, background=False, deadline=None):
         step = f'fps=1/{every}:start_time=0:round=up'   # 第 k 格就是起点后第 k×every 秒那一帧
         graph = (f'[0:v:0]{step},{crop}split=2[big][small];[big]scale={WIDE}:-2:flags=lanczos,format=gray[read];'
                  f'[small]scale={TINY[0]}:{TINY[1]},format=gray[tiny]')
-        tiny = folder / '小图.raw'
-        code, _, err = media.ffmpeg(['-ss', f'{lo:.3f}', '-t', f'{hi - lo:.3f}', '-i', str(src), '-filter_complex', graph,
+        tiny = shots / '小图.raw'
+        code, _, err = media.ffmpeg(['-ss', f'{first:.3f}', '-t', f'{hi - lo:.3f}', '-i', str(src), '-filter_complex', graph,
                                      '-map', '[read]', '-y', str(shots / '%06d.png'), '-map', '[tiny]', '-f', 'rawvideo', '-y', str(tiny)], timeout=3600)
         if code or not any(shots.glob('*.png')):
             raise media.LookError(f'从 {a.src} 取图没成，字幕未核：{err.strip()[-200:]}。试试 look sheet "{a.src}" --n 16。')
@@ -337,9 +354,7 @@ def ocr(args, ctx, background=False, deadline=None):
             said[int(m.group(1)) - 1] = text
     # 认字失败时保留所有不同的格子。认出相同字幕的连续格子只印一次。
     keep = [k for i, k in enumerate(wanted) if not i or not said.get(k) or said[k] != said.get(wanted[i-1])]
-    pages, errors = strip_pages(work, folder, frames, keep, lo, every)
-    shutil.rmtree(shots, ignore_errors=True)
-    tiny.unlink(missing_ok=True)
+    pages, errors = strip_pages(work, folder, frames, keep, lo, every, src, first)
     notes += [f'去重后 {len(keep)} 格，按秒核字看拼图：', *pages, *errors]
     if missing or not any(said.values()):
         reason = missing or '没有认出可用文字，试加 --any 或 --box all'
@@ -352,29 +367,32 @@ def ocr(args, ctx, background=False, deadline=None):
     read = [(lo + k * every, said.get(use[k], '')) for k in range(last) if use[k] in said or upto is None]
     read.sort()
     end_at = hi if upto is None else lo + last * every
-    rows = merge(read, every, end_at, {lo + k * every for k in wanted})
+    rows = merge(read, every, end_at, {lo + k * every for k in wanted}, keep_short=a.any)
+    if not rows:
+        return '\n'.join(['字幕未核，没有可用的句子，未写字幕表。单字台词可加 --any。', *notes]), 1
     if any('？' in w for _, _, w in rows):
         notes.append('识别有分歧的字后会加问号，长短不一时加在句末。请看拼图核对原标点。')
     if len(said) < len(wanted):
         notes.append(f'有 {len(wanted)-len(said)} 格未核，请看拼图。')
     table = given or folder / '认出的字幕.tsv'
     table.parent.mkdir(parents=True, exist_ok=True)
-    table.write_text('起\t止\t字\n' + ''.join(f'{main.secs(round(s, 2))}\t{main.secs(round(e, 2))}\t{w}\n' for s, e, w in rows), encoding='utf-8')
+    from .new_files import save_new
+    from .outputs import kept
+    asked = table.relative_to(work).as_posix()
+    table = table.with_name(save_new(table, '起\t止\t字\n' + ''.join(
+        f'{main.secs(round(s, 2))}\t{main.secs(round(e, 2))}\t{w}\n' for s, e, w in rows)))
     shown = table.relative_to(work).as_posix()
     where = '整个画面' if box is None else f'画面上 {a.box} 那一块'
     lines = [f'认了 {a.src} 第 {main.secs(round(lo, 1))} 到 {main.secs(round(end_at, 1))} 秒{where}，每 {main.secs(every)} 秒一格共 {last} 格'
              f'（字没变的格子照抄前一格，真认了 {len([k for k in wanted if k < last])} 格），认出 {len(rows)} 句（{data.get("lang") or "系统默认语言"}），'
-             f'存在 {shown}（每行：起、止、字，秒数是片子里的秒数）。'] + notes
+             f'存在 {shown}（每行：起、止、字，秒数是片子里的秒数）。' + kept(asked, shown, True)] + notes
     if upto is not None:
         lines.append(f'时限到了，只认到第 {main.secs(round(end_at, 1))} 秒；接着认写 look ocr {a.src} --range {main.secs(round(end_at, 1))}..{main.secs(round(hi, 1))}'
                      + (f' --every {main.secs(every)}' if a.every else '') + '（长的加 --wait 0 放到后台）。')
     if aside:
         lines.append(f'另有 {aside} 行字不在画面中间（片头字幕表、招牌这类），没收；这部片子的字幕本来就靠边的，加 --any 全收。')
-    if not rows:
-        lines.append('字幕未核，一句也没认出来：字可能不在这一块（换 --box top,0.3 或 --box all），或者字太小、太花。先用 look sheet 拼几格看看字在哪。')
-    else:
-        lines.append('前几句：' + '；'.join(f'{main.secs(round(s, 1))}-{main.secs(round(e, 1))} {w}' for s, e, w in rows[:12]) + ('……' if len(rows) > 12 else '。'))
-        lines.append('机器认字会把形近的字认错（「呢」认成「昵」这类），每句是几格投票出来的；人名、专有名词和拿不准的句子，用 look frames 视频 --at 秒数 --box '
+    lines.append('前几句：' + '；'.join(f'{main.secs(round(s, 1))}-{main.secs(round(e, 1))} {w}' for s, e, w in rows[:12]) + ('……' if len(rows) > 12 else '。'))
+    lines.append('机器认字会把形近的字认错（「呢」认成「昵」这类），每句是几格投票出来的；人名、专有名词和拿不准的句子，用 look frames 视频 --at 秒数 --box '
                      f'{a.box} 打开那一格核对。起止按每 {main.secs(every)} 秒一格估，差半格以内。')
     if callable(ctx.get('emit')):
         ctx['emit']('evidence', command='ocr', source=src.relative_to(work).as_posix(), files=[shown, *pages])

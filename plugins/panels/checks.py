@@ -58,33 +58,43 @@ def corner_box(w, h, corner):
 def _fixed_strokes(maps, share):
     """每页的边缘图 maps：在至少 share 的页上都（允许差一个像素）有笔画的位置，去掉长直线（页面边框、分格线）。"""
     kernel = np.ones((3, 3), np.uint8)
-    stack = np.stack(maps)
-    near = np.stack([cv2.dilate(m, kernel) for m in maps])
-    pattern = ((near.mean(axis=0) >= share) & (stack.mean(axis=0) >= share * 0.5)).astype(np.uint8)
+    count = np.zeros_like(maps[0], dtype=np.uint32)
+    near = np.zeros_like(count)
+    for m in maps:
+        count += m
+        near += cv2.dilate(m, kernel)
+    pattern = ((near / len(maps) >= share) & (count / len(maps) >= share * 0.5)).astype(np.uint8)
     h, w = pattern.shape
     for shape in ((1, max(25, int(0.4 * w))), (max(25, int(0.4 * h)), 1)):
         pattern &= 1 - cv2.dilate(cv2.morphologyEx(pattern, cv2.MORPH_OPEN, np.ones(shape, np.uint8)), kernel)
     return pattern
 
 
+def corner_edges(img):
+    h, w = img.shape[:2]
+    edges = {}
+    for corner in CORNERS:
+        x, y, cw, ch = corner_box(w, h, corner)
+        g = cv2.cvtColor(img[y:y + ch, x:x + cw], cv2.COLOR_BGR2GRAY)
+        edges[corner] = (cv2.Canny(cv2.GaussianBlur(g, (3, 3), 0), 40, 120) > 0).astype(np.uint8)
+    return w, h, edges
+
+
 def watermarks(images, sizes, min_pages=3, share=0.6):
-    """images {名: BGR（可以缩小过）}，sizes {名: 原图 (宽, 高)}。原图同尺寸的页（至少 min_pages 张）里，某个角的同一位置反复出现同样的笔画（至少 share 的页都有），
+    """images {名: 缩略图宽高和四角边缘图}，sizes {名: 原图 (宽, 高)}。原图同尺寸的页（至少 min_pages 张）里，某个角的同一位置反复出现同样的笔画（至少 share 的页都有），
     就报疑似水印。返回 [dict(corner, size, box, names, pages)]。"""
     groups = defaultdict(list)
-    for name, img in images.items():
+    for name in images:
         groups[sizes[name]].append(name)
     found = []
     for names in groups.values():
-        h, w = images[names[0]].shape[:2]
+        w, h, _ = images[names[0]]
         ow, oh = sizes[names[0]]
         if len(names) < min_pages:
             continue
         for corner in CORNERS:
             x, y, cw, ch = corner_box(w, h, corner)
-            maps = []
-            for name in names:
-                g = cv2.cvtColor(images[name][y:y + ch, x:x + cw], cv2.COLOR_BGR2GRAY)
-                maps.append((cv2.Canny(cv2.GaussianBlur(g, (3, 3), 0), 40, 120) > 0).astype(np.uint8))
+            maps = [images[name][2][corner] for name in names]
             pattern = _fixed_strokes(maps, share)
             shifted = [np.roll(m, (7 + 13 * i, 11 + 29 * i), (0, 1)) for i, m in enumerate(maps)]
             if pattern.sum() < 4 * max(1, _fixed_strokes(shifted, share).sum()):
@@ -92,7 +102,9 @@ def watermarks(images, sizes, min_pages=3, share=0.6):
             kernel = np.ones((3, 3), np.uint8)
             if pattern.sum() < 0.004 * cw * ch:
                 continue
-            have = [n for n, m in zip(names, maps) if (m & cv2.dilate(pattern.astype(np.uint8), kernel)).sum() >= 0.5 * pattern.sum()]
+            dilated = cv2.dilate(pattern, kernel)
+            minimum = 0.5 * pattern.sum()
+            have = [n for n, m in zip(names, maps) if (m & dilated).sum() >= minimum]
             if len(have) < share * len(names):
                 continue
             ys, xs = np.where(pattern)
@@ -123,7 +135,7 @@ def check_pages(paths, tol=0.05):
             hashes[name] = dhash(gray)
             smalls[name] = cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA)
         scale = min(1.0, 1200 / max(img.shape[:2]))
-        images[name] = img if scale >= 1 else cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        images[name] = corner_edges(img if scale >= 1 else cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
     return dict(sizes=sizes, outliers=size_outliers(sizes, tol), blank=blanks, duplicates=duplicates(hashes, smalls),
                 watermarks=watermarks(images, sizes), unreadable=bad)
 

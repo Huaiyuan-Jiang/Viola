@@ -65,8 +65,9 @@ def read_prefs(user_dir):
     return dict(order=order, never=data.get('never') is True, metered=data.get('metered') is True, subscription=plan), None
 
 
-def pick(bases, current, prefs, tried=()):
-    """([candidates in order of use], [(name, why not)]). A candidate is dict(base, model, title, metered). `bases`: engine.bases()['bases']."""
+def pick(bases, current, prefs, tried=(), fits=lambda name: True):
+    """([candidates in order of use], [(name, why not)]). A candidate is dict(base, model, title, metered). `bases`: engine.bases()['bases'].
+    `fits`: may this seat go on with that harness (a read-only one not with every other)."""
     # usable: True (a login was found), None (installed; the login and the quota are only known at the first work: most of the domestic and every
     # metered one is so), False (not usable here). Only False is out; one surely usable is tried before one that is not sure.
     declared = tuple(prefs.get('subscription') or ())
@@ -89,6 +90,9 @@ def pick(bases, current, prefs, tried=()):
         if name in tried or name == current:
             continue
         info = usable[name]
+        if not fits(name):
+            skipped.append((name, W.say('swap.skip.readonly', 名称=info.get('title') or name)))
+            continue
         costs = metered(name, info, declared)
         if costs and not prefs['metered']:
             skipped.append((name, W.say('swap.skip.cost', 名称=info.get('title') or name)))

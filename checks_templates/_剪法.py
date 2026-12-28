@@ -72,7 +72,7 @@ TEXT = {
     'F6_tail': '结尾',
     'F7_label': '没量的',
     'F7': '有 【个数】 处声音边缘没法量（素材不在或读不出来），没有判断。',
-    'F8': '查了 【个数】 个出声的片段，剪开的地方都不会咔哒。',
+    'F8': '查了 【个数】 处声音接缝，没发现咔哒声。',
     'G3': '【成片】第 【秒】 秒的字幕「【字】」【原因】',
     'G4': '第 【秒】 秒，「【字】」',
     'G5': '【原因】。改一下它的时间或位置，让它整条都在画面里。',
@@ -161,29 +161,62 @@ def timeline_length(doc):
     return end
 
 
+def excerpt(doc, part):
+    """检查用成片秒数，保留原片段编号。倒放从尾部扣掉片外区间。"""
+    if not isinstance(part, dict):
+        return doc
+    lo, hi = num(part.get('from')), num(part.get('to'))
+    if lo < 0 or hi <= lo:
+        return None
+    tracks = []
+    for track in listed(doc.get('tracks')):
+        if not isinstance(track, dict):
+            continue
+        clips = []
+        for c in listed(track.get('clips')):
+            if not isinstance(c, dict):
+                continue
+            start = num(c.get('start'))
+            end = start + num(c.get('duration'))
+            a, b = max(start, lo), min(end, hi)
+            if b <= a:
+                continue
+            cut = dict(c, start=a - lo, duration=b - a)
+            if not c.get('freeze'):
+                trim = end - b if c.get('reverse') else a - start
+                cut['in'] = num(c.get('in')) + trim * (num(c.get('speed'), 1) or 1)
+            clips.append(cut)
+        tracks.append(dict(track, clips=clips))
+    return dict(doc, tracks=tracks, excerpt_start=lo, excerpt_length=hi - lo)
+
+
 def timeline_for(film, work):
     """(时间线, 集名) 或 None。"""
     work = os.path.abspath(work)
-    rel = os.path.relpath(os.path.abspath(film), work).replace(os.sep, '/')
     stem = os.path.splitext(os.path.basename(film))[0]
-    hits = []
-    for result in glob.glob(os.path.join(work, '.creator', 'scratch', 'cut', '*', 'result.json')):
-        done = read_json(result)
-        if done and done.get('ok') and str(done.get('file', '')).replace('\\', '/') == rel:
-            doc = read_json(os.path.join(os.path.dirname(result), 'timeline.json'))
-            req = read_json(os.path.join(os.path.dirname(result), 'request.json')) or {}
-            if timeline_ok(doc):
-                fallback = os.path.splitext(os.path.basename(str(req.get('file') or '')))[0] or stem
-                hits.append((os.path.getmtime(result), doc, episode_name(doc, fallback)))
-    if hits:
-        _, doc, name = max(hits, key=lambda h: h[0])
-        return doc, name
+    hit = record_for(film, work, timeline=True)
+    if hit:
+        same, _, result, item, _ = hit
+        doc = read_json(os.path.join(os.path.dirname(result), 'timeline.json'))
+        if not same or not timeline_ok(doc):
+            return None
+        if item.get('variant'):
+            doc = dict(doc, export_variant=str(item['variant']))
+            if item['variant'] == '无字幕':
+                doc['tracks'] = [t for t in doc.get('tracks', []) if not (
+                    isinstance(t, dict) and t.get('kind') == 'text' and '字幕' in str(t.get('name') or ''))]
+        req = read_json(os.path.join(os.path.dirname(result), 'request.json')) or {}
+        fallback = os.path.splitext(os.path.basename(str(req.get('file') or '')))[0] or stem
+        view = excerpt(doc, item.get('range'))
+        return (view, episode_name(doc, fallback)) if view else None
     box = os.path.join(work, '时间线', '备份')
     for path in sorted(glob.glob(os.path.join(box, '*.json'))):
         base = os.path.basename(path)
         if base.endswith(f'_成片_{stem}.json'):
             doc = read_json(path)
             if timeline_ok(doc):
+                if os.path.getmtime(film) > os.path.getmtime(path) + 1:
+                    return None
                 return doc, episode_name(doc, base[:-len(f'_成片_{stem}.json')])
     length = ff.duration(film)
     if length is None:
@@ -208,25 +241,30 @@ def fps_of(doc):
 
 
 def pick_films(given):
-    """[(成片, 时间线, 集名)]：每一集只留这次交的最新一版。另外回 (这次交的成片个数, 认不出时间线的个数, 说明)。"""
+    """[(成片, 时间线, 集名)]：每一集只留这次交的最新一版。另外回 (这次交的成片个数, 检查计数, 说明)。"""
     work = given['work']
-    films = [f for f in given.get('files') or [] if f.lower().endswith(FILM_EXT) and os.path.isfile(f) and not ff.in_draft(f, work)]
-    found, strangers = {}, 0
+    films = [f for f in given.get('files') or [] if f.lower().endswith(FILM_EXT) and not ff.in_draft(f, work)]
+    found, readings = {}, ff.Readings()
     for film in films:
-        hit = timeline_for(film, work)
+        try:
+            hit = timeline_for(film, work) if os.path.isfile(film) else None
+        except (OSError, SystemExit, ValueError, subprocess.SubprocessError):
+            hit = None
         if hit is None:
-            strangers += 1
+            readings.miss(f'{os.path.basename(film)} 找不到对应的时间线')
             continue
         doc, name = hit
-        found.setdefault(name, []).append((os.path.getmtime(film), film, doc))
+        found.setdefault((name, doc.get('export_variant')), []).append((os.path.getmtime(film), film, doc))
     picked, notes = [], []
-    for name, versions in found.items():
+    for (name, _variant), versions in found.items():
         versions.sort(key=lambda v: v[0])
         _, film, doc = versions[-1]
         picked.append((film, doc, name))
+        if 'excerpt_start' in doc:
+            notes.append(dict(label=os.path.basename(film), text=f"按成片秒数定位，成片开头是时间线第 {sec(doc['excerpt_start'])} 秒。"))
         if len(versions) > 1:
             notes.append(dict(label=os.path.basename(film), text=fill('D3', 个数=len(versions), 成片=os.path.basename(film))))
-    return picked, len(films), strangers, notes
+    return picked, len(films), readings, notes
 
 
 # ---------------------------------------------------------------- 时间线里的画面片段
@@ -297,6 +335,8 @@ def source_info(path):
     done = ff.tool(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=avg_frame_rate,r_frame_rate,start_time',
                     '-of', 'json', path], 120)
     try:
+        if done.returncode:
+            return None
         stream = json.loads(ff.words(done.stdout))['streams'][0]
     except (ValueError, KeyError, IndexError, TypeError):
         return None
@@ -322,6 +362,8 @@ def scene_scores(path, start, length, info):
     done = ff.tool(['ffmpeg', '-hide_banner', '-nostats', '-v', 'error', '-ss', f'{seek:.4f}', '-i', path,
                     '-t', f'{max(length - (seek - start), 2 / rate):.4f}', '-an', '-sn', '-dn',
                     '-vf', r"scale=320:-2,select='gte(scene\,0)',metadata=print:file=-", '-f', 'null', '-'], 300)
+    if done.returncode:
+        return []
     said, rows, t = ff.words(done.stdout), [], None
     for line in said.splitlines():
         hit = re.search(r'pts_time:\s*(-?[\d.]+)', line)
@@ -362,7 +404,10 @@ def media_scores(clips, infos, edge):
                 merged.append((lo, hi))
         rows = []
         for lo, hi in merged:
-            rows += scene_scores(group[0]['path'], lo, hi - lo, info)
+            try:
+                rows += scene_scores(group[0]['path'], lo, hi - lo, info)
+            except (OSError, SystemExit, ValueError, subprocess.SubprocessError):
+                continue
         out[media] = sorted(set(rows))
     return out
 
@@ -394,27 +439,37 @@ def strip_image(film, t0, t1, rate, out, name):
 
 def check_flash(given, out, args):
     edge, threshold = flag(args, '--edge', 0.5), flag(args, '--scene', 0.2)
-    picked, total, strangers, notes = pick_films(given)
+    picked, total, readings, notes = pick_films(given)
     if not picked:
-        return skipped(total, strangers)
-    problems, evidence, checked = [], [], 0
+        return skipped(total, readings)
+    problems, evidence = [], []
     for film, doc, _name in picked:
         film_name, film_rate = os.path.basename(film), fps_of(doc)
         clips = [c for c in picture_clips(doc, given['work']) if not c['still']]
         infos, missing, edges = {}, [], set()
         for clip in clips:
             if clip['media'] not in infos:
-                infos[clip['media']] = source_info(clip['path']) if os.path.isfile(clip['path']) else None
+                try:
+                    infos[clip['media']] = source_info(clip['path']) if os.path.isfile(clip['path']) else None
+                except (OSError, SystemExit, subprocess.SubprocessError):
+                    infos[clip['media']] = None
                 if infos[clip['media']] is None:
                     missing.append(clip['media'])
         scores = media_scores([c for c in clips if infos.get(c['media'])], infos, edge)
         for clip in clips:
             info = infos[clip['media']]
             if info is None:
+                readings.miss(f'{film_name} 有素材读不出画面', 2)
                 continue
             rate = info[0]
-            edges.update({round(clip['start'], 2), round(clip['start'] + clip['dur'], 2)})
             rows = [r for r in scores[clip['media']] if clip['a'] - 4 / rate <= r[0] <= clip['b'] + 4 / rate]
+            for head, point in ((True, clip['a']), (False, clip['b'])):
+                lo, hi = (point, min(point + edge, clip['b'])) if head else (max(clip['a'], point - edge), point)
+                nearby = [t for t, _ in rows if lo - 1 / rate <= t <= hi + 1 / rate]
+                if not nearby or nearby[0] > lo + 1.5 / rate or nearby[-1] < hi - 1.5 / rate:
+                    readings.miss(f'{film_name} 第 {sec(to_timeline(clip, point))} 秒画面没读全')
+                else:
+                    edges.add(round(to_timeline(clip, point), 2))
             half = 0.5 / rate
             for t_cut, score in cuts_in(rows, threshold):
                 if not clip['a'] + half < t_cut < clip['b'] - half:
@@ -435,25 +490,26 @@ def check_flash(given, out, args):
                     image = strip_image(film, ends[0], ends[1], film_rate, out, f'闪帧_{len(evidence)}.png')
                     if image:
                         evidence.append(dict(label=fill('A7', 秒=sec(ends[0])), image=image))
-        checked += len(edges)
+        readings.checked += len(edges)
         for media in dict.fromkeys(missing):
             evidence.append(dict(label=os.path.basename(media), text=fill('A9', 素材=os.path.basename(media))))
-        if not problems:
+        if edges and not problems and not readings.unchecked:
             evidence.insert(0, dict(label=fill('A8_label', 成片=film_name), value=fill('A8', 个数=len(edges))))
-    return finish(problems, notes + evidence)
+    return readings.result(problems, notes + evidence, MAX_ITEMS)
 
 
 # ---------------------------------------------------------------- 重复和过短
 
 def check_repeat(given, out, args):
     tolerance = flag(args, '--overlap', 0.2)
-    picked, total, strangers, notes = pick_films(given)
+    picked, total, readings, notes = pick_films(given)
     if not picked:
-        return skipped(total, strangers)
+        return skipped(total, readings)
     problems, evidence = [], []
     for film, doc, _name in picked:
         film_name, frame = os.path.basename(film), 1 / fps_of(doc)
         shots = merged_shots([c for c in picture_clips(doc, given['work']) if not c['still']], frame)
+        readings.checked += len(shots)
         found = 0
         for i, one in enumerate(shots):
             for two in shots[i + 1:]:
@@ -462,8 +518,9 @@ def check_repeat(given, out, args):
                 lo, hi = max(one['a'], two['a']), min(one['b'], two['b'])
                 if hi - lo <= tolerance:
                     continue
-                if min(one['start'] + one['dur'], two['start'] + two['dur']) - max(one['start'], two['start']) > frame:
-                    continue   # 同一时刻叠着放的（比如垫在下面做虚化底的那份）不算重播
+                # 素材时间到成片时间是线性的。两端都同步才是同一时刻的垫底画面。
+                if all(abs(to_timeline(one, t) - to_timeline(two, t)) <= frame + 1e-6 for t in (lo, hi)):
+                    continue
                 first, second = sorted((one, two), key=lambda c: c['start'])
                 t1, t2 = (min(to_timeline(c, lo), to_timeline(c, hi)) for c in (first, second))
                 found += 1
@@ -474,18 +531,19 @@ def check_repeat(given, out, args):
                                                f'（{hi - lo:.2f} 秒），在成片 {t1:.2f} 秒和 {t2:.2f} 秒')[:200]))
         if not found:
             evidence.insert(0, dict(label=fill('B6_label', 成片=film_name), value=fill('B6', 个数=len(shots))))
-    return finish(problems, notes + evidence)
+    return readings.result(problems, notes + evidence, MAX_ITEMS)
 
 
 def check_short(given, out, args):
     shortest = flag(args, '--min', 0.5)
-    picked, total, strangers, notes = pick_films(given)
+    picked, total, readings, notes = pick_films(given)
     if not picked:
-        return skipped(total, strangers)
+        return skipped(total, readings)
     problems, evidence = [], []
     for film, doc, _name in picked:
         film_name, frame = os.path.basename(film), 1 / fps_of(doc)
         shots = merged_shots(picture_clips(doc, given['work']), frame)
+        readings.checked += len(shots)
         short = [s for s in shots if s['dur'] < shortest - frame / 2]
         for shot in short:
             name = os.path.basename(shot['media'])
@@ -495,7 +553,7 @@ def check_short(given, out, args):
                                            f'（{int(round(shot["dur"] / frame))} 帧），下限 {shortest:g} 秒；改法：cut trim 拉长、cut rm 删掉，或和前后合并')[:200]))
         if not short:
             evidence.insert(0, dict(label=fill('C6_label', 成片=film_name), value=fill('C6', 个数=len(shots), 下限=sec(shortest))))
-    return finish(problems, notes + evidence)
+    return readings.result(problems, notes + evidence, MAX_ITEMS)
 
 
 # ---------------------------------------------------------------- 只看时间线的几条（不出片、不开素材也能查，咔哒那条要读素材的头尾几毫秒）
@@ -523,7 +581,7 @@ def live_clips(doc, kinds):
 
 
 def timeline_end(doc):
-    return max([num(c.get('start')) + num(c.get('duration')) for _, _, c in live_clips(doc, ('video', 'audio', 'text'))] or [0.0])
+    return doc.get('excerpt_length') or max([num(c.get('start')) + num(c.get('duration')) for _, _, c in live_clips(doc, ('video', 'audio', 'text'))] or [0.0])
 
 
 def is_subtitle(track, clip):
@@ -624,7 +682,7 @@ def seamless(before, clip):
 
 def scan_click(doc, work, args, name):
     least, level, limit = flag(args, '--fade', 0.005), flag(args, '--level', 0.02), int(flag(args, '--probes', 120))
-    end, problems, evidence, probes, unread = timeline_end(doc), [], [], 0, 0
+    end, problems, evidence, probes, unread, measured = timeline_end(doc), [], [], 0, 0, 0
     clips = sound_clips(doc)
     for i, track, clip in sorted(clips, key=lambda x: (x[0], num(x[2].get('start')))):
         start, stop = num(clip.get('start')), num(clip.get('start')) + num(clip.get('duration'))
@@ -645,9 +703,10 @@ def scan_click(doc, work, args, name):
                 continue
             probes += 1
             peak = edge_level(path, a if head else b, head)
-            if peak is None:
+            if peak is None or not math.isfinite(peak):
                 unread += 1
                 continue
+            measured += 1
             if peak < level:
                 continue
             at = start if head else stop
@@ -659,7 +718,7 @@ def scan_click(doc, work, args, name):
                                            f'改法：cut set 集名 {clip.get("id")} {key}=0.02')[:200]))
     if unread and not problems:
         evidence.append(dict(label=fill('F7_label'), text=fill('F7', 个数=unread)))
-    return problems, evidence, None if unread and not probes else len(clips)
+    return problems, evidence, measured, unread
 
 
 # ---- 字幕：出画面、叠在一起、停留太短
@@ -680,9 +739,9 @@ def glyph_width(ch):
     return 0.3 if ch in ".,;:'!|\u2019" else 0.5
 
 
-def wrap_lines(text, px, room):
+def wrap_lines(text, px, room, spacing=0.):
     """照 shell/cut/text.js 的 wrap 断行：中文一个字一断，英文按词断（词和后面的空格一起走），原文里的换行照留。room 是一行最宽多少像素。"""
-    width = lambda t: sum(glyph_width(c) for c in t) * px
+    width = lambda t: sum(glyph_width(c) for c in t) * px + len(t) * spacing
     out = []
     for para in str(text).replace('\r', '').split('\n'):
         line = ''
@@ -701,10 +760,24 @@ def text_box(doc, clip):
     canvas = doc.get('canvas') or {}
     width, height = num(canvas.get('width'), 1920) or 1920, num(canvas.get('height'), 1080) or 1080
     px = num(clip.get('size'), 8.0) * 7.5 * min(width, height) / 1080
-    lines = wrap_lines(clip.get('text') or '', px, (num(clip.get('line_width'), 0.82) or 0.82) * width)
-    half = len(lines) * px * 1.25 * (num(clip.get('scale'), 1.0) or 1.0) / 2 + (px * 0.15 if num(clip.get('bg_alpha')) > 0 else 0)
-    centre = height / 2 - num(clip.get('y')) * height / 2
-    return len(lines), (centre - half) / height, (centre + half) / height
+    text, space = clip.get('text') or '', num(clip.get('letter_spacing')) * px
+    room = num(clip.get('line_width'), .82) or .82
+    line = px * max(.5, 1.25 + num(clip.get('line_spacing')))
+    if clip.get('vertical'):
+        step = max(px * .3, px + space)
+        limit = max(1, int(room * height / step))
+        lengths = [len(re.sub(r'\s+', ' ', s)) for s in text.split('\n')]
+        count = sum(max(1, math.ceil(n / limit)) for n in lengths)
+        wide, high = count * line, min(limit, max(lengths)) * step
+    else:
+        lines = wrap_lines(text, px, room * width, space)
+        count, high = len(lines), len(lines) * line
+        wide = max((sum(map(glyph_width, s)) * px + max(0, len(s) - 1) * space for s in lines), default=0.)
+    scale = num(clip.get('scale'), 1.) or 1.
+    pad = px * .25 if num(clip.get('bg_alpha')) > 0 else 0.
+    dx, dy = scale * (wide / 2 + pad) / width, scale * (high / 2 + .6 * pad) / height
+    x, y = (1 + num(clip.get('x'))) / 2, (1 - num(clip.get('y'))) / 2
+    return count, y - dy, y + dy, x - dx, x + dx
 
 
 def scan_subtitle_place(doc, work, args, name):
@@ -729,14 +802,18 @@ def scan_subtitle_place(doc, work, args, name):
     for i, track, clip in texts:   # 折行以后超过几行，或者上下边出了安全区（导出器换画幅时也留这么宽，见 export.cjs 的 SAFE）
         if not is_subtitle(track, clip):
             continue
-        count, top, bottom = text_box(doc, clip)
+        if abs(num(clip.get('x'))) > 1 or abs(num(clip.get('y'))) > 1:
+            continue
+        count, top, bottom, left, right = text_box(doc, clip)
         label = clip['text'].strip().replace('\n', ' ')[:12]
         start = num(clip.get('start'))
         reason = fill('G11', 行数=count, 最多=most) if count > most else fill('G12') if top < safe or bottom > 1 - safe else None
+        if not reason and (left < safe or right > 1 - safe):
+            reason = '字幕左边可能被切掉' if left < safe else '字幕右边可能被切掉'
         if reason:
             problems.append(fill('G3', 成片=name, 秒=sec(start), 字=label, 原因=reason))
             evidence.append(dict(label=fill('G4', 秒=sec(start), 字=label), value=fill('G5b', 原因=reason),
-                                 measured=(f'片段 {clip.get("id")}（{where(track, i)}）折成 {count} 行，估计占画面高度的 {top * 100:.0f}% 到 {bottom * 100:.0f}%（安全区 {safe * 100:.0f}% 到 {(1 - safe) * 100:.0f}%），'
+                                 measured=(f'片段 {clip.get("id")}（{where(track, i)}）折成 {count} 行，估计横向 {left * 100:.0f}% 到 {right * 100:.0f}%，占画面高度的 {top * 100:.0f}% 到 {bottom * 100:.0f}%（安全区 {safe * 100:.0f}% 到 {(1 - safe) * 100:.0f}%），'
                                            f'字号 {num(clip.get("size"), 8.0):g}，折行宽 {num(clip.get("line_width"), 0.82):g}；改法：cut set 集名 {clip.get("id")} line_width=0.9 size=更小，或把字拆成两条')[:200]))
     subs = sorted(((num(c.get('start')), num(c.get('start')) + num(c.get('duration')), c, i, t) for i, t, c in texts if is_subtitle(t, c)), key=lambda x: x[0])
     for n, (s1, e1, c1, i1, t1) in enumerate(subs):
@@ -785,22 +862,45 @@ def scan_subtitle_time(doc, work, args, name):
 
 def scan_media(doc, work, args, name):
     problems, evidence, seen = [], [], {}
-    for i, track, clip in live_clips(doc, ('video', 'audio')):
-        media = clip.get('media')
+
+    def add(media, clip, role):
         if isinstance(media, str) and media:
-            seen.setdefault(media.replace('\\', '/'), []).append((i, track, clip))
+            seen.setdefault(media.replace('\\', '/'), []).append((clip, role))
+
+    canvas = doc.get('canvas')
+    bg = canvas.get('fill') if isinstance(canvas, dict) else None
+    if isinstance(bg, dict) and bg.get('kind') == 'image':
+        add(bg.get('media'), {}, '画布背景')
+    for track in listed(doc.get('tracks')):
+        if not isinstance(track, dict):
+            continue
+        for clip in listed(track.get('clips')):
+            if not isinstance(clip, dict):
+                continue
+            add(clip.get('lut'), clip, '调色表')
+            if track.get('kind') not in ('audio', 'video') or clip.get('hidden') or clip.get('solid') or num(clip.get('duration')) <= 0:
+                continue
+            keys = clip.get('keys')
+            sound = not track.get('muted') and not clip.get('freeze') and (
+                num(clip.get('volume'), 1) > 0 or isinstance(keys, dict) and keys.get('volume'))
+            if sound or (track['kind'] == 'video' and not track.get('hidden')):
+                add(clip.get('media'), clip, '素材')
     for media, users in seen.items():
         path = media_path(work, media)
         size = os.path.getsize(path) if os.path.isfile(path) else None
         if size:
             continue
         base = os.path.basename(media)
-        first = min(num(c.get('start')) for _, _, c in users)
+        first = min(num(c.get('start')) for c, _ in users)
         why = fill('I6_empty') if size == 0 else fill('I6_gone')
-        problems.append(fill('I3', 成片=name, 素材=base, 秒=sec(first), 个数=len(users), 原因=why))
+        role = users[0][1]
+        if role == '素材':
+            problems.append(fill('I3', 成片=name, 素材=base, 秒=sec(first), 个数=len(users), 原因=why))
+        else:
+            problems.append(f'{name} 用到的{role}「{base}」{why}。')
+        refs = '、'.join(str(c.get('id') or kind) for c, kind in users[:6])
         evidence.append(dict(label=fill('I4', 素材=base), value=fill('I5', 原因=why, 秒=sec(first)),
-                             measured=(f'{media}（{"空文件" if size == 0 else "不存在"}）被 {len(users)} 个片段用：' + '、'.join(str(c.get('id')) for _, _, c in users[:6]) +
-                                       '；改法：把素材放回原来的位置，或 cut set 集名 片段 media=别的素材，或 cut rm 删掉这些片段')[:200]))
+                             measured=f'{media}（{"空文件" if size == 0 else "不存在"}），用在 {refs}。请把{role}放回原来的位置，或换成其他文件。'[:200]))
     return problems, evidence, len(seen)
 
 
@@ -813,7 +913,7 @@ def film_stamp(stamp, film, job):
             and (stamp.get('id') == str(st.st_ino) or st.st_ino >> 64 != 0))   # 超过 64 位的编号（ReFS）出片那边读不全，只核另外几样
 
 
-def export_result_for(film, work):
+def record_for(film, work, timeline=False):
     """这条成片的 (实测, 出它的那一版时间线, 起, 止)，主版、副版都找，都取自同一份记录。没有记录回 None。
     量的得是现在这个文件，对不上就当没量成。以前的记录没有 stamp，只核成片不比记录新。实测里哪一样缺了、坏了、段落说不通，哪一样就是 None。"""
     work = os.path.abspath(work)
@@ -824,14 +924,30 @@ def export_result_for(film, work):
         for item in [done, *listed(done.get('more'))] if isinstance(done, dict) else []:
             if not isinstance(item, dict) or not item.get('ok') or str(item.get('file', '')).replace('\\', '/') != rel:
                 continue
+            if item is not done and 'range' not in item:
+                item = dict(item, range=done.get('range'))
+            if done.get('more') and not item.get('variant'):
+                item = dict(item, variant=rel)
             m, when = item.get('measured'), os.path.getmtime(path)
             new = 'stamp' in item or isinstance(m, dict) and ('format' in m or 'mostly_black' in m)
-            if new or isinstance(m, dict):
+            if timeline or new or isinstance(m, dict):
                 same = film_stamp(item.get('stamp'), film, os.path.basename(os.path.dirname(path))) if new else os.path.getmtime(film) <= when + 1
+                if same and timeline and not new and item.get('frames') and isinstance(item.get('fps'), list):
+                    fps = item['fps']
+                    if len(fps) == 2 and num(fps[0]) > 0 and num(fps[1]) > 0:
+                        length = ff.duration(film)
+                        same = length is not None and abs(length * num(fps[0]) / num(fps[1]) - num(item['frames'])) <= 1.5
                 hits.append((same, when, path, item, new))
     if not hits:
         return None
-    same, _, path, item, new = max(hits, key=lambda h: h[:2])
+    return max(hits, key=lambda h: h[:2])
+
+
+def export_result_for(film, work):
+    hit = record_for(film, work)
+    if not hit:
+        return None
+    same, _, path, item, new = hit
     m, part, fps = item.get('measured') if same and isinstance(item.get('measured'), dict) else dict(error=True), item.get('range'), item.get('fps')
     lo, hi = 0.0, 0.0
     if isinstance(part, dict):
@@ -1035,18 +1151,21 @@ def judge_measured(measured, name, black_min, silence_min, doc=None, lo=0.0, hi=
 # ---------------------------------------------------------------- 每条检查：对着每一集的时间线跑一个 scan
 
 def over_timelines(scan, ok_key, given, args):
-    picked, total, strangers, notes = pick_films(given)
+    picked, total, readings, notes = pick_films(given)
     if not picked:
-        return skipped(total, strangers)
+        return skipped(total, readings)
     problems, evidence = [], []
     for film, doc, _name in picked:
         film_name = os.path.basename(film)
-        found, shown, counted = scan(doc, given['work'], args, film_name)
+        found, shown, counted, *missed = scan(doc, given['work'], args, film_name)
+        if missed and missed[0]:
+            readings.miss(f'{film_name} 有声音接缝没量到', missed[0])
         problems += found
         evidence += shown
-        if not found and counted is not None:   # 一个都没法量（素材不在）时不说「都没问题」，只留没量的说明
+        readings.checked += counted or 0
+        if not found and counted and not any(missed):   # 一个都没法量（素材不在）时不说「都没问题」，只留没量的说明
             evidence.insert(0, dict(label=fill('OK_label', 成片=film_name), value=fill(ok_key, 个数=counted)))
-    return finish(problems, notes + evidence)
+    return readings.result(problems, notes + evidence, MAX_ITEMS)
 
 
 def check_gap(given, out, args):
@@ -1116,8 +1235,8 @@ def flag(args, name, default):
     return default
 
 
-def skipped(total, strangers):
-    return dict(passed=True, skipped=TEXT['D2'] if total and strangers == total else TEXT['D1'], problems=[], evidence=[])
+def skipped(total, readings):
+    return readings.result([], [], skip=TEXT['D2'] if total else TEXT['D1'])
 
 
 def finish(problems, evidence):

@@ -118,7 +118,7 @@ def width_units(c, W, H):
 
 
 def command(work, me, argv):
-    from .ops import episode, load_doc, step, rev, new_id, place, track_edit, clip_of
+    from .ops import episode, load_doc, step, rev, new_id, place, track_edit, clip_of, face_covered
     ep, o = opts_of(argv)
     name, rel, path = episode(work, ep)
     doc = load_doc(path, rel)
@@ -195,13 +195,20 @@ def command(work, me, argv):
                    if ms else '底下画面量不了，按调子挑')
 
     # 4. 贴纸：量了按调子挑进出场和循环
-    plan_stk = []
+    plan_stk, held, unsure = [], [], []
     if len(stickers) > 12:
         notes.append(f'贴纸多于 12 个，只给前 12 个加了动画（其余用 cut style {name} 预设名 片段 单独套）')
     if broll:
         notes.append(f'副轨上 {len(broll)} 段铺满画面的空镜没当贴纸，没动')
     for t, c in stickers[:12]:
         kind = 'text' if t.get('kind') == 'text' else 'clip'
+        if o['replace'] or not styled(c):   # 拿来挡脸、挡字的不能淡、不能闪：一变淡，挡着的就露出来
+            face = bool(c.get('solid')) or face_covered(work, doc, c)
+            if face:
+                held.append(f'- {c["id"]} 像在挡东西（{"纯色块" if c.get("solid") else "底下有一张脸被它盖住"}），没加动画，免得变淡露出底下。要是装饰，想加就用 cut style {name} in-fade out-fade {c["id"]}。')
+                continue
+            if face is None:
+                unsure.append(c['id'])
         m = None
         if len(plan_stk) < 6 and kind == 'clip':
             try:
@@ -285,6 +292,9 @@ def command(work, me, argv):
             changed.append((c, new))
             n_stk += 1
             said.append(f'- 贴纸 {c["id"]} → ' + '、'.join(f'{x} {looks.LIB[x]["label"]}' for x in names) + f'（调子{mood}，按片段 {c["duration"]:g} 秒挑的）。')
+        said.extend(held)
+        if n_stk and unsure:
+            said.append(f'- {"、".join(unsure[:6])} 底下是什么没看成。要是拿来挡脸、挡字的，加了动画会露出来，就用 cut undo {name} 撤掉。')
         # 没有贴纸：在第一个标题旁边补一个表情
         add = None
         if not stickers and n_titles and o['sticker']:
@@ -317,7 +327,7 @@ def command(work, me, argv):
         elif not stickers and o['sticker'] and not plan_titles:
             said.append(f'- 没有标题也没有贴纸，贴纸没补（先 cut text {name} 标题字 --at 0 --dur 3 放标题再 pack）。')
         if not changed and not add:
-            raise Bad('看了一遍，没有能改的（字都在锁住的轨上，或者都有自己的进出场；要一起换加 --replace）。')
+            raise Bad('看了一遍，没有能改的（字都在锁住的轨上，或者都有自己的进出场；要一起换加 --replace）。' + ''.join('\n' + x for x in held))
         what = '整集包装：' + '、'.join(x for x in (f'{n_titles} 组标题套模板' if n_titles else '', f'字幕统一 {looks.LIB[sub_art]["label"]}' if sub_art else '',
                                                     f'{n_stk} 个贴纸加动画' if n_stk else '', '补一个表情贴纸' if add else '') if x)
         news = {c['id']: new for c, new in changed}

@@ -12,7 +12,15 @@
   var V = {status: null, error: '', passcode: null, pair: null, qr: {}, peers: [], tests: {}, busy: {}, said: null, light: false, rotate: false, removing: '', form: {name: '', url: '', token: '', id: ''}, cf: {hostname: '', token: ''}, rename: null};
 
   function api() { var c = root.creator; return c && typeof c.remote === 'function' ? c.remote : null; }
-  function call() { var f = api(); if (!f) return Promise.reject(Error('这个版本没有接上远控。')); return f.apply(null, arguments); }
+  async function call(op) {
+    var f = api();
+    if (!f) throw Error('这个版本没有接上远控。');
+    var result = await f.apply(null, arguments);
+    if ((op === 'tailscale' || op === 'pair') && (!result || !result.ok)) throw Error(result && result.error || '手机入口已变动，请重新打开手机连接。');
+    if ((op === 'passcode' || op === 'passcode-rotate') && (!result || !result.ok || !result.passcode))
+      throw Error(result && result.error || '无法确认口令已保存，请稍后再试。');
+    return result;
+  }
   function redraw() { if (S.draw) S.draw(); }
   // 后台的事做完再重画：人已经换到别的栏目（比如在订阅接入填表）就不重画，免得清掉那边填了一半的字
   function again() { if (!S.showing || S.showing('remote')) redraw(); else V.light = false; }
@@ -38,15 +46,27 @@
   function pill(text, cls) { var s = el('span', 'rm-pill ' + (cls || ''), text); return s; }
   function code(text) { var c = el('code', 'rm-code', text); c.dataset.auditSkip = 'remote-secret'; return c; }
   // 旧界面页面的安全策略不认 data: 图片：本机画好的 SVG 二维码换成 blob 地址再放（原来这里的二维码一直是坏图）
+  const qrUrls = new Set();
+  function releaseQr(url) {
+    if (qrUrls.delete(url)) root.URL.revokeObjectURL(url);
+  }
   function qrImg(src, label) {
     var i = el('img', 'rm-qr'), m = /^data:image\/svg\+xml;charset=utf-8,(.*)$/.exec(src || '');
     if (m && typeof Blob === 'function' && root.URL && root.URL.createObjectURL) { try { src = root.URL.createObjectURL(new Blob([decodeURIComponent(m[1])], {type: 'image/svg+xml'})); } catch (e) { /* 留原地址 */ } }
+    if (src && src.startsWith('blob:')) {
+      qrUrls.add(src);
+      i.onload=i.onerror=function(){releaseQr(src);};
+    }
     i.src = src; i.alt = label; i.setAttribute('alt', label); i.width = 168; i.height = 168; return i; }
 
   async function refresh() {
     V.error = '';
     try { V.status = await call('status'); } catch (e) { V.status = null; V.error = plain(e); }
-    try { var got = await call('peer-list'); V.peers = got && got.ok ? got.peers || [] : []; } catch (e) { V.peers = []; }
+    try {
+      var got = await call('peer-list');
+      if (!got || !got.ok || !Array.isArray(got.peers)) throw Error('读不到电脑列表，请稍后再试。');
+      V.peers = got.peers; V.peersError = false;
+    } catch (e) { V.peersError = true; }
     var ts = V.status && V.status.tailscale;
     if (ts && ts.running && V.status.running && ts.url && !(V.qr.ts && V.qr.ts.url === ts.url)) {
       try { var q = await call('qr', ts.url); V.qr.ts = {url: ts.url, src: q.qr}; } catch (e) { V.qr.ts = null; }
@@ -95,6 +115,7 @@
     var desc = running ? ['电脑名：' + (st.nodeName || st.nodeId) + '。'] : ['当前已关闭。'];
     rows.push({key: 'remote-serve', name: '远控服务', words: '手机 远控 服务 本机 开关', desc: desc,
       control: [running ? pill('运行中', 'ok') : null, onOff('远控服务', running, function (v) {
+        if (v === 'off') stopPairing();
         return act('serve', function () { return call(v === 'on' ? 'serve-start' : 'serve-stop'); }, '', 'remote-serve')();
       })]});
     rows.push(nameRow(st));
@@ -136,6 +157,7 @@
     var can = !!(ts && ts.installed && running);
     rows.push({key: 'remote-tailscale', name: 'Tailscale', words: 'tailscale 内网 通道 手机 二维码', desc: desc,
       control: [live ? pill('已开', 'ok') : null, onOff('Tailscale 通道', on, function (v) {
+        if (v === 'off') stopPairing();
         return act('ts', function () { return call('tailscale', v === 'on' ? 'start' : 'stop'); }, '', 'remote-tailscale')();
       }, !can && !on)],
       below: live && ts.url ? addressBlock(ts.url, V.qr.ts && V.qr.ts.src, 'Tailscale') : null});
@@ -180,7 +202,7 @@
     var shown = el('div', 'rm-line');
     if (st && st.authEnabled === false) {
       shown.append(code('还没生成口令'));
-      shown.append(button('btn sm', '生成口令', act('pass-make', async function () { var r = await call('passcode-rotate'); V.passcode = null; V.pair = null; await refresh(); return r; }, '', 'remote-passcode')));
+      shown.append(button('btn sm', '生成口令', act('pass-make', async function () { var r = await call('passcode-rotate'); V.passcode = null; stopPairing(); await refresh(); return r; }, '', 'remote-passcode')));
     } else {
       shown.append(code(V.passcode == null ? MASK : V.passcode));
       shown.append(button('btn sm', V.passcode == null ? '显示' : '隐藏', V.passcode == null
@@ -188,7 +210,7 @@
         : function () { V.passcode = null; redraw(); }));
       shown.append(button('btn sm', '复制', act('pass-copy', async function () { var r = V.passcode != null ? {passcode: V.passcode} : await call('passcode'); await copyText(r.passcode); }, '口令已复制', 'remote-passcode')));
       var rot = V.rotate
-        ? button('btn sm danger', '确认更换', act('pass-rotate', async function () { var was = V.passcode != null; var r = await call('passcode-rotate'); V.rotate = false; V.passcode = was ? r.passcode : null; V.pair = null; }, '口令已换，所有手机要重新登录', 'remote-passcode'))
+        ? button('btn sm danger', '确认更换', act('pass-rotate', async function () { var was = V.passcode != null; V.passcode = null; stopPairing(); var r = await call('passcode-rotate'); V.rotate = false; V.passcode = was ? r.passcode : null; }, '口令已换，所有手机要重新登录', 'remote-passcode'))
         : button('btn sm', '更换口令', function () { V.rotate = true; redraw(); });
       shown.append(rot);
       if (V.rotate) shown.append(button('btn sm', '取消', function () { V.rotate = false; redraw(); }));
@@ -217,10 +239,11 @@
       var asking = V.removing === p.id;
       rows.push({key: 'remote-peer-' + p.id, name: p.name === p.id ? p.name : p.name + '（' + p.id + '）', words: '电脑 联机 ' + p.id + ' ' + p.name, desc: [p.url, said ? el('div', 'set-desc ' + (t && t.online ? 'rm-good' : 'set-warn'), said) : null],
         control: [button('btn sm', '测试', act('test-' + p.id, async function () { V.tests[p.id] = await call('peer-test', p.id); }, '', 'remote-peer-' + p.id)),
-          asking ? button('btn sm danger', '确认移除', act('rm-' + p.id, async function () { V.removing = ''; await call('peer-remove', p.id); delete V.tests[p.id]; }, '', 'remote-peer-' + p.id))
+          asking ? button('btn sm danger', '确认移除', act('rm-' + p.id, async function () { V.removing = ''; var r = await call('peer-remove', p.id); if (!r || !r.ok) throw Error(r && r.error || '没移除这台电脑，请稍后再试。'); delete V.tests[p.id]; }, '', 'remote-peer-' + p.id))
             : button('btn sm', '移除', function () { V.removing = p.id; redraw(); })]});
     });
-    if (!V.peers.length) rows.push({key: 'remote-peers-empty', name: '还没有已连接的其他电脑', desc: ['填入另一台电脑的远控地址和口令即可连接。']});
+    if (V.peersError) rows.push({key: 'remote-peers-error', name: '读不到电脑列表，请稍后再试。'});
+    else if (!V.peers.length) rows.push({key: 'remote-peers-empty', name: '还没有已连接的其他电脑', desc: ['填入另一台电脑的远控地址和口令即可连接。']});
     var f = el('div', 'rm-form');
     function field(key, ph, type, label) {
       var i = el('input', 'rm-input'); i.type = type || 'text'; i.placeholder = ph; i.value = V.form[key]; i.setAttribute('aria-label', label || ph);
@@ -246,6 +269,10 @@
     var css = doc.createElement('link'); css.rel = 'stylesheet'; css.href = base + 'phone-link.css'; doc.head.append(css);
     var js = doc.createElement('script'); js.id = 'phone-link-js'; js.src = base + 'phone-link.js'; js.onload = function () { again(); }; doc.head.append(js);
   }
+  function stopPairing() {
+    if (phoneRun) phoneRun.stop();
+    phoneRun=null; phoneBox=null; V.pair=null;
+  }
   function phoneSection() {
     loadPhone();
     if (!phoneBox) phoneBox = el('div', 'rm-phone');
@@ -257,13 +284,14 @@
     if (phoneRun) phoneRun.wake();
     return {title: '用手机看', sub: '扫一下，在手机上看片子做到哪、和小薇说话。', rows: [phoneRun
       ? {key: 'remote-phone', name: '', words: '手机 二维码 扫码 用手机看', below: phoneBox}
-      : {key: 'remote-phone', name: '用手机看', words: '手机 二维码 扫码 用手机看', desc: ['点「开始」，软件把要开的都开好，出一个二维码。'], control: [go]}]};
+      : {key: 'remote-phone', name: '用手机看', words: '手机 二维码 扫码 用手机看', desc: ['点「开始」，软件把要开的都开好，出一个二维码。'], control: [go], below: root.CreatorPhone?.autoRow?.(call)}]};
   }
 
   async function build() {
     if (!api()) return [{title: '手机与远控', rows: [{key: 'remote', name: '手机与远控', desc: '这个版本没有接上远控。'}]}];
     if (V.light) V.light = false; else await refresh();
     var st = V.status;
+    qrUrls.forEach(releaseQr);
     return finish([phoneSection(), serveSection(st), tailscaleSection(st), cloudflareSection(st), passcodeSection(st), peersSection()]);
   }
 

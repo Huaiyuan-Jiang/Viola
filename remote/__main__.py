@@ -13,8 +13,12 @@ import argparse
 import http.client
 import json
 import os
+import secrets
 import sys
+from urllib.parse import urlsplit
 from pathlib import Path
+
+from headless.link import refuse_member
 
 from . import auth as authmod
 from . import peers as peermod
@@ -26,6 +30,35 @@ def emit(value, one_line=False):
     text = json.dumps(value, ensure_ascii=False, indent=None if one_line else 2)
     sys.stdout.write(text + '\n')
     sys.stdout.flush()
+
+
+MOVED = '手机入口已变动，请重新打开手机连接。'
+UNREACHED = '这个域名还连不上，没有生成配对码。域名刚设好的话，等几分钟再试。还不行就看看电脑能不能上网，域名有没有填错。'
+OTHER_PAGE = '这个域名打开的不是这台电脑的手机页面，没有生成配对码。请在 Cloudflare 里把它指向这台电脑的隧道；域名前面加了登录页的话，先关掉再试。'
+
+
+def entry_problem(directory, store, base):
+    """Why the address does not open this computer's phone page, '' when it does. Asked for without cookies, credentials, redirects or a pairing code."""
+    challenge = secrets.token_hex(32)
+    status, out = call_daemon(directory, store, 'GET', '/api/health?probe=' + challenge)
+    expected = out.get('proof')
+    if status != 200 or not isinstance(expected, str) or len(expected) != 64:
+        return MOVED
+    try:
+        target = urlsplit(base)
+        if target.scheme != 'https' or not target.hostname or target.username is not None or target.path or target.query or target.fragment:
+            return MOVED
+        conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=5)
+        try:
+            conn.request('GET', '/', headers={'X-Creator-Probe': challenge, 'Cache-Control': 'no-cache'})
+            resp = conn.getresponse()
+            if resp.status >= 500:   # the domain answers, the way from it to this computer does not (yet)
+                return UNREACHED
+            return '' if resp.status == 200 and resp.getheader('X-Creator-Proof') == expected else OTHER_PAGE
+        finally:
+            conn.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        return UNREACHED
 
 
 def state_path(directory):
@@ -131,10 +164,10 @@ def main(argv=None):
         pass
     args = build_parser().parse_args(argv)
     directory = Path(args.state_dir) if args.state_dir else authmod.state_dir()
-    store = authmod.SecretStore(directory)
     one = args.json
     try:
-        return run(args, directory, store, one)
+        refuse_member()   # the passcode, a pairing code and the tunnels are the user's: whoever holds one of them answers as the user
+        return run(args, directory, authmod.SecretStore(directory), one)
     except (peermod.PeerError, TunnelError, RuntimeError, ValueError, PermissionError) as error:
         emit(dict(ok=False, error=str(error), **({'link': error.link} if getattr(error, 'link', '') else {})), one)
         return 1
@@ -174,6 +207,15 @@ def run(args, directory, store, one):
         emit(dict(ok=status == 200), one)
         return 0 if status == 200 else 1
     if cmd == 'pair-token':
+        if args.base_url:
+            status, channels = call_daemon(directory, store, 'GET', '/api/nodes/self/api/tunnels/status')
+            if status != 200 or not any(ch.get('running') and ch.get('url') == args.base_url.rstrip('/')
+                                        for ch in (channels.get('tailscale') or {}, channels.get('cloudflare') or {})):
+                raise RuntimeError(MOVED)
+            cf = channels.get('cloudflare') or {}
+            base = args.base_url.rstrip('/')
+            if cf.get('running') and cf.get('url') == base and cf.get('mode') != 'quick' and (problem := entry_problem(directory, store, base)):
+                raise RuntimeError(problem)
         status, got = call_daemon(directory, store, 'POST', '/api/auth/pair-token', {})
         if status != 200:
             raise RuntimeError(got.get('error') or '配对码没有生成。')
@@ -183,8 +225,11 @@ def run(args, directory, store, one):
         emit(out, one)
         return 0
     if cmd == 'passcode':
-        manager = authmod.AuthManager(store, enabled=True)
-        emit(dict(ok=True, passcode=manager.rotate() if args.rotate else manager.passcode()), one)
+        manager = authmod.AuthManager(store, enabled=False)
+        value = manager.rotate() if args.rotate else manager.ensure_passcode()
+        if not value:
+            raise RuntimeError('读不到已保存的口令，请稍后再试。')
+        emit(dict(ok=True, passcode=value), one)
         return 0
     if cmd == 'peer':
         node = peermod.PeerStore(directory, store, _self_id(directory))
@@ -226,11 +271,16 @@ def _self_id(directory):
     return node_identity(directory)[0]
 
 
-def _daemon_port(args, directory):
+def _daemon_port(args, directory, off=False):
     if getattr(args, 'port', None):
         return args.port
     state, alive = read_state(directory)
-    return int(state['port']) if alive and state else 18443
+    if alive and state:
+        return int(state['port'])
+    if not off:
+        raise TunnelError('先打开远控服务。')
+    # Turning off what stayed on after the service closed: by the port it last had, else the one it always starts on, so another program's entry is never closed
+    return int((state or {}).get('port') or os.environ.get('CREATOR_REMOTE_PORT') or 18443)
 
 
 def tunnel(args, directory, store, one):
@@ -242,7 +292,7 @@ def tunnel(args, directory, store, one):
         elif action == 'start':
             out = ts.start(_daemon_port(args, directory))
         else:
-            out = ts.stop()
+            out = ts.stop(_daemon_port(args, directory, off=True))
         emit(dict(ok=True, port=TAILSCALE_PORT, tailscale=out), one)
         return 0
     if action == 'status':

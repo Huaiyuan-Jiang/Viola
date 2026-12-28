@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from . import hear
+from . import hear, sync
 
 HEAD = ('句', '起', '止', '留', '字幕', '画面', '备注', '音效')
 TAIL_PUNCT = '，。、；：,.;:!?！？ '
@@ -109,11 +109,11 @@ def _seconds_in(text):
     return float(m.group(1)) if m else None
 
 
-def read(path, problems=None):
+def read(path, problems=None, *, text=None):
     """口播表 → [dict(n, keep, stop, text, pic, line)]。写错的行一次核全：给了 problems（列表）就把毛病放进去、跳过那几行接着读；
     没给就把全部毛病合成一条 Bad 抛出（原来遇到第一条就停，成员只能一条一条撞）。"""
     try:
-        raw = path.read_bytes().decode('utf-8-sig')
+        raw = path.read_bytes().decode('utf-8-sig') if text is None else text
     except (OSError, UnicodeDecodeError):
         raise Bad(f'{path.name} 读不出来（要存成 UTF-8）。')
     cols, got, found = None, [], []
@@ -233,6 +233,97 @@ def segments(rows, kept, stops, pause, duration, spans=None):
     return out
 
 
+def caption_parts(whole, chunks, kept=None):
+    """一句拆成几截时，字幕跟着分。chunks 是每一截实际说的字；kept 是每一截留不留，不知道就不写。
+    逐词只决定在哪儿切，标点、空格和数字符号取自改过的字幕。同样的话说了两遍、字幕只剩一遍时，这一遍归留下的那一截。
+    说不准归哪一截回 None，由调用的人把整句字幕原样留着。"""
+    positions = [m.start() for m in re.finditer(r'[^\W_]', whole)]
+    plain = [re.sub(r'[\W_]+', '', chunk) for chunk in chunks]
+    if not positions or not any(plain):
+        return None
+    spoken, edited = [c.lower() for c in ''.join(plain)], [whole[i].lower() for i in positions]
+    owner = [k for k, chunk in enumerate(plain) for _ in chunk]
+    if spoken != edited:
+        owner = _owners(spoken, owner, edited, kept, len(plain))
+        if owner is None:
+            return None
+    ends = [0]
+    for k in range(len(plain) - 1):
+        at = sum(o <= k for o in owner)
+        end = positions[at] if at < len(positions) else len(whole)
+        if at and end < len(whole) and whole[end].isdigit():
+            gap = whole[positions[at - 1] + 1:end]
+            marker = re.search(r'(?:(?:[+\-−＋－]\s*)?[$＄￥¥£€]|[+\-−＋－])\s*$', gap)
+            if marker:
+                end -= len(marker[0])
+        ends.append(end if at else 0)
+    ends.append(len(whole))
+    return [whole[a:b].strip() for a, b in zip(ends, ends[1:])]
+
+
+def _owners(spoken, owner, edited, kept, count):
+    """改过的字幕里每个字归哪一截，说不准回 None。spoken 是说的字，owner 是它们各在哪一截。
+    先让对得上的字最多，留下的那几截算双份：删掉的一遍和留下的一遍都能对上时，字归留下的。"""
+    n, m = len(spoken), len(edited)
+    if n * m > 1000000:
+        return None
+    gone = [kept is not None and not kept[k] for k in range(count)]
+    weight = [1 if gone[k] else 2 for k in owner]
+    head = [[0] * (m + 1) for _ in range(n + 1)]
+    tail = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n):
+        for j in range(m):
+            head[i + 1][j + 1] = max(head[i][j + 1], head[i + 1][j], head[i][j] + weight[i] if spoken[i] == edited[j] else 0)
+    for i in reversed(range(n)):
+        for j in reversed(range(m)):
+            tail[i][j] = max(tail[i + 1][j], tail[i][j + 1], tail[i + 1][j + 1] + weight[i] if spoken[i] == edited[j] else 0)
+    best = head[n][m]
+    if not best:
+        return None
+    where = [{owner[i] for i in range(n) if spoken[i] == edited[j] and head[i][j] + weight[i] + tail[i + 1][j + 1] == best} for j in range(m)]
+    if any(len(found) > 1 for found in where):   # 归这一截、归那一截一样说得通
+        return None
+    pairs, i = [(-1, -1)], 0   # 走出一种对法，看没对上的字夹在哪儿
+    for j in range(m):
+        hit = next((k for k in range(i, n) if spoken[k] == edited[j] and head[k][j] + weight[k] + tail[k + 1][j + 1] == best), None) if where[j] else None
+        if hit is not None:
+            pairs.append((hit, j))
+            i = hit + 1
+    pairs.append((n, m))
+    out = [None] * m
+    for hit, j in pairs[1:-1]:
+        out[j] = owner[hit]
+    # 换了语序的：字配到了这一截，另一截里却有个一样的字没人配，说不准是哪一个。要随声音删掉的字，有一个这样的就不分；
+    # 还不知道删哪截的，前后的字都照样连着的才放心分。
+    hits, loose = {hit for hit, _ in pairs}, {}
+    for i in range(n):
+        if i not in hits and not gone[owner[i]]:
+            loose.setdefault(spoken[i], set()).add(owner[i])
+    for (a, b), (hit, j), (c, d) in zip(pairs, pairs[1:], pairs[2:]):
+        k = owner[hit]
+        if (kept is None or gone[k]) and loose.get(edited[j], set()) - {k}:
+            joined = a >= 0 and (a, b) == (hit - 1, j - 1) and owner[a] == k and c < n and (c, d) == (hit + 1, j + 1) and owner[c] == k
+            if kept is not None or not joined:
+                return None
+    used = set(out)
+    for (i, j), (x, y) in zip(pairs, pairs[1:]):
+        if y - j < 2:
+            continue
+        left, right = owner[i] if i >= 0 else 0, owner[x] if x < n else count - 1
+        # 改过的字替的是夹在这里、没对上的原话。原话只在一截里，就归那一截。
+        sides = {left} if left == right else {owner[k] for k in range(i + 1, x)}
+        if len(sides) != 1 or (gone[min(sides)] and min(sides) not in used):
+            return None
+        out[j + 1:y] = [min(sides)] * (y - j - 1)
+    if out != sorted(out):
+        return None
+    for k in range(count):   # 要随声音删掉的字，得和删掉的原话真对得上。只碰巧同一两个字的，可能是用户加的。还不知道删哪截的，每截都照这样看
+        lost, same = out.count(k), sum(owner[hit] == k for hit, _ in pairs[1:-1])
+        if (kept is None or gone[k]) and lost and same * 2 < max(lost, owner.count(k)):
+            return None
+    return out
+
+
 def word_spans(row):
     """一句里每个字（或英文词）的 (起, 止)。"""
     out = []
@@ -347,6 +438,18 @@ def print_of(path):
     return h.hexdigest()
 
 
+def still(path, row, full, short):
+    """path 现在的内容是不是 audiofix 记这一笔时的那份。有整份指纹就比整份；老记录只有头尾的就比头尾；都没记的核不了，照旧认。
+    文件已经不在的也照旧认：没有别的录音顶着它的名字。"""
+    if not os.path.lexists(path):
+        return True
+    if row.get(full):
+        import hashlib
+        with open(path, 'rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest() == row[full]
+    return not row.get(short) or print_of(path) == row[short]
+
+
 def same_voice(work, media, wanted):
     """时间线上放的 media 是不是 wanted 那份录音：就是它，或者照 audiofix 记的来源一层层往回找（最多 5 层）能找到它、每层前后一样长（差不过 0.05 秒）。
     口播转写的是原录音，放上时间线的是 audiofix 清理过的同长一份，build --ep 原来只认同名，说时间线上没放这份录音。"""
@@ -378,12 +481,15 @@ def same_voice(work, media, wanted):
         except (KeyError, TypeError, ValueError):
             return False
         src = str(row.get('src') or '').replace('\\', '/')
-        if src == wanted:
-            return True
         try:
             if _linked(work, src) or not (Path(work) / src).resolve().is_relative_to(Path(work).resolve()):
                 return False
-            here = print_of(Path(work) / src)
+            # 原录音可能已经换成同名的另一份，它的转写不能算到这份修过音的头上
+            if not still(Path(work) / media, row, 'output_sha256', 'print') or not still(Path(work) / src, row, 'source_sha256', 'source_print'):
+                return False
+            if src == wanted:
+                return True
+            media, here = src, print_of(Path(work) / src)
         except (OSError, ValueError):
             return False
     return False
@@ -400,10 +506,12 @@ def timeline_map(work, ep, media):
         raise Bad(f'时间线/{ep}.json 读不出来。')
     spans, known = [], {}
     for t in doc.get('tracks') or []:
-        if not isinstance(t, dict) or t.get('kind') != 'audio':
+        if not sync.audible(t, track=True) or t.get('kind') != 'audio':
             continue
         for c in t.get('clips') or []:
             try:
+                if not sync.audible(c):
+                    continue
                 m = str(c.get('media') or '')
                 if m not in known:
                     known[m] = same_voice(work, m, media)
@@ -532,7 +640,7 @@ def shot(given):
     return (name, start) if at and math.isfinite(start) and start >= 0 else (given, 0.0)
 
 
-def picture(work, given, kinds=IMAGE + VIDEO):
+def picture(work, given, kinds=IMAGE + VIDEO, index=None):
     """画面那一格 → 项目里的相对路径；写了路径就认路径，只写文件名就在 素材/ 和 时间线/ 下面找唯一的一个（图片或视频）。找不到回 None。"""
     given = given.strip().strip('"')
     if not given:
@@ -553,7 +661,13 @@ def picture(work, given, kinds=IMAGE + VIDEO):
             return None
         return rel.as_posix()
     names = {given.lower()} if path.suffix.lower() in kinds else {given.lower() + e for e in kinds}
-    hits = [h for h in media_files(work, kinds) if h.name.lower() in names]   # 00_008_02.PNG、IMG_0001.JPG 这种大写扩展名也认
+    if index is None:
+        index = {}
+    if not index:
+        index[''] = []
+        for h in media_files(work, kinds):
+            index.setdefault(h.name.lower(), []).append(h)
+    hits = [h for name in names for h in index.get(name, ())]   # 00_008_02.PNG、IMG_0001.JPG 这种大写扩展名也认
     return hits[0].relative_to(work).as_posix() if len(hits) == 1 else None
 
 
@@ -741,15 +855,14 @@ def split_cells(text, spec, value, words_of=None):
     words = words_of(n) if words_of else None
     text_col = cols.index('字幕')
     whole = cells[text_col]
-    pieces = []
-    bare = lambda t: re.sub(r'[\W_]+', '', t)   # noqa: E731 去掉标点和空格再比
-    if words and bare(whole) == bare(''.join(w for _, _, w in words)):
-        for lo, hi in zip(edges, edges[1:]):
-            pieces.append(''.join(w for s, e, w in words if lo - 1e-3 <= (s + e) / 2 < hi + 1e-3))
+    chunks = [''.join(w for s, e, w in words if lo <= (s + e) / 2 < hi)
+              for lo, hi in zip(edges, edges[1:])] if words else []
+    pieces = caption_parts(whole, chunks)
+    if pieces:
         how = '字幕照逐词时间分到了各截'
     else:
         pieces = [whole] + [''] * (len(edges) - 2)
-        how = '字幕没法照逐词时间分（改过字或没有逐词时间），整句先留在第一截，后面几截空着，照实际说的补上'
+        how = '字幕没法照逐词时间分（改过字或没有逐词时间），整句先留在第一截，后面几截空着，照实际说的补上。要删第一截，字幕会挪到留下的那截'
     new = []
     for lo, hi, piece in zip(edges, edges[1:], pieces):
         row = list(cells)
@@ -830,7 +943,26 @@ def set_cells(text, changes, words_of=None):
             cells[c] = v
             changed += 1
         lines[i] = '\t'.join(cells) + end
+    for n in sorted({n for n, rows in where.items() for i, c in edits if len(rows) > 1 and i in rows and cols[c] == '留'}):
+        said += _caption_stays(lines, cols, n, where[n])
     return ''.join(lines), split_said + said, changed + len(split_said)
+
+
+def _caption_stays(lines, cols, n, rows):
+    """一句拆成几截，整句字幕写在删掉的那截、留下的几截都空着：字幕挪到留下的第一截，不跟着声音一起丢。"""
+    keep, text = cols.index('留'), cols.index('字幕')
+    table = [lines[i].rstrip('\r\n').split('\t') for i in rows]
+    table = [cells + [''] * (len(cols) - len(cells)) for cells in table]
+    left = [k for k, cells in enumerate(table) if cells[keep].strip() != '删']
+    full = [k for k, cells in enumerate(table) if cells[text].strip()]
+    if not left or len(full) != 1 or full[0] in left:
+        return []
+    a, b = full[0], left[0]
+    table[b][text], table[a][text] = table[a][text], ''
+    for k in (a, b):
+        body = lines[rows[k]].rstrip('\r\n')
+        lines[rows[k]] = '\t'.join(table[k]) + lines[rows[k]][len(body):]
+    return [f'第 {n} 句的字幕原来写在删掉的 {n}.{a + 1}，已原样挪到留下的 {n}.{b + 1}，请照留下的话核对']
 
 
 def fixed_captions(table, before, after):

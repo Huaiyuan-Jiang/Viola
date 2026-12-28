@@ -115,8 +115,8 @@ async function look(folder,dirs){
   const srcs={...Object.fromEntries(Object.entries(names).map(([id,x])=>[id,x.sha||''])),...Object.fromEntries(jobs.map(j=>[j.id,sourceOf(j)]))};
   try{store.setPending(folder,list(),srcs);}catch{return {asked:want(),shaky:true};}
   const old=born?from:back?(await store.homes()).filter(h=>h.no===its):[];let shaky=false;const tried=fn=>{try{fn();}catch{shaky=true;}};
-  for(const [j,was,take] of takes)try{const cur=line().cleanDecision(store.read(folder,j.id));if(was?same(was,cur):!cur)store.write(folder,j.id,entry(j.id,take));wait.delete(j.id);}catch{wait.add(j.id);shaky=true;}   // 认的这一会儿用户自己又定过了，就照他刚定的
-  for(const [id,e] of lost)tried(()=>store.write(folder,id,entry(id,e)));
+  for(const [j,was,take] of takes)try{const cur=line().cleanDecision(store.read(folder,j.id,true));if(was?same(was,cur):!cur)store.write(folder,j.id,entry(j.id,take));wait.delete(j.id);}catch{wait.add(j.id);shaky=true;}   // 认的这一会儿用户自己又定过了，就照他刚定的
+  for(const [id,e] of lost)tried(()=>{const cur=store.read(folder,id,true);if(!cur||time(cur)<time(e))store.write(folder,id,entry(id,e));});
   tried(()=>store.setPending(folder,list(),srcs));
   // 以前那几个位置上记着的别的（原片在哪、选过这段用原片、写过原因）也合过来；搬回来的也合
   tried(()=>{store.carry(folder,old);if(born&&!from.length)store.blankRaw(folder);});
@@ -144,11 +144,20 @@ async function others(folder,id){return readAll((await store.homes()).filter(h=>
 // 抄件说的这一笔，用户真定过没有：流水里查，再看它原来的位置，都没有才去翻别的位置（以前的版本没有流水）
 async function proven(log,from,id,c){if((log.jobs.get(id)||[]).some(e=>same(e,c)))return true;const hit=list=>list.some(x=>same(x.d,c));
   return hit(await readAll(from.filter(h=>h.ids.includes(id)),id))||!c.no&&hit(await others(null,id));}
-// 原来那个文件夹还在不在、是不是还是这个项目。连不上的网络盘会卡二十多秒：不占主线程，等半秒没有回音就当不在
+// 原来那个文件夹还在不在、是不是还是这个项目。连不上的网络盘会卡二十多秒：不占主线程，等半秒没有回音就按副本处理
 const soon=p=>new Promise(ok=>{const t=setTimeout(()=>ok(null),500);p.then(v=>{clearTimeout(t);ok(v);},()=>{clearTimeout(t);ok(null);});});
 // 有编号的比编号；没有编号的，那边得有一件的活.json 和这里一字不差才算：原来的名字上可能又新建了别的项目
-async function living(place,its,folder,jobs){const st=await soon(fs.promises.stat(place));if(!st||!st.isDirectory())return false;
-  const t=await soon(fs.promises.readFile(path.join(place,line().HOME,NUMBER),'utf8')),no=t?t.trim().split(/\r?\n/)[0].trim():'';if(its||isNo(no))return !!its&&no===its;
+async function living(place,its,folder,jobs){const st=await soon(fs.promises.stat(place).catch(async e=>{
+    if(e.code!=='ENOENT')return null;
+    // 拔掉盘也可能报不存在。能列出上一级而且确实没有这个名字，才认作搬走。
+    const names=await fs.promises.readdir(path.dirname(place));
+    return names.some(n=>n.toLowerCase()===path.basename(place).toLowerCase())?null:false;
+  }));
+  if(st===null)return true;
+  if(!st||!st.isDirectory())return false;
+  const t=await soon(fs.promises.readFile(path.join(place,line().HOME,NUMBER),'utf8').catch(e=>e.code==='ENOENT'?'':null));
+  if(t===null)return true;
+  const no=t?t.trim().split(/\r?\n/)[0].trim():'';if(its||isNo(no))return !!its&&no===its;
   for(const j of jobs.slice(0,20)){const mine=small(folder,base(j.dir)+line().SPEC);if(mine&&await soon(fs.promises.readFile(path.join(place,line().HOME,j.dir,line().SPEC),'utf8'))===mine)return true;}return false;}
 // 头一次在这个位置见到，抄件又没了：以前定过没有。搬来的看这个编号的流水，或者指纹对得上的旧记录；复制出来的只看复制以前定的，复制以后原来那份再定的不算这一份的
 async function trace(folder,j,log,its,alive){let list=its?(log.jobs.get(j.id)||[]).filter(e=>e.number===its):[];
@@ -176,8 +185,13 @@ async function confirm(folder,told=[]){const done=[],left=[];const log=store.log
 function absent(folder,there){const from=store.pendingFrom(folder);return store.pending(folder).filter(id=>!there.has(id)).map(id=>({id,source:typeof from[id]==='string'?from[id]:''}));}
 // 最外面的「后期」被改了名（里面有软件写的抄件）：给出片前那一道用，把里面选过「用」的列出来。现在的「后期」里也有这一件、也定过的，照现在的，不列
 const OURS=new Set(['素材','时间线','导出','交付','字体','配音','音乐']);   // 软件自己的文件夹，不会是「后期」改的名，不用翻
-function strays(folder){const out=[];let tops=[];try{tops=fs.readdirSync(folder,{withFileTypes:true}).filter(d=>d.isDirectory()&&!d.name.startsWith('.')&&d.name!==line().HOME&&!OURS.has(d.name)).map(d=>d.name).slice(0,200);}catch{}
+function strays(folder,away=[]){const out=[];let tops=[];try{tops=fs.readdirSync(folder,{withFileTypes:true}).filter(d=>d.isDirectory()&&!d.name.startsWith('.')&&d.name!==line().HOME&&!OURS.has(d.name)).map(d=>d.name).slice(0,200);}catch{}
   for(const top of tops){
-    for(const d of inside.list(folder,top))if(d.dir&&line().ID.test(d.name)&&small(folder,base(d.name)+line().MINE)==null){const c=line().cleanDecision(parse(small(folder,top+'/'+d.name+'/'+line().MINE)||''));if(c&&c.state==='用')out.push(d.name);}}
+    for(const d of inside.list(folder,top))if(d.dir){
+      const raw=parse(small(folder,top+'/'+d.name+'/'+line().MINE)||''),c=line().cleanDecision(raw);
+      const id=line().ID.test(raw?.job)?raw.job:d.name;if(!line().ID.test(id))continue;
+      // 没有决定的副本只供核对同号成片，不当作点过「用」。
+      if(c?.state==='用'||!c&&inside.find(folder,top+'/'+d.name+'/成片.mp4'))away.push({top,dir:d.name,id});
+      if(c?.state==='用'&&small(folder,base(id)+line().MINE)==null)out.push(id);}}
   return out;}
 module.exports={listed,strays,absent,settle,confirm,ensure,mark,numberOf,_reset:()=>{recent.clear();kept.clear();store._reset();}};

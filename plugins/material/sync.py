@@ -5,12 +5,16 @@ from bisect import bisect_left
 from collections import Counter
 from difflib import SequenceMatcher
 
-from .collate import norm
+from . import screen
 
 
 def plain(text):
     # 只用于在转写里认同一句。文稿和字幕原字仍交给文字核对。
-    return norm(text).translate(str.maketrans('地得他她', '的的它它'))
+    return screen.clean(text).translate(str.maketrans('地得他她', '的的它它'))
+
+
+def audible(item, *, track=False):
+    return isinstance(item, dict) and (track or not item.get('hidden')) and not item.get('muted') and item.get('volume') != 0
 
 
 def retained(note, doc):
@@ -24,8 +28,8 @@ def retained(note, doc):
         spans = [tuple(map(float, row)) for row in rows]
     else:
         tracks = [t for t in doc.get('tracks', []) if t.get('kind') == 'audio'
-                  and not t.get('muted') and t.get('volume') != 0 and re.search('口播|配音|旁白|解说|人声|录音', t.get('name') or '')]
-        clips = [c for t in tracks for c in t.get('clips', []) if not c.get('muted') and c.get('volume') != 0 and c.get('media')]
+                  and audible(t, track=True) and re.search('口播|配音|旁白|解说|人声|录音', t.get('name') or '')]
+        clips = [c for t in tracks for c in t.get('clips', []) if audible(c) and c.get('media')]
         if len({c['media'] for c in clips}) != 1 or any(c.get('freeze') for c in clips):
             return None
         media, spans = clips[0]['media'], []
@@ -51,10 +55,21 @@ def timed_words(table):
             a, b = map(float, cells[1:3])
         except ValueError:
             continue
-        word = plain(cells[3])
+        raw = cells[3].strip()
+        word = raw.replace('−', '-') if raw in ('-', '−', '+', '.') else plain(raw)
         if word and 0 <= a < b < math.inf:
             words.append((a, b, word))
-    return sorted(words, key=lambda x: x[0]+x[1])
+    words.sort(key=lambda x: x[0]+x[1])
+    # 逐词转写会把 GPT-4 拆成几个词，短横要连着前后看才知道是不是型号里的。
+    out = []
+    for i, (a, b, word) in enumerate(words):
+        if word[0] == '-':
+            before = ''.join(w for _, _, w in words[max(0, i-2):i])
+            if screen.MODEL.match(before+word+''.join(w for _, _, w in words[i+1:i+8]), len(before)):
+                word = word[1:]
+        if word:
+            out.append((a, b, word))
+    return out
 
 
 def project(words, spans):

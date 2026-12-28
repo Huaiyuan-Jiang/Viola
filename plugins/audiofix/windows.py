@@ -42,7 +42,7 @@ def scan(path, seconds, timeout):
     for i in range(count):
         graph += f';[a{i}]asetpts=N/SR/TB,ebur128@w{i}=peak=sample:framelog=verbose'
     cmd = [ff.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-nostats', '-xerror', '-vn',
-           '-i', str(path), '-filter_complex_threads', '1', '-filter_complex', graph, '-f', 'null', '-']
+           '-dts_delta_threshold', '1000000', '-i', str(path), '-filter_complex_threads', '1', '-filter_complex', graph, '-f', 'null', '-']
     done = ff.call(cmd, timeout)
     log = done.stderr.decode('utf-8', 'replace')
     if done.returncode:

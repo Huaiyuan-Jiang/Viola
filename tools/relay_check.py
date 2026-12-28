@@ -178,6 +178,8 @@ def probe(value, key, model='', protocol='', list_only=False):
         code = 'offline'
     if protocol in PROTOCOLS and way != protocol and code in ('ok', 'busy', 'pick-model'):
         return dict(verdict('wrong-protocol'), protocol=way, base_url=root, auth=auth, models=names[:200], model=model)
+    if list_only and not model and protocol not in PROTOCOLS:   # nothing was sent, so which way it talks was only guessed: never told as found out, the user picks it
+        way = ''
     return dict(verdict(code), protocol=way if root and way else '', base_url=root or '', auth=auth, models=names[:200], model=model)
 
 

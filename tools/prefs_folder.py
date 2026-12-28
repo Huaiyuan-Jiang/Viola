@@ -10,11 +10,15 @@
 复制的是副本：AI 改了也只改到项目里这一份，用户的偏好文件夹不会被改；没变的文件下次不再复制，开工不会越来越慢。
 """
 import codecs
+import contextlib
 import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
+
+from plugins.sources import owned
 
 SETTING = '偏好文件夹.json'
 NAME = '创作者偏好'
@@ -109,8 +113,10 @@ def trusted(top=None):
 
 def set_folder(path):
     """改偏好文件夹；path 为空就回到默认位置。要写完整路径。回 where()。"""
+    from core.gate import facts
     target = user_dir() / SETTING
     if not path:
+        facts.wrote(target, removed=True)   # 先留窗口的回执再动：成员正在干活时，一轮结束不会把用户换的当成成员改的放回去（core/gate/facts.py 的 _receipt，没有窗口钥匙就不留）
         try:
             target.unlink()
         except FileNotFoundError:
@@ -123,7 +129,8 @@ def set_folder(path):
         raise ValueError(f'{path} 是一个文件，偏好文件夹要是一个文件夹。')
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f'{SETTING}.{os.getpid()}.tmp')
-    tmp.write_text(json.dumps({'folder': str(path)}, ensure_ascii=False), encoding='utf-8')
+    tmp.write_bytes(data := json.dumps({'folder': str(path)}, ensure_ascii=False).encode('utf-8'))
+    facts.wrote(target, data)
     os.replace(tmp, target)
     return where()
 
@@ -140,20 +147,33 @@ def scan(top):
     """(文字说明, 参考影音图, 没看完)：[(相对路径, 绝对路径, stat)]，按路径排好。不跟链接、不进点开头的文件夹。"""
     texts, media, more = [], [], False
     top = Path(top)
-    for here, dirs, files in os.walk(top):
+    def incomplete(error):
+        nonlocal more
+        more = True
+
+    def skip(path):
+        try:
+            path.lstat()
+        except OSError as error:
+            incomplete(error)
+            return True
+        return _linked(path)
+
+    for here, dirs, files in os.walk(top, onerror=incomplete):
         depth = len(Path(here).relative_to(top).parts)
-        dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '$')) and depth < DEPTH and not _linked(Path(here) / d))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '$')) and depth < DEPTH and not skip(Path(here) / d))
         for name in sorted(files):
             path = Path(here) / name
             kind = path.suffix.lower()
-            if name.startswith(('.', '~$')) or (kind not in TEXT and kind not in MEDIA) or _linked(path):
+            if name.startswith(('.', '~$')) or (kind not in TEXT and kind not in MEDIA) or skip(path):
                 continue
             if len(texts) + len(media) >= FILES_MOST:
                 more = True
                 break
             try:
                 st = os.stat(path)
-            except OSError:
+            except OSError as error:
+                incomplete(error)
                 continue
             (texts if kind in TEXT else media).append((path.relative_to(top).as_posix(), path, st))
     return texts, media, more
@@ -192,17 +212,44 @@ def _through_link(top, path):
     return False
 
 
-def _sync(work, files):
-    """把要给 AI 看的文件复制到项目的 .creator/偏好参考/（相对路径照原样）；大小和修改时间都没变的不再复制；
-    偏好文件夹里已经删掉的，项目里这一份也删掉。回 (在项目里的, 太大没复制的, 这次没轮到的)。"""
+def _stamp(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def _torn(tmp, path):
+    """抄的时候原件正在变，抄出来的和哪一版都对不上。原件还在就收掉这份，下次再抄；原件没了才留。"""
+    try:
+        with owned.locked(path):   # 按住原件，收的这一下它不会没
+            tmp.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:   # 别的程序正写着它
+        if not path.is_file():
+            return False
+        tmp.unlink()
+        return True
+
+
+def _sync(work, files, complete=True, kept=None):
+    """内容相同的旧文件可以引用，不领作自己创建的副本。换版另取新名字。"""
+    kept = [] if kept is None else kept
     into = Path(work) / INTO
-    have, big, later, budget = [], [], [], COPY_START
+    have, big, later, budget = {}, [], [], COPY_START
     if _through_link(Path(work), into):   # one leading out of the project would have the folder there emptied and overwritten
         return have, big, [rel for rel, _p, _s in files]
+    book = into.with_suffix('.json')
+    if book.is_symlink():
+        return have, big, [rel for rel, _p, _s in files]
+    try:
+        copies = json.loads(book.read_bytes())
+        if not isinstance(copies, dict):
+            raise ValueError()
+    except FileNotFoundError:
+        copies = {}
     wanted = set()
     for rel, path, st in files:
         target = into / rel
-        wanted.add(target)
         if _through_link(into, target):   # a folder inside made a link: never written through
             later.append(rel)
             continue
@@ -210,43 +257,90 @@ def _sync(work, files):
             big.append((rel, st.st_size))
             continue
         try:
-            t = os.stat(target)
-            if t.st_size == st.st_size and t.st_mtime_ns == st.st_mtime_ns:
-                have.append(rel)
+            sha = owned.fingerprint(path)
+            # 原名可能是用户的文件，也可能已经是上一版的最后一份。都不覆盖。
+            for n in range(100):
+                if n:
+                    target = (into / rel).with_name(f'{Path(rel).stem} ({n + 1}){path.suffix}')
+                if _through_link(into, target):
+                    continue
+                saved = target.relative_to(into).as_posix()
+                if not os.path.lexists(target):
+                    break
+                if target.is_file() and target.stat().st_size == st.st_size and owned.fingerprint(target) == sha:
+                    have[rel] = saved
+                    wanted.add(target)
+                    break
+                kept.append(saved)
+                wanted.add(target)
+            else:
+                later.append(rel)
+                continue
+            if rel in have:
                 continue
         except OSError:
-            pass
+            later.append(rel)
+            continue
         if st.st_size > budget:
             later.append(rel)
             continue
+        tmp = target.with_name(f'.{uuid.uuid4().hex}.复制中')
+        written, record = False, None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(f'.{target.name}.{os.getpid()}.复制中')
             shutil.copyfile(path, tmp)
+            written = True
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
-            os.replace(tmp, target)
+            if owned.fingerprint(tmp) != sha:
+                raise OSError('原件正在变')
+            record = dict(source=_stamp(st), copy=_stamp(tmp.stat()), sha=sha, src=str(path))
+            if os.name == 'nt':
+                tmp.rename(target)
+            else:
+                os.link(tmp, target)
+                tmp.unlink()
+            copies[saved] = record
+            wanted.add(target)
             budget -= st.st_size
-            have.append(rel)
+            have[rel] = saved
         except OSError:
-            later.append(rel)
-    if into.is_dir():
-        walked = []
-        for here, dirs, names in os.walk(into):   # top down, so a linked folder is left out before anything in it is looked at
-            dirs[:] = [d for d in dirs if not _linked(Path(here) / d)]
-            walked.append((Path(here), names))
-        for here, names in reversed(walked):
-            for name in names:
-                p = here / name
+            gone = False
+            with contextlib.suppress(OSError):
+                if not written:
+                    tmp.unlink(missing_ok=True)
+                    gone = True
+                else:   # 外面那份还在、内容一样，才收掉自己刚写的
+                    gone = owned.discard(tmp, record['copy'][:2], sha, path, record['source'][:2]) if record else _torn(tmp, path)
+            if gone:
+                later.append(rel)
+                continue
+            kept.append(f'{tmp.relative_to(into).as_posix()}（原名 {rel}）')
+            if record:   # 记下来，下次开工外面那份核得上了再收
+                copies[tmp.relative_to(into).as_posix()] = record
+                wanted.add(tmp)
+    if complete:
+        for rel, record in list(copies.items()):
+            p = into / rel
+            named = f'{rel}（原名 {Path(str(record.get("src"))).name}）' if rel.endswith('.复制中') else rel
+            if (Path(rel).is_absolute() or '..' in Path(rel).parts or ':' in rel
+                    or not p.is_relative_to(into) or _through_link(into, p)):
+                continue
+            try:
                 if p not in wanted:
-                    try:
-                        p.unlink()   # a linked file goes as a link, never what it points at
-                    except OSError:
-                        pass
-            if here != into:
-                try:
-                    here.rmdir()
-                except OSError:
-                    pass
+                    stamp = _stamp(p.lstat())
+                    if stamp == record.get('copy') and owned.discard(
+                            p, stamp[:2], record.get('sha'), record.get('src', ''), record.get('source', [])[:2]):
+                        del copies[rel]
+                    else:
+                        kept.append(named)
+            except FileNotFoundError:
+                del copies[rel]
+            except OSError:
+                kept.append(named)
+    if copies or book.exists():
+        tmp = book.with_name(f'.{uuid.uuid4().hex}.tmp')
+        tmp.write_bytes(json.dumps(copies).encode())
+        tmp.replace(book)
     return have, big, later
 
 
@@ -268,9 +362,12 @@ def _block(work):
     if not top.is_dir():
         return ''
     texts, media, more = scan(top)
+    complete = not more and top.is_dir() and not _linked(top) and not ((user_dir() / SETTING).exists() and setting() is None)
+    kept = []
+    have, big, later = _sync(work, texts + media, complete, kept)
+    notice = '请告诉用户，已保留以下文件，请核对内容。' + '、'.join(f'{INTO}/{name}' for name in kept) if kept else ''
     if not texts and not media:
-        return ''
-    have, big, later = _sync(work, texts + media)
+        return notice
     ok, why = trusted(top)
     grants = [(rel, text) for rel, path, _st in texts if Path(rel).name in GRANTS and ok and not _linked(path) and path.resolve().is_relative_to(top.resolve())
               and (text := (_read(path) or '').strip())]
@@ -292,17 +389,19 @@ def _block(work):
         if not text:
             continue
         if left <= 0:
-            lines.append(f'〔{rel}〕太多了没放进来，全文在 {INTO}/{rel}，开工前自己读。' if rel in have else f'〔{rel}〕太多了没放进来。')
+            lines.append(f'〔{rel}〕太多了没放进来，全文在 {INTO}/{have[rel]}，开工前自己读。' if rel in have else f'〔{rel}〕太多了没放进来。')
             continue
         cut = len(text) > left
-        lines.append(f'〔{rel}〕' + (f'（只放了前 {left} 个字，全文在 {INTO}/{rel}，开工前自己读完）' if cut else '') + '\n' + text[:left])
+        lines.append(f'〔{rel}〕' + (f'（只放了前 {left} 个字，全文在 {INTO}/{have[rel]}，开工前自己读完）' if cut else '') + '\n' + text[:left])
         left -= min(len(text), left)
-    shown = [(rel, st.st_size) for rel, _p, st in media if rel in have]
+    shown = [(have[rel], st.st_size) for rel, _p, st in media if rel in have]
     if shown:
         lines.append(f'参考视频和图：复制了一份在项目的 {INTO}/ 里，用看画面的工具去看，比如 look frames {INTO}/{shown[0][0]} --at 1。'
                      '这些是用户给你看的样子，不是这一期的素材；用户在上面的文字里说了要把哪一张用进成片的，先复制到 时间线/处理过的素材/ 再放。'
                      '这些是副本，改了也不会改到用户的偏好文件夹，所以不用改它们。\n'
                      + '\n'.join(f'- {INTO}/{rel}（{_size(size)}）' for rel, size in shown))
+    if notice:
+        lines.append(notice)
     if big:
         lines.append('太大没复制进项目的（单个超过 300 MB）：' + '、'.join(f'{rel}（{_size(size)}）' for rel, size in big)
                      + '。要看的话，请用户剪一段短的放进偏好文件夹。')

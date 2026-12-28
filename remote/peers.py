@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .auth import SecretStore, state_dir
+from .auth import SecretStore, state_dir, state_lock
 
 HOP_HEADER = 'X-Creator-Proxy-Hop'
 SELF_ALIASES = ('self', 'local')
@@ -152,17 +152,26 @@ class PeerStore:
     def file(self):
         return self.directory / 'remote_peers.json'
 
-    def _read(self):
+    def _read(self, strict=False):
         try:
             data = json.loads(self.file.read_text(encoding='utf-8'))
-        except (OSError, ValueError, RecursionError):   # nested thousands deep: as unreadable
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, RecursionError):
+            if strict:
+                raise PeerError('读不到电脑列表，请稍后再试。') from None
             return []
         items = data.get('peers') if isinstance(data, dict) else data
+        if strict and not isinstance(items, list):
+            raise PeerError('读不到电脑列表，请稍后再试。')
         out = []
         for item in items if isinstance(items, list) else []:
-            if isinstance(item, dict) and ID_RE.match(str(item.get('id'))) and isinstance(item.get('url'), str):
+            if isinstance(item, dict) and isinstance(item.get('id'), str) and ID_RE.fullmatch(item['id']) and isinstance(item.get('url'), str) and item['url']:
                 cred = item.get('cred') if isinstance(item.get('cred'), str) and re.fullmatch(r'peer-[a-z0-9-]{1,75}', item['cred']) else f'peer-{item["id"]}'   # older files, or a slot name the store refuses: one per id
                 out.append(dict(id=item['id'], name=str(item.get('name') or item['id'])[:60], url=item['url'], cred=cred))
+        if strict and (len(out) != len(items) or len({p['id'] for p in out}) != len(out)
+                       or any('cred' in item and item['cred'] != p['cred'] for item, p in zip(items, out))):
+            raise PeerError('电脑列表不完整，请检查后再试。')
         return out
 
     def _write(self, peers):
@@ -178,15 +187,15 @@ class PeerStore:
 
     def list(self):
         with self._lock:
-            return [self._public(p) for p in self._read()]
+            return [self._public(p) for p in self._read(strict=True)]
 
     def get(self, peer_id):
         return next((p for p in self.list() if p['id'] == peer_id), None)
 
-    def snapshot(self):
+    def snapshot(self, strict=False):
         """[(peer, token)] read from one state of the file: each token belongs to the url next to it."""
         with self._lock:
-            return [(self._public(p), self.secrets.get(p['cred']) or '') for p in self._read()]
+            return [(self._public(p), self.secrets.get(p['cred']) or '') for p in self._read(strict=strict)]
 
     def credentials(self, peer_id):
         """(peer, token) of one peer from one state of the file, or (None, '')."""
@@ -206,14 +215,21 @@ class PeerStore:
         name = str(name or '').strip()[:60]
         if not name and not peer_id:
             raise PeerError('要给这台电脑起个名字。')
-        pid = peer_id if peer_id else slug(name)
-        if not isinstance(pid, str) or not ID_RE.match(pid):
-            raise PeerError('电脑编号只能用小写字母、数字和短横线，最长 32 个字符。')
-        if pid in SELF_ALIASES or pid == self.self_id:
-            raise PeerError('这个编号已经是本机的了，换一个。')
-        with self._lock:
-            old = next((p for p in self._read() if p['id'] == pid), None)
-            peers = [p for p in self._read() if p['id'] != pid]
+        with self._lock, state_lock(self.directory / 'remote-peers.lock'):
+            peers = self._read(strict=True)
+            # Display names can coincide. Keep the route for an existing address, including legacy pairings.
+            pid = peer_id or next((p['id'] for p in peers if p['url'] == origin), None)
+            if not pid:
+                used = {self.self_id, *(p['id'] for p in peers)}
+                pid = uuid.uuid4().hex
+                while pid in used:
+                    pid = uuid.uuid4().hex
+            if not isinstance(pid, str) or not ID_RE.match(pid):
+                raise PeerError('电脑编号只能用小写字母、数字和短横线，最长 32 个字符。')
+            if pid in SELF_ALIASES or pid == self.self_id:
+                raise PeerError('这个编号已经是本机的了，换一个。')
+            old = next((p for p in peers if p['id'] == pid), None)
+            peers = [p for p in peers if p['id'] != pid]
             cred = f'peer-{pid}-{uuid.uuid4().hex}'
             peers.append(dict(id=pid, name=name or pid, url=origin, cred=cred))
             self.secrets.set(cred, token.strip())      # 1. the new token under a new name
@@ -227,8 +243,8 @@ class PeerStore:
         return dict(id=pid, name=name or pid, url=origin)
 
     def remove(self, peer_id):
-        with self._lock:
-            peers = self._read()
+        with self._lock, state_lock(self.directory / 'remote-peers.lock'):
+            peers = self._read(strict=True)
             keep = [p for p in peers if p['id'] != peer_id]
             if len(keep) == len(peers):
                 return False
@@ -318,7 +334,7 @@ def _pump(handler, resp, conn, stream):
                 chunk = chunks.get(timeout=0.5)
             except queue.Empty:
                 continue
-            if not chunk:
+            if not chunk or not stream.alive():
                 break
             handler.wfile.write(chunk)
             handler.wfile.flush()
@@ -445,10 +461,13 @@ def forward_to_peer(handler, origin, token, path, body, policy=None, stream=None
         if conn.sock is not None:
             conn.sock.settimeout(STREAM_IDLE_SECONDS)
         try:
-            if stream is None:
+            if stream is None or not sse:
                 while True:
                     chunk = resp.read1(16384)
                     if not chunk:
+                        break
+                    if stream is not None and not stream.alive():
+                        handler.close_connection = True
                         break
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
@@ -498,9 +517,12 @@ def add_peer(store, name, url, token, wanted_id=None, probe=True):
         except (OSError, PeerError, http.client.HTTPException):
             pass
     name = str(name or '').strip() or remote_name
-    chosen = wanted_id or (slug(name, '') if name else '') or (remote_id if ID_RE.match(remote_id) else '') or 'pc'
     try:
-        return store.add(name or chosen, origin, token, chosen)
+        with store._lock:
+            previous = store.get(wanted_id) if wanted_id else None
+            if previous and previous['url'] != origin:
+                raise PeerError('这个简称已经给另一台电脑用了，请换一个。')
+            return store.add(name or wanted_id or remote_id or 'pc', origin, token, wanted_id)
     except PeerError as error:
         error.status = 400
         raise

@@ -1,9 +1,13 @@
 """deliver 共用：错误类型、路径检查、字体查找、外部命令、时间格式。"""
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
+
+from .new_files import publish, save_new
+from .temp_folder import TempFolder
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 WAIT = int(os.environ.get('DELIVER_WAIT') or 110)
@@ -14,6 +18,16 @@ FONT_EXTS = {'.ttf', '.otf', '.ttc'}
 
 class Bad(Exception):
     """照实告诉 AI 哪里不对、下一步怎么办。"""
+
+
+def copy_new(src, path):
+    with TempFolder(dir=path.parent) as stage:
+        tmp = Path(stage) / path.name
+        if src.is_dir():
+            shutil.copytree(src, tmp, ignore=lambda here, names: [n for n in names if _is_link(Path(here) / n)])
+        else:
+            shutil.copy2(src, tmp)
+        return publish(tmp, path)
 
 
 def missing_lib(name, what):
@@ -116,6 +130,9 @@ def inside(work, rel, must=True, what='文件', example='素材/图.jpg', folder
         raise Bad(f'{norm} 在 .creator 里，是软件自己的内部文件，不读也不写（.creator/scratch 除外）。')
     if must and not (path.is_dir() if folder else path.is_file()):
         raise Bad(f'项目里找不到{"文件夹" if folder else "文件"} {norm}。确认路径是相对项目文件夹写的，名字没有写错。')
+    if must and path.suffix.lower() in IMAGE_EXTS:
+        from . import masked
+        masked.safe(work, path, 0, .001, what, Bad)
     return norm, path
 
 
@@ -158,7 +175,7 @@ def stamp(sec):
 def probe_video(path):
     """用 ffprobe 读宽、高、帧率（数）、时长（秒）。读不出就抛 Bad。"""
     import json
-    done = call(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,duration:format=duration', '-of', 'json', str(path)], timeout=30)
+    done = call(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio,r_frame_rate,duration:format=duration', '-of', 'json', str(path)], timeout=30)
     if done.returncode:
         raise Bad(f'ffprobe 读不出「{Path(path).name}」：{tail(done.stderr)}')
     try:
@@ -171,12 +188,13 @@ def probe_video(path):
     a, _, b = str(st.get('r_frame_rate') or '0/1').partition('/')
     fps = float(a) / float(b or 1) if float(b or 1) else 0.0
     dur = float(st.get('duration') or (info.get('format') or {}).get('duration') or 0)
-    return {'width': int(st['width']), 'height': int(st['height']), 'fps': fps, 'duration': dur}
+    return {'width': int(st['width']), 'height': int(st['height']), 'fps': fps, 'duration': dur,
+            'sample_aspect_ratio': st.get('sample_aspect_ratio')}
 
 
 def grab_frame(video, sec, dest):
     """取视频里 sec 秒处的一帧存成图（只解一帧，不编码视频）。"""
-    done = call(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(0.0, sec):.3f}', '-i', str(video), '-frames:v', '1', '-q:v', '2', str(dest)], timeout=60)
+    done = call(['ffmpeg', '-v', 'error', '-y', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, sec):.3f}', '-i', str(video), '-frames:v', '1', '-q:v', '2', str(dest)], timeout=60)
     if done.returncode or not Path(dest).is_file():
         raise Bad(f'从「{Path(video).name}」取 {sec:.2f} 秒处的画面失败：{tail(done.stderr)}。时间可能超过了视频长度。')
 

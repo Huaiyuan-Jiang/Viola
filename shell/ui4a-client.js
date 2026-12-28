@@ -38,7 +38,22 @@
     return element;
   }
 
-  function staticPage(doc, snapshot, kind) {
+  function exportScope(doc) {
+    const dialog = node(doc, 'dialog', 'u4-export');
+    dialog.setAttribute('aria-label', '导出网页');
+    const choices = node(doc, 'div', 'u4-bar');
+    choices.append(button(doc, '仅导出当前页', () => dialog.close('current')),
+      button(doc, '导出全部标签页', () => dialog.close('all')),
+      button(doc, '取消', () => dialog.close()));
+    dialog.append(node(doc, 'p', '', '导出全部会包含其他标签页里的文字和填写的内容。'), choices);
+    doc.body.append(dialog);
+    return new Promise(resolve => {
+      dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue); };
+      dialog.showModal();
+    });
+  }
+
+  async function staticPage(doc, snapshot, kind) {
     const { markup, css, mode } = snapshot ?? {};
     if (typeof markup !== 'string' || typeof css !== 'string' || markup.length + css.length > 4 * LIMIT) {
       throw Error('页面太大，导不出来。');
@@ -56,6 +71,21 @@
         }
       }
     }
+    // 无脚本的文件不能切换标签。仅在明确选择全部时展开其他页。
+    const content = template.content;
+    if (content.querySelector('[role="tablist"],[role="tabpanel"][hidden]')) {
+      const scope = await exportScope(doc);
+      if (!scope) return null;
+      for (const panel of content.querySelectorAll('[role="tabpanel"]')) {
+        if (scope === 'all') panel.removeAttribute('hidden');
+        const label = content.getElementById(panel.getAttribute('aria-labelledby') || '');
+        if (label?.getAttribute('role') === 'tab') panel.prepend(node(doc, 'h2', '', label.textContent));
+        panel.removeAttribute('aria-labelledby');
+        panel.removeAttribute('role');
+      }
+      for (const bar of content.querySelectorAll('[role="tablist"],[role="tab"]')) bar.remove();
+    }
+    for (const hidden of content.querySelectorAll('[hidden],input[type="hidden"]')) hidden.remove();
     const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
       + '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -90,7 +120,7 @@
       this.win = doc.defaultView;
       this.surfaces = new Map();
       this.windows = new Map();
-      this.confirmed = new Set();
+      this.confirmed = new WeakMap();
       this.folder = null;
       this.parking = node(doc, 'div', 'u4-parking');
       this.parking.hidden = true;
@@ -105,7 +135,7 @@
     setProject(folder) {
       if (this.folder === folder) return;
       for (const surface of this.surfaces.values()) this.drop(surface);
-      this.confirmed.clear();
+      this.confirmed = new WeakMap();
       this.folder = folder;
     }
 
@@ -177,6 +207,7 @@
     }
 
     invalidate(surface) {
+      this.confirmed.delete(surface);
       surface.renderSeq = 0;
       surface.sent = null;
     }
@@ -209,12 +240,12 @@
       try {
         const confirmPolicy = surface.opts.confirmPolicy ?? 'first';
         const needsConfirmation = type !== 'local' && confirmPolicy !== false &&
-          (confirmPolicy === 'always' || !this.confirmed.has(type));
+          (confirmPolicy === 'always' || !this.confirmed.get(surface)?.has(type));
         if (needsConfirmation) {
           const prompt = type === 'sendMessage' ? '允许' + thisOf(surface.kind) + '代你发消息给 AI？'
             : '允许' + thisOf(surface.kind) + '往项目里写文件？';
           const confirm = surface.opts.confirm ?? (text => this.win.confirm(text));
-          if (!await confirm(prompt, clean)) {
+          if (!await confirm(prompt + (confirmPolicy === 'first' ? '本次打开期间，只对这里的同类操作有效。' : ''), clean)) {
             await saveAudit('declined');
             return false;
           }
@@ -236,7 +267,10 @@
         await saveAudit('approved');
         check();
         const result = await run();
-        if (needsConfirmation && this.folder === surface.folder && result !== false) this.confirmed.add(type);
+        if (needsConfirmation && this.folder === surface.folder && renderSeq === surface.renderSeq && result !== false) {
+          if (!this.confirmed.has(surface)) this.confirmed.set(surface,new Set());
+          this.confirmed.get(surface).add(type);
+        }
         try { await saveAudit(result === false ? 'failed' : 'completed'); }
         catch {
           surface.error = '这次操作没记下来。';
@@ -287,7 +321,10 @@
         surface.opts.onEscape?.();
       } else if (data.type === 'ui4a:snapshot-result' && surface.exportId && surface.exportId === data.id) {
         surface.exportId = null;
-        try { this.exportPage(surface, staticPage(this.doc, data.snapshot, surface.kind)); }
+        try {
+          const html = await staticPage(this.doc, data.snapshot, surface.kind);
+          if (html && this.windows.get(event.source) === surface && this.folder === surface.folder) this.exportPage(surface, html);
+        }
         catch (error) { surface.error = error.message; surface.paintStatus(); }
       } else if (data.type === 'ui4a:request' && surface.initialized && data.capability === surface.capability && Number.isSafeInteger(data.id) && data.id > surface.lastRequest) {
         surface.lastRequest = data.id;
@@ -297,7 +334,8 @@
 
     async request(surface, data) {
       try {
-        if (surface.frame.parentNode === this.parking || !surface.frame.isConnected) throw Error('界面已经关闭。');
+        const shut = surface.frame.parentNode === this.parking || !surface.frame.isConnected;
+        if (shut && data.op !== 'state-set') throw Error('界面已经关闭。');   // 关掉前改的值照存
         const api = surface.opts.api ?? this.win.creator;
         const values = data.values;
         if (!values || typeof values !== 'object' || JSON.stringify(values).length > LIMIT + 8192) throw Error('请求太大或格式有误。');

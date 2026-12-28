@@ -4,11 +4,13 @@ import codecs
 import contextlib
 import hashlib
 import ipaddress
+import itertools
 import json
 import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import subprocess
@@ -19,7 +21,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import build_map, collate, convert, cover, edges, hear, keep, lint, sheet, spread, timing
+from . import build_map, collate, consent, convert, cover, edges, hear, keep, lint, sheet, spread, timing
 from .bridge_common import pin_dir
 from .words import CHECK, HANDS_OFF, OWN_FIX, SCRUBBED, guard, theirs
 
@@ -50,6 +52,7 @@ USAGE = ('中英文口播都先用 material 转写。用法：material 文件或
          '  material spread 口播表.tsv 分格文件夹   漫画分格照读的顺序、按口播长短先铺进「画面」格，回话列出每格落在哪几句，你只改配得不对的几句\n'
          '  录音和视频加 --mode timed（默认，每句带毫秒时间，能按它定刀口）或 --mode text（只出文字，没有逐句时间，不能定刀口）。\n'
          '  加 --again 不用上次转好的结果、从头再转：只在用户要求时用。\n'
+         '  加 --same 接着用老版的转写：老版只检查了长录音的开头和结尾，用户说录音没换过才用，直接用旧稿，不花钱。\n'
          '  加 --encoding 编码名 按用户说的编码读纯文字和网页（例如 big5、shift_jis、cp1251）。')
 
 
@@ -123,13 +126,17 @@ def _run(args, ctx):
     if args[0] in ('sheet', 'build', 'set', 'spread', 'compare', 'keep'):
         try:
             text, code = {'compare': compare_cmd, 'sheet': sheet_cmd, 'build': lambda w, r, a: build_cmd(w, r, a, ctx.get('put_voice')), 'set': set_cmd, 'spread': spread_cmd, 'keep': keep_cmd}[args[0]](work, root, args[1:])
+        except Ask as error:
+            return str(error.args[0]), 1
         except (sheet.Bad, convert.Refuse, spread.Bad, keep.Bad) as error:
             text, code = str(error.args[0]), 1
         return (text + '\n' + OWN_FIX if code else text), code
     if args[0] == 'fix':
         try:
             text, code = fix(work, root, args[1:])
-        except convert.Refuse as error:
+        except Ask as error:
+            return str(error.args[0]), 1
+        except (convert.Refuse, sheet.Bad) as error:
             text, code = str(error.args[0]), 1
         return (text + '\n' + OWN_FIX if code else text), code
     if args[0] == 'job':
@@ -142,7 +149,7 @@ def _run(args, ctx):
         if not math.isfinite(wait):
             return '--wait 后面要写秒数，例如 --wait 60（最多 100）。', 1
         try:   # 交给 later 的一直等到出结果；当场最多等 100 秒
-            return fetch(convert._fenced(work, root / args[1], root), LONG if ctx.get('later') else min(max(wait, 0), 100))
+            return fetch(convert._fenced(work, root / args[1], root), LONG if ctx.get('later') else min(max(wait, 0), 100), ctx=ctx)
         except convert.Refuse as error:
             return str(error.args[0]), 1
     try:
@@ -161,15 +168,17 @@ def _run(args, ctx):
             return f'没有叫 {chosen} 的编码。常见的写法：utf-8、gbk、big5、shift_jis、euc-kr、cp1251、cp1252。', 1
         if not getattr(info, '_is_text_encoding', True):   # base64、rot13 这类 codecs 认得，但不是文字编码
             return f'{chosen} 不是文字编码。常见的写法：utf-8、gbk、big5、shift_jis、euc-kr、cp1251、cp1252。', 1
-    again = '--again' in args   # 只有用户明说的 --again 才算从头再转；--encoding 只让纯文字和网页不用上次按别的编码读的结果
+    again, same = '--again' in args, '--same' in args
+    if again and same:
+        return '--same 是接着用旧转写，--again 是不用旧转写，只能写一个。', 1
     if '--no-wait' in args:   # 录音、视频发起转写就回编号，不当场等
         ctx = dict(ctx, wait=0)
-    target = next((a for a in args if a not in ('--again', '--encoding', '--no-wait', chosen)), '')
+    target = next((a for a in args if a not in ('--again', '--same', '--encoding', '--no-wait', chosen)), '')
     try:
         convert._fenced(work, root)
         if re.match(r'https?://', target, re.I):
             return from_url(target, root, ctx, again, chosen)
-        return from_file(work, target, root, ctx, again, chosen, mode)
+        return from_file(work, target, root, ctx, again, chosen, mode, same)
     except (convert.Refuse, hear.Deaf) as error:
         return str(error.args[0]), 1
 
@@ -177,18 +186,259 @@ def _run(args, ctx):
 # ---- 文件和链接
 
 def fingerprint(path):
-    """内容指纹。大文件只取大小和头尾各 4MB，快且足够区分。"""
-    h, size = hashlib.sha256(), path.stat().st_size
-    with open(path, 'rb') as f:
-        if size <= 64 * 1024 ** 2:
-            for block in iter(lambda: f.read(1024 ** 2), b''):
-                h.update(block)
-        else:
-            h.update(str(size).encode())
-            h.update(f.read(4 * 1024 ** 2))
-            f.seek(-4 * 1024 ** 2, 2)
-            h.update(f.read())
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(1024 ** 2), b''):
+            h.update(block)
     return h.hexdigest()
+
+
+def _recording(work, root, src, sha, mode):
+    key, shown = hear.cache_key(sha, mode), src.relative_to(work).as_posix()
+    mine = [t for t in _traces(root, sha, mode) if t['info'].get('source') == shown and matches(t['info'], sha)]
+    if mine:   # 按清单认：挪过位置认回来的、用户说过没换过的老录音，文件夹名和现在的位置对不上也算
+        return max(mine, key=lambda t: t['text'])['out']
+    legacy = convert._fenced(work, folder_for(root, src.name, key), root)
+    # 旧项目中同一来源、完整指纹一致的结果仍可用。
+    old = _load(legacy / 'manifest.json') or {}
+    if not isinstance(old, dict):
+        old = {}
+    if (not old and src.parent == work) or (old.get('source') == shown and old.get('fingerprint', sha) == sha):
+        return legacy
+    return folder_for(root, src.name, hashlib.sha256((key + '/' + shown).encode()).hexdigest())
+
+
+class Ask(sheet.Bad):
+    """要用户答一句才能接着做的，回话后面不接「不用问用户」。"""
+
+
+def matches(info, sha):
+    """这份转写是不是 sha 这份内容的。confirmed_sha256 是用户说过没换过以后记下的整份指纹。"""
+    return isinstance(info, dict) and bool(sha) and sha in (info.get('fingerprint'), info.get('confirmed_sha256'))
+
+
+def _old_trace(root, src, mode):
+    """老版给大文件转写时只量头尾，这样认得出的那一份（见 _traces），有稿子的优先。没有回 None。"""
+    size = src.stat().st_size
+    if size <= 64 * 1024**2:
+        return None
+    h = hashlib.sha256(str(size).encode())
+    with src.open('rb') as f:
+        h.update(f.read(4 * 1024**2))
+        f.seek(-4 * 1024**2, 2)
+        h.update(f.read())
+    return max(_traces(root, h.hexdigest(), mode), key=lambda t: t['text'], default=None)
+
+
+def _old_recording(work, root, src, mode):
+    # 不能凭头尾认定中间没换过。保留旧目录，说清在哪，问用户一句就能接着用。
+    old = _old_trace(root, src, mode)
+    if not old:
+        return ''
+    if not old['text']:
+        return (f'旧版已经把这份录音送去转写过，没有拿到稿子，外面可能已经扣费，记录在 {_rel(old["out"], work)}。旧版只检查了录音的开头和结尾，'
+                f'不能确定中间有没有变。{NOT_AGAIN}')
+    target = old['out'] / '口播表.tsv'
+    return (f'旧版转写在 {_rel(target if target.is_file() else old["out"], work)}。旧版只检查了录音的开头和结尾，不能确定中间有没有变。'
+            f'请问用户：转写以后，这份录音换过没有？没换过，就运行 material {_given(src.relative_to(work).as_posix(), mode)} --same，接着用旧转写，不花钱。'
+            f'换过了，就在转写命令后加 --again，要不要从头转由用户定。')
+
+
+def _keep_old(work, root, src, sha, mode):
+    """用户说录音没换过（--same）：在旧转写的清单上记下整份指纹，以后改字、开口播表、交片核对都直接认它。这里绝不起转写。"""
+    said = ''
+    if not any(t['text'] for t in _traces(root, sha, mode)):
+        old = _old_trace(root, src, mode)
+        if not old or not old['text']:
+            return f'没有找到 {src.relative_to(work).as_posix()} 的旧转写，--same 用不上。要转写就去掉 --same 再运行。', 1
+        path = convert._fenced(work, old['out'] / 'manifest.json', root)
+        _put(path, json.dumps(dict(_load(path) or {}, fingerprint=old['sha'], confirmed_sha256=sha, mode=mode), ensure_ascii=False, indent=1))
+        said = '记下了，这份录音没换过，旧转写接着用。\n'
+    try:
+        got = _reuse(work, root, src, sha, mode)
+    except convert.Refuse as error:
+        return said + str(error.args[0]), 1
+    return said + got[0], got[1]
+
+
+# ---- 送录音只有一道门：同一份录音（按内容和轨道认，不看名字和位置）送出去过，或者稿子还在，谁来都不再送，除非用户这一次说了 --again
+
+SENT = '送过的录音'   # 结果文件夹里的一格：每份录音一个文件，交给外面的转写命令以前先占上，占得上才送
+NOT_AGAIN = '所以软件不会从头转。要不要从头转由用户定：用户同意后，在同一条 material 命令后面加 --again。'
+OUTPUTS = ('.json', '.srt', '.vtt', '.txt')
+
+
+def _given(shown, mode):
+    """照抄的命令里 material 后面那一截。这条轨道不是平常用的那一条时写上 --mode，不然照做会去转另一条轨道。
+    material 这个词写在各句话里：软件照源码认哪句是命令，整条都从这里拼就认不出，名字里带 $ 的照抄会出错。"""
+    try:
+        usual = hear.default_mode()
+    except ValueError:
+        usual = ''
+    return (f'"{shown}"' if ' ' in shown else shown) + ('' if mode == usual else f' --mode {mode}')
+
+
+def _whole_segments(out, info):
+    """清单里的分段一份不少（一个字都没听出来的，零份也算）。"""
+    rows = info.get('segments')
+    return info.get('status') in ('ok', 'empty') and isinstance(rows, list) and all(_own_segment(out, row) for row in rows)
+
+
+def _traces(root, sha, mode):
+    """这份录音在哪些文件夹里留下过东西：[dict(out, sha, info 清单, asked 当时的请求, held 有没有还没换上的新稿, text 有没有稿子, running 正在转, sent 送出去过)]。"""
+    found = []
+    for out in sorted(root.iterdir()) if root.is_dir() and not convert.linked(root) else ():
+        job = out / '_job'
+        if out.name == SENT or not out.is_dir() or convert.linked(out) or convert.linked(job):
+            continue
+        info, asked = (got if isinstance(got, dict) else {} for got in (_load(out / 'manifest.json'), _load(job / 'request.json')))
+        mine = matches(info, sha) and (info.get('mode') or hear.DEFAULT_MODE) == mode
+        if not mine and not (asked.get('sha') == sha and (asked.get('mode') or hear.DEFAULT_MODE) == mode):
+            continue
+        held, state = _held(root, out), _state(job)
+        spoken = any((job / ('transcript' + ext)).is_file() and not convert.linked(job / ('transcript' + ext)) for ext in OUTPUTS)
+        found.append(dict(out=out, sha=sha, info=info, asked=asked, held=bool(held and held['request']['sha'] == sha),
+                          text=spoken or mine and _whole_segments(out, info), spoken=spoken,
+                          running=bool(state and _alive(state) and not (job / 'response.json').is_file()),
+                          sent=(job / 'uncertain.json').is_file()
+                          or mine and info.get('status') in ('ok', 'empty') and not str(info.get('made_by', '')).startswith(hear.LOCAL_USED)))
+    return found
+
+
+def _ticket(root, sha, mode):
+    return convert._fenced(root, root / SENT / (hashlib.sha256(f'{sha}:{mode}'.encode()).hexdigest() + '.json'), root)
+
+
+def _blocked(root, out, request):
+    """能不能把这份录音送出去：能就回空，不能就回原因。发起、重起、真正交出去以前都问这里。
+    request 里的 again 是用户这一次说的 --again，只管一次：照它送出去过，再来问就不算了。"""
+    job, sha, mode = out / '_job', request.get('sha'), request.get('mode') or hear.DEFAULT_MODE
+    if (job / 'uncertain.json').is_file():
+        return UNSURE
+    if not sha:
+        return ''
+    ticket = _load(_ticket(root, sha, mode))
+    if request.get('again'):
+        return UNSURE if isinstance(ticket, dict) and ticket.get('id') and ticket['id'] == request.get('id') else ''
+    found = _traces(root, sha, mode)
+    for t in found:
+        if t['held'] or t['text']:
+            return f'这份录音以前转过，稿子在 {t["out"].name}，没有另外送出去。运行 material {_given(str(request.get("shown") or t["info"].get("source") or "录音"), mode)} 就能接着用，不花钱。'
+    for t in found:
+        if t['running'] and t['out'] != out:
+            return f'同一份录音正在转写（编号 {t["out"].name}），没有另外送出去。'
+    if any(t['sent'] and (t['out'] / '_job/uncertain.json').is_file() for t in found):
+        return UNSURE
+    if ticket or any(t['sent'] for t in found):
+        return ('这份录音以前已经送去转写过，现在找不到当时的稿子；从头转可能再花一次钱，所以软件不会自动从头转。'
+                '要不要从头转请先问用户，用户同意后，在同一条 material 命令后面加 --again。')
+    return ''
+
+
+def _take_ticket(root, out, request):
+    """真正交出去以前占上这份录音的那一格，占不上就不送。交回原来那一格写着什么，没送成时照它还回去。"""
+    if why := _blocked(root, out, request):
+        raise hear.Deaf(why, pre_call=True)
+    place = _ticket(root, request.get('sha', ''), request.get('mode') or hear.DEFAULT_MODE)
+    place.parent.mkdir(exist_ok=True)
+    said = json.dumps(dict(id=request.get('id'), out=out.name, sha=request.get('sha', ''), mode=request.get('mode') or hear.DEFAULT_MODE, at=time.time()), ensure_ascii=False)
+    try:
+        _put(place, said, create=True)
+        return None
+    except FileExistsError:
+        before = _load(place)
+        if not request.get('again'):   # 查的时候还没有，占的时候有了：同一份录音刚被另一处送出去
+            raise hear.Deaf('同一份录音刚从另一处送去转写，没有另外送出去。等那一份转好，运行同一条命令就能接着用。', pre_call=True) from None
+    _put(place, said)
+    return before or {}
+
+
+def _give_back(root, request, before):
+    """一个字节都没送出去：那一格恢复原样。"""
+    place = _ticket(root, request.get('sha', ''), request.get('mode') or hear.DEFAULT_MODE)
+    if before is None:
+        place.unlink(missing_ok=True)
+    else:
+        _save(place, before)
+
+
+def _compose(work, out, shown, sha, mode, info):
+    """照还在的逐词稿把分段、附表和清单重新写出来，不送录音。调用的人拿着这个文件夹的锁。"""
+    base = out / '_job' / 'transcript'
+    lines, notes, coarse = hear.parse_output_full(base)
+    has_ms, grain = hear.judge(lines, coarse, mode)
+    if 'has_ms_timestamps' in info:
+        has_ms, grain = info['has_ms_timestamps'], info.get('timestamp_granularity', grain)
+    track = dict(mode=mode, has_ms=has_ms, granularity=grain, via=info.get('command_source', ''), own=info.get('command_is_own'),
+                 extras=hear.word_extras(base, lines) if mode == 'timed' and has_ms else {})
+    write(out, shown, info.get('kind') or '录音', hear.as_pieces(lines, has_ms, grain == 'segment'), info.get('not_covered') if info.get('status') in ('ok', 'empty') else notes,
+          {}, work, source=info.get('made_by') or '以前的转写', sha=info['fingerprint'] if matches(info, sha) else sha, track=track)
+    kept = {k: info[k] for k in ('confirmed_sha256', 'fixes') if k in info}
+    if kept:
+        _put(out / 'manifest.json', json.dumps(dict(_load(out / 'manifest.json'), **kept), ensure_ascii=False, indent=1))
+
+
+def _rename_source(out, info, shown):
+    """录音挪了位置：清单和口播单子草稿改成现在的位置，别的都不动。用户改过的草稿也只换素材那一格。"""
+    was, draft = str(info.get('source') or ''), out / _draft_of(info)
+    info = dict(info, source=shown)
+    if was and draft.is_file() and not convert.linked(draft):
+        before = fingerprint(draft)
+        _put(draft, ''.join('\t'.join(shown if cell == was else cell for cell in line.split('\t')) for line in draft.read_bytes().decode('utf-8').splitlines(keepends=True)))
+        if info.get('draft_digest') == before:
+            info['draft_digest'] = fingerprint(draft)
+        held = _load(out / '_job' / HELD)
+        if isinstance(held, dict) and isinstance(held.get('old'), dict) and held['old'].get(draft.name) == before:
+            _save(out / '_job' / HELD, dict(held, old=dict(held['old'], **{draft.name: fingerprint(draft)})))
+    _put(out / 'manifest.json', json.dumps(info, ensure_ascii=False, indent=1))
+
+
+def _kept_folder(work, root, src, sha, mode):
+    """稿子还在的，交回能接着用的文件夹，不送录音；没有稿子回 None。
+    自己的文件夹少了分段，照逐词稿重写；录音挪了位置，原来的文件夹认过来；内容一样的两份录音都在，照搬一份。"""
+    shown, out = src.relative_to(work).as_posix(), convert._fenced(work, _recording(work, root, src, sha, mode), root)
+    texts = [t for t in _traces(root, sha, mode) if t['text']]
+    t = next((t for t in texts if t['out'] == out), texts[0] if texts else None)
+    if not t:
+        return None
+    folder, was = _whole(work, t['out']), t['info'].get('source') or t['asked'].get('shown')
+    (folder / '_job').mkdir(exist_ok=True)
+    if was and was != shown and _still_there(work, was, sha) and t['spoken']:
+        job = out / '_job'
+        job.mkdir(parents=True, exist_ok=True)
+        with _admit(job):
+            for ext in ('.notes.json', '.orig.json', *reversed(OUTPUTS)):
+                given = folder / '_job' / ('transcript' + ext)
+                if given.is_file() and not convert.linked(given):
+                    shutil.copyfile(given, job / f'transcript{ext}.part')
+                    (job / f'transcript{ext}.part').replace(convert._fenced(work, job / ('transcript' + ext), job))
+            _compose(work, out, shown, sha, mode, {k: v for k, v in t['info'].items() if k not in ('fingerprint', 'confirmed_sha256')})
+        return out
+    with _admit(folder / '_job'):
+        info = _load(folder / 'manifest.json')
+        info = info if isinstance(info, dict) else {}
+        if t['spoken'] and not (_whole_segments(folder, info) and info.get('version') == VERSION):
+            _compose(work, folder, shown, sha, mode, info or dict(kind=t['asked'].get('kind')))
+        elif info.get('source') != shown and not t['running'] and not (was and _still_there(work, was, sha)):
+            _rename_source(folder, info, shown)
+    return folder
+
+
+def _still_there(work, shown, sha):
+    """原来那个位置上现在还是不是这份录音。读不了就当还在。"""
+    try:
+        path = convert._fenced(work, work / shown)
+        return path.is_file() and fingerprint(path) == sha
+    except convert.Refuse:
+        return False
+    except OSError:
+        return True
+
+
+def _reuse(work, root, src, sha, mode):
+    """稿子还在：(回话, 代码)。没有回 None。"""
+    folder = _kept_folder(work, root, src, sha, mode)
+    return tell(folder, _load(folder / 'manifest.json'), work) if folder else None
 
 
 def folder_for(root, name, sha):
@@ -238,7 +488,7 @@ def own_file(work, target, root):
     return src
 
 
-def from_file(work, target, root, ctx, again, chosen=None, mode=hear.DEFAULT_MODE):
+def from_file(work, target, root, ctx, again, chosen=None, mode=hear.DEFAULT_MODE, same=False):
     if not target:
         return USAGE, 1
     src = own_file(work, target, root)
@@ -255,14 +505,28 @@ def from_file(work, target, root, ctx, again, chosen=None, mode=hear.DEFAULT_MOD
     if chosen and what not in ('text', 'html'):   # 先拦：录音、视频不能拿 --encoding 当 --again 用
         return '--encoding 只对纯文字和网页有用，这份是别的格式，不用指定编码。', 1
     track = mode if what in AV else None   # 只有录音和视频分轨；别的材料不管 --mode
-    out = convert._fenced(work, folder_for(root, src.name, hear.cache_key(sha, mode) if track else sha), root)   # 两条轨道的结果各占一个文件夹
-    old = cached(out, again or bool(chosen), work, mode=track)   # 指定了编码就不用上次按别的编码读的结果
+    if same and track:
+        return _keep_old(work, root, src, sha, mode)
+    out = convert._fenced(work, _recording(work, root, src, sha, mode) if track else folder_for(root, src.name, sha), root)   # 两条轨道的结果各占一个文件夹
+    if track:
+        for place in [out] + [t['out'] for t in _traces(root, sha, mode) if t['held'] and t['out'] != out]:   # 写了 --again 也先换上：那一次的钱已经花过
+            if (done := _take_held(work, place, src.relative_to(work).as_posix() if place == out else None, sha, src if again else None)):
+                return done if place == out or done[1] else (NEW_IN + _reuse(work, root, src, sha, mode)[0], 0)
+    old = cached(out, again or bool(chosen), work, mode=track, expected=(src.relative_to(work).as_posix(), sha) if track else None)   # 指定了编码就不用上次按别的编码读的结果
     if old:
         return ((REUSED + old[0], old[1]) if track else old)
     shown = src.relative_to(work).as_posix()
     if what == 'image':
         return (f'{shown} 是图片，不用转：用读图工具直接打开它。如果你读不了图，请能看图的同伴看。图里的字也要看了图才算看过。'), 0
     if what in ('audio', 'video'):
+        if not again and (got := _reuse(work, root, src, sha, mode)):
+            return REUSED + got[0], got[1]
+        busy = next((t['out'] for t in _traces(root, sha, mode) if t['running'] and t['out'] != out), None)
+        if busy:   # 内容一样的另一份正在转：等它，不另送
+            return fetch(busy, waited(ctx), how='attach', ctx=ctx)
+        if not again and (legacy := _old_recording(work, root, src, mode)):
+            why = _blocked(root, out, dict(sha=sha, mode=mode))
+            return legacy + (f'\n{why}' if why else ''), 1
         return start(src, out, shown, what, ctx, work, sha, mode, again)
     if what in ('zip', 'tar'):
         return from_archive(src, out, shown, what, ctx, work, sha)
@@ -272,10 +536,20 @@ def from_file(work, target, root, ctx, again, chosen=None, mode=hear.DEFAULT_MOD
 
 def from_archive(src, out, shown, what, ctx, work, sha):
     """压缩包：安全解开，里面的文档逐个转；录音、视频、图片给出解出后的位置，要单独看。"""
-    files, skipped = convert.unpack(src, convert._fenced(work, out / '解出的文件', out), what)
+    dest = convert._fenced(work, out / '解出的文件', out)
+    if dest.exists():
+        if any(convert.linked(p) for p in dest.rglob('*')):
+            raise convert.Refuse(convert.LINKED)
+        dest = out / ('解出的文件_' + secrets.token_hex(6))
+    try:
+        dest.mkdir(parents=True)
+    except FileExistsError:
+        dest = out / ('解出的文件_' + secrets.token_hex(6))
+        dest.mkdir()
+    files, skipped = convert.unpack(src, dest, what)
     pieces, gaps = [], [f'没解：{s}' for s in skipped]
     for f in files:
-        inner = f.relative_to(out / '解出的文件').as_posix()
+        inner = f.relative_to(dest).as_posix()
         try:
             kind = convert.kind(f, convert.head_of(f))
             if kind in convert.DOCS:
@@ -283,7 +557,7 @@ def from_archive(src, out, shown, what, ctx, work, sha):
                 pieces += [(f'{inner} {w}', t) for w, t in got]
                 gaps += [f'{inner}：{g}' for g in more]
             else:
-                where = out / '解出的文件' / inner
+                where = dest / inner
                 where = where.relative_to(work).as_posix() if where.is_relative_to(work) else where.as_posix()
                 gaps.append(f'{inner} 是{dict(audio="录音", video="视频", image="图片").get(kind, "压缩包")}，要单独看：'
                             f'material {chr(34) + where + chr(34) if " " in where else where}')
@@ -409,12 +683,13 @@ def wrap(text):
     """每行不超过 LINE 字，尽量断在标点后面。"""
     out = []
     for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
-        while len(line) > LINE:
-            cut = max((line.rfind(p, LINE // 2, LINE) for p in '。！？；，、.!?;, '), default=-1)
-            cut = cut + 1 if cut > 0 else LINE
-            out.append(line[:cut])
-            line = line[cut:]
-        out.append(line)
+        start = 0
+        while len(line) - start > LINE:
+            cut = max(line.rfind(p, start + LINE // 2, start + LINE) for p in '。！？；，、.!?;, ')
+            end = cut + 1 if cut >= start else start + LINE
+            out.append(line[start:end])
+            start = end
+        out.append(line[start:])
     return out
 
 
@@ -464,36 +739,138 @@ EXTRAS_SENTENCES = ('剪口播用的原料在同一个文件夹里（这份转�
                     '转写认错的人名、地名，用 material fix 这份录音 错=对 错=对 一次改掉。')
 
 
-def write(out, shown, what, pieces, gaps, ctx, work, source='', note='', sha='', track=None):
+DRAFT = '口播单子草稿.tsv'
+
+
+DRAFTS = re.compile(r'口播单子草稿(?:_[0-9]+)?\.tsv')
+
+
+NO_ROOM = '转写结果现在放不进 {folder}（{why}）。这是发出去之前先检查出来的，录音还没有送去转写，没有扣费，也没扣额度。请把这件事告诉用户，{how}，弄好以后你再运行同一条命令。'
+SPARE = 20 * 2 ** 20   # 盘上至少还有这么多才开始转：分段、逐词时间和草稿加起来到不了这么大
+
+
+def _room(out, work):
+    """送出录音以前先看结果放不放得下：文件夹写得进、盘没满、里面要写的名字没有一个是链接。放不下就抛 Refuse，什么都还没送。"""
+    convert._fenced(work, out, out.parent)
+    folder = _rel(out, work)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        convert._fenced(work, out, out.parent)
+        if any(convert.linked(p) for p in [*out.glob('[0-9]*.md'), out / 'manifest.json', *(out / n for n in EXTRAS)]):
+            raise convert.Refuse(convert.LINKED)
+        free = shutil.disk_usage(out).free
+        probe = out / f'.试写-{secrets.token_hex(4)}'
+        probe.write_bytes(b'0')
+        probe.unlink()
+    except OSError as error:
+        raise convert.Refuse(NO_ROOM.format(folder=folder, why=theirs(error.strerror or type(error).__name__), how='看看这个文件夹是不是只读、被占用或者盘拔掉了')) from None
+    if free < SPARE:
+        raise convert.Refuse(NO_ROOM.format(folder=folder, why=f'这个盘只剩 {free // 2 ** 20} MB', how='在这个盘上腾出一点空间'))
+
+
+KEPT_SAY = ('录音已经转写好了，结果也存着，只是没能放进 {folder}（{why}）。请把这件事告诉用户，让用户看看那个文件夹是不是设成了只读、正在被别的软件占着，或者磁盘满了。'
+            '弄好以后你再运行同一条 material 命令，会直接把存着的结果放进去，不会从头转，也不会再扣一次费或额度。')
+
+
+def _draft_of(manifest):
+    """这份结果的草稿叫什么：平时是 口播单子草稿.tsv，那个名字上放着别人手改过的草稿时是 口播单子草稿_2.tsv 这样的。"""
+    name = manifest.get('draft')
+    return name if isinstance(name, str) and DRAFTS.fullmatch(name) else DRAFT
+
+
+def _ours(out, manifest):
+    """上一次软件写的、到现在一个字没变的分段和草稿的名字：只有它们能换掉、清掉。没记指纹的（升级以前转的），照留着的转写重排一遍来比。
+    手改过的、说不准的都留着，这一次换个名字写，不因为它们停下来。换新稿（_publish_recording）另有更严的一道：改过就不换。"""
+    rows = [r for r in manifest.get('segments') or [] if isinstance(r, dict) and re.fullmatch(r'[0-9]+\.md', str(r.get('file')))]
+    rows.append(dict(file=_draft_of(manifest), digest=manifest.get('draft_digest')))
+    return {r['file'] for r in rows if _own_segment(out, r) and (fingerprint(out / r['file']) == r['digest'] if r.get('digest') else _as_made(out, manifest, r['file']))}
+
+
+def _names(out, n, ours, width=2):
+    """这一次 n 段的文件名。平时两位数；名字上已经有别的文件（用户自己放的、手改过的）就多写一位，那些文件一个不动。"""
+    width = max(width, len(str(n)))
+    while True:
+        names = [f'{i:0{width}d}.md' for i in range(1, n + 1)]
+        if all(name in ours or not os.path.lexists(out / name) for name in names):
+            return names
+        width += 1
+
+
+def _page(shown, i, n, where, track, text):
+    """一段的文件里写什么。"""
+    mark = f'{hear.track_line(track["mode"], track["has_ms"])}\n' if track else ''
+    return f'# 《{shown}》第 {i} 段，共 {n} 段\n位置：{where}\n{mark}\n{text}\n'
+
+
+def _as_made(out, manifest, name):
+    """老版的清单没记每份的指纹。照留着的转写重新排一遍，字都一样就是没人改过；对不上或排不出来，当作改过。"""
+    base = out / '_job' / 'transcript'
+    try:
+        now = (out / name).read_text(encoding='utf-8')
+        if DRAFTS.fullmatch(name):
+            made = hear.word_extras(base, [])[DRAFT].replace(hear.MEDIA, str(manifest['source']))
+        else:
+            rows = json.loads((out / '_job' / 'transcript.json').read_text(encoding='utf-8'))
+            lines = [(r.get('start'), r.get('end'), r.get('text', '')) for r in rows]
+            parts = segments(hear.as_pieces(lines, manifest['has_ms_timestamps'], manifest['timestamp_granularity'] == 'segment'))
+            made, now = parts[int(name[:-3]) - 1][1], now.split('\n\n', 1)[1]   # 开头几行是标题和位置
+        return re.sub(r'\s+', '', made) == re.sub(r'\s+', '', now)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def _check_segments(out, manifest):
+    """只替换上次生成、仍与清单一致的分段和草稿。旧清单没有指纹，不能推定没改。"""
+    saved = {row['file']: row.get('digest') for row in manifest.get('segments', [])
+             if _own_segment(out, row) and re.fullmatch(r'[0-9]+\.md', row['file'])}
+    for name, digest in [*saved.items(), (_draft_of(manifest), manifest.get('draft_digest'))]:
+        path = out / name
+        if convert.linked(path):
+            raise convert.Refuse(convert.LINKED)
+        if path.is_file() and (fingerprint(path) != digest if digest else not _as_made(out, manifest, name)):
+            raise convert.Refuse(f'{path.name} 可能改过，已保留。请先另存，再移走这份文件。')
+    return [out / name for name in saved]
+
+
+def write(out, shown, what, pieces, gaps, ctx, work, source='', note='', sha='', track=None, home=None, width=2):
     """track：录音、视频才有，hear.transcribe_track 的结果；写进 manifest 和每个分段文件的开头。
     先把新的分段一份份整个写好再换上，再删上一次多出来的旧分段，最后换上 manifest：中途出错，原来的结果不会被清空一半。
-    结果文件夹或里面的旧分段、清单是链接的，什么都不写不删。"""
+    结果文件夹或里面的旧分段、清单是链接的，什么都不写不删。
+    home：先写在这里、以后再放进 home 的，分段的名字照 home 里空着的取；width 是名字至少几位数。"""
     convert._fenced(work, out, out.parent)
     out.mkdir(parents=True, exist_ok=True)
     convert._fenced(work, out, out.parent)
-    old = list(out.glob('[0-9]*.md')) + [out / 'manifest.json']
-    if any(convert.linked(p) or (p.exists() and not p.resolve().is_relative_to(out.resolve())) for p in old):
+    previous = _load(out / 'manifest.json') or dict(source=(_load(out / '_job/request.json') or {}).get('shown') or shown)   # 清单没了，草稿改没改过照当时那份录音的位置比
+    if any(convert.linked(p) for p in [out / 'manifest.json', *out.glob('[0-9]*.md')]):
         raise convert.Refuse(convert.LINKED)
+    ours = _ours(out, previous)
     parts = segments([(w, t) for w, t in pieces if t and t.strip()])
     gaps = [g for g in gaps if g] + ([note] if note else [])
-    files, width = [], max(2, len(str(len(parts))))
-    mark = f'{hear.track_line(track["mode"], track["has_ms"])}\n' if track else ''
-    for i, (where, text) in enumerate(parts, 1):
-        name = f'{i:0{width}d}.md'
-        _put(out / name, f'# 《{shown}》第 {i} 段，共 {len(parts)} 段\n位置：{where}\n{mark}\n{text}\n')
-        files.append(dict(file=name, where=where, chars=len(text)))
+    files, names = [], _names(home or out, len(parts), ours, width)
+    for i, ((where, text), name) in enumerate(zip(parts, names), 1):
+        _put(out / name, _page(shown, i, len(parts), where, track, text))
+        files.append(dict(file=name, where=where, chars=len(text), digest=fingerprint(out / name)))
     keep = {f['file'] for f in files}
     extras = (track or {}).get('extras') or {}
-    for name in EXTRAS:   # 口播精剪的原料（逐词时间、下刀点、重说）：这一次有就写，没有就把上一次的清掉
-        if name in extras:   # 口播单子草稿里素材那一格换成这份录音在项目里的路径，cut add --rows 照它找文件
-            _put(out / name, extras[name].replace(hear.MEDIA, shown) if name == '口播单子草稿.tsv' else extras[name])
+    for name in EXTRAS[:-1]:   # 口播精剪的原料（逐词时间、下刀点、重说）：这一次有就写，没有就把上一次的清掉
+        if name in extras:
+            _put(out / name, extras[name])
         elif (out / name).is_file() and not convert.linked(out / name):
             (out / name).unlink()
-    for stale in old[:-1]:   # 上一次的分段（不管几位数）里这一次没有的，清掉，免得混进这一次
-        if stale.name not in keep:
-            stale.unlink(missing_ok=True)
+    if DRAFT in extras:   # 口播单子草稿里素材那一格换成这份录音在项目里的路径，cut add --rows 照它找文件。手改过的那份占着名字就换个名字写
+        draft = next(n for n in itertools.chain([DRAFT], (f'口播单子草稿_{i}.tsv' for i in itertools.count(2))) if n in ours or not os.path.lexists(out / n))
+        _put(out / draft, extras[DRAFT].replace(hear.MEDIA, shown))
+        keep.add(draft)
+    for stale in ours - keep:   # 上一次的分段（不管几位数）和草稿里这一次没有的，清掉，免得混进这一次
+        (out / stale).unlink(missing_ok=True)
+    was = [str(r.get('file')) for r in previous.get('segments') or [] if isinstance(r, dict)] + [_draft_of(previous)]
+    left = [n for n in dict.fromkeys([*(previous.get('left') or []), *was]) if isinstance(n, str) and n not in keep and _own_segment(out, dict(file=n))]
     manifest = dict(version=VERSION, source=shown, fingerprint=sha, kind=what, made_by=source or '软件内置的转换', segments=files, not_covered=gaps,
                     status='ok' if files else 'empty', made=time.strftime('%Y-%m-%d %H:%M:%S'))
+    if DRAFT in extras:
+        manifest.update(draft_digest=fingerprint(out / draft), **({'draft': draft} if draft != DRAFT else {}))
+    if left:
+        manifest['left'] = left
     if track:   # 轨道、有没有逐句毫秒时间戳、缓存位置的 key、命令从哪里读到的（只写变量名或文件名，不写命令内容）
         manifest.update(mode=track['mode'], has_ms_timestamps=track['has_ms'], timestamp_granularity=track['granularity'],
                         cache_key=out.name, command_source=track.get('via', ''), command_is_own=track.get('own'),
@@ -506,6 +883,9 @@ def write(out, shown, what, pieces, gaps, ctx, work, source='', note='', sha='',
 
 def _rel(path, work):
     return path.relative_to(work).as_posix() if path.is_relative_to(work) else path.as_posix()
+
+
+LEFT = '同一个文件夹里的 {names} 是上一次留下的，里面可能有手改过的字，软件没动它们，也不算在这一次的结果里。这一次的结果只看上面列出来的这些；以前手改过的字如果还要用，请对照着改到这一次的结果里。'
 
 
 def tell(out, manifest, work, when=''):
@@ -528,7 +908,9 @@ def tell(out, manifest, work, when=''):
                      f'每段的位置写在它自己开头，也都列在 {folder}/manifest.json 里')
         lines += [show(s) for s in segs[-5:]]
     if manifest.get('extras'):
-        lines.append(EXTRAS_SAY.format(folder=folder) if '逐词时间.tsv' in manifest['extras'] else EXTRAS_SENTENCES.format(folder=folder))
+        lines.append((EXTRAS_SAY if '逐词时间.tsv' in manifest['extras'] else EXTRAS_SENTENCES).format(folder=folder).replace(DRAFT, _draft_of(manifest)))
+    if manifest.get('left'):
+        lines.append(LEFT.format(names='、'.join(manifest['left'])))
     if when:
         lines.append(when)
     if manifest['not_covered']:
@@ -539,7 +921,7 @@ def tell(out, manifest, work, when=''):
     return '\n'.join(lines), 0
 
 
-def cached(out, again, work, fresh=None, mode=None):
+def cached(out, again, work, fresh=None, mode=None, expected=None):
     """同一份内容上次转好的结果。fresh 给了秒数时（网页），过了这么久就不用旧的，用了就说是什么时候取的。
     「听不了」（status 是 deaf，根本没交给转写命令）的结果不算，用户配好转写来源后再给会重转。转写命令跑完、确实一个字都没听出来的
     （status 是 empty）照样算数：不加 --again 不再交第二次。
@@ -549,6 +931,8 @@ def cached(out, again, work, fresh=None, mode=None):
         return None
     try:
         manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+        if expected and (manifest.get('source') != expected[0] or not matches(manifest, expected[1])):
+            return None
         if manifest.get('status') == 'deaf':
             return None
         made = time.mktime(time.strptime(manifest['made'], '%Y-%m-%d %H:%M:%S'))
@@ -582,6 +966,8 @@ UNSURE = ('上一次已经把这份材料交给用户配置的转写命令，但
 
 def start(src, out, shown, what, ctx, work, sha, mode=hear.DEFAULT_MODE, again=False):
     """again：用户明确要从头转（--again）。没有它时，上一次已经交给转写命令却结果不明的，不再自己起第二次。"""
+    _room(out, work)
+    _check_segments(out, _load(out / 'manifest.json') or {})
     found, missing = hear.available(mode=mode)
     preparing_first = False
     if not found and hear.can_prepare(root=out.parent):   # 什么来源都没有、本机转写没装：照常起任务，任务里软件自己准备好再转
@@ -590,11 +976,22 @@ def start(src, out, shown, what, ctx, work, sha, mode=hear.DEFAULT_MODE, again=F
         blocked = hear.prepare_blocked(out.parent) if hear.LOCAL is not None and hear.PREPARE is not None else None
         text = (blocked + chr(10) if blocked else '') + hear.deaf_text(missing, mode)
         out.mkdir(parents=True, exist_ok=True)
-        _save(out / 'manifest.json', dict(version=VERSION, source=shown, kind='录音' if what == 'audio' else '视频', mode=mode,
-                                          status='deaf', segments=[], not_covered=[text]))
+        if not any(t['out'] == out and t['text'] for t in _traces(out.parent, sha, mode)):   # 旧稿还在的，清单不盖
+            _save(out / 'manifest.json', dict(version=VERSION, source=shown, kind='录音' if what == 'audio' else '视频', mode=mode,
+                                              status='deaf', segments=[], not_covered=[text]))
         if callable(ctx.get('emit')):
             ctx['emit']('deaf', source=shown, missing=missing)
         return text, 1
+    now = _state(out / '_job')
+    going = bool(now and _alive(now) and not (out / '_job/response.json').is_file())
+    if not again and not going and (why := _blocked(out.parent, out, dict(sha=sha, mode=mode, shown=shown))):   # 送过了的不用再问用户能不能送
+        return why, 1
+    vendor = {hear.DS_NAME: 'DeepSeek', hear.SERVICE_NAME: 'MiniMax'}.get(found[0][0], '')
+    may = consent.answer(vendor) if vendor else True
+    if may is False:
+        return consent.NO.format(name=vendor), 0
+    if may is None and not ctx.get('later'):   # 还没答过：照常起任务，任务自己等用户答，答了接着转；不让成员在这里干等
+        ctx = dict(ctx, wait=0)
     job = convert._fenced(work, out / '_job', out)
     job.mkdir(parents=True, exist_ok=True)
     convert._fenced(work, job, out)
@@ -602,9 +999,14 @@ def start(src, out, shown, what, ctx, work, sha, mode=hear.DEFAULT_MODE, again=F
         state = _state(job)
         if state and _alive(state) and not (job / 'response.json').is_file():
             started = False
-        elif not again and (job / 'uncertain.json').is_file():   # 只有已经交给转写命令的才不自己再来；还在准备本机转写时进程没了（台子收了、软件关了），什么都没交出去，可以放心重来
-            return UNSURE, 1
+        elif not again and (why := _blocked(out.parent, out, dict(sha=sha, mode=mode, shown=shown))):   # 还在准备本机转写时进程没了（台子收了、软件关了），什么都没交出去的，可以放心重来
+            return why, 1
         else:
+            if (job / 'uncertain.json').is_file():   # 用户说从头转：上一次说不准的记到那一格里，这一次没送成，下次照样先问
+                place = _ticket(out.parent, sha, mode)
+                place.parent.mkdir(exist_ok=True)
+                with contextlib.suppress(FileExistsError):
+                    _put(place, json.dumps(dict(out=out.name, sha=sha, mode=mode, at=time.time()), ensure_ascii=False), create=True)
             (job / 'uncertain.json').unlink(missing_ok=True)
             for stale in ('response.json', 'progress.json', 'prepare.json', 'process.json'):
                 (job / stale).unlink(missing_ok=True)
@@ -616,12 +1018,18 @@ def start(src, out, shown, what, ctx, work, sha, mode=hear.DEFAULT_MODE, again=F
                 notice = hear.ds_notice(seconds, first=not flag.is_file())
                 with contextlib.suppress(OSError, convert.Refuse):
                     _put(convert._fenced(out.parent, flag, out.parent), json.dumps(dict(at=time.time()), ensure_ascii=False))
-            request = dict(src=str(src), shown=shown, kind='录音' if what == 'audio' else '视频', work=str(work), sha=sha, mode=mode, started=time.time(),
-                           source=found[0][0], length=seconds, guess=about, guess_how=about_how, prepare=preparing_first, notice=notice)
+            request = dict(id=secrets.token_hex(8), again=bool(again), filled=True, old=_prints(out), src=str(src), shown=shown, kind='录音' if what == 'audio' else '视频', work=str(work), sha=sha, mode=mode, started=time.time(),
+                           source=found[0][0], length=seconds, guess=about, guess_how=about_how, prepare=preparing_first, notice=notice, vendor=vendor, seat=_seat(ctx), asked=time.time())   # asked：成员什么时候要的，这以后用户按了停就不再送
+            if may is None and ctx.get('seat') and not ctx.get('later') and out.is_relative_to(work):
+                request['resume_on_answer'] = True
             _save(job / 'request.json', request)   # 起进程之前一次写完整，之后不再改：进程读到的不会是半截
             for name in ('worker.log', '转写出错的原文.txt', '转写命令的报错.txt'):   # 后台进程要写的几份，也不能是指到别处的链接
                 if convert.linked(job / name):
                     raise convert.Refuse(convert.LINKED)
+            if may is None:   # 先记下这次直接调用，再出卡。later 自己会等到转完。
+                if request.get('resume_on_answer'):
+                    remember_wait(work, vendor, out)
+                consent.want(vendor, work, _seat(ctx), new=True)
             _spawn(job, out)
             if preparing_first:   # 要先准备本机转写：准备的进程这里就起，不等转写进程去起（台子可能在转写进程动手之前就收了）；转写进程没了，它准备好再替转写进程接着转
                 with contextlib.suppress(OSError):
@@ -630,12 +1038,22 @@ def start(src, out, shown, what, ctx, work, sha, mode=hear.DEFAULT_MODE, again=F
             started = True
     wait = waited(ctx)
     if not started:
-        return fetch(out, wait, how='attach')
+        return fetch(out, wait, how='attach', ctx=ctx)
     if callable(ctx.get('emit')):
         ctx['emit']('transcribing', source=shown, job=out.name)
         if started and preparing_first:   # 第一次转写要先下载本机转写工具：时间线上说一句，不靠成员转述
             ctx['emit']('preparing', source=shown, job=out.name, mb=hear.PREPARE_MB)
-    return fetch(out, wait, how='start' if not wait else 'job')   # 当场等满 90 秒还没好的，照老样子说「还在转写」
+    return fetch(out, wait, how='start' if not wait else 'job', ctx=ctx)   # 当场等满 90 秒还没好的，照老样子说「还在转写」
+
+
+def _seat(ctx):
+    return str(ctx.get('seat') or os.environ.get('CREATOR_SEAT') or '')
+
+
+def _asking(job, request):
+    """这份转写是不是正等着用户答能不能发出去：是就回服务名。"""
+    vendor = request.get('vendor')
+    return vendor if vendor in consent.KEYS and not (job / 'uncertain.json').is_file() and consent.answer(vendor) is None else ''
 
 
 def _spawn(job, out):
@@ -648,10 +1066,44 @@ def _spawn(job, out):
     return process
 
 
+def waiting_dir(work, vendor):
+    note = consent._note(vendor, work)
+    return note.parent / note.stem if note else None
+
+
+def remember_wait(work, vendor, out):
+    """每份直接调用各记一次，只认本用户这个项目的原申请，不从项目里搜旧任务。"""
+    folder = waiting_dir(work, vendor)
+    if folder:
+        folder.mkdir(parents=True, exist_ok=True)
+        _save(folder / (secrets.token_hex(12) + '.json'),
+              dict(out=out.relative_to(work).as_posix(), request=fingerprint(out / '_job' / 'request.json')))
+
+
+def after_answer(work, key, answer):
+    """台子存好选择后调用。一个选择可对应多份录音，原进程还在的由它自己接着转。"""
+    vendor = next((name for name, k in consent.KEYS.items() if k == key), None)
+    folder = waiting_dir(work, vendor) if vendor else None
+    if not folder or convert.linked(folder):
+        return
+    for path in folder.glob('*.json'):
+        if not re.fullmatch(r'[0-9a-f]{24}\.json', path.name) or convert.linked(path):
+            continue
+        try:
+            note = _load(path)
+            path.unlink()   # 先取走。重复点击也只有一次能取到，不发同样收回
+            if answer and isinstance(note, dict) and isinstance(note.get('out'), str):
+                out = convert._fenced(work, work / note['out'])
+                if JOB_ID.fullmatch(out.name):
+                    resume(out, consent_for=(work, vendor, note['request']))
+        except (OSError, ValueError, KeyError, convert.Refuse):
+            continue   # 任务被移走或损坏，不替它再发
+
+
 RESTARTS = 3   # 一份转写最多这样替它重起几次（进程一起来就没的，不会没完没了）
 
 
-def resume(out, count=True):
+def resume(out, count=True, *, consent_for=None):
     """这份转写的进程没了（台子收了、软件关了、被杀），而它什么都还没交给转写命令：重起一个，接着做。
     起了回 True；它在转、已经有结果、已经交给转写命令（要用户定，见 UNSURE）、重起太多次了，都回 False。
     count：问进度的人（fetch）替它重起的才计数，防一起来就没的没完没了；准备好以后 keeper 替它接上不计（那是它该有的一次，不是在重试）。"""
@@ -662,15 +1114,31 @@ def resume(out, count=True):
         state = _state(job)
         if any(convert.linked(job / n) for n in ('worker.log', 'request.json', 'process.json', 'uncertain.json')):   # 和 start 一样：后台进程要写的几份不能是指到别处的链接
             return False
-        if not state or _alive(state) or (job / 'response.json').is_file() or (job / 'uncertain.json').is_file() or (count and int(state.get('restarts') or 0) >= RESTARTS):
+        if not state or _alive(state) or (job / 'response.json').is_file() or _blocked(out.parent, out, state) or (count and int(state.get('restarts') or 0) >= RESTARTS):
             return False
         request = _load(job / 'request.json') or {}
-        _save(job / 'request.json', dict(request, restarts=int(request.get('restarts') or 0) + (1 if count else 0)))
-        _spawn(job, out)
+        if consent_for:
+            work, vendor, original = consent_for
+            # 在和手动取结果相同的锁里复核。自动续转沿用原申请，不能把按停时间抹掉。
+            if (not state.get('pid') or request.get('vendor') != vendor or request.get('work') != str(work)
+                    or fingerprint(job / 'request.json') != original or (job / HELD).exists()
+                    or cached(out, False, work, mode=request['mode']) or consent.answer(vendor) is not True
+                    or consent._stopped(work, request['seat'], request['asked'])):
+                return False
+            src = own_file(work, request['src'], out.parent)
+            found, _ = hear.available(mode=request['mode'])
+            if not found or found[0][0] != request['source'] or fingerprint(src) != request['sha']:
+                return False
+        else:
+            _save(job / 'request.json', dict(request, restarts=int(request.get('restarts') or 0) + (1 if count else 0), **({'asked': time.time()} if count else {})))   # 又有人要它：前面按过的停不算在这一次头上
+        process = _spawn(job, out)
+    if consent_for:
+        process.wait()   # 转写写结果也要拿这把锁。等到它退出，窗口才可以收掉台子
     return True
 
 
 REUSED = '这份录音以前转过，内容没变，直接用上次的结果，不用等。\n'
+NEW_IN = '上次转好的新稿这次换上了，没有再花钱。\n'
 LONG = 3 * 3600   # later 在后台等：和转写进程自己的期限一样长
 
 
@@ -740,7 +1208,7 @@ def preparing(got):
     """软件自己在后台准备本机转写时的一句话（给 AI 转给用户）：在做什么、多大、到哪了、还要多久。不叫任何人动手。"""
     mb = round(float(got.get('total') or hear.PREPARE_MB * 2**20) / 2**20)
     rec, total = got.get('received'), got.get('total')
-    head = (f'这台电脑第一次转录音，软件正在后台把本机转写工具（约 {mb} MB 的文件，只这一次，准备好以后录音不出这台电脑）拿到这台电脑上；'
+    head = (f'这台电脑第一次转录音，软件正在后台把本机转写工具（约 {mb} MB 的文件，只这一次，准备好以后就用它转写，它转写时录音不出这台电脑）拿到这台电脑上；'
             '这一轮对话结束了也不会停，用户不用做任何事，准备好会自己接着转。请先用一句大白话把这件事告诉用户（在准备什么、多大、大概多久）')
     if got.get('stage') == 'waiting':
         if got.get('code') == 'busy':
@@ -760,7 +1228,7 @@ def _secs(s):
     return f'{s} 秒' if s < 90 else f'{s / 60:.0f} 分钟'
 
 
-def fetch(out, wait, how='job'):
+def fetch(out, wait, how='job', ctx=None):
     job, end = out / '_job', time.monotonic() + wait
     if convert.linked(out) or convert.linked(job) or not job.resolve().is_relative_to(out.resolve()):   # 不读指到别处的任务
         return convert.LINKED, 1
@@ -777,19 +1245,32 @@ def fetch(out, wait, how='job'):
             reply = _load(job / 'response.json')   # 刚写完结果就退出的，结果其实在
             if reply:
                 return reply['text'], reply['code']
+            if (done := _take_held_now(out, request)):   # 转好以后、换上以前没了的：接着换上，不重新转
+                return done
+            if not request.get('again') and (done := _ready(out, request)):   # 稿子其实写好了，只差没来得及回话
+                return done
             if not (request.get('prepare') and hear.keeper.running(out.parent)):   # 还在准备本机转写的，准备好以后 keeper 替它接上，这里只等、只报进度，不重起（问几次进度就用掉几次重起的机会）
                 if resume(out):   # 台子收了、软件关了把它带走了，而它还没把任何东西交出去：替它重起，接着等
                     request = _state(job)
                     continue
+                if (why := _blocked(out.parent, out, request)) and why != UNSURE:   # 同一份录音在别处转过或送过了
+                    return why, 1
                 return (f'转写进程意外退出了，没有结果。这不表示听过了。错误记录在 {job.name}/worker.log，'
                         '要不要从头转由用户定。'), 1
         if time.monotonic() >= end:
+            if vendor := _asking(job, request):
+                consent.want(vendor, request.get('work') or out.parent, _seat(ctx or {}) or request.get('seat', ''), new=True)
+                first = consent.FIRST if (ctx or {}).get('seat') else consent.ASKING if consent.asked(vendor) else consent.UNASKED   # 台子里叫的：问没问、几号，软件接着就说
+                return first.format(shown=request['shown'], name=vendor) + JOB_LATER.format(name=out.name), 0
             prepared = _load(job / 'prepare.json')
             if request.get('prepare') and not _alive(request) and (got := hear.keeper.running(out.parent)):   # 转写进程没了、准备还在跑：进度直接读准备进程自己写的
                 prepared = dict(stage=str(got.get('stage') or ''), code=got.get('code'), received=got.get('received'), total=got.get('total'), t0=got.get('t0'), at=time.time())
             return pending(out.name, request, _load(job / 'progress.json') or {}, how, prepared), 0
         time.sleep(0.5)
         request = _state(job) or request   # 准备好以后 keeper 替它重起的新进程，身份写在 process.json
+
+
+JOB_LATER = '\n要用时取结果：later @material job {name}（转好了软件自己把结果送来，你不用守着）；或者 material job {name}（马上回话）。'
 
 
 def pending(name, request, done, how='job', prepared=None):
@@ -804,6 +1285,308 @@ def pending(name, request, done, how='job', prepared=None):
             f'或者 material job {name}（马上回话，没好就说还要多久）。')
 
 
+HELD = '待换上.json'         # 转好了还没换上的新稿：文字在哪个暂存目录、是哪份录音的
+STEPS = '换到一半.json'      # 正在一份份换：换了哪几份，原来有没有
+STAGED = re.compile(r'pending_[0-9a-f]{16}')
+SWAPPED = re.compile(r'(?:[0-9]+\.md|口播单子草稿(?:_[0-9]+)?\.tsv|manifest\.json|_job/transcript(?:\.notes)?\.json|_job/transcript\.(?:txt|srt|vtt))')
+PATIENCE = (0.05, 0.2, 0.5, 1, 2, 0)   # 文件正被别的软件占着：隔一会儿再试，一共等不到四秒
+
+
+def _patient(act):
+    for pause in PATIENCE:
+        try:
+            return act()
+        except PermissionError:
+            if not pause:
+                raise
+            time.sleep(pause)
+
+
+def _fresh(job, staged, name):
+    """要换上的 name 在暂存里是哪一份。"""
+    return job / (staged + name[len('_job/transcript'):]) if name.startswith('_job/') else job / staged / (DRAFT if DRAFTS.fullmatch(name) else name)
+
+
+def _put_back(work, out, staged):
+    """换到一半没换完的，把旧稿放回去。新稿仍在暂存里，不动。换过以后又有人改了的那份也不动。"""
+    job = out / '_job'
+    stage = convert._fenced(work, job / staged, job)
+    steps = _load(stage / STEPS)
+    if not isinstance(steps, list):
+        return
+    same = lambda a, b: a.is_file() and b.is_file() and _patient(lambda: fingerprint(a)) == _patient(lambda: fingerprint(b))   # noqa: E731
+    for name, had in reversed(steps):
+        if not isinstance(name, str) or not (SWAPPED.fullmatch(name) or name in EXTRAS):
+            raise convert.Refuse('换稿的记录读不懂，没有动任何文件。')
+        dest = convert._fenced(work, out / name, out)
+        old, new = stage / '旧稿' / dest.name, _fresh(job, staged, name)
+        if not had:
+            if same(dest, new):
+                _patient(dest.unlink)
+        elif not dest.exists() or not same(dest, old) and same(dest, new):
+            copy = stage / '换上' / dest.name
+            _patient(lambda: shutil.copyfile(old, copy))
+            _patient(lambda: copy.replace(dest))
+    (stage / STEPS).unlink()
+
+
+def _forget(work, out, staged):
+    """新稿全换上了：先销掉记录，再清自己写的暂存文件。清不掉的留着，不影响结果。"""
+    job = out / '_job'
+    _patient(lambda: (job / HELD).unlink(missing_ok=True))
+    with contextlib.suppress(OSError, convert.Refuse):
+        stage = convert._fenced(work, job / staged, job)
+        for ext in ('.json', '.notes.json', '.txt', '.srt', '.vtt'):
+            (job / (staged + ext)).unlink(missing_ok=True)
+        for folder in (stage / '旧稿', stage / '换上', stage):
+            for path in folder.iterdir() if folder.is_dir() and not convert.linked(folder) else ():
+                if path.is_file() and (SWAPPED.fullmatch(path.name) or path.name in EXTRAS or path.name.startswith('transcript.')):
+                    path.unlink()
+            folder.rmdir()
+
+
+def _prints(out):
+    """现在这份稿子每个文件的指纹：{名字: 指纹}。转写开始前记一份，换新稿时拿来看这期间改过没有。"""
+    info = _load(out / 'manifest.json')
+    rows = info.get('segments') if isinstance(info, dict) else None
+    names = [row['file'] for row in rows if _own_segment(out, row)] if isinstance(rows, list) else []
+    names += [*EXTRAS, _draft_of(info if isinstance(info, dict) else {}), 'manifest.json', *('_job/transcript' + ext for ext in ('.json', '.notes.json', '.txt', '.srt', '.vtt'))]
+    return {name: _patient(lambda: fingerprint(out / name)) for name in names if (out / name).is_file() and not convert.linked(out / name)}
+
+
+def _changed(out, held):
+    """旧稿从转写开始到现在改过哪几份。挪走的不算改，已经是新稿的也不算。"""
+    old, now, job = held.get('old'), _prints(out), out / '_job'
+    if not isinstance(old, dict):
+        return []
+    new = lambda name: _fresh(job, held['staged'], name)   # noqa: E731
+    return [name for name, print_ in now.items() if print_ != old.get(name) and not (new(name).is_file() and print_ == _patient(lambda: fingerprint(new(name))))]
+
+
+def _publish_recording(work, out, held, shown):
+    """换稿只有这一道门。拿到锁以后先再看一遍：新稿还在不在（可能已经被别处换上了），旧稿从转写开始到现在改过没有，改过就不换。
+    新稿先整份写在暂存目录里，换的是它的复制件；全部放好、读回来和暂存的一样，才去掉多出来的旧稿和备份。
+    中途换不成就把旧稿放回去，新稿还在暂存里，下次接着换。"""
+    job = out / '_job'
+    with _admit(job):
+        now = _held(work, out)
+        if not now:
+            info = _load(out / 'manifest.json')
+            if isinstance(info, dict) and _whole_segments(out, info):
+                return tell(out, info, work)
+            raise convert.Refuse('没有找到要换上的新稿，没有动任何文件。')
+        held, got = now, now['got']
+        staged, request = held['staged'], held['request']
+        stage = convert._fenced(work, job / staged, job)
+        _put_back(work, out, staged)   # 上次换到一半软件被关了：先放回旧稿，再从头换
+        manifest, was = _load(stage / 'manifest.json'), _load(out / 'manifest.json') or {}
+        old = _check_segments(out, was)
+        if (not isinstance(manifest, dict) or manifest.get('cache_key') != out.name or manifest.get('source') != shown
+                or not old and any(os.path.lexists(out / row['file']) for row in manifest['segments'])):
+            for path in stage.glob('*.md') if stage.is_dir() else ():   # 上次没写完的半份，重写
+                path.unlink()
+            gaps = list(got['gaps'])
+            if not any(t for _, _, t in got['lines']):
+                gaps.append('转写没有听出任何话，可能是纯音乐、静音，或者声音太小。')
+            write(stage, shown, request['kind'], hear.as_pieces(got['lines'], got['has_ms'], got['granularity'] == 'segment'), gaps, {}, work,
+                  source=got['source'], sha=request.get('sha', ''), track=got, **(dict(width=max(len(path.stem) for path in old)) if old else dict(home=out)))   # 没有旧稿的，避开用户自己放的
+            manifest = _load(stage / 'manifest.json')
+            manifest['cache_key'] = out.name
+            if _draft_of(was) != DRAFT and DRAFT in manifest.get('extras', []):
+                manifest['draft'] = _draft_of(was)
+            if left := [n for n in was.get('left') or [] if _own_segment(out, dict(file=n))]:
+                manifest['left'] = left
+            _save(stage / 'manifest.json', manifest)
+        changed = _changed(out, held)
+        shows = [name for name in changed if DRAFTS.fullmatch(name) or re.fullmatch(r'[0-9]+\.md', name)]
+        if shows:
+            raise convert.Refuse(f'旧稿的 {"、".join(shows)} 在转写开始以后改过，新稿没有换上，两份都留着。要换上新稿，请先另存，再移走{"这份" if len(shows) == 1 else "这几份"}文件。')
+        new = [row['file'] for row in manifest['segments']]
+        for name in new:
+            if (out / name).exists() and out / name not in old:
+                raise convert.Refuse(f'{name} 里已有其他内容，请先另存，再移走这份文件。')
+        names = sorted({*new, *(path.name for path in old), *EXTRAS[:-1], _draft_of(was)})
+        names += ['_job/transcript' + ext for ext in ('.json', '.notes.json', '.txt', '.srt', '.vtt')] + ['manifest.json']
+        kept = job / ('换下的旧稿_' + staged[len('pending_'):])
+        first = job / 'transcript.orig.json'
+        if (first.is_file() or any(name.startswith('_job/') for name in changed)) and not kept.exists():   # 旧稿用 fix 改过字：换下来的逐词稿留一份
+            kept.mkdir()
+            for name in {*changed, '_job/transcript.json'}:
+                if (out / name).is_file():
+                    shutil.copyfile(out / name, kept / Path(name).name)
+        steps, prints = [], {}
+        for folder in (stage / '旧稿', stage / '换上'):
+            folder.mkdir(exist_ok=True)
+        for name in names:
+            source, dest = convert._fenced(work, _fresh(job, staged, name), job), convert._fenced(work, out / name, out)
+            if dest.exists():
+                if not dest.is_file():
+                    raise convert.Refuse(f'{dest.name} 不是普通文件，已停止保存。')
+                _patient(lambda: shutil.copyfile(dest, stage / '旧稿' / dest.name))
+                prints[name] = _patient(lambda: fingerprint(stage / '旧稿' / dest.name))
+            elif not source.is_file():
+                continue
+            if source.is_file():
+                shutil.copyfile(source, stage / '换上' / dest.name)
+            steps.append([name, dest.exists()])
+        _save(stage / STEPS, steps)
+
+        def untouched(name):
+            dest = convert._fenced(work, out / name, out)
+            if (_patient(lambda: fingerprint(dest)) if dest.is_file() else None) != prints.get(name):   # 备份以后才改的
+                raise convert.Refuse(f'{dest.name} 刚刚改过，新稿没有换上，两份都留着。要换上新稿，请先另存，再移走这份文件。')
+            return dest
+        try:
+            fresh = [name for name, _had in steps if _fresh(job, staged, name).is_file()]
+            for name in fresh:
+                dest = untouched(name)
+                _patient(lambda: (stage / '换上' / dest.name).replace(dest))
+            wrong = [name for name in fresh if _patient(lambda: fingerprint(out / name)) != fingerprint(_fresh(job, staged, name))]
+            for name in wrong:   # 挪开不删，里面也可能是刚刚有人改的
+                _patient(lambda: (out / name).replace(job / f'读回来不对_{secrets.token_hex(4)}_{Path(name).name}'))
+            if wrong:
+                raise convert.Refuse(f'{"、".join(Path(name).name for name in wrong)} 放好以后读回来不对，已经放回旧稿。')
+            for name, _had in steps:
+                if name not in fresh:   # 新稿齐了，才去掉这一次没有的旧文件。备份到最后才清
+                    _patient(untouched(name).unlink)
+        except BaseException:
+            _put_back(work, out, staged)
+            raise
+        (stage / STEPS).unlink()
+        text, code = tell(out, manifest, work)
+        if first.is_file() and not convert.linked(first):   # 这是旧稿没改字以前的样子，留在原处会被当成新稿的
+            with contextlib.suppress(OSError):
+                _patient(lambda: first.replace(kept / first.name))
+        if kept.is_dir():
+            text += f'\n换下来的旧稿改过字，留在 {_rel(kept, work)}。'
+        _save(job / 'response.json', dict(text=text, code=code))   # 先记下结果再销掉待换上的记录：在这中间没了，下次也领得到，不会再送
+        _forget(work, out, staged)
+    return text, code
+
+
+def _swap_in(work, out, held, shown=None):
+    """把转好的新稿换上。换不上时旧稿和改过的内容都不动，新稿留着，说清在哪、怎么办。shown 是录音现在的位置。"""
+    job, shown = out / '_job', shown or held['request']['shown']
+    try:
+        return _publish_recording(work, out, held, shown)
+    except (OSError, convert.Refuse) as error:
+        why = str(error.args[0]) if isinstance(error, convert.Refuse) else '有文件正被别的软件占着，等了几秒还没放开，请先关掉打开着它的软件。'
+        if not isinstance(error, convert.Refuse):
+            with contextlib.suppress(OSError, convert.Refuse):
+                _put(job / '转写出错的原文.txt', f'{type(error).__name__}: {error}')
+        if not (job / held['staged'] / STEPS).is_file() and not _whole_segments(out, _load(out / 'manifest.json') or {}):   # 头一回转，还没有旧稿：说放不进去，不说换不上
+            return KEPT_SAY.format(folder=_rel(out, work), why=(why if isinstance(error, convert.Refuse) else theirs(error.strerror or type(error).__name__)).rstrip('。')), 1
+        return _held_text(work, out, held, why, '处理好以后，', shown), 1
+
+
+def _whole(work, out):
+    """用这份结果之前：上次换到一半软件被关了的，先把旧稿放回去，免得新旧混着用。"""
+    held = _held(work, out)
+    if held and (out / '_job' / held['staged'] / STEPS).is_file():
+        with _admit(out / '_job'):
+            _put_back(work, out, held['staged'])
+    return out
+
+
+def _held_text(work, out, held, why, then, shown=None):
+    job, staged, shown = out / '_job', held['staged'], shown or held['request']['shown']
+    where = next((p for p in (job / staged / '01.md', job / (staged + '.json'), job / (staged + '.txt')) if p.is_file()), job / HELD)
+    safe = (f'原来的稿子有几份还没放回去，备份在 {_rel(job / staged / "旧稿", work)}，下次运行会先放回去。' if (job / staged / STEPS).is_file()
+            else '原来的稿子和改过的内容都没动，照常能用。')
+    return (f'新转写已经转好，存在 {_rel(where, work)}，还没有换上。{why}{safe}'
+            f'{then}再运行一次 material {_given(shown, held["request"].get("mode") or hear.DEFAULT_MODE)} 就会换上，转写不用再做，也不再花钱。')
+
+
+def _left_behind(job):
+    """转写工具把稿子写完了、软件没来得及记下就没了：照盘上的补记一份，花过钱的不用再转。没写完的、还有进程在转的回 None。"""
+    unsure, state = _load(job / 'uncertain.json'), _state(job)
+    if state and _alive(state) and not (job / 'response.json').is_file():
+        return None
+    try:
+        staged, request = unsure['staged'], _load(job / 'request.json')
+        if not STAGED.fullmatch(staged) or unsure['service'] not in (hear.SERVICE_NAME, hear.DS_NAME) or request['sha'] != unsure['sha'] \
+                or any(convert.linked(job / (staged + ext)) for ext in OUTPUTS + ('.notes.json',)):
+            return None
+        got = hear.recovered(job / staged, unsure['service'], unsure['mode'], request['src'])
+        _save(job / HELD, dict(staged=staged, request={k: request.get(k, '') for k in ('shown', 'kind', 'sha', 'mode', 'filled')}, got=got, old=unsure['old']))
+        (job / 'uncertain.json').unlink(missing_ok=True)
+        return _load(job / HELD)
+    except (hear.Deaf, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+
+
+def _held(work, out):
+    """上次转好还没换上的新稿。没有、读不懂、文字已经不在的回 None。"""
+    job = out / '_job'
+    if any(convert.linked(path) for path in (out, job, job / HELD)):
+        return None
+    held = _load(job / HELD) or _left_behind(job)
+    try:
+        got, request = held['got'], held['request']
+        if (STAGED.fullmatch(held['staged']) and isinstance(got['gaps'], list) and all(len(line) == 3 for line in got['lines'])
+                and {'source', 'mode', 'has_ms', 'granularity'} <= set(got) and {'shown', 'kind', 'sha'} <= set(request)
+                and any((job / (held['staged'] + ext)).is_file() for ext in ('.json', '.txt', '.srt', '.vtt'))):
+            return held
+    except (TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def _too_early(held, src):
+    """更新以前转好、没来得及换上的新稿，录音又是中间断过的 ts、mpg：断开以后的字早了那么多秒。用户要从头转（src 给了录音）时不拿它交差，真的重转；
+    没断过的照旧换上，不再花一次钱。filled 是转的时候断开的几秒补过静音。"""
+    return src is not None and not held['request'].get('filled') and bool(edges.holes(src))
+
+
+def _take_held_now(out, request):
+    """照任务请求接着换上。请求是成员写得到的文件：结果文件夹要在它说的工作目录里才认。"""
+    try:
+        real = Path(request['work']).resolve()
+        if not out.resolve().is_relative_to(real):
+            return None
+        held = _held(real, out)
+        if not held or held['request']['sha'] != request.get('sha') or _too_early(held, request['src'] if request.get('again') else None):
+            return None
+        return _swap_in(real, out, held)
+    except (OSError, TypeError, KeyError):
+        return None
+
+
+def _ready(out, request):
+    """这个任务的稿子其实写好了，只差没来得及回话：直接用它回话。没有回 None。"""
+    try:
+        work = Path(request['work']).resolve()
+        if not out.resolve().is_relative_to(work) or (out / '_job/uncertain.json').is_file():
+            return None
+        info = _load(_whole(work, out) / 'manifest.json')
+        if not matches(info, request.get('sha')) or not _whole_segments(out, info):
+            return None
+        text, code = tell(out, info, work)
+        _save(out / '_job/response.json', dict(text=text, code=code))
+        return text, code
+    except (OSError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _take_held(work, out, shown, sha, again=None):
+    """这份录音上次转好、没能换上的新稿，这次接着换上，不再转一遍。没有就回 None。shown 是录音现在的位置，不写就照当时的。
+    again：用户要从头转时给录音在哪，见 _too_early。"""
+    held = _held(work, out)
+    if not held or held['request']['sha'] != sha or _too_early(held, again):
+        return None
+    job = out / '_job'
+    state = _state(job)
+    if state and _alive(state) and not (job / 'response.json').is_file():   # 后台那个正在换
+        return None
+    text, code = _swap_in(work, out, held, shown)
+    if code == 0:
+        text = NEW_IN + text
+        with contextlib.suppress(OSError):
+            (job / 'uncertain.json').unlink(missing_ok=True)
+    _save(job / 'response.json', dict(text=text, code=code))
+    return text, code
+
+
 def finish(out):
     """后台进程里跑：转写、分段、写结果。"""
     job = out / '_job'
@@ -815,7 +1598,7 @@ def finish(out):
         convert._fenced(Path(request.get('work') or out.parent), job, out.parent)
     except (convert.Refuse, TypeError):
         return   # 任务文件夹指到了别处：什么都不写，领结果的一方会说转写进程没了
-    unsure = job / 'uncertain.json'
+    unsure, taken = job / 'uncertain.json', []
 
     def progress(at, total):
         _save(job / 'progress.json', dict(at=at, total=total))
@@ -833,26 +1616,84 @@ def finish(out):
         # 交给外面的转写命令的那一刻先记下「已经交出去」：之后不管怎么没的（出错、超时、进程被杀），下一次都不会悄悄再交一次。
         # 在这之前（还在准备本机转写、找来源）什么都没交出去，进程没了可以重来
         def handed():
-            _save(unsure, dict(started=time.time(), mode=mode, sha=request.get('sha', ''), why='已经交给转写命令，还没有确定的结果'))
-        got = hear.track_of(hear.transcribe(Path(request['src']), job, time.monotonic() + 3 * 3600, progress=progress, mode=mode, prep=prep, handed=handed), mode)
-        lines, gaps = got['lines'], got['gaps']
-        if not any(t for _, _, t in lines):
-            gaps.append('转写没有听出任何话，可能是纯音乐、静音，或者声音太小。')
-        pieces = hear.as_pieces(lines, got['has_ms'], got['granularity'] == 'segment')
-        text, code = write(out, request['shown'], request['kind'], pieces, gaps, {}, work, source=got['source'], sha=request.get('sha', ''), track=got)
-        if request.get('notice') and got['source'].startswith(hear.DS_USED):   # 转得快、第一句回话就是结果时：花钱的事也要说在结果前面
+            _room(out, work)   # 排队、准备工具、等用户答的工夫里情况可能变了：送出去以前再看一眼
+
+            def mark():
+                taken.append(_take_ticket(out.parent, out, request))   # 送录音只有这一道门：占不上就不送
+                _save(unsure, dict(started=time.time(), mode=mode, sha=request.get('sha', ''), why='已经交给转写命令，还没有确定的结果',
+                                   service=request.get('source'), staged=staged, old=before))   # 后三样：稿子写完了、没来得及记下就没了，照它们收回来
+            if not request.get('resume_on_answer'):
+                return mark()
+            # 就算没认出还活着的旧进程，也只有当前登记的进程能送。换进程和记下外发用同一把锁。
+            with _admit(job):
+                current = _state(job) or {}
+                if (current.get('pid') != os.getpid() or current.get('asked') != request['asked']
+                        or unsure.exists() or (job / 'response.json').exists() or (job / HELD).exists()
+                        or consent._stopped(work, request['seat'], request['asked'])):
+                    raise consent.Unanswered(request['vendor'])
+                mark()
+        src = Path(request['src'])
+
+        def verify(before=True):
+            try:
+                if fingerprint(own_file(work, str(src), out.parent)) == request.get('sha'):
+                    return
+            except (OSError, convert.Refuse):
+                pass
+            raise hear.Deaf('原片已更换或无法读取，没有保存这次转写。请核对原片。', pre_call=before)
+
+        verify()
+        if (done := _take_held_now(out, request)):   # 进程中途没了又被重新起来：转好的那份还在，不再转一遍
+            _save(job / 'response.json', dict(text=done[0], code=done[1]))
+            return
+        if (why := _blocked(out.parent, out, request)):
+            done = None if request.get('again') else _ready(out, request)
+            _save(job / 'response.json', dict(text=done[0], code=done[1]) if done else dict(text=why, code=1))
+            return
+        _check_segments(out, _load(out / 'manifest.json') or {})
+        before = request['old'] if isinstance(request.get('old'), dict) else _prints(out)
+        staged = 'pending_' + secrets.token_hex(8)
+        expected = request.get('source')
+        got = hear.track_of(hear.transcribe(Path(request['src']), job, time.monotonic() + 3 * 3600, progress=progress, mode=mode, prep=prep, handed=handed, expected=expected or "", output=staged, verify=verify,
+                                         cleared=lambda name, instead: consent.settled(name, work, request.get('seat', ''), instead, since=request.get('asked')),
+                                         asking=json.dumps([str(work), request.get('seat', '')], ensure_ascii=False)), mode)
+        held = dict(staged=staged, request={k: request.get(k, '') for k in ('shown', 'kind', 'sha', 'mode', 'filled')}, got=got, old=before)
+        kept = True   # 花过钱的文字，哪怕下面这一句都记不下，也不清
+        _save(job / HELD, held)   # 从这一刻起换得上换不上、进程在不在，下次都接着换，不重新转
+        with contextlib.suppress(OSError):
+            unsure.unlink(missing_ok=True)
+        try:
+            verify(False)
+        except hear.Deaf:
+            text, code = _held_text(work, out, held, '转写的时候原录音换过了，或者现在读不了，说不准这些字对应哪一份。',
+                                    '要用这些字，先把转写时的那份录音放回原处，'), 1
+        else:
+            text, code = _swap_in(work, out, held)
+        if code == 0 and request.get('notice') and got['source'].startswith(hear.DS_USED):   # 转得快、第一句回话就是结果时：花钱的事也要说在结果前面
             text = request['notice'] + '\n' + text
-        unsure.unlink(missing_ok=True)
-        with contextlib.suppress(OSError, convert.Refuse, TypeError, ValueError):   # 记下这次转一秒录音用了几秒，下一次估得准一点
+        with contextlib.suppress(OSError, convert.Refuse, TypeError, ValueError, KeyError, OverflowError):   # 记下这次转一秒录音用了几秒，下一次估得准一点
             spent, length = time.time() - float(request['started']), float(request.get('length') or 0)
             if length > 0 and request.get('source'):
                 book = speeds(out.parent)
                 book[request['source']] = ([r for r in book.get(request['source'], []) if isinstance(r, (int, float))] + [round(spent / length, 4)])[-10:]
                 _put(convert._fenced(out.parent, out.parent / SPEED, out.parent), json.dumps(book, ensure_ascii=False))
+    except consent.Unanswered:   # 等了一天用户也没答，或者等的时候用户按了停：什么都没送出去，收工。下次再要这份录音会接着问
+        return
+    except hear.Skipped as error:
+        text, code = str(error), 0
+        if error.unsent and taken:   # 要送第一片的时候用户改成了不发：一个字节都没送出去
+            unsure.unlink(missing_ok=True)
+            with contextlib.suppress(OSError, convert.Refuse):
+                _give_back(out.parent, request, taken[0])
+    except convert.Refuse as error:   # 送出去以前就知道放不下
+        text, code = str(error.args[0]), 1
     except hear.Deaf as error:
         text, code = str(error.args[0]), 1
         if getattr(error, 'pre_call', False):   # 命令根本没起来：外面什么都没收到
             unsure.unlink(missing_ok=True)
+            if taken:
+                with contextlib.suppress(OSError, convert.Refuse):
+                    _give_back(out.parent, request, taken[0])
         else:   # 跑过了：不管交出去那一刻有没有记下，现在一定记上
             _save(unsure, dict(_load(unsure) or dict(started=time.time(), mode=request.get('mode') or hear.DEFAULT_MODE, sha=request.get('sha', '')), why='转写命令跑了，但没有确定的结果'))
     except Exception as error:   # 什么错都要变成一句人话交回去，不能让 AI 一直等
@@ -860,6 +1701,10 @@ def finish(out):
             _put(job / '转写出错的原文.txt', f'{type(error).__name__}: {error}')
         text, code = (f'转写出错了（{theirs(f"{type(error).__name__}: {error}")}）。这不表示听过了。'
                       f'原文存在这次任务文件夹里的 {job.name}/转写出错的原文.txt，请用户自己看。'), 1
+    if 'staged' in locals() and 'kept' not in locals() and not unsure.is_file():   # 送出去过的，写回来的东西读不懂也留着
+        for ext in ('.json', '.notes.json', '.txt', '.srt', '.vtt'):
+            with contextlib.suppress(OSError, convert.Refuse):
+                convert._fenced(work, job / (staged + ext), job).unlink(missing_ok=True)
     _save(job / 'response.json', dict(text=text, code=code))
 
 
@@ -894,8 +1739,15 @@ def fix(work, root, args):
     src = own_file(work, args[0], root)
     if not src.is_file():
         return f'找不到 {args[0]}。写这份录音在项目里的路径，就是转写时 material 后面写的那个。', 1
-    out = convert._fenced(work, folder_for(root, src.name, hear.cache_key(fingerprint(src), 'timed')), root)
+    _src, out = _result_folder(work, root, args[0])
     job = convert._fenced(work, out / '_job', out)
+    if not job.is_dir():
+        return f'{args[0]} 还没有带逐词时间的转写结果。先运行 material {args[0]}，转好了再 fix。', 1
+    with _admit(job):   # 和换稿用同一把锁：改字和换上新稿不会同时动这份稿子
+        return _fix(work, root, args, src, out, job, pairs, replace_all)
+
+
+def _fix(work, root, args, src, out, job, pairs, replace_all):
     base = job / 'transcript'
     try:
         rows = json.loads((job / 'transcript.json').read_text(encoding='utf-8'))
@@ -905,8 +1757,14 @@ def fix(work, root, args):
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or not isinstance(manifest, dict):
         return f'{args[0]} 的转写结果读不出来，什么都没改。这件事告诉用户，要不要重转由用户定。', 1
     try:
+        mine = [row for row in manifest['segments'] if _own_segment(out, row) and re.fullmatch(r'[0-9]+\.md', row['file'])]
+        draft, ours = out / _draft_of(manifest), _ours(out, manifest)   # 改字以前比：手改过没有要拿原来的转写重排一份来比
+        if any(convert.linked(path) for path in (draft, *(out / str(row.get('file')) for row in manifest['segments']))):
+            raise convert.Refuse(convert.LINKED)
+        edited = [name for name in (*(row['file'] for row in mine), draft.name) if (out / name).is_file() and name not in ours]
+        undated = any(not row.get('digest') for row in mine)
         fixed, hits = hear.fix_rows(rows, pairs, replace_all=replace_all)
-    except (ValueError, TypeError, KeyError, StopIteration) as error:
+    except (ValueError, TypeError, KeyError) as error:
         return f'未修改。{theirs(error)}', 1
     if not any(where for _w, _r, where in hits):
         return '这几处在转写里一处都没找到，什么都没改。错的那一边照 01.md 里转写的原样写（同音的字也要写对是哪个）。', 1
@@ -914,27 +1772,66 @@ def fix(work, root, args):
     updated = None
     if table.is_file():
         try:
+            original = table.read_bytes().decode('utf-8-sig')
             updated = sheet.fixed_captions(table, rows, fixed)
         except (sheet.Bad, UnicodeDecodeError, ValueError, StopIteration) as error:
             return f'口播表无法安全同步，未改转写。{theirs(error)}', 1
     if not (job / 'transcript.orig.json').exists():
         _put(job / 'transcript.orig.json', json.dumps(rows, ensure_ascii=False))
     if updated is not None:
-        _put(table, updated)
+        _save_table(work, root, table, original, updated)
     _put(job / 'transcript.json', json.dumps(fixed, ensure_ascii=False))
     shown = str(manifest.get('source') or src.relative_to(work).as_posix())
     extras = hear.word_extras(base, [])
-    for name in EXTRAS:
-        if name in extras:
-            _put(out / name, extras[name].replace(hear.MEDIA, shown) if name == '口播单子草稿.tsv' else extras[name])
-    for part in sorted(out.glob('[0-9]*.md')):
-        if convert.linked(part):
-            continue
-        text = part.read_text(encoding='utf-8')
-        for wrong, right, where in hits:
-            if where:
-                text = hear.correction(wrong).sub(lambda _: right, text)
-        _put(part, text)
+    # 从校正后的整句重新折行，切口恰好落在姓名中间或分段之间也能同步。
+    track = dict(mode=manifest.get('mode', 'timed'), has_ms=manifest.get('has_ms_timestamps', True),
+                 granularity=manifest.get('timestamp_granularity', 'word'), via=manifest.get('command_source', ''),
+                 own=manifest.get('command_is_own'), extras=extras)
+    lines = [(r.get('start'), r.get('end'), r.get('text', '')) for r in fixed]
+    pieces = hear.as_pieces(lines, track['has_ms'], track['granularity'] == 'segment')
+    if not edited:   # 上面查过没人改过：老版没记指纹的先补上，换上新字以后 write 还要再核一次
+        for row in mine:
+            row['digest'] = fingerprint(out / row['file'])
+        if draft.is_file():
+            manifest['draft_digest'] = fingerprint(draft)
+        _save(out / 'manifest.json', manifest)
+        write(out, shown, manifest.get('kind', '录音'), pieces, manifest.get('not_covered', []), {}, work,
+              source=manifest.get('made_by', ''), sha=manifest.get('fingerprint', ''), track=track)
+        for key in ('draft', 'draft_digest', 'left'):
+            manifest.pop(key, None)
+        manifest.update(_load(out / 'manifest.json'))
+        if undated:   # 升级以前转的没记指纹，说不准的不冒充成软件原样写的
+            manifest.pop('draft_digest', None)
+            [row.pop('digest', None) for row in manifest['segments']]
+    else:
+        def corrected(path):
+            text = path.read_bytes().decode('utf-8')
+            for wrong, right, where in hits:
+                if where:
+                    text = hear.correction(wrong).sub(lambda _: right, text)
+            _put(path, text)
+        for name in EXTRAS[:-1]:
+            if name in extras:
+                _put(out / name, extras[name])
+        if draft.name in edited:
+            corrected(draft)
+        elif DRAFT in extras:
+            _put(draft, extras[DRAFT].replace(hear.MEDIA, shown))
+            if manifest.get('draft_digest'):
+                manifest['draft_digest'] = fingerprint(draft)
+        parts = segments([(w, t) for w, t in pieces if t and t.strip()])
+        for i, row in enumerate(manifest['segments']):
+            if row not in mine:
+                continue
+            path = out / row['file']
+            if row['file'] in edited or len(parts) != len(manifest['segments']):
+                corrected(path)
+            else:
+                where, text = parts[i]
+                _put(path, _page(shown, i + 1, len(parts), where, track, text))
+                row.update(where=where, chars=len(text))
+            if row.get('digest') and row['file'] not in edited:
+                row['digest'] = fingerprint(path)
     manifest['fixes'] = list(manifest.get('fixes') or []) + [f'{w}={r}' for w, r, where in hits if where]
     _put(out / 'manifest.json', json.dumps(manifest, ensure_ascii=False, indent=1))
     done = [f'「{w}」改成「{r}」{len(where)} 句（第 {"、".join(map(str, where[:12]))}{" 等" if len(where) > 12 else ""} 句）' for w, r, where in hits if where]
@@ -946,7 +1843,7 @@ def fix(work, root, args):
     folder = _rel(out, work)
     notice = '口播表中的对应字幕已同步。成片字幕尚未更新，是否用 material build 生成新字幕由用户定。\n' if updated is not None else ''
     return (notice + '改好了：' + '；'.join(done) + '。' + (f'没找到：{"、".join(miss)}（照 01.md 里的原样写）。' if miss else '')
-            + f'\n{folder} 里的分段文字、逐词时间.tsv、重说.md、口播单子草稿.tsv 都换好了，cut words 出的字幕会用改好的字；'
+            + f'\n{folder} 里的分段文字、逐词时间.tsv、重说.md、{_draft_of(manifest)} 都换好了，cut words 出的字幕会用改好的字；'
             '原来的转写留在 _job/transcript.orig.json。' + (f'\n{slip}' if slip else '')), 0
 
 
@@ -958,7 +1855,14 @@ def _result_folder(work, root, target):
     src = own_file(work, target, root)
     if not src.is_file():
         raise sheet.Bad(f'找不到 {target}。写这份录音在项目里的路径，就是转写时 material 后面写的那个。')
-    return src, convert._fenced(work, folder_for(root, src.name, hear.cache_key(fingerprint(src), 'timed')), root)
+    sha = fingerprint(src)
+    out = convert._fenced(work, _recording(work, root, src, sha, 'timed'), root)
+    if not any(t['out'] == out and t['text'] for t in _traces(root, sha, 'timed')):   # 录音挪过位置的，先把原来的稿子认过来
+        if (kept := _kept_folder(work, root, src, sha, 'timed')):
+            out = kept
+        elif (legacy := _old_recording(work, root, src, 'timed')):
+            raise Ask(legacy)
+    return src, _whole(work, out)
 
 
 def _reference(work, root, name):
@@ -1033,6 +1937,19 @@ def _next_step(found, voice, script, rel):
     return ''
 
 
+def _publish_table(work, root, table, original, text, records=()):
+    convert._fenced(work, table, root)
+    with _admit(root):
+        if convert.linked(table) or (table.read_bytes() if table.exists() else None) != original:
+            raise sheet.Bad('口播表已被修改，请重读后再改。')
+        try:
+            _put(table, text, create=original is None)
+        except FileExistsError:
+            raise sheet.Bad('口播表已被修改，请重读后再改。') from None
+        for path, data in records:
+            _put(path, data)
+
+
 def sheet_cmd(work, root, args):
     """material sheet 录音：在转写结果的文件夹里出 口播表.tsv（已经有了就不盖，除非 --replace）。"""
     names = [a for a in args if a != '--replace']
@@ -1046,18 +1963,21 @@ def sheet_cmd(work, root, args):
     _src, out = _result_folder(work, root, names[0])
     rows, shown, _seconds = sheet._rows(out)
     table = out / '口播表.tsv'
+    convert._fenced(work, table, root)
+    original = table.read_bytes() if table.exists() else None
     rel = _rel(table, work)
     found = None
     if script is not None:   # 对稿定位：文稿每句对应录音哪几秒、稿外和重说、没读的句子，写 对稿.tsv，回话开头三行摘要
         found = cover.locate(script, rows)
-        if found['lines']:
-            _put(convert._fenced(work, out / '对稿.tsv', root), '\n'.join(found['lines']) + '\n')
+        comparison = [(convert._fenced(work, out / '对稿.tsv', root), '\n'.join(found['lines']) + '\n')] if found['lines'] else []
         where = (f'逐句对照在 {_rel(out / "对稿.tsv", work)}。' if found['lines'] else '')
         found['say'] = '\n'.join(found['summary']) + '\n' + where + '\n'
         found['next'] = _next_step(found, names[0], script_name, rel)
-    if table.exists() and '--replace' not in args and script is not None:
+    if original is not None and '--replace' not in args and script is not None:
+        for path, data in comparison:
+            _put(path, data)
         return found['say'] + '已有口播表未覆盖。用原命令加 --replace 才会按这份稿选遍。', 1
-    if table.exists() and '--replace' not in args:
+    if original is not None and '--replace' not in args:
         return (f'口播表已经有了：{rel}。接着改它就行；要照转写重出一份（会盖掉你改过的）写 material sheet {names[0]} --replace。'), 0
     text = f'# 转写结果：{_rel(out, work)}\n' + sheet.make(rows)   # 表另存到别处时 build 照这一行找回转写结果
     if script is not None:
@@ -1069,16 +1989,15 @@ def sheet_cmd(work, root, args):
         record = convert._fenced(work, out / '对稿.json', root)
         review = convert._fenced(work, out / '对稿.txt', root)
         convert._fenced(work, table, root)
-        _put(record, meta)
-        _put(review, report)
-        _put(table, '# 对稿编号 ' + hashlib.sha256(meta.encode()).hexdigest() + '\n' + text)
+        _publish_table(work, root, table, original, '# 对稿编号 ' + hashlib.sha256(meta.encode()).hexdigest() + '\n' + text,
+                       [(record, meta), (review, report), *comparison])
         return (found['say'] + found['next'] + f'已按逐字稿和转写选好保留段，口播表在 {rel}。{report.splitlines()[0]}'
                 f'不要再整行选遍或另写脚本，直接运行 material build "{rel}"。'
                 f'原话和文稿的差异见 {_rel(out / "对稿.txt", work)}。'
                 f'交付前运行 material compare "{rel}" 交付字幕.srt。'), 0
     if (out / '对稿.json').exists():
         return '这份录音已按稿选遍。恢复时带上 --script 逐字稿 --replace，避免丢失对稿记录。', 1
-    _put(table, text)
+    _publish_table(work, root, table, original, text)
     body = [l for l in text.splitlines() if l and not l.startswith('#')][1:]
     dropped = sum(1 for l in body if l.split('\t')[3] == '删')
     docs = sorted(p.relative_to(work).as_posix() for p in (work / '素材').glob('*') if p.suffix.lower() in ('.docx', '.txt', '.md') and p.is_file()) if (work / '素材').is_dir() else []
@@ -1125,7 +2044,10 @@ def time_cmd(work, root, args):
         if out.suffix.lower() not in ('.tsv', '.txt'):
             return '--out 存成 .tsv（Tab 隔开的表）。', 1
         out.parent.mkdir(parents=True, exist_ok=True)
-        _put(out, tsv)
+        try:
+            _put(out, tsv, create=True)
+        except FileExistsError:
+            return '输出文件已存在，请换一个新文件名。', 1
         shown.append(f'全表存在 {_rel(out, work)}（句、字数、秒、起、止、话，Tab 隔开）。')
     return '\n'.join(shown), 0
 
@@ -1248,7 +2170,7 @@ def keep_cmd(work, root, args):
         if not table.is_file():
             if (folder / '对稿.json').exists():
                 return '这份录音按稿选过遍，口播表不见了：先用原来的 material sheet 录音 --script 逐字稿 --replace 恢复。', 1
-            _put(convert._fenced(work, table, root), f'# 转写结果：{_rel(folder, work)}\n' + sheet.make(sheet._rows(folder)[0]))
+            _publish_table(work, root, table, None, f'# 转写结果：{_rel(folder, work)}\n' + sheet.make(sheet._rows(folder)[0]))
     rows, _shown, seconds = sheet._rows(folder)
     spans, odd = keep.ranges(opts['--keep'] or opts['--drop'])
     old = table.read_bytes().decode('utf-8-sig')
@@ -1267,6 +2189,10 @@ def keep_cmd(work, root, args):
     parts = [f'{what} {len(v)} 句（第 {"、".join(v[:15])}{"……" if len(v) > 15 else ""} 句）' for what, v in
              (('改成留', changed['是']), ('改成删', changed['删']), ('拆成两截以上', changed['拆'])) if v]
     out.append('；'.join(parts) + '。' if parts else '每句的留删本来就是这样，没改。')
+    if changed['字幕']:
+        whole = changed['字幕']
+        out.append(f'这几句的字幕改过，分不清哪些字该跟着删掉，整句字幕一个字没动，放在 {"、".join(whole[:15])}{"……" if len(whole) > 15 else ""}。'
+                   f'请照留下的话核对，多出来的字用 material set {rel} 字幕 {whole[0]}="……" 改。')
     moved = [s for s in said if '吸到' in s]
     out.append(f'边界 {len(said)} 处，吸了词缝的 {len(moved)} 处' + ('：' + '；'.join(moved[:12]) + ('……' if len(moved) > 12 else '') if moved else '') + '。')
     if odd:
@@ -1278,18 +2204,16 @@ def keep_cmd(work, root, args):
 
 
 def _commit(work, root, table, old, new, fix=False):
-    """写回改好的口播表，照 build 的规矩整张核一遍（对过稿的再比一次稿）；核不过就改回原样。交回 (要说的错或 None, 存下的全文, --fix 改了哪几条)。"""
+    """写回改好的口播表，照 build 的规矩整张核一遍（对过稿的再比一次稿）；核不过就不写回。交回 (要说的错或 None, 存下的全文, --fix 改了哪几条)。"""
     rel = _rel(table, work)
-    _put(table, new)
     problem, fixed = None, []
     try:   # 照 build 的规矩把整张表一次核全，所有毛病一起报（原来报一条停一条）
         folder = sheet.home(work, root, table) or (table.parent if (table.parent / 'manifest.json').is_file() and table.parent.resolve().is_relative_to(root.resolve()) else None)
         raw, shown = sheet._rows(folder)[:2] if folder else (None, '')
-        checked, problems = lint.check(table, raw)
+        checked, problems = lint.check(table, raw, text=new)
         if problems and fix:
             new, fixed = lint.apply(new, problems)
-            _put(table, new)
-            checked, problems = lint.check(table, raw)
+            checked, problems = lint.check(table, raw, text=new)
         if problems:
             problem = lint.report(problems, rel, new)
         elif any(line.startswith('# 对稿编号 ') for line in old.splitlines()[:4]):
@@ -1303,17 +2227,24 @@ def _commit(work, root, table, old, new, fix=False):
                 gone = collate.check(*ref, collate.heard(raw, [(e['start'], e['end']) for e in selected]), '保留录音')
             gone = gone or lint.explain_subtitles(*ref, checked, labels, rel)
             if gone:
-                _put(table, old)
-                return f'{gone}\n已恢复改前的口播表，这次一格都没改。照上面的改法把这次要改的和补的写进同一条 material set 再运行；不要整行重选。', old, []
+                return f'{gone}\n保留了原口播表，这次一格都没改。照上面的改法把这次要改的和补的写进同一条 material set 再运行；不要整行重选。', old, []
     except sheet.Bad as error:
         problem = str(error.args[0])   # 插件自己的话
-    except Exception:
-        _put(table, old)
-        raise
     if problem:
-        _put(table, old)
-        return f'改完的表 build 读不通，已经改回原样，一格都没动。\n{problem}', old, []
+        return f'改完的表 build 读不通，一格都没动。\n{problem}', old, []
+    try:
+        _save_table(work, root, table, old, new)
+    except sheet.Bad as error:
+        return str(error), old, []
     return None, new, fixed
+
+
+def _save_table(work, root, table, old, new):
+    convert._fenced(work, root).mkdir(parents=True, exist_ok=True)
+    with _admit(root):
+        if convert.linked(table) or table.read_bytes().decode('utf-8-sig') != old:
+            raise sheet.Bad('口播表已被修改，请重读后再改。')
+        _put(table, new)
 
 
 def spread_cmd(work, root, args):
@@ -1346,7 +2277,8 @@ def spread_cmd(work, root, args):
         return f'找不到 {names[0]}。写口播表在项目里的路径（material sheet 回话里给的那个）。{spread.HOW}', 1
     if not src.exists():
         return f'找不到 {names[1]}。写 panels split 出分格的那个文件夹（里面有分格清单.json）。{spread.HOW}', 1
-    rows = sheet.read(table)
+    old = table.read_bytes().decode('utf-8-sig')
+    rows = sheet.read(table, text=old)
     found, odd, missing = spread.panels_of(work, src)
     skip = {s.strip().removesuffix('.png') for s in re.split(r'[,，、]', opts['--skip']) if s.strip()}
     panels = [(rel, name) for rel, name in found if Path(rel).stem not in skip and Path(rel).stem not in odd]
@@ -1358,17 +2290,9 @@ def spread_cmd(work, root, args):
     extra = [name for _rel, name in panels[len(layout):]]
     rel = _rel(table, work)
     if changes:
-        old = table.read_bytes().decode('utf-8-sig')
         new, _said, _changed = sheet.set_cells(old, changes)
-        _put(table, new)
-        problem = None
-        try:
-            sheet.read(table)   # 和 build 用同一把尺：铺完的表 build 读得通才算数
-        except sheet.Bad as error:
-            problem = str(error.args[0])   # 插件自己的话
-        if problem:
-            _put(table, old)
-            return f'铺完的表 build 读不通（{problem}），已经改回原样，一格都没动。', 1
+        sheet.read(table, text=new)
+        _save_table(work, root, table, old, new)
     anchor = table.parent / '格号表.tsv'   # 每格配在哪几句的表，删句、换格时照它查
     _put(anchor, spread.anchors(sheet.read(table), layout, spread.pages_of(src)))
     return spread.words(rows, layout, kept, skipped, missing, extra, rel, _rel(anchor, work)), 0
@@ -1395,7 +2319,7 @@ def cross_takes(segs, rows, by, lab, start, end, moved):
                 or (a2 in moved and start[a2] > float(rows[a2].get('start', start[a2])) + .05))
         if tail and head:
             lines = sorted(by[i]['line'] for i in by if sid(i) in (sid(b1), sid(a2)))
-            out.append(f'提醒：第 {k}、{k + 1} 段是两遍录音各取一半拼的（第 {sid(b1)} 句前半接第 {sid(a2)} 句后半），先听；'
+            out.append(f'提醒：第 {k}、{k + 1} 段是两遍录音各取一半拼的（第 {sid(b1)} 句前半接第 {sid(a2)} 句后半），先对照上下文和波形；'
                        f'不顺就整句只留一遍（表里第 {"、".join(map(str, lines))} 行）。')
     return out
 
@@ -1429,13 +2353,13 @@ def build_cmd(work, root, args, put_voice=None):
     if not table.is_file() or not folder.resolve().is_relative_to(root.resolve()) or not (folder / 'manifest.json').is_file():
         return f'{names[0]} 不是 material sheet 出的口播表（表里第一行写着转写结果在哪，或者放在转写结果的文件夹里）。{SHEET_HOW}', 1
     rows, shown, seconds = sheet._rows(folder)
-    entries, problems = lint.check(table, rows)   # 格式和起止的规矩一次核全，不在第一条停
+    text0 = table.read_bytes().decode('utf-8-sig')
+    entries, problems = lint.check(table, rows, text=text0)   # 格式和起止的规矩一次核全，不在第一条停
     fixed_say = ''
     if problems and fix:
-        text0 = table.read_bytes().decode('utf-8-sig')
         new, done = lint.apply(text0, problems)
-        _put(table, new)
-        entries, problems = lint.check(table, rows)
+        entries, problems = lint.check(table, rows, text=new)
+        _save_table(work, root, table, text0, new)
         fixed_say = f'--fix 照建议改了 {len(done)} 格，已存回 {_rel(table, work)}。'
     if problems:
         return (fixed_say + '\n' if fixed_say else '') + lint.report(problems, _rel(table, work), table.read_bytes().decode('utf-8-sig')), 1
@@ -1629,12 +2553,12 @@ def build_cmd(work, root, args, put_voice=None):
     # 每个画面放到下一个画面开始，最后一个放到放着的录音结束：录音在最后一个字后面还留着 0.15 秒，只放到最后一个字，片尾会黑一小截
     ends = [s[1] for s in shots[1:]] + [max([last_end, *(at + (b - a) / speed for a, b, at, speed in spans)])]
     used, files = set(), None
-    planned_shots = []
+    planned_shots, picture_index = [], {}
     for k, (given, at, n, text) in enumerate(shots):
         name, inn = sheet.shot(given)
-        rel = sheet.picture(work, name)
+        rel = sheet.picture(work, name, index=picture_index)
         if rel is None:
-            files = sheet.media_files(work) if files is None else files
+            files = ([p for hits in picture_index.values() for p in hits] if picture_index else sheet.media_files(work)) if files is None else files
             have = sheet.near(files, name)   # 写了这一页没有的格时，一并列出这一页真有的格名，照着选就行
             missing.append(f'第 {n} 句的「{given}」' + (f'（这一页有 {"、".join(have)}）' if have else ''))
             continue
@@ -1796,19 +2720,25 @@ def _sound_rows(work, folder, ep, booms):
     return say
 
 
-def _put(path, text):
+def _put(path, text, *, create=False):
     """整个写好再换上：读的一方要么读到旧的，要么读到完整的新的。目标或它所在的文件夹是链接就不写。"""
     if convert.linked(path) or convert.linked(path.parent):
         raise convert.Refuse(convert.LINKED)
     temp = path.with_name(f'{path.name}.{secrets.token_hex(6)}.part')   # 随机名字、当场新建：事先放在那里的同名文件或链接不会被写穿
     with pin_dir(path.parent):   # 新建到换上这段时间文件夹攥在手里，换不成别的文件夹
-        with os.fdopen(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0), 0o600), 'wb') as f:
-            f.write(text.encode('utf-8'))
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0), 0o600)
         try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(text.encode('utf-8'))
             if convert.linked(path.parent) or convert.linked(path):   # 写的工夫文件夹被换成了链接：不换上
                 raise convert.Refuse(convert.LINKED)
             for pause in (0.05, 0.2, 0.5, 0):   # Windows 上有人正读着时换不上，等一下再换
                 try:
+                    if create:
+                        if os.name == 'nt':
+                            return temp.rename(path)
+                        os.link(temp, path)
+                        return temp.unlink()
                     return temp.replace(path)
                 except PermissionError:
                     if not pause:

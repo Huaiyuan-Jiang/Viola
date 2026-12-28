@@ -514,6 +514,7 @@
   function removeSeat(seat) { return once(function () { return removeSeat1(seat); }); }
   async function changeModel1(seat) {
     var h = T.hooks, s = h.seatState(seat), who = h.name(seat), folder = folderNow();
+    var stopJob = null;
     if (!(await ready('给' + sp(who) + '换模型'))) return;
     if (folderNow() !== folder) return;
     track(pick({who: who, title: '给' + sp(who) + '换模型', ctitle: function (e) { return '把' + sp(who) + '的模型换成 ' + e.name + '？'; },
@@ -528,12 +529,17 @@
         if (waitingOf(now)) return t + '它在等答复：换了以后不用先停下，答复来了由 ' + e.name + ' 接着做这件活。';
         return busyOf(now) ? t + '它手上有活：点「先停下再换」，会先让它停下手上这件，再换成 ' + e.name + '，下一次开工起用新模型。做到一半的东西留在文件夹里。' : t;
       },
-      yes: function () { var now = h.seatState(seat); return busyOf(now) && !waitingOf(now) ? '先停下再换' : '换'; },
+      yes: function () {
+        var now = h.seatState(seat);
+        stopJob = busyOf(now) && !waitingOf(now) ? now.job : null;
+        return stopJob != null ? '先停下再换' : '换';
+      },
       apply: async function (e) {
-        var stop = !!busyOf(h.seatState(seat));
+        var now = h.seatState(seat), stop = !!busyOf(now) && !waitingOf(now);
+        if (stop && (!Number.isSafeInteger(stopJob) || now.job !== stopJob)) throw Error('手上的活变了，请重新确认。');
         // 页面以为它空闲、核心说它手上有活（刚交出去的话正在开工）：先问一次新状态，确认重画以后按钮就是「先停下再换」
-        try { await h.api.seat('set', {seat: seat, base: e.base, model: e.model, stop: stop, folder: folder}); }
-        catch (err) { if (!stop) { try { await h.refresh(); } catch (x) { /* 刷新没成：照核心那句说 */ } } throw err; }
+        try { await h.api.seat('set', {seat: seat, base: e.base, model: e.model, stop: stop, ...(stop ? {stop_job: stopJob} : {}), folder: folder}); }
+        catch (err) { try { await h.refresh(); } catch (x) { /* 刷新没成：照核心那句说 */ } throw err; }
         T.switched[folder + '|' + seat] = true;   // 换过模型：「接着做」不接旧会话，改成替你说一句（renderer.js 的 resumable）
         await h.refresh();
       }}), folder);
@@ -569,13 +575,14 @@
       apply: async function (e) { await h.api.seat('add', {base: e.base, model: e.model, folder: folder}); await h.refresh(); }}), folder);
   }
   async function removeSeat1(seat) {
-    var h = T.hooks, s = h.seatState(seat), who = h.name(seat), busy = busyOf(s), folder = folderNow();
+    var h = T.hooks, s = h.seatState(seat), who = h.name(seat), busy = busyOf(s), stopJob = s && s.job, folder = folderNow();
     if (!(await readyRemove('移除' + who))) return;
     if (folderNow() !== folder) return;
     var paras = ['移除以后，Viola不能再找' + sp(who) + '帮忙。它说过的话和做出来的文件还留在对话和项目文件夹里。'];
     if (busy) paras.push({warn: true, text: sp(who) + '手上有活，移除会先让它停下，做到一半的东西留在文件夹里。'});
     track(sheet('移除' + who + '？', paras, {text: busy ? '先停下再移除' : '移除', run: async function () {
-      await h.api.seat('remove', {seat: seat, stop: busy, folder: folder}); h.back(); await h.refresh();
+      if (busy && (!Number.isSafeInteger(stopJob) || h.seatState(seat)?.job !== stopJob)) throw Error('手上的活变了，请重新确认。');
+      await h.api.seat('remove', {seat: seat, stop: busy, ...(busy ? {stop_job: stopJob} : {}), folder: folder}); h.back(); await h.refresh();
     }}, '不移除', busy), folder);
   }
   // 成员栏每一位名字下面那一小行：它用的模型，点一下就换

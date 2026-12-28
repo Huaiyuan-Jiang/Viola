@@ -351,13 +351,20 @@ def final_name(url, headers, ext, family=None):
     return name
 
 
-def url_name(url):
-    return clean_name(urlsplit(url).path)
+def _identity(url, headers):
+    # 展示地址删去了查询参数，不能据此认定是同一份素材。
+    resource = urlsplit(url)._replace(fragment='').geturl()
+    tag = headers.get('ETag') or ''
+    return dict(resource=hashlib.sha256(resource.encode()).hexdigest(),
+                version=hashlib.sha256(tag.encode()).hexdigest() if tag and not tag.startswith('W/') else None)
 
 
-def _already(folder, name, url):
-    target = folder / name
-    return target.is_file() and read_record(target).get('网址') == safe_url(url)
+def _already(target, identity, total):
+    if not identity['version'] or target.is_symlink() or not target.is_file():
+        return False
+    record = read_record(target)
+    return (isinstance(record, dict) and all(record.get(k) == v for k, v in identity.items())
+            and record.get('大小') == target.stat().st_size == total and record.get('sha256') == sha256_of(target))
 
 
 def _meta_load(path):
@@ -411,8 +418,6 @@ def _fetch_file(url, work, max_mb, deadline):
     limit = max_mb << 20
     check_url(url)
     folder = checked_folder(work, OUT)
-    if _already(folder, url_name(url), url):
-        return {'state': 'have', 'file': f'{OUT}/{url_name(url)}'}
     parts = Path(work).absolute() / PARTS
     if os.path.lexists(parts):
         checked_folder(work, PARTS, create=False)
@@ -420,7 +425,7 @@ def _fetch_file(url, work, max_mb, deadline):
     part, meta_path = parts / f'{key}.part', parts / f'{key}.json'
     meta = _meta_load(meta_path) if part.exists() else {}
     start = part.stat().st_size if meta else 0
-    if not meta:
+    if not start:   # 首块落盘前就断了，空文件也要先清掉，再用 xb 独占创建。
         part.unlink(missing_ok=True)
     base = {}
     cookie = cookie_header(url)
@@ -487,20 +492,28 @@ def _fetch_file(url, work, max_mb, deadline):
         response.close()
         raise Bad(f'磁盘剩的地方不够下这个文件（要 {human_size(need)}，下完得至少还剩 2 GB）。先清出地方。')
     name = final_name(url, headers, ext, meta.get('family'))
-    if _already(folder, name, url):
+    identity = _identity(url, headers)
+    if (folder / name).exists():
         response.close()
+        if not _already(folder / name, identity, total):
+            raise Bad(f'{name} 已存在，无法确认是同一份素材，保留原文件。请先改名再取。')
         part.unlink(missing_ok=True)
         meta_path.unlink(missing_ok=True)
         return {'state': 'have', 'file': f'{OUT}/{name}'}
-    if (folder / name).exists():
-        response.close()
-        raise Bad(f'{name} 已存在，保留原文件。')
     meta['name'] = name
     checked_folder(work, PARTS)
     meta_path.write_bytes(json.dumps(meta, ensure_ascii=False).encode('utf-8'))
     got, interrupted = start, None
     try:
-        with open(part, 'ab' if start else 'wb') as handle:
+        digest = hashlib.sha256()
+        with open(part, 'r+b' if start else 'xb') as handle:
+            if start:
+                if os.fstat(handle.fileno()).st_size != start:
+                    raise Bad('续传文件大小变了，请重新下载。')
+                while block := handle.read(1 << 20):
+                    digest.update(block)
+                if handle.tell() != start:
+                    raise Bad('续传文件大小变了，请重新下载。')
             chunk = first
             while chunk:
                 got += len(chunk)
@@ -510,14 +523,19 @@ def _fetch_file(url, work, max_mb, deadline):
                     meta_path.unlink(missing_ok=True)
                     raise Bad(f'文件超过上限 {max_mb} MB，已停下、没有保留。用户确认要下这么大的，再加 --max-mb 大一点的数。')
                 handle.write(chunk)
+                digest.update(chunk)
                 if total is not None and got >= total:
                     break
                 if deadline is not None and time.monotonic() > deadline and got - start >= 1 << 18:   # 每次至少往前走一块
                     interrupted = '时间到了'
                     break
                 chunk = response.read(1 << 18)
+            handle.flush()
+            written = os.fstat(handle.fileno())
     except Bad:
         raise
+    except FileExistsError:
+        raise Bad('续传文件已被其他下载占用，请等它结束后重试。') from None
     except (OSError, http.client.HTTPException) as error:
         interrupted = f'连接断了（{str(error)[:80]}）'
     finally:
@@ -531,15 +549,26 @@ def _fetch_file(url, work, max_mb, deadline):
     if interrupted:
         return {'state': 'later', 'got': got, 'total': total, 'why': interrupted}
     target = folder / name
+
+    def verify(path):
+        st = path.lstat()
+        if st.st_size != got or not os.path.samestat(written, st):
+            raise Bad('下载文件已被替换或大小变了，没有写来源记录。')
+
+    verify(part)
     try:
         (os.rename if os.name == 'nt' else os.link)(part, target)
     except FileExistsError:
         raise Bad(f'{name} 已存在，保留原文件。') from None
-    part.unlink(missing_ok=True)
+    verify(target)
+    if os.name != 'nt':
+        part.unlink()
     meta_path.unlink(missing_ok=True)
     try:
         parts.rmdir()
     except OSError:
         pass
-    write_record(target, url, '直链', info={'title': name}, sha256=sha256_of(target), 类型=meta.get('family'))
+    # 不提供文件编号的卷无法用编号确认交付身份，保留原来的读回校验。
+    checksum = digest.hexdigest() if written.st_ino else sha256_of(target)
+    write_record(target, url, '直链', info={'title': name}, sha256=checksum, 类型=meta.get('family'), **identity)
     return {'state': 'ok', 'file': f'{OUT}/{name}', 'size': got}

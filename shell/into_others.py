@@ -940,6 +940,15 @@ def edit(hid, book, op, path, change, after):
     raise Refuse(REFUSE['refuse.locked'])
 
 
+def fingerprint(value):
+    return _sha(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8'))
+
+
+def unchanged(data, host, mine):
+    entry = entry_in(data, host, mine['name'])
+    return entry is not None and mine.get('entry_hash') == fingerprint(entry)
+
+
 def install_one(hid, spec, book):
     host = HOSTS[hid]
     if not host['auto']:
@@ -958,7 +967,7 @@ def install_one(hid, spec, book):
         if old is None or not isinstance(old, dict):
             raise Refuse(REFUSE['refuse.special' if host['kind'] == 'dsh' else 'refuse.unreadable'])
         if entry_in(old, host, name) is not None:
-            if mine:
+            if mine and unchanged(old, host, mine):
                 return None   # 已经是我们装的
             raise Refuse(REFUSE['refuse.sameName'])
         value = entry_value(host['shape'], spec)
@@ -977,11 +986,12 @@ def install_one(hid, spec, book):
             rest = without_key(rest, host, True)
         if rest is None or rest != old or spec_of(host['shape'], entry_in(back, host, name)) != spec_of(host['shape'], value):
             raise Refuse(REFUSE['refuse.special'])
+        extra['entry_hash'] = fingerprint(entry_in(back, host, name))
         extra['made_file'] = info is None
         return new, extra
 
     def after(extra):
-        return dict(path=str(path), name=name, at=datetime.now().isoformat(timespec='seconds'), made_key=bool(extra.get('made_key')),
+        return dict(path=str(path), name=name, entry_hash=extra['entry_hash'], at=datetime.now().isoformat(timespec='seconds'), made_key=bool(extra.get('made_key')),
                     made_file=bool(extra.get('made_file')), sep=extra.get('sep', ''), inner=extra.get('inner'))
 
     _, wrote = edit(hid, book, 'install', path, change, after)
@@ -1005,6 +1015,8 @@ def uninstall_one(hid, book):
             raise Refuse(f'{host["title"]} 的设置文件现在读不懂，没敢动。等它能正常打开了再卸。')
         if entry_in(old, host, name) is None:
             return None   # 用户自己删掉了：确实没有了
+        if not unchanged(old, host, mine):
+            raise Refuse('这条设置和安装记录对不上，已保留。')
         try:
             if host['kind'] == 'toml':
                 new = toml_remove(info['text'], name, mine.get('sep', ''))
@@ -1057,6 +1069,8 @@ def try_one(hid, spec, book):
     got = spec_of(host['shape'], entry_in(data, host, spec['name'])) if isinstance(data, dict) else None
     if not got:
         return dict(ok=False, why=f'{host["title"]} 里没找到小薇那一条。')
+    if not (mine and unchanged(data, host, mine)) and entry_in(data, host, spec['name']) != entry_value(host['shape'], spec):
+        return dict(ok=False, why='这条设置和安装记录对不上，已保留。')
     from plugins.mcp import rpc
     session = None
     try:
@@ -1084,15 +1098,16 @@ def try_one(hid, spec, book):
 
 
 def present(host, mine):
-    """账本说装过的那一条现在还在不在别家配置里；文件读不懂（看不出来）时照账本算在。"""
+    """账本说装过的那一条现在还在不在别家配置里：installed 内容与安装记录一致；unverified 有同名的一条，但核对不了是不是当初装的
+    （以前的版本没记指纹，或者后来有人改过）；不在、读不了是空字。"""
     try:
         info = load_text(Path(mine['path']))
     except Refuse:
-        return True
-    if not info:
-        return False
-    data = parse(info['text'], host['kind'])
-    return True if not isinstance(data, dict) else entry_in(data, host, mine['name']) is not None
+        return ''
+    data = parse(info['text'], host['kind']) if info else None
+    if not isinstance(data, dict) or entry_in(data, host, mine['name']) is None:
+        return ''
+    return 'installed' if unchanged(data, host, mine) else 'unverified'
 
 
 # ── 对外的几个命令 ──
@@ -1102,6 +1117,27 @@ def may_look():
     return consent.answer() is True
 
 
+def with_ledger(action):
+    # 查状态也会清理中断记录。读账、写配置和收尾必须在同一把锁里。
+    from core.events import claim, let_go
+
+    def run(*args, **kwargs):
+        deadline = time.monotonic() + 2
+        try:
+            while (hold := claim(user_dir() / '.hookup.lock')) is None:
+                if time.monotonic() >= deadline:
+                    raise Refuse('正在改接入设置，稍后再试。')
+                time.sleep(0.05)
+        except OSError:
+            raise Refuse('接入记录暂时写不了，稍后再试。') from None
+        try:
+            return action(*args, **kwargs)
+        finally:
+            let_go(hold)
+    return run
+
+
+@with_ledger
 def status(look=False):
     """look：用户在设置里点了「看看」，只管这一次。"""
     look = look or may_look()
@@ -1112,7 +1148,8 @@ def status(look=False):
     for hid in ORDER:
         host = HOSTS[hid]
         mine = owned(hid, (book.get('hosts') or {}).get(hid))
-        rows.append(dict(id=hid, title=host['title'], found=look and not blind and bool(found(host)), auto=host['auto'], installed=not blind and bool(mine) and present(host, mine),
+        there = present(host, mine) if mine and not blind else ''
+        rows.append(dict(id=hid, title=host['title'], found=look and not blind and bool(found(host)), auto=host['auto'], installed=there == 'installed', unverified=there == 'unverified',
                          stuck=hid in stuck, providers=host['providers']))
     return dict(ok=True, asked=book.get('asked'), look=look, hosts=rows)
 
@@ -1122,6 +1159,7 @@ def snippet(hid='other'):
     return dict(ok=True, name=spec['name'], json=json.dumps({'mcpServers': {spec['name']: entry_value('std', spec)}}, ensure_ascii=False, indent=2))
 
 
+@with_ledger
 def do(kind, ids):
     if kind in ('install', 'uninstall', 'try', 'restore', 'forget'):
         bad = [i for i in ids if i not in HOSTS]

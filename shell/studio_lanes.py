@@ -1,8 +1,8 @@
 """给独立对话准备草稿。只复制普通素材和创作文件，不继承会话、待办或授权。"""
 import os
 import shutil
-import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from core.desk import legacy, project
@@ -101,7 +101,8 @@ def collect(work, key, files):
     out.mkdir(exist_ok=True)
     bundle = '收稿-' + key[:8] + '-' + w.new_id()[:8]
     dest = w.safe(out, bundle)
-    tmp = Path(tempfile.mkdtemp(dir=out, prefix='.收稿-'))
+    tmp = out / f'.收稿-{uuid.uuid4().hex[:8]}'
+    tmp.mkdir()   # 不用 mkdtemp：它建的夹别人打不开，挪出去的文件也跟着打不开
     try:
         for f in chosen:
             copy_file(w.safe(folder, f['path']), w.safe(tmp, f['path']), f['version'])

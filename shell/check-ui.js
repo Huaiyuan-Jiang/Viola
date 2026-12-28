@@ -68,12 +68,12 @@
   function clean(c) {
     if (!c || typeof c !== 'object') return null;
     var name = str(c.name, 120); if (!name) return null;
-    var list = function (v, n, len) { return Array.isArray(v) ? v.map(function (x) { return str(x, len); }).filter(Boolean).slice(0, n) : []; };
-    return {name: name, title: str(c.title, 120), state: typeof c.state === 'string' ? c.state : '', source: str(c.source, 40), rule: str(c.rule, 1000),
-      problems: list(c.problems, 10, 1000), tell: str(c.tell, 1000), why: str(c.why, 1000),
+    var list = function (v, n, len) { return Array.isArray(v) ? v.map(function (x) { return typeof x === 'string' ? x.slice(0, len) : str(x, len); }).filter(Boolean).slice(0, n) : []; };
+    return {name: name, files:Array.isArray(c.files)?checkedFiles(c.files):null, waivedRound:c.waived_round, title: str(c.title, 120), state: typeof c.state === 'string' ? c.state : '', advisory: c.advisory === true, source: str(c.source, 40), rule: str(c.rule, 1000),
+      content_id:c.content_id, check_version:c.check_version, waived_problems: list(c.waived_problems, 10, 1000), problems: list(c.problems, 10, 1000), tell: str(c.tell, 1000), why: typeof c.why === 'string' ? c.why : str(c.why, 1000),
       evidence: Array.isArray(c.evidence) ? c.evidence.slice(0, MAX_EVIDENCE).map(proof).filter(Boolean) : []};
   }
-  function cleanAll(v) { return Array.isArray(v) ? v.map(clean).filter(Boolean).slice(0, 60) : []; }
+  function cleanAll(v) { return Array.isArray(v) ? v.map(clean).filter(Boolean) : []; }
 
   // 一轮里各种结果几条：没通过、检查出错在前（「1 条没通过，3 条已通过」）
   function counts(checks) {
@@ -106,7 +106,12 @@
     });
     return out.reverse();
   }
-  // 每条检查（按名字）最近一次有结论的结果：过了、放行了就不用管了；没通过、检查出错就是还没解决，记着是哪一轮（latest）。
+  function deliveryKey(r,c) {
+    var files=c.files || r.files || r.checked_files || [];
+    return JSON.stringify([c.name,r.seat,files.length ? files.slice().sort() : r.job ?? r.id]);
+  }
+  function selectionKey(name,round) {return round ? JSON.stringify([name,round]) : name;}
+  // 按检查、成员和文件记最近一次有结论的结果：过了、放行了就不用管了；没通过、检查出错就是还没解决，记着是哪一轮（latest）。
   // 跳过、没查完、停了不算结论（这一次没查到它，之前没过的还在）。不按「件」分：用户再叫成员交一次是新的一件活，前一件没过的那条在新的这次过了就算解决。
   // 核心每次交付把这件活开工时读到的检查都列上（没轮到的记跳过）：没过以后才开工的一件活交付时根本没有这一条，就是用户把它关掉或删掉了，也不用管了。
   // 开工早于没过的那件活（几位同时在干）用的是旧的那份清单，缺这一条不算。
@@ -115,18 +120,24 @@
     var latest = {}, at = {}, waived = {}, started = {}, pos = 0;
     (items || []).forEach(function (it) {
       if (!it) return;
-      if (it.type === 'msg' && it.kind === 'waive') { var name = waiveName(it); if (name && latest[name]) waived[name] = true; return; }
+      if (it.type === 'msg' && it.kind === 'waive') { var name = waiveName(it);
+        var matches=Object.keys(latest).filter(k=>JSON.parse(k)[0]===name && (!it.waivedRound || latest[k]===it.waivedRound));
+        if(matches.length===1)waived[matches[0]]=true; return; }
       if (it.type !== 'work') return;
       (it.rows || []).forEach(function (r) {
         var job = r.job == null ? '' : String(r.job); pos++;
         if (r.kind === 'start' && job) started[job] = pos;
         if (!r.checks || !r.checks.length) return;
         var here = {}; r.checks.forEach(function (c) { if (c) here[c.name] = 1; });
-        Object.keys(latest).forEach(function (name) { if (!here[name] && started[job] > at[name]) { delete latest[name]; delete waived[name]; } });
+        Object.keys(latest).forEach(function (k) {
+          var name=JSON.parse(k)[0];
+          if (!here[name] && started[job] > at[k] && deliveryKey(r,{name:name})===k) { delete latest[k]; delete waived[k]; }
+        });
         r.checks.forEach(function (c) {
           if (!c) return;
-          if (BAD[c.state]) { latest[c.name] = r.id; at[c.name] = pos; delete waived[c.name]; }
-          else if (c.state === 'passed' || c.state === 'waived') { delete latest[c.name]; delete waived[c.name]; }
+          var k=deliveryKey(r,c);
+          if (BAD[c.state]) { latest[k] = r.id; at[k] = pos; delete waived[k]; }
+          else if (c.state === 'passed' || c.state === 'waived') { delete latest[k]; delete waived[k]; }
         });
       });
     });
@@ -168,6 +179,7 @@
   // 刚放行完、对话里还没刷出那一行时，页面自己按「项目 + 检查名」记着（granted，值是那时对话里已有几次放行），对话里多出来以后就不用记了。
   var granted = {};
   function waiveName(it) {
+    if (!it.waivedRound && /：只放行这几处：/.test(it.text || '')) return ''; // 旧版没记录范围，仍需重新选择。
     if (typeof it.checkName === 'string' && it.checkName) return it.checkName;   // 桥接给了检查名就用它
     var m = /放行了(?:一次)?检查「(.+?)」(?=（仅限|：|$)/.exec(String(it.text || '')); return m ? m[1] : '';
   }
@@ -175,8 +187,8 @@
     var left = {}, said = {};
     (items || []).forEach(function (it) {
       if (!it) return;
-      if (it.type === 'msg' && it.kind === 'waive') { var n = waiveName(it); if (n) { left[n] = (left[n] || 0) + 1; said[n] = (said[n] || 0) + 1; } }
-      else if (it.type === 'work') (it.rows || []).forEach(function (r) { (r.checks || []).forEach(function (c) { if (c && c.state === 'waived' && left[c.name]) left[c.name]--; }); });
+      if (it.type === 'msg' && it.kind === 'waive') { var n = selectionKey(waiveName(it),it.waivedRound); if (n) { left[n] = (left[n] || 0) + 1; said[n] = (said[n] || 0) + 1; } }
+      else if (it.type === 'work') (it.rows || []).forEach(function (r) { (r.checks || []).forEach(function (c) { if (c && (c.waivedRound || c.state === 'waived')) { var used=selectionKey(c.name,c.waivedRound); if(left[used]) left[used]--; } }); });
     });
     Object.keys(granted).forEach(function (k) {
       var i = k.indexOf('\n'); if (k.slice(0, i) !== folder) return;
@@ -186,7 +198,7 @@
     return left;
   }
   function waivedWords(c, round) {
-    return '已放行。下次交付时这条' + (c.state === 'broken' ? '检查出错' : '没通过') + '也算过；' + (round.name || '成员') + '要是已经停下了，在对话里让它再交一次。';   // 不说「这件活」：用户分不清这条和这件活
+    return '已放行。这次只认现在这一份文件里你选中的问题。' + (round.name || '成员') + '要是正在重做，文件变了就要在新的结果上再放行；要是已经停下了，在对话里让它再交一次。';   // 不说「这件活」：用户分不清这条和这件活
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function button(cls, text, fn) { var b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; }
@@ -221,17 +233,17 @@
   // 放行过还没用掉的，只说一次「已放行」，不再摆第二个放行按钮（left 见 waivedLeft）。
   // 只看 left，不另记「这一页放行过」：页面开着时放行用掉、同一条又没过，最新那次要能再放行（原来记在页面上，要重进页面才清）
   function waiveBox(c, round, left) {
-    var w = waives[c.name] || {}, box = el('div', 'ck-acts');
-    if (left && left[c.name] > 0) { box.append(el('span', 'ck-note ck-done', waivedWords(c, round))); return box; }
+    var key=selectionKey(c.name,round.id), w = waives[key] || {}, box = el('div', 'ck-acts');
+    if (left && (left[key] > 0 || left[c.name] > 0)) { box.append(el('span', 'ck-note ck-done', waivedWords(c, round))); return box; }
     if (!w.open) {
-      box.append(button('btn sm', '放行一次', function () { waives[c.name] = {open: true, text: ''}; draw(true); }));
+      box.append(button('btn sm', '放行一次', function () { waives[key] = {open: true, text: ''}; draw(true); }));
       var note = c.state === 'broken' ? '这条检查出错了，不算' + (round.name || '成员') + '没通过' : round.pushed ? (round.name || '成员') + '已重做 ' + round.pushed + ' 次，仍没通过' : '';
       if (note) box.append(el('span', 'ck-note', note));
       return box;
     }
     var form = el('div', 'ck-waive'), ta = el('textarea', 'ck-why');
     ta.placeholder = '为什么放行，可以不写'; ta.maxLength = 2000; ta.value = w.text || ''; ta.dataset.check = c.name; ta.oninput = function () { w.text = ta.value; };
-    // 没过的地方不止一处（比如成片和草稿里的原录音各算一处）：一处一个勾，只勾要放行的那几处，写进放行理由交给核心（接口不变，还是 waive(名字, 理由)）。
+    // 没过的地方不止一处（比如成片和草稿里的原录音各算一处）：理由只供阅读，另外把具体问题和文件交给核心。
     // 一个都不勾就是整条放行（原来只能整条一刀切）
     var picks = null;
     if (c.problems.length > 1) {
@@ -244,9 +256,9 @@
       });
     }
     var goText = function () { var n = Object.keys(w.only || {}).length; return w.busy ? '正在放行…' : n ? '只放行这 ' + n + ' 处' : '放行一次'; };
-    var go = button('btn sm primary', goText(), function () { send(c.name, w, folderNow()); });
+    var go = button('btn sm primary', goText(), function () { send(c, round, w, folderNow()); });
     go.disabled = !!w.busy;
-    var no = button('btn sm', '取消', function () { delete waives[c.name]; draw(true); }); no.disabled = !!w.busy;
+    var no = button('btn sm', '取消', function () { delete waives[key]; draw(true); }); no.disabled = !!w.busy;
     var acts = el('div', 'ck-acts'); acts.append(go, no);
     if (picks) form.append(picks);
     form.append(ta, acts);
@@ -254,31 +266,35 @@
     box.append(form); return box;
   }
   function folderNow() { return opt.folder(); }
-  function send(name, w, folder) {
+  function send(c, round, w, folder) {
+    var name=c.name;
     if (!folder || w.busy) return;
-    var said = waivedSaid(name);
+    var selected=selectionKey(name,round.id), said = waivedSaid(selected);
     w.busy = true; w.error = ''; draw(true);
     var only = Object.keys(w.only || {}).map(function (k) { return w.only[k]; });
     var reason = ((only.length ? '只放行这几处：' + only.join('；') + '。' : '') + (w.text || '').trim()).slice(0, 2000);
-    Promise.resolve().then(function () { return api.waive(name, reason, folder); }).then(function (r) {
+    var scope={seat:round.seat, job:round.job, files:c.files || round.files, state:c.state,
+      problems:only.length ? only : c.problems.slice(), previous:c.waived_problems || [], content_id:c.content_id, check_version:c.check_version, why:c.why, round:round.id};
+    Promise.resolve().then(function () { return api.waive(name, reason, folder, scope); }).then(function (r) {
       w.busy = false;
       // 核心回的那句以「已放行，」开头，页面不再拼一遍（只说一次「已放行」）；记下这个项目里这条放行过了，再进来也看得出
-      if (r && r.status === 'noted') { w.open = false; granted[folder + '\n' + name] = said; }
+      if (r && r.status === 'noted') { w.open = false; granted[folder + '\n' + selected] = said; }
       else w.error = (r && r.why) || '放行失败，请再试一次。';
       draw(true);
     }, function (e) { w.busy = false; w.error = '放行失败：' + (root.CreatorChat ? root.CreatorChat.plainError(e) : String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); draw(true); });
   }
   // 对话里这条检查已经有几次放行（放行时记下，对话里多出来以后页面就不再自己记）
-  function waivedSaid(name) { var n = 0; (opt.items() || []).forEach(function (it) { if (it && it.type === 'msg' && it.kind === 'waive' && waiveName(it) === name) n++; }); return n; }
+  function waivedSaid(name) { var n = 0; (opt.items() || []).forEach(function (it) { if (it && it.type === 'msg' && it.kind === 'waive' && selectionKey(waiveName(it),it.waivedRound) === name) n++; }); return n; }
   // canWaive：只在这条检查最近一次没过的那一轮上摆放行（unsettled 的 latest）。后来又交过、这条又有了结果的早先几轮不摆：
   // 再放行也是给下一次交付用，容易以为放的是那一轮；后来这条过了的（换了一件活也算）已经不用管了
+  // 只提醒、不拦交付的（核心标的 advisory）没有什么可放行的，不摆
   function checkTitle(c) {
     return Object.prototype.hasOwnProperty.call(NAMES, c.name) ? NAMES[c.name] : c.title || c.name;
   }
   function checkedFiles(paths) {
     if (!Array.isArray(paths)) return [];
     return [...new Set(paths.filter(p => typeof p === 'string' && p.trim() && p.length <= 400 &&
-      !outside(p) && !/[:\x00-\x1f]/.test(p)).slice(0, 60))];
+      !outside(p) && !/[:\x00-\x1f]/.test(p)))];
   }
   function roundInfo(round) {
     const info = el('div', 'ck-info');
@@ -313,7 +329,7 @@
     if (c.why) main.append(field(c.state === 'waived' ? '放行理由' : '说明', c.why));
     // 「给成员的修改提示」是写给 AI 的（常是导出参数、编码器这类指令），不摆给用户看（普通用户不会去敲 ffmpeg 指令）
     var ev = evidence(c, side); if (ev) main.append(ev);
-    if (BAD[c.state] && canWaive) main.append(waiveBox(c, round, left));
+    if (BAD[c.state] && canWaive && !c.advisory) main.append(waiveBox(c, round, left));
     grid.append(main); if (side.children.length) { grid.append(side); grid.classList.add('two'); }
     box.append(top, grid); return box;
   }
@@ -350,6 +366,7 @@
     Promise.resolve().then(function () { return opt.send ? opt.send(text, shown) : api.ask(text, 'viola', folder, {shown: shown}); }).then(function (r) {
       if (ws.epoch !== myEpoch) return; delete ws.busy['finish:' + t.id];
       if (r && r.ok === false) ws.error = '没交给' + violaName() + '：' + plain(r.why || '');
+      else if (!r || r.unconfirmed || ['pending','unconfirmed','crashed'].includes(r.status)) ws.error='还没确认收到，请先看对话。';
       else ws.note = {saved: '已交给' + violaName() + '写「' + t.title + '」。它写完会在对话里告诉你，到时在这里点「' + APPROVE + '」就能用。'};
       wsBump();
     }, function (e) { if (ws.epoch !== myEpoch) return; delete ws.busy['finish:' + t.id]; ws.error = '没交给' + violaName() + '：' + plain(e); wsBump(); });
@@ -357,7 +374,7 @@
   var APPROVE = '同意运行';
   // 项目里没经你同意的检查文件（新加的、手改过的、被删掉的、随项目带来的）：核心给的是「项目/检查/…」「项目/checks/…」，这里先写成 .creator/ 起的位置，
   // 给人看时再换成检查的名字（unsureNames）
-  function cleanUnsure(v) { return Array.isArray(v) ? v.map(function (k) { return str(k, 200).replace(/^项目\//, '.creator/'); }).filter(Boolean).slice(0, 500) : []; }
+  function cleanUnsure(v) { return Array.isArray(v) ? v.map(function (k) { return typeof k==='string' ? k.replace(/^项目\//, '.creator/') : ''; }).filter(Boolean) : []; }
   // 草稿写在哪：只说项目里的相对位置（.creator/ 起），旧桥接回的是整条本机路径也只留 .creator/ 以后那一截
   function relPath(p) { var s = str(p, 400).replace(/\\/g, '/'), i = s.lastIndexOf('/.creator/'); return i >= 0 ? s.slice(i + 1) : /^[A-Za-z]:\/|^\//.test(s) ? s.slice(s.lastIndexOf('/') + 1) : s; }
   // composing：草拟框里输入法正在组字，这时不重画（重画会打断组字）；later：组字时攒下的一次重画，组完字补上
@@ -469,12 +486,12 @@
     }, function () { if (current() && onFail) { onFail(); wsBump(); } });
   }
   // 一键确认：用户自己点，桥接以宿主身份交给核心（成员的程序批不了）；成了换上新清单，说清下次交付会跑
-  function approveChecks() {
-    var folder = ws.folder; if (!wsApi() || !folder || ws.approving) return;
+  function approveChecks(version) {
+    var folder = ws.folder; if (!wsApi() || !folder || ws.approving || ws.loading || !version || version!==ws.approvalVersion || ws.unsureCount!==ws.unsure.length) return;
     ws.approving = true; ws.error = ''; wsBump();
     var myEpoch = ws.epoch, myGen = ++wsSeq;
     // 带上眼前这份清单的版本：核对以后文件又变了，核心不批，这里说清楚并马上重读清单，让用户看到变了以后的样子
-    Promise.resolve().then(function () { return api.checksWorkshop('approve', {folder: folder, version: ws.approvalVersion}); }).then(function (r) {
+    Promise.resolve().then(function () { return api.checksWorkshop('approve', {folder: folder, version: version}); }).then(function (r) {
       if (ws.epoch !== myEpoch) return; ws.approving = false;
       if (!r || r.ok === false) { ws.error = '没存下你的同意，再试一次。' + plain((r && r.why) || ''); loadWorkshop(folder, true); return; }
       var fresh = ws.listGen < myGen;   // 确认的工夫用户刷新过清单：刷新回来的才是眼前的样子，不拿这次确认的回话盖掉或清空
@@ -520,7 +537,11 @@
       if (ws.unsureCount > ws.unsure.length) rest.append(el('li', null, '另有 ' + (ws.unsureCount - ws.unsure.length) + ' 个检查文件太多没列出来。'));
       more.append(rest); bar.append(more);
     }
-    var go = button('btn sm ck-ws-approve-go', ws.approving ? '正在保存…' : APPROVE, approveChecks); go.disabled = ws.approving || ws.loading;
+    var paths=el('details','ck-ws-paths'), version=ws.approvalVersion, state=ws;
+    paths.append(el('summary',null,'查看文件路径'),el('pre','ck-text',ws.unsure.join('\n')));
+    bar.append(paths);
+    var go = button('btn sm ck-ws-approve-go', ws.approving ? '正在保存…' : APPROVE, function(){if(ws===state)approveChecks(version);});
+    go.disabled = ws.approving || ws.loading || !version || ws.unsureCount!==ws.unsure.length;
     bar.append(go);
     return bar;
   }
@@ -688,7 +709,7 @@
     var checks = cur.checks.slice().sort(function (a, b) { return (a.state in ORDER ? ORDER[a.state] : 9) - (b.state in ORDER ? ORDER[b.state] : 9); });
     right.append(roundInfo(cur));
     var open = unsettled(items).latest;
-    checks.forEach(function (c) { right.append(BAD[c.state] ? openCheck(c, cur, open[c.name] === cur.id, waived) : closedCheck(c, cur)); });
+    checks.forEach(function (c) { right.append(BAD[c.state] ? openCheck(c, cur, open[deliveryKey(cur,c)] === cur.id, waived) : closedCheck(c, cur)); });
     body.append(left, right); page.append(body);
     // 正在写的理由别被重画冲掉：焦点在哪个框，画完还放回去
     // 几条检查同时开着放行框时，放回原来那一条的框（原来一律放回第一个框，接着打的字进了别的检查的理由）；光标和选区照原样，不跳到末尾

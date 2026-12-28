@@ -413,27 +413,46 @@ class RouteStore:
             rows, preserved = self._load_all()
             row = self._get(rows, route_id)
             require(endpoint == row['endpoint'] == self._destination(row)[0], '订阅地址已更改，请重新保存订阅。')
-            self.vault.save(self._slot(row), self._key(row, key))
+            slot, value, prior = self._slot(row), self._key(row, key), row.copy()
             if tried is not None and tried.get('code') != 'unchecked':   # 新界面「其他」原地换 Key 前刚用它试过：记下结果，编号不变（tools/onboard.py save_custom）
                 row['checked'] = tried['code'] if tried['code'] in CHECKED else 'not-api'
                 row.update(enabled=bool(tried.get('ok')), metered_approved=self._destination(row)[1] == 'metered')
+            elif row['preset_id'] == CUSTOM:
+                row.update(checked='', enabled=False)
+            else:
+                self.vault.save(slot, value)
+                return self._public(row)
+            # 先撤掉旧验证或记录这次试连。线路写不进去时，凭据库仍是原值。
+            self._write(rows, preserved)
+            try:
+                self.vault.save(slot, value)
+            except (OSError, ValueError):
+                rows[route_id] = prior
                 self._write(rows, preserved)
+                raise
             return self._public(row)
+
+    def _disable_and_clear(self, rows, preserved, row):
+        # A failed settings write must leave the credential untouched. A failed deletion must leave the route disabled.
+        row.update(enabled=False, metered_approved=False)
+        self._write(rows, preserved)
+        try:
+            self.vault.delete(self._slot(row))
+        except (ValueError, OSError):
+            raise ValueError('订阅已停用，API Key 没清掉，请重试。') from None
 
     def clear_key(self, route_id):
         with self.locked():
             rows, preserved = self._load_all()
             row = self._get(rows, route_id)
-            self.vault.delete(self._slot(row))
-            row.update(enabled=False, metered_approved=False)
-            self._write(rows, preserved)
+            self._disable_and_clear(rows, preserved, row)
             return self._public(row)
 
     def remove(self, route_id):
         with self.locked():
             rows, preserved = self._load_all()
             row = self._get(rows, route_id)
-            self.vault.delete(self._slot(row))
+            self._disable_and_clear(rows, preserved, row)
             del rows[route_id]
             self._write(rows, preserved)
         return True
@@ -481,9 +500,9 @@ def dispatch(store, op, p):
     if op == 'set-key':
         return store.set_key(p.get('id'), p.get('key'), endpoint=p.get('endpoint'))
     if op == 'probe' and 'endpoint' in p:   # the page's custom-route form (shell/ui/custom-route.js): {endpoint, key}
-        return for_page(store.probe(dict(base_url=p.get('endpoint')), key=p.get('key')))
+        return for_page(store.probe(dict(base_url=p.get('endpoint')), key=p.get('key'), list_only=True))
     if op == 'probe':
-        return store.probe(p.get('data'), route_id=p.get('id'), key=p.get('key'))
+        return store.probe(p.get('data'), route_id=p.get('id'), key=p.get('key'), list_only=True)
     if op == 'try':   # the same form: one very short message on the way the user picked, before save
         return for_page(store.probe(dict(base_url=p.get('endpoint'), model=p.get('model') or '', protocol=p.get('protocol') or ''), key=p.get('key')))
     if op == 'clear-key':

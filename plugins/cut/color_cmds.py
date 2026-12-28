@@ -282,6 +282,8 @@ def face_cmd(work, me, name, ids, opts):
         t, c = ops.clip_of(doc, ids[0])
         if t.get('kind') != 'video' or not c.get('media') or c.get('adjust'):
             raise Bad(f'{ids[0]} 不是有画面的片段，补不了光。')
+        if t.get('hidden') or c.get('hidden'):
+            raise Bad('画面已隐藏，请先显示再补光。')
         if opts['x'] is not None:
             seen, looked = [(0.0, opts['x'], opts['y'], 0.22, 0.3)], 0
             how = f'按你写的位置（横 {opts["x"]:g}、纵 {opts["y"]:g}）放的光，没有认脸'
@@ -312,7 +314,7 @@ def face_cmd(work, me, name, ids, opts):
         idx = doc['tracks'].index(t)
         above = doc['tracks'][idx + 1] if idx + 1 < len(doc['tracks']) else None
         new_track = None
-        if above is not None and above.get('kind') == 'video' and not above.get('locked'):
+        if above is not None and above.get('kind') == 'video' and not above.get('hidden') and not above.get('locked'):
             try:
                 ops.free(above, c['start'], c['duration'])
                 target = above

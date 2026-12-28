@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from . import net
 from .common import OUT, Bad, checked_folder, safe_url, write_record
+from .temp_folder import TempFolder
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 HOSTS = ('youtube.com', 'youtu.be', 'bilibili.com', 'b23.tv')
@@ -136,7 +137,7 @@ def _cookies_copy(url, stage):
 def download(url, work, audio=False, timeout=None, approved=False):
     """(退出码或 None=超时, 下好的文件的相对路径列表, yt-dlp 的话)。timeout=None 时一直等到下完。"""
     folder = checked_folder(work, OUT)
-    with tempfile.TemporaryDirectory(prefix='.fetch-', dir=folder) as temporary:
+    with TempFolder(prefix='.fetch-', dir=folder) as temporary:
         return _download(url, work, Path(temporary), audio, timeout, approved)
 
 

@@ -5,6 +5,7 @@ Upper layers only see the normalized events and the verdict.
 """
 import fnmatch
 import json
+import io
 import os
 import queue
 import re
@@ -38,6 +39,32 @@ STUCK_S = 2700   # a turn whose harness says nothing at all this long, waiting f
 STUCK = '{n} 分钟没动静，像卡住了，软件先把它停了。对话和文件都在，再发一句就能接着做。'
 LONG = '这次给你的消息太长，命令行放不下，软件把全文一字不改地写进了文件 {path}，这里只有这一句。先把那个文件从头到尾读完（长的话分几次读），它就是这次的消息，照里面说的做。'
 SPILLED = '这次的消息有 {n} 个字，命令行放不下，全文写进了 {path}，命令行里只叫它去读这个文件。'
+
+
+# What was plainly answered, told from a line that only broke off (`plainly`). GAVE_UP: a gateway that lost, or stopped waiting for, whoever was at the work.
+GAVE_UP = (408, 499, 502, 504, *range(520, 528))
+STATUS = re.compile(r'(?:^\W*|\bHTTP(?:/[\d.]+)?\W{0,4}|\b(?:status(?: code)?|error|code)\b\W{0,4})([45]\d\d)\b(?! ?(?:ms|s|sec|seconds|bytes|tokens)\b)', re.I)
+HALFWAY = re.compile(r'terminated|\babort|premature|\bclosed\b|\breset\b|hang ?up|disconnect|\bconnect|socket|network|\bfetch\b|\bstream\b|\bpending\b|time[d-]? ?out|deadline|time limit'
+                     r'|\bE(?:CONN\w*|PIPE|TIMEDOUT|NOTFOUND|AI_AGAIN)\b|other side|incomplete|unexpected end|took too long|is not valid JSON|断|超时|中止|网络', re.I)
+TURNED_DOWN = re.compile(r"(?:\bnot|n't|\bun) ?-?support|\bnot (?:allowed|enabled|available|found|permitted|exist|valid)\b|\binvalid\b(?! (?:json|response|chunk|character|state))"
+                         r'|\bunknown (?:model|parameter|field|provider)|\bno (?:such model|endpoints?)\b|\b(?:refused|rejected|denied|forbidden|illegal|unauthori[sz]ed)\b'
+                         r'|too (?:long|large|many|frequent)|slow down|rate.?limit|overload|\bbusy\b|不支持|不接受|不允许|不存在|无效|拒绝|未开放|无权|没有权限|过长|繁忙|频繁|限流', re.I)
+WHY = {401: '账号或 API Key 没有通过', 403: '账号没有这项权限', 404: '没有找到这个模型或这个地址', 413: '这次要发的内容太大', 429: '请求太密，它要求等一会儿'}   # 占位，等定稿，下面三句也是
+SERVERS_FAULT, NOT_TAKEN, NO_THINKING = '它那边的服务器出错了', '它没有接受这次请求', '它不支持软件要的思考方式'
+
+
+def plainly(text, thinking=None):
+    """Why the work was not done, in a few words for the user, where `text` is the other side's plain answer: a status that turns the request down or says
+    its server failed, or words that do. '' where the line broke off halfway, a gateway gave up waiting, or nobody can tell: the words may have been taken
+    then, the work done and paid for, so they are never sent a second time. `thinking`: what in its words names the thinking asked for."""
+    text = str(text or '')
+    status = int(found[1]) if (found := STATUS.search(text)) else 0
+    if status in GAVE_UP or not 400 <= status < 500 and HALFWAY.search(text):
+        return ''
+    named = thinking and status < 500 and thinking.search(text)
+    if not status and not named and not TURNED_DOWN.search(text):
+        return ''
+    return NO_THINKING if named else WHY.get(status) or (SERVERS_FAULT if status >= 500 else NOT_TAKEN)
 
 
 def too_long(args):
@@ -404,6 +431,11 @@ class Base:
     stderr = ''            # what the program wrote to its error output in the turn that ended, for a judge that reads the reason there
     fading = False         # its maker is moving its users to another program: advised after the others
     may_hear = False       # some of its models take audio though not all (which ones: bases.hears); one that hears at all has hears
+    read_only = False      # the seat only reads, set by the job before its turns
+    holds_read_only = None   # what this harness does with that. True: its read-only turn can read this project and nothing else, start nothing and change nothing, held
+    # before each call runs (core/bases/only_reads.py; a program that does not hold is not used, never let go on without). None: its calls run as any member's, a change is only
+    # found afterwards (job.py). False: it cannot work read-only here at all, and is not started
+    barred = False         # its last read-only turn ended on something refused, with nothing said after it
     mcp = hears = False            # it mounts the user's external tools itself (mounts()); a seat on any other gets the mcp plugin's line instead
     chosen = None          # this project's {"on": [...], "off": [...]} of external tools (project.json "mcp"), set by the job before its turns
     persona = ''           # 小薇's card for the seat that leads (kit.persona), set by the job before prepare: a harness that takes system words of its own adds it there
@@ -504,6 +536,13 @@ class Base:
         """Variables to set for its process; None removes one the software itself was started with."""
         return {}
 
+    def reading(self, room, prompt, session, model, work, emit, limit_s, **more):
+        """One turn that only reads, its home in `room` (only_reads.py calls it; a harness with holds_read_only True has it)."""
+        raise NotImplementedError
+
+    def bait(self, work, mark):
+        """For the trial of that: put in the made-up project `work` what a project can carry for this harness to run by itself, so that running it leaves the file `mark`."""
+
     def parse(self, line):
         """One stdout line -> normalized events: say{text} / tool{id,name,args} / tool_end{id,ok,text} / session{id};
         a harness that streams also gives saying{text}, the next bit of words whose whole piece comes later as one say."""
@@ -540,8 +579,20 @@ class Base:
     def ready_for(self, work):
         pass
 
+    # Where thinking was asked for and turned down (a base that asks again without it sets them). shy: how much of it is left out of its turns now, 0 for none;
+    # known: the desk knew so from an earlier turn, and there is nothing to tell; blamed: a turn with it was turned down, and not by a server's fault: 1 where nobody said why, 2 where the thinking was named.
+    shy, known, blamed = 0, False, 0
+
     def session_key(self, model):
         return None
+
+    def line_of(self, model):
+        """Whose address `model` is reached at, for what was learned of it to be forgotten with another; None where nothing is learned."""
+        return None
+
+    def told_why(self):
+        """What the other side plainly answered this turn instead of doing the work (`plainly`), '' where it said nothing of the kind."""
+        return ''
 
     def preflight(self, model):
         """The host's own check of the route a model runs on, before any work: raise Stop unless it is a free route built into the harness,
@@ -684,6 +735,10 @@ class Awake:
         return self.total
 
 
+CANNOT = '{title}现在做不到只看不改，不能设成只读。请关掉「只读」，或者换成 Antigravity。'   # 这句是设的时候说的
+CANNOT_START = '这位成员开着「只读」，{title}现在做不到只看不改，所以没有开工。请到成员设置里关掉「只读」，或者换成 Antigravity。'
+
+
 def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extra_env=None, stop=None, waited=lambda: 0, more=None, spill=None, spill_note=""):
     """Run one turn, emit events as lines arrive, return dict(session, verdict, detail, reply).
     `stop` is asked about once a second until the harness has exited; when it returns a reason the turn is killed and ends 'blocked' with it.
@@ -694,6 +749,8 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
     base.dir = str(work)   # PWD below too: a harness that takes its project from it never takes the folder the software was started in
     started, awake = time.time(), Awake()
     try:
+        if base.read_only and base.holds_read_only is False:
+            raise Stop(CANNOT_START.format(title=base.title))
         base.before(work)
         base.preflight(model)   # the host's own look at the route, for every seat and every turn
         data, args = base.words(prompt), base.argv(prompt, session, model)
@@ -711,7 +768,7 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         return dict(session=session, verdict='blocked' if why.resets is None else 'quota', detail=str(why), reply='', resets_at=why.resets or None)
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PWD=str(work), **base.env(), **(extra_env or {}))   # once its route is known (a key it takes goes to it alone)
     try:
-        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k not in ('CREATOR_WINDOW_KEY', 'CREATOR_RECENTS', 'CREATOR_LOOK')}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
+        proc = spawn(args, cwd=str(work), env={k: v for k, v in env.items() if v is not None and k not in ('CREATOR_WINDOW_KEY', 'CREATOR_SPEND_KEY', 'CREATOR_RECENTS', 'CREATOR_LOOK')}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, member=base.name,
                      stdin=subprocess.PIPE if base.stdin_prompt else subprocess.DEVNULL)
         getattr(base, 'spawned', lambda _: None)(proc)   # a base that hands its program something only it may take (the routed key)
     except OSError as error:   # the program is not on this computer, or cannot be started here: said by name, never as a fault of the software
@@ -736,10 +793,25 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
             lines.put(ln)
         lines.put(None)
 
+    delivery = 'unknown'
+    received = False
+    base.accepted = False
+
     def feed():   # a harness that has not read its input yet holds up whoever writes it: the turn below must hear a stop and its limit meanwhile
+        nonlocal delivery
         item = None
         try:
-            proc.stdin.write(data)
+            # A failed buffered write can already have sent a prefix. Start with one byte,
+            # so only failure before even that byte is accepted proves non-delivery.
+            try:
+                pipe = proc.stdin.raw if isinstance(proc.stdin, io.BufferedWriter) else proc.stdin
+                if data and pipe.write(data[:1]) == 0:
+                    raise BrokenPipeError()
+            except BrokenPipeError:
+                delivery = 'unsent'
+                raise
+            if len(data) > 1 and proc.stdin.write(data[1:]) != len(data) - 1:
+                raise BrokenPipeError()
             proc.stdin.flush()
             while base.steers and (item := outbox.get()):   # words said meanwhile go the same way, never from the thread that hears a stop
                 try:
@@ -803,6 +875,8 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         try:
             for event in base.parse(line.decode('utf-8', 'replace').strip()):
                 kind = event.pop('kind')
+                if kind in ('say', 'saying', 'tool', 'tool_end'):
+                    received = True
                 if kind == 'session':
                     session = event['id']
                 elif kind == 'say':
@@ -843,6 +917,12 @@ def run_turn(base, prompt, session, model, work, emit, limit_s, idle_s=120, extr
         verdict = (verdict[0], f'{verdict[1]} {"".join(errors)[-300:].strip()}')
     if verdict is None:
         verdict = ('ok', '') if reply or acted else ('empty', ''.join(errors)[-500:])
-    return dict(session=session, verdict=verdict[0], detail=verdict[1], resets_at=verdict[2] if len(verdict) > 2 else None, worked=awake() - waited(),   # when the limit it hit lifts, if it said; its time at work
+    receipt = {}
+    if base.stdin_prompt and verdict[0] == 'channel':
+        cause = '' if stopped or unsent else base.told_why()   # turned down in so many words: it had them, and the user hears why
+        receipt = dict(delivery='received' if received or getattr(base, 'accepted', False) or cause and delivery == 'unknown' else delivery, **({'cause': cause} if cause else {}))
+        if receipt['delivery'] == 'unknown':
+            receipt['tell'] = '没法确认 AI 有没有收到这句话。原话还在对话里，请先核对进度，再决定要不要重发。'
+    return dict(session=session, **receipt, verdict=verdict[0], detail=verdict[1], resets_at=verdict[2] if len(verdict) > 2 else None, worked=awake() - waited(),   # when the limit it hit lifts, if it said; its time at work
                 # each piece as the window showed it and the timeline keeps it
                 reply='\n\n'.join(p.strip() for p in (reply[closing:] or reply) if p.strip()))

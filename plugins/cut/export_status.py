@@ -17,8 +17,23 @@ LAUNCH_WHYS = ('程序文件找不到了', '没有权限，或者被安全软件
 SENSITIVE = re.compile(r'(?i)token|secret|password|bearer|cookie|api[_-]?key|sk-|[a-z0-9_-]{32,}')
 
 
+HIDDEN = '（名称已隐藏）'
+
+
 def label(value):
-    return '（名称已隐藏）' if SENSITIVE.search(value) else value
+    return HIDDEN if SENSITIVE.search(value) else value
+
+
+def hide(text, req, result):
+    """片名、集名里有像密钥的字：回话里只盖住名字，别的照说。盖完还有的（旧版、备份的名字），那一行不写。名字都正常就原样还回去。"""
+    names = [req.get('name'), Path(str(req.get('file'))).stem] + [
+        Path(v['file']).stem for v in [result, *(result.get('more') or [])] if isinstance(v, dict) and isinstance(v.get('file'), str)]
+    names = [n for n in names if isinstance(n, str) and SENSITIVE.search(n)]
+    if not names:
+        return text
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, HIDDEN)
+    return '\n'.join('（这一行里有像密钥的名字，没有写出来。）' if SENSITIVE.search(line) else line for line in text.split('\n'))
 
 
 def optional(path, directory=False):

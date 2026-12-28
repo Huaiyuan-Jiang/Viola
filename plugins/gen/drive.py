@@ -367,8 +367,8 @@ def unsure(job):
 def next_step(job):
     """The one way on from an unknown job, or a failed one without proof that nothing was charged: the same words everywhere."""
     def again(before):
-        return (f'用 ask owner 问用户，问的时候说清上一单{before}，问题末尾带上{store.TAG.format(job["quote"])}；'
-                f'问话里写上模型名 {job.get("model", "")}；用户在窗口里答复同意后跑 gen submit {job["quote"]} --again。')
+        return (f'用 ask owner 问用户，问题末尾带上{store.TAG.format(job["quote"])}就行，卡上的字由软件写，会说清上一单{before}；'
+                f'用户在窗口里答复同意后跑 gen submit {job["quote"]} --again。')
     if job.get('charged') == 'yes':
         return f'下一步：要再出，{again("已经扣了" + job["unit"] + "、图取不回来")}'
     if job.get('protocol') in web.HTTP:   # these services hand the picture over in the answer and keep no copy to download
@@ -421,6 +421,8 @@ def send(work, job, desc):
             else:
                 for r in refs:
                     held.enter_context(store.pin_snapshot(work, r))   # held until the command has ended
+        except store.UnsafePicture as exc:
+            return refuse(work, job, str(exc))
         except (store.Changed, store.UnsafePath, OSError):
             return refuse(work, job, spoiled)
         if raw is None:
@@ -457,7 +459,8 @@ def deliver(work, job, desc, values, raw, line):
                     why, go = late, False
             if go:
                 try:
-                    store.consume(work, job)
+                    if not store.consume(work, job):
+                        go, why = False, '没能确认这一单还没交过，可能已经扣费。先查原单，确实要再出一版就重新问用户。'
                 except (OSError, store.UnsafePath):   # nothing went out yet: the right to send is given back, or the job is told as unknown
                     try:
                         path_of(work, job).with_name(f'{job["id"]}.sent').unlink()
@@ -955,6 +958,7 @@ def own_job(work, job_file):
 
 
 def main(argv):
+    store.hold(os.environ.pop(store.HELD_ENV, None))   # out of the environment before anything is started from here
     try:
         work = Path(argv[0])
         job_file = work / argv[1]   # handed over relative to the project (an absolute path stays what it is)

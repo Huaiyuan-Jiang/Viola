@@ -20,11 +20,17 @@
     });
   }
 
+  var fonts = new Map();
   function embedFonts(data) {
     var list = (data.fonts && data.fonts.list) || [];
     return Promise.all(list.filter(function (f) { return f.fPath && f.fPath.indexOf('data:') !== 0; }).map(function (f) {
-      return need(f.fPath, '字体').then(function (r) { return r.arrayBuffer(); })
-        .then(function (buf) { f.fPath = 'data:font/ttf;base64,' + toBase64(buf); f.origin = 3; });
+      var path = f.fPath;
+      if (!fonts.has(path)) {
+        fonts.set(path, need(path, '字体').then(function (r) { return r.arrayBuffer(); })
+          .then(function (buf) { return 'data:font/ttf;base64,' + toBase64(buf); })
+          .catch(function (err) { fonts.delete(path); throw err; }));
+      }
+      return fonts.get(path).then(function (url) { f.fPath = url; f.origin = 3; });
     }));
   }
 

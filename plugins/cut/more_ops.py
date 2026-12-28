@@ -11,8 +11,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import history, live, ops, wrap
+from . import history, live, new_files, ops, unmasked, wrap
 from .ops import Bad, EPS, r6, sec
+from .temp_folder import TempFolder
 
 # 现场记录里的短词
 ops.WORDS.update({'attr.keep_pitch': '变速不变调', 'attr.pitch': '变调', 'attr.label': '颜色标签'})
@@ -555,6 +556,19 @@ def _same(old, new):
     return True, '、'.join(said)
 
 
+COVERED = re.compile(r'(?<![要待未没])打码|打了码|遮|模糊|马赛克|糊|mosaic|blur|mask|censor|redact|pixelat', re.I)
+
+
+def _bare(lost, found):
+    """找不到的那份是处理过的，对得上的这份却可能是没处理过的原片：打码不改时长和大小，原片必然对得上，换上去遮住的又露出来。"""
+    if _kind_of(lost) not in ('video', 'image'):
+        return False
+    if lost.startswith('后期/'):   # 后期做的都叫 成片.mp4，只有连它自己的文件夹一起挪走的才是同一件
+        return Path(lost).parent.name != Path(found).parent.name
+    was, now = Path(lost).stem.casefold(), Path(found).stem.casefold()
+    return bool(COVERED.search(lost) and not COVERED.search(found)) or was != now and len(now) > 1 and now in was
+
+
 def cmd_relink(work, me, argv):
     p = ops.parser('relink')
     p.add_argument('--from', dest='under', default='')
@@ -574,7 +588,23 @@ def cmd_relink(work, me, argv):
         dirs[:] = [d for d in dirs if not d.startswith('.') and f'{relf}/{d}'.lstrip('./') not in (f'{ops.DIR}/备份', f'{ops.DIR}/倒放')]
         for n in names:
             files.setdefault(_kind_of(n), []).append(f'{relf}/{n}'.lstrip('./') if relf != '.' else n)
-    found, rows, left = {}, [], []
+    def identity(rel):
+        stat = ops.project_entry(work, rel).stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    occupied = {identity(m)[:2] for m in used if m not in lost}
+    found, rows, left, lists, claims, sure, guessed = {}, [], [], {}, {}, {}, []
+    checked, probed, shifted = {}, {}, set()
+
+    def probe(rel):
+        state = identity(rel)
+        if rel in checked and checked[rel] != state:
+            shifted.add(rel)   # 正在写的文件，只影响要用它的那个素材
+        if rel not in probed:
+            checked[rel] = state
+            probed[rel] = ops.probe(ops.project_entry(work, rel))
+        return probed[rel]
+
     for m in lost:
         old = ops.known(doc, m) or {}
         # 后期做好的成片和原片一样长、一样大，不能当成找不着的那份原片
@@ -582,27 +612,67 @@ def cmd_relink(work, me, argv):
         named = [f for f in pool if Path(f).name.casefold() == Path(m).name.casefold()]
         hits = []
         for f in named:
-            ok, why = _same(old, ops.probe(ops.project_entry(work, f)))
+            ok, why = _same(old, probe(f))
+            if ok and why:   # 名字和规格都对得上：比只凭规格认的先认
+                sure.setdefault(checked[f][:2], set()).add(m)
             hits.append((f, ok, f'同名{"，" + why + " 都对得上" if ok and why else ""}' if ok else why))
         good = [h for h in hits if h[1]]
+        complete = True
         if not good and (old.get('duration') or old.get('width')):
-            others = [f for f in pool if f not in named][:300]
-            for f in others:
-                ok, why = _same(old, ops.probe(ops.project_entry(work, f)))
+            others = [f for f in pool if f not in named]
+            complete = len(others) <= 300
+            for f in others[:300]:
+                info = probe(f)
+                ok, why = _same(old, info)
                 if ok and why:
-                    good.append((f, True, f'改了名，靠{why}认出来'))
-        if len(good) == 1:
-            found[m] = good[0][0]
-            rows.append(f'{m} → {good[0][0]}（{good[0][2]}）')
-        elif good:
-            left.append(f'{m}：有 {len(good)} 个都对得上（{"、".join(g[0] for g in good[:4])}），没有替你挑，用 cut swap 一段段换')
+                    good.append((f, bool(old.get('duration') and info.get('duration')), f'改了名，靠{why}认出来'))
+        for f, _, _ in good:
+            claims.setdefault(checked[f][:2], set()).add(m)
+        lists[m] = hits, good, complete
+    doubt = False
+    for m, (hits, good, complete) in lists.items():
+        # 别的素材按名字和规格认走的文件，不算这一个的候选
+        mine = [g for g in good if m in sure.get(checked[g[0]][:2], {m})]
+        if not complete:
+            left.append(f'{m} 只查了前 300 个改名候选，请缩小 --from 的范围再找。')
+        elif len(mine) > 1:
+            doubt = True
+            left.append(f'{m}：有 {len(mine)} 个都对得上（{"、".join(g[0] for g in mine[:4])}），没有替你挑，用 cut swap 一段段换')
+        elif not mine:
+            left.append(f'{m}：没找到' + (f'（同名的 {hits[0][0]} {hits[0][2]}）' if hits and not hits[0][1] else ''))
         else:
-            left.append(f'{m}：没找到' + (f'（同名的 {hits[0][0]} {hits[0][2]}）' if hits else ''))
+            (f, enough, why), key = mine[0], checked[mine[0][0]][:2]
+            named = sure.get(key) == {m}
+            if f in shifted:
+                doubt = True
+                left.append(f'{m}：查找时 {f} 还在变，等它写完再找一次。')
+                continue
+            if not enough or key in occupied or not named and (len(good) > 1 or claims[key] != {m}):
+                doubt = True
+                left.append(f'{m} 和 {f} 无法一一确认，请核对后用 cut swap 换。')
+                continue
+            if _bare(m, f):
+                doubt = True
+                left.append(f'{m}：没有换。{f} 时长和大小一样，但它可能是没打过码、没处理过的原片，直接换上去遮住的东西会露出来。先告诉用户，看过画面确认是要用的那份，再用 cut swap 一段段换。')
+                continue
+            if not named and _kind_of(m) in ('video', 'image'):
+                guessed.append(f)
+            found[m] = f
+            rows.append(f'{m} 改用 {f}（{why}）')
     if not found:
-        return (f'这一集有 {len(lost)} 个素材找不到，项目里也没有认得出的：\n' + '\n'.join(left)
+        return (f'这一集有 {len(lost)} 个素材找不到，{"有几个要你核对" if doubt else "项目里也没有认得出的"}：\n' + '\n'.join(left)
                 + '\n素材挪到项目外面了就先 sources add "那个文件夹的完整路径" 接进项目，再 cut relink 一次。'), 1
 
     def plan(d):
+        current = {c['media'] for t in d['tracks'] for c in t['clips'] if c.get('media')}
+        taken = {checked[f][:2] for f in found.values()}
+
+        def clash(m):   # 查找期间新用上的素材：也丢了，或者正是要换上去的那个文件
+            return not ops.project_entry(work, m).is_file() or identity(m)[:2] in taken
+        if (not set(found) <= current or any(clash(m) for m in current - set(used))
+                or any(ops.known(d, m) != ops.known(doc, m) or ops.project_entry(work, m).is_file()
+                       or identity(f) != checked[f] for m, f in found.items())):
+            raise Bad('查找期间素材变了，请重新查找。')
         touched = set()
         for t in d['tracks']:
             for c in t['clips']:
@@ -616,7 +686,11 @@ def cmd_relink(work, me, argv):
         # 这里已经拿着这一集的锁，读到的就是要改的那一版；先存好再改，存不进去就什么都不改，下次还能从头来
         box = path.parent / '备份'
         box.mkdir(parents=True, exist_ok=True)
-        (box / f'{name}_素材改名前_{time.strftime("%Y%m%d-%H%M%S")}.json').write_bytes(path.read_bytes())
+        backup = box / f'{name}_素材改名前_{time.strftime("%Y%m%d-%H%M%S")}.json'
+        with TempFolder(dir=box) as stage:
+            tmp = Path(stage) / 'before.json'
+            tmp.write_bytes(path.read_bytes())
+            saved = new_files.publish(tmp, backup)
 
         def apply(d2):
             for t in d2['tracks']:
@@ -631,16 +705,19 @@ def cmd_relink(work, me, argv):
                 if m in media and new not in media:
                     media[new] = media.pop(m)
         return dict(what=f'找回 {len(found)} 个挪了位置的素材', tracks=sorted(touched), apply=apply,
-                    say=lambda d2: f'找回了 {len(found)} 个素材，片段的入点、长度、效果都没动：\n' + '\n'.join(rows)
+                    say=lambda d2: (f'先看这个：{"、".join(guessed)} 没有同名的，是只凭时长和大小认的，没看画面。原来那份要是打过码，这份可能没有，先看一眼。\n' if guessed else '')
+                    + f'找回了 {len(found)} 个素材，片段的入点、长度、效果都没动：\n' + '\n'.join(rows)
+                    + (f'\n备份另存为 {saved.name}。' if saved != backup else '')
                     + (f'\n还有 {len(left)} 个没找回：\n' + '\n'.join(left) if left else '') + '\n' + ops.rev(d2) + f'找错了用 cut undo {name} 撤回。')
-    return ops.step(work, me, name, 'relink', plan, a.why, a.force)
+    said = ops.step(work, me, name, 'relink', plan, a.why, a.force)
+    return unmasked.batch(work, doc, ops.load_doc(path, rel), said)   # 换上去的那几秒打过码的，和 cut add、cut swap 一样先提醒
 
 
 # ---------- 复合片段 ----------
 # 里面是一集普通的时间线（时间线/<名>.json），所有 cut 命令都能改；外面是一段普通片段，素材是把里面出成的一条片子，
 # 整体加缩放、蒙版、调色、转场都行。改了里面用 --refresh 重出一次；--open 把里面的片段原样放回来。
 
-FILM = re.compile(r'导出/[^\s，。；（）()「」]+?\.(?:mp4|mov)')
+FILM = re.compile(r'(?<!「)导出/[^/\\\r\n，。；（）()「」]+?\.(?:mp4|mov)')   # 括在「」里点名的是旧版软件出的那一份（main.remade），不是刚出好的
 
 
 def _render(work, me, sub):
@@ -658,16 +735,19 @@ def _render(work, me, sub):
         n += 1
     dest = folder / f'{sub}_{n}{Path(m[0]).suffix}'
     import shutil
-    shutil.copyfile(work / m[0], dest)
+    with TempFolder(dir=folder) as stage:
+        tmp = Path(stage) / dest.name
+        shutil.copyfile(work / m[0], tmp)
+        dest = new_files.publish(tmp, dest)
     return f'{ops.PROCESSED}/复合/{dest.name}', None
 
 
-def _same_inside(inner, found, s0):
-    """已有的那一集是不是正好装着这几段（编号、素材、起止都对得上）。"""
-    def key(c, shift):
-        return (c.get('id'), c.get('media') or c.get('text') or c.get('solid'), round(c['start'] - shift, 3), round(c['duration'], 3))
-    have = sorted(key(c, 0) for t in inner.get('tracks', []) for c in t.get('clips', []))
-    return have == sorted(key(c, s0) for _, c in found)
+def _same_inside(current, expected):
+    # 时间线读入会补空的 post_off，保存会更新历史、版本和时间。
+    def content(d):
+        return {'post_off': []} | {
+            k: v for k, v in d.items() if k not in ('changes', 'revision', 'updated_at', 'updated_by')}
+    return content(current) == content(expected)
 
 
 def _swap(d, cid, fresh):
@@ -703,6 +783,8 @@ def cmd_compound(work, me, argv):
 
             def plan_refresh(d):
                 tt, cc = ops.clip_of(d, ids[0])
+                if cc != c or ops.load_doc(spath, srel) != inner:
+                    raise Bad('重出期间片段变了，请核对后再试。')
                 fresh = dict(cc, media=film)
                 return dict(what=f'重出复合片段「{sub}」', track=tt['id'], clip=cc['id'], at=cc['start'], dur=cc['duration'], tracks=[tt['id']],
                             apply=lambda d2: _swap(d2, ids[0], fresh),
@@ -714,7 +796,10 @@ def cmd_compound(work, me, argv):
 
         def plan_open(d):
             tt, cc = ops.clip_of(d, ids[0])
+            if cc != c or ops.load_doc(spath, srel) != inner:
+                raise Bad('解开期间片段变了，请核对后再试。')
             back = []
+            fresh_id = ops.reserve_ids(d)
             for it in inner['tracks']:
                 target = next((x for x in d['tracks'] if x['id'] == it['id'] and x['kind'] == it['kind']), None)
                 if target is None:
@@ -723,7 +808,7 @@ def cmd_compound(work, me, argv):
                 for ic in it['clips']:
                     nc = dict(ic, start=r6(cc['start'] + ic['start']))
                     if any(x.get('id') == nc['id'] for x in d['tracks'] for x in x['clips']) and nc['id'] != cc['id']:
-                        nc['id'] = ops.new_id(d)
+                        nc['id'] = fresh_id('c_')
                     back.append((target, nc))
             for target, nc in back:
                 ops.free(target, nc['start'], nc['duration'], skip=cc['id'])
@@ -755,29 +840,32 @@ def cmd_compound(work, me, argv):
         raise Bad(f'{home["id"]} 上 {sec(s0)} 到 {sec(s1)} 秒之间还有 {"、".join(others)}，复合片段放不下，没有改。把它也写进来，或者先挪开。')
     for t, _ in found:
         ops.open_track(t)
-    snap = json.dumps([c for _, c in found], sort_keys=True)
     sub = a.name.strip() or f'{name}_复合'
     base, n, again = sub, 2, False
     while (old := ops.episode(work, sub, must=False))[2].exists():
         if a.name.strip():
             # 上一次打包建好了里面这一集、片子没出成（出片排队太久等），同一条命令再发一次就接着用它
-            if _same_inside(ops.load_doc(old[2], old[1]), found, s0):
-                again = True
-                break
-            raise Bad(f'已经有一集叫 {sub} 了，换个 --name。')
+            again = True
+            break
         sub, n = f'{base}{n}', n + 1
-    sub = ops.episode(work, sub, must=False)[0]
-    inner_tracks, main_done = [], False
-    for t in doc['tracks']:
-        mine = [dict(c, start=r6(c['start'] - s0)) for c in t['clips'] if c['id'] in ids]
-        if mine:
-            nt = {k: v for k, v in t.items() if k not in ('clips', 'main')}
-            if t['kind'] == 'video' and not main_done:
-                nt['main'], main_done = True, True
-            inner_tracks.append(dict(nt, clips=mine))
+    sub, srel, spath = ops.episode(work, sub, must=False)
+
+    def packed(d):
+        inner_tracks, main_done = [], False
+        for t in d['tracks']:
+            mine = [dict(c, start=r6(c['start'] - s0)) for c in t['clips'] if c['id'] in ids]
+            if mine:
+                nt = {k: v for k, v in t.items() if k not in ('clips', 'main')}
+                if t['kind'] == 'video' and not main_done:
+                    nt['main'], main_done = True, True
+                inner_tracks.append(dict(nt, clips=mine))
+        return inner_tracks
+    inner_tracks = packed(doc)
     inner = dict(format=doc['format'], version=doc['version'], name=sub, canvas=dict(doc['canvas']), source=None,
                  media={k: v for k, v in (doc.get('media') or {}).items() if any(c.get('media') == k for _, c in found)},
                  tracks=inner_tracks, markers=[], changes=[], revision=0)
+    if again and not _same_inside(ops.load_doc(spath, srel), inner):
+        raise Bad(f'{sub} 和选中的内容不同，两边都保留了。请换个 --name 打包。')
     if not again:
         ops.step(work, me, sub, 'new', lambda _: dict(what=f'从 {name} 打包 {len(ids)} 段成复合片段', tracks=[], apply=lambda _d: json.loads(json.dumps(inner)),
                                                        say=lambda d2: ''), a.why, create=True, gap=0)
@@ -788,8 +876,11 @@ def cmd_compound(work, me, argv):
 
     def plan(d):
         now = [ops.clip_of(d, cid) for cid in ids]
-        if json.dumps([c for _, c in now], sort_keys=True) != snap:
+        # 渲染期间别处可以照常改：只看选中的几段、它们的轨、画布和要放的位置
+        if packed(d) != inner_tracks or d['canvas'] != doc['canvas'] or not _same_inside(ops.load_doc(spath, srel), inner):
             raise Bad(f'打包的时候有人改了这几段，{name} 没动。{sub} 已经建好，用 cut show {name} 看现在的样子再打包。')
+        spot = ops.track_of(d, home['id'])
+        ops.free(dict(spot, clips=[c for c in spot['clips'] if c['id'] not in ids]), r6(s0), r6(s1 - s0))
         cid = ops.new_id(d)
         clip = dict(id=cid, start=r6(s0), duration=r6(s1 - s0), media=film, compound=sub, **{'in': 0})
         info = ops.probe(ops.project_entry(work, film))

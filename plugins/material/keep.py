@@ -103,7 +103,8 @@ def plan(text, rows, keep, force=(), drop=False):
     state = (lambda t: '删' if hit(t) else None) if drop else (lambda t: '是' if hit(t) else '删')   # None：照原样
     cuts = sorted({t for ab in edges for t in ab})
     lines = text.splitlines(keepends=True)
-    cols, out, changed = None, [], {'是': [], '删': [], '拆': []}
+    cols, out, changed = None, [], {'是': [], '删': [], '拆': [], '字幕': []}
+    rowed = {}   # 每一句前面已经有几行（以前拆过的算几行）
     for line in lines:
         body = line.rstrip('\r\n')
         end = line[len(body):] or '\n'
@@ -146,24 +147,28 @@ def plan(text, rows, keep, force=(), drop=False):
             if want != old_keep:
                 changed[want if want == '删' else '是'].append(str(n))
             cells[cols.index('留')] = want
+            rowed[n] = rowed.get(n, 0) + 1
             out.append('\t'.join(cells) + end)
             continue
         whole = get('字幕')
-        bare = lambda t: re.sub(r'[\W_]+', '', t)   # noqa: E731
-        by_words = spans and bare(whole) == bare(''.join(w[2] for w in spans))
         first_kept = next((k for k, p in enumerate(pieces) if (p[2] or old_keep) != '删'), None)
+        parts = sheet.caption_parts(whole, [''.join(w[2] for w in p[3]) for p in pieces], [(p[2] or old_keep) != '删' for p in pieces])
+        if whole and not parts:   # 分不清哪几个字归删掉的那截：字幕一个字不动，整句放在留下的第一截，说清楚让人核
+            parts = [whole if k == (first_kept or 0) else '' for k in range(len(pieces))]
+            changed['字幕'].append(f'{n}.{rowed.get(n, 0) + (first_kept or 0) + 1}')
         for k, (lo, hi, how, has) in enumerate(pieces):
             row = list(cells)
             row[cols.index('起')], row[cols.index('止')] = f'{lo:.3f}', f'{hi:.3f}'
             want = old_keep if how is None or (how == '是' and old_keep != '删') else how
             row[cols.index('留')] = want if want == '删' or k == first_kept else '是'
-            row[cols.index('字幕')] = ''.join(w[2] for w in has).strip(sheet.TAIL_PUNCT) if by_words else (whole if k == (first_kept or 0) else '')
+            row[cols.index('字幕')] = parts[k] if parts else ''
             if k:
                 for c in ('画面', '音效'):
                     if c in cols:
                         row[cols.index(c)] = ''
             out.append('\t'.join(row) + end)
         changed['拆'].append(str(n))
+        rowed[n] = rowed.get(n, 0) + len(pieces)
     if cols is None:
         raise Bad('口播表里一句都没有。')
     return ''.join(out), said, changed

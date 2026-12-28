@@ -17,14 +17,15 @@
     const want=new Set(ids),got=new Map();for(const t of tracks)for(const c of t.clips)if(want.has(c.id)&&!got.has(c.id))got.set(c.id,[t,c]);
     const out=ids.map(i=>got.get(i));return out.every(x=>x&&!x[0].locked)?out:null;};
   const place=(t,c)=>{t.clips.push(c);t.clips.sort((a,b)=>a.start-b.start);};
-  function put(tracks,kind,source,clip){   // 优先放回原轨；放不下找同类的空处，再不行新开一条
-    const same=tracks.filter(t=>t.kind===kind),target=same.find(t=>t.id===source),end=clip.start+clip.duration;
+  // 优先放回原轨；放不下找同类的空处，再不行新开一条。空处只找隐藏、静音和原轨一样的，新开的也照原轨：藏起来、关了声音的不会自己冒出来
+  function put(tracks,kind,source,clip){
+    const same=tracks.filter(t=>t.kind===kind),target=same.find(t=>t.id===source),end=clip.start+clip.duration,off=k=>!!(target&&target[k]);
     if(!(clip.start>=0&&clip.start<end&&end<=LONGEST))return null;
     for(const t of same.slice().sort((a,b)=>(a!==target)-(b!==target))){
-      if(t.locked||(t.main&&t!==target)||(t!==target&&(t.hidden||t.muted)))continue;
+      if(t.locked||(t.main&&t!==target)||(t!==target&&(!!t.hidden!==off('hidden')||!!t.muted!==off('muted'))))continue;
       if(fits(t,clip.start,end)){place(t,clip);return t;}}
     let n=1;while(tracks.some(t=>t.id===kind[0]+n))n++;
-    const lane={id:kind[0]+n,kind,name:'',muted:false,hidden:false,locked:false,clips:[clip]};if(kind==='video'&&!same.length)lane.main=true;
+    const lane={id:kind[0]+n,kind,name:'',muted:off('muted'),hidden:off('hidden'),locked:false,clips:[clip]};if(kind==='video'&&!same.length)lane.main=true;
     let where=kind==='video'?0:tracks.length;tracks.forEach((t,i)=>{if(t.kind===kind)where=i+1;});
     tracks.splice(kind==='text'?tracks.length:where,0,lane);return lane;}
   // 主轨每一段的 [起, 止, 挪了多少（null 是删了）]，按先后排好，二分找盖住某一刻的那一段
@@ -59,11 +60,36 @@
     for(const t of doc.tracks)if(affected.has(t.id)&&t.kind!=='text'&&(VOICE.test(t.name||'')||t.kind==='audio'&&t.clips.some(c=>VOICE.test(c.media||''))))return null;
     const list=tracks.filter(t=>affected.has(t.id)).map(t=>t.id);for(const id of moved)affected.add(id);
     return {tracks:same(doc.tracks,tracks,affected),items,affected:list};}
+  // 整批字幕仍放得回原轨时，一条轨只排一次。任何一处放不下，都交回原来的逐段避让。
+  function moveText(before,tracks,picked,delta){
+    const moved=new Map(),affected=new Set();
+    for(const [t,c] of picked){
+      if(t.kind!=='text'||t.main)return null;
+      const next=at(c,r6(c.start+delta));
+      if(!(next.start>=0&&next.duration>EPS&&next.start+next.duration<=LONGEST))return null;
+      moved.set(c,next);affected.add(t.id);
+    }
+    const lanes=new Map();
+    for(const t of tracks)if(affected.has(t.id)){
+      if(lanes.has(t.id))return null;
+      const clips=t.clips.map(c=>moved.get(c)||c).sort((a,b)=>a.start-b.start);
+      for(let i=1;i<clips.length;i++){
+        if(clips[i-1].start+clips[i-1].duration>clips[i].start+EPS)return null;
+      }
+      lanes.set(t.id,clips);
+    }
+    for(const t of tracks)if(affected.has(t.id))t.clips=lanes.get(t.id);
+    return {tracks:same(before,tracks,affected),affected:[...lanes.keys()]};
+  }
   function move(doc,ids,to,target,magnet,linked){
     if(!sound(doc)||(linked&&!magnet)||target&&ids.length>1||!(to>=0&&to<=LONGEST))return null;
     const tracks=fresh(doc.tracks),picked=chosen(tracks,ids);if(!picked)return null;
     const delta=r6(Math.max(to-picked[0][1].start,-Math.min(...picked.map(x=>x[1].start))));
     const wanted=target?tracks.find(t=>t.id===target):null;if(target&&(!wanted||wanted.locked||wanted.kind!==picked[0][0].kind))return null;
+    if(picked.length>1&&!wanted){
+      const batch=moveText(doc.tracks,tracks,picked,delta);
+      if(batch)return batch;
+    }
     const affected=new Set(),main=tracks.find(t=>t.main),block=[];
     for(const [t,c] of picked){affected.add(t.id);t.clips.splice(t.clips.indexOf(c),1);}
     for(const [t,c0] of picked.slice().sort((a,b)=>a[1].start-b[1].start)){const dest=wanted||t,c=at(c0,r6(c0.start+delta));affected.add(dest.id);

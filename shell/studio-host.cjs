@@ -6,14 +6,14 @@ const {execFile} = require('node:child_process');
 const {find, parts} = require('./inside.cjs');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const media = /\.(?:wav|mp3|aac|flac|m4a|aif|aiff|ogg|opus|mp4|mkv|mov|m4v|avi|webm|mts|mxf)$/i;
-const {sensitive} = require('./studio-guard.js');
+const {sensitive} = require('./studio-guard.js'), tally = require('./tally.cjs');
 function valid(text) {
   return typeof text === 'string' && text.trim() && text.length <= 16000 && !text.includes('\0') && !sensitive(text);
 }
 function worker(folder,op,args) {
   return new Promise(resolve=>{
     const child = execFile(process.env.CREATOR_PYTHON || 'python',['-B','-m','shell.studio_worker'],{
-      cwd:path.join(__dirname,'..'),windowsHide:true,timeout:op==='desk' && args.action==='prepare'?1800000:60000,maxBuffer:8*1024*1024,
+      cwd:path.join(__dirname,'..'),windowsHide:true,timeout:op==='desk' && args.action==='collect'?0:op==='desk' && args.action==='prepare'?1800000:60000,maxBuffer:8*1024*1024,
       env:{...process.env,CREATOR_USER_DIR:require('./prefs.cjs').coreDir(),PYTHONIOENCODING:'utf-8'}
     },(err,out)=>{
       try { if (!err) return resolve(JSON.parse(out)); } catch {}
@@ -137,7 +137,7 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
       if (!cache.has(folder)) cache.set(folder,data);
     }
     const data=cache.get(folder);
-    if (data.identity && (data.queue.length || data.rules.length) && await identity(folder)!==data.identity)
+    if (data.identity && (data.queue.length || data.rules.length || data.decided?.length) && await identity(folder)!==data.identity)
       return {queue:[],rules:[]};
     return structuredClone(data);
   }
@@ -157,6 +157,18 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
     for (const v of Object.values(seen)) v.push(true);
     data.rules.push({id:randomUUID(),dir,text,seen});
   }
+  // 同意和入队一起落盘。提议暂时删不掉时只重试清理，队列即便已经交出也不能再加一遍。
+  async function clearProposal(folder,data,row) {
+    try {
+      const dir=await inbox(folder);
+      if (!dir || await identity(folder)!==data.identity) return;
+      const file=path.join(dir,row.file), stat=await io.lstat(file);
+      if (!stat.isFile() || stat.nlink!==1 || stat.size>65536 || hash(row.file+await io.readFile(file,'utf8'))!==row.id) return;
+      await io.unlink(file);
+      data.decided=data.decided.filter(id=>id!==row.id);
+      await save(folder,data);
+    } catch {}   // 队列已经存好。保留原先的回执，重开也不重派。
+  }
   async function action(folder,op,o={}) {
     if (op==='history' && Array.isArray(o.args) && o.args.length<=4 && o.args.every(a=>typeof a==='string' && a.length<=400)) return run(folder,op,o.args);
     if (op==='usage') return run(folder,op,[]);
@@ -166,20 +178,31 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
       return result;
     }
     return serial(folder,async data=>{
-      if (op==='list') return {ok:true,queue:data.queue,rules:data.rules.map(({seen,...rest})=>rest),requests:await proposals(folder)};
-      if (op==='enqueue') enqueue(data,o.text,o.to);
+      if (op==='list') {
+        const requests=[];
+        for (const row of await proposals(folder)) {
+          if (data.decided?.includes(row.id)) await clearProposal(folder,data,row);
+          else requests.push(row);
+        }
+        return {ok:true,queue:data.queue,rules:data.rules.map(({seen,...rest})=>rest),requests};
+      }
+      if (op==='enqueue') {
+        if(data.queue.length>=100)return {ok:false,code:'full'};
+        enqueue(data,o.text,o.to);
+      }
       else if(op==='watch') await addRule(folder,data,o.dir,o.text);
       else if(op==='decide') {
         const row=(await proposals(folder)).find(x=>x.id===o.id);
         if (!row) throw Error();
-        if (o.yes===true) {
-          if (row.kind==='queue') enqueue(data,row.text);
-          if (row.kind==='watch') await addRule(folder,data,row.dir,row.text);
+        if (!data.decided?.includes(row.id)) {
+          if (o.yes===true) {
+            if (row.kind==='queue') enqueue(data,row.text);
+            if (row.kind==='watch') await addRule(folder,data,row.dir,row.text);
+          }
+          (data.decided??=[]).push(row.id);
+          await save(folder,data);
         }
-        const dir=await inbox(folder);
-        if (!dir) throw Error();
-        await save(folder,data);
-        await io.unlink(path.join(dir,row.file));
+        await clearProposal(folder,data,row);
         return {ok:true};
       } else if(op==='remove') {
         data.queue=data.queue.filter(x=>x.id!==o.id);
@@ -246,7 +269,7 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
               [...channel.pending.values()].some(p=>['ask','tell','answer','resume'].includes(p.method))) {
             q.status='next';
           } else {
-            const res=await bridge.call('ask',{text:q.text,to:q.to||'viola',folder});
+            const res=await bridge.call('ask',{text:q.text,to:q.to||'viola',folder}); tally.say(res);
             if (res?.submitted && ['started','handed'].includes(res.status)) data.queue.shift();
             else q.status='retry';
           }
@@ -263,7 +286,7 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
         const data=await load(row.folder);
         p.queued=data.queue.length;
         p.retry=data.queue.filter(q=>q.status==='retry').length;
-        p.pending=bridge.pool.entry(row.folder) ? (await proposals(row.folder)).length : 0;
+        p.pending=bridge.pool.entry(row.folder) ? (await proposals(row.folder)).filter(r=>!data.decided?.includes(r.id)).length : 0;
         p.watching=data.rules.filter(r=>!r.paused).length;
       } catch { p.queued=null; p.watching=null; }
       projects.push(p);

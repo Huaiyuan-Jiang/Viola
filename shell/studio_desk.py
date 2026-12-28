@@ -3,6 +3,7 @@ import itertools
 from pathlib import Path
 
 from core.desk import project
+from core.desk.rules import _held
 from plugins.studio import library, workspace as w
 from . import studio_lanes as drafts
 from . import timer_panel
@@ -17,7 +18,7 @@ def checked(work, expected):
 
 def clients():
     for key, c in w.records(w.store('clients')):
-        yield dict(id=key, name=c['name'], text=c['text'])
+        yield dict(id=key, name=c['name'], text=c['text'], version=w.digest(c))
 
 
 def bind(work, key):
@@ -68,11 +69,8 @@ def prompts(folder):
 
 def lane(work, key, detail=False):
     row, folder = drafts.get(work,key)
-    item = library.lane_info(work,key,row,detail)
     qs = prompts(folder)
-    item['questions'] = len(qs)
-    if qs:
-        item['status'] = 'waiting'
+    item = library.lane_info(work,key,row,detail,prompts=qs)
     result = dict(lane=item,folder=str(folder),questions=qs,identity=row['identity'])
     if detail:
         result.update(messages=item.pop('messages'),files=list(drafts.changes(work,key,folder)))
@@ -102,7 +100,8 @@ def review(work, body):
         previous = w.memory(work)
         if not previous or previous['id'] != body['id']:
             raise ValueError
-        row.update(targetName=previous['name'], previous=previous['text'])
+        row.update(targetName=previous['name'], previous=previous['text'],
+                   version=w.digest(dict(name=previous['name'], text=previous['text'])))
     return row
 
 
@@ -147,18 +146,19 @@ def claim(work, marker, preview=None):
     for key, current, body in w.proposals(work):
         if current != marker:
             continue
-        if preview is not None and review(work,body) != preview:
+        shown = review(work,body)
+        if preview is not None and shown != preview:
             raise ValueError
         inbox = w.safe(work,'.creator','studio','requests')
         file = w.safe(inbox,key+'.json')
-        held = w.safe(inbox,w.new_id()+'.claimed')
+        receipt = w.new_id()
+        held = w.safe(inbox,receipt+'.claimed')
         file.rename(held)
-        try:
-            if w.read(held) != body:
-                raise ValueError
-            return body
-        finally:
-            held.unlink(missing_ok=True)
+        if w.read(held) != body:
+            raise ValueError
+        if 'version' in shown:
+            body['version'] = shown['version']
+        return dict(detail=body, receipt=receipt)
     raise ValueError
 
 
@@ -237,7 +237,16 @@ def action(work, args):
             {key: w.clean(h[key],400,True) for key in ('project','sender','text')} for h in hits]))
         return {}
     if op == 'claim':
-        return dict(detail=claim(work,args['marker'],args.get('preview')))
+        return claim(work,args['marker'],args.get('preview'))
+    if op == 'finishClaim':
+        inbox = w.safe(work,'.creator','studio','requests')
+        held = w.safe(inbox,w.ident(args['receipt'])+'.claimed')
+        if args['state'] == 'retry':
+            held.rename(w.safe(inbox,w.new_id()+'.json'))
+        elif args['state'] == 'done':
+            held.unlink()
+        # 执行结果不明时只留原文，不放回可执行列表。
+        return {}
     if op == 'clients':
         return dict(clients=list(clients()),client=w.client_of(work))
     if op == 'bind':
@@ -246,11 +255,15 @@ def action(work, args):
     if op == 'clientSave':
         key = w.ident(args['id']) if args.get('id') else w.new_id()
         file = w.store('clients',key+'.json')
-        if args.get('id') and not file.is_file():
-            raise ValueError
-        if args.get('fromRequest') and (w.client_of(work) or '') != (args.get('id') or ''):
-            raise ValueError
-        w.write(file, dict(name=w.clean(args['name'],80),text=w.clean(args['text'],8000)))
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with _held(file.with_suffix('.lock')):
+            if args.get('id'):
+                now = w.read(file)
+                if 'version' in args and args['version'] != w.digest(now):
+                    raise ValueError
+            if args.get('fromRequest') and (w.client_of(work) or '') != (args.get('id') or ''):
+                raise ValueError
+            w.write(file, dict(name=w.clean(args['name'],80),text=w.clean(args['text'],8000)))
         if args.get('fromRequest'):
             bind(work,key)
         return dict(id=key)

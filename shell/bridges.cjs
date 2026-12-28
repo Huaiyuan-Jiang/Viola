@@ -159,9 +159,29 @@ class Bridges {
   // 快照里的回执：回收掉的那个桥接记着的并进来；排队交出去的那几句也拿它对一遍（parallel.cjs 的 settle）
   receipts(v) {
     if (!v || typeof v.folder !== 'string') return v;
-    const e = this.entry(v.folder), old = e && this.kept.get(this.know(e)); if (old) v.sends = {...old, ...v.sends};
+    const e = this.entry(v.folder), old = e && this.kept.get(this.know(e));
+    if (e) {
+      // 当前进程只保留最近一批记录。它不再报的，也不用继续记着已收编号。
+      e.offered = new Set(Object.keys(v.sends || {}));
+      if (e.received) for (const id of e.received) if (!e.offered.has(id)) e.received.delete(id);
+    }
+    if (old) v.sends = {...old, ...v.sends};
     if (this.gate && this.gate.settle) this.gate.settle(v.folder, v.sends);
+    if (e && e.received?.size && v.sends) v.sends = Object.fromEntries(Object.entries(v.sends).filter(([id]) => !e.received.has(id)));
     return v;
+  }
+  // 交给页面不等于页面处理过。只收回它明确确认、且属于这个项目身份的那几项。
+  acknowledge(folder, ids) {
+    if (!Array.isArray(ids) || !ids.length) return;
+    const e = this.entry(folder);
+    if (!e) return;
+    const slot = this.know(e), old = slot && this.kept.get(slot);
+    for (const id of ids) {
+      if (typeof id !== 'string') continue;
+      if (e.offered?.has(id)) (e.received ??= new Set()).add(id);
+      if (old && Object.hasOwn(old, id)) delete old[id];
+    }
+    if (old && !Object.keys(old).length) this.kept.delete(slot);
   }
   // 不经过上限直接交给那个项目的桥接（parallel.cjs 的 Gate 放行时用）
   direct(method, fields) { let t; try { t = this.route(method, fields); } catch (err) { return Promise.reject(err); } return t.call(method, fields); }
@@ -211,6 +231,7 @@ class Bridges {
       if (busy) { e.idleSince = null; continue; }
       if (e.idleSince == null) { e.idleSince = this.now(); continue; }
       if (this.now() - e.idleSince < IDLE_CLOSE_MS) continue;
+      if (sends && e.received?.size) sends = Object.fromEntries(Object.entries(sends).filter(([id]) => !e.received.has(id)));
       const slot = sends && Object.keys(sends).length ? this.know(e) : null; if (slot) this.kept.set(slot, {...this.kept.get(slot), ...sends});
       this.byKey.delete(key); closed.push(e.folder);
       const done = e.transport.close().catch(() => {}).finally(() => { if (this.closing.get(key) === done) this.closing.delete(key); });

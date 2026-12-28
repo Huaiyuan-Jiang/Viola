@@ -232,7 +232,7 @@ def review(work, name, doc, options, ctx):
         title += '，片段 '+ '、'.join(sorted(item['clips'])[:10])
         tiles,issues = [],[]
         if 'audio' in item['kinds']:
-            issues.append('声音未核，请复听')
+            issues.append('声音未核，只有小薇申请、用户本人在听音卡上点「只发这一次」后，才由听写帮手复听那一段，成员自己不能打开录音')
         if 'text' in item['kinds']:
             issues.append('请复查文字位置和遮挡')
         if 'video' in item['kinds']:

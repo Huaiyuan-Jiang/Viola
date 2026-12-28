@@ -1,4 +1,6 @@
 """给已校正的 SRT 标出逐词表允许的换行处，不把转写文字盖到字幕上。"""
+from bisect import bisect_left
+
 from .common import Bad
 from . import word_break
 
@@ -7,14 +9,28 @@ def plain(text):
     return ''.join(c.lower() for c in text if c.isalnum())
 
 
+class _Words:
+    def __init__(self, words):
+        self.words = words
+        self.times = [(w['s']+w['e'])/2 for w in words]
+        self.ordered = all(a <= b for a,b in zip(self.times, self.times[1:]))
+
+    def between(self, start, end):
+        if not self.ordered:
+            return [w for t,w in zip(self.times, self.words) if start <= t < end]
+        return self.words[bisect_left(self.times, start):bisect_left(self.times, end)]
+
+
 def reunite(cues, words):
     """旧 SRT 已经在一个词中间换条时，把相关的条一起排。"""
+    if not isinstance(words, _Words):
+        words = _Words(words)
     out = []
     for start,end,text in cues:
         if out:
             a,b,left = out[-1]
             # 时间稍微压到邻句不能证明拆词。还要确认原文的分界在同一个词的字内。
-            items = [w for w in words if a <= (w['s']+w['e'])/2 < end]
+            items = words.between(a, end)
             boundary = len(plain(left))
             offset = 0
             split = False
@@ -33,12 +49,13 @@ def reunite(cues, words):
 
 def wrap(cues, words, limit):
     output, warnings, errors = [], [], []
+    words = _Words(words)
     joined = reunite(cues, words)
     if len(joined) < len(cues):
         warnings.append(f'有 {len(cues)-len(joined)} 处字幕分界在词中间，已合并后按词折行。')
     for n,(start,end,original) in enumerate(joined,1):
         text = ' '.join(original.splitlines()).strip() if original.isascii() else ''.join(original.splitlines()).strip()
-        items = [w for w in words if start <= (w['s']+w['e'])/2 < end and plain(w['w'])]
+        items = [w for w in words.between(start, end) if plain(w['w'])]
         pos = [i for i,c in enumerate(text) if c.isalnum()] + [len(text)]
         heard = ''.join(w['w'] for w in items)
         if not items or plain(heard) != plain(text):

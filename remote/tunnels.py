@@ -124,17 +124,28 @@ class Tailscale:
             return True
         return any(str(key).rsplit(':', 1)[-1] == str(TAILSCALE_PORT) for key in (serve_json.get('Web') or {}))
 
-    def target_port(self, serve_json):
-        """The local port that :8443 forwards to (0 when unknown). Entries for other ports, :443 above all, are never looked at."""
-        web = serve_json.get('Web') if isinstance(serve_json, dict) else None
-        for key, conf in (web or {}).items() if isinstance(web, dict) else []:
-            if str(key).rsplit(':', 1)[-1] != str(TAILSCALE_PORT) or not isinstance(conf, dict):
-                continue
-            for handler in (conf.get('Handlers') or {}).values():
-                match = re.search(r':(\d+)(?:/|$)', str((handler or {}).get('Proxy') or ''))
-                if match:
-                    return int(match.group(1))
-        return 0
+    def target_port(self, serve_json, host=None):
+        """Only one root handler, on this host and pointing straight at the local daemon."""
+        if not isinstance(serve_json, dict):
+            return 0
+        web = serve_json.get('Web')
+        tcp = serve_json.get('TCP') or {}
+        if not isinstance(web, dict) or not isinstance(tcp, dict):
+            return 0
+        if str(TAILSCALE_PORT) in tcp and tcp[str(TAILSCALE_PORT)] != {'HTTPS': True}:
+            return 0
+        keys = [k for k in web if k.endswith(f':{TAILSCALE_PORT}')]
+        if len(keys) != 1 or (host is not None and keys[0].lower() != f'{host}:{TAILSCALE_PORT}'.lower()):
+            return 0
+        conf = web[keys[0]]
+        handlers = conf.get('Handlers') if isinstance(conf, dict) else None
+        if not isinstance(handlers, dict) or set(handlers) != {'/'}:
+            return 0
+        root = handlers['/']
+        if not isinstance(root, dict) or set(root) != {'Proxy'}:
+            return 0
+        match = re.fullmatch(r'http://(?:127\.0\.0\.1|localhost):(\d{1,5})/?', str(root['Proxy']))
+        return int(match[1]) if match else 0
 
     def status(self, port=None):
         # reason: what is in the way, for the pages to word it (missing / login / stopped / unread / serve); '' when nothing is
@@ -155,13 +166,19 @@ class Tailscale:
         shown = f'https://{host}:{TAILSCALE_PORT}' if host else ''
         code, text, err = self._run('serve', 'status', '--json')
         try:
-            serve = json.loads(text) if text.strip() else {}
-        except ValueError:
-            serve = {}
-        if code != 0 and not serve:
-            out.update(error=(err.strip().splitlines() or ['读不到 Tailscale Serve 的状态。'])[-1], reason='unread')
+            serve = json.loads(text)
+        except (ValueError, RecursionError):
+            serve = None
+        if code != 0 or not host or not isinstance(serve, dict) or any(
+                serve.get(k) is not None and not isinstance(serve[k], dict) for k in ('TCP', 'Web')):
+            out.update(error='读不到 Tailscale Serve 的状态。', reason='unread')
             return out
-        out['running'] = self.mounted(serve) and (not port or not self.target_port(serve) or self.target_port(serve) == port)
+        if self.mounted(serve):
+            aimed = self.target_port(serve, host)
+            if not aimed or port and aimed != port:   # no port given: the service is off, an entry of our kind left from last time counts as on
+                out.update(error='手机入口已被占用，请检查通道设置。', reason='serve')
+                return out
+            out['running'] = True
         out['url'] = shown if out['running'] else ''
         out['suggestedUrl'] = shown
         return out
@@ -172,20 +189,31 @@ class Tailscale:
         port = int(port)
         if not 1 <= port <= 65535 or port == 443:
             raise TunnelError('本机服务端口不对。')
+        current = self.status(port)
+        if current['reason']:
+            raise TunnelError(current['error'])
+        if current['running']:
+            return current
         code, out, err = self._run('serve', '--bg', f'--https={TAILSCALE_PORT}', f'http://127.0.0.1:{port}', timeout=30)
         if code != 0:
             raise TunnelError((err.strip().splitlines() or ['Tailscale Serve 没有开起来。'])[-1], serve_fix_link(out + ' ' + err))
+        current = self.status(port)
+        if not current['running']:
+            raise TunnelError(current['error'] or 'Tailscale Serve 没有开起来。')
         self.started = True
-        return self.status(port)
+        return current
 
-    def stop(self):
-        if not self.exe:
-            raise TunnelError('没有找到 Tailscale。')
+    def stop(self, port=None):
+        current = self.status(port)
+        if current['reason']:
+            raise TunnelError(current['error'])
+        if not current['running']:
+            return current
         code, _, err = self._run('serve', f'--https={TAILSCALE_PORT}', 'off', timeout=30)
         if code != 0 and 'no serve config' not in err.lower():
             raise TunnelError((err.strip().splitlines() or ['Tailscale Serve 没有关掉。'])[-1])
         self.started = False
-        return self.status()
+        return self.status(port)
 
 
 class _Job:

@@ -24,13 +24,15 @@ const KEYS = {
   timeline: {default: true, values: [true, false]},
   parallelism: {default: 'normal', values: ['low', 'normal', 'high']},
   progress: {default: 'normal', values: ['more', 'normal', 'quiet'], rule: v => PROGRESS_RULES[v] || null},
-  // 匿名用量统计（shell/telemetry-ipc.cjs 同步给 Python 那边）：keep 的项「恢复默认」不动，免得悄悄把用户关掉的统计又打开
+  // 匿名用量统计（shell/telemetry-ipc.cjs 同步给 Python 那边）：keep 的项「恢复默认」不动，免得悄悄把用户在这一版关掉的统计又打开
   telemetryOn: {default: true, values: [true, false], keep: true},
   telemetryAsked: {default: false, values: [true, false], keep: true},
   // 旧说明没有安装编号。保留旧选择，旧版关闭过的人不再弹窗。
   telemetryConsentV2: {default: null, values: [null, true, false], keep: true},
   telemetrySeen: {default: false, values: [true, false], keep: true},
-  // 说明框里点的是哪个按钮：dismiss「不再显示」、agree「同意」。只存本机，不进统计、不进反馈；两个都是统计开着
+  // 0.1.36 起的那一版说明框：null 还没出现过，shown 出现过没点，done 点过按钮或在设置里打开过，off 在设置里关掉（以后的更新不许再打开）。上面三项旧的照样一起写，退回旧版也认
+  telemetryV3: {default: null, values: [null, 'shown', 'done', 'off'], keep: true},
+  // 说明框里点的是哪个按钮：dismiss「不再提醒」、agree「同意」。只存本机，不进统计、不进反馈；两个都是统计开着
   telemetryNoticeButton: {default: null, values: [null, 'dismiss', 'agree'], keep: true},
   // 剪辑页预览用小份副本（可以打开的功能）：默认关，关着时剪辑页和没有这一项时一模一样（shell/cut/host.cjs 的 proxyOn）
   cutProxy: {default: false, values: [true, false]},
@@ -111,16 +113,18 @@ function set(ud, key, value, dir = coreDir()) {
   return value;
 }
 // 同一次写入同步旧开关，回退版本后仍尊重用户的选择。
-function setTelemetry(ud, consent, on, dir = coreDir()) {
+function setTelemetry(ud, consent, on, dir = coreDir(), v3 = undefined) {
   if (!KEYS.telemetryConsentV2.values.some(x => x === consent)) throw Error('这一项没有这个选项。');
   if (!KEYS.telemetryOn.values.some(x => x === on)) throw Error('这一项没有这个选项。');
   const prev = readAll(ud, true);
-  const next = {...prev, telemetryConsentV2: consent, telemetryOn: on};
+  if (v3 !== undefined && !KEYS.telemetryV3.values.some(x => x === v3)) throw Error('这一项没有这个选项。');
+  const next = {...prev, telemetryConsentV2: consent, telemetryOn: on, ...(v3 === undefined ? {} : {telemetryV3: v3})};
   writeBoth(ud, dir, next, ['telemetryConsentV2', 'telemetryOn']);
   events.emit('change', 'telemetryConsentV2', consent);
   return {
     telemetryConsentV2: pick('telemetryConsentV2', prev.telemetryConsentV2),
-    telemetryOn: pick('telemetryOn', prev.telemetryOn)
+    telemetryOn: pick('telemetryOn', prev.telemetryOn),
+    telemetryV3: pick('telemetryV3', prev.telemetryV3)
   };
 }
 
@@ -140,7 +144,7 @@ function register({ipcMain, app, BrowserWindow}) {
   ipcMain.handle('creator:pref', (_, op, key, value) => {
     if (op === 'get') return get(ud(), String(key || ''));
     if (op === 'all') return all(ud());
-    if (op === 'set' && String(key) === 'telemetryConsentV2') throw Error('请在隐私设置里选择。');
+    if (op === 'set' && String(key).startsWith('telemetry')) throw Error('请在隐私设置里选择。');
     if (op === 'set') return set(ud(), String(key || ''), value);
     if (op === 'reset') return reset(ud());
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');

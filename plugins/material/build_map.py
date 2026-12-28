@@ -132,11 +132,11 @@ def timeline(work, ep):
 
 def packed(tracks, track, lines, work, shown):
     available = [t.get('id') for t in tracks if t.get('kind') == 'audio' and not t.get('clips')
-                 and not t.get('locked') and not t.get('muted') and t.get('id')]
+                 and not t.get('locked') and sheet.sync.audible(t) and t.get('id')]
     if track not in available or any(ch in track for ch in '\t\r\n'):
         raise sheet.Bad(f'要放到空的、未锁定的声音轨。可用轨号为 {"、".join(available) or "无，请先用 cut track 集名 add audio"}。')
-    if any(sheet.same_voice(work, c.get('media'), shown) for t in tracks if t.get('kind') == 'audio'
-           for c in t.get('clips', [])):
+    if any(sheet.same_voice(work, c.get('media'), shown) for t in tracks if t.get('kind') == 'audio' and sheet.sync.audible(t, track=True)   # 隐藏的声音轨照样出声
+           for c in t.get('clips', []) if sheet.sync.audible(c)):
         raise sheet.Bad('已有这份口播。请去掉 --put，按现有口播重算，避免重复放置。')
     spans, at = [], 0.0
     for k in range(1, len(lines)):
@@ -188,7 +188,7 @@ def compare(records, tracks, rows, spans, errors, warnings):
     for n,edge,(a,b) in cuts:
         start,end,at,speed = spans[n-1]
         t = at if edge == '入点' else at+(end-start)/speed
-        warnings.append(f'未核，第 {n} 段{edge}在成片 {t:.3f} 秒，切入原录音 {a:g} 到 {b:g} 秒的词，请回听。')
+        warnings.append(f'未核，第 {n} 段{edge}在成片 {t:.3f} 秒，切入原录音 {a:g} 到 {b:g} 秒的词，请核对词的起止时间。')
     for i, rec in ordered:
         label = f'表第 {rec["行"]} 行，第 {rec["句"]} 句「{rec["原文"]}」'
         rec['剪前'] = interval(float(rows[i]['start']), float(rows[i]['end']))
@@ -259,6 +259,21 @@ def offsets(records, tracks, shots, cues, warnings):
         else:
             matched = [(u,v) for u,v,_ in frames if v>a+EPS and u<b-EPS]
         picture = interval(matched[0][0], matched[-1][1]) if matched and (not expected or len(matched)==len(expected)) else None
+        if frames:
+            cursor, gaps = a, []
+            for u, v in sorted(matched):
+                if v <= a or u >= b:
+                    continue
+                if u > cursor + EPS:
+                    gaps.append(interval(cursor, u))
+                cursor = max(cursor, v)
+            if cursor < b - EPS:
+                gaps.append(interval(cursor, b))
+            if gaps:
+                rec['画面空档'] = gaps
+                reasons.append('画面未覆盖整句，缺少' + '、'.join(f'{x:g} 到 {y:g} 秒' for x,y in gaps))
+                if any(a < x and y < b for x,y in gaps):
+                    picture = None
         rec['已放画面'] = picture
         if not voice:
             reasons.append('句内词边界未知')

@@ -264,6 +264,8 @@ class Codex(Base):
         if kind == 'thread.started':
             out.append(dict(kind='session', id=msg.get('thread_id')))
             self.thread = msg.get('thread_id')
+        elif kind == 'turn.started':
+            self.accepted = True
         elif kind in ('item.started', 'item.completed'):
             what, ident = item.get('type'), item.get('id')
             if what == 'collab_tool_call':

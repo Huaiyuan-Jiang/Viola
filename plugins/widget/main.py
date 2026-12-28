@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -157,6 +158,21 @@ def new(work, args):
     return f'出好了 {DIR}/{a.id}/（widget.json、view.html、view.js、view.css）。照用户要的改，再 widget check {DIR}/{a.id}，查过了 widget put {DIR}/{a.id}。'
 
 
+def verified(folder, ident):
+    if linked(folder):
+        raise Bad('小组件目录是链接，已保留。')
+    files = read(folder)
+    if (check(files)[0] or {}).get('id') != ident:
+        raise Bad('没法确认这是原来的小组件，已保留。')
+    return files
+
+
+def discard(folder, ident):
+    for name in verified(folder, ident):
+        (folder / name).unlink()
+    folder.rmdir()
+
+
 def put(work, rel, ctx):
     if not lead(ctx):
         raise Bad('只有带队的成员能把小组件放到首页。做好以后交给带队的，让它运行 widget put。')
@@ -174,21 +190,53 @@ def put(work, rel, ctx):
         raise Bad(f'首页上 {spec["id"]} 这个位置放着别的东西（不是小组件），没动它。')
     # 先把新的完整复制一份，再换上去：复制失败旧版还在
     base.mkdir(parents=True, exist_ok=True)
-    tmp, old = base / f'.{spec["id"]}.new', base / f'.{spec["id"]}.old'
-    for p in (tmp, old):
-        if linked(p):
-            raise Bad('首页小组件的位置里有个链接，放不进去。')
-        if p.exists():
-            shutil.rmtree(p)
+    count = 0
+    for entry in base.iterdir():
+        if entry.name.startswith('.') or entry == target or not entry.is_dir() or linked(entry):
+            continue
+        try:
+            verified(entry, entry.name)
+        except (Bad, UnicodeError):
+            continue
+        count += 1
+    if count >= RULES['most']:
+        raise Bad(f"首页最多放 {RULES['most']} 个自建小组件，请先拿掉一个。")
+    tmp, old = base / f'.{uuid.uuid4().hex}.new', base / f'.{spec["id"]}.old'
+
+    def restore():
+        try:
+            old.rename(target)
+        except OSError:
+            raise Bad(f'旧版暂时放不回首页，备份留在 {DIR}/{old.name}。请关掉占用它的程序后重试。') from None
+
+    if linked(old):
+        raise Bad('首页小组件的备份位置是个链接，放不进去。')
+    if old.exists():
+        if (check(read(old))[0] or {}).get('id') != spec['id']:
+            raise Bad(f'无法核对旧版，保留了 {DIR}/{old.name}。')
+        if not target.exists():
+            restore()
+        elif (check(read(target))[0] or {}).get('id') == spec['id']:
+            discard(old, spec['id'])
+        else:
+            raise Bad(f'首页小组件不完整，保留了 {DIR}/{old.name}。')
     try:
         shutil.copytree(folder, tmp)
-    except OSError:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
-    if target.exists():
-        target.rename(old)
-    tmp.rename(target)
-    shutil.rmtree(old, ignore_errors=True)
+        replaced = target.exists()
+        if replaced:
+            verified(target, spec['id'])
+            target.rename(old)
+        try:
+            tmp.rename(target)
+        except OSError:
+            if replaced:
+                restore()
+            raise
+        if replaced:
+            discard(old, spec['id'])
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
     if 'emit' in ctx:
         ctx['emit']('put', id=spec['id'], name=spec['name'])
     return f'放好了：「{spec["name"]}」在软件首页最上面那一条（首页开着的话几秒内换上，回到首页也会重读）。项目里的 {rel} 留着，改了再 put 一次就换成新的。'
@@ -232,7 +280,7 @@ def run(args, ctx):
             target = home() / rest[0]
             if not target.is_dir() or linked(target):
                 return f'首页上没有 {rest[0]}。', 1
-            shutil.rmtree(target)
+            discard(target, rest[0])
             return f'从首页拿掉了 {rest[0]}。'
         raise Bad(USAGE)
     except Bad as error:

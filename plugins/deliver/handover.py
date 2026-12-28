@@ -35,14 +35,21 @@ def handed(work, started):
 def handover(given):
     root, out, guessed = Path(given['work']).resolve(), [], []   # sure ones, only told ones
     try:
-        for p in handed(root, float(given['started'])):
-            rel, text = p.relative_to(root).as_posix(), p.read_text(encoding='utf-8-sig', errors='replace')
-            for said, sure in refs.checked(root, rel, text, given.get('task') or '', since=float(given['started'])):   # 只认这一轮交出的文件定义的编号
-                (out if sure else guessed).append(said)
-            for said, hard in dates.checked(rel, text, float(given['started']), given.get('task') or ''):   # 说成今天、写在日报日期栏的才退，别的只提示
-                (out if hard else guessed).append(said)
+        started = float(given['started'])
+        docs = handed(root, started)
     except (OSError, ValueError, KeyError, TypeError):
-        out, guessed = [], []
+        docs = []
+        guessed.append('这次没能列出交付文稿，请检查交付和导出文件夹。')
+    for p in docs:
+        rel = p.relative_to(root).as_posix()
+        try:
+            text = p.read_text(encoding='utf-8-sig', errors='replace')
+            for said, sure in refs.checked(root, rel, text, given.get('task') or '', since=started):
+                (out if sure else guessed).append(said)
+            for said, hard in dates.checked(rel, text, started, given.get('task') or ''):
+                (out if hard else guessed).append(said)
+        except (OSError, ValueError, KeyError, TypeError):
+            guessed.append(f'{rel} 没能查完，请确认文件还在并能打开，再核对页码、编号和日期。')
     # 严档都退回。宽档：对着这份交付自己的文件和页核出的编号、页码也退回，并进那一次；别的编号和日期拿不准，只告诉用户，不因为猜错把活退回
     if given.get('strict') is True:
         return out + guessed

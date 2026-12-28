@@ -15,9 +15,15 @@ def need_numpy():
         raise Bad('这台电脑的 Python 没装 numpy，量不了画面，滤镜和自动调色用不了。装好 numpy 再试（软件自带的 Python 里本来就有，多半是环境被改过）。')
 
 
-def src_time(clip, t):
+def src_time(clip, t, fps=30):
     """时间线第 t 秒对应素材的第几秒。"""
-    return clip.get('in', 0) + (0 if clip.get('freeze') else (t - clip['start']) * clip.get('speed', 1))
+    from .follow_core import src_at
+    at = src_at(clip, max(0, t - clip['start']))
+    if clip.get('reverse') and not clip.get('freeze'):
+        start = clip.get('in', 0)
+        end = start + clip['duration'] * clip.get('speed', 1)
+        return max(start, min(at, end - 1 / max(1, fps)))
+    return at
 
 
 def grab(path, at, image=False, crop=None, width=256):
@@ -26,7 +32,7 @@ def grab(path, at, image=False, crop=None, width=256):
     if not exe:
         return None
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
                                '-vf', f'scale={width}:-2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                               capture_output=True, timeout=30, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError):
@@ -65,8 +71,9 @@ def frames(work, doc, clip, times=None, width=256):
     if times is None:
         times = [clip['start'] + clip['duration'] / 2]
     out = []
+    fps = float(((doc.get('media') or {}).get(rel) or {}).get('fps') or 30)
     for t in times:
-        img = grab(Path(work) / rel, src_time(clip, t), image, clip.get('crop'), width)
+        img = grab(Path(work) / rel, src_time(clip, t, fps), image, clip.get('crop'), width)
         if img is not None:
             out.append((t, img))
         if image:

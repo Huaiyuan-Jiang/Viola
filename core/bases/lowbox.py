@@ -21,6 +21,7 @@ from pathlib import Path
 from .base import Stop, bind, programs_dir, user_dir, user_file, user_places
 
 SWITCH, LIST = '低完整性.json', '低完整性_清单.json'   # both in the user's folder, which members at low integrity can neither read nor write
+GONE = '文件夹已经不在了，从清单里去掉'   # said of a folder that was deleted: nothing is left to put back
 KEEP_OUT, LET_WRITE = 'S:(ML;OICI;NRNWNX;;;ME)', 'S:(ML;OICI;NW;;;LW)'
 LABELS = dict(keep_out=KEEP_OUT, let_write=LET_WRITE, shut='S:(ML;;NW;;;ME)', let_write_one='S:(ML;;NW;;;LW)')   # the last two: this one only
 # A harness whose settings folder members could otherwise write (a settings.json there turns the hooks off, or its login check run by
@@ -138,7 +139,7 @@ def status():
         lit, bad = False, str(why)
     from . import ALL
     names = [n for n in ALL if n != 'fake']
-    return dict(ok=True, on=lit, works=[_title(n) for n in names if n in SAFE], stops=[_title(n) for n in names if n not in SAFE],
+    return dict(ok=True, on=lit, pending=not lit and _list_path().exists(), works=[_title(n) for n in names if n in SAFE], stops=[_title(n) for n in names if n not in SAFE],
                 login='隔离里的 Claude Code 要另外登录', notes=list(NOTICES), problem=bad, windows=os.name == 'nt')
 
 
@@ -414,7 +415,8 @@ def ensure(folder, kind):
 def restore():
     """Take off every folder in the list what labelling it added, last labelled first: the software's own label and, where it had to widen
     first, the one full-control entry it gave this user. Nothing the list says a folder was is ever written back (a member can
-    write the list while the switch is off). Each one taken off is taken off the list. Returns (path, why) of what could not be, and of a
+    write the list while the switch is off). Each one taken off is taken off the list, and so is a folder that was deleted; one whose disk
+    or place on the network is away stays on it, for the next try. Returns (path, why) of what could not be, and of a
     folder that now differs from what the list says it was before (the list or the folder changed meanwhile): said, never written."""
     problems = []
     with _lock:
@@ -422,8 +424,11 @@ def restore():
         for item in reversed(list(items)):
             path = Path(item['path'])
             if not path.exists():
-                items.remove(item)
-                problems.append((item['path'], '文件夹已经不在了，从清单里去掉'))
+                if Path(path.anchor).exists():   # the drive or the share it was on is here, the folder is not
+                    items.remove(item)
+                    problems.append((item['path'], GONE))
+                else:
+                    problems.append((item['path'], '暂时找不到文件夹，已保留还原记录。请接回硬盘后重试。'))
                 continue
             try:
                 now = sddl(path)
@@ -561,7 +566,7 @@ def main(argv):
         print('还原前先停掉所有在干活的成员：项目的标签去掉以后，正在跑的成员就写不了项目了。')
         problems = turn_off()
         print('\n'.join(f'{p}：{why}' for p, why in problems) or '关好了，清单里的文件夹都照原样还原了。')
-        return 1 if any('已经不在' not in why for _, why in problems) else 0
+        return 1 if any(why != GONE for _, why in problems) else 0
     elif what == 'status' and '--json' in argv:
         print(json.dumps(status(), ensure_ascii=False))
     else:

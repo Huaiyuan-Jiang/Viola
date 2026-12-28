@@ -46,7 +46,9 @@ def once(engine, now=None):
     def ask(folder, text):
         was_open = engine.is_open(folder)
         try:
-            engine.ask(folder, text, from_task=False)
+            result = engine.ask(folder, text, from_task=False)
+            if result.get('submitted') is False or result.get('status') not in ('started', 'handed'):
+                return False, result.get('why') or '未确认送达，请先核对项目对话。'
             return True, ''
         except Exception as error:   # 项目忙、被拦、打不开：记下原因，下一个钟点再说
             return False, f'没交成功（{type(error).__name__}）：{str(error)[:200]}'

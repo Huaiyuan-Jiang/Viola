@@ -113,6 +113,10 @@ def execute(host, a, ctx):
         raise ValueError('一次指定一个项目内视频文件。')
     if a.action == 'tracks':
         return story_tracks.listing(host.tools()[1], source)
+    from . import masked
+    picked, _, _ = masked.safe(work, source, 0, None, '核对故事片源')
+    if (Path(work) / picked).resolve() != Path(source).resolve():
+        raise ValueError(f'请改用带遮挡的 {picked} 再核对。')
     key = dbs.video_key(work, source)
     sub = host.inside(work, a.subs, '字幕') if a.subs else None
     if a.track is not None:

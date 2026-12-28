@@ -122,12 +122,18 @@
   }
   function pickModel(base, model, stop) {
     var s = seatOf(cur.seat); if (!s || (base === s.base && model === s.model)) return;
-    if (!stop && busyNow(s)) { cur.ask = {base: base, model: model}; cur.said = ''; draw(); var b = pop.querySelector('[data-act=mpstop]'); if (b) b.focus(); return; }
+    var job = cur.ask && cur.ask.job;
+    if (stop && (!Number.isSafeInteger(job) || job !== s.job || !busyNow(s))) {
+      cur.ask = null; say('手上的活变了，请重新确认。', true); return;
+    }
+    if (!stop && busyNow(s)) { cur.ask = {base: base, model: model, job: s.job}; cur.said = ''; draw(); var b = pop.querySelector('[data-act=mpstop]'); if (b) b.focus(); return; }
     cur.ask = null; cur.busy = base + '\n' + model; say(stop ? t('mp.stopping') : t('mp.saving'));
-    send({base: base, model: model, stop: !!stop}, function () { cur.busy = ''; cur.want = null; say(t('mp.savedModel', {model: label(base, model).modelLabel})); },
+    send({base: base, model: model, stop: !!stop, ...(stop ? {stop_job: job} : {})}, function () { cur.busy = ''; cur.want = null; say(t('mp.savedModel', {model: label(base, model).modelLabel})); },
       function (text) {   // 工牌上还看不出它在干活、核心 seat set 却以 busy 拒了（报错里带「手上有活」）：一样问要不要停下
         if (stop || text.indexOf('手上有活') < 0) return false;
-        cur.ask = {base: base, model: model}; cur.said = ''; draw(); return true;
+        var live = seatOf(cur.seat);
+        if (!live || !busyNow(live)) { X.changed(); return false; }
+        cur.ask = {base: base, model: model, job: live.job}; cur.said = ''; draw(); return true;
       }, {seat: cur.seat, folder: cur.folder});
   }
   // 连着点几档：一档一档依次存，和上一次点的比（不和还没刷新的快照比），最后点的那一档就是存下的那一档

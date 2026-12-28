@@ -81,7 +81,7 @@ def reading(work, rel, region, scale, limit, bw, bh, W, H):
     """量裁后仍可见的识别框，不拿截图宽度冒充字高。"""
     _, path = inside(work, rel)
     with draw.Image.open(path) as original:
-        size = dict(width=original.width, height=original.height)
+        size = dict(width=original.width, height=original.height, fps=0, duration=.001)   # 图片没有帧率，查遮挡时照 inside 那样只算一瞬
     try:
         data = find.read(work, rel, path, size, 0)
     except (Bad, OSError) as exc:
@@ -154,10 +154,11 @@ def run(args, ctx):
     if bg in ('', '渐变', 'gradient'):
         base, bg_note = (gradient(W, H, '#1d2f9c', '#14113f'), '深蓝渐变底（竖屏默认版式）') if upright else (draw.canvas(W, H, style['background'], 255), f'纯色底 {style["background"]}')
     elif bg in ('模糊', 'blur'):
-        first = pics[0][1].convert('RGB')
-        k = max(W / first.width, H / first.height)
-        bed = first.resize((max(W, round(first.width * k)), max(H, round(first.height * k))))
-        bed = bed.crop(((bed.width - W) // 2, (bed.height - H) // 2, (bed.width - W) // 2 + W, (bed.height - H) // 2 + H))
+        rgba = pics[0][1]
+        first = draw.Image.new('RGB', rgba.size, '#202020')
+        first.paste(rgba, mask=rgba.getchannel('A'))
+        bed = draw.fill_center(first, W, H, draw.Image.BICUBIC)
+        del first
         base = ImageEnhance.Brightness(bed.filter(ImageFilter.GaussianBlur(max(8, W / 27)))).enhance(0.55).convert('RGBA')
         bg_note = f'第一张图 {pics[0][0]} 放大模糊压暗当底'
     else:

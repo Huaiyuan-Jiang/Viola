@@ -21,13 +21,13 @@
       // 拖滑块的时候不整个重画（会把正在拖的那个滑块换掉）
       if(this.dragging)return;this.draw();}
     // 播放头动了：打了关键帧的属性显示这一刻的值，菱形跟着变（只在有关键帧时重画）
-    time(){if(this.dragging||!this.doc||!this.ids.length)return;const hits=this.ids.map(id=>M.find(this.doc,id)).filter(Boolean);if(hits.some(f=>f.clip.keys||f.clip.fade_in>0||f.clip.fade_out>0))this.draw();}
+    time(){if(this.dragging||!this.doc||!this.ids.length)return;const hits=M.findMany(this.doc,this.ids);if(hits.some(f=>f.clip.keys||f.clip.fade_in>0||f.clip.fade_out>0))this.draw();}
     draw(){
       const h=this.host;const keep=h.querySelector('.ci-body');const scroll=keep?keep.scrollTop:0;h.replaceChildren();const doc=this.doc,ids=this.ids;
       if(!doc){return;}
       if(this.extra&&this.extra.trans){const f=M.find(doc,this.extra.trans);if(f&&f.clip.transition)return this.drawTrans(f.clip);}
       if(!ids.length)return this.drawDraft(doc);
-      const hits=ids.map(id=>M.find(doc,id)).filter(Boolean);if(!hits.length)return this.drawDraft(doc);
+      const hits=M.findMany(doc,ids);if(!hits.length)return this.drawDraft(doc);
       const kinds=new Set(hits.map(f=>f.track.kind));
       if(hits.length>1&&kinds.size>1){h.append(this.header(['已选中']),el('div','ci-note','选中了 '+hits.length+' 个片段。只选一种片段，这里能改它们的样子。'));return;}
       const kind=[...kinds][0],c=hits[0].clip;
@@ -274,11 +274,15 @@
         else this.drawCrop(body,c);}
       const reset=el('button','ci-reset','重置位置大小');reset.type='button';reset.onclick=()=>this.o.commit(this.resetPicture(kind),'重置了位置大小');body.append(reset);
     }
-    // 重置位置大小：每个选中的片段各留自己的音量关键帧（别的关键帧清掉），不拿第一个片段的去盖别的片段
-    resetPicture(kind){let d=this.doc;
-      for(const id of this.ids){const f=M.find(d,id);if(!f)continue;const vol=f.clip.keys&&f.clip.keys.volume;
-        d=M.setProps(d,[id],kind==='text'?{x:0,y:-0.8,scale:1,rotation:0,opacity:1,keys:null}:{x:0,y:0,scale:1,rotation:0,opacity:1,flip_h:false,flip_v:false,keys:vol?{volume:vol}:null},{magnet:this.o.magnet()});}
-      return d;}
+    resetFields(values){
+      return this.each(c=>{
+        const keys={...c.keys};
+        for(const k of Object.keys(values))delete keys[k];
+        return {...values,keys:Object.keys(keys).length?keys:null};
+      });
+    }
+    resetPicture(kind){return this.resetFields({x:0,y:kind==='text'?-.8:0,scale:1,rotation:0,opacity:1,
+      ...(kind==='text'?{}:{flip_h:false,flip_v:false})});}
     // 裁剪：从左、右、上、下各裁掉几成（同剪映「裁剪」里拖四条边）
     drawCrop(body,c){const s=this.section(body,'裁剪');const cr=c.crop||{l:0,t:0,r:0,b:0};
       const side=(k,label)=>this.slider(s,label,{min:0,max:90,step:1,value:Math.round((cr[k]||0)*100),fmt:v=>v+'%',parse:v=>parseFloat(v),apply:v=>this.each(cl=>({crop:Object.assign({l:0,t:0,r:0,b:0},cl.crop,{[k]:v/100})})),say:'裁剪了画面'});
@@ -391,7 +395,7 @@
       one('light','光感');one('temperature','色温');one('tint','色调');one('highlights','高光');one('shadows','阴影');one('vignette','暗角');
       for(const [k,label] of [['fade','褪色'],['sharpen','锐化'],['grain','颗粒']])this.slider(s,label,{min:0,max:100,step:1,value:Math.round((c[k]||0)*100),fmt:v=>String(v),apply:v=>this.set({[k]:v/100}),say:'调了'+label});
       const ks=['brightness','contrast','saturation','light','temperature','tint','highlights','shadows','vignette','fade','sharpen','grain'];
-      if(ks.some(k=>c[k])){const b=el('button','ci-reset','重置调节');b.type='button';b.onclick=()=>this.o.commit(this.set(Object.fromEntries(ks.map(k=>[k,0]))),'重置了调节');body.append(b);}}
+      if(this.ids.some(id=>{const clip=M.find(this.doc,id)?.clip;return ks.some(k=>clip?.[k]||clip?.keys?.[k]?.length);})){const b=el('button','ci-reset','重置调节');b.type='button';b.onclick=()=>this.o.commit(this.resetFields(Object.fromEntries(ks.map(k=>[k,0]))),'重置了调节');body.append(b);}}
     color(c,k,label){const i=el('input','ci-color');i.type='color';i.value=c[k]||'#000000';i.title=label;i.setAttribute('aria-label',label);
       i.addEventListener('input',()=>{this.dragging=true;this.o.live(this.set({[k]:i.value}));});i.addEventListener('change',()=>{this.dragging=false;this.o.commit(this.set({[k]:i.value}),'改了'+label);});
       i.addEventListener('blur',()=>{if(!this.dragging)return;this.dragging=false;this.o.commit(this.set({[k]:i.value}),'改了'+label);});return i;}

@@ -7,7 +7,7 @@
 const crypto=require('node:crypto');const {spawn}=require('node:child_process');const inside=require('./inside.cjs');const review=require('./review.cjs');const store=require('./post-store.cjs');
 const HOME='后期',SPEC='活.json',OUT='成片.mp4',MINE='你的决定.json';
 // 编号：三位数字，后面可以有下划线加 AI 起的短名（插件起名时去掉了空白、点和文件名里不许的字）
-const ID=/^\d{3}(?:_[^\s\\/:*?"<>|.\u0000-\u001f]{1,40})?$/;
+const ID=/^\d{3,}(?:_[^\s\\/:*?"<>|.\u0000-\u001f]{1,40})?$/;
 const WHERE=new Set(['box','full','none']),WHAT=new Set(['去掉','换成','加上','颜色','任意']),SOUND=new Set(['不变','静音','任意','换成']),TIME=new Set(['不变','变速','任意']);
 const HEX=/^[0-9a-f]{64}$/i,MAX_SPEC=1<<20,MAX_DECISION=64<<10,MAX_OUT=4<<20;
 const str=(v,n)=>typeof v==='string'?v.slice(0,n):'';
@@ -38,7 +38,7 @@ function cleanSpec(d,id){
   const time={mode:TIME.has(tm.mode)?tm.mode:'任意'};if(time.mode==='变速'){if(!(num(tm.x)&&tm.x>0&&tm.x<1000))time.mode='任意';else time.x=tm.x;}
   if(typeof s.sha256!=='string'||!HEX.test(s.sha256)||typeof snd.mode!=='string'||!snd.mode.trim()||typeof tm.mode!=='string'||!tm.mode.trim())return null;
   const w=int(s.width,1,1e5)?s.width:0,h=int(s.height,1,1e5)?s.height:0;
-  return {id,number:id.slice(0,3),name:str(d.name,40).trim()||id.slice(4),note:str(d.note,600).trim(),
+  return {id,number:id.split('_')[0],name:str(d.name,40).trim()||id.split('_').slice(1).join('_'),note:str(d.note,600).trim(),
     source:{file:file.join('/'),width:w,height:h,fps:str(s.fps,20),start:num(s.start)?s.start:0,sha256:s.sha256.toLowerCase()},
     range:{first:Math.max(0,Math.round(from*1e6)/1e6),frames:r.frames,frame_dur:r.frame_dur,duration:num(r.duration)?r.duration:r.frames*r.frame_dur},
     intent:{where:i.where,boxes,what:WHAT.has(i.what)?i.what:'任意',sound,time},output:HOME+'/'+id+'/'+OUT};
@@ -52,7 +52,7 @@ function decisionRedo(decision,outSha,specSha,srcSha,originalSha){
 function cleanDecision(d){
   if(!d||typeof d!=='object'||d.kind!=='creator.post.decision'||d.version!==1||(d.state!=='用'&&d.state!=='退回'))return null;
   if(!HEX.test(d.output_sha256)||!HEX.test(d.spec_sha256)||!HEX.test(d.source_sha256))return null;
-  return {state:d.state,output_sha256:d.output_sha256.toLowerCase(),spec_sha256:d.spec_sha256.toLowerCase(),source_sha256:d.source_sha256.toLowerCase(),at:str(d.at,40),checked:d.checked===true,...(typeof d.no==='string'&&/^[0-9a-z]{6,12}-[0-9a-f]{8}$/.test(d.no)?{no:d.no}:{})};
+  return {state:d.state,output_sha256:d.output_sha256.toLowerCase(),spec_sha256:d.spec_sha256.toLowerCase(),source_sha256:d.source_sha256.toLowerCase(),at:str(d.at,40),checked:d.checked===true,...(typeof d.asked==='string'&&/^[0-9a-f]{16}\|([0-9a-f]{16})?(\|\d{1,9}\??)?$/.test(d.asked)?{asked:d.asked}:{}),...(typeof d.no==='string'&&/^[0-9a-z]{6,12}-[0-9a-f]{8}$/.test(d.no)?{no:d.no}:{})};
 }
 // 文件的版本：大小、修改时间、改动时间、文件号。只比大小和修改时间不够：同样长的新版把修改时间改回去，指纹就会沿用旧的
 const ver=st=>({size:st.size,mtime:st.mtimeMs,ctime:st.ctimeMs,ino:String(st.ino)});
@@ -105,12 +105,14 @@ async function list(folder){
   const out=[];
   const dirs=inside.list(folder,HOME).filter(d=>d.dir).map(d=>d.name),seen=new Set();
   for(const d of dirs){const s=json(folder,HOME+'/'+d+'/'+SPEC,MAX_SPEC),id=s&&typeof s.id==='string'&&s.id!==d&&!dirs.includes(s.id)?s.id:d;if(!ID.test(id)||seen.has(id)||s&&s.auto===true)continue;seen.add(id);const j=await job(folder,id);if(j)out.push(j);}   // auto：软件把几件码合在一起当素材用的，不用你看
-  return out.sort((a,b)=>b.id.localeCompare(a.id));   // 新的在前
+  const undone=await require('./cut/post-undone.cjs').of(folder).catch(()=>({}));   // 遮挡没做成的
+  return out.map(j=>undone[j.id]?{...j,undone:undone[j.id]}:j).sort((a,b)=>b.id.localeCompare(a.id, 'zh', {numeric:true}));   // 新的在前
 }
 // 点到 后期/<编号>/成片.mp4：这件活真有（活.json 好的），给它的编号；别的视频一律不认，照旧进看片页
 function claim(folder,rel){
   const p=inside.parts(rel);if(!p||p.length!==3||p[0]!==HOME||p[2]!==OUT||!ID.test(p[1]))return null;
-  return cleanSpec(json(folder,HOME+'/'+p[1]+'/'+SPEC,MAX_SPEC),p[1])?{id:p[1]}:null;
+  const raw=json(folder,HOME+'/'+p[1]+'/'+SPEC,MAX_SPEC);
+  return raw?.auto!==true&&cleanSpec(raw,p[1])?{id:p[1]}:null;
 }
 
 // ---- 软件自己查一遍 ----
@@ -189,28 +191,31 @@ async function known(folder,j){
 // 只在成片、活.json、原片都和点的那一刻一样时算数；后期从来不写原片。
 function localIso(d){const z=-d.getTimezoneOffset(),p=n=>String(Math.floor(Math.abs(n))).padStart(2,'0');
   return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+(z>=0?'+':'-')+p(z/60)+':'+p(z%60);}
-async function decide(folder,id,state,seen,seenSpec){
+// undone 是页面上写着「没做成」的那一次（post-undone.cjs 的 key），没写着就不带：记的时候要分得出，他看着的是不是最后那一次要求的结果
+async function decide(folder,id,state,seen,seenSpec,undone){
   if(state!=='用'&&state!=='退回')throw Error('不认识的决定。');
   const j=await job(folder,id);if(!j)throw Error('这件后期活找不到了。');
   // 选过「用」、现在成片或原片不在了：还能退回。用户不要处理过的那一版了，用不着再对一遍文件，三个指纹照上次记的
   const last=state==='退回'?cleanDecision(store.read(folder,id)):null;
-  if(last&&last.state==='用'&&(!j.output_sha256||j.redo==='source'))return record(folder,id,{kind:'creator.post.decision',version:1,job:id,...last,state,at:localIso(new Date()),checked:false});
+  if(last&&last.state==='用'&&(!j.output_sha256||j.redo==='source'))return record(folder,id,{kind:'creator.post.decision',version:1,job:id,...last,state,at:localIso(new Date()),checked:false},undone);
   if(!j.output_sha256)throw Error('还没有成片，没法定。');
   const out=await sha(folder,j.output,true),spec=await sha(folder,HOME+'/'+where(folder,id)+'/'+SPEC,true);
   if(seen!==out||seenSpec!==spec)throw Error('成片或这件活说要改的地方刚刚又换了，先看看新的再定。');
   const src=j.source_missing?null:await sha(folder,j.source.file,true);
   if(!src||src!==j.source.sha256)throw Error('原片不在了，或者和这件活记的不一样了：这件后期对不上原片，要让 AI 重新做。');
   const v=await known(folder,j);
-  return record(folder,id,{kind:'creator.post.decision',version:1,job:id,state,output_sha256:out,spec_sha256:spec,source_sha256:src,at:localIso(new Date()),checked:!!(v&&v.passed===true&&v.output_sha256===out)});
+  return record(folder,id,{kind:'creator.post.decision',version:1,job:id,state,output_sha256:out,spec_sha256:spec,source_sha256:src,at:localIso(new Date()),checked:!!(v&&v.passed===true&&v.output_sha256===out)},undone);
 }
+// asked：点的这一刻，这件活的要求是哪一版。退回以后又跑过一次的，这次退回不算数，照样提醒；点的时候正在重跑、又没做成而页面上还没写着的，也不算那一次的数（cut/post-undone.cjs 的 asked）。
 // 用户定了一次。四样都写进去才算：项目和用户文件夹两边的编号、项目里的副本、用户文件夹里算数的那份、流水里的一笔（post-moved.cjs 靠它们认搬过家的项目）。
 // 哪一样写不进去就都换回原样，当场说没有记下，两边不各说各的
-async function record(folder,id,data){const was=cleanDecision(store.read(folder,id));
+async function record(folder,id,data,undone){const {asked:_,...rest}=data,asked=await require('./cut/post-undone.cjs').asked(folder,where(folder,id)||id,undone);data=asked?{...rest,asked}:rest;const was=cleanDecision(store.read(folder,id,true));
   if(data.state==='用'&&!(was&&was.state==='用'))require('./cut/post.cjs').rawForget(folder,id);   // 先记这一笔再记「用」：中间断了，旧的整集开关也不会还算着
   keep(folder,id,{...data,no:Date.now().toString(36)+'-'+crypto.randomBytes(4).toString('hex')},true);return job(folder,id);}
 function keep(folder,id,data,copy){
-  const rel=HOME+'/'+(where(folder,id)||id)+'/'+MINE,prev=copy?inside.readCapped(folder,rel,MAX_DECISION):null,old=store.read(folder,id);let step=0;
-  try{const number=require('./post-moved.cjs').ensure(folder);step=1;if(copy)inside.write(folder,rel,JSON.stringify(data,null,1));step=2;store.write(folder,id,data);step=3;
+  const rel=HOME+'/'+(where(folder,id)||id)+'/'+MINE,prev=copy?inside.readCapped(folder,rel,MAX_DECISION):null,old=store.read(folder,id,true);let step=0;
+  if(copy&&prev?.big)throw Error('原来的决定读不出来，这次没有记下。');
+  try{const number=require('./post-moved.cjs').ensure(folder);if(copy)inside.write(folder,rel,JSON.stringify(data,null,1));step=1;store.write(folder,id,data);step=2;
     store.addLog({...data,job:id,number});store.setPending(folder,store.pending(folder).filter(x=>x!==id));require('./post-moved.cjs').mark(folder);
     const raw=lastJson(inside.readCapped(folder,HOME+'/'+(where(folder,id)||id)+'/'+SPEC,1<<20)?.text||'');if(data.state==='用'&&raw&&/透明人物层$/.test(String(raw.note||'')))require('./cut/post.cjs').noteLayers(folder,[id]);}
   catch(e){if(step>=1&&copy)try{if(prev&&!prev.big)inside.write(folder,rel,prev.text);else inside.remove(folder,rel);}catch{}
@@ -220,7 +225,9 @@ function keep(folder,id,data,copy){
 // 这个项目里每件活你定了什么（只读用户文件夹里算数的那份，不算指纹）：给时间线用，它自己再核三样指纹
 function decisions(folder){const out={};for(const [id,d] of Object.entries(store.all(folder))){const c=cleanDecision(d);if(c)out[id]=c;}return out;}
 
-async function open(folder,id){const j=await job(folder,id);if(!j)throw Error('这件后期活找不到了。');return {...j,verdict:await known(folder,j)};}
+async function open(folder,id){const j=await job(folder,id);if(!j)throw Error('这件后期活找不到了。');const u=(await require('./cut/post-undone.cjs').of(folder).catch(()=>({})))[id];return {...j,...(u?{undone:u}:{}),verdict:await known(folder,j)};}
+// 没做成的一件遮挡，用户点了「不用遮了」（用着上一次遮罩的是「就用上一次的」）：只记在用户文件夹里。seen 是页面上看到的那一次：点的工夫又做成了、又改过的，先看新的
+async function drop(folder,id,seen){const j=await open(folder,id);if(!j.undone||j.undone.key!==seen)throw Error('这件活刚刚又动过，先看看现在的再定。');require('./cut/post.cjs').withdraw(folder,seen);return open(folder,id);}
 
 // 结束检查程序和它起的子进程（ffmpeg）：只按自己起的那个进程号
 function killTree(pid){if(!pid)return;if(process.platform==='win32')spawn('taskkill',['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore'}).on('error',()=>{});else{try{process.kill(pid,'SIGKILL');}catch{}}}
@@ -241,9 +248,10 @@ function register({onProject,stillHere,checking,root,python}){
     if(op==='open')return open(f,a.id);
     if(op==='claim')return claim(f,typeof a.rel==='string'?a.rel:'');
     if(op==='check')return check(o,f,a.id);
-    if(op==='decide'){const w=writing.then(()=>decide(f,a.id,a.state,a.seen,a.seen_spec));writing=w.catch(()=>{});return w;}
+    if(op==='decide'){const w=writing.then(()=>decide(f,a.id,a.state,a.seen,a.seen_spec,a.undone));writing=w.catch(()=>{});return w;}
+    if(op==='drop'){const w=writing.then(()=>drop(f,a.id,a.seen));writing=w.catch(()=>{});return w;}
     return Promise.reject(Error('软件出了问题，这一步没做成：\x1e不认识的操作。'));});
   return {close};
 }
 
-module.exports={sha,film,keep,runChecker,tracked,killTree,HOME,SPEC,OUT,MINE,ID,cleanSpec,cleanDecision,decisionRedo,cleanVerdict,lastJson,list,job,open,claim,check,decide,decisions,register,localIso,_reset:()=>{verdicts.clear();running.clear();shas.clear();queue=Promise.resolve();}};
+module.exports={sha,film,keep,runChecker,tracked,killTree,HOME,SPEC,OUT,MINE,ID,cleanSpec,cleanDecision,decisionRedo,cleanVerdict,lastJson,list,job,open,drop,claim,check,decide,decisions,register,localIso,_reset:()=>{verdicts.clear();running.clear();shas.clear();queue=Promise.resolve();}};

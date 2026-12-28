@@ -75,19 +75,20 @@
   function toast(text) {
     var old = document.querySelector('.mcp-toast'); if (old) old.remove();
     var t = el('div', 'mcp-toast', text); t.setAttribute('role', 'status'); document.body.append(t);
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.remove(); }, 3200);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.remove(); }, Math.max(3200, String(text).length * 120));   // 说清为什么没做成的几句长，留够读完的工夫
   }
   function dialog(title, body, foot) {   // 一个居中的小窗：Esc 和点外面都等于取消
     var scrim = el('div', 'mcp-scrim'), box = el('div', 'mcp-dlg'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
     box.append(el('h3', '', title)); [].concat(body).forEach(function (x) { if (x) box.append(x); });
     var f = el('div', 'mcp-foot'); [].concat(foot).forEach(function (x) { if (x) f.append(x); }); box.append(f);
     scrim.append(box); document.body.append(scrim);
-    function close() { scrim.remove(); document.removeEventListener('keydown', esc, true); }
+    var closed = false;
+    function close() { closed = true; scrim.remove(); document.removeEventListener('keydown', esc, true); }
     function esc(ev) { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } }
     document.addEventListener('keydown', esc, true);
     scrim.onclick = function (ev) { if (ev.target === scrim) close(); };
     var first = box.querySelector('input,button.accent'); if (first) setTimeout(function () { first.focus(); }, 0);
-    return {box: box, close: close};
+    return {box: box, close: close, closed: () => closed};
   }
   function redraw() { S.draw(); }
   // 后台的事（测试、登录、导入）做完再重画：人已经换到别的栏目（比如在订阅接入填表）就不重画，免得把那边填了一半的字清掉
@@ -268,12 +269,16 @@
       try {
         var result = await call('probe-new', {type: t.type, command: t.command, args: (t.args || []).join(' '), env: env, timeout_s: t.timeout_s, preset: t.id});
         stop();
+        if (d.closed()) return;
+        if (fields.some(f => inputs[f.key].value !== values[f.key])) {
+          told.textContent = '内容已改，请重新测试。'; return;
+        }
         if (result.needs && have.show) have.show(result.needs);
         if (!result.ok) { told.className = 'mcp-said bad'; told.textContent = said(result); detailButton(told, more, result); return; }
         var saved = await call('install-preset', {id: t.id, values: values});
         if (!saved.ok) throw Error(saved.error);
         notes[saved.name] = resultNote(result);
-        d.close(); after();
+        d.close(); after(); reopenDialog(t, saved);
       } catch (e) { told.className = 'mcp-said bad'; told.textContent = plain(e); }
       finally { stop(); go.disabled = false; }
     });
@@ -316,7 +321,7 @@
     row.append(mid);
     var ctl = el('div', 'set-ctl');
     ctl.append(el('span', 'mcp-lab', DEFAULT_LABEL), ui.seg(DEFAULT_LABEL, [['on', '开'], ['off', '关']], t.default_on ? 'on' : 'off', function (v) {
-      call('default', t.name, v === 'on').then(redraw, function (e) { toast(plain(e)); });
+      call('default', t.name, v === 'on').then(function (r) { if (r && r.ok === false) toast(r.error); redraw(); }, function (e) { toast(plain(e)); });
     }));
     ctl.append(waiting(t) ? button('btn sm accent', TRY_NOW, function () { test(t.name, true); }) : button('btn sm subtle', '测试', function () { test(t.name, t.fetches); }),
       button('btn sm subtle', '编辑', function () { editDialog(t); }),
@@ -348,19 +353,20 @@
     return row;
   }
 
-  async function test(name, fetches) {
-    notes[name] = {text: '正在连接…'}; delete details[name]; delete shown[name]; redraw();
-    var timer = fetches ? setTimeout(function () { if (notes[name] && notes[name].text === '正在连接…') { notes[name] = {text: SAY_FETCHING}; redraw(); } }, FETCH_HINT_MS) : null;
+  async function test(name, fetches, batch) {
+    notes[name] = {text: '正在连接…'}; delete details[name]; delete shown[name]; if (!batch) redraw();
+    var timer = fetches ? setTimeout(function () { if (notes[name] && notes[name].text === '正在连接…') { notes[name] = {text: SAY_FETCHING}; after(); } }, FETCH_HINT_MS) : null;
     try { var r = await call('probe', name); notes[name] = resultNote(r); if (detailOf(r)) details[name] = detailOf(r); }
     catch (e) { notes[name] = {text: plain(e), ok: false}; }
     finally { if (timer) clearTimeout(timer); }
-    after();
+    if (!batch) after();
     return notes[name];
   }
 
   async function importDialog() {
     var found;
     try { found = await call('scan'); } catch (e) { toast(plain(e)); return; }
+    if (found.ok === false) { toast(found.error); return; }
     var fresh = found.found.filter(function (f) { return !f.saved; });
     if (!fresh.length) {
       var d0 = dialog('导入这台电脑上已配好的外部工具？', [el('p', '', '这台电脑上没找到其他软件配好的外部工具。')],
@@ -369,7 +375,7 @@
     }
     var list = el('div', 'mcp-list'), boxes = [];
     fresh.forEach(function (f) {
-      var row = el('label', 'mcp-pick'), cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.value = f.name; boxes.push(cb);
+      var row = el('label', 'mcp-pick'), cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.value = f.revision ? f.name + ':' + f.revision : f.name; boxes.push(cb);
       // 带密钥的写明会连同密钥一起导入（写清会带上密钥，不用含糊的说法），密钥怎么存由框底下那句说
       var words = el('span'); words.append(el('span', '', f.name + '  '), el('small', '', '来自 ' + f.from.map(sourceName).join('、') + (f.secrets ? '，连同它的 ' + f.secrets + ' 个密钥一起导入' : '')));
       row.append(cb, words); list.append(row);
@@ -381,10 +387,22 @@
       var names = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
       go.disabled = true;
       var before = await call('status').catch(function () { return {strict: false}; }), done;
+      if (d.closed()) return;
       try { done = await call('import', names); } catch (e) { toast(plain(e)); d.close(); return; }
       d.close();
+      if (done.ok === false) { toast(done.error); return; }
       // 导入的马上试一次：npx、uvx 的这一试就把第一次要下载的下完（最多等 5 分钟），试通才挂给 AI
-      var results = await Promise.all(done.names.map(function (n) { return test(n, (done.fetches || []).indexOf(n) >= 0); }));
+      var results = [], queue = done.names.slice();
+      async function next() {
+        while (queue.length) {
+          var name = queue.shift();
+          results.push(await test(name, (done.fetches || []).includes(name), true));
+        }
+      }
+      var workers = Array.from({length: Math.min(queue.length, 3)}, next);
+      after();
+      await Promise.all(workers);
+      after();
       toast('已导入 ' + done.imported + ' 个，' + results.filter(function (r) { return r && r.ok; }).length + ' 个能用');
       if (done.strict && !before.strict) setTimeout(function () { toast('以后成员只用这里接好的外部工具，不再用别的软件里配的。'); }, 3400);
     };
@@ -410,6 +428,19 @@
     return wrap;
   }
 
+  // 除了 Key 还有别的变了，以前的放行和开关就不算数：存好当场说清变的是哪几处（saved.changed，后台比出来的）、哪几个项目里它现在关着、去哪打开
+  function reopenDialog(t, saved) {
+    var names = saved.reopen || [], more = names.length > 8;
+    if (!names.length && !saved.reopen_unknown) return;
+    var title = t && t.title ? toolTitle(t.title) : saved.name;
+    var d = dialog('「' + title + '」要在项目里重新打开', [
+      el('p', '', '它的' + ((saved.changed || []).join('、') || '设置') + '变了，以前的放行不再算数。' + (names.length
+        ? '这' + (names.length > 1 ? '几' : '一') + '个项目里它现在关着：' + names.slice(0, 8).map(function (n) { return '「' + n + '」'; }).join('、') + (more ? '等 ' + names.length + ' 个' : '') + '。'
+        : '软件这会儿读不到各个项目的开关记录，列不出是哪几个。')),
+      el('p', '', '要接着用，先打开那个项目，再到「设置 → 外部工具」最下面把它打开。')],
+      [button('btn accent', '知道了', function () { d.close(); })]);
+  }
+
   function editDialog(t) {
     var e = t ? t.edit : {}, kind = t ? (t.type === 'stdio' ? 'stdio' : t.type) : 'stdio';
     var name = el('input', 'mcp-in'); name.placeholder = 'bilibili'; name.value = t ? t.name : '';
@@ -431,15 +462,20 @@
     go.onclick = async function () {
       told.className = 'mcp-said'; told.textContent = '正在连接…'; more.textContent = ''; go.disabled = true;
       try {
-        var r = await call('probe-new', form());
+        var tested = form();
+        var r = await call('probe-new', tested);
+        if (d.closed()) return;
+        if (JSON.stringify(tested) !== JSON.stringify(form())) {
+          told.textContent = '内容已改，请重新测试。'; return;
+        }
         if (!r.ok && !(t && t.oauth && r.oauth_required)) {
           told.className = 'mcp-said bad'; told.textContent = said(r); detailButton(told, more, r);
           return;
         }
-        var saved = await call('save', form());
+        var saved = await call('save', tested);
         if (saved.ok === false) { told.className = 'mcp-said bad'; told.textContent = saved.error; return; }
         notes[saved.name] = resultNote(r);
-        d.close(); redraw();
+        d.close(); redraw(); reopenDialog(t, saved);
       } catch (err) { told.className = 'mcp-said bad'; told.textContent = plain(err); }
       finally { go.disabled = false; }
     };
@@ -450,7 +486,10 @@
   function removeDialog(t) {
     var d = dialog('删除 ' + (t.title ? toolTitle(t.title) : t.name) + '？', [el('p', '', '它的密钥也会从本机系统里一起删掉。')],
       [button('btn', '取消', function () { d.close(); }), button('btn accent', '删除', async function () {
-        try { await call('remove', t.name); } catch (e) { toast(plain(e)); }
+        try {
+          var result = await call('remove', t.name);
+          if (result.ok === false) { d.close(); toast(result.error); redraw(); return; }   // 重画一遍：工具可能已经移除了，没成的只是后面收尾
+        } catch (e) { d.close(); toast(plain(e)); redraw(); return; }
         d.close(); delete notes[t.name]; redraw();
       })]);
   }
@@ -470,15 +509,24 @@
   }
 
   async function flip(folder, s, on) {
+    function ask(title, words) {
+      var d = dialog(title, [el('p', '', words)], [button('btn', '不允许', function () { d.close(); }), button('btn accent', '允许这个项目用', async function () {
+        d.close();
+        try {
+          var done = await call('approve', folder, s.name);
+          if (done.again) { ask('没能打开「' + s.name + '」', done.error); return; }   // 放行记录坏了，软件换好了新的：说清楚，就在这个小窗里再点一次
+          if (done.ok !== false) done = await call('project-set', folder, s.name, true);
+          if (done.ok === false && done.error) {   // 没成的原因留在小窗里等人看完
+            var why = dialog('没能打开「' + s.name + '」', [el('p', '', done.error)], [button('btn accent', '知道了', function () { why.close(); })]);
+          }
+        } catch (e) { toast(plain(e)); }
+        redraw();
+      })]);
+    }
     try {
       var r = await call('project-set', folder, s.name, on);
       if (r.ask) {
-        var d = dialog('让 AI 用 ' + s.name + '？', [el('p', '', s.writes_outside ? '它会写项目文件夹以外的位置。软件只能记下它写了什么，拦不住。' : '它会调用别的 AI，用的是那边的额度，软件看不到过程。')],
-          [button('btn', '不允许', function () { d.close(); }), button('btn accent', '允许这个项目用', async function () {
-            d.close();
-            try { await call('approve', folder, s.name); await call('project-set', folder, s.name, true); } catch (e) { toast(plain(e)); }
-            redraw();
-          })]);
+        ask('让 AI 用 ' + s.name + '？', s.writes_outside ? '它会写项目文件夹以外的位置。软件只能记下它写了什么，拦不住。' : '它会调用别的 AI，用的是那边的额度，软件看不到过程。');
         return;
       }
       if (r.ok === false) toast(r.error);

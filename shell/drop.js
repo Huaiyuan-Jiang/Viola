@@ -80,6 +80,8 @@
     var left = r.skipped ? (Array.isArray(paths) ? paths : []).slice(r.limit).map(function (p) { return String(p).split(/[\\/]/).pop(); }) : [];
     var more = r.skipped ? '一次最多收 ' + r.limit + ' 个，另外 ' + r.skipped + ' 个没收' + (left.length ? '（' + left.slice(0, 3).join('、') + (left.length > 3 ? ' 等' : '') + '）' : '') + '。'
                          + (picked ? '再点「添加素材」选上它们。' : '请分几次拖进来。') : '';
+    var missing = items.filter(function (i) { return i.missing; });
+    if (missing.length) more = missing.length + ' 个文件没读到：' + names(missing) + '。' + more;
     var dirLine = !dirs.length ? '' : (dirs.length === 1 ? '「' + dirs[0].name + '」是文件夹，没法整个放进来。打开它，' : names(dirs) + ' 是文件夹，没法整个放进来。打开文件夹，') + '全选里面的文件再拖进来。';
     if (!files.length) { if (dirLine || more) show([dirLine, more], [closer()]); else hide(); return; }
     var total = files.reduce(function (n, i) { return n + i.size; }, 0);
@@ -89,7 +91,7 @@
     var ask = room ? '复制一份到项目里的「' + r.folder + '」文件夹？' + (one ? '它有 ' : '一共 ') + size(total) + (r.free == null ? '' : '，' + r.drive + '还剩 ' + size(r.free)) + '。原文件不动。'
                    : '复制一份要 ' + size(total) + '，' + r.drive + '只剩 ' + size(r.free) + '，放不下。';
     if (picked && room) { copy(project, more); return; }   // 点「添加视频」自己选的：就是要放进来，不再问一遍；有没收的，复制完再说
-    var go = button('复制进来', 'accent', function () { if (token === request && folderNow() === project && !copying) copy(project, '', target); });
+    var go = button('复制进来', 'accent', function () { if (token === request && folderNow() === project && !copying) copy(project, more, target); });
     go.disabled = !room;
     show([head, ask, dirLine, more], [go, button('不复制', '', hide)]); barIs = 'ask';
   }
@@ -111,7 +113,7 @@
     var job = copying; if (!job) return;
     var stop = button('停下', '', function () { stop.disabled = true; job.stopped = true; api.bringStop(); });
     stop.disabled = job.stopped;
-    show(['正在复制…'], [stop]); barIs = 'copy';
+    show(['正在复制…'], [stop]); barIs = 'copy'; job.warned = false;
     if (job.last) progress(job.last);
   }
   function progress(p) {
@@ -137,7 +139,9 @@
     var paths = api.pathsOf(files);
     if (paths.length) {
       e.preventDefault();
-      if (isBusy()) show(['上一批还在复制，这次没贴进来。'], [closer()], true); else handle(paths);
+      if (barIs === 'copy' && copying && copying.project === folderNow()) {
+        if (!copying.warned) { bar.append(el('div', 'bring-words', '上一批还在复制，这次没贴进来。')); copying.warned = true; }
+      } else if (isBusy()) show(['上一批还在复制，这次没贴进来。'], [closer()], true); else handle(paths);
       return chain;
     }
     var all = files.filter(function (f) { return /^image\//.test(f.type); });

@@ -78,6 +78,20 @@ def read(root):
         return {}
 
 
+def drop(path):
+    """删一个文件。Windows 上别的进程正读着它就删不掉：等一下再试，两秒还不行就算了，留着它不碍事，不能为它把正事带倒。删掉了回 True。"""
+    for left in range(40, 0, -1):
+        try:
+            Path(path).unlink(missing_ok=True)
+            return True
+        except PermissionError:
+            if left > 1:
+                time.sleep(0.05)
+        except OSError:
+            break
+    return False
+
+
 def write(root, **fields):
     root = Path(root)
     temp = root / (STATUS + f'.{os.getpid()}.tmp')
@@ -88,7 +102,7 @@ def write(root, **fields):
             return
         except PermissionError:
             time.sleep(0.05)
-    temp.unlink(missing_ok=True)
+    drop(temp)
 
 
 STARTING = 15   # 刚起、还没来得及写状态的那一份，这么久之内算它在
@@ -120,7 +134,7 @@ def add_waiter(root, out):
 
 
 def drop_waiter(root, out):
-    (Path(root) / WAITING / (Path(out).name + '.json')).unlink(missing_ok=True)
+    drop(Path(root) / WAITING / (Path(out).name + '.json'))   # 没删掉的留在那里：下一次准备好时再看一眼，做完的、在转的 resume 都不会重做
 
 
 def _hold(root):
@@ -204,7 +218,7 @@ def _resume_all(root):
                 main.resume(out, count=False)
         except Exception:   # noqa: BLE001  一份接不上不能拖住别的：下一次有人来问时 fetch 还会再接
             pass
-        item.unlink(missing_ok=True)
+        drop(item)
 
 
 def keep(root, argv, ready, cwd):
@@ -231,7 +245,7 @@ def keep(root, argv, ready, cwd):
         time.sleep(RETRY)
     if ok:
         write(root, pid=os.getpid(), born=me, t0=state['t0'], at=time.time(), stage='done')
-        (root / RECORD).unlink(missing_ok=True)
+        drop(root / RECORD)
         _resume_all(root)
         return 'done'
     write(root, pid=os.getpid(), born=me, t0=state['t0'], at=time.time(), stage='failed', code=code, why=why)

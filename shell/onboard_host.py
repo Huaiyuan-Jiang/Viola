@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from shell import onboard_programs as programs  # noqa: E402
-from shell.onboard_install import SIZE_MB, TITLES as INSTALLABLE, online  # noqa: E402
+from shell.onboard_install import SIZE_MB, TITLES as INSTALLABLE, bring_back, online  # noqa: E402
 
 # 本机已经登录好、不用做任何事就能用的别家（不在核心的 offers 里，这里补上）
 SIGNED = {'claude': 'Claude', 'codex': 'ChatGPT', 'agy': 'Gemini（Antigravity）', 'gemini': 'Gemini 命令行版'}
@@ -332,6 +332,7 @@ def scan(payload):
     # 照用户记下的那个回答（op look）：答了让看才找。没答、答了不看：只认软件自己代装在 programs 下面的和正在用的那几家，别的不找、不起
     from core.bases import consent
     see = consent.answer() is True and payload.get('look') is not False
+    bring_back(programs.programs_dir())   # 上次重装换到一半就退出的，先把旧的挪回原处再认
     found, own = programs.scan() if see else programs.own_only(), ()
     if see:
         programs.on_path()   # 刚找到的 ACP 程序（PATH 以外的），下面列接入单（acp_offers）时就找得到
@@ -581,10 +582,14 @@ def login(pid):
     try:
         from core.bases.base import spawn, kill_tree
     except ImportError:
-        spawn = lambda a, **kw: subprocess.Popen(a, creationflags=programs.HIDE, **kw)  # noqa: E731
+        spawn = lambda a, **kw: subprocess.Popen(a, **kw)  # noqa: E731
         kill_tree = lambda p: p.kill()  # noqa: E731
-    proc = spawn([*argv, *LOGIN[pid][0]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                 creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None)
+    try:
+        proc = spawn([*argv, *LOGIN[pid][0]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None)
+    except OSError:
+        say(done=True, signedIn=False)
+        return 1
     timer = threading.Timer(LOGIN_WAIT, lambda: kill_tree(proc))
     timer.daemon = True
     timer.start()

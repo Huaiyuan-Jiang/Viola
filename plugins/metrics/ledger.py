@@ -13,7 +13,6 @@ from .fetch import FIELDS
 FOLDER = '数据回收'
 TRACKS = '跟踪单.json'
 LEDGER = '账本.jsonl'
-MAX_LINES = 200000
 
 
 class Bad(Exception):
@@ -89,17 +88,22 @@ def clean_track(ident, row):
     return out
 
 
-def tracks(work):
+def tracks(work, *, writing=False):
     path = folder(work) / TRACKS
     try:
         if linked(path):
             raise Bad('跟踪单是一个链接，不读。')
         got = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError):
+        raise Bad('跟踪单读不出来，原文件已保留。请检查文件是否被占用或损坏。') from None
     if not isinstance(got, dict):
-        return {}
-    cleaned = {str(k): clean_track(str(k), v) for k, v in got.items()}
+        raise Bad('跟踪单格式不对，原文件已保留。请检查后重试。')
+    cleaned = {k: clean_track(k, v) for k, v in got.items()}
+    if writing and any(not k or cleaned[k] is None or any(cleaned[k][key] != value for key, value in row.items())
+                       for k, row in got.items()):
+        raise Bad('跟踪单里有损坏的条目，原文件已保留。请修好后再登记或导入。')
     return {k: v for k, v in cleaned.items() if v is not None}
 
 
@@ -115,26 +119,35 @@ def save_tracks(work, rows):
 
 def snapshots(work):
     """账本里的每一条（读不出的行跳过）。"""
+    return list(iter_snapshots(work))
+
+
+def iter_snapshots(work):
     path = folder(work) / LEDGER
-    out = []
+    if linked(path):
+        raise Bad('账本是一个链接，不读。')
     try:
-        if linked(path):
-            raise Bad('账本是一个链接，不读。')
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines()[:MAX_LINES]:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict) and isinstance(row.get('id'), str) and number(row.get('fetched')):
-                for name in FIELDS + ('age_h',):   # 手改坏了的数（文字、负数、nan）去掉这个字段，不当成 0 也不让报告崩
-                    if name in row and not (number(row[name]) and row[name] >= 0):
-                        del row[name]
-                row['settled'] = row.get('settled') is True
-                if 'plays' in row:   # 没有播放数的一行没法用，也不能显示成播放 0
-                    out.append(row)
+        stream = path.open(encoding='utf-8', errors='replace')
+    except FileNotFoundError:
+        return
     except OSError:
-        pass
-    return out
+        raise Bad('打不开账本，请检查文件权限后重试。') from None
+    try:
+        with stream as source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(row, dict) and isinstance(row.get('id'), str) and number(row.get('fetched')):
+                    for name in FIELDS + ('age_h',):   # 手改坏了的数（文字、负数、nan）去掉这个字段，不当成 0 也不让报告崩
+                        if name in row and not (number(row[name]) and row[name] >= 0):
+                            del row[name]
+                    row['settled'] = row.get('settled') is True
+                    if 'plays' in row:   # 没有播放数的一行没法用，也不能显示成播放 0
+                        yield row
+    except OSError:
+        raise Bad('账本没有读完，请检查磁盘后重试。') from None
 
 
 def append(work, row):
@@ -162,8 +175,13 @@ def append_many(work, rows):
 def latest(rows, settled=True):
     """每条作品最近的一次（settled：只算满 72 小时的）：{编号: 行}。"""
     out = {}
-    for row in sorted(rows, key=lambda r: r['fetched']):
+    for row in rows:
         if settled and not row.get('settled'):
             continue
-        out[row['id']] = row
+        update_latest(out, row)
     return out
+
+
+def update_latest(out, row):
+    if row['id'] not in out or row['fetched'] >= out[row['id']]['fetched']:
+        out[row['id']] = row

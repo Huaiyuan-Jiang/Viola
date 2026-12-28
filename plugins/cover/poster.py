@@ -1,6 +1,7 @@
 """图文海报。文字和素材由项目提供，按 A4 印刷尺寸排版。"""
 import json
 
+from . import traced
 from .common import Bad, IMAGE_EXTS, find_font, inside
 
 try:
@@ -54,8 +55,8 @@ def content(work, source):
     return data
 
 
-def photo(work, name, box=None):
-    _, path = inside(work, name)
+def photo(work, name, box=None, guess=True):
+    _, path = inside(work, name, guess=guess)
     if path.suffix.lower() not in IMAGE_EXTS:
         raise Bad('请用普通图片。')
     try:
@@ -79,7 +80,7 @@ def photo(work, name, box=None):
 def logo_image(work, data):
     if '标志' not in data:
         return None
-    logo = photo(work, data['标志'], data.get('标志范围'))
+    logo = photo(work, data['标志'], data.get('标志范围'), guess=False)
     if '标志范围' in data:
         # 从参考稿截来的标志只清理与四角连通的浅色纸底，保留标志内部的白字。
         paper = logo.convert('RGB')
@@ -299,4 +300,6 @@ def run(args, ctx):
             if fmt == 'JPEG':
                 page.thumbnail((1000, 1415))
             page.save(dest, fmt, dpi=(300, 300), quality=95)
+        if fmt != 'PDF':
+            traced.made(work, path, '海报')
     return '已排好 A4 海报，2480×3508 像素，300 DPI。' + '、'.join(r for r, _ in targets) + '。请看核对小图，确认文字和图片齐全、清晰。', 0

@@ -26,6 +26,9 @@ PREFIX = 'creator-mcp/'   # 凭据管理器里软件自己的条目都以它开�
 CHUNKED = '__CHUNKED__:'
 LOGIN_REQUIRED = '请到「设置 > 外部工具（MCP）」登录或重新登录。'
 SENSITIVE_KEY = re.compile(r'KEY|TOKEN|SECRET|AUTH|COOKIE|PASSWORD|PASSWD|CREDENTIAL', re.I)
+# 一整句请求头写成的一个参数，到令牌前面为止：switch 是写在同一个参数里的开关（--header=），kind 是令牌前面的 Bearer 这类
+HEADER_ARG = re.compile(r'(?P<switch>-H=?|--?[a-z][\w.-]*=)?(?P<name>[a-z][\w-]*)\s*:\s*'
+                        r'(?P<kind>(?:Bearer|Basic|Token|Api-?Key|Key|Digest|Bot|OAuth|SSWS|Splunk|GenieKey)\s+)?(?=\S)', re.I)
 
 
 class Problem(Exception):
@@ -111,7 +114,17 @@ def project_key(work):
     return os.path.normcase(os.path.realpath(str(work)))
 
 
+def revoked(given, kind, name):
+    """用户换过这个工具的命令或地址（或者删了、改了名），它以前的放行（approved）、项目开关（switches）就不算数了。外壳把名字记在 外部工具.json 里，
+    和新命令同一次写进去，然后才去清两份项目记录：清到一半断了、清不掉，旧的放行也套不到新命令上。"""
+    marks = given.get('revoked') if isinstance(given, dict) else None
+    names = marks.get(kind) if isinstance(marks, dict) else None
+    return isinstance(names, list) and name in names
+
+
 def approved(name, work):
+    if revoked(read_json(user_dir() / TOOLS, {}), 'approved', name):
+        return False
     table = read_json(user_dir() / APPROVED, {})
     listed = (table.get('projects') or {}).get(project_key(work)) if isinstance(table, dict) else None
     return isinstance(listed, list) and name in listed
@@ -126,7 +139,7 @@ def chosen(given, work):
     listed = table.get('projects') if isinstance(table, dict) and isinstance(table.get('projects'), dict) else {}
     mine = listed.get(project_key(work)) if work else None
     if isinstance(mine, dict):
-        on = mine['on'] if isinstance(mine.get('on'), list) else default
+        on = [n for n in mine['on'] if not revoked(given, 'switches', n)] if isinstance(mine.get('on'), list) else default
         off = mine['off'] if isinstance(mine.get('off'), list) else []
     else:
         project = read_json(Path(work) / '.creator' / 'project.json', {}) if work else {}
@@ -194,6 +207,16 @@ def has_authorization(headers):
     return isinstance(headers, dict) and any(str(k).lower() == 'authorization' for k in headers)
 
 
+def header_arg(switch, value):
+    """这个参数是不是一整句请求头：--header "Authorization: Bearer 令牌"、-H "X-API-Key: 令牌"、--header=… 都是。switch 是它前面那个参数。
+    是就回匹配：name 是请求头的名字，end() 是令牌从第几个字开始。令牌那里写的是 ${变量名} 的不算，那不是令牌。"""
+    head = HEADER_ARG.match(value)
+    if not head or re.fullmatch(r'\$\{\w+\}', value[head.end():]):
+        return None
+    switch = (head['switch'] or switch).rstrip('=')
+    return head if switch == '-H' or 'header' in switch.lower() or head['name'].lower().endswith('authorization') else None
+
+
 def resolve(spec, reader=None):
     """(env, headers, secrets)：把 {"secret": 条目名} 换成真值，只给要启动的那个服务用（环境变量、请求头，导入时带在参数里的也换回参数里）；
     spec 里的 args 原地换成真值后的一份在 spec['_args']。secrets 是全部真值，报错前拿来替换成 ***。"""
@@ -201,7 +224,7 @@ def resolve(spec, reader=None):
 
     def real(key, value):
         if isinstance(value, dict) and isinstance(value.get('secret'), str):
-            value = reader(value['secret'])
+            value = read_chunked_secret(value['secret'], reader)
             secrets.append(value)
         elif SENSITIVE_KEY.search(str(key)):   # a key typed in but not stored yet (a test before saving) is still never shown
             secrets.append(str(value))
@@ -209,7 +232,12 @@ def resolve(spec, reader=None):
     for part in ('env', 'headers'):
         given = spec.get(part) if isinstance(spec.get(part), dict) else {}
         out[part] = {str(key): real(key, value) for key, value in given.items()}
-    spec['_args'] = [real('', a) for a in spec.get('args') or []]
+    args = spec.get('args') or []
+    spec['_args'] = [real('', a) for a in args]
+    for given, before, value in zip(args, ['', *spec['_args']], spec['_args']):   # 一整句请求头：工具只说出令牌那一段时也盖住；以前的版本照原样存着的也一样
+        head = header_arg(before, value)
+        if head and (isinstance(given, dict) or head['kind'] or SENSITIVE_KEY.search(head['name'])) and len(value) - head.end() >= 8:   # 太短的不是令牌，盖了会把 true 这类也盖掉
+            secrets.append(value[head.end():])
     if oauth_enabled(spec) and not has_authorization(out['headers']):
         try:
             target = spec['oauth'].get('token_ref')

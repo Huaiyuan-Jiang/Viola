@@ -19,7 +19,7 @@ def load():
 
 def main(argv):
     if len(argv) < 2 or argv[1] not in ('wait', 'render', 'job', 'prepare', 'fetch') or len(argv) < 3 and argv[1] not in ('prepare', 'fetch'):
-        print("后台写法是 later '@anim' wait 名字（等 anim render 渲完）、later '@anim' render 名字，或 later '@anim' prepare --wait（等动画工具下完）。")
+        print("后台写法是 later anim wait 名字（等 anim render 渲完）、later anim render 名字，或 later anim prepare --wait（等动画工具下完）。")
         return 1
     plugin, render = load()
     work = argv[0]
@@ -30,7 +30,8 @@ def main(argv):
             return 1
         return render.job(work, argv[2], argv[3], '--download' in argv[4:], full='--full' in argv[4:])
     seat, job = os.environ.get('CREATOR_SEAT') or None, os.environ.get('CREATOR_JOB') or ''
-    ctx = dict(work=work, scratch='.creator/scratch', background=True, seat=seat, job=int(job) if job.isdigit() and int(job) else None)
+    ctx = dict(work=work, scratch='.creator/scratch',
+               background=True, seat=seat, job=int(job) if job.isdigit() and int(job) else None)
     text, code = plugin.run(argv[1:], ctx)
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # 软件按 UTF-8 读这份输出；中文 Windows 默认编码写不出中文
     print(text)

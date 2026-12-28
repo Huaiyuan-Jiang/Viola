@@ -30,7 +30,7 @@ from pathlib import Path
 from . import events
 from .desk import project
 
-FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'name', 'effort')
+FIELDS = ('seat', 'base', 'model', 'title', 'trade', 'about', 'read_only', 'stop', 'stop_job', 'name', 'effort')
 INTERNAL = '软件自己出了错，这次没有改动。错误已经记下。'
 PARTIAL = '软件自己出了错，可能只改了一部分，请打开设置看一眼。'
 
@@ -114,10 +114,13 @@ def main():
             p.add_argument('--fixes', type=int, help='这句话更正的是你之前对它说的哪一号')
         if name in ('ask', 'tell'):
             p.add_argument('--shown', default='', help='对话里给用户看的一句短话（窗口按钮发的长请求用）；成员照样收到整段')
+        if name == 'answer':
+            p.add_argument('--listen-click', help=argparse.SUPPRESS)
         if name in ('tell', 'answer'):
             p.add_argument('to', help='tell 写成员的名字，answer 写问题编号')
         if name in ('ask', 'tell', 'answer'):
             p.add_argument('text')
+            p.add_argument('--run', default='', help=argparse.SUPPRESS)   # which hand-over this is: goes into the record with the words, so whoever sent them can find them there
         if name == 'ask':
             p.add_argument('--to', default='viola')
             p.add_argument('--workflow', default='', help='首页选的模式和可选的做法编号')
@@ -140,6 +143,8 @@ def main():
         p = how.add_parser(op)
         for arg in ['folder', '--json', *more]:   # --stop: if it is at work, stop it first
             p.add_argument(arg, **dict(action='store_true') if arg in ('--json', '--stop') else {})
+        if op != 'add':
+            p.add_argument('--stop-job', type=int)
         if op != 'remove':   # a seat that only reads and advises; --writable takes it back
             p.add_argument('--read-only', dest='read_only', action='store_const', const=True, default=None)
             p.add_argument('--writable', dest='read_only', action='store_const', const=False, default=None)
@@ -165,9 +170,11 @@ def main():
             result = project.cancel(args.folder, args.seat, args.by, args.jobs or '') if args.action == 'cancel' else project.resume(args.folder)
         else:
             extra = dict(card=events.load(args.card) if args.card else None, limit_s=args.limit) if args.action == 'ask' else dict(fixes=getattr(args, 'fixes', None))
+            if getattr(args, 'listen_click', None):
+                extra['card'] = dict(listen_click=args.listen_click)
             if getattr(args, 'workflow', ''):
                 extra['card'] = dict(extra.get('card') or {}, workflow=args.workflow)
-            extra.update(shown=getattr(args, 'shown', ''))
+            extra.update(shown=getattr(args, 'shown', ''), run=args.run)
             result = project.send(args.folder, args.action, args.to, args.text, **extra)
         show({k: result[k] for k in ('status', 'group', 'why', 'rounds', 'seconds', 'reply', 'record', 'reach') if k in result})
         sys.exit(0 if result['status'] in ('done', 'handed', 'noted') else 2)

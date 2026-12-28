@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 
+from . import clock
 from .common import IMAGE_EXTS, VIDEO_EXTS, Bad, grab_frame, inside, missing_lib, out_path, probe_video, stamp, timeline_rel
 from .mended import Held, mended, noted
 
@@ -106,6 +107,7 @@ def rows_from_timeline(work, rel, why=''):
         rows.append({'no': f'S{n:02d}', 'start': s, 'end': s + d, 'desc': desc, 'line': '\n'.join(said), 'note': '，'.join(notes),
                      'media': media if media and not c.get('solid') else None,
                      'at': float(c.get('in', 0)) + d * float(c.get('speed') or 1) / 2 if not c.get('freeze') else float(c.get('in', 0))})
+        rows[-1]['used'] = (rows[-1]['media'], float(c.get('in') or 0) + (.002 if c.get('freeze') else d * float(c.get('speed') or 1)))   # 这一行用到素材的第几秒。小图换成备好的那一张以后也照它查
         rows[-1].update(picture(swap.look, s, media, float(c.get('in') or 0)))
     return Path(norm).stem, rows, swap
 
@@ -144,6 +146,21 @@ def rows_from_list(work, rel):
     return Path(norm).stem, rows
 
 
+def unsure(work, media, end, row, probes):
+    """这一行用到了时刻往回跳过的 ts、mpg 里说不准的那一截没有：取出来的小图可能不是预览里的那一处，这一行就不放。一份素材只问一次，查不成的照放。"""
+    if ('时刻', media) not in probes:
+        try:
+            probes['时刻', media] = clock.jump(inside(work, media, what='素材', example='素材/a.mp4')[1], work, 15) if Path(media).suffix.lower() in VIDEO_EXTS else None
+        except (clock.Unread, Bad):
+            probes['时刻', media] = None
+    since = probes['时刻', media]
+    if since is None:
+        return False
+    if end is None:   # 照清单做的：只取一帧
+        end = float(row['frame']) / (probe_video(Path(work) / media)['fps'] or 30) if row.get('frame') is not None else float(row.get('at') or 0)
+    return end > since + 1e-3
+
+
 def thumb_bytes(work, row, scratch, probes, problems):
     """取这一行的缩略图（JPEG 字节）；取不到返回 None 并记一句原因。"""
     media = row.get('media')
@@ -151,10 +168,13 @@ def thumb_bytes(work, row, scratch, probes, problems):
         return None
     try:
         rel, path = inside(work, media, what='素材', example='素材/a.mp4')
-    except Bad:
-        problems.append(f'{row["no"]}：素材 {media} 不在项目里或不存在')
+    except Bad as exc:
+        problems.append(f'{row["no"]}：{exc}')
         return None
     try:
+        used, end = row.get('used') or (media, None)
+        if used and unsure(work, used, end, row, probes):
+            raise Bad(f'「{Path(used).name}」' + clock.LOOK.rstrip('。'))
         if path.suffix.lower() in IMAGE_EXTS:
             im = Image.open(path)
         elif path.suffix.lower() in VIDEO_EXTS:
@@ -165,6 +185,9 @@ def thumb_bytes(work, row, scratch, probes, problems):
                 if not probes[rel]['fps']:
                     raise Bad('读不出帧率，没法按帧号取帧')
                 at = float(row['frame']) / probes[rel]['fps']
+            from . import masked
+            rel, at, _ = masked.still(work, rel, at, '分镜图', Bad)
+            path = Path(work) / rel
             tmp = scratch / f'{abs(hash((rel, round(at, 3))))}.jpg'
             grab_frame(path, at, tmp)
             im = Image.open(tmp)
@@ -172,7 +195,9 @@ def thumb_bytes(work, row, scratch, probes, problems):
         else:
             problems.append(f'{row["no"]}：{Path(rel).name} 既不是图片也不是视频')
             return None
-        im = im.convert('RGB')
+        rgba = im.convert('RGBA')
+        im = Image.new('RGB', rgba.size, '#202020')
+        im.paste(rgba, mask=rgba.getchannel('A'))
         im.thumbnail((THUMB_W, THUMB_W * 3))
         buf = io.BytesIO()
         im.save(buf, 'JPEG', quality=85)

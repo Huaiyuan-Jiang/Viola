@@ -8,9 +8,11 @@ import shutil
 import subprocess
 import unicodedata
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
-from .common import HIDE, Bad, arg_error, inside, own_folder, probe
+from . import masked, traced
+from .common import masked_along, select_cmd, HIDE, Bad, arg_error, inside, own_folder, probe
 
 SCRIPT = Path(__file__).with_name('find.ps1')
 STILL = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
@@ -45,30 +47,55 @@ def norm(text):
     return ''.join(c for c in unicodedata.normalize('NFKC', str(text)).lower() if not c.isspace())
 
 
+def showing(path, info, frame):
+    """帧不匀的录屏，画面不动的时候没有新的一帧，第 frame 格上取不到东西。回那一刻正显示着的画面在第几格（前面最近的一帧），
+    超出片长的、读不出的回 None。"""
+    fps, t0 = info['fps'], info['t0']
+    if not 0 <= frame / fps < (info.get('duration') or 0):
+        return None
+    at = t0 + float((frame + .5) / fps)
+    try:
+        done = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+                               '-read_intervals', f'{max(0., at - 1):.6f}%{at + 1:.6f}', '-of', 'json', str(path)],
+                              capture_output=True, timeout=60, creationflags=HIDE)   # 从前一个关键帧读起，前面最近的一帧一定在里面
+        times = [float(p['pts_time']) for p in json.loads(done.stdout)['packets'] if 'pts_time' in p]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    before = [t for t in times if t <= at]
+    return Fraction(round((max(before) - t0) * 10**6), 10**6) * fps if before else None
+
+
 def read(work, rel, path, info, frame):
-    """认这一帧上的字：{width, height, lines: [{text, words: [{text, x, y, w, h}]}]}，坐标是素材画面的像素。认过的同一帧不再认。"""
+    """认这一帧上的字：{width, height, lines: [{text, words: [{text, x, y, w, h}]}], told 遮挡没做满、没过检查时要先说的话}，坐标是素材画面的像素。认过的同一帧不再认。"""
     shell = powershell()
     if not shell:
         raise Bad('位置未核，认字要用 Windows 自带的文字识别，这台电脑上没有。照旧用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     folder = own_folder(work, '.creator/scratch/gfx/认字')
-    st = path.stat()
-    key = hashlib.sha1(f'{rel}|{st.st_size}|{st.st_mtime_ns}|{frame}'.encode('utf-8')).hexdigest()[:16]
+    rel, path, info, frame, _, _, told = masked_along(work, rel, path, info, frame, 1, '认字')
+    key = hashlib.sha1(f'遮后按帧|{rel}|{masked._sha(path)}|{frame}'.encode('utf-8')).hexdigest()[:16]
     cached = folder / f'{key}.json'
     if cached.is_file():
         try:
             got = json.loads(cached.read_text(encoding='utf-8'))
             if isinstance(got, dict) and isinstance(got.get('lines'), list) and all(isinstance(got.get(k), (int, float)) for k in ('width', 'height')):
-                return got   # 缓存被改成别的样子就当没认过，重认
+                return dict(got, told=told)   # 缓存被改成别的样子就当没认过，重认
         except (OSError, ValueError, RecursionError):
             pass
     w, h = info['width'], info['height']
     up = 2 if max(w, h) < 1600 else 1   # 小图放大一倍再认，小字认得准些
     png = folder / f'{key}.png'
-    seek = [] if Path(rel).suffix.lower() in STILL else ['-ss', f'{float(frame / info["fps"]) + (info.get("start") or 0):.4f}']
+    scale = f'scale={w * up}:{h * up}:flags=lanczos'
+    if Path(rel).suffix.lower() in STILL:
+        cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(path), '-frames:v', '1',
+               '-vf', scale, '-update', '1', '-y', str(png)]
+    else:
+        cmd = select_cmd(path, info, frame, frame, scale, 'rgb24', png=png)
     try:
-        done = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', *seek, '-i', str(path), '-frames:v', '1',
-                               '-vf', f'scale={w * up}:{h * up}:flags=lanczos', '-update', '1', '-y', str(png)],
+        done = subprocess.run(cmd,
                               capture_output=True, timeout=60, creationflags=HIDE)
+        if not done.returncode and not png.is_file() and Path(rel).suffix.lower() not in STILL and (now := showing(path, info, frame)) is not None:
+            done = subprocess.run(select_cmd(path, info, now, now, scale, 'rgb24', png=png),
+                                  capture_output=True, timeout=60, creationflags=HIDE)
     except (OSError, subprocess.SubprocessError):
         raise Bad('取这一帧没成功（ffmpeg 没装好或超时）。') from None
     if done.returncode or not png.is_file():
@@ -98,7 +125,7 @@ def read(work, rel, path, info, frame):
             lines.append(dict(text=str(ln.get('text', '')), words=words))
     data = dict(width=w, height=h, lang=raw.get('lang', ''), lines=lines)
     cached.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-    return data
+    return dict(data, told=told)
 
 
 def span(words):
@@ -390,6 +417,7 @@ def preview(work, path, data, choices):
                 d.rectangle((x,y,x+w,y+h), outline='#ec2448', width=3)
                 d.text((max(0,x-22),max(0,y-14)), str(n), fill='white', stroke_width=2, stroke_fill='black')
         image.save(out)
+        traced.made(work, out, '认字预览')
     except OSError:
         return '候选预览未核，请检查图片能否打开。'
     return '候选预览：' + out.relative_to(Path(work).resolve()).as_posix()
@@ -469,12 +497,15 @@ def run(args, ctx):
         frame = int(frame)
     except ValueError:
         raise Bad(f'--frame 要写整数，你写的是 {frame!r}。') from None
+    if frame < 0 or (info.get('frames') and frame >= info['frames']):
+        raise Bad('帧号超出素材范围，请从第 0 帧开始数。')
     data = read(work, rel, path, info, frame)
     W, H = data['width'], data['height']
+    first = f'先看这个：{data["told"]}\n' if data.get('told') else ''
     if not data['lines']:
-        return f'{rel} 上没认出字，位置未核。先用 gfx mark {rel} --grid 出坐标格子图读坐标。', 1
+        return f'{first}{rel} 上没认出字，位置未核。先用 gfx mark {rel} --grid 出坐标格子图读坐标。', 1
     if not phrases:
-        return '\n'.join([f'{rel}（{W}×{H}）认出 {len(data["lines"])} 行字，位置是画面的比例：'] + lines_text(data, 60)
+        return first + '\n'.join([f'{rel}（{W}×{H}）认出 {len(data["lines"])} 行字，位置是画面的比例：'] + lines_text(data, 60)
                          + [GUIDE, f'要框哪几个字就写 gfx mark {rel} --find "那几个字"，或者 gfx find {rel} "那几个字" 先看位置。']), 0
     out = [f'{rel}（{W}×{H}）：']
     specs = boxes_for(data, phrases, reports=out, source=(work,path), query=True)
@@ -482,4 +513,4 @@ def run(args, ctx):
     for phrase, coords in zip(phrases,specs):
         out.append(f'「{phrase}」框住它写 --box {coords}')
         out.append(f'照抄：gfx mark {rel}' + (f' --frame {frame}' if Path(rel).suffix.lower() not in STILL else '') + f' --find "{phrase}" --bake')
-    return '\n'.join(out), 0
+    return first + '\n'.join(out), 0

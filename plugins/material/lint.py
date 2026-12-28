@@ -114,10 +114,10 @@ def _split(rows, i, parts):
     return out
 
 
-def check(path, rows=None):
+def check(path, rows=None, *, text=None):
     """读表加核规矩：(读通的行, 全部毛病)。rows 是转写（拿不到就只核格式）；止比起小这类没建议值的，有转写时建议改回这句原来的秒数。"""
     problems = []
-    entries = sheet.read(path, problems)
+    entries = sheet.read(path, problems, text=text)
     if rows:
         count = {}
         for e in entries:

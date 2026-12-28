@@ -407,10 +407,6 @@ def backdrop(doc, c, t, box):
             continue
         cl, ct, cr, cb = L['crop']
         fx, fy = 1 - cl - cr, 1 - ct - cb
-        if L['fh']:
-            u1, u2 = 1 - u2, 1 - u1
-        if L['fv']:
-            v1, v2 = 1 - v2, 1 - v1
         return ('media', cc.get('media'), source_time(doc, cc, t), (cl + u1 * fx, ct + v1 * fy, (u2 - u1) * fx, (v2 - v1) * fy), cc)
     return ('bg', luma(bg), None)
 
@@ -467,7 +463,7 @@ def grab(work, items, timeout=2):
         path = media_path(work, rel)
         if path is None:
             return None
-        cmd += (['-ss', f'{at:.3f}'] if at is not None else []) + ['-i', str(path)]
+        cmd += ['-dts_delta_threshold', '1000000'] + (['-ss', f'{at:.3f}'] if at is not None else []) + ['-i', str(path)]
         w, h = max(.002, w), max(.002, h)
         parts.append(f'[{n}:v]crop=max(1\\,iw*{w:.4f}):max(1\\,ih*{h:.4f}):iw*{x:.4f}:ih*{y:.4f},scale=32:18,format=gray[v{n}]')
     graph = ';'.join(parts) + (';' + ''.join(f'[v{n}]' for n in range(len(items))) + f'hstack=inputs={len(items)}[o]' if len(items) > 1 else '')
@@ -547,7 +543,7 @@ def levels(work, rel, at, dur, timeout=2):
     from .main import hear_from
     seek, cut = hear_from(path, round(at, 3), round(dur, 3))
     try:
-        done = subprocess.run([exe, '-v', 'info', '-nostdin', *seek, '-i', str(path), '-vn', '-af', cut + ',volumedetect', '-f', 'null', '-'],
+        done = subprocess.run([exe, '-v', 'info', '-nostdin', '-dts_delta_threshold', '1000000', *seek, '-i', str(path), '-vn', '-af', cut + ',volumedetect', '-f', 'null', '-'],
                               capture_output=True, timeout=room(timeout), creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -604,7 +600,7 @@ def peaks(work, rel, at, half=0.5, step=0.02, timeout=2):
     from .main import hear_from
     seek, cut = hear_from(path, round(t0, 3), round(at + half - t0, 3))
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', *seek, '-i', str(path), '-vn', '-af',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', *seek, '-i', str(path), '-vn', '-af',
                                f'{cut},aresample=8000,asetnsamples=n={n}:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-',
                                '-f', 'null', '-'], capture_output=True, timeout=room(timeout), creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):

@@ -124,12 +124,16 @@ def analyse(rows, ch, win, silence_db=-50.0, silence_min=0.3, clip_db=-0.1, tp=N
                     "active_share_pct": round(100 * sum(active) / len(active), 1) if active else 0.0,
                     "silent_whole_segment": not any(active)})
     f["channels"] = per
-    sides = [p for p in per]
     f["one_sided"] = None
     if ch == 2 and rows:
-        a, b = per
-        loud, quiet = (a, b) if (a["active_share_pct"] >= b["active_share_pct"]) else (b, a)
-        if loud["active_share_pct"] > 0 and (quiet["active_share_pct"] < 10 or (loud["rms_median_dbfs"] - quiet["rms_median_dbfs"]) > 25):
+        # 两边都安静的窗口不参与声道比较，避免长留白稀释相同的两路声音。
+        active = [x["rms"] for x in rows if max(x["rms"]) > silence_db]
+        # 比平常的响度低 25 分贝以上算没声音。两个人各占一个声道轮流说，每一边都有说话的时候，不算只有一边。
+        floor = max(silence_db, statistics.median(map(max, active)) - 25) if active else 0
+        counts = [sum(pair[i] > floor for pair in active) for i in (0, 1)]
+        quiet_side = counts.index(min(counts))
+        if min(counts) < .1 * len(active):
+            loud, quiet = per[1 - quiet_side], per[quiet_side]
             f["one_sided"] = {"sound_on_channel": loud["channel"], "quiet_channel": quiet["channel"],
                               "meaning": f"几乎只有第 {loud['channel']} 声道有声音，第 {quiet['channel']} 声道几乎是静的"}
     allsil = [all(v <= silence_db for v in x["rms"]) for x in rows]
@@ -251,7 +255,7 @@ def attack(rows, win):
 def _pcm(path, start, dur, stream):
     """单声道 16 kHz 的样本（最多 SIMILAR_SECONDS 秒），用来比两段声音。"""
     seek, cut = hear_from(path, round(start, 4), round(min(dur, SIMILAR_SECONDS), 4))
-    cmd = [ff.find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", "error", *seek,
+    cmd = [ff.find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-v", "error", "-dts_delta_threshold", "1000000", *seek,
            "-i", path, "-map", f"0:a:{stream}", "-af", cut, "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
     code, out, err = ff.run(cmd, timeout=120, binary=True)
     if code != 0 or len(out) < 3200:

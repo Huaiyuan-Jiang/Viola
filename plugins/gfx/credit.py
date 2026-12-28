@@ -101,11 +101,14 @@ def run(args, ctx):
         films.append((film, match.strip()))
     if sum(1 for _, m in films if not m) > 1:
         raise Bad('只有一部片可以不写「=文件名里的字」（它标其余所有画面片段）；几部片都要写 片名=文件名里的字。')
-    taken, jobs = set(), []
+    taken, jobs = {}, []
     for film, match in sorted(films, key=lambda f: not f[1]):
         spans = spans_for(doc, match, taken)
         for _, _, ids in spans:
-            taken.update(ids)
+            for cid in ids:
+                if cid in taken:
+                    raise Bad(f'片段 {cid} 同时匹配《{taken[cid]}》和《{film}》。请把 --film 的关键词写得更具体。')
+                taken[cid] = film
         if not spans:
             where = f'素材路径里带「{match}」的' if match else '不在 时间线/处理过的素材/ 下面的'
             raise Bad(f'{name} 的画面轨上没有{where}片段，没有可标的。cut show {name} 看素材路径，--film 的文件名里的字照它写。')

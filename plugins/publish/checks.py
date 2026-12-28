@@ -17,6 +17,10 @@ class Bad(Exception):
     """要原样说给成员听的话。"""
 
 
+class Wait(Bad):
+    """停下来等用户点头（退出码 EXIT_WAIT）。"""
+
+
 def now():
     return datetime.now(BJ)
 

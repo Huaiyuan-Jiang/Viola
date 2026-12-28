@@ -320,7 +320,7 @@ def _new_side(c):
     return (before[:m.start()] if m else OLDVAL.sub(' ', before)) + ' ' + after
 
 
-def edit(old, new, topic=None, keep=None):
+def edit(old, new, topic=None, keep=None, seen=None):
     """用户在设置里改一条：按去掉来源后的原文认。topic 是用户手选的类别，不给就照新字猜。
     改完和别的条相反：keep 不给就不存，回 {clash: [相反的那几条]} 让用户选；keep='new' 存下、删掉相反的；keep='old' 不改。"""
     new = check_text(new)
@@ -332,7 +332,7 @@ def edit(old, new, topic=None, keep=None):
                 moved = _kept_params(params.get(memory_mod()._canon(t)), new)
                 others = [r for j, r in enumerate(rows) if j != i and not _same(r[1], new)]   # 改成和别的条一样：并成一条
                 hit = _clashes(new, others, params, moved)
-                if hit and keep != 'new':
+                if hit and (keep != 'new' or seen is not None and hit != seen):
                     return dict(ok=True, kept='old') if keep == 'old' else dict(clash=hit)
                 row = (_topic(topic) if topic else guess_topic(new, k), new + (re.search(r'（[^（）]*\d{4}-\d\d-\d\d）$', t) or [''])[0])
                 rows = [row if j == i else r for j, r in enumerate(rows) if j == i or r in others and not any(_same(r[1], h) for h in hit)]
@@ -597,7 +597,7 @@ def cards(folder=None, states=('open', 'later')):
     return out
 
 
-def confirm(cid, keep, replace=()):
+def confirm(cid, keep, replace=(), seen=None):
     """用户在卡上按「记住勾上的」。keep: {条目编号: 改过的字或 None}，没在 keep 里的都不记。回 {kept, dropped}。
     replace：和已记的相反、用户选了「留这条」的条目编号，记它时删掉相反的旧条；勾了但没选的不存，回一句让用户先选。"""
     keep = {int(k): v for k, v in (keep or {}).items()}
@@ -634,7 +634,7 @@ def confirm(cid, keep, replace=()):
                         kept += 1
                         continue
                     hit = _conflicts(pool, it, rows, params, text)
-                    if hit and it['id'] not in replace:
+                    if hit and (it['id'] not in replace or seen is not None and hit != seen.get(str(it['id']))):
                         raise ValueError(CLASH_SAID.format(n=1))
                     for old in scoped.conflict(pool['items'], it['scope'], it['id']):
                         if old['text'] in hit:
@@ -645,7 +645,7 @@ def confirm(cid, keep, replace=()):
                         rows = _add(p, rows, topic, text, it.get('source_project'))
                 else:
                     hit = _clashes(text, rows, params, it.get('set'), it.get('replaces'))
-                    if hit and it['id'] not in replace:   # 同一张卡上前一条刚记下、和这条相反
+                    if hit and (it['id'] not in replace or seen is not None and hit != seen.get(str(it['id']))):   # 同一张卡上前一条刚记下、和这条相反
                         raise ValueError(CLASH_SAID.format(n=1))
                     rows = _add(p, [r for r in rows if not any(_same(r[1], h) for h in hit)], topic, text, it.get('source_project'))
                 it.update(text=text, topic=topic, status='approved', kept=False)
@@ -674,7 +674,7 @@ def later(cid):
     return waiting()   # 和左栏的数同一个算法：只数待确认的，说过已记住的不算
 
 
-def single(op, item_id, replace=False):
+def single(op, item_id, replace=False, seen=None):
     """设置里不属于卡的单条（老的 propose 交的）：记住或不记。和已记的相反时，replace=True（用户选了「留这条」）才记，同时删掉相反的。"""
     p = profile()
     if op == 'approve':
@@ -686,7 +686,7 @@ def single(op, item_id, replace=False):
             if it.get('scope'):
                 raise ValueError('请在原来的确认卡上核对范围。')
             hit = _clashes(it['text'], rows, _params(p), it.get('set'), it.get('replaces'))
-            if hit and not replace:
+            if hit and (not replace or seen is not None and hit != seen):
                 raise ValueError(CLASH_SAID.format(n=1))
             rows = _add(p, [r for r in rows if not any(_same(r[1], h) for h in hit)], it.get('topic'), check_text(it['text']), it.get('source_project'))
             it['status'] = 'approved'
@@ -719,8 +719,15 @@ def _home(work):
     return Path(work) / '.creator'
 
 
-def take_proposals(work, seat=None):
-    """收走成员用 memory remember 交在项目里的条目（读完删掉），回 [{text, topic, said, replaces, set}]。seat：只收这一位交的（别人的活结束时不抢走它的）。"""
+def _quarantine(f):
+    try:
+        f.rename(f.with_suffix(f'.{time.time_ns()}.bad'))
+    except OSError:
+        pass
+
+
+def take_proposals(work, seat=None, pending=None, fault=None):
+    """收走成员用 memory remember 交在项目里的条目（确认卡写好后再清理），回 [{text, topic, said, replaces, set}]。seat：只收这一位交的（别人的活结束时不抢走它的）。"""
     folder = _home(work).joinpath(*PROPOSED)
     out = []
     try:
@@ -732,21 +739,23 @@ def take_proposals(work, seat=None):
             row = json.loads(f.read_text(encoding='utf-8'))
             if seat is not None and isinstance(row, dict) and row.get('seat') not in (seat, None):
                 continue
-            if isinstance(row, dict) and isinstance(row.get('text'), str):
-                out.append({k: row.get(k) for k in ('text', 'topic', 'said', 'replaces', 'set', 'scope', 'series', 'asset', 'kind') if k in row})
-        except (OSError, ValueError):
-            pass
-        try:
-            f.unlink()
-        except OSError:
-            pass
+            if not isinstance(row, dict) or not isinstance(row.get('text'), str):
+                raise ValueError()
+        except (OSError, ValueError, RecursionError) as exc:
+            if not isinstance(exc, OSError):
+                _quarantine(f)
+            if fault:
+                fault(type(exc).__name__)
+            continue
+        out.append({k: row[k] for k in ('text', 'topic', 'said', 'replaces', 'set', 'scope', 'series', 'asset', 'kind') if k in row})
+        if pending is not None:
+            pending.append(f)
     return out
 
 
-def _give_back(work, seat, taken):
-    """没写进记忆的放回去，下一件活结束时再收一次，不悄悄丢掉。"""
-    for n, row in enumerate(taken):
-        _put(_home(work).joinpath(*PROPOSED) / f'0_{time.time_ns()}_{n}.json', json.dumps(dict(row, seat=seat), ensure_ascii=False))
+def _received(pending):
+    while pending:
+        pending.pop().unlink(missing_ok=True)
 
 
 def _last(work):
@@ -925,10 +934,10 @@ def start_wrap(desk, trigger='done', fields=None):
 
 def on_end(desk, seat, number, result):
     """一件活结束以后：收成员交的条目；是总结活就出卡；是用户派的、交了东西的活就派总结。出错不影响活本身。"""
-    taken = []
+    pending = []
     try:
         wrap = getattr(desk, 'memory_wrap', None)
-        taken = take_proposals(desk.work, seat)
+        taken = take_proposals(desk.work, seat, pending, lambda why: desk.emit(desk.home, 'memory.fault', error=why))
         if wrap and wrap.get('msg') and seat == desk.viola and desk.msgs[wrap['msg'] - 1].get('got') == number:
             desk.memory_wrap = None
             failed = result.get('status') != 'done'
@@ -939,7 +948,7 @@ def on_end(desk, seat, number, result):
                 facts = measured(desk.work, n)   # 这一单最近一次整片导出的画幅和响度
             items = mark_said(taken, [m['text'] for m in desk.msgs if m['sender'] == 'owner' and m['id'] > wrap['since']]) + facts
             cid = new_card(wrap['project'], str(desk.work), items, '' if failed else str(result.get('reply') or '').strip(), wrap['trigger'], failed)
-            taken = []
+            _received(pending)
             if cid:
                 desk.emit(desk.home, 'memory.card', card=cid, count=len(items))   # 只有卡号和条数，原文在用户目录
             return
@@ -947,16 +956,16 @@ def on_end(desk, seat, number, result):
             since = _last(desk.work)   # 上次总结以后用户说的都算（「以后都要…」可能是上一轮说的）
             said = [m['text'] for m in desk.msgs if m['sender'] == 'owner' and (m.get('got') == number or m['id'] > since)]
             new_card(desk.work.name, str(desk.work), mark_said(taken, said), '', 'note')
-            taken = []
+            _received(pending)
         asked = any(m['sender'] == 'owner' and m.get('got') == number for m in desk.msgs)
         if seat == desk.viola and asked and result.get('status') == 'done' and delivered(result):
             start_wrap(desk, 'done')
     except Exception as error:   # 记忆出错不挡活：记一笔给修的人看
         try:
             desk.emit(desk.home, 'memory.fault', error=type(error).__name__)
-            # 只有读不到、写不进、排不上队、文件坏了才放回去。条目自己怪的不放：下次还是会炸，好的条目也跟着记不进
-            if isinstance(error, (OSError, ValueError)) and not isinstance(error, UnicodeEncodeError):
-                _give_back(desk.work, seat, taken)
+            if isinstance(error, (TypeError, UnicodeEncodeError)):
+                for f in pending:
+                    _quarantine(f)
         except Exception:
             pass
 
@@ -1025,13 +1034,13 @@ def call(op, a):
     if op == 'cards':
         return dict(cards=cards(a.get('folder') or None), waiting=waiting())
     if op == 'confirm':
-        return confirm(str(a.get('card')), a.get('keep') or {}, a.get('replace') or ())
+        return confirm(str(a.get('card')), a.get('keep') or {}, a.get('replace') or (), a.get('seen') or {})
     if op == 'later':
         return dict(waiting=later(str(a.get('card'))))
     if op in ('edit', 'remove') and a.get('itemId') is not None:
         return change_scoped(a['itemId'], a.get('old'), a.get('text', '') if op == 'edit' else None, a.get('topic'))
     if op == 'edit':
-        return edit(a.get('old'), a.get('text'), a.get('topic'), a.get('keep'))
+        return edit(a.get('old'), a.get('text'), a.get('topic'), a.get('keep'), a.get('seen') or [])
     if op == 'remove':
         remove(a.get('old'))
         return dict(ok=True)
@@ -1041,7 +1050,7 @@ def call(op, a):
     if op == 'auto':
         return dict(auto=set_auto(a.get('on')))
     if op in ('approve', 'reject'):
-        single(op, int(a.get('itemId')), bool(a.get('replace')))
+        single(op, int(a.get('itemId')), bool(a.get('replace')), a.get('seen') or [])
         return dict(ok=True)
     if op == 'wrap':   # 剪辑页导出了整片：后台起一个进程，交给正在跑的台子，没有就自己当台子，派 Viola 总结
         folder = Path(str(a.get('folder') or ''))
@@ -1064,8 +1073,12 @@ def desk_main(folder, fields):
     if answer:
         return
     desk = project.open_desk(folder, hold)
+    with desk.lock:   # 上次意外退出时停在半路的活，等用户说一句才接着做：用户自己导出一次不能把它带起来。这次不总结，台子开了就关，什么都不派
+        left = not desk.running and any(desk.wakes(seat, desk.pending(seat)) for seat in desk.seats)
+        desk.open = not left
     try:
-        start_wrap(desk, 'export', json.loads(fields) if fields else {})
+        if not left:
+            start_wrap(desk, 'export', json.loads(fields) if fields else {})
     finally:
         desk.run()
 

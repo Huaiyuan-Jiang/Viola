@@ -1,4 +1,5 @@
 """What the host itself observed about a job: which files changed, which images the model opened."""
+import ast
 import base64
 import ctypes
 import fnmatch
@@ -12,6 +13,7 @@ import stat
 import sys
 import threading
 import time
+import weakref
 from itertools import takewhile
 from pathlib import Path
 
@@ -132,11 +134,16 @@ def sha(path):
         return None
 
 
-def ident(work, rel):
+def ident(work, rel, record=None, expected=None):
     """Which file a path names right now, to tell later whether it still is that file. None: no such file (one gone while looked at too); False: the
     path leads out of the folder; UNREAD: it cannot be looked at. One look, so nothing that goes meanwhile breaks it."""
     try:
         st = not os.path.isabs(relkey(work, rel)) and (Path(work) / rel).stat()
+        if st and expected is not None:
+            w = WATCHES.get(record.as_posix())
+            with (Path(work) / rel).open('rb') as f:
+                if not (w and not w.lost and w.created.get(rel) == st.st_ino and f.read(len(expected) + 1) == expected):
+                    return None
     except (OSError, ValueError) as error:   # a name the system refuses (* ? " < > | on Windows, a NUL) is no file: never what a sentence points at
         return None if isinstance(error, (FileNotFoundError, NotADirectoryError, ValueError)) or getattr(error, 'winerror', None) == 123 else UNREAD
     return st and [st.st_ino, st.st_size, st.st_mtime_ns]
@@ -229,7 +236,7 @@ class Watch:
     def __init__(self, work, skip):
         self.work, self.skip, self.first, self.lost, self.handle, self.thread = Path(work), [s.casefold() + '/' for s in skip], {}, None, None, None
         self.at = self.work / skip[0] if skip and (self.work / skip[0]).is_dir() else self.work   # where it makes the change it waits to see, see settle
-        self.mark, self.marked = None, threading.Event()
+        self.mark, self.marked, self.created = None, threading.Event(), {}
         if os.name == 'nt':
             k = self.k = ctypes.WinDLL('kernel32', use_last_error=True)
             k.CreateFileW.restype = ctypes.c_void_p
@@ -255,7 +262,10 @@ class Watch:
                 number = lambda i: int.from_bytes(raw[at + i:at + i + 4], 'little')   # one 4-byte number of this record
                 step, start = number(0), at + where['name']
                 folder = bool(number(where['attributes']) & 0x10) if ex else None   # 0x10: a folder; the plain form does not say
-                self.take(raw[start:start + number(where['size'])].decode('utf-16-le').replace('\\', '/'), number(4), folder)
+                rel = raw[start:start + number(where['size'])].decode('utf-16-le').replace('\\', '/')
+                self.take(rel, number(4), folder)
+                if ex and number(4) == 1 and self.first.get(rel) == (1, False):   # 第一次新建时的 FileId，替换同名文件不认领
+                    self.created.setdefault(rel.casefold(), int.from_bytes(raw[at + 64:at + 72], 'little'))
                 if not step:
                     break
                 at += step
@@ -406,7 +416,13 @@ def elsewhere(work, record, own=(), keeps=False):
     loud = [relkey(work, os.path.expandvars(folder)) for folder in LOUD_WRITES]   # quiet to read or name, never to write
     found = {(e['how'], e['path']): dict(how=e['how'], path=e['path'], quiet=e['quiet']) for e in log if e['kind'] == 'outside'}   # by a teammate, or earlier in the same work
     folder = str(work)
-    for e in [e for e in log if e['kind'] == 'tool']:
+    calls, failed = {}, set()   # a read turned down, or of nothing there, read nothing: never told as read
+    for n, e in enumerate(log):
+        if e['kind'] == 'tool':
+            calls[e.get('id')] = n
+        elif e['kind'] == 'tool_end' and e.get('ok') is False:
+            failed.add(calls.get(e.get('id')))
+    for e in [e for n, e in enumerate(log) if e['kind'] == 'tool' and not (n in failed and e.get('canon') in ('read', 'read_image'))]:
         how = 'wrote' if e.get('canon') == 'write' else 'read' if e.get('canon') in ('read', 'read_image') else 'named'
         args = e.get('args', {})
         said = list(_mentioned(args, e.get('canon') == 'shell')) if how == 'named' else []   # a file tool is given a path and a file's text
@@ -444,10 +460,10 @@ def _short(path):
     return buf.value if ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024) else ''
 
 
-GUARDED = re.compile(r'反馈设置\.json|shell-settings\.json|低完整性[^/\s"\']*\.json|偏好文件夹\.json|不用问(?:的事)?\.md|插件密钥|发布账号\.json|外部工具(?:_放行|_项目开关)?\.json|飞书/+允许名单\.json|发布台账|备选ai\.json|remote_secrets|prefs_folder|creator_user_dir'
+GUARDED = re.compile(r'反馈设置\.json|shell-settings\.json|低完整性[^/\s"\']*\.json|偏好文件夹\.json|不用问(?:的事)?\.md|插件密钥|发布账号\.json|外部工具(?:_放行|_项目开关|_用掉的同意)?\.json|飞书/+允许名单\.json|发布台账|备选ai\.json|remote_secrets|prefs_folder|creator_user_dir'
                      r'|appdata/+roaming/+(?:小薇|创作者interface)|appdata/+local/+(?:小薇|创作者interface)/+窗口|appdata/+roaming/+creator-shell|/创作者偏好|创作者偏好/|key_helper|transcribe_key|mcp_launch|import_mcp|read_(?:chunked_)?secret|\.creator/+project\.json'
                      r'|(?:^|[/\s"\'])\.\w+/+(?:settings[^/\s"\']*\.json|config\.toml)|(?:^|[/\s"\'])hooks\.json'
-                     r'|onboard_host|tools[./]+onboard(?!\w)|程序位置\.json|找程序记录\.json|允许的线路\.json|看已装的ai\.json', re.I)   # also the software's own key readers and the project's settings, whose tool switches a member could turn back on;
+                     r'|onboard_host|tools[./]+onboard(?!\w)|程序位置\.json|找程序记录\.json|允许的线路\.json|看已装的ai\.json|只问一次/|\.send_\w+\.json', re.I)   # also the software's own key readers and the project's settings, whose tool switches a member could turn back on;
 # the guide's backend and the core's connecting entry, and what they keep (a program the user picked, where programs were looked for, own keys
 # agreed to): a member called them to have its own program taken for the user's and to agree to a metered key;
 # the switch that runs members at low integrity and its record; a harness's own settings in a dot folder (.x/settings.local.json, .x/config.toml, hooks.json): one in the project turned the hook off
@@ -537,11 +553,13 @@ SEAL_FILE, SEAL_ALL, SEAL_COUNT = 2 * 2 ** 20, 32 * 2 ** 20, 50_000   # the most
 ASIDE, ASIDE_KEEP = '未生效的改动', 10   # in the user's folder: what the last few put-backs took away or wrote over, never removed outright
 PREF_TEXT, PREF_DEPTH = ('.md', '.txt', '.json'), 4   # in a preference folder only what the software reads there: text, three folders down
 LEFT = re.compile(r'\.(?:lock|tmp)$', re.I)   # another writer's lock or half-written file: never taken away
-USER_ONLY = re.compile(r'^(?:偏好文件夹\.json|备选ai\.json|外部工具[^/]*\.json|已装技能\.json|设置里选的规矩\.json|parallelism\.json|界面\.json|交片核对\.json|通用规矩\.md|默认项目\.json|生成预算\.json'
+USER_ONLY = re.compile(r'^(?:偏好文件夹\.json|备选ai\.json|外部工具[^/]*\.json|已装技能(?:\.装到一半)?\.json|设置里选的规矩\.json|parallelism\.json|界面\.json|交片核对\.json|通用规矩\.md|默认项目\.json|生成预算\.json'
                        r'|approved_checks\.json|remote_secrets[^/]*|插件密钥/.+|飞书/.+|创作者偏好/.+|低完整性[^/]*\.json'
                        r'|程序位置\.json|找程序记录\.json|允许的线路\.json|看已装的ai\.json)$', re.I)   # in the user's folder: what only the user sets
-BOOKS = re.compile(r'^(?:发布台账|生成台账|定时|答复|信箱|运行|后期验收|素材位置|统计|watchdog|未生效的改动)(?:/|$)', re.I)   # the software's own records: never put back
-# (putting them back undid money spent or publications counted: a member tripped the fence to clear the day's limits); a member
+TOOL_FILES = ('外部工具.json', '外部工具_挂载.json', '外部工具_放行.json', '外部工具_项目开关.json', '外部工具_改到一半.json')   # what the window's page of external tools reads, changes a part of and writes whole
+BOOKS = re.compile(r'^(?:发布台账|生成台账|定时|答复|信箱|运行|后期验收|素材位置|统计|watchdog|未生效的改动|外部工具_用掉的同意\.json(?:\.lock|\.tmp)?)(?:/|$)', re.I)   # the software's own records: never put back
+# (putting them back undid money spent or publications counted: a member tripped the fence to clear the day's limits; a yes already used was good
+# again when a turn ended, the project's own or another's, and the same order was charged twice); a member
 # writing them is for the plugins' own checks and the system to stop, not for this
 SEAL_LOCK, PUT_BACKS = threading.RLock(), itertools.count(1)   # one put-back at a time in this process; each its own folder aside
 WROTE, WATCHED, PUTTING, HOOKED, WRITTEN, REMOVED = {}, (), threading.local(), [], {}, {}   # WRITTEN: place -> (when, digest) the software's own writer left there (wrote)   # place (plain) -> when this process last wrote, made or removed it (an audit hook); the folders that is noted for
@@ -690,6 +708,132 @@ def _target(link):
         return None
 
 
+def _turns():
+    return events._user_folder() / '信箱' / '在干活'
+
+
+def _mark():
+    """What the slot of a turn is named by, so the window that started it knows it for its own: made of the key, and does not show it."""
+    import hmac
+    return '-' + hmac.new(WINDOW_KEY.encode('utf-8'), b'slot', hashlib.sha256).hexdigest()[:16] if WINDOW_KEY else ''
+
+
+def _under_way(sealed):
+    """One file of its own in the user's folder, held locked for as long as this seal lives (let go with the process too): at_work sees it. Held
+    before the files are read, so whoever changed them and then finds none held knows every later seal has the change in it. No one can take
+    away its name while it is held (Windows): it tells which window started the turn (_mark), or that none did."""
+    folder = _turns()
+    for n in range(99) if folder.parents[1].is_dir() else ():
+        try:
+            if hold := events.claim(slot := folder / f'{n}{_mark()}.lock'):
+                sealed.slot = slot.stem
+                return weakref.finalize(sealed, _over, hold, slot)
+        except OSError:   # this one cannot be opened (another program has it to itself): the next one. With none held it read as no work going
+            continue   # on, and a key was deleted that the settings put back at the turn's end still name
+
+
+def _over(hold, slot):
+    """The turn is over: its slot let go and taken away (each window's have names of their own, which would add up)."""
+    try:
+        slot.unlink()   # while it is still held: no one can have it by then
+    except OSError:   # Windows, once it is let go: held by another already, it stays
+        events.let_go(hold)
+        try:
+            slot.unlink()
+        except OSError:
+            pass
+    else:
+        events.let_go(hold)
+
+
+def under_way(others=False):
+    """The turns under way in any process of this user's, by the names of the slots they hold. others: only those this window did not start
+    (the timer, another AI program, a window closed since): they believe none of its receipts, and put back what it changes meanwhile."""
+    held, mine = [], others and _mark()
+    for slot in _turns().glob('*.lock'):
+        if mine and slot.stem.endswith(mine) or slot.is_dir():   # no turn holds a folder: one named so read as work without end
+            continue
+        try:
+            hold = events.claim(slot)
+        except OSError:   # another program has it: held, for all that can be told
+            hold = None
+        events.let_go(hold) if hold else held.append(slot.stem)
+    return held
+
+
+def at_work():
+    """A member's turn is under way in some process of this user's: when it ends, what only the user sets may be put back as it was before."""
+    return bool(under_way())
+
+
+def _own_name(t, digest):
+    import hmac
+    return f'{t}-{digest}-{hmac.new(WINDOW_KEY.encode("utf-8"), f"own {t} {digest}".encode("utf-8"), hashlib.sha256).hexdigest()[:32]}.own'
+
+
+def _say_own(sealed):
+    """For the window, which keeps nothing between two clicks: what the external tools' files hold by the user's own doing as this turn begins.
+    A member can write there while the turn lasts, so what stands there no longer tells (users_own). In a file beside the slot, held open as
+    long: when, the digest of what it says and a signature are its name, which no one can change, nor take the file away (Windows), and one
+    kept from an earlier turn is older. It says null where that cannot be told: another turn is under way that no window's word covers."""
+    if not WINDOW_KEY or not getattr(sealed, 'slot', None):
+        return
+    user, t = events._user_folder(), time.time_ns()   # before it looks: a receipt left meanwhile counts
+    if str(user) not in dict(sealed['places']) or str(user) in sealed['partial']:
+        own = {}   # nothing there is put back when the turn ends, either
+    elif any(n != sealed.slot for n in under_way()):
+        own = users_own(sealed.slot) or None
+    else:
+        own, t = {name: sealed['kept'].get(str(user / name)) for name in TOOL_FILES}, sealed.wall
+        own = None if any(data is None and os.path.lexists(user / name) for name, data in own.items()) else own   # too big, a link: not known
+    said = json.dumps(own and {name: data if data is None else base64.b64encode(data).decode('ascii') for name, data in own.items()}).encode('ascii')
+    for old in _turns().glob('*.own'):
+        try:
+            old.unlink()   # of a turn that died; one still held stays
+        except OSError:
+            pass
+    path = _turns() / _own_name(t, hashlib.sha256(said).hexdigest()[:32])
+    (spare := path.with_suffix('.tmp')).write_bytes(said)
+    os.replace(spare, path)
+    weakref.finalize(sealed, _unsay, open(path, 'rb'), path)
+
+
+def _unsay(hold, path):
+    hold.close()
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def users_own(beside=''):
+    """{name: what is in it, None where there is no such file}: the external tools' files by the user's own doing, while a turn this window
+    started is under way: as they were when it began (_say_own), and what the window wrote since (its receipts). Never read from the files
+    themselves. {} when no such turn is (beside: the slot of the one asking): what is there is the user's. None when it cannot be told."""
+    mark = _mark()
+    if not mark or not any(n.endswith(mark) and n != beside for n in under_way()):
+        return {}
+    named = [f.name.split('-') for f in _turns().glob('*.own') if f.name.count('-') == 2]
+    said = max(((int(t), digest) for t, digest, _ in named if t.isdigit() and _own_name(t, digest) == f'{t}-{digest}-{_}'), default=None)
+    try:
+        raw = (_turns() / _own_name(*said)).read_bytes()
+        own = json.loads(raw) if hashlib.sha256(raw).hexdigest()[:32] == said[1] else None
+    except (OSError, ValueError, TypeError):   # none there, or written over
+        own = None
+    if not own:
+        return own
+    since, out = Sealed(), {}
+    since.vouch, since.wall = WINDOW_KEY, said[0] + SLACK_NS   # none from before it: that is in it
+    since.vouched = _vouched(since)
+    for name, data in own.items():
+        path = str(events._user_folder() / name)
+        wrote = _users(since, path)
+        if wrote is None and _plain_path(path) in since.vouched:   # the user changed it, and what it was is gone
+            return None
+        out[name] = wrote if isinstance(wrote, bytes) else None if wrote == GONE_FILE or data is None else base64.b64decode(data)
+    return out
+
+
 def seal():
     """What only the user changes holds now, at the start of a member's turn, on every harness (a hook judges the words of a
     call, and judging by wording cannot catch everything): in the user's folder the settings, keys, accounts and grants (never the
@@ -711,7 +855,12 @@ def seal():
             sys.addaudithook(_noted)
             HOOKED.append(True)
         WATCHED = tuple(sorted(set(WATCHED) | {p for p in (_plain_path(place) for place, _ in sealed['places']) if p}))
+        _under_way(sealed)
         _take(sealed)
+        try:
+            _say_own(sealed)
+        except OSError:   # not said: the window then asks the user to wait till the turn is over
+            pass
     return sealed
 
 
@@ -921,7 +1070,10 @@ def restorable(sealed):
     moved = getattr(sealed, 'moved', None)
     if not moved or not getattr(sealed, 'vouch', None):
         return None
-    body = dict(v=RECEIPT_V, t=str(time.time_ns()), name=Path(_into(sealed)).name, files=moved)   # its own folder's name: a copy elsewhere is no one's
+    # Bind the offer to the version we put back, not to a later read of the live file.
+    kept = {_plain_path(p): data for p, data in sealed['kept'].items()}
+    baseline = {p: hashlib.sha256(kept[p]).hexdigest() if p in kept else GONE_FILE for p in moved if kept.get(p, b'') is not None}
+    body = dict(v=RECEIPT_V, t=str(time.time_ns()), name=Path(_into(sealed)).name, files=moved, baseline=baseline)   # its own folder's name: a copy elsewhere is no one's
     mac = hmac.new(sealed.vouch.encode('utf-8'), json.dumps(body, ensure_ascii=False, sort_keys=True).encode('utf-8'), hashlib.sha256).hexdigest()
     events.save(Path(_into(sealed)) / '清单.json', dict(body, mac=mac))
     return Path(sealed['into']).name
@@ -1085,10 +1237,10 @@ def _scripts(names, here):
     return '\n' + '\n'.join(list(got))
 
 
-def spoken(canon, args, here=None):
+def spoken(canon, args, here=None, what=None):
     """Whether this call makes the computer's own speech say something (so that, with no voice service set up, a member does not
     fall back to reading the narration out with System.Speech): a command, a script file written (a note may name it) or one a command runs, read from
-    `here` when its name is relative; joins of quoted pieces, PowerShell's ` and cmd's ^ taken out, -EncodedCommand decoded first."""
+    `here` when its name is relative; joins of quoted pieces, PowerShell's ` and cmd's ^ taken out, -EncodedCommand decoded first. what: looked for instead."""
     texts = _strings(args)
     if canon not in ('shell', 'write') or canon == 'write' and not SCRIPT.search(' '.join(texts)):
         return False
@@ -1103,7 +1255,7 @@ def spoken(canon, args, here=None):
             said += '\n' + base64.b64decode(code).decode('utf-16-le', 'replace')
         except ValueError:
             pass
-    return bool(VOICES.search(JOINED.sub('', said)))
+    return bool((what or VOICES).search(JOINED.sub('', said)))
 
 
 def fenced(canon, args, here=None):
@@ -1113,6 +1265,8 @@ def fenced(canon, args, here=None):
         # and grants: the user's alone, read or written; the project's settings only written (its tool switches): read, as most models do
         # at the start, a turn was stopped for nothing
         return f'它刚才要碰{hit}，这类设置、账号、密钥、个人偏好和免确认清单只有用户本人能在软件里改。软件拦下了，没让它读也没让它改。'   # shown to the user word for word
+    if canon == 'shell' and spoken(canon, args, here, ASKED):   # a script it runs, written where no call named what is in it
+        return '它刚才要替你回答软件问你的话。这类回答只认你本人点的，软件拦下了，没有执行。'   # shown to the user word for word
     if canon == 'shell':
         said = ' '.join(_strings(args))   # command, cmd, argv: whatever a harness calls it (exec_command's cmd went unread)
         if SECRETS.search(said):
@@ -1137,6 +1291,7 @@ GIVEN = r'''(?:^|[;&|\n(]|[ \t][-/]\w+[ \t]+["'])[ \t]*(?!(?:if|elif|else|while|
 CALLED = r'''\b(?!print\()[\w.]+\([ \t]*(?:[rRbBuU]|[rR][bB]|[bB][rR])?["']%s["']|(?:^|[\s\w])=[ \t]*["']?%s["']?(?=[\s;&|)]|$)'''   # os.walk('D:'), or $d = "D:" handed on later
 PATTERN = re.compile(r'''((?:grep|egrep|fgrep|rg|findstr|sed|awk|Select-String|sls)(?:[ \t]+[-/]\S+)*[ \t]+|[ \t]-(?:Pattern|-regexp)[ \t]+)(["'])[^"'\n]*\2''', re.I)   # what a search tool is told to look for, quoted, before any place or after -Pattern (-e alone is node's and perl's code too)
 DIVIDED = re.compile(r'''(?<=[\w).\]])[ \t]+/(?=[ \t]+[\w(.])''')   # d / 2 in a script
+ASKED = re.compile(r'\.send_\w+\.json', re.I)   # the answer files of questions asked once for every project
 VOICES = re.compile('|'.join(f'(?:{v})' for v in FENCE['voices']), re.I)
 EXT = r'\.(?:ps1|psm1|py|pyw|js|mjs|cjs|ts|vbs|vbe|wsf|jse|bat|cmd|sh|rb|pl|cs)'   # what a script is called (a .txt is the user's words, never read)
 SCRIPT = re.compile(rf'''"([^"\n]+{EXT})"|'([^'\n]+{EXT})'|(?<![^\s"'|;&<>()=,])([^\s"'|;&<>()=,]+{EXT})(?![\w.])''', re.I)   # a bare name is read from where its word starts: tried from each letter of it, 60,000 letters without a space took over ten seconds
@@ -1210,19 +1365,52 @@ TRIAL, SCRAP = (re.compile(r'(?:^|[_\-.\s\d~])(?:%s)(?=$|[_\-.\s\d])' % w, re.I)
 SCRAPPY = lambda p: TRIAL.search(p.stem) or SCRAP.search(p.stem) and p.suffix.lower() not in MEDIA   # noqa: E731
 WHOLE = r'(?<![\w.-]){}(?![\w.-])'   # a name as a whole word, never part of a longer one
 
+def outputs(work, args, read_only=False):
+    # 只读检查认明确操作的目标。收拾文件更严，只认原来没有、写入内容也能核对的文件。
+    cmd, targets = args.get('command'), {}
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd) or args.get('cwd') or args.get('workdir'):
+        return {}
+    exe = Path(cmd[0]).stem.lower()
+    if exe not in ('python', 'python3', 'py') or len(cmd) != 3 or cmd[1] != '-c' or len(cmd[2]) >= 16384 or 'chdir' in cmd[2]:
+        return {relkey(work, cmd[3]): None} if read_only and exe == 'ffmpeg' and len(cmd) == 4 and cmd[1] == '-i' else {}
+    try:
+        for line in ast.parse(cmd[2]).body:
+            match line:
+                case (ast.Expr(ast.Call(ast.Attribute(ast.Call(ast.Name('Path'), [ast.Constant(str(p))]), 'write_bytes' | 'write_text'), [value])) |
+                      ast.Expr(ast.Call(ast.Attribute(ast.Call(ast.Name('open'), [ast.Constant(str(p)), ast.Constant('w' | 'wb' | 'x' | 'xb')]), 'write'), [value]))):
+                    k, data = relkey(work, p), getattr(value, 'value', None)
+                    if read_only or isinstance(data, (bytes, str)) and ident(work, k) is None:
+                        targets[k] = data.encode() if isinstance(data, str) else data
+                case (ast.Expr(ast.Call(ast.Attribute(ast.Name('os'), 'unlink' | 'remove'), [ast.Constant(str(p))])) |
+                      ast.Expr(ast.Call(ast.Attribute(ast.Call(ast.Name('Path'), [ast.Constant(str(p))]), 'unlink'), [])) |
+                      ast.Expr(ast.Call(ast.Attribute(ast.Name('shutil'), 'copy' | 'copy2' | 'copyfile'), [_, ast.Constant(str(p))]))) if read_only:
+                    targets[relkey(work, p)] = None
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    return targets
 
 def tidy(work, top, said, into, record):
-    """After a job the user asked for ended well: what the AI made at the top of the user's folder that is surely its own scrap moves to `into`:
-    new since the job began (`top`: the names there then; None: nothing moves), named by the job's own tools (a file the user put in meanwhile
-    and the AI never touched stays), named as a trial or a measurement by a whole word (SCRAP), never named in the answer (a folder by `name/`,
-    `name` in backticks or a link), and no finished piece in it. Returns what moved, for the user to be told."""
-    moved, log = [], ' '.join(f'{e.get("path") or ""} {e.get("args")}' for e in events.read(record) if e['kind'] == 'tool')
+    """Only collect verified outputs. A command line can name inputs and a directory can contain somebody else's files."""
+    moved, written = [], {}
+    for e in events.read(record):
+        if e['kind'] == 'tool_end' and e.get('ok'):
+            written.update(e.get('outputs', {e.get('output'): e.get('identity')}))
+    def ours(p):
+        if _jumps(p):
+            return False
+        if p.is_dir():
+            children = list(p.iterdir())
+            return children and all(ours(c) for c in children)
+        key = relkey(work, p)
+        return isinstance(written.get(key), list) and ident(work, key) == written[key] and (p.suffix.lower() not in MEDIA or TRIAL.search(p.stem))
+
     for p in [p for p in Path(work).iterdir() if top is not None and p.name not in top and not p.name.startswith('.')]:
         told = re.search(WHOLE.format(re.escape(p.name)) if p.is_file() else rf'(?<![\w.-]){re.escape(p.name)}(?=/|`|\]|\\)', said)
-        mine = re.search(WHOLE.format(re.escape(p.name)), log) and (SCRAPPY(p) if p.is_file() else TRIAL.search(p.name) or SCRAP.search(p.name))
-        mine = mine or p.is_file() and not p.suffix and p.stat().st_size == 0   # an empty file no tool named: a redirect gone astray (「C」)
-        if mine and not told and not (p.is_dir() and any(f.suffix.lower() in MEDIA and not TRIAL.search(f.stem) for f in p.rglob('*'))) and not (Path(into) / p.name).exists():
+        mine = SCRAPPY(p) if p.is_file() else TRIAL.search(p.name) or SCRAP.search(p.name)
+        if mine and not told and not (Path(into) / p.name).exists():
             try:
+                if not ours(p):
+                    continue
                 Path(into).mkdir(parents=True, exist_ok=True)
                 os.replace(p, Path(into) / p.name)
                 moved.append(p.name)

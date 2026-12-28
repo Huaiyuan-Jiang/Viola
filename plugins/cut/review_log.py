@@ -117,7 +117,7 @@ def unfiled(root, scratch, started, rows):
     return missing
 
 
-def pending(root, scratch, started=0, rows=None):
+def pending(root, scratch, started=0, rows=None, *, digest=None):
     issues, closed, latest = {}, {}, {}
     for event in records(root, scratch, started) if rows is None else rows:
         if event.get('action') == 'withdraw_message':
@@ -158,7 +158,7 @@ def pending(root, scratch, started=0, rows=None):
     for event in latest.values():
         path = event['path']
         try:
-            digests[path] = sha(file(root, path))
+            digests[path] = (digest or sha)(file(root, path))
         except (Bad, OSError, ValueError):
             pass
         if digests.get(path) != event['sha256']:

@@ -86,6 +86,19 @@ def source_window(track, media, start, end):
     if Path(str(item.get('media', '')).replace(chr(92), '/')) != Path(media):
         return None
     t = item['start']
+    try:
+        points = (item.get('keys') or {}).get('opacity')
+        if not points:
+            if not 0 < float(item.get('opacity', 1)) <= 1:
+                return None
+        else:
+            # 区间内的节点和两侧插值端点都要能确认可见。
+            left = max([i for i, p in enumerate(points) if p[0] <= start - t] or [0])
+            right = min([i for i, p in enumerate(points) if p[0] >= end - t] or [len(points) - 1])
+            if left > right or any(not 0 < p[1] <= 1 for p in points[left:right + 1]):
+                return None
+    except (AttributeError, TypeError, IndexError, ValueError, KeyError):
+        return None
     cin = item.get('in', 0.0)
     speed = item.get('speed', 1.0)
     if not all(type(n) in (int, float) and math.isfinite(n) for n in (cin, speed)):

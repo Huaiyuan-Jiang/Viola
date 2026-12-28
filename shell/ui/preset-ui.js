@@ -61,9 +61,9 @@
     close();
     // 开工请求只含用户看见的内容。由后台核对内置名称，不拼接工具命令。
     var flat = shown.split(/\s+/).join(' ').trim(); if (flat.length > 200) flat = flat.slice(0, 199) + '…';
-    Promise.resolve().then(function () { return opt.send(shown, flat); }).then(function (r) {
+    Promise.resolve().then(function () { return opt.folder() === folder ? opt.send(shown, flat) : {ok: false, why: C().noProject}; }).then(function (r) {
       if (r && r.ok === false) { fail(r.why); return; }
-      if (box.value.trim() === extra) { box.value = ''; box.dispatchEvent(new Event('input', {bubbles: true})); }
+      if (opt.folder() === folder && box.value.trim() === extra) { box.value = ''; box.dispatchEvent(new Event('input', {bubbles: true})); }
     }, function (e) { fail(e && e.message || e); });
   }
   // opt：host 说话框的 form，prompt 说话框，api（jobPresets），folder() 现在打开的项目，send(text, shown) 发给 Viola

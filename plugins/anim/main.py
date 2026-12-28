@@ -5,7 +5,6 @@ import hashlib
 import json
 import math
 import re
-import shutil
 import time
 
 from . import build, lands
@@ -128,6 +127,8 @@ def run(args, ctx):
         if sub == 'landed':
             return landed(ctx['work'], argparse.Namespace(episode=rest[0]), ctx)
         a = parser(sub).parse_args(rest)
+        if a.name.startswith('./-'):   # 照抄的名字不能让 argparse 当成选项
+            a.name = a.name[2:]
         work = ctx['work']
         if sub == 'new':
             return new(work, a, ctx), 0
@@ -136,15 +137,16 @@ def run(args, ctx):
         if sub == 'set':
             return change(work, a, ctx), 0
         if sub == 'rm':
-            return remove(work, a), 0
+            return remove(work, a, ctx), 0
         if sub == 'status':
-            return status(work, a.name, refresh(work, a.name, write=False)[0]), 0
+            return status(work, a.name, ctx, refresh(work, a.name, write=False)[0]), 0
         if sub == 'check':
-            return checked(work, a.name, *refresh(work, a.name))
+            return checked(work, a.name, *refresh(work, a.name), ctx=ctx)
         if sub in ('render', 'wait'):
             from . import render
             return render.render(work, a.name, ctx, download=getattr(a, 'download', False), wait_only=sub == 'wait', full=getattr(a, 'full', False))
         if sub == 'put':
+            a.original = list(args)
             return put(work, a, ctx)
         return make(work, a, ctx)
     except Bad as error:
@@ -208,7 +210,7 @@ def canvas(work, a, seen=None):
 def new(work, a, ctx):
     folder, rel = W.anim_dir(work, a.name, must=False)
     if (folder / W.PLAN).is_file():
-        raise Bad(f'已经有叫 {a.name} 的动画了。接着加场用 anim add {a.name} …，看现状用 anim status {a.name}；要重来换个名字。')
+        raise Bad(f'已经有叫 {a.name} 的动画了。接着加场用 anim add {says.name_arg(ctx, a.name)} …，看现状用 {says.action(ctx, "status", a.name)}；要重来换个名字。')
     plate, seen = PL.of(work, a)
     size, fps, said = canvas(work, a, seen)
     W.folder(work, f'{rel}/{W.SCENES}')
@@ -216,7 +218,7 @@ def new(work, a, ctx):
     W.save_plan(folder, {'kind': 'mg', 'size': size, 'fps': fps, 'scenes': [], **({'overlay': True} if overlay else {}), **({'plate': plate} if plate else {})})
     emit(ctx, 'new', name=a.name, size=size, fps=fps)
     lay = PL.said_new(a.name, plate) if plate else ('这是叠加层：每场不铺底色，加场时用 --place 左|右|上|下|中|左上|右上|左下|右下 摆位置，全规格出带透明的 .mov，anim put 放到实拍上面一条轨。' if overlay else '')
-    return f'建好了 {rel}/（{said or f"{size[0]}×{size[1]}"}，{fps:g} 帧/秒）。{lay}下一步 anim add {a.name} 模板 …（anim list 看模板）。'
+    return f'建好了 {rel}/（{said or f"{size[0]}×{size[1]}"}，{fps:g} 帧/秒）。{lay}下一步 anim add {says.name_arg(ctx, a.name)} 模板 …（anim list 看模板）。'
 
 
 def text_of(a, old=None):
@@ -308,13 +310,21 @@ def edited(folder, plan, scene):
 
 
 def keep_old(folder, scene, how):
-    """重画以前，把原来的场景文件留一份（只留最近的一份，不进成片）。回给成员的一句。"""
+    """重画以前，把原来的场景文件留一份（不覆盖已有备份，不进成片）。回给成员的一句。"""
     path = build.scene_path(folder, scene['id'])
     spare = path.with_name(f'{path.stem}.改前.html')
     try:
         if W.linked(spare):
             raise OSError(f'{spare.name} 是链接')
-        spare.write_bytes(path.read_bytes())
+        i = 1
+        while True:
+            try:
+                with spare.open('xb') as fh:
+                    fh.write(path.read_bytes())
+                break
+            except FileExistsError:
+                i += 1
+                spare = path.with_name(f'{path.stem}.改前{i}.html')
     except OSError:
         raise Bad(f'第 {scene["id"]} 场的场景文件和软件画的不一样，想先把原来的留一份再重画，没留成，这次没有改。看看 {W.HOME}/{folder.name}/{W.SCENES}/{spare.name} 是不是被别的程序占着，或者磁盘满了。')
     where = f'{W.HOME}/{folder.name}/{W.SCENES}/{spare.name}'
@@ -322,24 +332,36 @@ def keep_old(folder, scene, how):
             else f'第 {scene["id"]} 场重画了，和原来的不一样，原文件留在 {where}，需要的话对照看看。')
 
 
-def write_scene(work, folder, plan, scene, a, how=''):
+def write_scene(work, folder, plan, scene, a, how='', revision=None):
     """按模板生成这一场的文件（手写场只在文件不在时放一个起头）。回给成员看的一句。how：重画以前这个文件手改过没有（edited）。"""
     path = build.scene_path(folder, scene['id'])
     W.folder(work, f'{W.HOME}/{folder.name}/{W.SCENES}')
+    write = revision.write if revision else W.write_text
+    if revision:
+        revision.snapshot(path)
     tpl = scene.get('template')
     if tpl == T.HAND:
         if not path.is_file():
-            W.write_text(path, T.hand_skeleton(scene['id'], scene['dur']))
-        return (f'第 {scene["id"]} 场是手写场：把这一场写进 {W.HOME}/{folder.name}/{W.SCENES}/{scene["id"]}.html（只这一场，写短一点），写完 anim check {folder.name}。'
+            write(path, T.hand_skeleton(scene['id'], scene['dur']))
+            todo = f'把这一场写进 {W.HOME}/{folder.name}/{W.SCENES}/{scene["id"]}.html（只这一场，写短一点），写完 anim check {folder.name}。'
+        else:
+            todo = f'用的是已经写好的 {W.HOME}/{folder.name}/{W.SCENES}/{scene["id"]}.html，内容没有动。接着 anim check {folder.name}。'
+        return (f'第 {scene["id"]} 场是手写场：{todo}'
                 + (f'这一场叠在第 {scene["over"]} 场上，别铺满屏的背景色，不然盖住底下那场。' if scene.get('over') else ''))
+    backup = ''
+    if (tpl == LOT.TEMPLATE or str(tpl).startswith('3d-')) and path.is_file():
+        if hand_edited(folder, scene) or str(scene['id']) not in _records(folder):
+            backup = keep_old(folder, scene, 'hand' if hand_edited(folder, scene) else 'unsure')
     if tpl == LOT.TEMPLATE:
         assets = W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}')
         W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}/thorvg')   # 逐层查链接、目录联接
         bg = None if scene.get('over') or plan.get('overlay') else (T.color(scene.get('bg'), '--bg') or T.DEFAULT_BG)   # 叠层、叠加层底透明；单独一场铺 MG 同款渐变
         css = f'radial-gradient(ellipse at 50% 50%, {bg} 0%, {T.shade(bg, -0.45)} 100%)' if bg else None
         try:   # 加场、改场时图形说明还不在就放一份例子；检查、渲染时（a 是 None）不在就照实说
-            return LOT.scene_files(scene.get('text') or {}, plan['size'], plan.get('fps') or 30, scene['dur'], path, assets, css,
-                                   allow_example=a is not None)
+            said = LOT.scene_files(scene.get('text') or {}, plan['size'], plan.get('fps') or 30, scene['dur'], path, assets, css,
+                                   allow_example=a is not None, write=write)
+            remember(work, folder, plan, scene, revision)
+            return '。'.join(filter(None, (said, backup)))
         except (ValueError, TypeError) as error:
             raise Bad(str(error) if isinstance(error, ValueError) else f'图形说明里有一项写的类型不对（{error}），对照 anim list 里的写法改。')
     if tpl in T.MG:
@@ -349,8 +371,8 @@ def write_scene(work, folder, plan, scene, a, how=''):
         page = drawn(plan, scene)
         if how and path.read_bytes() != page.encode('utf-8'):
             told = '\n'.join(x for x in (told, keep_old(folder, scene, how)) if x)
-        W.write_text(path, page)
-        remember(work, folder, plan, scene)
+        write(path, page)
+        remember(work, folder, plan, scene, revision)
         return told
     if str(tpl).startswith('3d-') and three is not None and hasattr(three, 'scene_files'):
         assets = W.folder(work, f'{W.HOME}/{folder.name}/{W.ASSETS}')
@@ -361,15 +383,11 @@ def write_scene(work, folder, plan, scene, a, how=''):
                     text.setdefault(k, scene[k])
             if scene.get('over') or plan.get('overlay'):   # 叠层、叠加层：底透明，露出下面那一场或实拍（地面只留影子）
                 text['bg'] = '透明'
-            hand = hand_edited(folder, scene) if tpl == '3d-场景' else False
-            said = three.scene_files(tpl, text, tuple(plan['size']), scene['dur'], path, assets)
+            said = three.scene_files(tpl, text, tuple(plan['size']), scene['dur'], path, assets, write=write)
         except ValueError as error:
             raise Bad(str(error))
-        if tpl == '3d-场景':
-            remember(work, folder, plan, scene)
-            if hand:
-                said = f'{said}。{W.SCENES}/{scene["id"]}.html 你手改过，这次照场景说明 JSON 重新生成了，手改的部分没留下（要改样子就改 JSON）'
-        return str(said or '')
+        remember(work, folder, plan, scene, revision)
+        return '。'.join(filter(None, (str(said or ''), ('你手改过。' + backup) if backup else '')))
     raise Bad(f'没有叫 {tpl} 的模板。用 anim list 看有哪些。')
 
 
@@ -387,7 +405,9 @@ def refresh(work, name, write=True):
         try:
             if s.get('template') == LOT.TEMPLATE:   # 图形动画：检查、渲染前照现在的图形说明重新生成；只查时只读不写
                 if write:
-                    write_scene(work, folder, plan, s, None)
+                    said = write_scene(work, folder, plan, s, None)
+                    if '原文件留在' in said:
+                        notes.append(said)
                 else:
                     doc = LOT.read_graphic(s.get('text') or {}, folder)[1]
                     if doc is None:
@@ -459,11 +479,16 @@ def _records(folder):
         return {}
 
 
-def remember(work, folder, plan, s):
+def remember(work, folder, plan, s, revision=None):
     out = build.scene_path(folder, s['id'])
-    rec = _records(folder)
-    rec[str(s['id'])] = {'in': scene_key(folder, plan, s), 'out': _sha(out.read_bytes())}
-    W.write_text(folder / W.SCENES / RECORD, json.dumps(rec, ensure_ascii=False, indent=1))
+    path = folder / W.SCENES / RECORD
+    if revision:
+        revision.snapshot(path)
+    rec = json.loads(revision.pending[path]) if revision and path in revision.pending else _records(folder)
+    data = revision.pending[out] if revision else out.read_bytes()
+    rec[str(s['id'])] = {'in': scene_key(folder, plan, s), 'out': _sha(data)}
+    (revision.write if revision else W.write_text)(path, json.dumps(rec, ensure_ascii=False, indent=1))
+
 
 
 def hand_edited(folder, s):
@@ -505,6 +530,7 @@ def template_of(name):
 
 def add(work, a, ctx):
     folder, rel = W.anim_dir(work, a.name)
+    revision = W.Revision(folder)
     plan = W.load_plan(folder)
     if len(plan['scenes']) >= W.MAX_SCENES:
         raise Bad(f'{a.name} 已经有 {W.MAX_SCENES} 场了，再多就分成两个动画。')
@@ -519,8 +545,10 @@ def add(work, a, ctx):
     if card and a.says and a.dur:   # 卡只放前几秒：字也只照这几秒取
         episode, first, last = says.parse(a.says)
         a.says = f'{episode}@{first:g}-{min(last, first + duration(a.dur, 0)):g}'
-    heard, default, told = says.fill(work, a, ctx, tpl, W.next_id(plan), strict=card) if a.says else (None, default, '')   # 照讲话填字，场长照那几秒
-    scene = {'id': W.next_id(plan), 'dur': duration(a.dur, default), 'template': tpl, 'text': text_of(a), **({'says': heard} if heard else {})}
+    sid = W.next_id(plan, folder, written=tpl == T.HAND)
+    revision.snapshot(build.scene_path(folder, sid))
+    heard, default, told = says.fill(work, a, ctx, tpl, sid, strict=card) if a.says else (None, default, '')   # 照讲话填字，场长照那几秒
+    scene = {'id': sid, 'dur': duration(a.dur, default), 'template': tpl, 'text': text_of(a), **({'says': heard} if heard else {})}
     if tpl in lands.TEMPLATES:   # 新做的：说到这个数以前停稳。放进时间线时再照口播定（lands.settle）
         scene['roll'] = lands.QUIET if tpl == '数字' else [None] * len(lands.numbers_of(scene))
     if tpl == '柱状':
@@ -535,7 +563,7 @@ def add(work, a, ctx):
     if over:
         under = W.find_scene(plan, over)
         if under.get('over'):
-            raise Bad(f'第 {under["id"]} 场自己就是叠层。叠在普通的一场上：--over 写那一场的场号（anim status {a.name} 看）。')
+            raise Bad(f'第 {under["id"]} 场自己就是叠层。叠在普通的一场上：--over 写那一场的场号（{says.action(ctx, "status", a.name)} 看）。')
         scene['over'] = under['id']
         scene['place'] = place_of(a, plan, tpl)
         scene['dur'] = min(duration(a.dur, under['dur']), float(under['dur']))   # 和底下那一场一起出现，最长和它一样长
@@ -549,15 +577,16 @@ def add(work, a, ctx):
     told = says.place(plan, a, told, scenes=plan['scenes'] + [scene])   # 分镜顶层的 at：整段从成片第几秒放，几张卡片对不上就不加（anim put 读它）
     seated = seat(work, ctx, a.name, plan, scene, getattr(a, 'place', None))
     told = '\n'.join(x for x in (told, says.nudge(plan, a, tpl, scene['id']), seated or crowded(plan, scene), thin(scene)) if x)
-    said = write_scene(work, folder, plan, scene, a)   # 先出文件：参数不对就不记进分镜
+    said = write_scene(work, folder, plan, scene, a, revision=revision)   # 先出文件：参数不对就不记进分镜
     plan['scenes'].append(scene)
     if tpl.startswith('3d-'):
         plan['kind'] = '3d' if all(str(s.get('template', '')).startswith('3d-') for s in plan['scenes']) else 'mixed'
-    W.save_plan(folder, plan)
+    revision.commit(plan)
+    told = says.after_save(ctx, a, told)
     emit(ctx, 'scene', name=a.name, scene=scene['id'], template=tpl)
     return (f'加好了第 {scene["id"]} 场（{tpl}，{scene["dur"]:g} 秒' + (f'，叠在第 {scene["over"]} 场上面' if scene.get('over') else '') + f'），整段现在 {W.total(plan):g} 秒。'
             + apart(a.name, plan, scene)
-            + (f'\n{said}' if said else f'\n要再加场就 anim add {a.name} …；加完 anim render {a.name}。') + (f'\n{told}' if told else ''))
+            + (f'\n{said}' if said else f'\n要再加场就 anim add {says.name_arg(ctx, a.name)} …；加完 {says.action(ctx, "render", a.name)}。') + (f'\n{told}' if told else ''))
 
 
 def seat(work, ctx, name, plan, scene, chosen=''):
@@ -602,6 +631,7 @@ def apart(name, plan, scene):
 
 def change(work, a, ctx):
     folder, rel = W.anim_dir(work, a.name)
+    revision = W.Revision(folder)
     plan = W.load_plan(folder)
     scene = W.find_scene(plan, a.scene)
     how = edited(folder, plan, scene)   # 照改以前的设置看
@@ -629,38 +659,44 @@ def change(work, a, ctx):
             new_scene[k] = T.color(getattr(a, k), f'--{k}')
     told = chr(10).join(x for x in (told, thin(new_scene)) if x)
     seated = seat(work, ctx, a.name, plan, new_scene, getattr(a, 'place', None))
-    said = write_scene(work, folder, plan, new_scene, a, how) if new_scene.get('template') != T.HAND else ''
+    said = write_scene(work, folder, plan, new_scene, a, how, revision) if new_scene.get('template') != T.HAND else ''
     scene.clear()
     scene.update(new_scene)
     for top in [s for s in plan['scenes'] if str(s.get('over')) == str(scene['id']) and float(s['dur']) > float(scene['dur'])]:
         how = edited(folder, plan, top)
         top['dur'] = float(scene['dur'])   # 底下那场改短了：叠在上面的跟着改短，按新时长重出，淡出照常在末尾
-        more = write_scene(work, folder, plan, top, a, how) if top.get('template') != T.HAND else ''
+        more = write_scene(work, folder, plan, top, a, how, revision) if top.get('template') != T.HAND else ''
         more = '。'.join(x for x in str(more or '').split('。')[0 if top.get('template') in T.MG else 1:] if x.strip())   # 3D 的第一句是「3D 场 xx：几个物体」；后面是手改被冲掉之类要成员知道的
         said += (chr(10) if said else '') + f'叠在上面的第 {top["id"]} 场跟着改成 {top["dur"]:g} 秒。' + ('（手写场，里面的动画时间自己对一下。）' if top.get('template') == T.HAND else '') + (f'{more}。' if more else '')
-    W.save_plan(folder, plan)
+    revision.commit(plan)
+    told = says.after_save(ctx, a, told)
     emit(ctx, 'scene', name=a.name, scene=scene['id'], template=scene.get('template'))
     return f'改好了第 {scene["id"]} 场（{scene["dur"]:g} 秒），整段 {W.total(plan):g} 秒。' + (f'\n{said}' if said else '') + ''.join(f'\n{x}' for x in (told, seated or crowded(plan, scene)) if x)
 
 
-def remove(work, a):
+def remove(work, a, ctx=None):
     folder, rel = W.anim_dir(work, a.name)
+    revision = W.Revision(folder)
     plan = W.load_plan(folder)
     scene = W.find_scene(plan, a.scene)
     tops = [s for s in plan['scenes'] if s is not scene and str(s.get('over')) == str(scene['id'])]
     for s in [scene] + tops:   # 底下那一场删了，叠在它上面的也一起删
         plan['scenes'].remove(s)
     told = says.place(plan, a, '', False)
-    W.save_plan(folder, plan)
+    record = folder / W.SCENES / RECORD
+    revision.snapshot(record)
     rec = _records(folder)
-    if any(str(s['id']) in rec for s in [scene] + tops):   # 场号以后可能再用：旧记录留着会把新的一场当成手改过
-        W.write_text(folder / W.SCENES / RECORD, json.dumps({k: v for k, v in rec.items() if k not in {str(s['id']) for s in [scene] + tops}},
-                                                            ensure_ascii=False, indent=1))
+    removed = {str(s['id']) for s in [scene] + tops}
+    plan['removed'] = sorted(removed.union(map(str, plan.get('removed') or [])))   # 文件留着：这些号以后不给新的一场用
+    if removed.intersection(rec):
+        revision.write(record, json.dumps({k: v for k, v in rec.items() if k not in removed}, ensure_ascii=False, indent=1))
+    revision.commit(plan)
+    told = says.after_save(ctx, a, told)
     return (f'删掉了第 {scene["id"]} 场' + (f'和叠在它上面的第 {"、".join(s["id"] for s in tops)} 场' if tops else '')
             + f'（文件留着没删）。整段现在 {W.total(plan):g} 秒。' + (f'\n{told}' if told else ''))
 
 
-def status(work, name, problems=()):
+def status(work, name, ctx, problems=()):
     from . import render
     folder, plan, bad, warn = build.check(work, name, three)
     bad = list(problems) + bad
@@ -671,11 +707,11 @@ def status(work, name, problems=()):
         lines.append(f'- 第 {s["id"]} 场 {s.get("template", "")} {s["dur"]:g} 秒' + (f'（叠在第 {s["over"]} 场上）' if s.get('over') else '') + f'：{state}')
     lines += [f'  · {x}' for x in bad]
     lines += [f'  提醒：{x}' for x in warn]
-    lines.append(render.said_state(work, name))
+    lines.append(render.said_state(work, name, ctx))
     return '\n'.join(lines)
 
 
-def checked(work, name, problems=(), notes=()):
+def checked(work, name, problems=(), notes=(), ctx=None):
     folder, plan, bad, warn = build.check(work, name, three)
     bad, warn = list(problems) + bad, list(notes) + warn + LOT.warnings(folder, plan)   # 图形动画：缺字、被截掉的片段、WebGL 的场太多
     if bad:
@@ -683,10 +719,12 @@ def checked(work, name, problems=(), notes=()):
     build.assemble(folder, plan)
     from . import pagecheck
     broken = pagecheck.check(work, name)   # 有手写场时在浏览器里真加载一遍：脚本报错当场拦下
+    if broken is None:
+        return f'{name} 只完成静态检查，浏览器未能检查页面。请稍后再试。' + ''.join(f'\n提醒：{x}' for x in warn), 0
     if broken:
         return '页面在浏览器里一加载就出错，渲不出来，先改这些：\n' + '\n'.join(f'- {x}' for x in broken) + ''.join(f'\n提醒：{x}' for x in warn), 1
     timed = f'各场出现的时刻：{W.when(plan)}（放进时间线时再加上 --at 的秒数）。' if plan.get('overlay') and len(plan['scenes']) > 1 else ''
-    return f'{name} 检查过了，{len(plan["scenes"])} 场共 {W.total(plan):g} 秒，可以 anim render {name}。{timed}' + ''.join(f'\n提醒：{x}' for x in warn), 0
+    return f'{name} 检查过了，{len(plan["scenes"])} 场共 {W.total(plan):g} 秒，可以 {says.action(ctx, "render", name)}。{timed}' + ''.join(f'\n提醒：{x}' for x in warn), 0
 
 
 def make(work, a, ctx):
@@ -698,13 +736,23 @@ def make(work, a, ctx):
     said = []
     if getattr(a, 'overlay', False) and (folder / W.PLAN).is_file() and not W.load_plan(folder).get('overlay'):
         raise Bad(f'已经有叫 {a.name} 的动画了，它不是叠加层（铺底色、出 .mp4）。要叠在实拍上换个名字：anim make 新名字 … --overlay。')
+    original = None
     try:
         if not (folder / W.PLAN).is_file():
             said.append(new(work, a, ctx).split('下一步')[0].strip())
+            original = (folder / W.PLAN).read_bytes()
         head, _, card = add(work, a, ctx).partition('\n照 ')
     except Exception:
         if fresh:   # 这一次才建的，没建成或者这一场没加成：不留一个空动画占着名字
-            shutil.rmtree(folder, ignore_errors=True)
+            try:
+                path = folder / W.PLAN
+                if original and not W.linked(path) and path.read_bytes() == original and not W.load_plan(folder)['scenes']:
+                    path.unlink()
+                for child in (folder / W.SCENES, folder / W.ASSETS, folder):
+                    if child.is_dir() and not W.linked(child):
+                        child.rmdir()
+            except (OSError, Bad):
+                pass
         raise
     head = head.split('\n')
     said += head[:1] + [x for x in head[1:] if x.startswith(('放进时间线', '这一场在这个动画的第', says.NUDGE)) or says.UNCHECKED in x or THIN in x] + (['照 ' + card] if card else [])   # --says 填了什么、那几秒的原话、整段从第几秒放
@@ -741,13 +789,13 @@ def put(work, a, ctx, tries=0):
     if use_plate:   # 带实拍那段一起放：秒数由 PL.rows 定（不写 --at 接在主轨末尾），这里不改写 --at
         if a.at == 'end':
             raise Bad(f'{a.name} 带着参照的实拍一起放：不写 --at 就接在主轨末尾，--at 写秒数（比如 --at 4）放在那一秒。')
-        at = a.at or ''
+        at = PL.num(PL.seconds(a.at, '--at')) if a.at else ''
     elif overlay:   # 叠加层不写 --at：分镜里记了从成片第几秒起（照讲话取字的卡片会记）就放那一秒，没记就从第 0 秒
         if a.at == 'end':
             raise Bad(f'{a.name} 是叠加层，叠在实拍的某几秒上，--at 写秒数（比如 --at 4），不能接在最后；不写 --at 从第 0 秒。')
         at = PL.num(PL.seconds(a.at, '--at')) if a.at else (f'{float(plan["at"]):g}' if isinstance(plan.get('at'), (int, float)) and plan['at'] >= 0 else '0')
     else:
-        at = a.at or 'end'
+        at = PL.num(PL.seconds(a.at, '--at')) if a.at and a.at != 'end' else 'end'
     if only is not None and looks(W.anim_dir(work, a.name)[0], plan)[0] != a.seen:   # 扫描以后、轮到它以前又改过：还没放上去的改动不替成员换上
         return f'刚才又有人改过 {a.name}，还没放进时间线，软件没有换', 1
     aside, redone, there = '', '', [] if a.at or a.track else placed_before(work, a.episode, a.name, f'{W.OUT}/{a.name}')   # 早就在片子里的：字没改过的那几行不再对
@@ -784,10 +832,7 @@ def put(work, a, ctx, tries=0):
     if code == 1:
         return f'{a.name} 放不进去，全规格没渲成：{text}', 1
     if render.read_state(W.anim_dir(work, a.name)[0]).get('state') in ('running', 'starting'):
-        again = (f'anim put {a.name} {episode_arg(a.episode)}' + (f' --at {a.at}' if a.at else '')   # 只留自己写的 --at：软件算的秒数写进去，会当成再放一份
-                 + (f' --track {a.track}' if a.track else '')
-                 + ''.join(f' --{k} {getattr(a, k)}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, ''))
-                 + (' --no-plate' if a.no_plate else ''))
+        again = says.put_again(ctx, a.name, a.episode, original=getattr(a, 'original', None))
         return f'{a.name} 要先出全规格才能放进时间线，正在渲：\n{text}\n渲好以后再运行一次 {again}。{redone}', 0
     if not done:
         return f'{a.name} 这次没放：渲的时候一直有人在改，补渲了几次都赶不上最新的样子。等改完，再运行一次 anim put。', 1
@@ -807,10 +852,11 @@ def put(work, a, ctx, tries=0):
     if behind := moved_on(plan, old):
         cid, start = behind
         ep = episode_arg(a.episode)
+        again = says.put_again(ctx, a.name, a.episode, *(['--no-plate'] if plan.get('plate') else []), '--at', f'{plan["at"]:g}')
         raise Bad(f'{a.name} 现在的字对着成片第 {plan["at"]:g} 秒起的讲话，时间线上那一段（片段 {cid}）还在第 {start:g} 秒。'
-                  f'先把新的放上去：anim put {a.name} {ep}{" --no-plate" if plan.get("plate") else ""} --at {plan["at"]:g}；放成了，再 cut rm {ep} {cid} 拿掉旧的。要留在原处就 cut swap {ep} {cid} {done}。')
+                  f'先把新的放上去：{again}；放成了，再 cut rm {ep} {cid} 拿掉旧的。要留在原处就 cut swap {ep} {cid} {done}。')
     if old:   # 重渲以后再 put：换掉时间线上那段旧版，别在主轨末尾再接一份
-        rows, command = swap_rows(work, a, done, old, render.length(work, a.name))
+        rows, command = swap_rows(work, a, done, old, render.length(work, a.name), ctx)
         if rows is None:   # 时间线上已经是最新这一版
             here = W.anim_dir(work, a.name)[0]
             if lands.mine(plan) and (plan.get('put_as') or {}).get(done) != (now := list(looks(here, W.load_plan(here)))):
@@ -833,7 +879,7 @@ def put(work, a, ctx, tries=0):
     if not callable(hand):
         return f'渲好的在 {done}。用这条放进时间线：{command}', 0
     folder = W.folder(work, W.OUT)
-    sheet = folder / f'.放入_{a.name}.json'
+    sheet = W.handoff(folder, '放入')
     W.write_text(sheet, json.dumps(dict(timeline=seen, rows=rows) if seen else rows, ensure_ascii=False))
     try:
         text, code = hand(a.episode, W.rel_of(work, sheet))
@@ -859,7 +905,7 @@ def put(work, a, ctx, tries=0):
         unused = [f'--{k}' for k in ('x', 'y', 'scale', 'push') if getattr(a, k, None) not in (None, '')]
         return (f'{a.name} 换成了新渲的一版（{done}）：{a.episode} 里原来那段的位置、大小、推近都照旧。\n{text}{aside}'
                 + (f'\n这次写的 {"、".join(unused)} 没用上：已经放过的只换素材。要改位置先 cut set 改那段，推近过的再 cut motion … --replace 重推；'
-                   f'要整段重放，先 anim put {a.name} {episode_arg(a.episode)} --at 秒 把新的放上去，放成了再 cut rm 旧的那段。' if unused else '')), 0
+                   f'要整段重放，先用 anim put 指定秒数把新的放上去，放成了再 cut rm 旧的那段。' if unused else '')), 0
     now = ''
     if overlay and not placed and len(plan['scenes']) > 1:   # 几场的叠加层：时间线上各在第几秒，和用户说的对一对
         try:
@@ -875,7 +921,7 @@ def figures_checked(work, ctx, plan, a, places, settled):
     new, again = says.sort_out(work, a.name, wrong, a.why, ctx)
     if new:
         raise Bad(f'{a.name} 这次先没放进时间线，时间线上原来的都没动：卡上的数和它出现的那几秒讲的对不上。{"；".join(x[2] for x in new)}。\n'
-                  f'写错了就改：anim set {says.q(a.name)} {new[0][0]} --value 数（柱状图是 --bars "名字=数,…"），再放一次；转写听错的先 material fix 改。{says.ONCE}')
+                  f'写错了就改：anim set {says.name_arg(ctx, a.name)} {new[0][0]} --value 数（柱状图是 --bars "名字=数,…"），再放一次；转写听错的先 material fix 改。{says.ONCE}')
     out = [f'{says.insisted(again, says.reason(work, a.name, again, a.why))}：画面上的数和讲的不一样。'] if again else []
     if unsaid:
         out.append(f'{"、".join(unsaid)}，{"那几秒没讲到这个数" if done else "那几秒没有转写过的讲话"}，没有核对，你自己对一眼。')
@@ -912,11 +958,12 @@ GONE = '时间线上已经没有这张卡了，没有新放。'
 SWAP_WAIT = 55   # 出片以前换卡，前台一共最多等这么多秒，剩下的时间留给出片
 
 
-def to_land(work, episode, folder, ctx, out):
+def to_land(work, episode, folder, ctx, out, there=None):
     """出片以前，这个动画要不要重定停稳的时刻：要就回 {名字, 时间线上的哪几个文件, 记号, 等过没有}，不用回 None。要告诉成员的写进 out。只读，不改分镜。"""
     from . import render
     name, plan = folder.name, W.load_plan(folder)
-    there = placed_before(work, episode, name, f'{W.OUT}/{name}')
+    if there is None:
+        there = placed_before(work, episode, name, f'{W.OUT}/{name}')
     if not there or not lands.mine(plan):
         return None
     (now, timed), known = looks(folder, plan), dict(plan.get('put_as') or {})
@@ -931,9 +978,9 @@ def to_land(work, episode, folder, ctx, out):
     if late:
         out.append(f'「{name}」第 {"、".join(late)} 场的数字卡你手改过，软件没动它；现在口播说到那个数比上次放的时候早了，请自己对一下那一刻画面上是不是已经是这个数。')
     elif not fresh and want != timed and not any(x[3] in known for x in there):   # 以前版本放的，又对不上现在的样子：可能改过，也可能只是软件更新了
-        out.append(f'「{name}」的数字卡按现在的口播该重新定停稳的时刻，可是软件认不出片子里那张和现在的是不是同一张，没动它。要重新定，先 anim put {says.q(name)} {episode_arg(episode)}，再出一版。')
+        out.append(f'「{name}」的数字卡按现在的口播该重新定停稳的时刻，可是软件认不出片子里那张和现在的是不是同一张，没动它。要重新定，先 {says.put_again(ctx, name, episode)}，再出一版。')
     elif any(x[3] in known for x in there if x not in fresh):
-        out.append(f'「{name}」改过以后还没放进时间线，软件没动它，这一版片子里还是原来那张。要用改过的，先 anim put {says.q(name)} {episode_arg(episode)}，再出一版；不用就不用管。')
+        out.append(f'「{name}」改过以后还没放进时间线，软件没动它，这一版片子里还是原来那张。要用改过的，先 {says.put_again(ctx, name, episode)}，再出一版；不用就不用管。')
     files = sorted({x[3] for x in fresh if known[x[3]][1] != want})
     if not files:
         return None
@@ -947,20 +994,25 @@ def landed(work, a, ctx):
     from . import render
     a.episode = W.episode_name(a.episode)
     home, out, todo, began = W.Path(work) / W.HOME, [], [], time.monotonic()
+    index = placed_index(work, a.episode)
     for folder in sorted(x for x in (home.iterdir() if home.is_dir() else ()) if x.is_dir() and (x / W.PLAN).is_file()):
+        there = index.get((W.OUT, folder.name))
+        if not there:
+            continue
         try:
-            todo.append(to_land(work, a.episode, folder, ctx, out))
+            todo.append(to_land(work, a.episode, folder, ctx, out, there))
         except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            if placed_before(work, a.episode, folder.name, f'{W.OUT}/{folder.name}'):
+            if there:
                 out.append(f'「{folder.name}」的数字卡这次没能照口播再对一遍（{first_line(error)}），照原来那一版出片。')
     todo = [x for x in todo if x]
     for k, job in enumerate(todo):
         name, folder = job['name'], job['folder']
         as_was = f'「{name}」的数字卡没换成，照原来那一版出片，说到那个数的时候画面上可能还没停稳'
-        redo = f'要换就先 anim put {says.q(name)} {episode_arg(a.episode)}，再出一版。'
+        def redo():
+            return f'要换就先 {says.put_again(ctx, name, a.episode)}，再出一版。'
         st = render.read_state(folder)
         if job['tried'] and st.get('state') == 'failed' and st.get('kind') != 'draft':   # 上次就没渲成：不再从头渲一遍
-            out.append(f'{as_was}：上次没渲成，{str(st.get("why") or "原因没拿到").rstrip("。")}。{redo}')
+            out.append(f'{as_was}：上次没渲成，{str(st.get("why") or "原因没拿到").rstrip("。")}。{redo()}')
             continue
         was = to_redraw(W.load_plan(folder))
         left = max(10, min(SWAP_WAIT, (ctx.get('foreground_s') or SWAP_WAIT * 2) / 2) - (time.monotonic() - began))
@@ -979,9 +1031,9 @@ def landed(work, a, ctx):
         plan = W.load_plan(folder)
         W.save_plan(folder, dict(plan, waited=job['mark']))
         if code:
-            out.append(f'{as_was}：{first_line(text)}。' + ('照这句做完，再出一版。' if 'anim put' in first_line(text) else redo))
+            out.append(f'{as_was}：{first_line(text)}。' + ('照这句做完，再出一版。' if 'anim put' in first_line(text) else redo()))
             continue
-        later, rest = render.LATER.format(name=name), [x['name'] for x in todo[k + 1:]]
+        later, rest = render.wait_command(name, ctx), [x['name'] for x in todo[k + 1:]]
         more = f'\n{"".join(f"「{x}」" for x in rest)}的数字卡也要重新定，等这一张渲好再换。' if rest else ''
         if job['tried']:
             out.append(f'{as_was}：还在渲。渲好以后再出一版就换上，运行这一条让软件接着等：\n{later}{more}')
@@ -999,21 +1051,26 @@ def first_line(error):
 
 def placed_before(work, episode, name, done):
     """这一集里已经放着的这个动画的成品（和 done 同一个文件夹里的 名字_v几.mov/.mp4）：[(片段编号, 起点秒, 入点秒, 素材, 速度), …]。一集读不出回 []。"""
+    home = str(done).replace('\\', '/').rsplit('/', 1)[0]
+    return placed_index(work, episode).get((home, name), [])
+
+
+def placed_index(work, episode):
     path = W.Path(work) / W.EPISODES / f'{episode}.json'
     try:
         doc = json.loads(path.read_text(encoding='utf-8-sig'))
         clips = [c for t in doc.get('tracks') or [] if isinstance(t, dict) for c in t.get('clips') or [] if isinstance(c, dict)]
-    except (OSError, ValueError, AttributeError):
-        return []
-    home = str(done).replace('\\', '/').rsplit('/', 1)[0]
-    mine = re.compile(re.escape(name) + r'_v[0-9]+\.(mov|mp4)')
-    found = []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+    found = {}
     for c in clips:
         media = str(c.get('media') or '').replace('\\', '/')
         folder, _, file = media.rpartition('/')
-        if folder == home and mine.fullmatch(file) and c.get('id'):
+        match = re.fullmatch(r'(.+)_v[0-9]+\.(mov|mp4)', file)
+        if match and c.get('id'):
             try:
-                found.append((str(c['id']), float(c.get('start') or 0), float(c.get('in') or 0), media, max(float(c.get('speed') or 1), 0.01)))
+                row = (str(c['id']), float(c.get('start') or 0), float(c.get('in') or 0), media, max(float(c.get('speed') or 1), 0.01))
+                found.setdefault((folder, match[1]), []).append(row)
             except (TypeError, ValueError):
                 continue
     return found
@@ -1029,7 +1086,7 @@ def moved_on(plan, old):
     return next(((cid, start) for cid, start, *_ in old if abs((plan.get('put_at') if isinstance(plan.get('put_at'), (int, float)) else start) - plan['at']) > MOVED), None)
 
 
-def swap_rows(work, a, done, old, length):
+def swap_rows(work, a, done, old, length, ctx=None):
     """时间线上已经有这个动画的旧版：换成 done（位置、长短、入点、关键帧、推近都留着）。回 (清单, 备用命令)；最新这版已经在了回 (None, 回话)。
     新渲的和旧的那一版长度不一样就不换（换上去会截短或不够长）：说清先把新的放在哪一秒、放成了再删哪段。比的是两版成品自己的长度，时间线上剪短、变过速的不算。"""
     ep = episode_arg(a.episode)
@@ -1039,8 +1096,9 @@ def swap_rows(work, a, done, old, length):
     for cid, start, _, media, _ in fresh:
         before = (PL.probe(W.Path(work) / media) or {}).get('duration')
         if length and before and abs(float(before) - length) > 0.05:
+            again = says.put_again(ctx, a.name, a.episode, *(['--no-plate'] if W.load_plan(W.anim_dir(work, a.name)[0]).get('plate') else []), '--at', f'{start:g}')
             raise Bad(f'{a.episode} 里已经有 {a.name} 的旧版（片段 {cid}，从第 {start:g} 秒起），旧版 {float(before):g} 秒、这一版 {length:g} 秒，长度变了换不了。'
-                      f'先把新的放上去：anim put {a.name} {ep}{" --no-plate" if W.load_plan(W.anim_dir(work, a.name)[0]).get("plate") else ""} --at {start:g}（当初连实拍一起放的，那段实拍不用动）；放成了，再 cut rm {ep} {cid} 拿掉旧的。')
+                      f'先把新的放上去：{again}（当初连实拍一起放的，那段实拍不用动）；放成了，再 cut rm {ep} {cid} 拿掉旧的。')
     rows = [['swap', cid, done, '--in', f'{inn:g}', '--why', f'{a.name} 重渲了，换成新的一版'] for cid, _, inn, *_ in fresh]
     return rows, '；'.join(f'cut swap {ep} {cid} {done} --in {inn:g}' for cid, _, inn, *_ in fresh)
 

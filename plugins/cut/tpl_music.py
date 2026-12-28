@@ -3,15 +3,18 @@
 两件事：
 1. 软件自己合成的配乐（不用任何别家的歌和采样）：几种风格，速度写死，所以每一拍落在第几秒是算出来的，卡点一帧不差。
    做出来放进项目的 素材/配乐/，名字里带风格、速度、长度，同样的参数再要一次直接用已有的那份。
-2. 用户自己的歌：解码成单声道小采样率，按能量起伏估速度和拍点（不联网、不调模型）；估不准时照实说，退回按秒剪。
-只用标准库和可选的 numpy；缺 numpy 时自带配乐做不了，回话说清楚，用户的歌也只能按秒剪。
+2. 用户自己的歌：解码成单声道小采样率，和 look beats 用同一套办法（beatgrid.py）找速度和拍点（不联网、不调模型）；没把握时照实说，退回按秒剪。
+只用标准库和可选的 numpy；缺 numpy 时自带配乐做不了，回话说清楚，用户的歌照样找得出拍点。
 """
 import math
 import os
 import subprocess
 import uuid
 import wave
+from array import array
 from pathlib import Path
+
+from . import beatgrid
 
 try:
     import numpy as np
@@ -176,8 +179,9 @@ def synth(style, seconds, seed=7):
     buf = buf[:, :int(total * SR)]
     fade = int(min(total / 2, bar_len(bpm)) * SR)
     buf[:, -fade:] *= np.linspace(1, 0, fade) ** 1.5
-    peak = float(np.abs(buf).max()) or 1.0
-    buf = buf / peak * 0.89   # 约 -1 dBFS
+    peak = max(float(buf.max()), -float(buf.min())) or 1.0
+    buf /= peak
+    buf *= 0.89   # 保留原来的双精度和计算顺序
     beats = [round(i * bl, 6) for i in range(int(total / bl + 1e-6))]
     downs = [round(i * bar_len(bpm), 6) for i in range(bars)]
     return buf, beats, downs
@@ -203,14 +207,19 @@ def ensure(work, style, seconds):
         return rel, beats, downs, total
     buf, beats, downs = synth(style, seconds)
     path.parent.mkdir(parents=True, exist_ok=True)
-    pcm = (np.clip(buf.T, -1, 1) * 32767).astype('<i2').tobytes()
     tmp = path.with_name(f'.{path.stem}_{uuid.uuid4().hex}.tmp')
-    with wave.open(str(tmp), 'wb') as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes(pcm)
-    os.replace(tmp, path)
+    try:
+        with wave.open(str(tmp), 'wb') as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.setnframes(buf.shape[1])
+            for start in range(0, buf.shape[1], SR):
+                block = buf[:, start:start+SR].T
+                w.writeframesraw((np.clip(block, -1, 1) * 32767).astype('<i2').tobytes())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return rel, beats, downs, total
 
 
@@ -232,60 +241,37 @@ def _pcm_wav(path, sr, most):
         return None   # 读不出数据（头里写的长度是 0 这类没收尾的录音）：交给 ffmpeg 试
     x = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768
     x = x[:len(x) // ch * ch].reshape(-1, ch).mean(axis=1)
-    if rate % sr == 0:   # 44100 → 11025：每 4 个取平均，和 ffmpeg 降采样一样先压掉高频
-        k = rate // sr
-        return x[:len(x) // k * k].reshape(-1, k).mean(axis=1)
-    t = np.arange(int(len(x) * sr / rate)) * (rate / sr)
+    k = rate // sr   # 先每 k 个取平均，和 ffmpeg 降采样一样压掉高频：48000 降到 8000 正好六个一组，44100 先到 8820 再插值到 8000
+    x = x[:len(x) // k * k].reshape(-1, k).mean(axis=1)
+    if rate % sr == 0:
+        return x
+    t = np.arange(int(len(x) * sr * k / rate)) * (rate / k / sr)
     return np.interp(t, np.arange(len(x)), x).astype(np.float32)
 
 
 def track_beats(path, most=240.0):
-    """解码前 most 秒（单声道 11025Hz），按能量的突增估速度和拍点。回 dict(bpm, beats, confidence 0到1) 或 None（解不出来、太安静、没有节拍）。
+    """解码前 most 秒（单声道 8000 赫兹），和 look beats 用同一套办法定速度和拍点。
+    回 dict(bpm, beats, sure 高、中、没把握, why)；解不出来、太短、太安静、一直一个音回 None。
     16 位 wav 自己读；别的格式交给 PATH 上的 ffmpeg，限时按要解的长度放宽（忙机器上解几分钟的歌也够），超时照「解不出来」算。"""
-    if np is None:
-        return None
-    sr, hop = 11025, 128
-    x = _pcm_wav(path, sr, most)
+    sr = beatgrid.RATE
+    x = _pcm_wav(path, sr, most) if np is not None else None
     if x is None:
         try:
-            done = subprocess.run(['ffmpeg', '-v', 'error', '-t', str(most), '-i', str(path), '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-'],
+            done = subprocess.run(['ffmpeg', '-v', 'error', '-dts_delta_threshold', '1000000', '-t', str(most), '-i', str(path), '-ac', '1', '-ar', str(sr), '-f', 's16le', '-'],
                                   capture_output=True, timeout=max(60, most), creationflags=HIDE, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
-        x = np.frombuffer(done.stdout, dtype='<f4')
-    if len(x) < sr * 6 or float(np.sqrt(np.mean(x ** 2))) < 1e-3:
+        samples = array('h')
+        samples.frombytes(done.stdout[:len(done.stdout) // 2 * 2])
+    else:
+        samples = np.clip(x * 32768, -32768, 32767).astype('<i2')
+    loud, flux = beatgrid.envelopes(samples)
+    if len(flux) < 600 or max(loud) < -60 or max(flux) <= 0:
         return None
-    n = len(x) // hop
-    frames = x[:n * hop].reshape(n, hop)
-    energy = np.log1p(100 * np.sqrt((frames ** 2).mean(axis=1)))
-    flux = np.maximum(0, np.diff(energy, prepend=energy[0]))
-    flux = flux - np.convolve(flux, np.ones(16) / 16, mode='same')
-    flux = np.maximum(flux, 0)
-    fps = sr / hop
-    lo, hi = int(fps * 60 / 180), int(fps * 60 / 70)
-    ac = np.correlate(flux, flux, mode='full')[len(flux) - 1:]
-    if ac[0] <= 0:
-        return None
-    seg = ac[lo:hi + 1]
-    lag = lo + int(np.argmax(seg))
-    conf = float(seg.max() / ac[0])
-    if lo < lag < hi:   # 峰值两边抛物线插值，拍长不被一帧的格子卡住
-        a, b, c = ac[lag - 1], ac[lag], ac[lag + 1]
-        den = a - 2 * b + c
-        lag = lag + (0.5 * (a - c) / den if den else 0)
-    bpm = 60 * fps / lag
-    while bpm < 70:
-        bpm *= 2
-    while bpm > 150:
-        bpm /= 2
-    smooth = np.convolve(flux, np.ones(3) / 3, mode='same')
-    best, step, phase = -1.0, 60 / bpm * fps, 0.0
-    for scale in np.linspace(0.985, 1.015, 31):   # 在估的速度附近细搜：整首歌上拍点对得最齐的那个速度和起点
-        st = 60 / bpm * fps * scale
-        for p in np.arange(0, st, 0.5):
-            idx = np.round(p + np.arange(0, (n - p) / st) * st).astype(int)
-            v = float(smooth[idx[idx < n]].sum())
-            if v > best:
-                best, step, phase = v, st, p
-    beats = [round(float((phase + i * step) / fps), 4) for i in range(int((n - phase) / step))]
-    return dict(bpm=round(float(60 * fps / step), 1), beats=beats, confidence=round(min(1.0, conf * 3), 2))
+    line, kick = beatgrid.hits(samples, flux)
+    got = beatgrid.pace(line, loud, None, flux, kick)
+    step, fps = got['period'], beatgrid.FPS
+    beats = [round((got['phase'] + i * step + .5) / fps, 4) for i in range(int((len(flux) - got['phase']) / step) + 1)]
+    why = (f'每分钟 {60 * fps / step:.0f} 拍和 {got["other"]:.0f} 拍都有可能' if got['other'] else
+           '底鼓和更响的敲击错开半拍，分不清拍子在哪一下' if got['apart'] else got['why'])
+    return dict(bpm=round(60 * fps / step, 1), beats=beats, sure='没把握' if got['grade'] == '低' or got['other'] or got['apart'] else got['grade'], why=why)

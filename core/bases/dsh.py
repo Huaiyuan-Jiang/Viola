@@ -4,6 +4,7 @@ A model is named "provider/model" as dsh lists them, optionally "provider/model@
 choice goes in through a patch file because the headless profile has no model flag. Most of what the software needs to
 know in advance comes from `dsh --dump-config`, which composes the profile without starting a model.
 """
+import hashlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, allowed, command, launch_env, strays, unlisted, which
+from .base import HIDE, LOGIN, NOT_TAKEN, Base, Stop, allowed, command, launch_env, plainly, strays, unlisted, which
 
 # The harness's own ways to start other models, go online or load skills. Left on, a stuck model used them to call five
 # other models behind the software's back; models reach each other through the kit instead.
@@ -30,6 +31,8 @@ RESET_ZH = re.compile(r'将在\s*(\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?)\s*重�
 CODES = dict(NO_ADAPTER='这条线路在 dsh 无界面配置里没有定义', UNKNOWN_MODEL='线路里没有这个模型', INVALID_CONFIG='dsh 的配置有错',
              UNSUPPORTED_REASONING_EFFORT='这个模型不支持所选的思考档', AUTH='密钥或权限不对', TRANSPORT='网络连接出错', SERVER='对方服务器出错',
              TIMEOUT='对方很久没有输出', INVALID_REQUEST='请求被对方拒绝', PI_AI_ERROR='模型接口报错')
+BEFORE = dict(NO_ADAPTER=CODES['NO_ADAPTER'], UNKNOWN_MODEL=CODES['UNKNOWN_MODEL'], INVALID_CONFIG=CODES['INVALID_CONFIG'], UNSUPPORTED_REASONING_EFFORT=CODES['UNSUPPORTED_REASONING_EFFORT'],
+              CONTEXT_WINDOW_EXCEEDED='这段对话太长，超过了这个模型一次能读的量')   # dsh's own no, or one it knows by name; its other codes it goes by digits and words for (0.2.1), so those are read here
 
 
 def spec(model):
@@ -141,11 +144,12 @@ def explain(error):
 
 
 # As on a key's line (tools/key_routes.py once_more, the same words and rule; one day one). SAID: what makes a user's own deepseek line theirs.
-ONCE_WITHOUT = '对方没接下这一次，软件去掉思考又发了一次。'   # 占位，等定稿
-AFRESH = '这个对话里可能有对方不收的思考内容，软件换一个新对话接着做。（stream broken）'   # 占位，等定稿；英文两个词要留着
+ONCE_WITHOUT = '刚才那句话 AI 服务没有正常回复，软件已改成不请它先思考，自动重发了一遍。话没有丢，不用你操作。'
+AFRESH = 'AI 服务可能不收这个对话里以前的思考内容。软件试过不请它先思考再发一次，还是不行，要换一个新对话才能接着做。（stream broken）'   # 英文两个词要留着，放在最后
 CAUSE = re.compile(r'\b(?:401|402|429)\b|RATE_LIMIT|unauthori|未登录|api.?key|密钥|令牌|rate.?limit|too many requests|限流|频繁|quota|usage.?(?:limit|cap|exceed)|资源包|限额|balance|credits'
                    r'|余额|额度|欠费|充值|\bnetwork\b|网络|unable to connect|connection|socket|fetch failed|ECONN|ENOTFOUND|timed? ?out', re.I)
-ABOUT = re.compile(r'(?<!-)(?:thinking|reasoning)|budget.?tokens|思考|推理(?:强度|档|参数|模式|内容)|without finish_reason', re.I)
+NAMED = re.compile(r'(?<!-)(?:thinking|reasoning)|budget.?tokens|思考|推理(?:强度|档|参数|模式|内容)', re.I)
+ABOUT = re.compile(NAMED.pattern + '|without finish_reason', re.I)
 AS_WORDS = '        compat:\n          requiresThinkingAsText: true\n          requiresReasoningContentOnAssistantMessages: false'   # on a line of theirs with no compat (SAID)
 RELAY = re.compile(r"""baseURL:(?! *['"]?https://api\.deepseek\.com(?:/v1)?/?['"]? *$)""", re.I | re.M)
 SAID = re.compile(r"""reasoning|thinking|compat|\bapi:(?! *['"]?openai-completions\b)""", re.I)
@@ -188,14 +192,15 @@ class Dsh(Base):
         return 'asked' if RELAY.search('\n'.join(line)) and self.effort_for(model) else super().thinking_by(model)
 
     def turn(self, prompt, session, model, work, emit, limit_s, *rest, **kw):
-        """One turn. Where the high above was named and it was over before any work: at once the same words without, then with the old thinking as plain words."""
+        """One turn. Where the high above was named and it was over before any work: at once the same words without, then with the old thinking as plain words.
+        Never where the line only broke off (lost): they may have been taken, and nothing is said, or paid for, twice. `unthinking` tells the desk what got it through, `named` whether the thinking was said to be why."""
         run = super().turn
         if self.name != 'dsh':   # a key's line has its own (tools/key_routes.py)
             return run(prompt, session, model, work, emit, limit_s, *rest, **kw)
 
-        def ask(bare, limit, plain):
+        def ask(bare, limit, plain, quiet=False):
             self.bare, self.plain = bare, plain
-            bare and (not plain or shy > 1) and emit('condition', text=ONCE_WITHOUT, live=True)
+            bare and not quiet and (not plain or shy > 1 or self.known) and emit('condition', text=ONCE_WITHOUT, live=True)
             try:
                 result = run(prompt, session, model, work, emit, limit, *rest, **kw)
             finally:
@@ -203,11 +208,17 @@ class Dsh(Base):
             error = (self.t['ended'] or {}).get('error') or self.t['error'] or ''
             wrong = f"{error.get('code')} {error.get('message')}" if isinstance(error, dict) else str(error)
             failed = result['verdict'] in ('channel', 'cut', 'empty', *['quota'] * bool(ABOUT.search(wrong))) and not CAUSE.search(wrong)
-            worked = bool(self.t['said'] or self.t['acted'] or self.t['steps'] > 1 or self.t['steps'] and self.t['ended'] is None)
+            lost = result.get('delivery') == 'unknown'   # as good as worked: it may have been
+            worked = bool(lost or self.t['said'] or self.t['acted'] or self.t['steps'] > 1 or self.t['steps'] and self.t['ended'] is None)
             self.did |= worked
+            if failed and (result.get('cause') if result['verdict'] == 'channel' else not worked) and not re.search(r'\b5\d\d\b', wrong) and (not bare or ABOUT.search(wrong)):
+                self.blamed = max(self.blamed, 1 + bool(result['verdict'] in ('channel', 'quota') and NAMED.search(wrong)))
+            if bare and self.blamed and result['verdict'] == 'ok':
+                result.update(unthinking=1 + plain, named=self.blamed > 1)
+                self.known = True
             return result, failed, worked, wrong
         shy = self.shy
-        (first, failed, worked, wrong), stop = ask(bool(shy), limit_s, shy > 1), kw.get('stop')
+        (first, failed, worked, wrong), stop = ask(bool(shy), limit_s, shy > 1, self.known), kw.get('stop')
         if not failed or spec(model)[2] or self.effort in ('off', *self.efforts(model)) or not self.effort_default(model) or stop and stop():   # or no high was named here
             return first
         known = not wrong or ABOUT.search(wrong) or re.search('（AUTH）|forbidden', first['detail'], re.I)   # the last two: where the desk would not go on by itself
@@ -223,6 +234,19 @@ class Dsh(Base):
         if failed and not self.did and session and not re.search(r'\b5\d\d\b', wrong):   # an old conversation may hold thinking its vendor does not take
             out = dict(out, session=None, detail=f"{out.get('detail') or ''} {AFRESH}")
         return out
+
+    def line_of(self, model):   # its address alone, as a digest: a line of the user's own may hold a key
+        return hashlib.sha256('\n'.join(ln.strip() for ln in providers(self.dump()[0]).get(spec(model)[0]) or () if ln.strip().startswith('baseURL:')).encode()).hexdigest()[:16]
+
+    def told_why(self):
+        """An error dsh itself gives for the turn, or for not starting it. Not one that says the line broke off, nor a turn somebody interrupted."""
+        ended = self.t['ended']
+        if ended is None:   # it said no before any step: a conversation it does not have, settings it cannot read
+            return NOT_TAKEN if self.t['error'] and not self.t['steps'] else ''
+        error = ended.get('error') if ended.get('kind') == 'error' else None
+        said = str((error.get('message') if isinstance(error, dict) else error) or '')
+        # an answer that came, and closed with nothing in it and no reason given: how a relay that cannot take the thinking ends it
+        return BEFORE.get(error.get('code') if isinstance(error, dict) else None) or (NOT_TAKEN if 'without finish_reason' in said else plainly(said, ABOUT))
 
     @staticmethod
     def fresh():
@@ -395,6 +419,8 @@ class Dsh(Base):
             return 'cut', text
         if kind in ('aborted', 'interrupted'):
             return 'channel', f'这一轮被中断了（{text}）：有人或别的程序给 dsh 发了中断信号，是外力停的，不是模型自己停的。'
+        if kind == 'error' and isinstance(ended.get('error'), dict) and ended['error'].get('code') == 'EMPTY_RESPONSE':   # done, it says, with nothing in it: as "completed" above
+            return 'empty', f'它花了额度，却没说话也没动手。原话：{str(ended["error"].get("message"))[:400]}'
         if kind == 'error':
             return explain(ended['error'] if isinstance(ended.get('error'), dict) else dict(message=ended.get('error')))
         return 'channel', f'这一轮以没见过的方式结束：{text[:300]}'

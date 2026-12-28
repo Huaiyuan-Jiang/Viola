@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+from . import traced
 from .common import Bad
 
 HELP = '''gfx：做视频里的图形。做好的文件都在 时间线/处理过的素材/，回话里写明多长、怎么用 cut 放进时间线。
@@ -24,6 +25,7 @@ HELP = '''gfx：做视频里的图形。做好的文件都在 时间线/处理�
 COMMANDS = ('frames', 'card', 'board', 'chart', 'credit', 'chapters', 'mark', 'find', 'pair', 'overlay', 'style')
 
 
+@traced.told
 def run(args, ctx):
     if not args or args[0] in ('help', '-h', '--help'):
         return HELP, 0
@@ -62,6 +64,10 @@ def run(args, ctx):
         def keep(kind, **fields):   # 记下这条命令做出的文件，交回前写进 图形来源.jsonl
             if kind == 'made' and fields.get('file'):
                 made.append(fields['file'])
+                if fields.get('what') == '定格标注':   # 透明的标注层，里面没有素材的画面
+                    traced.keep(ctx['work'], fields['file'], [], '图形')
+                elif fields.get('what') != '定格标注合成图' and Path(fields['file']).suffix.lower() in traced.KINDS:   # 合成图交出来的时候已经记过
+                    traced.made(ctx['work'], fields['file'], '图形')
             if callable(emit):
                 emit(kind, **fields)
         cues, kept, inside = {}, {}, {}

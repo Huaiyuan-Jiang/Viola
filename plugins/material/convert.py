@@ -454,7 +454,11 @@ def xlsx(path):
                 if v not in (None, ''):
                     cells[_col(c.get('r')) or len(cells) + 1] = v.replace('\n', ' ').replace('\t', ' ')
             if cells:
-                lines.append(f'{row.get("r", len(lines) + 1)}\t' + '\t'.join(cells.get(i, '') for i in range(1, max(cells) + 1)))
+                if max(cells) > len(cells) + 256:
+                    body = '\t'.join(f'第 {i} 列：{cells[i]}' for i in sorted(cells))
+                else:
+                    body = '\t'.join(cells.get(i, '') for i in range(1, max(cells) + 1))
+                lines.append(f'{row.get("r", len(lines) + 1)}\t{body}')
         pieces.append((f'表「{sheet.get("name")}」', '行号\t各列（制表符隔开）\n' + '\n'.join(lines) if lines else '（空表）'))
     return pieces, ['公式只给了算好的值，没有公式本身；日期和时间显示成表格内部的序号（例如 45123），没换成日期。'] + _not_text(z.namelist(), 'xl')
 
@@ -647,21 +651,22 @@ def unpack(path, dest, archive):
                 break
             else:
                 try:
+                    created = False
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if not clean(target):   # 查过之后才建的那几层，再查一遍
                         raise Refuse(LINKED)
-                    with opener() as source, open(target, 'wb') as sink:
+                    with opener() as source, open(target, 'xb') as sink:
+                        created = True
                         shutil.copyfileobj(source, sink, 1024 ** 2)
                 except RuntimeError:
                     skipped.append(f'{name}（设了密码，没解）')
-                    target.unlink(missing_ok=True)
+                    if created:
+                        target.unlink(missing_ok=True)
                     continue
                 except (OSError, zipfile.BadZipFile, tarfile.TarError, EOFError) as error:
                     skipped.append(f'{name}（解不出：{theirs(type(error).__name__)}，可能是文件名在这台电脑上不能用或成员坏了）')
-                    try:
+                    if created:
                         target.unlink(missing_ok=True)
-                    except OSError:
-                        pass
                     continue
                 got.append(target)
                 seen.add(os.path.normcase(str(target)))

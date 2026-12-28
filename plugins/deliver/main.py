@@ -25,7 +25,7 @@ HELP = '''deliver：把成品做成客户要的文件。路径都写项目文件
 - deliver pr 时间线.json [--out 文件夹] [--no-copy] [--allow-missing]
   出 Premiere 和达芬奇都能导入的 FCP7 XML，素材复制进同一个文件夹、路径相对，文字轨另出 srt，附怎么打开。
 - deliver archive 标题 --final 成片.mp4 [--version v2] [--project 路径…] [--deliver 路径…] [--to 归档根目录] [--note 说明] [--dry-run]
-  归档定稿：成片 1080p 只留一份，每版一份 480p，工程和交付文件分开放，交付记录追加一行。deliver archive init 生成目录配置。
+  归档定稿：成片、480p 预览、工程和交付文件分开放，遇到同名会另存。deliver archive init 生成目录配置。
 - deliver clips 导出/成片.mp4 1:08=说明 86=说明 [--around 3] [--out 导出/请听一下]
   请用户听一下的那几秒，前后各留几秒切成小的 .m4a，回话给好可点的链接，贴进交付说明，用户不用自己拖进度条找。
 只敲 deliver 子命令 可以看那一条的用法。'''

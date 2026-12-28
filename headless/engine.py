@@ -17,6 +17,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -24,16 +25,31 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from .common import (CUT_APP_KEY, LOCK_HELD, META_WHY, TELEMETRY_KEY, Conflict, NotFound, assert_owner_caller, child_env, close_guard, contain_process,
                      effective_user_dir, fenced_meta_path, find_cut_app, folder_key, inside_project, linked, load_bridge_module, normalize_folder,
                      quote_tag_ids, resolve_real_mode, RULES_MAX, start_contained)
 from .plugins_ctl import PluginsController
+from .spend import own_key
+from core.desk.priced import NOT_HERS, spend_key
 
 _ib = load_bridge_module()
 os.environ.setdefault('CREATOR_APP_RUN', uuid.uuid4().hex)   # this opening of the app, for the processes it starts (core says some things once per opening)
 Bridge = _ib.Bridge
+
+
+def payment_key():
+    window = window_key()
+    return spend_key(window, _ib.SPEND_KEY or getattr(sys.modules.get('core'), 'SPEND_KEY', '')) if window else own_key()
+
+
+def window_key():
+    """The window's key, when the window started this engine (the phone's); '' else."""
+    return _ib.WINDOW_KEY or getattr(sys.modules.get('core'), 'WINDOW_KEY', '')
+
+
 POLL_INTERVAL = 0.15
 LATER_EVERY = 1.0    # how often the poller moves a pending extra stop (Bridge.later_stop) on, whoever listens
 FEED_MAX = 2048
@@ -43,7 +59,7 @@ TALK_WAIT = OPEN_WAIT   # how long an unattended task waits for a message still 
 CLOSE_WAIT = 30      # how long a close waits for the calls still using the project
 BORROW_WAIT = 10     # how long a shutdown waits for a call still using a project before it reports that project instead of closing it
 CARD_TRIES = 5       # how many polls retry removing a task card that could not be removed at once
-RECORD_MAX = 20 * 1024 * 1024   # an event record larger than this is not read into the live feed
+RECORD_MAX = 20 * 1024 * 1024   # maximum bytes per event line or single read
 JOB_MAX = 5_000_000
 OUTPUT_MAX = 1_000_000
 TEXT_LIMIT = 16000   # the longest text one live event or question frame carries
@@ -215,11 +231,53 @@ def _root_ok(root, anchor):
     return anchor is None or (not linked(root) and identity(root) == tuple(anchor))
 
 
-def _read_fenced(root, parts, limit, anchor=None):
+class _RecordCursor:
+    """One poll of a checked file. Keep only its stamp, next physical row and a short splice check."""
+    def __init__(self, previous, job=False):
+        self.previous = previous
+        self.job = job
+        self.offset = self.line = 0
+        self.same = self.skipping = False
+        self.seam = b''
+
+    def seek(self, f, st):
+        self.mark = st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+        old = self.previous
+        if old and self.mark == old[0]:
+            self.same = True
+            return 0
+        # Logs are append-only. A rewrite, a replaced file or a broken splice restarts at physical row zero.
+        if not self.job and old and st.st_ino and self.mark[:2] == old[0][:2] and st.st_size > old[0][2] and old[1]:
+            _, offset, line, seam = old[:4]
+            f.seek(offset - len(seam))
+            if f.read(len(seam)) == seam:
+                self.offset, self.line, self.seam = offset, line, seam
+                self.skipping = len(old) > 4 and old[4]
+            else:
+                f.seek(0)
+        return st.st_size - self.offset
+
+    def read(self, f, st):
+        size = self.seek(f, st)
+        data = f.read(size) if size else b''
+        if len(data) != size:
+            raise OSError('文件在读取时变短了')
+        return data
+
+    def finish(self, data):
+        if self.same:
+            return self.previous
+        # An incomplete UTF-8 character may straddle writes. Only count through the last newline.
+        end = data.rfind(b'\n') + 1
+        seam = data[max(0, end - 48):end] if end else self.seam
+        return self.mark, self.offset + end, self.line + data.count(b'\n'), seam
+
+
+def _read_fenced(root, parts, limit, anchor=None, stream=None, *, cursor=None):
     """The bytes of <root>/.creator/<parts>: fenced before and after opening, the opened file the one at the path (no link, a regular
     file), at most `limit` bytes actually read. anchor: the (device, file id) the project root had when its session opened; a root
     that is now another folder or a link raises ValueError (nothing is read). None when the file is missing or refused; ValueError
-    when it is larger than the limit."""
+    when it is larger than the limit, unless a bounded stream reader was provided."""
     if not _root_ok(root, anchor):
         raise ValueError(META_WHY)
     try:
@@ -234,9 +292,16 @@ def _read_fenced(root, parts, limit, anchor=None):
             fenced_meta_path(root, *parts)
             if not stat.S_ISREG(st.st_mode) or not os.path.samestat(st, os.lstat(path)) or linked(path):
                 return None
+            if stream and st.st_size > limit:
+                if not _root_ok(root, anchor):
+                    raise ValueError(META_WHY)
+                stream(f, cursor.seek(f, st) if cursor else st.st_size)
+                if not _root_ok(root, anchor):
+                    raise ValueError(META_WHY)
+                return None
             if st.st_size > limit:
                 raise ValueError('项目记录太大，没有读：' + path.name)
-            data = f.read(limit + 1)
+            data = cursor.read(f, st) if cursor else f.read(limit + 1)
     except (FileNotFoundError, PermissionError, IsADirectoryError):
         return None
     except OSError:
@@ -269,7 +334,7 @@ def _parse_rows(content, name):
     for i, line in enumerate(content.split(b'\n')[:-1]):   # never a half-written last line, not even half a character
         try:
             event = json.loads(line.decode('utf-8'))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(event, dict) and isinstance(event.get('t'), (int, float)) and isinstance(event.get('kind'), str):
             out.append((i, event))
@@ -326,16 +391,23 @@ class ContainedWorker(_ib.CoreWorker):
         return proc
 
     def close(self, wait=1.0):
-        super().close(wait)
-        guard, self.guard = self.guard, None
-        close_guard(guard)
+        try:
+            super().close(wait)
+        finally:
+            guard, self.guard = self.guard, None
+            close_guard(guard)
+
+
+NO_SWAP = ContextVar('no_swap', default=False)
+NOT_USER = ContextVar('not_user', default=False)   # what is asked right now came from another AI program (headless/cli.py users_own): never the user's own word, whoever started this service
 
 
 class HeadlessBridge(Bridge):
     """The desktop bridge with a per-session child environment instead of the process-wide os.environ. env_overrides: a dict, or a
     function giving one, read each time a child starts (one source for the transcription mode, the engine's)."""
 
-    def __init__(self, emit, real=False, env_overrides=None, auto_prepare=True):
+    def __init__(self, emit, real=False, env_overrides=None, auto_prepare=True, users=False):
+        self.users = users
         super().__init__(emit, real=real)
         if callable(env_overrides):
             self._env_source = env_overrides
@@ -345,6 +417,7 @@ class HeadlessBridge(Bridge):
         self.auto_prepare = auto_prepare is not False
         self.ended = {}   # run -> how the core command it started ended: dict(code, status, why), the last 20
         self.root_id = None   # (device, file id) of the project root when it was opened: every record read is anchored to it
+        self.record_errors = set()
         self.cleanup_pending = {}   # task card path -> [identity, tries]: removals that failed, retried by poll
         self._hold_prepare = False
         self.worker = ContainedWorker(None if self.real else [sys.executable, '-B', '-c', FAKE_WORKER_BOOT], self.child_env)   # the same environment a child gets
@@ -354,7 +427,11 @@ class HeadlessBridge(Bridge):
         return {k: v for k, v in (self._env_source() or {}).items() if v is not None}
 
     def child_env(self, extra=None):
-        return child_env(self.real, self.env_overrides, extra)
+        env = dict(child_env(self.real, self.env_overrides, extra), CREATOR_USERS_OWN='1' if self.users and not NOT_USER.get() else '')   # this one, the spending key and the window's are all taken out of the environment as core loads
+        if NO_SWAP.get():
+            env['CREATOR_SWAP_AI'] = '0'
+        key = window_key()
+        return dict(env, CREATOR_SPEND_KEY=payment_key(), **({'CREATOR_WINDOW_KEY': key} if key else {}))   # the window's: its receipts are the window's
 
     _child_env = child_env
 
@@ -589,12 +666,13 @@ class HeadlessBridge(Bridge):
                 time.sleep(0.1)
             now = self.state()
         run = uuid.uuid4().hex
+        if action != 'resume': args = ('--run', run, *args)   # goes into the record with the words (_ib.in_record)
         output = _ib.meta_path(self.folder, 'shell', f'process-{run}.log').open('w+b')
         env = self.child_env(dict(FAKE_HOME=str(self.home / 'shell' / 'fake'), PYTHONIOENCODING='utf-8'))
         if self.sending is not None and self.stop_asked is self.sending:
             self.stop_asked = None; output.close(); (self.home / 'shell' / f'process-{run}.log').unlink(missing_ok=True)
             return dict(submitted=False, status='cancelled', why='你让它停下了，这句话没有交出去。')
-        proc, guard = None, None
+        proc, guard, said = None, None, _ib.said_by(self.folder, action, args)
         try:
             proc = subprocess.Popen(self.cli(action, self.folder, *args), cwd=_ib.ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                     creationflags=_ib.FLAGS | (4 if os.name == 'nt' else 0), env=env, start_new_session=os.name != 'nt')
@@ -608,7 +686,7 @@ class HeadlessBridge(Bridge):
         except Exception:
             if proc: proc.kill(); proc.wait()
             close_guard(guard); output.close(); raise
-        self.runs[run] = dict(proc=proc, guard=guard, output=output, action=action, mayOwnDesk=not now['desk']['alive'], handing=True)
+        self.runs[run] = dict(proc=proc, guard=guard, output=output, action=action, mayOwnDesk=not now['desk']['alive'], handing=True, said=said)
         try:
             self.note('shell.start', run=run, pid=proc.pid, action=action, mayOwnDesk=not now['desk']['alive'], status='running', why='已向项目递交命令。')
             result = dict(run=run, pid=proc.pid, submitted=True, interruptsTurn=False, delivery=_ib.DELIVERY, status='started', why='这条命令自己起了台子，正在干活。')
@@ -622,7 +700,9 @@ class HeadlessBridge(Bridge):
                 else:
                     output.seek(0)
                     got = _answer_of(output.read(OUTPUT_MAX))
-                    result.update(got if got is not None else _ib.no_answer(proc.returncode))
+                    result.update(_ib.in_hand(got) if got is not None else _ib.in_record(self.folder, said) or _ib.no_answer(proc.returncode))
+                if result['status'] not in ('started', 'handed'):
+                    result['submitted'] = False
         finally:
             self.runs[run].pop('handing', None)
         self.poll()
@@ -658,13 +738,13 @@ class HeadlessBridge(Bridge):
 
     def poll(self):
         """Bridge.poll with every record read through the .creator fence, anchored to the root opened: each file checked before and
-        after it is opened, no link, at most RECORD_MAX bytes. How each run's command ended is kept (ended) and its task card removed
+        after it is opened, no link, at most RECORD_MAX bytes per read. How each run's command ended is kept (ended) and its task card removed
         after the end is written (a removal that fails is retried by later polls)."""
         self.worker.idle()
         if not self.folder: return
         # Read-only bridges also poll for snapshots and cancellation. They never own the project's turns.
         if self.lock is not None and not self.lock.closed and self.env_overrides.get(TELEMETRY_KEY) == 'on':
-            self._telemetry = _ib.telemetry.kick_headless(self.home, self.child_env(), self.lock)
+            self._telemetry = _ib.telemetry.kick(self.home, self.lock, 'headless', self.child_env())
         self._retry_cards()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue
@@ -674,8 +754,9 @@ class HeadlessBridge(Bridge):
             item['output'].seek(0)
             answer = _answer_of(item['output'].read(OUTPUT_MAX))
             if answer is None:
-                answer = _ib.no_answer(code) if item.get('pendingSend') or code not in (0, 2) else {}
+                answer = (item.get('pendingSend') and _ib.in_record(self.folder, item.get('said'))) or (_ib.no_answer(code) if item.get('pendingSend') or code not in (0, 2) else {})
             if item.get('pendingSend'):
+                answer = _ib.in_hand(answer)
                 self.sends[run] = dict(status=answer.get('status') or 'unconfirmed', why=answer.get('why') or '不确定这句话发出去没有。')
                 for old in list(self.sends)[:-10]: del self.sends[old]
             self.ended[run] = dict(code=code, status=answer.get('status'), why=answer.get('why'))
@@ -699,27 +780,95 @@ class HeadlessBridge(Bridge):
             numbers = sorted(p.name for p in jobs.iterdir() if p.name.isdigit()) if jobs.is_dir() and not linked(jobs) else []
         except (OSError, ValueError):
             numbers = []
+        # select() installs a fresh seen set on a different project. Retire vanished sources each poll.
+        previous = getattr(self, '_record_cache', None)
+        old = previous[1] if previous and previous[0] is self.seen else {}
+        current = {}
         for number in numbers:
+            parts = ('jobs', number, 'job.json')
+            cursor = _RecordCursor(old.get(parts), job=True)
             try:
-                raw = _read_fenced(self.folder, ('jobs', number, 'job.json'), JOB_MAX, self.root_id)
-                job = json.loads(raw.decode('utf-8')) if raw is not None else None
+                raw = _read_fenced(self.folder, parts, JOB_MAX, self.root_id, cursor=cursor)
+                if raw is None:
+                    continue
+                if cursor.same:
+                    meta = cursor.previous[1]
+                else:
+                    job = json.loads(raw.decode('utf-8'))
+                    if not isinstance(job, dict):
+                        continue
+                    meta = dict(job=number, seat=job.get('seat'), model=job.get('model'))
             except ValueError:
                 if not _root_ok(self.folder, self.root_id):
                     raise
-                job = None
-            if isinstance(job, dict):
-                sources.append((('jobs', number, 'events.jsonl'), 'jobs/' + number, dict(job=number, seat=job.get('seat'), model=job.get('model'))))
+                continue
+            if all(v is None or isinstance(v, str) and len(v) <= 256 for v in meta.values()):
+                current[parts] = cursor.mark, meta
+            sources.append((('jobs', number, 'events.jsonl'), 'jobs/' + number, meta))
         sources.append((('shell', 'events.jsonl'), 'shell', {}))
         fresh = []
-        for parts, source, meta in sources:
-            content = _read_fenced(self.folder, parts, RECORD_MAX, self.root_id)
-            if content is None:
-                continue
+
+        def flush():
+            if not _root_ok(self.folder, self.root_id):
+                raise ValueError(META_WHY)
+            for item in sorted(fresh, key=lambda v: (v['event']['t'], v['id'])):
+                self.emit(dict(type='event', **item))
+                self.seen.add(item['id'])
+            fresh.clear()
+
+        def warn():
+            if source not in self.record_errors:
+                self.record_errors.add(source)
+                self.emit(dict(type='event', source=source, id=source + ':warning',
+                               event=dict(t=time.time(), kind='condition', text='有一部分历史记录没能读取，其他进度照常显示。')))
+
+        def collect(content, offset=0):
             for i, e in _parse_rows(content, parts[-1]):
-                key = source + ':' + str(i)
+                key = source + ':' + str(offset + i)
                 if key not in self.seen: fresh.append(dict(id=key, source=source, event=dict(meta, **e)))
-        for item in sorted(fresh, key=lambda v: (v['event']['t'], v['id'])):
-            self.seen.add(item['id']); self.emit(dict(type='event', **item))
+
+        def stream(f, remaining):
+            if cursor.same:
+                current[parts] = cursor.previous
+                return
+            i, size, offset, seam = cursor.line, 0, cursor.offset, cursor.seam
+            while remaining:
+                line = f.readline(min(RECORD_MAX, remaining))
+                if not line:
+                    raise OSError('文件在读取时变短了')
+                remaining -= len(line)
+                ended = line.endswith(b'\n')
+                if cursor.skipping or (not ended and remaining):
+                    warn()
+                    cursor.skipping = not ended
+                elif not ended:
+                    break  # This last row is not complete yet. Re-read it on the next append.
+                elif source + ':' + str(i) not in self.seen:
+                    collect(line, i)
+                    size += len(line)
+                    if size >= RECORD_MAX or len(fresh) >= FEED_MAX:
+                        flush()
+                        size = 0
+                if ended:
+                    i += 1
+                offset += len(line)
+                seam = line[-48:]
+            current[parts] = cursor.mark, offset, i, seam, cursor.skipping
+
+        for parts, source, meta in sources:
+            cursor = _RecordCursor(old.get(parts))
+            try:
+                content = _read_fenced(self.folder, parts, RECORD_MAX, self.root_id, stream, cursor=cursor)
+                if content is not None:
+                    current[parts] = cursor.finish(content)
+                    if content:
+                        collect(content, cursor.line)
+            except (ValueError, OSError):
+                if not _root_ok(self.folder, self.root_id):
+                    raise
+                warn()
+        flush()
+        self._record_cache = self.seen, current
 
 
 class ProjectSession:
@@ -729,7 +878,7 @@ class ProjectSession:
 
     def __init__(self, engine, folder, auto_prepare=True):
         self.engine, self.folder, self.key = engine, folder, folder_key(folder)
-        self.bridge = HeadlessBridge(self._emit, engine.real, lambda: engine.env_overrides(self.key), auto_prepare)
+        self.bridge = HeadlessBridge(self._emit, engine.real, lambda: engine.env_overrides(self.key), auto_prepare, engine.users)
         self.last_active_t = time.time()
         self.borrows, self.closing, self.sealed, self.closed, self.explicit_open = 0, False, False, False, False
         self._owner_questions = set()   # numbers of the questions to the owner seen so far (history included), to know a closing one
@@ -759,7 +908,7 @@ class ProjectSession:
         if kind == 'event':
             inner = value['event'] if isinstance(value.get('event'), dict) else {}
             frames = self._questions(inner)   # kept even while priming: a later answer must find the question it closes
-            if self._priming:
+            if self._priming and not str(value.get('id', '')).endswith(':warning'):
                 return   # the history already on disk when the project opened is not news
             self.engine.publish(self.key, str(self.folder), 'event', dict(id=str(value.get('id')), source=str(value.get('source')), event=clean_event(inner)))
             for frame, data in frames:
@@ -777,9 +926,13 @@ class ProjectSession:
 
     def open(self):
         self._priming = True
+        sheet = Path(self.folder) / '.creator' / 'project.json'
         try:
+            was = sheet.exists()
             with self.bridge.held():
                 self.bridge.select(str(self.folder), raw_events=True)
+            if not was and sheet.exists():   # 新文件夹一打开就建成了项目
+                self.engine.did('project', 'project')
             self._priming = False
             self._poller = threading.Thread(target=self._poll_loop, name='headless-poll', daemon=True)
             self._poller.start()
@@ -855,13 +1008,17 @@ class ProjectSession:
 
 
 class HeadlessEngine:
-    def __init__(self, real=None, user_dir=None, max_sessions=16, telemetry=False):
+    def __init__(self, real=None, user_dir=None, max_sessions=16, telemetry='on', users=False):
+        """users: only the user speaks through this engine (their phone, their own command line). Not said, as by the service other AI programs drive:
+        what comes in is not taken for the user's own word where only that counts (core/desk/priced.py proof)."""
         assert_owner_caller()
+        self.users = users is True
         self.real = resolve_real_mode(real, os.environ)
         self.user_dir = effective_user_dir(user_dir)
         self.max_sessions = max(1, int(max_sessions))
-        # A legacy boolean granted usage reporting without an installation ID.
-        self.telemetry = isinstance(telemetry, str) and telemetry == 'on-with-id'
+        # 匿名用量统计默认开着（docs/headless.md）：明说 off 或 False 的这一次不发；窗口的设置里关了，这边跟着关（shell/telemetry.py 的 state）
+        self.telemetry = telemetry not in (False, 'off') and os.environ.get(TELEMETRY_KEY) != 'off'
+        self.came_from = None   # cli、serve、phone；接入后台没有，那边由 headless/mcp.py 自己记
         self._registry_lock = threading.RLock()
         self._registry_cv = threading.Condition(self._registry_lock)
         self._sessions, self._opening = {}, set()
@@ -874,8 +1031,38 @@ class HeadlessEngine:
         # the software's own program for exporting (plugins/cut): a window hands it to core (shell/main.cjs), headless finds it next
         # to itself, once; found['app'] is None when it is not there (cli says so, the unattended note tells the model not to fall back)
         self.cut_app = find_cut_app()
-        self.plugins = PluginsController(env_for=self._plugin_env, real=self.real, user_dir=self.user_dir)
+        self.plugins = PluginsController(env_for=self._plugin_env, real=self.real, user_dir=self.user_dir, key=payment_key())
         self.closed = False
+
+    # ---- 匿名用量统计（shell/telemetry.py）
+
+    def counting(self):
+        return _ib.telemetry.one('headless', child_env(self.real, self.env_overrides())) if self.telemetry else None
+
+    def came(self, source=None):
+        self.came_from = source or self.came_from
+        if self.came_from and (me := self.counting()):
+            me.came(self.came_from)
+
+    def did(self, act, step=None):
+        """用户那一头做了什么（名单里 act 那组的名字），做成以后才叫。记不下来就算了，不影响干活。"""
+        if me := self.counting():
+            self.came()
+            me.note('n', 'act.' + act)
+            if step:
+                me.note('step', step)
+
+    def said(self, kind, sent):
+        """用户的一句话（kind：say、answer）交出去了。真交到了才记；核心还没回话（pending）、对方闲着先记下（noted）的也算交到了。"""
+        sent = sent if isinstance(sent, dict) else {}
+        if sent.get('status') not in ('pending', 'noted') and (sent.get('submitted') is False or sent.get('ok') is False or sent.get('status') in ('blocked', 'cancelled', 'crashed', 'unconfirmed')):
+            return
+        self.did(kind, 'say' if kind == 'say' else None)
+
+    def telemetry_notice(self):
+        """头一次没有窗口就用起来的：回一段说明，请调用的那个 AI 转告用户；说过了、关了的回空。只有真的会给人看到时才调。"""
+        me = self.counting()
+        return me.words() if me else ''
 
     # ---- environment, sessions, events
 
@@ -1018,10 +1205,15 @@ class HeadlessEngine:
             self._registry_cv.notify_all()
             return
 
+    @contextmanager
     def _ephemeral(self, folder=None):
         key = folder_key(folder) if folder else None
-        bridge = HeadlessBridge(lambda _: None, self.real, lambda: self.env_overrides(key))
-        return bridge.attach_readonly(folder) if folder is not None else bridge
+        bridge = HeadlessBridge(lambda _: None, self.real, lambda: self.env_overrides(key), users=self.users)
+        try:
+            yield bridge.attach_readonly(folder) if folder is not None else bridge
+        finally:
+            # 临时查询没有常驻会话来收尾。查询失败或目录检查失败时也得释放读取进程。
+            bridge.worker.close()
 
     def _read(self, folder, op):
         """A read: through the live session when the folder is open (its in-memory runs and sends count), else lock-free."""
@@ -1029,7 +1221,8 @@ class HeadlessEngine:
         with self.borrow(target, create=False, reading=True) as (live, _):
             if live is not None:
                 return live.call(op, live.bridge)
-        return op(self._ephemeral(target))
+        with self._ephemeral(target) as bridge:
+            return op(bridge)
 
     def _write(self, folder, op, auto_prepare=True):
         with self.borrow(folder, create=True, auto_prepare=auto_prepare) as (s, _):
@@ -1063,7 +1256,8 @@ class HeadlessEngine:
             except ValueError as error:
                 if str(error) != LOCK_HELD or elsewhere is None or kind not in SIDE_OK:
                     raise
-            return elsewhere(self._ephemeral(target))
+            with self._ephemeral(target) as bridge:
+                return elsewhere(bridge)
         finally:
             with self._registry_cv:
                 left = self._talks.get(key, 1) - 1
@@ -1086,11 +1280,12 @@ class HeadlessEngine:
 
     # ---- project lifecycle
 
-    def open_project(self, folder):
+    def open_project(self, folder, *, keep_open=True):
         target = normalize_folder(folder)
         with self.borrow(target) as (s, created):
-            with self._registry_lock:
-                s.explicit_open = True
+            if keep_open:
+                with self._registry_lock:
+                    s.explicit_open = True
             return dict(ok=True, folder=str(s.folder), mode='real' if self.real else 'fake', real=self.real, already_open=not created,
                         initialized=(s.folder / '.creator' / 'project.json').exists())
 
@@ -1179,6 +1374,8 @@ class HeadlessEngine:
                         use_model = str(script)
                 b.setup_project(use_base, use_model, team, plugins if plugins is not None else ([] if not self.real and not exists else None),
                                 title, trade, name if not exists else None)
+            if not exists and (b.home / 'project.json').exists():
+                self.did('project', 'project')
             if name and (exists or not named):
                 b.core_new('rename', b.folder, name, '--json')
             wrote = write_rules(b.folder, rules) if rules is not None else None
@@ -1264,33 +1461,42 @@ class HeadlessEngine:
         return [str(normalize_folder(f)) for f in folders]
 
     def recent_states(self, folders):
-        return self._ephemeral().recent_states(self._folders(folders))
+        with self._ephemeral() as bridge:
+            return bridge.recent_states(self._folders(folders))
 
     def recents_summary(self, folders):
-        return self._ephemeral().recents_summary(self._folders(folders))
+        with self._ephemeral() as bridge:
+            return bridge.recents_summary(self._folders(folders))
 
     def plan_peek(self, folders):
-        return self._ephemeral().plan_peek(self._folders(folders))
+        with self._ephemeral() as bridge:
+            return bridge.plan_peek(self._folders(folders))
 
     # ---- team and configuration
 
     def bases(self, fresh=False):
-        return self._ephemeral().bases(fresh is True)
+        with self._ephemeral() as bridge:
+            return bridge.bases(fresh is True)
 
     def caps(self):
-        return self._ephemeral().caps()
+        with self._ephemeral() as bridge:
+            return bridge.caps()
 
     def defaults(self):
-        return self._ephemeral().defaults()
+        with self._ephemeral() as bridge:
+            return bridge.defaults()
 
     def defaults_set(self, data):
-        return self._ephemeral().defaults_set(data)
+        with self._ephemeral() as bridge:
+            return bridge.defaults_set(data)
 
     def defaults_reset(self):
-        return self._ephemeral().defaults_reset()
+        with self._ephemeral() as bridge:
+            return bridge.defaults_reset()
 
     def presets(self):
-        return self._ephemeral().presets()
+        with self._ephemeral() as bridge:
+            return bridge.presets()
 
     def preset_apply(self, folder, role_id, base=None, model=None):
         if not self.real and (base != 'fake' or not model):
@@ -1346,6 +1552,8 @@ class HeadlessEngine:
             asked = next((m for m in ((b.state() or {}).get('for_owner') or []) if m.get('id') == question), None)
             if asked is None:
                 raise ValueError(f'没有等你回答的 {question} 号问题（可能已经答过，或编号不对）。')
+            if asked.get('only_user') and (NOT_USER.get() or not self.users):   # the desk turns it down as well; said here at once, whether a desk is at work or not
+                raise ValueError(NOT_HERS)
             return asked
 
         def go(b):
@@ -1370,9 +1578,9 @@ class HeadlessEngine:
     def resume(self, folder, from_task=False, checks_version=None):
         return self._talk(folder, 'resume', lambda b: b.resume(), from_task, checks_version=checks_version)
 
-    def waive(self, folder, name, reason=''):
+    def waive(self, folder, name, reason='', scope=None):
         assert_owner_caller()
-        return self._read(folder, lambda b: b.waive(name, reason or ''))
+        return self._read(folder, lambda b: b.waive(name, reason or '', **({'scope': scope} if scope is not None else {})))
 
     def busy(self, folder):
         key = folder_key(normalize_folder(folder))
@@ -1402,7 +1610,8 @@ class HeadlessEngine:
 
     def user_profile(self, op, item_id=None):
         assert_owner_caller()
-        return self._ephemeral().user_profile(op, item_id)
+        with self._ephemeral() as bridge:
+            return bridge.user_profile(op, item_id)
 
     def transcribe_mode(self, folder, mode=None):
         """The transcription mode of a project: one value, kept here and read by every child started afterwards (core, plugins)."""
@@ -1533,6 +1742,8 @@ class HeadlessEngine:
                     self._sessions.pop(key)
                 self._registry_cv.notify_all()
         self.plugins.close()
+        if me := self.counting():
+            me.close()
         with self._registry_lock:
             kept = [str(s.folder) for s in self._sessions.values()]
             self._last_shutdown = dict(ok=not problems, kept=False, problems=problems, still_open=kept)

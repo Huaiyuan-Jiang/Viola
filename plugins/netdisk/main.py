@@ -1,4 +1,4 @@
-"""netdisk：列百度网盘目录、下载、上传、核对大小、建分享、删自己传的文件。授权过期只报告，不续期。"""
+"""netdisk：列百度网盘目录、下载、上传、核对大小、建分享、列出待清理文件。授权过期只报告，不续期。"""
 import argparse
 import os
 import time
@@ -8,7 +8,7 @@ from . import baidu
 
 USAGE = ('用法：netdisk list [/网盘目录]；netdisk get /网盘文件… [--into 工作目录里的文件夹]；'
          'netdisk put 本机文件或文件夹… --to /网盘目录 [--overwrite]；netdisk check 本机文件或文件夹… --to /网盘目录；'
-         'netdisk share /网盘路径… [--days 0|1|7|30] [--pwd 四位提取码] --confirm-public；netdisk rm /网盘路径… --confirm-delete。'
+         'netdisk share /网盘路径… [--days 0|1|7|30] [--pwd 四位提取码] --confirm-public；netdisk rm /网盘路径… --list-only（只列清单）。'
          '例如 netdisk list /客户素材，然后 netdisk get /客户素材/录音.wav')
 COMMANDS = ('list', 'get', 'put', 'check', 'share', 'rm')
 BUDGET = 100   # 一次调用最多下这么多秒，没下完的交给后台
@@ -39,7 +39,7 @@ def parser():
     s.add_argument('--confirm-public', action='store_true')
     r = sub.add_parser('rm', add_help=False)
     r.add_argument('paths', nargs='+')
-    r.add_argument('--confirm-delete', action='store_true')
+    r.add_argument('--list-only', '--confirm-delete', action='store_true')
     return p
 
 
@@ -73,8 +73,8 @@ def work(args, ctx):
         a = parser().parse_args(args)
         if a.cmd == 'share' and not a.confirm_public:
             return ('没有建分享：分享链接是对外公开的，拿到链接和提取码的人都能下载。请先让用户确认要公开，再在命令里加 --confirm-public 重发。', 1)
-        if a.cmd == 'rm' and not a.confirm_delete:
-            return ('没有删：删除网盘文件没法撤回。确认真的要删，再在命令里加 --confirm-delete 重发（只能删这个插件自己传上去的）。', 1)
+        if a.cmd == 'rm' and not a.list_only:
+            return ('加 --list-only 查看清单。旧参数 --confirm-delete 也只列清单，小薇不会删除网盘文件。', 1)
         if a.cmd == 'list':
             where = baidu.remote(a.where)
             rows = baidu.listing(where, baidu.read_token(user_dir))
@@ -83,15 +83,19 @@ def work(args, ctx):
             return f'网盘 {where}：\n' + '\n'.join(f'{"[文件夹] " if r["folder"] else ""}{r["path"]}' + ('' if r['folder'] else f'\t{size_text(r["size"])}')
                                                  for r in rows)
         if a.cmd == 'put':
-            done, kept, failed, left = baidu.upload(ctx['work'], ctx.get('scratch'), a.paths, a.to, baidu.read_token(user_dir),
-                                                    overwrite=a.overwrite, until=time.monotonic() + BUDGET)
+            token = baidu.read_token(user_dir)
+            until = time.monotonic() + BUDGET
+            plan = baidu.upload_plan(ctx['work'], a.paths, a.to, ctx.get('stopping'))
+            done, kept, failed, left = baidu.upload(ctx['work'], ctx.get('scratch'), plan, a.to, token,
+                                                    overwrite=a.overwrite, until=until, stopping=ctx.get('stopping'))
             emit = ctx.get('emit')
             if emit:
-                emit('uploaded', count=len(done), failed=len(failed), left=len(left))
+                emit('uploaded', count=len(done), failed=len(failed), left=len(left[0]) if left else 0)
             lines = [f'传好了 {p}，{size_text(n)}（{n} 字节）' for p, n in done] + kept + [f'没传成 {p}：{why}' for p, why in failed]
             if left:
-                lines.append('两分钟内没传完，已传好的分片记下了。在后台接着传（用小工具的 later 命令）：later @netdisk put ' + ' '.join(left) + f' --to {a.to}'
-                             + (' --overwrite' if a.overwrite else ''))
+                command = baidu.handoff(ctx['work'], token, 'put', left=left, to=a.to, overwrite=a.overwrite,
+                                        scratch=str(ctx.get('scratch') or ''))
+                lines.append('还有文件没传完，已传好的分片记下了。在后台接着传（用小工具的 later 命令）：' + command)
             return one(lines) or '没有要传的。', 1 if failed and not done else 0
         if a.cmd == 'check':
             rows = baidu.compare(ctx['work'], a.paths, a.to, baidu.read_token(user_dir))
@@ -112,11 +116,15 @@ def work(args, ctx):
             life = '永久' if a.days == 0 else f'{a.days} 天'
             return f'分享建好了：{link}\n提取码：{pwd}\n有效期：{life}。这个链接是公开的，只发给该收的人。', 0
         if a.cmd == 'rm':
-            ok, refused = baidu.remove(ctx['work'], ctx.get('scratch'), [baidu.remote(p) for p in a.paths], baidu.read_token(user_dir))
-            lines = [f'删掉了 {p}' for p in ok] + [f'没删 {p}：{why}' for p, why in refused]
-            return one(lines), 1 if refused and not ok else 0
+            _, refused = baidu.remove(ctx['work'], ctx.get('scratch'), [baidu.remote(p) for p in a.paths], baidu.read_token(user_dir))
+            lines = ['网盘只能按名字删，可能误删同名的新文件。小薇只列清单，不代删。']
+            lines.extend(f'{p}：{why}' for p, why in refused)
+            return one(lines), 1
         paths = [baidu.remote(p) for p in a.paths]
-        done, failed, left = baidu.download(ctx['work'], paths, baidu.read_token(user_dir), into=a.into, until=time.monotonic() + BUDGET)
+        token = baidu.read_token(user_dir)
+        done, failed, left = baidu.download(ctx['work'], paths, token, into=a.into, until=time.monotonic() + BUDGET)
+        if left:
+            command = baidu.handoff(ctx['work'], token, 'get', paths=left, into=a.into)
     except baidu.Bad as error:
         return str(error), 1
     except OSError as error:   # 存放位置只读、被别的软件占着、没有权限
@@ -128,8 +136,7 @@ def work(args, ctx):
         emit('downloaded', count=len(done), failed=len(failed), left=len(left))
     lines = [f'下好了 {p}' for p in done] + [f'没下成 {p}：{why}' for p, why in failed]
     if left:
-        lines.append(f'两分钟内没下完，还剩 {len(left)} 个（半截的已删掉）。在后台接着下（用小工具的 later 命令）：later @netdisk get ' + ' '.join(left) +
-                     (f' --into {a.into}' if a.into else ''))
+        lines.append(f'两分钟内没下完，还剩 {len(left)} 个（半截的已删掉）。在后台接着下（用小工具的 later 命令）：' + command)
     return '\n'.join(lines) or '没有要下的。', 1 if failed and not done else 0
 
 

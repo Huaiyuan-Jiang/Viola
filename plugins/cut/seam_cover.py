@@ -20,6 +20,8 @@ FULL = .995       # 下层看得见的那些点里，被上层挡住这么多才
 SPOTS = (.9, .5, .1)   # 每一半在离切点 转场半长 × 这几成 的地方取样，三处都整个盖住才算这一半被盖住
 EPS = 1e-3
 WALL = 0.5        # 一次最多算这么多秒，算不完的切点不说（长时间线上不拖慢命令）
+LOOK = 20         # 一条命令里认脸一共最多花这么多秒：几十张配图每一头要看一两格，不设上限转场会加不上
+LOCKED = 8        # 拿着锁时最多再花这么多秒：别的成员等锁等 10 秒就报没改成（live.wait_s）
 ALPHA_EXT = re.compile(r'\.(mov|webm|mkv|avi|png|webp|gif|apng|tiff?)$', re.I)   # 这些格式可能带透明
 ALPHA_FMT = re.compile(r'yuva|rgba|argb|bgra|abgr|gbrap|^ya|pal8')
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -176,12 +178,62 @@ def alone_covers(work, doc, c, low, t, seen):
     return bool(mine) and sum(R.shows(c, Lc, mc, X, Y) for X, Y in mine) / len(mine) >= FULL
 
 
-def follow(work, doc, tid, ids):
+class Look:
+    """一条命令里认脸的本子：同一格只看一次，一共最多花 left 秒，花完就不再看，late 记成 True（问每一段以前先改回 False）。"""
+
+    def __init__(self, left=LOOK):
+        self.left, self.seen, self.late = left, {}, False
+
+    def __call__(self, path, at, image):
+        from . import ops
+        key = str(path), None if image else round(at, 3)
+        if key in self.seen:
+            return self.seen[key]
+        begin = time.perf_counter()
+        got = ops.face_boxes(path, at, image, self.left) if self.left > .1 else None   # 剩不到 0.1 秒看不完一格
+        self.left -= time.perf_counter() - begin
+        if got is None and self.left <= .1:
+            self.late = True
+        else:
+            self.seen[key] = got
+        return got
+
+
+def hiding(work, doc, c, near, look):
+    """上层这一段是不是拿来挡东西的：不透明的纯色块、自己糊着的都算；图片要底下真有一张脸被它盖住一半以上（near 是看哪几秒）。
+    不是回 False，图片底下看不了回 None，时间用完了没看全、看过的那格里也没有脸回 'late'。"""
+    if R.value_at(c, 'opacity', near[0]) < OPAQUE or str(c.get('blend') or 'normal') != 'normal':
+        return False
+    if c.get('solid') or R.num(c.get('blur')) > 0 or any(isinstance(e, dict) and e.get('kind') == 'blur' for e in c.get('effects') or []):
+        return True
+    from . import ops
+    if ops.media_kind(str(c.get('media') or '')) != 'image':
+        return False
+    look.late = False
+    face = ops.face_covered(work, doc, c, near, look)
+    return face or ('late' if look.late else face)
+
+
+def hold(c, clips, key, d):
+    """挡东西的那一段跟着转场多盖半个转场：回 (键, 秒)。素材不够长的画面、旁边没空的不拉，回 ('bare', 0)，只点名。"""
+    s, e = R.num(c.get('start')), end(c)
+    others = [o for o in clips if o is not c]
+    room = min([R.num(o.get('start')) - e for o in others if R.num(o.get('start')) >= e - EPS], default=d) if key == 'alpha_out' else s - max([end(o) for o in others if end(o) <= s + EPS], default=0)
+    from . import ops
+    still = c.get('solid') or ops.media_kind(str(c.get('media') or '')) == 'image'
+    return ('longer' if key == 'alpha_out' else 'earlier', round(d / 2, 6)) if still and room >= d / 2 - EPS else ('bare', 0)
+
+
+def follow(work, doc, tid, ids, look):
     """转场设在 tid 这条轨 ids 这几段的片尾时，上层画面轨里正好在切点收尾或开头的那一段（带透明的人物层、角标、画中画这类）
     跟着转场淡出、淡进半个转场长（片段比这短就整段淡），不在转场中间一下子没了、冒出来（比如 v2 的人物层在叠化中间硬切）。
     不动的：自己一段就整张盖住下层的（covered 会提醒把它换进这一层），写过画面淡入淡出（写成 0 也算）或不透明度关键帧的，
     锁了或隐藏的轨，上层那条轨在切点自己首尾相接的（它是连着的一层，要转场就设在它自己那条轨上）。
-    每个切点、每个方向单独看。doc 是已经设好转场的样子，不改它。回 [(轨编号, 片段编号, 'alpha_out' 或 'alpha_in', 秒)]。"""
+    拿来挡东西的（hiding）不淡：转场时底下那段还要多放半个转场，它一淡，挡着的就露出来。改成多盖半个转场（longer 往后、earlier 往前）；
+    拉不了的、底下看不了的不动，记成 bare，回话点名。
+    认脸的时间（look，见 Look）用完了，没看成的图片当成挡脸的多盖半个转场，回话点名：认错了是一张配图多停一会儿，用户撤得掉；照旧淡掉，错的是把脸露出去。
+    每个切点、每个方向单独看。doc 是已经设好转场的样子，不改它。
+    回 [(轨编号, 片段编号, 'alpha_out'、'alpha_in'、'longer'、'earlier' 或 'bare', 秒, 是不是没来得及看)]。"""
     tracks = [t for t in doc.get('tracks') or [] if isinstance(t, dict)]
     tol, out, seen = frame(doc), [], {}
     for tr, a, b, cut, d in seams(doc):
@@ -204,7 +256,11 @@ def follow(work, doc, tid, ids):
                     continue
                 if key in c or any(x[1] == c.get('id') and x[2] == key for x in out) or alone_covers(work, doc, c, low, at, seen):
                     continue
-                out.append((t.get('id'), c.get('id'), key, round(min(d / 2, e - s), 6)))
+                hides = hiding(work, doc, c, [max(s, cut - x) for x in (.1, d)] if key == 'alpha_out' else [min(e - .01, cut + x) for x in (.1, d)], look)
+                if hides is not False:
+                    out.append((t.get('id'), c.get('id'), *(hold(c, clips, key, d) if hides else ('bare', 0)), hides == 'late'))
+                    continue
+                out.append((t.get('id'), c.get('id'), key, round(min(d / 2, e - s), 6), False))
     return out
 
 

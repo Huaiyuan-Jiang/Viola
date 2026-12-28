@@ -39,6 +39,10 @@ def need(text, key, what, limit):
     return v
 
 
+def optional(text, key, what, limit):
+    return need(text, key, what, limit) if (text.get(key) or '').strip() else ''
+
+
 def items_of(raw, lo, hi, what, limit=24):
     parts = [x.strip() for x in re.split(r'[|｜\n]', str(raw or '')) if x.strip()]
     if not lo <= len(parts) <= hi:
@@ -183,7 +187,7 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
     bg, accent = color(bg, '--bg') or DEFAULT_BG, color(accent, '--color') or DEFAULT_COLOR
     ms = int(dur * 1000)
     if template == '标题':
-        title, sub = need(text, 'title', '标题', 24), (text.get('sub') or '').strip()[:40]
+        title, sub = need(text, 'title', '标题', 24), optional(text, 'sub', '副标题', 40)
         body = f'<div class="t">{chars(title)}</div><div class="bar"></div>' + (f'<div class="s">{esc(sub)}</div>' if sub else '')
         size_t = title_px(title)
         style = (f'ROOT .t{{font-size:calc({size_t}*Upx);font-weight:800;letter-spacing:calc(0.3*Upx);line-height:1.2}}'
@@ -210,8 +214,11 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
         script = ('tl.add(R+" .t",{x:[-40,0],opacity:[0,1],duration:500},0);'
                   f'tl.add(R+" li",{{x:[60,0],opacity:[0,1],duration:450,delay:anime.stagger({gap})}},350);'
                   f'tl.add(R+" li i",{{scale:[0,1],duration:400,delay:anime.stagger({gap}),ease:"outBack(2)"}},350);')
+        available = ms - (350 if dur >= 1.5 else 0)
+        if 350 + 450 + gap * (len(items) - 1) + 100 > available:
+            script = ''
     elif template == '数字':
-        value, unit, label = number_of(text.get('value')), (text.get('unit') or '').strip()[:6], (text.get('label') or '').strip()[:30]
+        value, unit, label = number_of(text.get('value')), optional(text, 'unit', '单位', 6), optional(text, 'label', '说明', 30)
         places = len(value.split('.')[1]) if '.' in value else 0
         body = f'<div class="n"><span class="v">0</span><span class="u">{esc(unit)}</span></div>' + (f'<div class="l">{esc(label)}</div>' if label else '')
         style = (f'ROOT .n{{font-size:calc(16*Upx);font-weight:900;font-variant-numeric:tabular-nums;color:{accent};line-height:1}}'
@@ -227,7 +234,7 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
                   f'scene({{seek:function(ms){{var k={f"Math.max(0,Math.min(1,ms/{run}))" if run else "1"};k=1-Math.pow(1-k,3);'
                   f'v.textContent=(T*k).toLocaleString("zh-CN",{{minimumFractionDigits:P,maximumFractionDigits:P}})}},pause:function(){{}}}},"{sid}");')
     elif template == '金句':
-        quote, source = need(text, 'quote', '金句', 40), (text.get('source') or '').strip()[:30]
+        quote, source = need(text, 'quote', '金句', 40), optional(text, 'source', '出处', 30)
         body = f'<div class="m">“</div><div class="q">{chars(quote)}</div>' + (f'<div class="src">—— {esc(source)}</div>' if source else '')
         size_q = 6.5 if len(quote) <= 14 else 5 if len(quote) <= 26 else 4.2
         style = (f'ROOT .m{{font-size:calc(18*Upx);line-height:.6;color:{accent};font-family:serif}}'
@@ -243,7 +250,7 @@ def make(template, sid, size, dur, text, bg=None, accent=None, clear=False, plac
                   f'tl.add(R+" .ch",{{opacity:[0,1],y:[12,0],duration:300,delay:anime.stagger({per})}},250);'
                   + (f'tl.add(R+" .src",{{opacity:[0,0.8],x:[30,0],duration:450}},{250 + per * len(quote)});' if source else ''))
     elif template == '柱状':
-        bars, title = bars_of(text.get('bars')), (text.get('title') or '').strip()[:20]
+        bars, title = bars_of(text.get('bars')), optional(text, 'title', '标题', 20)
         top = full(bars)
         num, lab = (5.6, 5.2) if k or clear and PLACES.get(place or '左') in CORNERS else (3.6, 3.4)   # 角上的图整体缩小了，数和名字照旧那么小就看不清
         if scaled:   # 上面一行是数和柱子，下面一行是名字：每根的上面那行一样高，先扣掉数占的，剩下的照数分。名字折几行都只占下面那行，不会把哪一根挤矮
@@ -277,7 +284,8 @@ def title_px(title):
 
 def shown(template, text):
     """标题、数字、柱状这张卡上的字，算大小用。"""
-    said = lambda k, n: str(text.get(k) or '').strip()[:n]   # noqa: E731
+    def said(k, n):
+        return optional(text, k, {'sub': '副标题', 'unit': '单位', 'label': '说明', 'title': '标题'}[k], n)
     if template == '标题':
         title = need(text, 'title', '标题', 24)
         return dict(title=title, sub=said('sub', 40), px=title_px(title))
@@ -291,7 +299,7 @@ def on_card(template, text):
     """这张要点、金句卡上的字，理好了的。"""
     if template == '要点':
         return dict(title=(text.get('title') or '').strip(), items=items_of(text.get('items'), 2, 6, '要点'))
-    return dict(quote=(text.get('quote') or '').strip(), source=(text.get('source') or '').strip()[:30])
+    return dict(quote=(text.get('quote') or '').strip(), source=optional(text, 'source', '出处', 30))
 
 
 def crowded(template, size, text, clear, place):

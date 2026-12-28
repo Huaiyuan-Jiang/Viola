@@ -5,7 +5,7 @@ import os
 import uuid
 from collections import Counter
 
-from . import media
+from . import media, traced
 
 try:
     import cv2
@@ -21,6 +21,8 @@ def sample(film, second, w, h):
         '-nostdin',
         '-v',
         'error',
+        '-dts_delta_threshold',
+        '1000000',
         '-ss',
         f'{second:.4f}',
         '-i',
@@ -207,12 +209,17 @@ def screen(work, folder, film, video, got, dur, limit):
         edge = min(0.08, dur / 6)
         times = np.linspace(start + edge, start + dur - edge, count)
         try:
-            images = [sample(film, t, w, h) for t in times]
+            from pathlib import Path
+            from . import masked
+            picked, at, _ = masked.safe(work, film, start, dur, '筛片', media.LookError)
+            images = [sample(Path(work) / picked, at + (t - start), w, h) for t in times]
             flags, crop = analyze(images)
             if flags:
                 blocked.update(flags)
             if not flags or not files:
-                pic = preview(images, times, folder).relative_to(work).as_posix()
+                pic = preview(images, times, folder)
+                traced.keep(work, pic, [(picked, at + (times[i] - start)) for i in sorted({0, len(images) // 2, len(images) - 1})], '筛片预览')
+                pic = pic.relative_to(work).as_posix()
                 files.append(pic)
                 result = '、'.join(flags) if flags else '抽查未见角标、横幅或字幕字卡'
                 if crop:

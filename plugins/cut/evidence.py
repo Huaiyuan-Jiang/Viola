@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
+import uuid
 
 from . import main, ops, proof, review_log, saved_review as saved
 from .delivery import ERRORS
@@ -16,6 +16,42 @@ from .delivery import ERRORS
 USAGE = '审片取证用 cut evidence 集名 [--film 成片] [--script 文稿] [--max-chars 每行上限]，按镜头和字卡取帧并列出未核项。'
 NAMES = ('镜头和字卡', '黑场', '静帧', '静音', '峰值', '分段响度', '字幕', '字层压住', '逐字差异')
 NUMBER = r'-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?'
+
+
+def newer_unread(root, scratch, rel, sha, used):
+    """同一条时间线上比 used 还新、却读不全的那次整片导出，没有就回 None。正在出的、没出成的不算。"""
+    since = saved.check(saved.receipt(used)).st_mtime_ns
+    for box in sorted((root / scratch / 'cut').iterdir()):
+        if box == used or not re.fullmatch('[0-9a-f]{8}', box.name) or saved.newest(box) <= since:
+            continue
+        try:
+            req = saved.obj(saved.read(box / 'request.json'))
+            if (isinstance(req.get('file'), str) and req['file'] != rel or req.get('draft') or req.get('sound')
+                    or req.get('start') is not None or req.get('end') is not None):
+                continue
+            if hashlib.sha256(saved.read(box / 'timeline.json', 64 * saved.LIMIT)).hexdigest() != sha:
+                continue
+        except FileNotFoundError:
+            continue
+        except ERRORS:
+            return box
+        try:
+            result = saved.obj(saved.read(saved.receipt(box), 8 * saved.LIMIT))
+            if result.get('state') == 'done' and (box / 'proof.json').exists() and saved.torn(box):
+                return box
+        except ERRORS:
+            if not exporting(box):
+                return box
+    return None
+
+
+def exporting(box):
+    from . import export_status
+    try:
+        pid = export_status.process(box)
+        return main.alive(pid) and export_status.matches(box, pid, main.started)
+    except ERRORS:
+        return False
 
 
 def source(root, scratch, episode, film):
@@ -43,6 +79,8 @@ def source(root, scratch, episode, film):
     if not matches:
         raise ValueError('找不到与这版时间线一致的整片自查记录，请用 cut proof 核对集名和版本。')
     _, name, box, data = max(matches, key=lambda m: m[0])
+    if not film and (other := newer_unread(root, scratch, rel, sha, box)):
+        raise ValueError(f'导出记录 {other.name} 更新，但是读不全，不能确定该量哪一版，没有拿早的顶。要量读得全的 {name}，请加 --film {main.command_target(name)}；要量新的那版，请先重新导出整片。')
     return rel, sha, doc, name, box, data
 
 
@@ -116,7 +154,7 @@ def black_said(root, box, name, whole):
     from that record, never measured here, so nothing wrong with it touches the readings above. '' when it was looked for and there is none: 黑场
     then stands as measured."""
     try:
-        result = saved.obj(saved.read(box / 'result.json'))
+        result = saved.obj(saved.read(saved.receipt(box), 8 * saved.LIMIT))
         item = next(v for v in [result, *(result.get('more') or [])] if isinstance(v, dict) and v.get('file') == name)
         mostly = main.measured_of(root, item, box.name)['mostly_black'] if 'mostly_black' in item['measured'] else None
     except (*ERRORS, StopIteration, KeyError):
@@ -189,7 +227,12 @@ def collect(root, scratch, a, ctx):
     duration, audio = proof.num(data['length']), None
     if not duration or duration <= 0:
         raise ValueError('没有片长，请先用 cut proof 核对。')
-    folder = Path(tempfile.mkdtemp(prefix='evidence-', dir=box))
+    from . import masked
+    picked, _, _ = masked.safe(root, film, 0, duration, '核对成片')
+    if (root / picked).resolve() != film.resolve():
+        raise ValueError(f'这份成片没有带全遮挡，请先核对 {picked}。')
+    folder = box / f'evidence-{uuid.uuid4().hex[:8]}'
+    folder.mkdir()   # 不用 mkdtemp：它建的夹，共用这个项目的人打不开
     from .handover import length
     measured, audio = length(film)
     found, missing = {}, {}
@@ -248,6 +291,8 @@ def collect(root, scratch, a, ctx):
     path = folder / 'report.json'
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), 'utf8')
     lines = [f'共 {len(NAMES)} 项，已量 {len(found)} 项。取证表在 {path.relative_to(root).as_posix()}。']
+    if not a.film:
+        lines.append(f'没写片名，量的是 {name}（导出记录 {box.name}）。要量别的版本请加 --film。')
     lines.extend(f'未核。{label}。{why}' for label, why in missing.items())
     if black:
         lines.append(f'黑场。{black}。')

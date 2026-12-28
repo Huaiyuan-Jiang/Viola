@@ -12,7 +12,7 @@ import re
 VIDEO = re.compile(r'\.(mp4|mov|m4v|webm|mkv)$', re.I)
 RAW = re.compile(r'[/\\`@]|\.creator(?![A-Za-z0-9])|\.[A-Za-z][A-Za-z0-9]{1,4}(?![A-Za-z0-9])|--|\bpython\b|tool\.py|https?:', re.I)
 OLDDIR = re.compile(r'(^|/)(旧版|old|archive|备份|剪映草稿)/', re.I)
-PREVIEW = re.compile(r'[_\-. ](\d{3,4}p|preview|小样|预览)\.[a-z0-9]+$', re.I)
+PREVIEW = re.compile(r'(?:^|[/\\_\-. ])(?:[1-6]\d{2}p|preview|小样|预览)(?:[_\-. ](?:v\d+|\d{3,4}p))*\.[a-z0-9]+$', re.I)
 PLAN = re.compile(r'分\s*(\d+)\s*步[做走]?[：:]')
 AT = re.compile(r'(?:现在|正在|接着)\s*(?:开始|在做|做|进行)?\s*第\s*(\d+)\s*步')
 
@@ -58,7 +58,9 @@ def plan_of(texts):
 def pick_film(videos, text):
     """The film among the videos a reply brought back: not old versions or previews, named in the reply first, newest version."""
     fresh = [f for f in videos if not OLDDIR.search(str(f).replace('\\', '/'))]
-    ok = [f for f in fresh if not PREVIEW.search(f)] or fresh or list(videos)
+    ok = [f for f in fresh if not PREVIEW.search(f)]
+    if not ok:
+        return None
     named = [f for f in ok if base(f) in str(text or '')]
     ok = named or ok
 
@@ -72,6 +74,11 @@ def pick_film(videos, text):
     return best
 
 
+def replies(event):
+    covered = event.get('covers')
+    return [n for n in [event.get('re'), *(covered if isinstance(covered, list) else [])] if isinstance(n, (int, str))]
+
+
 def film_progress(state, events):
     """dict(phase, steps, looking, film, waiting, since, last) for one project.
 
@@ -83,11 +90,9 @@ def film_progress(state, events):
     seats = {s.get('seat'): s for s in state.get('seats') or [] if isinstance(s, dict)}
     waiting = len(state.get('for_owner') or [])
     chat = [e for e in events or [] if isinstance(e, dict) and e.get('layer') == 'chat']
-    answered = {e.get('re') for e in chat if e.get('re') is not None}
-    last_owner = None
-    for e in chat:
-        if e.get('seat') == 'owner' and e.get('re') is None:
-            last_owner = e
+    answered = {n for e in chat for n in replies(e)}
+    requests = [e for e in chat if e.get('seat') == 'owner' and e.get('re') is None and e.get('kind') not in ('waive', 'tell')]
+    last_owner = requests[-1] if requests else None
     last = max([float(e.get('t') or 0) for e in chat] or [0])
     out = dict(phase='idle', steps=[], planned=False, looking=False, film=None, waiting=waiting, since=float(last_owner.get('t') or 0) if last_owner else None, last=last or None)
     if not last_owner:
@@ -108,9 +113,15 @@ def film_progress(state, events):
     for e in chat:
         if float(e.get('t') or 0) < t0 or e.get('seat') == 'owner' or e.get('audience') == 'team' or e.get('kind') == 'ask':
             continue
+        ids = replies(e)
+        if ids:
+            if last_owner.get('msg') not in ids:
+                continue
+        elif len(requests) != 1 or last_owner.get('msg') is not None or last_owner.get('to') not in (None, e.get('seat')):
+            continue  # Only a single unnumbered legacy request is unambiguous.
         vids = [f for f in e.get('files') or [] if isinstance(f, str) and VIDEO.search(f) and not f.startswith('.')]
-        if vids:
-            rel = pick_film(vids, e.get('text'))
+        rel = pick_film(vids, e.get('text'))
+        if rel:
             film = dict(rel=rel, name=base(rel), t=float(e.get('t') or 0))
     steps = []
     for e in chat:

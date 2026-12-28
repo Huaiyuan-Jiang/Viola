@@ -316,7 +316,7 @@ def prepare(text, rows, table):
             if i in whole:
                 note += '，' + whole[i]
             if take and ((k and left - groups[k-1][5] < TOUCH) or (k + 1 < len(groups) and groups[k+1][2] - right < TOUCH)):
-                note += '，这一刀两边没有停顿，先听'
+                note += '，这一刀两边没有停顿，先核对波形'
             if not take:
                 note += '，重说或稿外，删「' + piece + '」'
             else:

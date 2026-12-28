@@ -64,7 +64,7 @@ def session(provider, path, env_file=None, may=None):
             tokens['total'] = sum(parts) if all(v is not None for v in parts) else None
         stamp = [timestamp(r.get('time') or r.get('created_at') or r.get('createdAt')) for r in rows]
         stamp = [v for v in stamp if v is not None]
-        terminal = stop(error) if ended else {'category':'uncertain', 'raw':'没有最后一轮的结束事件，不能确定是否已停止或为什么停止。', 'reset_at':None, 'quota_or_rate_stop':None}
+        terminal = stop(error) if ended else {'category':'uncertain', 'raw':None, 'reset_at':None, 'quota_or_rate_stop':None}
         summaries.append({'tokens': tokens, 'turns': turns, 'model_calls': len(usage), 'ended': ended,
                           'stop': terminal, 'last_retry': stop(retry) if retry else None,
                           'started_at': times(min(stamp)) if stamp else None, 'ended_at': times(max(stamp)) if stamp else None})
@@ -94,15 +94,28 @@ def _advice_one(data, provider, model, now, min_remaining):
     out = {'schema_version':1, 'kind':'advice', 'provider':provider, 'model':model, 'suitable':None, 'decision':'unknown', 'reason':'没有该通道的额度快照。', 'earliest_at':None, 'checked_at':times(now)}
     if not a:
         return out
-    observed = (a.get('observed_at') or {}).get('unix')
-    if not observed or not 0 <= now-observed <= 300:
+    stamp = a.get('observed_at')
+    observed = stamp.get('unix') if isinstance(stamp, dict) else None
+    if type(observed) not in (int, float) or not observed or not 0 <= now-observed <= 300:
         return dict(out, reason='额度快照缺失、超过五分钟或来自未来，不能放行。请重新查询。')
-    blocked = [w for w in a.get('windows', []) if w.get('remaining_percent') is not None and w['remaining_percent'] < min_remaining or w.get('remaining_percent') == 0]
+    windows = a.get('windows')
+    if not isinstance(windows, list) or not windows:
+        return out
+    for w in windows:
+        if not isinstance(w, dict):
+            return out
+        reset = w.get('reset_at')
+        if reset is not None and (not isinstance(reset, dict) or type(reset.get('unix')) not in (int, float)):
+            return out
+        left = w.get('remaining_percent')
+        if left is not None and (type(left) not in (int,float) or not 0 <= left <= 100):
+            return out
+    blocked = [w for w in windows if w.get('remaining_percent') is not None and w['remaining_percent'] < min_remaining or w.get('remaining_percent') == 0]
     if blocked:
         resets = [(w.get('reset_at') or {}).get('unix') for w in blocked]
         earliest = times(max(resets)) if all(t and t>now for t in resets) else None
         reason = f'至少一个共享套餐窗口已耗尽或低于派活保留线 {min_remaining}%。'
         return dict(out, suitable=False, decision='blocked', reason=reason+' 这是派活策略，不是服务端的耗尽判定。到重置时间仍须重新查询。', earliest_at=earliest)
-    if a.get('windows') and all(w.get('remaining_percent') is not None and (not w.get('reset_at') or w['reset_at']['unix'] > now) for w in a['windows']):
+    if a.get('status') == 'known' and all(w.get('remaining_percent') is not None and (not w.get('reset_at') or w['reset_at']['unix'] > now) for w in a['windows']):
         return dict(out, suitable=True, decision='allow', reason='新鲜快照显示已知套餐窗口均有剩余；不能保证任务时长或并发限流。', earliest_at=times(now))
     return dict(out, reason=a.get('reason','套餐状态不完整。'))

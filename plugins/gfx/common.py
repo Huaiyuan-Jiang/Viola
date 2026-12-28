@@ -7,10 +7,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as PipeTimeout
 from fractions import Fraction
 from pathlib import Path
 
-from . import masked
+from . import masked, traced
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 OUT = '时间线/处理过的素材'   # 做好的图和短片放这里再放进时间线（剪辑页和导出都不读点开头的文件夹）
@@ -69,6 +71,8 @@ def inside(work, rel, must=True, what='文件'):
         raise Bad(f'{norm} 在 .creator 里，是软件自己的内部文件，不读也不写（.creator/scratch 除外）。')
     if must and not path.is_file():
         raise Bad(f'项目里没有 {norm}。确认路径是相对项目文件夹写的；项目外面的文件先复制进项目。')
+    if must:   # 遮挡以前取的、认不出来历的图，记一句放进回话，照样用
+        traced.mind(work, path)
     return norm, path
 
 
@@ -87,6 +91,37 @@ def own_folder(work, rel):
     if folder.resolve() != root / rel and root not in folder.resolve().parents:
         raise Bad(f'项目里的 {rel} 真实位置在项目外面，不往里面写。请用户把它换成普通文件夹。')
     return folder
+
+
+def staging(work, target):
+    import uuid
+    return own_folder(work, '.creator/scratch/gfx/待登记') / (uuid.uuid4().hex + target.suffix)
+
+
+def publish_new(draft, target):
+    """Windows 同卷改名遇到重名会失败，移动盘也能用。"""
+    if os.name == 'nt':
+        draft.rename(target)
+        return
+    try:
+        os.link(draft, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        import shutil
+        with draft.open('rb') as src, target.open('xb') as dest:
+            shutil.copyfileobj(src, dest)
+    draft.unlink()
+
+
+def publish(work, draft, target, pieces, how):
+    try:
+        masked.note_from(work, draft.relative_to(work).as_posix(), pieces, how)
+        publish_new(draft, target)
+    except OSError as exc:
+        raise Bad(f'{how}没有交付，来历或成品保存失败。请检查权限后重试。临时文件在 {draft.relative_to(work)}。') from exc
+    if target.suffix.lower() in traced.KINDS:   # 图已经交了；这一刻遮过、可是遮在别的片子上的，说一句
+        traced.fresh(work, [(p['file'], p['from']) for p in pieces])
 
 
 def out_path(work, stem, ext):
@@ -154,15 +189,23 @@ def pick_canvas(work, ep, fallback):
         name, doc = load_episode(work, ep)
         w, h, f = canvas_of(doc)
         return w, h, f, f'照 {name} 的画布 {w}×{h}、{show_rate(f)} 帧/秒'
-    eps = sorted((Path(work) / DIR).glob('*.json')) if (Path(work) / DIR).is_dir() else []
-    eps = [p for p in eps if not p.name.endswith(('.live.json', '.busy.json'))]
-    if len(eps) == 1:
+    only = None
+    for path in (Path(work) / DIR).glob('*.json'):
+        if path.name.endswith(('.live.json', '.busy.json')):
+            continue
         try:
-            name, doc = load_episode(work, eps[0].stem)
+            inside(work, f'{DIR}/{path.name}')
+            candidate = load_episode(work, path.stem)
+        except (Bad, RecursionError):
+            continue
+        if only is not None:
+            break
+        only = candidate
+    else:
+        if only:
+            name, doc = only
             w, h, f = canvas_of(doc)
             return w, h, f, f'照项目里唯一的一集 {name} 的画布 {w}×{h}、{show_rate(f)} 帧/秒'
-        except Bad:
-            pass
     w, h, f, why = fallback
     return w, h, f, why
 
@@ -191,10 +234,16 @@ def secs(x):
 
 # ---------- 量素材、按帧号取帧 ----------
 
+# 带透明度的画面，转成不带透明度的之前先把透明的地方铺成黑的：直接丢掉透明度，被透明盖掉的颜色又会露出来
+SEE_THROUGH = ((r'yuva', 'premultiply=inplace=1,'),
+               (r'rgba|bgra|argb|abgr|gbrap|ya\d|pal8',   # 叠到一张黑的上面。用 premultiply 会让不透明的地方也差一两级
+                'format=rgba,split[a][b];[b]lutrgb=r=0:g=0:b=0:a=255,format=rgb24[k];[k][a]overlay=format=rgb,'))
+
+
 def probe(path):
     """{width, height, fps(Fraction), duration, frames, start, has_audio, vfr}；读不出画面回 Bad。"""
     done = call(['ffprobe', '-v', 'error', '-show_entries',
-                 'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,nb_frames,start_time,duration:format=duration',
+                 'stream=codec_type,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_frames,start_time,duration:format=duration',
                  '-of', 'json', str(path)], timeout=30)
     try:
         info = json.loads(done.stdout.decode('utf-8', 'replace'))
@@ -210,6 +259,7 @@ def probe(path):
     frames = int(video['nb_frames']) if str(video.get('nb_frames') or '').isdigit() else (round(dur * fps) if fps else 0)
     return dict(width=int(video['width']), height=int(video['height']), fps=fps or avg, duration=dur, frames=frames,
                 has_audio=any(s.get('codec_type') == 'audio' for s in streams),
+                clear=next((way for name, way in SEE_THROUGH if re.match(name, str(video.get('pix_fmt') or ''))), ''),
                 vfr=bool(fps and avg and abs(float(fps) - float(avg)) / float(fps) > 0.01))
 
 
@@ -225,30 +275,39 @@ def first_time(path):
         return 0.0
 
 
-def masked_along(work, rel, path, info, first, n, what):
-    """这份素材的第 first 帧起 n 帧要做进新片子里：打过码、去过水印的，改从遮好的成片里取同样几帧。
-    回 (相对路径, 路径, 信息, 从第几帧起, 第几秒起（从文件开头数）, 带着哪几件, 带不了时要说的话)。没遮过的原样交回。"""
-    fps, bare = float(info['fps'] or 0), (rel, path, info, first, first / float(info['fps'] or 1), [], '')
-    if not fps or not (Path(work) / masked.HOME).is_dir():
-        return bare
+def second_of(path, first, fps):
+    """这份素材的第 first 帧，从文件开头数是第几秒。"""
     done = call(['ffprobe', '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', str(path)], timeout=30)
     try:
         begin = float(done.stdout.decode('utf-8', 'replace').strip())
     except ValueError:
         begin = 0.0
-    at = max(0.0, first_time(path) - begin) + first / fps
-    film, inn, names, said = masked.dressed(work, rel, at, n / fps, what)
+    return max(0.0, first_time(path) - begin) + first / fps
+
+
+def masked_along(work, rel, path, info, first, n, what):
+    """这份素材的第 first 帧起 n 帧要做进新片子里：打过码、去过水印的，改从遮好的成片里取同样几帧。
+    回 (相对路径, 路径, 信息, 从第几帧起, 第几秒起（从文件开头数）, 带着哪几件, 遮挡没做满、软件检查没过时要放在回话第一句的话)。没遮过的原样交回。"""
+    fps, bare, told = float(info['fps'] or 0), (rel, path, info, first, first / float(info['fps'] or 1), [], ''), []
+    if not (Path(work) / masked.HOME).is_dir() or Path(rel).suffix.lower() in traced.KINDS:   # 图片由 inside 提醒，不在这里换
+        return bare
+    if not fps or info.get('vfr'):
+        film, _, _ = masked.safe(work, rel, 0, info.get('duration') or None, what, Bad, told)
+        if film != rel:
+            raise Bad('帧率不固定，无法核对遮挡。请直接使用遮好的成片。')
+        return (*bare[:6], ' '.join(told))
+    at = second_of(path, first, fps)
+    film, inn, names = masked.safe(work, rel, at, n / fps, what, Bad, told)
     if film == rel:
-        return rel, path, info, first, at, [], said
+        return rel, path, info, first, at, [], ' '.join(told)
     made = probe(Path(work) / film)
     k = max(0, math.ceil((inn - 0.0013) * fps - 1e-3))   # 遮好的那份里放着同一帧的那一格
     if k + n > made['frames'] or abs(float(made['fps']) - fps) > 0.01:
-        return rel, path, info, first, at, [], (f'这几秒做过 {"、".join(names)}，{what}没能带上（遮好的那份短了几帧），遮住的东西会露出来。'
-                                                f'要遮着：先从原片把这几处照着整段重遮一遍，再{what}。用户说不用遮，才照这样用。')
-    return film, Path(work) / film, made, k, inn, names, ''
+        raise Bad(f'{"、".join(names)} 的帧数或帧率对不上，不能安全{what}。请重做遮挡。')
+    return film, Path(work) / film, made, k, inn, names, ' '.join(told)
 
 
-def select_cmd(path, info, a, b, chain, fmt):
+def select_cmd(path, info, a, b, chain, fmt, png=None):
     """按显示时间选出第 a 到第 b 帧的 ffmpeg 命令（输出 rawvideo 到标准输出）。"""
     fps = info['fps']
     if not fps:
@@ -257,14 +316,19 @@ def select_cmd(path, info, a, b, chain, fmt):
     if t0 is None:
         t0 = info['t0'] = first_time(path)
     lo, hi = t0 + (a - 0.5) / fps, t0 + (b + 0.5) / fps
+    chain = info.get('clear', '') + chain
     seek = max(0.0, float(a / fps) - 3.0)   # 先退 3 秒再按时间精确选，开放 GOP 的起点不会解出花帧
     cmd = ['ffmpeg', '-v', 'error', '-nostdin']
     if seek > 0:
         cmd += ['-ss', f'{seek:.6f}']
     cmd += ['-copyts', '-i', str(path), '-map', '0:v:0', '-an', '-sn',
             '-vf', "select='between(t\\,%.6f\\,%.6f)',%s,format=%s" % (float(lo), float(hi), chain, fmt),
-            '-fps_mode', 'passthrough', '-frames:v', str(b - a + 1), '-f', 'rawvideo', '-pix_fmt', fmt, '-']   # 取够就停，不往下解到片尾（4K 长片取 1 帧等两分钟）
+            '-fps_mode', 'passthrough', '-frames:v', str(b - a + 1)]
+    cmd += ['-update', '1', '-y', str(png)] if png else ['-f', 'rawvideo', '-pix_fmt', fmt, '-']   # 取够就停，不往下解到片尾（4K 长片取 1 帧等两分钟）
     return cmd
+
+
+EVEN = '滤镜 -vf fps=30,tpad=stop=-1:stop_mode=clone，另加 -shortest；没有声音的，只写 fps=30，不然停不下来。30 换成原来的帧率'
 
 
 def short_of(info, a, b, got):
@@ -285,16 +349,23 @@ def grab(path, info, a, b, chain, frame_bytes, gray=False, timeout=None):
     return [raw[i * frame_bytes:(i + 1) * frame_bytes] for i in range(got)]
 
 
-def stream(path, info, a, b, chain, frame_bytes, timeout=None):
+def stream(path, info, a, b, chain, frame_bytes, timeout=None, fmt='rgb24'):
     """同 grab，但一帧一帧交出来（大画面不全放进内存）。帧数不对在最后报错。"""
-    import time
     timeout = timeout or WAIT
-    proc = subprocess.Popen(select_cmd(path, info, a, b, chain, 'rgb24'), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    # 编码器消费较慢时，解码器的错误输出不能堵住画面管道。
+    with tempfile.TemporaryFile() as errors:
+        yield from _stream(select_cmd(path, info, a, b, chain, fmt), errors, info, a, b, frame_bytes, timeout)
+
+
+def _stream(cmd, errors, info, a, b, frame_bytes, timeout):
+    import time
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors,
                             stdin=subprocess.DEVNULL, creationflags=HIDE)
+    reader = ThreadPoolExecutor(1)
     got, t_end = 0, time.monotonic() + timeout
     try:
         while True:
-            chunk = proc.stdout.read(frame_bytes)
+            chunk = reader.submit(proc.stdout.read, frame_bytes).result(timeout=max(0, t_end - time.monotonic()))
             if not chunk:
                 break
             if len(chunk) != frame_bytes:
@@ -304,52 +375,95 @@ def stream(path, info, a, b, chain, frame_bytes, timeout=None):
                 raise Bad(short_of(info, a, b, got))
             if time.monotonic() > t_end:
                 raise Bad(f'取帧超过 {timeout} 秒没做完，停下了（机器忙的时候 ffmpeg 会被排队）。等一会儿再试，或者把这一段拆短一点。')
+            ready = time.monotonic()
             yield chunk
-        err = proc.stderr.read()
-        if proc.wait(timeout=30):
+            t_end += time.monotonic() - ready
+        if proc.wait(timeout=max(0, t_end - time.monotonic())):
+            errors.seek(max(0, errors.tell() - 4096))
+            err = errors.read()
             raise Bad(f'取帧没成功：{tail(err)}')
         if got != b - a + 1:
             raise Bad(short_of(info, a, b, got))
+    except (PipeTimeout, subprocess.TimeoutExpired):
+        raise Bad(f'取帧超过 {timeout} 秒没做完，停下了。把这一段拆短一点。') from None
     finally:
         if proc.poll() is None:
             proc.kill()
-            proc.wait()
-        for pipe in (proc.stdout, proc.stderr):
-            try:
-                pipe.close()
-            except OSError:
-                pass
+        proc.wait()
+        reader.shutdown()
+        proc.stdout.close()
+
+
+def parts(source, size):
+    """大文件的指纹：大小，加上均匀取的五段各 1 MB（第一段是开头，最后一段是结尾）。plugins/footage/script.py 的 parts 是同一种算法。"""
+    import hashlib
+    h, one = hashlib.sha256(str(size).encode()), 1 << 20
+    for k in range(5):
+        source.seek(max(0, size - one) * k // 4)
+        h.update(source.read(one))
+    return h.digest()
 
 
 class Spool:
-    """先把取出来的帧整段解到草稿区的一个临时文件里，再一帧帧读出来编码：同一时间只起一个 ffmpeg
-    （免得解码和编码两个 ffmpeg 同时开着互相争抢、互相等）。用完删掉。"""
+    """小片保留在内存，大片逐帧读取。重播或编码重试时只读原先选定的同一份带码片。"""
 
-    count = 0
+    LIMIT = 32 * 1024 * 1024
+    BIG = 200 << 20   # 比这大的片子不为了认是不是同一份整份读一遍，取几段算（parts）
 
     def __init__(self, ctx, path, info, a, b, chain, frame_bytes, timeout=None):
-        import os
-        Spool.count += 1
-        self.file = scratch(ctx, f'取帧_{os.getpid()}_{Spool.count}.raw')
-        self.frame_bytes, self.n = frame_bytes, b - a + 1
-        try:
-            with open(self.file, 'wb') as fh:
-                for chunk in stream(path, info, a, b, chain, frame_bytes, timeout=timeout):
-                    fh.write(chunk)
-        except BaseException:
-            self.drop()
-            raise
+        self.args = path, info, a, b, chain, frame_bytes, timeout
+        self.path = Path(path)
+        self.stamp = self._stamp()
+        self.content = self._content(self.stamp)
+        self.saved = None
+        if frame_bytes * (b - a + 1) <= self.LIMIT:
+            self.saved = list(self.frames())
+
+    def _stamp(self):
+        st = self.path.stat()
+        # 覆盖同尺寸视频时可以保留修改时间。Windows 的 st_ctime 是创建时间。
+        changed = st.st_ctime_ns
+        if os.name == 'nt':
+            import ctypes
+            import msvcrt
+            with self.path.open('rb') as source:
+                info = (ctypes.c_longlong * 5)()
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(source.fileno()))
+                if ctypes.windll.kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)) and info[3]:
+                    changed = info[3]
+                else:
+                    import hashlib
+                    changed = hashlib.file_digest(source, 'sha256').digest()
+        return st.st_ino, st.st_size, st.st_mtime_ns, changed
+
+    def _content(self, stamp):
+        if isinstance(stamp[-1], bytes):
+            return stamp[-1]
+        import hashlib
+        with self.path.open('rb') as source:
+            digest = parts(source, stamp[1]) if stamp[1] > self.BIG else hashlib.file_digest(source, 'sha256').digest()
+        if stamp != self._stamp():
+            raise Bad('读取期间素材有变，请重新做。')
+        return digest
+
+    def _check(self, when):
+        now = self._stamp()
+        if self.stamp == now:
+            return
+        if now[1] != self.stamp[1] or self._content(now) != self.content:
+            raise Bad(f'取帧{when}素材已换，请重新做。')
+        self.stamp = now
 
     def frames(self):
-        with open(self.file, 'rb') as fh:
-            for _ in range(self.n):
-                yield fh.read(self.frame_bytes)
+        self._check('前')
+        if self.saved is not None:
+            yield from self.saved
+        else:
+            yield from stream(*self.args)
+        self._check('期间')
 
     def drop(self):
-        try:
-            self.file.unlink()
-        except OSError:
-            pass
+        self.saved = None
 
 
 def scale_filter(sw, sh, w, h, fit='fit', pad='#000000'):
@@ -444,50 +558,59 @@ class Writer:
         cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{width}x{height}',
                '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-',
                '-vf', 'scale=out_color_matrix=bt709:out_range=tv', *encode_args(name, fps), str(self.part)]
+        self.errors = tempfile.TemporaryFile()
         try:
-            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=HIDE)
-        except FileNotFoundError:
-            raise Bad('这台电脑找不到 ffmpeg。')
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.errors, creationflags=HIDE)
+        except OSError as error:
+            self.errors.close()
+            if isinstance(error, FileNotFoundError):
+                raise Bad('这台电脑找不到 ffmpeg。') from None
+            raise
+        self.sender = ThreadPoolExecutor(1)
 
     def put(self, rgb, times=1):
         for _ in range(times):
             try:
-                self.proc.stdin.write(rgb)
-            except (BrokenPipeError, OSError):
+                self.sender.submit(self.proc.stdin.write, rgb).result(timeout=WAIT)
+            except PipeTimeout:
+                self.abort()
+                raise Bad('编码超时，停下了。') from None
+            except OSError:
                 self.fail()
             self.count += 1
 
     def fail(self):
-        err = self.proc.stderr.read() if self.proc.stderr else b''
+        self.errors.seek(max(0, self.errors.tell() - 4096))
+        err = self.errors.read()
         self.abort()
         raise Bad(f'编码没成功：{tail(err)}')
 
-    def close(self, timeout=None):
-        timeout = timeout or WAIT
+    def _finish(self):
         try:
             self.proc.stdin.close()
         except OSError:
             pass
+        return self.proc.wait()
+
+    def close(self, timeout=None):
         try:
-            err = self.proc.stderr.read()
-            code = self.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.part.unlink(missing_ok=True)
-            raise Bad('编码超时，停下了。')
-        self.proc.stderr.close()
+            code = self.sender.submit(self._finish).result(timeout=timeout or WAIT)
+        except PipeTimeout:
+            self.abort()
+            raise Bad('编码超时，停下了。') from None
         if code:
-            self.part.unlink(missing_ok=True)
-            raise Bad(f'编码没成功：{tail(err)}')
+            self.fail()
+        self.sender.shutdown()
+        self.errors.close()
         os.replace(self.part, self.path)
 
     def abort(self):
-        try:
+        if self.proc.poll() is None:
             self.proc.kill()
-            self.proc.wait(timeout=20)
-            self.proc.stderr.close()
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        self.proc.wait()
+        self.sender.shutdown()
+        self._finish()
+        self.errors.close()
         try:
             self.part.unlink(missing_ok=True)
         except OSError:

@@ -52,6 +52,43 @@ def headers(desc):
     return {'Authorization': f'Bearer {secret}'}
 
 
+def _json_parts(value):
+    # Keep inline image data as views of the approved bytes until HTTP asks for it.
+    if isinstance(value, bytes):
+        yield b'"'
+        yield memoryview(value)
+        yield b'"'
+    elif isinstance(value, (list, dict)):
+        obj = isinstance(value, dict)
+        yield b'{' if obj else b'['
+        for i, item in enumerate(value):
+            if i:
+                yield b', '
+            if obj:
+                yield json.dumps(item, ensure_ascii=False).encode() + b': '
+                item = value[item]
+            yield from _json_parts(item)
+        yield b'}' if obj else b']'
+    else:
+        yield json.dumps(value, ensure_ascii=False).encode()
+
+
+def _upload(parts, head):
+    head['Content-Length'] = str(sum(4 * ((len(p) + 2) // 3) if isinstance(p, memoryview) else len(p) for p in parts))
+    return _chunks(parts)
+
+
+def _chunks(parts):
+    for p in parts:
+        if isinstance(p, memoryview):
+            # Only the final block may have Base64 padding.
+            step = 48 * 1024
+            for i in range(0, len(p), step):
+                yield base64.b64encode(p[i:i + step])
+        else:
+            yield p
+
+
 def ask(desc, path, body=None, form=None, timeout=60):
     """One request; the decoded JSON answer. An error status raises Answered with the service's words (key blanked)."""
     head = headers(desc)
@@ -64,14 +101,15 @@ def ask(desc, path, body=None, form=None, timeout=60):
                 filename, raw = value
                 kind = mimetypes.guess_type(filename)[0] or 'application/octet-stream'
                 filename = filename.replace('"', '_').replace('\r', '_').replace('\n', '_')
-                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
-                             f'Content-Type: {kind}\r\n\r\n'.encode('utf-8') + raw + b'\r\n')
+                parts.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                             f'Content-Type: {kind}\r\n\r\n'.encode('utf-8'), raw, b'\r\n'))
             else:
                 parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode('utf-8'))
-        data = b''.join(parts) + f'--{boundary}--\r\n'.encode('utf-8')
+        parts.append(f'--{boundary}--\r\n'.encode('utf-8'))
+        data = _upload(parts, head)
         head['Content-Type'] = f'multipart/form-data; boundary={boundary}'
     elif body is not None:
-        data = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        data = _upload(list(_json_parts(body)), head) if path == '/interactions' else json.dumps(body, ensure_ascii=False).encode('utf-8')
         head['Content-Type'] = 'application/json'
     request = urllib.request.Request(base(desc) + path, data=data, headers=head, method='POST' if data is not None else 'GET')
     try:
@@ -134,7 +172,7 @@ def make(desc, job, timeout=600, trusted_refs=()):
         suffix = '.' + str(job['params'].get('output_format', 'png')).replace('jpeg', 'jpg')
         return [(data, suffix if kind else None) for data, kind in pictures(got.get('data') or [] if isinstance(got, dict) else got)]
     inputs = [dict(type='text', text=job['prompt'])] + [
-        dict(type='image', mime_type=mimetypes.guess_type(name)[0] or 'image/png', data=base64.b64encode(raw).decode('ascii')) for name, raw in refs]
+        dict(type='image', mime_type=mimetypes.guess_type(name)[0] or 'image/png', data=raw) for name, raw in refs]
     got = ask(desc, '/interactions', body=dict(model=job['model'], input=inputs, response_format=dict({k: value(v) for k, v in job['params'].items()}, type='image')), timeout=timeout)
     got = got if isinstance(got, dict) else {}
     if isinstance(got.get('output_image'), dict) and isinstance(got['output_image'].get('data'), str):

@@ -8,12 +8,14 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
+from .new_files import publish
 from .main import Bad, hear_from, is_flv, loose, see_from
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -51,6 +53,16 @@ def atempo(speed):
         s /= 0.5
     parts.append(f'atempo={s:.6f}')
     return ','.join(parts)
+
+
+def speed_audio(c, speed):
+    if c.get('keep_pitch') is not False:
+        return atempo(speed)
+    # 和导出一样先转成 48 kHz，再改采样率。单独的 pitch 仍由出片时处理。
+    rate = int(48000 * speed + .5)
+    chain = f'aresample=48000,asetrate={rate},aresample=48000'
+    tempo = speed * 48000 / rate
+    return chain if abs(tempo - 1) <= 1e-9 else chain + ',' + atempo(tempo)
 
 
 def plan_clip(doc, c, fps_want, info):
@@ -117,17 +129,33 @@ def kept(only, s0, info):
     return f"select='between(t,{only[0] - s0 - 0.0005:.6f},{only[1] - s0 - 0.0005:.6f})',fps={float(info.get('fps') or 30):g}:start_time=0,tpad=stop=-1:stop_mode=clone,"
 
 
-def frames_in(src, a, b, fps):
-    """素材这几秒里每一帧的时刻，从文件开头数，和 -ss 一样。读不出就当帧是匀的。"""
+def measured(src, a, b):
+    """素材这几秒里每一帧的时刻，从文件开头数，和 -ss 一样。画面停住的，停着的那一帧也在里面。读不出回空的。"""
     ask = lambda *x: json.loads(subprocess.run(['ffprobe', '-v', 'error', '-of', 'json', *x, str(src)], capture_output=True, timeout=60, stdin=subprocess.DEVNULL, creationflags=HIDE).stdout.decode('utf-8', 'replace') or '{}')   # noqa: E731
-    got = []
+    got = set()   # 每一遍读到的都留着。止点一定写上：空着的话，ffprobe 有的时候随便在哪里就停了，也不报错
     try:
-        zero = float(ask('-show_entries', 'format=start_time')['format'].get('start_time') or 0)
-        rows = ask('-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-read_intervals', (f'{a + zero:.3f}' if a > 0 else '') + f'%{b + 0.5 + zero:.3f}').get('packets') or []
-        got = sorted({round(float(p['pts_time']) - zero, 6) for p in rows if p.get('pts_time') not in (None, 'N/A')})
+        film = ask('-show_entries', 'format=start_time,duration')['format']
+        zero, end = float(film.get('start_time') or 0), float(film.get('duration') or 0) or math.inf
+        for back in (0, 10, 100, 1000, math.inf):   # 开头那一刻放着的，可能是早就停在那里的一帧。停完以后的头一帧常常是完整帧，它的解码时间写在停住以前，跳过来就从它读起，前面的一帧都没有：再往前找
+            low, high, whole = max(0.0, a - back), b if not back else a, False
+            for far in (0.5, 8, 60, 500, 4000):
+                rows = ask('-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-read_intervals', (f'{low + zero:.3f}' if low > 0 else '') + '%' + ('999999' if whole else f'{high + far + zero:.3f}')).get('packets') or []
+                got |= {round(float(p['pts_time']) - zero, 6) for p in rows if p.get('pts_time') not in (None, 'N/A')}
+                done = [float(p['dts_time']) - zero for p in rows if p.get('dts_time') not in (None, 'N/A')]
+                if whole or done and max(done) >= high or rows and not done:
+                    break
+                whole = end <= high + far
+            if low <= 0 or not got or min(got) <= a:
+                break
+        got = sorted(t for t in got if t <= b)   # 晚过止点的那一点没读全，不要
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
-    return got or [k / fps for k in range(math.floor(max(0.0, a) * fps), math.ceil(b * fps) + 1)]
+    return sorted(got)
+
+
+def frames_in(src, a, b, fps):
+    """同上，读不出就当帧是匀的。"""
+    return measured(src, a, b) or [k / fps for k in range(math.floor(max(0.0, a) * fps), math.ceil(b * fps) + 1)]
 
 
 def usable(work, c, src, info):
@@ -161,6 +189,17 @@ def start(cmd):
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=HIDE)
 
 
+def died_midway(name, code, said):
+    """显卡编码是开始编了以后自己断的：和后期工具包 postkit/media.py 的 broke 同一套，再去掉一开始就没开成的（这台电脑没有这种显卡编码）。"""
+    if not code or re.search(r'No space left|ENOSPC|Permission denied|Access is denied|Read-only file system|Error while opening encoder|No capable devices|MFX session|Cannot load|not found|Unknown encoder', said, re.I):
+        return False
+    if re.search(r'video encoding failed|Error (?:submitting (?:a )?(?:video )?frame to the encoder|encoding a frame)|EncodePicture', said, re.I):
+        return True
+    if re.search(r'Error (?:writing|muxing|closing file|opening (?:input|output))|filter|before EOF|Error (?:while )?decoding|Invalid NAL|moov atom|not divisible', said, re.I):
+        return False
+    return bool(re.search(r'\[(?:vost#\S*/)?' + re.escape(name) + r' @ [^\n]*(?:error|fail|invalid)', said, re.I)) or (not said.strip() and ((0xC0000000 <= code < 0xD0000000 and code not in (0xC000013A, 0xC0000142)) or code in (-4, -6, -7, -8, -11)))
+
+
 def encoders(allow_cpu):
     return list(ENCODERS) + ([CPU] if allow_cpu else [])
 
@@ -168,7 +207,7 @@ def encoders(allow_cpu):
 def bake(work, c, src, out, target, info, allow_cpu, run):
     """c 是要烘的那一截（已按两头的余量放宽了入点和长度）。c['only'] 是素材里只许用哪一段的帧（usable 给的），没有就都用。"""
     """烘一份补好帧的新素材：按帧数切成几段并行烘（minterpolate 只用一个核，慢），每段多读前后两帧给插帧当参考，
-    最后不重编码拼起来，声音（不变调地按变速拉长）单独做好一起封进去。回 (用的编码器, 秒)。"""
+    最后不重编码拼起来，声音按片段的变调设置单独做好一起封进去。回 (用的编码器, 秒, 实际存放位置)。"""
     speed = float(c.get('speed', 1) or 1)
     inn = float(c.get('in', 0) or 0)
     dur = float(c['duration'])
@@ -180,19 +219,21 @@ def bake(work, c, src, out, target, info, allow_cpu, run):
     parts.mkdir(parents=True)
     tmp = parts / 'out.mp4'
     began = time.monotonic()
-    why, said = [], ''
+    why, said, dead = [], '', []
     try:
         sound = []
         if info.get('has_audio'):
             seek, cut = hear_from(src, inn, dur * speed + 0.2)
-            done = run(['ffmpeg', '-v', 'error', '-y', '-nostdin', *seek, '-i', str(src), '-map', '0:a:0',
-                        '-af', f'{cut},asetpts=PTS-STARTPTS,{atempo(speed)},atrim=duration={dur:.6f}', '-c:a', 'aac', '-b:a', '192k', str(parts / 'a.m4a')],
+            done = run(['ffmpeg', '-v', 'error', '-y', '-nostdin', '-dts_delta_threshold', '1000000', *seek, '-i', str(src), '-map', '0:a:0',
+                        '-af', f'{cut},asetpts=PTS-STARTPTS,{speed_audio(c, speed)},atrim=duration={dur:.6f}', '-c:a', 'aac', '-b:a', '192k', str(parts / 'a.m4a')],
                        capture_output=True, timeout=WAIT, stdin=subprocess.DEVNULL, creationflags=HIDE)
             if done.returncode or not (parts / 'a.m4a').is_file():   # 素材有声音而声音没做成：不换成一段没声音的
                 tail = (done.stderr or b'').decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
                 raise Bad(f'{c["id"]} 的声音没做成，补帧没换（换了这一段就没声音了）。' + (f'ffmpeg 最后一句：{tail[0][:160]}。' if tail[0] else ''))
             sound = ['-i', str(parts / 'a.m4a')]
-        for name, opts in encoders(allow_cpu):
+        left = encoders(allow_cpu)
+        while left:
+            name, opts = left.pop(0)
             procs = []
             for i in range(n):
                 f0, f1 = cut_at[i], cut_at[i + 1]
@@ -203,10 +244,10 @@ def bake(work, c, src, out, target, info, allow_cpu, run):
                 piece = parts / f'{i:02d}.mp4'
                 long = (f1 - f0) / target * speed + 2 * margin + 0.1
                 seek, begin = see_from(src, s0, long, 6)
-                procs.append((piece, start(['ffmpeg', '-v', 'error', '-y', '-nostdin', *seek, *([] if begin else ['-t', f'{long:.6f}']),
+                procs.append((piece, start(['ffmpeg', '-v', 'error', '-y', '-nostdin', '-dts_delta_threshold', '1000000', *seek, *([] if begin else ['-t', f'{long:.6f}']),
                                             '-i', str(src), '-map', '0:v:0', '-vf', begin + vf, '-frames:v', str(f1 - f0), '-r', f'{target:g}',
                                             '-c:v', name, *opts, str(piece)])))
-            bad = None
+            bad, died = None, False
             for piece, proc in procs:
                 try:
                     _, err = proc.communicate(timeout=max(5.0, WAIT - (time.monotonic() - began)))
@@ -216,7 +257,8 @@ def bake(work, c, src, out, target, info, allow_cpu, run):
                         q.communicate()
                     raise Bad(f'补帧烘了 {time.monotonic() - began:.0f} 秒还没完，停下了，片段没换。先 cut split 切短一点再分段补。')
                 if proc.returncode or not piece.is_file():
-                    bad = (err or b'').decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
+                    said = (err or b'').decode('utf-8', 'replace')
+                    bad, died = said.strip().splitlines()[-1:] or [''], died or died_midway(name, proc.returncode, said)
             if bad is None:
                 (parts / 'list.txt').write_text(''.join(f"file '{p.name}'\n" for p, _ in procs), encoding='utf-8')
                 done = run(['ffmpeg', '-v', 'error', '-y', '-nostdin', '-f', 'concat', '-safe', '0', '-i', str(parts / 'list.txt'), *sound,
@@ -228,11 +270,16 @@ def bake(work, c, src, out, target, info, allow_cpu, run):
                     if got < dur - 1.5 / target:   # 素材余量不够、烘短了：换上去片段尾巴会定格
                         raise Bad(f'{c["id"]} 烘出来只有 {got:.2f} 秒，比要的 {dur:.2f} 秒短，片段没换。素材在这段之后不够长，把片段缩短一点再补。')
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(tmp, out)
-                    return f'{name}，分 {n} 段同时烘', time.monotonic() - began
+                    actual = publish(tmp, out)
+                    broken = '、'.join(dead)
+                    return (f'{name}，分 {n} 段同时烘' + (f'。编到一半 {broken} 自己出错断了，软件自动换成{"处理器编码" if name == CPU[0] else f" {name} "}从头做的' if broken else '')), time.monotonic() - began, actual
                 bad = (done.stderr or b'').decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
             why.append(name)
             said = bad[0][:160]
+            if died:
+                dead.append(name)
+            if dead and not allow_cpu and not left:   # 显卡编码是编到一半自己断的，不是这台电脑没有：最后用处理器从头做完，不用再来问
+                allow_cpu, left = True, [CPU]
             for p in parts.glob('[0-9]*.mp4'):
                 p.unlink(missing_ok=True)
     finally:
@@ -243,8 +290,13 @@ def bake(work, c, src, out, target, info, allow_cpu, run):
     raise Bad('补帧的编码没成（显卡和处理器都试过了）。' + (f'ffmpeg 最后一句：{said}。' if said else '') + '素材可能坏了，换一段试试。')
 
 
+def way(src):
+    """换过读法的素材，副本的名字里多记一笔，以前补好的那份不再认。ts、mpg 的 |gap：以前中间断过十几秒的，后面的画面被 ffmpeg 往前接了（见 shell/cut/export.cjs 的 GAP）。"""
+    return ('|从完整帧读' if loose(src) or is_flv(src) else '') + ('|gap' if loose(src) else '')
+
+
 def cmd_smooth(work, me, argv, run=None):
-    from . import ops, unmasked
+    from . import ops, unmasked, masked
     from .follow_cmds import picture_ids
     run = run or subprocess.run
     p = ops.parser('smooth')
@@ -287,7 +339,9 @@ def cmd_smooth(work, me, argv, run=None):
                 raise Bad(f'{cid} {why}。')
             skipped.append(f'{cid} {why}')
             continue
-        media, inn, masks, bare = unmasked.dressed(work, c['media'], float(c.get('in', 0) or 0), float(c['duration']) * float(c.get('speed', 1) or 1))   # 前面打过码的，拿带着码的那份去烘
+        bare, long = [], float(c['duration']) * float(c.get('speed', 1) or 1)
+        long -= min(ops.FRAME_PAD + 0.0005, long / 2)   # 入点存的时候往后垫过一点，长度也取过整：正好收在码开始那一帧上的片段，不能因为多出这一点就停。那一帧本身由 usable 挡着，烘的时候不用它
+        media, inn, masks = masked.safe(work, c['media'], float(c.get('in', 0) or 0), long, '补帧', Bad, bare)   # 前面打过码的，拿带着码的那份去烘
         c = dict(c, media=media, was=(c['media'], float(c.get('in', 0) or 0)), bare=bare, masks=masks, **{'in': inn})
         src = ops.project_entry(work, c['media'])
         info = ops.probe(src) or {}
@@ -325,7 +379,7 @@ def cmd_smooth(work, me, argv, run=None):
         before, after_room, only, tight = c['use']   # 两头各多烘一点给转场
         span = dict(c, duration=dur + before + after_room, only=only, **{'in': inn - before * speed})
         st = src.stat()
-        finger = hashlib.sha256(f'{c["media"]}|{st.st_size}|{st.st_mtime_ns}|{inn:.6f}|{dur:.6f}|{speed:.6f}|{target:g}|{before:.4f}|{after_room:.4f}{"|从完整帧读" if loose(src) or is_flv(src) else ""}{only or ""}'.encode('utf-8')).hexdigest()[:10]
+        finger = hashlib.sha256(f'{c["media"]}|{st.st_size}|{st.st_mtime_ns}|{inn:.6f}|{dur:.6f}|{speed:.6f}|{target:g}|{c.get("keep_pitch") is not False}|{before:.4f}|{after_room:.4f}{way(src)}{only or ""}'.encode('utf-8')).hexdigest()[:10]
         stem = f'{Path(c["media"]).stem[:40]}_x{speed:g}_{target:g}帧_{finger}'   # 名字带素材路径、大小、改动时间和这一截的指纹：同名素材、换过的素材不串
         out = folder / f'{stem}.mp4'
         out_rel = f'素材/补帧/{stem}.mp4'
@@ -333,25 +387,29 @@ def cmd_smooth(work, me, argv, run=None):
         if reused:
             enc, took = '已有，没重烘', 0.0
         else:
-            enc, took = bake(work, span, src, out, target, info, a.cpu, run)
+            enc, took, out = bake(work, span, src, out, target, info, a.cpu, run)
+            out_rel = f'素材/补帧/{out.name}'
         small = 'scale=96:54,format=gray'
         long = float(c['duration']) * speed + 0.2
         seek, begin = see_from(src, inn, long, 6)
-        naive = gray_frames(['ffmpeg', '-v', 'error', '-nostdin', *seek, *([] if begin else ['-t', f'{long:.6f}']), '-i', str(src),
+        naive = gray_frames(['ffmpeg', '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', *seek, *([] if begin else ['-t', f'{long:.6f}']), '-i', str(src),
                              '-vf', f'{begin}setpts=(PTS-STARTPTS)/{speed:.6f},fps={target:g},trim=duration={float(c["duration"]):.6f},{small}',
                              '-f', 'rawvideo', '-'], run)
         after = gray_frames(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(out), '-vf', f'trim=start={before:.6f}:duration={dur:.6f},{small}', '-f', 'rawvideo', '-'], run)
         before_rep, after_rep = repeats(naive), repeats(after)
-        unmasked.note_from(work, out_rel, [dict(file=c['media'], at=0, long=dur + before + after_room, speed=speed, **{'from': inn - before * speed})], '补帧')
+        try:
+            unmasked.note_from(work, out_rel, [dict(file=c['media'], at=0, long=dur + before + after_room, speed=speed, **{'from': inn - before * speed})], '补帧')
+        except OSError:
+            lines.insert(0, f'{out_rel} 已补好帧。这份带没带码的记录没写下来，之后软件认不出它。请核对画面后再用。')
         if c['bare']:
-            lines.insert(0, f'先看这个：{c["id"]} {c["bare"]}')
+            lines.insert(0, f'先看这个：{c["id"]} {" ".join(c["bare"])}')
         elif c['masks']:
             lines.append(f'{c["id"]} 这几秒做过 {"、".join(c["masks"])}，补帧用的是带着它的那份，遮住的地方还遮着。')
         for where, names in tight:
             lines.append(f'{c["id"]} {where}紧挨着的画面做过 {"、".join(names)}，这一份里没有，会露出来，所以那边的画面一帧都没用，{where}也没有多烘给转场用的那一点。边上缺的一两帧是重复旁边那一张。')
         new_info = ops.probe(out) or dict(kind='video', width=info.get('width'), height=info.get('height'), duration=float(c['duration']), has_audio=info.get('has_audio'))
         made = max(0, len(after) - int(round(float(c['duration']) * distinct)))
-        changes.append((c['id'], dict(media=out_rel, inn=before, speed=1.0), dict(media=c['was'][0], inn=c['was'][1], speed=speed, dur=dur, reverse=bool(c.get('reverse')), freeze=bool(c.get('freeze'))), new_info))
+        changes.append((c['id'], dict(media=out_rel, inn=before, speed=1.0), dict(media=c['was'][0], inn=c['was'][1], speed=speed, dur=dur, keep_pitch=c.get('keep_pitch') is not False, reverse=bool(c.get('reverse')), freeze=bool(c.get('freeze'))), new_info))
         lines.append(f'{c["id"]}：原来 {c["media"]} 第 {inn:g} 秒起、{speed:g} 倍速，成片里每秒只有 {distinct:g} 张不同的画面；'
                      f'补到每秒 {target:g} 帧后这一段 {len(after)} 帧（实测），其中新合成约 {made} 帧。'
                      f'和上一帧一样的重复帧：补前 {before_rep}/{len(naive)}，补后 {after_rep}/{len(after)}。'
@@ -363,8 +421,9 @@ def cmd_smooth(work, me, argv, run=None):
         for cid, new, old, _ in changes:
             t2, c2 = ops.clip_of(d, cid)
             if (c2.get('media') != old['media'] or abs(float(c2.get('in', 0) or 0) - old['inn']) > 1e-6 or abs(float(c2.get('speed', 1) or 1) - old['speed']) > 1e-9
-                    or abs(float(c2['duration']) - old['dur']) > 1e-6 or bool(c2.get('reverse')) != old['reverse'] or bool(c2.get('freeze')) != old['freeze']):
-                raise Bad(f'补帧的时候有人改了 {cid}（素材、入点、速度、长度、倒放或定格），这一步没换。补好的素材留在 {new["media"]}，再发一次同样的命令会直接用它。')
+                    or abs(float(c2['duration']) - old['dur']) > 1e-6 or bool(c2.get('reverse')) != old['reverse'] or bool(c2.get('freeze')) != old['freeze']
+                    or (c2.get('keep_pitch') is not False) != old['keep_pitch']):
+                raise Bad(f'补帧的时候有人改了 {cid}（素材、入点、速度、音调、长度、倒放或定格），这一步没换。补好的素材留在 {new["media"]}，再发一次同样的命令会直接用它。')
             if t2.get('locked'):
                 raise Bad(f'补帧的时候 {ops.label(t2)} 被锁了，这一步没换。')
             touched.append(t2['id'])

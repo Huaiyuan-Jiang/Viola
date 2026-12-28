@@ -10,10 +10,11 @@ function bridgeEnv(env, real) {
   if (real === true) out.CREATOR_BASES = 'real';
   out.CREATOR_APP_RUN = out.CREATOR_APP_RUN || APP_RUN;
   out.CREATOR_WINDOW_FACE = '1';   // 窗口起的桥接和它的核心才读 界面.json（新、旧界面，core/desk/job.py 的 interface）；无头、命令行照旧界面
-  return require('./browser/host.cjs').withPipe(withKey(out));   // 内置浏览器的管道和钥匙，也只交给桥接（见 browser/host.cjs）   // 窗口回执的钥匙：桥接和它起的核心进程替用户写设置时签回执（见 user_wrote.cjs）
+  return require('./browser/host.cjs').withPipe(withKey(out, true));   // 内置浏览器的管道和钥匙，也只交给桥接（见 browser/host.cjs）   // 窗口回执的钥匙：桥接和它起的核心进程替用户写设置时签回执（见 user_wrote.cjs）
 }
 // 每种请求从后台开始做它算起，最多等多久才说后台没回应。读的 15 秒；交话、建项目、选项目要等核心（第一次建项目核心最多给 60 秒），
 // 停最多等核心 30 秒；改成员带 --stop 时核心最多等 60 秒停下再换，按 100 秒。
+// 查旧成片、旧剪辑工程（cutEarlier）要把后期的成片整份读一遍，素材大的项目几十秒，和交话给一样长。
 // 排在同一条道前面那件做完以前的时间不算：后台收到请求时回 queued、轮到它开始做时回 start（bridge.py serve），
 // 收到 start 才开始按这张表计时；QUEUED 是没收到 queued 的期限（后台连请求都没收），QUEUE_CAP 是排队排太久的兜底，话照实说是在排队。
 // 停和放行：桥接最多等核心 waits.json 里的秒数（interface_bridge.py 读同一份），这里再多给 margin 秒，桥接一定先超时、先把话说清。
@@ -23,7 +24,7 @@ const after = s => (s + WAITS.margin) * 1000;
 // 新项目默认一组（defaults）、存它（defaultsSet、defaultsReset）：桥接先问两次核心的说明（caps，各最多 30 秒，问过就记住），再调核心（最多 30 秒），
 // 按 100 秒；只问说明（caps）按 70 秒；能选的模型（bases）带 fresh 时也先问说明再调核心，同样按 100 秒。都比桥接自己等核心的时间长，桥接先超时、先把话说清
 const LIMITS = {ask: 150000, tell: 150000, answer: 150000, resume: 150000, setup: 150000, modePlugins: 100000, select: 150000, open: 150000, seat: 100000, presetApply: 100000, bases: 100000, checksWorkshop: 35000, cancel: after(WAITS.cancel), waive: after(WAITS.waive),
-  defaults: 100000, defaultsSet: 100000, defaultsReset: 100000, caps: 70000};
+  defaults: 100000, defaultsSet: 100000, defaultsReset: 100000, caps: 70000, cutEarlier: 150000};
 const READ_LIMIT = 15000, QUEUED = 15000, QUEUE_CAP = 600000;
 // 后台说 ready 以前不按 QUEUED 算：bridge.py 要先载 numpy、建好 Bridge 才说 ready、才开始读请求，慢电脑、忙电脑上这段要十几二十秒。
 // 这段时间请求先等着，从起后台那一刻算最多等 BOOT（启动器的小窗最多等 180 秒）；收到 ready 再给还没回执的请求重新按 QUEUED 计时。
@@ -64,7 +65,7 @@ const ARGS = {
   // 并排对比：对比的那个没给（null、空串）就是只要候选清单（review.cjs 的 compare 认 null），不变成空串去找一个叫空串的视频
   reviewCompare(o, rel) { o = obj(o); return {base: typeof o.base_rel === 'string' ? o.base_rel : rel, compare: typeof o.compare_rel === 'string' && o.compare_rel ? o.compare_rel : null}; },
   // 成员变更带上页面开面板时的项目（folder），桥接核对还是这个项目才交给核心
-  seat(op, o) { o = obj(o); return {op: String(op || ''), seat: str(o.seat), base: str(o.base), model: str(o.model), title: str(o.title), trade: str(o.trade), about: typeof o.about === 'string' ? o.about : null, read_only: typeof o.read_only === 'boolean' ? o.read_only : null, effort: typeof o.effort === 'string' ? o.effort : null, stop: o.stop === true, folder: str(o.folder)}; }
+  seat(op, o) { o = obj(o); return {op: String(op || ''), seat: str(o.seat), base: str(o.base), model: str(o.model), title: str(o.title), trade: str(o.trade), about: typeof o.about === 'string' ? o.about : null, read_only: typeof o.read_only === 'boolean' ? o.read_only : null, effort: typeof o.effort === 'string' ? o.effort : null, stop: o.stop === true, ...(o.stop === true && Number.isSafeInteger(o.stop_job) ? {stop_job:o.stop_job} : {}), folder: str(o.folder)}; }
 };
 class Transport extends EventEmitter {
   // 第二个参数（child）只给测试用：传一个假的子进程（有 stdin、stdout、stderr），不起 Python。

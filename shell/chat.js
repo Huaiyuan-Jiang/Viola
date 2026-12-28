@@ -48,11 +48,11 @@
   function escapeRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
   // 正文里冒出来的内部名字换成页面称呼（只换整词）。路径一个字都不动（@「出片/viola.png」被换成「Viola.png」，图就找不到了）：
   // @「…」和 `…` 整段不碰；别处席位名前后挨着路径符号（/ \ -，或者后面跟「.扩展名」）也不换。
-  const KEEP=/@「[^」\n]{1,400}」|`[^`\n]*`/g;
+  const KEEP=/@「(?:「[^「」\n]*」|[^「」\n]){1,400}」|`[^`\n]*`/g;
   function tidyPlain(text,names,here){
     let out=text;
     for(const [seat,name] of names){if(seat===name||(names.gone&&names.gone.has(seat)&&!(here||[]).includes(seat)))continue;out=out.replace(new RegExp('(^|[^A-Za-z0-9_/\\\\.\\-])'+escapeRe(seat)+'(?![A-Za-z0-9_/\\\\\\-]|\\.[A-Za-z0-9])','g'),(m,pre)=>pre+name);}
-    return out.replace(/[（(]\s*\d+\s*号\s*[）)]/g,'');
+    return out;
   }
   function tidyText(text,names,here){
     const t=String(text||'');let out='',last=0,m;KEEP.lastIndex=0;
@@ -91,6 +91,7 @@
   function waived(e){const t=String(e.text??''),m=/^放行了(?:一次)?检查「(.+?)」(?=（仅限|：|$)/.exec(t),ck=checkUI(),shown=m&&ck&&ck.nameOf?ck.nameOf(m[1]):null;
     const item={type:'msg',sys:true,kind:'waive',id:e.id,time:clock(e.t),seat:DESK,name:'',how:'say',audience:'owner',files:[],text:'你'+(shown&&shown!==m[1]?t.replace('「'+m[1]+'」','「'+shown+'」'):t)};
     if(shown&&shown!==m[1])item.checkName=m[1];
+    if(e.scope?.round)item.waivedRound=e.scope.round;
     return item;}
   // 核心结构化事件（见 界面接口.md）：layer 分对话和干活，chat 层带 audience、to、msg、re、files，text 是完整原文。
   function fromObject(e,names){
@@ -107,7 +108,7 @@
       // 用户自己打的字原样显示，不替换里面的席位名；只整理 AI 和软件说的话。
       // 「检查有变化」是软件告诉你的话：老项目时间线里记的这一条没写 audience，当作给你的，页面自查不再把它数成没标对象的消息
       const audience=e.audience??(e.kind==='checks_changed'?'owner':undefined);
-      return {type:'msg',id:e.id,seq:e.seq,job:e.job,time:clock(e.t),seat,name,how,to,no:e.msg,re:e.re,files:e.files||[],...(Array.isArray(e.delivered)&&e.delivered.length?{delivered:e.delivered}:{}),audience,text:seat===OWNER?String(e.text??''):tidy(e.text,names,[seat,e.to]),...(e.kind==='checks_changed'?{kind:e.kind}:{})};
+      return {type:'msg',id:e.id,seq:e.seq,job:e.job,time:clock(e.t),sentAt:e.t,seat,name,how,to,no:e.msg,re:e.re,files:e.files||[],...(Array.isArray(e.delivered)&&e.delivered.length?{delivered:e.delivered}:{}),audience,text:seat===OWNER?String(e.text??''):tidy(e.text,names,[seat,e.to]),...(e.kind==='checks_changed'?{kind:e.kind}:{})};
     }
     if(e.kind==='say'&&foreignAside(e.text))return null;   // 记录里还在（convo.events 原样不动），只是不摆给说中文的用户看
     if(e.kind==='say'&&codeAside(e.text))return null;   // 程序自言自语：核心那边干活记录按同一条不给，窗口这边也拦一道
@@ -216,13 +217,14 @@
     const ns=who.map(s=>names.get(s)||tidy(s,names));
     return ns.length===2?ns[0]+'和'+ns[1]:ns.length===1?ns[0]+'和别的 AI ':ns.slice(0,4).join('、')+(ns.length>4?' 等 '+ns.length+' 位':'');
   }
-  // 说话框对准哪条问题（底部只有一个框）：对准的那条答完或没了就放开；没对准时挑最新一条没点过叉的，但框里已经有字时不挑。
+  // 说话框对准哪条问题（底部只有一个框）：对准的那条答完或没了就放开。没对准、框也空着时，正好只有一条在等、又没点过叉，才自己对准它。
+  // 几条一起在等时不替用户挑（报价、把录音发出去也是这样问的，「可以」不能落到他没在看的那条上）：自己对准的放开，由他点要答的那条下面的「回复」（picked）。
+  // 已经在打的字不换对准。
   // to：说话框里 @ 了一位成员（只对它说）。这时不对准任何问题：框空着也不自己变成回复（不然这句会当成回复发给问的人）。
-  function replyTarget({questions,replyTo,dismissed,draft,to}){
+  function replyTarget({questions,replyTo,picked,dismissed,draft,to}){
     if(to)return null;
-    const qs=questions||[];if(replyTo!==null&&replyTo!==undefined&&!qs.some(q=>q.id===replyTo))replyTo=null;
-    if((replyTo===null||replyTo===undefined)&&!String(draft||'').trim()){const fresh=[...qs].reverse().find(q=>!(dismissed&&dismissed.has(q.id)));if(fresh)return fresh.id;}
-    return replyTo===undefined?null:replyTo;
+    const qs=questions||[],empty=!String(draft||'').trim();if(replyTo===undefined||!qs.some(q=>q.id===replyTo&&!q.listen)||empty&&qs.length>1&&replyTo!==picked)replyTo=null;
+    return replyTo===null&&empty&&qs.length===1&&!qs[0].listen&&!(dismissed&&dismissed.has(qs[0].id))?qs[0].id:replyTo;
   }
   // 只对谁说的标签现在算不算：to 是在 from 这个项目里选的。现在是这个项目、那位还在：live；
   // 那位被移走或换了项目、框里还有话：gone（标签留着写明不在了，不能发，点 × 才改发给Viola）；框里没话：drop（直接收起）；没选：none
@@ -234,7 +236,7 @@
   // 这句话怎么交：@ 了一位成员就只发给它（ask 带上它）；对准了一条还在的问题就是回复它（answer）；不然是发新话给Viola（ask）。args 是交给 creator 的参数。
   function route(replyTo,questions,to){
     if(to&&to!=='viola')return {method:'ask',to,args:text=>[text,to]};
-    const q=(questions||[]).find(x=>x.id===replyTo);
+    const q=(questions||[]).find(x=>x.id===replyTo&&!x.listen);
     return q?{method:'answer',to:q.sender,args:text=>[q.id,text]}:{method:'ask',to:'viola',args:text=>[text,'viola']};
   }
   // 没递到的话还给用户：框是空的就放回框里；框里已经有新打的字就不盖掉，那句留在对话里那条上（标没递到，点一下放回框）。

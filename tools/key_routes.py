@@ -14,29 +14,29 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from core.bases.base import Stop
+from core.bases.base import Stop, plainly
 from core.bases.codebuddy import CodeBuddy
-from core.bases.dsh import Dsh
+from core.bases.dsh import NAMED, Dsh
 from core.bases.mcode import Mcode
 from core.bases.opencode import OpenCode
 from shell.routes_store import RouteStore
 from tools.routes_loader import asked_by, model_info, near, said_to, thinking_of
 
 KEY = 'CREATOR_ROUTE_KEY'   # the variable a program that names its key by variable (dsh, a custom OpenCode line) reads it from
-ONCE_WITHOUT = '对方没接下这一次，软件去掉思考又发了一次。'   # 占位，等定稿
+ONCE_WITHOUT = '刚才那句话 AI 服务没有正常回复，软件已改成不请它先思考，自动重发了一遍。话没有丢，不用你操作。'
 # What a turn without thinking would not mend: the balance, a limit, the key, the line. Read in what the program itself says went wrong; dsh's own name
 # for it, TRANSPORT, is no sign of the line: an answer with an error inside or with nothing in it goes by that name as well (0.2.1).
 CAUSE = re.compile(r'\b(?:401|402|429)\b|RATE_LIMIT|unauthori|not logged in|未登录|api.?key|密钥|令牌|rate.?limit|too many requests|限流|频繁|quota|usage.?(?:limit|cap|exceed)|资源包|限额'
                    r'|balance|credits|余额|额度|欠费|充值|\bnetwork\b|网络|unable to connect|connection|socket|fetch failed|ECONN|ENOTFOUND|timed? ?out', re.I)
 # What says that it is the thinking: the vendor's words for it, dsh's name for a level it does not take, and the programs' own for an answer that never
 # came (dsh 0.2.1, OpenCode 2.6.7). Words that say neither this nor CAUSE may be anything, a bill among them: nothing more is sent for their sake.
-ABOUT = re.compile(r'(?<!-)(?:thinking|reasoning)|budget.?tokens|思考|推理(?:强度|档|参数|模式|内容)|without finish_reason|empty-response|output-limit', re.I)
+ABOUT = re.compile(NAMED.pattern + '|without finish_reason|empty-response|output-limit', re.I)
 # The desk goes on in a new conversation by itself at the English words (core/desk/job.py STREAMY), what was said and done told anew.
-AFRESH = '这个对话里可能有对方不收的思考内容，软件换一个新对话接着做。（stream broken）'   # 占位，等定稿；英文两个词要留着
+AFRESH = 'AI 服务可能不收这个对话里以前的思考内容。软件试过不请它先思考再发一次，还是不行，要换一个新对话才能接着做。（stream broken）'   # 英文两个词要留着，放在最后
 # A program that goes round in circles on a key costs the user by the round: OpenCode 1.19.3 took over a thousand empty steps in two minutes, CodeBuddy
 # 2.191.3 asked 774 times in four, where an answer was thinking alone or ended in no way they know. So many rounds in a row with no tool used stop it.
 ROUNDS, THOUGHTS = 6, 3
-CIRCLES = '{title} 一直在空转，没说话也没动手，软件替你停下了。再说一句试试，还不行就换一个模型。'   # 占位，等定稿
+CIRCLES = '{title} 连着好几轮没有说话，也没有动手，软件已把它停下，免得一直花额度。再说一句试试，还不行就换一个模型。'
 ANSWERED = re.compile(r'"output_tokens": ?[1-9]|"type": ?"(?:thinking|tool_use)"')   # in a line of CodeBuddy's: its vendor has answered something
 GONE = '请先在引导里接好这家，再选这位成员的模型。'
 # a relay that switched OpenAI's chat completions off says on every turn that only its Responses address (/v1/responses) is
@@ -137,6 +137,12 @@ class KeyRoute:
     def binding(route):
         return hashlib.sha256(json.dumps([route[k] for k in ('id', 'preset_id', 'endpoint')]).encode('utf-8')).hexdigest()
 
+    def line_of(self, model):
+        try:
+            return self.binding(self.resolve_route(model))
+        except Stop:
+            return 'unavailable'
+
     def session_key(self, model):
         try:
             self.expected = self.binding(self.resolve_route(model))
@@ -195,7 +201,9 @@ class KeyRoute:
     def once_more(self, run, prompt, session, model, work, emit, limit_s, *rest, **kw):
         """One turn. Asked for thinking and over before a word or a tool, for its thinking's sake (ABOUT, or not a word of what went wrong): at once the same
         words again without it, once, and the user is told. Over after work, or for a reason nobody can tell: not sent again here, but the desk's own going
-        on asks without (shy), as often as it ever did; at once only where the desk would not go on. Nothing is kept for the user's next words."""
+        on asks without (shy), as often as it ever did; at once only where the desk would not go on. Never where the line only broke off (over): the words may have
+        been taken. Nothing is kept here for the user's next words: the desk is told what got it through (unthinking) and whether the
+        thinking was said to be why (named), and asks so from then on (known)."""
         told = []
         hear = lambda kind, **f: (told.append((kind, str(f.get('text') or '').strip())), emit(kind, **f))[1]   # noqa: E731
 
@@ -204,29 +212,43 @@ class KeyRoute:
             self.bare, self.plain = bare, plain and self.relayed(self.selector())
             bare and say and emit('condition', text=ONCE_WITHOUT, live=True)
             try:
-                return run(prompt, session, model, work, hear, limit, *rest, **kw)
+                result = run(prompt, session, model, work, hear, limit, *rest, **kw)
             finally:
                 self.bare = self.plain = False
+            wrong = self.wrong()
+            # over with nothing said, nor what went wrong (OpenCode at its output limit): sent again below, so it counts as one that nobody gave a reason for
+            if failed(result) and (said(result) or not wrong.strip() and not over(result) if result['verdict'] == 'channel' else not self.worked(told)) and not re.search(r'\b5\d\d\b', wrong) and (not bare or ABOUT.search(wrong)):
+                self.blamed = max(self.blamed, 1 + bool(result['verdict'] in ('channel', 'quota') and NAMED.search(wrong)))
+            if bare and self.blamed and result['verdict'] == 'ok':
+                result.update(unthinking=1 + bool(plain), named=self.blamed > 1)
+                self.known = True
+            return result
 
         def failed(result):   # what a program takes for a used-up plan is one, unless it is the thinking that is named
             wrong = self.wrong()
             return result['verdict'] in ('channel', 'cut', 'empty', *['quota'] * bool(ABOUT.search(wrong))) and not CAUSE.search(wrong)
+
+        def said(result):   # did the other side plainly say no, or that it failed? An answer closed with nothing in it and no reason given is one (Dsh.told_why)
+            return result.get('cause') or 'without finish_reason' in self.wrong() or self.told_why() or plainly(self.wrong(), ABOUT)
+
+        def over(result):   # it did something, or may have: the line broke off, and nobody knows what it had taken by then
+            return bool(self.worked(told) or result.get('delivery') == 'unknown' or result['verdict'] == 'channel' and self.wrong().strip() and not said(result))
         shy = self.shy
-        first, stop = ask(bool(shy), limit_s, shy > 1), kw.get('stop')
-        self.did = self.did or bool(self.worked(told))
+        first, stop = ask(bool(shy), limit_s, shy > 1, not self.known), kw.get('stop')
+        self.did = self.did or over(first)
         if not self.link or not self.minds() or not failed(first) or stop and stop():
             return first
         sure = not self.wrong().strip() or ABOUT.search(self.wrong())
-        if self.worked(told) or not sure and shy < 2 and first['verdict'] == 'channel' and not stops_the_desk(first['detail']):
+        if over(first) or not sure and shy < 2 and first['verdict'] == 'channel' and not stops_the_desk(first['detail']):
             self.shy = shy + 1
             return first
         second = first if shy else ask(True, limit_s - (first.get('worked') or 0))
         spent = 0 if shy else second.get('worked') or 0
-        self.did, self.shy = self.did or bool(self.worked(told)), max(shy, 1)
-        if session and shy < 2 and self.relayed(self.selector()) and failed(second) and not self.worked(told) and ABOUT.search(self.wrong()):
-            second = ask(True, limit_s - (first.get('worked') or 0) - spent, True, False)   # the old thinking itself is not taken: the conversation is kept, with it as words
-            spent, self.did, self.shy = spent + (second.get('worked') or 0), self.did or bool(self.worked(told)), 2
-        if not failed(second) or self.worked(told):
+        self.did, self.shy = self.did or over(second), max(shy, 1)
+        if session and shy < 2 and self.relayed(self.selector()) and failed(second) and not over(second) and ABOUT.search(self.wrong()):
+            second = ask(True, limit_s - (first.get('worked') or 0) - spent, True, self.known)   # the old thinking itself is not taken: the conversation is kept, with it as words
+            spent, self.did, self.shy = spent + (second.get('worked') or 0), self.did or over(second), 2
+        if not failed(second) or over(second):
             return dict(second, worked=(first.get('worked') or 0) + spent)
         out = dict(first, session=second.get('session'), worked=(first.get('worked') or 0) + spent)   # no better without: the first answer is the one to tell
         if session and not self.did and not re.search(r'\b5\d\d\b', self.wrong()):   # an old conversation may hold thinking its vendor does not take
@@ -489,6 +511,9 @@ class OpenCodeKey(KeyRoute, OpenCode):
 
     def wrong(self):
         return f"{self.t['status'] or ''} {self.t['error'] or ''}"
+
+    def told_why(self):   # its number is kept beside its words; where that is no number the words are read alone
+        return plainly(self.wrong() if str(self.t['status'] or '').isdigit() else self.t['error'], ABOUT)
 
     def key_env(self):
         name, line = self.provider(), self.line()

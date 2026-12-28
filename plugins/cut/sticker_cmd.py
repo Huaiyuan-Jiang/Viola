@@ -286,8 +286,17 @@ def auto(work, me, episode, o):
     for c in sorted((c for t in tracks for c in t['clips']), key=lambda c: c['start']):
         if len(picks) >= most:
             break
-        text = str(c.get('text') or '')
-        hits = [(m[0], st) for pat, st in SAY if st not in used for m in [re.search(pat, text)] if m]
+        text = re.sub(r'[ \t　]*[\r\n]+[ \t　]*', '', str(c.get('text') or ''))
+        hits = []
+        for pat, st in SAY:
+            if st in used:
+                continue
+            for m in re.finditer(pat, text):
+                if st in ('pop-thumb', 'word-yum', 'face-love', 'word-wow', 'pop-crown', 'mark-check', 'pop-fire'):
+                    if re.search(r'(?:[不没无未非]|(?<!特)别|没有|不太|不够|不算|不怎么|谈不上|算不上)$', text[:m.start()].rstrip(' 　')):
+                        continue
+                hits.append((m[0], st))
+                break
         if hits:   # 一句话里对上几种说法，取对上的字最长的那种（「看这里」比「这」具体）
             word, st = max(hits, key=lambda h: len(h[0]))
             picks.append((c, st, word))

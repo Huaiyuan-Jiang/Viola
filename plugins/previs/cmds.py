@@ -861,12 +861,12 @@ def start_time(doc, spec):
     return round(start + (dt if offset[2] == '+' else sc.dur(shot) - dt), 5)
 
 
-def find_shot(doc, s):
+def find_shot(doc, s, *, exact=False):
     s = str(s).strip()
     m = re.fullmatch(r'(?:镜|第)?\s*(\d+)\s*(?:镜)?', s)
     if m and 1 <= int(m.group(1)) <= len(doc['shots']) and not any(x['id'] == s or x['name'] == s for x in doc['shots']):
         return doc['shots'][int(m.group(1)) - 1]
-    return sc.find(doc, s, pool='shots')
+    return sc.find(doc, s, pool='shots', exact=exact)
 
 
 # ---------- set ----------
@@ -1096,12 +1096,15 @@ def reframe(doc, shot, cam, pairs):
 def set_shot(doc, shot, pairs):
     done = []
     cam = next((c for c in doc['cameras'] if c['id'] == shot.get('camera')), None)
-    if cam is not None and any(k in pairs for k in REFRAME):
+    if cam is not None and any(k in pairs for k in (*REFRAME, 'lens', 'from', 'look', 'roll')):
         if sum(1 for s in doc['shots'] if s.get('camera') == cam['id']) > 1:   # 别的镜也用这台机器：给这一镜另起一台
+            if len(doc['cameras']) >= sc.LIMITS['cameras']:
+                raise Bad('相机数量已达上限，不能给这一镜单独调机位。')
             cam = dict(cam, id=sc.new_id(doc, 'c'), name=sc.unique_name(doc, cam.get('name', '机'), ('cameras',)))
             doc['cameras'].append(cam)
             shot['camera'] = cam['id']
-        done.append(reframe(doc, shot, cam, pairs))
+        if any(k in pairs for k in REFRAME):
+            done.append(reframe(doc, shot, cam, pairs))
     for k, v in pairs.items():
         if k in REFRAME:
             continue
@@ -1166,18 +1169,18 @@ def delete(doc, rest):
     # 同一条命令中的编号都指删除前的镜头。
     targets, out = [], []
     for nm in rest:
-        obj = next((x for x in doc['objects'] if nm in (x['id'], x['name'])), None)
-        if obj is None:
+        hits = [x for x in doc['objects'] + doc['shots'] if nm in (x['id'], x['name'])]
+        hits = [x for x in hits if x['id'] == nm] or [x for x in hits if not x.get('parent')] or hits   # 自带道具的零件会和它自己同名：先认最上层的
+        if len(hits) > 1:
+            raise Bad(f'「{nm}」有重名，请用编号删除。编号有 {"、".join(x["id"] for x in hits)}。')
+        if hits:
+            obj = hits[0]
+        else:
             try:
-                obj = find_shot(doc, nm)
+                obj = find_shot(doc, nm, exact=True)
             except Bad:
                 choices = '、'.join(f'镜{i}「{x["name"]}」' for i, x in enumerate(doc['shots'], 1))
-                if re.fullmatch(r'镜\d+', nm):
-                    raise Bad(f'没有叫「{nm}」的分镜。现有分镜有{choices or "零个"}。')
-                try:
-                    obj = sc.find(doc, nm)
-                except Bad as missing:
-                    raise Bad(f'{missing} 现有分镜有{choices or "零个"}。')
+                raise Bad(f'没有叫「{nm}」的东西或分镜。现有分镜有{choices or "零个"}。')
         if obj not in targets:
             targets.append(obj)
     for o in targets:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from ..gate import facts
@@ -27,11 +28,45 @@ DONE = set()   # project folders this process has already looked at
 
 # A whole JSON string, as a key or a value: "lead" and the old title (any three Chinese characters, or their \u escapes, whose digest is TITLE). Text that only mentions them stays.
 WORDS = re.compile(r'(?<!\\)"(lead|[一-鿿]{3}|(?:\\u[0-9a-f]{4}){3})"')
-KEY = lambda m: '"viola"' if m.group(1) == 'lead' else '"Viola"' if is_title(m.group(1)) else m.group(0)   # noqa: E731
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"')
+SEATS = {'sender', 'seat', 'to', 'from', 'by', 'member', 'target', 'owner', 'via'}
 
 
 def convert(text):
-    return WORDS.sub(KEY, text)
+    """Walk JSON values in source order. Change only seat names, keeping user strings and formatting byte for byte."""
+    try:
+        data = json.loads(text.lstrip('\ufeff'))
+    except ValueError:
+        return text
+
+    def strings(obj, field=None, parent=None):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                index = field in ('seats', 'team', 'names') or (field is None and isinstance(value, dict) and 'title' in value)
+                yield key, 'viola' if index and key == 'lead' and 'viola' not in obj else key
+                yield from strings(value, key, field)
+        elif isinstance(obj, list):
+            for v in obj:
+                yield from strings(v, field, parent)
+        elif isinstance(obj, str):
+            if field in SEATS and obj == 'lead':
+                yield obj, 'viola'
+            elif ((field == 'title' and parent in ('lead', 'viola')) or
+                  (field in ('lead', 'viola') and parent == 'names')) and is_title(obj):
+                yield obj, 'Viola'
+            else:
+                yield obj, obj
+
+    values = strings(data)
+    chunks, end = [], 0
+    for token in TOKEN.finditer(text):
+        old, new = next(values, (None, None))
+        if old is None or json.loads(token.group()) != old:
+            return text  # duplicate keys: leave ambiguous records alone
+        if old != new:
+            chunks.extend((text[end:token.start()], json.dumps(new)))
+            end = token.end()
+    return ''.join(chunks) + text[end:]
 
 
 def lines_ok(old, new):   # a converted line still has to be the JSON it was
@@ -49,7 +84,7 @@ def lines_ok(old, new):   # a converted line still has to be the JSON it was
 def rewrite(path):
     """One file of the project's records (.json or .jsonl), converted in place when it holds the old names; True when it was changed."""
     if path.stat().st_size > BIG:
-        return False
+        raise OSError(f'记录过大，未升级：{path.name}')
     old = path.read_bytes().decode('utf-8', errors='surrogateescape')
     if '"lead"' not in old and not any(is_title(m.group(1)) for m in WORDS.finditer(old)):
         return False
@@ -62,9 +97,15 @@ def rewrite(path):
             return False
     if new == old:
         return False
-    spare = path.with_name(path.name + '.viola-tmp')
-    spare.write_bytes(new.encode('utf-8', errors='surrogateescape'))
-    os.replace(spare, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        spare = Path(f.name)
+    try:
+        spare.write_bytes(new.encode('utf-8', errors='surrogateescape'))
+        if path.read_bytes() != old.encode('utf-8', errors='surrogateescape'):
+            raise OSError('升级期间记录改变，请重新打开项目。')
+        os.replace(spare, path)
+    finally:
+        spare.unlink(missing_ok=True)
     return True
 
 
@@ -75,26 +116,27 @@ def upgrade(home):
     folder = home.parent
     if str(home) in DONE or not home.is_dir() or facts.leads_out(home, folder):
         return
-    DONE.add(str(home))
     try:
         mine = json.loads((home / 'project.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return
     if not isinstance(mine, dict) or not isinstance(mine.get('seats'), dict) or 'lead' not in mine['seats'] or 'viola' in mine['seats']:
         return
-    for place, names, files in os.walk(home):
+    def failed(error):
+        raise error
+
+    for place, names, files in os.walk(home, onerror=failed):
         names[:] = [n for n in names if n not in SKIP and not facts.linked(Path(place) / n)]
         for name in files:
             path = Path(place) / name
             if name != 'project.json' and path.suffix in ('.json', '.jsonl') and not facts.linked(path):
-                try:
-                    rewrite(path)
-                except OSError:
-                    pass
+                rewrite(path)
     spare = home / 'project.json.before-viola'
     if not spare.exists():
         spare.write_bytes((home / 'project.json').read_bytes())
-    rewrite(home / 'project.json')
+    if not rewrite(home / 'project.json'):
+        raise OSError('项目成员记录未升级，请重新打开项目。')
+    DONE.add(str(home))
 
 
 def defaults(value):

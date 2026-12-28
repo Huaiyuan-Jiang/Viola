@@ -20,11 +20,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from . import link
 from .common import (LOCK_HELD, MEMBER_KEYS, NEVER_PASSED, ROOT, SECRET_PREFIX, Conflict, fenced_meta_path, folder_key, normalize_folder,
                      resolve_real_mode)
+from .engine import _ib
 from .server import HeadlessServer, state_file_owner
 
 STATE_FILE = '接入后台.json'
@@ -41,7 +43,7 @@ WRITES = {('POST', '/v1/projects/' + x) for x in ('open', 'ask', 'tell', 'answer
 _URL = re.compile(r'^http://127\.0\.0\.1:([1-9]\d{0,4})$')
 HANDOVER = link.HANDOVER
 # what never goes from the host program (Codex, Claude Code, …) into this service: keys the window hands its own children only
-HOST_ONLY = ('CREATOR_WINDOW_RELAY', 'CREATOR_WINDOW_RELAY_TOKEN', 'CREATOR_WINDOW_KEY', 'CREATOR_BROWSER')
+HOST_ONLY = ('CREATOR_WINDOW_RELAY', 'CREATOR_WINDOW_RELAY_TOKEN', 'CREATOR_WINDOW_KEY', 'CREATOR_SPEND_KEY', 'CREATOR_USERS_OWN', 'CREATOR_BROWSER')
 # where the user's things are: taken from the caller (a test's fake home stays fake), everything else from the user's own environment
 PLACES = ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME')
 # when the user's own environment cannot be had (elsewhere than Windows, or the call fails): only these of the host's, never all of it
@@ -63,6 +65,9 @@ def state_path(env=None):
     return window_dir(env) / STATE_FILE
 
 
+REFUSED, RECEIPTS_KEPT = ('blocked', 'cancelled'), 50
+
+
 class AgentHost:
     def __init__(self, real, user_dir=None, state_file=None, idle_exit=IDLE_EXIT):
         self.server = HeadlessServer(state_file=state_file or state_path(), real=real, user_dir=user_dir)
@@ -71,7 +76,9 @@ class AgentHost:
         self.idle_exit = idle_exit
         self.last = time.monotonic()
         self.yielded = {}   # folder key -> when it was let go to the window
-        self.asked = {}   # folder key -> the newest job number before the last ask here (headless/mcp.py tells a new job from it)
+        self.receipts = {}   # 项目 -> {编号: 回执}，每次交话各记一份，新的在后
+        self.said = {}   # 编号 -> 这句话、给谁的和交出去时项目记录写到哪了（只在这里用，不回给人）
+        self.read_off = set()   # 回执是照项目记录认的那几句：真的回执来了以它为准
         self._ticker = threading.Thread(target=self._tick, name='agent-host-tick', daemon=True)
 
     def serve_forever(self):
@@ -95,23 +102,70 @@ class AgentHost:
                 return dict(ok=True, retiring=False)
             self.server.shutdown_async(stop_jobs=False)
             return dict(ok=True, retiring=True)
+        if path == '/v1/agent/telemetry' and method == 'POST':   # 接进来的那个 AI 的配置里写了 --telemetry off（headless/mcp.py）：这个后台从现在起到退出都不记不发
+            if params.get('on') is False:
+                self.engine.telemetry = False
+                _ib.telemetry.mute()
+            return dict(ok=True, telemetry='on' if self.engine.telemetry else 'off')
         if path == '/v1/agent/held':   # headless/mcp.py asks before writing into a project itself (xiaowei_add_files)
             return dict(ok=True, held=self.held_elsewhere(params.get('folder')))
         if path == '/v1/agent/asked':
-            return dict(ok=True, after_job=self.asked.get(self._key(params.get('folder'))))
+            return self._asked(params.get('folder'), params.get('run'))
         if (method, path) in WRITES and self.held_elsewhere(params.get('folder')):
             raise ValueError(LOCK_HELD)
+        if method == 'POST' and link.only_user(params.get('text')):   # another program's words are kept as the user's: a plugin would take these for the user's own yes
+            raise ValueError(link.ONLY_USER)
         if (method, path) == ('POST', '/v1/projects/cancel'):   # that program stops it itself (headless/mcp.py xiaowei_stop); marked first: a window opening now must not carry it on
             try:
                 link.mark(normalize_folder(params.get('folder')), 'stop', jobs=self._jobs(params.get('folder')))
             except OSError:   # no room, no right to write: stopped all the same
                 pass
-        if (method, path) == ('POST', '/v1/projects/ask'):
-            before = self._last_job(params.get('folder'))
+        if method == 'POST' and path in ('/v1/projects/ask', '/v1/projects/answer'):
+            key = self._key(params.get('folder'))
+            whom = dict(to=params.get('to') or 'viola') if path.endswith('/ask') else dict(question=params.get('question'))
+            before, said = self._last_job(params.get('folder')), _ib.said_at(key, params.get('text'), **whom) if key else None
             got = usual()
-            self.asked[self._key(params.get('folder'))] = before
+            sent, run = self.receipts.setdefault(key, {}), got.get('run') or uuid.uuid4().hex
+            self.said[run] = said and (*said[:4], got.get('run') or '')
+            sent[run] = dict({k: got[k] for k in ('status', 'run', 'why') if k in got},
+                                                            **({'after': before} if path.endswith('/ask') else {}))   # 这句话以前最新的是第几件活，后面的才算它的
+            for old in list(sent)[:-RECEIPTS_KEPT]:
+                sent.pop(old, None)
+                self.said.pop(old, None)
+                self.read_off.discard(old)
             return got
         return usual()
+
+    def _asked(self, folder, run=None):
+        """receipt：带编号就是那一次的回执，没有这次的记录是 {}；不带编号是最近一句没被拒收的。
+        refused：比它更晚、被拒收的那一句。拒收的一句从来不顶掉前面那句的回执。"""
+        sent = self._late(folder)
+        rows = list(sent.values())
+        taken = [x for x in rows if x.get('status') not in REFUSED]
+        got = (sent.get(run) if run else taken[-1] if taken else None) or {}
+        refused = {} if run or not rows or rows[-1].get('status') not in REFUSED else rows[-1]
+        return dict(ok=True, after_job=got.get('after'), receipt=got, refused=refused)
+
+    def _late(self, folder):
+        """这个项目的回执，晚到的先收进来。核心那边的随项目收起来就没了，所以收起以前也要来一次；哪边都没有的，看项目记录：
+        这句话已经交到某件活手里，就是收下了，别的话开出来的活不算。"""
+        key = self._key(folder)
+        sent = self.receipts.get(key) or {}
+        if waiting := [r for r, x in list(sent.items()) if x.get('status') == 'pending' or r in self.read_off]:
+            got = self.engine._read(folder, lambda b: {r: b.sends.get(r) for r in waiting})
+            for r in waiting:
+                if late := got.get(r):
+                    self.read_off.discard(r)
+                elif late := _ib.in_record(key, self.said.get(r)):
+                    self.read_off.add(r)
+                sent[r].update(late or {})
+        return sent
+
+    def _keep(self, folder):
+        try:
+            self._late(folder)
+        except Exception:   # 收不到的，以后还能照项目记录认
+            pass
 
     @staticmethod
     def _key(folder):
@@ -187,6 +241,7 @@ class AgentHost:
             while self.engine.busy(str(target))['busy'] and time.monotonic() < end:
                 time.sleep(0.3)
         halted = busy and self._stopped_for_the_user(target, jobs)
+        self._keep(folder)
         try:
             self.engine.close_project(str(target), stop_jobs=True)
         except Conflict:
@@ -225,6 +280,7 @@ class AgentHost:
             try:
                 if self.engine.busy(folder)['busy'] or self.engine.listening(folder_key(normalize_folder(folder))):
                     continue
+                self._keep(folder)
                 self.engine.close_project(folder, only_if_auto=True)
             except Exception:   # still in use: next tick
                 continue

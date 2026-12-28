@@ -220,35 +220,47 @@ def tick_item(item, now, ask, allowed=None, base=None, env_for=None):
     with book.locked(work, item['id'], base) as held:   # 用户正在暂停或删这一项的那几毫秒里不动它，下一轮（30 秒后）再看
         if not held:
             return None
-        if not book.claim(work, item['id'], item['next_due'], base):
+        if not book.belongs(work, item):
+            if not Path(work).is_dir():
+                return dict(id=item['id'], event='failed', why='项目文件夹不在了，没有做。事项还留着。')
             return None
-        now_item = book.read(work, item['id'], base)   # 认领以后再读一遍盘上的：用户刚删掉、暂停或改过的，这一次不做
-        if now_item is None or now_item.get('status') != 'active' or now_item.get('next_due') != item['next_due']:
+        # 锁内先复读。用户刚删掉、暂停或改过的不做；临时读不到时不占用这次时刻，让下一轮重试。
+        now_item = book.read(work, item['id'], base)
+        if now_item is None or not book.belongs(work, now_item) or now_item.get('status') != 'active' or now_item.get('next_due') != item['next_due']:
+            return None
+        if now_item.get('instance') != item.get('instance'):
             return None
         item = now_item
         nxt = spec.after(item['sched'], now)
         new = dict(item, next_due=nxt, status='active' if nxt is not None else 'done')
         runs = action != 'skip' and Path(work).is_dir()
         new['last'] = dict(t=round(now), event='started' if runs else 'skipped')
+        claim = item['id'] + ('-' + item['instance'] if item.get('instance') else '')
+        if not book.claim(work, claim, item['next_due'], base):
+            return None
         if not book.write(work, new, base):   # 先把下次的钟点挪后：做到一半崩了，也不会反复做同一次
-            book.unclaim(work, item['id'], item['next_due'], base)   # 写不进去（文件只读或被占着）就不做，还回认领，下一轮再试；不还，这一项会永远卡在这个钟点
+            book.unclaim(work, claim, item['next_due'], base)   # 写不进去（文件只读或被占着）就不做，还回认领，下一轮再试；不还，这一项会永远卡在这个钟点
             return dict(id=item['id'], event='failed', why='这一项的文件写不进去（只读，或者被别的程序占着），这一次没有做，下一轮再试。')
-    row = dict(id=item['id'], due=latest, missed=missed)
+    row = dict(id=item['id'], instance=item.get('instance'), due=latest, missed=missed)
     if action == 'skip':
         row.update(event='skipped', why=f'错过 {missed} 次，{"这一项写的是错过不补" if item.get("missed") == "skip" else "最近一次已经过去太久，没有补"}。')
     elif not runs:
         row.update(event='failed', why='项目文件夹不在了，没有做。事项还留着。')
     else:
         try:
+            if not book.belongs(work, item):
+                return None
             result, say = fire(item, ask, allowed, env_for(work) if env_for else None)
         except Exception as error:   # 交给Viola或起子进程出了没想到的错：照样记一条「没做成」，不让这一次凭空没了记录
             result, say = 'failed', f'做的时候出错：{type(error).__name__}。'
         row.update(event=result, why=say, **({'catch_up': True} if action == 'catch' else {}))
     with book.locked(work, item['id'], base, wait=10) as held:   # 做的时候用户可能删了或暂停了它：只把「上一次」记上去，别的字段照盘上现在的样子，不用旧的盖回去
         after = book.read(work, item['id'], base) if held else None
-        if after is not None:
+        if (after is not None and after.get('instance') == item.get('instance')
+                and after.get('project_id') == item.get('project_id') and (after.get('last') or {}).get('t') == round(now)):
             book.write(work, dict(after, last=dict(t=round(now), event=row['event'], why=row['why'], missed=missed)), base)
-    record(work, base, **row)
+    if book.belongs(work, item):
+        record(work, base, **row)
     return row
 
 

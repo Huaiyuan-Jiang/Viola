@@ -567,8 +567,8 @@ class Sse(Http):
         request = urllib.request.Request(self.endpoint, data=json.dumps(msg, ensure_ascii=False).encode('utf-8'),
                                          headers=dict(self.headers, **{'Content-Type': 'application/json'}), method='POST')
         try:
-            with self._open_authenticated(request) as answer:
-                answer.read()
+            with self._open_authenticated(request):
+                pass   # 回应只从事件流取。提交成功就关闭回执，不读取正文。
         except urllib.error.HTTPError as error:
             self._fail(msg, *answered(error), status=error.code)
         except Unauthorized as error:

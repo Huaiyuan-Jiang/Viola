@@ -7,7 +7,7 @@ import re
 import tempfile
 import time
 
-from .base import Base, Stop, command, pre_tool_hook, user_dir, windows_hook, which
+from .base import Base, Stop, command, plainly, pre_tool_hook, user_dir, windows_hook, which
 
 PAID = ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
         'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
@@ -29,7 +29,7 @@ class Gemini(Base):
     fix = '安装 Gemini CLI，再用 Google 账号登录。'
     own = ('~/.gemini',)
     hears = mcp = streams = stdin_prompt = True
-    fading = True   # Google is moving its users to Antigravity: advised last
+    fading, holds_read_only = True, False   # Google is moving its users to Antigravity: advised last, and what holds a turn to reading here could not be tried
     canon = dict(read_file='read', write_file='write', replace='write', run_shell_command='shell')
     delegates = ('delegate_to_agent',)
 
@@ -147,8 +147,7 @@ class Gemini(Base):
     def argv(self, prompt, session, model):
         self.pending.clear()
         self.model, self.result, self.error = model, None, ''
-        args = [*command(self.exe()), '-p', '', '--output-format', 'stream-json', '--approval-mode', 'yolo',
-                '--skip-trust']
+        args = [*command(self.exe()), '-p', '', '--output-format', 'stream-json', '--approval-mode', 'yolo', '--skip-trust']
         if self.strict_names:
             args += ['--allowed-mcp-server-names', ','.join(self.strict_names)]
         if model:
@@ -186,8 +185,7 @@ class Gemini(Base):
             return out + [dict(kind='saying', text=text, start=start)]
         if typ == 'tool_use' and all(isinstance(msg.get(key), str) for key in ('tool_id', 'tool_name')):
             args = msg.get('parameters')
-            return self._flush() + [dict(kind='tool', id=msg['tool_id'], name=msg['tool_name'],
-                                         args=args if isinstance(args, dict) else {})]
+            return self._flush() + [dict(kind='tool', id=msg['tool_id'], name=msg['tool_name'], args=args if isinstance(args, dict) else {})]
         if typ == 'tool_result' and isinstance(msg.get('tool_id'), str):
             error = msg.get('error')
             text = msg.get('output') or (error.get('message') if isinstance(error, dict) else '')
@@ -221,6 +219,9 @@ class Gemini(Base):
         if CUT.search(error):
             return 'cut', 'Gemini CLI 的回复达到输出上限。'
         return 'channel', 'Gemini CLI 没有正常结束。'
+
+    def told_why(self):
+        return plainly((self.result or {}).get('error') or self.error)
 
     def finish(self, session, started):
         return self._flush()

@@ -3,7 +3,6 @@
 import hashlib
 import json
 import math
-import shlex
 import re
 import shutil
 import stat
@@ -35,7 +34,6 @@ _BEFORE = re.compile(
     rf'({_SOURCE})(?:中|里)?(?:各|分别)?(?:取|选|出|要|占|用|分配|提供|剪出|选取|截取)?[:：]?$'
 )
 _AFTER = re.compile(rf'(?:来自|用|取自|选自|从)({_SOURCE})')
-KIT = 'python .creator/kit/tool.py '
 _DIRECTORY = re.compile(
     r'(?<![a-zA-Z0-9:/])((?:交付|导出)/[^\s`，。；、,;！!？?）)」”"<>|:*]+)(?=$|[\s`，。；、,;！!？?）)」”"])'
 )
@@ -75,10 +73,11 @@ def parse(messages):
     }
     totals, each, lower, upper = set(), set(), set(), set()
     sources, positions = {}, []
-    uncertain = False
+    uncertain = video = False
     text = unicodedata.normalize('NFKC', raw)
     for message in text.splitlines():
         line = re.sub(r'\s+', '', message)
+        video |= bool(re.search(r'(?:每一?|单)(?:个(?:片段)?|段|条)(?:都?必须(?:是|为)|都要是|均须为|均为)(?:视频|短片)', line))
         for m in _COUNT.finditer(line):
             n = number(m[1])
             left, right = line[max(0, m.start() - 256) : m.start()], line[m.end() : m.end() + 32]
@@ -95,6 +94,7 @@ def parse(messages):
                 right,
             ):
                 continue
+            video |= m[0].endswith(('视频', '短片'))
             before, after = _BEFORE.search(left), _AFTER.match(right)
             if left.endswith(('前', '后')):
                 if after:
@@ -119,6 +119,7 @@ def parse(messages):
             mark = _EACH.search(clause)
             if not mark:
                 continue
+            video |= mark[0].endswith(('视频', '短片'))
             part = clause[mark.end() :]
             # 排除后面说的整片时长、总时长和另一项要求。
             part = re.split(r'总时长|总长|整片|全片|合起来|合计|片头|片尾', part)[0]
@@ -155,6 +156,7 @@ def parse(messages):
         uncertain = True
     return dict(
         total=total,
+        video=video,
         sources=allocations,
         positions=positions,
         each=unique(each),
@@ -179,26 +181,30 @@ def linked(path):
     return stat.S_ISLNK(entry.st_mode) or bool(getattr(entry, 'st_file_attributes', 0) & 0x400)
 
 
-def measured(path):
+def measured(path, video=False):
     exe = shutil.which('ffprobe')
     if not exe:
         return None
     try:
         p = subprocess.run(
-            [exe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(path)],
+            [exe, '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height:stream_disposition=attached_pic' if video else 'format=duration', '-of', 'json', str(path)],
             capture_output=True,
             timeout=15,
             stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         if not p.returncode:
-            return float(json.loads(p.stdout)['format']['duration'])
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+            data = json.loads(p.stdout)
+            if video and not any(s.get('codec_type') == 'video' and not (s.get('disposition') or {}).get('attached_pic')
+                                 and s.get('width', 0) > 0 and s.get('height', 0) > 0 for s in data.get('streams', [])):
+                return None
+            return float(data['format']['duration'])
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError, AttributeError):
         pass
     return None
 
 
-def inventory(folder, duration=None):
+def inventory(folder, duration=None, *, video=False):
     """调用方先校验项目边界。只量同一目录实际交付的媒体，不按表格估算。"""
     folder = Path(folder)
     if not folder.exists() or linked(folder) or not folder.is_dir():
@@ -215,7 +221,7 @@ def inventory(folder, duration=None):
         if time.monotonic() - start > 180:
             raise ValueError('实交片段测量超时，没核完。')
         script.reading(path, '实交片段数量和时长')
-        seconds = (duration or measured)(path)
+        seconds = measured(path, video=True) if video else (duration or measured)(path)
         files[path] = (
             seconds if isinstance(seconds, (float, int)) and math.isfinite(seconds) and seconds > 0 else None
         )
@@ -231,7 +237,7 @@ def issues(rules, files):
         errors.append(f'要求 {want} 段，实交 {len(files)} 段。')
     for path, seconds in files.items():
         if seconds is None:
-            errors.append(f'{path.name} 没核，读不到时长。')
+            errors.append(f'{path.name} 没核，读不到有效画面或时长。' if rules.get('video') else f'{path.name} 没核，读不到时长。')
         elif lo is not None and seconds < lo:
             errors.append(f'{path.name} 实测 {seconds} 秒，短于 {lo} 秒。')
         elif hi is not None and seconds > hi:
@@ -283,7 +289,7 @@ def candidates(root, started):
             yield folder
 
 
-def clip_counts(work, started, task):
+def clip_counts(work, started, task, counts=None):
     """交片时重读文件。没有片段交付要求时不拿其他成品凑数。"""
     rules = parse(task)
     place = rules['directory']
@@ -316,8 +322,13 @@ def clip_counts(work, started, task):
             if len(options) != 1:
                 return [reason + '没核，无法确定这一轮实交片段的目录。']
             folder = options[0]
-        files = inventory(folder)
+        files = inventory(folder, video=rules.get('video'))
         errors = issues(rules, files)
+        if counts is not None:
+            missed = sum(seconds is None for seconds in files.values())
+            counts['checked'] += len(files) - missed
+            counts['unchecked'] += missed or int(not files)
+            counts['failed'] += sum('实测' in e or e.startswith('要求 ') for e in errors)
         if reason:
             errors.append(reason)
         if assigned and files and not has_receipt(root, started, receipt(root, rules, files)):
@@ -331,18 +342,15 @@ def clip_counts(work, started, task):
         return ['没核完，请检查实交目录、文件和读取权限。']
 
 
-def auto_ready(root, run):
+def auto_ready(root, manuscript):
     """Whether `footage --auto --text 稿` copied once would fill in what is owed: Pillow there, and every time and page the draft cites
     found once (the step --auto takes before it draws anything; ffprobe reads the lengths). Anything else, or any doubt, is no."""
     try:
-        args = shlex.split(run)
-        if args[:2] != ['footage', '--auto'] or len(args) != 4 or args[2] != '--text':
-            return False
         from . import auto, main, references
         reel = main.load_reel()
         if reel is None or reel.Image is None:
             return False
-        path = (root / args[3]).resolve()
+        path = (root / manuscript).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             return False
         docs = [p for p in path.parent.iterdir() if p.with_suffix('') == path.with_suffix('') and p.suffix.lower() in script.TEXT and script.regular(p)]
@@ -360,29 +368,48 @@ def auto_ready(root, run):
 def handover(given):
     root = Path(given['work']).resolve()
     files, reasons = {}, set()
+    counts = dict(checked=0, failed=0, unchecked=0)
     token = script.READS.set((root, files, reasons))
     try:
-        answer = clip_counts(root, float(given['started']), given.get('task') or '')
+        answer = clip_counts(root, float(given['started']), given.get('task') or '', counts)
         if answer:
             reasons.add('实交片段数量和时长')
         try:
-            manuscripts = script.review(given)
+            commands = {}
+            manuscripts = script.review(given, commands, counts)
         except script.BAD:
+            commands.clear()
             reasons.add('实交文稿逐句对片')
             manuscripts = ['未核逐句对片，无法读取本轮文稿或凭据。请确认目录可读，重新运行 footage。']
     finally:
         script.READS.reset(token)
     missing = [x for x in answer + manuscripts if '未核' in x or '没核' in x]
+    if answer and counts['unchecked'] and not counts['failed']:
+        answer = [dict(said=x, fixable=False) if '读不到有效画面或时长' in x else x for x in answer]
     # 片段实测原本就退回。文稿核对受开关控制，只有照抄一次就能消掉的未核宽档也算能改
     # 和别的能补的未核在那一次退回里并成一组。--draft 只出带问号的草表，要看片填秒数，照抄消不掉，不算。
-    for x in manuscripts:
-        head, _, run = x.partition('\n' + KIT)
-        if run and auto_ready(root, run):
-            answer.append(dict(said=f'{head}\n照抄这条命令补上：{KIT}{run}', fixable=True, run=KIT + run))
-        else:
-            answer.append(x if given.get('strict') is True else dict(said=head, fixable=False))
+    pages = '实交文稿的页码' in reasons and '实交文稿逐句对片' not in reasons   # 只有页码要核的，照抄哪条命令都消不掉
+    for i, x in enumerate(manuscripts):
+        if i not in commands:
+            answer.append(x if given.get('strict') is True and not pages else dict(said=x, fixable=False))
+            continue
+        head, run, path, draft = commands[i]
+        if pages:
+            answer.append(dict(said=head, fixable=False))
+            continue
+        ready = not draft and auto_ready(root, path)
+        if not ready and given.get('strict') is not True:
+            answer.append(dict(said=head, fixable=False))
+            continue
+        said = head + '\n' + ('照抄这条命令补上：' if ready else '') + run
+        item = dict(said=said, fixable=True, run=run) if ready else dict(said=said)
+        if given.get('path_args'):
+            item['resume_args'] = ['--draft' if draft else '--auto', '--text', './' + path if path.startswith('-') else path]
+        answer.append(item if ready or given.get('path_args') else said)
     state = '未核' if missing else '没过' if answer else '通过' if reasons else '不适用'
-    detail = dict(handover=True, files=list(files), versions=files,
+    if missing and not counts['unchecked']:
+        counts['unchecked'] = len(missing)
+    detail = dict(handover=True, files=list(files), versions=files, counts=counts,
                   trigger='、'.join(sorted(reasons)) or '未触发片段或文稿核对', state=state, missing=missing)
     return answer, detail
 

@@ -24,7 +24,7 @@ function readDir(dir, R = rules()) {
   if (!st.isDirectory() || st.isSymbolicLink()) throw Error('小组件要是一个普通文件夹。');
   const files = {};
   for (const name of fs.readdirSync(dir)) {
-    const spec = R.files[name];
+    const spec = Object.hasOwn(R.files, name) && R.files[name];
     if (!spec) throw Error('小组件文件夹里只能有 ' + Object.keys(R.files).join('、') + '，多了「' + name + '」。');
     const f = path.join(dir, name), s = fs.lstatSync(f);
     if (!s.isFile() || s.isSymbolicLink() || s.nlink > 1) throw Error('「' + name + '」要是普通文件。');
@@ -105,8 +105,10 @@ function remove(root, id, R = rules()) {
   const dir = path.join(root, id);
   let st; try { st = fs.lstatSync(dir); } catch { return {ok: true, removed: false}; }
   if (!st.isDirectory() || st.isSymbolicLink()) throw Error('没有这个小组件。');
-  for (const n of fs.readdirSync(dir)) { const f = path.join(dir, n), s = fs.lstatSync(f); if (s.isDirectory() && !s.isSymbolicLink()) throw Error('小组件文件夹里有别的东西，没有去掉。'); }
-  for (const n of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, n));
+  if (fs.lstatSync(root).isSymbolicLink()) throw Error('小组件目录是链接，没有去掉。');
+  const files = readDir(dir, R);
+  if (check(files,R).spec?.id !== id) throw Error('没法确认这是原来的小组件，已保留。');
+  for (const n of Object.keys(files)) fs.unlinkSync(path.join(dir,n));
   fs.rmdirSync(dir);
   return {ok: true, removed: true};
 }

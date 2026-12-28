@@ -10,7 +10,7 @@
   'mp3 wav m4a aac flac ogg opus wma aif aiff amr'.split(' ').forEach(function (e) { OWN[e] = 'audio'; }); 'jpg jpeg png gif webp bmp tif tiff heic avif psd'.split(' ').forEach(function (e) { OWN[e] = 'image'; });
   var SUB = {srt: 1, ass: 1, vtt: 1, lrc: 1};
   var WORD = {video: '视频', audio: '录音', image: '图', text: '文稿', sub: '字幕', dir: '文件夹', file: '文件'};
-  var REF = /@「([^」\n]{1,400})」/g;
+  var REF = /@「((?:「[^「」\n]*」|[^「」\n]){1,400})」/g;
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function kindOf(rel) {
     var name = String(rel).split('/').pop(), m = /\.([^./\\]+)$/.exec(name), e = m ? m[1].toLowerCase() : '';

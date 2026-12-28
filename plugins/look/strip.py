@@ -2,6 +2,7 @@
 中间是每条轨的片段块和字，下面是每条声音轨的波形和整集混在一起的波形，切点、标记标在图上。
 回话给不看图也能判断的数：黑场和空画面在哪、切点前后亮度跳多少、声音哪里没声、哪里快削波、哪个切点声音突然变大变小、最响最轻的一秒。
 只解码，不编码视频。混音是照时间线算的近似：音量、音量关键帧、淡入淡出按直线算，变速只拉伸长短；要和成片一分不差请 look listen 成片。"""
+import contextvars
 import json
 import math
 import time
@@ -9,7 +10,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import media, scope
+from . import media, scope, traced
 from .audio import hear_from
 
 np, Image, ImageDraw = scope.np, scope.Image, scope.ImageDraw
@@ -28,7 +29,6 @@ BLACK = 4.0          # 平均亮度（满分 100）低于它算黑场
 W = 1600
 BUDGET = 80          # 整条命令最多花这么多秒取图、解声音（插件 100 秒内回话，留出画图的余量）；到点没做的照实说
 PAD = 0.5            # 声音多算到范围两头外各半秒：切点前后各比半秒
-WHOLE_MAX = 3600     # 素材不超过这么长、被好几段用到时，整份解一次再切，不按段各起一次 ffmpeg
 
 
 class Bad(media.LookError):
@@ -152,24 +152,36 @@ def thumb(mm, tr_c, t, w, deadline=None):
     if info and info.get('duration'):
         st = min(max(0.0, st), max(0.0, info['duration'] - 0.05))
     try:
-        return scope.grab(path, info, st, width=w), ''
-    except media.LookError:
+        return scope.safe_grab(mm.work, path, info, st, width=w), ''
+    except media.LookError as exc:
+        if '遮挡' in str(exc):
+            raise
         return None, '取不出'
 
 
-def decode(path, lo, length, timeout=60):
+def decode(path, lo, length, timeout=60, by_sample=False, blocks=None):
     """这一段声音，单声道 4000 Hz 浮点。"""
-    seek, cut = hear_from(path, round(lo, 3), round(max(0.01, length), 3))
-    code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *seek,
+    if by_sample:
+        # 时间线按从头解出的样本编号取值。时间戳有延迟或缺口时不能用跳转秒数代替样本数。
+        seek, cut = hear_from(path, 0)
+        cut += (f',aformat=sample_fmts=flt:sample_rates={SR}:channel_layouts=mono,'
+                f'atrim=start_sample={round(lo * SR)}:end_sample={round((lo + length) * SR)}')
+        if blocks:
+            # 按连续样本号切整秒块，不拿可能断开的时间戳当数组下标。
+            keep = '+'.join(f'between(n,{a},{b - 1})' for a, b in blocks)
+            cut += f",asetnsamples=n={SR}:p=0,aselect='{keep}',asetpts=N/SR/TB"
+    else:
+        seek, cut = hear_from(path, round(lo, 3), round(max(0.01, length), 3))
+    code, out, err = media.run([media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *seek,
                                 '-i', str(path), '-af', cut, '-vn', '-ac', '1', '-ar', str(SR), '-f', 'f32le', '-'], binary=True, timeout=max(1, timeout))
-    if code != 0:
-        return np.zeros(0, np.float32)
+    if code != 0 or len(out) % 4:
+        return None
     return np.frombuffer(out, np.float32).copy()
 
 
 def gain_curve(c, n, offset=0.0):
     """这一段从片段里第 offset 秒起、n 个样本的音量。"""
-    t = offset + np.arange(n) / SR
+    t = (round(offset * SR) + np.arange(n)) / SR
     g = np.full(n, float(c.get('volume', 1) if c.get('volume') is not None else 1), np.float32)
     keys = (c.get('keys') or {}).get('volume') if isinstance(c.get('keys'), dict) else None
     if isinstance(keys, list) and keys:
@@ -187,13 +199,19 @@ def gain_curve(c, n, offset=0.0):
     return g
 
 
+def _first_bin(lo):
+    # 波形格子仍按时间线零点对齐，给切点比较留足前半秒。
+    return max(0, int(lo / WIN) - int(PAD / WIN))
+
+
 def sound(doc, mm, total, lo=0.0, hi=None, deadline=None):
-    """每条有声音的轨一条波形，再加一条混音。只算和 [lo-0.5, hi+0.5] 重叠的那几段；同一份素材被好几段用到时整份解一次再切；
+    """每条有声音的轨一条波形，再加一条混音。只算和 [lo-0.5, hi+0.5] 重叠的那几段；同一份素材被好几段用到时合并相邻区间；
     几份素材并着解，到 deadline 还没解的不解，回 late（没算的段数）。隐藏的画面轨照样出声（隐藏只藏画面，和预览、导出一样），关了声音（muted）的轨不算。"""
     hi = total if hi is None else hi
-    a0, a1 = max(0.0, lo - PAD), min(total, hi + PAD)
-    n = int(math.ceil(total * SR)) + 1
-    parts = []   # (轨号, 轨, 片段, 素材, 片段里从第几秒, 到第几秒)
+    a1 = min(total, hi + PAD)
+    origin = _first_bin(lo) * int(SR * WIN)
+    n = int(math.ceil(a1 * SR)) + 1 - origin
+    parts, by = [], defaultdict(list)
     for ti, tr in enumerate(doc['tracks']):
         if not isinstance(tr, dict) or tr.get('kind') not in ('video', 'audio') or tr.get('muted'):
             continue
@@ -202,75 +220,92 @@ def sound(doc, mm, total, lo=0.0, hi=None, deadline=None):
                 continue
             if not isinstance(c.get('start'), (int, float)) or not isinstance(c.get('duration'), (int, float)) or c['duration'] <= 0:
                 continue
-            ta, tb = max(a0, c['start']), min(a1, c['start'] + c['duration'])
-            if tb <= ta:
+            first = round(c['start'] * SR)
+            duration = round(c['duration'] * SR)
+            x0, x1 = max(0, origin - first), min(duration, n - 1 + origin - first)
+            if x1 <= x0:
                 continue
-            path, info = mm.get(str(c['media']))
+            rel = str(c['media'])
+            path, info = mm.get(rel)
             if path is None or not info or not info.get('audio'):
                 continue
-            parts.append((ti, tr, c, str(c['media']), ta - c['start'], tb - c['start']))
+            # 先固定整段的采样网格，再取窗口。倒放和变速都不能在窗口边上重新起算。
+            inn = float(c.get('in') or 0)
+            length = c['duration'] * (c.get('speed') or 1)
+            count = round(length * SR)
+            if count <= 0:
+                continue
+            scale = (count - 1) / max(1, duration - 1)
+            left, right = math.floor(x0 * scale), math.ceil((x1 - 1) * scale) + 1
+            start = round(inn * SR)
+            stop = min(start + count, round((inn + length) * SR))
+            a, b = (count - right, count - left) if c.get('reverse') else (left, right)
+            item = (ti, c, first, x0, x1, scale, left, start + a, start + b, stop)
+            parts.append(item)
+            by[rel].append(item)
 
-    def span_of(c, x0, x1):   # 片段里 [x0, x1) 对应素材的哪一段
-        sp, inn = c.get('speed') or 1, float(c.get('in') or 0)
-        return (inn + (c['duration'] - x1) * sp, (x1 - x0) * sp) if c.get('reverse') else (inn + x0 * sp, (x1 - x0) * sp)
-    by = defaultdict(list)
-    for item in parts:
-        by[item[3]].append(item)
-    whole, units = {}, []
+    units = []
     for rel, items in by.items():
-        path, info = mm.get(rel)
-        need = sum(span_of(c, x0, x1)[1] for _, _, c, _, x0, x1 in items)
-        fdur = info.get('duration') or 0
-        if fdur and fdur <= WHOLE_MAX and (len(items) >= 3 or need >= fdur / 2):
-            units.append(('whole', rel, path, 0.0, fdur + 1))
-        else:
-            for it in items:
-                start, length = span_of(it[2], it[4], it[5])
-                units.append(('part', it, path, start, length))
+        path, _ = mm.get(rel)
+        # 相邻片段只读一次。相隔很远的段分开，避免保留中间大片不用的采样。
+        groups = []
+        for it in sorted(items, key=lambda row: row[7]):
+            a, b = it[7:9]
+            if not groups or a > groups[-1][1] + SR:
+                groups.append([a, b, []])
+            groups[-1][1] = max(groups[-1][1], b)
+            groups[-1][2].append(it)
+        # 把同源的分散窗口交给一次解码。限制每条命令的表达式长度。
+        for i in range(0, len(groups), 64):
+            units.append((path, groups[i:i + 64]))
     got, late = {}, 0
 
-    def work(u):
+    def work(unit):
+        path, groups = unit
         if deadline is not None and time.monotonic() > deadline:
-            return u, None
+            return [(items, a, None) for a, _, items in groups]
         left = 60 if deadline is None else min(60, deadline - time.monotonic())
         try:
-            return u, decode(u[2], u[3], u[4], left)
+            if len(groups) == 1:
+                a, b, items = groups[0]
+                return [(items, a, decode(path, a / SR, (b - a) / SR, left, True))]
+            blocks = [(a // SR, (b + SR - 1) // SR) for a, b, _ in groups]
+            data = decode(path, 0, blocks[-1][1], left, True, blocks)
+            offset, result = 0, []
+            for (start, end), (_, _, items) in zip(blocks, groups):
+                size = (end - start) * SR
+                result.append((items, start * SR, None if data is None else data[offset:offset + size]))
+                offset += size
+            return result
         except media.LookError:
-            return u, None
+            return [(items, a, None) for a, _, items in groups]
+
     with ThreadPoolExecutor(4) as pool:
-        for u, seg in pool.map(work, units):
-            if u[0] == 'whole':
-                whole[u[1]] = seg
-            else:
-                got[id(u[1])] = seg
+        for group, base, seg in (row for batch in pool.map(work, units) for row in batch):
+            for it in group:
+                a, b, stop = it[7:]
+                got[id(it)] = None if seg is None else seg[a - base:max(a, min(b, stop)) - base]
     bufs = {}
     for it in parts:
-        ti, tr, c, rel, x0, x1 = it
-        start, length = span_of(c, x0, x1)
-        if rel in whole:
-            full = whole[rel]
-            seg = None if full is None else full[int(round(start * SR)):int(round((start + length) * SR))]
-        else:
-            seg = got.get(id(it))
+        ti, c, first, x0, x1, scale, left, a, b, _ = it
+        seg = got[id(it)]
         if seg is None:
+            if ti not in bufs:
+                bufs[ti] = np.zeros(n, np.float32)
+            bufs[ti][first + x0 - origin:first + x1 - origin] = np.nan
             late += 1
             continue
-        expect = int(round(length * SR))
-        if len(seg) < expect:   # 素材的声音比要用的短：后面补静音，不拉伸
-            seg = np.concatenate([seg, np.zeros(expect - len(seg), np.float32)])
-        seg = seg[:expect]
+        if len(seg) < b - a:
+            seg = np.pad(seg, (0, b - a - len(seg)))
         if c.get('reverse'):
             seg = seg[::-1]
-        want = int(round((x1 - x0) * SR))
-        if want <= 0 or not len(seg):
-            continue
-        if len(seg) != want:   # 变速：只按长短拉伸
-            seg = np.interp(np.linspace(0, len(seg) - 1, want), np.arange(len(seg)), seg).astype(np.float32)
-        seg = seg * gain_curve(c, want, x0)
-        buf = bufs.setdefault(ti, np.zeros(n, np.float32))
-        a = int(round((c['start'] + x0) * SR))
-        b = min(n, a + want)
-        buf[a:b] += seg[:b - a]
+        if scale != 1:
+            pos = np.arange(x0, x1) * scale - left
+            seg = np.interp(pos, np.arange(len(seg)), seg).astype(np.float32)
+        if ti not in bufs:
+            bufs[ti] = np.zeros(n, np.float32)
+        buf = bufs[ti]
+        buf[first + x0 - origin:first + x1 - origin] += seg * gain_curve(c, x1 - x0, x0 / SR)
     lanes = [dict(track=tr.get('id') or f'轨{ti + 1}', name=tr.get('name') or '', kind=tr['kind'], wave=bufs[ti])
              for ti, tr in enumerate(doc['tracks']) if ti in bufs]
     mix = np.sum([l['wave'] for l in lanes], axis=0) if lanes else np.zeros(n, np.float32)
@@ -379,8 +414,12 @@ def draw(doc, name, lo, hi, samples, lanes, mix_env, cuts, marks, silent, hot):
             t0 = lo + (px - 60) / (W - 80) * span
             t1 = lo + (px + 1 - 60) / (W - 80) * span
             i0, i1 = int(t0 / WIN), max(int(t0 / WIN) + 1, int(t1 / WIN))
+            i0, i1 = i0 - _first_bin(lo), i1 - _first_bin(lo)
             if i0 >= n:
                 break
+            if not np.isfinite(mn[i0:i1]).all():
+                d.line([(px, lane_y), (px, lane_y + h)], fill=(180, 110, 35, 170))
+                continue
             a, b = max(-1.0, float(mn[i0:i1].min())), min(1.0, float(mx[i0:i1].max()))   # 几条轨叠起来会超过满幅，画到栏边为止
             d.line([(px, mid - b * h / 2), (px, mid - a * h / 2)], fill=color)
         d.line([(60, mid), (W - 20, mid)], fill=(90, 90, 90, 120))
@@ -390,7 +429,7 @@ def draw(doc, name, lo, hi, samples, lanes, mix_env, cuts, marks, silent, hot):
         wave(y + 16, wave_h, mn, mx, None, (90, 200, 130))
         y += wave_h + 18
     rmsdb, pkdb, mn, mx = mix_env
-    d.text((6, y), '混音（照时间线算）  灰底没声  红色快削波', fill=(220, 220, 220), font=fs)
+    d.text((6, y), '混音（照时间线算）  灰底没声  红色快削波' + ('  棕色未核' if np.isnan(rmsdb).any() else ''), fill=(220, 220, 220), font=fs)
     for a, b in silent:
         if b > lo and a < hi:
             d.rectangle([X(max(a, lo)), y + 16, X(min(b, hi)), y + 16 + mix_h], fill=(120, 120, 120, 60))
@@ -412,6 +451,7 @@ def draw(doc, name, lo, hi, samples, lanes, mix_env, cuts, marks, silent, hot):
 
 # ---------- 命令 ----------
 
+@traced.told
 def run(args, ctx, source_of, own_folder):
     if np is None:
         return '看时间线全貌要 numpy 和 Pillow，这台电脑没装。请用户装上（pip install numpy pillow）。', 1
@@ -446,16 +486,18 @@ def run(args, ctx, source_of, own_folder):
             mm.get(str(tc[1]['media']))
     tile_px = max(96, min(320, int((W - 80) / n)))
     with ThreadPoolExecutor(4) as pool:
-        got = list(pool.map(lambda a: thumb(mm, a[0], a[1], tile_px, deadline), zip(tops, times)))
+        got = [x.result() for x in [pool.submit(contextvars.copy_context().run, thumb, mm, tc, t, tile_px, deadline) for tc, t in zip(tops, times)]]
     samples = []
     for t, tc, (img, note) in zip(times, tops, got):
         y = float(scope.luma(img).mean() * 100) if img is not None else None   # 空画布单说，不算黑场
         samples.append(dict(t=round(t, 3), at=t, step=span / n, img=img, note=note, luma=None if y is None else round(y, 1),   # at 是没取整的采样时刻，比切点、算素材秒都用它
                             clip=tc[1].get('id') if tc else '', media=str(tc[1].get('media') or '') if tc else '',
                             src=src_time(tc[1], t) if tc else None))
-    lanes, mix, late = sound(doc, mm, total, lo, hi, deadline)
+    lanes, mix, _ = sound(doc, mm, total, lo, hi, deadline)
     rmsdb, pkdb, mn, mx = env(mix)
-    a0, a1 = int(lo / WIN), int(math.ceil(hi / WIN))
+    offset = _first_bin(lo)
+    origin = offset * int(SR * WIN)
+    a0, a1 = int(lo / WIN) - offset, int(math.ceil(hi / WIN)) - offset
     silent = [(a + lo, b + lo) for a, b in runs(rmsdb[a0:a1] < SILENT_DB, WIN, SILENT_MIN)]
     hot = [(a + lo, b + lo) for a, b in runs(pkdb[a0:a1] > HOT_DB, WIN, WIN)]
     cuts = [c for c in cut_points(doc) if lo < c < hi]
@@ -484,48 +526,53 @@ def run(args, ctx, source_of, own_folder):
     lines.append(f'切点（主轨）{len(cuts)} 个' + (f'，前后亮度跳 30 以上的：{some(jumps)}' if jumps else '，量到的没有亮度大跳的') + '。'
                  + (f'有 {unseen} 个切点两边没都取到格，没比亮度，要细看用 --from --to 缩小范围。' if unseen else '')
                  + (f'标记 {len(marks)} 个：' + some([f'{fmt(m["t"])} 秒「{str(m.get("label") or "")[:12]}」' for m in marks]) + '。' if marks else ''))
+    unknown = runs(np.isnan(rmsdb[a0:a1]), WIN, WIN)
+    if unknown:
+        lines.append('声音未核：' + some([f'第 {fmt(max(lo, (a0 + offset) * WIN + a))} 到 {fmt(min(hi, (a0 + offset) * WIN + b))} 秒' for a, b in unknown])
+                     + '。音频解码失败或超时，图中标棕色。')
     if not lanes:
         lines.append('声音：这一段没有出声的片段（声音轨、画面里的原声都没有）。')
-    else:
+    elif np.isfinite(rmsdb[a0:a1]).any():
         seg = rmsdb[a0:a1]
-        whole = 10 * math.log10(max(1e-12, float((mix[int(lo * SR):int(hi * SR)] ** 2).mean())))
-        per_s = [(lo + i, float(10 * np.log10(max(1e-12, (10 ** (seg[int(i / WIN):int((i + 1) / WIN)] / 10)).mean())))) for i in range(int(span)) if len(seg[int(i / WIN):int((i + 1) / WIN)])]
+        whole = 10 * math.log10(max(1e-12, float((mix[int(lo * SR) - origin:int(hi * SR) - origin] ** 2).mean()))) if not unknown else None
+        per_s = [(lo + i, float(10 * np.log10(max(1e-12, (10 ** (seg[int(i / WIN):int((i + 1) / WIN)] / 10)).mean())))) for i in range(int(span)) if len(seg[int(i / WIN):int((i + 1) / WIN)]) and np.isfinite(seg[int(i / WIN):int((i + 1) / WIN)]).all()]
         loud = max(per_s, key=lambda x: x[1]) if per_s else None
         quiet = min((p for p in per_s if p[1] > SILENT_DB), key=lambda x: x[1], default=None)
         sj = []
         half = int(0.5 / WIN)
         for c in cuts:
-            i = int(c / WIN)
-            if i - half >= 0 and i + half <= len(rmsdb):
+            i = int(c / WIN) - offset
+            if i - half >= 0 and i + half <= len(rmsdb) and np.isfinite(rmsdb[i - half:i + half]).all():
                 b4 = max(FLOOR, 10 * math.log10(max(1e-12, float((10 ** (rmsdb[i - half:i] / 10)).mean()))))
                 af = max(FLOOR, 10 * math.log10(max(1e-12, float((10 ** (rmsdb[i:i + half] / 10)).mean()))))
                 if abs(af - b4) >= JUMP_DB and max(af, b4) > SILENT_DB:
                     gone = '（后面没声了）' if af < SILENT_DB else '（前面没声）' if b4 < SILENT_DB else ''
                     sj.append(f'第 {fmt(c)} 秒{"突然变大" if af > b4 else "突然变小"} {abs(af - b4):.0f} dB{gone}')
-        lines.append(f'声音：{len(lanes)} 条轨出声，整段均方根 {whole:.1f} dBFS（照时间线算的近似，不是 LUFS）'
+        lines.append(('声音：只统计已核的部分' if unknown else f'声音：{len(lanes)} 条轨出声，整段均方根 {whole:.1f} dBFS（照时间线算的近似，不是 LUFS）')
                      + (f'，最响的一秒是第 {fmt(loud[0])} 秒（{loud[1]:.0f} dBFS）' if loud else '')
                      + (f'，有声的里最轻的一秒是第 {fmt(quiet[0])} 秒（{quiet[1]:.0f} dBFS）' if quiet else '') + '。'
                      + (f'没声（低于 {SILENT_DB:g} dBFS 超过 {SILENT_MIN:g} 秒）：' + some([f'第 {fmt(a)} 到 {fmt(b)} 秒' for a, b in silent]) + '。' if silent else '没有超过半秒的没声段。')
                      + (f'快削波（峰值高于 {HOT_DB:g} dBFS）：' + some([f'第 {fmt(a)} 秒' for a, _ in hot]) + '，把那段音量调低。' if hot else '')
                      + (f'切点上声音突变：{some(sj)}。' if sj else ''))
     slow = sum(s['note'] == '超时' for s in samples)
-    if slow or late:
-        lines.append(f'没在 {BUDGET} 秒里量完：' + '，'.join(x for x in (f'{slow} 格缩略图没取' if slow else '', f'{late} 段声音没解，上面的声音数字缺了这几段' if late else '') if x)
-                     + '。用 --from --to 分段看。')
+    if slow:
+        lines.append(f'没在 {BUDGET} 秒里量完：{slow} 格缩略图没取。用 --from --to 分段看。')
     folder = own_folder(work, ctx.get('scratch', '.creator/scratch')) / 'look' / 'timeline'
     folder.mkdir(parents=True, exist_ok=True)
     if out and Path(out).suffix.lower() not in ('.png', '.jpg', '.jpeg'):
         out = out + '.png'   # 没写扩展名就存 PNG
     dest = source_of(work, out, '输出位置', '写') if out else folder / (f'全貌_{Path(name).stem}' + ('' if (lo, hi) == (0.0, total) else f'_{fmt(lo)}-{fmt(hi)}秒') + '.png')
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    draw(doc, name, lo, hi, samples, lanes, (rmsdb, pkdb, mn, mx), cuts, marks, silent, hot).save(dest)
-    tsv = dest.with_suffix('.tsv')
+    from .outputs import kept, publish
+    asked = dest.relative_to(work).as_posix()
+    image = draw(doc, name, lo, hi, samples, lanes, (rmsdb, pkdb, mn, mx), cuts, marks, silent, hot)
     rows = ['秒\t片段\t素材\t素材第几秒\t平均亮度\t混音均方根dBFS']
     for s in samples:
-        i = int(s['t'] / WIN)
+        i = int(s['t'] / WIN) - offset
         rows.append(f'{fmt(s["t"])}\t{s["clip"]}\t{s["media"]}\t{"" if s["src"] is None else fmt(s["src"])}\t'
-                    f'{"" if s["luma"] is None else fmt(s["luma"])}\t{f"{rmsdb[i]:.1f}" if i < len(rmsdb) and lanes else ""}')
-    tsv.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+                    f'{"" if s["luma"] is None else fmt(s["luma"])}\t{f"{rmsdb[i]:.1f}" if i < len(rmsdb) and lanes and np.isfinite(rmsdb[i]) else ""}')
+    dest = publish(dest, image.save, (lambda p: p.with_suffix('.tsv'), '\n'.join(rows) + '\n'))
+    traced.made(work, dest, '时间线全貌')
+    tsv = dest.with_suffix('.tsv')
     rel = dest.relative_to(work).as_posix()   # --out 经 source_of 查过，一定在项目里
     return (f'「{name}」第 {fmt(lo)} 到 {fmt(hi)} 秒的全貌（只解码，没出视频）：\n' + '\n'.join(lines)
-            + f'\n图 {rel}（缩略图带、每条轨的片段、每条声音轨和混音的波形，白线是切点、橙色是标记、红框是黑场）；逐格数字在 {tsv.relative_to(work).as_posix()}。', 0)
+            + f'\n图 {rel}（缩略图带、每条轨的片段、每条声音轨和混音的波形，白线是切点、橙色是标记、红框是黑场）；逐格数字在 {tsv.relative_to(work).as_posix()}。' + (kept(asked, rel) if out else ''), 0)

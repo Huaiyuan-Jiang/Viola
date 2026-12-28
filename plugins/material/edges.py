@@ -46,6 +46,32 @@ def loose(path):
     return head[:3] == b'\0\0\1' or any(all(head[k + n * i] == 0x47 for i in range(5)) for n in (188, 192, 204) for k in range(n))
 
 
+HOLE = 1.0   # 声音的时刻一下跳过这么多秒，才算中间断过
+
+
+def holes(path, env=None):
+    """ts、mpg 里声音中间断过的地方：[(解出来的声音的第几秒, 空了几秒)]。声音解成一整串的时候，空着的那几秒不会自己出来，后面整截都早了，
+    和画面、字幕对不上：用的人要照这个把空着的几秒补上。没断过的、别的格式、问不出来的回空的，读法和以前一字不差。
+    时刻往回跳的不算空，ffmpeg 会接着前面往后放。"""
+    if not loose(path):
+        return []
+    cmd = ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', str(path)]
+    try:
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=1800, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found, heard, last = [], 0.0, None
+    for row in out.decode('ascii', 'replace').splitlines():
+        try:
+            at, long = (float(x) for x in row.split(',')[:2])
+        except ValueError:   # 没写时刻的那一包，长度也算不准：跟着前一包走
+            continue
+        if last is not None and at - last > HOLE:
+            found.append((heard, at - last))
+        heard, last = heard + long, at + long
+    return found
+
+
 def hear_from(path, at, length=None):
     """从第 at 秒起读声音（给了 length 就只读这么多秒）：(写在 -i 前面的参数, 接在滤镜最前面的一截)，出来第 0 秒就是 at。
     新版 ffmpeg（9.0.2 量过）跳过去以后，解出来的第一包声音是丢掉的（AAC 最多二十几毫秒），起点正好落在那一包里，读到的就从后面开始。
@@ -84,6 +110,8 @@ def read(path, duration, *, ff='ffmpeg', center=False, timeout=25, offset=0.0):
             'file',
             '-format_whitelist',
             'wav,mp3,flac,aac,ogg,mov,matroska,avi,mpegts,mpeg,flv,aiff,asf,webm',
+            '-dts_delta_threshold',
+            '1000000',
             *seek,
             '-i',
             str(path),
@@ -181,7 +209,7 @@ def refine(levels, rows, segs, start, end, manual, duration):
         data.append((a, b, *points))
     note = f'波形核过 {checked} 个自动刀口，{changed} 处移到词间低谷。'
     if risk:
-        note += f'有 {len(risk)} 处没找到可靠静音，请复听' + '、'.join(risk[:6]) + '。'
+        note += f'有 {len(risk)} 处没找到可靠静音，请对照波形核对' + '、'.join(risk[:6]) + '。'
     if any(x[3] > y[2] + 0.001 for x, y in zip(data, data[1:])):
         note += '原表有交叠，需核对相邻两段是否会重复出声。'
     return data, note + '\n'

@@ -86,7 +86,7 @@ def sched_of(spec, rule):
     if kind == 'daily':
         out.update(hh=int(rule['hh']), mm=int(rule['mm']))
     elif kind == 'every':
-        out.update(secs=int(rule['secs']))
+        out.update(secs=int(rule['secs']), at=number(rule.get('anchor')))
     else:
         out.update(at=number(rule.get('at')))   # 只做一次的那个钟点：做完以后 next_due 是空的，页面靠它显示是哪一次
     return out
@@ -129,7 +129,8 @@ def view(folder):
             every.append(dict(t=r['t'], id=str(r.get('id') or '')[:12], event=str(r.get('event') or '')[:20], why=str(r.get('why') or '')[:1500],
                               missed=int(number(r.get('missed'), 0, 100000) or 0), catchUp=bool(r.get('catch_up'))))
     home = book.key(folder)
-    items = [one(item, spec, now, home) for item in rows.values()]
+    items = [one(item, spec, now, home) if book.belongs(folder, item) else
+             dict(id=item['id'], broken=True, version=version_of(item)) for item in rows.values()]
     for row in items:   # 事项里记的「上一次」不带补做的标记，到记录里找同一次（同一项、同一结果、钟点差不过一个命令的最长等待）
         last = row.get('last')
         if last:
@@ -153,10 +154,13 @@ def act(op, folder, ident, version):
     if op == 'approve' and item.get('status') != 'pending':
         return dict(ok=False, code='changed', view=view(folder))
     ctx = dict(work=str(folder), scratch='.creator/scratch', max_width=1568, seat=None, job=None, title='')
+    ctx['expected_item'] = item
     out = main.run([OPS[op], ident], ctx)
     text, code = out if isinstance(out, tuple) else (str(out), 0)
     seen = book.read(folder, ident)
-    if past:
+    if code == 3:
+        return dict(ok=False, code='changed', view=view(folder))
+    if (past and op == 'resume') or (code == 4 and seen is None):
         return dict(ok=False, code='past', view=view(folder))
     if code != 0:
         return dict(ok=False, code='failed', why=str(text)[:600], view=view(folder))

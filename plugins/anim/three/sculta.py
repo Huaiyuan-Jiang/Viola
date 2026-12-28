@@ -2,7 +2,10 @@
 import os
 import subprocess
 import time
+import uuid
 from pathlib import Path
+
+from ..lottie import put_new
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 TIMEOUT = 100          # 插件一次调用要在两分钟内返回
@@ -47,10 +50,9 @@ def build(script, out, stopping=None):
     if not argv:
         return False, NOT_READY
     script, out = Path(script), Path(out)
-    tmp = out.with_name(out.stem + '.建模中.glb')
-    log = out.with_name(out.stem + '.建模输出.txt')      # 输出写文件，不走管道：输出多了管道塞满会卡死
-    for f in (tmp, log):
-        _gone(f)
+    uid = uuid.uuid4().hex
+    tmp = out.with_name(uid + '.建模中.glb')
+    log = out.with_name(uid + '.建模输出.txt')
 
     def said():
         try:
@@ -61,7 +63,7 @@ def build(script, out, stopping=None):
             _gone(log)
 
     try:
-        with open(log, 'wb') as fh:
+        with open(log, 'xb') as fh:
             p = subprocess.Popen(argv + [str(script), str(tmp), '--scene'], stdout=fh, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=dict(os.environ, NO_COLOR='1', PYTHONIOENCODING='utf-8'))
     except OSError as e:
@@ -90,5 +92,10 @@ def build(script, out, stopping=None):
         if p.returncode == 15:
             return False, '下好的建模工具校验对不上，为了安全没有运行。重新准备一次动画工具再试。不需要模型的 3D 模板照常能用。'
         return False, '建模失败，Sculta 说：\n' + (text[-1500:] or f'（没有输出，退出码 {p.returncode}）')
-    tmp.replace(out)
+    try:
+        put_new(tmp, out)
+    except FileExistsError:
+        return False, '已有同名模型，请换个名字再建。'
+    finally:
+        _gone(tmp)
     return True, ''

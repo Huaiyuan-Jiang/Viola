@@ -28,11 +28,11 @@
     if (!r.exists) { li.append(el('span', 'fa-ref-name', r.name), el('span', 'fa-ref-note', '找不到了')); if (r.where) li.title = r.where; return li; }
     if (r.inside) {
       var b = el('button', 'fa-ref-open', r.name); b.type = 'button'; b.title = r.rel + '\n点一下在软件里看';
-      b.onclick = function () { if (root.PreviewUI) root.PreviewUI.open(r.rel, {from: b}); else api.openFile(r.rel).catch(function () {}); }; li.append(b); return li;   // 在软件里看（视频在软件里放），不跳到别的程序
+      b.onclick = function () { if (root.PreviewUI) root.PreviewUI.open(r.rel, {from: b}); else api.openFile(r.rel).catch(function (e) { if (hooks.fail) hooks.fail(e); }); }; li.append(b); return li;   // 在软件里看（视频在软件里放），不跳到别的程序
     }
     li.append(el('span', 'fa-ref-name', r.name), el('span', 'fa-ref-note', '在项目外')); li.title = r.where;   // 完整位置放在鼠标停留的提示里，页面上只说在项目外
     var s = el('button', 'side-link fa-ref-show', '在文件夹里显示'); s.type = 'button';
-    s.onclick = function () { api.revealRef(rel, i).catch(function () {}); }; li.append(s); return li;
+    s.onclick = function () { api.revealRef(rel, i).catch(function (e) { if (hooks.fail) hooks.fail(e); }); }; li.append(s); return li;
   }
   function draw(info) {
     var head = box.querySelector('#about-hd'), rows = box.querySelector('#about-rows');
@@ -65,7 +65,7 @@
     api = o.api; box = o.box; hooks = o;
     box.querySelector('#about-back').onclick = function () { hide(); };
     box.querySelector('#about-mention').onclick = function () { var c = current; if (c) { hide(); o.mention(c.rel); } };
-    box.querySelector('#about-open').onclick = function () { if (current) api.openFile(current.rel).catch(function () {}); };
+    box.querySelector('#about-open').onclick = function () { if (current) api.openFile(current.rel).catch(function (e) { if (o.fail) o.fail(e); }); };
   }
   root.GenUI = {price: price, approval: approval, About: {attach: attach, show: show, hide: hide, open: function () { return !!current; }, current: function () { return current; }}};
 })(typeof window === 'undefined' ? globalThis : window);

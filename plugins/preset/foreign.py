@@ -9,9 +9,8 @@ import io
 import json
 import os
 import re
-import shutil
 import stat
-import tempfile
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -261,38 +260,159 @@ def load_all(builtin):
     return found
 
 
-def install(path, builtin, replace=False):
+def packed(skill, spec, origin):
+    def dump(obj):
+        return json.dumps(obj, ensure_ascii=False, indent=1).encode('utf-8')
+    seal = hashlib.sha256(skill + b'\0' + spec + b'\0' + dump(origin)).hexdigest()
+    return {'SKILL.md': skill, '预设.json': spec, '来源.json': dump(dict(origin, installed=seal))}
+
+
+def matches(folder, name, content):
+    file = folder / name
+    return (not is_link(folder) and not is_link(file) and file.is_file() and file.stat().st_nlink == 1
+            and file.read_bytes() == content)
+
+
+def installed(folder):
+    try:
+        if is_link(folder) or any(is_link(folder / name) for name in ('SKILL.md', '预设.json', '来源.json')):
+            raise Bad('预设含有链接。')
+        origin = json.loads((folder / '来源.json').read_bytes())
+        origin.pop('installed')
+        files = packed((folder / 'SKILL.md').read_bytes(), (folder / '预设.json').read_bytes(), origin)
+        if all(matches(folder, name, data) for name, data in files.items()):
+            return files
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        pass
+    raise Bad('无法确认旧预设仍是导入时的内容，已保留。请先把旧预设目录另存到库外。')
+
+
+def unsealed(folder):
+    """0.1.34 和更早的版本导入的：来源记录里没有校验值，分不清用户后来改过没有。"""
+    source = folder / '来源.json'
+    try:
+        if is_link(folder) or is_link(source):
+            return False
+        origin = json.loads(source.read_bytes())
+        return isinstance(origin, dict) and 'installed' not in origin
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def set_aside(folder):
+    """整个文件夹原样挪到旁边，回新的位置。名字带点，不会被当成一份装好的预设。"""
+    n = 1
+    while True:
+        kept = folder.with_name(f'{folder.name}.旧版{n}')
+        if not os.path.lexists(kept):
+            os.rename(folder, kept)
+            return kept
+        n += 1
+
+
+def discard(folder, files):
+    for name, data in files.items():
+        if matches(folder, name, data):
+            (folder / name).unlink()
+    if not is_link(folder) and folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+
+
+def install(path, builtin, replace=False, expected=None):
     """装进用户目录：先写进库里的临时文件夹，再改名。返回 (预设, 提醒, 没收的)。"""
     root = user_root()
     if root is None:
         raise Bad('找不到用户目录，没法导入。')
     spec, text, meta, notes, left, digest = parse_pack(path, builtin)
+    if expected is not None and expected != digest:
+        raise Bad('预设包刚被换过，请重新预览。')
+    aliases = {merge._plain(spec[k]) for k in ('id', 'name', 'en')}
+    for other in load_all(builtin):
+        if other['id'] != spec['id'] and any(merge._plain(other[k]) in aliases for k in ('id', 'name', 'en')):
+            raise Bad(f'与已装的「{other["name"]}」（{other["id"]}）重名，请换一个名称或编号。')
     dest = root / spec['id']
     if is_link(root) or (dest.exists() and is_link(dest)):
         raise Bad('外来预设的文件夹是个链接，不往里写。')
     if dest.exists() and not replace:
         raise Bad(f'已经导入过「{spec["name"]}」。要换成这一份，命令后面加 --replace。')
     root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='.入库-', dir=root))
+    files = packed(text.encode('utf-8'), json.dumps(spec, ensure_ascii=False, indent=1).encode('utf-8'),
+                   dict(author=meta['author'], note=meta['note'], imported=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
+                        fingerprint=digest))
+    legacy = dest.exists() and replace and unsealed(dest)
+    old = installed(dest) if dest.exists() and replace and not legacy else {}
+    work = root / f'.入库-{uuid.uuid4().hex[:8]}'
+    work.mkdir()   # 不用 mkdtemp：它建的夹别人打不开，挪出去的文件也跟着打不开
+    backup = root / ('.旧版-' + work.name)
+    written, moved, added, kept = {}, {}, {}, None
     try:
-        (work / 'SKILL.md').write_text(text, encoding='utf-8', newline='\n')
-        (work / '预设.json').write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding='utf-8')
-        (work / '来源.json').write_text(json.dumps(dict(author=meta['author'], note=meta['note'], imported=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-                                                        fingerprint=digest), ensure_ascii=False, indent=1), encoding='utf-8')
-        if dest.exists():
-            shutil.rmtree(dest)
-        os.replace(work, dest)
+        for name, data in files.items():
+            with (work / name).open('xb') as f:
+                f.write(data)
+            written[name] = data
+        if installed(work) != files:
+            raise Bad('新版内容有变动，未安装。')
+        try:
+            if legacy:
+                kept = set_aside(dest)
+            if old:
+                backup.mkdir()
+                for name, data in old.items():
+                    if not matches(dest, name, data):
+                        raise Bad('旧预设有变动，已停止替换。')
+                    os.rename(dest / name, backup / name)
+                    moved[name] = data
+                if not any(dest.iterdir()):
+                    dest.rmdir()
+            if is_link(dest):
+                raise Bad('预设目录是链接。')
+            if old and dest.exists():  # 另存的笔记等留在原处
+                for name, data in files.items():
+                    os.rename(work / name, dest / name)
+                    added[name] = data
+            else:
+                os.replace(work, dest)
+                added.update(files)
+            if installed(dest) != files:
+                raise Bad('新预设没有装完整。')
+        except (OSError, Bad):
+            try:
+                if added:
+                    discard(dest, added)
+                if kept:
+                    os.rename(kept, dest)
+                if moved:
+                    if is_link(dest) or is_link(backup):
+                        raise OSError('目录有变动')
+                    dest.mkdir(exist_ok=True)
+                    for name in moved:
+                        os.rename(backup / name, dest / name)
+                    backup.rmdir()
+            except OSError as error:
+                raise Bad(f'新预设没装好，请查看预设库的 {(kept or backup).name} 和 {dest.name} 文件夹。') from error
+            raise
+        if moved:
+            discard(backup, moved)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return dict(spec, folder=dest, foreign=True, author=meta['author']), notes, left
+        if written:
+            try:
+                discard(work, written)
+            except OSError:   # 还占着的先留着，装没装好照实说
+                pass
+    return dict(spec, folder=dest, foreign=True, author=meta['author'], kept=kept), notes, left
 
 
 def remove(pid):
+    """移除一份。以前的版本导入的没法核对，整个文件夹挪到旁边留着，回它的位置；别的回 None。"""
     root = user_root()
     dest = root / pid if root and ID.fullmatch(pid) else None
-    if dest is None or not dest.is_dir() or is_link(dest) or not dest.resolve().is_relative_to(root.resolve()):
+    if dest is None or is_link(root) or not dest.is_dir() or is_link(dest) or not dest.resolve().is_relative_to(root.resolve()):
         raise Bad(f'没有叫「{pid}」的外来预设。')
-    shutil.rmtree(dest)
+    if unsealed(dest):
+        return set_aside(dest)
+    discard(dest, installed(dest))
 
 
 def flagged(text):

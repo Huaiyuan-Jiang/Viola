@@ -9,7 +9,7 @@ from itertools import combinations
 from pathlib import Path
 from time import monotonic
 
-from . import clean, media
+from . import clean, media, traced
 
 try:
     from PIL import Image, ImageFont
@@ -350,6 +350,7 @@ def analyze(doc, times, source):
     return summary + lines, not missing, bool(issues or len(missing) > int(bool(times)))
 
 
+@traced.told
 def run(parser, args, ctx, source_of):
     parser.add_argument('episode')
     parser.add_argument('--at')
@@ -357,7 +358,13 @@ def run(parser, args, ctx, source_of):
     work = Path(ctx['work']).resolve()
 
     def source(name):
-        return source_of(work, name)
+        path = source_of(work, name)
+        if path.suffix.lower() in traced.KINDS:
+            traced.mind(work, path)
+        elif path.suffix.lower() != '.json':
+            from . import masked
+            masked.safe(work, path, 0, .001, '核对贴图文字', ValueError)
+        return path
 
     rel = a.episode if a.episode.lower().endswith('.json') else f'时间线/{a.episode}.json'
     path = source(rel)

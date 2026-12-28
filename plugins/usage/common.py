@@ -157,5 +157,5 @@ def stop(raw=None):
     text = str(raw)
     match = re.search(r'\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?\s*(?:UTC\+8|Z|[+-]\d\d:\d\d)', text)
     kind = classify(text)
-    return {'category': kind, 'raw': text, 'reset_at': times(match[0].replace(' UTC', 'UTC')) if match else None,
+    return {'category': kind, 'raw': None, 'reset_at': times(match[0].replace(' UTC', 'UTC')) if match else None,
             'quota_or_rate_stop': True if kind in ('quota_exhausted','rate_limited') else None if kind == 'uncertain' else False}

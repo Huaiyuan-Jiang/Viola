@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+import threading
 from pathlib import Path
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -93,6 +94,29 @@ def estimate(plan):
     return f'{max(1, round(lo / 60))} 到 {max(2, round(hi / 60))} 分钟'
 
 
+def prepare_lines(proc, stopping):
+    """下载队列可能长时间没有输出。停止信号不能等到下一行再发。"""
+    done = threading.Event()
+
+    def cancel():
+        while not done.wait(0.15):
+            if stopping():
+                try:
+                    proc.stdin.write(b'cancel\n')
+                    proc.stdin.flush()
+                except (ValueError, OSError):
+                    pass
+                return
+
+    watcher = threading.Thread(target=cancel, daemon=True)
+    watcher.start()
+    try:
+        yield from proc.stdout
+    finally:
+        done.set()
+        watcher.join(timeout=1)
+
+
 def prepare(progress, stopping=lambda: False, only=None):
     """下载渲染组件（软件核 sha256，对不上不运行）。progress(阶段, 百分比, got=, total=, what=)。only='browser' 只下备用浏览器。失败抛 Failed。"""
     cmd = argv('prepare', *(['--only', only] if only else []))
@@ -101,7 +125,7 @@ def prepare(progress, stopping=lambda: False, only=None):
     last = {}
     try:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.PIPE, creationflags=HIDE, env=env()) as proc:
-            for raw in proc.stdout:
+            for raw in prepare_lines(proc, stopping):
                 try:
                     said = json.loads(raw.decode('utf-8', 'replace'))
                 except ValueError:
@@ -115,12 +139,6 @@ def prepare(progress, stopping=lambda: False, only=None):
                              round(got * 100 / total) if total else None, got=got, total=total, what=said.get('what'))
                 elif said.get('stage') == 'verify':
                     progress('核对下载的文件', None)
-                if stopping():
-                    try:
-                        proc.stdin.write(b'cancel\n')
-                        proc.stdin.flush()
-                    except OSError:
-                        pass
             code = proc.wait()
     except OSError as error:
         raise Failed(f'下载程序起不来（{error.__class__.__name__}）')

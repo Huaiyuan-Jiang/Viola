@@ -25,10 +25,18 @@
   function wants(info) { return !!info && !info.dir && !info.missing && !info.error && !info.shortcut && !!EXT[info.ext || extOf(info.rel)]; }
   var WHAT = {video: '这个视频', audio: '这段声音', image: '这张图'};
   // 回：{kind, url?, tryOnly?, converted?} 照这个放；null 照预览原来的办法；false 这里已经说清楚了（放不了），预览不用再画
+  var serial = 0;
   async function prepare(info, ctx) {
-    var r;
-    try { r = await api.files('plan', {folder: ctx.folder, rel: ctx.rel, force: !!ctx.force, again: !!ctx.force}); } catch (e) { return null; }
-    if (!ctx.alive()) return false;
+    var r, sent = false;
+    ctx.request = Date.now().toString(36) + '-' + (++serial).toString(36);
+    ctx.stop = function (key) {
+      if (sent) return;
+      sent = true;
+      api.files('stop', {folder: ctx.folder, key: key, request: ctx.request}).catch(function () {});
+    };
+    if (ctx.onClose) ctx.onClose(function () { ctx.stop(r && r.key); });
+    try { r = await api.files('plan', {folder: ctx.folder, rel: ctx.rel, force: !!ctx.force, again: !!ctx.force, request: ctx.request}); } catch (e) { return ctx.alive() ? null : false; }
+    if (!ctx.alive()) { if (r && r.key) ctx.stop(r.key); return false; }
     if (!r || r.how === 'none') {
       if (r && r.why === 'noffmpeg' && !info.url) { ctx.note('none', '这种格式要先转一下才能在软件里放', '软件处理视频的工具还没装好，装好以后就能在这里放。现在可以用其他程序打开。', true); return false; }
       return null;
@@ -56,7 +64,7 @@
     bar.append(fill); box.append(bar, pct, cpuNote);
     bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
     var stop = el('button', 'btn sm', '不转了'); stop.type = 'button'; stop.title = '停下，不在软件里看了（关掉预览也会停）';
-    stop.onclick = function () { cancelled = true; api.files('stop', {folder: ctx.folder, key: r.key}).catch(function () {}); };
+    stop.onclick = function () { cancelled = true; ctx.stop(r.key); };
     var reveal = el('button', 'btn sm', '打开所在文件夹'); reveal.type = 'button';
     reveal.onclick = function () { api.preview('reveal', {folder: ctx.folder, rel: ctx.rel}).catch(function () {}); };
     var row = el('div', 'fx-conv-acts'); row.append(stop, reveal); box.append(row);
@@ -69,7 +77,7 @@
     var s = r, restarted = false;
     for (;;) {
       if (cancelled) { ctx.note(kind, '没有转', '这个' + (kind === 'audio' ? '声音' : kind === 'image' ? '图' : '视频') + '没在软件里转，可以用其他程序打开它。', true); return false; }
-      if (!ctx.alive()) { api.files('stop', {folder: ctx.folder, key: r.key}).catch(function () {}); return false; }
+      if (!ctx.alive()) { ctx.stop(r.key); return false; }
       show(s);
       if (s.state === 'done' && s.url) return {kind: s.kind || kind, url: s.url, converted: true};
       if (s.head && s.head.state === 'done' && s.head.url && s.state !== 'failed') {
@@ -82,8 +90,8 @@
       }
       if (s.state === 'gone' || s.state === 'stopped') {
         if (restarted) return null; restarted = true;
-        try { s = await api.files('plan', {folder: ctx.folder, rel: ctx.rel, force: !!ctx.force}); } catch (e) { return null; }
-        if (!s || s.how !== 'convert') return null; r = s; continue;
+        try { s = await api.files('plan', {folder: ctx.folder, rel: ctx.rel, force: !!ctx.force, request: ctx.request}); } catch (e) { return null; }
+        if (!s || !s.key) return null; r = s; continue;
       }
       await new Promise(function (ok) { setTimeout(ok, 400); });
       if (!ctx.alive() || cancelled) continue;
@@ -100,13 +108,14 @@
       line.textContent = (end ? '开头这 ' + Math.round(seconds / 60) + ' 分钟放完了，后面还在转' : '先放开头 ' + Math.round(seconds / 60) + ' 分钟，整条还在转') + '（' + n + '%' + (s.eta ? '，' + left(s.eta) : '') + '），转好会自己接上。';
     };
     var tick = async function () {
-      if (!ctx.alive()) { api.files('stop', {folder: ctx.folder, key: key}).catch(function () {}); return; }
+      if (!ctx.alive()) { ctx.stop(key); return; }
       var s; try { s = await api.files('state', {folder: ctx.folder, key: key}); } catch (e) { s = {state: 'gone'}; }
-      if (!ctx.alive()) return;
+      if (!ctx.alive()) { ctx.stop(key); return; }
       if (s.state === 'done' && s.url) {
         var t = m.currentTime, playing = !m.paused && !m.ended, meta = document.querySelector('.pv .pv-meta'), old = clock(m.duration);
         m.onloadedmetadata = null;
         m.addEventListener('loadedmetadata', function () {
+          if (!ctx.alive()) return;
           try { m.currentTime = Math.min(t, (m.duration || t) - 0.1); } catch (e) {}
           if (meta && old && meta.textContent.slice(-old.length) === old) meta.textContent = meta.textContent.slice(0, -old.length) + clock(m.duration);
           if (playing) m.play().catch(function () {});

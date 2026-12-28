@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -86,8 +87,9 @@ def stream_name(parts):
     return any(':' in p for p in parts)
 
 
-def inside(work, rel, must=True, what='文件'):
-    """工作目录里的相对路径（不跟出工作目录的符号链接或目录联接）。返回 (规整相对路径, 绝对路径)。"""
+def inside(work, rel, must=True, what='文件', guess=True):
+    """工作目录里的相对路径（不跟出工作目录的符号链接或目录联接）。返回 (规整相对路径, 绝对路径)。
+    图片是遮挡以前取的、认不出来历的，记一句放进回话（traced），照样用。guess=False：模板、标志，认不出来历的不提。None：只核对，不问。"""
     raw = str(rel).replace('\\', '/').strip()
     parts = [p for p in raw.split('/') if p not in ('', '.')]
     if not parts or raw.startswith('/') or re.match(r'^[A-Za-z]:', raw) or '..' in parts:
@@ -100,12 +102,17 @@ def inside(work, rel, must=True, what='文件'):
     if any(is_link(p) for p in (raw_path, *raw_path.parents) if p == root or root in p.parents):
         raise Bad(f'{norm} 包含符号链接或目录联接，请放真实文件或普通目录。')
     path = raw_path.resolve()
+    if path != root and root not in path.parents:   # 别的命令正好在建这几层文件夹时，Windows 会多回一个前缀，看着像在外面：再认一次
+        path = raw_path.resolve()
     if path != root and root not in path.parents:
         raise Bad(f'{norm} 指到了项目文件夹外面，不读也不写。')
     if internal(root, path):
         raise Bad(f'{norm} 在 .creator 里，是软件自己的内部文件，不读也不写（.creator/scratch 除外）。')
     if must and not path.is_file():
         raise Bad(f'项目里找不到 {norm}。确认路径是相对工作目录写的，文件名没有写错。')
+    if must and guess is not None:
+        from . import traced
+        traced.mind(work, path, guess)
     return norm, path
 
 
@@ -132,14 +139,86 @@ def out_dir_inside(work, rel):
     return norm, path
 
 
-def scratch_dir(ctx):
+def scratch_path(ctx):
+    rel = Path(ctx.get('scratch') or '.creator/scratch')
+    if rel != Path('.creator/headless/scratch'):
+        return inside(ctx['work'], (rel / 'cover').as_posix(), must=False)[1]
     root = Path(ctx['work']).resolve()
-    rel = str(ctx.get('scratch') or '.creator/scratch').replace('\\', '/').strip('/')
-    folder = (root / rel / 'cover').resolve()
-    if root not in folder.parents:
-        folder = root / '.creator' / 'scratch' / 'cover'
+    path = root
+    for part in ('.creator', 'headless', 'scratch', 'cover'):
+        path = path / part
+        if is_link(path) or not path.resolve().is_relative_to(root):
+            raise Bad('草稿目录含有链接，请检查路径。')
+    return path
+
+
+def scratch_dir(ctx):
+    folder = scratch_path(ctx)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+@contextmanager
+def record_lock(lock):
+    if is_link(lock):
+        raise Bad('封面记录经过链接，请检查草稿目录。')
+    with lock.open('a+b') as handle:
+        handle.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _put(source, dest):
+    if os.name == 'nt':
+        source.rename(dest)  # Windows 目标已存在就失败。
+    else:
+        os.link(source, dest)
+
+
+def kept(asked, got):
+    """要的名字已经有了：说清原来那份没动、这次的叫什么。没撞名回空的。"""
+    return '' if asked == got else f'{asked} 已经有了，原来那份没动，这次的存成 {got}。'
+
+
+def new_file(target, writer, metadata=None):
+    """先在同目录写完，再独占新名字。底图和它的裁切记录一起避让旧文件。"""
+    import uuid
+    from .temp_folder import TempFolder
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TempFolder(dir=target.parent) as folder:
+        draft = Path(folder) / target.name
+        result = writer(draft)
+        for attempt in range(8):
+            dest = target if not attempt else target.with_name(f'{target.stem}_{uuid.uuid4().hex[:8]}{target.suffix}')
+            extra = dest.with_suffix('.json') if metadata else None
+            if os.path.lexists(dest) or (extra and os.path.lexists(extra)):
+                continue
+            placed = None
+            try:
+                if extra:
+                    note = draft.with_suffix('.json')
+                    body = metadata(dest).encode('utf8')
+                    note.write_bytes(body)
+                    stamp = note.stat()
+                    _put(note, extra)
+                    placed = stamp
+                _put(draft, dest)
+                from . import traced
+                traced.made(None, dest, '封面')
+                return dest, result
+            except OSError as exc:
+                if (placed and extra.exists() and os.path.samestat(placed, extra.stat())
+                        and extra.read_bytes() == body):
+                    extra.unlink()
+                if not isinstance(exc, FileExistsError):
+                    raise
+        raise Bad('同名文件正在写入，请换一个输出名。')
 
 
 def check_not_psd(path, label='文件'):

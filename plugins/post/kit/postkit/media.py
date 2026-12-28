@@ -140,21 +140,27 @@ def frame_times(path, lo, hi):
     """lo 到 hi 秒附近每一帧的显示时间（排好序，按原片自己的时间）。只读包头，不解码。
     包照解码的先后排，不照显示的先后排：有 B 帧的片子，读到第一个晚过 hi 的包就停，排在它后面、却早就该放的几帧会漏掉（一秒没几帧的、停住很久的录屏）。
     最后读到的包解码时间到了 hi 才算读全，不到就往后多读，再把晚过 hi 的去掉。
-    没写解码时间的，读到 17 帧晚过 hi 的也算读全：编码最多让 16 帧插队。"""
+    没写解码时间的，读到 17 帧晚过 hi 的也算读全：编码最多让 16 帧插队。照文件里写的片长，已经读过片尾了的，再从头到底读一遍就完：片长有写短了的，不能只信它。
+    止点一定写上，读到底的写一个很大的数：空着的话，ffprobe 有的时候随便在哪里就停了，也不报错。每一遍读到的都留着，不让后一遍盖掉前一遍的。"""
+    whole, times = False, set()
     for more in (1, 8, 60, 500, 4000):
-        code, out, err = run(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time',
-                              '-read_intervals', f'{max(lo, 0):.3f}%{hi + more:.3f}', path], timeout=120)
+        code, out, err = run(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time:format=start_time,duration',
+                              '-read_intervals', f'{max(lo, 0):.3f}%' + ('999999' if whole else f'{hi + more:.3f}'), path], timeout=120)
         if code:
             raise PostError(f'读不了 {path} 的帧时间：{err.strip()[:200]}')
-        times, done = set(), []
-        for p in json.loads(out or b'{}').get('packets', []):
+        got, done = json.loads(out or b'{}'), []
+        for p in got.get('packets', []):
             t, d = p.get('pts_time') or p.get('dts_time'), p.get('dts_time')
             if t not in (None, 'N/A'):
                 times.add(round(float(t), 6))
             if d not in (None, 'N/A'):
                 done.append(float(d))
-        if done and max(done) >= hi or sum(t > hi for t in times) > 16:
+        if whole or done and max(done) >= hi or sum(t > hi for t in times) > 16:
             break
+        try:
+            whole = float(got['format']['start_time']) + float(got['format']['duration']) <= hi + more
+        except (KeyError, TypeError, ValueError):   # 没写片长的
+            pass
     return sorted(t for t in times if t <= hi + 0.0005)
 
 
@@ -245,15 +251,46 @@ def hear_from(path, at, length=None):
     return seek, f'atrim=start={skip:.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
 
 
+# 编码器自己断了时 ffmpeg 说的话：点名是编码器的那几行。6.1 说 video encoding failed，9 说 Error encoding a frame、[vost…/编码器名] Task finished with error code
+_BROKE = re.compile(r'video encoding failed|Error (?:submitting (?:a )?(?:video )?frame to the encoder|encoding a frame)|OpenEncodeSession|EncodePicture', re.I)
+# 有这些话的不是编码器的事：硬盘满了、写不进去、滤镜和脚本写错了、原片读不出来。换一种编码也一样
+_FULL = re.compile(r'No space left|ENOSPC|Permission denied|Access is denied|Read-only file system', re.I)
+_OTHER = re.compile(r'Error (?:writing|muxing|closing file|opening (?:input|output))|filter|before EOF|Error (?:while )?decoding|Invalid NAL|moov atom|not divisible', re.I)
+
+
+def broke(name, code, err):
+    """ffmpeg 没做成，是不是编码器自己断的。被人停掉的（没留一句话就退了）、硬盘满、滤镜写错、原片坏，都不算。"""
+    text = err or ''
+    if not code or _FULL.search(text):
+        return False
+    if _BROKE.search(text):
+        return True
+    if _OTHER.search(text):
+        return False
+    if re.search(r'\[(?:vost#\S*/)?' + re.escape(name) + r' @ [^\n]*(?:error|fail|invalid)', text, re.I):
+        return True
+    return ((0xC0000000 <= code < 0xD0000000 and code not in (0xC000013A, 0xC0000142)) or code in (-4, -6, -7, -8, -11)) and not text.strip()   # 驱动把整个程序带崩了：来不及说话
+
+
+def skipped():
+    """这一趟里已经断过的编码器，不再用。"""
+    return tuple(x for x in os.environ.get('POSTKIT_SKIP', '').split(',') if x)
+
+
+def skip(name):
+    os.environ['POSTKIT_SKIP'] = ','.join([*skipped(), name])
+
+
 def encoder(width=256, height=256, hardware_only=False):
     """这台电脑能用的 H.264 编码器：(名字, 参数)。环境变量 POSTKIT_ENCODER 可以指定一个。先试显卡的，都不行才用 CPU（hardware_only 时不试 CPU）。
     按这件活真实的尺寸试编一小段：显卡编码器常有最大尺寸，用小图试过了、真编大图时才失败，就换不了下一个。一个试的时候卡住超时，接着试下一个。"""
-    key = (width, height, hardware_only)
+    broken = skipped()
+    key = (width, height, hardware_only, broken)
     if key in _found:
         return _found[key]
     wanted, slow = os.environ.get('POSTKIT_ENCODER'), []
     for name, args in ENCODERS:
-        if (wanted and name != wanted) or (hardware_only and name == 'libx264'):
+        if name in broken or (wanted and name != wanted) or (hardware_only and name == 'libx264'):
             continue
         try:
             # 只编 1 帧（-frames:v 1，按真实尺寸）：和导出器 shell/cut/export.cjs 试编码一样。原来编 0.2 秒（5 帧），

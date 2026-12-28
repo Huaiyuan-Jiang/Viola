@@ -160,8 +160,21 @@ def made(work, row, dur=None):
     target = folder / (f'sfx_{key}.wav' if dur is None else f'sfx_{key}_{dur:g}s.wav')
     x = synth.render(key) if dur is None else synth.render(key, dur)
     data = synth.wav_bytes(x)
-    if not (fs.regular(target) and target.read_bytes() == data):
-        fs.publish(work, target, data)
+    stem = target.stem
+    for n in range(1, 1001):
+        if n > 1:
+            target = folder / f'{stem}_{n}.wav'
+        if fs.regular(target):
+            if target.read_bytes() == data:
+                break
+            continue
+        try:
+            fs.publish(work, target, data, exclusive=True)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise fs.Bad('同名音效太多，请整理素材/音效后再试。')
     loud = synth.lufs(x)
     return (fs.OUT / target.name).as_posix(), seconds, loud, synth.under_voice(key, loud) if loud is not None else None
 

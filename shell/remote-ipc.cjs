@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {withKey} = require('./user_wrote.cjs');
 
 const PREFIX = 'creator:remote:';
 const PRELOAD_METHODS = ['status', 'serve-start', 'serve-stop', 'passcode', 'passcode-rotate', 'pair', 'qr', 'tailscale', 'cloudflare',
@@ -146,7 +147,7 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
     if (child && child.exitCode === null) return status();
     if (refused()) fail(EXITING);
     const wanted = opts && opts.port != null ? port(opts.port) : DEFAULT_PORT;
-    child = spawnFn(python(), [...front(), 'serve', '--port', String(wanted)], {cwd: root(), windowsHide: true, stdio: 'ignore', env: {...baseEnv(), ...relayEnv()}});
+    child = spawnFn(python(), [...front(), 'serve', '--port', String(wanted)], {cwd: root(), windowsHide: true, stdio: 'ignore', env: withKey({...baseEnv(), ...relayEnv()}, true)});   // 它起的台子要认得窗口留下的回执：用户在窗口里改的设置，不当成别的程序改的放回去
     const mine = child;
     mine.on('exit', () => { if (child === mine) child = null; });
     mine.on('error', () => { if (child === mine) child = null; });
@@ -188,19 +189,25 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
   // 「用手机看」一键：远控服务、口令、Tailscale 通道缺哪样开哪样，都好了就出配对二维码。回 {state, …}：
   //   ready（url、qr、expiresAt）/ missing 没装 Tailscale / login 没登录 / stopped 没开或没联网 / serve 通道开不起来（link：Tailscale 给的去开 HTTPS 的页面）/ unread 读不到状态
   // 不认识的失败只带原文最后一行（detail），页面折起来放；口令已有就不换（换了别的手机会被登出）
-  async function phone() {
+  async function phone(renew) {
     if (refused()) fail(EXITING);
     let s = await status();
-    if (!s.running) s = await startServe();
-    if (!s.authEnabled) await exec('passcode-rotate');
+    if (renew && (!s.running || !s.authEnabled || !s.tailscale?.running)) return {state:'stopped'};
+    if (!s.running) s = await startNow();
+    if (!s.authEnabled) {
+      const made = await exec('passcode-rotate');
+      if (!made.ok || !made.passcode) fail(made.error || '无法确认口令已保存，请稍后再试。');
+    }
     let ts = s.tailscale || {};
     if (!ts.running) {
+      if (ts.reason === 'serve') return {state:'serve', detail: ts.error || ''};
       if (ts.reason === 'missing' || ts.installed === false) return {state: 'missing'};
       if (ts.reason === 'login' || ts.reason === 'stopped' || ts.reason === 'unread') return {state: ts.reason, detail: ts.error || ''};
       const got = await exec('tailscale', 'start');
       if (!got.ok || !got.tailscale || !got.tailscale.running) return {state: 'serve', detail: got.error || (got.tailscale && got.tailscale.error) || '', link: got.link || ''};
       ts = got.tailscale;
     }
+    if (!ts.url) return {state:'serve', detail: ts.error || ''};
     const pair = await handle('pair', [ts.url]);
     if (!pair.ok || !pair.url) fail('二维码没生成成，再点一次。');
     return {state: 'ready', url: ts.url, qr: pair.qr, svg: pair.svg || '', expiresAt: pair.expiresAt || null, nodeName: s.nodeName || s.nodeId || ''};
@@ -211,7 +218,10 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
 
   async function handle(op, args) {
     if (op === 'status') return status();
-    if (op === 'phone') return phoneJob || (phoneJob = phone().finally(() => { phoneJob = null; }));   // 连点两下、到点换二维码撞上：同一件事只做一遍
+    // 用户的关停排在正在准备的连接之后，旧任务不能在关停后又开启。续期只检查状态和换码。
+    if (op === 'phone' && args?.[0] === 'renew') return serial(() => phone(true));
+    if (op === 'phone') return phoneJob || (phoneJob = serial(() => phone(false)).finally(() => { phoneJob = null; }));
+    if (op === 'tailscale' && args[0] === 'stop') return serial(() => exec(op, ...args));
     if (op === 'phone-auto') return phoneAuto(args);
     if (op === 'serve-start') return startServe(args[0]);
     if (op === 'serve-stop') return stopServe();

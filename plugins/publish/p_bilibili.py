@@ -4,6 +4,7 @@ B 站开放平台的投稿接口要单独申请，这一步和抖音一样走页
 真页面改过版，会在某一步停下并截图，不会乱点。页面公共的小帮手（停下、截图、起浏览器）直接用 p_douyin.py 里的。"""
 import time
 
+from . import confirm
 from .checks import Bad
 from .p_douyin import Page, Stop, checked_site, day, own_path, session
 from . import p_douyin
@@ -77,10 +78,7 @@ def open_home(page, cfg, expect):
     if on_login_page(page):
         page.stop('登录', '页面停在登录页：登录已经失效。' + login_howto(cfg))
     if expect:
-        try:
-            page.pg.get_by_text(expect, exact=True).first.wait_for(state='attached', timeout=20000)
-        except page.timeout_error:
-            page.stop('核对账号', f'页面上没看到账号名「{expect}」，登录的可能是别的账号。为了不发错号，停下。')
+        confirm.account(page, site(cfg), cfg, expect)
 
 
 def row_of(page, title):
@@ -90,7 +88,7 @@ def row_of(page, title):
     cell = cell.first
     for up in ('xpath=../..', 'xpath=../../..'):
         text = cell.locator(up).inner_text()
-        if any(w in text.replace(title, ' ') for w in ('审核', '开放浏览', '未通过', '定时', '仅自己可见')):   # 标题自己带的字不算：标题叫「审核流程教程」，第一层就有「审核」，状态那一栏还在更外面一层
+        if any(w in p_douyin.without_title(text, title) for w in ('审核', '开放浏览', '未通过', '定时', '仅自己可见')):   # 标题自己带的字不算：标题叫「审核流程教程」，第一层就有「审核」，状态那一栏还在更外面一层
             return text
     return cell.locator('xpath=../..').inner_text()
 
@@ -98,11 +96,7 @@ def row_of(page, title):
 def read_state(text, title=''):
     """稿件管理页那一行的文字归成 rejected、reviewing、scheduled、published。认不出就回 unknown。
     标题自己的字不算：标题叫「定时发布技巧」的稿件，不能因为行里有「定时」两个字就被认成定时的。"""
-    text = text.replace(title, ' ') if title else text
-    for word, state in (('未通过', 'rejected'), ('审核中', 'reviewing'), ('定时', 'scheduled'), ('开放浏览', 'published'), ('已发布', 'published')):
-        if word in text:
-            return state
-    return 'unknown'
+    return p_douyin.read_state(text, title, bili=True)
 
 
 def look_up(page, cfg, title):
@@ -110,7 +104,15 @@ def look_up(page, cfg, title):
     page.pause(3000)
     if on_login_page(page):
         page.stop('登录', '稿件管理页停在登录页：登录已经失效。' + login_howto(cfg))
-    return row_of(page, title)
+    for _ in range(10):
+        row = row_of(page, title)
+        if row is not None:
+            return row
+        body = page.body()
+        if p_douyin.list_ready(body):
+            return row_of(page, title)
+        page.pause(500)
+    page.stop('查重', '作品列表还没显示完整，查不了同名作品，请稍后再试。')
 
 
 def check_login_live(cfg, shots):
@@ -147,7 +149,8 @@ def fill_form(page, cfg, sheet, files, say):
         pg.wait_for_selector('input[type=file]', state='attached', timeout=60000)
     except page.timeout_error:
         page.stop('上传', '投稿页上没有选择视频的框。多半是平台改版了。')
-    pg.locator('input[type=file]').first.set_input_files(files['video'], timeout=60000)
+    confirm.account(page, site(cfg), cfg)
+    confirm.upload_video(page, files['video'])
     say('视频已交给上传框')
     page.find('等表单', pg.get_by_placeholder('请输入稿件标题'), '稿件标题输入框（视频传上去后才出现）', FORM_MS)
     page.pause(1500)
@@ -158,6 +161,7 @@ def fill_form(page, cfg, sheet, files, say):
     box = page.find('标题', pg.get_by_placeholder('请输入稿件标题'), '稿件标题输入框')
     box.fill(sheet['title'])
     editor = page.find('简介', pg.locator('[contenteditable=true]'), '简介输入框')
+    editor.fill('')
     editor.click()
     pg.keyboard.type(sheet['desc'], delay=8)
     tags = page.find('标签', pg.get_by_placeholder('按回车键Enter创建标签'), '标签输入框')
@@ -166,23 +170,12 @@ def fill_form(page, cfg, sheet, files, say):
         pg.keyboard.type(tag, delay=20)
         pg.keyboard.press('Enter')
         page.pause(400)
-    got = pg.locator('body').inner_text(timeout=15000)
-    lost = [t for t in sheet['topics'] if t not in got]
-    if box.input_value() != sheet['title'] or lost:
-        page.stop('标题和标签', f'填完回读不对：标题={box.input_value()!r}，缺的标签={lost}。')
+    confirm.text(page, sheet, True)
     say('标题、简介、标签已填')
-    page.find('分区', pg.get_by_text('请选择分区'), '「请选择分区」').click()
-    page.pause(600)
-    page.find('分区', pg.locator('.select-option:visible', has_text=cfg['分区'].strip()), f'分区「{cfg["分区"].strip()}」').click()
-    page.pause(500)
-    if '请选择分区' in page.body():
-        page.stop('分区', '选了分区，页面上分区一栏还是没选上。')
+    confirm.choose(page, '分区', '.select-option:visible', cfg['分区'].strip())
     say('分区已选')
     if sheet.get('collection'):
-        page.find('合集', pg.get_by_text('请选择合集'), '「请选择合集」').click()
-        page.pause(600)
-        page.find('合集', pg.locator('.select-option:visible', has_text=sheet['collection']), f'合集「{sheet["collection"]}」').click()
-        page.pause(500)
+        confirm.choose(page, '合集', '.select-option:visible', sheet['collection'])
         say('合集已选')
     page.find('封面', pg.get_by_text('更换封面', exact=True), '「更换封面」').click()
     page.pause(1200)
@@ -192,6 +185,7 @@ def fill_form(page, cfg, sheet, files, say):
             slot.last.click(force=True)
     except page.timeout_error:
         page.stop('封面', '点了封面上传位，没有弹出选文件的框。')
+    confirm.account(page, site(cfg), cfg)
     chooser.value.set_files(files['cover_h'])
     page.pause(2000)
     page.find('封面完成', pg.get_by_role('button', name='完成', exact=True), '封面窗口的「完成」按钮').click()
@@ -228,21 +222,24 @@ def publish(cfg, sheet, files, shots, send, before_click, say=lambda _m: None):
     with session(cfg) as ctx:
         page = Page(ctx.new_page(), shots, sheet['id'])
         page.pg.set_default_timeout(18000)
+        in_form = False
         try:
             open_home(page, cfg, cfg.get('页面上的账号名'))
             say('账号核对过')
             if look_up(page, cfg, sheet['title']) is not None:
                 page.stop('查重', f'稿件管理页里已经有标题完全一样的「{sheet["title"]}」，为了不重复发，停下。是不是已经发过了？用 状态 --live 看。')
+            in_form = send and not cfg.get('无窗口')
             fill_form(page, cfg, sheet, files, say)
             page.shot('发布前')
             button = page.find('投稿', page.pg.get_by_role('button', name='立即投稿', exact=True), '「立即投稿」按钮')
             if sheet.get('at'):
                 p_douyin.schedule_kept(page, sheet['at'], SCHEDULE_FIELD)   # 等上传那几分钟里定时可能被改回立即发布，点之前再核
+            confirm.review(page, site(cfg), cfg, sheet, True)
             if not send:
                 return dict(state='dry', text='表单填好了，没有点投稿。', shot=f'{sheet["id"]}_发布前.png')
-            if page.pg.get_by_placeholder('请输入稿件标题').input_value() != sheet['title']:
-                page.stop('发布前核对', '点投稿之前读回来的标题变了，停下。')
-            before_click()
+            confirm.final_review(page, site(cfg), cfg, sheet, True,
+                                 lambda: p_douyin.schedule_kept(page, sheet['at'], SCHEDULE_FIELD), before_click)
+            in_form = False
             button.click()
             try:
                 page.pg.wait_for_url('**/upload-manager/**', timeout=600000)
@@ -252,9 +249,15 @@ def publish(cfg, sheet, files, shots, send, before_click, say=lambda _m: None):
             text = row_of(page, sheet['title'])
             shot = page.shot('发布后')
             if text is None:
-                return dict(state='unknown', text='跳到了稿件管理页，但还没在列表里看到这个标题。', shot=shot)
+                return dict(state='not_found', text='跳到了稿件管理页，但还没在列表里看到这个标题。', shot=shot)
             return dict(state=read_state(text, sheet['title']), text=' '.join(text.split())[:300], shot=shot)
-        except Stop:
+        except Bad:
             raise
-        except page.timeout_error as error:
-            page.stop('页面', f'页面操作超时：{str(error).splitlines()[0][:140]}')
+        except Exception as error:
+            if not in_form and not (send and not cfg.get('无窗口') and isinstance(error, Stop) and error.step == '核对账号'):
+                if isinstance(error, page.timeout_error):
+                    page.stop('页面', '页面操作超时。')
+                raise
+            stop = error if isinstance(error, Stop) else Stop('核对表单', '网页上的控件已变化，没能完成核对。')
+            p_douyin.hand_over(page, stop)
+            raise stop

@@ -16,6 +16,14 @@ PICTURES = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'imag
 
 
 def run(args, ctx):
+    spend.hold(ctx.get('spend_key'))
+    if len(args) == 2 and args[0] == 'question':   # 软件自己来拿：带着这个记号的问话怎么写（plugin.json 的 order_mark）
+        said = spend.written(ctx['work'], args[1])
+        return (json.dumps(dict(text=said), ensure_ascii=False), 0) if said else ('没有这一单的问话。用同样的参数再调一次，软件会重新写好。', 1)
+    if len(args) == 4 and args[0] == 'allow' and 'seat' not in ctx:   # 软件替中继来问（core/desk/desk.py paid）；成员自己不能叫，免得把用户的一次答应白白用掉
+        row = spend.paid(config.load()['servers'].get(args[1]) or {})
+        why = spend.check(args[1], args[2], ctx['work'], row, json.loads(args[3]), ctx.get('take')) if row is not None else f'软件里没有接 {args[1]}，这次不调。'
+        return why or '', 1 if why else 0
     if not args or args[0] not in ('list', 'call') or (args[0] == 'list' and len(args) > 2) or (args[0] == 'call' and len(args) not in (3, 4)):
         return USAGE, 1
     work = Path(ctx['work'])
@@ -105,10 +113,14 @@ def call(name, function, raw, given, work, ctx):
     link, secrets, timeout, limit = session(name, given, work)
     try:
         row = spend.paid(given['servers'][name])
-        if row is not None and (why := spend.check(name, function, work, row, arguments)):   # 会扣钱的：用户这次答应了才调
+        if row is not None and (why := spend.check(name, function, work, row, arguments, ctx.get('take'))):   # 会扣钱的：用户这次答应了才调
             return why, 1
         result = link.call(function, arguments, min(timeout, CALL_MAX_S) if timeout <= config.TIMEOUT_S else timeout)
+        if row is not None:
+            spend.heard(name, function, work, arguments)
     except rpc.Gone as gone:
+        if isinstance(gone, rpc.Unauthorized):   # 对方没让进门：没做，也没扣
+            spend.heard(name, function, work, arguments)
         ctx['emit']('call', server=name, tool=function, ok=False)
         if isinstance(gone, rpc.Unauthorized) and config.oauth_enabled(given['servers'][name]):
             return config.LOGIN_REQUIRED, 1

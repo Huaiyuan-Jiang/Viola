@@ -199,8 +199,6 @@ def run(args, ctx):
                     '不要让用户停别的程序，也不要承诺重试会成功。长时间重试前先说明条件有何变化，让用户选择是否继续。'), code
         return str(e), code
     except OSError as e:
-        if sub not in ('look', 'film', 'quick', 'status'):
-            raise
         return f'白模文件读写失败。{e.strerror or e}。请检查项目的可用空间和读写权限。', 73 if ctx.get('seat') == 'user' else 1
 
 
@@ -221,8 +219,21 @@ def keep_history(ctx, name):
     folder = history_dir(ctx, name)
     olds = sorted(folder.glob('*.json'), key=lambda x: int(x.stem) if x.stem.isdigit() else 0)
     n = int(olds[-1].stem) + 1 if olds and olds[-1].stem.isdigit() else 1
-    (folder / f'{n}.json').write_bytes(p.read_bytes())
-    for old in olds[:max(0, len(olds) + 1 - 20)]:
+    new = folder / f'{n}.json'
+    f = new.open('xb')
+    try:
+        with f:
+            f.write(p.read_bytes())
+    except OSError:
+        new.unlink(missing_ok=True)
+        raise
+    return new
+
+
+def prune_history(ctx, name):
+    folder = history_dir(ctx, name)
+    olds = sorted((p for p in folder.glob('*.json') if p.stem.isdigit()), key=lambda p: int(p.stem))
+    for old in olds[:max(0, len(olds) - 20)]:
         try:
             old.unlink()
         except OSError:
@@ -230,8 +241,12 @@ def keep_history(ctx, name):
 
 
 def commit(ctx, name, doc):
-    keep_history(ctx, name)
-    sc.save(ctx['work'], name, doc, who(ctx))
+    with sc.editing(ctx['work'], name):
+        sc.save_locked(ctx['work'], name, doc, who(ctx), lambda: keep_history(ctx, name))
+        try:
+            prune_history(ctx, name)
+        except OSError:
+            pass
     if callable(ctx.get('emit')):
         ctx['emit']('scene', scene=f'{sc.DIR}/{name}.json', rev=doc['rev'])
 
@@ -363,7 +378,7 @@ def apply(doc, sub, pos, opts):
         return cmds.pair(doc, pos, opts)
     if sub == 'set':
         return cmds.set_(doc, pos, opts)
-    if sub in ('remove', 'del') or sub in ALIAS:
+    if ALIAS.get(sub, sub) == 'remove':
         return cmds.delete(doc, pos)
     raise Bad(f'{sub} 不能放进批量里。批量里能写 add、shot、walk、act、pair、set、remove。')
 
@@ -403,7 +418,8 @@ def tip(sub, name):
 
 def new(ctx, name, opts):
     p = sc.scene_path(ctx['work'], name)
-    if p.is_file() and not opts.get('force'):
+    existing = p.is_file()
+    if existing and not opts.get('force'):
         raise Bad(f'白模/{name}.json 已经有了，不盖。接着改用 add、shot、set；真要重来加 --force（旧的留在草稿区，undo 能找回）。')
     doc = sc.blank(name)
     if opts.get('aspect'):
@@ -416,7 +432,7 @@ def new(ctx, name, opts):
     if opts.get('preset'):
         names = [x.strip() for x in str(opts.get('cast') or '').replace('，', ',').replace('、', ',').split(',') if x.strip()]
         msg, cast = cmds.new_scene(doc, opts['preset'], names)
-    if p.is_file():
+    if existing:
         doc['_rev_read'] = doc['rev'] = sc.rev_of(sc.read_scene(p))
     commit(ctx, name, doc)
     nxt = (f'下一步：previs look {name} 看联系表；改站位 previs set {name} {cast[0]} near=东西 side=左；出片 previs film {name}。' if cast else
@@ -434,6 +450,11 @@ def new(ctx, name, opts):
 
 
 def undo(ctx, name):
+    with sc.editing(ctx['work'], name):
+        return undo_locked(ctx, name)
+
+
+def undo_locked(ctx, name):
     folder = history_dir(ctx, name)
     olds = sorted(folder.glob('*.json'), key=lambda x: int(x.stem) if x.stem.isdigit() else 0)
     if not olds:
@@ -446,7 +467,7 @@ def undo(ctx, name):
     rev = doc.get('rev', 0)
     back['_rev_read'] = doc['_rev_read']
     back['rev'] = rev
-    sc.save(ctx['work'], name, back, who(ctx))
+    sc.save_locked(ctx['work'], name, back, who(ctx))
     olds[-1].unlink()
     return f'退回了上一步。{cmds.summary(back)}'
 

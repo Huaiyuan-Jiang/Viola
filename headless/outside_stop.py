@@ -60,7 +60,7 @@ def cancel(folder, jobs, timeout):
     from .engine import _ib
     try:
         done = subprocess.run([sys.executable, '-B', '-m', 'tools.runtime_boot', 'cancel', str(folder), '--jobs', ','.join(map(str, sorted(jobs)))], cwd=str(_ib.ROOT),
-                              stdin=subprocess.DEVNULL, capture_output=True, env=_ib.core_env(), creationflags=_ib.FLAGS, timeout=timeout)
+                              stdin=subprocess.DEVNULL, capture_output=True, env=_ib.core_env(users=False), creationflags=_ib.FLAGS, timeout=timeout)
     except subprocess.TimeoutExpired:
         return False
     return done.returncode == 0

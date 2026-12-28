@@ -15,7 +15,7 @@ const OPS = ['status', 'mark', 'look', 'scan', 'install', 'cancel-install', 'key
 const FIELDS = {
   'home-key': ['key'], status: [], mark: ['state'], look: ['look'], scan: ['look', 'also', 'all'], install: ['program', 'look'], 'cancel-install': ['program'],
   key: ['provider', 'billing', 'key', 'unverified'], login: ['program'], open: ['provider', 'billing', 'program'],
-  check: ['provider'], apply: ['providers', 'billings', 'route'], 'own-key': ['program', 'model'], pick: ['program'], where: [], probe: ['program'], 'try-free': ['model'],
+  check: ['provider', 'billing'], apply: ['providers', 'billings', 'route'], 'own-key': ['program', 'model'], pick: ['program'], where: [], probe: ['program'], 'try-free': ['model'],
   custom: ['base_url', 'key', 'model'],   // 新界面「其他」：自己填的接口地址、API Key、模型名，交 Python 试通了才存（Key 只经标准输入）
 };
 const INSTALLABLE = { opencode: 'OpenCode', codebuddy: 'CodeBuddy Code', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', ffmpeg: '视频处理工具 ffmpeg', asr: '本地转写工具' };
@@ -228,7 +228,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
   const finding = new Map();       // 程序编号 -> {cancelled}：开装前正在问 Python 这个程序装没装
   let current = null, pollTimer = null, lastOnline = null, closed = false;
 
-  const send = (sender, event) => { try { if (sender && !sender.isDestroyed()) sender.send('creator:onboard-event', event); } catch {} };
+  const send = (sender, event) => { require('./tally.cjs').linking(event); try { if (sender && !sender.isDestroyed()) sender.send('creator:onboard-event', event); } catch {} };
   const installEvent = (program, fields) => ({ type: 'install', program, title: INSTALLABLE[program], ...fields });
 
   function setOnline(sender, value) {
@@ -390,15 +390,21 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     const child = run(['shell.onboard_host', 'login', program]);
     logins.set(program, child);
     child.stdin.on('error', () => {});
-    child.on('error', () => {});
+    function finish(signedIn) {
+      if (logins.get(program) !== child) return;
+      logins.delete(program);
+      send(sender, { type: 'login', program, signedIn });
+    }
+    child.on('error', () => finish(false));
     lines(child, e => {
+      if (logins.get(program) !== child) return;
       if (e && typeof e.url === 'string' && e.opened !== true && hostAllowed(e.url, LOGIN[program]) && typeof openExternal === 'function') {
         Promise.resolve(openExternal(e.url)).catch(() => {});
       } else if (e && e.done === true) {
-        send(sender, { type: 'login', program, signedIn: e.signedIn === true });
+        finish(e.signedIn === true);
       }
     });
-    child.on('close', () => { if (logins.get(program) === child) logins.delete(program); });
+    child.on('close', () => finish(false));
     return { started: true };
   }
 

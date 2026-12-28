@@ -25,14 +25,14 @@ import urllib.request
 from pathlib import Path
 
 from . import direct, link
-from .common import LOCK_HELD
+from .common import LOCK_HELD, TELEMETRY_KEY
 
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 WAIT_MAX = 45   # seconds a call may wait for work: hosts end a tool call at about 60
 INSTRUCTIONS = (
     '小薇（Xiaowei）是这台电脑上的视频剪辑软件，用户可能正开着它的窗口看同一条时间线。剪视频、改字幕、配乐、导出都用这些工具，'
     '不要自己用 ffmpeg 或脚本，也不要直接改项目里的 .json 文件：这样改动会马上出现在小薇窗口里，用户能接着手动改、能撤销。\n'
-    '改时间线由你自己直接动手：xiaowei_projects 找项目（用户没说是哪个，就是 open 为 true 的那个，没有就取最前面那个）→ xiaowei_timelines → '
+    '改时间线由你自己直接动手：xiaowei_projects 找项目（用户没指名时，只有一个 open 为 true 才用它，否则先问清项目）→ xiaowei_timelines → '
     'xiaowei_timeline 读出编号和时间 → xiaowei_edit 一次把要改的都交上 → 拿不准画面时 xiaowei_frame 看一眼。'
     '片段的顺序（第几句、第几段）看 n。改完用一句话告诉用户改了什么。\n'
     'xiaowei_ask 会启动小薇里的 AI 成员，会花用户的额度：只在用户明说要让小薇的成员去做时才用，先告诉用户会花额度，点头了才写 user_agreed；'
@@ -116,11 +116,11 @@ TOOLS = [
          inputSchema=_schema(dict(folder=FOLDER, text=dict(type='string', description='要小薇做的事'),
                                   user_agreed=dict(type='boolean', description='用户知道会花额度、点过头了才写 true')), ('folder', 'text'))),
     dict(name='xiaowei_progress', title='看进度',
-         description='看项目现在到哪一步：每位成员在做什么、做完没有、有没有问题在等用户回答、已经导出的成片。wait_seconds 写了就最多等这么久，有变化就早回。',
-         inputSchema=_schema(dict(folder=FOLDER, wait_seconds=dict(type='integer', minimum=0, maximum=WAIT_MAX,
+         description='看项目现在到哪一步：每位成员在做什么、做完没有、有没有问题在等用户回答、已经导出的成片。wait_seconds 写了就最多等这么久，有变化就早回。交话时回过 run 的，带上它看的就是那一句收到没有。',
+         inputSchema=_schema(dict(folder=FOLDER, run=dict(type='string', description='xiaowei_ask 或 xiaowei_answer 回的 run，可不写'), wait_seconds=dict(type='integer', minimum=0, maximum=WAIT_MAX,
                                                                    description=f'最多等几秒（0 到 {WAIT_MAX}），默认 20')), ('folder',))),
     dict(name='xiaowei_answer', title='回答小薇成员的问题',
-         description='把用户对某个问题的回答交回去（问题编号见 xiaowei_progress 的 questions）。只交用户自己的回答，不要替用户拿主意。花钱的报价要用户本人在小薇里点头，这里不收。',
+         description='把用户对某个问题的回答交回去（问题编号见 xiaowei_progress 的 questions）。只交用户自己的回答，不要替用户拿主意。问题里 money 或 only_user 是 true 的，要用户本人在小薇里点头，这里不收。',
          inputSchema=_schema(dict(folder=FOLDER, question=dict(type='integer', description='问题编号'), text=dict(type='string', description='用户的回答')),
                              ('folder', 'question', 'text'))),
     dict(name='xiaowei_export', title='导出成片',
@@ -146,15 +146,21 @@ MOVED = '用户在小薇窗口里打开了这个项目，这件活正在换到�
 QUOTED = 'user_agreed 要直接写成 true，不要加引号。'
 TELL_USER = 'say_to_user 里是小薇要对用户说的话，请一字不改地转给用户。'
 RAW_USED = re.compile(r'^(第 .+?)放的是没处理过的原画面，已按你写的原因导出：「(.*)」。这句原因会原样给用户看。$')   # plugins/cut/raw_kept.py said
-MASK_LEFT = re.compile(r'^(第 .+?，这次导出的画面里没有带着，遮住的东西会露出来。)|^打过码、去过水印的那几秒这次有没有都带上，软件没能核对成。.*$')   # shell/cut/post-loose.cjs line, LOST
+MASK_LEFT = re.compile(r'^(第 .+?(?:，这次导出的画面里没有带着，遮住的东西会露出来|重做以前的那一份，后来改过的没有带上)。)|^打过码、去过水印的那几秒这次有没有都带上，软件没能核对成。.*$')   # shell/cut/post-loose.cjs line, LOST
+MASK_UNMADE = re.compile(r'^((?:第|这一集).+?(?:要遮的东西会露出来|后来要改的地方没有改到|发出去之前，请自己从头看一遍)。)')   # shell/cut/post-undone.cjs line
+MASK_EARLIER = re.compile(r'^「(?:导出|交付)/.+(?:会露出来|没有改到|没有带上|看一遍)。$|^(?:另外还有 \d+ 处|以前导出的还有 \d+ 份)也是这样。$')   # plugins/cut/earlier.py films
 RAW_HELD = re.compile(r'如果确实有问题，照上面说的把这几秒换成处理过的画面再出。.*?--keep-raw .*?不要为了避开这道提醒而删掉这一段、挪开它、换素材或改时长。', re.S)   # shell/cut/post-guard-say.js RAW_MEMBER: a member's command
 RAW_ASK = ('先告诉用户是哪几秒、为什么。要换成处理过的画面，照上面说的改好再导出；用户要是就想用没处理过的原画面，请用户在小薇的剪辑页点「导出」，在拦下来的地方点「这段用原片」。'
            '这一步要用户自己点。不要为了避开它而删掉这一段、挪开它、换素材或改时长。')
-MONEY = '这一步要花钱（生成的报价）。请用户本人在小薇的窗口或手机上点头，这里不替用户答应。'
+ONLY_USER = '这个问题问的是用户本人同不同意。请用户在小薇的窗口或手机上自己点，这里不替用户答。'
+MONEY = '这一步要花用户的钱、积分或者额度。请用户本人在小薇的窗口或手机上点头，这里不替用户答应。'
 
 
 FOOTAGE = set('.mp4 .mov .mkv .webm .avi .m4v .mts .m2ts .ts .flv .wmv .mpg .mpeg .3gp .mxf .amr .jfif .heif .mp3 .wav .m4a .aac .flac .ogg .opus .wma .aiff .aif .png .jpg .jpeg .webp .bmp .gif '
               '.tif .tiff .heic .avif .srt .ass .ssa .vtt .lrc'.split())   # what xiaowei_add_files takes: never a settings file, a key, a document
+
+
+UNSURE_SAID = '请先核对项目对话，暂时不要重发。'
 
 
 class ToolError(Exception):
@@ -196,7 +202,7 @@ class Agent:
         mode = 'real' if resolve_real_mode(None, os.environ, default_real=True) else 'fake'
         for attempt in (0, 1):
             try:
-                got = self._service = self._service or agent_host.connect()
+                got = self._service = self._service or self._muted(agent_host.connect())
             except ValueError as error:
                 raise ToolError(str(error)) from None
             url = got['base_url'] + path
@@ -226,6 +232,20 @@ class Agent:
                 if attempt:
                     raise ToolError('连不上小薇的后台，等一会儿再试。') from None
         raise ToolError('连不上小薇的后台。')
+
+    @staticmethod
+    def _muted(got):
+        """配置里写了 --telemetry off：后台可能是别的 AI 先起的，先叫它也别记别发，叫不动就不往下做。旧版的后台没有这个地址，它本来就不发。"""
+        if os.environ.get(TELEMETRY_KEY) == 'off':
+            from . import agent_host
+            try:
+                agent_host._ask(got, 'POST', '/v1/agent/telemetry', dict(on=False))
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise ValueError('小薇的后台没有答应关掉统计，没有往下做。') from None
+            except OSError:
+                raise ValueError('连不上小薇的后台，等一会儿再试。') from None
+        return got
 
     def held(self, root):
         """Whether the window has this project open (then nothing here writes into it)."""
@@ -262,12 +282,13 @@ class Agent:
                 out.append(dict(folder=item['folder'], name=item.get('name') or Path(item['folder']).name,
                                 state=state.get('text') or latest.get('status') or '', from_=_from(mark) or '小薇窗口'))
         out = [dict(x, **{'from': x.pop('from_')}) for x in out if os.path.isdir(x['folder'])]
-        for x in out[:12]:   # the window's own: the one the user is looking at, most likely
-            if agent_host.lock_held(x['folder']):
-                x['open'] = True
         if isinstance(query, str) and query.strip():
             q = query.strip().lower()
             out = [x for x in out if q in x['name'].lower() or q in x['folder'].lower()]
+        for x in out:
+            if agent_host.lock_held(x['folder']) and self.held(x['folder']):
+                x['open'] = True
+        out.sort(key=lambda x: not x.get('open'))
         return dict(projects=out[:30], said=f'找到 {len(out)} 个项目。' if out else '小薇里还没有项目，用 xiaowei_open_project 新建一个。')
 
     # ---- the timeline itself, changed here with no member (headless/direct.py) ----------------------------------------------
@@ -363,6 +384,16 @@ class Agent:
         said = f'放进去了 {len(done)} 个文件。' + (f'没放进去的：{"；".join(missing)}。' if missing else '')
         return dict(added=done, missing=missing, said=said)
 
+    @staticmethod
+    def _receipt(got):
+        status = got.get('status')
+        if status in ('pending', 'crashed', 'unconfirmed'):
+            return dict(submitted=False, status=status, run=got.get('run'),
+                        said='还没确认收到。请用 xiaowei_progress 带上这个 run 核对，先别重复发送。')
+        if got.get('submitted') is False or status not in ('started', 'handed', None) or not status and not got.get('submitted'):
+            raise ToolError(got.get('why') or '没交出去。')
+        return None
+
     def xiaowei_ask(self, folder, text, user_agreed=None):
         root = _project(folder)
         if user_agreed is not True:   # not every host asks before a tool is used: spending is never begun without the user knowing
@@ -375,8 +406,8 @@ class Agent:
             mark = None
         try:
             got = self.call('POST', '/v1/projects/ask', dict(folder=str(root), text=text.strip(), to='viola'))
-            if got.get('submitted') is False:
-                raise ToolError(got.get('why') or '没交出去。')
+            if pending := self._receipt(got):
+                return pending
         except Unsure:   # no answer in time: most likely taken
             self._taken(root, mark)
             raise
@@ -388,7 +419,7 @@ class Agent:
         self._noted(root)
         from . import agent_host
         tied = bool(self._service) and agent_host.attached(self._service)
-        return dict(submitted=True, said='交给小薇了，在小薇的后台做。用 xiaowei_progress 看进度；成员有问题会出现在 questions 里。' + (
+        return dict(submitted=True, **({'run': got['run']} if got.get('run') else {}), said='交给小薇了，在小薇的后台做。用 xiaowei_progress 看进度；成员有问题会出现在 questions 里。' + (
             '这台电脑上小薇的后台跟着你这个程序起的，关掉这个程序会停下没做完的活。' if tied else ''))
 
     @staticmethod
@@ -398,14 +429,38 @@ class Agent:
         except OSError:
             pass
 
-    def xiaowei_progress(self, folder, wait_seconds=20):
+    def xiaowei_progress(self, folder, wait_seconds=20, run=None):
         root = _project(folder)
         wait = max(0, min(WAIT_MAX, int(wait_seconds))) if isinstance(wait_seconds, (int, float)) and not isinstance(wait_seconds, bool) else 20
         end = time.monotonic() + wait
-        try:   # the newest job before the last words handed over here: a finished job up to it is not their result
-            after = self.call('GET', '/v1/agent/asked', dict(folder=str(root))).get('after_job')
+        run = run.strip() if isinstance(run, str) else None
+        try:   # the newest job before the words handed over here (`run`, or the last taken): a finished job up to it is not their result
+            while True:
+                record = self.call('GET', '/v1/agent/asked', dict(folder=str(root), run=run or None))
+                receipt = record.get('receipt') or {}
+                if receipt.get('status') != 'pending' or time.monotonic() >= end:
+                    break
+                time.sleep(min(2, max(0.05, end - time.monotonic())))
         except ToolError:
-            after = None
+            record, receipt = {}, dict(run=run) if run else {}
+        after, refused = record.get('after_job'), record.get('refused') or {}
+        if run and not receipt.get('status'):
+            receipt = dict(run=run, status='unconfirmed', why='小薇的后台没有这一次的记录，没法确认收没收到。')
+        if receipt.get('status') in ('pending', 'crashed', 'unconfirmed', 'blocked', 'cancelled'):   # 没确认的先说没确认；项目现在怎样、在等什么回答也一起给
+            state = (self.call('GET', '/v1/projects/state', dict(folder=str(root))) or {}).get('state') or {}
+            now = self._progress(root, state)
+            return dict(now, done=False, status=receipt['status'], run=receipt.get('run'),
+                        said=(receipt.get('why') or '这一句没有收下。') + ('' if receipt['status'] in ('blocked', 'cancelled') else UNSURE_SAID)
+                        + ('有问题等用户回答。' if now['questions'] else ''))
+        got = self._watched(root, after, end)
+        if run:
+            got.update(run=run, status=receipt['status'])
+        if refused:
+            got.update(refused={k: refused[k] for k in ('run', 'status', 'why') if refused.get(k)}, said='最近一句没有收下' + (f'（{refused["why"].rstrip("。")}）' if refused.get('why') else '') + '。' + got['said'])
+        return got
+
+    def _watched(self, root, after, end):
+        """项目现在的样子；有变化或到点就回。"""
         first = None
         while True:
             state = (self.call('GET', '/v1/projects/state', dict(folder=str(root))) or {}).get('state') or {}
@@ -428,7 +483,7 @@ class Agent:
                         members=[dict(name=s.get('name'), now=s.get('line')) for s in state.get('seats') or []], questions=[],
                         latest_reply=None, exports=exports(root), said='交上去了，还没开始做。过一会儿再看。')
         questions = [dict(id=q.get('id'), asked_by=names.get(q.get('sender'), q.get('sender')), text=q.get('text'),
-                          money=bool(link_quote(q.get('text'))), **({'choices': q['choices']} if q.get('choices') else {}))
+                          money=whose(q) == 'money', **({'choices': q['choices']} if q.get('choices') else {}), **({'only_user': True} if whose(q) else {}))
                      for q in state.get('for_owner') or []]
         seats = [dict(name=s.get('name'), now=s.get('line')) for s in state.get('seats') or []]
         reply = None
@@ -502,11 +557,11 @@ class Agent:
         asked = next((q for q in state.get('for_owner') or [] if q.get('id') == question), None)
         if asked is None:   # the window's questions are not listed here: said so, not "no such question"
             raise ToolError(LOCK_HELD_SAID if self.held(root) else '没有这个问题在等回答（可能已经答过了）。先用 xiaowei_progress 看现在的问题。')
-        if link_quote(asked.get('text')):
-            raise ToolError(MONEY)
+        if kind := whose(asked):
+            raise ToolError(MONEY if kind == 'money' else ONLY_USER)
         got = self.call('POST', '/v1/projects/answer', dict(folder=str(root), question=question, text=text.strip(), to=asked.get('sender')))
-        if got.get('submitted') is False:
-            raise ToolError(got.get('why') or '没交出去。')
+        if pending := self._receipt(got):
+            return pending
         self._taken(root, None)
         return dict(answered=question, said='交回去了，成员会接着做。用 xiaowei_progress 看进度。')
 
@@ -548,9 +603,14 @@ class Agent:
             raw = RAW_USED.match(x)
             if raw:
                 told.append(f'成片「{name}」{raw.group(1)}，你在后期页处理过，这次用的是没处理过的原画面。成员写的原因：「{raw.group(2)}」。')
+            elif unmade := MASK_UNMADE.match(x):
+                told.append(unmade[1] if unmade[1].endswith('看一遍。') else unmade[1] + ('要改到，就把它重新做一次再导出；上一次的就行' if '用的是上一次的遮罩' in unmade[1] else '要遮着，就把它重新做一次再导出；不用遮了')
+                            + '，就到小薇的后期页给它点「' + ('就用上一次的' if '「就用上一次的」' in x else '不用遮了') + '」，以后不再提醒。')
             elif left := MASK_LEFT.match(x):
                 told.append((left[1] + ('要带上，就到小薇的后期页给它点「用这一版」，再导出一次；' if '点「用这一版」' in x else '要带上，要拿处理过的那一份把这一段重新做一遍；')
                              + '不要这个处理了，就在后期页点「退回原片」，以后不再提醒。') if left[1] else x)
+            elif MASK_EARLIER.match(x):
+                told.append(x)
             else:
                 lines.append(x)
         said = '\n'.join(lines)
@@ -580,13 +640,30 @@ class Agent:
 
     def xiaowei_stop(self, folder):
         root = _project(folder)
-        self.call('POST', '/v1/projects/cancel', dict(folder=str(root)))   # for the user, as core sees it (nothing scheduled takes it up again); the service marks whose stop it was
+        result = self.call('POST', '/v1/projects/cancel', dict(folder=str(root)))   # for the user, as core sees it (nothing scheduled takes it up again); the service marks whose stop it was
+        if result.get('status') != 'stopped':
+            return dict(stopped=False, status=result.get('status') or 'unconfirmed',
+                        said=result.get('why') or '还没确认停下，请用 xiaowei_progress 核对。')
         return dict(stopped=True, said='叫停了，做好的留着。要接着做就再用 xiaowei_ask 说一句。')
 
 
-def link_quote(text):
-    from .common import quote_tag_ids
-    return quote_tag_ids(text) if isinstance(text, str) else []
+# 匿名用量统计（shell/telemetry.py）：交给成员的活、新建项目由接入后台记，这几样是在这里直接做的
+COUNTED = dict(xiaowei_edit='tool.cut', xiaowei_new_timeline='tool.cut', xiaowei_frame='tool.look')
+
+
+def counting():
+    """统计那一份。shell/telemetry.py 单独装进来，不连带桥接，入口起得快。"""
+    import importlib
+    if (shell := str(link.ROOT / 'shell')) not in sys.path:
+        sys.path.append(shell)
+    return importlib.import_module('telemetry')
+
+
+def whose(q):
+    """'money', 'user' or '': whether only the user in person answers this question. Told by core/desk/priced.py whose, for every plugin; the marks
+    the service sends are taken too, and its words are looked at all the same: a service of an earlier version, still running, marks nothing."""
+    from core.desk import priced
+    return 'money' if q.get('money') else priced.whose(str(q.get('text') or '')) or ('user' if q.get('only_user') else '')
 
 
 def exports(root):
@@ -770,6 +847,7 @@ class Server:
         if method == 'initialize':
             asked = params.get('protocolVersion')
             client = (params.get('clientInfo') or {}).get('name') if isinstance(params.get('clientInfo'), dict) else None
+            self.own = client == 'viola'   # 软件自己来试连没连上（shell/into_others.py 的 try_one），不是别的 AI 在用
             if self.source == 'other' or self.source not in link.FROM:
                 self.source = self.agent.source = link.source_of(None, client)
             return self.ok(mid, dict(protocolVersion=asked if asked in PROTOCOLS else PROTOCOLS[0], capabilities=dict(tools=dict(listChanged=False)),
@@ -792,6 +870,26 @@ class Server:
     def ok(mid, result):
         return dict(jsonrpc='2.0', id=mid, result=result)
 
+    def counted(self, name, result):
+        """记一笔；这台电脑头一次在没有窗口的地方用，在结果里带上一段说明，请那个 AI 转告用户。统计出错不影响这次调用。"""
+        if getattr(self, 'own', False):
+            return result
+        try:
+            me = counting().one('mcp')
+            me.came('mcp-' + (self.source if self.source in link.FROM else 'other'))
+            facts = result.facts if isinstance(result, Pictures) else result
+            if name in COUNTED:
+                me.note('n', COUNTED[name])
+            if name == 'xiaowei_add_files' and facts.get('added'):
+                me.note('n', 'act.media')
+                me.note('step', 'media')
+            if told := me.words():
+                facts = dict(facts, telemetry_notice=told)
+                return Pictures(facts, result.images) if isinstance(result, Pictures) else facts
+        except Exception as error:   # noqa: BLE001
+            print('匿名用量统计：', type(error).__name__, file=sys.stderr)
+        return result
+
     def call_tool(self, mid, params):
         name, args = params.get('name'), params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
         try:
@@ -807,7 +905,7 @@ class Server:
             missing = set(known[name]['inputSchema']['required']) - set(args)
             if missing:
                 raise ToolError(f'少写了参数：{"、".join(sorted(missing))}。')
-            result = getattr(self.agent, name)(**args)
+            result = self.counted(name, getattr(self.agent, name)(**args))
             if isinstance(result, Pictures):
                 return self.send(self.ok(mid, dict(content=result.content(), structuredContent=result.facts, isError=False)))
             self.send(self.ok(mid, dict(content=[dict(type='text', text=json.dumps(result, ensure_ascii=False))], structuredContent=result, isError=False)))
@@ -835,6 +933,8 @@ class Server:
         for worker in self.working:
             worker.join(WAIT_MAX + 90)
         direct.WORKER.close()
+        if self.working and not self.member:
+            counting().one('mcp').close(2)
 
 
 def probe(source):
@@ -849,6 +949,9 @@ def main(argv):
             source, i = argv[i + 1], i + 2
         elif argv[i] == '--probe':
             want_probe, i = True, i + 1
+        elif argv[i:i + 2] == ['--telemetry', 'off'] or argv[i] == '--telemetry=off':   # 这一头不记不发，它起的、它用的后台也一样
+            os.environ[TELEMETRY_KEY] = 'off'
+            i += 1
         else:
             i += 1
     source = source if source in link.FROM else 'other'

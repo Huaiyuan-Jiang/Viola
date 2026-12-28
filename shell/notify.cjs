@@ -3,8 +3,8 @@
 // 同一件事只叫一次：每个项目第一次看到时只记下现状不叫（打开软件不会把旧事再叫一遍）；查不到的那次什么都不动（不会因为一次没读到，下次把所有问题再叫一遍）。
 'use strict';
 
-// 四种事，按要紧排：等你回复最要紧，然后是停下了要你管的，最后是做完。
-const ORDER = {ask: 0, failed: 1, quota: 2, done: 3};
+// 几种事，按要紧排：等你回复最要紧，然后是停下了要你管的，最后是做完；film 是出了成片（话由审片那头写好带来，film-review/install.cjs）。
+const ORDER = {ask: 0, failed: 1, quota: 2, film: 3, done: 4};
 const MODES = ['all', 'ask', 'off'];   // 都提醒；只提醒等你回复；不提醒
 
 function projectName(row) { return row.name || String(row.folder || '').split(/[\\/]/).filter(Boolean).pop() || '这个项目'; }
@@ -55,6 +55,7 @@ function pick(events, {mode = 'all', viewing = null} = {}) {
 
 // 只写「Viola」看不出是 AI，只写「第三场片头」看不出是项目名，所以写成「项目「…」：AI 某某…」。
 function headline(e) {
+  if (e.kind === 'film') return e.title;
   const head = '项目「' + e.project + '」：' + (e.who ? 'AI ' + e.who : '一位 AI');
   if (e.kind === 'ask') return head + '在等你回复';
   if (e.kind === 'done') return e.who ? '【项目】的【成员】已完成当前工作'.replace(/【(项目|成员)】/g, (_, k) => k === '项目' ? e.project : e.who) : head + '做完了';
@@ -69,8 +70,9 @@ function compose(events) {
   const list = [...events].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]), top = list[0];
   const target = {folder: top.folder, question: top.kind === 'ask' ? top.question : null};
   if (top.kind === 'done' && top.job != null) target.completedJob = top.job;
+  if (top.kind === 'film') target.film = top.film;
   if (list.length === 1) {
-    const body = top.kind === 'ask' ? clip(top.text, 120) : top.kind === 'done' ? "请到项目对话看最后回复，点开可回到项目。"
+    const body = top.kind === 'film' ? top.body : top.kind === 'ask' ? clip(top.text, 120) : top.kind === 'done' ? "请到项目对话看最后回复，点开可回到项目。"
       : top.kind === 'quota' ? '它用的模型额度用完了。额度恢复以后可以让它接着做。' : '打开项目看它停在哪一步、为什么停下。';
     return {title: headline(top), body, target};
   }

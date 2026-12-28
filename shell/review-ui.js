@@ -315,9 +315,14 @@
 
   // 跳到 t，等画面真停在那里
   function seek(v, t) {
-    return new Promise(function (ok) {
-      var done = false, fin = function () { if (!done) { done = true; clearTimeout(timer); v.removeEventListener('seeked', fin); ok(); } };
-      var timer = setTimeout(fin, 2500); v.addEventListener('seeked', fin); v.currentTime = t;
+    return new Promise(function (ok, bad) {
+      function fin(event) {
+        clearTimeout(timer); v.removeEventListener('seeked', fin);
+        if (event && !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - t) <= 0.001) ok();
+        else bad(Error('没能定位到这一帧，请再试一次。'));
+      }
+      var timer = setTimeout(fin, 2500); v.addEventListener('seeked', fin);
+      try { v.currentTime = t; } catch (e) { fin(); }
     });
   }
   // 画面缩成 32x18 的灰度，用来比两帧是不是同一帧
@@ -410,7 +415,7 @@
       drawBox(null); drawBoxLine();
       var form = $('.rv-write'); form.querySelector('.rv-shot').src = g.url; form.querySelector('.rv-at').textContent = span({t: t, end_t: end});
       var input = form.querySelector('.rv-input'); input.value = ''; form.classList.remove('hidden'); input.focus();
-    } catch (e) { say(e); } finally { busy = false; state(); }
+    } catch (e) { if (g && !pending) URL.revokeObjectURL(g.url); if (!stale()) say(e); } finally { busy = false; state(); }
   }
   function shotGone() { pending = null; $('.rv-write').classList.add('hidden'); if (boxOn || boxDrag) boxing(false); drawBox(null); drawBoxLine(); }
   function dropShot() { if (pending && pending.url) URL.revokeObjectURL(pending.url); shotGone(); }

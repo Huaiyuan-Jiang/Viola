@@ -39,8 +39,39 @@ def parse(raw):
 
 def q(text):
     """回话里给成员照抄的一个参数：有空格、引号、| 之类的加英文双引号（字里的英文双引号已在 pieces 换成中文的）。"""
-    text = str(text)
+    text = str(text).replace('"', '\\"')
     return f'"{text}"' if not text or re.search(r'[\s"\'|;&<>()$`\\]', text) else text
+
+
+def name_arg(ctx, name):
+    return '动画名' if name.startswith('-') else (ctx or {}).get('quote_path', q)(name)   # 横线开头的要写在 -- 后面，这几句后面还要接别的
+
+
+def inputs(ctx, name):
+    root = W.Path(ctx['work']).resolve()
+    folder, rel = W.anim_dir(root, name)
+    files = [f'{rel}/{W.PLAN}']
+    for source in (folder / W.SCENES, folder / W.ASSETS):
+        files.extend(p.relative_to(root).as_posix() for p in source.rglob('*') if p.is_file())
+    return files
+
+
+def action(ctx, sub, name, *opts):
+    return ' '.join(('anim', sub, *opts, '--', q(name)) if name.startswith('-') else ('anim', sub, name_arg(ctx, name), *opts))
+
+
+def put_again(ctx, name, episode, *opts, original=None):
+    """再放一次的整条命令。时间线本来就会变（放别的卡、加字幕、用户自己动一下），放的时候照最新的再对一遍，所以不登记成不许变的编号。"""
+    if original:
+        return 'anim ' + ' '.join(map(q, original))
+    return ' '.join(('anim', 'put', *opts, '--', q(name), q(episode)) if name.startswith('-') else ('anim', 'put', q(name), q(episode), *opts))
+
+
+def after_save(ctx, a, told):
+    if hasattr(a, 'placement'):
+        ep, opts, note = a.placement
+        return '\n'.join(filter(None, (told, '放进时间线对着那几秒：' + put_again(ctx, a.name, ep, *opts) + note)))
+    return told
 
 
 def heard(work, ctx, name, episode, a, b):
@@ -50,7 +81,7 @@ def heard(work, ctx, name, episode, a, b):
     if not callable(hand):
         raise Bad(f'这里接不上剪辑那边，取不到讲话。先用 {ask} 看那几秒说了什么，再用 --items、--title 写进去。')
     home = W.folder(work, W.HOME)
-    request = home / f'.讲话_{name}.json'
+    request = W.handoff(home, '讲话')
     W.write_text(request, json.dumps({'from': a, 'to': b}, ensure_ascii=False))
     try:
         text, code = hand(episode, W.rel_of(work, request))
@@ -75,7 +106,7 @@ def faces(work, ctx, name, episode, a, b):
     hand = ctx.get('anim_said')
     if not callable(hand):
         return None
-    request = W.folder(work, W.HOME) / f'.讲话_{name}.json'
+    request = W.handoff(W.folder(work, W.HOME), '讲话')
     W.write_text(request, json.dumps({'from': a, 'to': b, 'faces': True}, ensure_ascii=False))
     try:
         hand(episode, W.rel_of(work, request))
@@ -173,8 +204,9 @@ def place(plan, a, told, firm=True, scenes=None):
         at = round(max(first, 0.0), 3)
         plan['at'] = at
         ep = marks[0][0]['says']['episode']
-        put = f'放进时间线对着那几秒：anim put {q(a.name)} {q(ep)}{" --no-plate" if plan.get("plate") else "" if plan.get("overlay") else f" --at {at:g}"}（整段动画从第 {at:g} 秒开始，每张照讲话填的卡片正好在它那几秒出现）。'
-        return '\n'.join(x for x in (told, put) if x)
+        opts = ['--no-plate'] if plan.get('plate') else [] if plan.get('overlay') else ['--at', f'{at:g}']
+        a.placement = ep, opts, f'（整段动画从第 {at:g} 秒开始，每张照讲话填的卡片正好在它那几秒出现）。'
+        return told
     plan.pop('at', None)
     s, at = odd[0]
     head = marks[0][0]

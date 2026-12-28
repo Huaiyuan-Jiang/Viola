@@ -18,16 +18,19 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
-from . import masked
+from . import clock, masked
+from .temp_folder import TempFolder
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 USAGE = ('用法：clips 单子.tsv [--to 交付/预切片段] [--height 720] [--only 名字,…] [--mute] [--clean] [--cpu] [--partial]；'
          '交付单子按用户要的段数和时长核对，分批切用 --partial 或 --only，仍核每段时长。'
          '只切一段：clips 片源 --range 起..止 [--name 名字] [--frames 秒,秒]。'
-         '整条按段切：clips 录音 --every 55（每 55 秒一段，给听写帮手、分段核对用）。'
+         '整条按段切：clips 录音 --every 55（每 55 秒一段，供分段核对用）。'
          '不切、只看：clips 单子.tsv --look（每段从片源取头、中、尾拼核对图，段多时每段取中间一帧；画面单子排好放上前先核一眼用它，单子里的图片也认）。'
          '单子一行一段，表头认：名字（或编号）、片源、起、止（或 长）、关键帧（片源里的秒，逗号隔开，可空）、说明（可空）；'
          '画面单子那五列（素材、从第几秒、用几秒、放在第几秒、为什么）也认。时间写秒或 分:秒。'
@@ -36,9 +39,10 @@ USAGE = ('用法：clips 单子.tsv [--to 交付/预切片段] [--height 720] [-
          '再跑同一条命令：起止没变的段不重切，只改了关键帧的只重抽那几张。'
          '例：clips .creator/scratch/片段单子.tsv --to 交付/预切片段')
 ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-rc', 'vbr', '-cq', '21', '-b:v', '0']),
-            ('h264_qsv', ['-global_quality', '22']), ('h264_amf', ['-quality', 'quality']),
+            ('h264_qsv', ['-global_quality', '22', '-bf', '0']), ('h264_amf', ['-quality', 'quality']),
             ('h264_videotoolbox', ['-q:v', '60']),
-            ('h264_mf', ['-hw_encoding', '1', '-b:v', '6M']))   # 先挨个试显卡编码（h264_mf 是 Windows 自带的 Media Foundation，只认硬件那一路）；都不行自动用处理器
+            ('h264_mf', ['-hw_encoding', '1', '-b:v', '6M']))   # 先挨个试显卡编码（h264_mf 是 Windows 自带的 Media Foundation，只认硬件那一路）；都不行自动用处理器。
+# 核显关掉 B 帧：照素材原来的时刻编、有一帧停了很久的（录屏），它带着 B 帧会把停住前后那两帧的时刻写错
 CPU = ('libx264', ['-preset', 'veryfast', '-crf', '20'])
 BUDGET = 80   # 插件约定：一次调用两分钟内返回；切到这么多秒就先停，留出抽关键帧、拼核对图的时间，再跑一次接着切（切好的跳过）
 HARD = 112    # 拼核对图也算进来，过了这个秒数就不拼了
@@ -97,7 +101,7 @@ def linked(path):
 
 def inside(work, given, what, write=False):
     """工作目录里的一个位置：出了工作目录、路上有链接或目录联接、带 NTFS 流名、进了 .creator（scratch 除外）都不收。"""
-    text = str(given or '').strip().strip('"').strip("'")
+    text = str(given or '')
     if not text:
         raise Bad(f'少了{what}。{USAGE}')
     p = Path(text)
@@ -190,9 +194,9 @@ def read_table(work, path):
     return out
 
 
-def plan_rows(work, a):
+def plan_rows(work, a, sources=None):
     """交回 [{name, src, start, end, frames, note, line}] 和单子文件（只切一段时是 None）。"""
-    first = Path(str(a.given).strip().strip('"'))
+    first = Path(a.given)
     if first.suffix.lower() in TABLE_EXT:
         table = inside(work, a.given, '单子')
         if not table.is_file():
@@ -214,6 +218,8 @@ def plan_rows(work, a):
             raise Bad(f'--range 写成了 {a.span!r}，要写 起..止，比如 --range 33.8..51 或 --range 12:17..12:36.5。')
         raw = [{'name': a.name, 'src': a.given, 'start': lo, 'end': hi, 'frames': a.frames, 'note': '', 'line': 0}]
         table = None
+    if sources is not None:
+        sources.update(r['src'] for r in raw if r.get('src'))
     rows, problems = [], []
     for i, r in enumerate(raw, 1):
         where = f'第 {r["line"]} 行' if r['line'] else '这一段'
@@ -252,7 +258,7 @@ def plan_rows(work, a):
 def probe(ffprobe, path):
     """{dur, video, audio, w, h, codec, fps}；读不出回 None。"""
     try:
-        r = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate',
+        r = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration',
                             '-of', 'json', str(path)], capture_output=True, timeout=60, creationflags=HIDE)
         d = json.loads(r.stdout.decode('utf-8', 'replace') or '{}')
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -269,7 +275,12 @@ def probe(ffprobe, path):
     if v and '/' in str(v.get('avg_frame_rate', '')):
         x, y = v['avg_frame_rate'].split('/')
         fps = float(x) / float(y) if float(y) else 0.0
-    return {'dur': dur, 'video': bool(v), 'audio': any(s.get('codec_type') == 'audio' for s in st), 'w': (v or {}).get('width') or 0,
+    try:   # 一秒 20 帧以上，按最密的那个帧率数一帧不缺的，中间没有停住过的画面。缺了的、文件里没写的，切的时候再看
+        x, y = v['r_frame_rate'].split('/')
+        full = float(v['duration']) if fps >= 20 and abs(float(v['duration']) * float(x) / float(y) - int(v['nb_frames'])) <= 1.01 else 0.0
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        full = 0.0
+    return {'full': full, 'dur': dur, 'video': bool(v), 'audio': any(s.get('codec_type') == 'audio' for s in st), 'w': (v or {}).get('width') or 0,
             'h': (v or {}).get('height') or 0, 'codec': (v or {}).get('codec_name') or next((s.get('codec_name') for s in st), ''), 'fps': fps}
 
 
@@ -279,8 +290,18 @@ def stamp(path):
 
 
 def source_stamp(path):
-    """片源的记号。ts、mpg、flv 的多带一截：以前切的，开头的画面可能是错的，再跑同一条命令要重切，不能当成切好的跳过。"""
-    return stamp(path) + (':从完整帧读' if loose(path) or is_flv(path) else '')
+    """片源的记号。ts、mpg、flv 的多带一截：以前切的，开头的画面可能是错的，再跑同一条命令要重切，不能当成切好的跳过。
+    ts、mpg 再多一截：以前中间断过的，断开以后的画面和声音都往前挪了。"""
+    return stamp(path) + (':从完整帧读:照文件的时刻读' if loose(path) else ':从完整帧读' if is_flv(path) else '')
+
+
+def software():
+    """这个软件现在是哪一版（shell/package.json，做包和每次更新都换），取不到回空的。"""
+    try:
+        got = json.loads((Path(__file__).resolve().parents[2] / 'shell' / 'package.json').read_text(encoding='utf-8')).get('version')
+    except (OSError, ValueError, AttributeError):
+        return ''
+    return got if isinstance(got, str) else ''
 
 
 def digest(*parts):
@@ -445,6 +466,35 @@ def hear_from(path, at, length=None):
     return seek, f'atrim=start={max(0.0, skip):.6f}{until},asetpts=PTS-round({skip:.6f}*SR)'
 
 
+HOLE = 1.0   # 声音的时刻一下跳过这么多秒，才算中间断过
+
+
+def holes(path, env=None):
+    """ts、mpg 里声音中间断过的地方：[(解出来的声音的第几秒, 空了几秒)]。声音解成一整串的时候，空着的那几秒不会自己出来，后面整截都早了，
+    和画面、字幕对不上：用的人要照这个把空着的几秒补上。没断过的、别的格式、问不出来的回空的，读法和以前一字不差。
+    时刻往回跳的不算空，ffmpeg 会接着前面往后放。"""
+    if not loose(path):
+        return []
+    cmd = ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', str(path)]
+    try:
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=HIDE, timeout=1800, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found, heard, last = [], 0.0, None
+    for row in out.decode('ascii', 'replace').splitlines():
+        try:
+            at, long = (float(x) for x in row.split(',')[:2])
+        except ValueError:   # 没写时刻的那一包，长度也算不准：跟着前一包走
+            continue
+        if last is not None and at - last > HOLE:
+            found.append((heard, at - last))
+        heard, last = heard + long, at + long
+    return found
+
+
+EVEN = '滤镜 -vf fps=30,tpad=stop=-1:stop_mode=clone，另加 -shortest；片源没有声音的，只写 fps=30，不然停不下来'
+BLANK = ('切出来没有画面，所以没交。片源在这几秒里可能本来就没有画面：打开片源看一眼，把起止点挪到有画面的地方再切。看着有画面的，先把片源转成固定每秒 30 帧的，再从那一份里切'
+         f'（{EVEN}）')
 FAR = ('没问出起点前面的完整画面在哪（文件可能坏了一截），只能从头读过去，起点太靠后，一次调用的时间里读不完。'
        '先用 ffmpeg 把片源原样换成 mp4（-c copy，不重新编码），再从新的那份切')
 
@@ -525,6 +575,9 @@ def along(work, r, without=(), still=False):
     film 整段换成哪份遮好的成片, at 从它的第几秒起, layers 只遮了其中几秒的、一层层铺上去, pieces 记来历用的几截)。without 是用户说不用遮的那几件。
     still：只抽这一帧。"""
     long = r['end'] - r['start']
+    issue = masked.selected_problem(work, r['rel'], r['start'], long)
+    if issue:
+        return dict(names=[], stop=issue, film='', layers=[])
     film, at, names, said = masked.dressed(work, r['rel'], r['start'], long, '切')
     masks = masked._masks(work)
     roots = masked._roots(work, r['rel'], r['start'], r['start'] + long) if masks else []
@@ -591,16 +644,41 @@ def along(work, r, without=(), still=False):
                           f'用户说这一段不用遮，才加上 --without {no} --why 原因，照原片切。')
 
 
-def moments(ffprobe, path, *spans):
-    """片源在这几段（从文件开头数的秒）附近每一帧的时刻，排好序，也从文件开头数，和 -ss 一样。只读包头。读不出回空的。"""
-    ask = lambda *x: json.loads(subprocess.run([ffprobe, '-v', 'error', '-of', 'json', *x, str(path)], capture_output=True, timeout=60, creationflags=HIDE).stdout.decode('utf-8', 'replace') or '{}')   # noqa: E731
-    ends = [b for a, b in spans if a <= 0]   # 从头读的并成一截：分两截读，中间会漏掉一帧
-    spans = ([(0, max(ends))] if ends else []) + [(a, b) for a, b in spans if a > 0]
+def seeable(ffprobe, path):
+    """切出来的这份里真有画面，放得出来的。只有声音的、读不出来的，都不算切好。"""
     try:
-        begin = float(ask('-show_entries', 'format=start_time')['format'].get('start_time') or 0)
-        got = ask('-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-read_intervals', ','.join((f'{a + begin:.3f}' if a > 0 else '') + f'%{max(0.0, b) + 0.5 + begin:.3f}' for a, b in spans)).get('packets') or []
-        got = {round(float(p['pts_time']) - begin, 6) for p in got if p.get('pts_time') not in (None, 'N/A')}
-        return sorted(t for t in got if t > -0.0005 and (any(a <= t <= b for a, b in spans) or not any(t > b for _, b in spans)))   # 包不照时刻排：多读半秒再截掉，末尾才不缺帧
+        got = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-read_intervals', '%+#30', '-of', 'csv=p=0', str(path)], capture_output=True, timeout=60, creationflags=HIDE)
+        return got.returncode == 0 and any(x[:1].isdigit() and 'D' not in x for x in got.stdout.decode('utf-8', 'replace').split())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def moments(ffprobe, path, *spans):
+    """片源在这几段（从文件开头数的秒）附近每一帧的时刻，排好序，也从文件开头数，和 -ss 一样。只读包头。读不出回空的。
+    每一段的开头那一刻放着的那一帧也在里面，它停住再久也往前找到：不然起点落在停住的画面里的，会当成那里还没有画面，拿停完以后的那一帧顶上。"""
+    ask = lambda *x: json.loads(subprocess.run([ffprobe, '-v', 'error', '-of', 'json', *x, str(path)], capture_output=True, timeout=60, creationflags=HIDE).stdout.decode('utf-8', 'replace') or '{}')   # noqa: E731
+    ends = [b for a, b in spans if a <= 0.5]   # 从头读的并成一截：分两截读，中间会漏掉一帧
+    spans = ([(0, max(ends))] if ends else []) + [(a, b) for a, b in spans if a > 0.5]
+
+    def read(a, b, far, whole=False):   # 包照解码的次序排，不照时刻排：读到第一个晚过止点的就停，画面停住过、一秒没几帧的，排在它后面的几帧就漏了
+        got = ask('-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-read_intervals', (f'{a - 0.5 + begin:.3f}' if a > 0 else '') + '%' + ('999999' if whole else f'{max(0.0, b) + far + begin:.3f}')).get('packets') or []
+        done = [float(p['dts_time']) - begin for p in got if p.get('dts_time') not in (None, 'N/A')]
+        return got if whole or far > 1000 or got and not done or done and max(done) >= b else read(a, b, 8 * far, ending <= b + far)   # 照写着的片长已经读过片尾的，一直读到底就完。止点一定写上：空着的话，ffprobe 有的时候随便在哪里就停了，也不报错
+    try:
+        film = ask('-show_entries', 'format=start_time,duration')['format']
+        begin, ending = float(film.get('start_time') or 0), float(film.get('duration') or 0) or math.inf
+        shown = lambda rows: {round(float(p['pts_time']) - begin, 6) for p in rows if p.get('pts_time') not in (None, 'N/A')}   # noqa: E731
+        got = set()
+        for a, b in spans:
+            mine = shown(read(a, b, 0.5))
+            for back in (10, 100, 1000, math.inf):   # 停完以后的头一帧常常是完整帧，它的解码时间写在停住以前，跳过来就从它读起，前面的一帧都没有
+                if a <= 0.5 or not mine or min(mine) <= a:
+                    break
+                mine |= shown(read(max(0, a - back), a, 0.5))
+                if back >= a:
+                    break
+            got |= mine
+        return sorted(t for t in got if t > -0.0005 and (any(a <= t <= b for a, b in spans) or not any(t > b for _, b in spans)))   # ts 跳到中间，头一两帧也会读漏：两头都多读半秒，末尾的再截掉
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return []
 
@@ -643,6 +721,24 @@ def beyond(ffprobe, work, r, step):
     return bool(near(work, r['rel'], times[k - 1], times[k] if k < len(times) else r['start'] + 900, step))
 
 
+def paused(ffprobe, r, info, step):
+    """没有码挨着的一段，头或尾落在停住的画面里（一秒一帧的录屏、停过一会儿的录屏、画面先完声音还在的）：屏上放的是停住的那一帧，从它读起，也一直放到止点。
+    照秒切的话，两帧之间没有画面：9 版的 ffmpeg 切出来只有声音，或者开头空着；旧版拿后面那一帧顶上，提前放出来；末尾的画面比声音短一截。平常帧率的片子原样不动。"""
+    a, b, full = r['start'], r['end'], info.get('full', 0.0)
+    if b <= full:
+        return r
+    times = moments(ffprobe, r['abs'], (a - 3, a + 1.5 * QUICK), (max(a, b - 3), b + 1.5 * QUICK))
+    k = bisect.bisect_left(times, round(a, 3) - 1e-5)
+    if k and (k == len(times) or times[k] - a > 1.5 * QUICK):
+        return dict(r, start=ms(times[k - 1]), open=a, fps=1 / step, uneven=True)
+    if not k and not (times and times[0] - a <= 1.5 * QUICK):   # 起点那里片源还没有画面
+        return r
+    last = max((t for t in times if max(a, b - 3) <= t < b - 0.001), default=a)
+    if last <= full or b - last <= 0.25 or not (step > 1 / 20 or any(t >= b - 0.001 for t in moments(ffprobe, r['abs'], (max(a, b - 3), b + 30)))):   # 平常帧率、画面本来就先完了的，照旧。文件里写的画面长度也有写短了的：过了那里还有帧的，不照它算
+        return r
+    return dict(r, fps=1 / step, uneven=True)
+
+
 def lead(cut):
     """这一段开头要跳过几秒：起点落在停住的画面里的，从停住的那一帧读起，读到起点才算新片子的第 0 秒。平常是 0。"""
     return cut.get('open', cut['start']) - cut['start']
@@ -663,9 +759,13 @@ def fitted(ffprobe, work, r, info, without):
     起止写的是秒，常常落在一帧的中间，切镜头的秒数又是四舍五入过的：只按秒算，头尾会多带进一两帧别的镜头，那里的码沾不到半帧就当没有，脸露着也不说。
     所以有码挨着的，先读出头尾那几帧真正的时刻，起止挪到整帧上再认码。头尾一两帧里多出来一件、和别的码凑不到一份画面里的，把那一两帧收掉；收不了的才不切，说清起止写到多少就切得出来。"""
     step = 1 / (info.get('fps') or 25)
+    issue = masked.selected_problem(work, r['rel'], r['start'], r['end'] - r['start'])
+    if issue:
+        return r, dict(names=[], stop=issue, film='', layers=[]), ''
     reach, brief = 4 * step + 1, min(step, QUICK)
     if not near(work, r['rel'], r['start'], r['end'], step) and not beyond(ffprobe, work, r, step):
-        return r, along(work, r, without), ''
+        way = along(work, r, without)
+        return (r if way else paused(ffprobe, r, info, step)), way, ''
     times = moments(ffprobe, r['abs'], (r['start'] - 3, r['start'] + reach), (max(r['start'], r['end'] - reach - 3), r['end'] + reach))
     first, last = bisect.bisect_left(times, round(r['start'], 3) - 1e-5), bisect.bisect_left(times, r['end'] - 0.001) - 1
     if first < len(times) and times[first] > r['start'] + reach:   # 开头停住了很久：把停到哪一刻读全
@@ -693,23 +793,30 @@ def fitted(ffprobe, work, r, info, without):
         b = bisect.bisect_left(times, one['end'] - 0.0005) - 1
         till = min(max(one['end'], times[b] + max(brief, 0.6 * grain)), times[b + 1] - 0.002 if b + 1 < len(times) else 1e9)
         way, long = along(work, dict(one, end=max(one['end'], till)), without), one['end'] - one['start']
+        if (gone := lead(one)) > 0 and way:   # 停住的那一帧，码在起点以前就完了的：这一段放着它的时候不用遮，别把遮好的那一帧一直垫过来
+            used = along(work, dict(one, start=one['open'], end=max(one['end'], till)), without)
+            if not used:
+                return None
+            if not used['stop'] and way['layers']:
+                way = dict(way, names=used['names'], layers=[x for x in way['layers'] if x['b'] > gone + step / 2])
         return way and dict(way, pieces=[dict(p, long=min(p['long'], long - p['at'])) for p in way['pieces'] if p['at'] < long])
 
     def edge(one, way):   # 接头那一帧在头两帧、末两帧里
         return any(t < 1.75 * step or t > one['end'] - one['start'] - 2.25 * step for t, _ in seams(way))
 
-    def need(k):   # 第 k 帧要遮哪几件
+    def need(k, lo=0.0, hi=1e9):   # 第 k 帧要遮哪几件。给了 lo、hi 的，只看它在这几秒里放着的那一截
         masks = masked._masks(work)
-        return {m['name'] for x in masked._roots(work, r['rel'], times[k], follow(k) - 0.001) for m in masked._lost(work, x, masks, without)}
+        return {m['name'] for x in masked._roots(work, r['rel'], max(times[k], lo), min(follow(k) - 0.001, hi)) for m in masked._lost(work, x, masks, without)}
 
-    def sure(one):   # 切好以后拿来核的：开头四帧、末尾十几帧各是片源哪一刻的，要不要遮；挨着的是哪几件
+    def sure(one):   # 切好以后拿来核的：开头四帧、末尾十几帧各是片源哪一刻的，这一段放着它的那几秒里要不要遮（停住很久的一帧，码可能在它停着的时候才开始，这一段还没放到那里）；挨着的是哪几件
         a, b = bisect.bisect_left(times, one['start'] - 0.0005), bisect.bisect_left(times, one['end'] - 0.0005) - 1
+        till = max(one['end'], times[b] + max(brief, 0.6 * grain)) if b >= 0 else one['end']   # 末尾那一帧和 look 一样当成放满一帧
         until = {}
         for m in masked._masks(work):
             rng = m['spec']['range']   # 用户说遮到哪一秒：成片的格子会多盖出去不到一帧，那一帧遮没遮都对
             until[m['name']] = m['root']['lo'] + float(rng['asked'][1]) - float(rng['first']) if isinstance(rng.get('asked'), list) and len(rng['asked']) == 2 else 1e9
         hard = {m['name'] for m in masked._masks(work) if m['kind'] not in SOFT}
-        return dict(one, real=[(times[k], any(times[k] < until[x] - 0.0005 for x in need(k) & hard)) for k in sorted({*range(a, min(a + 4, b + 1)), *range(max(a, b - 11), b + 1)})], close=near(work, r['rel'], r['start'], r['end'], step))
+        return dict(one, real=[(times[k], any(times[k] < until[x] - 0.0005 for x in need(k, one['open'], till) & hard)) for k in sorted({*range(a, min(a + 4, b + 1)), *range(max(a, b - 11), b + 1)})], close=near(work, r['rel'], r['start'], r['end'], step))
     whole = part(0, 0)
     way = look(whole)
     if not (way and way['stop']) and not edge(whole, way):
@@ -748,9 +855,10 @@ def shorter(work, r, without, step):
 def pictures(work, r, way, vf):
     """这一段的画面从哪来：(ffmpeg 的输入参数, 画面怎么接的参数)。声音一直用片源自己的，由 encode 另开一个输入来读。"""
     seek, begin = see_from(r['abs'], round(r['start'], 3))
-    under, skip = [*seek, '-i', str(r['abs'])], lead(r)   # 底下那一路怎么读只写在这里，过了 begin 它的第 0 秒就是 start；铺上去的都照这个算
+    under, skip = ['-dts_delta_threshold', '1000000', *seek, '-i', str(r['abs'])], lead(r)   # 底下那一路怎么读只写在这里，过了 begin 它的第 0 秒就是 start；铺上去的都照这个算
     if skip > 0 or r.get('uneven'):   # 帧隔得不匀的，自己排每一格放哪一帧，都不早于它自己的时刻：交给 ffmpeg 照平均帧率四舍五入，止点外面那一帧会挤进来。停住的那一帧一直放到后面那一帧来，早于起点的几帧里只留最后一帧，垫到第 0 秒
-        vf = f'setpts=PTS-{skip + 0.0011:.6f}/TB,tpad=stop=-1:stop_mode=clone,fps=fps={max(30, r["fps"]):.6f}:start_time=0:round=up,{vf}'
+        ahead = min(0.001, max(0.0, way['at'])) if way and way['film'] else 0   # 换成遮好的那份时早读的那一毫秒也扣掉：不扣的话，每一格都晚一帧，最后一帧挤到止点外面
+        vf = f'setpts=PTS-{skip + 0.0011 + ahead:.6f}/TB,tpad=stop=-1:stop_mode=clone,fps=fps={max(30, r["fps"]):.6f}:start_time=0:round=up,{vf}'
     if way and way['film']:   # 整段换成遮好的那份：往前让一毫秒，正落在起点上的那一帧不会因为四舍五入被跳过去
         return ['-ss', f'{max(0.0, way["at"] - 0.001):.6f}', '-i', str(work / way['film'])], ['-map', '0:v:0', '-vf', vf]
     if not way or not way['layers']:
@@ -877,15 +985,19 @@ def other(a, b):
     return len(apart) - bisect.bisect_right(apart, far) > len(apart) // (1000 if far >= 30 else 500)
 
 
-def encode(ffmpeg, r, info, out, height, mute, order, timeout, work=None, way=None):
+def encode(ffmpeg, r, info, out, height, mute, order, timeout, work=None, way=None, ffprobe=''):
     """切一段。回 (用的编码器, 报错)。显卡编码挨个试，解码先让 ffmpeg 自己挑硬件，不行再不用。"""
     tmp = out.with_name(out.stem + '.切片中' + out.suffix)
     base = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error']
     first = round(r['start'] + lead(r), 3)   # 新片子的第 0 秒：起点落在停住的画面里的，画面从停住的那一帧读起，声音从这里读起
-    seek, cut = hear_from(r['abs'], first)
-    hear = [*seek, '-i', str(r['abs'])]
-    tail = ['-t', f'{r["end"] - r["start"] - lead(r):.3f}']
-    deadline, last = time.monotonic() + timeout, ''
+    long, rate = r['end'] - r['start'] - lead(r), max(30, r.get('fps') or 0)
+    full = math.ceil(long * rate - 0.07) / rate if info['video'] and (lead(r) > 0 or r.get('uneven')) else 0   # 自己排格子的（见 pictures）：-t 不到半格的舍掉，片源最后一帧正好只在那一格里，就没了。这一格也留着，声音照旧到止点为止
+    seek, cut = hear_from(r['abs'], first, long if full > long else None)
+    if r.get('broken'):   # 中间断过的 ts、mpg：空着的那几秒补成静音，切出来的声音才对得上画面
+        cut += ',aresample=async=1:min_hard_comp=1:first_pts=0'
+    hear = ['-dts_delta_threshold', '1000000', *seek, '-i', str(r['abs'])]
+    tail = ['-t', f'{full:.6f}' if full > long else f'{long:.3f}']
+    deadline, last, empty = time.monotonic() + timeout, '', False
     if not info['video']:   # 只有声音：切成 wav，听写帮手、核对都能直接用
         code, last = ff(base + hear + tail + ['-vn', '-sn', '-dn', '-af', cut, '-c:a', 'pcm_s16le', '-ar', '48000', '-y', str(tmp)], timeout)
         if code == 0 and tmp.is_file() and tmp.stat().st_size > 0:
@@ -907,25 +1019,71 @@ def encode(ffmpeg, r, info, out, height, mute, order, timeout, work=None, way=No
             cmd = base + hw + inputs + ([] if silent else hear) + tail + picture + ['-c:v', enc, *opts] + audio + ['-sn', '-dn', '-movflags', '+faststart', '-y', str(tmp)]
             code, msg = ff(cmd, left)
             if code == 0 and tmp.is_file() and tmp.stat().st_size > 0:
-                tmp.replace(out)
-                return enc, ''
+                if not ffprobe or seeable(ffprobe, tmp):
+                    tmp.replace(out)
+                    return enc, ''
+                empty = True
             drop(tmp)
             last = msg or last
             if msg == '超时':
                 return '', late
-    return '', last or '没有能用的编码器'
+    return '', BLANK if empty else last or '没有能用的编码器'
 
 
-def still(ffmpeg, src, t, dst, width, timeout):
-    tmp = dst.with_name(dst.stem + '.tmp.jpg')
+def candidates(path):
+    # 目录枚举还要加上 Windows 的短名。最后由排他创建或不覆盖的改名裁决。
+    def key(name):
+        base, ext = os.path.splitext(name.rstrip(' .　'))
+        return (base.rstrip(' .　') + ext).casefold()
+
+    taken = {key(p.name) for p in path.parent.iterdir()}
+    for n in range(1, 10001):
+        p = path if n == 1 else path.with_name(f'{path.stem}_{n}{path.suffix}')
+        if key(p.name) not in taken and not os.path.lexists(p):
+            yield p
+    raise FileExistsError(path.name)
+
+
+def publish(src, path):
+    for dst in candidates(path):
+        try:
+            if os.name == 'nt':
+                os.rename(src, dst)  # Windows：目标已存在时失败。
+            else:
+                os.link(src, dst)
+                src.unlink()
+            return dst
+        except FileExistsError:
+            continue
+        except PermissionError:
+            if not os.path.lexists(dst):
+                raise
+
+
+def replace(src, dst, mark):
+    """换掉 clips 自己以前做的那一份。动手前再核一次还是那一份；被人动过、被占着换不掉的回 False，由外面另存。"""
+    try:
+        if linked(dst) or stamp(dst) != mark:
+            return False
+        os.replace(src, dst)
+        return True
+    except OSError:
+        return False
+
+
+def still(ffmpeg, src, t, dst, width, timeout, mark=''):
+    tmp = dst.with_name(uuid.uuid4().hex + '.tmp.jpg')
     seek, begin = ([], '') if Path(src).suffix.lower() in IMAGE_EXT else see_from(src, t)   # 图片带 -ss 时 ffmpeg 8 什么都不出还回 0
-    code, msg = ff([ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', *seek, '-i', str(src), '-frames:v', '1',
+    code, msg = ff([ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', *seek, '-i', str(src), '-frames:v', '1',
                     '-vf', f'{begin}scale={width}:-2', '-q:v', '3', '-update', '1', '-y', str(tmp)], timeout)
     if code == 0 and tmp.is_file() and tmp.stat().st_size > 0:
-        tmp.replace(dst)
-        return ''
+        try:
+            return dst if mark and replace(tmp, dst, mark) else publish(tmp, dst), ''
+        except OSError:
+            drop(tmp)
+            return dst, '保存图片失败，请检查磁盘空间和文件夹权限'
     drop(tmp)
-    return msg or '取不出这一帧'
+    return dst, msg or '取不出这一帧'
 
 
 def scan(ffmpeg, path, dur, video, audio, timeout):
@@ -936,13 +1094,18 @@ def scan(ffmpeg, path, dur, video, audio, timeout):
     try:
         proc = subprocess.Popen(cmd + ['-f', 'null', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE)
     except OSError:
-        return []
+        return None
     try:
         _, err = proc.communicate(timeout=max(1, timeout))
     except subprocess.TimeoutExpired:
         stop(proc)
-        return ['没来得及查黑场和声音']
+        return None
     text = err.decode('utf-8', 'replace')
+    times = re.findall(r'\btime=\s*(\d+):(\d+):(\d+\.\d+)', text)
+    if proc.returncode or not times or not any(float(part) for part in times[-1]):
+        return None
+    if video and not re.search(r'\bframe=\s*[1-9]\d*', text):
+        return None
     notes = []
     for a, b in re.findall(r'black_start:([\d.]+) black_end:([\d.]+)', text):
         a, b = float(a), float(b)
@@ -957,6 +1120,17 @@ def scan(ffmpeg, path, dur, video, audio, timeout):
     if audio and starts and starts[0] < 0.05 and (not ends or ends[0] > dur - 0.1):
         notes.append('整段没声音')
     return notes
+
+
+def scan_cached(rec, ffmpeg, path, timeout):
+    """旧记录不能区分没查成和没问题。只补查，不重切。"""
+    if rec.get('scanned') is not True or not isinstance(rec.get('warn'), list):
+        got = rec.get('probe') or {}
+        result = scan(ffmpeg, path, got.get('dur', 0), got.get('video'), got.get('audio'), timeout) if got.get('video') or got.get('audio') else None
+        rec['scanned'] = result is not None
+        if result is not None:
+            rec['warn'] = result
+    return list(rec['warn']) if rec['scanned'] else None
 
 
 def sheet(ffmpeg, cells, dst, cols, cw, timeout):
@@ -974,18 +1148,32 @@ def sheet(ffmpeg, cells, dst, cols, cw, timeout):
             layout.append(f'{x * (cw + 4)}_{y * (ch + 4)}')
             k += 1
     if not k:
-        return '没有能拼的图'
+        return dst, '没有能拼的图'
     if k == 1:
         graph = ';'.join(filters) + ';[c0]copy[o]'
     else:
         graph = ';'.join(filters) + ';' + ''.join(f'[c{i}]' for i in range(k)) + f'xstack=inputs={k}:layout={"|".join(layout)}:fill=0x101010[o]'
-    tmp = dst.with_name(dst.stem + '.tmp.jpg')
+    tmp = dst.with_name(uuid.uuid4().hex + '.tmp.jpg')
     code, msg = ff([ffmpeg, '-hide_banner', '-nostdin', '-v', 'error'] + inputs + ['-filter_complex', graph, '-map', '[o]', '-frames:v', '1', '-q:v', '3', '-y', str(tmp)], timeout)
     if code == 0 and tmp.is_file():
-        tmp.replace(dst)
-        return ''
+        try:
+            return publish(tmp, dst), ''
+        except OSError:
+            drop(tmp)
+            return dst, '保存图片失败，请检查磁盘空间和文件夹权限'
     drop(tmp)
-    return msg or '拼不出来'
+    return dst, msg or '拼不出来'
+
+
+def entry(v):
+    """记录里的一条。不成样子的当没有。"""
+    if not isinstance(v, dict) or not isinstance(v.get('stamp'), str):
+        return None
+    kept = {}
+    for part in ('frames', 'was'):   # was：换过关键帧以后还留着的旧图
+        frames = v.get(part) if isinstance(v.get(part), dict) else {}
+        kept[part] = {fk: fv for fk, fv in frames.items() if isinstance(fk, str) and isinstance(fv, dict) and isinstance(fv.get('stamp'), str)}
+    return dict(v, **kept)
 
 
 def load_book(path):
@@ -994,18 +1182,60 @@ def load_book(path):
     try:
         if not path.is_file() or linked(path):
             return {}
-        raw = json.loads(path.read_text(encoding='utf-8'))
+        raw = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError, RecursionError):
         return {}
-    if not isinstance(raw, dict):
-        return {}
-    book = {}
-    for k, v in raw.items():
-        if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get('stamp'), str):
-            frames = v.get('frames') if isinstance(v.get('frames'), dict) else {}
-            v['frames'] = {fk: fv for fk, fv in frames.items() if isinstance(fk, str) and isinstance(fv, dict) and isinstance(fv.get('stamp'), str)}
-            book[k] = v
-    return book
+    return {k: e for k, v in raw.items() if (e := entry(v))} if isinstance(raw, dict) else {}
+
+
+def save_book(path, before, book):
+    """补查期间别人加的条目照留。同一条被换过时，不拿旧检查结果盖它。
+    回 (写上了没有, 坏的那份改名留在哪)：整份读不出来的留着原样，另写一份新的，不然每次都要重切。"""
+    lock = path.with_suffix('.lock')
+    if linked(lock) or linked(path):
+        return False, None
+    with lock.open('a+b') as guard:
+        if os.name == 'nt':
+            import msvcrt
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
+        for _ in range(3):
+            raw = path.read_bytes() if path.is_file() else None
+            broken = None
+            try:
+                live = json.loads(raw.decode('utf-8-sig')) if raw is not None else {}
+                if not isinstance(live, dict):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                live, n = dict(book), 1
+                while os.path.lexists(broken := path.with_name(f'{path.stem}_读不全_{n}{path.suffix}')):
+                    n += 1
+            for k in () if broken else before.keys() | book.keys():
+                old, new, latest = before.get(k), book.get(k), entry(live.get(k))
+                if old == new:
+                    continue
+                if latest == old:
+                    if new is None:
+                        live.pop(k, None)
+                    else:
+                        live[k] = new
+                elif old and new and latest and all(latest.get(x) == old.get(x) == new.get(x) for x in ('stamp', 'want', 'probe')):
+                    for key, value in new.items():
+                        if value != old.get(key) and latest.get(key) == old.get(key):
+                            latest[key] = value
+                    live[k] = latest
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+                temp = Path(f.name)
+            try:
+                temp.write_text(json.dumps(live, ensure_ascii=False, indent=1), encoding='utf-8')
+                if not linked(path) and (path.read_bytes() if path.is_file() else None) == raw:
+                    if broken:
+                        path.rename(broken)
+                    temp.replace(path)
+                    return True, broken
+            finally:
+                temp.unlink(missing_ok=True)
+    return False, None
 
 
 def own_files(folder, pattern):
@@ -1013,6 +1243,28 @@ def own_files(folder, pattern):
     if not folder.is_dir() or linked(folder):
         return []
     return [p for p in folder.glob(pattern) if p.parent == folder and p.is_file() and not linked(p)]
+
+
+def on_timeline(work, rels):
+    """rels 里哪几份正放在时间线上：{文件: [集名]}。读过的素材表、改动记录里写着的不算。读不出来的那一集当它用着：宁可不删。"""
+    out = {}
+    for path in sorted((work / '时间线').glob('*.json')):
+        name, here = path.stem, set()
+        try:
+            doc = json.loads(path.read_text(encoding='utf-8-sig'))
+            left = [{k: v for k, v in doc.items() if k not in ('media', 'changes', 'about', 'saved_presets')} if isinstance(doc, dict) else doc]
+            while left:
+                x = left.pop()
+                if isinstance(x, (dict, list)):
+                    left += x.values() if isinstance(x, dict) else x
+                elif isinstance(x, str):
+                    here.add(x.replace('\\', '/').casefold())
+        except (OSError, ValueError, RecursionError):
+            name, here = f'{name}（读不出来，先当它用着）', None
+        for rel in rels:
+            if here is None or rel.casefold() in here:
+                out.setdefault(rel, []).append(name)
+    return out
 
 
 def size_words(n):
@@ -1043,7 +1295,8 @@ def look_only(work, rows, infos, problems, scratch, ffmpeg, ctx, began, budget):
             left = hard - 20 - (time.monotonic() - began)
             jpg = pics / f'{digest(r["rel"], source_stamp(r["abs"]), round(t, 3), cw * 2)}.jpg'
             if not jpg.is_file():
-                if left < 3 or still(ffmpeg, r['abs'], t, jpg, cw * 2, min(20, left)):
+                jpg, err = still(ffmpeg, r['abs'], t, jpg, cw * 2, min(20, left)) if left >= 3 else (jpg, '超时')
+                if err:
                     jpg = None
                     late.append(r['name'])
             got.append(jpg)
@@ -1059,7 +1312,7 @@ def look_only(work, rows, infos, problems, scratch, ffmpeg, ctx, began, budget):
     for gi, k in enumerate(range(0, len(cells), per), 1):
         dst = scratch / f'看_{gi}.jpg'
         left = hard - (time.monotonic() - began)
-        err = sheet(ffmpeg, cells[k:k + per], dst, cols, cw, max(3, min(60, left))) if left > 5 else '时间不够'
+        dst, err = sheet(ffmpeg, cells[k:k + per], dst, cols, cw, max(3, min(60, left))) if left > 5 else (dst, '时间不够')
         names = order[k:k + per] if three else order[k * cols:(k + per) * cols]
         if err:
             problems.append(f'核对图 {gi} 没拼成（{err}）')
@@ -1158,7 +1411,8 @@ def task_words(work, ctx):
 
 def run(args, ctx):
     work = Path(ctx['work']).resolve()
-    if not args or args[0] in ('-h', '--help', 'help') or any(x in ('-h', '--help') for x in args):
+    options = args[:args.index('--')] if '--' in args else args
+    if not args or args[0] == 'help' or any(x in ('-h', '--help') for x in options):
         return USAGE, 0 if args else 1
     stopping = ctx.get('stopping') or (lambda: False)
     fg = ctx.get('foreground_s')
@@ -1170,7 +1424,9 @@ def run(args, ctx):
         a = parser().parse_args(args)
         h = str(a.height).strip()
         height = 0 if h in ('0', '原样', '原始', 'src', 'source') else int(secs(h.lower().rstrip('p'), '--height'))
-        rows, problems, table = plan_rows(work, a)
+        sources = {a.given}
+        rows, problems, table = plan_rows(work, a, sources)
+        listed, clear = {r['name'].casefold() for r in rows}, not problems   # 单子上有哪几个名字；clear：每一行都读懂了
         without = left_out(work, a.without, a.why)
         out_dir = inside(work, a.to, '--to（放切好的片段的文件夹）', write=True)
         scratch = inside(work, (ctx.get('scratch') or '.creator/scratch') + '/clips', '草稿文件夹', write=True)
@@ -1224,7 +1480,28 @@ def run(args, ctx):
     for d in (out_dir, scratch):
         if os.path.lexists(d) and (linked(d) or not d.is_dir()):
             return f'没切：{d.relative_to(work).as_posix()} 不是真文件夹（是文件、链接或目录联接），换一个 --to。', 1
-    extras = []
+    # --only 只限制输出，其他行的原片也不能覆盖。硬链接、短文件名按文件身份比。
+    inputs = set()
+    try:
+        for src in sources:
+            try:
+                p = inside(work, src, '片源')
+            except Bad:
+                continue
+            if p.is_file():
+                st = p.stat()
+                inputs.add((st.st_dev, st.st_ino))
+
+        def is_source(path):
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                return False
+            return (st.st_dev, st.st_ino) in inputs
+
+    except OSError:
+        return '没切：核对不了片源和输出文件是否相同，检查文件是否被占用。', 1
+    counted = False   # 用户说了要几段，这次又是切整张单子：文件夹里多出来的不收拾掉，段数就不对
     folder = out_dir.relative_to(work)
     if folder.parts and folder.parts[0] in ('交付', '导出'):
         try:
@@ -1238,48 +1515,62 @@ def run(args, ctx):
             step = f'按用户要求改好「{a.given}」再用 clips 切。' if table else '按用户要求改好起止时间再用 clips 切。'
             return f'没切，原文件没动，{issue}{detail}。{step}', 1
         count, named = CLIP_N.search(task), clip_dir(task)
-        if count and not partial and (named is None or named == folder):
-            planned = {(r['name'] + ('.mp4' if infos[r['rel']]['video'] else '.wav')).casefold() for r in rows}
-            extras = [p for p in own_files(out_dir, '*') if p.suffix.lower() in ('.mp4', '.mov', '.mkv', '.webm', '.m4v', '.wav')
-                      and p.name.casefold() not in planned and not re.search(r'预览|480p', p.stem)]
+        counted = bool(count and not partial and (named is None or named == folder))
     out_dir.mkdir(parents=True, exist_ok=True)
     keys_dir = out_dir / '关键帧'
     if os.path.lexists(keys_dir) and linked(keys_dir):
         return f'没切：{keys_dir.relative_to(work).as_posix()} 是链接或目录联接，不往里写。', 1
     scratch.mkdir(parents=True, exist_ok=True)
     book_path = scratch / '记录.json'
-    book = load_book(book_path)
+    records = [p for p in own_files(scratch, '记录*.json') if re.fullmatch(r'记录(?:_\d+)?\.json', p.name)]
+    # 上次正被占着的，另存在编号的那份里。按条目并起来，同一条听后写的那份；哪一份里没有，不等于删掉了
+    before, book = load_book(book_path), {}
+    for p in sorted(records, key=lambda p: p.stat().st_mtime_ns):
+        book.update(load_book(p))
     rel_out = out_dir.relative_to(work).as_posix()
-    for left in [*out_dir.glob('*.切片中.*'), *(keys_dir.glob('*.tmp.jpg') if keys_dir.is_dir() and not linked(keys_dir) else [])]:
-        if left.is_file() and not linked(left):
-            drop(left)   # 上次超时留下的半截文件
     # 显卡编码挨个试，都不成自动改用处理器编码（不再要用户同意、加 --cpu；没有独立显卡的电脑也切得了）。--cpu 照旧只用处理器
     order = [CPU] if a.cpu else [*ENCODERS, CPU]
+    unchecked, failed = [], 0
     lines, notes, done_rows, left_rows, made, kept, used = [], [], [], [], 0, 0, set()
+    beside_old, untold = [], []   # 原名被占着、另存了的 [(原名, 另存成的)]；来历没记下来的关键帧
+    broken = {}   # 片源: 声音中间断过没有
     sheds, stay, bare, dressed, bared, refused = [], [], [], {}, {}, {}   # 没切成、同名的旧片段还在的； 水印这类没带上的；带着遮挡切的 {哪几件: [段名]}；写过原因不带的 {哪几件: [段名]}；码带不上、没切的 {为什么: [段名]}
 
-    def older(rel, dst, old):
-        """这一段没切成，同名的旧片段还在：不删（可能已经放在时间线上，也可能用户另外留着有用），说清别拿去发。"""
-        if dst.is_file():
+    def namesakes(first, mine):
+        """这一行的旧片段：占着原名的、切片记录认得的，和 名字_2 这样另存过、记录坏了或者文件搬过就认不出来的。别的行的不算。"""
+        its, more = first.relative_to(work).as_posix(), []
+        for p in own_files(out_dir, f'{glob_safe(first.stem)}_*{first.suffix}'):
+            if re.fullmatch(r'_\d+', p.stem[len(first.stem):]) and p.stem.casefold() not in listed and (book.get(p.relative_to(work).as_posix()) or dict(original=its)).get('original') == its:
+                more.append(p)
+        return [p for p in dict.fromkeys([first, *mine, *more]) if p.is_file()]
+
+    def older(first, mine):
+        """这一段没切成，同名的旧片段还在：不删（可能已经放在时间线上，也可能用户另外留着有用），说清别拿去发。另存过的那几份一起说。"""
+        here = namesakes(first, mine)
+        for p in here:
+            rel = p.relative_to(work).as_posix()
+            old = book.get(rel) or {}
             stay.append(f'{rel} 还在，' + ('它是以前写了原因、没带码切的' if old.get('bared') else '它是打这几处码以前切的') + '，里面没遮好，连同它的关键帧都别拿去发。'
-                        if old.get('stamp') == stamp(dst) else f'{rel} 还在，它不是这次切的，里面多半没遮，没看过别拿去发。')
-        elif keys := [x.relative_to(work).as_posix() for x in own_files(keys_dir, f'{glob_safe(dst.stem)}_关键帧*.jpg')]:   # 片段删了，关键帧还留着
+                        if old.get('stamp') == stamp(p) else f'{rel} 还在，它不是这次切的，里面多半没遮，没看过别拿去发。')
+        if not here and (keys := [x.relative_to(work).as_posix() for x in own_files(keys_dir, f'{glob_safe(first.stem)}_关键帧*.jpg')]):   # 片段删了，关键帧还留着
             stay.append(f'{"、".join(keys)} 还在，是以前抽的，里面多半没遮，没看过别拿去发。')
+    edition = software()
     pace = 0.5   # 起步按每秒片源 0.5 秒估；切完一段就换成这台机器的实际速度（4K 片源常常要 1.5 秒以上）
     for r in rows:
         info = infos[r['rel']]
         ext = '.mp4' if info['video'] else '.wav'
-        dst = out_dir / (r['name'] + ext)
-        rel = dst.relative_to(work).as_posix()
+        first = out_dir / (r['name'] + ext)
+        wanted = first.relative_to(work).as_posix()
         dumb = masked._unread(work) if info['video'] else []
         lost = [x for x in dumb if x not in without]
-        cut, shed, beside = r, '', []   # cut：照着切的那一行，起止挪到了整帧上；shed：收了头尾的话；beside：自己不带码，头尾紧挨着的是哪几件
+        cut, way, shed, beside = r, None, '', []   # cut：照着切的那一行，起止挪到了整帧上；way：带着哪几件码，正好有人在重做、读到一半的也从空的算起，不沿用上一行的；shed：收了头尾的话；beside：自己不带码，头尾紧挨着的是哪几件
         try:
             cut, way, shed = fitted(ffprobe, work, r, info, without) if info['video'] and not lost else (r, None, '')   # 打过码、去过水印的几秒，遮好的画面跟着切进去
             if info['video'] and not lost and not way:
                 beside = [x for x in near(work, r['rel'], cut['start'], cut['end'], 1 / (info.get('fps') or 25)) if x not in without]
         except masked.BROKEN:   # 正好有人在重做、删那几件
             lost = ['打过码的那几件']
+        aged = bool(way or beside)   # 带着码的、紧挨着码的
         if lost:
             no = ','.join(x.split('_')[0] for x in lost)
             way = dict(film='', layers=[], stop=f'后期里 {"、".join(lost)} 的记录（活.json）读不出来，看不出是不是给这几秒打过码，所以没交。正在做的，等它做完再跑同一条命令。'
@@ -1289,17 +1580,30 @@ def run(args, ctx):
             way = dict(way, bared=[*(f'{x}（记录读不出来）' for x in dumb), *way['bared']])
         films = [way['film'], *(x['file'] for x in way['layers'])] if way else []
         want = digest(r['rel'], source_stamp(r['abs']), round(r['start'], 3), round(r['end'], 3), height, a.mute, a.cpu,
-                      *([way['names'], round(way['at'], 3), way['layers'], [stamp(work / x) for x in films if x]] if way and any(films) else []), *([] if cut is r else [cut['start'], cut['end'], lead(cut)]))   # 码是后来做的、重做过的，要重切
-        if os.path.lexists(dst) and linked(dst):
-            problems.append(f'{r["where"]}：{rel} 是链接，不往里写')
-            continue
+                      *([way['names'], round(way['at'], 3), way['layers'], [stamp(work / x) for x in films if x]] if way and any(films) else []), *([] if cut is r else [cut['start'], cut['end'], lead(cut)]),
+                      *([dict(software=edition)] if aged else []))   # 码是后来做的、重做过的，要重切；带着码的、紧挨着码的，别的版本切的也重切：头尾怎么收改过，旧的那份可能多露一格。记录读不出来、写了原因不带的不在里面：这几秒没沾着别的码
+        # 这一行以前切的、没被人动过、也不是片源的那几份，新的在后。只接受同目录、同名自动编号的记录，不能按可编辑的记录任意读路径。
+        mine = [work / name for name, entry in book.items() if name == wanted or entry.get('original') == wanted and re.fullmatch(re.escape(wanted[:-4]) + r'_\d+' + re.escape(ext), name)]
+        mine = sorted((p for p in mine if not linked(p) and p.is_file() and book[p.relative_to(work).as_posix()].get('stamp') == stamp(p) and not is_source(p)), key=lambda p: p.stat().st_mtime_ns)
+        dst = next((p for p in reversed(mine) if book[p.relative_to(work).as_posix()].get('want') == want), mine[-1] if mine else first)
+        rel = dst.relative_to(work).as_posix()
         old = book.get(rel) or {}
+        drawn = {k: v for p in mine for part in ('was', 'frames') for k, v in (book[p.relative_to(work).as_posix()].get(part) or {}).items()}   # 这一行以前自己抽的关键帧
+        try:
+            unsure = clock.jump(r['abs'], work)
+        except clock.Unread:   # 查不成的照切
+            unsure = None
+        if unsure is not None and r['end'] > unsure + 1e-3:   # 时刻往回跳过的 ts、mpg，这一段说不准是哪一处：不切
+            refused.setdefault(clock.said(clock.EXPORT, r['rel']), []).append(r['name'])
+            older(first, mine)
+            continue
         if way and way['stop']:   # 码带不上：不切，关键帧也不出
             refused.setdefault(way['stop'], []).append(r['name'])
-            older(rel, dst, old)
+            older(first, mine)
             continue
-        fresh = old.get('want') == want and dst.is_file() and old.get('stamp') == stamp(dst)
-        over = [] if fresh or not info['video'] or not dst.is_file() else [
+        fresh = old.get('want') == want and not linked(dst) and not is_source(dst) and dst.is_file() and old.get('stamp') == stamp(dst) and bool((old.get('probe') or {}).get('video')) >= info['video']
+        stale = bool(beside and old) and old.get('software') != edition   # 紧挨着码、别的版本切的那一份：连同它的关键帧换在原来的名字上
+        over = [] if fresh or linked(dst) or not info['video'] or not dst.is_file() else [
             m['name'] for m in masked._masks(work) if m['kind'] and not m['auto'] and masked._same(work, dict(file=rel, sha='', size=0, quick=''), m['root'], sure=True)]
         on = [x for x in over if x not in without]
         if on:   # 要盖掉的这一份上面打过码：盖了，那处码就对不上了
@@ -1318,45 +1622,62 @@ def run(args, ctx):
                 left_rows.append(r)
                 continue
             t_enc = time.monotonic()
-            out = dst.with_name(f'{dst.stem}.待核.切片中{ext}') if way and way['layers'] or beside or cut.get('real') else dst   # 要核画面的先放旁边，核过了才换掉旧的那份
-            enc, err = encode(ffmpeg, cut, info, out, height, a.mute, order, budget - spent, work, way)
-            if enc and work_units > 0:
-                pace = (time.monotonic() - t_enc) / work_units   # 这台机器上切一秒片源（按 1080p 折算）实际要几秒
-            if not enc:
-                if err == '超时':
-                    left_rows.append(r)
-                elif err == FAR:
-                    problems.append(f'{r["where"]}（{r["name"]}）没切成：{err}。')
-                else:
-                    problems.append(f'{r["where"]}（{r["name"]}）没切成：{err}' + ('。显卡编码和处理器编码 libx264 都没切成，告诉用户这台电脑的 ffmpeg 可能不完整，换一个完整版再切。' if info['video'] else ''))
-                continue
-            if (way and way['layers'] or beside or cut.get('real')) and (why := astray(ffmpeg, ffprobe, work, cut, way or dict(layers=[]), out, max(10, budget - (time.monotonic() - began)))):
-                drop(out)
-                on = way['names'] if way and way['names'] else []
-                names = on or beside or cut.get('close') or ['后期里的码']
-                again = f'{"这几秒做过" if on else "这几秒紧挨着"} {"、".join(names)}，{why}，码会遮不到人，所以没交。' + (
-                    '这里画面停住或者帧率不匀，码从哪一帧起、到哪一帧完认不准：把起止点写得离码的头尾远一点，或者先把片子转成固定帧率、重新遮一遍再切。' if cut.get('uneven') else '') + f'要遮着：{in_turn(r["rel"], names)}'
-                refused.setdefault(again + '这样码会从头盖到尾。用户说这一段不用遮，才加上 --without 编号 --why 原因，照原片切。', []).append(r['name'])
-                older(rel, dst, old)
-                continue
-            if out != dst:
-                out.replace(dst)
+            with TempFolder(dir=out_dir) as staging:
+                out = Path(staging) / dst.name
+                if r['abs'] not in broken:   # 一份片源只问一次，切多少段都一样
+                    broken[r['abs']] = bool(not a.mute and info.get('audio') and holes(r['abs']))
+                enc, err = encode(ffmpeg, dict(cut, broken=broken[r['abs']]), info, out, height, a.mute, order, budget - spent, work, way, ffprobe)
+                if enc and work_units > 0:
+                    pace = (time.monotonic() - t_enc) / work_units   # 这台机器上切一秒片源（按 1080p 折算）实际要几秒
+                if not enc:
+                    if err == '超时':
+                        left_rows.append(r)
+                    elif err in (FAR, BLANK):
+                        problems.append(f'{r["where"]}（{r["name"]}）没切成：{err}。')
+                    else:
+                        problems.append(f'{r["where"]}（{r["name"]}）没切成：{err}' + ('。显卡编码和处理器编码 libx264 都没切成，告诉用户这台电脑的 ffmpeg 可能不完整，换一个完整版再切。' if info['video'] else ''))
+                    continue
+                if (way and way['layers'] or beside or cut.get('real')) and (why := astray(ffmpeg, ffprobe, work, cut, way or dict(layers=[]), out, max(10, budget - (time.monotonic() - began)))):
+                    drop(out)
+                    on = way['names'] if way and way['names'] else []
+                    names = on or beside or cut.get('close') or ['后期里的码']
+                    again = f'{"这几秒做过" if on else "这几秒紧挨着"} {"、".join(names)}，{why}，码会遮不到人，所以没交。' + (
+                        f'这里画面停住或者帧率不匀，码从哪一帧起、到哪一帧完认不准：把起止点写得离码的头尾远一点，或者先把片子转成固定每秒 30 帧的（{EVEN}），重新遮一遍再切。' if cut.get('uneven') else '') + f'要遮着：{in_turn(r["rel"], names)}'
+                    refused.setdefault(again + '这样码会从头盖到尾。用户说这一段不用遮，才加上 --without 编号 --why 原因，照原片切。', []).append(r['name'])
+                    older(first, mine)
+                    continue
+                got = probe(ffprobe, out)
+                if not got or not got.get('dur') or not (got.get('video') or got.get('audio')):
+                    problems.append(f'{dst.name} 切完读不到有效片段，请检查片源后重切这段')
+                    continue
+                try:   # 牵涉到码的（这次带着、上次带着、上面打过，紧挨着而且是别的版本切的），换掉自己以前切的那份，没遮的不留在原来的名字上；别的都另存，原来的不动
+                    if not ((way or over or old.get('veil') or stale) and dst in mine and replace(out, dst, old['stamp'])):
+                        dst = publish(out, first)
+                except OSError:
+                    problems.append(f'{r["where"]} 保存 {first.name} 失败，检查磁盘空间和文件夹权限。原文件没动。')
+                    continue
+                rel = dst.relative_to(work).as_posix()
             used.add(enc)
             if enc in dict(ENCODERS) or enc == CPU[0]:
                 order = [o for o in order if o[0] == enc] + [o for o in order if o[0] != enc]
-            got = probe(ffprobe, dst)
-            if not got or not got.get('dur') or not (got.get('video') or got.get('audio')):
-                problems.append(f'{dst.name} 切完读不到有效片段，请检查片源后重切这段')
-                continue
-            warn = scan(ffmpeg, dst, got.get('dur', 0), got.get('video'), got.get('audio'), max(5, budget - (time.monotonic() - began)))
-            book[rel] = {'want': want, 'stamp': stamp(dst), 'probe': got, 'warn': warn, 'frames': (old.get('frames') if old.get('want') == want else {}) or {}, **({'bared': way['bared']} if way and way['bared'] else {})}
+            book[rel] = {'want': want, 'original': wanted, 'software': edition, 'stamp': stamp(dst), 'probe': got, 'frames': (old.get('frames') if old.get('want') == want else {}) or {}, **({'veil': True} if way else {}), **({'bared': way['bared']} if way and way['bared'] else {})}
             made += 1
         else:
             kept += 1
+        if way:   # 占着原名的那一份，切片记录对不上（换过盘、上次切到一半停了、用户自己放的）也要点名：它就在交付文件夹里，看着像切好的
+            bare += [f'{p.relative_to(work).as_posix()} 还在，{"是以前切的" if p in mine else "它不是这次切的"}，里面多半没遮，没看过别拿去发，要用的是 {rel}。' for p in namesakes(first, mine) if p != dst]
+        if rel != wanted:
+            beside_old.append((wanted, rel))
         again = [x.split('_')[0] for x in way['names']] if way and films else []   # 原因里写了已经重做成哪一件、那一件也带着的，时间线上不再提
         dumb = [] if any(re.search(rf'(?<!\d){x}(?!\d)', a.why) for x in again) else dumb
-        if info['video'] and (not fresh or dumb):   # 记一笔它是哪份素材的哪几秒：以后才打码的，放上时间线、导出时还认得出来
-            masked.note_from(work, rel, later(way['pieces'] if way else [dict(file=r['rel'], at=0, long=cut['end'] - cut['start'], speed=1, **{'from': cut['start']})], lead(cut)), '切片段', dumb)
+        if info['video'] and (not fresh or dumb or book[rel].get('note_failed')):
+            pieces = way['pieces'] if way else [dict(file=r['rel'], at=0, long=cut['end'] - cut['start'], speed=1, **{'from': cut['start']})]
+            try:
+                masked.note_from(work, rel, later(pieces, lead(cut)), '切片段', dumb)
+                book[rel].pop('note_failed', None)
+            except OSError:
+                book[rel]['note_failed'] = True   # 重跑只补来历，不重新切片。
+                bare.append(f'{rel} 已切好。这一段有没有打码这次没记下来，软件现在查不出来，请核对画面后再用；想让软件能查，把同一条命令再跑一遍。')
         if way and way['said']:
             bare.append(f'{r["name"]}：{way["said"]}')
         bare += [f'{r["name"]}：两件码接头的那一帧（片段第 {max(0.0, t - lead(cut)):.2f} 秒）只遮了一件，{"、".join(names)} 那里没遮，发之前看一眼。' for t, names in seams(way)]
@@ -1367,10 +1688,17 @@ def run(args, ctx):
         if way and way['names'] and (way['film'] or way['layers']):
             dressed.setdefault('、'.join(way['names']), []).append(r['name'])
         rec = book[rel]
-        got, warn = rec.get('probe') or {}, list(rec.get('warn') or [])
-        # 关键帧：只抽变了的；这段从前抽过、这次单子上没有的，删掉自己抽的那几张
-        frames_now, fr_book = {}, rec.get('frames') or {}
-        drawn, veiled = old.get('frames') or {}, bool(way)   # 上次自己抽的是哪几张：重切时 rec 里的已经清空了，照上次的认；这几秒打没打过码
+        got = rec.get('probe') or {}
+        warn = scan_cached(rec, ffmpeg, dst, max(5, budget - (time.monotonic() - began)))
+        if warn is None:
+            unchecked.append(r['name'])
+            warn = []
+        elif warn:
+            failed += 1
+        # 只抽变了的。旧图可能已经被另一行引用，留着；这几秒打过码的，自己以前抽的那几张换掉或者删掉，没遮的不留。
+        frames_now, fr_book, was = {}, rec.get('frames') or {}, {}
+        ours = lambda p: not linked(p) and p.is_file() and not is_source(p) and drawn.get(p.relative_to(work).as_posix(), {}).get('stamp') == stamp(p)   # noqa: E731
+        veiled = bool(way)
         if r['frames']:
             keys_dir.mkdir(exist_ok=True)
         for k, t in enumerate(r['frames'], 1):
@@ -1396,26 +1724,39 @@ def run(args, ctx):
                 elif one and one['said'] and not (way and way['said']):
                     bare.append(f'{r["name"]} 的关键帧 {fmt(t)} 秒：{one["said"]}')
             fw = digest(r['rel'], source_stamp(r['abs']), round(t, 3), KEY_W, *extra)
-            if fr_book.get(jrel, {}).get('want') == fw and jpg.is_file() and fr_book[jrel].get('stamp') == stamp(jpg):
-                frames_now[jrel] = fr_book[jrel]
-                continue
-            if os.path.lexists(jpg) and linked(jpg):
-                problems.append(f'{jrel} 是链接，没抽')
-                continue
-            err = still(ffmpeg, pic, when, jpg, KEY_W, max(5, budget + 20 - (time.monotonic() - began)))
-            if err:
-                problems.append(f'{r["name"]} 关键帧 {fmt(t)} 秒没抽成：{err}')
-                continue
-            frames_now[jrel] = {'want': fw, 'stamp': stamp(jpg), 't': t}
+            prior = next((p for p in fr_book if fr_book[p].get('want') == fw and
+                          re.fullmatch(re.escape(jrel[:-4]) + r'(?:_\d+)?\.jpg', p) and
+                          not linked(work / p) and (work / p).is_file() and fr_book[p].get('stamp') == stamp(work / p)), None)
+            if prior:
+                jrel, shown = prior, dict(fr_book[prior])
+            else:
+                jpg, err = still(ffmpeg, pic, when, jpg, KEY_W, max(5, budget + 20 - (time.monotonic() - began)), stamp(jpg) if (veiled or stale) and ours(jpg) else '')
+                if err:
+                    problems.append(f'{r["name"]} 关键帧 {fmt(t)} 秒没抽成：{err}')
+                    continue
+                jrel, shown = jpg.relative_to(work).as_posix(), {'want': fw, 'stamp': stamp(jpg), 't': t}
+            frames_now[jrel] = shown
+            if info['video'] and (not prior or shown.pop('note_failed', None)):   # 这张图是哪份画面的哪一刻：以后发出去时，认得出这一刻要遮的有没有遮
+                # 写的秒数落在两帧中间的，抽到的是后面那一帧：记满一帧长（多一毫秒多，刚好跨过一帧的也够得着），那一帧才在里面
+                wide = math.floor((step + 0.0015) * 1000) / 1000
+                try:
+                    masked.note_from(work, jrel, [dict(file=rel if pic == dst else r['rel'] if pic == r['abs'] else Path(pic).relative_to(work).as_posix(), at=0, long=1000, speed=wide / 1000,
+                                                       **{'from': float(shot[0] if pic == r['abs'] else when)})], '关键帧')
+                except OSError:
+                    shown['note_failed'] = True   # 重跑只补来历，不重新抽
+                    untold.append(jrel)
         for jp in own_files(keys_dir, f'{glob_safe(r["name"])}_关键帧*.jpg'):
             jrel = jp.relative_to(work).as_posix()
             if jrel in frames_now:
                 continue
-            if jrel in drawn and drawn[jrel].get('stamp') == stamp(jp):
-                drop(jp)   # clips 自己抽的、没被动过、这次单子上没有了
-            elif veiled:
+            if ours(jp):
+                if not veiled:
+                    was[jrel] = drawn[jrel]
+                    continue
+                drop(jp)
+            if veiled and jp.exists():
                 bare.append(f'{jrel} 还在，不是这次抽的，里面多半没遮，没看过别拿去发。')
-        rec['frames'] = frames_now
+        rec['frames'], rec['was'] = frames_now, was
         r = dict(r, start=cut['start'] + lead(cut), end=cut.get('till', cut['end'])) if shed else r   # 收过头尾的，下面照收完的说
         outside = [t for t in r['frames'] if not (r['start'] - 0.01 <= t <= r['end'] + 0.01)]
         if outside:
@@ -1426,35 +1767,58 @@ def run(args, ctx):
         spec = (f'{got.get("w")}×{got.get("h")}，' if got.get('video') else '') + ('有声音' if got.get('audio') else '没有声音')
         size = dst.stat().st_size if dst.is_file() else 0
         lines.append(f'- {dst.name}  {r["rel"]} 的 {fmt(r["start"])} 到 {fmt(r["end"])} 秒，{fmt(got.get("dur") or want_dur)} 秒，{spec}，{size_words(size)}'
-                     + (f'；关键帧 {len(frames_now)} 张' if frames_now else '') + ('（没变，没重切）' if fresh else ''))
+                     + (f'；关键帧 {len(frames_now)} 张，' + '、'.join(frames_now) if frames_now else '') + ('（没变，没重切）' if fresh else ''))
         if warn:
             notes.append(f'{r["name"]}：' + '；'.join(warn))
         done_rows.append((r, dst, got, sorted(frames_now)))
-    # 单子上没有了、但是 clips 从前切到这个文件夹的
-    current = {d.relative_to(work).as_posix() for _, d, _, _ in done_rows} | {r_['name'] for r_ in left_rows} | {x for xs in refused.values() for x in xs}
-    stale = sorted(p.relative_to(work).as_posix() for p in own_files(out_dir, '*.mp4') + own_files(out_dir, '*.wav')
-                   if p.relative_to(work).as_posix() not in current and p.stem not in current
-                   and book.get(p.relative_to(work).as_posix(), {}).get('stamp') == stamp(p))
-    if table is None or a.only or a.partial:
-        stale = []
-    removed = []
-    if stale and a.clean and not problems and not left_rows and not refused:
-        for p in own_files(out_dir, '*.mp4') + own_files(out_dir, '*.wav'):
-            k = p.relative_to(work).as_posix()
-            if k not in stale or book.get(k, {}).get('stamp') != stamp(p):
+    # 文件夹里这次没交的。重切的另存成 名字_2，那一份才是单子上这一段，占着原名的旧那份才是多出来的：照这次真正交的文件算，不照单子上的名字算
+    rest, removed, uses = {}, [], {}   # rest：{文件: (这次交的是哪一份、单子上没有这一段的是空的, 是不是 clips 自己切的)}
+    if table is not None and not (a.only or a.partial):
+        newer = {r['name'].casefold(): d.relative_to(work).as_posix() for r, d, *_ in done_rows}
+        given = {k.casefold() for k in newer.values()}
+        for p in sorted(own_files(out_dir, '*')):
+            k, ext = p.relative_to(work).as_posix(), p.suffix.lower()
+            if k.casefold() in given or ext not in ('.mp4', '.mov', '.mkv', '.webm', '.m4v', '.wav'):
                 continue
-            frames = book[k].get('frames') or {}
-            for jp in own_files(keys_dir, f'{glob_safe(p.stem)}_关键帧*.jpg'):
+            rec = book.get(k) or {}
+            own = ext in ('.mp4', '.wav') and rec.get('stamp') == stamp(p) and not is_source(p)
+            if not own and (not counted or re.search(r'预览|480p', p.stem)):   # 用户自己放的，说了要几段的才提
+                continue
+            its = Path(rec.get('original') or k).stem if own else p.stem if p.stem.casefold() in listed else re.sub(r'_\d+$', '', p.stem)   # 它是哪一段的
+            new = newer.get(its.casefold()) or newer.get(p.stem.casefold(), '')
+            if new or clear and not listed & {its.casefold(), p.stem.casefold()}:   # 单子上有、这次没切成的那一段，旧的先留着，不提
+                rest[k] = new, own
+        uses = on_timeline(work, [*rest, *(j for k in rest for j in (book.get(k) or {}).get('frames') or {})]) if rest else {}
+
+    def said(k):
+        new, own = rest[k]
+        return Path(k).name + ('（这张单子上没有这一段）' if not new else f'（已由 {Path(new).name} 替代）' if own else f'（这次交的是 {Path(new).name}）')
+    if a.clean and not problems and not left_rows and not refused:
+        shown = {j for *_, frames in done_rows for j in frames}
+        for k in [k for k in rest if rest[k][1] and k not in uses]:   # 正放在时间线上的不删
+            p, frames = work / k, book[k].get('frames') or {}
+            for jp in own_files(keys_dir, f'{glob_safe(Path(book[k].get("original") or k).stem)}_关键帧*.jpg'):
                 j = jp.relative_to(work).as_posix()
-                if j in frames and frames[j].get('stamp') == stamp(jp):
+                if not is_source(jp) and j in frames and j not in shown and j not in uses and frames[j].get('stamp') == stamp(jp):
                     drop(jp)
             drop(p)
             if not p.exists():
-                removed.append(k)
+                removed.append(said(k))
                 book.pop(k, None)
-        stale = [k for k in stale if k not in removed]
+                rest.pop(k)
+    surplus = []
+    if mine := [k for k in rest if rest[k][1] and k not in uses]:
+        surplus.append(f'{rel_out}/ 里还有 clips 以前切的 {len(mine)} 段，不是这次交的：{"、".join(map(said, mine))}。'
+                       + ('这次没删：还没处理好的要先处理完，打开着它的软件要先关掉，再跑同一条命令' if a.clean else '不要了就在命令后面加 --clean 删掉（只删 clips 自己切的）'))
+    surplus += [f'时间线 {"、".join(uses[k])} 还在用 {said(k)}。先别删，也别移走：用 cut swap 把用到的地方换成 {Path(rest[k][0]).name + "，起点改过的重新对一遍入点（画面从哪开始）" if rest[k][0] else "别的片段"}，再跑同一条命令，加上 --clean' for k in rest if k in uses]
+    if others := [k for k in rest if not rest[k][1] and k not in uses]:
+        surplus.append(f'原文件已保留，请把不是这次交的 {len(others)} 段移出交付文件夹：{"、".join(map(said, others[:5]))}' + (' 等' if len(others) > 5 else ''))
+    notes += [f'{was} 已有同名文件，原文件已保留，这次交的另存为 {now}' + ('。旧的那份不要了，就去掉 --only、加上 --clean 再跑一遍这张单子' if table is not None and a.only else '')
+              for was, now in beside_old if was not in rest and (work / was).exists()]
+    if untold:
+        bare.append(f'{"、".join(untold[:3])}{f" 等 {len(untold)} 张" if len(untold) > 3 else ""} 已提取。这几张图有没有打码这次没记下来，软件现在查不出来，请核对画面后再用；想让软件能查，把同一条命令再跑一遍。')
     # 核对图：每段一行，左起头、中、尾，再往后是关键帧
-    sheets, used_pics = [], set()
+    sheets = []
     pics = scratch / '帧'
     seen_rows = [x for x in done_rows if (x[2] or {}).get('video')]   # 只有声音的段没有画面，不进核对图
     hard = budget + (HARD - BUDGET)
@@ -1473,26 +1837,36 @@ def run(args, ctx):
                 d = got.get('dur') or (r['end'] - r['start'])
                 for j, t in enumerate((min(0.1, d / 4), d / 2, max(0, d - 0.15))):
                     p = pics / f'{digest(dst.name, stamp(dst), round(t, 3), cw * 2)}.jpg'
-                    used_pics.add(p)
                     if p.is_file():
                         row.append(p)
                         continue
                     left = hard - (time.monotonic() - began)
-                    row.append(p if left > 3 and not still(ffmpeg, dst, t, p, cw * 2, min(20, left)) else None)
+                    p, err = still(ffmpeg, dst, t, p, cw * 2, min(20, left)) if left > 3 else (p, '超时')
+                    row.append(None if err else p)
                 row += [work / f for f in frames[:2]]
                 cells.append(row)
             dstp = scratch / f'核对_{gi}.jpg'
-            err = sheet(ffmpeg, cells, dstp, cols, cw, max(3, min(60, hard - (time.monotonic() - began))))
+            dstp, err = sheet(ffmpeg, cells, dstp, cols, cw, max(3, min(60, hard - (time.monotonic() - began))))
             if not err:
                 sheets.append((dstp.relative_to(work).as_posix(), [r['name'] for r, *_ in group]))
             else:
                 problems.append(f'核对图 {gi} 没拼成（{err}），用 look gallery {rel_out}/关键帧 看关键帧')
-        for old in own_files(pics, '*.jpg'):
-            if old not in used_pics:
-                drop(old)
-    tmp = book_path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(book, ensure_ascii=False, indent=1), encoding='utf-8')
-    tmp.replace(book_path)
+    if book != before:
+        try:
+            saved, broken = save_book(book_path, before, book)
+            if not saved:
+                notes.append('切片记录没能写上，正被别的程序用着或者是链接，下次可能会重切')
+            elif broken:
+                notes.append(f'以前的切片记录读不全，原来那份改名留在 {broken.relative_to(work).as_posix()}，这次重新记了')
+        except (OSError, ValueError, RecursionError):   # 正被占着：另存一份，读的时候认最新的
+            try:
+                with TempFolder(dir=scratch) as stage:
+                    tmp = Path(stage) / '记录.json'
+                    tmp.write_text(json.dumps(book, ensure_ascii=False, indent=1), encoding='utf-8')
+                    kept_at = publish(tmp, book_path)
+                notes.append(f'切片记录正被别的程序用着，这次的先另存在 {kept_at.relative_to(work).as_posix()}，下次一起认')
+            except (OSError, ValueError, RecursionError):
+                notes.append('切片记录没能写上，正被别的程序用着或者是链接，下次可能会重切')
     head = []
     if done_rows:
         enc_words = '、'.join(sorted(used)) if used else ''
@@ -1502,13 +1876,17 @@ def run(args, ctx):
     out = head + lines + [f'{"、".join(names)} 这几秒做过 {jobs}，切的时候已经一起带上了，遮住的地方还遮着。' for jobs, names in dressed.items()]
     out += sheds
     out += [f'{"、".join(names)} 照写的原因（{a.why.strip()}）没带 {jobs}，' + ('它遮的地方要是没有别的码盖着，就是原片的画面。' if '（记录读不出来）' in jobs else '那里是原片的画面。') for jobs, names in bared.items()]
-    extras = [p for p in extras if p.exists()]
-    if extras:
-        problems.append(f'原文件已保留，请把单子外的 {len(extras)} 段移出交付目录（{"、".join(p.name for p in extras[:5])}）')
+    if counted and surplus:   # 用户说了要几段：多出来的没收拾完，这件活就没办成。后台切完只看得到回话的末尾，怎么收拾写在那里
+        problems.append(f'文件夹里多出 {len(rest)} 段不是这次交的，怎么处理写在后面')
     if left_rows:
-        again = ' '.join(x if x and not any(c.isspace() for c in x) else f'"{x}"' for x in args)
+        if 'handoff' not in ctx:
+            return '还有片段没切完，请从软件里重新发起。', 1
+        files = ([a.given] if table else []) + list(dict.fromkeys(r['rel'] for r in rows))
+        again = ctx['handoff']('clips', *args, files=files)
         out.insert(0, f'已完成 {len(done_rows)} 段，还剩 {len(left_rows)} 段没切（{"、".join(r["name"] for r in left_rows)}）。交给后台接着切，'
-                   f"照抄 python .creator/kit/tool.py later '@clips' {again}" f'（切好的不会重切），有不依赖它的事先做，它切完软件会把结果发给你。')
+                   f"照抄 python .creator/kit/tool.py {again}" f'（切好的不会重切），有不依赖它的事先做，它切完软件会把结果发给你。')
+    if unchecked:
+        notes.append(f'有 {len(unchecked)} 段黑场和声音没查成（{"、".join(unchecked[:3])}），下次会补查')
     if notes:
         out.append('要看一眼：' + '；'.join(notes) + '。')
     if problems:
@@ -1518,10 +1896,9 @@ def run(args, ctx):
         out.insert(0, f'没切：{"、".join(lost)}，一共 {len(lost)} 段' + (f'，别的 {len(done_rows)} 段切好了' if done_rows else '') + '。' + ''.join(stay) + ' '.join((f'{"、".join(xs)}：' if len(refused) > 1 else '') + why for why, xs in refused.items()))
     if bare:
         out.insert(1 if refused else 0, '先看这个：' + ' '.join(bare))
-    if stale:
-        out.append(f'{rel_out}/ 里还有 clips 从前切的、这张单子上已经没有的：{"、".join(Path(k).name for k in stale)}。不要了就在命令后面加 --clean 删掉（只删 clips 自己切的）。')
+    out += [x + '。' for x in surplus]
     if removed:
-        out.append(f'按 --clean 删了从前切的 {"、".join(Path(k).name for k in removed)}（连同它们的关键帧）。')
+        out.append(f'已按 --clean 删掉 clips 以前切的 {len(removed)} 段，连同它们的关键帧：{"、".join(removed)}。')
     for path, names in sheets:
         out.append(f'核对图 {path}：从上往下是 {"、".join(names)}，每行左起是这段的头、中、尾，再往后是关键帧。用读图工具打开看过，再交给用户。')
     if any(r['frames'] for r, *_ in done_rows):
@@ -1531,7 +1908,8 @@ def run(args, ctx):
     ok = not problems and not left_rows and not refused
     if ctx.get('emit'):
         try:
-            ctx['emit']('cut', made=made, kept=kept, left=len(left_rows), problems=len(problems) + sum(map(len, refused.values())))
+            counts = dict(checked=len(done_rows) - len(unchecked), failed=failed, unchecked=len(unchecked))
+            ctx['emit']('cut', made=made, kept=kept, counts=counts, left=len(left_rows), problems=len(problems) + sum(map(len, refused.values())))
         except Exception:   # 记不上不影响回话
             pass
     return '\n'.join(out), 0 if ok else 1

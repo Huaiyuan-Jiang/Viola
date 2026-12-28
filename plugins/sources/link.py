@@ -10,6 +10,7 @@
 只用标准库，不引用 core，也不引用别的插件。
 """
 import contextlib
+import hashlib
 import json
 import os
 import tempfile
@@ -18,6 +19,8 @@ import stat
 import time
 import uuid
 from pathlib import Path
+
+from . import owned
 
 INTO = '素材/片源'
 BOOK = '.creator/外接片源.json'
@@ -285,6 +288,14 @@ def _own_into(work):
         raise Bad(f'项目里的 {INTO} 真实位置在项目外面，不往里接。请用户把它换成普通文件夹。')
 
 
+def _matches(e, st, path=None):
+    if not st.st_ino or st.st_ino != e.get('ino') or st.st_dev != e.get('dev'):
+        return False
+    return e.get('how') == 'link' or (e.get('how') == 'copy' and
+        st.st_size == e.get('size') and st.st_mtime_ns == e.get('mtime')
+        and path is not None and e.get('sha') == owned.fingerprint(path))
+
+
 def plan(work, given, name=None):
     """先看不动：每个文件是做硬链接（link）、要复制（copy）、已经接过（have），还是项目里同名的位置被别的文件占着（clash）。"""
     work = _project(work)
@@ -300,7 +311,9 @@ def plan(work, given, name=None):
         target = work / into / rel
         if target.exists():
             how = 'have' if _same(target, path) or any(f.get('rel') == f'{into}/{rel}' and f.get('how') == 'copy' and f.get('size') == st.st_size
-                                                         and f.get('mtime') == st.st_mtime_ns for f in book['files']) else 'clash'
+                                                         and st.st_ino and f.get('origin') == [st.st_dev, st.st_ino]
+                                                         and f.get('mtime') == st.st_mtime_ns and _matches(f, target.lstat(), target)
+                                                         and f['sha'] == owned.fingerprint(path) for f in book['files']) else 'clash'
         else:
             how = 'link' if _same_disk(st, work) else 'copy'
         files.append(dict(rel=f'{into}/{rel}', src=str(path), size=st.st_size, how=how))
@@ -312,39 +325,124 @@ def plan(work, given, name=None):
                 copy_bytes=copy_bytes, copy_seconds=round(copy_bytes / RATE), free=free, enough=copy_bytes + KEEP_FREE <= free)
 
 
-def _clean_partial(folder):
-    """上次复制到一半被停下、程序被关掉留下的 .<名字>.复制中。"""
-    if folder.is_dir():
-        for top, _dirs, files in os.walk(folder):
-            for name in files:
-                if name.startswith('.') and name.endswith(TEMP):
-                    try:
-                        os.remove(os.path.join(top, name))
-                    except OSError:
-                        pass
+class SavedCopy(OSError):
+    def __init__(self, tmp, error):
+        self.tmp = tmp
+        self.collision = isinstance(error, FileExistsError)
+        super().__init__(str(error))
+
+    def message(self, work):
+        if not self.tmp:   # 原件还在，自己写的那份已经收掉
+            return '改名没成功，可能正被别的程序占着，没有留下多余的文件。过一会儿同一条命令再跑一次'
+        return f'改名没成功，请查看保留的文件 {self.tmp.relative_to(work).as_posix()}'
 
 
 def _copy(src, dst, step):
-    tmp = dst.with_name('.' + dst.name + TEMP)
+    tmp = dst.parent / f'.{uuid.uuid4().hex}{TEMP}'
+    if os.name == 'nt':
+        import ctypes
+        import msvcrt
+        api = ctypes.WinDLL('kernel32', use_last_error=True)
+        api.CreateFileW.restype = ctypes.c_void_p
+        # CREATE_NEW，独占写入。进程中途退出时，Windows 关闭句柄就删除这份半成品。
+        handle = api.CreateFileW(str(tmp), 0x40010000, 0, None, 1, 0, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    else:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    complete = False
     try:
-        with open(src, 'rb') as a, open(tmp, 'wb') as b:
+        with os.fdopen(fd, 'wb') as b, contextlib.ExitStack() as stack:
+            if os.name == 'nt':
+                owned.set_info(b, 4, ctypes.c_int(1))  # FileDispositionInfo
+            a = stack.enter_context(open(src, 'rb'))
+            sha = hashlib.sha256()
             while chunk := a.read(CHUNK):
+                sha.update(chunk)
                 b.write(chunk)
                 step(len(chunk))
-        st = os.stat(src)
+            st = os.fstat(a.fileno())
+            if os.name == 'nt':
+                b.flush()
+                owned.set_info(b, 4, ctypes.c_int(0))
+        complete = True
         os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        copied = tmp.stat()
+        if os.name == 'nt':
+            os.rename(tmp, dst)
+            with contextlib.suppress(OSError):   # U 盘常用的格式改成更长的名字会换文件号，记改好以后的。内容另有校验值，中间被换掉也认得出
+                copied = os.lstat(dst)
+        else:
+            os.link(tmp, dst)
+            tmp.unlink()
+        return copied, owned.identity(st), sha.hexdigest()
+    except BaseException as error:
+        if complete:
+            if isinstance(error, OSError):
+                gone = False
+                with contextlib.suppress(OSError):   # 原件还在、内容一样，就收掉自己刚写的这份，照平常的没复制成说
+                    gone = owned.discard(tmp, owned.identity(tmp.stat()), sha.hexdigest(), src, owned.identity(st))
+                if not gone:
+                    raise SavedCopy(tmp, error) from error
+                if not isinstance(error, FileExistsError):
+                    raise SavedCopy(None, error) from error
+        elif os.name != 'nt':  # Windows 写入时已由句柄负责收掉半份。
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         raise
+
+
+def _other_names(src):
+    # Windows 可以枚举同一文件的其他硬链接，不用在原片上另写标记。
+    import ctypes
+    api = ctypes.WinDLL('kernel32')
+    api.FindFirstFileNameW.restype = ctypes.c_void_p
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.c_ulong(len(buf))
+    handle = api.FindFirstFileNameW(str(src), 0, ctypes.byref(length), buf)
+    if handle == ctypes.c_void_p(-1).value:
+        return
+    handle = ctypes.c_void_p(handle)
+    try:
+        while True:
+            yield Path(src.drive + buf.value)
+            length.value = len(buf)
+            if not api.FindNextFileNameW(handle, ctypes.byref(length), buf):
+                break
+    finally:
+        api.FindClose(handle)
+
+
+def _original_readonly(src, st, projects):
+    if not readonly(st) or st.st_nlink == 1:
+        return readonly(st)
+    # 只继承其他项目核对过的原始属性，旧账或无法核实时保留只读。
+    if os.name == 'nt':
+        for name in list(_other_names(src)):
+            if name == src:
+                continue
+            for root in name.parents:
+                if not name.is_relative_to(root / INTO):
+                    continue
+                try:
+                    if linked(_home(root) / Path(BOOK).name):
+                        continue
+                    if root not in projects:
+                        projects[root] = {root / r['rel']: r for r in read_book(root)['files']
+                                          if r.get('how') == 'link' and r.get('original_known')}
+                    row = projects[root].get(name)
+                    if row and _matches(row, st):
+                        return row.get('was_readonly') is not False
+                except (Bad, OSError, KeyError, AttributeError, TypeError):
+                    continue
+    return True
 
 
 def add(work, given, name=None, copy=False, progress=None, stop=None):
     """接进来：能做硬链接的都做上并设只读；要复制的，copy=True 才复制，不然原样报回去等用户点头。
     progress({'index','count','name','done','total'}) 复制途中最多每 0.2 秒报一次；stop() 回真就停下，复制到一半的那个删掉。"""
+    projects = {}
     p = plan(work, given, name)
     work = _project(work)
     book, now = read_book(work), time.strftime('%Y-%m-%dT%H:%M:%S')
@@ -352,7 +450,6 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
     if not any(f.get('into') == p['into'] for f in book['folders']):
         book['folders'].append({'into': p['into'], 'from': p['source'], 'at': now})
     done = dict(linked=[], copied=[], have=[f['rel'] for f in p['files'] if f['how'] == 'have'], clash=p['clash'], failed=[], need_copy=[])
-    _clean_partial(work / p['into'])
     try:
         for f in p['files']:
             if f['how'] != 'link':
@@ -360,6 +457,7 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
             target, src = work / f['rel'], Path(f['src'])
             target.parent.mkdir(parents=True, exist_ok=True)
             before = os.stat(src)
+            was_readonly = _original_readonly(src, before, projects)
             try:
                 os.link(src, target)
             except OSError as error:   # 这个盘不支持硬链接（FAT、exFAT、网络盘），或者没有权限：改成要复制
@@ -368,12 +466,17 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
             try:
                 set_readonly(target, True)
             except OSError as error:   # 设不上只读就不留这个链接：没有保护的链接，写一下就改到原片
-                os.remove(target)
-                done['failed'].append(dict(rel=f['rel'], why=f'设不上只读（{why(error)}），没有接'))
+                ident = owned.identity(before)
+                try:
+                    undone = owned.discard(target, ident, None, src, ident, link=True)
+                except OSError:
+                    undone = False
+                note = '没有接' if undone else '项目里的文件已保留，请核对后再用'
+                done['failed'].append(dict(rel=f['rel'], why=f'设不上只读（{why(error)}），{note}', saved=not undone))
                 continue
             book['files'] = [e for e in book['files'] if e.get('rel') != f['rel']] + [dict(
                 rel=f['rel'], src=f['src'], how='link', size=f['size'], dev=before.st_dev, ino=before.st_ino, at=now,
-                was_readonly=readonly(before) and before.st_nlink == 1)]   # 已经有别的名字（别的项目接过）时的只读算我们设的
+                was_readonly=was_readonly, original_known=True)]   # 不记内容校验值：几十 GB 要读好几分钟，取消时卷号、文件号就认得出
             done['linked'].append(f['rel'])
         need = [f for f in p['files'] if f['how'] == 'copy']
         total = sum(f['size'] for f in need)
@@ -395,10 +498,18 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
                         progress(dict(index=index, count=len(need), name=Path(f['rel']).name, done=got[0], total=total))
                 target = work / f['rel']
                 target.parent.mkdir(parents=True, exist_ok=True)
-                _copy(f['src'], target, step)
-                st = os.stat(target)
+                try:
+                    st, origin, sha = _copy(f['src'], target, step)
+                except SavedCopy as error:
+                    if error.collision:
+                        done['clash'].append(f['rel'])
+                    done['failed'].append(dict(rel=f['rel'], why=error.message(work), saved=bool(error.tmp)))
+                    continue
+                except FileExistsError:
+                    done['clash'].append(f['rel'])
+                    continue
                 book['files'] = [e for e in book['files'] if e.get('rel') != f['rel']] + [dict(
-                    rel=f['rel'], src=f['src'], how='copy', size=st.st_size, mtime=st.st_mtime_ns, at=now)]
+                    rel=f['rel'], src=f['src'], how='copy', origin=origin, sha=sha, dev=st.st_dev, ino=st.st_ino, size=st.st_size, mtime=st.st_mtime_ns, at=now)]
                 done['copied'].append(f['rel'])
     except Stopped:
         done['stopped'] = True
@@ -411,6 +522,10 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
     return done
 
 
+def _legacy_copy(row):
+    return row.get('how') == 'copy' and not any(k in row for k in ('sha', 'origin', 'dev', 'ino'))
+
+
 def listing(work):
     """接进来的每个文件现在怎样：ok、gone（项目里这个名字被删了）、changed（这个名字现在是另一个文件了）。"""
     work = _project(work)
@@ -418,11 +533,11 @@ def listing(work):
     for e in book['files']:
         path = work / e['rel']
         try:
-            st = os.stat(path)
+            st = os.lstat(path)
         except OSError:
             state = 'gone'
         else:
-            state = 'ok' if e.get('how') == 'copy' or (st.st_ino == e.get('ino') and st.st_dev == e.get('dev')) else 'changed'
+            state = 'legacy_copy' if _legacy_copy(e) else 'ok' if _matches(e, st, path) else 'changed'
         out.append(dict(e, state=state, origin_there=Path(e['src']).is_file()))
     return dict(folders=book['folders'], files=out)
 
@@ -443,36 +558,48 @@ def remove(work, rel):
     hits = [e for e in book['files'] if e['rel'] == rel or e['rel'].startswith(rel + '/')] if rel else []
     if not hits:
         raise Bad(f'{rel or "（没写）"} 不是接进来的片源，没有删。只能取消 {INTO}/ 下面接进来的文件或文件夹，sources list 看有哪些。')
-    removed, kept, busy = [], [], []
+    removed, kept, busy, stuck, legacy_restored = [], [], [], [], []
+    legacy_copies = []
     for e in hits:
         path = work / e['rel']
         if not _within(work / INTO, Path(os.path.normpath(path))):   # 记录里的位置不在 素材/片源 里（记录被手改过）：不碰它
             kept.append(e['rel'])
             continue
         try:
-            st = os.stat(path)
-        except OSError:
+            st = os.lstat(path)
+        except FileNotFoundError:
             st = None
-        mine = st is not None and (e.get('how') == 'copy' or (st.st_ino == e.get('ino') and st.st_dev == e.get('dev')))
-        if st is not None and not mine:   # 这个名字已经换成别的文件了：不删，只从记录里去掉
-            kept.append(e['rel'])
-        elif mine:
-            if readonly(st):
-                set_readonly(path, False)
-            try:
-                os.remove(path)
-            except OSError:   # 被播放器、剪辑软件开着：删不掉的名字还连着原片，只读放回去，留在记录里，关掉后再取消
-                if readonly(st):
-                    with contextlib.suppress(OSError):
-                        set_readonly(path, True)
-                busy.append(e['rel'])
+        except OSError:
+            busy.append(e['rel'])
+            continue
+        if st is not None:
+            if _legacy_copy(e):
+                kept.append(e['rel'])
+                legacy_copies.append(e['rel'])
                 continue
-            origin = Path(e['src'])
-            if e.get('how') == 'link' and origin.is_file() and os.stat(origin).st_ino == e.get('ino'):
-                set_readonly(origin, os.stat(origin).st_nlink > 1 or bool(e.get('was_readonly')))
-            removed.append(e['rel'])
+            hard = e.get('how') == 'link'
+            ident = [e.get('dev'), e.get('ino')]
+            # 0.1.34、0.1.35 只给硬链接记卷号、文件号、大小和原来的只读属性。
+            legacy = hard and 'sha' not in e and 'original_known' not in e and type(e.get('was_readonly')) is bool
+            # 旧版遇到已有硬链接的只读原片也记 False。只在锁内确实恢复可写后提醒。
+            restore = (legacy or e.get('original_known') is True) and e.get('was_readonly') is False
+            try:
+                if (not _within(work / INTO, _real(path)) or owned.identity(st) != ident
+                        or not hard and (e.get('how') != 'copy' or st.st_size != e.get('size') or st.st_mtime_ns != e.get('mtime'))
+                        or (hard and st.st_nlink < 2) or _within(work, _real(e['src']))
+                        or not owned.discard(path, ident, e.get('sha'), e['src'], ident if hard else e.get('origin'),
+                                             link=hard, restore=restore,
+                                             on_restore=legacy_restored.append if legacy else None)):
+                    kept.append(e['rel'])
+                    if hard:
+                        continue
+                else:
+                    removed.append(e['rel'])
+            except OSError as error:   # 两种删除办法这个盘都不认的，再试也一样，另说
+                (stuck if getattr(error, 'winerror', None) in owned.NO_EX else busy).append(e['rel'])
+                continue
         book['files'].remove(e)
-    folders = {e['rel'].rsplit('/', 1)[0] for e in hits}
+    folders = {rel.rsplit('/', 1)[0] for rel in removed}
     for folder in sorted(folders, key=len, reverse=True):   # 空了的文件夹一路删到 素材/片源 为止
         d = work / folder
         while d != work / INTO and _within(work / INTO, d):
@@ -483,4 +610,4 @@ def remove(work, rel):
             d = d.parent
     book['folders'] = [f for f in book['folders'] if any(e['rel'].startswith(f['into'] + '/') for e in book['files'])]
     commit_book(work, start, book)
-    return dict(removed=removed, kept=kept, busy=busy)
+    return dict(removed=removed, kept=kept, busy=busy, stuck=stuck, legacy_restored=len(legacy_restored), legacy_copies=legacy_copies)

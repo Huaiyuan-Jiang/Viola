@@ -26,6 +26,7 @@ from . import picture_facts
 from . import reply_measure
 from . import quiet_film
 from . import unmasked
+from .new_files import publish, save_text
 from .main import DIR, FORMAT, HIDE, Bad, hear_from, inside, junction_or_link, read
 
 # 给用户看的句子：改时间线每一步的那一句（成员动态、光标牌、现场记录和时间线文件 changes 里的 what）都从这张表里取，用 fill 填变量。
@@ -331,7 +332,7 @@ HOW['transition'] = ('例子是 cut transition 第1集 dissolve --dur 0.5。默�
                      '转场只在两段之间；片头第一段要用入场动画（cut style 集名 in-fade 片段）或 cut fx 集名 blur-in 片段。'
                      '只给首尾相接的可见画面加转场，不填空隙。加 --replace 可替换已有的。none 清除这条轨所有转场。'
                      '只改一个切点时，用 cut set 第1集 c_ab12 transition=dissolve:0.5，编号写左边片段。')
-HOW['swap'] = ('例如 cut swap 第1集 --rows 白模/出图/开场/进时间线.csv。用同一场景新出的预演片，表里依次写素材、从第几秒、用几秒、为什么。'
+HOW['swap'] = ('例如 cut swap 第1集 --rows 白模/出图/开场/预演_v2.csv。用同一场景新出的预演片，每一版的剪辑表和小片同名。表里依次写素材、从第几秒、用几秒、为什么。'
                '第四列要带镜号，例如「镜2 推门」。只更新同一来源文件夹里的整组镜头，保留剪过的入点、时长、位置、音轨和字幕。'
                '有镜号对不上、原入点不明或镜头不够长，这一批都不改。先用 cut show 集名 核对，单独换一段用 cut swap 集名 片段 素材 --in 秒。')
 HOW['curve'] = ('例：cut curve 第1集 c_ab12 --prop scale --at 2 --handles 0.1 0.9。'
@@ -728,8 +729,11 @@ def bring_in(work, mrel, mpath):
         if junction_or_link(dest) or not live.plain_file(dest):
             raise Bad(f'{PROCESSED}/{dest.name} 不是独立文件。请换个文件名。')
         if not dest.exists():
-            with mpath.open('rb') as source, dest.open('xb') as target:
-                shutil.copyfileobj(source, target)
+            from .temp_folder import TempFolder
+            with TempFolder(dir=folder) as stage:
+                tmp = Path(stage) / dest.name
+                shutil.copyfile(mpath, tmp)
+                dest = publish(tmp, folder / Path(mrel).name)
             break
         if dest.is_file() and dest.stat().st_size == Path(mpath).stat().st_size and filecmp.cmp(dest, mpath, shallow=False):
             break
@@ -2065,7 +2069,7 @@ def side_levels(mpath, start):
         return None
     seek, cut = hear_from(mpath, start, 10)
     try:
-        done = subprocess.run([exe, '-v', 'info', '-nostdin', *seek, '-i', str(mpath), '-filter_complex',
+        done = subprocess.run([exe, '-v', 'info', '-nostdin', '-dts_delta_threshold', '1000000', *seek, '-i', str(mpath), '-filter_complex',
                                f'[0:a:0]{cut},channelsplit=channel_layout=stereo[l][r];[l]volumedetect[a];[r]volumedetect[b]', '-map', '[a]', '-f', 'null', '-', '-map', '[b]', '-f', 'null', '-'],
                               capture_output=True, timeout=20, creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -2251,7 +2255,7 @@ def add_one(work, me, a, sets, gap, got, planned, draft=None, *, batch=None):
 # 单子（cut add 集名 --rows）：表头认的写法，和没有表头时一列一列的先后
 ROW_HEADS = {'media': ('素材', 'media', '文件', 'file'), 'in': ('从第几秒', 'in', '入点'), 'dur': ('用几秒', 'dur', 'duration', '长度', '时长'),
              'at': ('放在第几秒', 'at', 'start', '位置'), 'track': ('轨', 'track', '轨道'), 'why': ('为什么', 'why', '理由'),
-             'cue': ('对着', '对着哪句', 'cue')}
+             'cue': ('对着', '对着哪句', 'cue'), 'origin': ('原行号',)}
 HEAD_OF = {word.lower(): key for key, words in ROW_HEADS.items() for word in words}
 ROW_ORDER = ('media', 'in', 'dur', 'at', 'why')
 ROWS_HOW = ('每行一段，依次写 素材、从第几秒、用几秒、放在第几秒、为什么（.tsv 用 Tab 隔开，.csv 用逗号）；第一行可以写表头：素材、从第几秒、用几秒、放在第几秒、轨、为什么'
@@ -2461,7 +2465,7 @@ def anchor_rows(work, doc, rel, rows, track_given, packed):
     return got
 
 
-def check_rows(work, doc, name, rel, rows, track_given, why_given, replacing=False, packed=False, refs=None, cancelled=None):
+def check_rows(work, doc, name, rel, rows, track_given, why_given, replacing=False, packed=False, refs=None, cancelled=None, speed=1):
     """动手前把整张单子查一遍：素材在不在项目里、能不能放上那条轨、从第几秒起用几秒有没有超出素材、和轨上已有的片段或单子里别的行重不重叠。
     都对回 [{line, media, in, dur, at, track, why}]（位置都算好）；有一行不对就 Bad，列出每一行错在哪、怎么改。"""
     wrong, out, cursor, laid, seen, clash, stacked = {}, [], {}, {}, {}, False, False
@@ -2478,9 +2482,7 @@ def check_rows(work, doc, name, rel, rows, track_given, why_given, replacing=Fal
                 want = row.get('track') or track_given or lane
                 if not want:
                     raise Bad('「空」的一行要知道空在哪条轨：轨那一格写轨号，或者命令加 --track。')
-                t = next((x for x in doc['tracks'] if x.get('id') == want), None) or next((x for x in doc['tracks'] if x.get('name') == want), None)
-                if t is None:
-                    raise Bad(f'没有 {want} 这条轨。现有的轨：{"、".join(label(x) for x in doc["tracks"])}；轨写编号，比如 a1。')
+                t = track_of(doc, want)
                 length = number(row.get('dur') or '', '用几秒') if row.get('dur') else 0.0
                 if length <= EPS:
                     raise Bad('「空」的一行用几秒那一格写空出多少秒，比如 0.5。')
@@ -2535,15 +2537,15 @@ def check_rows(work, doc, name, rel, rows, track_given, why_given, replacing=Fal
                 raise Bad('从第几秒不能是负数：它是从素材的第几秒开始用。')
             full = (info or {}).get('duration') if kind != 'image' else None
             if given_dur:
-                length = span(g, given_dur, 1, '用几秒') if frame_count(given_dur) is not None else number(given_dur, '用几秒')
+                length = span(g, given_dur, speed, '用几秒') if frame_count(given_dur) is not None else number(given_dur, '用几秒')
             else:
-                length = 3.0 if kind == 'image' else (full - inn) if full else None
+                length = 3.0 if kind == 'image' else (full - inn) / speed if full else None
                 if length is None:
                     raise Bad(f'读不出 {mrel} 有多长，用几秒那一格要写。')
             if length <= EPS:
                 raise Bad('用几秒要大于 0。' if row.get('dur') else f'{mrel} 从第 {sec(inn)} 秒起已经没有可用的了。')
-            if full and inn + length > full + 0.05:
-                raise Bad(f'{mrel} 只有 {sec(full)} 秒，从第 {sec(inn)} 秒起用 {sec(length)} 秒超出了。用几秒改成不超过 {sec(max(0.0, full - inn))}，或者把从第几秒往前挪。')
+            if full and inn + length * speed > full + 0.05:
+                raise Bad(f'{mrel} 只有 {sec(full)} 秒，从第 {sec(inn)} 秒起用 {sec(length)} 秒超出了。用几秒改成不超过 {sec(max(0.0, (full - inn) / speed))}，或者把从第几秒往前挪。')
             at = '' if packed else (row.get('at') or '')   # --packed：放在第几秒那一列不管，一段接一段
             start = cursor.get(t['id'], tail(t)) if at.lower() in ('', 'end', '尾', '最后') else snapped(
                 number(at, '放在第几秒'), [c['start'] + c['duration'] for c in t['clips']] + [x[1] for x in laid.get(t['id'], [])])
@@ -2627,7 +2629,9 @@ def add_rows(work, me, argv, ctx=None):
             raise Bad('混合编辑的轨道和属性要写在对应行里，不接受整轨替换或自动排布。')
         return mixed_rows.commit(work, me, a, ctx, name, doc, original, rel)
     rrel, raw = atomic_rows.snapshot(work, a.rows)
-    atomic = guarded_rows(argv, ctx)
+    rates = [(k, v) for k, v in sets if k == 'speed']
+    speed = apply_sets('video', dict(id='x', start=0, duration=1, media='x'), rates).get('speed', 1)
+    atomic = guarded_rows(argv, ctx) or bool(rates)
     if atomic:
         atomic_rows.verify(a, ctx, rrel, raw, rel, original)
     _, rows = read_rows(work, a.rows, source=(rrel, raw))
@@ -2635,13 +2639,15 @@ def add_rows(work, me, argv, ctx=None):
     refs = {} if atomic else None
     anchored = anchor_rows(work, doc, rrel, rows, a.track, a.packed)
     try:
-        todo = check_rows(work, doc, name, rrel, rows, a.track, a.why, a.replace, a.packed, refs)
+        todo = check_rows(work, doc, name, rrel, rows, a.track, a.why, a.replace, a.packed, refs, speed=speed)
     except Bad as hit:
         if not (anchored or {}).get('filled'):
             raise
         raise Bad(f'{hit}\n（第 {"、".join(map(str, anchored["filled"][:12]))} 行的用几秒单子里没写，是软件照「对着」排到同一条轨下一行开始算的；视频不够长就在这几行写上用几秒。）') from None
+    if atomic:
+        atomic_rows.same_lanes(work, a, rrel, name, doc, todo)
     if a.fit:
-        todo = fit_rows(work, doc, name, rrel, rows, todo, a, refs, set(anchored) - {'notes', 'filled'})
+        todo = fit_rows(work, doc, name, rrel, rows, todo, a, refs, set(anchored) - {'notes', 'filled'}, speed)
     if anchored:
         for r in todo:
             r['anchor'] = anchored.get(r['line'])
@@ -2654,7 +2660,7 @@ def add_rows(work, me, argv, ctx=None):
             apply_sets(kind, dict(id='c_0', start=0.0, duration=1.0, media='x'), [kv for kv in sets if kv[0] != 'keys'])
         except Bad as hit:
             raise Bad(f'命令后面的 键=值 套不到这张单子的段上，一段都没放：{hit}') from None
-    sheet = dict(rel=rrel, sha=hashlib.sha256(raw).hexdigest(), track=a.track, packed=a.packed, fitted=a.fit, anchored=bool(anchored))
+    sheet = dict(rel=rrel, sha=hashlib.sha256(raw).hexdigest(), track=a.track, packed=a.packed, fitted=a.fit, anchored=bool(anchored), sets=sets, why=a.why)
     if atomic:
         return atomic_rows.commit(work, me, a, ctx, sets, name, doc, original, rrel, raw, todo, gaps, refs, sheet)
     each_set = [f'{k}={v}' for k, v in sets]   # --rows 要收 volume=0 这类键值
@@ -2719,7 +2725,7 @@ def main_video(doc):
     return next((t for t in video if t.get('main')), video[0] if video else None)
 
 
-def fit_rows(work, doc, name, rel, rows, todo, a, refs, tied=()):
+def fit_rows(work, doc, name, rel, rows, todo, a, refs, tied=(), speed=1):
     """--fit：单子里放到主画面轨、没写「对着」的行按同一个比例收放（放在第几秒和用几秒一起），从第一行排到声音结尾（口播、配乐里最晚完的那个）。
     叠加轨上的行、照「对着」排好的行不动（原来对着排好的起点被再乘一遍，叠加的小标也被拉到口播结尾）。
     总长对齐这一步交给软件算。收放后整张单子照常再查一遍。"""
@@ -2742,7 +2748,7 @@ def fit_rows(work, doc, name, rel, rows, todo, a, refs, tied=()):
         row['at'], row['dur'] = repr(r6(lo + (r['at'] - lo) * k)), repr(r6(r['dur'] * k))
     notes.append(f'{main["id"]} 上 {len(rs)} 行的放在第几秒和用几秒都乘了 {k:.3f}，从第 {sec(lo)} 秒排到{what}结尾第 {sec(said)} 秒')
     try:
-        out = check_rows(work, doc, name, rel, rows, a.track, a.why, a.replace, a.packed, refs)
+        out = check_rows(work, doc, name, rel, rows, a.track, a.why, a.replace, a.packed, refs, speed=speed)
     except Bad as hit:
         raise Bad(f'按 --fit 收放以后（{"；".join(notes)}）：{hit}') from None
     for r in out:
@@ -2768,9 +2774,13 @@ def rows_summary(work, name, doc, todo, gaps, ids, lanes, sides, soft, cleared, 
         text += ('照「对着」排的：' + '；'.join(f'第 {r["line"]} 行对着{r["anchor"]}，从第 {sec(round(r["at"], 3))} 秒排到 {sec(round(r["at"] + r["dur"], 3))} 秒'
                                           for r in tied[:12]) + (f' 等 {len(tied)} 行' if len(tied) > 12 else '') + '。')
     notes = next((r['anchor_notes'] for r in todo if r.get('anchor_notes')), [])
+    # --replace 会清空表里涉及的整条轨。只在轨上恰好全是本次放入的段时建议重排。
+    if sheet:
+        all_ids = {c['id'] for tid in lanes for c in tracks[tid]['clips']}
+        sheet = dict(sheet, revision=revision) if all_ids == set(ids) else None
     if notes:
         text += ('这几行写的放在第几秒和它对着的那句话差一秒以上，照写的秒数放了：' + '；'.join(notes[:8]) + (f' 等 {len(notes)} 行' if len(notes) > 8 else '')
-                 + '。要照口播排，把这几行的放在第几秒和用几秒清空，加 --replace 再放一次。')
+                 + ('。要照口播排，把这几行的放在第几秒和用几秒清空，加 --replace 再放一次。' if sheet else '。'))
     if soft:
         text += f'声音头尾已默认各带 {int(FADE * 1000)} 毫秒淡入淡出（防剪开处咔哒；哪段不要就 cut set 片段 fade_in=0 fade_out=0）。'
     music = next((m for m in (voice_on_music(work, name, tracks[tid], [r['media'] for r in todo if r['track'] == tid]) for tid in lanes) if m), '')
@@ -2796,8 +2806,14 @@ def fit_again(name, sheet, t, placed, doc=None):
     if (not sheet or sheet.get('fitted') or sheet.get('anchored') or len([c for c in t['clips'] if isinstance(c, dict)]) != placed
             or (doc is not None and (main_video(doc) or {}).get('id') != t.get('id'))):
         return ''
+    args = [f'{k}={v}' for k, v in sheet['sets']]
+    if sheet['why']:
+        args.append('--why=' + sheet['why'])
+    if any(re.search(r'["\r\n]', arg) for arg in args):
+        return ''
     return (f'cut add {quoted(name)} --rows {quoted(sheet["rel"])}' + (f' --track {quoted(sheet["track"])}' if sheet.get('track') else '')
-            + (' --packed' if sheet.get('packed') else '') + f' --replace --fit --expect-sha256 {sheet["sha"]}')
+            + (' --packed' if sheet.get('packed') else '') + f' --replace --fit --expect-sha256 {sheet["sha"]} --expect-version {sheet["revision"]}'
+            + ''.join(' ' + quoted(arg) for arg in args))
 
 
 def placed_by(work, name, cid):
@@ -2857,12 +2873,12 @@ def past_voice(doc, lanes, todo=(), name='集名', sheet=None, own=None, work=No
             continue
         if voice and end > loud + PAST_VOICE:
             return (f'注意：{label(t)} 排到了第 {sec(round(end, 1))} 秒，口播在第 {sec(round(said, 1))} 秒就完了。放在第几秒要写时间线上的秒数，不是原录音里的秒数；'
-                    f'不对就改好单子，加 --replace 重放这条轨。')
+                    + ('不对就改好单子，加 --replace 重放这条轨。' if sheet else '请先核对轨上原有的片段。'))
         if not voice and end > said + PAST_MUSIC:
             return (f'注意：{label(t)} 排到了第 {sec(round(end, 1))} 秒，配乐在第 {sec(round(said, 1))} 秒就完了，多半是单子写超了（几段加起来比配乐长）。'
-                    '改好单子，加 --replace 重放这条轨；别反过来往配乐后面接别的音乐凑长度。')
+                    + ('改好单子，加 --replace 重放这条轨；别反过来往配乐后面接别的音乐凑长度。' if sheet else '请先核对轨上原有的片段。'))
         whole = max([c['start'] + c['duration'] for c in t['clips'] if isinstance(c, dict) and not c.get('hidden')] or [end])
-        again = fit_again(name, sheet, t, placed, doc)
+        again = fit_again(name, sheet, t, placed, doc) if len(lanes) == 1 else ''
         if whole > loud + SHORT_TAIL:
             sound = what if loud <= said + EPS else '声音'
             over = sec(round(whole - loud, 3))
@@ -2922,8 +2938,8 @@ def face_model(cv2):
     return FACE_MODELS[xml]
 
 
-def face_boxes(path, at, image):
-    """素材第 at 秒那一格里的正脸，回 (格宽, 格高, [(左, 上, 宽, 高)…])，看不了回 None。处理器解码、只解一格、缩到 480 宽。"""
+def face_boxes(path, at, image, timeout=30):
+    """素材第 at 秒那一格里的正脸，回 (格宽, 格高, [(左, 上, 宽, 高)…])，看不了、取这一格超过 timeout 秒回 None。处理器解码、只解一格、缩到 480 宽。"""
     try:
         import cv2
         import numpy as np
@@ -2933,9 +2949,9 @@ def face_boxes(path, at, image):
     if not exe:
         return None
     try:
-        done = subprocess.run([exe, '-v', 'error', '-nostdin', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
+        done = subprocess.run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', *([] if image else ['-ss', f'{max(0.0, at):.3f}']), '-i', str(path), '-frames:v', '1',
                                '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'png', '-'],
-                              capture_output=True, timeout=30, creationflags=HIDE, stdin=subprocess.DEVNULL)
+                              capture_output=True, timeout=timeout, creationflags=HIDE, stdin=subprocess.DEVNULL)
         frame = cv2.imdecode(np.frombuffer(done.stdout, np.uint8), cv2.IMREAD_COLOR) if done.returncode == 0 and done.stdout else None
         if frame is None:
             return None
@@ -2973,8 +2989,9 @@ def pic_rect(W, H, pic, mw, mh):
     return cx - pw * s / 2, cy - ph * s / 2, cx + pw * s / 2, cy + ph * s / 2
 
 
-def faces_at(work, doc, mid, x0, y0):
+def faces_at(work, doc, mid, x0, y0, look=None):
     """第 mid 秒，画布 (x0, y0) 这一点上看得见的那段画面里的正脸：(那段画面, [(左, 上, 右, 下)]，画布像素)。没有画面、看不了回 None。软件自己渲的透明动画（处理过的素材/动画）不算画面。
+    look 给了就用它认脸（seam_cover.Look，有总时限）。
     画面怎么摆照时间线格式：裁剪以后整个放进画布，再乘 scale，中心挪 x、y（1 等于半个画布）。"""
     cv = doc.get('canvas') if isinstance(doc.get('canvas'), dict) else {}
     W, H = wrap.num(cv.get('width'), 1920) or 1920, wrap.num(cv.get('height'), 1080) or 1080
@@ -3000,7 +3017,7 @@ def faces_at(work, doc, mid, x0, y0):
     except Bad:
         return None
     image = media_kind(pic['media']) == 'image'
-    seen = face_boxes(path, float(pic.get('in', 0) or 0) + (mid - float(pic['start'])) * float(pic.get('speed', 1) or 1), image)
+    seen = (look or face_boxes)(path, float(pic.get('in', 0) or 0) + (mid - float(pic['start'])) * float(pic.get('speed', 1) or 1), image)
     if not seen:
         return None
     fw, fh, faces = seen
@@ -3017,6 +3034,31 @@ def faces_between(work, doc, start, end):
     W, H = wrap.num(cv.get('width'), 1920) or 1920, wrap.num(cv.get('height'), 1080) or 1080
     got = [faces_at(work, doc, start + (end - start) * k, W / 2, H * 0.55) for k in (0.1, 0.5, 0.9)]
     return None if not any(got) else [[round(f[0] / W, 4), round(f[1] / H, 4), round(f[2] / W, 4), round(f[3] / H, 4)] for x in got if x for f in x[1]]
+
+
+def face_covered(work, doc, c, times=None, look=None):
+    """盖在画面上的这一段（图片、纯色块、表情）底下有没有正脸被它盖住一半以上：看开头、中间、末尾三刻，times 给了就看那几秒，look 见 faces_at。有回 True，没有回 False，一刻都看不了回 None。"""
+    at = next((i for i, t in enumerate(doc['tracks']) if any(x is c or x.get('id') == c.get('id') for x in t.get('clips') or [])), len(doc['tracks']))
+    below, seen = dict(doc, tracks=[t for t in doc['tracks'][:at] if t.get('kind') == 'video']), None
+    for t in times or [float(c['start']) + float(c['duration']) * k for k in (0.1, 0.5, 0.9)]:
+        if 'text' in c:
+            x1, y1, x2, y2 = reply_measure.text_box(doc, c, t)[0]
+            on = lambda X, Y: x1 <= X <= x2 and y1 <= Y <= y2   # noqa: E731, B023
+            mid = ((x1 + x2) / 2, (y1 + y2) / 2)
+        else:
+            L, m = reply_measure.layout(doc, c, t), reply_measure.mask_of(c)
+            if not L:
+                continue
+            on = lambda X, Y: reply_measure.shows(c, L, m, X, Y)   # noqa: E731, B023
+            mid = reply_measure.to_canvas(L, m['x'] if m else .5, m['y'] if m else .5)
+        got = faces_at(work, below, t, *mid, look)
+        if got is None:
+            continue
+        seen = False
+        for l, tp, r, b in got[1]:
+            if sum(on(l + (r - l) * (i + .5) / 5, tp + (b - tp) * (j + .5) / 5) for i in range(5) for j in range(5)) >= 12.5:
+                return True
+    return seen
 
 
 def faces_under(work, doc, c, name):
@@ -3093,6 +3135,9 @@ def cmd_text(work, me, argv, *, batch=None):
 def cues(text):
     """.srt 或 .vtt 里的句子：[(开始秒, 结束秒, 字)]。"""
     stamp_re = r'(?:(\d{1,4}):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})'
+    br = re.compile(r'</?br\s*/?>', re.I)
+    tags = re.compile(r'</?(?:b|i|u|s|strong|em|span|ruby|rt|font|c|v|lang)(?:\.[\w-]+)*(?:\s+[^<>]*)?>'
+                      r'|<(?:\d+:)?\d{2}:\d{2}\.\d{3}>', re.I)
     out = []
     for block in re.split(r'\n\s*\n', text.replace('\r\n', '\n').replace('\r', '\n')):
         lines = [x for x in block.strip().split('\n') if x.strip()]
@@ -3101,7 +3146,8 @@ def cues(text):
             if m:
                 g = m.groups()
                 at = lambda h, mi, s, ms: int(h or 0) * 3600 + int(mi) * 60 + int(s) + int(ms.ljust(3, '0')) / 1000   # noqa: E731
-                words = '\n'.join(re.sub(r'<[^>]+>', '', x).strip() for x in lines[i + 1:]).strip()
+                rows = br.sub('\n', '\n'.join(lines[i + 1:])).split('\n')
+                words = '\n'.join(x for x in (tags.sub('', x).strip() for x in rows) if x)
                 if words:
                     out.append((at(*g[:4]), at(*g[4:]), words))
                 break
@@ -3394,15 +3440,12 @@ def laid_subtitle(d, words, sets, **where):
 
 
 def subtitle_clips(d, lines, cut_up, sets, begin=1):
-    fresh, taken = [], set()
+    fresh, allocate = [], reserve_ids(d)
     for n, (s, e, w) in enumerate(lines, 1):
         if n < begin:
             continue
         for ps, pe, pw in cut_up.get(n, [(s, e, w)]):
-            cid = new_id(d)
-            while cid in taken:
-                cid = new_id(d)
-            taken.add(cid)
+            cid = allocate('c_')
             fresh.append(laid_subtitle(d, pw, sets, id=cid, start=ps, duration=r6(pe - ps)))
     fresh.sort(key=lambda c: c['start'])
     return fresh
@@ -3496,22 +3539,27 @@ def cmd_subs(work, me, argv, heard=None):
     if folded:
         split_note += f'已给 {folded} 条超长字幕换行，没有改原文件。'
     look_note = subs_look_note(sets)
-    if a.new_track or a.replace:
-        return replace_subs(work, me, name, a, t, lines, cut_up, sets, split_note, look_note, begin)
     todo = sum(len(cut_up.get(n, ((s, e, w),))) for n, (s, e, w) in enumerate(lines, 1) if n >= begin)
+    # 短字幕仍逐句显示进度。长字幕把校验过的整批作为一次操作，避免写出半条轨。
+    if a.new_track or a.replace or todo >= 32:
+        return replace_subs(work, me, name, a, t, lines, cut_up, sets, split_note, look_note, begin)
     gap = min(live.pace_s(), 40.0 / todo)   # 每句隔两次：等的时间总共不超过 80 秒
     ids, done, t0 = [], None, time.monotonic()
-    more = (f' --track {a.track}' if a.track else '') + (f' --offset {a.offset}' if offset else '')   # 接着放的命令带上原来的轨和整体挪的秒数
+    more = (f' --track {quoted(a.track)}' if a.track else '') + (f' --offset {a.offset}' if offset else '')   # 接着放的命令带上原来的轨和整体挪的秒数
     if a.chars:
         more += f' --chars {a.chars}'
     if a.last is not None:
         more += f' --last {a.last}'
+    more += ''.join(' ' + quoted(f'{k}={v}') for k, v in sets)
+    if a.why:
+        more += ' ' + quoted('--why=' + a.why)
+    again = f'cut subs {quoted(name)} {quoted(frel)}'
     for n, (s, e, w) in enumerate(lines, 1):
         if n < begin:
             continue
         if ids and time.monotonic() - t0 > 95:   # 插件约定：一次调用两分钟内返回
             return (f'放了 {n - begin} 句字幕（第 {begin} 到 {n - 1} 句，' + (f'拆开后是 {len(ids)} 条，' if len(ids) != n - begin else '') + f'{ids[0]} 到 {ids[-1]}），'
-                    f'快到两分钟了先停下。现在是第 {done} 版。剩下的接着放：cut subs {name} {frel} --first {n}{more}。'), 0
+                    f'快到两分钟了先停下。现在是第 {done} 版。剩下的接着放：{again} --first {n}{more}。'), 1
         group = cut_up.get(n, [(s, e, w)])
         for k, (s, e, w) in enumerate(group):
             def plan(d, s=s, e=e, w=w, n=n):
@@ -3531,9 +3579,9 @@ def cmd_subs(work, me, argv, heard=None):
                 if mine:   # 照旧只说 --first n 会和已经放上的这几条重叠，整份被拒：先说删掉它们
                     raise Noted(f'{head}第 {n} 句没放全：{hit}这一句拆成了 {len(group)} 条，已经放上了前 {k} 条（{"、".join(mine)}），剩下的 {len(group) - k} 条'
                                 + (f'和后面的 {len(lines) - n} 句' if n < len(lines) else '') + '都没放。'
-                                f'接着放要先删掉这一句已经放上的那 {k} 条（{"；".join(f"cut rm {name} {c}" for c in mine)}），再 cut subs {name} {frel} --first {n}{more}。')
+                                f'接着放要先删掉这一句已经放上的那 {k} 条（{"；".join(f"cut rm {quoted(name)} {c}" for c in mine)}），再 {again} --first {n}{more}。')
                 raise Noted(f'{head}第 {n} 句没放成：{hit}第 {n} 句和后面的 {len(lines) - n} 句都没放，'
-                            f'改好以后用 cut subs {name} {frel} --first {n}{more} 接着放。')
+                            f'改好以后用 {again} --first {n}{more} 接着放。')
             ids.append(cid)
             if n < len(lines) or k < len(group) - 1:
                 pause(gap)
@@ -3543,7 +3591,7 @@ def cmd_subs(work, me, argv, heard=None):
 
 
 def replace_subs(work, me, name, a, t, lines, cut_up, sets, split_note, look_note, begin):
-    """cut subs --replace：先清掉这条轨上原来的全部片段，再放这份字幕，整件事一步、一版。回话说清掉了几段。"""
+    """新建、替换或批量追加字幕，整件事一步、一版。"""
     def plan(d):
         tt = track_edit(d, 'add', 'text', '字幕') if a.new_track else track_of(d, t['id'])
         if tt != t:
@@ -3555,13 +3603,16 @@ def replace_subs(work, me, name, a, t, lines, cut_up, sets, split_note, look_not
         def apply(d2):
             if a.new_track:
                 d2['tracks'].append(tt)
-            track_of(d2, t['id'])['clips'] = fresh
+            dest = track_of(d2, t['id'])
+            dest['clips'] = fresh if a.replace or a.new_track else sorted(tt['clips'] + fresh, key=lambda c: c['start'])
         return dict(what=fill('op.subs'), track=t['id'], at=first_at, dur=r6(last_at - first_at), tracks=[t['id']], new=fresh[0]['id'], apply=apply,
                     say=lambda d2: (old, [c['id'] for c in fresh], first_at, last_at, d2['revision']))
     old, ids, first_at, last_at, done = step(work, me, name, 'subs', plan, a.why, a.force, near=dict(track=t['id'], at=lines[begin - 1][0]))
     head = f'清掉了 {label(t)} 上原来的 {old} 段，换成这份字幕：' if old else f'{label(t)} 上原来没有片段，'
     if a.new_track:
         head = f'新建了{label(t)}，'
+    elif not a.replace and old:
+        head = f'{label(t)} 原来的 {old} 段都保留了，'
     return (head + f'放好了 {len(ids)} 句，在 {sec(first_at)} 到 {sec(last_at)} 秒，编号从 {ids[0]} 到 {ids[-1]}，整件事算一版。{split_note}'
             f'现在是第 {done} 版。{look_note}'), 0
 
@@ -3628,7 +3679,7 @@ def cmd_set(work, me, argv, *, batch=None):
             ahead = deepcopy(doc)   # 上层在这个切点收尾、开头的叠层跟着淡
             ta, ca = clip_of(ahead, a.clip)
             ta['clips'][ta['clips'].index(ca)] = deepcopy(fresh)
-            rows, more, followed = follow_seams(work, name, me, ahead, t['id'], [a.clip])
+            rows, more, followed = follow_seams(work, name, me, ahead, t['id'], [a.clip], batch=batch)
 
         def apply(d):
             tt, cc = clip_of(d, a.clip)
@@ -3725,7 +3776,7 @@ def auto_crop(work, doc, c):
         done = subprocess.run([exe, '-v', 'info', '-nostdin', '-nostats', '-hwaccel', 'none', '-protocol_whitelist', 'file,pipe',
                                '-format_whitelist', 'mov,matroska,webm,avi,flv,mpeg,mpegts,asf,hevc,h264,mxf,ogg,gif,apng,png_pipe,jpeg_pipe,bmp_pipe,webp_pipe,tiff_pipe',
                                *(['-loop', '1', '-t', '1'] if image else ['-ss', f'{float(c.get("in", 0) or 0):.3f}', '-t', f'{span:.3f}']),
-                               '-i', str(path), '-map', '0:v:0', '-vf', f'fps=2,cropdetect=limit={BLACK_LIMIT}:round=2:reset=0:skip=0', '-f', 'null', '-'],
+                               '-dts_delta_threshold', '1000000', '-i', str(path), '-map', '0:v:0', '-vf', f'fps=2,cropdetect=limit={BLACK_LIMIT}:round=2:reset=0:skip=0', '-f', 'null', '-'],
                               capture_output=True, timeout=60, creationflags=HIDE, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         raise Bad(f'量 {c["media"]} 的黑边没成（ffmpeg 没跑完）。照 cut format 写 crop=t0.1,b0.1 这种数。') from None
@@ -4508,7 +4559,7 @@ def freeze_at(doc, cid, at, length, linked):
     for key in list(frame):
         if key in ('reverse', 'keys', 'transition') or key.startswith(('alpha_', 'fade_')):
             frame.pop(key)
-    for prop in ('x', 'y', 'rotation', 'opacity', 'scale'):
+    for prop in ('x', 'y', 'rotation', 'opacity', 'scale', *grade.KEYS):
         points = (clip.get('keys') or {}).get(prop)
         if points:
             frame[prop] = r6(interp(points, u, prop))
@@ -4657,7 +4708,7 @@ def separate_sound(doc, track, clip, fresh):
             or media_kind(media) == 'image' or (clip.get('volume', 1) == 0 and not keys)):
         raise SelectionLimit('选中的片段没有声音，分离不出单独音轨。')
     # 原声放在独立的音频轨上。隐藏视频轨不关闭原声，整轨静音则要沿用。
-    audio = {k: clip[k] for k in ('media', 'start', 'duration', 'in', 'speed', 'volume', 'hidden',
+    audio = {k: clip[k] for k in ('media', 'start', 'duration', 'in', 'speed', 'pitch', 'keep_pitch', 'volume', 'hidden',
                                   'fade_in', 'fade_out', 'fade_in_from', 'fade_out_to',
                                   'fade_in_curve', 'fade_out_curve', 'fade_in_part', 'fade_out_part') if k in clip}
     audio['id'] = fresh('c_')
@@ -4684,16 +4735,17 @@ def separate_sound(doc, track, clip, fresh):
 
 
 def put_copy(tracks, kind, source, clip):
-    """优先放回原轨。原处放不下时，不挤掉已有片段，也不钻进别人的主轨。"""
+    """优先放回原轨。原处放不下时，不挤掉已有片段，也不钻进别人的主轨。另找的、新开的轨，隐藏和静音都跟原轨一样：藏起来、关了声音的不会自己冒出来。"""
     same = [t for t in tracks if t['kind'] == kind]
     target = next((t for t in same if t['id'] == source), None)
+    hidden, muted = (bool(target and target.get(k)) for k in ('hidden', 'muted'))
     start, end = clip['start'], clip['start'] + clip['duration']
     if not 0 <= start < end <= LONGEST:
         raise Bad('粘贴后的时间超出时间线范围。请往前挪一点。')
     for t in sorted(same, key=lambda t: t is not target):
         if t.get('locked') or (t.get('main') and t is not target):
             continue
-        if t is not target and (t.get('hidden') or t.get('muted')):
+        if t is not target and (bool(t.get('hidden')), bool(t.get('muted'))) != (hidden, muted):
             continue
         if all(c['start'] + c['duration'] <= start + EPS or end <= c['start'] + EPS for c in t['clips']):
             place(t, clip)
@@ -4702,7 +4754,7 @@ def put_copy(tracks, kind, source, clip):
     n = 1
     while any(t['id'] == f'{prefix}{n}' for t in tracks):
         n += 1
-    lane = dict(id=f'{prefix}{n}', kind=kind, name='', muted=False, hidden=False, locked=False, clips=[clip])
+    lane = dict(id=f'{prefix}{n}', kind=kind, name='', muted=muted, hidden=hidden, locked=False, clips=[clip])
     if kind == 'video' and not same:
         lane['main'] = True
     where = max((i + 1 for i, t in enumerate(tracks) if t['kind'] == kind), default=0 if kind == 'video' else len(tracks))
@@ -5149,8 +5201,7 @@ def cmd_track(work, me, argv, *, batch=None):
         on = a.action == 'mute'
 
         def plan(doc):
-            t = next((x for x in doc['tracks'] if isinstance(x, dict) and x.get('id') == a.what), None) or \
-                next((x for x in doc['tracks'] if isinstance(x, dict) and x.get('name') == a.what), None) or track_of(doc, a.what)
+            t = track_of(doc, a.what)
             if t['kind'] == 'text':
                 raise Bad(f'{label(t)} 是文字轨，没有声音。关原声写画面轨或声音轨的编号（cut show 看）。')
 
@@ -5170,11 +5221,11 @@ def cmd_track(work, me, argv, *, batch=None):
     def plan(doc):
         t = track_of(doc, a.what)
 
-        changed = track_edit(doc, 'rename', a.what, title)
+        changed = track_edit(doc, 'rename', t['id'], title)
 
         def apply(d):
-            track_of(d, a.what).update(changed)
-        return dict(what=fill('cut.track_rename', {'轨道': lane(t), '轨名': title}), track=a.what, tracks=[a.what], apply=apply, say=lambda d: f'改好了：{a.what} 现在叫「{title}」。' + rev(d))
+            track_of(d, t['id']).update(changed)
+        return dict(what=fill('cut.track_rename', {'轨道': lane(t), '轨名': title}), track=t['id'], tracks=[t['id']], apply=apply, say=lambda d: f'改好了：{a.what} 现在叫「{title}」。' + rev(d))
     return step(work, me, name, 'track', plan, a.why, a.force)
 
 
@@ -5196,9 +5247,7 @@ def lanes_of(doc, text, what):
     """逗号隔开的几条轨（写编号，也认轨名），文字轨没有声音不收。"""
     out = []
     for given in [x.strip() for x in str(text).split(',') if x.strip()]:
-        t = next((t for t in doc['tracks'] if isinstance(t, dict) and t.get('id') == given), None) or next((t for t in doc['tracks'] if isinstance(t, dict) and t.get('name') == given), None)
-        if t is None:
-            track_of(doc, given)   # 说「没有这条轨」和现有的轨
+        t = track_of(doc, given)
         if t['kind'] == 'text':
             raise Bad(f'{label(t)} 是文字轨，没有声音，{what}要写声音轨或画面轨（cut show 看编号）。')
         if t not in out:
@@ -5252,8 +5301,14 @@ def cmd_duck(work, me, argv):
     p.add_argument('--hold', default='0.6')
     p.add_argument('--replace', action='store_true')
     a = p.parse_args(argv)
-    name, _, _ = episode(work, a.episode)
-    return step(work, me, name, 'duck', duck_plan(a, name, work), a.why, a.force, near=dict(track=(a.target.split(',')[0] if a.target else None) or None))
+    name, rel, path = episode(work, a.episode)
+    plan = duck_plan(a, name, work)
+    try:   # 几个 GB 的录音核对一遍要几十秒：先读好再去拿锁，别人这段时间照样能改这一集
+        doc = load_doc(path, rel)
+        talk_rows(work, doc, lanes_of(doc, a.under, '--under ') if a.under else voice_lanes(doc))
+    except (Bad, OSError):   # 集读不了、轨写得不对：下面拿了锁照旧说
+        pass
+    return step(work, me, name, 'duck', plan, a.why, a.force, near=dict(track=(a.target.split(',')[0] if a.target else None) or None))
 
 
 def duck_plan(a, name, work=None):
@@ -5332,7 +5387,8 @@ def talk_words(work, medias):
             src = words_source(work, m, table)
             rows = table.get(src) or ()
             heard = {r[0] for r in rows}
-            if heard and heard == set(range(1, max(heard) + 1)) and word_files.material_print(work, src) == about[src].get('fingerprint') and not late_sound(media_path(work, m)[1]):   # 句号从 1 起一句不缺：缺的那句没有词的时间
+            if (heard and heard == set(range(1, max(heard) + 1)) and not late_sound(media_path(work, m)[1])   # 句号从 1 起一句不缺：缺的那句没有词的时间
+                    and word_files.transcribed(work, src, about[src])):   # 大录音要整份读，放在最后比
                 out[m] = rows
         except (Bad, OSError, ValueError):
             continue
@@ -5396,7 +5452,7 @@ def momentary(mpath, cancelled=None):
     if not exe:
         return None
     try:
-        args = [exe, '-v', 'info', '-nostdin', '-nostats', '-vn', '-sn', '-dn', '-i', str(mpath),
+        args = [exe, '-v', 'info', '-nostdin', '-nostats', '-vn', '-sn', '-dn', '-dts_delta_threshold', '1000000', '-i', str(mpath),
                 '-map', '0:a:0', '-af', 'ebur128=framelog=info', '-f', 'null', '-']
         with subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=HIDE, stdin=subprocess.DEVNULL) as proc:
             until = time.monotonic() + 900
@@ -5945,10 +6001,13 @@ def words_source(work, media, table):
         except (KeyError, TypeError, ValueError):
             return None
         src = str(row.get('src') or '').replace('\\', '/')
-        if src in table:
-            return src
         try:   # 记录里写的来源在项目外（绝对路径、..、指出去的链接）：不去算外面文件的指纹
-            here = word_files.fingerprint(work, src)
+            # 原录音可能已经换成同名的另一份，它的逐词时间不能算到这份修过音的头上
+            if not word_files.still(work, media, row, 'output_sha256', 'print') or not word_files.still(work, src, row, 'source_sha256', 'source_print'):
+                return None
+            if src in table:
+                return src
+            media, here = src, word_files.fingerprint(work, src)
         except (OSError, ValueError, Bad):
             return None
     return None
@@ -6352,7 +6411,7 @@ def said_twice(name, clips, table):
             fix = f'第 {s["n"]} 段只说了这一句，整段删掉：cut rm {name} {cid} --ripple（会先停下让你核对）'
         elif tight:   # 剪口两边的字连着说、零停顿：不给秒数（落在两个连着说的字之间的剪口，会带进半个字），也不叫删整段（段里还有别的话）
             fix = (f'这句在第 {s["n"]} 段里和前后的字连着说、中间没有停顿，软件不给剪口秒数，免得切进前后的字。'
-                   f'先听这一段，再照口播表重新选范围，这句只留一遍，段里别的话要留住')
+                   f'先核对这一段的逐词时间，再照口播表重新选范围，这句只留一遍，段里别的话要留住')
         elif after is None:
             fix = f'把第 {s["n"]} 段收到这句前面：cut trim {name} {cid} --dur {sec(round(((before + first) / 2 - inn) / speed, 3))} --ripple --confirm-voice'
         elif before is None:
@@ -6381,11 +6440,14 @@ HEARD_PAD = 0.18   # 字幕起止前后各放宽这么多秒找它底下说的�
 HEARD_SHARE = 0.6  # 字幕的字有这么多按顺序出现在底下说的词里，算对得上
 
 
-def spoken(doc, table, sentences=False):
+def spoken(doc, table, sentences=False, source=None):
     """时间线上口播轨说出来的每个词：[(起, 止, 词)]，按逐词时间换到时间线秒数。没转写过的录音不算。sentences 为真时每项多一个转写里的句号。"""
     out = []
     for t in doc['tracks']:
-        if not isinstance(t, dict) or t.get('kind') != 'audio' or t.get('muted') or not VOICE.search(str(t.get('name') or '')):
+        if not isinstance(t, dict) or t.get('kind') != 'audio' or t.get('muted'):
+            continue
+        selected = t is source if source is not None else VOICE.search(str(t.get('name') or ''))
+        if not selected:
             continue
         for c in t['clips']:
             if not isinstance(c, dict) or c.get('hidden') or not c.get('media') or c.get('media', '').replace('\\', '/') not in table:
@@ -6555,12 +6617,42 @@ def retimed(cues, text, stamps):
             out.append([a, b, False])
     for k in range(len(out) - 1):
         nxt = out[k + 1][0]
-        if out[k][1] > nxt or 0 < nxt - out[k][1] < RETIME_JOIN:
+        if out[k][2] and (out[k][1] > nxt or 0 < nxt - out[k][1] < RETIME_JOIN):
             out[k][1] = nxt
     return [tuple(x) for x in out]
 
 
-def retime_subs(work, me, name, doc, table, to, why, force):
+RETIME_LEFT = 0.3   # 对不上的那句最多让到只剩这么多秒，再短就看不清了
+
+
+def settled(cues, fresh):
+    """重排后互相压着的理开：[(新起, 新止)]、尾巴让短的句号、排不下的 [(前一句, 后一句, 没动的那句)]，都从 0 数。
+    对不上的那句开头不动，尾巴让到后一句开头；让不下的，对上的那句放回原来的时间，别的照样排。原来就叠着、这次都没动的不管。"""
+    old = [(a, b) for a, b, _ in cues]
+    moves = [found and b - a > EPS for a, b, found in fresh]
+    stuck = []
+    while True:
+        spans = [fresh[k][:2] if moves[k] else old[k] for k in range(len(cues))]
+        cut, last, bad = [], None, None
+        for k, (a, b) in enumerate(spans):
+            if last is not None and (moves[last] or moves[k]) and spans[last][1] > a + EPS:
+                s, e = spans[last]
+                need = 0.05 if moves[last] else min(RETIME_LEFT, old[last][1] - old[last][0])
+                if a - s < need - EPS:
+                    bad = (last, k, k if moves[k] else last)
+                    break
+                spans[last] = (s, a)
+                if not moves[last] and e - a > 1e-3:
+                    cut.append(last)
+            if last is None or spans[k][1] >= spans[last][1]:
+                last = k
+        if bad is None:
+            return spans, cut, stuck
+        moves[bad[2]] = False
+        stuck.append(bad)
+
+
+def retime_subs(work, me, name, doc, table, to, why, force, source=None):
     """cut words 集名 --retime：字幕轨上每条字不动，起止照口播的逐词时间重排，适合照文稿改了字、重新断了句、起止是手填的字幕。cut words --put --replace 会把改过的字换回转写原文，模型不抄。"""
     subs = [t for t in doc['tracks'] if isinstance(t, dict) and t.get('kind') == 'text' and SUB_TRACK.search(str(t.get('name') or '')) and t.get('clips')]
     if to:
@@ -6570,7 +6662,7 @@ def retime_subs(work, me, name, doc, table, to, why, force):
                   '没有名字带「字幕」的文字轨可重排。先放字幕（cut words 集名 --put），再 --retime。')
     t = subs[0]
     text, stamps = '', []
-    for t0, t1, w in spoken(doc, table):
+    for t0, t1, w in spoken(doc, table, source=source):
         piece = plain_said(w)
         text += piece
         stamps += [(t0, t1)] * len(piece)
@@ -6581,17 +6673,37 @@ def retime_subs(work, me, name, doc, table, to, why, force):
         return (f'{label(t)} 上有两条字幕同时显示（中英各占一条之类），照逐词时间重排会把它们排散，没有动。'
                 '要对齐就分成两条轨（中文一条、译文一条）再对中文那条 --retime --to 轨，或者手挪。')
     fresh = retimed([(c['start'], c['start'] + c['duration'], str(c['text'])) for c in cues], text, stamps)
-    moved = [(c, r6(a), r6(b - a)) for c, (a, b, _) in zip(cues, fresh) if b - a > EPS and (abs(a - c['start']) > 1e-3 or abs(b - a - c['duration']) > 1e-3)]
+    spans, cut, stuck = settled([(c['start'], c['start'] + c['duration'], c['text']) for c in cues], fresh)
+    moved = [(c, r6(a), r6(b - a)) for c, (a, b) in zip(cues, spans) if b - a > EPS and (abs(a - c['start']) > 1e-3 or abs(b - a - c['duration']) > 1e-3)]
     lost = [k for k, (_, _, found) in enumerate(fresh, 1) if not found]
-    left = (f'第 {"、".join(map(str, lost[:8]))}{" 等" if len(lost) > 8 else ""} 条在口播里找不到整句（改写太多，或太短），时间没动，未核。' if lost else '')
+    left = (f'第 {"、".join(map(str, lost[:8]))}{" 等" if len(lost) > 8 else ""} 条在口播里找不到整句（改写太多，或太短），开头没动，未核。' if lost else '')
+    if cut:
+        left += (f'其中第 {"、".join(str(k + 1) for k in cut[:8])}{" 等" if len(cut) > 8 else ""} 条的结尾和后一句叠住，让到了后一句开头。')
+
+    def line(k):
+        return f'第 {k + 1} 条「{str(cues[k]["text"])[:12]}」（{cues[k]["id"]}）'
+    for one, two, still in stuck[:4]:
+        left += (f'{line(one)}和{line(two)}排不下，第 {still + 1} 条留在原来的时间。照录音核对这两句，用 cut merge {quoted(name)} {cues[one]["id"]} {cues[two]["id"]} 合成一条，'
+                 '或用 cut trim、cut move 改好其中一条，再对齐一次。')
+    if len(stuck) > 4:
+        left += f'还有 {len(stuck) - 4} 处也排不下，改好这几处再对齐会接着列。'
+    if not moved and (lost or stuck):
+        return f'{label(t)} 没有调整字幕时间。' + left
     if not moved:
         return f'{label(t)} 上 {len(cues)} 条字幕都已经照口播的逐词时间排好，没有要挪的。' + left
 
     def plan(d):
+        if d != doc:
+            raise Bad('核对期间时间线变了，请重新对齐字幕。')
         tt = track_of(d, t['id'])
+        ids = {c['id']: (a, n) for c, a, n in moved}
+        # 最后再查一遍：这次挪出来的重叠一处都不存（没有字的片段不参加对齐，也在这里查）；原来就叠着、没动的照旧
+        spans = sorted((*ids.get(c['id'], (c['start'], c['duration'])), c['id']) for c in tt['clips'])
+        hit = next(((x, y) for (a, n, x), (b, _, y) in zip(spans, spans[1:]) if a + n > b + EPS and (x in ids or y in ids)), None)
+        if hit:
+            raise Bad(f'对齐后 {hit[0]} 和 {hit[1]} 会叠在一起，原时间没动。先用 cut move 或 cut trim 把这两条错开，再对齐一次。')
 
         def apply(d2):
-            ids = {c['id']: (a, n) for c, a, n in moved}
             for c in track_of(d2, t['id'])['clips']:
                 if c.get('id') in ids:
                     c['start'], c['duration'] = ids[c['id']]
@@ -6681,7 +6793,7 @@ def cmd_words(work, me, argv, heard=None):
         raise Bad('这几段录音还没用 material 转写过，没有逐词时间，字幕一条都没出：' + '、'.join(missing[:6])
                   + f'。每段运行一次 material 录音文件（比如 material {missing[0]}），转好了再运行这一条。')
     if a.retime:
-        return retime_subs(work, me, name, doc, table, a.to, a.why, a.force)
+        return retime_subs(work, me, name, doc, table, a.to, a.why, a.force, t)
     snapped_note = ''
     if a.snap:
         places, moved, stuck, total = snap_cuts(doc, t, clips, table)
@@ -6713,7 +6825,8 @@ def cmd_words(work, me, argv, heard=None):
     except (KeyError, ValueError, TypeError, AttributeError, IndexError, ZeroDivisionError):   # 自查出意外不拖垮出字幕
         again = None
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(word_srt(cues), encoding='utf-8')
+    actual = save_text(target, word_srt(cues), encoding='utf-8')
+    srt_rel = Path(srt_rel).with_name(actual.name).as_posix()
     lines = [f'{label(t)} 上 {len(clips)} 段口播，用了 {len({c["media"] for c in clips})} 段录音的逐词时间，换算出 {len(cues)} 条字幕'
              f'（每条{"一行" if most == 1 else "两行以内"}、6 秒以内），存在 {srt_rel}。字是本机转写的，人名、外文词照听写或文稿改好这份再放。']
     if word_break.library() is None and any(CJK.search(c[2]) for c in cues):
@@ -6730,7 +6843,7 @@ def cmd_words(work, me, argv, heard=None):
     if again and again[0]:
         checks.append('同一句话在口播轨上说了两遍（录音里是两次不同的说法）：' + ' '.join(again[0]) + '有意重复的（排比、副歌、先引原话再评论）不用管。')
     if again and again[1]:
-        checks.append('这几处两句像，先听：' + '；'.join(again[1]) + '。可能是排比、对照的好话，字不一样就多半两句都要留。听过确认是说错重来的，才去掉说错的那遍。')
+        checks.append('这几处两句像，先核对文稿：' + '；'.join(again[1]) + '。可能是排比、对照的好话，字不一样就多半两句都要留。核实是说错重来的，才去掉说错的那遍。')
     if again is None:
         checks.append('同一句话有没有说两遍没查成，未核。')
     if pauses:
@@ -6747,9 +6860,10 @@ def cmd_words(work, me, argv, heard=None):
             import io
             buf = io.StringIO()
             csv.writer(buf, lineterminator='\r\n').writerows(rows)
-            out.write_text(buf.getvalue(), encoding='utf-8-sig', newline='')
+            actual = save_text(out, buf.getvalue(), encoding='utf-8-sig', newline='')
         else:
-            out.write_text('\n'.join('\t'.join(str(x) for x in r) for r in rows) + '\n', encoding='utf-8')
+            actual = save_text(out, '\n'.join('\t'.join(str(x) for x in r) for r in rows) + '\n', encoding='utf-8')
+        list_rel = Path(list_rel).with_name(actual.name).as_posix()
         lines.append(f'保留和删掉的段写在 {list_rel}（每行：保留或删掉、素材、从第几秒到第几秒、放在时间线第几秒、说的话' + ('、删掉的原因' if as_csv else '') + '）。'
                      + ('要交 CSV 就交这份，不用再自己转。' if as_csv else ''))
     if a.put:
@@ -6786,7 +6900,7 @@ def drop_notes(work, media):
 
 def made_file(work, given, suffix, flag, example):
     """cut words 写出来的 .srt、.tsv 放在哪：(规整后的相对路径, 绝对路径)。只写项目里；.creator 里面是软件自己的文件，只有 .creator/scratch 下面能写；
-    草稿区外面已经有的文件不盖（免得盖掉项目设置这类文件）。"""
+    已有文件一律另存。"""
     rel = str(given).replace('\\', '/').strip()
     while rel.startswith('./'):
         rel = rel[2:]
@@ -6798,8 +6912,6 @@ def made_file(work, given, suffix, flag, example):
     scratch = len(parts) > 2 and parts[:2] == ['.creator', 'scratch']
     if parts[0] == '.creator' and not scratch:
         raise Bad(f'{rel} 在 .creator 里，是软件自己的内部文件，不写（.creator/scratch 下面可以），比如 {example}。')
-    if target.exists() and not scratch:
-        raise Bad(f'{rel} 已经有了，不盖掉它。{flag} 换一个名字，或者写到 .creator/scratch/ 里，比如 {example}。')
     return rel, target
 
 
@@ -6928,13 +7040,53 @@ def swap_edits(work, doc, sheet, selected=None):
     return dict(edits=edits, old=old, media=media, info=info, count=len(shots))
 
 
+def sheet_media(work, rel):
+    """一张四列表指向的素材。读不出、不是小片表或素材已经不在，都回 None。"""
+    import csv
+    try:
+        _, text = small_text(work, rel, {'.csv'}, '四列剪辑表')
+        for row in csv.reader(text.splitlines()):
+            if len(row) == 4 and row[0].strip() not in ('', '素材', 'media'):
+                media, path = media_path(work, row[0].strip())
+                return (media, path) if shot_number(row[3]) else None
+    except (Bad, OSError, ValueError, csv.Error):
+        pass
+    return None
+
+
+def latest_sheet(work, doc, selected):
+    """窗口没有指定表时，在选中画面的素材文件夹里找最新一版小片的表。
+    同名小片比版本号，不同名的比小片写好的时间。以前每次出片都写进同一张表，那张表也按它指向的小片来比。"""
+    old = clip_of(doc, selected)[1].get('media')
+    if not old:
+        raise Bad('选中的片段没有素材，请改选白模画面。')
+    folder = Path(old).parent.as_posix()
+    newest = {}
+    for entry in sorted(project_entry(work, folder).iterdir()):
+        if entry.suffix.lower() != '.csv':
+            continue
+        rel = entry.name if folder == '.' else f'{folder}/{entry.name}'
+        media, path = sheet_media(work, rel) or (None, None)
+        if not media or Path(media).parent.as_posix() != folder:
+            continue
+        m = re.fullmatch(r'(.*)_v([0-9]{1,9})', Path(media).stem)
+        name, version = (m[1], int(m[2])) if m else (Path(media).stem, 0)
+        rank = (version, entry.stem == Path(media).stem, path.stat().st_mtime_ns, rel)
+        newest[name] = max(newest.get(name, rank), rank)
+    if not newest:
+        raise Bad(f'「{folder}」里没有找到新版小片的剪辑表。请先在白模里重新出一版小片，或者填写剪辑表在项目里的位置。')
+    return max(newest.values(), key=lambda rank: rank[2])[3]
+
+
 def swap_preview(folder, edit):
     # 窗口只拿到替换清单。确认、撤销和保存走剪辑页原来的路径。
+    rows = {}
     try:
         work = Path(folder).resolve(strict=True)
-        return swap_edits(work, edit['doc'], swap_sheet(work, edit['rows']), edit['selected'])
+        rows = dict(rows=edit['rows'] or latest_sheet(work, edit['doc'], edit['selected']))
+        return dict(swap_edits(work, edit['doc'], swap_sheet(work, rows['rows']), edit['selected']), **rows)
     except Bad as problem:
-        return dict(message=str(problem))
+        return dict(message=str(problem), **rows)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return dict(message='没能核对剪辑表和原镜头。请检查文件位置和镜号，原剪辑没有改动。')
 
@@ -7260,27 +7412,69 @@ def track_preview(edit):
         return dict(message='两条轨上没有同时出声的片段。请检查时间、静音开关和口播轨。')
 
 
-def follow_seams(work, name, me, doc, tid, ids):
+def cover_words(name, doc, rows):
+    """上层没跟着淡的那几段（rows 是 seam_cover.follow 回的）怎么说：没来得及看的、没动的、多盖了半个转场的，多盖的给撤掉的命令。"""
+    if not rows:
+        return ''
+    from . import seam_cover
+    ep = seam_cover.arg(name)
+    mid = {c['id']: c['start'] + c['duration'] / 2 for t in doc['tracks'] for c in t['clips']}
+    rows = [r for r in rows if r[1] in mid]   # 一批改动里后面又删掉的不说
+
+    def names(who):
+        lanes = {}
+        for t, c in who:
+            lanes.setdefault(t, []).append(c)
+        return '、'.join(f'上层 {t} 的 {"、".join(dict.fromkeys(cs))}' for t, cs in lanes.items())
+    say, held = '', {}
+    late = list(dict.fromkeys((t, c) for t, c, _, _, missed in rows if missed))
+    if late:
+        spots = ','.join(sec(mid[c]) for _, c in late[:24])   # cut still 一次最多取 24 格
+        say += f'注意：{names(late)} 没看成（查底下有没有脸超时），可能用来挡脸，请看一眼（cut still {ep} --at {spots}）。'
+    bare = [(t, c) for t, c, k, _, _ in rows if k == 'bare']
+    if bare:
+        say += f'注意：{names(bare)} 正好在切点处开始或结束，没有动它。要是拿来挡脸、挡字的，转场时底下会露出来，先看一遍，确认后往切点那边再拉长半个转场。'
+    for t, c, k, v, missed in rows:
+        if k in ('longer', 'earlier'):
+            held.setdefault((k, v, missed), []).append((t, c))
+    for (k, v, missed), who in held.items():
+        part, gone, cut, fade = ('结尾往后', '结束时直接消失', 'tail', 'alpha_out') if k == 'longer' else ('开头往前', '开始时直接出现', 'head', 'alpha_in')
+        say += (f'{names(who)} {"先当挡脸的" if missed else "像在挡东西"}，没跟着淡，{part}多盖 {sec(v)} 秒，转场时不露底下，{gone}。'
+                f'要是普通配图，先收回多盖的一截（cut trim {ep} {who[0][1]} --{cut} {sec(v)}），想跟着淡再设（cut set {ep} {who[0][1]} {fade}={sec(v)}）'
+                + ('；别的几段换各自编号照跑' if len(who) > 1 else '') + '。')
+    return say
+
+
+def follow_seams(work, name, me, doc, tid, ids, look=None, batch=None):
     """转场设到 tid 这条轨 ids 这几段片尾以后（doc 是设好的样子），上层在切点收尾、开头的叠层跟着淡（seam_cover.follow）。
-    别的成员在用的轨不动。回 (改法 [(轨, 片段, 键, 秒)], 动到的轨, 回话一句)。"""
+    别的成员在用的轨不动。look 是认脸的本子，不给就是正拿着锁，只看几秒；一批改动（batch）合用一本，没跟着淡的攒在 batch.covers 里，存好以后一起说。
+    回 (改法 [(轨, 片段, 键, 秒, 没来得及看)], 动到的轨, 回话一句)。"""
     from . import seam_cover
     try:
-        rows = seam_cover.follow(work, doc, tid, set(ids))
+        rows = seam_cover.follow(work, doc, tid, set(ids), look or (seam_cover.Look(seam_cover.LOCKED) if batch is None else batch.look))
     except Exception:   # 算不出来不挡转场本身，回话说一句
         return [], [], '上层在切点收尾、开头的叠层这次没算出来，没跟着淡；要淡就 cut set 集名 片段 alpha_out=秒（开头用 alpha_in）。'
     taken = live.owners(work, name, me, {r[0] for r in rows}) if me.get('seat') != 'owner' else {}   # 没有身份的调用也不动别的成员在用的轨
     rows = [r for r in rows if r[0] not in taken]
     words = {'alpha_out': ('收尾', '淡出'), 'alpha_in': ('开头', '淡进')}
-    say = ''.join(f'上层 {t} 的 {c} 在切点{words[k][0]}，跟着转场{words[k][1]} {sec(v)} 秒，不在转场中间硬切（不要就 cut set {seam_cover.arg(name)} {c} {k}=0）。'
-                  for t, c, k, v in rows)
+    covers = [r for r in rows if r[2] not in words]
+    if batch is not None:
+        batch.covers += covers
+    say = cover_words(name, doc, covers)
+    say += ''.join(f'上层 {t} 的 {c} 在切点{words[k][0]}，跟着转场{words[k][1]} {sec(v)} 秒，不在转场中间硬切（不要就 cut set {seam_cover.arg(name)} {c} {k}=0）。'
+                   for t, c, k, v, _ in rows if k in words)
     say += ''.join(f'上层 {t} 现在是别的成员在用，没跟着淡。' for t in dict.fromkeys(taken))
+    rows = [r for r in rows if r[2] != 'bare']
     return rows, list(dict.fromkeys(r[0] for r in rows)), say
 
 
 def put_follow(d, rows):
-    for tid, cid, key, v in rows:
+    for tid, cid, key, v, _ in rows:
         c = next((x for x in (track_of(d, tid) or {}).get('clips') or [] if x.get('id') == cid), None)
-        if c is not None and key not in c:   # 写成 0 的是用户撤过的，不加回来
+        if c is not None and key in ('longer', 'earlier'):   # 图片、纯色块：没有入点，长一点短一点都是同一张
+            new = stretch(c, v if key == 'earlier' else 0, v if key == 'longer' else 0)
+            c.update({k: new[k] for k in ('start', 'duration', 'keys') if k in new})
+        elif c is not None and key not in c:   # 写成 0 的是用户撤过的，不加回来
             c[key] = v
 
 
@@ -7295,8 +7489,10 @@ def cmd_transition(work, me, argv):
     if not kind:
         raise Bad(f'不认识转场 {a.kind}。写 {presets.transition_names()} 之一（中文名、英文名都行），去掉转场写 none。')
     a.kind = kind
-    name, _, _ = episode(work, a.episode)
+    name, rel, path = episode(work, a.episode)
     duration = number(a.dur, '--dur')
+    from . import seam_cover
+    look = seam_cover.Look()
 
     def plan(doc):
         t = track_of(doc, a.track) if a.track else first(doc, 'video', main=True)
@@ -7323,7 +7519,7 @@ def cmd_transition(work, me, argv):
         if a.kind != 'none':   # 上层在切点收尾、开头的叠层跟着淡
             ahead = deepcopy(doc)
             put(ahead)
-            rows, more, followed = follow_seams(work, name, me, ahead, t['id'], values)
+            rows, more, followed = follow_seams(work, name, me, ahead, t['id'], values, look)
 
         def apply(d):
             put(d)
@@ -7336,6 +7532,12 @@ def cmd_transition(work, me, argv):
         summary += followed
         return dict(what=summary, track=t['id'], tracks=[t['id'], *more], clip=edits[0]['id'], at=edits[0]['at'],
                     dur=0, apply=apply, say=lambda d: summary + rev(d) + f'用 cut show "{name}" {edits[0]["id"]} 查第一处。')
+    if a.kind != 'none':   # 认脸慢：拿锁以前先照现在的样子走一遍，看过的记在 look 里，拿着锁只补这中间别人改过的那几格，别的成员不用等
+        try:
+            plan(load_doc(path, rel))
+        except (Bad, OSError):   # 加不了的原因，拿了锁那一遍会说
+            pass
+        look.left = min(look.left, seam_cover.LOCKED)
     return step(work, me, name, 'transition', plan, a.why, a.force, near=dict(track=a.track))
 
 

@@ -135,7 +135,7 @@ def locate(text, rows):
         rows_out.append((s, '重说', best + 1, piece, f'{s:.3f}', f'{e:.3f}', f'{score:.0%}', f'像稿第 {best + 1} 句，多半是读了几遍的前几遍'))
     for s, e, piece, best, score in outside:
         rows_out.append((s, '稿外', '', piece, f'{s:.3f}', f'{e:.3f}', '', '文稿里没有这些话'))
-    rows_out.sort(key=lambda r: (r[0] if r[0] is not None else _anchor(rows_out, r[2]), r[1] != '稿'))
+    rows_out = sorted(rows_out, key=lambda r: (r[0] if r[0] is not None else _anchor(rows_out, r[2]), r[1] != '稿'))
     lines = ['类别\t稿第几句\t话\t录音起\t录音止\t匹配度\t说明'] + ['\t'.join(str(x) for x in r[1:]) for r in rows_out]
     read = [k for k in said if said[k][0]]
     unread = [k + 1 for k in range(len(parts)) if not said[k][0]]

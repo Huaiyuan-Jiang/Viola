@@ -11,7 +11,10 @@ const KEY = crypto.randomBytes(32).toString('hex');
 const VERSION = 'creator-user-wrote-2', NAME = 'CREATOR_WINDOW_KEY';
 
 // 交给自己起的后台进程的环境：多带这把钥匙。只给软件自己的进程用
-function withKey(env) { return {...env, [NAME]: KEY}; }
+const spend = require('./spend.cjs').remember(crypto.createHmac('sha256', KEY).update('creator-spend-1').digest('hex'));
+function withKey(env, paying = false) {
+  return {...env, [NAME]: KEY, ...(paying ? {CREATOR_SPEND_KEY: spend()} : {})};
+}
 
 // 现在的墙钟，纳秒，和 Python 的 time.time_ns() 读同一个系统时钟（改过系统时间也一样；只精确到毫秒，差的那一点只会让回执显得更早、被当成没有）
 function nowNs() { return BigInt(Date.now()) * 1000000n; }

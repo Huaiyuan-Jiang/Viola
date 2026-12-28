@@ -10,6 +10,7 @@
 """
 import argparse
 import contextvars
+import os
 import math
 import re
 import time
@@ -17,7 +18,10 @@ import uuid
 from array import array
 from pathlib import Path
 
-from . import jobs, media
+from . import beat_table, beatgrid, jobs, media, traced
+from .beatgrid import downbeat, pace, steadiness, verdict   # noqa: F401 - 后两个考题从这里用
+from .new_files import save_new
+from .outputs import kept
 
 try:   # 可选：有就用它算得快，没有用纯 Python
     import numpy as np
@@ -37,6 +41,7 @@ BEATS_SLOW = 900     # 音乐超过这么多秒转后台
 PICK_SLOW = 120      # 要扫的画面加起来超过这么多秒转后台（实测约半倍速，前台 100 秒只够一两分钟的画面，前台会撞上时限）
 PICK_MAX = 1200      # 加起来超过这么多秒，后台五分钟也扫不完，先拒（再多转后台也只会白等；
                     # 闲的时候显卡解码约八倍速，几件活一起跑时会慢很多）
+AROUND = 1000        # 快慢一直在变的歌，用户定的拍子只往前后各 10 秒贴（一格 10 毫秒）
 RESERVE = 45         # 后台挑段给拼总览图、写结果留的秒数（前台留 25）：挑完了但拼图拖过时限，结果被当成失败丢掉
 
 
@@ -49,7 +54,10 @@ class Parser(argparse.ArgumentParser):
         raise media.LookError(f'参数写法不对（{message}）。写法：{self.usage_text}')
 
 
-BEATS_USAGE = 'look beats 音乐 [--from 秒] [--to 秒] [--bpm 速度] [--length 秒] [--near 秒,秒…] [--tsv 拍点.tsv]'
+BEATS_USAGE = ('look beats 音乐 [--from 秒] [--to 秒] [--bpm 速度] [--length 秒] [--near 秒,秒…] [--tsv 拍点.tsv]；'
+               '用户自己定拍子：--marks 集名（他在剪辑页跟着歌按 M 打的标记），或 --tap 秒,秒,秒,秒，或 --first 第一拍在第几秒 [--bpm 速度]')
+ASK = ('请用户自己定拍子，软件照他定的排。最省事的是让他在剪辑页放着这首歌，跟着拍子连按 8 下以上 M 打标记，再 look beats 音乐 --marks 集名；'
+       '他说得出第一拍在第几秒、每分钟多少拍，就 look beats 音乐 --first 秒 --bpm 速度；手里有几拍的秒数，就 look beats 音乐 --tap 秒,秒,秒,秒。')
 PICK_USAGE = ('look pick 视频 --dur 秒 [--clean] [--from 秒] [--to 秒] [--near 秒] [--n 3] [--tsv 存成.tsv]；'
               '一次挑很多段：look pick --list 单子.tsv [--tsv 画面单子.tsv]（单子每行：素材、从第几秒、到第几秒、用几秒，可加 靠近第几秒、为什么）')
 
@@ -71,6 +79,10 @@ def number(text, what, low, high):
 def paths():
     from . import main   # main 也 import 这里，放到用时再取，免得互相引用
     return main
+
+
+def save_table(path, rows):
+    return path.with_name(save_new(path, '\n'.join(rows) + '\n'))
 
 
 def out_table(work, ctx, given, default_name):
@@ -114,7 +126,8 @@ def beats_args(args):
     p.add_argument('src')
     p.add_argument('--from', dest='start', default=None)
     p.add_argument('--to', default=None)
-    p.add_argument('--bpm', default=None)
+    for own in ('--bpm', '--first', '--tap', '--marks'):
+        p.add_argument(own, default=None)
     p.add_argument('--length', default=None)
     p.add_argument('--near', default=None)
     p.add_argument('--tsv', default='')
@@ -123,6 +136,10 @@ def beats_args(args):
     if a.near is not None and not near:
         raise media.LookError('--near 写这首歌里的秒数，几个用逗号隔开（比如 --near 131.05,163.08）。')
     a.near = [number(x, '--near', 0, 360000) for x in near[:20]]
+    if sum(x is not None for x in (a.first, a.tap, a.marks)) > 1 or a.bpm is not None and (a.tap is not None or a.marks is not None):
+        raise media.LookError('--marks、--tap、--first 三样写一样就够了；--bpm 只跟 --first 一起写，或者单独写。')
+    a.first = number(a.first, '--first', 0, 360000) if a.first is not None else None
+    a.tap = [number(x, '--tap', 0, 360000) for x in re.split(r'[,，、\s]+', a.tap) if x] if a.tap is not None else None
     a.start = number(a.start, '--from', 0, 360000) if a.start is not None else 0.0
     a.to = number(a.to, '--to', 0, 360000) if a.to is not None else None
     a.bpm = number(a.bpm, '--bpm', 40, 240) if a.bpm is not None else None
@@ -137,13 +154,15 @@ def pcm(path, start, length):
     cmd = [media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error']
     from .audio import hear_from
     seek, cut = hear_from(path, round(start, 3))   # 早跳 1 秒再截准
-    cmd += [*seek, '-i', str(path), '-af', cut]
+    cmd += ['-dts_delta_threshold', '1000000', *seek, '-i', str(path), '-af', cut]
     if length:
         cmd += ['-t', f'{length:.3f}']
     cmd += ['-vn', '-ac', '1', '-ar', str(RATE), '-f', 's16le', '-']
     code, out, err = media.run(cmd, timeout=600, binary=True)
     if code != 0:
         raise media.LookError(f'解不开这段声音：{err.decode("utf-8", "replace").strip()[-200:]}')
+    if np is not None:
+        return np.frombuffer(out, dtype='<i2', count=len(out) // 2)
     samples = array('h')
     samples.frombytes(out[:len(out) // 2 * 2])
     return samples
@@ -153,10 +172,15 @@ def envelopes(samples):
     """每 10 毫秒一格：(响度 dB, 起音强度)。起音强度看高频（相邻采样差）能量的对数涨了多少，鼓点最明显。"""
     n = len(samples) // HOP
     if np is not None:
-        x = np.frombuffer(samples.tobytes(), dtype=np.int16).astype(np.float64)[:n * HOP].reshape(n, HOP)
-        full = (x * x).mean(axis=1)
-        d = np.diff(x, axis=1)
-        high = (d * d).mean(axis=1)
+        # 分批保留 10 毫秒窗的能量。整条算一次相邻差，跨批次的起音也算在内。
+        raw = np.frombuffer(samples, dtype='<i2', count=n * HOP).reshape(n, HOP)
+        full, high = np.empty(n), np.empty(n)
+        for i in range(0, n, 1024):
+            piece = slice(i, i + 1024)
+            x = raw[piece].astype(np.float64)
+            full[piece] = (x * x).mean(axis=1)
+            d = np.diff(x, axis=1)
+            high[piece] = (d * d).mean(axis=1)
         loud = 10 * np.log10(full / 32768.0 ** 2 + 1e-10)
         lh = np.log(high + 1.0)
         flux = np.maximum(0.0, np.diff(lh, prepend=lh[:1]))
@@ -173,214 +197,98 @@ def envelopes(samples):
     return loud, flux
 
 
-def comb(flux, period, phase):
-    """在 phase、phase+period、… 这些格上的起音强度之和（每拍看前后各 1 格里最大的）。"""
-    total, t, n = 0.0, phase, len(flux)
-    while t < n:
-        k = int(round(t))
-        total += max(flux[max(0, k - 1):k + 2])
-        t += period
-    return total
+def marked(work, name, src, ctx):
+    """用户在剪辑页跟着这首歌按 M 打的标记，换成歌里的第几秒。按 M 打的没有名字，所以只要有没名字的，就不拿起了名字的那些。"""
+    from . import strip
+    doc = strip.episode(work, name, paths().source_of)
+    song = src.relative_to(work).as_posix()
+    laid = [c for kind in ('audio', 'video') for _, _, c in strip.clips(doc, kind) if c.get('media') == song and not c.get('freeze') and not c.get('reverse')]
+    if not laid:
+        raise media.LookError(f'「{name}」这一集里没有放 {song}，对不上标记落在歌的第几秒。先 cut add 集名 {paths().arg(song, ctx)} --track a1 --at 0 把它放进时间线，再请用户跟着歌打标记。')
+    marks = [x for x in doc.get('markers') or [] if isinstance(x, dict) and isinstance(x.get('t'), (int, float))]
+    marks = [x for x in marks if not str(x.get('label') or '').strip()] or marks
+    return [strip.src_time(c, x['t']) for x in marks for c in laid[:1 if len(laid) == 1 else None] if c['start'] <= x['t'] < c['start'] + c['duration']]
 
 
-def tread(flux, step):
-    """每隔 step 格踩一下，平均踩到多强（挑踩得最准的起点）。"""
-    return max(comb(flux, step, ph) for ph in frange(0, step, max(0.5, step / 16))) * step / len(flux)
+def own_beat(a, work, src, ctx):
+    """用户自己点的拍子：(一拍几秒, 其中一拍在歌里第几秒)。没点回 None。"""
+    if a.tap is None and a.marks is None:
+        return None
+    times = a.tap if a.marks is None else marked(work, a.marks, src, ctx)
+    what = '给的秒数' if a.marks is None else f'「{a.marks}」里落在这首歌上的标记'
+    got = beatgrid.tapped(times)
+    if got is None:
+        raise media.LookError(f'{what}只有 {len(times)} 下，算不准一拍多长。连着点 8 下以上最稳，至少要 4 下。')
+    beat, at, worst = got
+    if not .25 <= beat <= 1.5:
+        raise media.LookError(f'{what}算出来是每分钟 {secs(round(60 / beat, 1))} 拍，不像一拍一下。跟着平时打拍子的快慢点，一拍点一下（每分钟 40 到 240 拍）。')
+    if worst > .25:
+        raise media.LookError(f'{what}间隔忽长忽短，听不出是多快，没有写拍点表。请用户从头再点一次：一拍一下，连着点，多出来的标记先删掉。')
+    return beat, at
 
 
-def by_threes(flux, period):
-    """报出来的一拍会不会其实是一拍半：一拍里分三份比分两份踩得准，而缩到三分之二以后，每一拍照样踩在声音上。
-    鼓点踩「三三二」的歌（街舞、陷阱、雷鬼常见）会这样，三连音每一下都敲的歌也会这样，两种靠 split 分。"""
-    return tread(flux, period / 3) > 1.2 * tread(flux, period / 2) and tread(flux, period * 2 / 3) >= .82 * tread(flux, period)
+def piece(turn):
+    """快慢变来变去的歌要截短了做：截多长。"""
+    return '一次 10 分钟以内' if turn['long'] else '每段 20 秒左右'
 
 
-def accents(flux, loud, unit):
-    """一小格一小格地踩（一小格是半拍或三分之一拍），记每格起音多强、有多响。每 20 秒左右重新对一次起点，免得越走越偏。"""
-    n, floor, size, rows = len(flux), max(loud) - 45, int(max(2000, 26 * unit)), []
-    for a in range(0, max(1, n - size // 2), size):
-        b = min(n, a + size)
-        if b - a < 14 * unit:
-            continue
-
-        def grid(phase):
-            return [min(n - 1, int(round(a + phase + k * unit))) for k in range(int((b - 1 - a - phase) / unit) + 1)]
-        at = grid(max(frange(0, unit, .5), key=lambda phase: sum(flux[i] + .5 * max(flux[max(0, i - 2):i + 3]) for i in grid(phase))))
-        rows.append(([max(flux[max(0, i - 2):i + 3]) for i in at], [max(floor, *loud[max(0, i - 1):i + 7]) for i in at]))
-    return rows
+def missed(heard, period):
+    """heard 是 pace 听出来的拍子：听得清楚，和 period 这个速度差一点、又不是同一个，差 1.5% 到 12%。差得更多的是数法不同（一拍半、三连音），不算。"""
+    return heard['grade'] != '低' and .015 <= abs(period / beatgrid.octave(heard['period'], period) - 1) < .12
 
 
-def split(flux, loud, unit):
-    """一拍里分两份还是分三份：2、3，听不出来回 0。看轻重隔几小格重复一遍：分两份的歌四拍一小节，隔 8、16、32 格像；
-    分三份的（三连音、12/8、6/8）隔 6、12 格像，隔 8 格反而对不上。起音和响度各看一遍，用分得更开的那一样。"""
-    rows, best, sure = accents(flux, loud, unit), 0, 0.0
-    for which in (0, 1):
-        parts = []
-        for row in rows:
-            mean = sum(row[which]) / len(row[which])
-            parts.append([v - mean for v in row[which]])
-        count = sum(len(p) for p in parts)
-        power = sum(v * v for p in parts for v in p) / max(1, count)
-        if count < 40 or power < 1e-9:
-            continue
-
-        def alike(gap):
-            pairs = sum(max(0, len(p) - gap) for p in parts)
-            return sum(x * y for p in parts for x, y in zip(p, p[gap:])) / pairs / power if pairs >= 20 else 0.0
-        two, three = max(alike(8), alike(16), alike(32)), max(alike(6), alike(12))
-        lean = (alike(3) + alike(9) - alike(2) - alike(4)) / 2
-        if three >= .2 and three - two >= .25 and lean > .1:
-            got, much = 3, three - two
-        elif two >= .3 and (two - three >= .12 or lean < -.4):
-            got, much = 2, max(two - three, -lean / 2)
-        else:
-            continue
-        if much > sure:
-            best, sure = got, much
-    return best
+def settle(line, loud, flux, kick, period, middle):
+    """用户定的拍子往声音上贴。中间换了速度、快慢一直在变的歌，只在他定的那一截里贴，别让另一截拉歪。
+    回 dict(period, middle, stuck 贴上没有, held 对得上的是从第几格到第几格, turn 快慢怎么变的, broken 大约在第几格错开了, whole 整首自己听出来的拍子)。"""
+    whole, said = pace(line, loud, None, flux, kick), (period, middle)
+    turn, lo, hi = whole['turn'], 0, len(line)
+    if turn and turn['at'] is None:
+        lo, hi = max(lo, int(middle) - AROUND), min(hi, int(middle) + AROUND)
+    elif turn:
+        lo, hi = (lo, turn['at']) if middle < turn['at'] else (turn['at'], hi)
+    period, middle, stuck = beatgrid.follow(line[lo:hi], period, middle - lo)
+    middle += lo
+    if stuck and missed(whole, period):   # 鼓和镲敲得密的歌，照哪个速度踩都碰得到几下，不算贴上
+        (period, middle), stuck = said, False
+    broken = beatgrid.slips(line, period, middle % period) if stuck and not turn else None
+    if broken:
+        lo, hi = (lo, broken) if middle < broken else (broken, hi)
+    return dict(period=period, middle=middle, stuck=stuck, held=(lo, hi), turn=turn, broken=broken, whole=whole)
 
 
-def refine(flux, lag, least, tight=False):
-    """在 lag 附近细找踩得最准的周期。tight 是用户给了速度：就在它附近找，不受 200 BPM 那条线限制（否则高 BPM 的歌找不到候选周期，或被压到低速）。"""
-    best = None
-    for k in range(-60, 61):
-        period = lag + k * 0.02
-        if period < (1.0 if tight else least * 0.9):
-            continue
-        score = max(comb(flux, period, ph) for ph in frange(0, period, max(1.0, period / 16)))
-        if best is None or score > best[1]:
-            best = (period, score)
-    return best[0]
-
-
-def on_beat(flux, period):
-    return max(frange(0, period, 0.25), key=lambda ph: comb(flux, period, ph))
-
-
-def pace(flux, loud, given=None):
-    """速度、拍点和可信度：dict(period 每拍几格, phase 第一拍在第几格, tempos 候选速度, other 分不清时另一个可能的速度, contrast, grade, why)。
-    tempo 报的一拍有两种会差一半：「三三二」鼓点的歌把一拍半认成一拍，三连音的歌把三分之二拍认成一拍。
-    听得出一拍分几份才改；分不清的，另一个速度也写出来，不说可信度高。"""
-    period, tempos = tempo(flux, given)
-    least, other, moved = int(RATE / HOP * 60 / 200), None, period
-    if not given:
-        if period * 2 / 3 >= least and by_threes(flux, period):
-            parts = split(flux, loud, period / 3)
-            moved, other = (period * 2 / 3, None) if parts == 2 else (period, None if parts == 3 else period * 2 / 3)
-        else:
-            phase = on_beat(flux, period)
-            if verdict(*steadiness(flux, period, phase, True))[0] == '低' and verdict(*steadiness(flux, period, phase))[0] != '低':   # 半拍上也一样响，才算得出拍子的
-                parts, fast = split(flux, loud, period / 2), period / 2
-                if parts == 3:   # 一拍分三份的慢歌，和一小节三拍的快圆舞曲听起来一样：快的那个还在 210 以内就也写上
-                    moved, other = period * 1.5, fast if RATE / HOP * 60 / fast <= 210 else None
-                elif not parts:
-                    other = period * 1.5
-        if moved != period:
-            period = refine(flux, moved, least)
-        now, other = RATE / HOP * 60 / period, other and RATE / HOP * 60 / other
-        tempos = [now] + ([other] if other else []) + [x for x in tempos if abs(x - now) > 3 and not (other and abs(x - other) <= 3)]
-    phase = on_beat(flux, period)
-    contrast, r, spike = steadiness(flux, period, phase)
-    grade, why = verdict(contrast, r, spike)
-    return dict(period=period, phase=phase, tempos=tempos, other=other, contrast=contrast, grade='中' if other and grade == '高' else grade, why=why)
-
-
-def tempo(flux, given=None):
-    """速度：(每拍几格, 候选速度列表)。自相关挑整数格，再在附近细找；偏向 120 左右的那一倍，避免报成一半或两倍。"""
-    n = len(flux)
-    mean = sum(flux) / n
-    o = [v - mean for v in flux]
-    lo, hi = int(RATE / HOP * 60 / 200), int(RATE / HOP * 60 / 60) + 1   # 200 到 60 BPM
-    if given:
-        lag0 = RATE / HOP * 60 / given
-        lags = [lag0]
-    else:
-        if np is not None:
-            arr = np.asarray(o)
-            ac = {lag: float(np.dot(arr[:-lag], arr[lag:])) / (n - lag) for lag in range(lo, min(hi, n // 2))}
-        else:
-            ac = {lag: sum(o[i] * o[i + lag] for i in range(n - lag)) / (n - lag) for lag in range(lo, min(hi, n // 2))}
-        if not ac:
-            raise media.LookError('音乐太短，至少要 4 秒才定得出速度。')
-
-        def weight(lag):   # 偏好 90 到 160 BPM（流行、鬼畜、混剪最常见）
-            bpm = RATE / HOP * 60 / lag
-            return math.exp(-0.5 * (math.log2(bpm / 120.0) / 0.9) ** 2)
-        ranked = sorted(ac, key=lambda lag: ac[lag] * weight(lag), reverse=True)
-        top = ac[ranked[0]] * weight(ranked[0])
-        lags = [ranked[0]]
-        for lag in ranked[1:]:   # 别的候选只在和最好的差不多强时才提
-            if all(abs(lag - x) > 2 for x in lags) and ac[lag] * weight(lag) >= 0.8 * top:
-                lags.append(lag)
-            if len(lags) == 3:
-                break
-
-    return refine(flux, lags[0], lo, bool(given)), [RATE / HOP * 60 / x for x in lags]
-
-
-def frange(a, b, step):
-    x = a
-    while x < b:
-        yield x
-        x += step
-
-
-def downbeat(flux, loud, period, phase, beats):
-    """四拍一小节时第几拍是小节头：四个起点里，拍上响度加起音强度最大的那个。"""
-    scores = []
-    for m in range(4):
-        idx = [int(round(phase + k * period)) for k in range(m, beats, 4)]
-        idx = [i for i in idx if i < len(flux)]
-        if not idx:
-            scores.append(-1e9)
-            continue
-        scores.append(sum(flux[i] for i in idx) / len(idx) + sum(loud[i] for i in idx) / len(idx) / 20)
-    return max(range(4), key=lambda m: scores[m])
-
-
-def steadiness(flux, period, phase, strict=False):
-    """这段音乐的拍子有多清楚：(拍上比拍间强几倍, 隔一拍的相似度, 起音峰值是平均的几倍)。
-    纯音、噪声、一直铺着的和弦、说话，三个数里至少有一个很低；真有鼓点的音乐三个都高。"""
-    n = len(flux)
-    mean = sum(flux) / n
-    on = comb(flux, period, phase)
-    quarter, half, last = (comb(flux, period, (phase + period * f) % period) for f in (0.25, 0.5, 0.75))
-    var = sum((v - mean) ** 2 for v in flux) / n
-
-    def alike(gap):
-        got, lag = 0.0, int(round(gap))
-        for lg in (lag - 1, lag, lag + 1):
-            if var > 0 and 0 < lg < n // 2:
-                got = max(got, sum((flux[i] - mean) * (flux[i + lg] - mean) for i in range(n - lg)) / (n - lg) / var)
-        return got
-    r = alike(period)
-    # 半拍上也一下一下地敲（八分的镲、军鼓，流行和街舞都有）不算拍子不清楚，这时只跟四分之一、四分之三拍那两处空着的比。
-    # 说话碰巧也会半拍很强，所以隔一拍或一拍半得真的相像才这么算。strict 是三处都比，半拍上一样响就算不清楚
-    eighths = not strict and half >= 0.5 * on and max(r, alike(period * 1.5)) >= 0.2
-    off = (quarter + last) / 2 if eighths else (quarter + half + last) / 3
-    return on / (off + 1e-9), r, max(flux) / (mean + 1e-9)
-
-
-def verdict(contrast, r, spike):
-    """('高' | '中' | '低', 理由)。低 = 量不出节拍。"""
-    if spike < 15:
-        return '低', '音量一直很平，没有一下一下的鼓点或敲击'
-    if contrast < 3.3:
-        return '低', '拍上和拍间一样强，没有哪个时刻是重的'
-    if r < 0.2 and contrast < 5:
-        return '低', '每一拍之间不相像，不成规律'
-    if contrast >= 8 and r >= 0.3:
-        return '高', ''
-    return '中', ''
+def why_off(line, loud, flux, kick, period, middle, held, start, hop_s, whole=None):
+    """用户定的拍子贴不上声音：听他定的那一带（前后各 15 秒）自己的拍子，说清是快慢对不上、位置差得多，还是真没有清楚的鼓点。"""
+    vague = '他定的那一带听不出清楚的鼓点，没法替他对准，原样照他说的排，离那一处越远越可能偏。放一遍确认，后面偏了就用 --from、--to 分段，每段各定一次。'
+    lo, hi = max(held[0], int(middle) - 1500), min(held[1], int(middle) + 1500)
+    near = pace(line[lo:hi], loud[lo:hi], None, flux[lo:hi], kick[lo:hi]) if hi - lo >= 800 and max(line[lo:hi]) > 0 else None
+    if not near or near['grade'] == '低' or (near['other'] or near['apart']) and not missed(near, period):
+        if not whole or not missed(whole, period):
+            return vague
+        near, lo = whole, 0   # 近处这一小段听不清、整首听得清是另一个速度的，照整首的说
+    beat = lo + near['phase'] + round((middle - lo - near['phase']) / near['period']) * near['period']   # 离他说的那一拍最近的一下鼓点
+    step = beatgrid.octave(near['period'], period)   # 一拍数成两拍的，照他的数法说
+    his, heard = (secs(round(60 / hop_s / p, 1)) for p in (period, step))
+    gap, same = abs(beat - middle), abs(period / step - 1)
+    near_by = gap <= min(6, step / 6)   # follow 肯挪的最多就这么远
+    way = f'--first {secs(round(start + ((beat if near_by or same < .015 else middle) + .5) * hop_s, 3))} --bpm {heard}'   # 只有速度对不上的，他定的那一拍不动
+    if same < .015 and not near_by:
+        return (f'可是他定的那一拍离最近的鼓点差 {secs(round(gap * hop_s, 2))} 秒，差得多，没有替他挪，原样照他说的排。'
+                f'放一遍给他听：该落在鼓点上就加 {way} 重排，就是要落在这里就用这一张。')
+    if same < .001:
+        return vague
+    return (f'可是那一带的鼓点听着约每分钟 {heard} 拍，和他定的 {his} 拍对不上，没有替他对准，原样照他说的排。'
+            f'放一遍给他听：是 {heard} 拍就加 {way} 重排，就是要 {his} 拍就用这一张。')
 
 
 def beats(args, ctx, background=False, deadline=None):
-    """look beats 音乐 [--from 秒] [--to 秒] [--bpm 速度] [--length 秒] [--tsv 拍点.tsv]"""
+    """look beats 音乐 [--from 秒] [--to 秒] [--bpm 速度] [--first 秒 | --tap 秒,秒… | --marks 集名] [--length 秒] [--tsv 拍点.tsv]"""
     a = beats_args(args)
     main = paths()
     work = Path(ctx['work']).resolve()
     src = main.source_of(work, a.src, '音乐')
     if not src.is_file():
         raise media.LookError(f'项目里没有 {a.src}。')
+    mine = own_beat(a, work, src, ctx)
     token = deadline_token(background, deadline)
     try:
         info = media.probe(str(src))
@@ -394,25 +302,51 @@ def beats(args, ctx, background=False, deadline=None):
     finally:
         media.DEADLINE.reset(token)
     loud, flux = envelopes(samples)
-    if len(flux) < 400 or max(flux) <= 0:
+    if len(flux) < 400 or max(flux) <= 0 and not (mine or a.first is not None and a.bpm):
         raise media.LookError(f'{a.src} 这一段几乎没有起伏（静音或一直一个音），找不到拍子。')
-    found = pace(flux, loud, a.bpm)
+    (line, kick), hop_s = beatgrid.hits(samples, flux), HOP / RATE
+    del samples
+    if mine is None and not (a.first is not None and a.bpm):
+        found = pace(line, loud, a.bpm, flux, kick)
+        if found['grade'] == '低' and not a.bpm:
+            turn = found['turn']
+            at = turn and turn['at'] and round(a.start + turn['at'] * hop_s)
+            raise media.LookError(f'{a.src} 这一段量不出节拍：{beatgrid.told(turn, a.start) if turn else found["why"]}。没有写拍点表，这时报出的速度不可信，不要照它卡点。'
+                                  + (f'放一遍找准换的那一下，前后分开量：前一截 look beats {main.arg(a.src, ctx)}{f" --from {secs(a.start)}" if a.start else ""} --to {at}，后一截 look beats {main.arg(a.src, ctx)} --from {at}{f" --to {secs(a.to)}" if a.to else ""}，各存一份拍点表，两截里的镜头各照各的切。还是量不出，就' if at else
+                                     f'截短了一段一段量：{piece(turn)}，加 --from 秒 --to 秒，各存一份拍点表。还是量不出，就' if turn else
+                                     f'错开的地方大约在第 {round(a.start + found["broken"] * hop_s)} 秒前后，放一遍找准，前后分开量：前一截加 --to 秒，后一截加 --from 秒，各存一份拍点表。还是量不出，就' if found['broken'] else
+                                     '纯音、人声、一直铺着的配乐都会这样，可以换一段有鼓点的（--from、--to）。这首歌明明有拍子的，') + ASK + '只知道速度就加 --bpm 速度，按你给的速度排拍点。')
+    else:
+        found = None
+    if a.first is not None:
+        if found and found['other']:
+            raise media.LookError(f'第一拍有了，速度还拿不准：每分钟 {secs(round(RATE / HOP * 60 / found["period"], 1))} 拍和 {secs(round(found["other"], 1))} 拍都有可能。照歌词手册或波形定准，再加 --bpm 写上是哪一个。')
+        mine = (found['period'] * hop_s if found else 60 / a.bpm), a.first
+    own = None
+    if mine:
+        if not a.start <= mine[1] < end:
+            raise media.LookError(f'用户定的那一拍在第 {secs(round(mine[1], 3))} 秒，不在分析的这一段（第 {secs(a.start)} 到 {secs(round(end, 3))} 秒）里。')
+        own = settle(line, loud, flux, kick, mine[0] / hop_s, (mine[1] - a.start) / hop_s - .5)
+        period, middle, stuck, turn, broken = (own[k] for k in ('period', 'middle', 'stuck', 'turn', 'broken'))
+        found = dict(period=period, phase=max(0.0, middle) if a.first is not None else middle % period, tempos=[60 / period / hop_s], other=None, twin=False, apart=False, contrast=0.0, grade='用户定', why='')
     period, phase, candidates, contrast, grade, why = (found[k] for k in ('period', 'phase', 'tempos', 'contrast', 'grade', 'why'))
     count = int((len(flux) - phase) / period) + 1
-    if grade == '低' and not a.bpm:
-        raise media.LookError(f'{a.src} 这一段量不出节拍：{why}（拍上比拍间强 {round(contrast, 1)} 倍，真有鼓点的一般 3.3 倍以上）。'
-                              '纯音、人声、一直铺着的配乐都会这样，这时报出的速度不可信，没有写拍点表；换一段有鼓点的，或已知速度时加 --bpm 速度，按你给的速度排拍点。')
-    head = downbeat(flux, loud, period, phase, count)
-    hop_s = HOP / RATE
+    sure = '没把握' if grade == '低' or found['other'] or found['apart'] else grade   # 记进拍点表：后面照它切的命令先看这一列
+    head = 0 if a.first is not None else downbeat(line, loud, period, phase, count, kick)
     bpm = RATE / HOP * 60 / period
     times = [a.start + (phase + k * period + 0.5) * hop_s for k in range(count)]   # 起音落在那 10 毫秒的一格里，取格子中间
-    rows = ['第几拍\t秒\t小节头\t强度']
-    peak = max(flux) or 1
+    song = src.relative_to(work).as_posix()
+    lo, hi = (own['held'] if own['stuck'] else (0, -1)) if own else (0, len(flux))   # 从第几格到第几格是贴上了的
+    loose = 0   # 几拍没贴上鼓点
+    rows = ['第几拍\t秒\t小节头\t强度\t把握\t歌']
+    peak = max(line) or 1
     for k, t in enumerate(times):
         i = min(len(flux) - 1, int(round(phase + k * period)))
-        rows.append(f'{k + 1}\t{secs(round(t, 3))}\t{"是" if k % 4 == head else ""}\t{round(max(flux[max(0, i - 1):i + 2]) / peak, 2)}')
-    table = out_table(work, ctx, a.tsv, '拍点.tsv')
-    table.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+        off = own is not None and not lo <= i <= hi
+        loose += off
+        rows.append(f'{k + 1}\t{secs(round(t, 3))}\t{"是" if k % 4 == head else ""}\t{round(max(line[max(0, i - 1):i + 2]) / peak, 2)}\t{sure + "，" + beat_table.LOOSE if off else sure}\t{song if k == 0 else ""}')   # 是哪首歌的只写在头一行，够认了
+    asked = out_table(work, ctx, a.tsv, '拍点.tsv')
+    table = save_table(asked, rows)
     bar = 4 * period * hop_s
     heads = [t for k, t in enumerate(times) if k % 4 == head]
     # 每 8 小节一段：平均响度和起音密度
@@ -426,18 +360,38 @@ def beats(args, ctx, background=False, deadline=None):
         blocks.append((s, e, energy, sum(flux[lo_i:hi_i]) / max(1, hi_i - lo_i)))
     loudest = sorted(blocks, key=lambda b: b[2], reverse=True)[:3]
     others = [c for c in candidates[1:] if abs(c - bpm) > 3]
-    if grade == '低':
-        sure = f'节拍可信度：低（{why}）。速度是你给的 {secs(round(bpm, 1))} BPM，拍点只是照它排的，不代表音乐里真有这个拍子。'
+    at = next((t for t, r in zip(times, rows[1:]) if float(r.split('\t')[3]) >= .3), times[0])   # 报给用户听的那一拍：头一个听得见的
+    half = period * hop_s / 2
+
+    def fix(t):
+        return f'--first {secs(round(t, 3))} --bpm {secs(round(bpm, 1))}'
+    if grade == '用户定':
+        beyond = beatgrid.told(turn, a.start) if turn else ''
+        if turn and stuck:
+            beyond = (f'只是{beyond}：他定的只管得了{"前" if middle < turn["at"] else "后"}面那一截，另一截对不上，要分开做：用 --from、--to 在换的那一下截开，另一截请他再定一次。' if turn['at'] else
+                      f'只是{beyond}：他定的只管得了那一处前后各 10 秒，再远就对不上了，要截短了一段一段做，{piece(turn)}，每段各定一次。')
+        elif turn:
+            beyond = f'另外，{beyond}，定一次管不了整首：' + ('用 --from、--to 在换的那一下截开，前后各定一次。' if turn['at'] else f'用 --from、--to 截短了一段一段做，{piece(turn)}，每段各定一次。')
+        trust = ('拍子照用户定的排，' + (f'已经贴到声音里的鼓点上（他定的那一拍挪了 {secs(round(abs(middle - (mine[1] - a.start) / hop_s + .5) * hop_s, 3))} 秒）。'
+                 + (f'只是大约第 {round(a.start + broken * hop_s)} 秒前后音乐自己的拍子错开了，另一截对不上，要分开做：用 --from、--to 各截一段，每段各定一次。' if broken else '' if turn else '放一遍确认，不对就请他重新定。') if stuck else
+                 why_off(line, loud, flux, kick, period, middle, own['held'], a.start, hop_s, own['whole'])) + beyond
+                 + (f'这 {count} 拍里有 {loose} 拍没贴上鼓点，拍点表里都记着：照样照他说的切，检查时会说出来。' if loose else ''))
+    elif grade == '低':
+        trust = (f'节拍可信度：低（{beatgrid.told(found["turn"], a.start) if found["turn"] else why}）。速度是你给的 {secs(round(bpm, 1))} BPM，拍点只是照它排的，不代表音乐里真有这个拍子。'
+                 '拍点表里记了「没把握」，卡拍和检查的命令不会照它办。知道第一拍在第几秒就加 --first 秒，照用户定的排。')
     else:
-        sure = (f'节拍可信度：{grade}（拍上比拍间强 {round(contrast, 1)} 倍）。'
-                + (f'光听轻重分不出一拍该怎么数，速度拿不准：{secs(round(bpm, 1))} 和 {secs(round(found["other"], 1))} 都有可能，拍点是照前一个排的。'
-                   f'卡点前听一遍，要用后一个就加 --bpm {secs(round(found["other"], 1))} 重排。' if found['other'] else
-                   '拍子清楚，速度和拍点可以直接用。' if grade == '高' else '拍子有，但不算突出，卡点前最好听一遍确认。'))
+        trust = (f'节拍可信度：{grade}（拍上比拍间强 {round(min(contrast, 99.0), 1)} 倍）。'
+                 + (f'光听轻重分不出一拍该怎么数，速度拿不准：{secs(round(bpm, 1))} 和 {secs(round(found["other"], 1))} 都有可能，拍点是照前一个排的，拍点表里记了「没把握」，先别照它切。'
+                    f'放一遍给用户听，是前一个就加 --bpm {secs(round(bpm, 1))} 重排，是后一个就加 --bpm {secs(round(found["other"], 1))} 重排。' if found['other'] else
+                    f'速度听得准，拍子落在哪一下拿不准：像底鼓的低音和更响的敲击正好错开半拍。拍点先照第 {secs(round(at, 3))} 秒那一下排，拍点表里记了「没把握」，先别照它切。'
+                    f'放一遍给用户听，拍子在第 {secs(round(at, 3))} 秒那一下就加 {fix(at)} 重排，在第 {secs(round(at + half, 3))} 秒那一下就加 {fix(at + half)} 重排。' if found['apart'] else
+                    '拍子清楚，速度和拍点可以直接用。' if grade == '高' else '拍子有，但不算突出，卡点前先核对波形。'
+                    + (f'两拍正中间还有一下差不多一样重的，用户听着每一刀都差半拍的话，加 {fix(at + half)} 重排就挪过去了。' if found['twin'] else '')))
     lines = [f'{a.src}：速度约 {secs(round(bpm, 1))} BPM（每拍 {secs(round(period * hop_s, 3))} 秒，每小节四拍 {secs(round(bar, 3))} 秒）'
              + (f'，拿不准时也可能是 {secs(round(others[0], 1))} BPM' if others and not a.bpm else '') + '。',
              f'第一拍在第 {secs(round(times[0], 3))} 秒，第一个小节头在第 {secs(round(heads[0], 3)) if heads else "?"} 秒（按四拍一小节估的，'
-             f'听着不对就以歌词手册或自己听为准）；分析的是第 {secs(a.start)} 到 {secs(round(end, 3))} 秒，共 {count} 拍。',
-             sure,
+             f'对不上就以歌词手册或波形为准）；分析的是第 {secs(a.start)} 到 {secs(round(end, 3))} 秒，共 {count} 拍。',
+             trust,
              '最响的几段（每段 8 小节）：' + '；'.join(f'{secs(round(s, 1))} 到 {secs(round(e, 1))} 秒 {round(en, 1)} dB' for s, e, en, _ in loudest) + '。']
     # --near：歌词手册给的段落开头这类秒数，直接回前后两个小节头和最近的一拍，模型不用拿 BPM 和第一个小节头自己推
     # （手算这一步很费思考，还容易算错）
@@ -458,7 +412,7 @@ def beats(args, ctx, background=False, deadline=None):
             want = max(1, round(a.length / bar))
             go = before if before is not None else after
             stop = min(end, go + want * bar)
-            say += (f'从这一段开头起截，用前一个小节头（不切掉开头的字）截 {want} 小节到第 {secs(round(stop, 3))} 秒：cut add 集名 {main.arg(a.src)} '
+            say += (f'从这一段开头起截，用前一个小节头（不切掉开头的字）截 {want} 小节到第 {secs(round(stop, 3))} 秒：cut add 集名 {main.arg(a.src, ctx)} '
                     f'--track a1 --in {secs(round(go, 3))} --dur {secs(round(stop - go, 3))} --at 0。')
         lines.append(say)
     if a.length:
@@ -476,13 +430,16 @@ def beats(args, ctx, background=False, deadline=None):
                 best = (s, e, energy)
         if best:
             lines.append(f'要截 {secs(a.length)} 秒左右：最响的一整段是第 {secs(round(best[0], 3))} 到 {secs(round(best[1], 3))} 秒'
-                         f'（{want} 小节，{secs(round(best[1] - best[0], 2))} 秒，从小节头起）。放音乐：cut add 集名 {main.arg(a.src)} --track a1 '
+                         f'（{want} 小节，{secs(round(best[1] - best[0], 2))} 秒，从小节头起）。放音乐：cut add 集名 {main.arg(a.src, ctx)} --track a1 '
                          f'--in {secs(round(best[0], 3))} --dur {secs(round(best[1] - best[0], 3))} --at 0；时间线上第 t 秒对应这首歌的第 t+{secs(round(best[0], 3))} 秒。'
                          '这是只看响度挑的，有歌词手册或段落表时，起止挪到最近的段落开头（也落在小节头上）：'
                          '再跑一次加 --near 段落开头的秒数，回话直接给那里的小节头和截法，不用自己拿 BPM 算。')
-    rel = table.relative_to(work).as_posix()
-    lines.append(f'拍点表：{rel}（每行：第几拍、秒（这首歌自己的秒数）、是不是小节头、强度 0 到 1）。卡点剪辑照它定每个镜头的长短：'
+    if sure == '没把握' and (a.near or a.length):
+        lines.append('上面这些小节头和截法都是照没把握的拍子算的，先把拍子定下来再用。')
+    rel, his = table.relative_to(work).as_posix(), beat_table.his_own(table)
+    lines.append(f'拍点表：{rel}（每行：第几拍、秒（这首歌自己的秒数）、是不是小节头、强度 0 到 1、把握，头一行还写着是哪首歌的）。卡点剪辑照它定每个镜头的长短：'
                  '一镜一拍、两拍或一小节，镜头的切点落在拍点上。')
+    lines += filter(None, [f'{his.relative_to(work).as_posix()} 是用户自己定的拍子，还在：后面的命令照旧写那一张，他说改用软件听的才写这次的 {rel}。' if his else kept(asked.relative_to(work).as_posix(), rel, True)])
     if callable(ctx.get('emit')):
         ctx['emit']('evidence', command='beats', source=src.relative_to(work).as_posix(), files=[rel])
     return '\n'.join(lines), 0
@@ -511,10 +468,10 @@ def pick_args(args):
 
 
 COLUMNS = {'src': ('素材', 'media', '视频'), 'lo': ('从第几秒', 'from', '起'), 'hi': ('到第几秒', 'to', '止'),
-           'dur': ('用几秒', 'dur', '长度'), 'near': ('靠近第几秒', 'near', '靠近'), 'why': ('为什么', 'why', '理由')}
+           'dur': ('用几秒', 'dur', '长度'), 'near': ('靠近第几秒', 'near', '靠近'), 'why': ('为什么', 'why', '理由'), 'origin': ('原行号',)}
 
 
-def read_list(work, rel):
+def read_list(work, rel, origins=None):
     """--list 单子：每行 素材、从第几秒、到第几秒、用几秒（可加 靠近第几秒、为什么）；有表头就按表头认列。"""
     main = paths()
     path = main.source_of(work, rel, '单子')
@@ -545,18 +502,20 @@ def read_list(work, rel):
         get = lambda k: r[named[k]] if k in named and named[k] < len(r) else ''   # noqa: E731
         if not get('src') or not get('dur'):
             raise media.LookError(f'{rel} 第 {n} 行要写 素材 和 用几秒（从第几秒、到第几秒不写就是整部）。')
+        if origins is not None and get('origin'):
+            origins[n] = get('origin')
         out.append((n, get('src'), get('lo'), get('hi'), get('dur'), get('near'), get('why')))
     if len(out) > 200:
         raise media.LookError(f'{rel} 有 {len(out)} 行，一次最多 200 行，分成几张单子。')
     return out
 
 
-def pick_jobs(work, a):
+def pick_jobs(work, a, origins=None):
     """要挑的每一段：(行号或 0, 起, 止, 用几秒, 靠近第几秒, 为什么) 再加上片子，统一成 [(片子, 起, 止, 长度, 靠近, (行号, 为什么))]。"""
     main = paths()
     if a.listing:
         jobs_ = []
-        for n, src, lo, hi, dur, near, why in read_list(work, a.listing):
+        for n, src, lo, hi, dur, near, why in read_list(work, a.listing, origins):
             film = main.source_of(work, src, f'第 {n} 行的素材')
             if not film.is_file():
                 raise media.LookError(f'{a.listing} 第 {n} 行：项目里没有 {src}。')
@@ -615,7 +574,7 @@ def frames(film, lo, hi):
     size = PW * PH
     last = ''
     for head in ([] if str(film) in _NO_CUDA or info['video'].get('codec') == 'av1' else [['-hwaccel', 'cuda']]) + [[]]:   # AV1 只用处理器解，缘由见 main.py 的 cut_times
-        cmd = [media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *head, '-ss', f'{lo:.3f}', '-i', str(film),
+        cmd = [media.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', *head, '-dts_delta_threshold', '1000000', '-ss', f'{lo:.3f}', '-i', str(film),
                '-t', f'{hi - lo:.3f}', '-an', '-vf', f'fps={FPS},scale={PW}:{PH},format=gray', '-f', 'rawvideo', '-']
         code, out, err = media.run(cmd, timeout=1800, binary=True)
         if code == 0 and len(out) >= size:
@@ -705,9 +664,10 @@ def pick(args, ctx, background=False, deadline=None):
     work = Path(ctx['work']).resolve()
     token = deadline_token(background, deadline)
     _PROBED.clear()
-    sheets = []
+    sheets, shown = [], set()
     try:
-        todo = pick_jobs(work, a)
+        origins = {}
+        todo = pick_jobs(work, a, origins)
         too_much(todo, a, work)
         results = []
         end = media.DEADLINE.get()
@@ -734,7 +694,7 @@ def pick(args, ctx, background=False, deadline=None):
                 break
             results.append((film, lo, hi, dur, line, why, got, miss))
         if a.listing:   # 总览也在时限里拼，拼不完就交已经拼好的，不让整件活过了时限被丢掉
-            sheets = contact(work, ctx, [(line, film, got[0][1] + dur / 2) for film, lo, hi, dur, line, why, got, miss in results if got])
+            sheets, shown = contact(work, ctx, [(line, film, got[0][1] + dur / 2) for film, lo, hi, dur, line, why, got, miss in results if got])
     finally:
         media.DEADLINE.reset(token)
     rel = lambda x: x.relative_to(work).as_posix()   # noqa: E731
@@ -753,31 +713,38 @@ def pick(args, ctx, background=False, deadline=None):
             lines.append(f'{k}. 从第 {secs(round(start, 2))} 秒起用 {secs(dur)} 秒，{motion_word(motion)}，亮度 {round(bright)}'
                          + ('，正好从一个镜头的开头起' if edge < 0.15 else f'，离最近的切口 {secs(round(edge, 1))} 秒' if edge < 99 else '') + '。')
         start = got[0][1]
-        lines.append(f'放进时间线：cut add 集名 {main.arg(rel(film))} --in {secs(round(start, 2))} --dur {secs(dur)} --at 秒。要看一眼画面：look sheet {main.arg(rel(film))} --range {secs(round(start, 2))}..{secs(round(start + dur, 2))} --n 4。')
+        lines.append(f'放进时间线：cut add 集名 {main.arg(rel(film), ctx)} --in {secs(round(start, 2))} --dur {secs(dur)} --at 秒。要看一眼画面：look sheet {main.arg(rel(film), ctx)} --range {secs(round(start, 2))}..{secs(round(start + dur, 2))} --n 4。')
         return '\n'.join(lines + scans), 0
-    table = out_table(work, ctx, a.tsv, '画面单子.tsv')
-    rows = ['素材\t从第几秒\t用几秒\t放在第几秒\t为什么']
+    asked = out_table(work, ctx, a.tsv, '画面单子.tsv')
+    rows = ['素材\t从第几秒\t用几秒\t放在第几秒\t为什么' + ('\t原行号' if origins else '')]
     ok, bad, lines = 0, [], []
     for film, lo, hi, dur, line, why, got, miss in results:
         if got:
             ok += 1
             start = got[0][1]
             note = why or f'挑的：{motion_word(got[0][2])}'
-            rows.append(f'{rel(film)}\t{secs(round(start, 2))}\t{secs(dur)}\t\t{note}')
+            rows.append(f'{rel(film)}\t{secs(round(start, 2))}\t{secs(dur)}\t\t{note}' + ('\t' + origins.get(line, '') if origins else ''))
         else:
             bad.append(f'第 {line} 行（{rel(film)} {secs(lo)} 到 {secs(round(hi, 3))} 秒）：{miss}')
-    table.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+    table = save_table(asked, rows)
     out = table.relative_to(work).as_posix()
     lines.append(f'挑好了 {ok} 段，没挑出来的 {len(bad)} 段。画面单子：{out}（素材、从第几秒、用几秒、放在第几秒空着、为什么）。')
+    lines += filter(None, [kept(asked.relative_to(work).as_posix(), out, True)])
     if bad:
         lines.append('没挑出来的（放宽这一行的范围或把用几秒写短，再挑一次）：' + '；'.join(bad) + '。')
     skipped = len(todo) - len(results)
     if skipped:
         lines.append(f'时限到了，后面 {skipped} 行没挑；把它们另存一张单子再挑一次。')
+    unseen = [str(line) for _, _, _, _, line, _, got, _ in results if got and line not in shown]
+    if unseen:
+        lines.append(f'总览取到 {len(shown)} 段，第 ' + ' 行、第 '.join(unseen) +
+                     ' 行未取到图。把这些行连表头每 48 行另存一份，再用 look pick --list 下一批.tsv。')
     if sheets:
-        lines.append('每段中间一帧拼成了总览：' + '、'.join(sheets) + '（格子左上角的号码是单子的第几行）。放之前打开看一眼内容对不对：'
+        prefix = '每段中间一帧拼成了总览：' if not unseen else '已拼好的总览：'
+        numbers = '、'.join(str(line) for _, _, _, _, line, _, _, _ in results if line in shown)
+        lines.append(prefix + '、'.join(sheets) + f'（按顺序对应单子里的行号 {numbers}）。放之前打开看一眼内容对不对：'
                      '人不对、是片尾字卡、和这句不搭的，改那一行的范围或写上靠近第几秒再挑，挑对了再放，比放完出片再换省事。')
-    lines.append(f'照单子一段接一段放：cut add 集名 --rows {main.arg(out)} --track v1 --packed --why "卡点镜头"。')
+    lines.append(f'照单子一段接一段放：cut add 集名 --rows {main.arg(out, ctx)} --track v1 --packed --why "卡点镜头"。')
     if callable(ctx.get('emit')):
         ctx['emit']('evidence', command='pick', source=rel(results[0][0]) if results else '', files=[out] + sheets)
     return '\n'.join(lines + scans), 0 if ok else 1
@@ -791,7 +758,7 @@ def contact(work, ctx, picks):
     """--list 挑好的每一段取中间一帧，拼成带行号的总览图（只挑干净不看内容时，常常出片以后才发现有几格人不对、是片尾字卡，
     再一格一格换）。交回总览图的相对路径；取不出、超时就交回空的，不耽误画面单子。"""
     if not picks:
-        return []
+        return [], set()
     from . import video
     main = paths()
     width = min(1200, int(ctx.get('max_width') or 1200))
@@ -800,32 +767,38 @@ def contact(work, ctx, picks):
     tile_h = tile_w * 9 // 16 // 2 * 2
     out = main.own_folder(work, str(main.own_folder(work, ctx['scratch']) / ('look_' + uuid.uuid4().hex[:12])))
     out.mkdir(parents=True, exist_ok=True)
-    made = []
+    made, shown = [], set()
     try:
         for s in range(0, min(len(picks), SHEET_TILES * SHEET_MAX), SHEET_TILES):
-            fit = (f'scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,'
+            fit = (f'showinfo=checksum=0,scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,'
                    f'pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=0x202020,format=yuvj420p')
 
             def grab(item):
+                from . import masked
                 line, film, at = item
+                rel, at, _ = masked.still(work, film, at, '挑段总览', media.LookError, media.find_tool('ffmpeg'))
+                film = Path(work) / rel
                 tile = out / f'tile_{line:04d}.jpg'
                 try:
-                    code, _, _ = media.ffmpeg(['-ss', f'{at:.3f}', '-i', str(film), '-vf', fit + ',' + video._label_filter(str(line), tile_w),
-                                               '-frames:v', '1', '-q:v', '3', '-y', str(tile)], timeout=60)
+                    code, _, err = media.ffmpeg(['-ss', f'{at:.3f}', '-i', str(film), '-vf', fit + ',' + video._label_filter(str(line), tile_w),
+                                                 '-frames:v', '1', '-q:v', '3', '-y', str(tile)], timeout=60, loglevel='level+info')
                     if code != 0 or not tile.is_file():   # 字体出问题时不印号码
-                        code, _, _ = media.ffmpeg(['-ss', f'{at:.3f}', '-i', str(film), '-vf', fit, '-frames:v', '1', '-q:v', '3', '-y', str(tile)], timeout=60)
+                        code, _, err = media.ffmpeg(['-ss', f'{at:.3f}', '-i', str(film), '-vf', fit, '-frames:v', '1', '-q:v', '3', '-y', str(tile)], timeout=60, loglevel='level+info')
                 except media.LookError:
                     return None
-                return str(tile) if code == 0 and tile.is_file() else None
+                return (str(tile), (film, media.landed(err, round(at, 3)))) if code == 0 and tile.is_file() else None   # 记取到的那一帧自己的时间
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=4) as pool:   # 四路并着取，比一格一格顺序取等得少；每路带上同一个时限
                 futures = [pool.submit(contextvars.copy_context().run, grab, it) for it in picks[s:s + SHEET_TILES]]   # 时限在这一线程里，复制给每一路
-                tiles = [t for t in (f.result() for f in futures) if t]
+                batch = [(line, f.result()) for (line, _, _), f in zip(picks[s:s + SHEET_TILES], futures)]
+                tiles = [tile[0] for _, tile in batch if tile]
             if tiles:
                 sheet, _ = video.sheet_from_tiles(tiles, str(out), f'挑段总览_{len(made) + 1}', cols, 'jpg', width, tile_w)
+                traced.keep(work, sheet, [tile[1] for _, tile in batch if tile], '挑段总览')
                 made.append(Path(sheet).relative_to(work).as_posix())
+                shown.update(line for line, tile in batch if tile)
             for t in tiles:
                 Path(t).unlink(missing_ok=True)
     except media.LookError:
-        return made
-    return made
+        pass
+    return made, shown

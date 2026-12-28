@@ -34,6 +34,38 @@ def link(path):
         return False
 
 
+def identity(work):
+    try:
+        outer = Path(work).stat()
+        home = (Path(work) / '.creator').stat()
+        if outer.st_ino and home.st_ino:
+            return ':'.join(map(str, (outer.st_dev, outer.st_ino, home.st_dev, home.st_ino, getattr(home, 'st_birthtime_ns', 0))))
+    except OSError:
+        pass
+    return None
+
+
+def belongs(work, row):
+    if row.get('project_id'):
+        return row['project_id'] == identity(work)
+    return _was_here(work, row)
+
+
+def _was_here(work, row):
+    """0.1.35 和更早定的事项没有记是哪个项目。这个位置上的项目在定它以前就有，就还是那个项目，照常做。后来在同一个位置新建的项目不认。"""
+    made = row.get('created_at')
+    if isinstance(made, bool) or not isinstance(made, (int, float)):
+        return False
+    try:
+        home = (Path(work) / '.creator').stat()
+    except OSError:
+        return False
+    born = getattr(home, 'st_birthtime', None)
+    if born is None and os.name == 'nt':
+        born = home.st_ctime   # 早一点的 Python 在 Windows 上把建立的时刻放在这里
+    return born is not None and born <= made + 1   # 事项里的时刻是四舍五入到秒的
+
+
 def key(work):
     return hashlib.sha256(str(Path(work).resolve()).casefold().encode('utf-8')).hexdigest()[:24]
 
@@ -75,7 +107,7 @@ def items(work, base=None):
     return found
 
 
-def write(work, row, base=None):
+def write(work, row, base=None, *, create=False):
     """False：用户文件夹写不进去（不明或路上有链接）。先写临时文件再整个换上，写到一半不会留下半份。"""
     path = _path(work, row['id'], base)
     if path is None:
@@ -87,7 +119,12 @@ def write(work, row, base=None):
             return False
         tmp = path.with_name(f'.{path.stem}.{os.getpid()}.{secrets.token_hex(3)}.tmp')   # 两个宿主、或宿主和用户的命令同时写，各写各的临时文件
         tmp.write_bytes(json.dumps(row, ensure_ascii=False, indent=2).encode('utf-8'))
-        os.replace(tmp, path)
+        if not create:
+            os.replace(tmp, path)
+        elif os.name == 'nt':
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
         return True
     except OSError:   # 只读、被别的程序占着：说「没写成」，由调用的人决定怎么办
         return False
@@ -111,7 +148,11 @@ def delete(work, ident, base=None):
 
 
 def next_id(work, base=None):
-    used = [int(i[1:]) for i in items(work, base)]
+    place = folder(work, base)
+    used = [int(p.stem[1:]) for p in place.iterdir()
+            if p.suffix.lower() == '.json' and ID.fullmatch(p.stem.upper())] if place and place.is_dir() else []
+    if max(used, default=0) >= 99999:
+        return ''
     return f'T{max(used, default=0) + 1}'
 
 
@@ -125,6 +166,8 @@ def claim(work, ident, due, base=None):
         place.mkdir(parents=True, exist_ok=True)
         if link(place):
             return False
+        if not re.fullmatch(r'T\d{1,5}(?:-[0-9a-f]{32})?', ident):
+            return False
         fd = os.open(place / f'{ident}-{int(due)}', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.close(fd)
     except OSError:
@@ -137,7 +180,7 @@ def unclaim(work, ident, due, base=None):
     """这一次没做成（事项文件写不进去）：把认领还回去，下一轮还能再试。不还的话这一项会永远卡在这个钟点上。"""
     place = folder(work, base)
     try:
-        if place is not None and not link(place / '.认领'):
+        if re.fullmatch(r'T\d{1,5}(?:-[0-9a-f]{32})?', ident) and place is not None and not link(place / '.认领'):
             (place / '.认领' / f'{ident}-{int(due)}').unlink(missing_ok=True)
     except OSError:
         pass

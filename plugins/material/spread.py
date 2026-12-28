@@ -37,14 +37,14 @@ def panels_of(work, src):
         given = sorted(p.relative_to(work).as_posix() for p in src.iterdir() if p.is_file() and p.suffix.lower() in sheet.IMAGE)
     else:
         raise Bad(f'{src.name} 不是分格文件夹，也不是分格清单.json。')
-    found, missing = [], []
+    found, missing, index = [], [], {}
     for file in given:
-        rel = sheet.picture(work, file, sheet.IMAGE)
+        rel = sheet.picture(work, file, sheet.IMAGE, index)
         if rel is None:
             missing.append(Path(file).stem)
             continue
         stem = Path(rel).stem
-        found.append((rel, stem if sheet.picture(work, stem, sheet.IMAGE) == rel else rel))   # 格名在项目里只有这一张就写格名，好读
+        found.append((rel, stem if sheet.picture(work, stem, sheet.IMAGE, index) == rel else rel))   # 格名在项目里只有这一张就写格名，好读
     return found, odd, missing
 
 

@@ -56,7 +56,7 @@ def duration(path):
     done = tool(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path], 120)
     try:
         value = float(words(done.stdout).strip())
-        return value if value >= 0 else None
+        return value if not done.returncode and math.isfinite(value) and value > 0 else None
     except ValueError:
         return None
 
@@ -151,14 +151,23 @@ def loudness(path, peak=False):
     """(综合响度 LUFS 或 None, ffmpeg 的话, 退出码)。peak=True 时顺带量真峰，用 true_peak(ffmpeg 的话) 取。"""
     done = tool(['ffmpeg', '-hide_banner', '-nostats', '-i', path, '-vn', '-af', 'ebur128=peak=true' if peak else 'ebur128', '-f', 'null', '-'])
     said = words(done.stderr)
-    found = re.findall(r'I:\s+(-?[\d.]+) LUFS', said)
+    summary = said.rpartition('Summary:')[2] if 'Summary:' in said else ''
+    found = re.findall(r'I:\s+(-?\d+(?:\.\d+)?) LUFS', summary)
     return (float(found[-1]) if found else None), said, done.returncode
+
+
+def sound_state(level, said, code):
+    if 'does not contain any stream' in said or 'matches no streams' in said:
+        return 'silent'
+    if code or level is None or 'Summary:' not in said:
+        return 'unchecked'
+    return 'silent' if level <= SILENT_LUFS else 'heard'
 
 
 def true_peak(said):
     """ebur128=peak=true 的总结里的真峰（dBFS）；没有或是 -inf 时 None。"""
     tail = said[said.rfind('Summary:'):] if 'Summary:' in said else ''
-    found = re.search(r'Peak:\s+(-?[\d.]+|-inf)\s+dBFS', tail)
+    found = re.search(r'Peak:\s+(-?\d+(?:\.\d+)?|-inf)\s+dBFS', tail)
     return float(found.group(1)) if found and found.group(1) != '-inf' else None
 
 
@@ -207,7 +216,7 @@ def skip(out, what='成片', kept='素材'):
     """交来的都是剪映草稿里的素材（这件活只做了草稿）时：这条检查记成「已跳过」，用户在检查页和干活经过里读到为什么没查。不再往下查。"""
     final, temp = os.path.join(out, 'result.json'), os.path.join(out, 'result.json.part')
     with open(temp, 'w', encoding='utf-8') as f:
-        json.dump(dict(passed=True, skipped=f'这次没有交新的{what}，剪映草稿里的{kept}不算，所以没查'), f, ensure_ascii=False)
+        json.dump(dict(passed=True, counts=dict(checked=0, failed=0, unchecked=0), skipped=f'这次没有交新的{what}，剪映草稿里的{kept}不算，所以没查'), f, ensure_ascii=False)
     os.replace(temp, final)
     sys.exit(0)
 
@@ -258,20 +267,59 @@ def faces(path):
 SILENT_LUFS = -69.5   # ebur128 给整段没声音的 -70.0
 
 
-def finish_silent(out, problems, evidence, silent):
+class Readings:
+    """checked 是实际量过的处数，failed 是其中发现的问题，unchecked 单独记。"""
+
+    def __init__(self):
+        self.checked = self.unchecked = 0
+        self.reasons = []
+        self.failed = None
+
+    def attempt(self, reason, measure, *args, **kwargs):
+        """单处没能运行检查时，保留其他处已经拿到的结果。"""
+        try:
+            return measure(*args, **kwargs)
+        except (OSError, SystemExit, subprocess.SubprocessError, ValueError):
+            self.miss(reason)
+            return None
+
+    def miss(self, reason, n=1):
+        self.unchecked += n
+        if reason not in self.reasons:
+            self.reasons.append(reason)
+
+    def result(self, problems, evidence, limit=None, skip=''):
+        counts = dict(checked=self.checked, failed=len(problems) if self.failed is None else self.failed, unchecked=self.unchecked)
+        why = skip
+        if self.unchecked:
+            why = f'有 {self.unchecked} 处没查成。' + '；'.join(self.reasons[:3])
+        elif not self.checked and not why and not problems:
+            why = '没有可检查的内容，这次没查。'
+        result = dict(passed=not problems, counts=counts, problems=problems[:limit], evidence=evidence[:limit])
+        if why:
+            if problems:
+                result['evidence'] = [dict(label='没查成的', text=why)] + result['evidence'][:limit - 1 if limit else None]
+            else:
+                # 检查协议用 passed 与 skipped 一起表示跳过，不触发返工。
+                result['skipped'] = why
+        return result
+
+
+def finish_silent(out, problems, evidence, silent, readings=None):
     """量声音的检查收尾：整片没有声音的成片（做成无声的，比如白模预演小片）不算没过，也不量；交来的都是这样就记成已跳过、说清为什么。"""
-    if silent and not problems and not evidence:
+    if silent and not problems and not evidence and not (readings and readings.unchecked):
         final, temp = os.path.join(out, 'result.json'), os.path.join(out, 'result.json.part')
         with open(temp, 'w', encoding='utf-8') as f:
-            json.dump(dict(passed=True, skipped=f'{"、".join(silent)} 整片没有声音（做成无声的），不量声音'), f, ensure_ascii=False)
+            json.dump(dict(passed=True, counts=dict(checked=0, failed=0, unchecked=0), skipped=f'{"、".join(silent)} 整片没有声音（做成无声的），不量声音'), f, ensure_ascii=False)
         os.replace(temp, final)
         return
-    finish(out, problems, evidence + [dict(label=f'{name} 的声音', value='整片没有声音，做成无声的，不量') for name in silent])
+    finish(out, problems, evidence + [dict(label=f'{name} 的声音', value='整片没有声音，做成无声的，不量') for name in silent], readings)
 
 
-def finish(out, problems, evidence):
+def finish(out, problems, evidence, readings=None):
     """先写临时文件再换名，软件不会读到半截。"""
     final, temp = os.path.join(out, 'result.json'), os.path.join(out, 'result.json.part')
     with open(temp, 'w', encoding='utf-8') as f:
-        json.dump(dict(passed=not problems, problems=problems, evidence=evidence), f, ensure_ascii=False)
+        result = readings.result(problems, evidence) if readings else dict(passed=not problems, problems=problems, evidence=evidence)
+        json.dump(result, f, ensure_ascii=False)
     os.replace(temp, final)

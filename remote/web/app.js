@@ -120,15 +120,30 @@ export function askQuestionText(q) {
   return askChoices(q).length && lead ? lead : String((q && q.text) || '');
 }
 
-// 正文里写的文件在项目里实际在哪：成员常只写文件名（「叫 测试片_v1.mp4」），文件其实在 成片/ 下，照写的去读会 404。
-// 这条消息带的文件里正好有一个同名的就用它；写全了的、没有同名的、同名不止一个的，照写的来。
-// 只当「照写的读不到」时的第二个去处（inlinePreview 先读照写的）：根目录本来就有同名的那份时，照旧打开根目录那份。
-// 带的文件里不认绝对路径和 ..，同一个路径列了两遍算一个。
+// 正文只有文件名时，按同一条消息的附件匹配。写了目录的优先照完整路径。
+export function refChoices(rel, files) {
+  if (rel.includes('/')) return [rel];
+  const paths = attached(rel, files);
+  return paths.length ? paths : [rel];
+}
+// 这条消息带的、就是它或者路径结尾对得上的那几份
+function attached(rel, files) {
+  const paths = new Set();
+  for (const file of Array.isArray(files) ? files : []) {
+    if (typeof file !== 'string') continue;
+    const path = file.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (/^([A-Za-z]:|\/)/.test(path) || path.split('/').includes('..')) continue;
+    if (path === rel || path.endsWith('/' + rel)) paths.add(path);
+  }
+  return [...paths];
+}
+// 正文写了目录、照写的却读不到，多半是前面少写了一截：列出附件里结尾对得上的，让人自己点。不自动换过去，免得把旧版当成写的那份放出来
+export function refNear(rel, files) {
+  return rel.includes('/') ? attached(rel, files).filter((path) => path !== rel) : [];
+}
 export function refTarget(rel, files) {
-  const list = [...new Set(Array.isArray(files) ? files.filter((f) => typeof f === 'string' && !/^([A-Za-z]:|\/)/.test(f) && !f.split('/').includes('..')) : [])];
-  if (list.includes(rel)) return rel;
-  const same = list.filter((f) => f.endsWith('/' + rel));
-  return same.length === 1 ? same[0] : rel;
+  const choices = refChoices(rel, files);
+  return choices.length === 1 ? choices[0] : rel;
 }
 
 export function rawFileUrl(node, folder, rel, v) {
@@ -329,12 +344,17 @@ export function avatarUrl(node, av, size) {
 // 文字里开头的 @称呼：找出要发给谁，返回去掉称呼后的正文
 export function parseMention(text, seats) {
   const s = String(text || '');
-  const m = /^\s*@(\S+)\s*/.exec(s);
-  if (!m) return { to: null, text: s.trim() };
-  const who = m[1];
-  const hit = (seats || []).find((x) => seatTitle(x) === who || seatId(x) === who);
-  if (!hit) return { to: null, text: s.trim() };
-  return { to: seatId(hit), text: s.slice(m[0].length).trim() };
+  const value = s.trimStart();
+  let to = null, length = 0, ambiguous = false;
+  if (value.startsWith('@')) for (const seat of seats || []) {
+    for (const label of [seatTitle(seat), seatId(seat)]) {
+      if (!label || !value.startsWith('@' + label) || /\S/.test(value.charAt(label.length + 1))) continue;
+      if (label.length > length) { length = label.length; to = seatId(seat); ambiguous = false; }
+      else if (label.length === length && to !== seatId(seat)) ambiguous = true;
+    }
+  }
+  if (ambiguous) return { to: null, text: s.trim(), stale: true };
+  return { to, text: (to ? value.slice(length + 1) : value).trim() };
 }
 
 export function formatSize(n) {
@@ -439,6 +459,7 @@ const S = {
   avatars: {},   // node -> manifest
   files: { key: '', rel: '', items: [], more: 0, next: 0, query: '', found: null },
   composer: { mode: 'ask', to: null, draft: '' },
+  composers: new Map(),
   theme: 'auto',
   tunnels: null,
   projects: null,
@@ -575,6 +596,15 @@ let loginTimer = 0;
 
 function showLogin(message) {
   stopEvents();
+  stopCut();
+  closeSheet();
+  for (const root of [$('sheet-root'), $('viewer')]) {
+    for (const media of root.querySelectorAll('video,audio')) media.pause();
+    root.classList.remove('open');
+    root.hidden = true;
+    root.textContent = '';
+  }
+  if (viewerClose) viewerClose();
   $('boot').hidden = true;
   $('app').hidden = true;
   $('login').hidden = false;
@@ -612,6 +642,7 @@ async function login(payload) {
 function bindLogin() {
   $('login-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (logoutPending) return;
     const input = $('login-pass');
     const pass = input.value;
     if (!pass) { $('login-error').textContent = '先输口令'; return; }
@@ -641,10 +672,51 @@ function onSignedOut() {
   showLogin('登录过期了，重新输口令。');
 }
 
-async function logout() {
-  try { await POST('/api/auth/logout', {}); } catch { /* 已经退出也照样回登录页 */ }
-  S.me = Object.assign({}, S.me || {}, { authenticated: false });
-  showLogin('已退出登录');
+let logoutPending = false;
+async function logout(pair) {
+  logoutPending = true;
+  LS.set('logoutPending', true);
+  S.me = { authenticated: false };
+  S.project = chatBuilt = null;
+  S.composers.clear();
+  S.composer = { mode: S.composer.mode, draft: '' };
+  clearInterval(enterApp.timer);
+  clearTimeout(refreshTimer);
+  clearTimeout(homeTimer);
+  showLogin('本页已锁，正在确认退出。');
+  $('login-pass').disabled = $('login-btn').disabled = true;
+  await confirmLogout(pair);
+}
+
+async function confirmLogout(pair) {
+  // 多个页面同时恢复时，等先发的那一页确认过，再看还需不需要退出。
+  const message = typeof navigator !== 'undefined' && navigator.locks
+    ? await navigator.locks.request('creatorRemote.logout', tryLogout) : await tryLogout();
+  if (!message) {
+    $('login-error').textContent = '本页已锁，电脑尚未确认退出。连上后会自动重试。';
+    setTimeout(() => confirmLogout(pair), 5000);
+    return;
+  }
+  logoutPending = false;
+  $('login-pass').disabled = $('login-btn').disabled = false;
+  if (pair) return startSession(pair);
+  showLogin(message);
+}
+
+async function tryLogout() {
+  if (!LS.get('logoutPending', true)) return '其他页面已完成退出。';
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10000);
+  let confirmed;
+  try {
+    const result = await POST('/api/auth/logout', {}, { quiet401: true, signal: ctl.signal });
+    confirmed = result.ok === true;
+  } catch (e) {
+    confirmed = e.status === 401 && e.data.code === 'unauthorized';
+  } finally { clearTimeout(timer); }
+  if (!confirmed) return;
+  LS.set('logoutPending', false);
+  return '已退出登录';
 }
 
 /* ───────────────────────── 启动与外壳 ───────────────────────── */
@@ -659,6 +731,11 @@ async function boot() {
   S.composer.mode = LS.get('mode', 'ask') === 'tell' ? 'tell' : 'ask';
 
   const pair = takePairToken(window.location, window.history);
+  if (LS.get('logoutPending', false)) return logout(pair);
+  return startSession(pair);
+}
+
+async function startSession(pair) {
   S.me = await reachComputer();
   if (pair && !S.me.authenticated) {
     const r = await login({ pairToken: pair }).catch(() => ({ ok: false, error: '配对失败，请重新扫码' }));
@@ -748,6 +825,7 @@ function renderNoNode() {
   const v = document.querySelector('.view.on');
   if (!v) return;
   v.textContent = '';
+  if (S.nodes.length) { v.append(empty('desktop', '请重新选择电脑', '在上方选一台电脑，再打开项目。')); return; }
   v.append(empty('desktop', '还没有可用的电脑', '这台电脑的远控服务暂时没有回应，过一会儿再刷新试试。', btn('刷新', () => loadNodes(), { cls: 'btn-primary', icon: 'refresh' })));
 }
 
@@ -770,17 +848,35 @@ function renderHeader() {
 
 /* ───────────────────────── 电脑切换 ───────────────────────── */
 
+function nodeAddress(id) { return S.nodes.find(n => n.id === id)?.url || ''; }
+function nodeIdentity(id) { return JSON.stringify([id, nodeAddress(id)]); }
+
 async function loadNodes(quiet) {
+  let changed = false;
   try {
     const data = await GET('/api/nodes');
+    const before = nodeIdentity(S.node);
     S.nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    S.nodes = S.nodes.filter((n, _, all) => all.filter(other => other.id === n.id).length === 1);
+    changed = before !== nodeIdentity(S.node);
     S.self = data.self || (S.nodes.find((n) => n.self) || {}).id || '';
   } catch (e) {
     if (!quiet) fail(e);
     if (!S.nodes.length && S.me && S.me.nodeId) { S.nodes = [{ id: S.me.nodeId, name: S.me.nodeName || S.me.nodeId, self: true, online: true, activeJobs: 0 }]; S.self = S.me.nodeId; }
   }
   const saved = LS.get('node', null);
-  if (!S.node || !S.nodes.some((n) => n.id === S.node)) S.node = S.nodes.some((n) => n.id === saved) ? saved : (S.self || (S.nodes[0] && S.nodes[0].id) || null);
+  if (S.node && (changed || !S.nodes.some((n) => n.id === S.node))) { switchNode(null); return; }
+  if (!S.node && !S.chooseNode && S.nodes.length) {
+    const id = typeof saved === 'string' ? saved : saved?.id;
+    const found = S.nodes.find(n => n.id === id);
+    // 旧版只记编号，联机电脑的编号可能已被另一台覆盖。本机仍能按列表里的本机标记认出。
+    const matches = found && (typeof saved === 'string' ? id === S.self : saved.url === (found.url || ''));
+    if (saved !== null && !matches) {
+      switchNode(null, id);
+      return;
+    }
+    S.node = id || S.nodes.find(n => n.id === S.self)?.id || S.nodes[0].id;
+  }
   renderNodebar();
   renderHeader();
   if (S.tab === 'status' && quiet) renderNodeList();
@@ -805,19 +901,31 @@ function renderNodebar() {
   }
 }
 
-function switchNode(id) {
-  if (id === S.node) return;
+function switchNode(id, previous = S.node) {
+  if (id && id === S.node) return;
   stopEvents();
+  stopCut();
+  chatBuilt = null;
+  if (!id && previous) {
+    delete S.folderByNode[previous];
+    LS.set('folderByNode', S.folderByNode);
+  }
+  S.chooseNode = !id;
   S.node = id;
-  LS.set('node', id);
+  LS.set('node', id ? { id, url: nodeAddress(id) } : '');
   S.project = null;
   dropStaleSheet();
   S.projects = null;
   S.tunnels = null;
   S.files = { key: '', rel: '', items: [], more: 0, next: 0, query: '', found: null };
   renderNodebar();
+  if (!id) { setTab('projects', true); return; }
   const remembered = S.folderByNode[id];
-  if (remembered && S.tab !== 'projects' && S.tab !== 'status') openProject(remembered, { stay: true, quiet: true });
+  if (remembered && S.tab !== 'projects' && S.tab !== 'status') {
+    $('view-' + S.tab).textContent = '';
+    renderHeader();
+    openProject(remembered, { stay: true, quiet: true });
+  }
   else { renderHeader(); renderTab(); }
 }
 
@@ -841,7 +949,7 @@ async function loadProjects() {
     }
   }
   const list = [...map.values()].sort((a, b) => (b.open ? 1 : 0) - (a.open ? 1 : 0) || (Number(b.updated) || 0) - (Number(a.updated) || 0));
-  S.projects = { node, list, error: recent.status === 'rejected' && live.status === 'rejected' ? recent.reason : null };
+  S.projects = { node, list, newIn: recent.status === 'fulfilled' ? recent.value.newProjectsIn : '', error: recent.status === 'rejected' && live.status === 'rejected' ? recent.reason : null };
 }
 
 // 首页：最上面是最近几个项目做到哪（真实进度，电脑那头算的 /api/progress），下面是全部最近项目和打开别的项目。
@@ -901,8 +1009,8 @@ function progressCard(p, first) {
   return card;
 }
 async function openFilm(p) {
-  await openProject(p.folder, { stay: true });
-  if (S.project && S.project.node === S.node) openViewer(p.film.rel);
+  const opened = await openProject(p.folder, { stay: true });
+  if (opened && opened === S.project && opened.node === S.node) openViewer(p.film.rel);
 }
 // 手机这边已经知道有问题在等、电脑那头的进度还没算上时，过 2 秒就再读一次，不等 15 秒
 export const HOME_SOON = 2000;
@@ -913,10 +1021,10 @@ function homeAhead() {
 function scheduleHome() {
   clearTimeout(homeTimer);
   homeTimer = setTimeout(async () => {
-    if (S.tab !== 'projects' || document.hidden || $('app').hidden) { scheduleHome(); return; }
+    if (!S.node || S.tab !== 'projects' || document.hidden || $('app').hidden) { scheduleHome(); return; }
     const was = JSON.stringify(S.progress && S.progress.list), err = S.progress && S.progress.error;
     await loadProgress();
-    if (S.tab === 'projects' && (JSON.stringify(S.progress.list) !== was || !!S.progress.error !== !!err)) paintProgress(false);
+    if (S.node && S.progress && S.tab === 'projects' && (JSON.stringify(S.progress.list) !== was || !!S.progress.error !== !!err)) paintProgress(false);
     scheduleHome();
   }, homeAhead() ? HOME_SOON : HOME_EVERY);
 }
@@ -979,8 +1087,14 @@ function projectCard(p) {
   return card;
 }
 
+// 例子写电脑平常放项目的文件夹，照着填建得成；电脑没报这个位置（旧版、还没建过项目）时只写文件夹名
+export function newProjectExample(where) {
+  const top = String(where || '小薇项目');
+  return '例如 ' + (/[\\/]$/.test(top) ? top : top + (top.startsWith('/') ? '/' : '\\')) + '短片';
+}
+
 function openForm() {
-  const input = h('input', { type: 'text', class: 'input mono', placeholder: '例如 D:\\作品\\新片', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': '项目文件夹路径' });
+  const input = h('input', { type: 'text', class: 'input mono', placeholder: newProjectExample(S.projects && S.projects.newIn),autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': '项目文件夹路径' });
   const name = h('input', { type: 'text', class: 'input', placeholder: '项目名（新建时可选）', autocomplete: 'off', enterkeyhint: 'done', 'aria-label': '项目名' });
   const open = btn('打开', null, { cls: 'btn-primary', icon: 'open' });
   const init = btn('新建', null, { icon: 'plus' });
@@ -989,7 +1103,9 @@ function openForm() {
     const f = input.value.trim();
     if (!f) { toast('先填文件夹路径'); input.focus(); return; }
     busy(init, async () => {
+      const identity = nodeIdentity(S.node);
       await POST(nv('/v1/projects/init'), name.value.trim() ? { folder: f, name: name.value.trim() } : { folder: f });
+      if (identity !== nodeIdentity(S.node)) return;
       toast('项目已建好');
       await openProject(f);
     });
@@ -1001,23 +1117,37 @@ function openForm() {
     input, name, h('div', { class: 'row-btns' }, open, init));
 }
 
+let opening = 0;
 async function openProject(folder, opt) {
+  const request = ++opening;
   const o = opt || {};
-  const node = S.node;
+  const node = S.node, identity = nodeIdentity(node);
   try {
-    const got = await POST(nv('/v1/projects/open'), { folder });
+    const got = await POST(nv('/v1/projects/open'), { folder, keep_open: false });
     const real = (got && got.folder) || folder;
-    if (node !== S.node) return;
+    if (request !== opening || identity !== nodeIdentity(S.node) || $('app').hidden) return;
+    const key = JSON.stringify([identity, real]);
+    const mode = S.composer.mode;
+    if (!S.composer.draft && !S.composer.sending) S.composers.delete(S.composer.key);
+    S.composer = S.composers.get(key) || { key, draft: '', to: null };
+    S.composer.mode = mode;
+    S.composers.set(key, S.composer);
     S.folderByNode[node] = real;
     LS.set('folderByNode', S.folderByNode);
     S.project = { node, folder: real, name: (got && got.state && got.state.project && got.state.project.name) || folderName(real), state: (got && got.state) || null, events: [], ids: new Set(), cursor: null, names: {}, loaded: false, opened: {} };
     S.files = { key: '', rel: '', items: [], more: 0, next: 0, query: '', found: null };
     S.projects = null;
     dropStaleSheet();
+    const opened = S.project;
     await refreshProject(true);
+    if (opened !== S.project || identity !== nodeIdentity(S.node) || $('app').hidden) return;
+    // A later click can fail before it replaces this project. Keep its messages live either way.
     startEvents();
+    if (request !== opening) return;
     if (o.stay) { renderHeader(); renderTab(); } else setTab('chat', true);
+    return opened;
   } catch (e) {
+    if (request !== opening || identity !== nodeIdentity(S.node)) return;
     if (o.quiet) { S.project = null; renderHeader(); renderTab(); return; }
     throw e;
   }
@@ -1045,19 +1175,22 @@ function scheduleRefresh(ms) {
   refreshTimer = setTimeout(() => refreshProject(false).catch(() => {}), ms === undefined ? 250 : ms);
 }
 
-async function refreshProject(first) {
+async function refreshProject(first, retry = false) {
   const p = S.project;
   if (!p) return;
-  if (refreshing) { await refreshing; if (S.project !== p) return; }
+  while (refreshing) { await refreshing; if (S.project !== p) return; }
+  const connection = evCtl?.connected ? evCtl : null;
+  const missing = retry && connection && connection.missing;
+  if (retry && !missing) return;
   refreshing = (async () => {
     const [tl, st, talk] = await Promise.allSettled([
-      GET(nv('/v1/projects/timeline', { folder: p.folder, after: p.cursor || undefined })),
-      GET(nv('/v1/projects/state', { folder: p.folder })),
+      missing && !missing.timeline ? null : GET(nv('/v1/projects/timeline', { folder: p.folder, after: p.cursor || undefined })),
+      missing && !missing.state ? null : GET(nv('/v1/projects/state', { folder: p.folder })),
       first ? POST(nv('/v1/projects/talk'), { folder: p.folder }) : Promise.resolve(null),
     ]);
     if (S.project !== p) return;
     let added = 0;
-    if (tl.status === 'fulfilled') {
+    if (tl.status === 'fulfilled' && Array.isArray(tl.value?.events)) {
       for (const e of tl.value.events || []) {
         if (!e || p.ids.has(e.id)) continue;
         p.ids.add(e.id);
@@ -1068,7 +1201,7 @@ async function refreshProject(first) {
       if (added > 1) p.events.sort((a, b) => (a.t - b.t) || ((a.seq || 0) - (b.seq || 0)));
       if (p.events.length > 600) { const cut = p.events.splice(0, p.events.length - 600); for (const e of cut) p.ids.delete(e.id); p.trimmed = true; }
     } else if (first) fail(tl.reason);
-    if (st.status === 'fulfilled' && st.value.state) {
+    if (st.status === 'fulfilled' && st.value?.state) {
       p.state = st.value.state; p.stateAt = Date.now();
       if (p.state.names) p.names = p.state.names;
       if (p.state.project && p.state.project.name) p.name = p.state.project.name;
@@ -1077,6 +1210,20 @@ async function refreshProject(first) {
       const t = talk.value.talk;
       if (t.names && typeof t.names === 'object') p.names = Object.assign({}, t.names, p.names);
       if (t.projectName && !p.name) p.name = t.projectName;
+    }
+    if (connection && evCtl === connection && connection.connected) {
+      const timeline = (!missing || missing.timeline) && !Array.isArray(tl.value?.events);
+      const state = (!missing || missing.state) && !st.value?.state;
+      if (timeline || state) {
+        connection.missing = { timeline, state };
+        setLive(false, true);
+        pollProject();
+      } else {
+        connection.missing = null;
+        setLive(true);
+        clearInterval(pollTimer);
+        pollTimer = 0;
+      }
     }
     p.loaded = true;
     renderHeader();
@@ -1092,25 +1239,35 @@ let evRetry = 0;
 let evTimer = 0;
 let pollTimer = 0;
 
-function stopEvents() {
+function pollProject() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    if (document.hidden || refreshing || !S.project) return;
+    refreshProject(false, !!evCtl?.missing).catch(() => {});
+  }, 8000);
+}
+
+function stopEvents(keepPolling = false) {
   if (evCtl) { evCtl.abort(); evCtl = null; }
   clearTimeout(evTimer);
-  clearInterval(pollTimer);
-  pollTimer = 0;
+  if (!keepPolling) { clearInterval(pollTimer); pollTimer = 0; }
 }
 
 function startEvents() {
-  stopEvents();
   const p = S.project;
+  stopEvents(!!p && !document.hidden && evCtl?.project === p);
   if (!p || document.hidden) return;
   const ctl = new AbortController();
   evCtl = ctl;
+  ctl.project = p;
+  setLive(false, p.stale);
   const url = nodeUrl(p.node, '/v1/events', { folder: p.folder });
   (async () => {
     let res;
     try {
       res = await fetch(url, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
     } catch (e) { if (ctl.signal.aborted) return; return retryEvents(ctl); }
+    if (evCtl !== ctl || S.project !== p) return;
     if (res.status === 401) { onSignedOut(); return; }
     if (res.status === 502) {
       const bad = await res.json().catch(() => null);
@@ -1119,9 +1276,8 @@ function startEvents() {
     }
     if (!res.ok || !res.body) return retryEvents(ctl);
     evRetry = 0;
-    setLive(true);
-    clearInterval(pollTimer);
-    pollTimer = 0;
+    ctl.connected = true;
+    pollProject();
     scheduleRefresh(50);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -1160,15 +1316,20 @@ function onEventBlock(block) {
 
 function retryEvents(ctl) {
   if (evCtl !== ctl) return;
-  setLive(false);
+  ctl.connected = false;
+  ctl.missing = null;
+  setLive(false, true);
   const wait = Math.min(30000, 1000 * Math.pow(2, evRetry++));
   evTimer = setTimeout(() => { if (evCtl === ctl) startEvents(); }, wait);
-  if (!pollTimer) pollTimer = setInterval(() => { if (!document.hidden) scheduleRefresh(0); }, 8000);
+  pollProject();
 }
 
-function setLive(on) {
+function setLive(on, stale = false) {
+  if (S.project) { S.project.live = on; S.project.stale = stale; }
   const dot = document.querySelector('.live-dot');
   if (dot) { dot.classList.toggle('on', on); dot.title = on ? '实时连接中' : '正在重连'; }
+  const note = document.querySelector('.sync-note');
+  if (note) note.hidden = !stale;
 }
 
 if (HAS_DOM) {
@@ -1239,8 +1400,9 @@ function buildChat(v, p) {
   list.append(flow, tail);
   const members = h('div', { class: 'members', role: 'toolbar', 'aria-label': '点成员 @ 他' });
   const ta = h('textarea', { class: 'composer-input', rows: '1', placeholder: '说点什么，或者 @ 一位成员', enterkeyhint: 'send', 'aria-label': '消息' });
-  ta.value = S.composer.draft || '';
-  ta.addEventListener('input', () => { S.composer.draft = ta.value; autosize(ta); syncTarget(ta); });
+  const composer = S.composer;
+  ta.value = composer.draft;
+  ta.addEventListener('input', () => { composer.draft = ta.value; composer.edited = true; autosize(ta); syncTarget(ta); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(hover: hover)').matches) { e.preventDefault(); send(); } });
   const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': '发送方式' });
   for (const [mode, label, tip] of [['ask', '发话', '交代一件事，成员会开工'], ['tell', '插话', '给正在干活的成员补一句，不会另起一件事']]) {
@@ -1249,16 +1411,18 @@ function buildChat(v, p) {
     seg.append(b);
   }
   const sendB = h('button', { type: 'button', class: 'send', 'aria-label': '发送' }, icon('send'));
+  sendB.disabled = !!composer.sending;
   sendB.addEventListener('click', () => send());
   const stopB = h('button', { type: 'button', class: 'stop', 'aria-label': '停止所有成员的工作' }, icon('stop'));
   stopB.addEventListener('click', () => confirmStop());
   const target = h('div', { class: 'target', hidden: true });
-  const liveDot = h('span', { class: 'live-dot', title: '实时连接' });
-  const composer = h('div', { class: 'composer' },
+  const liveDot = h('span', { class: 'live-dot' + (p.live ? ' on' : ''), title: p.live ? '实时连接中' : '正在重连' });
+  const note = h('p', { class: 'sync-note field-note', text: '正在重新读取，进度可能不是最新的。', hidden: !p.stale });
+  const box = h('div', { class: 'composer' },
     members,
     target,
-    h('div', { class: 'composer-box' }, ta, h('div', { class: 'composer-bar' }, liveDot, seg, h('span', { class: 'grow' }), stopB, sendB)));
-  v.append(list, composer);
+    h('div', { class: 'composer-box' }, note, ta, h('div', { class: 'composer-bar' }, liveDot, seg, h('span', { class: 'grow' }), stopB, sendB)));
+  v.append(list, box);
   chatBuilt = { project: p, list, flow, tail, blocks: [], tailSig: '', members, ta, seg, sendB, stopB, target };
   autosize(ta);
   syncTarget(ta);
@@ -1269,17 +1433,28 @@ function autosize(ta) {
   ta.style.height = Math.min(ta.scrollHeight, 132) + 'px';
 }
 
+function recipient(text) {
+  const choice = S.composer.choice, value = text.trimStart();
+  if (choice && value.startsWith(choice.prefix) && !/\S/.test(value.charAt(choice.prefix.length))) {
+    const seat = seatsOf().find(s => seatId(s) === choice.id);
+    const stale = !seat || '@' + seatTitle(seat) !== choice.prefix;
+    return { to: choice.id, text: value.slice(choice.prefix.length).trim(), stale };
+  }
+  S.composer.choice = null;
+  return parseMention(text, seatsOf());
+}
+
 function syncTarget(ta) {
   if (!chatBuilt) return;
-  const m = parseMention(ta.value, seatsOf());
+  const m = recipient(ta.value);
   S.composer.to = m.to;
   const t = chatBuilt.target;
   if (m.to) {
     t.hidden = false;
     t.textContent = '';
     const seat = seatsOf().find((s) => seatId(s) === m.to);
-    t.append(miniAvatar(m.to, 'xs'), h('span', { text: '发给 ' + nameOf(m.to) }), ...(seatReadOnly(seat) ? [h('span', { class: 'ro', text: '只读' })] : []));
-    const x = iconBtn('close', '不指定成员', () => { ta.value = ta.value.replace(/^\s*@\S+\s*/, ''); S.composer.draft = ta.value; syncTarget(ta); ta.focus(); }, 'xs');
+    t.append(miniAvatar(m.to, 'xs'), h('span', { text: m.stale ? '请重新选择成员' : '发给 ' + nameOf(m.to) }), ...(seatReadOnly(seat) ? [h('span', { class: 'ro', text: '只读' })] : []));
+    const x = iconBtn('close', '不指定成员', () => { ta.value = recipient(ta.value).text; S.composer.choice = null; S.composer.draft = ta.value; syncTarget(ta); ta.focus(); }, 'xs');
     t.append(x);
   } else t.hidden = true;
   for (const c of chatBuilt.members.querySelectorAll('.chip')) c.classList.toggle('on', c.dataset.seat === m.to);
@@ -1307,8 +1482,10 @@ function paintMembers() {
 function mention(id) {
   if (S.tab !== 'chat' || !chatBuilt || chatBuilt.project !== S.project) { S.composer.pending = id; if (S.tab !== 'chat') setTab('chat'); return; }
   const ta = chatBuilt.ta;
-  const body = ta.value.replace(/^\s*@\S+\s*/, '');
-  ta.value = '@' + nameOf(id) + ' ' + body;
+  const prefix = '@' + nameOf(id);
+  ta.value = prefix + ' ' + recipient(ta.value).text;
+  S.composer.choice = { id, prefix };
+  S.composer.edited = true;
   S.composer.draft = ta.value;
   autosize(ta);
   syncTarget(ta);
@@ -1331,30 +1508,44 @@ function paintComposerState() {
 
 async function send() {
   const p = S.project;
-  if (!p || !chatBuilt) return;
+  if (!currentFolder() || !chatBuilt || chatBuilt.project !== p) return;
+  const composer = S.composer;
+  if (composer.sending) return;
   const raw = chatBuilt.ta.value;
-  const m = parseMention(raw, seatsOf());
+  const m = recipient(raw);
+  if (m.stale) { toast('请重新选择成员'); return; }
   if (!m.text) { toast(m.to ? '写上要对 ' + nameOf(m.to) + ' 说的话' : '先写点什么'); return; }
   const body = { folder: p.folder, text: m.text };
   if (m.to) body.to = m.to;
+  const prefix = m.to ? '@' + nameOf(m.to) + ' ' : '';
+  composer.sending = true;
+  composer.edited = false;
+  composer.draft = raw;
   await busy(chatBuilt.sendB, async () => {
-    await POST(S.composer.mode === 'tell' ? nv('/v1/projects/tell') : nv('/v1/projects/ask'), body);
-    chatBuilt.ta.value = m.to ? '@' + nameOf(m.to) + ' ' : '';
-    S.composer.draft = chatBuilt.ta.value;
-    autosize(chatBuilt.ta);
-    scheduleRefresh(0);
-    scrollChat(true);
+    await POST(nv(composer.mode === 'tell' ? '/v1/projects/tell' : '/v1/projects/ask'), body);
+    if (!composer.edited && composer.draft === raw) {
+      composer.draft = prefix;
+      if (S.composer === composer && chatBuilt && chatBuilt.project === S.project && chatBuilt.ta.value === raw) {
+        chatBuilt.ta.value = prefix;
+        autosize(chatBuilt.ta);
+      }
+    }
+    if (S.project === p) { scheduleRefresh(0); scrollChat(true); }
   });
+  composer.sending = false;
+  if (S.composer === composer && chatBuilt) chatBuilt.sendB.disabled = false;
 }
 
 function confirmStop(seat) {
+  const lock = contextOf(seat);
+  if (!stillHere(lock)) return;
   const who = seat ? nameOf(seat) : '所有成员';
   openSheet({
-    title: '停止' + who + '的工作？',
+    lock, title: '停止' + who + '的工作？',
     body: [h('p', { class: 'sheet-text', text: seat ? '会停下 ' + who + ' 手上正在做的事，已经写好的文件不会删。' : '会停下这个项目里正在做的所有事，已经写好的文件不会删。' })],
     actions: [
       { label: '先不停', cls: 'btn-ghost', close: true },
-      { label: '停止', cls: 'btn-danger', icon: 'stop', run: async () => { await POST(nv('/v1/projects/cancel'), seat ? { folder: S.project.folder, seat } : { folder: S.project.folder }); toast('已停止'); scheduleRefresh(0); } },
+      { label: '停止', cls: 'btn-danger', icon: 'stop', run: async () => { if (!stillHere(lock)) return; await POST(nodeUrl(lock.nodeId, '/v1/projects/cancel'), { folder: lock.folder, seat }); toast('已停止'); scheduleRefresh(0); } },
     ],
   });
 }
@@ -1474,31 +1665,42 @@ function richText(text, files) {
   const holder = h('div', { class: 'inline-previews' });
   for (const r of refs) {
     if (r.index > at) box.append(document.createTextNode(s.slice(at, r.index)));
-    box.append(refChip(r.rel, holder, true, refTarget(r.rel, files)));   // 先读照原话写的，读不到再读这条消息带的同名那份
+    box.append(refChip(r.rel, holder, true, refChoices(r.rel, files), refNear(r.rel, files)));
     at = r.index + r.rel.length;
   }
   if (at < s.length) box.append(document.createTextNode(s.slice(at)));
   return h('div', null, box, holder);
 }
 
-function refChip(rel, holder, inline, alt) {
+function refChip(rel, holder, inline, choices = [rel], near = []) {
   const kind = mediaKind(rel) || 'file';
   const b = h('button', { type: 'button', class: 'ref' + (inline ? ' inline' : ''), title: rel });
   b.append(icon(kind === 'text' ? 'file' : kind), h('span', { text: inline ? rel : folderName(rel) }));
-  b.addEventListener('click', () => {
-    if (kind === 'text' || kind === 'file') { openViewer(rel); return; }
-    const key = 'pv-' + rel;
+  const project = S.project;
+  function show(path) {
+    if (S.project !== project) return;
+    if (kind === 'text' || kind === 'file') { openViewer(path, undefined, near); return; }
+    const key = 'pv-' + path;
     const old = [...holder.children].find((c) => c.dataset.key === key);
     if (old) { old.remove(); b.classList.remove('on'); return; }
     b.classList.add('on');
-    holder.append(inlinePreview(rel, kind, key, alt));
+    holder.append(inlinePreview(path, kind, key, near));
+  }
+  b.addEventListener('click', () => {
+    if (choices.length === 1) return show(choices[0]);
+    openSheet({ lock: contextOf(), title: '请选择要打开的文件',
+      actions: choices.map(path => ({ label: path, run: () => show(path) })) });
   });
   return b;
 }
 
-// 就地预览：先读 rel；读不到（比如回话只写了文件名、文件其实在子文件夹里）而 alt 是这条消息带的另一份，再读 alt；两个都读不到才说打不开
-function inlinePreview(rel, kind, key, alt) {
-  let cur = rel;
+// 照写的那份打不开时，列出附件里对得上的几份，点哪份看哪份
+function nearFiles(near) {
+  const holder = h('div', { class: 'inline-previews' });
+  return near.length ? [h('p', { class: 'pv-err', text: '这条消息带的文件里有名字对得上的，点开看：' }), h('div', { class: 'refs' }, near.map((path) => refChip(path, holder, true))), holder] : [];
+}
+
+function inlinePreview(rel, kind, key, near = []) {
   const box = h('div', { class: 'pv', 'data-key': key });
   const url = rawFileUrl(S.node, S.project.folder, rel);
   let media;
@@ -1507,10 +1709,10 @@ function inlinePreview(rel, kind, key, alt) {
   else media = h('audio', { src: url, controls: true, preload: 'metadata' });
   const name = h('span', { class: 'pv-name', text: rel });
   media.addEventListener('error', () => {
-    if (alt && alt !== rel && cur === rel) { cur = alt; name.textContent = alt; media.src = rawFileUrl(S.node, S.project.folder, alt); return; }
-    box.textContent = ''; box.append(h('p', { class: 'pv-err', text: '这个文件打不开。' }));
+    box.textContent = ''; box.append(h('p', { class: 'pv-err', text: '这个文件打不开。' }), ...nearFiles(near));
   });
-  box.append(media, h('div', { class: 'pv-bar' }, name, iconBtn('expand', '全屏查看', () => openViewer(cur), 'xs')));
+  if (kind !== 'audio') unmadeNote(S.node, S.project.folder, rel, (n) => box.append(n));
+  box.append(media, h('div', { class: 'pv-bar' }, name, iconBtn('expand', '全屏查看', () => openViewer(rel), 'xs')));
   return box;
 }
 
@@ -1536,31 +1738,68 @@ function workFold(items, key) {
 }
 
 // 门禁：最近一次检查里没通过的项，可以当场放行
+function gateFailures(p) {
+  const lastChecks = [...p.events].reverse().find((e) => e.kind === 'checks' && Array.isArray(e.checks));
+  if (!lastChecks || !lastChecks.seat || !lastChecks.id) return { bad: [] };
+  const grants = p.events.filter(e => e.kind === 'waive' &&
+    (e.scope ? e.scope.round === lastChecks.id : e.t >= lastChecks.t && !/：只放行这几处：/.test(e.text)));
+  const bad = [];
+  for (const c of lastChecks.checks) {
+    if (!c || c.saving || c.advisory || !['failed', 'broken'].includes(c.state)) continue;   // advisory：只提醒、没拦交付的，没有什么可放行的
+    const remaining = [...(c.problems || [])], given = [];
+    let whole = false;
+    for (const e of grants) {
+      if ((/「(.+?)」/.exec(e.text) || [])[1] !== c.name) continue;
+      const s = e.scope;
+      if (!s) { whole = true; break; }
+      if (s.seat !== lastChecks.seat || s.state !== c.state || s.content_id !== c.content_id ||
+          s.check_version !== c.check_version || JSON.stringify(s.files) !== JSON.stringify(c.files || lastChecks.looked || [])) continue;
+      if (!c.problems?.length && !s.problems?.length && (s.why || '') === (c.why || '')) whole = true;
+      for (const problem of s.problems || []) {
+        const i = remaining.indexOf(problem);
+        if (i >= 0) given.push(...remaining.splice(i, 1));
+      }
+    }
+    if (!whole && (!c.problems?.length || remaining.length)) bad.push({ ...c, problems: remaining, waived_problems: [...(c.waived_problems || []), ...given], original: c });   // 同一轮里已经放过的几处一起交代，下次交付不会又拦下来
+  }
+  return { lastChecks, bad };
+}
+
 function gateCards() {
   const p = S.project;
-  const lastChecks = [...p.events].reverse().find((e) => e.kind === 'checks' && Array.isArray(e.checks));
-  if (!lastChecks) return [];
-  const waived = new Set(p.events.filter((e) => e.kind === 'waive' && e.t >= lastChecks.t).map((e) => (/「(.+?)」/.exec(e.text) || [])[1]));
-  const bad = lastChecks.checks.filter((c) => c && c.state !== 'passed' && !waived.has(c.name));
+  const { lastChecks, bad } = gateFailures(p);
   if (!bad.length) return [];
   const card = h('div', { class: 'gate' }, h('div', { class: 'gate-hd' }, icon('shield'), h('b', { text: '交付检查没通过' }), h('span', { class: 'gate-sub', text: nameOf(lastChecks.seat) })));
   for (const c of bad) {
-    const why = c.why || (c.problems || []).join('；');
+    const why = (c.problems || []).join('；') || c.why;
     const w = btn('放行', null, { cls: 'btn-sm' });
-    w.addEventListener('click', () => waiveSheet(c.name));
+    w.addEventListener('click', () => waiveSheet(p, lastChecks, c));
     card.append(h('div', { class: 'gate-row' }, h('div', { class: 'gate-main' }, h('b', { text: c.name }), why ? h('p', { class: 'gate-text', text: why }) : null), w));
   }
   return [card];
 }
 
-function waiveSheet(name) {
+function waiveSheet(p, round, check) {
+  const name = check.name;
+  const scope = { seat: round.seat, job: round.job, files: check.files || round.looked || [],
+    content_id: check.content_id, check_version: check.check_version,
+    previous: check.waived_problems || [], problems: check.problems || [], state: check.state, why: check.why || '', round: round.id };
   const reason = h('textarea', { class: 'input', rows: '3', placeholder: '为什么这次放行（可不填）', 'aria-label': '放行理由' });
   openSheet({
-    title: '放行「' + name + '」',
-    body: [h('p', { class: 'sheet-text', text: '只放行下一次交付，之后照常检查。' }), reason],
+    lock: contextOf(), title: '放行「' + name + '」',
+    body: [h('p', { class: 'sheet-text', text: '只放行这位成员这次检查列出的问题一次，其他问题照常检查。只认现在这一份文件，成员要是正在重做，文件变了就要在新的结果上再放行。' }), reason],
     actions: [
       { label: '取消', cls: 'btn-ghost', close: true },
-      { label: '放行', cls: 'btn-primary', icon: 'check', run: async () => { await POST(nv('/v1/projects/waive'), { folder: S.project.folder, name, reason: reason.value.trim() }); toast('已放行'); scheduleRefresh(0); } },
+      { label: '放行', cls: 'btn-primary', icon: 'check', run: async () => {
+        if (S.project !== p || !gateFailures(p).bad.some(c => c.original === check.original &&
+          JSON.stringify(c.problems) === JSON.stringify(scope.problems))) { toast('检查已更新，请重新查看。'); return; }
+        if (check.original.saving) return;
+        check.original.saving = true;
+        try {
+          await POST(nv('/v1/projects/waive'), { folder: p.folder, name, reason: reason.value.trim(), scope });
+        } catch (e) { check.original.saving = false; throw e; }
+        if (S.project === p) { toast('已放行'); scheduleRefresh(0); }
+      } },
     ],
   });
 }
@@ -1576,12 +1815,13 @@ function askCard(q) {
   // 点选项和打字回走同一条路：交成对这一号问题的回答。交出去之前整张卡的按钮都点不了，一个问题不会被答两次
   let sending = false;
   const answer = (text, button) => {
-    if (sending) return;
+    if (sending || S.project !== p || !currentFolder()) return;
     sending = true;
     for (const b of [go, ...opts]) b.disabled = true;
     busy(button, async () => {
       const body = { folder: S.project.folder, text, to: q.sender };
       if (q.id !== undefined && q.id !== null) body.question = q.id;
+      if (q.listen && opts.includes(button)) body.listenPick = [q.listen, q.lead, q.choices, opts.indexOf(button)];
       await POST(nv('/v1/projects/answer'), body);
       delete p.drafts[q.id];
       toast('已回复');
@@ -1596,9 +1836,9 @@ function askCard(q) {
   });
   return h('div', { class: 'ask' },
     h('div', { class: 'ask-hd' }, miniAvatar(q.sender, 'xs'), h('b', { text: nameOf(q.sender) + ' 在等你回答' }), h('time', { text: clock(q.t) })),
-    h('div', { class: 'ask-q' }, richText(askQuestionText(q))),
+    q.listen ? h('div', { class: 'ask-q', text: q.lead }) : h('div', { class: 'ask-q' }, richText(askQuestionText(q))),
     opts.length ? h('div', { class: 'ask-opts' }, opts) : null,
-    ta, h('div', { class: 'row-btns end' }, go));
+    q.listen ? null : ta, q.listen ? null : h('div', { class: 'row-btns end' }, go));
 }
 
 /* ───────────────────────── 工牌 ───────────────────────── */
@@ -1709,7 +1949,7 @@ async function seatSheet(s) {
   const body = [
     field('称呼', title),
     field('分工', about),
-    h('label', { class: 'switch-row' }, h('span', { class: 'switch-text' }, h('b', { text: '只读' }), h('span', { text: '只看文件给建议，不改项目里的文件' })), ro, h('span', { class: 'switch', 'aria-hidden': 'true' })),
+    h('label', { class: 'switch-row' }, h('span', { class: 'switch-text' }, h('b', { text: '只读' }), h('span', { text: '让它只看不改。Antigravity 真的只能看项目文件；别家改了，会停下它并告诉你，运行命令、看项目外文件不事先拦。' })), ro, h('span', { class: 'switch', 'aria-hidden': 'true' })),
     h('div', { class: 'two' }, field('AI 程序', baseSel), field('模型', modelSel)),
     baseNote,
   ];
@@ -1772,6 +2012,7 @@ let sheetClose = null;
 let sheetLock = null;
 function dropStaleSheet() { if (sheetLock && !stillHere(sheetLock)) closeSheet(); }
 function openSheet(o) {
+  if ($('app').hidden) return;
   const root = $('sheet-root');
   sheetLock = o.lock || null;
   root.textContent = '';
@@ -1806,7 +2047,7 @@ function openSheet(o) {
   const onKey = (e) => { if (e.key === 'Escape') closeSheet(); };
   document.addEventListener('keydown', onKey);
   sheetClose = () => document.removeEventListener('keydown', onKey);
-  requestAnimationFrame(() => root.classList.add('open'));
+  requestAnimationFrame(() => { if (!root.hidden) root.classList.add('open'); });
 }
 
 function closeSheet() {
@@ -2097,7 +2338,10 @@ function tlTracks(vw) {
 }
 
 function fillRows(box, l, vw, limit) {
+  vw = cut.tl.view || vw;
+  l = vw.lanes.find(lane => lane.id === l.id);
   box.textContent = '';
+  if (!l) return;
   for (const c of l.clips.slice(0, limit)) box.append(clipRow(c, l, vw));
   if (l.clips.length > limit) {
     const more = btn('再显示 ' + Math.min(CUT_ROWS, l.clips.length - limit) + ' 段（还有 ' + (l.clips.length - limit) + ' 段）', () => fillRows(box, l, vw, limit + CUT_ROWS), { cls: 'btn-ghost btn-block' });
@@ -2119,7 +2363,14 @@ function clipRow(c, l, vw) {
     clipThumb(c),
     h('span', { class: 'clip-main' }, h('span', { class: 'clip-name', text: c.name || clipKindWord(c.kind) }), h('span', { class: 'clip-sub', text: fmtTC(c.start, true) + ' – ' + fmtTC(c.end, true) + ' · ' + fmtDur(c.duration) })),
     c.hidden ? h('span', { class: 'tag sm', text: '已隐藏' }) : null);
-  row.addEventListener('click', () => { focusClip(l.id, c.id, false); clipSheet(c, l, vw); });
+  row.addEventListener('click', () => {
+    const view = cut.tl.view || vw;
+    const lane = view.lanes.find(x => x.id === l.id);
+    const clip = lane?.clips.find(x => x.id === c.id);
+    if (!clip) return;
+    focusClip(lane.id, clip.id, false);
+    clipSheet(clip, lane, view);
+  });
   return row;
 }
 
@@ -2273,7 +2524,12 @@ async function renderFiles(v) {
   v.textContent = '';
   const search = h('input', { type: 'search', class: 'input search-input', placeholder: '搜文件名', value: S.files.query, enterkeyhint: 'search', autocomplete: 'off', 'aria-label': '搜索文件' });
   let timer = 0;
-  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => runFind(search.value), 260); });
+  const active = S.files;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    const request = active.request = {};
+    timer = setTimeout(() => { if (S.files === active && active.request === request) runFind(search.value); }, 260);
+  });
   v.append(h('div', { class: 'search' }, icon('search'), search));
   const crumbs = h('nav', { class: 'crumbs', 'aria-label': '所在位置' });
   const listBox = h('div', { class: 'file-list' });
@@ -2302,27 +2558,40 @@ function paintCrumbs() {
 async function loadDir(rel, more) {
   const f = S.files;
   const folder = S.project.folder;
-  if (!more) { f.rel = rel; f.items = []; f.next = 0; f.found = null; paintCrumbs(); if (f.ui) { f.ui.listBox.textContent = ''; f.ui.listBox.append(skeleton(5, 'row')); } }
+  const request = f.request = {};
+  f.retry = null;
+  if (!more) { f.loaded = false; f.more = 0; f.rel = rel; f.items = []; f.next = 0; f.found = null; paintCrumbs(); if (f.ui) { f.ui.listBox.textContent = ''; f.ui.listBox.append(skeleton(5, 'row')); } }
   try {
     const got = await GET(nv('/v1/projects/files', { folder, rel: f.rel, offset: more ? f.next : 0, limit: 200 }));
-    if (S.files !== f || f.rel !== rel) return;
+    if (S.files !== f || f.request !== request) return;
     f.items = more ? f.items.concat(got.items || []) : (got.items || []);
     f.next = got.next_offset !== undefined ? got.next_offset : f.items.length;
     f.more = got.more || 0;
     f.loaded = true;
-  } catch (e) { fail(e); f.loaded = true; }
+  } catch (e) {
+    if (S.files !== f || f.request !== request) return;
+    fail(e);
+    f.retry = () => loadDir(rel, more);
+  }
   paintFiles();
 }
 
 async function runFind(q) {
   const f = S.files;
+  const request = f.request = {};
+  f.retry = null;
   f.query = String(q || '').trim();
-  if (!f.query) { f.found = null; paintCrumbs(); paintFiles(); if (!f.loaded) loadDir(f.rel, false); return; }
+  if (!f.query) { f.found = null; paintCrumbs(); if (!f.loaded) return loadDir(f.rel, false); paintFiles(); return; }
   try {
     const got = await GET(nv('/v1/projects/find', { folder: S.project.folder, query: f.query, limit: 40 }));
-    if (S.files !== f || f.query !== String(q || '').trim()) return;
+    if (S.files !== f || f.request !== request) return;
     f.found = { items: got.items || [], partial: !!got.partial };
-  } catch (e) { fail(e); f.found = { items: [], partial: false }; }
+  } catch (e) {
+    if (S.files !== f || f.request !== request) return;
+    fail(e);
+    f.found = null;
+    f.retry = () => runFind(q);
+  }
   paintFiles();
 }
 
@@ -2333,6 +2602,11 @@ function paintFiles() {
   const box = f.ui && f.ui.listBox;
   if (!box) return;
   box.textContent = '';
+  if (f.retry) {
+    const button = btn('读取失败，点此重试', f.retry, { cls: 'btn-ghost btn-block' });
+    box.append(button);
+    if (f.query || !f.items.length) return;
+  }
   // 点开头的（.creator 里是软件和 AI 的中间文件）不给人看，和桌面的文件栏一样
   const items = (f.found ? f.found.items : f.items).filter((it) => !String(it && it.name || '').startsWith('.'));
   if (f.found) box.append(h('p', { class: 'list-note', text: items.length ? '找到 ' + items.length + ' 个' + (f.found.partial ? '（文件太多，只搜了一部分）' : '') : '没找到「' + f.query + '」' }));
@@ -2346,16 +2620,26 @@ function paintFiles() {
     row.addEventListener('click', () => { if (it.dir) { f.query = ''; loadDir(it.path, false); const s = document.querySelector('.search-input'); if (s) s.value = ''; } else openViewer(it.path); });
     box.append(row);
   }
-  if (!f.found && f.more > 0) {
+  if (!f.retry && !f.found && f.more > 0) {
     const m = btn('再加载 ' + Math.min(f.more, 200) + ' 个（还有 ' + f.more + ' 个）', null, { cls: 'btn-ghost btn-block' });
     m.addEventListener('click', () => busy(m, () => loadDir(f.rel, true)));
     box.append(m);
   }
 }
 
+// 片子里有要遮、可是没做成的几秒：存到手机、转给别人以前先说一声。没有的、问不到的，一个字都不多
+function unmadeNote(node, folder, rel, put) {
+  api('GET', nodeUrl(node, '/api/files/unmade', { folder, rel })).then((r) => {
+    if (r && Array.isArray(r.said) && r.said.length) put(h('div', { class: 'unmade', role: 'note' }, ...r.said.slice(0, 6).map((t) => h('p', { text: String(t) }))));
+  }).catch(() => {});
+}
+
 /* ── 全屏预览 ── */
 
-function openViewer(rel, ver) {
+let viewerClose = null;
+function openViewer(rel, ver, near = []) {
+  if ($('app').hidden) return;
+  if (viewerClose) viewerClose();
   const v = $('viewer');
   const node = S.node;
   const folder = S.project.folder;
@@ -2363,7 +2647,8 @@ function openViewer(rel, ver) {
   const kind = mediaKind(rel);
   v.textContent = '';
   v.hidden = false;
-  const close = () => { v.classList.remove('open'); for (const m of v.querySelectorAll('video,audio')) m.pause(); setTimeout(() => { if (!v.classList.contains('open')) { v.hidden = true; v.textContent = ''; } }, 200); document.removeEventListener('keydown', onKey); };
+  const close = () => { v.classList.remove('open'); for (const m of v.querySelectorAll('video,audio')) m.pause(); setTimeout(() => { if (!v.classList.contains('open')) { v.hidden = true; v.textContent = ''; } }, 200); document.removeEventListener('keydown', onKey); viewerClose = null; };
+  viewerClose = close;
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
   const bar = h('div', { class: 'viewer-bar' }, iconBtn('back', '返回', close), h('div', { class: 'viewer-title' }, h('b', { text: folderName(rel) }), h('span', { text: rel })), h('a', { class: 'icon-btn', href: url, target: '_blank', rel: 'noopener', 'aria-label': '在新页面打开', title: '在新页面打开' }, icon('open')));
@@ -2379,10 +2664,11 @@ function openViewer(rel, ver) {
       if (/\.json$/i.test(rel)) { try { s = JSON.stringify(JSON.parse(s), null, 2); } catch { /* 不是规整 JSON 就原样 */ } }
       pre.textContent = s + (t.cut ? '\n\n…（文件较大，只显示前 256 KB）' : '');
       if (/\.(md|markdown)$/i.test(rel)) pre.classList.add('md');
-    }).catch((e) => { pre.textContent = kind ? '读不了这个文件：' + e.message : '这种文件在手机上预览不了。'; });
+    }).catch((e) => { pre.textContent = kind ? '读不了这个文件：' + e.message : '这种文件在手机上预览不了。'; if (kind) stage.append(...nearFiles(near)); });
   }
   v.append(bar, stage);
-  requestAnimationFrame(() => v.classList.add('open'));
+  if (kind === 'video' || kind === 'image') unmadeNote(node, folder, rel, (n) => { if (stage.isConnected) v.insertBefore(n, stage); });
+  requestAnimationFrame(() => { if (!v.hidden && viewerClose === close) v.classList.add('open'); });
 }
 
 async function readText(url) {
@@ -2528,7 +2814,7 @@ function renderNodeList(box) {
         openSheet({
           title: '移除「' + (n.name || n.id) + '」？',
           body: [h('p', { class: 'sheet-text', text: '只是在这里断开联机，那台电脑上的项目和文件都不受影响。之后可以重新联机。' })],
-          actions: [{ label: '取消', cls: 'btn-ghost', close: true }, { label: '移除', cls: 'btn-danger', icon: 'trash', run: async () => { await DEL('/api/nodes/' + encodeURIComponent(n.id)); toast('已移除'); if (S.node === n.id) S.node = null; await loadNodes(); renderNodeList(); } }],
+          actions: [{ label: '取消', cls: 'btn-ghost', close: true }, { label: '移除', cls: 'btn-danger', icon: 'trash', run: async () => { await DEL('/api/nodes/' + encodeURIComponent(n.id)); toast('已移除'); if (S.node === n.id) switchNode(null); await loadNodes(); renderNodeList(); } }],
         });
       }, 'xs');
       row.append(rm);

@@ -5,6 +5,8 @@
 从成片按时间线切，推拉、裁切、去角标、帧率和无声都和成片一样，不用再给每张图重做一遍。"""
 import argparse
 import json
+import hashlib
+import tempfile
 import math
 import os
 import re
@@ -12,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -20,10 +23,10 @@ USAGE = ('用法：shotpack 集名 --film 导出/成片.mp4 [--text 文案.txt |
          '排完还没导出时先核对每句长度：shotpack 集名 --check --text 文案.txt --rows 画面单子.tsv [--rate 3.6] [--range 75,85]。'
          '例：shotpack 第1集 --film 导出/第1集_成片.mp4 --text 素材/文案.txt --rows .creator/scratch/画面单子.tsv')
 ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-rc', 'vbr', '-cq', '18', '-b:v', '0', '-forced-idr', '1']),
-            ('h264_qsv', ['-global_quality', '20', '-forced_idr', '1']), ('h264_amf', ['-quality', 'quality']),
+            ('h264_qsv', ['-global_quality', '20', '-forced_idr', '1', '-bf', '0']), ('h264_amf', ['-quality', 'quality']),
             ('h264_videotoolbox', ['-q:v', '65']),
             ('libx264', ['-preset', 'medium', '-crf', '18', '-forced-idr', '1']))   # 先挨个试显卡编码，都起不来退回处理器（没有独立显卡的电脑也要出得了片）；
-# 接缝上要真的关键帧（IDR），不然分段会落在默认的关键帧间隔上
+# 接缝上要真的关键帧（IDR），不然分段会落在默认的关键帧间隔上。核显关掉 B 帧，缘由见 clips/main.py
 CPU = 'libx264'
 
 
@@ -34,8 +37,8 @@ def cpu_said(frames, width, height):
     return f'这台电脑没有可用的显卡编码，改用处理器出片，会慢一些（这样长的一段大约要{took}）。'
 EARLY = 0.0015   # 切的时刻都比那一帧早这么多秒。时刻有零头：时间线存六位小数，按毫秒计时的片子（mkv）帧和片头各差半毫秒；不提早，往上进了的那些会从下一帧才切。
 # 每秒 200 帧以内都成立：提早的加上差的最多 2.5 毫秒，不到半帧，不会倒过来多切一帧（时间线最高每秒 120 帧）。
-CHUNK = 240   # 一个 ffmpeg 进程最多切成片里这么长的一段（几句连着切，进程越少越快）
-BUDGET = 95   # 插件约定：一次调用两分钟内返回；切到这么多秒还没切完就先停，再跑一次接着切（切好的句子跳过）
+CHUNK = 30   # 1080p 每秒 30 帧，按每秒能切 25 帧估算，一批约 36 秒，超时前能存下进度
+BUDGET = 95   # 插件约定：一次调用两分钟内返回；切到这么多秒还没切完就先停，再跑一次接着切（切好的镜头跳过）
 STILL = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff'}
 SENTENCE = re.compile(r'^\s*第\s*([0-9０-９一二三四五六七八九十百]+)\s*(?:句|段|条)\s*[：:、.．]?\s*(.+?)\s*$')
 
@@ -360,7 +363,8 @@ def check_lengths(name, clips, texts, a, rows):
             raise Bad('核对每句长度要知道每镜属于第几句：给 --rows 画面单子（「为什么」一栏开头写「第1句：」这样），或者 --counts 每句几镜。')
     lines, bad = [f'{name}：{how_grouped}，按每秒 {rate:g} 字（只数汉字和数字）算每句该多长。'], 0
     want_total = 0.0
-    for k, idx in enumerate(groups, 1):
+    for k in range(1, max(len(groups), len(texts)) + 1):
+        idx = groups[k - 1] if k <= len(groups) else []
         text = texts[k - 1] if k - 1 < len(texts) else ''
         chars = len(re.findall(r'[一-鿿0-9０-９]', text))
         want = chars / rate
@@ -420,18 +424,15 @@ def cut_group(ffmpeg, film, part, out, order, timeout):
     显卡编码挨个试。回 (用的编码器, 报错, 是不是超时了)。"""
     a0 = part[0]['a']
     start, rel = max(0.0, a0 - EARLY), [p['a'] - a0 - EARLY for p in part[1:]]
-    tmp = out / '.切片中'
-    if is_link(tmp):
-        return '', f'{tmp.name} 是链接或目录联接，不往里写也不删', False
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True, exist_ok=True)
+    plain_dir(out, out.name).mkdir(parents=True, exist_ok=True)
+    tmp = None
     last, deadline = '', time.monotonic() + timeout
     try:
         for enc, opts in order:
             left = deadline - time.monotonic()
             if left < 3:
                 return '', '', True
-            cmd = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-ss', f'{start:.6f}', '-i', str(film), '-t', f'{part[-1]["b"] - EARLY - start:.6f}',
+            cmd = [ffmpeg, '-hide_banner', '-nostdin', '-v', 'error', '-dts_delta_threshold', '1000000', '-ss', f'{start:.6f}', '-i', str(film), '-t', f'{part[-1]["b"] - EARLY - start:.6f}',
                    '-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', enc, *opts, '-pix_fmt', 'yuv420p']
             if rel:
                 times = ','.join(f'{t:.6f}' for t in rel)
@@ -440,7 +441,9 @@ def cut_group(ffmpeg, film, part, out, order, timeout):
                         '-segment_format', 'mp4', '-segment_format_options', 'movflags=+faststart']
             else:
                 cmd += ['-movflags', '+faststart']
-            cmd += ['-y', str(tmp / ('%03d.mp4' if rel else '000.mp4'))]
+            tmp = out / f'.切片中{uuid.uuid4().hex[:8]}'
+            tmp.mkdir()   # 不用 mkdtemp：它建的夹别人打不开，挪出去的文件也跟着打不开
+            cmd += ['-n', str(tmp / ('%03d.mp4' if rel else '000.mp4'))]
             try:
                 done = subprocess.run(cmd, capture_output=True, timeout=left, creationflags=HIDE)
             except subprocess.TimeoutExpired:
@@ -448,22 +451,84 @@ def cut_group(ffmpeg, film, part, out, order, timeout):
             except OSError as e:
                 last = str(e)
                 continue
-            got = sorted(tmp.glob('*.mp4'))
-            if done.returncode == 0 and len(got) == len(part) and all(f.stat().st_size > 0 for f in got):
+            got = [tmp / f'{i:03d}.mp4' for i in range(len(part))]
+            if done.returncode == 0 and all(plain_file(f) and f.stat().st_size for f in got):
                 for f, p in zip(got, part):
-                    folder, dst = out / p['folder'], out / p['folder'] / p['file']
-                    if is_link(folder) or is_link(dst):
-                        return '', f'{p["folder"]}/{p["file"]} 是链接或目录联接，没放进去', False
+                    folder = plain_dir(out / p['folder'], p['folder'])
                     folder.mkdir(parents=True, exist_ok=True)
-                    f.replace(dst)
+                    place(f, folder / p['file'], None)
                 return enc, '', False
             msg = done.stderr.decode('utf-8', 'replace').strip().splitlines()
             last = msg[-1][:200] if msg else f'切出 {len(got)} 段，应是 {len(part)} 段'
-            for f in got:
-                f.unlink(missing_ok=True)
+            clear(tmp)
         return '', last or '没有能用的显卡编码器', False
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp:
+            clear(tmp)
+
+
+def clear(folder):
+    """空了的收掉。删不掉就先留着：刚结束的 ffmpeg、杀毒软件还没放手时，不能让整条命令跟着垮。"""
+    try:
+        if not is_link(folder) and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+    except OSError:
+        pass
+
+
+def plain_file(path):
+    return not is_link(path) and path.is_file() and path.stat().st_nlink == 1
+
+
+def place(src, dst, previous):
+    if is_link(dst.parent) or is_link(dst):
+        raise OSError(f'{dst.name} 是链接，保留原件')
+    if previous is not None:
+        if not plain_file(dst) or digest(dst) != previous:
+            raise OSError(f'{dst.name} 已被改动，保留原件')
+        src.replace(dst)
+    elif os.name == 'nt':
+        src.rename(dst)  # 目标已存在时必须失败
+    else:
+        os.link(src, dst)
+        src.unlink()
+
+
+def staged_cut(ffmpeg, ffprobe, film, part, out, order, room):
+    # 在交付目录外验完整批。不能从交付目录倒推刚才生成的内容。
+    stage = out.parent / f'.验片-{uuid.uuid4().hex[:8]}'
+    stage.mkdir()
+    folders = {stage / p['folder'] for p in part}
+    try:
+        for folder in folders:
+            folder.mkdir()
+        enc, err, late = cut_group(ffmpeg, film, part, stage, order, room)
+        if not enc:
+            return enc, err, late
+        for p in part:
+            f = stage / p['folder'] / p['file']
+            if not plain_file(f):
+                return '', f'{f.name} 没有生成普通文件', False
+            p['hash'] = digest(f)
+            got = probe(ffprobe, f)
+            if not got or abs(got[0] - p['dur']) > 0.1 or got[1]:
+                return '', f'{f.name} 无法读取、时长不符或带有声音，原片段未替换', False
+        for p in part:
+            f = stage / p['folder'] / p['file']
+            if is_link(f.parent) or not plain_file(f) or digest(f) != p['hash']:
+                raise OSError(f'{f.name} 验片期间被改动，保留在 {stage.name}')
+            place(f, out / p['folder'] / p['file'], p['previous'])
+        return enc, '', False
+    finally:
+        for p in part:
+            f = stage / p['folder'] / p['file']
+            try:
+                if p.get('hash') and not is_link(f.parent) and plain_file(f) and digest(f) == p['hash']:
+                    f.unlink()
+            except OSError:   # 还占着的先留着
+                pass
+        for folder in [*folders, stage]:
+            clear(folder)
 
 
 def table(rows):
@@ -472,6 +537,86 @@ def table(rows):
     for r in rows:
         out.append(f'| {r["n"]:02d} | {cell(r["file"])} | {r["a"]:.2f} 到 {r["b"]:.2f} 秒 | {cell(r["src"])} | {r["tc"]} | {cell(r["how"])} | {cell(r["why"])} |')
     return out
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def inventory(root, known):
+    # 只读到第二层，目录联接、子目录、陌生文件和被改动的文件一律不认领。
+    found = {}
+    for item in root.iterdir():
+        if is_link(item):
+            return None
+        if item.is_dir() and re.fullmatch(r'\d{2,}_.+', item.name):
+            files = item.iterdir()
+        elif item.name == '素材清单.md':
+            files = (item,)
+        else:
+            return None
+        for f in files:
+            k = f.relative_to(root).as_posix()
+            row = known.get(k)
+            if not isinstance(row, dict) or not plain_file(f) or row.get('hash') != digest(f):
+                return None
+            found[k] = row
+    return found
+
+
+def write_sheet(out, k, lines, old, current):
+    data = '\n'.join(lines).encode('utf-8')
+    with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as tmp:
+        tmp.write(data)
+    src = Path(tmp.name)
+    try:
+        if src.read_bytes() != data:
+            raise OSError('临时清单有改动')
+        place(src, out / k, old.get(k, {}).get('hash'))
+        current[k] = {'hash': hashlib.sha256(data).hexdigest()}
+    finally:
+        if plain_file(src) and src.read_bytes() == data:
+            src.unlink()
+
+
+def record_hash(key, files):
+    return hashlib.sha256(json.dumps([key, files], sort_keys=True).encode()).hexdigest()
+
+
+def destination(work, out):
+    # 旧包没有记录，或有人往包里加了文件、改了内容，整包另存，避免把旧片一起交出去。
+    for n in range(1, 1001):
+        root = out if n == 1 else out.with_name(f'{out.name}_{n}')
+        plain_dir(root, root.name)
+        key = hashlib.sha256(f'{out.relative_to(work).as_posix()}:{n}'.encode()).hexdigest()
+        record = inside(work, f'.creator/scratch/shotpack/{key}.json', '切片记录')
+        previous, known = None, {}
+        if record.exists():
+            try:
+                if not plain_file(record):
+                    continue
+                data = record.read_bytes()
+                saved = json.loads(data)
+                known = saved['files']
+                if not isinstance(known, dict) or saved['hash'] != record_hash(key, known):
+                    continue
+                previous = hashlib.sha256(data).hexdigest()
+            except (OSError, ValueError, RecursionError, TypeError, KeyError):
+                continue
+        if root.exists():
+            if not root.is_dir():
+                continue
+            known = inventory(root, known)
+            if known is None:
+                continue
+        else:
+            known = {}
+        return root, record, known, previous
+    raise Bad('找不到可用的空文件夹，请换一个素材包目录。')
 
 
 def run(args, ctx):
@@ -503,6 +648,12 @@ def run(args, ctx):
             groups = groups_by_text(clips, texts)
         else:
             raise Bad('不知道怎么分句：给 --text 文案文件（按字数比例分到镜头接缝上），或者 --at 每句开始的秒数、--counts 每句几镜。' + USAGE)
+        if texts:
+            missing = [i + 1 for i in range(len(texts)) if i >= len(groups) or not groups[i]]
+            if missing:
+                raise Bad('、'.join(f'第{i}句' for i in missing) + '一镜都没有，请核对文案和分句。')
+            if len(groups) > len(texts):
+                raise Bad(f'画面分了 {len(groups)} 句，文案只有 {len(texts)} 句，请核对文案和分句。')
         names = [x.strip() for x in re.split(r'[,，]', a.names) if x.strip()] if a.names else []
         rows = read_rows(inside(work, a.rows, '画面单子（--rows）')) if a.rows else []
     except Bad as e:
@@ -517,6 +668,15 @@ def run(args, ctx):
     if not info:
         return f'{a.film} 读不出来，可能还没出完或者坏了。等导出结束再切。', 1
     film_len = info[0]
+    # 按像素量和帧率缩短大画幅批次。
+    pixels = (info[2] or 1920) * (info[3] or 1080) * (info[4] or 30)
+    chunk = CHUNK / max(1, pixels / (1920 * 1080 * 30))
+    from . import masked
+    try:
+        picked, _, _ = masked.safe(work, film, 0, film_len, '切素材包')
+    except ValueError as exc:
+        return str(exc), 1
+    film = Path(work) / picked
     end = max(float(c['start']) + float(c['duration']) for c in clips)
     warn = []
     if film_len + 0.1 < end:
@@ -540,50 +700,63 @@ def run(args, ctx):
                              tc=source_of(c), how=how(c), why=whys[i]))
 
     order, t0, done, skipped, failed, used, left, by_cpu = list(ENCODERS), time.monotonic(), 0, 0, [], {}, 0, 0.0
-    stale = 0   # 上一次换了分法（或文件夹名）留下的、这个插件自己起名的片段和清单：删掉，免得同一镜在两个句子里
-    keep = {(p['folder'], p['file']) for p in plan}
+    stale = 0
     try:
-        for sub in (d for d in out.iterdir() if not is_link(d) and d.is_dir() and re.fullmatch(r'\d{2}_.+', d.name)) if out.is_dir() else ():
-            for f in sub.iterdir():   # 链接和目录联接不跟进去、不删
-                if not is_link(f) and f.is_file() and (re.fullmatch(r'\d{2,3}_.+\.mp4', f.name) or f.name == '素材清单.md') \
-                        and (sub.name, f.name) not in keep and not (f.name == '素材清单.md' and any(p['folder'] == sub.name for p in plan)):
-                    f.unlink(missing_ok=True)
-                    stale += f.suffix == '.mp4'
-            if not any(sub.iterdir()):
-                sub.rmdir()
+        stamp = film.stat()
+        source = digest(film)
+        out, record, old, previous = destination(work, out)
+        if out != inside(work, a.out, '素材包'):
+            warn.append(f'原目录有其他文件或改动，已另存到 {out.relative_to(work).as_posix()}，请只交新包')
+        keep = {'素材清单.md'}
         for p in plan:
+            k = p['folder'] + '/' + p['file']
+            p['cut'] = [source, p['a'], p['b']]
+            p['reuse'] = old.get(k, {}).get('cut') == p['cut']
+            p['previous'] = old.get(k, {}).get('hash')
+            keep.update([k, p['folder'] + '/素材清单.md'])
             plain_dir(out / p['folder'], f'{a.out}/{p["folder"]}')
             (out / p['folder']).mkdir(parents=True, exist_ok=True)
     except Bad as e:
         return str(e), 1
     except OSError as e:
         return f'整理 {a.out} 时出错：{e.strerror or e}。确认里面的文件没被别的程序占着再试。', 1
-    batches, now = [], []   # 还没切好的句子，连着的几句凑成一批（成片里不超过 CHUNK 秒）一个进程切
-    for g in range(1, len(groups) + 1):
-        part = [p for p in plan if p['g'] == g]
-        good = [bool((lambda got: got and abs(got[0] - p['dur']) < 0.1 and not got[1])(
-            probe(ffprobe, out / p['folder'] / p['file']) if (out / p['folder'] / p['file']).is_file() else None)) for p in part]
-        if part and all(good):
-            skipped += len(part)
-            if now:
-                batches.append(now)
-                now = []
-            continue
-        if now and part and part[-1]['b'] - now[0]['a'] > CHUNK:
-            batches.append(now)
-            now = []
-        now += part
-    if now:
-        batches.append(now)
-    for part in batches:
-        room = BUDGET - (time.monotonic() - t0)
-        if stopping() or room < 5:
-            left += len(part)
-            continue
-        enc, err, late = cut_group(ffmpeg, film, part, out, order, room)
+    current = old.copy()
+    # 第一镜独立保存，重跑时即便还没切完一句，也能从下一镜开始。
+    pending = []
+    for p in plan:
+        path = out / p['folder'] / p['file']
+        got = probe(ffprobe, path) if p["reuse"] and path.is_file() else None
+        if got and abs(got[0] - p['dur']) < 0.1 and not got[1]:
+            skipped += 1
+        else:
+            pending.append(p)
+    i, rate, reason = 0, 0, ''
+    while i < len(pending):
+        begin = time.monotonic()
+        room = BUDGET - (begin - t0)
+        if stopping():
+            reason = '已按要求停止'
+            break
+        if room < 5:
+            reason = '剩余时间不足 5 秒'
+            break
+        # 按上一批的实测速率估算，给探测和速度波动留余量。绝不跨过已完成的镜头。
+        limit = min(chunk, room * rate * 0.85)
+        j = i + 1
+        while j < len(pending) and pending[j]['b'] - pending[i]['a'] <= limit and abs(pending[j]['a'] - pending[j - 1]['b']) <= 0.0001:
+            j += 1
+        part = pending[i:j]
+        try:
+            enc, err, late = staged_cut(ffmpeg, ffprobe, film, part, out, order, room)
+        except OSError as e:
+            return f'放入片段时出错：{e}。', 1
         if late:
-            left += len(part)
-            continue
+            reason = f'第 {part[0]["n"]} 镜起的 {len(part)} 镜未在剩余 {room:.1f} 秒内切完'
+            if not done and len(part) == 1:
+                reason += '。单镜已超时，请缩短这一镜或检查编码速度'
+            break
+        i = j
+        rate = (part[-1]['b'] - part[0]['a']) / max(0.001, time.monotonic() - begin)
         if not enc:
             failed.append(f'{part[0]["folder"]} 起 {len(part)} 镜（{err}）')
             continue
@@ -593,37 +766,65 @@ def run(args, ctx):
         by_cpu += (part[-1]['b'] - part[0]['a']) if enc == CPU else 0
         for p in part:
             done += 1
-            got = probe(ffprobe, out / p['folder'] / p['file'])
-            if not got or abs(got[0] - p['dur']) > 0.1 or got[1]:
-                failed.append(f'{p["folder"]}/{p["file"]}（' + ('读不出' if not got else f'{got[0]:.2f} 秒，应是 {p["dur"]:.2f} 秒' if abs(got[0] - p['dur']) > 0.1 else '带了声音') + '）')
+            k = p['folder'] + '/' + p['file']
+            current[k] = {'hash': p['hash'], 'cut': p['cut']}
 
-    # 清单：根目录一份全的，每个句子文件夹里一份它自己的
-    head = [f'# {name} 分句素材包', '',
-            f'每句一个文件夹，片段按成片顺序编号。全部从成片 `{film.relative_to(work).as_posix()}`（{info[2]}×{info[3]}，每秒 {round(info[4], 2):g} 帧，{film_len:.2f} 秒）'
-            '按时间线上每一镜的起止切出，画面处理和成片一致，没有声音。', '']
-    whole = list(head)
-    for g in range(1, len(groups) + 1):
-        part = [p for p in plan if p['g'] == g]
-        if not part:
-            continue
-        sec = [f'## {part[0]["folder"]}', '']
-        if part[0]['text']:
-            sec += [f'文案：{part[0]["text"]}', '']
-        sec += [f'成片里第 {part[0]["a"]:.2f} 秒到第 {part[-1]["b"]:.2f} 秒，{len(part)} 镜。', '', *table(part), '']
-        whole += sec
-        try:
-            if is_link(out / part[0]['folder']) or is_link(out / part[0]['folder'] / '素材清单.md'):
-                raise OSError('是链接或目录联接，没写')
-            (out / part[0]['folder'] / '素材清单.md').write_text('\n'.join([f'# {part[0]["folder"]}', '', *sec[2:]]), encoding='utf-8')
-        except OSError as e:
-            failed.append(f'{part[0]["folder"]}/素材清单.md（{e.strerror or e}）')
+    left = len(pending) - i
     try:
-        out.mkdir(parents=True, exist_ok=True)
-        if is_link(out) or is_link(out / '素材清单.md'):
-            raise OSError('是链接或目录联接，没写')
-        (out / '素材清单.md').write_text('\n'.join(whole), encoding='utf-8')
+        after = film.stat()
+        if (stamp.st_size, stamp.st_mtime_ns, stamp.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            return '切片期间成片有变动，请勿交付。等导出结束后重新切包。', 1
     except OSError as e:
-        return f'写不了 {a.out}/素材清单.md：{e.strerror or e}。', 1
+        return f'成片已读不到，请勿交付：{e}。', 1
+    try:
+        if not failed and not left and (is_link(out) or inventory(out, current) != current):
+            return '切片期间包里有新增、缺失或改动的文件。已保留现场，请勿交付，重新切到空目录。', 1
+    except OSError as e:
+        return f'无法核对素材包，请勿交付：{e}。', 1
+    # 未完成时保留旧清单，不能把它当成新包交付。
+    # 清单：根目录一份全的，每个句子文件夹里一份它自己的
+    if not failed and not left:
+        head = [f'# {name} 分句素材包', '',
+                f'每句一个文件夹，片段按成片顺序编号。全部从成片 `{film.relative_to(work).as_posix()}`（{info[2]}×{info[3]}，每秒 {round(info[4], 2):g} 帧，{film_len:.2f} 秒）'
+                '按时间线上每一镜的起止切出，画面处理和成片一致，没有声音。', '']
+        whole = list(head)
+        for g in range(1, len(groups) + 1):
+            part = [p for p in plan if p['g'] == g]
+            if not part:
+                continue
+            sec = [f'## {part[0]["folder"]}', '']
+            if part[0]['text']:
+                sec += [f'文案：{part[0]["text"]}', '']
+            sec += [f'成片里第 {part[0]["a"]:.2f} 秒到第 {part[-1]["b"]:.2f} 秒，{len(part)} 镜。', '', *table(part), '']
+            whole += sec
+            try:
+                write_sheet(out, part[0]['folder'] + '/素材清单.md', [f'# {part[0]["folder"]}', '', *sec[2:]], old, current)
+            except OSError as e:
+                failed.append(f'{part[0]["folder"]}/素材清单.md（{e.strerror or e}）')
+        try:
+            write_sheet(out, '素材清单.md', whole, old, current)
+        except OSError as e:
+            return f'写不了素材清单，请勿交付：{e}。', 1
+
+    try:
+        if not failed and not left:
+            for k in old.keys() - keep:
+                f = out / k
+                if is_link(f.parent) or not plain_file(f) or digest(f) != old[k]['hash']:
+                    raise OSError(f'{k} 已被改动，请保留原件并重新切包')
+                f.unlink()
+                stale += f.suffix == '.mp4'
+                del current[k]
+                if f.parent != out and not any(f.parent.iterdir()):
+                    f.parent.rmdir()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', dir=record.parent, delete=False) as tmp:
+            json.dump(dict(files=current, hash=record_hash(record.stem, current)), tmp)
+        place(Path(tmp.name), record, previous)
+        if not failed and not left and (is_link(out) or set(current) != keep or inventory(out, current) != current):
+            return '交付前核对发现包内文件与清单不符，请勿交付。请另选空目录重切。', 1
+    except OSError as e:
+        return f'整理素材包失败，请勿交付：{e}。', 1
 
     emit = ctx.get('emit')
     if emit:
@@ -637,10 +838,13 @@ def run(args, ctx):
                  + (f'，{skipped} 段上次已经切好没重切' if skipped else '') + '，每段都从成片切出、没有声音。'
                  + (f'上次分法留下的 {stale} 段不在这次的句子里，删掉了。' if stale else ''))
     if left > 0:
-        lines.append(f'还剩 {left} 段没切（到两分钟先停了）：同一条命令再跑一次，切好的会跳过，接着切剩下的。')
+        lines.append(f'还剩 {left} 段没切。{reason}。' + ('再跑同一条命令会跳过已切好的镜头。' if done else ''))
     if failed:
         lines.append('没切成或不对的：' + '；'.join(failed[:8]) + '。显卡编码都不行时看看显卡驱动；别的问题照原因改好再跑一次。')
-    lines.append(f'清单：{rel_out}/素材清单.md（全的）和每个句子文件夹里的 素材清单.md，写了每镜在成片里的起止、来源文件、原片时间码和画面处理'
+    if failed or left:
+        lines.append('素材包还没切好，请勿交付。')
+    else:
+        lines.append(f'清单：{rel_out}/素材清单.md（全的）和每个句子文件夹里的 素材清单.md，写了每镜在成片里的起止、来源文件、原片时间码和画面处理'
                  + ('、单子里写的用途' if rows else '；加 --rows 画面单子.tsv 能把单子里每行的为什么写进用途一栏') + '。逐镜表可以直接照它写。')
     if not a.counts and not a.at and texts:
         lines.append('分句是按每句字数比例划到最近的镜头接缝上的；哪句分得不对，用 --counts 写每句几镜（比如 --counts 3,4,4,5,6,5）再跑一次。')

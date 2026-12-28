@@ -1,12 +1,13 @@
 """云端配音花用户账号里的额度：稿子送出去以前，要有用户对这家服务、这个字数的准许。项目开着 voice、成员自己填了 --max-chars，都不算。
 两样都行：
-1. 用户在这件活里答应了软件给的那句问话（question，连两个按钮在内一字不差）。只认软件记在用户文件夹 答复/ 里的答复（项目里的 AI 写不到，成员转述的不算），看最近一句；
+1. 用户在这件活里答应了软件给的那句问话（question，连两个按钮在内一字不差；成员的问话里只要带着核对码，摆给用户的就是这一句）。只认软件记在用户文件夹 答复/ 里、带着软件签名的答复（成员的命令也写得到那里，没有签名的答应不算，成员转述的不算），看最近一句；
    问话里的核对码由稿子的位置、每句念什么、用什么声音算出来，换了稿子、改了内容就是另一句问话，要再问。一次答应只管那么多字符，
    用掉的记在用户文件夹的 配音_用掉的字数.json，送每一句之前先记，记不下就不送。
 2. 用户预先写在偏好文件夹「不用问.md」里的一行：写明哪家、配音、不用问，和每次字符上限。这一行带了别的话、旁边有看不懂的话、别处有收回的话，一律当作还要问。
 用户这次对同类问话点过「先不配」，或者说过「只用本机」「别配了」「不要扣费」这类话，在他后来又明确答应以前，两样都不算。"""
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 
 SHOWN = {'elevenlabs': 'ElevenLabs', 'minimax': 'MiniMax'}
 USED = '配音_用掉的字数.json'
+ASKING = '答复', '要问的花费'   # 用户文件夹里放写好的问话；用户答的那句对不对，照这一单重新写一遍再比，不看这里
 FILES = ('不用问.md', '不用问的事.md')
 DEPTH = 3
 CHOICES = ('现在配：用你账号里的额度，不超过上面的字数', '先不配：不花额度，稿子也不送出去')
@@ -30,6 +32,7 @@ NO = re.compile(r'不|别|勿|甭|没|算了|先|等|停|取消|免')
 ASK = ('用 {name} 配音会花用户的额度，要先得到用户准许。稿子还没送出去，没花额度。如果你直接和用户对话，原样用这句问他：'
        'ask owner "{q}" --choice "{yes}" --choice "{no}"。'
        '他同意了，就再运行同一条命令，--max-chars 还写 {n}。他不同意，就改用本机配音（不写 --provider，不花钱），不要再问。如果你不直接和用户对话，在回报里写明这一步需要用户准许。')
+AGAIN = '上一单扣没扣额度不知道，这是另外再配一次，可能多扣一次。'
 SHORT = '用户上次准许的 {n} 个字符已经用了 {used} 个，剩下的不够这次的 {need} 个，要再问他一次。'
 FREELY = re.compile(r'不用再?问(?:我)?|不必再?问(?:我)?|可以直接(?:用|配)')
 EACH = re.compile(r'每次\s*(?:配音)?\s*(?:最多|至多|不超过|上限)\s*(?:用|花)?\s*(\d[\d,，]*)\s*(?:个)?\s*(?:字符|字)')
@@ -47,12 +50,34 @@ def shown(name):
 
 def question(name, provider, n, order):
     code = hashlib.sha256(json.dumps([name, provider, order], ensure_ascii=False).encode('utf-8')).hexdigest()[:8]
-    return f'准备用 {SHOWN.get(provider, provider)} 给《{shown(name.rsplit("/", 1)[-1])}》配音，会花你账号里的额度，最多 {n} 个字符（这版核对码 {code}，稿子有变动会重新问你）。现在配吗？'
+    with_ = f'（模型 {shown(str(order[0]))}，声音 {shown(str(order[1]))}）' if len(order) > 1 else ''
+    return f'准备用 {SHOWN.get(provider, provider)}{with_}给《{shown(name.rsplit("/", 1)[-1])}》配音，会花你账号里的额度，最多 {n} 个字符（这版核对码 {code}，稿子有变动会重新问你）。现在配吗？'
+
+
+def asking(work, code):
+    return user_dir().joinpath(*ASKING, project_key(work), f'配音-{code}.json')
+
+
+def kept_question(work, code):
+    """写好的那句问话和两个按钮：dict(text, choices)；没有就是 None。"""
+    try:
+        kept = json.loads(asking(work, code).read_text(encoding='utf-8')) if re.fullmatch('[0-9a-f]{8}', str(code)) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return kept if isinstance(kept, dict) and isinstance(kept.get('text'), str) else None
+
+
+def write_down(work, q):
+    """把这句问话留给软件：成员带着核对码去问时，摆给用户的就是它。留不下来就不耽误别的，成员再跑一次会重写。"""
+    with contextlib.suppress(OSError, AttributeError):
+        path = asking(work, re.search('核对码 ([0-9a-f]{8})', q)[1])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(text=q, choices=list(CHOICES)), ensure_ascii=False), encoding='utf-8')
 
 
 def same(asked, q):
     """问出去的就是软件给的那句，一字不差：后面接了别的话的、按钮换了说法的，用户答应的不是这件事。"""
-    return str(asked or '').strip() == q + ''.join(f'\n{i}. {c}' for i, c in enumerate(CHOICES, 1))
+    return str(asked or '').strip().removeprefix(AGAIN) == q + ''.join(f'\n{i}. {c}' for i, c in enumerate(CHOICES, 1))
 
 
 def yes(said):
@@ -68,8 +93,22 @@ def project_key(work):
     return hashlib.sha256(str(Path(work).resolve()).casefold().encode('utf-8')).hexdigest()[:24]
 
 
-def answered(work, q):
-    """用户对这句问话最近的一次答复，没有就回 None。"""
+def mark(work, row, given):
+    """软件的签名，given 是台子交代的钥匙（ctx 里的 spend_key，只在软件自己的内存里，盘上没有）；没给是 None。签法和 core/events.py 一样。"""
+    if not given:
+        return None
+    said = json.dumps(['creator-kept-1', project_key(work), {k: v for k, v in row.items() if k != 'mac'}], sort_keys=True)
+    return hmac.new(str(given).encode('utf-8'), said.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def ours(work, row, given):
+    """这条答复是不是软件这次打开以后自己记的，记下以后没被改过。"""
+    made = mark(work, row, given)
+    return bool(made) and hmac.compare_digest(str(row.get('mac')).encode('utf-8'), made.encode('utf-8'))
+
+
+def answered(work, q, given):
+    """用户对这句问话最近的一次答复，没有就回 None。没有软件签名的「好」当它没有，说了不的谁记的都算。"""
     try:
         lines = (user_dir() / '答复' / (project_key(work) + '.jsonl')).read_text(encoding='utf-8', errors='replace').split('\n')[:-1]
     except (OSError, TypeError):
@@ -80,8 +119,9 @@ def answered(work, q):
             r = json.loads(line)
         except ValueError:
             continue
-        if isinstance(r, dict) and isinstance(r.get('said'), str) and isinstance(r.get('t'), (int, float)) and same(r.get('asked'), q):
-            last = r
+        if isinstance(r, dict) and isinstance(r.get('said'), str) and isinstance(r.get('t'), (int, float)) and same(r.get('asked'), q) and (not yes(r['said']) or ours(work, r, given)):
+            again = last and r.get('q') is not None and r.get('q') == last.get('q') and yes(r['said']) and yes(last['said'])
+            last = last if again else r   # 同一张卡点了两次「好」还是一份答应，字数不多给一份
     return last
 
 
@@ -184,10 +224,11 @@ def book():
                         raise
                     time.sleep(0.05)
         path = base / USED
-        rows = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        if not isinstance(rows, dict):
-            raise ValueError
-        yield rows, path
+        try:
+            rows = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        except ValueError:
+            rows = {}
+        yield rows if isinstance(rows, dict) else {}, path
 
 
 def check(work, ctx, name, provider, n, need, order):
@@ -198,7 +239,8 @@ def check(work, ctx, name, provider, n, need, order):
     q = question(name, provider, n, order)
     ask = ASK.format(name=SHOWN.get(provider, provider), q=q, yes=CHOICES[0], no=CHOICES[1], n=n)
     agreed, stop = mood(ctx, q)
-    got = answered(work, q)
+    got = answered(work, q, ctx.get('spend_key'))
+    write_down(work, q)
     if stop or got and not yes(got['said']):
         return None, ask
     if beforehand(provider, n):
@@ -208,22 +250,32 @@ def check(work, ctx, name, provider, n, need, order):
     key = f'{project_key(work)}|{got.get("id")}@{got["t"]}'
 
     def spend(chars, only_look=False):
+        nonlocal used, trouble
         try:
             with book() as (rows, path):
-                used = int(rows.get(key) or 0)
+                used = rows.get(key, 0)
+                if type(used) is not int or not 0 <= used <= n:
+                    used = 0
                 if used + chars > n:
                     return False
+                total = used if only_look else used + chars
                 if not only_look:
-                    rows[key] = used + chars
+                    rows[key] = total
                     tmp = path.with_name(path.name + '.tmp')
                     tmp.write_text(json.dumps(rows, ensure_ascii=False), encoding='utf-8')
                     os.replace(tmp, path)
+                # 同一段稿子分句送。磁盘和窗口记的字数必须相同，缺账不能把额度补回来。
+                if ':' in ctx['spend_key'] and (not ctx.get('take') or not ctx['take'](ctx['spend_key'], 'voice:' + got['mac'], used, total)):
+                    trouble = '用掉的字数和小薇窗口或后台服务记的对不上。'
+                    return False
                 return True
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, OverflowError):
+            trouble = '用掉的字数记录读不出来，没能核对。请检查用户文件夹和小薇窗口或后台服务。'
             return False
+    used, trouble = 0, ''
     if not spend(need, only_look=True):
-        used = n
-        with contextlib.suppress(OSError, ValueError, TypeError), book() as (rows, _):
-            used = int(rows.get(key) or 0)
+        if trouble:
+            write_down(work, AGAIN + q)
+            return None, trouble + ask.replace(q, AGAIN + q)
         return None, SHORT.format(n=n, used=used, need=need) + ask
     return spend, ''

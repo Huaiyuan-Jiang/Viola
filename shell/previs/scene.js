@@ -47,6 +47,8 @@
 
   // 读进来的东西整理成编辑页用的文档。不抛错：根本不是一场白模时 error 有值；整理时跳过、改过的件数记进 fixed。
   // readOnly：比这一版新的格式只看不存。
+  const overLimit=raw=>['objects','cameras','shots'].some(k=>Array.isArray(raw[k])&&
+    (raw[k].length>LIM[k]||raw[k].some(x=>Array.isArray(x?.keys)&&x.keys.length>LIM.keys)));
   function normalize(raw){
     if(!isObj(raw))return {doc:null,error:'notScene',fixed:0};
     if(own(raw,'format')&&raw.format!=='creator-previs')return {doc:null,error:'notScene',fixed:0};
@@ -102,7 +104,7 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
       x.ease=EASES.includes(s.ease)?s.ease:'smooth';if(typeof s.handheld==='string'&&(s.handheld==='none'||HANDHELD_KEYS.includes(s.handheld)))x.handheld=s.handheld;const mv=str(s.move,LIM.name);if(mv)x.move=mv;
       const k=camKeys(s.keys,x.duration);if(k&&k.length)x.keys=k;const nt=str(s.note,LIM.note);if(nt)x.note=nt;
       shotIds.add(s.id);doc.shots.push(x);}
-    return {doc,fixed,readOnly:version>1,error:null};
+    return {doc,fixed,readOnly:version>1||overLimit(raw),error:null};
   }
   function parse(text){let raw;try{raw=JSON.parse(text);}catch{return {doc:null,error:'badJson',fixed:0};}return normalize(raw);}
   function serialize(doc){return JSON.stringify(doc,null,1);}
@@ -229,7 +231,8 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
     if(!Number.isFinite(k))k=0;const pos=[t[0]+dx*k,t[1]+dy*k,1.5];const look=[st.look_at[0],st.look_at[1],Math.max(0.8,Math.min(1.6,st.look_at[2]||1.2))];return {...st,pos,look_at:look};}
   // ---------- 两边同时改：按 id 三方合并 ----------
   // base 是两边上次一致的那份，mine 是页面这边，theirs 是磁盘上（成员改过的）。每样东西逐项比：只有一边改了就要那一边；两边都改了同一项留页面这边（用户刚做的），记进 clashes。
-  // 一边删了、另一边没动就删；一边删了、另一边改过就留着。新加的两边都留。顺序照 theirs，页面这边新加的接在后面。
+  // 一边删了、另一边没动就删；一边删了、另一边改过就留着。新加的两边都留。
+  // 顺序谁挪过照谁的，都挪过照 theirs；新加的，theirs 的在前、页面这边的接在后面。
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function mergeItem(b,m,t,stat){if(!b){return m;}const out={};const keys=new Set([...Object.keys(b),...Object.keys(m),...Object.keys(t)]);
     for(const k of keys){const bm=!same(b[k],m[k]),bt=!same(b[k],t[k]);let v;if(bm&&bt&&!same(m[k],t[k])){stat.clashes++;v=m[k];}else v=bm?m[k]:t[k];if(v!==undefined)out[k]=v;}return out;}
@@ -239,13 +242,63 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
       out.push(b?mergeItem(b,m,t,stat):m);}
     for(const m of ml){if(T.has(m.id))continue;const b=B.get(m.id);if(b&&same(b,m))continue;   // 磁盘那边删了、页面没动：删
       out.push(m);}
-    return out;}
+    return mergeOrder(bl,ml,tl,out);}
+  // 磁盘那边没挪过顺序：照页面的排（用户拖过的、撤销补回来的都在原位），磁盘那边新加的跟在它原来前面那一样的后面
+  function mergeOrder(bl,ml,tl,out){const ids=l=>l.map(x=>x.id),B=new Set(ids(bl)),T=new Set(ids(tl));
+    if(!same(ids(bl).filter(id=>T.has(id)),ids(tl).filter(id=>B.has(id))))return out;
+    const left=new Map(out.map(x=>[x.id,x])),list=[];for(const {id} of ml)if(left.has(id)){list.push(left.get(id));left.delete(id);}
+    let at=0;for(const {id} of tl){if(left.has(id))list.splice(at++,0,left.get(id));else{const i=list.findIndex(x=>x.id===id);if(i>=0)at=i+1;}}
+    return list;}
+  // 磁盘编号留给下一次合并作基准。页面从同一空场景添加时可能也从 o1、c1、s1 开始。
+  function separate(base,mine,theirs){
+    const entities=d=>[...d.objects,...d.cameras],shots=d=>d.shots;
+    // 读回来的场景已补齐默认值。碰到同号新增时，两边按同一套读法比较。
+    let local,disk;
+    const mapFor=(list,links)=>{
+      const old=new Set(list(base).map(x=>x.id)),other=new Set(list(theirs).map(x=>x.id));
+      const added=list(mine).filter(x=>!old.has(x.id)&&other.has(x.id)),map=new Map();
+      if(!added.length)return map;
+      local=local||normalize(mine).doc;disk=disk||normalize(theirs).doc;
+      const index=doc=>new Map(list(doc).map(x=>[x.id,x]));
+      const a=index(local),b=index(disk),used=new Set([...old,...other,...a.keys()]);let n=0;
+      const split=id=>{
+        let next;do{next='local'+(++n);}while(used.has(next));
+        used.add(next);map.set(id,next);
+      };
+      for(const {id} of added)if(!a.has(id)||!same(a.get(id),b.get(id)))split(id);
+      // 即使自身字段相同，所属的组、机位或构图对象分开了，引用它们的也要分开。
+      let count;
+      do{
+        count=map.size;
+        for(const x of added)if(!map.has(x.id)&&links(x,map))split(x.id);
+      }while(count!==map.size);
+      return map;
+    };
+    const ids=mapFor(entities,(x,map)=>map.has(x.parent));
+    const cuts=mapFor(shots,x=>ids.has(x.camera)||['on','with'].some(k=>
+      Array.isArray(x.framing?.[k])&&x.framing[k].some(id=>ids.has(id))));
+    if(!ids.size&&!cuts.size)return null;
+    const ref=id=>ids.get(id)||id,shot=id=>cuts.get(id)||id;
+    const rewrite=doc=>{
+    const local=clone(doc);
+    for(const o of entities(local)){o.id=ref(o.id);if(o.parent)o.parent=ref(o.parent);}
+    for(const s of local.shots){
+      s.id=shot(s.id);s.camera=ref(s.camera);
+      for(const k of ['on','with'])if(Array.isArray(s.framing?.[k]))s.framing[k]=s.framing[k].map(ref);
+    }
+    return local;
+    };
+    return {ref,shot,rewrite};
+  }
   function merge(base,mine,theirs){const stat={clashes:0};
+    const renumber=separate(base,mine,theirs);
+    if(renumber)mine=renumber.rewrite(mine);
     // 存盘记号（rev、谁存的、什么时候）不算改动，一律跟磁盘那份
     const stamp=d=>({...strip(d),rev:base.rev,updated_by:base.updated_by,updated_at:base.updated_at});
     const out=mergeItem(stamp(base),stamp(mine),strip(theirs),stat);out.updated_by=theirs.updated_by;if(theirs.updated_at!==undefined)out.updated_at=theirs.updated_at;else delete out.updated_at;
     out.objects=mergeList(base.objects,mine.objects,theirs.objects,stat);out.cameras=mergeList(base.cameras,mine.cameras,theirs.cameras,stat);out.shots=mergeList(base.shots,mine.shots,theirs.shots,stat);
-    out.rev=theirs.rev;const n=normalize(out);return {doc:n.doc,clashes:stat.clashes};}
+    if(overLimit(out))throw Error('场景已满，无法合并。');
+    out.rev=theirs.rev;const n=normalize(out);return {doc:n.doc,clashes:stat.clashes,renumber};}
   const strip=d=>{const x={...d};delete x.objects;delete x.cameras;delete x.shots;return x;};
   // 两份之间变了哪几样（给成员改完后闪一下用）：返回 id 列表
   function changed(a,b){if(!a||!b)return [];const out=[];for(const k of ['objects','cameras','shots']){const A=new Map(a[k].map(x=>[x.id,x]));for(const x of b[k]){const y=A.get(x.id);if(!y||!same(x,y))out.push(x.id);}
@@ -279,7 +332,7 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
     for(const c of d.cameras.filter(c=>ids.includes(c.id))){if(d.cameras.length>=LIM.cameras)break;const n=clone(c);n.id=newId(d,'c');n.name=newName(d,c.name.replace(/ \d+$/,''));n.pos=add(n.pos,off);if(n.look_at)n.look_at=add(n.look_at,off);d.cameras.push(n);tops.push(n.id);}
     return {doc:d,ids:tops};}
   // 成组：只组同一个父亲下面的东西（不同组里的不一起组）。组放在它们位置的平均处（高度取最低），组不转
-  function group(doc,ids,word){const d=clone(doc);const objs=d.objects.filter(o=>ids.includes(o.id));if(objs.length<1)return {doc,id:null};
+  function group(doc,ids,word){if(doc.objects.length>=LIM.objects)return {doc,id:null,why:'full'};const d=clone(doc);const objs=d.objects.filter(o=>ids.includes(o.id));if(objs.length<1)return {doc,id:null};
     const parent=objs[0].parent;if(!objs.every(o=>o.parent===parent))return {doc,id:null,why:'parents'};
     const c=[objs.reduce((s,o)=>s+o.pos[0],0)/objs.length,objs.reduce((s,o)=>s+o.pos[1],0)/objs.length,Math.min(...objs.map(o=>o.pos[2]))];
     const g={id:newId(d,'o'),name:newName(d,word),kind:'group',parent,pos:c,rot:[0,0,0]};
@@ -389,6 +442,7 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
   function setShotKey(doc,shotId,at,state){const d=clone(doc);const s=d.shots.find(x=>x.id===shotId);if(!s)return doc;const cam=d.cameras.find(c=>c.id===s.camera);if(!cam)return doc;
     const t=at?s.duration:0;let keys=(s.keys||[]).filter(k=>Math.abs(k.t-t)>1e-6);
     const k={t,...camState({...cam,...state,look_at:state.look_at||null,rot:state.rot||null})};if(!k.look_at)delete k.look_at;if(!k.rot)delete k.rot;
+    if(keys.length>=LIM.keys)return doc;
     keys.push(k);if(keys.length<2){keys.push({t:at?0:s.duration,...camState(cam)});}
     s.keys=keys.sort((a,b)=>a.t-b.t);s.move='自定义';return d;}
   function clearShotKeys(doc,shotId){const d=clone(doc);const s=d.shots.find(x=>x.id===shotId);if(s){delete s.keys;delete s.move;}return d;}
@@ -444,7 +498,7 @@ const ps=str(o.pose,40);if(ps!=null)x.pose=ps;const j=joints(o.joints);if(j)x.jo
   // 文件名（= 场景名）能不能用
   function nameOk(n){return typeof n==='string'&&n.trim().length>0&&n.length<=60&&!/[\\/:*?"<>|\x00-\x1f]/.test(n)&&!n.startsWith('.')&&n.trim()===n;}
 
-  const api={LIM,KINDS,JOINTS,DEF,normalize,parse,serialize,aspectOf,mat,euler,lookRot,camAxes,total,shotAt,shotStart,cameraAt,objectAt,merge,changed,
+  const api={LIM,overLimit,KINDS,JOINTS,DEF,normalize,parse,serialize,aspectOf,mat,euler,lookRot,camAxes,total,shotAt,shotStart,cameraAt,objectAt,merge,changed,
     emptyScene,addObject,addCamera,descendants,remove,duplicate,group,ungroup,setProps,addShot,removeShot,moveShot,setShot,setShotKey,clearShotKeys,camState,
     SHAPES,MODEL_FILE,presets,addObjects,applyPose,rigState,moveKeys,applyMove,vfov,nameOk,clone,newName,presetMatch,addKey,delKey,clearKeys,editAt,setJoint,moveKey,addShotKeyAt,moveShotKey,delShotKey,editCamAt,keyAt,lastKey,KEY_EPS,extractProp,cameraInside,roomBox,shake,HANDHELD,drawStyle,groupBlocks,cutawayHidden,prepareCutaway,editMany,DECOR};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrevisScene=api;

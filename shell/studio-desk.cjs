@@ -2,7 +2,7 @@
 // 只有主进程能把用户看到的项目编号解析成文件夹。每次投递都指定收件桥接，不切换前台。
 const {createHash}=require('node:crypto');
 const {createProject}=require('./projects.cjs');
-const {sensitive}=require('./studio-guard.js');
+const {sensitive}=require('./studio-guard.js'), tally=require('./tally.cjs');   // tally：这里直接叫桥接，不经过它听的那些请求，做成了自己记
 const fail=(code='invalid')=>({ok:false,code});
 const valid=(s,max=4000)=>typeof s==='string' && !!s.trim() && s.length<=max && !s.includes('\0') && !sensitive(s);
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -68,7 +68,7 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
         return snap;
       }});
     if (!built.value) return fail('create');
-    const snap=built.value;
+    const snap=built.value; tally.started();
     remember(snap);
     if (o.client) await py(snap.folder,'bind',{id:o.client});
     const {projects}=await manager(null);
@@ -84,8 +84,12 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
     if (o.mode==='task') {
       return service.action(p.folder,'enqueue',{text:o.text,to:'viola'});
     }
-    const result=await bridge.call('tell',{folder:p.folder,text:o.text,to:'viola'});
-    return result?.submitted ? {ok:true,status:result.status} : fail('uncertain');
+    const result=await bridge.call('tell',{folder:p.folder,text:o.text,to:'viola'}); tally.say(result);
+    return receipt(result);
+  }
+  function receipt(result) {
+    if (result?.submitted && ['started','handed'].includes(result.status)) return {ok:true,status:result.status};
+    return {...fail(['blocked','cancelled'].includes(result?.status)?'rejected':'uncertain'),status:result?.status,run:result?.run};
   }
   async function send(folder,text,question) {
     if (!valid(text,16000)) return fail();
@@ -93,11 +97,11 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
       const st=await bridge.call('state',{folder});
       const q=st?.for_owner?.find(q=>q.id===question.id && q.sender===question.sender && q.text===question.text);
       if (!q) return fail('stale');
-      const result=await bridge.call('answer',{folder,question:q.id,to:q.sender,text});
-      return result?.submitted?{ok:true,status:result.status}:fail('uncertain');
+      const result=await bridge.call('answer',{folder,question:q.id,to:q.sender,text}); tally.answer(result);
+      return receipt(result);
     }
-    const result=await bridge.call('ask',{folder,to:'viola',text});
-    return result?.submitted?{ok:true,status:result.status}:fail('uncertain');
+    const result=await bridge.call('ask',{folder,to:'viola',text}); tally.say(result);
+    return receipt(result);
   }
   async function start(folder,o) {
     const {tasks,inputs}=o;
@@ -144,7 +148,7 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
       }
       await ensure(target,address.identity);
       if (action==='stop') {
-        await bridge.call('cancel',{folder:target,seat:''});
+        await bridge.call('cancel',{folder:target,seat:''}); tally.count('act.stop');
         return {ok:true};
       }
       const q=o.question===undefined?undefined:address.questions.find(q=>q.id===o.question);
@@ -187,12 +191,20 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
         const preview={...item.detail};
         if (preview.action==='dispatch') delete preview.targetName;
         if (preview.action==='search') delete preview.hits;
-        const {detail}=await py(folder,'claim',{marker:item.marker,expected:p.id,preview});
-        if (!o.yes) return {ok:true};
-        if (detail.action==='search')
-          return await py(folder,'share',{expected:p.id,text:detail.text,hits:item.detail.hits});
-        if (detail.action==='dispatch' && !item.detail.targetName) return fail('stale');
-        return await perform(folder,{...detail,fromRequest:true});
+        const {detail,receipt}=await py(folder,'claim',{marker:item.marker,expected:p.id,preview});
+        let state='uncertain';
+        try {
+          if (!o.yes) {state='done';return {ok:true};}
+          if (detail.action==='dispatch' && !item.detail.targetName) {state='retry';return fail('stale');}
+          const result=detail.action==='search' ?
+            await py(folder,'share',{expected:p.id,text:detail.text,hits:item.detail.hits}) :
+            await perform(folder,{...detail,fromRequest:true});
+          if (result?.ok) state='done';
+          else if (['full','busy','stale','invalid','rejected'].includes(result?.code)) state='retry';   // rejected：对方明说没收
+          return result;
+        } finally {
+          if (receipt) await py(folder,'finishClaim',{expected:p.id,receipt,state}).catch(()=>{});
+        }
       }
       if (item.kind==='proposal') {
         if (o.yes && item.proposal!=='key') await ensure(folder,p.id);
@@ -222,6 +234,9 @@ function createDesk({service,bridge,recents,run,closing,notifier,projectsDir,rem
   }
   async function perform(folder,o) {
     switch (o.action) {
+      case 'clientSave':
+        if(o.id&&!o.version)return fail('stale');
+        return py(folder,o.action,o);
       case 'manager': return manager(folder);
       case 'inbox': return {ok:true,items:(await inbox()).items};
       case 'resolve': return resolve(o);

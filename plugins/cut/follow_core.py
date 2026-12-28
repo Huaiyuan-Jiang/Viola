@@ -10,12 +10,15 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import urllib.request
 import uuid
 from pathlib import Path
 
 from .main import Bad
 
+READ_TIMEOUT = 60
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 RATE = 10              # 每秒时间线量几次
 MOST = 900             # 一段最多量这么多次（再长就降低每秒次数）
@@ -198,7 +201,7 @@ def frames(work, doc, clip, times, width=WIDTH, run=None, each=None):
     if not exe:
         raise Bad('没找到 ffmpeg，读不了画面。')
     run = run or subprocess.run
-    first = run([exe, '-v', 'error', '-nostdin', '-i', str(path), '-frames:v', '1', '-vf', f'scale={width}:-2', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
+    first = run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', '-i', str(path), '-frames:v', '1', '-vf', f'scale={width}:-2', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
                 capture_output=True, timeout=60, stdin=subprocess.DEVNULL, creationflags=HIDE)
     raw = first.stdout
     if first.returncode or not raw or len(raw) % (width * 3):
@@ -209,7 +212,9 @@ def frames(work, doc, clip, times, width=WIDTH, run=None, each=None):
         img = np.frombuffer(raw, np.uint8).reshape(h, width, 3)
         if not ops_kind_image(doc, clip):   # 定格的视频：停在入点那一帧
             got = grab_at(run, exe, path, src_at(clip, 0), width, h)
-            img = got if got is not None else img
+            if got is None:
+                raise Bad('定格位置读不出画面，跟踪没做成。')
+            img = got
         got = each(img[y0:y1, x0:x1])
         return [(t, got) for t in times]
     srcs = [src_at(clip, t) for t in times]
@@ -222,17 +227,36 @@ def frames(work, doc, clip, times, width=WIDTH, run=None, each=None):
     size = width * h * 3
     got = []
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen([exe, '-v', 'info', '-hide_banner', '-nostdin', '-ss', f'{max(0.0, lo):.4f}', '-i', str(path), '-t', f'{hi - lo + 0.05:.4f}',
+        proc = subprocess.Popen([exe, '-v', 'info', '-hide_banner', '-nostdin', '-xerror', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, lo):.4f}', '-i', str(path), '-t', f'{hi - lo + 0.05:.4f}',
                                  '-vf', f'{pick},showinfo,scale={width}:{h}', '-fps_mode', 'passthrough', '-an', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'],
                                 stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, creationflags=HIDE)
+        # stdout.read 也可能卡住。只限制等下一张的时间，不把识别用时算进去。
+        stop = threading.Event()
+        deadline = math.inf
+        def watchdog():
+            while not stop.wait(min(1, READ_TIMEOUT)):
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    return
+        watcher = threading.Thread(target=watchdog, daemon=True)
+        watcher.start()
         try:
             while True:
+                deadline = time.monotonic() + READ_TIMEOUT
                 buf = proc.stdout.read(size)
-                if len(buf) < size:
+                deadline = math.inf
+                if not buf:
                     break
+                if len(buf) != size:
+                    raise Bad('画面只读到一半，跟踪没做成。')
                 got.append(each(np.frombuffer(buf, np.uint8).reshape(h, width, 3)[y0:y1, x0:x1]))
-            proc.wait(timeout=60)
+            if proc.wait(timeout=READ_TIMEOUT):
+                raise Bad('素材没读完，跟踪没做成。')
+        except (subprocess.TimeoutExpired, OSError):
+            raise Bad('读取画面超时或中断，跟踪没做成。') from None
         finally:
+            stop.set()
+            watcher.join()
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
@@ -243,12 +267,22 @@ def frames(work, doc, clip, times, width=WIDTH, run=None, each=None):
     if not n:
         raise Bad(f'{clip.get("id")} 的素材读到一半出错了，跟踪没做成。')
     stamps = [max(0.0, lo) + float(m) for m in re.findall(rb'pts_time:\s*(-?[0-9.]+)', log)]
-    if len(stamps) < n:   # 读不到时刻时按均匀间隔估
-        stamps = [max(0.0, lo) + k * step for k in range(n)]
+    if len(stamps) < n:
+        raise Bad('画面的时间记录不完整，跟踪没做成。')
+    rate = re.search(rb'frame_rate:\s*([1-9]\d*)/([1-9]\d*)', log)
+    fps = (int(rate[1]) / int(rate[2]) if rate else
+           float((doc.get('media', {}).get(clip['media']) or {}).get('fps') or 24))
+    frame = 1 / max(1, fps)
+    tolerance = max(step, frame) + 0.01
+    # 结束时刻不一定有帧。select 跳过的尾段不到 gap，最后一帧占一帧时长，再允许素材少一帧。
+    tail = gap + 2 * frame + .001
     out, j = [], 0
     for t, s in sorted(zip(times, srcs), key=lambda p: p[1]):
         while j + 1 < n and abs(stamps[j + 1] - s) <= abs(stamps[j] - s):
             j += 1
+        limit = max(tolerance, tail) if s > stamps[n - 1] else tolerance
+        if abs(stamps[j] - s) > limit:
+            raise Bad(f'第 {t:.2f} 秒附近没有读到画面，跟踪没做成。')
         out.append((t, got[j]))
     out.sort(key=lambda p: p[0])
     return out
@@ -262,7 +296,7 @@ def ops_kind_image(doc, clip):
 
 def grab_at(run, exe, path, at, width, h):
     np, _ = libs()
-    done = run([exe, '-v', 'error', '-nostdin', '-ss', f'{max(0.0, at):.4f}', '-i', str(path), '-frames:v', '1', '-vf', f'scale={width}:{h}',
+    done = run([exe, '-v', 'error', '-nostdin', '-dts_delta_threshold', '1000000', '-ss', f'{max(0.0, at):.4f}', '-i', str(path), '-frames:v', '1', '-vf', f'scale={width}:{h}',
                 '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], capture_output=True, timeout=60, stdin=subprocess.DEVNULL, creationflags=HIDE)
     if done.returncode or len(done.stdout) != width * h * 3:
         return None
@@ -358,6 +392,28 @@ def smooth(points, window):
 def to_gray(img):
     _, cv2 = libs()
     return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+class GrayFrames:
+    """按解码顺序暂存灰度图，跟踪时按时间戳索引从任意一帧往两边取。"""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.rows = []
+
+    def add(self, gray):
+        pos = self.stream.tell()
+        self.stream.write(gray.tobytes())
+        return pos, gray.shape, gray.nbytes
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        np, _ = libs()
+        pos, shape, n = self.rows[index]
+        self.stream.seek(pos)
+        return np.frombuffer(self.stream.read(n), np.uint8).reshape(shape)
 
 
 def follow_box(grays, box, at_index):
@@ -480,12 +536,19 @@ def measure(work, doc, clip, *, box=None, box_at=0.0, face='', span=None, rate=R
         size[0] = size[0] or (img.shape[1], img.shape[0])
         return img
     if box is not None:
-        got = reader(work, doc, clip, times, each=lambda img: to_gray(sized(img)))
-        if not got:
-            raise Bad(f'{clip["id"]} 读不出画面，跟不了。')
-        times = [t for t, _ in got]
-        at_index = min(range(len(times)), key=lambda k: abs(times[k] - box_at))
-        raw, scores = follow_box([g for _, g in got], box, at_index)
+        import tempfile
+        try:
+            with tempfile.SpooledTemporaryFile(max_size=2 << 20) as stream:
+                gray = GrayFrames(stream)
+                got = reader(work, doc, clip, times, each=lambda img: gray.add(to_gray(sized(img))))
+                if not got:
+                    raise Bad(f'{clip["id"]} 读不出画面，跟不了。')
+                times = [t for t, _ in got]
+                gray.rows = [g for _, g in got]
+                at_index = min(range(len(times)), key=lambda k: abs(times[k] - box_at))
+                raw, scores = follow_box(gray, box, at_index)
+        except OSError:
+            raise Bad('跟踪时临时画面读写失败，请检查磁盘空间。') from None
         filled, _ = fill_gaps(raw)
         if filled is None:
             raise Bad('框住的东西一帧都没跟上。')

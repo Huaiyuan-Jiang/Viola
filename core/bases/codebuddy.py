@@ -11,7 +11,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .base import HIDE, LOGIN, Base, Stop, command, which
+from .base import HIDE, LOGIN, Base, Stop, command, plainly, which
 
 IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
@@ -145,6 +145,10 @@ class CodeBuddy(Base):
                 return 'channel', f'CodeBuddy 说 API Key 不对或者没登录。原话：{said}'
             return 'channel', f'CodeBuddy Code 报错：{said}'
         return None if self.said or self.calls else ('empty', 'CodeBuddy Code 正常结束，但没有回复也没有任何动作。')
+
+    def told_why(self):
+        r = self.result or {}
+        return plainly('；'.join(str(e) for e in r.get('errors') or []) if r.get('is_error') else self.error)
 
     def conditions(self, work=None):
         return ['CodeBuddy Code 在软件里运行时所有操作自动放行；它的命令行工具仍能运行别的程序，不是系统沙箱。',

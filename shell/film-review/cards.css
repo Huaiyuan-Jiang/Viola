@@ -1,0 +1,19 @@
+/* 审片在对话里和角上的那几样（cards.js）。颜色跟着配色走；剪辑页也用这一份，所以颜色都写了退路，不靠新界面的变量。 */
+.fr-pops { position: fixed; right: 20px; bottom: 96px; z-index: 60; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 1.5; pointer-events: none; }
+.fr-pop { pointer-events: auto; position: relative; width: 324px; background: var(--card-solid); color: rgb(var(--ink)); border-radius: 16px; box-shadow: 0 0 0 1px var(--g5), 0 18px 48px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.16); padding: 10px; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; animation: fr-pop .32s cubic-bezier(.2,.8,.2,1) both; }
+body:has(.fr:not(.hide)) .fr-pops { right: 8px; bottom: 124px; } body:has(.fr:not(.hide)) .fr-pop { width: 304px; }   /* 正审着别的片子：摆在右边那一栏里，不压着画面和进度条 */
+@keyframes fr-pop { from { opacity: 0; transform: translateY(14px); } }
+.fr-pop > img, .fr-pop > .fr-noimg { width: 96px; height: 72px; border-radius: 9px; object-fit: cover; display: block; background: #16171a; cursor: pointer; }
+.fr-pop-h { font-weight: 600; font-size: 14.5px; line-height: 1.4; padding-right: 22px; overflow-wrap: anywhere; } .fr-pop-s { font-size: 12.5px; color: var(--t2); }
+.fr-pop-go { height: 32px; padding: 0 14px; font-size: 13.5px; font-weight: 500; margin-top: 6px; border: 0; border-radius: 999px; background: var(--spark); color: var(--on-spark); cursor: pointer; } .fr-pop-go:hover { background: var(--spark-hover); }
+.fr-pop-x { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; padding: 0; border: 0; background: none; border-radius: 50%; display: grid; place-items: center; color: var(--t3); cursor: pointer; } .fr-pop-x:hover { background: var(--g4); color: rgb(var(--ink)); }
+.fr-pop-x .fr-ic { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.fr-asked { width: min(440px, 100%); } .fr-asked-h { margin-bottom: 8px; }
+.fr-asked-r { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 7px 0; align-items: center; line-height: 1.45; overflow-wrap: anywhere; } .fr-asked-r > img, .fr-asked-r > .fr-noimg { width: 74px; max-height: 62px; min-height: 34px; border-radius: 7px; display: block; object-fit: cover; background: #16171a; }
+.fr-shut { width: 74px; min-height: 40px; border: 0; border-radius: 7px; padding: 4px 6px; font: inherit; font-size: 12px; line-height: 1.35; color: var(--t2); background: rgba(var(--ink),.06); cursor: pointer; } .fr-shut:hover { color: rgb(var(--ink)); } .fr-shut.on { padding: 0; background: #16171a; } .fr-shut img { width: 74px; max-height: 62px; min-height: 34px; border-radius: 7px; display: block; object-fit: cover; }
+.fr-asked-t { font-size: 12.5px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.fr-asked details { margin-top: 8px; font-size: 13px; color: var(--t2); } .fr-asked summary { cursor: pointer; } .fr-asked pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12.5px; background: rgba(var(--ink),.06); border-radius: 10px; padding: 10px 12px; margin: 8px 0 0; color: rgb(var(--ink)); }
+@media (prefers-reduced-motion: reduce) { .fr-pop { animation: none; } }
+/* 新界面对话里的成片卡：名字后面的「定稿」、名字下面那一句、「还要再改」 */
+.fr-tag { font-size: 12px; font-weight: 500; line-height: 20px; padding: 0 10px; border-radius: 999px; background: var(--spark); color: var(--on-spark); margin-left: 8px; display: inline-block; vertical-align: 1px; }
+.fr-sub { font-size: 13px; color: var(--t2); margin-top: 1px; } .fr-undo { border: 0; background: none; padding: 0 0 0 8px; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; } .fr-undo:hover { color: rgb(var(--ink)); }

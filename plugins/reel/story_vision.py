@@ -145,6 +145,8 @@ def decode(ff, path, info, start, length, rate, limit, faces=False, *, allow_emp
         'file',
         '-format_whitelist',
         'mov,matroska,avi,mpegts,mpeg,asf,flv,webm',
+        '-dts_delta_threshold',
+        '1000000',
         '-ss',
         f'{start:.6f}',
         '-i',

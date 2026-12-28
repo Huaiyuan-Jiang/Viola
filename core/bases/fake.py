@@ -45,6 +45,7 @@ class Fake(Base):
         return [dict(kind='tool_end', id=msg['tool_end'], ok=msg.get('ok', True), text=msg['text'])]
 
     def judge(self, session, started):
+        self.accepted = True   # the scripted process recorded the entire prompt before writing this verdict
         state = json.loads(((lowbox.home('fake') or fake_agent.home()) / f'{session}.json').read_text(encoding='utf-8'))   # where it ran (low integrity: lowbox's)
         return tuple(state['verdict']) if state.get('verdict') else None
 

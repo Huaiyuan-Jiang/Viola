@@ -7,10 +7,11 @@
     return /(?:\b(?:sk-|AIza|AKIA|gh[pousr]_|xox[baprs]-)[\w.-]{4,}|(?:api[_ -]?key|access[_ -]?key|password|bearer|token|密钥|口令)\s*["']?\s*[:=： ]\s*["']?[!-~]{4,}|[a-z0-9_+/=-]{28,})/i.test(t);
   }
   function install(win) {
+    const safe = new WeakMap();
     const stop = (event, box, clear) => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (clear) box.value = '';
+      if (clear) box.value = safe.get(box) ?? '';
       win.dispatchEvent(new win.Event('studio-key-blocked'));
     };
     const inspect = event => {
@@ -19,12 +20,13 @@
       if (!box || !['prompt', 'home-prompt'].includes(box.id)) return;
       const raw = box.value;
       if (sensitive(raw)) return stop(event, box, true);
-      if (form) return;
+      safe.set(box, raw);
+      if (form || event.type === 'input') return;
       const transfer = event.clipboardData || event.dataTransfer;
       const insert = transfer?.getData('text/plain') || event.data;
       if (!insert) return;
       const next = raw.slice(0, box.selectionStart) + insert + raw.slice(box.selectionEnd);
-      if (sensitive(insert) || sensitive(next)) stop(event, box, !transfer && !sensitive(insert));
+      if (sensitive(insert) || sensitive(next)) stop(event, box, false);
     };
     for (const name of ['paste','drop','beforeinput','input','submit']) win.addEventListener(name, inspect, true);
   }

@@ -23,13 +23,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import uuid
 import threading
 import time
 from fractions import Fraction
 from operator import mul, sub
 from pathlib import Path
 
-from . import layout, tile_check
+from . import layout, masked, tile_check
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 HOME, OUT = '后期', '成片.mp4'
@@ -37,6 +39,7 @@ CHANGED = 24          # 一个像素算「改过」：任一颜色通道差超�
 TILE = 8              # 框外按 8x8 的小块比平均差
 FULL = 223            # 一小块里八成多的像素都改过，算这一块整个变了（重编带来的差，最多到六成）
 COVERS = ('打码', '去水印', '抠像', '智能抠像', '消除')   # 活.json 的 note 开头这样写的，是要遮住、去掉东西的活（easy.py、ai_easy.py 的 start_job）
+DETAIL, GONE = 4, 0.75   # 一小格里原来的细节到这个数才算看得见（隔壁两点平均差三级上下）；看得见的细节差掉这么多成，算遮住了
 LOCAL = 12            # 一个小块平均差超过它，算这里动了
 LOCAL_SHARE = 0.002   # 一帧里超过这么多比例的小块动了，这一帧框外算变了
 CLUSTER = 9           # 或者动了的小块里有这么多挨在一起（一小块东西被改了，4K 画面里也算）
@@ -148,7 +151,8 @@ def facts(path, packets=False):
     pix = v.get('pix_fmt') or ''
     tags = {k: v[k] for k in ('color_space', 'color_primaries', 'color_transfer') if v.get(k) and v[k] != 'unknown'}
     got = dict(w=w, h=h, fps=Fraction(v.get('r_frame_rate') or '0/1') if v.get('r_frame_rate') not in (None, '0/0') else None,
-               audio=bool(sounds), audio_streams=sounds, tags=tags, range='full' if v.get('color_range') == 'pc' or pix.startswith('yuvj') else 'limited',
+               audio=bool(sounds), audio_streams=sounds, alpha=pix.startswith('yuva'), tags=tags,
+               range='full' if v.get('color_range') == 'pc' or pix.startswith('yuvj') else 'limited',
                duration=float(info.get('format', {}).get('duration') or 0))
     if packets:
         code, out, err = ff(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', path])
@@ -174,6 +178,8 @@ class Case:
     """一件活：活.json 里的事实，加上算好的选帧和颜色换算。路径、颜色矩阵这些拼进命令的东西先核对过。"""
     full = ()     # 每一帧框里有没有整块变了的（box_counts 量）；没量过是空的
     lean = ()     # 框里每一小块从头到尾平均偏了多少（box_counts 量）
+    doubt = {}    # 打码、去水印：每个框里没有一小块整块变了的是哪几帧（box_counts 量）
+    asks = ()     # 画面上比不出遮住没有、要请用户看一眼的是哪几处（inspect 写）
     fill = None   # 这一段帧不匀，或者有放着不动的时候：开头放着的是原片哪一刻的一帧。平常的视频没有
 
 
@@ -237,7 +243,7 @@ class Case:
         if self.fill is not None:   # 和工具包 job.py 的 _select 是同一句：每一格放的是那一刻正显示着的那一帧（时间戳按毫秒存的，差 1.2 毫秒以内算到了），没有新帧就接着放它
             return (f"select='gte(t,{self.fill - 0.0005:.6f})',setpts=PTS-({self.first + 0.0012:.6f})/TB,fps={self.fps.numerator}/{self.fps.denominator}:start_time=0:round=up,"
                     f"tpad=stop_mode=clone:stop=-1,trim=end_frame={self.n},settb={self.fps.denominator}/{self.fps.numerator},setpts=N")
-        return f"select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
+        return f"trim=end={last + 4 * half:.6f},select='between(t,{self.first - half:.6f},{last + half:.6f})',settb={self.fps.denominator}/{self.fps.numerator},setpts=N"
 
     def rgb(self, fmt='rgb24'):
         return f'scale=in_color_matrix={self.matrix}:in_range={self.range},format={fmt}'
@@ -293,7 +299,7 @@ def biggest_cluster(flags, tw, th):
 
 
 # ---- 画面：框外（或整张）没变 ----
-def outside(case):
+def outside(case, inside_counts=None):
     """逐帧看框外（没有框就是整张）：每帧 (第几帧, 动了的小块数, 最大一团几块, 整体偏了几级, 动了的小块的范围)。一帧一帧流着算。"""
     tw, th = max(1, case.w // TILE), max(1, case.h // TILE)
     paint_d = ''.join(f',drawbox=x={x}:y={y}:w={w}:h={h}:color=black:t=fill' for x, y, w, h in guarded(case))
@@ -303,7 +309,9 @@ def outside(case):
     plane, hot = tw * th, bytes(1 if v > LOCAL else 0 for v in range(256))
     kept = case.w * case.h - sum(w * h for _, _, w, h in guarded(case))
     scale = case.w * case.h / kept if kept > 0 else 0
-    for k, buf in enumerate(case.frames(tail, 'gbrp', plane * 6)):
+    frames = (case.frames(tail, 'gbrp', plane * 6) if inside_counts is None else
+              _with_boxes(case, inside_counts, tail, tw, th))
+    for k, buf in enumerate(frames):
         d = [buf[p * 2 * plane:p * 2 * plane + plane] for p in range(3)]
         g = [buf[p * 2 * plane + plane:(p + 1) * 2 * plane] for p in range(3)]
         flags = [x.translate(hot) for x in d]
@@ -319,10 +327,10 @@ def outside(case):
         yield k, max(counts), lump, shift, area
 
 
-def unchanged_outside(case, problems):
+def unchanged_outside(case, problems, counts=None):
     tiles = max(1, case.w // TILE) * max(1, case.h // TILE)
     bad, frames = [], 0
-    for k, count, lump, shift, area in outside(case):
+    for k, count, lump, shift, area in outside(case, counts):
         frames += 1
         if count > LOCAL_SHARE * tiles or lump >= CLUSTER or shift > BIAS:
             bad.append((k, count, lump, shift, area))
@@ -361,17 +369,52 @@ def union(case, margin=0):
 def box_counts(case):
     """每一帧框里大约有多少像素改过（任一通道差超过 CHANGED）。每帧都看，只出很小的一点数据：框缩成几千个小块，每块记改过的比例。
     同一遍里还量两样，记在 case 上：full，每一帧有没有整块变了的；lean，每一小块从头到尾平均偏了多少（已经有整块变了的就不用量，是空的）。"""
+    counts = []
+    for _ in _with_boxes(case, counts):
+        pass
+    return counts
+
+
+def _with_boxes(case, counts, outer=None, ow=0, oh=0):
+    # 两路各自按原来的尺寸缩小。拼接只在右侧补齐，拆开时不把补的像素算进去。
     x0, y0, w, h = union(case)
     tile = max(4, math.ceil(math.sqrt(w * h / 4096)))
     tw, th = max(1, w // tile), max(1, h // tile)
     cut = "'255*gt(val,%d)'" % CHANGED
     small, crop = f'scale={tw}:{th}:flags=area,format=gbrp', f'crop={w}:{h}:{x0}:{y0}'
-    tail = (f'[o]split[o1][o2];[s]split[s1][s2];[o1][s1]blend=all_mode=difference,{crop},lut=c0={cut}:c1={cut}:c2={cut},{small}[dd];'
-            f'[o2][s2]blend=all_mode=grainextract,{crop},{small}[gg];[dd][gg]vstack[d]')
+    tail = (f'[bo]split[b1][b2];[bs]split[b3][b4];[b1][b3]blend=all_mode=difference,{crop},lut=c0={cut}:c1={cut}:c2={cut},{small}[bd];'
+            f'[b2][b4]blend=all_mode=grainextract,{crop},{small}[bg];[bd][bg]vstack')
+    stride = max(tw, ow)
+    if outer:
+        tail = ('[o]split[vo][bo];[s]split[vs][bs];' +
+                outer.replace('[o]', '[vo]').replace('[s]', '[vs]').removesuffix('[d]') +
+                f',pad={stride}:ih:0:0[top];{tail},pad={stride}:ih:0:0[bottom];[top][bottom]vstack[d]')
+    else:
+        tail = tail.replace('[bo]', '[o]').replace('[bs]', '[s]') + '[d]'
+
+    def extract(data, y, width, height):
+        return b''.join(data[i:i + width] for p in range(3)
+                        for i in range((p * (oh + th) + y) * 2 * stride,
+                                       (p * (oh + th) + y + height) * 2 * stride, stride))
+
     per, plane = (w * h) / (tw * th) / 255, tw * th
-    counts, case.full, case.lean, total = [], [], [], [0] * (3 * plane)
-    for buf in case.frames(tail, 'gbrp', plane * 6):
+    case.full, case.lean, total = [], [], [0] * (3 * plane)
+    fixed = str(getattr(case, 'spec', {}).get('note', '')).startswith(('打码 ', '去水印 ')) and not case.spec.get('needs_coverage')
+    cells = []
+    if fixed:
+        for x, y, bw, bh in case.boxes:
+            # 只算完全在框内的格，跨框的格不能替两处作证。
+            cells.append([j * tw + i for j in range(math.ceil((y-y0)*th/h), (y+bh-y0)*th//h)
+                          for i in range(math.ceil((x-x0)*tw/w), (x+bw-x0)*tw//w)])
+    case.doubt = {}
+    for buf in case.frames(tail, 'gbrp', stride * (th + oh) * 6):
+        if outer:
+            yield extract(buf, 0, ow, oh)
+            buf = extract(buf, oh, tw, th)
         parts = [buf[p * 2 * plane:p * 2 * plane + plane] for p in range(3)]
+        for number, ids in enumerate(cells, 1):
+            if not any(part[i] >= FULL for part in parts for i in ids):
+                case.doubt.setdefault(number, []).append(len(counts))
         counts.append(round(max(map(sum, parts)) * per))
         case.full.append(max(map(max, parts)) >= FULL)
         if total and not case.full[-1]:
@@ -381,7 +424,163 @@ def box_counts(case):
     if total and counts:
         far = [abs(v / len(counts) - 128) for v in total]
         case.lean = [max(far[k::plane]) for k in range(plane)]
-    return counts
+
+
+def block(box):
+    """马赛克没写 --size 时这个框里一块的边长（像素）。上下最多四块：框贴着字时，五六块高的数字还读得出（最小的点阵数字是五行）。"""
+    return max(6, min(200, math.ceil(min(box[2], box[3]) / 4)))
+
+
+def cell(case, number):
+    """第 number 个框打马赛克时真用的一块有多大：那一次跑完记在 结果.json 里（几个框各用多大，以前的版本是几个框共用的一个数）。
+    拿大了去量，遮好的会说成没遮好；拿小了，没遮好的会说成看不准。没记的（自己写脚本的、草稿区清掉了的）照以前的默认算，偏小。"""
+    try:
+        used = json.loads((work_dir(case.project, case.folder.name) / '结果.json').read_text(encoding='utf-8'))['extra']['size']
+        used = used if isinstance(used, list) else [used]
+        if used and all(type(k) is int and k > 0 for k in used):
+            return used[number - 1] if len(used) == len(case.boxes) else min(used)   # 数目对不上，不知道哪个是哪个的，取小的
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        pass
+    return max(6, min(40, round(min(min(b[2], b[3]) for b in case.boxes) / 6)))
+
+
+def details(case, box, grid=0):
+    """一个框里每一帧原来有多少细节、成片里差掉多少：{第几帧: [近看, 远看]}。近看是隔壁两个点差多少，远看是先缩到很小、只剩大块的明暗再比。
+    各分成小格，每一份是 (原来的, 差掉的, 横着几格, 竖着几格)。差一两级的当没有：那是重编带来的。
+    打马赛克的给 grid（一块的边长），多一份：原片每一块马赛克里头本来有多少明暗，小格和近看的一样。"""
+    x, y, w, h = box
+    right, below = "convolution=0m='0 0 0 0 -1 1 0 0 0':0rdiv=1:0bias=128", "convolution=0m='0 0 0 0 -1 0 0 1 0':0rdiv=1:0bias=128"
+    graph, names, shapes = [f'[o]crop={w}:{h}:{x}:{y},format=gray,split[o0][o1];[s]crop={w}:{h}:{x}:{y},format=gray,split[s0][s1]'], [], []
+    for n, side in enumerate((240, 24)):
+        k = max(1.0, max(w, h) / side)
+        tw, th = max(4, round(w / k)), max(4, round(h / k))
+        shapes.append((max(1, tw // 8), max(1, th // 8)))
+        cells = f'scale={shapes[n][0]}:{shapes[n][1]}:flags=area,pad={shapes[0][0]}:ih:0:0'
+        graph.append(f'[o{n}]scale={tw}:{th}:flags=area,split[o{n}0][o{n}1];[s{n}]scale={tw}:{th}:flags=area,split[s{n}0][s{n}1]')
+        for d, way in enumerate((right, below)):
+            i = f'{n}{d}'
+            graph.append(f"[o{i}]{way}[a{i}];[s{i}]{way},split[b{i}][c{i}];[b{i}]lut=c0='min(255,(val-128)*(val-128)/4)',{cells}[w{i}];"
+                         f"[c{i}][a{i}]blend=all_mode=difference,lut=c0='min(255,val*val/4)',{cells}[f{i}]")
+            names += [f'[w{i}]', f'[f{i}]']
+    wide, size, out = shapes[0][0], shapes[0][0] * 4 * sum(ch for _, ch in shapes), {}
+    if grid:
+        gw, gh = -(-w // grid), -(-h // grid)
+        full = f'pad={gw * grid}:{gh * grid}:0:0,fillborders=right={gw * grid - w}:bottom={gh * grid - h}:mode=smear,' if w % grid or h % grid else ''   # 凑不满一块的，照边上那一条补齐
+        graph[0] = graph[0].replace('split[o0][o1]', 'split=3[o0][o1][g]')
+        graph.append(f"[g]{full}split[g0][g1];[g0]scale={gw}:{gh}:flags=area,scale={gw * grid}:{gh * grid}:flags=neighbor[g2];"
+                     f"[g1][g2]blend=all_mode=difference,lut=c0='min(255,val*val/4)',crop={w}:{h}:0:0,scale={shapes[0][0]}:{shapes[0][1]}:flags=area[inner]")
+        names.append('[inner]')
+        size += wide * shapes[0][1]
+    for k, buf in enumerate(case.frames(';'.join(graph) + ';' + ''.join(names) + f'vstack=inputs={len(names)}[d]', 'gbrp', size)):
+        if len(buf) != size:   # 没读全的不算看过
+            continue
+        at, out[k] = 0, []
+        for cw, ch in shapes:
+            planes = []
+            for _ in range(4):   # 往右的：原来的、差掉的；往下的：原来的、差掉的
+                planes.append([v for r in range(ch) for v in buf[at + r * wide:at + r * wide + cw]])
+                at += ch * wide
+            out[k].append(([p + q for p, q in zip(planes[0], planes[2])], [p + q for p, q in zip(planes[1], planes[3])], cw, ch))
+        if grid:
+            inner = list(buf[at:])
+            out[k].append((inner, inner, *shapes[0]))
+    return out
+
+
+def settled(views, mosaic):
+    """遮住了没有：细节没了回 True，还在回 False，原来就没什么细节、说不准回 None。"""
+    def lost(was, off, *_):
+        ids = [i for i, v in enumerate(was) if v >= DETAIL]
+        return sum(off[i] for i in ids) / sum(was[i] for i in ids) if ids else None
+
+    if len(views) > 2:
+        state, (was, *rest), inner = settled(views[:2], mosaic), views[0], views[2][0]
+        if state is not False:
+            return state
+        # 看着像没遮上。马赛克每一块里头本来就是平的（一片纯色，或者两块颜色正好在块边上相接），打没打都一个样：不算细节，剩下的再判一遍
+        kept = [v if i >= DETAIL else 0 for v, i in zip(was, inner)]
+        if max(inner) < DETAIL or max(was) >= DETAIL > max(kept):
+            return None
+        return settled([(kept, *rest), views[1]], mosaic)
+    near, far = (lost(*view) for view in views)
+    if near is None:   # 近看是平的（虚的、暗的、一片纯色）：远看大块的明暗也换了才算遮住；马赛克会把大块切成方格，一点没变就是没打上
+        return None if far is None else True if far >= GONE else False if mosaic and far < 0.1 else None
+    if near < GONE:   # 没遮的重编一遍，大块的明暗一点不差；换了三成以上，是遮了、可是遮得淡
+        return None if far is not None and far >= 0.3 else False
+    return None if far is not None and far < 0.1 else True   # 只少了细颗粒，大样子原封不动：可能是重编抹掉的
+
+
+def outside_of(view, box, old):
+    """框里碰到 old 这几个框的小格都不看（当成没有细节）。"""
+    was, off, cw, ch = view
+    x, y, w, h = box
+    keep = [not any(bx < x + (i % cw + 1) * w / cw and x + i % cw * w / cw < bx + bw and by < y + (i // cw + 1) * h / ch and y + i // cw * h / ch < by + bh
+                    for bx, by, bw, bh in old) for i in range(cw * ch)]
+    return [v if k else 0 for v, k in zip(was, keep)], off, cw, ch
+
+
+def masked_before(case):
+    """素材本来就带着遮挡的（在打过码的成片上接着做）：前面那几件遮的是哪个框、落在这件活的第几帧到第几帧，[(框, 从, 到)]。
+    只认位置固定、软件检查没说不行、中间没挪过画面的；说不清的不算，照没遮过来查。"""
+    try:
+        here = masked._roots(case.project, case.spec['source']['file'], max(0.0, case.first - case.start), max(0.0, case.first - case.start) + case.dur)[0]
+        if not here['chain'] or not here['exact'] or not all(masked._hides(x) or x.get('auto') for x in (masked._spec(case.project, name) for name in here['chain'])):
+            return []
+        out = []
+        for name in sorted(masked._covered(case.project, here['chain'])):
+            spec = masked._spec(case.project, name)
+            if not masked._hides(spec) or spec.get('needs_coverage') or spec['intent'].get('where') != 'box' or masked._failed(case.project, name):
+                continue
+            there = masked._roots(case.project, f'{HOME}/{name}/{OUT}', 0.0, math.inf)[0]
+            if there['exact'] and there['file'] == here['file']:
+                a, b = (min(case.n, round((there[k] - here['lo']) * float(case.fps))) for k in ('lo', 'hi'))
+                out += [(box, a, b) for box in spec['intent']['boxes']]
+        return out
+    except masked.BROKEN:
+        return []
+
+
+def look_again(case):
+    """粗看没有一小块整块变了的那几帧（case.doubt），再比一遍细节：原来看得见的没了，是遮住了；还在，是没遮上；
+    本来就没什么细节的、前面已经遮过的，从画面上比不出来，留给人看。回 ({第几个框: 没遮上的第一帧}, [(第几个框, 比不出来的那几帧, 是不是前面遮过)])。"""
+    bad, unsure, before, mosaic = {}, [], None, str(case.spec.get('note') or '').startswith('打码 马赛克')
+    for number, frames in case.doubt.items():
+        box, plain, again = case.boxes[number - 1], [], []
+        seen = details(case, box, cell(case, number) if mosaic else 0)
+        for k in frames:
+            views = seen.get(k)
+            state = settled(views, mosaic) if views else False
+            if state is not True and views:
+                before = masked_before(case) if before is None else before
+                old = [b for b, start, stop in before if start <= k < stop]
+                if old and state is False:
+                    state = settled([outside_of(view, box, old) for view in views], mosaic)
+                if old and state is None:
+                    again.append(k)
+                    continue
+            if state is False:
+                bad.setdefault(number, k)
+            elif state is None:
+                plain.append(k)
+        unsure += [(number, ks, past) for ks, past in ((plain, False), (again, True)) if ks]
+    return bad, unsure
+
+
+def ask(case, unsure):
+    """比不出来的那几处怎么说。秒数照用户给的那份原片数。"""
+    given = case.spec.get('carried') or case.spec
+    begin, out = float(given['range']['first']) - float(given['source'].get('start') or 0), []
+    for number, frames, past in unsure:
+        runs = []
+        for k in frames:
+            if runs and k == runs[-1][1] + 1:
+                runs[-1][1] = k
+            else:
+                runs.append([k, k])
+        when = '、'.join(f'{begin + a / float(case.fps):.2f} 到 {begin + (b + 1) / float(case.fps):.2f} 秒' for a, b in runs[:3]) + (f'等 {len(runs)} 处' if len(runs) > 3 else '')
+        why = '前面已经遮过，软件认不准这一次改没改动' if past else '画面细节太少，软件认不准遮住没有'
+        out.append(f'第 {number} 个框在原片第 {when}，{why}。')
+    return out
 
 
 def redone(case, counts, most=24, side=240):
@@ -463,6 +662,19 @@ def palette(data, ids, most=160):
     return [tuple(data[p * 3:p * 3 + 3]) for p in ids[::step]]
 
 
+def background_palette(data, count, excluded, most=160):
+    """沿用 palette 的采样次序。跳过已知的前景像素，不必列出所有背景像素。"""
+    omit = sorted(excluded)
+    size = count - len(omit)
+    colors, i = [], 0
+    for rank in range(0, size, max(1, size // most)):
+        while i < len(omit) and omit[i] <= rank + i:
+            i += 1
+        p = 3 * (rank + i)
+        colors.append(tuple(data[p:p + 3]))
+    return colors
+
+
 def closest(color, colors):
     return min(colors, key=lambda c: sum((a - b) ** 2 for a, b in zip(color, c)), default=None)
 
@@ -500,9 +712,9 @@ def bins(colors, spread=1):
     return out
 
 
-def lingering(out, inner, outer, removed_bins):
-    """框里（inner 是框里像素的下标）还有多少像素是原来那块特有的颜色：像要去掉的东西，又不像这一帧框外（outer）的背景。"""
-    look = removed_bins - bins(palette(out, outer, 400))
+def lingering(out, inner, pixels, removed_bins):
+    """框里（inner 是框里像素的下标）还有多少像素是原来那块特有的颜色：像要去掉的东西，又不像这一帧框外的背景。"""
+    look = removed_bins - bins(background_palette(out, pixels, inner, 400))
     if not look:
         return 0
     return sum(1 for p in inner if (out[p * 3] >> 4, out[p * 3 + 1] >> 4, out[p * 3 + 2] >> 4) in look)
@@ -515,7 +727,7 @@ def residue(case, region, src, out):
     if not marks:
         return 0, [], []
     ring, far = near(marks, w, h, RING), near(marks, w, h, FAR)
-    background = palette(out, set(range(w * h)) - marks - far)
+    background = background_palette(out, w * h, marks | far)
     # 原来那块「特有」的颜色：和背景里所有颜色都差得远的那些（轮廓线这类到处都有的颜色不算，否则把旁边真的线当成残留）
     removed = [c for c in palette(src, marks) if (b := closest(c, background)) is None or sum((x - y) ** 2 for x, y in zip(c, b)) >= 1600]
     look = (marks | ring) if case.intent.get('what') == '去掉' else ring   # 换成的东西可能本来就和原来的颜色像，只看它的边
@@ -551,15 +763,21 @@ def crops(case, region, picks):
         yield k, buf[:size], buf[size:]
 
 
-def inspect(case, problems):
+def inspect(case, problems, counts=None):
     """框里：每一帧粗看（漏改的帧，头尾和连着几帧都算），抽的帧逐像素看残留和硬边。返回 (过没过, 小结, 留给对比图的帧, 每帧可疑位置, 每帧改动)。"""
-    counts = box_counts(case)
+    if counts is None:
+        counts = box_counts(case)
     if len(counts) != case.n:
         problems.append(f'逐帧看框里时成片有 {len(counts)} 帧，原片这一段是 {case.n} 帧。')
         return False, f'成片 {len(counts)} 帧', {}, {}, counts
     region = union(case, 16)
     removing = case.intent.get('what') in ('去掉', '换成')
-    if untouched(case, counts):
+    doubt = getattr(case, 'doubt', {})
+    bad, unsure = look_again(case) if doubt else ({}, [])
+    case.asks = ask(case, unsure) if unsure else []
+    for number, frame in bad.items():
+        problems.append(f'第 {number} 个框在第 {frame} 帧看不出明显改动，请逐帧确认是否遮住。')
+    if (bad or not doubt) and untouched(case, counts):   # 每一帧的细节都比过、没有哪一帧还露着的，不用再看整件动没动过
         same = not any(counts) and max(case.lean or [0]) <= 3
         problems.append(f'意图里说要在{case.box_words()}里{case.intent.get("what")}，' + ('成片框里和原片一样，什么都没改。' if same else
                         '框里几乎看不出改动，多半没做上。打开对比图看一眼：真去掉了、盖住了就照用，不要为了这句把码打大、打重；没有的，把这一件重做。'))
@@ -570,7 +788,7 @@ def inspect(case, problems):
     biggest = max(range(case.n), key=counts.__getitem__)
     if not removing:
         kept = {k: (src, out) for k, src, out in crops(case, region, sorted({0, case.n // 2, case.n - 1, biggest}))}
-        return True, f'每帧都看了，框里改了的 {sum(1 for c in counts if c)} 帧', kept, {}, counts
+        return not bad, f'每帧都看了，框里改了的 {sum(1 for c in counts if c)} 帧', kept, {}, counts
     picks, sampled = pick_frames(case, region, counts)
     typical = sorted(c for c in counts if c)[len([c for c in counts if c]) // 2] if any(counts) else 0   # 改得很淡的，一个像素都够不上 CHANGED
     marks, edges, kept, removed = {}, [], {}, []
@@ -590,11 +808,13 @@ def inspect(case, problems):
     if removed and low and typical >= 8:
         look = bins(removed)
         x0, y0 = region[0], region[1]
-        inner = [p for p in range(w * h) if in_boxes(case, x0 + p % w, y0 + p // w)]
-        outer = sorted(set(range(w * h)) - set(inner))
+        # 只列框内像素，重叠部分只算一次。框外沿用原来的等距取样。
+        inner = {(y - y0) * w + x - x0 for bx, by, bw, bh in case.boxes
+                 for y in range(max(by, y0), min(by + bh, y0 + h))
+                 for x in range(max(bx, x0), min(bx + bw, x0 + w))}
         chosen = low if len(low) <= 300 else [low[round(i * (len(low) - 1) / 299)] for i in range(300)]
         for k, src, out in crops(case, region, chosen):
-            left = lingering(out, inner, outer, look)
+            left = lingering(out, inner, w * h, look)
             if left >= max(4, 0.1 * typical):
                 missed.append((k, left))
                 if len(missed) <= 2:
@@ -611,7 +831,7 @@ def inspect(case, problems):
     problems += edges[:3]
     focus = [k for k in marks if k in kept][:3] + [k for k, _ in missed[:2]]   # 对比图先放有问题的帧
     kept = {k: kept[k] for k in focus + [k for k in kept if k not in focus]}
-    ok = not marks and not missed and not edges
+    ok = not marks and not missed and not edges and not bad
     note = f'每帧都粗看了；逐像素看了 {len(picks)} 帧' + ('（均匀抽的，加上改动突然变少的帧）' if sampled else '')
     return ok, note, kept, marks, counts
 
@@ -892,7 +1112,7 @@ def pcm(file, track=0, channels=1, start=None, length=None, whole=None):
         shape = ['-af', f'atrim=start={first:.6f}:end={first + length:.6f},' + (f'asetpts=PTS-({first:.6f})/TB,aresample=async=1:first_pts=0' if held else 'asetpts=PTS-STARTPTS')]
     else:
         seek, cut = hear_from(file, start) if start is not None else ([], '')
-        args += [*seek, '-i', str(file), *(['-t', f'{length:.6f}'] if length is not None else [])]
+        args += ['-dts_delta_threshold', '1000000', *seek, '-i', str(file), *(['-t', f'{length:.6f}'] if length is not None else [])]
         shape = ['-af', cut] if start is not None else []
     code, raw, err = ff([*args, '-map', f'0:a:{track}', *shape, '-ac', str(channels), '-ar', str(RATE), '-f', 's16le', '-'])
     if code:
@@ -1045,8 +1265,24 @@ def clusters(spots, reach=6):
     return boxes
 
 
+def private_pair(case):
+    """只在两边都能直接给人看的时候写对比图。内部仍按原像素验收。"""
+    if masked._hides(case.spec) or case.spec.get('auto'):
+        return True
+    try:
+        for path, at in ((case.source, case.first - case.start), (case.output, 0)):
+            film, _, _ = masked.safe(case.project, path, at, float(case.n / case.fps), '写对比图')
+            if (case.project / film).resolve() != path.resolve():
+                return True
+        return False
+    except masked.BROKEN:
+        return True
+
+
 def sheet(case, region, kept, marks, path):
     """放大对比图：每行左边原片、右边成片，红框是可疑的残留。kept 是查的时候留下的几帧（有问题的排在前面，再是改动最大的、均匀的几帧），最多 6 行。"""
+    if private_pair(case):
+        return []
     x0, y0, w, h = region
     order = sorted(list(kept)[:6])
     if not order:
@@ -1068,13 +1304,15 @@ def sheet(case, region, kept, marks, path):
             top = ((row * (h + gap) + r) * W) * 3
             canvas[top:top + w * 3] = s[r * w * 3:(r + 1) * w * 3]
             canvas[top + (w + gap) * 3:top + (2 * w + gap) * 3] = o[r * w * 3:(r + 1) * w * 3]
-    code, _, err = ff(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-i', '-',
+    code, _, err = ff(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-n', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-i', '-',
                        '-vf', f'scale={W * zoom}:{H * zoom}:flags=neighbor', '-frames:v', '1', '-q:v', '3', str(path)], data=bytes(canvas))
     return order if not code else []
 
 
 def strip(case, path, count=4):
     """整张画面的活：抽几帧，原片和成片上下并排缩小。"""
+    if private_pair(case):
+        return []
     pick = sorted({round(i * (case.n - 1) / max(1, count - 1)) for i in range(min(count, case.n))})
     keep = '+'.join(f'eq(n,{k})' for k in pick)
     tw = 360 if case.w >= case.h else 240
@@ -1089,7 +1327,7 @@ def strip(case, path, count=4):
     for i, t in enumerate(tiles):
         for r in range(H):
             canvas[(r * W + i * tw) * 3:(r * W + (i + 1) * tw) * 3] = t[r * tw * 3:(r + 1) * tw * 3]
-    code, _, _ = ff(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-i', '-',
+    code, _, _ = ff(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-n', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-i', '-',
                      '-frames:v', '1', '-q:v', '3', str(path)], data=bytes(canvas))
     return pick if not code else []
 
@@ -1148,17 +1386,73 @@ def stamp(result, case, sound_sha, image_sha):
     """验收记录：这一次查的是哪一版成片、哪一版 活.json、哪一版原片和声音文件，过没过。"""
     return dict(kind='creator.post.verdict', version=1, project=str(case.project), job=case.folder.name, at=result['at'], passed=result['passed'],
                 problems=result['problems'][:20], output_sha256=result['output_sha256'], spec_sha256=result['spec_sha256'],
-                source_sha256=result['source_sha256_now'], sound_sha256=sound_sha, image_sha256=image_sha)
+                source_sha256=result['source_sha256_now'], sound_sha256=sound_sha, image_sha256=image_sha, layer_pair=result.get('layer_pair'))
 
 
-def write_json(path, data):
-    temp = path.with_name(f'{path.name}.{os.getpid()}.写到一半')
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-    temp.replace(path)
+def sealed(data):
+    raw = json.dumps(data, ensure_ascii=False, indent=1).encode()
+    return json.dumps(dict(data, written_sha256=hashlib.sha256(raw).hexdigest()), ensure_ascii=False, indent=1).encode()
+
+
+def previous(path):
+    if not os.path.lexists(path):
+        return None
+    try:
+        if path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1:
+            raw = path.read_bytes()
+            obj = json.loads(raw)
+            if 'written_sha256' not in obj:
+                # 旧版只写类型和版本。只能用作待复查的旧记录，不沿用通过结论。
+                expected = ('creator.post.check', 2) if path.name == '检查.json' else ('creator.post.verdict', 1)
+                if type(obj.get('version')) is int and (obj.get('kind'), obj['version']) == expected:
+                    return obj
+            obj.pop('written_sha256')
+            if sealed(obj) == raw:
+                return obj
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    raise Unable(f'{path.name} 有改动或缺少生成记录，已保留。请先另存再复查。')
+
+
+def old_image_matches(place, old, sha):
+    """旧项目改名后，验收记录可能留在按原路径命名的用户目录。只找同一次检查的同一张图。"""
+    if not place or not sha or not place.parent.parent.is_dir():
+        return False
+    for group in place.parent.parent.iterdir():
+        if not re.fullmatch('[0-9a-f]{16}', group.name) or group.is_symlink() or getattr(group, 'is_junction', lambda: False)():
+            continue
+        try:
+            entry = previous(group / place.name)
+        except Unable:
+            continue
+        if (entry and entry.get('kind') == 'creator.post.verdict' and entry.get('image_sha256') == sha
+                and entry.get('source_sha256') == old.get('source_sha256_now')
+                and all(old.get(k) and entry.get(k) == old[k] for k in ('job', 'at', 'output_sha256', 'spec_sha256'))):
+            return True
+    return False
+
+
+def write_json(path, data, *, new=False):
+    if new:  # 每件跟踪活只写一次，不覆盖已有内容。写到一半也会在复查时提示。
+        with path.open('x', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        return
+    before = previous(path)
+    # 检查结论和各项指纹以这次复查为准，另外写下的备注随记录保留。
+    raw = sealed({**(before or {}), **data})
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        temp.write(raw)
+    src = Path(temp.name)
+    if src.read_bytes() != raw or previous(path) != before:
+        raise Unable(f'{path.name} 写入期间有变动，未覆盖。')
+    if before is None:
+        src.rename(path)
+    else:
+        src.replace(path)
 
 
 # ---- 合起来 ----
-def check(project, job):
+def check(project, job, coverage=None):
     """查一件活，写 检查.json、检查/对比.jpg 和用户文件夹里的验收记录，返回同样的内容。查不了时抛 Unable。"""
     case = Case(project, job)
     if not case.output.is_file():
@@ -1170,15 +1464,99 @@ def check(project, job):
     if marker.resolve().parent != case.folder:
         raise Unable(f'后期/{case.folder.name}/检查 指到了别处（链接或目录联接），软件不往那里写。')
     with held(case.folder):
-        return checked(case)
+        return checked(case, coverage)
 
 
-def checked(case):
+class LayerPreview(Case):
+    """旧版人物层在灰底上的画面，沿用检查成片的逐帧比较。"""
+    def __init__(self, case, layer):
+        self.__dict__.update(vars(case))
+        self.source, self.first, self.start, self.fill, self.boxes = layer, 0, 0, None, []
+
+    def select(self):
+        return (f'settb=AVTB,setpts=PTS-STARTPTS[fg];color=c=0x808080:s={self.w}x{self.h}:r={self.fps},'
+                'format=yuv420p,settb=AVTB[bg];[bg][fg]overlay=shortest=1:format=auto,format=yuv420p')
+
+
+def legacy_layer(case, output_sha, compared):
+    # 旧版只记录了预览指纹。先核实旧版确实查过同一件、同一份预览，再把透明层叠回灰底逐帧核对。
+    report = report_file(case)
+    old = previous(report) or {}
+    layer = inside(case.folder, '人物层.mov', '人物层')
+    if (not layer.is_file() or old.get('source_sha256_now') != case.spec['source'].get('sha256', '')
+            or old.get('job') != case.folder.name or old.get('output_sha256') != output_sha
+            or old.get('spec_sha256') != hashlib.sha256(case.spec_bytes).hexdigest() or private_pair(case)):
+        raise Unable('无法核对旧人物层和预览，请重新抠像。')
+    pair = dict(name=layer.name, film=output_sha, layer=digest(layer), legacy=True)
+    if 'layer_pair' in old:
+        if old['layer_pair'] == pair and sealed(old) == report.read_bytes():
+            return pair
+    elif compared is not None:
+        if compared == pair:
+            return pair
+    elif old.get('passed') is True:
+        info = facts(layer, packets=True)
+        if (info['alpha'] and (info['w'], info['h'], info['fps'], info['frames']) == (case.w, case.h, case.fps, case.n)
+                and unchanged_outside(LayerPreview(case, layer), [])[0]):
+            return pair
+    raise Unable('人物层与预览不配套，请重新抠像。')
+
+
+def verify_layer(case, output_sha, compared=None):
+    folder = work_dir(case.project, case.folder.name)
+    mark = folder / '人物层配对.json'
+    if os.path.lexists(folder / '人物层提交中'):
+        raise Unable('人物层还没保存完，请稍后复查。')
+    if not os.path.lexists(mark):
+        if str(case.spec.get('note', '')).endswith('透明人物层'):
+            return legacy_layer(case, output_sha, compared)
+        return None
+    try:
+        pair = json.loads(mark.read_bytes())
+        layer = inside(case.folder, pair['name'], '人物层')
+        if pair['film'] == output_sha and pair['layer'] == digest(layer):
+            return pair
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    raise Unable('人物层与预览不配套，请重新抠像。')
+
+
+def check_background(case):
+    for bg in masked.backgrounds(case.spec):
+        at0 = bg.get('start', 0)
+        film, at, _ = masked.safe(case.project, bg['file'], at0, bg['seconds'], '核对背景', Unable)
+        if at != at0 or film != bg['file'] or (bg.get('sha256') and digest(case.project / film) != bg['sha256']):
+            raise Unable(f'背景 {bg.get("source") or bg["file"]} 或遮挡已经变化，请重新抠像。')
+
+
+def checked(case, coverage=None):
+    check_background(case)
     started, problems, items, evidence = time.time(), [], [], []
     output_sha, src_stat = digest(case.output), case.source.stat() if case.source.is_file() else None
 
+    pair = verify_layer(case, output_sha)
+
     def item(name, ok, detail, before):
         items.append(dict(name=name, passed=bool(ok), detail=detail, problems=problems[before:]))
+
+    # 逐帧跟踪和认脸只在制作时做。重新检查同一版时不能用普通画面差异覆盖它。
+    path = work_dir(case.project, case.folder.name) / '遮挡检查.json'
+    version = [output_sha, hashlib.sha256(case.spec_bytes).hexdigest()]
+    if coverage is not None:
+        write_json(path, dict(version=version, problem=coverage), new=True)
+    else:
+        if case.spec.get('needs_coverage'):
+            coverage = '本版没有可核对的跟踪或认脸结果，请逐帧查看遮挡。'
+        if path.is_file():
+            try:
+                saved = json.loads(path.read_text(encoding='utf-8'))
+                if saved.get('version') == version and isinstance(saved.get('problem'), str):
+                    coverage = saved['problem']
+            except (OSError, ValueError, AttributeError, RecursionError):
+                coverage = '遮挡检查记录读不出，请复核成片。'
+    if coverage:
+        problems.append(coverage)
+        item('遮挡检查', False, coverage, 0)
 
     before = len(problems)
     if not src_stat:
@@ -1208,22 +1586,27 @@ def checked(case):
     before = len(problems)
     item('色彩标签', same_tags(case, out, problems), '和原片一样' if len(problems) == before else '和原片不一样', before)
     before = len(problems)
+    voice = case.sound_file
+    sound_sha = digest(voice) if voice and voice.is_file() else None
     ok, note = sound(case, out, problems)
     item('声音', ok, note, before)
     where, what = case.intent.get('where', 'none'), case.intent.get('what', '任意')
-    image = case.folder / '检查' / f'对比.{os.getpid()}.jpg'
+    image = case.folder / '检查' / f'对比.{uuid.uuid4().hex}.jpg'
     frames_ok = mode != '不变' or out['frames'] == case.n
     if mode != '不变' and not (where == 'full' and what == '颜色' and mode == '变速'):
         items.append(dict(name='画面', passed=True, detail='时长变了，画面没法一帧对一帧比，只查了原片、时长和声音', problems=[]))
     elif frames_ok:
         before = len(problems)
         if where in ('box', 'none'):
-            ok, note = unchanged_outside(case, problems)
+            counts = [] if where == 'box' else None
+            ok, note = unchanged_outside(case, problems, counts)
             item('框外没变' if where == 'box' else '画面没变', ok, note, before)
         if where == 'box':
             before = len(problems)
-            ok, note, kept, marks, _ = inspect(case, problems)
+            ok, note, kept, marks, _ = inspect(case, problems, counts)
             item('框里改干净了' if what in ('去掉', '换成') else '框里改了', ok, note, before)
+            if case.asks:   # 不算没过，也不能不说：后期页把这一项单独写出来（shell/post-ui.js）
+                items.append(dict(name='请你看一眼', passed=True, detail=''.join(case.asks), problems=[]))
             shown = sheet(case, union(case, 16), kept, marks, image) if kept else []
             if shown:
                 evidence.append(dict(label=f'放大对比：从上到下是第 {"、".join(map(str, shown))} 帧，每行左边原片、右边成片' + ('，红框是可疑的残留' if marks else ''), image='检查/对比.jpg'))
@@ -1241,6 +1624,8 @@ def checked(case):
             shown = strip(case, image) if mode == '不变' else []
             if shown:
                 evidence.append(dict(label=f'对比：第 {"、".join(map(str, shown))} 帧，上面原片、下面成片', image='检查/对比.jpg'))
+    if not evidence and where in ('box', 'full') and private_pair(case):
+        items.append(dict(name='对比图', passed=True, detail='对比图可能露出遮挡前的画面，未保存。', problems=[]))
     if tile_check.mine(case):   # 用户在后期页直接看得到的三项：四条边、头、声音
         heard = next(i for i in items if i['name'] == '声音')
         heard['state'] = 'ok' if heard['passed'] else 'bad'
@@ -1248,27 +1633,56 @@ def checked(case):
             items += tile_check.unseen(case, '成片和原片的帧数不一样，没法一帧对一帧看。')
         items.sort(key=lambda i: i is heard)
     # 查的工夫成片、活.json 或原片被换了：这次的结论对不上任何一版，不写
+    check_background(case)
+    if voice and sound_sha != (digest(voice) if voice.is_file() else None):
+        raise Unable('检查期间声音文件换过，请重新检查。')
+    if pair != verify_layer(case, output_sha, pair):
+        raise Unable('检查期间人物层换过，请重新检查。')
     again = case.source.stat() if case.source.is_file() else None
     if digest(case.output) != output_sha or (case.folder / '活.json').read_bytes() != case.spec_bytes or \
             (src_stat and (not again or (again.st_size, again.st_mtime_ns) != (src_stat.st_size, src_stat.st_mtime_ns))):
-        image.unlink(missing_ok=True)
         raise Unable('检查的时候成片、活.json 或原片被换了，这次的结论不算。等它做完再查一次。')
-    final = case.folder / '检查' / '对比.jpg'
-    if evidence:
-        image.replace(final)
-    else:   # 这次没出图（比如时长变了不逐帧比），上一次的图不留到这一次的结论旁边
-        image.unlink(missing_ok=True)
-        final.unlink(missing_ok=True)
-    result = dict(kind='creator.post.check', version=2, at=time.strftime('%Y-%m-%dT%H:%M:%S%z'), job=case.folder.name,
-                  passed=not problems, problems=problems, items=items, evidence=evidence, seconds=round(time.time() - started, 1),
-                  output_sha256=output_sha, source_sha256_now=now, spec_sha256=hashlib.sha256(case.spec_bytes).hexdigest())
-    write_json(report_file(case), result)
+    report = report_file(case)
+    old = previous(report) or {}
     place = record_path(case.project, case.folder.name)
+    verdict = (previous(place) or {}) if place else {}
+    # 0.1.34 只在用户目录的验收记录里存了对比图指纹。
+    image_before = old.get('image_sha256')
+    if 'image_sha256' not in old and old and all(old.get(k) == verdict.get(k) for k in ('job', 'output_sha256', 'spec_sha256')):
+        image_before = verdict.get('image_sha256')
+    final = case.folder / '检查' / '对比.jpg'
+    image_sha = digest(image) if evidence else None
+    present = digest(final) if final.is_file() and not final.is_symlink() and final.stat().st_nlink == 1 else None
+    ours = bool(present and present == image_before)
+    # 换盘后旧验收记录可能没跟来。先试逐字节重现，重画的图不同再找原位置的验收指纹。
+    if (present and 'image_sha256' not in old and not verdict and isinstance(old.get('evidence'), list)
+            and any(isinstance(e, dict) and e.get('image') == '检查/对比.jpg' for e in old['evidence'])):
+        ours = present == image_sha or old_image_matches(place, old, present)
+    if evidence:
+        if ours and digest(final) == present:
+            image.replace(final)
+        elif os.path.lexists(final):
+            raise Unable('对比图有变动，已保留，请先另存再复查。')
+        else:
+            image.rename(final)
+        if digest(final) != image_sha:
+            raise Unable('检查期间对比图有变动，请复查。')
+    elif ours and digest(final) == present:
+        final.unlink()
+    result = dict(kind='creator.post.check', version=2, at=time.strftime('%Y-%m-%dT%H:%M:%S%z'), job=case.folder.name,
+                  passed=not problems, problems=problems, asks=list(case.asks), items=items, evidence=evidence, seconds=round(time.time() - started, 1),
+                  output_sha256=output_sha, source_sha256_now=now, spec_sha256=hashlib.sha256(case.spec_bytes).hexdigest())
+    result['layer_pair'] = pair
+    result['image_sha256'] = image_sha
+    write_json(report, result)
     if place:
         place.parent.mkdir(parents=True, exist_ok=True)
-        (place.parent / '项目.txt').write_text(str(case.project), encoding='utf-8')
-        write_json(place, stamp(result, case, digest(case.sound_file) if case.sound_file and case.sound_file.is_file() else None,
-                                digest(final) if evidence else None))
+        label = place.parent / '项目.txt'
+        if not os.path.lexists(label):
+            with label.open('x', encoding='utf-8') as f:
+                f.write(str(case.project))
+        write_json(place, stamp(result, case, sound_sha,
+                                image_sha))
     return result
 
 
@@ -1284,7 +1698,7 @@ def main(argv=None):
     except Unable as error:
         print(json.dumps(dict(error=str(error)), ensure_ascii=False) if a.json else str(error))
         return 2
-    print(json.dumps(result, ensure_ascii=False) if a.json else '\n'.join([('过了' if result['passed'] else '没过')] + result['problems']))
+    print(json.dumps(result, ensure_ascii=False) if a.json else '\n'.join([('过了' if result['passed'] else '没过')] + result['problems'] + result.get('asks', [])))
     return 0 if result['passed'] else 1
 
 

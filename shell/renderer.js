@@ -41,7 +41,10 @@ const projectCopy={
   "reviewFor": "【文件】 的审片和软件自查",
   "mustSoftware": "软件自查必改 【数量】 项",
   "tipsSoftware": "软件自查建议 【数量】 项",
-  "noReviewData": "目前没读到这一版的审片信息，不代表没有问题。"
+  "noReviewData": "目前没读到这一版的审片信息，不代表没有问题。",
+  "replyTo": "你打的字会用来回答这一条：【问题】",
+  "replyMany": "现在有几个问题在等你。要回答哪一个，请点那一条下面的「回复」。直接打字会当成普通的话发出去，不算回答其中任何一个。",
+  "replyNone": "这句会当成普通的话发出去，不算回答上面的问题。要回答，请点那一条下面的「回复」。"
 };
 // 页面骨架：脚本按 id 找元素，下面这几对「外层、里面」的包含关系脚本也靠着（找文件的菜单挂在说话框里、模型说明插在干活记录的头下面、
 // 拖文件的那一条在说话框上面、各页按 section 切换）。改摆放可以挪，但这几对要保住；少了或挪错了，页面一打开就报出是哪一个。
@@ -70,7 +73,7 @@ let recents=[],snapshot=null,currentPage='home',answering=new Set(),polling=fals
 function answeringHere(){return !!snapshot&&answering.has(snapshot.folder);}
 // switching：点了另一个项目、它还没打开好：发送键先灰着，免得话发给还开着的旧项目；这期间打的字跟着去新项目
 let switching=null;
-let replyTo=null,dismissed=new Set(),showAll=false,names=new Map(),items=[];
+let replyTo=null,replyPick=null,dismissed=new Set(),showAll=false,names=new Map(),items=[];   // replyPick：用户自己点「回复」选的那一条，软件自己对准的不算（Chat.replyTarget）
 // 说话框里 @ 了一位成员：这句话只交给它（席位名）。是状态不是字：名字里可能有空格，不从框里的字再认一遍。发出去、换项目、点叉就清掉。
 let talkTo=null,talkFolder=null,talkName='';
 // 只对谁说是在哪个项目里选的：只在那个项目里、那位还在时算数。那位被移走、换了项目时框里还有话，标签留着、写明它不在这个项目里，
@@ -106,6 +109,9 @@ function giveBackMine(text,folder,to,seat,toName){const here=!!snapshot&&snapsho
   const x=mine.find(m=>m.text===text&&m.folder===folder&&!m.failed&&(!seat||m.seat===seat));if(x){if(r.kept)x.failed=true;else mine.splice(mine.indexOf(x),1);}
   else if(r.kept)mine.push({folder,text,to,toName,seat,after:here?convo.events.length:Number.MAX_SAFE_INTEGER,failed:true});
   chatKey='';return r.note;}
+// 没递到的话回到空着的框里：它原来答的是哪一条（q，不是回答就没有）还对准哪一条，不落到这时正好开着的别的问题上。框里有新写的字时那句不进框，对准不动
+function inBox(folder){return String(snapshot&&snapshot.folder===folder?$('prompt').value:(CreatorNav.peek(folder)||{}).draft||'').trim();}
+function aimBack(folder,q){const to=q==null?null:q;if(snapshot&&snapshot.folder===folder)replyTo=to;else{const k=CreatorNav.peek(folder);if(k)k.reply=to;}}
 // 首页发话时那个项目正有人等你回复：话不直接发，放进项目页的框里，这句说明为什么（用户看一眼再发）。
 let homeHeld=null;
 const NOT_SENT={blocked:1,cancelled:1};   // cancelled：交出去之前你按了停。crashed 是说不准递没递到，不算没递到
@@ -183,22 +189,38 @@ function featurePage(which,key=which) {
   page(which);
   window.CreatorFeatureHelp?.visit(key);
 }
-function page(which){if(which!==currentPage){window.CreatorFeatureHelp?.cancel();window.LiteMembers?.close?.();}const fromCut=currentPage==='cut';if(currentPage==='cut'&&which!=='cut')cutLeftAt=Date.now();if(which!=='project')canvasUi.close(false);else pollLively=Date.now();if(currentPage==='project'&&which!=='project'&&snapshot)chatStash={folder:snapshot.folder,scroll:$('chat').scrollTop,atEnd:nearBottom()};currentPage=which;$('home-page').classList.toggle('hidden',which!=='home');$('project-page').classList.toggle('hidden',which!=='project');$('review-page').classList.toggle('hidden',which!=='review');if(which!=='review')ReviewUI.leave();$('post-page').classList.toggle('hidden',which!=='post');if(which!=='post')PostUI.leave();$('timer-page').classList.toggle('hidden',which!=='timer');$('cut-page').classList.toggle('hidden',which!=='cut');document.body.classList.toggle('on-cut-page',which==='cut');if(which!=='cut')CutPage.leave();$('previs-page')?.classList.toggle('hidden',which!=='previs');if(which!=='previs')Previs.leave();$('check-page').classList.toggle('hidden',which!=='check');$('nav-home').classList.toggle('sel',which==='home');$('nav-project').classList.toggle('sel',which==='project'||which==='review'||which==='check'||which==='post'||which==='timer'||which==='cut'||which==='previs');$('usage-page').classList.toggle('hidden',which!=='usage');$('nav-usage').classList.toggle('sel',which==='usage');$('settings-page').classList.toggle('hidden',which!=='settings');$('nav-settings').classList.toggle('sel',which==='settings');if(which==='project'){const st=!backScroll&&chatStash&&snapshot&&chatStash.folder===snapshot.folder&&!chatStash.atEnd?chatStash.scroll:null;toBottom();if(backScroll!=null){$('chat').scrollTop=backScroll;backScroll=null;}else if(st!=null)$('chat').scrollTop=st;else if(fromCut)focusAfterCut();}else FilesPanel.pauseAll();controls();drawTyping();placeError();creator.viewing(which,snapshot?.folder||null);if(which!=='project')PreviewUI.forget();drawNav();window.CreatorMemory?.pageChanged?.(which);if(which==='home'&&window.pageReady===true)homeFresh();}
+function page(which){
+  if(currentPage==='cut'&&which!=='cut'&&CutPage.leave(()=>page(which))===false)return;
+  if(which!==currentPage){window.CreatorFeatureHelp?.cancel();window.LiteMembers?.close?.();}const fromCut=currentPage==='cut';if(currentPage==='cut'&&which!=='cut')cutLeftAt=Date.now();if(which!=='project')canvasUi.close(false);else pollLively=Date.now();if(currentPage==='project'&&which!=='project'&&snapshot)chatStash={folder:snapshot.folder,scroll:$('chat').scrollTop,atEnd:nearBottom()};currentPage=which;$('home-page').classList.toggle('hidden',which!=='home');$('project-page').classList.toggle('hidden',which!=='project');$('review-page').classList.toggle('hidden',which!=='review');if(which!=='review')ReviewUI.leave();$('post-page').classList.toggle('hidden',which!=='post');if(which!=='post')PostUI.leave();$('timer-page').classList.toggle('hidden',which!=='timer');$('cut-page').classList.toggle('hidden',which!=='cut');document.body.classList.toggle('on-cut-page',which==='cut');$('previs-page')?.classList.toggle('hidden',which!=='previs');if(which!=='previs')Previs.leave();$('check-page').classList.toggle('hidden',which!=='check');$('nav-home').classList.toggle('sel',which==='home');$('nav-project').classList.toggle('sel',which==='project'||which==='review'||which==='check'||which==='post'||which==='timer'||which==='cut'||which==='previs');$('usage-page').classList.toggle('hidden',which!=='usage');$('nav-usage').classList.toggle('sel',which==='usage');$('settings-page').classList.toggle('hidden',which!=='settings');$('nav-settings').classList.toggle('sel',which==='settings');if(which==='project'){const st=!backScroll&&chatStash&&snapshot&&chatStash.folder===snapshot.folder&&!chatStash.atEnd?chatStash.scroll:null;toBottom();if(backScroll!=null){$('chat').scrollTop=backScroll;backScroll=null;}else if(st!=null)$('chat').scrollTop=st;else if(fromCut)focusAfterCut();}else FilesPanel.pauseAll();controls();drawTyping();placeError();creator.viewing(which,snapshot?.folder||null);if(which!=='project')PreviewUI.forget();drawNav();window.CreatorMemory?.pageChanged?.(which);if(which==='home'&&window.pageReady===true)homeFresh();}
 
-// 底部只有一个说话的框。有人问你事情时，默认就是回复那条消息；点叉改成发新消息。
+// 说话框上面那一行：框里的字会拿去回答哪一条（就是 replyTo，发的时候也只认它），还是当普通的话发。几条一起在等时没打字也写着，请他点要答的那一条
+function replyLook(){const qs=snapshot&&!talkTo?questions():[],q=qs.find(x=>x.id===replyTo),b=$('reply-line');
+  const said=q?[...Chat.tidy(String(q.lead||q.text||''),names).replace(/[*`#>]/g,'').replace(/\s+/g,' ').trim()]:[];
+  const words=q?projectCopy.replyTo.replace('【问题】',()=>said.slice(0,80).join('')+(said.length>80?'…':'')):qs.length>1?projectCopy.replyMany:qs.length&&$('prompt').value.trim()?projectCopy.replyNone:'';
+  if(b.textContent!==words)b.textContent=words;b.classList.toggle('hidden',!words);}
+$('prompt').addEventListener('input',()=>{
+  // 删光和下一次粘贴之间未必有项目更新。趁框还空着重选，手点的回复和取消仍由 replyTarget 认。
+  if(snapshot&&!$('prompt').value.trim())controls();else replyLook();
+});
+// 底部只有一个说话的框。只有一个问题在等你时，默认就是回复它；点叉改成发新消息。
 function controls(){
   if(talkNow()==='drop')setTalk(null);   // 那位不在了、换了项目，框里也没话：不再对准它
   const live=talkNow()==='live',gone=talkNow()==='gone';
-  const qs=questions();replyTo=Chat.replyTarget({questions:qs,replyTo,dismissed,draft:$('prompt').value,to:talkTo});
+  const qs=questions();replyTo=Chat.replyTarget({questions:qs,replyTo,picked:replyPick,dismissed,draft:$('prompt').value,to:talkTo});
   const q=qs.find(x=>x.id===replyTo);
-  $('reply-chip').classList.toggle('hidden',!q);$('reply-name').textContent=q?(names.get(q.sender)||''):'';
+  $('reply-chip').classList.toggle('hidden',!q);$('reply-name').textContent=q?(names.get(q.sender)||''):'';replyLook();
   $('to-chip').classList.toggle('hidden',!talkTo);$('to-chip').classList.toggle('gone',gone);$('to-words').classList.toggle('hidden',gone);$('to-gone').classList.toggle('hidden',!gone);
   $('to-name').textContent=live?memberLabel(talkTo):'';$('to-gone-name').textContent=gone?talkName:'';
   // AI 在干活时也能说话；只在这句话还没交出去、没有项目或后台出错时不能发。
+  const received=notes.filter(n=>n.kind==='pending'&&n.run&&n.folder===snapshot?.folder&&snapshot?.sends?.[n.run]&&snapshot.sends[n.run].status!=='pending').map(n=>n.run);
   const away=notes.filter(n=>!snapshot||n.folder!==snapshot.folder);   // 别的项目的提示留着，切回去还在
   notes=away.concat(notes.filter(n=>snapshot&&n.folder===snapshot.folder).map(n=>Chat.settle(n,snapshot.sends,convo.events,x=>Chat.tidy(x,names))).filter(n=>n&&(n.kind||workingRows().some(s=>s.seat===n.seat))));
   // 没递到的：话放回框里（框是空的才放），一直说明到再发。
-  for(const n of notes)if(n.restore&&n.folder===snapshot?.folder){n.restore=false;n.text+=giveBackMine(n.said,n.folder,n.to,n.seat,n.toName);}   // 只对谁说也跟着放回
+  let back=false;
+  for(const n of notes)if(n.restore&&n.folder===snapshot?.folder){n.restore=false;back=true;const had=inBox(n.folder);if(n.q!=null)answered.delete(n.folder+'|'+n.q);
+    n.text+=giveBackMine(n.said,n.folder,n.to,n.seat,n.toName);if(!had)aimBack(n.folder,n.q);}   // 只对谁说、答的是哪一条也跟着放回
+  if(received.length&&creator.ackSends)creator.ackSends(snapshot.folder,received).catch(()=>{});   // 都放回去了才说收到：中途没了，下次还能再拿
+  if(back)return controls();   // 上面几样照放回去的重画
   const mk=mine.filter(x=>x.folder===snapshot?.folder).map(x=>x.text+'|'+!!x.failed+'|'+unsureFor(x)).join('\n');if(mk!==mineKey){mineKey=mk;setTimeout(()=>drawChat(true),0);}
   // 说话框上方只说没递到：还没确认、说不准的只标在那条气泡上（「还没确认收到」），这里不再说一遍；pending、unsure 这几条还留着，用来等结果
   sentNote=notes.filter(n=>n.kind==='bad'&&n.folder===snapshot?.folder).pop()||null;
@@ -316,18 +338,22 @@ async function pickHomeFolder(){
   }catch(e){fail(e);return null;}
 }
 async function homeSend(){
-  const box=$('home-prompt'),text=box.value;if(homeBusy||booting||!homeTarget()||!text.trim())return;
+  const box=$('home-prompt'),text=box.value,chosen=homeTarget(),before=snapshot?.folder;if(homeBusy||booting||!chosen||!text.trim())return;
   // 按下去马上收走，框里说在做什么；没交出去的原样放回来（等的工夫又写的字留在后面）
   let kept=true;const back=()=>{homeSaying='';if(kept){kept=false;box.value=box.value.trim()?text+'\n'+box.value:text;}drawHomeTarget();};
   box.value='';homeSaying='正在打开「'+projectName(homeTarget())+'」，这句话马上交给'+violaName(homeTarget());homeBusy=true;drawHomeTarget();
-  const blocked=await checkNoAiBeforeSend('viola',!!(noAiNote&&noAiNote.page==='home'));
+  // 首页打开项目后会再核对一次接入情况。两处等同一份清单，共用这一次发话的等待时间。
+  const opening={folder:homeTarget().folder,seat:'viola',until:Date.now()+3000};
+  const blocked=await checkNoAiBeforeSend('viola',!!(noAiNote&&noAiNote.page==='home'),opening.until);
   homeBusy=false;homeControls();
-  if(!homeTarget())return back();
+  if(homeTarget()?.folder!==chosen.folder||(snapshot?.folder!==before&&snapshot?.folder!==chosen.folder)){
+    back();fail(Error('项目已变，这句话没有发。原话留在首页，请选好项目再发送。'));return;
+  }
   if(blocked){back();noAiNote={page:'home',folder:homeTarget()?.folder||null};drawNoAiNote($('home-note'),true);return;}
   if(noAiNote&&noAiNote.page==='home'){noAiNote=null;drawNoAiNote($('home-note'),false);}
   homeBusy=true;homeControls();
   try{
-    let t=homeTarget(),folder=t&&t.folder;
+    let folder=chosen.folder;
     if(!folder){folder=await pickHomeFolder();if(!folder)return;homeFolder=folder;}
     // 打开那个项目这一步就没成：话根本没发，不接「话还在框里，软件没有替你重发…」那句；文件夹不在了就问要不要从列表里去掉
     if(snapshot?.folder!==folder){let value;try{value=await opened(creator.openRecent(folder));}catch(e){if(plainError(e).startsWith(FOLDER_GONE))askForget(folder);else errorNote(e);return;}
@@ -341,14 +367,25 @@ async function homeSend(){
     // 首页的话一律给Viola：接进框里时框里原来只对某位说的标签收起，不让首页这句跟着只交给那一位
     if(q||draft){const had=talkTo?(talkLive()?memberLabel(talkTo):talkName):'';setTalk(null);$('prompt').value=draft?draft+' '+text:text;
       homeHeld={folder,text:q?(names.get(q.sender)||'')+'在等你回复上面的问题，你的话先放进框里了，看一眼再发。':'已追加到输入框的草稿后面'+(had?'，原「仅发给 '+had+'」已取消':'')+'，请确认后再发送。'};controls();$('prompt').focus();return;}
-    replyTo=null;setTalk(null);$('prompt').value=text;await submitComposer();
+    replyTo=null;setTalk(null);$('prompt').value=text;await submitComposer(undefined,false,undefined,opening);
   }catch(e){const mine=kept;back();fail(e,mine);}finally{back();homeBusy=false;homeControls();}
 }
 $('home-composer').onsubmit=e=>{e.preventDefault();homeSend();};
 $('home-prompt').addEventListener('input',homeControls);
 // 项目页输入框空着时发送键淡下去（成员在干活时空框配一个醒目的蓝色发送键，看不出能不能直接补一句）；按得到照旧
 function sendLook(){const b=$('submit'),p=$('prompt');if(b&&p)b.classList.toggle('empty',!p.value.trim());}
-$('prompt').addEventListener('input',sendLook);sendLook();
+// 等待项目打开时，全选后直接输入和先清空再输入都算给新项目写话。
+$('prompt').addEventListener('beforeinput',e=>{
+  const p=e.target;
+  if(switching)switching.replacing=p.selectionStart===0&&p.selectionEnd===p.value.length&&e.inputType?.startsWith('insert');
+});
+$('prompt').addEventListener('input',e=>{
+  if(switching){
+    if(!e.target.value||switching.replacing)switching.rewritten=true;
+    switching.replacing=false;
+  }
+  sendLook();
+});sendLook();
 // 两个说话框都是多行的（ui/composer.js）：跟着字变高，回车发送、Shift+回车换行
 CreatorComposer.multiline($('home-prompt'),$('home-composer'));CreatorComposer.multiline($('prompt'),$('composer'));
 $('home-prompt').addEventListener('keydown',e=>{if(e.key==='Escape')closeHomePick();});
@@ -446,20 +483,21 @@ function placeMessages(host,list){
   while(cur){const next=cur.nextSibling;cur.remove();cur=next;}
 }
 function msgSig(m,f,eager){const s=liveSource(m,eager);return JSON.stringify([m,m.check&&chatRounds.get(m.check),f?f.state:'',f?f.still!==false:true,!!eager,s?[s.job,s.part]:null,m&&m.seat==='viola'&&Chat.noAiReply(m.text)?noAiNow('viola'):false]);}
-function ownerText(text){
-  if(!String(text||'').trimStart().startsWith('@「'))return FilesPanel.textWithRefs(text);
+function ownerText(text,at){
+  const withRefs=s=>FilesPanel.textWithRefs(s,{text,at});
+  if(!String(text||'').trimStart().startsWith('@「'))return withRefs(text);
   const refs=FilesPanel.refsIn?.(text)||[];
   let end=0,count=0;
   for(const ref of refs){
     if(text.slice(end,ref.at).trim())break;
     end=ref.end;count++;
   }
-  if(!count||!text.slice(end).trim())return FilesPanel.textWithRefs(text);
+  if(!count||!text.slice(end).trim())return withRefs(text);
   const fragment=document.createDocumentFragment(),details=el('details','msg-refs');
   const summary=el('summary','',projectCopy.references.replace('【数量】',count));
   summary.title=projectCopy.fileRefs;
-  details.append(summary,FilesPanel.textWithRefs(text.slice(0,end)));
-  fragment.append(FilesPanel.textWithRefs(text.slice(end).trimStart()),details);
+  details.append(summary,withRefs(text.slice(0,end)));
+  fragment.append(withRefs(text.slice(end).trimStart()),details);
   return fragment;
 }
 function message(m,f,eager){
@@ -496,7 +534,7 @@ function message(m,f,eager){
       folder:snapshot.folder,messageId:box._k,onSend:sendUi4a,streamEnded:true,
       fromLive:source&&{seat:m.seat,turn:JSON.stringify([source.job,source.part])},
       textWithRefs:value=>FilesPanel.textWithRefs(value),
-    }):m.seat==='owner'?ownerText(m.text):FilesPanel.textWithRefs(m.text));
+    }):m.seat==='owner'?ownerText(m.text,m.sentAt):FilesPanel.textWithRefs(m.text));
   }
   bubble.append(text);
   if(!noAiMsg)PreviewUI.links(text,ai?m.files:null);   // 话里写到的项目里的文件变成能点的链接（preview-ui.js；字一个不动，只是包上）
@@ -575,7 +613,22 @@ function message(m,f,eager){
   let row=filesRow(made);if(row)bubble.append(row);
   if(slot){const folder=snapshot.folder;newestVideo(folder,vids).then(p=>{if(!p||snapshot?.folder!==folder)return;box.classList.add('delivered');slot.replaceWith(deliverCard(p,box._k));if(box.isConnected)syncJumps();
     const r2=filesRow(p);if(row&&r2)row.replaceWith(r2);else if(row)row.remove();else if(r2)bubble.append(r2);row=r2;}).catch(()=>{});}
-  if(m.pending){const b=el('button','btn sm reply','回复');b.dataset.question=String(m.pending);b.onclick=()=>{replyTo=m.pending;setTalk(null);dismissed.delete(m.pending);controls();$('prompt').focus();};bubble.append(b);}   // 点「回复」就是回这条，不再只对之前选的那位说
+  const hearing=m.pending&&questions().find(q=>q.id===m.pending&&q.listen);
+  if(hearing){
+    const folder=snapshot.folder,buttons=hearing.choices.map((label,i)=>{
+      const b=el('button','btn sm',label);
+      b.onclick=async()=>{
+        buttons.forEach(x=>x.disabled=true);
+        try{
+          const r=await creator.answer(hearing.id,label,folder,hearing.sender,[hearing.listen,hearing.lead,hearing.choices,i]);
+          if(r?.status==='blocked'||r?.submitted===false)throw Error(r.why);
+          await refresh(true);
+        }catch(e){fail(e);}finally{buttons.forEach(x=>x.disabled=false);}
+      };
+      return b;
+    });
+    bubble.replaceChildren(el('div','',hearing.lead),...buttons);
+  }else if(m.pending){const b=el('button','btn sm reply','回复');b.dataset.question=String(m.pending);b.onclick=()=>{replyTo=m.pending;setTalk(null);replyPick=m.pending;dismissed.delete(m.pending);controls();$('prompt').focus();};bubble.append(b);}   // 点「回复」就是回这条，不再只对之前选的那位说
   // 问的是转写（没配转写又要按讲话加字幕）：旁边直接给「打开转写设置」，不用自己去找；这次没做成是因为它用的 AI 登录失效或订阅过期：旁边给「换一个 AI」（和工牌上的齿轮是同一个换法）
   if(m.pending&&Chat.transcribeQuestion(m.text)){const b=el('button','btn sm reply','打开转写设置');b.type='button';b.onclick=()=>openTranscribeSettings().catch(fail);bubble.append(b);}
   if(ai&&forYou&&Chat.loginLost(m.text)){const b=el('button','btn sm reply','给'+m.name+'换模型');b.type='button';b.title='把'+m.name+'用的模型换成一个能用的';b.onclick=()=>TeamUI.Team.change(m.seat);bubble.append(b);}
@@ -665,13 +718,12 @@ async function exportRecords(folder){if(cutRecords.folder===folder&&Date.now()-c
   if(snapshot?.folder===folder){cutRecords.folder=folder;cutRecords.at=Date.now();cutRecords.items=(r&&Array.isArray(r.items)?r.items:[]).filter(x=>x&&!x.dir&&typeof x.name==='string');}
   return snapshot?.folder===folder?cutRecords.items:[];}
 // 成片卡：AI 交回的第一个文件是视频时，回话下面直接放一个能播的播放器，带「打开所在文件夹」。和失败的回话一眼分得开（.delivered）。
-// 好几个视频、回话没点名时：问一次它们所在的文件夹，取修改时间最新的那个；一样新、读不到就不认（不摆卡，照旧列成「做好的文件」）。同一个项目同一组视频记住结果
-const newestSeen=new Map();
-async function newestVideo(folder,vids){const k=folder+'\u0000'+vids.join('\u0000');if(newestSeen.has(k))return newestSeen.get(k);
+// 好几个视频、回话没点名时：问一次它们所在的文件夹，取修改时间最新的那个；一样新、读不到就不认（不摆卡，照旧列成「做好的文件」）。每次交付都按当时的版本比
+async function newestVideo(folder,vids){
   const at=new Map();for(const d of [...new Set(vids.map(p=>p.includes('/')?p.slice(0,p.lastIndexOf('/')):''))]){let r=null;try{r=await creator.list(d,0,5000);}catch(e){r=null;}
     for(const x of (r&&Array.isArray(r.items)?r.items:[]))if(x&&!x.dir&&typeof x.path==='string'&&Number.isFinite(Number(x.mtime)))at.set(x.path,Number(x.mtime));}
-  const known=vids.filter(p=>at.has(p)).sort((a,b)=>at.get(b)-at.get(a)),pick=known.length&&(known.length===1||at.get(known[0])>at.get(known[1]))?known[0]:null;
-  if(pick&&snapshot?.folder===folder)newestSeen.set(k,pick);return pick;}
+  const known=vids.filter(p=>at.has(p)).sort((a,b)=>at.get(b)-at.get(a)),pick=known.length===vids.length&&known.length&&(known.length===1||at.get(known[0])>at.get(known[1]))?known[0]:null;
+  return snapshot?.folder===folder?pick:null;}
 // 回话里叫你去「剪辑」里看（「现在就能去『剪辑』里看」）：这条消息下面就有「打开剪辑」，不用去找刚才那行进度旁的按钮：
 // 这句成为正式消息时，进度那一行和按钮会一起消失两三秒。打开哪一集：话里点了名的那一集，不然只有一集时就是它；对不上就不摆。时间线关着不摆
 const CUT_SAID=/[「『]剪辑[」』]|剪辑页|在剪辑里|去剪辑/;
@@ -700,12 +752,10 @@ function deliverCard(rel,key){const card=el('div','deliver'),hd=el('div','dl-hd'
 // findings 是软件自己量出来的，review 是审片员的结论（和交片自查那边约定的样子）。什么都没有时这一块不出来；后台还在听整片时过一会儿再问
 function clockOf(t){t=Math.max(0,Math.round(t||0));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}
 // 那一行和交片自查回给成员的是同一句（plugins/cut/proof.py 的 headline）：「{审片通过|要改|拿不准|还没审片}，{没有必须改的|有 N 处必须改}，有 N 条建议，N 处请你自己听或看」，
-// 后两段是 0 就不说；审过了但没有要本人确认的写「没有要你自己听的地方」。每条标是软件量到的还是审片员说的；同一处两边都说了（前后 2 秒内）只列审片员那条
+// 后两段是 0 就不说；审过了但没有要本人确认的写「没有要你自己听的地方」。每条标是软件量到的还是审片员说的；相邻时间可能有不同的问题，按每条提醒分别列出
 function reviewWords(p){const r=p.review||{},f=(p.findings||[]).map(x=>Object.assign({src:'软件量到的'},x)),said=x=>Object.assign({src:'审片员说的'},x);
   if(!p.review&&!f.length)return null;
-  const near=(a,list)=>a.at!=null&&list.some(b=>b.at!=null&&Math.abs(b.at-a.at)<=2);
-  const rMust=(r.must||[]).map(said),rTips=(r.suggest||[]).map(said),rev=rMust.concat(rTips);
-  const must=rMust.concat(f.filter(x=>x.must&&!near(x,rev))),tips=rTips.concat(f.filter(x=>!x.must&&!near(x,rev))),ask=(r.confirm||[]).map(said);
+  const must=(r.must||[]).map(said).concat(f.filter(x=>x.must)),tips=(r.suggest||[]).map(said).concat(f.filter(x=>!x.must)),ask=(r.confirm||[]).map(said);
   const parts=[['必须改的',must],['请你自己确认的',ask],['建议',tips]];
   const pending=p.state==='listening'?'（软件还在听整片，过一会儿会补上）':p.state==='stopped'?'（软件没查完整片就停了）':'';
   if(!p.review){
@@ -717,8 +767,24 @@ function reviewWords(p){const r=p.review||{},f=(p.findings||[]).map(x=>Object.as
   const head=({pass:'审片通过',fix:'要改',unsure:'拿不准'}[r.verdict])+(must.length?'，有 '+must.length+' 处必须改':r.verdict==='pass'?'，没有必须改的':'');
   const tail=[tips.length?'有 '+tips.length+' 条建议':'',ask.length?ask.length+' 处请你自己听或看':p.review?'没有要你自己听的地方':''].filter(Boolean);
   return {line:head+(tail.length?'，'+tail.join('，'):'') +pending,tone:must.length?'must':ask.length||r.verdict!=='pass'?'ask':'ok',parts};}
-function reviewBox(folder,rel,pv){const box=el('details','dl-review hidden');let tries=0;
-  const play=(a,b)=>{if(!pv||typeof pv.play!=='function')return;const from=Math.max(0,a-2),to=(b==null?a:b)+2;try{pv.currentTime=from;}catch{}const stop=()=>{if(pv.currentTime>=to){pv.pause();pv.removeEventListener('timeupdate',stop);}};pv.addEventListener('timeupdate',stop);Promise.resolve(pv.play()).catch(()=>{});};
+function reviewBox(folder,rel,pv){const box=el('details','dl-review hidden');
+  const play=(a,b)=>{
+    if(!pv||typeof pv.play!=='function')return;
+    pv._endProof?.();
+    const to=(b==null?a:b)+2,ends=['pause','ended','error','emptied'];
+    const clear=()=>{
+      if(pv._endProof!==clear)return;
+      delete pv._endProof;pv.removeEventListener('timeupdate',stop);
+      for(const event of ends)pv.removeEventListener(event,clear);
+    };
+    const stop=()=>{
+      if(box.isConnected===false)return clear();
+      if(pv.currentTime>=to){clear();pv.pause();}
+    };
+    pv._endProof=clear;pv.addEventListener('timeupdate',stop);
+    for(const event of ends)pv.addEventListener(event,clear);
+    try{pv.currentTime=Math.max(0,a-2);Promise.resolve(pv.play()).catch(clear);}catch{clear();}
+  };
   const draw=p=>{const w=p&&reviewWords(p)||{line:projectCopy.noReviewData,tone:'ask',parts:[]};box.className='dl-review tone-'+w.tone;const sum=el('summary','',w.line);const body=el('div','dl-rv-body');
     body.append(el('div','dl-rv-file',projectCopy.reviewFor.replace('【文件】',()=>rel)));
     for(const [title,list] of w.parts){if(!list.length)continue;body.append(el('div','dl-rv-h',title));const ul=el('ul','dl-rv-list');
@@ -726,7 +792,12 @@ function reviewBox(folder,rel,pv){const box=el('details','dl-review hidden');let
         if(x.at!=null){const b=el('button','btn sm dl-rv-play','听这几秒');b.type='button';b.title='从这段前 2 秒放到后 2 秒';b.onclick=ev=>{ev.preventDefault();play(x.at,x.to);};li.append(b);}ul.append(li);}
       body.append(ul);}
     box.replaceChildren(sum,body);};
-  const ask=()=>creator.cut('proof',{folder,film:rel}).then(p=>{if(snapshot?.folder!==folder)return;draw(p);if(p&&p.state==='listening'&&++tries<15&&box.isConnected!==false)setTimeout(ask,20000);},()=>{if(snapshot?.folder===folder)draw(null);});
+  const here=()=>snapshot?.folder===folder&&box.isConnected!==false;
+  const later=()=>setTimeout(()=>{if(here())ask();},20000);
+  const ask=()=>creator.cut('proof',{folder,film:rel}).then(p=>{
+    if(!here())return;
+    draw(p);if(p?.state==='listening')later();
+  },()=>{if(here()){if(!box.firstChild)draw(null);later();}});
   if(creator&&typeof creator.cut==='function')ask();return box;}
 // 在干活、还没说出话的每一位：头像右边一个气泡，三个点在跳。谁出现由 Chat.typing 定，和等回话那一行同一份判断；
 // 它一说话，核心的状态同时变回空闲，这一行没了、它的话出来。核心现在不给边说边出的字，所以是「一有话就换上」。
@@ -899,7 +970,7 @@ function drawChat(keepScroll,force){
   for(const x of ours){const b=message({type:'msg',audience:'owner',seat:'owner',time:'',how:x.to&&x.to!=='viola'?'ask':'say',to:x.to?{seat:x.to,name:names.get(x.to)||''}:null,files:[],text:x.text},{state:'',still:true});b.classList.add('sending');b.classList.toggle('failed',!!x.failed);
     const lab=mineLabel(x);if(lab)b.querySelector('.mh').append(el('span','tm',lab));
     if(x.failed){const back=el('button','btn sm','放回输入框');back.type='button';back.title='把这句放回下面的输入框，框里已经有的字留在后面';
-      back.onclick=()=>{const now=$('prompt').value;$('prompt').value=now.trim()?x.text+' '+now:x.text;if(x.to)setTalk(x.to,x.folder,x.toName);mine.splice(mine.indexOf(x),1);drawChat(true,true);controls();$('prompt').focus();};b.querySelector('.bubble').append(back);}
+      back.onclick=()=>{const now=$('prompt').value;$('prompt').value=now.trim()?x.text+' '+now:x.text;if(x.to)setTalk(x.to,x.folder,x.toName);replyTo=x.q==null||now.trim()&&replyTo!==x.q?null:x.q;mine.splice(mine.indexOf(x),1);drawChat(true,true);controls();$('prompt').focus();};b.querySelector('.bubble').append(back);}
     list.push(b);}
   placeMessages($('messages'),list);FilesPanel.mark($('messages'));syncJumps();
   // 断在半路的活可以接着干：按钮只放在这一行提示里。
@@ -947,9 +1018,9 @@ function drawStart(){const host=$('empty');
     host._sceneObserver=new MutationObserver(()=>{if(SCENE_EXAMPLE)addSceneExample(host);});
     host._sceneObserver.observe(host,{childList:true});
   }
-  if(window.FilesStart){FilesStart.draw(host,{api:creator,folder:()=>snapshot?.folder||null,pick:()=>Drop.pick(),put:putExample});if(SCENE_EXAMPLE)addSceneExample(host);return;}if(host.dataset.drawn==='1')return;host.dataset.drawn='1';host.replaceChildren();
+  if(window.FilesStart){FilesStart.draw(host,{api:creator,folder:()=>snapshot?.folder||null,pick:()=>Drop.pick(),put:fillRequest});if(SCENE_EXAMPLE)addSceneExample(host);return;}if(host.dataset.drawn==='1')return;host.dataset.drawn='1';host.replaceChildren();
   const add=el('button','btn accent','添加素材');add.type='button';add.id='start-add';add.onclick=()=>Drop.pick();
-  const ex=el('div','start-ex');for(const t of EXAMPLES){const b=el('button','start-chip',t);b.type='button';b.onclick=()=>{const p=$('prompt');p.value=t;p.focus();p.dispatchEvent(new Event('input',{bubbles:true}));};ex.append(b);}
+  const ex=el('div','start-ex');for(const t of EXAMPLES){const b=el('button','start-chip',t);b.type='button';b.onclick=()=>fillRequest(t);ex.append(b);}
   host.append(el('div','start-h','在下面说想怎么做。还没放素材的话，先点「添加素材」'),add,el('div','start-tip','录音、视频、图片、文稿、字幕都能加，可以一次选好几份，也可以直接拖进这个窗口'),ex);if(SCENE_EXAMPLE)addSceneExample(host);}
 function drawMembers(){
   const key=snapshot.folder+'|'+convo.namesKey+'|'+seatStates().map(s=>s.seat+':'+s.base+':'+s.model+':'+(s.temp?'1':'0')+':'+(Boolean(s.read_only)?'1':'0')).join('\n');
@@ -991,17 +1062,19 @@ function drawLog(){
   if(stick){box.scrollTop=box.scrollHeight;box.win?.render();}
 }
 function drawSnapshot(value){
+  if(snapshot?.folder!==value.folder&&CutPage.forget(value.folder)===false)throw Error('没存上');
   // 换项目（projects-nav.js）：记下要离开的这个项目页上的样子（框里写了一半的话、只对谁说、回复哪条、看到哪里），切回来时放回去
   const leaving=snapshot&&snapshot.folder!==value.folder?snapshot.folder:null;
   // 点了这个项目以后、它打开之前打的字：不算旧项目的草稿，跟着来这个项目
   const sw=leaving&&switching&&(switching.folder===value.folder||switching.picked)?switching:null,typed=$('prompt').value;   // picked：从「打开文件夹」来的，打开好的文件夹写法可能和选的不一样（大小写、斜杠）
-  const carried=sw&&typed!==sw.draft?(typed.startsWith(sw.draft)?typed.slice(sw.draft.length):typed).trim():'';
-  if(leaving)CreatorNav.keep(leaving,{draft:sw?sw.draft:typed,talk:talkTo?[talkTo,talkFolder,talkName]:null,reply:replyTo,dismissed,showAi,showAll,...($('chat').clientHeight?{scroll:$('chat').scrollTop,atEnd:nearBottom()}:chatStash&&chatStash.folder===leaving?chatStash:{atEnd:true})});
+  const takeNew=sw&&(sw.rewritten||typed.startsWith(sw.draft));
+  const carried=takeNew?(sw.rewritten?typed:typed.slice(sw.draft.length).trim()):'';
+  if(leaving)CreatorNav.keep(leaving,{draft:takeNew?sw.draft:typed,talk:talkTo?[talkTo,talkFolder,talkName]:null,reply:replyTo,pick:replyPick,dismissed,showAi,showAll,...($('chat').clientHeight?{scroll:$('chat').scrollTop,atEnd:nearBottom()}:chatStash&&chatStash.folder===leaving?chatStash:{atEnd:true})});
   // 换项目时工牌墙的齿轮弹窗也关掉（原来开着，点保存改到新项目里同一个席位）
   if(snapshot?.folder!==value.folder&&badgeWallCtrl&&badgeWallCtrl.close)badgeWallCtrl.close();
   if(snapshot?.folder!==value.folder)window.LiteMembers?.close?.();   // 点工牌弹出的成员面板也一样
   // 拖文件那一条跟着项目走（drop.js 的 forget）；别家工具配置的黄条是上一个项目的，也收起
-  if(snapshot?.folder!==value.folder){resetChatCopy();Drop.forget(value.folder);document.querySelector('.mcp-banner')?.remove();PreviewUI.forget();CutPage.forget(value.folder);if(currentPage==='cut')page('project');Previs.forget(value.folder);if(currentPage==='previs')page('project');PostUI.forget(value.folder);if(currentPage==='post')page('project');TimerUI.forget(value.folder);if(currentPage==='timer')page('project');GenUI.About.hide();TeamUI.Team.forget(value.folder);ReviewUI.forget(value.folder);if(currentPage==='review')page('project');CheckUI.forget();if(currentPage==='check')page('project');replyTo=null;dismissed=new Set();showAll=false;showAi=false;logSeat=null;logKey='';$('log-rows').replaceChildren();$('log-rows').win=null;$('log-rows').classList.remove('windowed');}
+  if(snapshot?.folder!==value.folder){resetChatCopy();Drop.forget(value.folder);document.querySelector('.mcp-banner')?.remove();PreviewUI.forget();if(currentPage==='cut')page('project');Previs.forget(value.folder);if(currentPage==='previs')page('project');PostUI.forget(value.folder);if(currentPage==='post')page('project');TimerUI.forget(value.folder);if(currentPage==='timer')page('project');GenUI.About.hide();TeamUI.Team.forget(value.folder);ReviewUI.forget(value.folder);if(currentPage==='review')page('project');CheckUI.forget();if(currentPage==='check')page('project');replyTo=null;dismissed=new Set();showAll=false;showAi=false;logSeat=null;logKey='';$('log-rows').replaceChildren();$('log-rows').win=null;$('log-rows').classList.remove('windowed');}
   // 小人按项目席位顺序固定每位的颜色和头顶配件
   window.XR_SEATS=value.seats||[];
   snapshot=value;if(answered.size){const open=new Set((value.for_owner||[]).map(q=>value.folder+'|'+q.id));for(const k of [...answered])if(k.startsWith(value.folder+'|')&&!open.has(k))answered.delete(k);}canvasUi.setProject(value.folder);names=Chat.people(value.seats,value.names);if(creator.showing)creator.showing(value.folder);
@@ -1021,7 +1094,7 @@ function drawSnapshot(value){
   $('project-name').textContent=value.name;$('project-name').title=value.folder;
   // 顶上原来的「只在本项目里干活」徽章删了（读起来像软件保证 AI 不出项目文件夹，其实核心只事后记下，回话下面又会说碰过外面，两句打架）
   if(leaving){const k=CreatorNav.take(value.folder);$('prompt').value=k&&k.draft?(carried?k.draft+' '+carried:k.draft):carried;setTalk(...(k&&k.talk?k.talk:[null]));
-    if(k){replyTo=k.reply;dismissed=k.dismissed;showAi=k.showAi;showAll=k.showAll;}backScroll=k&&!k.atEnd?k.scroll:null;}
+    replyPick=null;if(k){replyTo=k.reply;replyPick=k.pick;dismissed=k.dismissed;showAi=k.showAi;showAll=k.showAll;}if(carried)replyTo=null;backScroll=k&&!k.atEnd?k.scroll:null;}
   drawChat(false);TeamUI.Waiting.draw();drawMembers();drawStops();controls();drawPlan();drawGoal();drawNav();if(modelMode&&(logSeat||!(snapshot.seats||[]).length))drawModelCard();
   if(leaving)drawNav();
 }
@@ -1035,7 +1108,7 @@ async function refresh(force=false){if(!snapshot||polling)return;polling=true;tr
 function show(value){clearError();drawSnapshot(value);featurePage('project');}
 async function selected(value){show(value);recents=await creator.recents();drawRecents();}
 // 连点几个项目：只认最后点的那一次，先点的晚回来不画、不报错（主进程那边同样只认最后一次，见 main.cjs 的 open）；opens 记在文件开头
-async function opened(job){const my=++opens;try{const v=await job;return my===opens?v:null;}catch(e){if(my===opens)throw e;return null;}}
+async function opened(job){const my=++opens;try{const v=await job;if(v&&snapshot&&v.folder!==snapshot.folder)await CutPage.flush?.();return my===opens?v:null;}catch(e){if(my===opens)throw e;return null;}}
 function newProject(){TeamUI.NewProject.open();}
 // 建好了：进项目页。默认成员没排上（setupError）这里不说：第一次发话时桥接会再排，再排也不成才走出错条（STEP_PROJECT）。
 async function newProjectOpened(value){++opens;await selected(value);$('prompt').focus();}
@@ -1079,15 +1152,20 @@ function noAiNow(seat){
   const s=seatStates().find(x=>x.seat===(seat||'viola'));
   return Chat.noAiBases(TeamUI.Team.raw?TeamUI.Team.raw():[],s&&s.base);
 }
-async function checkNoAiBeforeSend(seat,recheck){
-  const info=TeamUI.Team.info?TeamUI.Team.info():null;
+async function checkNoAiBeforeSend(seat,recheck,until=Date.now()+3000){
   const loadedAt=TeamUI.Team.loadedAt?TeamUI.Team.loadedAt():0;
   const stale=loadedAt>0&&Date.now()-loadedAt>=10000;
-  const wait=p=>Promise.race([Promise.resolve(p).catch(()=>{}),new Promise(r=>setTimeout(r,3000))]);
-  if(basesReload){await wait(basesReload);}
+  const wait=async p=>{
+    let timer;
+    try{await Promise.race([Promise.resolve(p).catch(()=>{}),new Promise(r=>{timer=setTimeout(r,Math.max(0,until-Date.now()));})]);}
+    finally{clearTimeout(timer);}
+  };
+  if(basesReload&&Date.now()<until)await wait(basesReload);
   const ready=!!(TeamUI.Team.info&&TeamUI.Team.info().ready);
-  if(!ready){await wait(TeamUI.Team.load(false,false));}
-  else if(recheck||(noAiNow(seat)&&stale)){await wait(TeamUI.Team.load(true,true));}
+  if(Date.now()<until){
+    if(!ready)await wait(TeamUI.Team.load(false,false));
+    else if(recheck||(noAiNow(seat)&&stale))await wait(TeamUI.Team.load(true,true));
+  }
   return noAiNow(seat);
 }
 window.addEventListener('focus',()=>{
@@ -1118,42 +1196,48 @@ function drawNoAiNote(box,on){
 // 发出说话框里的话：项目页按发送、首页发话都走这里。
 // 看片页发记的条目也走这里（given 是拼好的那段话）：一律发给Viola、不当成回复谁，说话框里写了一半的字不动。回 {ok, unconfirmed, why} 给看片页。
 // shown：按钮替你发的长请求在对话里只显示这一句短话，AI 照样收到整段（核心 ask 的 --shown；交付检查页「让Viola写完这条检查」用）
-async function submitComposer(given,stay,shown){const own=typeof given==='string',text=own?given:$('prompt').value;
+async function submitComposer(given,stay,shown,opening){const own=typeof given==='string',text=own?given:$('prompt').value;
   if(!own&&Drop.busy())return;
-  if(!own&&switching)return;
+  if(switching)return own?{ok:false,why:'正在打开项目，请等打开后再发。'}:undefined;
   if(!snapshot||answeringHere()||!text.trim())return own?{ok:false,why:answeringHere()?'上一句还在发，等它发完再发。':'没有打开的项目。'}:undefined;
   if(!own&&talkTo&&!talkLive())return;   // 只对它说的那位不在这个项目里了：标签上写着，点 × 才改发给Viola
-  const how0=Chat.route(own?null:replyTo,questions(),own?null:talkTo);
+  const replying=own?null:replyTo,toSeat=own?null:talkTo,how0=Chat.route(replying,questions(),toSeat);
+  // 看 AI 接好没有的工夫，用户自己点了 ×，或者另选了一条：这句当普通的话。只是框里换了新草稿，还照按下发送时写着的那一条回答
+  const dropped=()=>!own&&how0.method==='answer'&&(dismissed.has(replying)||replyTo!==null&&replyTo!==replying);
   if(!own){
     const checkFolder=snapshot.folder;
     answering.add(checkFolder);controls();
-    const blocked=await checkNoAiBeforeSend(how0.to,!!(noAiNote&&noAiNote.page==='project'&&noAiNote.folder===checkFolder));
+    const until=opening&&opening.folder===checkFolder&&opening.seat===how0.to?opening.until:undefined;
+    const blocked=await checkNoAiBeforeSend(how0.to,!!(noAiNote&&noAiNote.page==='project'&&noAiNote.folder===checkFolder),until);
     answering.delete(checkFolder);
-    if(!snapshot||snapshot.folder!==checkFolder){controls();return;}
+    if(switching||!snapshot||snapshot.folder!==checkFolder){controls();return;}
+    if((toSeat&&!snapshot.seats.includes(toSeat))||(how0.method==='answer'&&!dropped()&&!questions().some(q=>q.id===replying&&q.sender===how0.to))){
+      controls();fail(Error('收件人或问题已变，这句话没有发。请确认后再发送。'));return;
+    }
     if(blocked){noAiNote={page:'project',folder:checkFolder};controls();return;}
     if(noAiNote&&noAiNote.page==='project'){noAiNote=null;}
   }
   homeHeld=null;answering.add(snapshot.folder);controls();
-  const how=Chat.route(own?null:replyTo,questions(),own?null:talkTo),target=how.to;
+  const how=dropped()?Chat.route(null,questions(),toSeat):how0,target=how.to,unchanged=!own&&$('prompt').value===text;
   // 答的是哪一条：马上记成答过、放开对准，等的工夫用户新对准的问题不被后面清掉（原来 await 回来以后才清 replyTo，把新对准的也清了）
-  const answering1=how.method==='answer'?snapshot.folder+'|'+how.args('')[0]:null;if(answering1){answered.add(answering1);replyTo=null;}
-  const unanswer=()=>{if(answering1)answered.delete(answering1);};const toSeat=own?null:talkTo,toName=toSeat?memberLabel(toSeat):'';if(!own)setTalk(null);TeamUI.Waiting.sent(target);lastSendAt=Date.now();lastSendFolder=snapshot.folder;sentTo.set(snapshot.folder+'|'+target,lastSendAt/1000);
+  const q1=how.method==='answer'?how.args('')[0]:null,answering1=q1!=null?snapshot.folder+'|'+q1:null;if(answering1){answered.add(answering1);if(replyTo===replying)replyTo=null;}
+  const unanswer=()=>{if(answering1)answered.delete(answering1);};const toName=toSeat?memberLabel(toSeat):'';if(unchanged&&talkTo===toSeat)setTalk(null);TeamUI.Waiting.sent(target);lastSendAt=Date.now();lastSendFolder=snapshot.folder;sentTo.set(snapshot.folder+'|'+target,lastSendAt/1000);
   const folder=snapshot.folder;
   const mineId=own?0:++mineSeq;
-  if(!own){mine.push({id:mineId,folder,text,to:toSeat,toName,seat:target,after:convo.events.length,at:Date.now()});$('prompt').value='';drawChat(false,true);setTimeout(()=>drawChat(true),SENDING_SAY_MS+50);}
-  const giveBack=()=>{if(own)return '';const n=giveBackMine(text,folder,toSeat,target,toName);drawChat(false,true);return n;};
+  if(!own){mine.push({id:mineId,folder,text,to:toSeat,toName,q:q1,seat:target,after:convo.events.length,at:Date.now()});if(unchanged)$('prompt').value='';drawChat(false,true);setTimeout(()=>drawChat(true),SENDING_SAY_MS+50);}
+  const giveBack=()=>{if(own)return '';const had=inBox(folder),n=giveBackMine(text,folder,toSeat,target,toName);if(!had)aimBack(folder,q1);drawChat(false,true);return n;};
   const here=()=>!!snapshot&&snapshot.folder===folder;
   try{clearError();notes=notes.filter(n=>n.folder!==folder||n.kind==='pending'||n.kind==='unsure');const after=convo.events.length;const words=own&&how.method==='ask'&&typeof shown==='string'&&shown.trim()?shown.trim():'';const sent=await creator[how.method](...how.args(text),folder,words?{shown:words}:how.to);const who=names.get(target)||'';
     // 核心说没递到（台子正好停了、被拒）：话留在框里，如实说没递到，不说已发。
-    if(sent&&NOT_SENT[sent.status]){TeamUI.Waiting.clear();unanswer();if(answering1&&here())replyTo=Number(answering1.split('|').pop());const back=giveBack();const why=Chat.tidy(String(sent.why||''),names);notes.push({folder,seat:target,kind:'bad',said:own?'':text,text:'没递到'+who+'。'+why+(own&&!stay?'看片记的条目还在看片页里，没有标成已发。':own?'':back)});if(!own&&here())page('project');await refresh(true);return own?{ok:false,why:'没递到'+who+'。'+why}:undefined;}
+    if(sent&&NOT_SENT[sent.status]){TeamUI.Waiting.clear();unanswer();const back=giveBack();const why=Chat.tidy(String(sent.why||''),names);notes.push({folder,seat:target,kind:'bad',said:own?'':text,text:'没递到'+who+'。'+why+(own&&!stay?'看片记的条目还在看片页里，没有标成已发。':own?'':back)});if(!own&&here())page('project');await refresh(true);return own?{ok:false,why:'没递到'+who+'。'+why}:undefined;}
     // 发给正忙的成员以后不再说它什么时候看到
     const busyNote=null;
     // 机器忙、核心还没回话：说「还没确认递到」，等对话里出现这句话再换成上面那句。
     // 一交就说不准（后台正常退出但没说递没递到）：照实说没法确认，一直留着，等对话里出现这句话再收
-    const base={folder,seat:target,to:toSeat,toName,mine:mineId,run:sent&&sent.run,said:words||text,who,after,then:busyNote};
+    const base={folder,seat:target,to:toSeat,toName,q:q1,mine:mineId,run:sent&&sent.run,said:words||text,who,after,then:busyNote};
     const note=sent&&sent.status==='pending'?{...base,kind:'pending',text:'还没确认'+who+'收到'}:sent&&(sent.status==='unconfirmed'||sent.status==='crashed')?Chat.unsure(base):busyNote;
     if(note)notes.push(note);
-    if(here()&&!stay)page('project');await refresh(true);return own?{ok:true,unconfirmed:!!(sent&&(sent.status==='pending'||sent.status==='unconfirmed'||sent.status==='crashed'))}:undefined;}catch(error){TeamUI.Waiting.clear();unanswer();if(answering1&&here())replyTo=Number(answering1.split('|').pop());const back=giveBack();if(!here()){notes.push({folder,seat:target,kind:'bad',said:own?'':text,text:'没递到'+(names.get(target)||'')+'。'+plainError(error)+back});return own?{ok:false,why:plainError(error)}:undefined;}fail(error,!own&&$('prompt').value===text);return own?{ok:false,why:plainError(error)}:undefined;}finally{answering.delete(folder);controls();}}
+    if(here()&&!stay)page('project');await refresh(true);return own?{ok:true,unconfirmed:!!(sent&&(sent.status==='pending'||sent.status==='unconfirmed'||sent.status==='crashed'))}:undefined;}catch(error){TeamUI.Waiting.clear();unanswer();const back=giveBack();if(!here()){notes.push({folder,seat:target,kind:'bad',said:own?'':text,text:'没递到'+(names.get(target)||'')+'。'+plainError(error)+back});return own?{ok:false,why:plainError(error)}:undefined;}fail(error,!own&&$('prompt').value===text);return own?{ok:false,why:plainError(error)}:undefined;}finally{answering.delete(folder);controls();}}
 $('reply-cancel').onclick=()=>{if(replyTo!==null)dismissed.add(replyTo);replyTo=null;controls();$('prompt').focus();};
 $('to-cancel').onclick=()=>{setTalk(null);controls();$('prompt').focus();};
 // 这个气泡说不准递没递到：认它自己那一条（mine 编号），重发同一句时新的那个照常标「发送中」
@@ -1311,10 +1395,10 @@ const badgeWallCallbacks={
     else{setTalk(id,badgeFolder(),memberLabel(id));replyTo=null;controls();}   // 其他成员走已有的「仅发给」，和 @ 单子里选成员一样
     prompt.focus();prompt.dispatchEvent(new Event('input',{bubbles:true}));},
   onAddSeat:async p=>{const r=await creator.seat('add',{base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,effort:p.effort,folder:badgeFolder()});await refresh(true);return r;},
-  onUpdateSeat:async p=>{const cur=seatStates().find(x=>x.seat===p.seat),moved=!!cur&&(cur.base!==p.base||cur.model!==p.model||Boolean(cur.read_only)!==(p.read_only===true)),busy=!!cur&&cur.job!==null&&cur.job!==undefined;
-    const r=await creator.seat('set',{seat:p.seat,base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,effort:p.effort,stop:moved&&busy,folder:badgeFolder()});await refresh(true);return r;},
-  onRemoveSeat:async name=>{const cur=seatStates().find(x=>x.seat===name),busy=!!cur&&cur.job!==null&&cur.job!==undefined;
-    await creator.seat('remove',{seat:name,stop:busy,folder:badgeFolder()});if(logSeat===name)closeLog();await refresh(true);},
+  onUpdateSeat:async p=>{const stop=Number.isSafeInteger(p.stop_job);
+    const r=await creator.seat('set',{seat:p.seat,base:p.base,model:p.model,title:p.title,trade:p.trade,about:p.about,read_only:p.read_only===true,effort:p.effort,stop,stop_job:p.stop_job,folder:badgeFolder()});await refresh(true);return r;},
+  onRemoveSeat:async(name,job)=>{
+    await creator.seat('remove',{seat:name,stop:Number.isSafeInteger(job),stop_job:job,folder:badgeFolder()});if(logSeat===name)closeLog();await refresh(true);},
   onStopSeat:name=>TeamUI.Stop.run(name,names.get(name)||name),
   onOpenLog:name=>openLog(name),
   // 打开加成员、齿轮弹窗时重查一次能用的 AI 程序（原来整次运行只读一次，刚装好、刚登录的认不出）；清单到了弹窗自己跟着换
@@ -1346,7 +1430,7 @@ CheckUI.attach({host:$('check-page'),api:creator,films:deliveredFilms,
   fill:text=>{page('project');fillRequest(text);homeHeld={folder:snapshot.folder,text:projectCopy.checkQueued};controls();},
   folder:()=>snapshot?.folder||null,items:()=>items,names:()=>convo.namesKey,show:()=>featurePage('check'),back:()=>page('project'),send:(text,shown)=>submitComposer(text,true,shown)});   // 草稿的「让Viola写完这条检查」走说话框那条路，对话里显示一句短话
 $('check-btn').onclick=()=>CheckUI.open();
-window.PresetUI?.attach({api:creator,host:$('composer'),prompt:$('prompt'),folder:()=>snapshot?.folder||null,send:(text,shown)=>submitComposer(text,true,shown)});   // 说话框旁「预设」：点一个就照它开工，发话走说话框那条路（shell/ui/preset-ui.js）
+window.PresetUI?.attach({api:creator,host:$('composer'),prompt:$('prompt'),folder:()=>switching?null:snapshot?.folder||null,send:(text,shown)=>talkTo?{ok:false,why:'预设会发给带队成员，请先取消「仅发给」。'}:submitComposer(text,true,shown)});   // 说话框旁「预设」：点一个就照它开工，发话走说话框那条路（shell/ui/preset-ui.js）
 // 时间线页（cut/page.js）：设置里打开时间线以后项目页顶上才有「时间线」按钮。页里和Viola说话走的就是这个说话框发话的那条路，发完不跳回对话
 CutPage.attach({api:creator,host:$('cut-page'),button:$('cut-btn'),folder:()=>snapshot?.folder||null,show:()=>autoCutOpening?page('cut'):featurePage('cut'),back:()=>page('project'),
   talk:{send:text=>submitComposer(text,true),items:()=>items,viola:()=>names.get('viola')||''}});
@@ -1396,7 +1480,7 @@ if(window.CreatorFeatureHelp) {
 }
 if(window.FilesAttach)FilesAttach.attach({prompt:$('prompt'),form:$('composer')});   // 说话框上面「这条消息带着」：每份文件写类型、能单独去掉（files/attach.js）
 // 点带来历记录的文件：右边栏换成它的来历（gen-ui.js），「‹ 文件」回来
-GenUI.About.attach({api:creator,box:$('side-about'),mention:rel=>FilesPanel.insert(rel),toggle:on=>{if(on)logSeat=null;$('side-about').classList.toggle('hidden',!on);drawLog();if(!on)$('files').focus();}});
+GenUI.About.attach({api:creator,fail:errorNote,box:$('side-about'),mention:rel=>FilesPanel.insert(rel),toggle:on=>{if(on)logSeat=null;$('side-about').classList.toggle('hidden',!on);drawLog();if(!on)$('files').focus();}});
 // 把文件拖进对话（drop.js）：只在项目页接，首页拖进来什么都不出。
 Drop.attach({api:creator,bar:$('bring'),page:$('project-page'),form:$('composer'),insert:(p,o)=>FilesPanel.insert(p,o),isProject:()=>currentPage==='project'&&!!snapshot,folder:()=>snapshot?.folder||null,changed:()=>controls()});
 // 右边栏可以拖宽（文件名长时拉开看全），双击恢复；宽度只记在这台电脑上。
@@ -1427,7 +1511,7 @@ beatEvery(1000,()=>{if(document.hidden){if(++hiddenBeats<10)return;hiddenBeats=0
 const EDITABLE='input:not([type=radio]):not([type=checkbox]):not([type=range]),textarea,[contenteditable=""],[contenteditable=true]';
 function auditPage(){
   // 自己说的话、项目里的文件名和路径原样显示。改动文件行连「改动了几个文件」的头一起排除，单独露出的席位名照常查。
-  const own=[...document.querySelectorAll('#messages .msg.mine .mt, .plan .said, .plan-home .said, #messages .fref, #messages .mfiles')].map(e=>e.innerText.replace(/…$/,'')).filter(Boolean);
+  const own=[...document.querySelectorAll('#reply-line, #messages .msg.mine .mt, .plan .said, .plan-home .said, #messages .fref, #messages .mfiles')].map(e=>e.innerText.replace(/…$/,'')).filter(Boolean);
   let visibleText=document.body.innerText;for(const t of own)visibleText=visibleText.split(t).join('');
   const editables=[...document.querySelectorAll(EDITABLE)].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')
     // 新建项目框里起名字的那一格不算「跟 AI 说话的地方」（只是起名字）：认固定的标记（格子 data-audit-skip、框 data-audit-host），改了界面上的字也照样认。
@@ -1611,7 +1695,7 @@ if(window.CreatorOnboard)CreatorOnboard.attach({openExisting:openFolder,newProje
   }
   if(saved&&saved.text){
     const input=saved.page==='home'?$('home-prompt'):$('prompt');
-    if(input&&!input.value.trim()){input.value=saved.text;input.dispatchEvent(new Event('input',{bubbles:true}));}
+    if(input&&!input.value.trim()){if(saved.page!=='home')replyTo=null;input.value=saved.text;input.dispatchEvent(new Event('input',{bubbles:true}));}
     if(input)input.focus();
   }
   loadP.then(()=>{if(noAiNote&&TeamUI.Team.info&&TeamUI.Team.info().usable>0){noAiNote=null;drawNoAiNote($('home-note'),false);}drawOnboard();if(snapshot)drawChat(true,true);controls();if(connected&&snapshot)refresh(true);}).catch(()=>{});
@@ -1704,7 +1788,7 @@ async function locateReply(folder,job){
   }
   return false;
 }
-// 点了系统通知：回到那个项目；是问题就把说话框对准那个问题，等那条消息画出来再滚过去。
+// 点了系统通知就回到那个项目，等问题画出来再滚过去。
 async function gotoNotice(t){if(!t||!t.folder)return;
   if(snapshot?.folder!==t.folder)await openRecent(t.folder);else page('project');
   if(snapshot?.folder!==t.folder)return;
@@ -1713,11 +1797,21 @@ async function gotoNotice(t){if(!t||!t.folder)return;
     if(!found&&snapshot?.folder===t.folder&&currentPage==='project')errorNote(new Error(projectCopy.revealFailure));
     return found;
   }
-  if(t.question==null)return;replyTo=t.question;dismissed.delete(t.question);controls();
-  for(let i=0;i<40;i++){const e=(snapshot&&snapshot.events||[]).find(x=>x.layer==='chat'&&x.msg===t.question);
-    const b=e&&[...document.querySelectorAll('#messages .msg')].find(x=>x._k===e.id);
-    if(b){b.scrollIntoView({block:'center'});b.classList.add('flash');setTimeout(()=>b.classList.remove('flash'),1600);return true;}
-    await new Promise(r=>setTimeout(r,100));}
+  if(t.question==null)return;
+  const here=()=>currentPage==='project'&&snapshot?.folder===t.folder;
+  for(let i=0;i<40;i++){
+    if(!here())return false;
+    const e=(snapshot.events||[]).find(x=>x.layer==='chat'&&x.msg===t.question);
+    const find=()=>e&&[...document.querySelectorAll('#messages .msg')].find(x=>x._k===e.id);
+    if(e&&!showAll&&!find()){showAll=true;drawChat(true,true);}
+    const b=find();
+    if(b){
+      if(!$('prompt').value.trim()&&questions().length===1){dismissed.delete(t.question);controls();}   // 只定位到问题。几张卡一起等时，只有点「回复」才选中其中一张
+      b.scrollIntoView({block:'center'});b.classList.add('flash');setTimeout(()=>b.classList.remove('flash'),1600);return true;
+    }
+    await new Promise(r=>setTimeout(r,100));
+  }
+  if(here())errorNote(new Error(projectCopy.revealFailure));
   return false;}
 creator.onGoto(t=>{gotoNotice(t);});
 // 托盘里点退出、还有 AI 在干活：问一句再退，写清会停下谁；不退出就照旧在后台干
@@ -1735,6 +1829,7 @@ function quitWords(w){
   // 停下以后会怎样也说（只说「会停下」，用户不知道做了一半的会不会丢）：做好的文件留在项目里，下次打开能接着做；复制停下时没复制完的那个删掉（bring.cjs）
   const ai=parts.length,copying=typeof w.copying==='string';
   if(copying)parts.push('还有文件在往'+(w.copying?nameOf(w.copying):'项目')+'里复制');
+  if(w.exporting)parts.push('正在导出影片，退出会中断导出');
   if(!parts.length)return w.unsure?'电脑这会儿很忙，软件没问清还有没有 AI 在干活。可以等一会儿再退出；现在退出的话，还在干的活会停下，做好的文件都留着。':'还有 AI 在干活，退出会让这些活停下。';
   return parts.join('，')+'。'+(ai?'退出会让这些活停下，做好的文件都留着，下次打开可以接着做。':'')+(copying?(ai?'复制也会停下，':'退出会停止复制，复制好的留着，')+'没复制完的那个不留。':'');
 }
