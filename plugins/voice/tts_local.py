@@ -16,8 +16,9 @@ import sys
 import wave
 from pathlib import Path
 
-C_LIB, C_HEADER = 'sherpa-onnx-c-' + 'ap' + 'i.dll', 'c-' + 'ap' + 'i.h'
-FILES = (C_LIB, 'onnxruntime.dll', C_HEADER, 'kokoro/model.int8.onnx', 'kokoro/voices.bin', 'kokoro/tokens.txt', 'kokoro/lexicon-zh.txt')
+MAC = sys.platform == 'darwin'   # 苹果版的运行库是 .dylib，同一家、同一版
+C_LIB, C_HEADER = ('libsherpa-onnx-c-' + 'ap' + 'i.dylib' if MAC else 'sherpa-onnx-c-' + 'ap' + 'i.dll'), 'c-' + 'ap' + 'i.h'
+FILES = (C_LIB, 'libonnxruntime.dylib' if MAC else 'onnxruntime.dll', C_HEADER, 'kokoro/model.int8.onnx', 'kokoro/voices.bin', 'kokoro/tokens.txt', 'kokoro/lexicon-zh.txt')
 SCALARS = {'int32_t': ctypes.c_int32, 'int64_t': ctypes.c_int64, 'float': ctypes.c_float, 'double': ctypes.c_double}
 
 

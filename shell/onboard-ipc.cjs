@@ -30,10 +30,14 @@ const APP = '小薇';   // 和 core/bases/base.py 的 USER_DIR_NAME、shell/onbo
 // 软件自己代装的程序放在哪：和 shell/onboard_programs.py 的 programs_dir 同一个算法（shell/tests 两边对过）
 function programsDir(env = process.env) {
   if (env.CREATOR_PROGRAMS_DIR) return env.CREATOR_PROGRAMS_DIR;
-  const base = env.LOCALAPPDATA || path.join(require('node:os').homedir(), 'AppData', 'Local');
+  const home = require('node:os').homedir(), local = process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, 'AppData', 'Local');   // Mac 上没有 LOCALAPPDATA
+  const base = env.LOCALAPPDATA || local;
   return path.join(base, APP, 'programs');
 }
-const PATH_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
+const WIN = process.platform === 'win32';
+// 苹果版：命令没有后缀；npm 装的那两个在 <程序>/bin 里（和 shell/onboard_programs.py 的 PATH_DIRS 同一份）
+const PATH_DIRS = WIN ? ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'] : ['opencode', 'codebuddy', 'dsh/bin', 'mcode/bin', 'ffmpeg'];
+const FFMPEG = WIN ? 'ffmpeg.exe' : 'ffmpeg', FFPROBE = WIN ? 'ffprobe.exe' : 'ffprobe';
 // 启动时调一次：把代装的几个文件夹追加在这个进程 PATH 的最后（只改软件自己的进程，不改用户的 PATH）。
 // 桥接、核心、底座都从这里继承，shutil.which 就能找到；用户自己装的排在前面，先用用户自己的。
 // 核心的用户目录（core/bases/base.py 的 user_dir、shell/program_finder.py 的 user_dir 同一个算法）：找程序的两份记录放这里，成员改不了
@@ -93,7 +97,7 @@ function extendPath(env = process.env) {
 // 这台电脑上所有找得到的 ffmpeg，给导出挨个试显卡编码用：先照进程 PATH 从前到后（用户自己的 PATH、再是软件代装的文件夹；
 // 别处找到的 AI 程序文件夹排在最后，里面不会有 ffmpeg），再是找程序那一套在 PATH 以外找到的那一份（核心用户目录 找程序记录.json 里 ffmpeg 那一行）
 // 软件代装的 programs/ffmpeg 那一份永远排最后。回 [{path, from: 'path' | 'found' | 'own'}]，同一个文件只列一次，只看文件在不在，不起它
-function ffmpegCopies(env = process.env, name = 'ffmpeg.exe') {
+function ffmpegCopies(env = process.env, name = FFMPEG) {
   const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
   const own = path.join(programsDir(env), 'ffmpeg', name), seen = new Set(), out = [];
   const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -103,7 +107,7 @@ function ffmpegCopies(env = process.env, name = 'ffmpeg.exe') {
   try {
     const r = JSON.parse(fs.readFileSync(path.join(coreUserDir(env), RECORD), 'utf8').replace(/^\uFEFF/, ''));
     const stem = name.replace(/\.exe$/i, ''), row = r && r.programs && r.programs[stem];
-    if (row && typeof row.path === 'string' && path.isAbsolute(row.path) && /\.exe$/i.test(row.path)) add(row.path, 'found');
+    if (row && typeof row.path === 'string' && path.isAbsolute(row.path) && (/\.exe$/i.test(row.path) || !WIN)) add(row.path, 'found');
   } catch { /* 没有记录就不列这一份 */ }
   if (isFile(own)) out.push({ path: own, from: 'own' });
   return out;
@@ -329,7 +333,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
   // 软件自己要用的工具（处理视频的 ffmpeg、ffprobe）：电脑上没有就在后台装，用户不用做什么；进度和结果照样发给窗口。
   // 只看软件进程的 PATH：别处找到的 ffmpeg 不顶掉软件自带的那份，找程序那一套只把它记下来给设置看
   function ensureTools(sender, find = onPath) {
-    if (checking || closed || jobs.has('ffmpeg') || (find('ffmpeg.exe') && find('ffprobe.exe'))) return false;
+    if (checking || closed || jobs.has('ffmpeg') || (find(process.platform === 'darwin' ? 'ffmpeg' : 'ffmpeg.exe') && find(process.platform === 'darwin' ? 'ffprobe' : 'ffprobe.exe'))) return false;
     jobs.set('ffmpeg', { stage: 'queued', sender });
     queue.push('ffmpeg');
     send(sender, installEvent('ffmpeg', { stage: 'queued' }));
@@ -343,7 +347,8 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (checking) return { checking: true };
     if (jobs.has('ffmpeg')) { jobs.get('ffmpeg').sender = sender; return { busy: true }; }
     const own = path.join(programsDir(), 'ffmpeg');
-    if (['ffmpeg.exe', 'ffprobe.exe'].every(n => { try { return fs.statSync(path.join(own, n)).isFile(); } catch { return false; } })) return { already: true };
+    if ([FFMPEG, FFPROBE].every(n => { try { return fs.statSync(path.join(own, n)).isFile(); } catch { return false; } })) return { already: true };
+    if (!WIN && onPath(FFMPEG) && onPath(FFPROBE)) return { already: true };   // 苹果版：安装包里就带着，排在 PATH 最前，不另下一份
     if (closed) return { checking: true };
     jobs.set('ffmpeg', { stage: 'queued', sender });
     queue.push('ffmpeg');
@@ -352,12 +357,14 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     return { queued: true };
   }
   // 用户自己指程序在哪：系统的选文件窗口（只认 exe、cmd、bat），选了交给 Python 核对、记住；取消了回 {cancelled:true}
+  // 苹果上命令没有后缀，常在「.」开头的隐藏文件夹里，多半还是个链接：都显示出来，选中链接就要链接本身的路径；也可以直接选那个 App
   async function pick(sender, program) {
     let chosen = null, win;
     try { win = require('electron').BrowserWindow.fromWebContents(sender) || undefined; } catch { win = undefined; }
     const ask = choose || ((w, o) => require('electron').dialog.showOpenDialog(w, o));
     try {
-      const r = await ask(win, { properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'cmd', 'bat'] }] });
+      const r = await ask(win, WIN ? { properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'cmd', 'bat'] }] }
+        : { properties: ['openFile', 'showHiddenFiles', 'noResolveAliases'] });
       chosen = r && !r.canceled && Array.isArray(r.filePaths) && typeof r.filePaths[0] === 'string' ? r.filePaths[0] : null;
     } catch { chosen = null; }
     if (!chosen) return { cancelled: true };

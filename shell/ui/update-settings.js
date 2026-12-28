@@ -6,7 +6,7 @@
   var WORDS = '版本 关于 更新 升级 新版本 自动更新 检查更新 重启 换回 退回 恢复 旧版本';
   var ask = null, timer = null;   // ask：现在摆着哪个确认（restart、rollback）
 
-  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = root.CreatorMac ? root.CreatorMac.say(text) : text; return e; }
   function button(cls, text, on) { var b = el('button', cls, text); b.type = 'button'; if (on) b.onclick = on; return b; }
   function pad(n) { return String(n).padStart(2, '0'); }
   // 今天写「今天 14:20」，昨天写「昨天 14:20」，更早写「12 月 14 日」

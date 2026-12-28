@@ -31,7 +31,7 @@
       b.onclick = function () { if (root.PreviewUI) root.PreviewUI.open(r.rel, {from: b}); else api.openFile(r.rel).catch(function (e) { if (hooks.fail) hooks.fail(e); }); }; li.append(b); return li;   // 在软件里看（视频在软件里放），不跳到别的程序
     }
     li.append(el('span', 'fa-ref-name', r.name), el('span', 'fa-ref-note', '在项目外')); li.title = r.where;   // 完整位置放在鼠标停留的提示里，页面上只说在项目外
-    var s = el('button', 'side-link fa-ref-show', '在文件夹里显示'); s.type = 'button';
+    var s = el('button', 'side-link fa-ref-show', root.CreatorMac ? root.CreatorMac.say('在文件夹里显示') : '在文件夹里显示'); s.type = 'button';
     s.onclick = function () { api.revealRef(rel, i).catch(function (e) { if (hooks.fail) hooks.fail(e); }); }; li.append(s); return li;
   }
   function draw(info) {

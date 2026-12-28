@@ -6,7 +6,8 @@
 'use strict';
 const fs=require('node:fs');const path=require('node:path');const inside=require('../inside.cjs');
 
-const pathKey=s=>process.platform==='win32'||process.platform==='darwin'?s.toLowerCase():s;
+// 苹果：同一个名字有合着写和拆开写两种编码（é、が 这类，从别处拷来的文件常是拆开的），磁盘上存哪种都打得开，比名字时先统一成一种
+const pathKey=s=>process.platform==='win32'?s.toLowerCase():process.platform==='darwin'?s.normalize('NFC').toLowerCase():s;
 const same=(a,b)=>pathKey(a)===pathKey(b);
 function base(folder){if(typeof folder!=='string'||!folder)return null;try{return fs.realpathSync.native(folder);}catch{return null;}}
 // 一段段往下走：哪一段不在、是链接，都回 null

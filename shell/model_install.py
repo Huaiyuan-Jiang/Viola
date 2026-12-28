@@ -35,6 +35,12 @@ RUNTIME = dict(version='onnxruntime-directml 1.24.4', size=25112253, sha256='2f1
                urls=tuple(m + PYPI_PATH for m in ('https://mirrors.aliyun.com/pypi/packages/', 'https://mirrors.cloud.tencent.com/pypi/packages/',
                                                   'https://files.pythonhosted.org/packages/')),
                notice='ONNX Runtime (DirectML build) 1.24.4: MIT License, https://github.com/microsoft/onnxruntime\n')
+if base.MAC:   # 苹果：普通版的 ONNX Runtime（带 CoreML），PyPI 官方登记的校验值；只有苹果芯片的
+    PYPI_PATH = 'e9/f0/8a21ec0a97e40abb7d8da1e8b20fb9e1af509cc6d191f6faa75f73622fb2/onnxruntime-1.24.4-cp313-cp313-macosx_14_0_arm64.whl'
+    RUNTIME = dict(version='onnxruntime 1.24.4', size=17341922, sha256='e99a48078baaefa2b50fe5836c319499f71f13f76ed32d0211f39109147a49e0',
+                   urls=tuple(m + PYPI_PATH for m in ('https://mirrors.aliyun.com/pypi/packages/', 'https://mirrors.cloud.tencent.com/pypi/packages/',
+                                                      'https://files.pythonhosted.org/packages/')),
+                   notice='ONNX Runtime 1.24.4: MIT License, https://github.com/microsoft/onnxruntime\n')
 RUNTIME_PY = 'cp313'   # 轮子只给这一版 Python；发布包自带的就是 3.13
 
 
@@ -75,6 +81,7 @@ def ready(name, root=None):
 
 
 RUNTIME_THREADS = threading.Lock()
+MAC_ONLY = '{title}要苹果芯片和 macOS 14 或更新的系统，这台电脑装不了，所以没有下载。'
 
 
 class Job(base.Job):
@@ -96,6 +103,8 @@ class Job(base.Job):
         return mb + (0 if self.program == 'runtime' else MODELS[self.program]['size'] * 2 // (1024 * 1024) + 20)
 
     def no_space(self):
+        if sys.platform == 'darwin':   # 苹果没有盘符，写出来是一整条带用户名的路径
+            return f'硬盘空间不够，准备{self.title}要大约 {self.need_mb()} 兆。'
         drive = (Path(self.root).drive or str(self.root)).rstrip(':')
         return f'{drive} 盘空间不够，准备{self.title}要大约 {self.need_mb()} 兆。'
 
@@ -174,10 +183,13 @@ class Job(base.Job):
 
         @contextlib.contextmanager
         def held():
-            if os.name != 'nt' or self.program == 'runtime':   # 单独装运行库时，自己那把锁就是这一把
+            if self.program == 'runtime' or os.name != 'nt' and not base.MAC:   # 单独装运行库时，自己那把锁就是这一把
                 yield
                 return
-            import msvcrt
+            if base.MAC:
+                import fcntl
+            else:
+                import msvcrt
             self.root.mkdir(parents=True, exist_ok=True)
             if not RUNTIME_THREADS.acquire(timeout=max(30, self.wait * 10)):   # 同一个进程里的两份也排队
                 raise base.Failed('busy', f'另一条命令正在准备{TITLES["runtime"]}，等了一会儿还没好。过一会儿再试。')
@@ -187,7 +199,7 @@ class Job(base.Job):
                 while True:
                     try:
                         f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB) if base.MAC else msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                         break
                     except OSError:
                         self.check_stop()
@@ -201,7 +213,9 @@ class Job(base.Job):
         return held()
 
     def install_runtime(self):
-        if sys.version_info[:2] != (3, 13) or os.name != 'nt':
+        if base.MAC and not (base.MAC_ARM and sys.version_info[:2] == (3, 13) and int((base.platform.mac_ver()[0] or '0').split('.')[0]) >= 14):
+            raise base.Failed('unsupported', MAC_ONLY.replace('{title}', TITLES['runtime']))
+        if sys.version_info[:2] != (3, 13) or os.name != 'nt' and not base.MAC:
             raise base.Failed('unknown', f'这一版的{TITLES["runtime"]}只配 Windows 上的 Python 3.13，这台电脑上的不是。')
         wheel = self.get('onnxruntime-directml.whl', RUNTIME['size'], RUNTIME['sha256'], RUNTIME['urls'])
         built = self.staging / 'runtime'

@@ -20,6 +20,8 @@
   var SEP = /[\\/]/;
   var MAX_BACK = 300, MAX_GAPS = 6, MAX_GROUPS = 1000, BREAK = /[，。；;！!？、,]/;
   // 网络共享路径的开头：两个斜杠、主机名（字母数字开头）、一个斜杠（JSON 里转义成两个反斜杠的普通路径，后面的斜杠也是两个，不算）
+  // 苹果上没有盘符，绝对路径从用户文件夹、外接硬盘这些位置开头，只在苹果上认
+  var POSIX = root.CreatorMac || typeof process !== 'undefined' && process.platform === 'darwin' ? /^\/(?:Users|Volumes|private|tmp|var|Applications|Library|opt|usr)\// : null;
   var UNC = /^[\\/]{2}[A-Za-z0-9][\w.$-]*[\\/](?![\\/])/;
   var WEB = /\b[A-Za-z][A-Za-z0-9+.\-]{1,15}:\/\/[^\s<>"「」，。；！？、）】]+|\bwww\.[^\s<>"「」，。；！？、）】]+/gi, REF = /@「(?:「[^「」\n]*」|[^「」\n]){1,400}」/g;
 
@@ -64,6 +66,7 @@
         else if (/file$/i.test(text.slice(Math.max(0, i - 4), i)) && !/[A-Za-z0-9]/.test(text[i - 5] || '') && text.slice(i + 1, i + 3) === '//') drive = i - 4;   // file://主机/…、file:///根目录/…
         break;
       }
+      if (POSIX && c === '/' && edge(text[i - 1]) && POSIX.test(text.slice(i, i + 16))) { drive = i; break; }
       if (SEP.test(c) && SEP.test(text[i - 1] || '') && edge(text[i - 2]) && UNC.test(text.slice(i - 1, i + 300))) { drive = i - 1; break; }   // \\主机\共享
       if (c === '~' && SEP.test(text[i + 1] || '') && (i === 0 || SPACE.test(text[i - 1]) || SOFT.indexOf(text[i - 1]) >= 0 || HARD.indexOf(text[i - 1]) >= 0)) { if (gapStop < 0) outside = true; break; }   // ~/ 是用户目录
       if (SPACE.test(c)) { if (i + 1 < dot && SPACE.test(text[i + 1])) continue; if (++gaps > MAX_GAPS && gapStop < 0) gapStop = i + 1; }

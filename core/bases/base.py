@@ -248,6 +248,9 @@ def windowed(path):
 CARRIED = {'codex': (('store', 'OpenAI.Codex_2p2nqsd0c76g0', 'app/resources/codex.exe'), ('store', 'OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0', 'app/resources/codex.exe'),
                      ('glob', '{LOCALAPPDATA}/OpenAI/Codex/bin/*/codex.exe')),
            'claude': (('glob', '{LOCALAPPDATA}/Claude-Data/*/claude-code/*/*/claude.exe'), ('glob', '{APPDATA}/Claude/claude-code/*/*/claude.exe'))}
+if sys.platform == 'darwin':   # 苹果：桌面版把命令行放在 .app 里，Claude 桌面版下到自己的资源库文件夹
+    CARRIED = {'codex': (('glob', '/Applications/*/Contents/Resources/codex'), ('glob', '{HOME}/Applications/*/Contents/Resources/codex')),
+               'claude': (('glob', '{APPDATA}/Claude/claude-code/*/claude.app/Contents/MacOS/claude'), ('glob', '{APPDATA}/Claude/claude-code/*/claude'))}
 STORE_KEY = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
 
 
@@ -298,6 +301,14 @@ def carried(pid):
 def consented(name):
     from . import consent
     return consent.copy_for(name)
+
+
+def in_keychain(service, account):
+    """苹果：钥匙串里有没有这一条。只看在不在，不读内容，所以不会弹框问用户。"""
+    try:
+        return subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', service, '-a', account], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=HIDE).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def which(*names):
@@ -660,6 +671,16 @@ def utf8_console(args):
     # -P: it starts in the project folder and imports ctypes and subprocess, a member's own subprocess.py there must not be the one; -s: no user site
 
 
+def kept(args, member=None, env=None, cwd=None):
+    """苹果：经 keep.py 起 args 的命令行，它替作业对象看着，叫停、退出、软件没了都把起过的收干净。程序不在、不能运行，这里就照原样报。"""
+    from . import keep
+    first = str(args[0])
+    there = os.path.join(cwd, first) if cwd and os.sep in first else first   # 带斜杠的相对路径从它要在的文件夹算起，不从软件所在的算
+    if not shutil.which(there, path=(env or os.environ).get('PATH')):
+        raise PermissionError(13, 'Permission denied', first) if os.path.isfile(there) else FileNotFoundError(2, 'not found', first)
+    return keep.command(args, seat=bool(member))
+
+
 def spawn(args, member=None, **kw):
     """Popen, tied to its own job object the moment it exists (Windows): a stop ends it and all it started. Not started suspended: a
     suspended main thread is not woken by resuming the process, and a program that never runs holds up the desk.
@@ -668,7 +689,10 @@ def spawn(args, member=None, **kw):
         kw['env'] = dict(os.environ if kw.get('env') is None else kw['env'], **launch_env(args))
     if os.name != 'nt':
         kw.pop('creationflags', None)
-        return subprocess.Popen(args, creationflags=0, **kw)   # 0 is the only value other systems accept
+        keeping = sys.platform == 'darwin' and isinstance(args, (list, tuple)) and bool(args)
+        proc = subprocess.Popen(kept(args, member, kw.get('env'), kw.get('cwd')) if keeping else args, creationflags=0, **kw)   # 0 is the only value other systems accept
+        proc.kept = keeping
+        return proc
     if member:
         from . import lowbox
         if lowbox.on():
@@ -689,6 +713,8 @@ def release(proc):
 
 def kill_tree(proc):
     """Stop it and everything it started: its whole job object, then by process tree for what was started outside one."""
+    if sys.platform == 'darwin':
+        return _stop_kept(proc)
     if os.name != 'nt':
         return proc.kill()
     if getattr(proc, 'job', None):
@@ -696,6 +722,26 @@ def kill_tree(proc):
     try:
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL, capture_output=True, creationflags=HIDE, timeout=15)
     except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
+def _stop_kept(proc):
+    """苹果：先叫 keep.py 收（它记着见过的进程组），它没收完再照进程树收一遍。"""
+    from .. import onmac
+    if proc.poll() is not None:
+        return
+    if getattr(proc, 'kept', False):
+        proc.terminate()
+        try:
+            proc.wait(8)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    try:
+        onmac.kill_tree(proc.pid, wait=0.5)
+    except (OSError, AttributeError):
         pass
     if proc.poll() is None:
         proc.kill()

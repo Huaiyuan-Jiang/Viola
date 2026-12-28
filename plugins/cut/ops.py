@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -742,6 +743,19 @@ def bring_in(work, mrel, mpath):
     return rel, dest, f'{mrel} 在草稿区，剪辑页和导出读不到，已经复制到 {rel}，放的是那一份。'
 
 
+def sideways(path, kind):
+    """苹果上用：手机竖着拍的片子、照片，存的是横躺的画面加一个方向标记，ffprobe 报的宽高没转过来，照它建的画布就是横的。回真表示看的时候宽高要对调。"""
+    what = 'frame_side_data=rotation' if kind == 'image' else 'stream_side_data=rotation'
+    try:
+        done = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+#1', '-show_entries', what, '-of', 'json', str(path)],
+                              capture_output=True, timeout=20, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        data = json.loads(done.stdout.decode('utf-8', 'replace') or '{}')
+        turns = [side.get('rotation') for one in [*(data.get('streams') or []), *(data.get('frames') or [])] for side in one.get('side_data_list') or []]
+        return any(abs(round(float(turn))) % 180 == 90 for turn in turns if turn is not None)
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def probe(path):
     """{kind, width, height, duration, has_audio, fps}，读不出来回 None。"""
     try:
@@ -757,6 +771,8 @@ def probe(path):
         return None
     kind = media_kind(str(path))
     kind = 'audio' if not video else 'image' if kind == 'image' else 'video'
+    if video and sys.platform == 'darwin' and sideways(path, kind):
+        video['width'], video['height'] = video.get('height'), video.get('width')
     try:
         duration = float((data.get('format') or {}).get('duration') or 0)
     except ValueError:

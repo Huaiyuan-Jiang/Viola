@@ -42,7 +42,7 @@ def entry_dir(env=None):
     env = os.environ if env is None else env
     if env.get('CREATOR_LINK_DIR'):
         return Path(env['CREATOR_LINK_DIR'])
-    if os.name == 'nt' and env.get('LOCALAPPDATA'):
+    if (os.name == 'nt' or sys.platform == 'darwin') and env.get('LOCALAPPDATA'):   # shell/agent-link.cjs entryDir 是同一处
         return Path(env['LOCALAPPDATA']) / '小薇' / '接入'
     if sys.platform == 'darwin':
         return Path.home() / 'Library' / 'Application Support' / '小薇' / '接入'
@@ -68,11 +68,27 @@ def this_python():
     return str(packaged_python() or sys.executable)
 
 
+def mac_path(env):
+    """苹果：从访达打开的别的 AI 软件，PATH 只有系统那几处，它起的小薇也一样，成员就找不到 ffmpeg、node 和各家命令行。补上包里自带的、
+    窗口问过登录 shell 记下来的（shell/mac-runtime.cjs 的 path.json），和常见的几处；原来有的照旧排在前面。"""
+    try:
+        known = json.loads((Path(env.get('LOCALAPPDATA') or os.environ['LOCALAPPDATA']) / '小薇' / 'path.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, KeyError):
+        known = []
+    bundled, home = ROOT / 'runtime' / 'bin', Path.home()
+    env['PATH'] = os.pathsep.join(dict.fromkeys([*([str(bundled)] if bundled.is_dir() else []), *(p for p in str(env.get('PATH') or '').split(os.pathsep) if p),
+                                                 *(p for p in (known if isinstance(known, list) else []) if isinstance(p, str) and p.startswith('/')),
+                                                 '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+                                                 *(str(home / d) for d in ('.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin', '.volta/bin', '.opencode/bin', 'bin'))]))
+
+
 def own_python_first(env):
     """The `python` a member types is the software's own, as the launcher does for the window (shell/launcher/打开.cs): on a computer
     without Python it was the Microsoft Store's stand-in, which runs nothing, and no command of the software worked for a member that
     another AI program had called (headless/agent_host.py) or that was started from the command line (headless/cli.py). A user who named
     another one (CREATOR_PYTHON) gets that one. A source checkout ships none: the PATH stays as it is."""
+    if sys.platform == 'darwin':
+        mac_path(env)
     mine = packaged_python()
     if mine is None:
         return
@@ -540,16 +556,32 @@ def member_reason(env=None):
     env = os.environ if env is None else env
     if any(env.get(k) for k in MEMBER_KEYS):
         return 'env'
+    if sys.platform == 'darwin':
+        return 'job' if _under_keeper() else None
     if os.name != 'nt':
         return None
     return 'container' if _in_app_container() else 'job' if _in_seat_job() else None
+
+
+def _under_keeper():
+    """苹果：成员的程序都由 core/bases/keep.py 看着跑。往上数，有一个是它、又写着 seat，就是在成员下面。"""
+    try:
+        from core import onmac
+        pid, up = os.getpid(), []
+        while len(up) < 16 and (got := onmac._info(pid)) and got[0] > 1:
+            pid = got[0]
+            up.append(str(pid))
+        said = subprocess.run(['/bin/ps', '-ww', '-o', 'command=', '-p', ','.join(up)], stdin=subprocess.DEVNULL, capture_output=True, timeout=5).stdout if up else b''
+    except (OSError, AttributeError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(rb'core/bases/keep\.py \d+ seat ', said))
 
 
 def refuse_member():
     """PermissionError when a member started this command line: by the identity in its environment (common.assert_owner_caller), or, that wiped, by the
     job object its harness runs in. An AppContainer alone says nothing here: other programs may run the user's own commands in one."""
     assert_owner_caller()
-    if os.name == 'nt' and _in_seat_job():
+    if _in_seat_job() if os.name == 'nt' else sys.platform == 'darwin' and _under_keeper():
         raise PermissionError(MEMBER_WHY)
 
 

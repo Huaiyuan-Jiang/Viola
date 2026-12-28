@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -264,7 +265,7 @@ def command(ff, f, seg, frm, way):
         hw = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
         vf = f'{pick},scale_cuda={THUMB_W}:-2:format=nv12,hwdownload,format=nv12,showinfo'
     elif way == 'gpu-copy':
-        hw, vf = ['-hwaccel', 'cuda'], f'{pick},scale={THUMB_W}:-2,showinfo'
+        hw, vf = ['-hwaccel', 'videotoolbox' if sys.platform == 'darwin' else 'cuda'], f'{pick},scale={THUMB_W}:-2,showinfo'
     else:
         hw, vf = [], f'{pick},scale={THUMB_W}:-2,showinfo'
     seek = ['-ss', f'{frm + f.info["start"]:.3f}'] if frm > 0 else []
@@ -273,6 +274,8 @@ def command(ff, f, seg, frm, way):
 
 
 WAYS = ('gpu', 'gpu-copy', 'cpu')   # 先全在显卡上解码缩小；不行再显卡解码、处理器缩小；都不行才处理器
+if sys.platform == 'darwin':   # 苹果没有第一种
+    WAYS = WAYS[1:]
 
 
 class Job:
@@ -280,7 +283,9 @@ class Job:
 
     def __init__(self, ff, f):
         self.ff, self.f = ff, f
-        self.way = 'cpu' if f.info.get('codec') == 'av1' else f.meta().get('way') or WAYS[0]   # AV1 只用处理器解：剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿（见 shell/cut/export.cjs 的 HW_CODECS）
+        self.way = 'cpu' if f.info.get('codec') == 'av1' or sys.platform == 'darwin' and f.info.get('codec') == 'prores' else f.meta().get('way') or WAYS[0]   # AV1 只用处理器解：剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿（见 shell/cut/export.cjs 的 HW_CODECS）
+        if sys.platform == 'darwin' and self.way not in WAYS:   # 项目是从 Windows 搬来的，记着那边的解码办法
+            self.way = WAYS[0]
         self.start_seg()
 
     def start_seg(self):
@@ -548,6 +553,12 @@ def thin(items, n):
 
 
 def font(size):
+    if sys.platform == 'darwin':
+        for path in ('/System/Library/Fonts/Hiragino Sans GB.ttc', '/System/Library/Fonts/STHeiti Light.ttc', '/System/Library/Fonts/Supplemental/Arial Unicode.ttf'):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
     for name in ('msyh.ttc', 'msyhbd.ttc', 'simhei.ttf', 'arial.ttf', 'DejaVuSans.ttf', 'NotoSansCJK-Regular.ttc', 'PingFang.ttc'):
         for d in (os.path.join(os.environ.get('WINDIR') or 'C:/Windows/', 'Fonts'), '/usr/share/fonts/truetype/dejavu', '/System/Library/Fonts'):
             try:

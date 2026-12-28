@@ -54,8 +54,9 @@
     let out=String(text===null||text===undefined?'':text).replace(FILE_URL,m=>{try{return decodeURI(m);}catch(e){return m;}});
     const f=String(folder||'').replace(/[\\/]+$/,'');
     if(f){const parts=f.split(/[\\/]+/).filter(Boolean);
-      if(parts.length)out=out.replace(new RegExp('(?:file:\\/\\/\\/?)?'+parts.map(escapeRe).join('[\\\\/]+')+'(?:[\\\\/]+|(?=[\\s)）\\]>，。、；：`]|$))','gi'),m=>/[\\/]$/.test(m)?'':(name||parts[parts.length-1]));}
+      if(parts.length)out=out.replace(new RegExp('(?:file:\\/\\/\\/?)?'+(root.CreatorMac?'\\/?':'')+parts.map(escapeRe).join('[\\\\/]+')+'(?:[\\\\/]+|(?=[\\s)）\\]>，。、；：`]|$))','gi'),m=>/[\\/]$/.test(m)?'':(name||parts[parts.length-1]));}
     out=out.replace(LOCAL_LINK,'$1').replace(CREATOR,(m,dir,file)=>file||'软件的工作文件夹').replace(LOCAL_PATH,'$1');
+    if(root.CreatorMac)out=root.CreatorMac.localPaths(out);   // 苹果上的本机路径写法不一样，见 ui/os-mac.js
     return out.replace(ECHO,(m,said,at,whole)=>whole.slice(0,at).replace(/[`*\s]+$/,'').endsWith(said.trim())?'':m);
   }
   function excerpt(text,max){

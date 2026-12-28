@@ -8,6 +8,7 @@ import re
 
 from . import colorkit, filter_lib as lib, grade
 from .main import Bad
+from .new_files import link_new
 
 USAGE = ('cut filter list [分类]（看全部滤镜：' + '、'.join(lib.CATS) + '）；'
          'cut filter 集名 滤镜名 片段或画面轨 … [--mix 0 到 1] [--why 为什么]（套上，--mix 是强度，不写是 1）；'
@@ -119,7 +120,7 @@ def ensure_cube(work, fid, *, text=None):
         try:
             tmp.write_text(text, encoding='utf-8', newline='\n')
             try:
-                (os.rename if os.name == 'nt' else os.link)(tmp, path)
+                (os.rename if os.name == 'nt' else link_new)(tmp, path)
             except FileExistsError:
                 continue
         finally:

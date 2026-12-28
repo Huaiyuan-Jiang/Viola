@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -190,7 +191,8 @@ def _record_once(work, log, names):
                 if os.name == 'nt':
                     os.rename(temp, log)
                 else:
-                    os.link(temp, log)
+                    from .new_files import link_new
+                    link_new(temp, log)
             except FileExistsError:
                 return None
         else:
@@ -310,7 +312,7 @@ DEAF_ALONE = '软件查过：未配本机转写，当前任务没有能直接听
 HEARS = ('CREATOR_TRANSCRIBE_CMD', 'CREATOR_TRANSCRIBE_TIMED_CMD', 'CREATOR_TRANSCRIBE_TEXT_CMD')   # and a 转写命令*.json beside any plugin
 
 
-ASR = ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt',
+ASR = (*(('libsherpa-onnx-c-' + 'ap' + 'i.dylib', 'libonnxruntime.dylib') if sys.platform == 'darwin' else ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll')), 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt',
        'silero_vad.onnx')   # what the software's own local transcription needs (plugins/material/local_asr.py FILES, which this plugin may not import)
 
 
@@ -320,11 +322,17 @@ def local_asr(programs):
     return all((folder / f).is_file() for f in ASR)
 
 
+def own_command():
+    """On a Mac the owner's command is kept in the user folder, not beside a plugin: nothing may be written inside the .app (shell/settings.cjs, cmdDir)."""
+    user = os.environ.get('CREATOR_USER_DIR')   # the desk hands it on; a plugin may not look for the home folder itself
+    return sys.platform == 'darwin' and bool(user) and any((Path(user) / '转写').glob('转写命令*.json'))
+
+
 def deaf(plugins, served, programs):
     """No way to turn speech into words is set up: none of the variables a plugin reads it from, no settings file for it beside a plugin, no service,
     and not the software's own local transcription either (told nothing hears, weaker models cut the talk into 60-second pieces for a
     listening helper and missed the cuts, when material would have given every word's time)."""
-    return (not any(os.environ.get(h) for h in HEARS) and not any(Path(plugins).glob('*/转写命令*.json')) and not served(plugins)
+    return (not any(os.environ.get(h) for h in HEARS) and not any(Path(plugins).glob('*/转写命令*.json')) and not own_command() and not served(plugins)
             and not local_asr(programs))
 
 

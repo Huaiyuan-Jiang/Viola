@@ -2,6 +2,7 @@
 Pillow 是可选的：没装时 need() 照实说少了什么、怎么装。"""
 import json
 import re
+import sys
 
 from .common import Bad, font_file, rgb
 from . import words
@@ -23,12 +24,30 @@ def need():
 _FONTS = {}
 
 
+def face(path, bold=False):
+    """字体合集（.ttc）里用第几个。苹果自带的多半是合集，头一个常是繁体或者细的：先挑简体，再照要不要粗挑。别的系统照旧用头一个。"""
+    if sys.platform != 'darwin' or path.suffix.lower() != '.ttc':
+        return 0
+    best, most = 0, None
+    for i in range(40):
+        try:
+            family, style = (x or '' for x in ImageFont.truetype(str(path), 12, index=i).getname())
+        except OSError:
+            break
+        heavy = 2 if re.search(r'bold|heavy|black|\bW[6-9]\b', style, re.I) else 1 if re.search('medium', style, re.I) else 0
+        plain = 2 if re.fullmatch(r'regular|roman|book|W3', style, re.I) else 1 if not heavy else 0
+        score = (bool(re.search(r'(?:^|\s)(?:SC|CN|GB)(?:\s|$)', family)), not family.startswith('.'), heavy if bold else plain)
+        if most is None or score > most:
+            best, most = i, score
+    return best
+
+
 def font(work, style, px, bold=False):
     key = (style.get('font_bold') if bold and style.get('font_bold') else style.get('font'), bold, int(px))
     if key not in _FONTS:
         path = font_file(work, key[0], bold=bold and not style.get('font_bold'))
         try:
-            _FONTS[key] = ImageFont.truetype(str(path), max(4, int(px)), index=0)
+            _FONTS[key] = ImageFont.truetype(str(path), max(4, int(px)), index=face(path, bold))
         except OSError:
             raise Bad(f'字体文件 {path.name} 打不开（不是字体，或者坏了）。换一个字体文件。')
     return _FONTS[key]

@@ -17,6 +17,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if sys.platform == 'darwin':   # 从终端、从别的 AI 软件起来的没有窗口替它补这两样：和 shell/mac-runtime.cjs、core/onmac.py 是同一处
+    os.environ.setdefault('APPDATA', str(Path.home() / 'Library' / 'Application Support'))
+    os.environ.setdefault('LOCALAPPDATA', str(Path.home() / 'Library' / 'Application Support' / '小薇' / '本机'))
 VERSION = '0.1.0-headless'
 # The plugins headless runs, one list for the command line and the controller: OWN have a command of their own, GENERIC go through `plugin`.
 OWN_PLUGINS = ('material', 'gen', 'assets', 'usage')
@@ -160,6 +163,10 @@ def find_cut_app(env=None, root=None):
         app = _given_cut_app(given)
         if app is not None:
             return dict(app=app, source='env', ignored=False, missing=[])
+    if sys.platform == 'darwin' and (macos := root.parents[1] / 'MacOS').is_dir():   # root is 小薇.app/Contents/Resources/app: the app's own program, alone (as shell/main.cjs does when packed)
+        own = next((p for p in sorted(macos.iterdir()) if p.is_file() and os.access(p, os.X_OK)), None)
+        if own is not None:
+            return dict(app=[str(own)], source='found', ignored=bool(given), missing=[])
     shell = root / 'shell'
     exe = electron_program(root)
     missing = [] if exe is not None else [str(shell / 'node_modules' / 'electron' / 'dist' / ('electron.exe' if os.name == 'nt' else 'electron'))]
@@ -407,6 +414,10 @@ def process_started(pid):
             return round((times[0].value - 116444736000000000) / 1e7, 2)
         finally:
             k.CloseHandle(handle)
+    if sys.platform == 'darwin':   # 苹果没有 /proc
+        from core import onmac
+        began = onmac.started(pid)
+        return round(began, 2) if began else None
     try:
         os.kill(pid, 0)
     except PermissionError:

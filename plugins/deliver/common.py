@@ -4,6 +4,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 from .new_files import publish, save_new
@@ -150,6 +151,9 @@ def find_font(work, wanted='', bold=False):
         if os.environ.get(var):
             dirs.append(Path(os.environ[var]) / 'Fonts')
     dirs += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path('/usr/share/fonts')]
+    if sys.platform == 'darwin':   # 出 PDF 的库只认 TrueType 字形，冬青黑体、苹方用不了，用华文黑体
+        dirs += [Path('/System/Library/Fonts/Supplemental'), Path.home() / 'Library' / 'Fonts']
+        names = (*(('STHeiti Medium.ttc',) if bold else ('STHeiti Light.ttc',)), 'Arial Unicode.ttf', 'Songti.ttc', *names)
     if wanted:   # 只认一个文件名，在上面这几个字体文件夹里找：写路径的（绝对路径、..、斜杠）不去读，免得借它读项目外面和 .creator 里的文件
         if wanted != Path(wanted).name or '\\' in wanted or '/' in wanted or wanted in ('.', '..') or ':' in wanted:
             return None

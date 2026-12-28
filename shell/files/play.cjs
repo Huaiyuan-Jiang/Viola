@@ -94,7 +94,8 @@ const jobs=new Map();   // 名字 -> {state:'queued'|'running'|'done'|'failed', 
 const JOB_MAX=500;
 let playing=null,overBudget=false;   // 播放器最近取的那份，拖动进度条还会再取
 let chain=Promise.resolve(),encoderOk=null;
-const ENCODERS=['h264_nvenc','h264_qsv','h264_amf'];
+const MAC=process.platform==='darwin';
+const ENCODERS=MAC?['h264_videotoolbox']:['h264_nvenc','h264_qsv','h264_amf'];   // Mac 上只有系统的硬件编码 videotoolbox
 function encoders(){const want=process.env.CREATOR_FILES_ENCODER;if(want&&ENCODERS.includes(want))return [want];return encoderOk?[encoderOk,...ENCODERS.filter(x=>x!==encoderOk)]:ENCODERS.slice();}
 const sizeOf=f=>{try{return fs.statSync(f).size;}catch{return 0;}};
 function cachedJob(key){
@@ -133,6 +134,7 @@ function encArgs(enc){
   if(enc==='h264_nvenc')return ['-c:v','h264_nvenc','-preset','p4','-rc','vbr','-cq','23','-b:v','0','-maxrate','20M','-bufsize','40M'];
   if(enc==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality','23','-bf','0'];   // 不带 B 帧：有一帧停了很久的录屏，带着会把停住前后那两帧的时刻写错
   if(enc==='h264_amf')return ['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','22','-qp_p','24'];
+  if(enc==='h264_videotoolbox')return ['-c:v','h264_videotoolbox','-b:v','8M',...cutMedia.VT_FREE];   // Mac：只给平均码率，Intel 和苹果芯片都认，缘由见 cut/media.cjs 的 VT_FREE
   return ['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','20M','-bufsize','40M'];
 }
 const CPU='libx264';
@@ -146,7 +148,7 @@ const av1=v=>String(v&&v.codec_name||'')==='av1',made=data=>(data&&av1(streams(d
 function videoArgs(enc,how,abs,out,v,hasAudio,limit){
   const H=heightOf(v),map=['-map','0:v:0',...(hasAudio?['-map','0:a:0']:[]),...(limit>0?['-t',String(limit)]:[])],audio=hasAudio?AAC:['-an'];
   if(how==='cuda')return [...HEAD,'-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','4','-i',abs,...map,'-vf','scale_cuda=-2:'+H+':format=nv12',...encArgs(enc),'-g','50',...audio,...TAIL(out)];
-  const hw=enc===CPU||av1(v)?[]:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:[];   // 退回处理器时也用处理器解
+  const hw=enc===CPU||how==='cpu'||av1(v)||MAC&&String(v&&v.codec_name||'')==='prores'?[]:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:[];   // 退回处理器时也用处理器解
   return [...HEAD,...hw,'-i',abs,...map,'-vf','scale=-2:'+H+',format=nv12',...encArgs(enc),'-g','50',...audio,...TAIL(out)];
 }
 function remuxArgs(abs,out,hasAudio,copyAudio){
@@ -154,10 +156,13 @@ function remuxArgs(abs,out,hasAudio,copyAudio){
 }
 function audioArgs(abs,out){return [...HEAD,'-i',abs,'-map','0:a:0','-vn',...AAC.slice(0,2),'-b:a','192k',...TAIL(out)];}
 function imageArgs(abs,out){return ['-hide_banner','-nostdin','-loglevel','error','-i',abs,'-frames:v','1','-vf',"scale='min(4096,iw)':-2",'-f','image2','-c:v','png','-y',out];}
+// 苹果自带的看图转换：手机拍的 heic 是一格格拼起来的，自带的 ffmpeg 只解得出其中一格。转成 jpeg（带着拍摄方向，播放器认内容不认扩展名）
+const SIPS='/usr/bin/sips';
+const sipsArgs=(abs,out)=>['-s','format','jpeg','-s','formatOptions','90',abs,'--out',out];
 
 const TIME=/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/;
-async function once(rec,args,duration){
-  const j=cutMedia.run(args,{mode:'lines',max:1e6,onLine:l=>{const m=TIME.exec(l);if(m&&duration>0){const t=Number(m[1])*3600+Number(m[2])*60+Number(m[3]);rec.pct=Math.max(rec.pct,Math.min(99,Math.round(t/duration*100)));}}});
+async function once(rec,args,duration,exe){
+  const j=cutMedia.run(args,{...(exe?{exe}:{}),mode:'lines',max:1e6,onLine:l=>{const m=TIME.exec(l);if(m&&duration>0){const t=Number(m[1])*3600+Number(m[2])*60+Number(m[3]);rec.pct=Math.max(rec.pct,Math.min(99,Math.round(t/duration*100)));}}});
   rec.job=j;let r;try{r=await j.promise;}finally{rec.job=null;}
   return r;
 }
@@ -167,21 +172,21 @@ async function convert(rec,hit,plan,data){
   const done=()=>{if(sizeOf(tmp)>0){fs.renameSync(tmp,rec.file);prune(rec);return true;}return false;};
   const clean=()=>{try{fs.unlinkSync(tmp);}catch{}};
   const tries=[];
-  if(plan.how==='image')tries.push(()=>imageArgs(hit.abs,tmp));
+  if(plan.how==='image'){tries.push(()=>imageArgs(hit.abs,tmp));if(MAC)tries[/^hei[cf]$/.test(ext(hit.rel))?'unshift':'push'](Object.assign(()=>sipsArgs(hit.abs,tmp),{exe:SIPS}));}
   else if(plan.how==='audio')tries.push(()=>audioArgs(hit.abs,tmp));
   else{
     if(plan.how==='remux')tries.push(()=>remuxArgs(hit.abs,tmp,!!a,plan.copyAudio));
     const turned=Math.abs(rotation(v))%360>0.5;
-    for(const enc of encoders())for(const how of enc==='h264_nvenc'&&!turned&&CUDA_DEC.has(String(v&&v.codec_name||''))?['cuda','plain']:['plain'])tries.push(Object.assign(()=>videoArgs(enc,how,hit.abs,tmp,v,!!a,rec.limit),{enc}));
+    for(const enc of encoders())for(const how of enc==='h264_nvenc'&&!turned&&CUDA_DEC.has(String(v&&v.codec_name||''))?['cuda','plain']:MAC?['plain','cpu']:['plain'])tries.push(Object.assign(()=>videoArgs(enc,how,hit.abs,tmp,v,!!a,rec.limit),{enc}));
     if(!process.env.CREATOR_FILES_ENCODER)tries.push(Object.assign(()=>videoArgs(CPU,'plain',hit.abs,tmp,v,!!a,rec.limit),{enc:CPU}));   // 显卡的都编不成：最后退回处理器
   }
   let last='';
   for(const t of tries){
     if(rec.stopped)return false;
     if(t.enc===CPU)rec.cpu=true;   // 转着的时候页面就知道是处理器在转（会慢些），不用等转完
-    rec.pct=0;rec.started=Date.now();const r=await once(rec,t(),dur);
+    rec.pct=0;rec.started=Date.now();const r=await once(rec,t(),dur,t.exe);
     if(r.killed||rec.stopped){clean();return false;}
-    if(r.code===0&&done()){if(t.enc&&t.enc!==CPU)encoderOk=t.enc;return true;}
+    if(r.code===0&&!r.lost&&done()){if(t.enc&&t.enc!==CPU)encoderOk=t.enc;return true;}
     last=String(r.last||'').slice(-300);clean();
   }
   rec.why=plan.how==='video'||plan.how==='remux'?'gpu':'decode';rec.detail=last;return false;

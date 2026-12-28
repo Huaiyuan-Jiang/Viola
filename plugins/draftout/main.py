@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +28,35 @@ MARK = '剪映草稿说明.txt'
 PACK_DIR = Path(__file__).resolve().parent / 'pack'
 PACK_BAT = '双击安装剪映草稿.bat'
 BUSY = '正在导出'   # 临时文件夹里的占用标记：导的人一直锁着它，锁得上就是那一次已经断了
+MAC = sys.platform == 'darwin'
+# 苹果上草稿的默认位置（相对用户的「影片」文件夹）：国内的剪映专业版，和国外的 CapCut
+MAC_DRAFTS = (('剪映', 'JianyingPro/User Data/Projects/com.lveditor.draft'), ('CapCut', 'CapCut/User Data/Projects/com.lveditor.draft'))
+
+
+def mac_drafts():
+    """这台苹果电脑上真有的草稿位置：[(哪个软件, 给人看的路径)]。在软件里改过位置的，照设置文件里写的。路径里的家写成 ~，不带用户名。"""
+    movies, found = os.environ.get('CREATOR_MOVIES_DIR'), []   # 「影片」在哪由核心告诉（core/onmac.py 的 for_plugins），插件不自己找
+    if not movies:
+        return found
+    home = Path(movies).parent
+    for app, rel in MAC_DRAFTS:
+        at = Path(movies) / rel
+        try:
+            said = (at.parents[1] / 'Config' / 'globalSetting').read_text(encoding='utf-8', errors='replace')
+            own = re.search(r'(?m)^\s*currentCustomDraftPath\s*=\s*"?(/.+?)"?\s*$', said)
+            if own and Path(own[1]).is_dir():
+                at = Path(own[1])
+        except OSError:
+            pass
+        if at.is_dir():
+            found.append((app, '~/' + at.relative_to(home).as_posix() if home in at.parents else at.as_posix()))
+    return found
+
+
+def mac_where(here=False):
+    """苹果上告诉人放哪、怎么走到那儿。here：说给这台电脑的用户听，照这台上真有的说；写进文件的会跟着草稿发给别人，只说默认位置。"""
+    places = here and mac_drafts() or [(app, '~/Movies/' + rel) for app, rel in MAC_DRAFTS]
+    return '苹果电脑（Mac）上的草稿位置：' + '；'.join(f'{app}{" " if app.isascii() else ""}在 {at}' for app, at in places) + '。在访达里按 Shift（⇧）+ Command（⌘）+ G，把路径粘进去就到了。'
 
 
 def plain(message):
@@ -218,6 +248,7 @@ def pack_readme(name):
                       '4. 草稿里的素材都在草稿文件夹自己里面，不依赖原来的电脑和盘符；装的时候会把草稿文件夹从这里「搬」进剪映的草稿位置。你后来放进去的、改过的文件不会搬，会留在这里，删安装包之前先看一眼。'
                       '剪映的草稿位置在 C 盘的话，C 盘要有放得下素材的空位。装到一半断了，重新双击就能接着装。',
                       '5. 剪映打开一次就会把草稿改成它自己的加密格式，所以请先装好再打开，别拿打开过的草稿去重装。', '',
+                      f'那个 bat 只能在 Windows 上用。苹果电脑（Mac）上请自己把草稿文件夹「{name}」整个复制进剪映的草稿位置。' + mac_where() if MAC else
                       '只做了 Windows 版。Mac 版的剪映草稿位置和装法没做，Mac 上请自己把草稿文件夹复制进剪映的草稿位置（剪映「设置 → 草稿位置」里写着在哪）。', '',
                       '装不上时，把窗口里红色的字截图发给我。', ''])
 
@@ -246,6 +277,7 @@ def guide(name, notes, raw=(), bare=()):
     lines = [f'这份剪映草稿由小薇从时间线「{name}」导出。',
              '',
              '怎么打开：先关掉剪映，把整个文件夹复制进剪映的草稿目录（剪映「设置 → 草稿位置」里写着在哪），再打开剪映，首页就有它。',
+             *([mac_where()] if MAC else []),
              '素材在这个文件夹自己的 video、audio、image 里，草稿里写的是剪映的占位路径，不依赖原来的位置，换电脑也能开。',
              '剪映打开一次就会把草稿改成加密格式。要改时间线请回软件里改了重新导出，不要拿剪映打开过的那份再导。',
              '', *raw]
@@ -359,6 +391,8 @@ def run(args, ctx):
     lines.append('自查：' + ('编号、引用、素材文件、占位路径都对得上。' if not problems else '有问题：' + '；'.join(problems[:5])))
     lines.append('交给用户时说清楚：把整个文件夹复制进剪映的草稿目录再打开剪映；还没在剪映里打开过的就照实说没打开过。'
                  '交付前用 draftcheck 查一遍这个文件夹。' + ('草稿里有硬链接的素材（--link）：别对这些文件用 ffmpeg -y 原地重写，会连项目里的原素材一起改掉；项目里这几份素材 cut 也不会再读，重新导出也不会解除旧稿里的硬链接。要接着改片，请用独立副本替换旧稿里的硬链接。' if p['link'] else ''))
+    if MAC:
+        lines.append(mac_where(here=True) + '把这句告诉用户。这份草稿还没有在苹果版的剪映里打开过。')
     if callable(ctx.get('emit')):
         try:
             ctx['emit']('exported', path=rel, tracks=len(content['tracks']), segments=segs)

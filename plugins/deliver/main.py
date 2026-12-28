@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from . import archive, board, compare, docs, listen, pack, pr
@@ -273,7 +274,10 @@ def scrub(text, ctx, home=False):
     for base in {str(root), str(root.resolve()), os.path.abspath(root)}:
         for form in sorted({base, base.replace('\\', '/'), base.replace('\\', '\\\\')}, key=len, reverse=True):   # 最后一种是 repr 里的样子
             out = re.sub(re.escape(form) + r'(\\\\|[\\/])?', '', out, flags=re.I)
-    return re.sub(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:*?"<>|]+', '~', out) if home else out
+    if not home:
+        return out
+    out = re.sub(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:*?"<>|]+', '~', out)
+    return re.sub(r'(?<![\w.])/(?:Users|home)/[^/\s:*?"<>|]+', '~', out) if sys.platform == 'darwin' else out   # Mac 的用户目录
 
 
 def busy(error, ctx):

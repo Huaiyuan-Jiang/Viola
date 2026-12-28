@@ -1,0 +1,91 @@
+# 打苹果版 Beta 的安装包，装上以后从头到尾走一遍。只在 pr/mac-beta 开头的分支上跑，只用 GitHub 的标准机器。
+# 出来的安装包和自查结果放在这次运行的附件里，发布时用的就是走过这一遍的那个文件。
+name: mac-beta
+on:
+  push:
+    branches: ['pr/mac-beta*']
+permissions:
+  contents: read
+concurrency:
+  group: mac-beta-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SEQ: '36'
+  CREATOR_TELEMETRY: 'off'
+  APP: /Applications/小薇.app/Contents/Resources/app
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: macos-15}
+          - {arch: x64, runner: macos-15-intel}
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with: {fetch-depth: 1, persist-credentials: false}
+      - uses: actions/cache@v4
+        with:
+          path: ~/xiaowei-mac-cache
+          key: mac-${{ matrix.arch }}-${{ hashFiles('tools/make_release_mac.py', 'tools/python_runtime.py') }}
+          restore-keys: mac-${{ matrix.arch }}-
+      - name: 打包
+        timeout-minutes: 14
+        run: |
+          bash tools/mac/build.sh out/pack
+          mv out/pack/小薇.app /tmp/刚摆好的.app
+      - name: 装上（从 dmg 拷进应用程序）
+        timeout-minutes: 5
+        run: |
+          DMG="$(ls "$PWD"/out/pack/*.dmg)"; echo "DMG=$DMG" >> "$GITHUB_ENV"
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/xw-dmg "$DMG"
+          ls -la /tmp/xw-dmg
+          ditto "/tmp/xw-dmg/小薇.app" "/Applications/小薇.app"
+          hdiutil detach /tmp/xw-dmg
+          rm -rf /tmp/刚摆好的.app
+          PATH="$APP/runtime/bin:$PATH" bash tools/mac/make_clip.sh out/clip
+      - name: 第一眼
+        id: look
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node tools/mac/first_look.mjs --app "/Applications/小薇.app" --out out/checks/look
+      - name: 走一遍
+        id: walk
+        continue-on-error: true
+        timeout-minutes: 14
+        run: PATH="$APP/runtime/bin:$PATH" node tools/mac/walk.mjs --app "/Applications/小薇.app" --clip out/clip --out out/checks/walk --minutes 12
+      - name: 各样自查
+        id: checks
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash tools/mac/checks.sh "/Applications/小薇.app" out/checks "$DMG"
+      - name: 成员命令
+        id: member
+        continue-on-error: true
+        timeout-minutes: 12
+        run: PATH="$APP/runtime/python/bin:$APP/runtime/bin:$PATH" "$APP/runtime/python/bin/python3" -B tools/mac/member_run.py --app "$APP" --clip "out/clip/试片.mp4" --out out/checks/member --minutes 10
+      - name: 要下载的两样（本机转写装完会拿一小段人声试转，动画组件下完做一段标题）
+        id: more
+        if: matrix.arch == 'arm64'
+        continue-on-error: true
+        timeout-minutes: 14
+        run: |
+          PY="$APP/runtime/python/bin/python3"; export PATH="$APP/runtime/python/bin:$APP/runtime/bin:$PATH"; mkdir -p out/checks; A=0; B=0
+          "$PY" -B "$APP/shell/onboard_install.py" --cli asr > out/checks/asr.txt 2>&1 || A=$?; tail -3 out/checks/asr.txt; echo "装本机转写，退出码 $A"
+          "$PY" -B tools/mac/member_run.py --app "$APP" --clip "out/clip/试片.mp4" --out out/checks/member_more --minutes 8 --download --only 动画,转写 || B=$?
+          [ "$A$B" = 00 ]
+      - name: 指纹
+        run: |
+          cat out/pack/build.json
+          (cd out/pack && shasum -a 256 *.dmg)
+          echo "第一眼 ${{ steps.look.outcome }}，走一遍 ${{ steps.walk.outcome }}，各样自查 ${{ steps.checks.outcome }}，成员命令 ${{ steps.member.outcome }}，要下载的两样 ${{ steps.more.outcome }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'checks-${{ matrix.arch }}', path: out/checks, retention-days: 5}
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'arm64'
+        with: {name: 'pack-${{ matrix.arch }}', path: out/pack, retention-days: 5, compression-level: 0}

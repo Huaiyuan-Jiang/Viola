@@ -4,6 +4,7 @@
 (function(root){
   'use strict';
   const T=root.THREE,C=root.THREE_CONTROLS,S=root.PrevisScene;
+  const mod=root.CreatorMac?root.CreatorMac.mod:e=>e.ctrlKey;   // 苹果上按 Command（ui/os-mac.js）
   const D=Math.PI/180;
   const SKIN='#e9c9a8';
   function create(host,cb){
@@ -218,7 +219,7 @@
     // 吸附：开着时移动 0.1 米、旋转 15 度、缩放 0.1 倍一格；拖的时候按住 Ctrl 临时反过来
     let snapOn=false,ctrlDown=false;
     function applySnap(){const on=snapOn!==ctrlDown;gizmo.setTranslationSnap(on?0.1:null);gizmo.setRotationSnap(on?15*D:null);gizmo.setScaleSnap(on?0.1:null);}
-    const keySnap=e=>{const c=e.ctrlKey;if(c!==ctrlDown){ctrlDown=c;applySnap();}};window.addEventListener('keydown',keySnap,true);window.addEventListener('keyup',keySnap,true);
+    const keySnap=e=>{const c=mod(e);if(c!==ctrlDown){ctrlDown=c;applySnap();}};window.addEventListener('keydown',keySnap,true);window.addEventListener('keyup',keySnap,true);
     function setSnap(on){snapOn=!!on;applySnap();}
     function setJointEdit(v){const old=jointEdit;jointEdit=v&&v.id&&v.joint?{id:v.id,joint:v.joint}:null;if(JSON.stringify(old)===JSON.stringify(jointEdit))return;if(doc)setDoc(doc);}
     // 落地：选中的每一样往下挪，让它在画面里最低的地方正好贴着 z=0；返回每一样的新位置（它父亲坐标里的）
@@ -243,7 +244,7 @@
     function topAt(cx,cy){const v=ndcOf(cx,cy);if(Math.abs(v.x)>1||Math.abs(v.y)>1)return null;ray.setFromCamera(v,looking?shotCam:eye);const cp=looking?looking.pos:[eye.position.x,eye.position.y,eye.position.z];const cut=hiddenAt(cp);
       const h=ray.intersectObjects(world.children,true).find(x=>x.object.visible&&x.object.userData.id&&!cut.has(x.object.userData.id)&&visibleUp(x.object));if(!h)return null;
       let e2=nodes.get(h.object.userData.id);while(e2&&e2.kind==='obj'&&e2.o.parent&&nodes.has(e2.o.parent))e2=nodes.get(e2.o.parent);return e2?{id:e2.o.id,point:h.point}:null;}
-    canvas.addEventListener('pointerdown',e=>{if(e.button!==0||playing||meshEditOn()||gizmo.axis!==null||gizmo.dragging||e.shiftKey||e.ctrlKey||e.altKey)return;const hit=topAt(e.clientX,e.clientY);if(!hit)return;
+    canvas.addEventListener('pointerdown',e=>{if(e.button!==0||playing||meshEditOn()||gizmo.axis!==null||gizmo.dragging||e.shiftKey||mod(e)||e.altKey)return;const hit=topAt(e.clientX,e.clientY);if(!hit)return;
       const e0=nodes.get(hit.id);if(!e0||e0.kind!=='obj'||e0.o.locked)return;e.stopImmediatePropagation();
       const ids=sel.has(hit.id)?[...sel].filter(id=>nodes.has(id)&&nodes.get(id).kind==='obj'&&!nodes.get(id).o.locked):[hit.id];
       grab={id:hit.id,x:e.clientX,y:e.clientY,moving:false,plane:new T.Plane(new T.Vector3(0,0,1),-hit.point.z),start:hit.point.clone(),items:ids.map(id=>{const n=nodes.get(id).node;return {id,n,w:n.getWorldPosition(new T.Vector3())};})};
@@ -263,7 +264,7 @@
       let id=hits.length?hits[0].object.userData.id:null;
       // 点到组里的东西：选最外面那个组；按住 Alt 选点到的那一件
       if(id&&!e.altKey){let e2=nodes.get(id);while(e2&&e2.kind==='obj'&&e2.o.parent&&nodes.has(e2.o.parent))e2=nodes.get(e2.o.parent);if(e2)id=e2.o.id;}
-      if(cb.onPick)cb.onPick(id,e.shiftKey||e.ctrlKey);});
+      if(cb.onPick)cb.onPick(id,e.shiftKey||mod(e));});
     const visibleUp=o=>{for(let x=o;x;x=x.parent)if(!x.visible)return false;return true;};
     canvas.addEventListener('contextmenu',e=>e.preventDefault());
     orbit.addEventListener('change',invalidate);

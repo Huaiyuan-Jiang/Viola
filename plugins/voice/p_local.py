@@ -20,7 +20,7 @@ BUDGET = 75   # 一条命令最多念这么久（秒）；念完还要转码、�
 CONVERT_BY = 95   # 从开念算起，过了这么久没转完的句子下次再念
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SCRIPT = Path(__file__).with_name('tts_local.py')
-FILES = ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll', 'c-' + 'ap' + 'i.h', 'kokoro/model.int8.onnx', 'kokoro/voices.bin', 'kokoro/tokens.txt', 'kokoro/lexicon-zh.txt')
+FILES = (*(('libsherpa-onnx-c-' + 'ap' + 'i.dylib', 'libonnxruntime.dylib') if sys.platform == 'darwin' else ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll')), 'c-' + 'ap' + 'i.h', 'kokoro/model.int8.onnx', 'kokoro/voices.bin', 'kokoro/tokens.txt', 'kokoro/lexicon-zh.txt')
 # Kokoro v1.1-zh 的说话人编号（sherpa-onnx 文档 kokoro-multi-lang-v1_1）：0、1 美式英语女声，2 英式英语女声，3 到 57 中文女声，58 到 102 中文男声
 ZF = ('001 002 003 004 005 006 007 008 017 018 019 021 022 023 024 026 027 028 032 036 038 039 040 042 043 044 046 047 048 049 051 059 '
       '060 067 070 071 072 073 074 075 076 077 078 079 083 084 085 086 087 088 090 092 093 094 099').split()
@@ -95,7 +95,7 @@ def batch(items, sounds, voice, convert, stopping=None):
             proc.wait(10)
             why = '这件活被停下了。' if stopping and stopping() else f'单次最多念 {BUDGET} 秒，还有句子没念到。'
         elif proc.returncode:
-            why = '本机配音的程序出错退出了（模型文件可能坏了，或者被杀毒软件拦了）。'
+            why = '本机配音的程序出错退出了（模型文件可能坏了，或者被系统拦了）。' if sys.platform == 'darwin' else '本机配音的程序出错退出了（模型文件可能坏了，或者被杀毒软件拦了）。'
     finally:
         task.unlink(missing_ok=True)
     try:

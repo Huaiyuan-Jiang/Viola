@@ -45,7 +45,7 @@
     var hd = el('div', 'fx-hd'), ic = el('span', 'fx-ic'); ic.setAttribute('aria-hidden', 'true'); ic.innerHTML = icon('dir');
     crumbs = el('nav', 'fx-crumbs'); crumbs.setAttribute('aria-label', '在哪个文件夹');
     upBtn = btn('上一层', I.up, 'subtle', function () { if (at) go(parentOf(at)); });
-    var reveal = btn('在系统的资源管理器里打开', I.folder, '', function () { var f = folder(); if (!f) return; if (at) api.preview('open', {folder: f, rel: at}).catch(fail); else api.openFolder().catch(fail); });
+    var where = '在系统的资源管理器里打开', reveal = btn(root.CreatorMac ? root.CreatorMac.say(where) : where, I.folder, '', function () { var f = folder(); if (!f) return; if (at) api.preview('open', {folder: f, rel: at}).catch(fail); else api.openFolder().catch(fail); });
     reveal.classList.add('fx-reveal');
     var x = btn('关掉', I.close, 'subtle icon fx-x', close); x.title = '关掉（Esc）'; x.setAttribute('aria-label', '关掉');
     hd.append(ic, crumbs, upBtn, reveal, x);

@@ -6,6 +6,7 @@
 (function(root){
   'use strict';
   const M=root.PrevisScene;
+  const MAC=root.CreatorMac||null,mod=MAC?MAC.mod:e=>e.ctrlKey;   // 苹果上按 Command（ui/os-mac.js）
   const Wd=()=>root.PrevisWords||{};
   const W=(k,vars)=>{let s=Wd()[k];if(typeof s!=='string')s=k;if(vars)for(const [n,v] of Object.entries(vars))s=s.split('【'+n+'】').join(String(v));return s;};
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
@@ -475,7 +476,7 @@
     const row=(x,depth,cam)=>{const b=btn('bm-row'+(S.sel.includes(x.id)?' on':'')+(x.hidden?' dim':''),'');
       if(!cam&&kids.has(x.id)){const t=el('span','bm-twist'+(S.listOpen.has(x.id)?' on':''));t.setAttribute('aria-hidden','true');t.onclick=e=>{e.stopPropagation();if(S.listOpen.has(x.id))S.listOpen.delete(x.id);else S.listOpen.add(x.id);drawList();};b.append(t);b.setAttribute('aria-expanded',String(S.listOpen.has(x.id)));}b.setAttribute('role','treeitem');b.setAttribute('aria-selected',String(S.sel.includes(x.id)));b.dataset.id=x.id;b.style.paddingLeft=(8+Math.min(depth,12)*14)+'px';
       const k=el('span','bm-kind bm-k-'+(cam?'camera':(M.KINDS.includes(x.kind)?x.kind:'box')));const n=el('span','bm-row-name',x.name);b.append(k,n);if(x.locked)b.append(el('span','bm-lock'));
-      b.onclick=e=>select([x.id],e.shiftKey||e.ctrlKey);b.ondblclick=()=>view&&view.frame([x.id]);return b;};
+      b.onclick=e=>select([x.id],e.shiftKey||mod(e));b.ondblclick=()=>view&&view.frame([x.id]);return b;};
     R.list.append(el('div','bm-list-hd',W('list_objects')));
     // 平铺地走，不递归（层数已在 scene.js 里限到 32）
     const stack=(kids.get(null)||[]).slice().reverse().map(x=>[x,0]);let n=0;while(stack.length&&n<2000){const [x,d]=stack.pop();R.list.append(row(x,d,false));n++;const ch=S.listOpen.has(x.id)&&kids.get(x.id);if(ch)for(let i=ch.length-1;i>=0;i--)stack.push([ch[i],d+1]);}
@@ -666,14 +667,15 @@
   const KEYS=[['k_orbit','左键拖'],['k_pan','右键 / 中键拖'],['k_zoom','滚轮'],['k_select','点 / Shift + 点'],['k_move','G'],['k_rotate','R'],['k_scale','S'],['k_dup','Shift + D'],['k_del','Delete / X'],['k_group','Ctrl + G'],['k_ungroup','Ctrl + Shift + G'],
     ['k_undo','Ctrl + Z'],['k_redo','Ctrl + Shift + Z / Ctrl + Y'],['k_frame','F'],['k_views','Num 7 / 1 / 3'],['k_cam','Num 0'],['k_cam_here','Ctrl + Alt + Num 0'],['k_play','Space'],['k_esc','Esc']];
   function toggleKeys(){const K=R.keys;if(!K.classList.contains('hidden')){K.classList.add('hidden');return;}R.menu.classList.add('hidden');R.addMenu.classList.add('hidden');K.replaceChildren();const card=el('div','bm-keys-card');const hd=el('div','bm-pr-hd');hd.append(el('h2',null,W('keys_title')));const x=btn('bm-btn',W('close'));x.onclick=()=>K.classList.add('hidden');hd.append(x);
-    const tb=el('div','bm-keys-list');for(const [k,key] of KEYS){tb.append(el('kbd',null,key),el('span',null,W(k)));}card.append(hd,tb);K.append(card);K.classList.remove('hidden');}
+    const tb=el('div','bm-keys-list');for(const [k,key] of KEYS){tb.append(el('kbd',null,MAC?MAC.say(key).replace(/Num /g,''):key),el('span',null,W(k)));}card.append(hd,tb);K.append(card);K.classList.remove('hidden');}
   // ---------- 键盘 ----------
   function keydown(e){if(!visible||!built||o.host.classList.contains('hidden'))return;const tg=e.target;if(tg&&(tg.tagName==='INPUT'||tg.tagName==='SELECT'||tg.tagName==='TEXTAREA'||tg.isContentEditable))return;
     if(e.key==='Escape'&&(!R.menu.classList.contains('hidden')||!R.addMenu.classList.contains('hidden'))){const b=R.menu.classList.contains('hidden')?R.addBtn:R.pick;R.menu.classList.add('hidden');R.addMenu.classList.add('hidden');b.focus({preventScroll:true});e.preventDefault();return;}
     if([[R.menu,R.pick],[R.addMenu,R.addBtn]].some(([m,b])=>!m.classList.contains('hidden')&&[m,b].some(x=>x&&x.contains(tg))))return;   // 焦点在展开的下拉里：Delete、空格、字母键都不落到底下的场景上
     if(e.key==='Escape'&&!R.presets.classList.contains('hidden')&&!R.root.querySelector('.bm-ask')){closePresets();e.preventDefault();return;}   // 预设库停在边上不挡画面，开着时快捷键照常
     if(!R.keys.classList.contains('hidden')||!R.sheet.classList.contains('hidden')||R.root.querySelector('.bm-ask')){if(e.key==='Escape'){closePresets();R.keys.classList.add('hidden');R.sheet.classList.add('hidden');e.preventDefault();}return;}
-    const k=e.key,c=e.code,ctrl=e.ctrlKey||e.metaKey;let done=true;
+    // 苹果键盘的删除键报 Backspace；笔记本没有小键盘，上面一排的 0、1、3、7 当小键盘用
+    const k=MAC&&e.key==='Backspace'?'Delete':e.key,c=MAC?String(e.code).replace(/^Digit(?=[0137]$)/,'Numpad'):e.code,ctrl=MAC?mod(e):e.ctrlKey||e.metaKey;let done=true;
     if(ctrl&&!e.shiftKey&&(k==='z'||k==='Z'))undo();
     else if(ctrl&&((e.shiftKey&&(k==='z'||k==='Z'))||k==='y'||k==='Y'))redo();
     else if(ctrl&&e.shiftKey&&(k==='g'||k==='G'))ungrp();

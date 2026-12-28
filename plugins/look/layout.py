@@ -62,7 +62,8 @@ def value(c, key, t):
 
 @lru_cache(maxsize=64)
 def face(bold, size):
-    for family in (('msyhbd.ttc' if bold else 'msyh.ttc'), 'NotoSansCJK-Regular.ttc', 'DejaVuSans.ttf'):
+    for family in (('msyhbd.ttc' if bold else 'msyh.ttc'), 'NotoSansCJK-Regular.ttc',
+                   '/System/Library/Fonts/STHeiti Medium.ttc' if bold else '/System/Library/Fonts/Hiragino Sans GB.ttc', 'DejaVuSans.ttf'):   # 苹果自带的两种，苹方不给别的程序直接读
         try:
             return ImageFont.truetype(family, size)
         except OSError:

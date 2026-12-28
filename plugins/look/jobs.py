@@ -37,6 +37,9 @@ def identity(pid):
             return (stamps[0].dwHighDateTime << 32) | stamps[0].dwLowDateTime
         finally:
             k.CloseHandle(h)
+    if sys.platform == 'darwin':   # 已经退出、没收尸的不算在跑
+        from .macproc import born
+        return born(pid)
     try:
         os.kill(pid,0)
         return pid
@@ -97,6 +100,8 @@ def log_tail(root, work=None, lines=4):
     text = ' / '.join(rows)
     text = re.sub(r'File "[^"]*[\\/]([^"\\/]+)"', r'File "\1"', text)   # 软件、Python 装在哪不往外说，只留文件名和行号
     text = re.sub(r'[A-Za-z]:[\\/][^\s"\'<>|]*[\\/]([^\\/\s"\'<>|]+)', r'\1', text)
+    if sys.platform == 'darwin':   # Mac 的完整路径（用户目录、程序、临时文件夹下的）也只留文件名
+        text = re.sub(r'(?<![\w.:/])/(?:Users|Applications|Library|private|var|tmp|opt|Volumes)/(?:[^\s"\'<>|/]+/)*([^\s"\'<>|/]+)', r'\1', text)
     try:
         from . import main
         text = main.scrub(text, work)

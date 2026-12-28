@@ -11,7 +11,8 @@ function plain(err) {
   if (typeof code !== 'string' || !/^E[A-Z0-9_]+$/.test(code)) return err;
   // Node 自己的原文都是「代号: 英文说明, 系统调用 '路径'」开头；路径里常有中文文件夹名，所以不能拿「有没有中文」来认
   if (!String(err.message || '').startsWith(code + ':')) return err;
-  return Error(SAID + '\x1e' + code + (typeof err.syscall === 'string' ? ' ' + err.syscall : ''));
+  const no = require('./mac-allow.cjs').told(err);   // 苹果上用户没允许进「文稿」「桌面」这些地方：说清到哪里打开
+  return Error((no || SAID) + '\x1e' + code + (typeof err.syscall === 'string' ? ' ' + err.syscall : ''));
 }
 
 // 只包一次；之后再 handle 的频道一样包上（mcp-ipc、settings 这些模块拿到的是同一个 ipcMain）

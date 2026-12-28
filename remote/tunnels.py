@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -18,6 +19,11 @@ TAILSCALE_PATHS = (r'C:\Program Files\Tailscale\tailscale.exe', r'C:\Program Fil
                    '/usr/local/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
 CLOUDFLARED_PATHS = (r'C:\Program Files\cloudflared\cloudflared.exe', r'C:\Program Files (x86)\cloudflared\cloudflared.exe',
                      r'C:\Program Files (x86)\cloudflared\cloudflared.exe', '/usr/local/bin/cloudflared', '/usr/bin/cloudflared')
+
+if sys.platform == 'darwin':   # 苹果芯片上 Homebrew 装在 /opt/homebrew
+    TAILSCALE_PATHS = ('/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+                       os.path.expanduser('~/Applications/Tailscale.app/Contents/MacOS/Tailscale'))
+    CLOUDFLARED_PATHS = ('/opt/homebrew/bin/cloudflared', '/usr/local/bin/cloudflared', os.path.expanduser('~/.local/bin/cloudflared'))
 
 
 class TunnelError(RuntimeError):
@@ -43,7 +49,8 @@ def find_tool(name, extra):
 
 
 def default_runner(args, timeout=20):
-    done = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=NO_WINDOW, encoding='utf-8', errors='replace')
+    env = dict(os.environ, TAILSCALE_BE_CLI='1') if sys.platform == 'darwin' else None   # 苹果上命令行就是 Tailscale.app 里那个程序：不说清楚它会去开窗口
+    done = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=NO_WINDOW, encoding='utf-8', errors='replace', env=env)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -298,6 +305,9 @@ class Cloudflare:
     def _spawn(self, args, env):
         if self._job is None:
             self._job = _Job()
+        if sys.platform == 'darwin':   # 苹果没有作业对象，由 keep.py 看着：软件没了，公网通道也跟着关
+            from core.bases import keep
+            args = keep.command(args)
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, creationflags=NO_WINDOW,
                                    text=True, encoding='utf-8', errors='replace')
         if not self._job.add(process):

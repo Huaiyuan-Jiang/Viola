@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -218,6 +219,17 @@ def book():
                 try:
                     lock.seek(0)
                     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > end:
+                        raise
+                    time.sleep(0.05)
+        elif sys.platform == 'darwin':
+            import fcntl
+            end = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except OSError:
                     if time.monotonic() > end:

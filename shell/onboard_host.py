@@ -36,6 +36,8 @@ PAGES = {'mcode': 'https://platform.minimaxi.com/docs/guides/minimax-code',
          'codebuddy': 'https://www.codebuddy.cn/cli/', 'claude': 'https://code.claude.com/docs/en/setup',
          'codex': 'https://apps.microsoft.com/detail/9PLM9XGG6VKS', 'agy': 'https://antigravity.google/download',
          'gemini': 'https://github.com/google-gemini/gemini-cli', 'ffmpeg': 'https://ffmpeg.org/download.html'}
+if sys.platform == 'darwin':   # 苹果没有微软商店：开 ChatGPT 桌面版（自带 Codex）的官方下载页，和按钮上写的一样；MiniMax 那一页官网搬了家，旧地址是 404
+    PAGES.update(codex='https://chatgpt.com/codex/', mcode='https://platform.minimaxi.com/docs/m-plan/minimax-code')
 # 网页登录：程序编号 -> (登录命令, 登录网址允许的域名, 它自己会不会开浏览器)。都不弹终端。
 # MiniMax Code 带 --no-browser 只打印「Open: 网址」，由主进程开。
 LOGIN = {'mcode': (['login', '--region', 'cn', '--no-browser'], ('minimaxi.com', 'minimax.cn', 'minimax.chat', 'minimaxi.chat'), False)}
@@ -586,7 +588,7 @@ def login(pid):
         kill_tree = lambda p: p.kill()  # noqa: E731
     try:
         proc = spawn([*argv, *LOGIN[pid][0]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                     creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None)
+                     creationflags=programs.HIDE, cwd=os.environ.get('TEMP') or None, **(dict(env=programs.beside(dict(os.environ), argv[0])) if programs.POSIX else {}))
     except OSError:
         say(done=True, signedIn=False)
         return 1

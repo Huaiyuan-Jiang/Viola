@@ -171,7 +171,7 @@ python {kit}/tool.py material sources                   两条轨道各用什么
 ## 读工作目录以外的位置
 
 - `CREATOR_PROGRAMS_DIR 下的 asr`（软件代装的本机转写，核心放进环境；CREATOR_LOCAL_ASR_DIR 可以换地方）：只读程序和模型，用它在本机转写。
-- `插件文件夹里的 转写命令.json`：只读，没有环境变量时从这里取用户配的转写命令。
+- `插件文件夹里的 转写命令.json`：只读，没有环境变量时从这里取用户配的转写命令。苹果上换成用户文件夹（CREATOR_USER_DIR）的「转写」里那一份：.app 里不能写东西。
 - `CREATOR_TRANSCRIBE_CMD 指定的命令`：执行使用的人自己配的转写程序，它读写什么由它自己决定，插件只读它在工作目录里写出的结果文件。
 - 网络：给的是网页链接时，向那个地址发一次只读的下载请求，系统代理设置照常生效。用 MiniMax 套餐转写时，把这份录音的声音（只有声音，没有画面）切片发给 `minimax_asr.json` 里写的地址；用 DeepSeek 转写时同样把声音切片发给 `deepseek_asr.json` 里写的地址（按时长收费）。没装本机转写时，软件的安装器（`shell/onboard_install.py asr`）从镜像下载约 240 MB 到软件自己的程序文件夹。
 - 软件文件夹里的 `tools/transcribe_key.py`：只跑它问有没有、取 MiniMax 套餐 Key，不读别的。

@@ -158,6 +158,7 @@ async function maskEnds({folder, media:rel, freeze, maskEnds:spans}) {
 
 function start() {
   const {app,BrowserWindow} = require('electron');
+  require('./headless.cjs').behind(app);   // 苹果：不进程序坞
   const dir = process.cwd();
   const drive=path.parse(dir).root;
   const req=guard.resolve(dir,'request.json');

@@ -1,6 +1,7 @@
 """给成员和桌面显示同一份可选草稿文件清单。"""
 import os
 import stat
+import sys
 
 from . import workspace as w
 
@@ -39,7 +40,7 @@ def imported(path, identity):
     return readonly and path.suffix.lower()[1:] in set(
         'mp4 mov mkv webm avi m4v mts ts flv wmv mp3 wav m4a aac flac ogg opus wma '
         'png jpg jpeg webp bmp gif tif tiff srt ass ssa vtt heic mxf'.split()
-    ) and (st.st_dev, st.st_ino) == identity
+    ) and ((st.st_dev, st.st_ino) == identity or sys.platform == 'darwin' and bool(identity) and st.st_ino == identity[1])   # 苹果的卷号每次开机都可能换
 
 
 def walk(folder, inputs=None, media=None):
@@ -58,7 +59,7 @@ def walk(folder, inputs=None, media=None):
             raise ValueError
         for path in here.iterdir():
             rel = path.relative_to(folder).as_posix()
-            if not visible(rel) or path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+            if not visible(rel) or sys.platform == 'darwin' and rel == '原片备份' or path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
                 continue
             if wanted is not None and not any(rel == r or rel.startswith(r+'/') or r.startswith(rel+'/') for r in wanted):
                 continue

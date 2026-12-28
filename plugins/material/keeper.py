@@ -34,8 +34,22 @@ NETWORK = ('offline', 'down' + 'load', 'cancelled', 'busy', 'slow')   # 再来�
 _FINAL = ('done', 'failed')
 
 
+def _mac():
+    """旁边的 macproc.py。这个文件也会被当成脚本直接跑，那时没有上一级包，所以按位置载入。"""
+    if 'macproc' not in _LOADED:
+        spec = importlib.util.spec_from_file_location('_creator_material_macproc', Path(__file__).with_name('macproc.py'))
+        _LOADED['macproc'] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_LOADED['macproc'])
+    return _LOADED['macproc']
+
+
+_LOADED = {}
+
+
 def born(pid):
     """进程的创建时间，防进程号被别人复用。只查询，不发信号。"""
+    if sys.platform == 'darwin':
+        return _mac().born(pid)
     if os.name != 'nt':
         return None
     import ctypes
@@ -61,7 +75,7 @@ def alive(record):
     pid = record.get('pid') if isinstance(record, dict) else None
     if not isinstance(pid, int) or pid <= 0:
         return False
-    if os.name == 'nt':
+    if os.name == 'nt' or sys.platform == 'darwin':
         return record.get('born') is not None and born(pid) == record['born']
     try:
         os.kill(pid, 0)
@@ -186,6 +200,8 @@ def _attempt(root, argv, ready, state):
         elif time.monotonic() - spoke[0] > QUIET:
             why = 'slow'
         if why:
+            if sys.platform == 'darwin':
+                _mac().kill_tree(proc.pid)
             proc.kill()
             break
     try:

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -49,6 +50,9 @@ PLACES = ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPA
 # when the user's own environment cannot be had (elsewhere than Windows, or the call fails): only these of the host's, never all of it
 BASIC = ('PATH', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR', 'ComSpec', 'COMSPEC', 'SystemDrive', 'SYSTEMDRIVE', 'OS',
          'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'USERNAME', 'USERDOMAIN', 'LANG', 'LC_ALL', 'LC_CTYPE', 'SHELL', 'USER', 'LOGNAME')
+if sys.platform == 'darwin':   # 苹果没有「重新登录时的环境」可问：临时文件夹和代理照起它的那个程序的，不然成员在要代理的网络里连不上
+    PLACES += ('TMPDIR',)
+    BASIC += tuple(k for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY') for k in (name, name.lower()))
 ATTACHED = '接入后台.随宿主'   # next to the state file: the service could not leave the host program's job (it ends with that program)
 
 
@@ -486,6 +490,8 @@ def service_env(env=None):
     for k in PLACES:
         if env.get(k):
             out[k] = env[k]
+    if sys.platform == 'darwin' and not out.get('LANG') and not out.get('LC_ALL'):
+        out['LANG'] = 'zh_CN.UTF-8'   # 从访达打开的程序没有，命令行程序会把中文当乱码
     for k, v in env.items():
         if k.startswith('CREATOR_') and k not in MEMBER_KEYS and k not in HOST_ONLY and not k.startswith(SECRET_PREFIX):
             out[k] = v

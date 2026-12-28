@@ -240,7 +240,7 @@
   const INSTALL_WHY = {offline: '连不上网，下载停了。', download: '下载断了。', disk: '电脑上的空间不够。', blocked: '被杀毒软件或者系统拦下了。',
     cancelled: '下载已经停下了。', busy: '软件正在后台装它，过几分钟再回来看。', unknown: '没装上，原因不明。'};
   const INSTALL_FIX = {offline: '网通了会自己接着下。', download: '', disk: '清出一些空间再重新下载。',
-    blocked: '在杀毒软件里放行这个程序，或者去官网下载自己装。', cancelled: '', busy: '', unknown: ''};
+    blocked: root.CreatorMac ? '也可能是文件夹写不进去或程序没跑起来。可以打开「系统设置」，点「隐私与安全性」往下看，有「仍要打开」就点；没有就退出小薇重新打开再试，也可以去官网下载自己装。还不行就把这句话发给我们，或先不用这个功能。' : '在杀毒软件里放行这个程序，或者去官网下载自己装。', cancelled: '', busy: '', unknown: ''};
   // 像程序报错的原因不摆（和 routes-settings.js 同一条）
   const PROGRAM = /\[(?:Errno|WinError) ?-?\d+\]|Traceback|\b[A-Za-z_]*(?:Error|Exception)\b|(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\|\/(?:Users|home|tmp|var|private)\//;
   function human(text) { const s = String(text || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '').trim(); return s && /[一-鿿]/.test(s) && !PROGRAM.test(s) ? s : ''; }
@@ -1129,7 +1129,8 @@
     if (j.stage === 'install') return '下载好了，正在安装';
     if (j.stage === 'done') return j.found ? WORDS.found.foundHere(j.where) : WORDS.found.justInstalled;   // 找到的和刚装好的分开写
     const code = INSTALL_WHY[j.code] ? j.code : 'unknown';
-    return (j.why || INSTALL_WHY[code]) + INSTALL_FIX[code];
+    const said = j.why || INSTALL_WHY[code];
+    return (root.CreatorMac ? root.CreatorMac.say(said) : said) + INSTALL_FIX[code];
   }
   // 没装上的那两个按钮：引导里、最后一屏一样
   function installActs(j, box) {
@@ -1145,7 +1146,7 @@
     const list = Object.values(S.installs).filter(j => j.program !== 'asr' && !(j.bg && j.stage === 'done') && !j.found); if (!list.length) return null;
     const box = h('div', 'ob-installs'); box.setAttribute('aria-live', 'polite');
     if (S.screen !== 'wait') box.append(h('div', 'ob-label', WORDS.installsLabel));
-    box.append(h('p', 'ob-muted ob-installs-note', WORDS.installsNote));
+    box.append(h('p', 'ob-muted ob-installs-note', root.CreatorMac ? root.CreatorMac.say(WORDS.installsNote) : WORDS.installsNote));
     if (list.some(j => j.program === 'opencode')) box.append(h('p', 'ob-muted ob-installs-note ob-opencode-note', WORDS.opencodeNote));
     for (const j of list) {
       const r = h('div', 'ob-inst ' + j.stage); r.dataset.program = j.program;
@@ -1500,7 +1501,9 @@
   function busy() { return S.open || S.booting || installing().length > 0 || !!(root.CreatorTour && root.CreatorTour.running && root.CreatorTour.running()); }
   root.CreatorOnboard = {folderChoice, available, busy, boot, whenAsked, open, close, reopen, resume, recheck, missing, tryFree, peek, useNow, lookPref: () => readLook().then(() => lookChoice() === '1'), setLookPref: saveLook, where, pickFor, attach: h0 => { hooks = Object.assign({}, hooks, h0 || {}); },
     useBackend: b => { override = b || null; if (S.open || unlisten) listen(); },
-    asr: {job: () => S.installs.asr || null, start: () => startInstall('asr'), line: j => installLine(j), percent, running, onChange: f => { listeners.push(f); return () => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); }; }},
+    // 新界面的设置是单独一框，那里没有人调 boot、open，后台报的进度就收不到，点了下载一直写「排队中」（装好了也是）。点下载时还没接上就先接上。
+    // 只在苹果上这样做，Windows 那一支照旧
+    asr: {job: () => S.installs.asr || null, start: () => { if (root.CreatorMac && !unlisten) listen(); return startInstall('asr'); }, line: j => installLine(j), percent, running, onChange: f => { listeners.push(f); return () => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); }; }},
     state: () => S, installSummary, installLine, drawPill, cover, onEvent, STEPS, WORDS, KEY_WHY, INSTALL_WHY, INSTALL_FIX,
     _test: {scan, toggle, confirmPick, saveKey, skipProvider, nextInQueue, goDone, startTour, reset, retryMs: ms => { RETRY_MS = ms; }}};
   if (typeof module !== 'undefined' && module.exports) module.exports = root.CreatorOnboard;

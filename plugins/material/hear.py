@@ -48,6 +48,8 @@ FILES = dict(timed='转写命令_带时间.json', text='转写命令_纯文字.j
 VARS = dict(timed=CMD_TIMED, text=CMD_TEXT)
 GENERIC_FILE = '转写命令.json'
 CMD_FILE = Path(__file__).with_name(GENERIC_FILE)   # 通用命令的设置文件，老名字，旧代码和旧测试还认它；两条轨道自己的设置文件放在它旁边（测试里改它就整体挪走）
+if sys.platform == 'darwin' and os.environ.get('CREATOR_USER_DIR'):   # 苹果的 .app 里不能写东西，设置页存到用户文件夹的「转写」里（shell/settings.cjs 的 cmdDir）；用户文件夹在哪由核心告诉
+    CMD_FILE = Path(os.environ['CREATOR_USER_DIR']) / '转写' / GENERIC_FILE
 Source = namedtuple('Source', 'argv where own service', defaults=(None,))   # own：这条轨道自己的命令（不是退到通用命令）；service：软件替用户接的转写服务名
 
 # 用户没接转写命令时的退路：软件里存着 MiniMax 套餐的 Key，就用 MiniMax 的语音转写（录音发给 MiniMax）。
@@ -222,9 +224,21 @@ PREPARE_SAYS = {   # 安装器的失败代码 -> 给 AI 的话（只写事实和
     'cancelled': '软件自己在后台准备本机转写，中途被停掉了。下一次用到转写时软件会接着下，用户不用做什么。',
     'busy': '软件自己在后台准备本机转写，但同一份已经有别处在准备，一直没准备好。下一次用到转写时软件会再来，用户不用做什么。',
 }
+if sys.platform == 'darwin':
+    PREPARE_SAYS['blocked'] = PREPARE_SAYS['antivirus'] = '小薇在后台准备本机转写没成功，可能是文件夹写不进去、程序没跑起来，或被系统拦了。请用户打开「系统设置」，点「隐私与安全性」往下看，有「仍要打开」就点，点好后说一声，小薇会接着来；没有就退出小薇再打开，还不行就把这句话发给我们，或先不用本机转写。'
+
+
+def _mac_installer():
+    """苹果电脑上：软件的安装器里登记了苹果那一份运行库才去准备。没有的话装下来的是 Windows 的，白下两百多兆还用不了，这时照「这台电脑没有本机转写」办。"""
+    try:
+        return 'macosx' in (SOFTWARE / 'shell' / ('onboard_' + 'inst' + 'all.py')).read_text(encoding='utf-8')
+    except OSError:
+        return False
 
 
 def _prepare_argv():
+    if PREPARE == 'auto' and sys.platform == 'darwin' and not _mac_installer():
+        return None
     if PREPARE == 'auto':
         return [sys.executable, '-B', '-m', 'shell.onboard_' + 'inst' + 'all', 'asr', '--cli'] if (SOFTWARE / 'shell' / ('onboard_' + 'inst' + 'all.py')).is_file() else None
     return PREPARE
@@ -289,6 +303,14 @@ def start_keeper(env, root):
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
     Path(root).mkdir(parents=True, exist_ok=True)
     keeper.mark_starting(root)
+    if sys.platform == 'darwin':   # 苹果上没有「脱离」这个标志：交给系统管，不留在台子的进程树里
+        from .macproc import detach
+        try:
+            detach(cmd, cwd=str(SOFTWARE), env=child_env(env, {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1', **({'CREATOR_KEEPER_TEST_CMD': '1'} if PREPARE != 'auto' else {})}))
+            return True
+        except OSError:
+            (Path(root) / keeper.STATUS).unlink(missing_ok=True)
+            return False
     for extra in (BREAKAWAY, 0):   # 台子那一层的保护不许脱离时头一种会被拒：第二种照样起，只是会跟着台子一起收，下一次用到时再起
         try:
             subprocess.Popen(cmd, cwd=str(SOFTWARE), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

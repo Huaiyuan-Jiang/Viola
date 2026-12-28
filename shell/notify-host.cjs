@@ -15,6 +15,7 @@ module.exports = function notifyHost({Notification, checking, silent = false, ic
   // 自查模式下的替身：谁 new 了它、调了 show，都只记一笔，不碰系统。
   class Recorder { static isSupported() { return true; } constructor(o) { this.o = o; } on() { return this; } show() { exposeAttempts.push({window: 'notification', call: 'show', at: Date.now(), title: this.o && this.o.title}); } }
   const Toast = checking ? Recorder : Notification;
+  if (process.platform === 'darwin') icon = null;   // 苹果的通知左边自己带软件图标，这张会多画在右边，.ico 也读不了
   const file = path.join(userData, 'notify.json'), wouldShow = [], alive = new Set();
   let mode = 'all', seen = {}, pending = [], timer = null, firstAt = 0, busy = false, problem = null, sentAt = 0, pretend;   // pretend：只在自查时用，假装窗口在前面、正看着哪个项目
   const safe = require('./safe-json.cjs');

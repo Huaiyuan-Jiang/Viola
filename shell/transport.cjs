@@ -134,7 +134,8 @@ class Transport extends EventEmitter {
     let failed = null;
     try { await this.call('shutdown'); } catch (e) { failed = e; } finally { this.child.stdin.end(); }
     if (!this.dead) await new Promise(resolve => {
-      const timer = setTimeout(() => { this.child.kill(); resolve(); }, 2000);
+      // 苹果上桥接被结束，它起的核心和 AI 程序不会跟着没（Windows 上有作业对象收着）：连子孙一起结束
+      const timer = setTimeout(() => { if (process.platform === 'darwin') require('./kill-tree.cjs').killTree(this.child.pid); this.child.kill(); resolve(); }, 2000);
       this.child.once('exit', () => { clearTimeout(timer); resolve(); });
     });
     if (failed) throw failed;

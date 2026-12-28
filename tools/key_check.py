@@ -105,6 +105,8 @@ LEFT = {'minimax-plan': plan_left}   # presets whose own page says when a used-u
 def clock(when, now=None):
     """A reset time as people say it: 23:00 within the next day, 1 月 5 日 08:00 further off. None for a time this computer's clock
     cannot show (year 9999, before 1970 on Windows): the vendor's page said something odd, and the key is still right."""
+    if not 0 <= when < 32535216000:   # 1970 to the end of 3000, what Windows can show: elsewhere the clock takes any number, and an hour of the year 9999 would be told as one of tonight
+        return None
     try:
         at = time.localtime(when)
     except (OverflowError, OSError, ValueError):

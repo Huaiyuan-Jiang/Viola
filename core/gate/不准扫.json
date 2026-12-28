@@ -21,7 +21,24 @@
   "/Users/*",
   "/root",
   "/mnt",
-  "/Volumes"
+  "/Volumes",
+  "/Volumes/*",
+  "/System/Volumes/Data",
+  "/System/Volumes/Data/Users",
+  "/System/Volumes/Data/Users/*",
+  "~/Library",
+  "~/Library/Application Support"
+ ],
+ "secrets_mac": [
+  "find-internet-password",
+  "dump-keychain",
+  "export-keychain",
+  "SecItemCopyMatching",
+  "SecKeychainFindGenericPassword",
+  "SecKeychainFindInternetPassword",
+  "keychain_get",
+  "login.keychain",
+  "login.keychain-db"
  ],
  "secrets": [
   "cmdkey",

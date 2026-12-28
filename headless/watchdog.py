@@ -119,6 +119,10 @@ def pid_alive(pid, since=None):
             return (times[0].value - 116444736000000000) / 1e7 <= since + SLACK
         finally:
             k.CloseHandle(ctypes.c_void_p(handle))
+    if sys.platform == 'darwin':
+        from core import onmac
+        began = onmac.started(int(pid))
+        return bool(began) and (since is None or began <= since + SLACK)
     try:
         os.kill(pid, 0)
     except OSError:

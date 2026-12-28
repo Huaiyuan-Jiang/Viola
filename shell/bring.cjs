@@ -74,6 +74,11 @@ function checkSource(f) {
 async function publish(tmp, dest) {
   try { fs.linkSync(tmp, dest); }
   catch (e) {
+    // 苹果上改名会盖掉同名的，移动硬盘（exFAT）又没有硬链接：先看有没有同名的，有就报错由上面另起名字，没有才改名。不再整份复制一遍：大素材要等两倍时间，中途退出还会留下半截
+    if (process.platform === 'darwin' && ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL', 'UNKNOWN'].includes(e.code)) {
+      try { fs.lstatSync(dest); } catch (x) { if (x.code !== 'ENOENT') throw x; fs.renameSync(tmp, dest); return; }
+      throw Object.assign(Error('已经有同名的'), {code: 'EEXIST'});
+    }
     if (process.platform !== 'win32' || !['ENOTSUP', 'ENOSYS', 'EPERM', 'EINVAL', 'UNKNOWN'].includes(e.code)) throw e;
     const move = 'import os,sys\ntry: os.rename(*sys.argv[1:])\nexcept FileExistsError: sys.exit(17)';
     try { await require('node:util').promisify(require('node:child_process').execFile)(process.env.CREATOR_PYTHON || 'python',
@@ -108,9 +113,37 @@ function clearParts(folder, dir, prefix) {
   } catch {}   // 正式文件已经复制成功
 }
 
+// 苹果：iPhone 拍的照片是 HEIC，剪辑页、导出、AI 看图都读不了，拖进来会没有动静。用系统自带的 sips 先转成 JPG（颜色收成 sRGB）再放进项目，原片不动。
+// 没有 HEIC 回 null；转不成的照原样复制
+const HEIC = /\.hei[cf]$/i;
+async function photos(sources, signal) {
+  if (!sources.some(p => HEIC.test(p))) return null;
+  const run = require('node:util').promisify(require('node:child_process').execFile);
+  const box = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'xiaowei-heic-')), from = new Map(), list = [];
+  for (const [i, p] of sources.entries()) {
+    let to = null;
+    if (HEIC.test(p) && !(signal && signal.aborted)) try {
+      const dir = path.join(box, String(i)), st = fs.statSync(p); fs.mkdirSync(dir);
+      to = path.join(dir, path.basename(p).replace(HEIC, '.jpg'));
+      await run('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '92', '--matchTo', '/System/Library/ColorSync/Profiles/sRGB Profile.icc', p, '--out', to], {timeout: 60000});
+      if (!fs.statSync(to).size) throw Error('空的');
+      fs.utimesSync(to, st.atime, st.mtime); from.set(to, p);
+    } catch { to = null; }
+    list.push(to || p);
+  }
+  return {box, from, list};
+}
+
 // 把项目外的文件一个个复制进 FOLDER。onProgress({index, count, name, done, total})；signal 是 AbortSignal，停下时删掉没写完的那个。
 // 返回 [{from, rel, reused}]；停下时抛出 name==='AbortError' 的错，已经复制好的照样留着（rel 列在 err.done 里）。
-async function copyInto(folder, sources, {onProgress = () => {}, signal, every = 200} = {}) {
+async function copyInto(folder, sources, {onProgress = () => {}, signal, every = 200, plain = false} = {}) {
+  const shot = plain || process.platform !== 'darwin' ? null : await photos(sources, signal);
+  if (shot) {
+    const back = list => (list || []).map(r => ({...r, from: shot.from.get(r.from) || r.from}));
+    try { return back(await copyInto(folder, shot.list, {onProgress, signal, every, plain: true})); }
+    catch (e) { e.done = back(e.done); throw e; }
+    finally { try { fs.rmSync(shot.box, {recursive: true, force: true}); } catch {} }
+  }
   const into = folderOf(folder), dir = path.join(folder, into);
   const files = sources.map(p => { const st = fs.statSync(p, {bigint: true}); if (!st.isFile()) throw Error('只能复制文件，「' + path.basename(p) + '」不是文件。'); return {from: p, stat: st, size: Number(st.size), mtimeMs: Number(st.mtimeMs), atime: st.atime, mtime: st.mtime}; });
   const total = files.reduce((n, f) => n + f.size, 0);
@@ -170,6 +203,8 @@ function told(err) {
   const code = err && err.code;
   if (code === 'ENOENT') return Error('有文件找不到了（是不是拔掉了盘或挪走了），没复制完的那个已经删掉。');
   if (code === 'ENOSPC') return Error('盘满了，没复制完的那个已经删掉。');
+  const no = require('./mac-allow.cjs').told(err);   // 苹果上用户没允许进「桌面」「下载」这些地方
+  if (no) return Error(no);
   if (err && !code && /[一-鿿]/.test(String(err.message || ''))) return err;   // bring.cjs 自己说的中文话（指到项目外、同名太多……）照原样
   return Error('软件出了问题，这一步没做成：\x1e复制拖进来的文件：' + String(code || (err && err.name) || 'Error'));
 }

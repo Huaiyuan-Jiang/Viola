@@ -4,8 +4,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sys
 from . import only_reads
-from .base import Base, Stop, command, run_turn, user_places, which
+from .base import Base, Stop, command, in_keychain, run_turn, user_places, which
 
 SESSION = re.compile(r'[A-Za-z0-9_-]{8,128}')
 IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif')
@@ -26,6 +27,8 @@ CREDENTIAL = 'gemini:antigravity'   # agy keeps its Google sign-in in Windows Cr
 def signed_in():   # True/False from whether that entry is there (never what it holds), None off Windows; agy itself is not started
     if os.environ.get('CREATOR_FAKE_ONLY') == '1':   # tests: the entries the fake machine has, | between them
         return CREDENTIAL in os.environ.get('CREATOR_FAKE_CREDENTIALS', '').split('|')
+    if sys.platform == 'darwin':   # 苹果：它登录后在钥匙串里留一条同名的，只看在不在，不读内容；看不到也可能是换了存法，所以不说「没登录」
+        return in_keychain(*CREDENTIAL.split(':')) or None
     if os.name != 'nt':
         return None
     import ctypes
@@ -96,6 +99,8 @@ class Antigravity(Base):
         local = os.environ.get('LOCALAPPDATA')
         if local and (path := Path(local) / 'agy' / 'bin' / 'agy.exe').is_file():
             return str(path)
+        if sys.platform == 'darwin':
+            return next((str(p) for p in (Path.home() / '.local' / 'bin' / 'agy', Path('/opt/homebrew/bin/agy'), Path('/usr/local/bin/agy')) if p.is_file()), None)
         versions = Path.home() / '.t3' / 'tools' / 'antigravity-acp' / 'win32-x64' / 'versions'
         try:
             latest = max((p for p in versions.glob('*/agy.exe') if p.is_file()), key=lambda p: p.stat().st_mtime, default=None)

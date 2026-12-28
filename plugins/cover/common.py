@@ -35,6 +35,8 @@ BOLD_ZH_FONTS = (
     'PingFang.ttc',
     'Hiragino Sans GB.ttc',
 )
+if sys.platform == 'darwin':   # 冬青黑体每台都有、打得开；苹方在新系统上不一定有，排在后面
+    BOLD_ZH_FONTS = (*BOLD_ZH_FONTS[:-2], 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'PingFang.ttc', 'Songti.ttc')
 
 
 class Bad(Exception):
@@ -173,11 +175,29 @@ def record_lock(lock):
         yield
 
 
+def link_new(src, dst):
+    """用一个还没有的名字放好 src，名字已经有了就不写。苹果上 exFAT 的移动硬盘、网络盘做不了硬链接：先占住名字，再把 src 换上去（src 就不在了）。
+    不在正式名字上慢慢抄，抄到一半断了会留半截。"""
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError:
+        if sys.platform != 'darwin':
+            raise
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        try:
+            os.replace(src, dst)
+        except BaseException:
+            os.unlink(dst)
+            raise
+
+
 def _put(source, dest):
     if os.name == 'nt':
         source.rename(dest)  # Windows 目标已存在就失败。
     else:
-        os.link(source, dest)
+        link_new(source, dest)
 
 
 def kept(asked, got):
@@ -374,7 +394,8 @@ def system_fonts():
         root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/'
         out.append(Path(root) / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), *([Path(os.environ['CREATOR_USER_FONTS'])] if os.environ.get('CREATOR_USER_FONTS') else [])]   # 用户自己装的字体在哪由核心告诉（core/onmac.py 的 for_plugins）
+        out += sorted(Path('/System/Library/AssetsV2').glob('com_apple_MobileAsset_Font*'))   # 苹方、楷体这些系统按需下载的，新系统放在这里，不一定有
     else:
         out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
     return [p for p in out if p.is_dir()]

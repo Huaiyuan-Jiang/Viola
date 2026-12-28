@@ -1,5 +1,6 @@
 """对照 PDF：横版 A4，左边一张图，右边对应的文字（原文译文对照、口播文案）。页码和图的编号一一对上。"""
 import json
+import sys
 
 from .common import IMAGE_EXTS, Bad, find_font, inside, missing_lib, out_path
 
@@ -73,6 +74,8 @@ def register_fonts(work, font_name):
         where = f'「{font_name}」' if font_name else '中文字体（微软雅黑、宋体、黑体、思源黑体都行）'
         raise Bad(f'这台电脑和项目里都找不到{where}，PDF 里的中文会变成方块，所以没有出。把一个中文字体文件放进项目的 字体/ 文件夹，或用 --font 指它的文件名。')
     bold = find_font(work, bold=True) if not font_name else reg
+    if sys.platform == 'darwin' and not font_name:
+        return _mac_fonts(work, reg, bold or reg)
     try:
         pdfmetrics.registerFont(TTFont('DZ', str(reg), subfontIndex=0) if reg.suffix.lower() == '.ttc' else TTFont('DZ', str(reg)))
         b = bold or reg
@@ -80,6 +83,31 @@ def register_fonts(work, font_name):
     except Exception as e:
         raise Bad(f'字体 {reg.name} 加载失败：{e}。换一个字体文件（用 --font）再试。')
     return reg.name
+
+
+def _mac_fonts(work, reg, bold):
+    """苹果自带的中文字体有的这个库读不了（字形是另一种格式），挨个试；合集里挑简体的那一个。"""
+    spare = [p for p in (find_font(work, 'Arial Unicode.ttf'), find_font(work, 'Songti.ttc')) if p]
+    for name, first in (('DZ', reg), ('DZB', bold)):
+        why, made = '', None
+        for path in (first, *spare):
+            for i in range(8 if path.suffix.lower() == '.ttc' else 1):
+                try:
+                    one = TTFont(name, str(path), subfontIndex=i)
+                except Exception as e:   # noqa: BLE001  换一个再试，都不行才报
+                    why = why or str(e)
+                    break
+                if made is None or ' SC' in str(one.face.familyName):
+                    made, used = one, path
+                if ' SC' in str(one.face.familyName):
+                    break
+            if made:
+                break
+        if made is None:
+            raise Bad(f'字体 {first.name} 加载失败：{why}。换一个字体文件（用 --font）再试。')
+        pdfmetrics.registerFont(made)
+        shown = used.name if name == 'DZ' else shown
+    return shown
 
 
 def missing_chars(texts):

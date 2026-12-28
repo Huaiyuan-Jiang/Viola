@@ -176,6 +176,11 @@ class _Tree:
         if self.job:
             self.k.CloseHandle(self.job)   # anything of the command still running ends here
             self.job = None
+        elif sys.platform == 'darwin' and self.proc.returncode is not None:   # the same on macOS: what the command left in its process group ends with it
+            try:
+                os.killpg(self.proc.pid, 9)
+            except OSError:
+                pass
 
 
 def run_tree(line, timeout, cwd=None):

@@ -1,4 +1,4 @@
-"""look ocr：认出画面上的硬字幕，按时间合并成一张表。只用 ffmpeg 和 Windows 自带的文字识别（Windows.Media.Ocr，经系统的 PowerShell 调），不装别的。
+"""look ocr：认出画面上的硬字幕，按时间合并成一张表。只用 ffmpeg 和系统自带的文字识别，不装别的：Windows 上是 Windows.Media.Ocr（经系统的 PowerShell 调 ocr.ps1），苹果上是 Vision（经系统的 osascript 调 ocr_mac.js）。
 
 画面底部有硬字幕时，模型常常切一堆图拆给帮手抄字，
 很费时间，还容易到时限一个字没交。look ocr 一条命令：按间隔抽帧、裁出字幕那一条、认字、相邻几格一样的并成一行，存成「起、止、字」的 .tsv。
@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import time
 import tempfile
 import uuid
@@ -32,7 +33,8 @@ WIDE = 1280          # 裁出来的那一条放大或缩小到这么宽再认：
 SLOW = 240           # 估计要这么多秒以上（取帧加认字）就转后台
 SAME = 0.6           # 相邻两格的字像到这个程度算同一句（认错一两个字的也并起来）
 MIDDLE = (0.3, 0.7)  # 字幕横着居中：一行字的中点不在这一段、又不到半个画面宽的，多半是片头字幕表、招牌这类，不收（--any 全收）
-SCRIPT = Path(__file__).resolve().with_name('ocr.ps1')
+MAC = sys.platform == 'darwin'
+SCRIPT = Path(__file__).resolve().with_name('ocr_mac.js' if MAC else 'ocr.ps1')   # 两个脚本收的参数一样，写出的结果也一样
 CJK = re.compile(r'(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])')   # Windows 认中文时字和字之间带空格：去掉中文之间的，英文词之间的留着
 NOISE = re.compile(r'[\s\W_]+', re.U)
 
@@ -106,6 +108,19 @@ def powershell():
     if fixed.is_file():
         return str(fixed)
     return shutil.which('powershell.exe') if os.name == 'nt' else None
+
+
+def reader():
+    """替我们跑认字脚本的系统程序，没有就回 None。苹果上只认系统目录里的 osascript，也不照 PATH 找。"""
+    if MAC:
+        return '/usr/bin/osascript' if os.path.isfile('/usr/bin/osascript') else None
+    return powershell()
+
+
+def reading(shell, folder, result, lang=''):
+    """把一个文件夹里的图交给系统认字的整条命令。"""
+    head = [shell, '-l', 'JavaScript'] if MAC else [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
+    return [*head, str(SCRIPT), '-Dir', str(folder), '-Out', str(result)] + (['-Lang', lang] if lang else [])
 
 
 def tidy(line):
@@ -260,10 +275,10 @@ def ocr(args, ctx, background=False, deadline=None):
     if not src.is_file():
         raise media.LookError(f'项目里没有 {a.src}。')
     given = named_table(main, work, a.tsv) if a.tsv else None   # 存到哪先查（项目里、不进 .creator 内部），别认完了才说不能写
-    shell = powershell()
+    shell = reader()
     missing = ''
     if not shell or not SCRIPT.is_file():
-        missing = '找不到 Windows PowerShell 或认字脚本'
+        missing = '找不到系统自带的 osascript 或认字脚本' if MAC else '找不到 Windows PowerShell 或认字脚本'
     folder = main.own_folder(work, str(main.own_folder(work, ctx['scratch']) / ('look_' + uuid.uuid4().hex[:12])))
     folder.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix='认字用的图_', ignore_cleanup_errors=True) as shots:   # 不挪出去：取的图只给认字用，用完就收
@@ -315,8 +330,7 @@ def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, backgro
                 frames[k] = frames[k].replace(sub / frames[k].name)
             result = folder / f'认字结果_{n:03d}.json'
             try:
-                code, _, err = media.run([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
-                                          '-Dir', str(sub), '-Out', str(result)] + (['-Lang', a.lang] if a.lang else []), timeout=3600)
+                code, _, err = media.run(reading(shell, sub, result, a.lang), timeout=3600)
             except media.TimeUp:
                 upto = part[0]
                 if not data['rows']:

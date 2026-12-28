@@ -11,13 +11,14 @@ import os
 import re
 import shutil
 import socket
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .common import OUT, Bad, checked_folder, human_size, read_record, safe_url, sha256_of, write_record
+from .common import OUT, Bad, checked_folder, human_size, put_new, read_record, safe_url, sha256_of, write_record
 
 FAKE_IP = ipaddress.ip_network('198.18.0.0/15')
 NAT64 = ipaddress.ip_network('64:ff9b::/96')
@@ -557,12 +558,12 @@ def _fetch_file(url, work, max_mb, deadline):
 
     verify(part)
     try:
-        (os.rename if os.name == 'nt' else os.link)(part, target)
+        (os.rename if os.name == 'nt' else put_new if sys.platform == 'darwin' else os.link)(part, target)
     except FileExistsError:
         raise Bad(f'{name} 已存在，保留原文件。') from None
     verify(target)
     if os.name != 'nt':
-        part.unlink()
+        part.unlink(missing_ok=sys.platform == 'darwin')
     meta_path.unlink(missing_ok=True)
     try:
         parts.rmdir()

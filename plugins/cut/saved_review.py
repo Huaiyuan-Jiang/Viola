@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 import uuid
 from contextlib import contextmanager, ExitStack
@@ -73,6 +74,9 @@ def obj(raw):
 
 def change_time(handle):
     # Windows 的 st_ctime 是创建时间。另取文件系统记录的更改时间，识别保留修改时间的覆盖。
+    # 苹果上在访达里点开成片看一眼，系统就往文件上记一笔「上次打开」，更改时间跟着变，成片会被当成换过了。改认创建时间，换成另一份的由文件编号认出来。
+    if sys.platform == 'darwin':
+        return int(os.fstat(handle.fileno()).st_birthtime * 1e9)
     if os.name != 'nt':
         return os.fstat(handle.fileno()).st_ctime_ns
     import ctypes
@@ -528,6 +532,8 @@ def reply(folder, args, current):
     require(isinstance(folder, str) and current() and isinstance(args, dict))
     root = Path(folder)
     require(root.is_absolute() and not root.drive.startswith('\\\\'), INVALID)
+    if sys.platform == 'darwin':   # 和 main.run_now 一样，网盘文件夹是链接时先换成真正的位置
+        root = Path(os.path.realpath(root))
     check(root, True)
     op, file, expected = args.get('action'), args.get('file'), args.get('hash')
     if op == 'card':

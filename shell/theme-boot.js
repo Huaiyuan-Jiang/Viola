@@ -8,3 +8,8 @@
 (function () { var d = document.documentElement;
   function pal() { var p = null; try { p = localStorage.getItem('creator-palette'); } catch (e) {} d.dataset.palette = /^[a-z][a-z0-9-]{0,31}$/.test(p || '') ? p : 'grade'; }
   pal(); if (window.addEventListener) window.addEventListener('storage', function (e) { if (!e || e.key === null || e.key === 'creator-palette') pal(); }); })();
+// 苹果电脑：标好 data-os，再加载只有苹果用的那两份（ui/os-mac.css、ui/os-mac.js：字体、标题栏、快捷键、说法）。每个页面都最先跑这里，所以排在别的脚本前面；Windows 上什么都不加载。
+(function () { if (typeof navigator === 'undefined' || !/^Mac/.test(navigator.platform || '')) return;
+  document.documentElement.dataset.os = 'mac';
+  var s = document.currentScript, at = s && s.src ? s.src.replace(/theme-boot\.js.*$/, 'ui/os-mac') : ''; if (!at) return;
+  document.write('<link rel="stylesheet" href="' + at + '.css"><script src="' + at + '.js"><\/script>'); })();

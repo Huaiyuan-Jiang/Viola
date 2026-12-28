@@ -13,6 +13,7 @@ import stat
 import sys
 import threading
 import time
+import unicodedata
 import weakref
 from itertools import takewhile
 from pathlib import Path
@@ -28,6 +29,9 @@ WATCHES = {}             # record -> Watch, for the jobs this process is watchin
 BY_TIME = '删掉的文件，以及改名、挪进来或复制进来但修改时间还是旧的文件，都查不到'   # what a look by time written cannot see
 UNREAD = '读不了'          # the look of a file that is there but cannot be looked at (no permission, an odd name)
 REPARSE = 0x400          # FILE_ATTRIBUTE_REPARSE_POINT: a junction, a link or another stand-in for something elsewhere (Windows)
+MAC = sys.platform == 'darwin'
+FINDER = re.compile(r'\.DS_Store$|\.localized$|\._')   # 访达和系统自己放的，不是谁干的活
+ESCAPED = re.compile(r'''(?<![^\s=;|&(])(?:[^\s'"\\;|&<>()]|\\.)*?\\[ ()&'\[\]](?:[^\s'"\\;|&<>()]|\\.)*''')   # 命令行里没加引号、空格前带反斜杠的路径：~/My\ Movies/a.mp4
 
 START = r"(?:[A-Za-z]:[\\/]|\.\.(?=[\\/\s'\";|&)]|$)|~(?=[\\/]))" if os.name == 'nt' else r"(?:/(?=\w)|\.\.(?=[/\s'\";|&)]|$)|~(?=/))"
 UP = r"[\\/]\.\.(?=[\\/\s'\";|&)]|$)" if os.name == 'nt' else r"/\.\.(?=[/\s'\";|&)]|$)"   # a `..` further in, as in sub/../../x
@@ -118,10 +122,23 @@ def _cut(work, full, text, end):
     return root.casefold().startswith(full.casefold()) and rest[:1] == ' ' and after[:len(rest)].casefold() == rest.casefold() and not after[len(rest):].strip('/\'" ;|&)')
 
 
+def _same(full):
+    """苹果：/tmp、/var、/etc 是指到 /private 下面的链接，带重音和假名的名字有两种存法（NFC、NFD），同一个文件收成一种写法。"""
+    full = unicodedata.normalize('NFC', full)
+    return '/private' + full if re.match(r'/(?:tmp|var|etc)(?:/|$)', full, re.I) else full
+
+
+def _unescaped(text):
+    """苹果：反斜杠加空格的路径换成带引号的，后面认路径的不会断在空格上。"""
+    return ESCAPED.sub(lambda m: '"' + re.sub(r'\\(.)', r'\1', m.group(0)) + '"', text)
+
+
 def relkey(work, path):
     """One spelling per file: relative to the workdir when inside it, forward slashes, case-folded."""
     p = Path(path) if os.path.isabs(str(path)) else Path(work) / str(path)
     full, root = os.path.normpath(p).replace('\\', '/'), os.path.normpath(work).replace('\\', '/')
+    if MAC:
+        full, root = _same(full), _same(root)
     if full.casefold().startswith(root.casefold() + '/'):
         full = full[len(root) + 1:]
     return full.casefold()
@@ -209,6 +226,8 @@ def walk(work, skip=(), since=None, until=None, name='项目文件夹本身'):
                     if (not n % 256 or len(out) >= FILES) and (end := over()):   # the clock now and then, the count every time
                         stack.append(rel)   # not through this one either
                         break
+                    if MAC and (FINDER.match(entry.name) or not rel and entry.name == '原片备份'):   # 后一个是软件替用户收的（originals.BACKUP），不是成员写的
+                        continue
                     sub = f'{rel}/{entry.name}' if rel else entry.name
                     try:
                         st = entry.stat(follow_symlinks=False)   # on Windows from the listing, no extra call
@@ -426,6 +445,7 @@ def elsewhere(work, record, own=(), keeps=False):
         how = 'wrote' if e.get('canon') == 'write' else 'read' if e.get('canon') in ('read', 'read_image') else 'named'
         args = e.get('args', {})
         said = list(_mentioned(args, e.get('canon') == 'shell')) if how == 'named' else []   # a file tool is given a path and a file's text
+        said = [_unescaped(v) for v in said] if MAC and e.get('canon') == 'shell' else said
         start = next((str(v) for k, v in args.items() if k in ('workdir', 'cwd') and isinstance(v, str) and os.path.isabs(v)), folder if e.get('canon') == 'shell' else str(work))
         whole = [v for v in said if e.get('canon') != 'shell' and 'command' not in args and re.fullmatch(rf'(?:{START}|(?=.*?{UP})).*', v)]   # what a tool (no shell) is given as a path is one path, spaces and all
         named = [relkey(work, f) for f in (os.path.normpath(os.path.join(start, os.path.expanduser(v))) for v in whole) if os.path.exists(f) or os.path.isdir(os.path.dirname(f))]
@@ -442,7 +462,7 @@ def _place(text):
     """One spelling of a place for the fence: `~` filled in, forward slashes, no slash at the end but a root's, case-folded on Windows."""
     full = os.path.normpath(os.path.expanduser(text)).replace('\\', '/').rstrip('/') or '/'
     full += '/' if re.fullmatch(r'[^/]:', full) else ''   # D: alone is that drive's root too
-    return full.casefold() if os.name == 'nt' else full
+    return full.casefold() if os.name == 'nt' else _same(full).casefold() if MAC else full   # 苹果的盘默认也不分大小写
 
 
 def _words(text):
@@ -472,6 +492,9 @@ GUARDED = re.compile(r'反馈设置\.json|shell-settings\.json|低完整性[^/\s
 # The built-in browser's logins (shell/browser/host.cjs: the window folder's Partitions; Chromium's names inside):
 # its names count by a path
 # sign or quoted alone, in a sentence they are words. Matching by wording cannot catch everything; the real fence is the isolation (lowbox.py)
+OWN_LOCAL = r'(?!/+本机/+小薇/+(?!窗口|接入)[^/\s])'   # 苹果：「小薇/本机/小薇」里除了「窗口」和「接入」都是软件自己装的程序和缓存（Windows 在 %LOCALAPPDATA% 那一边），不算碰用户的文件夹
+if MAC:
+    GUARDED = re.compile(GUARDED.pattern + r'|library/+application support/+(?:creator-shell|创作者interface|小薇' + OWN_LOCAL + ')', re.I)
 STORE = re.compile(r'''/(?:partitions|local state)(?=[/'"`\s]|$)|(?:^|[\s'"`])(?:partitions|local state)/|['"`](?:partitions|local state)['"`]|network\s*[/'"`,+][/'"`\s,+]*cookies|(?:小薇|创作者interface)\s*[/'"`,+][/'"`\s,+]*窗口|creator_user_data''', re.I)
 ENV_CALL = re.compile(r'''(\$?\{\s*)?(?:os\.environ\[\s*\\?['"](\w+)\\?['"]\s*\]|os\.(?:environ\.get|getenv)\(\s*\\?['"](\w+)\\?['"][^)]*\)|process\.env(?:\.(\w+)|\[\s*\\?['"](\w+)\\?['"]\s*\])|\[(?:system\.)?environment\]::getenvironmentvariable\(\s*\\?['"](\w+)\\?['"][^)]*\))(?(1)\s*\})''', re.I)
 
@@ -494,6 +517,8 @@ def _wild(said):
 
 
 def _plain(text):
+    if MAC:
+        text = re.sub(r"\\(?=[ ()&'\[\]])", '', unicodedata.normalize('NFC', text))   # Application\ Support 和带引号的是同一处
     text = re.sub(r'''\\?['"]\s*\+\s*\\?['"]''', '', ENV_CALL.sub(_env_call, text))   # '<folder>' + "/小薇" is one path, whichever quotes
     text = re.sub(r'/+', '/', ANY_VARS.sub(_var, text).replace('\\', '/'))
     while (shorter := re.sub(r'/\.(?=/)|(?<=/)[^/\s"\']+/\.\.(?=/)', '', text).replace('//', '/')) != text:   # .creator/./project.json, a/../b
@@ -524,7 +549,7 @@ def guarded_places():
     got = events.peek(user / '偏好文件夹.json', {})
     if isinstance(got, dict) and isinstance(got.get('folder'), str):
         places.append(Path(got['folder']))
-    return places + shell_dirs() + [Path(os.environ['CREATOR_LINK_DIR']) if os.environ.get('CREATOR_LINK_DIR') else Path((os.name == 'nt' and os.environ.get('LOCALAPPDATA')) or (sys.platform == 'darwin' and Path.home() / 'Library' / 'Application Support') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / old_folders.NEW / '接入']   # and the window's own settings: its feedback setting runs a command it names; last, the entry other AI programs start the software through (headless/link.py entry_dir): its program and the pointer it reads; changed by a member, either would run outside its fence the next time one of them starts it
+    return places + shell_dirs() + [Path(os.environ['CREATOR_LINK_DIR']) if os.environ.get('CREATOR_LINK_DIR') else Path(((os.name == 'nt' or MAC) and os.environ.get('LOCALAPPDATA')) or (sys.platform == 'darwin' and Path.home() / 'Library' / 'Application Support') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / old_folders.NEW / '接入']   # and the window's own settings: its feedback setting runs a command it names; last, the entry other AI programs start the software through (headless/link.py entry_dir): its program and the pointer it reads; changed by a member, either would run outside its fence the next time one of them starts it
 
 
 SHELL_ONLY = ('反馈设置.json', 'shell-settings.json')   # in the window's own folder: a setting that runs a command, the window's settings
@@ -538,6 +563,9 @@ def shell_dirs():
     there for the window to run."""
     if os.environ.get('CREATOR_USER_DATA'):
         return [Path(os.environ['CREATOR_USER_DATA'])]
+    if sys.platform == 'darwin' and not os.environ.get('LOCALAPPDATA'):   # Mac：shell/userdata.cjs 放在 ~/Library/Application Support 下
+        support = Path.home() / 'Library' / 'Application Support'
+        return [support / old_folders.OLD / '窗口', support / 'creator-shell']
     old = Path(os.environ.get('APPDATA') or Path.home() / '.config') / 'creator-shell'
     local = Path(os.environ['LOCALAPPDATA']) if os.environ.get('LOCALAPPDATA') else None
     return [local / old_folders.NEW / '窗口', old, local / old_folders.OLD / '窗口'] if local else [old]
@@ -662,6 +690,8 @@ def _listing(place, whole):
             if _jumps(entry.path, st):
                 links.append(entry.path) if whole or depth <= PREF_DEPTH else None
             elif stat.S_ISDIR(st.st_mode):
+                if MAC and whole and _plain_path(entry.path) == _plain_path(os.environ.get('LOCALAPPDATA') or '/'):   # 苹果的「本机」（窗口数据、代装的程序）在用户文件夹里面，不归这里看
+                    continue
                 if not whole and depth < PREF_DEPTH or whole and not (depth == 1 and (entry.name == ASIDE or BOOKS.match(entry.name))):   # the books are never sealed:
                     # a member filling one with 50,000 files no longer leaves the whole user's folder unsealed
                     todo.append((entry.path, depth + 1))
@@ -1202,7 +1232,7 @@ def guarded(args, spared=None):
             return hit
     for place in guarded_places():
         for spelling in {str(place), _short(place)} - {''}:
-            if _plain(spelling).rstrip('/') in said:
+            if re.search(re.escape(_plain(spelling).rstrip('/')) + OWN_LOCAL, said) if MAC else _plain(spelling).rstrip('/') in said:
                 return spelling
     return None
 
@@ -1269,6 +1299,7 @@ def fenced(canon, args, here=None):
         return '它刚才要替你回答软件问你的话。这类回答只认你本人点的，软件拦下了，没有执行。'   # shown to the user word for word
     if canon == 'shell':
         said = ' '.join(_strings(args))   # command, cmd, argv: whatever a harness calls it (exec_command's cmd went unread)
+        said = _unescaped(said) if MAC else said
         if SECRETS.search(said):
             return f'它要去翻系统里存的密码（{SECRETS.search(said).group(0)}）。'
     else:
@@ -1286,7 +1317,7 @@ def fenced(canon, args, here=None):
 
 
 FENCE = events.load(Path(__file__).with_name('不准扫.json'))
-SECRETS = re.compile(r'(?<![\w-])(?:%s)(?:\.(?:exe|com|bat|cmd|ps1))?(?![\w-]|\.(?:txt|md|json|csv|log|srt|vtt|png|wav|mp4)\b)' % '|'.join(map(re.escape, FENCE['secrets'])), re.I)
+SECRETS = re.compile(r'(?<![\w-])(?:%s)(?:\.(?:exe|com|bat|cmd|ps1))?(?![\w-]|\.(?:txt|md|json|csv|log|srt|vtt|png|wav|mp4)\b)' % '|'.join(map(re.escape, FENCE['secrets'] + (FENCE['secrets_mac'] if MAC else []))), re.I)
 GIVEN = r'''(?:^|[;&|\n(]|[ \t][-/]\w+[ \t]+["'])[ \t]*(?!(?:if|elif|else|while|for(?![ \t]+/)|with|lambda|case|except|def|class|return|print|echo|printf|assert|yield|Write-Host|Write-Output)\b)[\w.-]+(?:[ \t]+[^\s;&|()<>'"=:{}\[\]]+)*?[ \t]+["']?%s(?=["']?(?:[\s;&|)]|$))'''   # a command and its words (flags, globs), then the place
 CALLED = r'''\b(?!print\()[\w.]+\([ \t]*(?:[rRbBuU]|[rR][bB]|[bB][rR])?["']%s["']|(?:^|[\s\w])=[ \t]*["']?%s["']?(?=[\s;&|)]|$)'''   # os.walk('D:'), or $d = "D:" handed on later
 PATTERN = re.compile(r'''((?:grep|egrep|fgrep|rg|findstr|sed|awk|Select-String|sls)(?:[ \t]+[-/]\S+)*[ \t]+|[ \t]-(?:Pattern|-regexp)[ \t]+)(["'])[^"'\n]*\2''', re.I)   # what a search tool is told to look for, quoted, before any place or after -Pattern (-e alone is node's and perl's code too)

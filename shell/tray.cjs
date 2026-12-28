@@ -16,7 +16,7 @@ module.exports = function trayHost({Tray, Menu, checking, icon, open, quit}) {
     tray = new Tray(img);   // 留着引用：被回收了图标会自己消失
     tray.setToolTip(WORDS.tip);
     tray.setContextMenu(Menu.buildFromTemplate([{label: WORDS.open, click: open}, {type: 'separator'}, {label: WORDS.quit, click: quit}]));
-    tray.on('click', open);
+    if (process.platform !== 'darwin') tray.on('click', open);   // 苹果上点一下就是弹菜单，菜单第一项是「打开小薇」
   }
   function hide() {
     if (record.length && record[record.length - 1].call === 'show') record.push({call: 'hide', at: Date.now()});

@@ -161,7 +161,7 @@ function install(deps) {
       w.webContents.on('did-finish-load', () => { if (current === 'classic' && deps.injectSwitch !== false) injectSwitch(w); });
       w.webContents.on('render-process-gone', (_e, d) => { if (current && current !== 'classic') fallback('页面进程退出了：' + (d && d.reason)); });
       w.webContents.on('did-fail-load', (_e, code, desc, _url, main) => { if (main && code !== -3 && current && current !== 'classic') fallback('页面没加载成：' + desc); });
-      // Ctrl+Shift+U：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
+      // Ctrl+Shift+U（苹果上是 Command+Shift+U）：两套界面里都能换到另一套（和旧界面里的小按钮是同一件事，页面加载失败时也还能用）
       shortcut(w.webContents);
       const s = second(); if (s) s.onGone = why => { if (jump) { const f = back && back.folder; jump = false; armed = false; back = null; look = null; jumpSeq++; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder: f, error: '那一页退出了：' + (why || '')}); const b = alive(); if (b && b.webContents.isCrashed && b.webContents.isCrashed()) load('lite').catch(e => log('redraw failed', clean(e))); } };   // 下面的新界面也没了：重新加载，不露一片空白
     }
@@ -180,7 +180,7 @@ function install(deps) {
   function shortcut(wc) {
     if (keyed.has(wc)) return; keyed.add(wc);
     wc.on('before-input-event', (e, input) => {
-      if (input.type === 'keyDown' && input.control && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); const w = alive(); if (current === 'lite' && w) leaveLite(w); else switchTo('lite'); }
+      if (input.type === 'keyDown' && (process.platform === 'darwin' ? input.meta && !input.control : input.control) && input.shift && !input.alt && String(input.key).toLowerCase() === 'u' && (current === 'classic' || current === 'lite')) { e.preventDefault(); const w = alive(); if (current === 'lite' && w) leaveLite(w); else switchTo('lite'); }
     });
   }
   // 新界面里按快捷键：点它自己那颗「换回旧界面」，正开着哪个项目照样带过去；页面坏了、一秒没回话就直接换

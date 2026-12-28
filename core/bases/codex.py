@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import tomllib
 from contextlib import suppress
@@ -237,6 +238,8 @@ class Codex(Base):
         hook, on_windows = toml(pre_tool_hook()), toml(windows_hook(pre_tool_hook()))   # the fence judges each call before it runs (PreToolUse), the desk's own fence after it is the second layer
         out += ['-c', f'hooks.PreToolUse=[{{matcher=".*", hooks=[{{type="command", command={hook}, commandWindows={on_windows}, timeout=30}}]}}]',
                 '--dangerously-bypass-hook-trust', '--enable', 'hooks']   # its own config.toml may have hooks switched off
+        if sys.platform == 'darwin':   # 登录 shell 会把系统那个 python3（没装开发工具时只会弹窗）排到软件自带的前面；PATH 软件起它时已经补齐，不用再登录一遍
+            out += ['-c', 'allow_login_shell=false']
         mine = config.get('developer_instructions') if isinstance(config.get('developer_instructions'), str) else ''
         if level := self.effort_for(self.model_now):   # the seat's own level instead of config.toml's
             out += ['-c', f'model_reasoning_effort="{level}"']

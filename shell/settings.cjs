@@ -57,7 +57,10 @@ function resetPack(ud) { changeLocal(ud, o => { delete o.avatarPack; delete o.av
 //   text ：环境变量 CREATOR_TRANSCRIBE_TEXT_CMD，插件文件夹里的 转写命令_纯文字.json，同样再退到通用的。
 // 本机自带的离线转写不算「配好了外部命令」。
 const TRANSCRIBE = ['timed', 'text'];
+const MAC = process.platform === 'darwin';
 const MATERIAL_DIR = path.join(__dirname, '..', 'plugins', 'material');
+// 用户选的转写命令存在哪：Windows 版存在素材插件文件夹里。苹果的 .app 里不能写东西（签名会坏），存在核心的用户目录下的「转写」里，plugins/material/hear.py 苹果上也从那里读
+const cmdDir = (dir, env = process.env) => MAC && dir === MATERIAL_DIR ? path.join(require('./prefs.cjs').coreDir(env), '转写') : dir;
 const CMD_OF = {timed: ['CREATOR_TRANSCRIBE_TIMED_CMD', '转写命令_带时间.json'], text: ['CREATOR_TRANSCRIBE_TEXT_CMD', '转写命令_纯文字.json']};
 // 和插件找命令的规矩一模一样（hear.py 的 _source）：按顺序第一个写了东西的来源说了算，它写坏了不往下找，这一条就是没配好（坏 JSON 不能亮「已配置」）。
 // 写得对 = 一个非空的 JSON 数组，每一项都是字符串，有一项里带 {input}、有一项里带 {output}。文件按 UTF-8 读，记事本存的 BOM 去掉。只判断对不对，内容不回给页面。
@@ -68,7 +71,7 @@ function goodCmd(raw) {
 function cmdSet(track, env, dir) {
   const fromEnv = name => String(env[name] || '').trim() || null;
   // 和 hear._from_file 一样：文件不在才往下找；在但读不了、不是 UTF-8，这一处就定了（hear 会报错），不退到下一处去亮绿灯
-  const fromFile = file => { let raw; try { raw = fs.readFileSync(path.join(dir, file)); } catch (e) { return e && e.code === 'ENOENT' ? null : '\0坏'; }
+  const fromFile = file => { let raw; try { raw = fs.readFileSync(path.join(cmdDir(dir, env), file)); } catch (e) { return e && e.code === 'ENOENT' ? null : '\0坏'; }
     const text = raw.toString('utf8'); if (text.includes('�')) return '\0坏'; return text.replace(/^﻿/, '').trim() || null; };
   for (const look of [() => fromEnv(CMD_OF[track][0]), () => fromFile(CMD_OF[track][1]), () => fromEnv('CREATOR_TRANSCRIBE_CMD'), () => fromFile('转写命令.json')]) {
     const raw = look(); if (raw) return goodCmd(raw);
@@ -95,7 +98,7 @@ function serviceOf(env, dir) {
 }
 // 本机转写：素材插件没配转写命令时先用它（hear.py：自己的命令、本机转写、MiniMax 套餐）。要的文件和 plugins/material/local_asr.py 的 FILES 同一份
 // （shell/tests/test_onboard_install.py 对过），软件代装在 programs/asr（shell/onboard_install.py），CREATOR_LOCAL_ASR_DIR 可以换地方。文件齐了才算装好。
-const LOCAL_ASR_FILES = ['sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
+const LOCAL_ASR_FILES = [...(MAC ? ['libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib'] : ['sherpa-onnx-c-api.dll', 'onnxruntime.dll']), 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
 function localOn(env = process.env) {
   const dir = env.CREATOR_LOCAL_ASR_DIR || path.join(require('./onboard-ipc.cjs').programsDir(env), 'asr');
   return LOCAL_ASR_FILES.every(f => { try { return fs.statSync(path.join(dir, ...f.split('/'))).isFile(); } catch { return false; } });
@@ -131,7 +134,9 @@ function trackOf(value) {
 function outStyle(text) { return /["']--out["']/.test(text.replace(/#[^\n]*/g, '')); }   // 注释里写着的 --out 不算
 function commandFor(track, file, dir) {
   const ext = path.extname(file).toLowerCase();
-  if (!PICK_KINDS.includes(ext)) return {error: '只能选转写程序（.exe、.bat、.cmd、.py），或者写好的 .json 转写设置。'};
+  // 苹果上程序多半没有后缀：能执行的就算（.sh 也是），Windows 的 .exe、.bat 在这里跑不了
+  const runs = () => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } };
+  if (MAC ? !['.json', '.py'].includes(ext) && (['.exe', '.bat', '.cmd'].includes(ext) || !runs()) : !PICK_KINDS.includes(ext)) return {error: MAC ? '只能选能运行的转写程序、.py 脚本，或者写好的 .json 转写设置。' : '只能选转写程序（.exe、.bat、.cmd、.py），或者写好的 .json 转写设置。'};
   let raw;
   try { raw = fs.readFileSync(file); } catch { return {error: '这个文件读不了，换一个试试。'}; }
   if (raw.length === 0 || (ext !== '.exe' && !raw.toString('utf8').replace(/^﻿/, '').trim())) return {error: '这个文件是空的，请选一个能运行的转写程序。'};
@@ -151,7 +156,7 @@ function commandFor(track, file, dir) {
   return {argv};
 }
 function writeCmd(dir, track, argv) {
-  const file = path.join(dir, CMD_OF[track][1]), tmp = file + '.tmp';
+  dir = cmdDir(dir); const file = path.join(dir, CMD_OF[track][1]), tmp = file + '.tmp';
   fs.mkdirSync(dir, {recursive: true});
   try { fs.writeFileSync(tmp, JSON.stringify(argv, null, 1), 'utf8'); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, {force: true}); throw e; }
 }
@@ -166,7 +171,7 @@ function pickTranscribe(ud, value, file, env = process.env, dir = MATERIAL_DIR) 
 }
 function clearTranscribe(ud, value, env = process.env, dir = MATERIAL_DIR) {
   const track = trackOf(value);
-  try { fs.rmSync(path.join(dir, CMD_OF[track][1]), {force: true}); } catch { return {ok: false, error: '没清掉，过一会儿再试一次。'}; }
+  try { fs.rmSync(path.join(cmdDir(dir, env), CMD_OF[track][1]), {force: true}); } catch { return {ok: false, error: '没清掉，过一会儿再试一次。'}; }
   const info = transcribeInfo(ud, env, dir), fromEnv = String(env[CMD_OF[track][0]] || env.CREATOR_TRANSCRIBE_CMD || '').trim();
   if (fromEnv) return {...info, note: '这一条由系统环境变量配置，需要到系统环境变量里移除。'};
   if (info[track + '_cmd_set']) return {...info, note: '这一条还在用通用的转写设置（转写命令.json）。'};
@@ -288,7 +293,7 @@ function register({ipcMain, app, dialog, win, recording, front, blockedInCheck, 
       trackOf(value);
       if (blockedInCheck('showOpenDialog:transcribe')) return {ok: true, canceled: true};
       const picked = await dialog.showOpenDialog(win(), {title: '选择转写程序', properties: ['openFile'],
-        filters: [{name: '转写程序', extensions: PICK_KINDS.map(x => x.slice(1))}]});
+        ...(MAC ? {message: '选择转写程序'} : {filters: [{name: '转写程序', extensions: PICK_KINDS.map(x => x.slice(1))}]})});   // 苹果的选文件框没有标题，也筛不出没有后缀的程序
       if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return {ok: true, canceled: true};
       return pickTranscribe(ud(), value, picked.filePaths[0], process.env, materialDir);
     }
@@ -341,7 +346,7 @@ function programsInfo(dir, f = fs) {
   let names = [];
   try { names = f.readdirSync(dir, {withFileTypes: true}).filter(e => e.isDirectory() && PROGRAM_DIRS.includes(e.name)).map(e => e.name); } catch (e) { names = []; }
   // where：装在哪（这些装了吗、装在哪）。只回带环境变量的写法，不回带用户名的完整路径；改过位置（CREATOR_PROGRAMS_DIR，测试用）时不回
-  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : '%LOCALAPPDATA%\\小薇\\programs';
+  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : MAC ? '~/Library/Application Support/小薇/本机/小薇/programs' : '%LOCALAPPDATA%\\小薇\\programs';
   return {programs: PROGRAM_DIRS.filter(n => names.includes(n)).map(id => ({id, mb: size(path.join(dir, id))})), where};
 }
 module.exports = {recordingChoice, transcribeMode, isolation, programsInfo, PROGRAM_DIRS, LOCAL_ASR_FILES, localOn, register, readLocal, setEffects, packInfo, choosePack, resetPack, resetDevice, transcribeInfo, setTranscribe, cmdSet, pickTranscribe, clearTranscribe, EFFECTS, TRANSCRIBE};

@@ -57,6 +57,9 @@ def status(env=None):
     folder = module.asr_dir(env=env)
     missing = module.missing_files(folder)
     other = any(env.get(k) for k in ('CREATOR_TRANSCRIBE_CMD', 'CREATOR_TRANSCRIBE_TIMED_CMD', 'CREATOR_TRANSCRIBE_TEXT_CMD')) or any((ROOT / 'plugins').glob('*/转写命令*.json'))
+    if sys.platform == 'darwin' and not other:   # nothing may be written inside the .app: the window keeps the owner's command in the user folder there (shell/settings.cjs, cmdDir)
+        from .common import effective_user_dir
+        other = any((effective_user_dir(env=env) / '转写').glob('转写命令*.json'))
     return dict(installed=not missing, dir=str(folder), missing=missing, other=bool(other))
 
 
@@ -65,6 +68,8 @@ def has_sound(project):
     seen = 0
     for folder, dirs, files in os.walk(project):
         dirs[:] = [d for d in dirs if d not in SKIP and not d.startswith('.')]
+        if sys.platform == 'darwin' and Path(folder) == Path(project):
+            dirs[:] = [d for d in dirs if d != '原片备份']   # 软件替用户留的旧样子（core/gate/originals.py），不当素材
         for name in files:
             seen += 1
             if name.lower().endswith(AUDIO + VIDEO):

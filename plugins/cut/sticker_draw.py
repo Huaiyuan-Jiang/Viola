@@ -4,6 +4,7 @@
 Pillow 是可选的：缺了时 sticker 命令照实说画不了。"""
 import math
 import os
+import sys
 from pathlib import Path
 
 Image = ImageDraw = ImageFilter = ImageFont = None
@@ -37,6 +38,27 @@ def ok():
 _FONT_CACHE = {}
 
 
+def _mac_font(size, kind):
+    """苹果自带的：粗的用冬青黑体 W6，楷体不一定装了，没有就用宋体的粗体。合集里照名字挑简体、粗的那一个。"""
+    top = Path('/System/Library/Fonts')
+    paths = {'kai': [*sorted(Path('/System/Library/AssetsV2').glob('com_apple_MobileAsset_Font*/*/AssetData/Kaiti.ttc')), top / 'Supplemental/Songti.ttc'],
+             'impact': [top / 'Supplemental/Impact.ttf']}.get(kind, [])
+    for p in (*paths, top / 'Hiragino Sans GB.ttc', top / 'STHeiti Medium.ttc'):
+        best = None
+        for i in range(40 if p.suffix == '.ttc' else 1):
+            try:
+                f = ImageFont.truetype(str(p), size, index=i)
+            except OSError:
+                break
+            family, style = (x or '' for x in f.getname())
+            score = ((' SC' in family or ' GB' in family) and family[:1] != '.', any(x in style for x in ('Bold', 'Black', 'W6', 'Medium')))
+            if best is None or score > best[0]:
+                best = score, f
+        if best:
+            return best[1]
+    return None
+
+
 def font(size, kind='bold'):
     """系统自带的中文粗黑体（只读系统字体文件夹）；找不到就用 Pillow 自带的点阵字。"""
     _pil()
@@ -56,7 +78,8 @@ def font(size, kind='bold'):
                 return f
             except OSError:
                 continue
-    f = ImageFont.load_default()
+    f = _mac_font(size, kind) if sys.platform == 'darwin' else None
+    f = f or ImageFont.load_default()
     _FONT_CACHE[key] = f
     return f
 

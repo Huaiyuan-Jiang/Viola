@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""假的 Claude Code：自动验收把它放进 PATH，看软件能不能找到它、拿它开工、把话收回来。不联网、不起真模型、不花钱。
+
+照 core/bases/claude.py 真正用到的几种叫法答话：
+  claude --version
+  claude [--setting-sources user] auth status [--text]
+  claude -p --input-format stream-json --output-format stream-json --verbose … [-r 对话编号]
+每一轮：回开头的 init，念几个字（stream_event），先问一遍软件给的把关程序（--settings 里的 PreToolUse），放行了才在当前文件夹真写一个文件，
+再回 assistant、tool_result、result。对话记录照真的那样写在 CLAUDE_CONFIG_DIR（没有就 ~/.claude）的 projects 下面，接着说（-r）时软件会看它在不在。
+
+用到的环境变量（都可以不给）：FAKE_CLI_LOG 每次被叫时追加一行 JSON 的文件；FAKE_CLI_FILE 写哪个文件（相对当前文件夹，默认 假成员写的.txt）；
+FAKE_CLI_SAY 最后那句话；FAKE_CLI_SLEEP 干活中间停几秒，试「让它停下」时用；FAKE_CLI_BASH 另外再跑一条命令；FAKE_CLI_LOGGED_OUT=1 装作没登录。
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+
+VERSION = '2.1.325'
+ARGS = sys.argv[1:]
+
+
+def after(flag, default=None):
+    return ARGS[ARGS.index(flag) + 1] if flag in ARGS and ARGS.index(flag) + 1 < len(ARGS) else default
+
+
+def log(**row):
+    path = os.environ.get('FAKE_CLI_LOG')
+    if path:
+        try:
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(dict(at=time.time(), who='claude', pid=os.getpid(), cwd=os.getcwd(), **row), ensure_ascii=False) + '\n')
+        except OSError:
+            pass
+
+
+def out(**msg):
+    sys.stdout.buffer.write((json.dumps(msg, ensure_ascii=False) + '\n').encode('utf-8'))
+    sys.stdout.buffer.flush()
+
+
+def hooks():
+    """软件给的把关命令：--settings 里 hooks.PreToolUse 的每一条。"""
+    try:
+        given = json.loads(after('--settings', '{}')).get('hooks', {}).get('PreToolUse') or []
+        return [h['command'] for group in given for h in group.get('hooks') or [] if h.get('type') == 'command']
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return []
+
+
+def allowed(session, name, args):
+    """照真的那样：每条把关命令交给 sh 跑，动作从标准输入给；退出码 2 是不让做，原因在标准错误里。回不让做的原因，或 ''。"""
+    ask = json.dumps(dict(session_id=session, cwd=os.getcwd(), hook_event_name='PreToolUse', tool_name=name, tool_input=args), ensure_ascii=False)
+    for command in hooks():
+        done = subprocess.run(command, shell=True, input=ask.encode('utf-8'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        why = done.stderr.decode('utf-8', 'replace').strip()
+        log(hook=name, code=done.returncode, why=why[:300])
+        if done.returncode == 2:
+            return why or '把关的程序没让做'
+    return ''
+
+
+def act(session, name, args, do):
+    """一次动作：说要做、问把关的、做、回结果。回做成没有。"""
+    ident = 'toolu_' + uuid.uuid4().hex[:20]
+    out(type='assistant', session_id=session, parent_tool_use_id=None,
+        message=dict(id='msg_' + uuid.uuid4().hex[:20], type='message', role='assistant', model=after('--model', 'sonnet'), content=[dict(type='tool_use', id=ident, name=name, input=args)],
+                     usage=dict(input_tokens=120, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0)))
+    why = allowed(session, name, args)
+    try:
+        said, bad = (why, True) if why else (do(), False)
+    except (OSError, subprocess.SubprocessError) as error:
+        said, bad = f'{type(error).__name__}: {error}', True
+    out(type='user', session_id=session, parent_tool_use_id=None, message=dict(role='user', content=[dict(type='tool_result', tool_use_id=ident, content=said, is_error=bad)]))
+    return not bad
+
+
+def words(line):
+    try:
+        content = json.loads(line)['message']['content']
+    except (ValueError, KeyError, TypeError):
+        return ''
+    return content if isinstance(content, str) else ' '.join(p.get('text', '') for p in content if isinstance(p, dict))
+
+
+def remember(session, prompt):
+    home = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+    folder = os.path.join(home, 'projects', ''.join(c if c.isascii() and c.isalnum() else '-' for c in os.getcwd()))
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, session + '.jsonl'), 'a', encoding='utf-8') as f:
+        f.write(json.dumps(dict(type='user', cwd=os.getcwd(), sessionId=session, message=dict(role='user', content=prompt[:500])), ensure_ascii=False) + '\n')
+
+
+def turn(session, prompt, model):
+    began = time.time()
+    log(turn=session, model=model, prompt_chars=len(prompt), resumed='-r' in ARGS, python=sys.executable)
+    remember(session, prompt)
+    out(type='system', subtype='init', cwd=os.getcwd(), session_id=session, tools=['Read', 'Write', 'Edit', 'Bash'], mcp_servers=[], model=model,
+        permissionMode='bypassPermissions', apiKeySource='none', claude_code_version=VERSION)
+    begin = '收到，我先写一个文件。'
+    out(type='stream_event', session_id=session, parent_tool_use_id=None, event=dict(type='content_block_start', index=0, content_block=dict(type='text', text='')))
+    for piece in (begin[:4], begin[4:]):
+        out(type='stream_event', session_id=session, parent_tool_use_id=None, event=dict(type='content_block_delta', index=0, delta=dict(type='text_delta', text=piece)))
+        time.sleep(0.05)
+    out(type='assistant', session_id=session, parent_tool_use_id=None,
+        message=dict(id='msg_' + uuid.uuid4().hex[:20], type='message', role='assistant', model=model, content=[dict(type='text', text=begin)],
+                     usage=dict(input_tokens=100, output_tokens=12, cache_read_input_tokens=0, cache_creation_input_tokens=0)))
+    if os.environ.get('FAKE_CLI_SLEEP'):
+        time.sleep(float(os.environ['FAKE_CLI_SLEEP']))
+    target = os.path.join(os.getcwd(), os.environ.get('FAKE_CLI_FILE') or '假成员写的.txt')
+    text = f'假的 Claude Code 写的，{time.strftime("%Y-%m-%d %H:%M:%S")}\n对话：{session}\n收到的话有 {len(prompt)} 个字\n'
+
+    def write():
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return 'File created successfully at: ' + target
+    wrote = act(session, 'Write', dict(file_path=target, content=text), write)
+    if os.environ.get('FAKE_CLI_BASH'):
+        command = os.environ['FAKE_CLI_BASH']
+
+        def run():
+            done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
+            return f'[{done.returncode}] ' + done.stdout.decode('utf-8', 'replace')
+        act(session, 'Bash', dict(command=command, description='run a command'), run)
+    last = os.environ.get('FAKE_CLI_SAY') or ('写好了：' + os.path.basename(target) if wrote else '文件没写成。')
+    out(type='assistant', session_id=session, parent_tool_use_id=None,
+        message=dict(id='msg_' + uuid.uuid4().hex[:20], type='message', role='assistant', model=model, content=[dict(type='text', text=last)],
+                     usage=dict(input_tokens=150, output_tokens=15, cache_read_input_tokens=0, cache_creation_input_tokens=0)))
+    out(type='result', subtype='success', is_error=False, duration_ms=int((time.time() - began) * 1000), num_turns=2, result=last, session_id=session, stop_reason='end_turn',
+        total_cost_usd=0, usage=dict(input_tokens=370, output_tokens=47, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+        modelUsage={model: dict(inputTokens=370, outputTokens=47)})
+
+
+def main():
+    log(args=[a if len(a) < 200 else a[:200] + '…' for a in ARGS])
+    if '--version' in ARGS or '-v' in ARGS:
+        print(VERSION + ' (Claude Code)')
+        return 0
+    if 'auth' in ARGS and 'status' in ARGS:
+        logged = os.environ.get('FAKE_CLI_LOGGED_OUT') != '1'
+        if '--text' in ARGS:
+            print('Login method: Claude Max Account' if logged else 'Not logged in')
+        else:
+            print(json.dumps(dict(loggedIn=True, authMethod='claude.ai', apiProvider='firstParty', email='fake', orgId='fake-org', subscriptionType='max')
+                             if logged else dict(loggedIn=False, authMethod='none', apiProvider='firstParty'), indent=2))
+        return 0 if logged else 1
+    if '-p' not in ARGS and '--print' not in ARGS:
+        sys.stderr.write('这是自动验收用的假 Claude Code，只认软件在后台叫它的那几种用法。\n')
+        return 2
+    session, model = after('-r') or after('--resume') or str(uuid.uuid4()), after('--model', 'sonnet')
+    if after('--input-format') == 'stream-json':
+        for raw in sys.stdin.buffer:   # 一行一句；说完一轮接着等，软件关了标准输入就退（和真的一样）
+            if raw.strip():
+                turn(session, words(raw.decode('utf-8', 'replace')), model)
+    else:
+        turn(session, sys.stdin.buffer.read().decode('utf-8', 'replace'), model)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        os._exit(1)

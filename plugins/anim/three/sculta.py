@@ -1,6 +1,7 @@
 """调 Sculta 建模：脚本进、glb 出。Sculta 本身由软件下载并核对校验值，这里只找软件给的入口、起子进程、照实回话。"""
 import os
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -32,6 +33,11 @@ def _gone(f):
 
 def _stop(p):
     """连子孙一起杀：外层是软件的 Python，真正算模型的是它起的 electron.exe，只杀外层会留下它满载 CPU。"""
+    if sys.platform == 'darwin':
+        from ..macproc import kill_tree
+        kill_tree(p.pid)
+        p.wait()
+        return
     try:
         subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=20)
@@ -48,7 +54,7 @@ def build(script, out, stopping=None):
     """回 (成功与否, 给成员看的话)。成功时 out 已经写好。"""
     argv = runner()
     if not argv:
-        return False, NOT_READY
+        return False, ('小薇里还没有苹果电脑用的建模工具，这次建不了模型，照实告诉用户。' if sys.platform == 'darwin' else NOT_READY)
     script, out = Path(script), Path(out)
     uid = uuid.uuid4().hex
     tmp = out.with_name(uid + '.建模中.glb')

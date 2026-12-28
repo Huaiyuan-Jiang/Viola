@@ -379,7 +379,7 @@ class Stdio:
     def _kill_group(self):
         try:
             os.killpg(self.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):   # 组里只剩已经退出、没收尸的进程时，苹果回的是「不允许」
             pass
 
     def close(self):

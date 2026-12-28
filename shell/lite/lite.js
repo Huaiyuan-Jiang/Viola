@@ -1021,7 +1021,7 @@
   }
   function paintUpd() {
     var b = $('updBtn');
-    if (!C.update || !M) { b.hidden = true; return; }
+    if (!C.update || !M || window.CreatorMac) { b.hidden = true; return; }   // 苹果版不自动更新，不摆这颗按钮（设置的「关于」里写着要重新下载）
     var look = M.updateLook(upd.s, upd.busy), label = M.updateButton(look, upd.flash, t), tip = upd.s || upd.err ? M.updateLine(upd, t, sayUpd) : '';
     b.hidden = false; b.disabled = look.busy; b.className = 'tbbtn lm-u ' + look.code + (look.busy ? ' busy' : '') + (upd.flash ? ' ' + upd.flash : '');
     if ($('updTx').textContent !== label) $('updTx').textContent = label;
@@ -1501,7 +1501,7 @@
     Object.keys(stageBy).forEach(function (k) { stageBy[k] = stageBy[k].filter(function (x) { return left.indexOf(x) < 0; }); });
     stageBy[r.folder] = left.concat(stageBy[r.folder] || []); keepStage();
   }
-  function inProject(f, rel) { return String(f).replace(/[\\/]+$/, '') + '\\' + rel.replace(/\//g, '\\'); }
+  function inProject(f, rel) { var at = String(f).replace(/[\\/]+$/, ''); return at.charAt(0) === '/' ? at + '/' + rel : at + '\\' + rel.replace(/\//g, '\\'); }   // 斜杠开头的是苹果的路径
   // 一句话（words）放回 to 那个项目：正开着它就放进框里，不然记进它的草稿，和那边已经写着的接在一起。from、typed：它原来在哪个项目的框里、那时写的是什么，先从那里拿走
   var awaiting = [], sendSeq = -1, flight = null;   // flight：正在交的那一句，从哪个项目的框里来、写的是什么
   // 核心还没回话的那几句也跟着这次打开走：去了剪辑页、换到旧界面才说没收，回来照样还得回去

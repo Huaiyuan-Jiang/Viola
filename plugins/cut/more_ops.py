@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -441,6 +442,10 @@ ZH_FONTS = {'微软雅黑': 'Microsoft YaHei', '黑体': 'SimHei', '宋体': 'Si
             '等线': 'DengXian', '隶书': 'LiSu', '幼圆': 'YouYuan', '微软正黑体': 'Microsoft JhengHei', '华文行楷': 'STXingkai', '华文楷体': 'STKaiti',
             '华文宋体': 'STSong', '华文黑体': 'STHeiti', '华文细黑': 'STXihei', '华文仿宋': 'STFangsong', '华文琥珀': 'STHupo', '华文彩云': 'STCaiyun',
             '华文新魏': 'STXinwei', '华文隶书': 'STLiti', '华文中宋': 'STZhongsong', '方正舒体': 'FZShuTi', '方正姚体': 'FZYaoTi'}
+if sys.platform == 'darwin':   # 苹果自带的中文字体叫别的名字；这几种说法指的是一类字，照自带的那一种给
+    ZH_FONTS.update({'苹方': 'PingFang SC', '冬青黑体': 'Hiragino Sans GB', '黑体': 'Heiti SC', '宋体': 'Songti SC', '楷体': 'Kaiti SC', '仿宋': 'STFangsong',
+                     '圆体': 'Yuanti SC', '隶书': 'Libian SC', '行楷': 'Xingkai SC', '魏碑': 'Weibei SC'})
+FONT_LOST = '系统的黑体' if sys.platform == 'darwin' else '微软雅黑'   # 缺了的字体，预览和成片会换成什么
 FONT_STYLE = re.compile(r'\s+(?:Bold|Italic|Light|Semilight|SemiLight|Semibold|SemiBold|Medium|Regular|Thin|ExtraLight|Oblique|Demibold)\b.*$', re.I)
 FONT_USE = (   # 用途：名字里带这些字样的字体适合干什么（按字体名猜，不看字形）
     ('标题', r'Black|Heavy|Impact|Bahnschrift|Poster|Display|ZCOOL|BiaoTi|Biao|Hupo|Agency|Bebas|Ultra|Zongyi|HuaKang|Rockwell Extra'),
@@ -453,10 +458,38 @@ CJK_FONT = re.compile(r'YaHei|JhengHei|Hei|Song|Kai|Fang|DengXian|LiSu|YouYuan|^
 _fonts = None
 
 
+def _mac_fonts():
+    """苹果上问系统的字体服务：这台电脑能用的字体家族名（系统自带的、用户自己装的都在里面）。点开头的是系统自己用的，不列。"""
+    import ctypes
+    try:
+        cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+        ct = ctypes.CDLL('/System/Library/Frameworks/CoreText.framework/CoreText')
+        ptr, size = ctypes.c_void_p, ctypes.c_long
+        ct.CTFontManagerCopyAvailableFontFamilyNames.restype, ct.CTFontManagerCopyAvailableFontFamilyNames.argtypes = ptr, []
+        cf.CFArrayGetCount.restype, cf.CFArrayGetCount.argtypes = size, [ptr]
+        cf.CFArrayGetValueAtIndex.restype, cf.CFArrayGetValueAtIndex.argtypes = ptr, [ptr, size]
+        cf.CFStringGetCString.restype, cf.CFStringGetCString.argtypes = ctypes.c_ubyte, [ptr, ctypes.c_char_p, size, ctypes.c_uint32]
+        cf.CFRelease.restype, cf.CFRelease.argtypes = None, [ptr]
+        every = ct.CTFontManagerCopyAvailableFontFamilyNames()
+        if not every:
+            return None
+        names, buf = set(), ctypes.create_string_buffer(1024)
+        for i in range(cf.CFArrayGetCount(every)):
+            if cf.CFStringGetCString(cf.CFArrayGetValueAtIndex(every, i), buf, len(buf), 0x08000100):   # UTF-8
+                names.add(buf.value.decode('utf-8', 'replace'))
+        cf.CFRelease(every)
+        return sorted((n for n in names if n and n[0] != '.'), key=str.casefold) or None
+    except (OSError, AttributeError):
+        return None
+
+
 def installed_fonts():
     """这台电脑装了的字体家族名（Windows 读注册表里的字体表，同一家族的粗细斜体并成一个）。读不到（别的系统）回 None：不查。"""
     global _fonts
     if _fonts is None:
+        if sys.platform == 'darwin':
+            _fonts = _mac_fonts()
+            return _fonts
         try:
             import winreg
         except ImportError:
@@ -499,7 +532,7 @@ def font_name(v):
     import difflib
     near = difflib.get_close_matches(want.casefold(), [f.casefold() for f in fonts], 3, 0.5)
     near = [next(f for f in fonts if f.casefold() == n) for n in near]
-    raise Bad(f'这台电脑没有「{v}」这个字体，没有改（不改的话预览和成片会悄悄换成微软雅黑）。'
+    raise Bad(f'这台电脑没有「{v}」这个字体，没有改（不改的话预览和成片会悄悄换成{FONT_LOST}）。'
               + (f'最像的是：{"、".join(near)}。' if near else '') + '用 cut fonts 关键词 或 cut fonts --for 标题 查本机能用的字体。')
 
 
@@ -523,10 +556,11 @@ def cmd_fonts(work, me, argv):
             continue
         if use and not (use == '中文' and zh or use in uses):
             continue
-        rows.append(f'{f}（{"、".join(uses) or "未分类"}，{"能显示中文" if zh else "只有西文，中文会换成微软雅黑"}）')
+        rows.append(f'{f}（{"、".join(uses) or "未分类"}，{"能显示中文" if zh else "只有西文，中文会换成" + FONT_LOST}）')
     head = f'本机有 {len(fonts)} 个字体家族' + (f'，符合的 {len(rows)} 个' if words or use else '') + '。用途是按字体名猜的，挑定以后导出一帧看看。'
     more = f'\n……还有 {len(rows) - 60} 个，加关键词缩小范围。' if len(rows) > 60 else ''
-    return (head + '\n' + '\n'.join(rows[:60]) + more + '\n用法：cut set 集名 片段编号 "font=Microsoft YaHei"（中文名 微软雅黑、黑体、楷体 这些也认）。'
+    sample = 'PingFang SC"（中文名 苹方、宋体、楷体' if sys.platform == 'darwin' else 'Microsoft YaHei"（中文名 微软雅黑、黑体、楷体'
+    return (head + '\n' + '\n'.join(rows[:60]) + more + f'\n用法：cut set 集名 片段编号 "font={sample} 这些也认）。'
             '要比几种字体：一种一条 cut set 集名 片段编号 "font=字体名"，看过不要就 cut undo 集名 再换下一种；不用脚本直接改时间线文件，那样用户的「剪辑」里没有这一步，也撤不回。'
             + ('' if words or use else '\n按用途挑：cut fonts --for 标题｜正文｜书卷｜手写｜综艺｜中文。'))
 
@@ -586,6 +620,8 @@ def cmd_relink(work, me, argv):
     for folder, dirs, names in os.walk(root):
         relf = Path(folder).relative_to(work).as_posix()
         dirs[:] = [d for d in dirs if not d.startswith('.') and f'{relf}/{d}'.lstrip('./') not in (f'{ops.DIR}/备份', f'{ops.DIR}/倒放')]
+        if sys.platform == 'darwin' and relf == '.':
+            dirs[:] = [d for d in dirs if d != '原片备份']   # 里面是变了的原片以前的样子（core/gate/originals.py），名字一样内容不一样
         for n in names:
             files.setdefault(_kind_of(n), []).append(f'{relf}/{n}'.lstrip('./') if relf != '.' else n)
     def identity(rel):

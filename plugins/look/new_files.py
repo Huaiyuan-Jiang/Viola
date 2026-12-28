@@ -1,5 +1,6 @@
 """先写完、关闭，再公开正式名称。四个独立安装的插件共用同一份实现。"""
 import os
+import sys
 from pathlib import Path
 
 from .temp_folder import TempFolder
@@ -19,14 +20,32 @@ def candidates(path):
     raise FileExistsError(path.name)
 
 
+def link_new(src, dst):
+    """用一个还没有的名字放好 src，名字已经有了就不写。苹果上 exFAT 的移动硬盘、网络盘做不了硬链接：先占住名字，再把 src 换上去（src 就不在了）。
+    不在正式名字上慢慢抄，抄到一半断了会留半截。"""
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError:
+        if sys.platform != 'darwin':
+            raise
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        try:
+            os.replace(src, dst)
+        except BaseException:
+            os.unlink(dst)
+            raise
+
+
 def publish(src, path, *, number=True):
     for dst in candidates(path) if number else (path,):
         try:
             if os.name == 'nt' or src.is_dir():
                 os.rename(src, dst)  # Windows：目标已存在时失败。
             else:
-                os.link(src, dst)
-                src.unlink()
+                link_new(src, dst)
+                src.unlink(missing_ok=sys.platform == 'darwin')
             return dst
         except FileExistsError:
             if not number:

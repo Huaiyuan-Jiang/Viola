@@ -31,6 +31,9 @@ const SHORTCUT=new Set(['lnk','url']);
 // 页面 preview-ui.js 有同一份字（菜单、预览头上不出这个按钮），单测核对两边一样。
 const NO_OPEN_LIST='ade adp ahk app appcontent-ms appinstaller application appref-ms appx appxbundle asp au3 bas bash bat cer chm cjs cmd com cpl crt csh der deskthemepack diagcab diagpkg docm dotm exe fxp gadget hlp hta img inf ins iqy iso isp its jar jnlp js jse ksh library-ms lnk mad maf mag mam maq mar mas mat mau mav maw mcf mda mdb mde mdt mdw mdz mjs msc msh msh1 msh1xml msh2 msh2xml mshxml msi msix msixbundle msp mst msu ops pcd php pif pl plg potm pptm prf prg ps1 ps1xml ps2 ps2xml psc1 psc2 psd1 psm1 pst py pyc pyo pyw pyz pyzw rb rdp reg scf scr sct search-ms searchconnector-ms settingcontent-ms sh shb shs slk theme themepack tmp url vb vbe vbp vbs vhd vhdx vsmacros vsw website ws wsc wsf wsh xbap xlam xll xlsm xltm';
 const NO_OPEN=new Set(NO_OPEN_LIST.split(' '));
+// 苹果上另有一批一打开就会运行、会装东西的；.app 这类其实是文件夹，也不能替用户打开。没有后缀又带执行权限的文件，系统会在「终端」里跑它
+const MAC=process.platform==='darwin';
+if(MAC)for(const k of 'command tool terminal workflow action scpt scptd applescript dmg pkg mpkg webloc fileloc inetloc mobileconfig prefpane kext plugin saver sh zsh fish'.split(' '))NO_OPEN.add(k);
 // Windows 认名字时不管结尾的点和空格（「a.exe.」照样是程序），比之前先去掉
 const noOpen=name=>NO_OPEN.has(ext(String(name||'').replace(/[. ]+$/,'')));
 
@@ -104,6 +107,9 @@ function absRel(folder,p){
   let real=null;try{real=fs.realpathSync.native(folder);}catch(e){}
   const full=path.resolve(p);
   for(const base of [folder,real].filter(Boolean)){const r=path.relative(base,full);if(r&&!r.startsWith('..')&&!path.isAbsolute(r))return {rel:r.split(path.sep).join('/')};if(!r)return null;}
+  // 苹果的盘默认不分大小写，带重音的名字还有两种存法：AI 把文件夹名的大小写写错了，照样是项目里的
+  if(process.platform==='darwin'){const same=s=>s.normalize('NFC').toLowerCase(),at=full.split('/');
+    for(const base of [folder,real].filter(Boolean)){const b=path.resolve(base).split('/');if(at.length>b.length&&b.every((x,i)=>same(x)===same(at[i])))return {rel:at.slice(b.length).join('/')};}}
   return {outside:true};
 }
 // 一批话（每句可带这件活改过的文件 hints、这句话所在文件的文件夹 base）：每句认出来的项目里的文件 [{s,e,rel,kind}]，图和音视频再带这一版 v（文稿里的图拿它拼地址）
@@ -148,7 +154,8 @@ function serve(folder,req){
 
 // 两个系统打开入口都检查请求的名字和真实路径，目录仍可在资源管理器中打开。
 function assertCanOpen(hit,rel){
-  if(hit.st.isDirectory())return;
+  if(hit.st.isDirectory()&&!(MAC&&noOpen(hit.rel)))return;
+  if(MAC&&hit.st.isFile()&&!ext(hit.rel)&&hit.st.mode&0o111)throw Error('这类文件一打开就会运行，软件不替你打开。可以打开所在文件夹找到它。');
   if([hit.rel,hit.abs,rel].some(p=>SHORTCUT.has(ext(p))))throw Error('这是快捷方式，指着的东西可能在项目文件夹外面，软件不替你打开。可以打开所在文件夹找到它。');
   if([hit.rel,hit.abs,rel].some(noOpen))throw Error('这类文件一打开就会运行，软件不替你打开。可以打开所在文件夹找到它。');
 }
@@ -166,7 +173,7 @@ async function act(op,folder,rel,{shell,clipboard,blocked}){
   if(op==='open')assertCanOpen(hit,rel);
   if(blocked(op==='copy'?'clipboard:preview':op==='reveal'&&!dir?'showItemInFolder:preview':'openPath:preview'))return {ok:true,blocked:true,path:hit.abs};
   if(op==='copy'){clipboard.writeText(hit.abs);return {ok:true};}
-  if(op==='reveal'&&!dir){shell.showItemInFolder(hit.abs);return {ok:true};}
+  if(op==='reveal'&&(!dir||MAC&&noOpen(hit.rel))){shell.showItemInFolder(hit.abs);return {ok:true};}
   const error=await shell.openPath(hit.abs);if(error)throw Error('打不开：'+error);return {ok:true};
 }
 

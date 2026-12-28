@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import uuid
 from pathlib import Path
 
@@ -63,7 +64,8 @@ def token(work):
     if not meta.is_dir():
         raise ValueError
     s = meta.stat()
-    return digest([os.path.normcase(str(work)), s.st_dev, s.st_ino, getattr(s, 'st_birthtime_ns', 0)])
+    return digest([os.path.normcase(str(work)), 0 if sys.platform == 'darwin' else s.st_dev, s.st_ino,   # 苹果的盘号每次开机都可能换
+                   getattr(s, 'st_birthtime_ns', 0)])
 
 
 def store(*names):

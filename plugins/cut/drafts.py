@@ -6,11 +6,13 @@
 ops.py 末尾把这里的 COMMANDS 并进去，cut list 借 when() 写修改时间。
 """
 import os
+import sys
 import uuid
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 
 from . import history, live, ops
+from .new_files import link_new
 from .ops import Bad, sec
 
 BJ = timezone(timedelta(hours=8))
@@ -108,12 +110,12 @@ def template_record(work, name):
 
 def move_exclusive(src, dst):
     # Win32 改名在目标存在时失败。其他平台的普通文件用硬链接抢占名字。
-    if os.name == 'nt' or src.is_dir():
+    if os.name == 'nt' or src.is_dir() or sys.platform == 'darwin' and src.name != dst.name and src.name.lower() == dst.name.lower() and os.path.lexists(dst) and os.path.samefile(src, dst):   # 苹果上只换大小写：两个名字本来就是一个文件
         os.rename(src, dst)
     else:
-        os.link(src, dst)
+        link_new(src, dst)
         try:
-            src.unlink()
+            src.unlink(missing_ok=sys.platform == 'darwin')   # 做不了硬链接的盘上已经换过去了
         except OSError:
             dst.unlink()
             raise
@@ -161,6 +163,12 @@ def cmd_rename(work, me, argv):
     if new == name:
         raise Bad('新名字和原来一样，没改。')
     case_only = os.path.normcase(new) == os.path.normcase(name)
+    same_place = False
+    if sys.platform == 'darwin' and new.lower() == name.lower():   # 苹果的盘一般不分大小写，normcase 在那里什么都不换：看两个名字是不是同一个文件
+        try:
+            case_only = same_place = os.path.samefile(path, path.with_name(new + '.json'))
+        except OSError:   # 分大小写的盘：就是两个名字
+            pass
     if case_only:
         npath = path.with_name(new + '.json')
     jobs = exporting(work, name)
@@ -169,7 +177,7 @@ def cmd_rename(work, me, argv):
     holders, missed = [], []
     try:
         with ExitStack() as locks:
-            for key in sorted({os.path.normcase(name), os.path.normcase(new)}):
+            for key in [name] if same_place else sorted({os.path.normcase(name), os.path.normcase(new)}):   # 同一个锁文件，锁两次会把自己挡住
                 locks.enter_context(live.Lock(work, key, wait=2))
             if not case_only and os.path.lexists(npath):
                 raise Bad(f'已经有一集叫 {new} 了（{nrel}），没改。换个名字。')

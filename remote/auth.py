@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 from ctypes import wintypes as w
@@ -84,7 +85,7 @@ class SecretStore:
         self.directory = Path(directory) if directory else state_dir()
         if backend is None:
             fake = os.environ.get('CREATOR_REMOTE_FAKE_VAULT')   # 1: memory (tests); file: the private file in this state folder (checks on a shared machine)
-            backend = 'memory' if fake == '1' else 'file' if fake == 'file' else ('wcm' if os.name == 'nt' else 'file')
+            backend = 'memory' if fake == '1' else 'file' if fake == 'file' else ('wcm' if os.name == 'nt' else 'keychain' if sys.platform == 'darwin' else 'file')
         self.backend = backend
         self.memory = {}
         self._lock = threading.Lock()
@@ -158,8 +159,42 @@ class SecretStore:
             except (OSError, ValueError, RecursionError):
                 raise RuntimeError('无法确认口令已保存，请稍后再试。') from None
 
+    def _keychain_save(self, slot, value, data):
+        """苹果的登录钥匙串。软件换过版本以后，旧版存的那条可能不让新版改：拿掉重存一条；钥匙串不答应，就存进只有本人能读的文件。"""
+        from core import onmac
+        for _ in range(2):
+            try:
+                onmac.keychain_set(self.target(slot), value)
+                if onmac.keychain_get(self.target(slot)) == value:
+                    if data.pop(slot, None) is not None:
+                        self._file_write_all(data)
+                    return
+            except OSError as error:
+                self.last_error = str(error)
+            try:
+                onmac.keychain_delete(self.target(slot))
+            except OSError:
+                break
+        data[slot] = value
+        self._file_write_all(data)
+
+    def _keychain_read(self, slot):
+        """钥匙串里的，没有或者不给就看文件里有没有；两边都没有、钥匙串又报错，才算读不到。"""
+        from core import onmac
+        trouble = None
+        try:
+            found = onmac.keychain_get(self.target(slot))
+        except OSError as error:
+            found, trouble = None, error
+        kept = self._file_read_all().get(slot)   # 文件里还有，就是上次钥匙串没收下，那份才是新的
+        if kept is None and trouble:
+            raise trouble
+        return found if kept is None else kept
+
     def _save(self, slot, value):
         data = self._file_read_all()
+        if self.backend == 'keychain':
+            return self._keychain_save(slot, value, data)
         if self.backend == 'wcm':
             primary = self._wcm_read(slot)
             if primary is not None:
@@ -189,6 +224,8 @@ class SecretStore:
             if self.backend == 'memory':
                 return self.memory.get(slot)
             try:
+                if self.backend == 'keychain':
+                    return self._keychain_read(slot)
                 if self.backend == 'wcm':
                     found = self._wcm_read(slot)
                     if found is not None:
@@ -206,6 +243,9 @@ class SecretStore:
                 self.memory.pop(slot, None)
                 return
             with state_lock(self.directory / 'remote-secrets.lock'):
+                if self.backend == 'keychain':   # 读只读钥匙串：先删它，删不掉就报错，不能只删了文件里那条、密码其实还在用
+                    from core import onmac
+                    onmac.keychain_delete(self.target(slot))
                 data = self._file_read_all()
                 if slot in data:
                     del data[slot]

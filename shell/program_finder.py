@@ -43,7 +43,8 @@ import time
 APP = '小薇'   # 和 core/bases/base.py 的 USER_DIR_NAME、onboard_programs.APP 同一个名字
 REMEMBERED = '程序位置.json'
 RECORD = '找程序记录.json'
-EXTS = ('.exe', '.cmd', '.bat')
+POSIX = os.name != 'nt'   # 苹果版（Linux 上跑检查也走这一支）：命令没有后缀，看的是能不能执行；没有注册表、开始菜单，位置都在用户目录、Homebrew 和 /Applications 里
+EXTS = ('',) if POSIX else ('.exe', '.cmd', '.bat')
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SOURCES = ('own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled')
 
@@ -61,6 +62,27 @@ TOOLS = {
                 bundled=('node', 'npx.cmd')),
     'uvx': dict(title='uvx', names=('uvx',), places=('{USERPROFILE}/.local/bin/uvx.exe', '{USERPROFILE}/.cargo/bin/uvx.exe'), version='--version'),
 }
+
+# 苹果上各家的官方位置（TOOLS、onboard_programs.PROGRAMS 里写的是 Windows 的，苹果不看那些）。官方安装脚本多半放 ~/.local/bin。
+# Claude 桌面版、ChatGPT（Codex）桌面版自带的命令行归 core/bases/base.py 的 CARRIED
+_BREW = ('/opt/homebrew/bin/', '/usr/local/bin/')
+MAC_PLACES = {
+    'claude': ('{HOME}/.local/bin/claude', '{HOME}/.claude/local/claude', '{HOME}/.claude/local/node_modules/.bin/claude', '{HOME}/.claude/bin/claude'),
+    # 新版 ChatGPT 桌面版把整套 Codex 命令行放在 codex-cli 里，bin/codex 是入口（原来直接放在 Resources 下面的那种归 CARRIED）
+    'codex': ('{HOME}/.local/bin/codex', '{HOME}/.codex/bin/codex', '{HOME}/.codex/packages/standalone/current/bin/codex',
+              *(d + a + '.app/Contents/Resources/codex-cli/bin/codex' for d in ('/Applications/', '{HOME}/Applications/') for a in ('ChatGPT', 'Codex'))),
+    'agy': ('{HOME}/.local/bin/agy', '{HOME}/.antigravity/bin/agy', '{HOME}/.antigravity/antigravity/bin/agy', '{HOME}/.gemini/antigravity-cli/bin/agy',
+            '/Applications/Antigravity.app/Contents/Resources/app/bin/agy', '/Applications/Antigravity.app/Contents/Resources/bin/agy'),
+    'mcode': ('{MCODE_INSTALL_DIR}/mcode', '{MCODE_INSTALL_DIR}/bin/mcode', '{HOME}/.minimax-code/mcode', '{HOME}/.minimax-code/bin/mcode', '{HOME}/.local/bin/mcode'),
+    'dsh': ('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh', '{HOME}/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
+    'opencode': ('{HOME}/.opencode/bin/opencode', '{HOME}/.local/bin/opencode'),
+    'codebuddy': ('{HOME}/.local/bin/codebuddy', '{HOME}/.codebuddy/bin/codebuddy'),
+    'gemini': ('{HOME}/.local/bin/gemini',),
+    'uv': ('{HOME}/.local/bin/uv', '{HOME}/.cargo/bin/uv'),
+    'uvx': ('{HOME}/.local/bin/uvx', '{HOME}/.cargo/bin/uvx'),
+}
+# 软件代装的摆法在苹果上：npm 装的在 <程序>/bin 下面，Node.js 照它官方压缩包的样子（bin、lib）；别的一个程序一个文件
+MAC_BUNDLED = {'node': ('node', 'bin/node'), 'npx': ('node', 'bin/npx'), 'ffmpeg': ('ffmpeg', 'ffmpeg'), 'ffprobe': ('ffmpeg', 'ffprobe')}
 
 
 def fake_only():
@@ -116,6 +138,14 @@ def acp_ids():
 
 
 def spec_of(pid):
+    spec = _spec_of(pid)
+    if not POSIX:
+        return spec
+    first = tuple(b + n for n in spec['names'] for b in _BREW)
+    return dict(spec, places=(*MAC_PLACES.get(pid, ()), *first), carrier=None, bundled=MAC_BUNDLED.get(pid, spec.get('bundled')))
+
+
+def _spec_of(pid):
     """这个编号要找什么：{title, names, places, own, version, bundled}。AI 程序取 onboard_programs.PROGRAMS 和 OWN，acp-<编号> 取接入单。"""
     if pid in TOOLS:
         return dict(own=None, **TOOLS[pid])
@@ -199,12 +229,105 @@ def login_path():
 @lru_cache(maxsize=4)
 def _login_path(key):
     """用户登录后的 PATH：注册表里用户的 Path 和系统的 Path（带 %变量% 的展开）。回文件夹列表。"""
+    if POSIX:
+        return tuple(shell_path())
     dirs = []
     for hive, key in (('HKEY_CURRENT_USER', 'Environment'), ('HKEY_LOCAL_MACHINE', r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')):
         value = _reg_values(hive, key, ('Path', 'PATH')).get('Path') or _reg_values(hive, key, ('Path', 'PATH')).get('PATH')
         if isinstance(value, str):
             dirs += [os.path.expandvars(d.strip().strip('"')) for d in value.split(';') if d.strip()]
     return tuple(dirs)
+
+
+def shell_path(wait=5):
+    """苹果：用户在终端里的 PATH。软件打开时问过一次、已经在进程的 PATH 里（shell/mac-runtime.cjs）；软件开着的时候才装好的，这里现问一次登录 shell，
+    再加上系统登记的几处（/etc/paths）。交互加登录两样都要：Homebrew 写在 .zprofile，nvm 这类写在 .zshrc。读不出来只是少这一处。"""
+    if fake_only():
+        return []
+    dirs, mark = [], '__XIAOWEI_PATH__'
+    shell = os.environ.get('SHELL') or ''
+    shell = shell if re.fullmatch(r'/[\w./-]+', shell) and os.access(shell, os.X_OK) else next((s for s in ('/bin/zsh', '/bin/bash', '/bin/sh') if os.access(s, os.X_OK)), '')
+    if shell:
+        try:   # 单独一组进程：等太久时连它起的一起停，不会因为谁还占着输出就一直等
+            proc = subprocess.Popen([shell, '-ilc', f'printf %s%s%s {mark} "$PATH" {mark}'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    env=dict(os.environ, TERM='dumb'), start_new_session=True)
+        except OSError:
+            proc = None
+        if proc is not None:
+            try:
+                said = proc.communicate(timeout=wait)[0].decode('utf-8', 'replace').split(mark)
+                dirs += said[1].split(':') if len(said) >= 3 else []
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    pass
+                try:
+                    proc.communicate(timeout=2)
+                except (subprocess.TimeoutExpired, OSError, ValueError):
+                    pass
+    listed = [Path('/etc/paths')]
+    try:
+        listed += sorted(Path('/etc/paths.d').iterdir())
+    except OSError:
+        pass
+    for f in listed:
+        try:
+            dirs += f.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+    return list(dict.fromkeys(d.strip() for d in dirs if d.strip().startswith('/')))
+
+
+def _mac_manager_dirs():
+    """苹果：Homebrew、npm 全局、nvm、Volta、fnm、bun、pnpm、yarn、mise、asdf、n、MacPorts、cargo 装出来的命令所在的文件夹（只列存在的，不读它们的设置）。"""
+    env, home = os.environ, Path.home()
+    found = []
+
+    def add(*parts):
+        if all(parts):
+            found.append(Path(*parts))
+
+    def newest(root, pattern):   # 每个版本一个文件夹的：新版本在前（v22 排在 v9 前面，照数字比）
+        if root and Path(root).is_dir():
+            found.extend(sorted(Path(root).glob(pattern), key=lambda p: [int(n) for n in re.findall(r'\d+', str(p.relative_to(root)))], reverse=True))
+
+    add(home, '.local', 'bin')
+    add(home, '.npm-global', 'bin')
+    add(home, '.npm-packages', 'bin')
+    add(env.get('NPM_CONFIG_PREFIX'), 'bin')
+    add(env.get('PNPM_HOME'))
+    add(home, 'Library', 'pnpm')
+    add(home, '.yarn', 'bin')
+    add(home, '.config', 'yarn', 'global', 'node_modules', '.bin')
+    add(env.get('BUN_INSTALL'), 'bin')
+    add(home, '.bun', 'bin')
+    add(env.get('VOLTA_HOME'), 'bin')
+    add(home, '.volta', 'bin')
+    add(env.get('NVM_BIN'))
+    for root in dict.fromkeys((env.get('NVM_DIR'), str(home / '.nvm'))):
+        newest(root and Path(root) / 'versions' / 'node', 'v*/bin')
+    for root in dict.fromkeys((env.get('FNM_DIR'), str(home / 'Library' / 'Application Support' / 'fnm'), str(home / '.local' / 'share' / 'fnm'), str(home / '.fnm'))):
+        newest(root and Path(root) / 'node-versions', 'v*/installation/bin')
+    add(env.get('N_PREFIX'), 'bin')
+    add(home, 'n', 'bin')
+    add(home, '.local', 'share', 'mise', 'shims')
+    newest(home / '.local' / 'share' / 'mise' / 'installs' / 'node', '*/bin')
+    add(home, '.asdf', 'shims')
+    add(home, '.nodenv', 'shims')
+    add(home, '.cargo', 'bin')
+    add(home, '.deno', 'bin')
+    add(home, 'bin')
+    if not fake_only():   # 系统级的几处测试里不看
+        for d in ('/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/run/current-system/sw/bin'):
+            add(d)
+        newest(Path('/opt/homebrew/opt'), 'node*/bin')
+        newest(Path('/usr/local/opt'), 'node*/bin')
+    out = {}
+    for d in found:
+        if d.is_dir():
+            out.setdefault(str(d), d)
+    return tuple(out.values())
 
 
 def manager_dirs():
@@ -214,6 +337,8 @@ def manager_dirs():
 @lru_cache(maxsize=4)
 def _manager_dirs(key):
     """包管理器和版本管理器装出来的命令所在的文件夹（只列存在的）。不认识的管理器不猜。"""
+    if POSIX:
+        return _mac_manager_dirs()
     env, home = os.environ, Path(os.environ.get('USERPROFILE') or Path.home())
     roaming, local = env.get('APPDATA'), env.get('LOCALAPPDATA')
     found = []
@@ -343,6 +468,8 @@ def _registry_index(key):
 
 
 MANAGER_VARS = ('PNPM_HOME', 'VOLTA_HOME', 'NVM_SYMLINK', 'NVM_HOME', 'FNM_DIR', 'SCOOP', 'SCOOP_GLOBAL', 'ChocolateyInstall')
+if POSIX:
+    MANAGER_VARS += ('HOME', 'NVM_DIR', 'NVM_BIN', 'BUN_INSTALL', 'N_PREFIX', 'NPM_CONFIG_PREFIX')
 
 
 def _env_key():   # the slow places are read once per process, again only when these change (tests move the home folders)
@@ -374,18 +501,23 @@ def has_windowed(folder):
     return any(windowed(Path(folder) / (n + '.exe')) for n in ai_names() if (Path(folder) / (n + '.exe')).is_file())
 
 
+def usable(p):
+    """这个文件在，苹果上还要能执行（没有后缀可看，同名的文件夹、说明文件不算）。"""
+    return p.is_file() and (not POSIX or os.access(p, os.X_OK))
+
+
 def place_files(place):
     """官方位置展开成文件：带 * 的（Codex 桌面版把命令行放在 %LOCALAPPDATA%\\OpenAI\\Codex\\bin\\<一串编号>\\codex.exe，编号随版本变）按修改时间新的在前。"""
     p = expand(place)
     if p is None:
         return []
     if '*' not in str(p):
-        return [p] if p.is_file() else []
+        return [p] if usable(p) else []
     parts = Path(p).parts
     first = next(i for i, s in enumerate(parts) if '*' in s)
     base = Path(*parts[:first])
     try:
-        found = [q for q in base.glob(str(Path(*parts[first:]))) if q.is_file()]
+        found = [q for q in base.glob(str(Path(*parts[first:]))) if usable(q)]
         return sorted(found, key=lambda q: q.stat().st_mtime, reverse=True)
     except OSError:
         return []
@@ -404,7 +536,7 @@ def _in_dirs(names, dirs):
         for name in names:
             for ext in EXTS:
                 p = Path(d) / (name + ext)
-                if p.is_file():
+                if usable(p):
                     yield p
 
 
@@ -431,7 +563,7 @@ def on_path(names, value):
         for d in dirs:
             for ext in EXTS:
                 p = Path(d) / (name + ext)
-                if p.is_file():
+                if usable(p):
                     yield p
                     break
 
@@ -464,7 +596,7 @@ def candidates(pid, spec=None, sources=SOURCES):
         if fresh(p):
             yield 'login', p
     for place in spec.get('places', ()) if elsewhere else ():
-        if fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA|MCODE_\w+)\}', place):
+        if fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA|MCODE_\w+)\}' if not POSIX else r'\{(HOME|MCODE_\w+)\}', place):
             continue   # 测试里不看系统级的官方位置（Program Files、C:/ffmpeg 这类），免得认到这台电脑真装的
         for p in place_files(place):
             if fresh(p):
@@ -598,15 +730,34 @@ def member_reachable(path):
     return False
 
 
+def in_app(app, names):
+    """苹果：一个 .app 里面自带的命令行（Codex.app 的 Contents/Resources/codex 这种）；没有回 None。大小写要一模一样：苹果的盘默认不分大小写，
+    Claude.app 里 Contents/MacOS/Claude 是带窗口的主程序，当成 claude 去问版本会把它打开。"""
+    for d in ('Resources', 'Resources/bin', 'Resources/codex-cli/bin', 'Resources/app/bin', 'Resources/runtime/cli/bin', 'MacOS'):
+        folder = Path(app) / 'Contents' / d
+        try:
+            there = set(os.listdir(folder))
+        except OSError:
+            continue
+        for n in names:
+            if n in there and usable(folder / n):
+                return folder / n
+    return None
+
+
 def remember(pid, path):
     """用户指了一次位置：名字对得上、起得来才记，回 {ok, version} 或 {ok: False, why}。记在 programs/程序位置.json，以后先用它。"""
     spec = spec_of(pid)
     p = Path(str(path or ''))
+    if POSIX and p.is_dir():   # 选的是一个 App：用它里面自带的命令行
+        p = in_app(p, spec['names']) or p
+        if p.is_dir():
+            return dict(ok=False, why=WORDS['wrong'].replace('【程序名】', spec['title']))
     if not p.is_file():
         return dict(ok=False, why=WORDS['missing'])
     if member_reachable(p):
         return dict(ok=False, why=WORDS['unsafe'])
-    if p.suffix.lower() not in EXTS or p.stem.lower() not in {n.lower() for n in spec['names']}:
+    if (p.name.lower() not in {n.lower() for n in spec['names']} or not os.access(p, os.X_OK)) if POSIX else (p.suffix.lower() not in EXTS or p.stem.lower() not in {n.lower() for n in spec['names']}):
         return dict(ok=False, why=WORDS['wrong'].replace('【程序名】', spec['title']))
     ok, said = runs(p, spec.get('version') or '--version')
     if not ok:

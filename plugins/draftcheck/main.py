@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import stat
+import sys
 from collections import Counter
 import re
 import zipfile
@@ -86,7 +87,7 @@ def is_link(path):
 
 def regular_file(root, name):
     path = root / name
-    if (not path.resolve().is_relative_to(root)
+    if (not path.resolve().is_relative_to(root.resolve() if MAC else root)   # 苹果上 /tmp、/var 是系统自己的链接，两边都换成真的再比
             or any(is_link(p) for p in (path, *path.parents) if p.is_relative_to(root))
             or not stat.S_ISREG(path.lstat().st_mode)):
         raise Bad(f'{name} 不是草稿里的普通文件。')
@@ -284,13 +285,26 @@ def check_zip(path, sources):
         raise Bad(f'{path.name} 里有文件读不出来（{error}），包可能没传完或者中间坏了。重新打包再查。')
 
 
+MAC = sys.platform == 'darwin'
+
+
+def open_zip(path):
+    """访达压的包，中文名不带编码标记，照老规矩读出来是乱码，和草稿里写的对不上：苹果上先当 UTF-8 读，读不通的再照老规矩。"""
+    if MAC:
+        try:
+            return zipfile.ZipFile(path, metadata_encoding='utf-8')
+        except (TypeError, UnicodeDecodeError):   # TypeError：3.11 以前没有这个参数
+            pass
+    return zipfile.ZipFile(path)
+
+
 def read_zip(path, sources):
     try:
-        z = zipfile.ZipFile(path)
+        z = open_zip(path)
     except zipfile.BadZipFile as error:
         raise Bad(f'{path.name} 不是能打开的 zip：{error}。重新打包再查。')
     with z:
-        entries = z.infolist()
+        entries = [i for i in z.infolist() if not (MAC and (i.filename.startswith('__MACOSX/') or i.filename.rsplit('/', 1)[-1] == '.DS_Store'))]   # 访达自己塞的，不算草稿里的东西
         counts = Counter(i.filename for i in entries)
         names, invalid = [], []
         for info in entries:

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import wave
@@ -83,7 +84,9 @@ def load_script(path):
     except OSError as error:
         raise Bad(f'读不了文稿 {path.name}（{error.strerror}）。')
     except UnicodeDecodeError:   # Windows 记事本老存法（GBK）的稿子，原来落到「服务商回的内容读不懂」那句，引导和实因相反
-        raise Bad(f'文稿 {path.name} 不是 UTF-8 编码，读不出来，什么都没发给服务商。用记事本打开它，「另存为」时编码选 UTF-8，再跑一次。')
+        raise Bad(f'文稿 {path.name} 不是 UTF-8 编码，读不出来，什么都没发给服务商。' + (
+            '用「文本编辑」打开它，如果顶部菜单「格式」里有「制作纯文本」就先点一下，再按 UTF-8 编码重新保存，然后重试。' if sys.platform == 'darwin' else
+            '用记事本打开它，「另存为」时编码选 UTF-8，再跑一次。'))
     if path.suffix.lower() == '.json':
         try:
             items = json.loads(raw)
@@ -308,6 +311,16 @@ def write_manifest(out, data):
 def alone(work, out):
     """同一个配音文件夹同一时刻只出一份：两个成员给同一份稿子试两个声音，清单和整段会互相盖。进程没了锁就放开。"""
     spare = own(work, out)
+    if sys.platform == 'darwin':   # 锁文件留着不删：删了以后再来的人拿到的是另一个文件，两边会各拿各的锁
+        import fcntl
+        with open(spare.with_name(spare.name + '.lock'), 'a+b') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Bad('这份文稿正在配音（另一条命令还没做完）。等它做完再运行；要同时试别的声音，用 --out 换一个文件夹。') from None
+            sweep(out, spare)
+            yield
+        return
     if os.name != 'nt':
         yield
         return

@@ -3,7 +3,7 @@ const fs=require('node:fs');const path=require('node:path');
 function suggestName(root){let n=1;while(fs.existsSync(path.join(root,'新项目 '+n)))n++;return '新项目 '+n;}
 // 新建项目框「会建在」的写法：在「文档」里的写成「文档\小薇项目」（资源管理器左边就叫这个名字），不摆带 Windows 账户名的完整路径（一整串路径对用户没用）；
 // 用户自己选的别处照写完整路径，他认得。p 是 path 模块（测试传 path.win32），name 是「文档」在这个系统上的叫法
-function shownRoot(root,docs,p=path,name=process.platform==='darwin'?'文稿':'文档'){if(!docs)return root;const rel=p.relative(docs,root);if(rel.startsWith('..')||p.isAbsolute(rel))return root;return rel?name+p.sep+rel:name;}
+function shownRoot(root,docs,p=path,name=process.platform==='darwin'?'影片':'文档'){if(!docs)return root;const rel=p.relative(docs,root);if(rel.startsWith('..')||p.isAbsolute(rel))return root;return rel?name+p.sep+rel:name;}
 // 新项目默认放在哪：「文档」被同步盘接管时（OneDrive 把「文档」挪进 C:\\Users\\<名字>\\OneDrive\\文档 很常见，也有 Dropbox、坚果云、
 // 百度网盘这类），每个项目连素材带成片都往云上同步，免费空间很快满，同步还会在成员写文件时占着文件。这时默认改放用户文件夹下的「小薇项目」，
 // 不同步的「文档」照旧。设置里自己选过的位置不受影响（main.cjs 的 projectsDir 先看 shell-settings.json）。p 是 path 模块（测试传 path.win32）
@@ -30,7 +30,7 @@ function projectName(v){const s=typeof v==='string'?v.trim():'';
 // 回 {value} 或 {failed, retry}：retry=true 时页面上「创建」还能按（名字没问题，是后面的步骤没成）。
 const LONG=240;   // Windows 老程序认的路径上限是 260，项目里还要放文件，留出余地
 function reason(e){return String(e&&e.message||e).replace(/^Error invoking remote method '[^']*': /,'').replace(/^(Error: )+/,'');}
-function diskWhy(e){const c=e&&e.code;return c==='EACCES'||c==='EPERM'?'没有权限在这里建文件夹。':c==='ENOSPC'?'磁盘满了。':c==='ENAMETOOLONG'?'路径太长了。':c==='ENOENT'?'这个位置找不到了（盘拔掉了，或者文件夹被删了）。':reason(e);}
+function diskWhy(e){const c=e&&e.code,no=require('./mac-allow.cjs').told(e);if(no)return no;return c==='EACCES'||c==='EPERM'?'没有权限在这里建文件夹。':c==='ENOSPC'?'磁盘满了。':c==='ENAMETOOLONG'?'路径太长了。':c==='ENOENT'?'这个位置找不到了（盘拔掉了，或者文件夹被删了）。':reason(e);}
 async function createProject({name,root,made,fs:f=fs,select,setup,open}){
   let n;try{n=projectName(name);}catch(e){return {failed:reason(e),retry:false};}
   const folder=path.join(root,n);

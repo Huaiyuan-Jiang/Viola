@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from . import history, live, ops
@@ -22,7 +23,7 @@ def candidates(work):
             directory = ops.project_entry(work, rel) if rel else work
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if entry.name.startswith('.') or ops.junction_or_link(entry.path):
+                    if entry.name.startswith('.') or ops.junction_or_link(entry.path) or sys.platform == 'darwin' and not rel and entry.name == '原片备份':
                         continue
                     child = f'{rel}/{entry.name}' if rel else entry.name
                     if entry.is_dir(follow_symlinks=False):

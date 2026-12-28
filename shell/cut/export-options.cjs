@@ -9,6 +9,11 @@ const fields=new Set(['variants','name','height','fps','quality','format','bitra
 const between=(x,a,b)=>Number.isFinite(x)&&x>=a&&x<=b;
 const reserved=/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i;
 const invalid=s=>!s||/[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(s)||reserved.test(s);
+const MAC=process.platform==='darwin';
+// 苹果的文件名里可以有问号、引号这些，用户自己的素材叫什么都要认；只有新起的名字照上面那条从严，拷到 Windows 上也打得开
+const odd=MAC?s=>!s||/[\\/\x00-\x1f]/.test(s):invalid;
+// /tmp、/var、/etc 在苹果上是系统自己的链接，指到 /private 下面：换成真的写法再逐层看
+const own=p=>MAC&&typeof p==='string'?p.replace(/^\/(?=(?:tmp|var|etc)\/)/,'/private/'):p;
 function options(doc,o){
   if(!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).some(k=>!fields.has(k)))
     throw Error('这组导出选项不可用。');
@@ -53,6 +58,8 @@ function variants(opts){
 }
 
 function boundary(folder,draft){
+  folder=own(folder);draft=own(draft);
+  const from=b=>MAC?path.resolve(folder):b;   // 算相对路径从哪算起：苹果上磁盘里的名字可能是拆开写的编码，和传进来的不是同一串字，两头要用同一种写法
 
   function checkedRoot(){
     if(typeof folder!=='string'||!path.isAbsolute(folder))throw Error(inside.OUT);
@@ -70,14 +77,14 @@ function boundary(folder,draft){
   }
   function source(rel){
     const parts=inside.parts(rel);
-    if(!parts||parts.some(invalid)||parts.join('/')!==rel.replace(/\\/g,'/'))throw Error(inside.OUT);
+    if(!parts||parts.some(odd)||parts.join('/')!==rel.replace(/\\/g,'/'))throw Error(inside.OUT);
     const hit=files.resolve(root(),rel);
     if(!files.plain(root(),hit))throw Error(inside.OUT);   // 硬链接不认，项目登记过的引用素材除外
     return hit;
   }
   function output(){
     if(draft){
-      const b=root(),parts=path.relative(b,draft).split(path.sep);
+      const b=root(),parts=path.relative(from(b),draft).split(path.sep);
       if(parts[0]!=='.creator'||parts[1]!=='scratch'||parts.at(-1)!=='试看'||
          parts.some(x=>!x||x==='..'||x==='.')||!files.walk(b,parts)||
          !files.same(fs.realpathSync.native(draft),draft)||!fs.lstatSync(draft).isDirectory())throw Error(inside.OUT);
@@ -94,6 +101,7 @@ function boundary(folder,draft){
     return output();
   }
   function temp(tmp){
+    tmp=own(tmp);
     const name=path.basename(tmp);
     if(!/^\.creator-export-[a-z0-9]{6}$/i.test(name))throw Error(inside.OUT);
     const dir=files.walk(output(),[name]);
@@ -102,7 +110,7 @@ function boundary(folder,draft){
     return dir;
   }
   function occupied(){
-    const key=n=>n.replace(/[\s.]+$/g,'').replace(/[\s.]+(?=\.[^.]+$)/,'').toUpperCase();
+    const key=n=>(MAC?n.normalize('NFC'):n).replace(/[\s.]+$/g,'').replace(/[\s.]+(?=\.[^.]+$)/,'').toUpperCase();
     const taken=new Set(fs.readdirSync(output()).map(key));
     const sub=files.walk(output(),['字幕']);
     if(sub&&fs.lstatSync(sub).isDirectory())
@@ -233,7 +241,8 @@ function boundary(folder,draft){
     }
   }
   function scratch(file,missing=false){
-    const b=root(),parts=path.relative(b,file).split(path.sep);
+    file=own(file);
+    const b=root(),parts=path.relative(from(b),file).split(path.sep);
     if(!path.isAbsolute(file)||parts[0]!=='.creator'||parts[1]!=='scratch'||parts.includes('..')||
        !files.walk(b,parts.slice(0,-1)))throw Error(inside.OUT);
     const st=fs.lstatSync(file,{throwIfNoEntry:false});
@@ -242,4 +251,4 @@ function boundary(folder,draft){
   }
   return {source,directory,temp,publish,batch,scratch};
 }
-module.exports={options,boundary,variants};
+module.exports={options,boundary,variants,own};

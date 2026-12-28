@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from functools import cached_property
@@ -440,6 +441,8 @@ class Store:
                 here = Path(folder)
                 dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith('.') and not meta.linked(here / d)   # never into a link or a junction
                            and meta.within(here / d, self.allowed) and (here / d).resolve() not in (self.home.resolve(), self.scratch.resolve())]
+                if sys.platform == 'darwin' and (here / '.creator').is_dir():
+                    dirs[:] = [d for d in dirs if d != '原片备份']   # 项目最外层的这个是软件替用户留的旧样子（core/gate/originals.py），不当素材
                 for name in files:
                     if not name.startswith(('.', '~$')):
                         yield here / name

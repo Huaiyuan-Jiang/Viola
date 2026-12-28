@@ -230,7 +230,7 @@ async function open(folder,id){const j=await job(folder,id);if(!j)throw Error('�
 async function drop(folder,id,seen){const j=await open(folder,id);if(!j.undone||j.undone.key!==seen)throw Error('这件活刚刚又动过，先看看现在的再定。');require('./cut/post.cjs').withdraw(folder,seen);return open(folder,id);}
 
 // 结束检查程序和它起的子进程（ffmpeg）：只按自己起的那个进程号
-function killTree(pid){if(!pid)return;if(process.platform==='win32')spawn('taskkill',['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore'}).on('error',()=>{});else{try{process.kill(pid,'SIGKILL');}catch{}}}
+function killTree(pid){if(!pid)return;if(process.platform==='win32')spawn('taskkill',['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore'}).on('error',()=>{});else{require('./kill-tree.cjs').killTree(pid);try{process.kill(pid,'SIGKILL');}catch{}}}
 // 记着正在跑的检查程序；关窗口时（main.cjs 的 shutDown）结束它们、排着的不再起。原来窗口关了、软件退了，检查程序连同 ffmpeg 还在后台跑，最多跑满 15 分钟
 function tracked(o){const live=new Set();o.started=pid=>{if(pid)live.add(pid);};o.ended=pid=>{live.delete(pid);};
   return ()=>{o.closed=true;for(const pid of live)o.kill(pid);live.clear();};}

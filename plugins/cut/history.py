@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import live, ops
 from .main import Bad, DIR
+from .new_files import link_new
 
 USAGE = ('用 cut history list 查看集名，cut history list 集名 [--page 页码] 查看当前版本和存档，每页 20 份。'
          '要恢复旧版，用 cut history restore 集名 存档id 当前id，恢复前会另存当前版。'
@@ -166,7 +167,7 @@ def _create(path, data):
         if os.name == 'nt':
             tmp.rename(path)
         else:
-            os.link(tmp, path)
+            link_new(tmp, path)
     except FileExistsError:
         raise Bad('这版已经有人存了。请换个新集名。')
     finally:

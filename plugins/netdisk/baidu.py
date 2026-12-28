@@ -1,5 +1,6 @@
 """百度网盘列目录和下载（开放平台 xpan 接口，只用标准库）。授权令牌由用户自己放进用户文件夹；这里只读，从不续期、不刷新。"""
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -8,6 +9,7 @@ import os
 import queue
 import secrets
 import stat
+import sys
 import tempfile
 import threading
 import re
@@ -60,6 +62,9 @@ def key_text(path):
     try:
         return raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8-sig')
     except UnicodeDecodeError:
+        if sys.platform == 'darwin':
+            at = f'~/Library/Application Support/小薇/{path.parent.name}/{path.name}'   # 用户文件夹在苹果上的位置（core/onmac.py）
+            raise Bad(f'密钥文件 {at} 读不出来（编码不对，或存成了带格式的文档）。这个位置在访达里平时看不见，请用户在访达里按 Shift（⇧）+ Command（⌘）+ G，把路径粘进去按回车找到它，用「文本编辑」打开。如果顶部菜单「格式」里有「制作纯文本」就先点一下，清空内容后把密钥重新粘贴进去；再点顶部菜单「文件」，按住 Option（⌥）就会出现「存储为…」，点它，把「纯文本编码」选成「Unicode (UTF-8)」，存储并替换原文件，再试一次。') from None
         raise Bad(f'用户文件夹里的 {path.parent.name}/{path.name} 不是能读的文字（编码不对）。请用户用记事本打开它，'
                   '把密钥重新粘贴进去，另存时编码选 UTF-8，再试一次。') from None
 
@@ -268,6 +273,25 @@ def download(work, paths, token, into=None, until=None):
     return done, failed, left
 
 
+def put_new(part, target):
+    """苹果上把写完整的临时文件放到正式名字，已经有了就报 FileExistsError，不覆盖。盘不支持硬链接（移动硬盘常用的 exFAT）时先占住名字再换上去。
+    写完临时文件可能还在，由调用的人收。"""
+    try:
+        os.link(part, target)
+        return
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if isinstance(error, PermissionError) and error.errno != errno.EPERM:
+            raise
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    try:
+        os.replace(part, target)
+    except BaseException:
+        os.unlink(target)
+        raise
+
+
 def save(url, work, target, size, until):
     """写完并核对大小后发布，原有文件保留。"""
     folder = checked_folder(work, target.parent, create=False)
@@ -292,7 +316,7 @@ def save(url, work, target, size, until):
             raise Bad(f'{target.name} 下到的大小和网盘里的不一样，没有保存，稍后再试。')
         checked_folder(work, folder, create=False)
         try:
-            publish = os.rename if os.name == 'nt' else os.link
+            publish = os.rename if os.name == 'nt' else put_new if sys.platform == 'darwin' else os.link
             publish(part, target)
         except FileExistsError:
             raise Bad(f'{target.name} 已存在，保留原文件。') from None

@@ -835,5 +835,59 @@
   "dir": "chrome-158.0.8127.107",
   "license": "BSD-3-Clause (Chromium)",
   "source": "https://googlechromelabs.github.io/chrome-for-testing/"
+ },
+ "mac": {
+  "arm64": {
+   "esbuild": {
+    "path": "node_modules/@esbuild/darwin-arm64",
+    "name": "@esbuild/darwin-arm64",
+    "version": "0.28.2",
+    "size": 4434422,
+    "sha256": "1980cde09749094452b20d36ff267585ccb3f72749c7bc97291cd9996ccf5a2a",
+    "urls": [
+     "https://registry.npmmirror.com/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
+     "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz"
+    ]
+   },
+   "browser": {
+    "version": "158.0.8127.107",
+    "size": 105065585,
+    "sha256": "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7",
+    "urls": [
+     "https://cdn.npmmirror.com/binaries/chrome-for-testing/158.0.8127.107/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+     "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/chrome-headless-shell-mac-arm64.zip"
+    ],
+    "exe": "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+    "dir": "chrome-158.0.8127.107",
+    "license": "BSD-3-Clause (Chromium)",
+    "source": "https://googlechromelabs.github.io/chrome-for-testing/"
+   }
+  },
+  "x64": {
+   "esbuild": {
+    "path": "node_modules/@esbuild/darwin-x64",
+    "name": "@esbuild/darwin-x64",
+    "version": "0.28.2",
+    "size": 4802970,
+    "sha256": "abb6a7a895aaf2cc0df36fecc3bf0042479ffec51a643a056d54e9109f27db55",
+    "urls": [
+     "https://registry.npmmirror.com/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
+     "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz"
+    ]
+   },
+   "browser": {
+    "version": "158.0.8127.107",
+    "size": 111826542,
+    "sha256": "342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7",
+    "urls": [
+     "https://cdn.npmmirror.com/binaries/chrome-for-testing/158.0.8127.107/mac-x64/chrome-headless-shell-mac-x64.zip",
+     "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-x64/chrome-headless-shell-mac-x64.zip"
+    ],
+    "exe": "chrome-headless-shell-mac-x64/chrome-headless-shell",
+    "dir": "chrome-158.0.8127.107",
+    "license": "BSD-3-Clause (Chromium)",
+    "source": "https://googlechromelabs.github.io/chrome-for-testing/"
+   }
+  }
  }
 }

@@ -4,6 +4,7 @@
 (function(root){
   'use strict';
   const M=root.CutModel;
+  const mod=root.CreatorMac?root.CreatorMac.mod:e=>e.ctrlKey;   // 多选、缩放按的键：Ctrl，苹果上是 Command
   const HEAD=132,RULER=28;
   const ROW={video:62,main:70,audio:46,text:30};
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
@@ -370,7 +371,8 @@
     placeHead(){this.head.style.transform='translateX('+(HEAD+this.t*this.pps)+'px)';}
     // 鼠标位置换成时间（秒）
     timeAt(clientX){const r=this.scroll.getBoundingClientRect();return Math.max(0,(clientX-r.left-HEAD+this.scroll.scrollLeft)/this.pps);}
-    wheel(e){if(e.ctrlKey||e.altKey){e.preventDefault();this.userZoom(this.pps*Math.pow(1.0018,-e.deltaY),this.timeAt(e.clientX));}else if(e.shiftKey){e.preventDefault();if(!this.whole)this.scroll.scrollLeft+=e.deltaY;this.sx=null;}}
+    // 触控板两指捏合报的是带 ctrlKey 的滚轮，苹果上每一下走得很小，放大倍数另算；苹果上按 Shift 滚轮系统已经换成横着滚（deltaX）
+    wheel(e){const mac=root.CreatorMac;if(e.ctrlKey||e.altKey||mod(e)){e.preventDefault();this.userZoom(this.pps*Math.pow(mac&&e.ctrlKey?1.01:1.0018,-e.deltaY),this.timeAt(e.clientX));}else if(e.shiftKey){e.preventDefault();if(!this.whole)this.scroll.scrollLeft+=mac?e.deltaY||e.deltaX:e.deltaY;this.sx=null;}}
     rowAt(clientY){for(const r of this.rowEls.values()){const b=r.row.getBoundingClientRect();if(clientY>=b.top&&clientY<b.bottom)return r;}return null;}
     down(e){
       if(e.button!==0||this.drag)return;this.scroll.focus({preventScroll:true});
@@ -379,17 +381,17 @@
       if(!clipEl){
         if(e.target.closest('.ct-lane')&&!e.target.closest('.ct-ruler,.ct-top'))return this.boxSelect(e);
         if(!e.target.closest('.ct-ruler,.ct-lane,.ct-playhead,.ct-top'))return;
-        if(!e.shiftKey&&!e.ctrlKey&&this.sel.size){this.sel.clear();this.o.select([]);this.paint();}
+        if(!e.shiftKey&&!mod(e)&&this.sel.size){this.sel.clear();this.o.select([]);this.paint();}
         this.scrub(e);return;}
       const id=clipEl.dataset.id,f=M.find(this.doc,id);if(!f)return;
       const key=e.target.closest('.ct-key');
-      if(key&&this.o.keyTime&&!e.ctrlKey&&!e.shiftKey){
+      if(key&&this.o.keyTime&&!mod(e)&&!e.shiftKey){
         this.sel=new Set([id]);this.o.select([id]);this.paint();
         this.o.keyTime(f.clip.start+key._t);
         if(!f.track.locked&&!(this.o.readonly&&this.o.readonly()))this.dragKey(e,key,f.clip);
         return;
       }
-      if(e.ctrlKey||e.shiftKey){if(this.sel.has(id))this.sel.delete(id);else this.sel.add(id);}
+      if(mod(e)||e.shiftKey){if(this.sel.has(id))this.sel.delete(id);else this.sel.add(id);}
       else if(!this.sel.has(id)){this.sel.clear();this.sel.add(id);}
       // 组合过的：点一个选中整组
       this.sel=new Set(M.groupOf(this.doc,[...this.sel]));
@@ -526,7 +528,7 @@
         m.innerHTML='<svg viewBox="0 0 16 16"><path d="M2 4h5v8H2zM9 4h5v8H9z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6 8h4" stroke="currentColor" stroke-width="1.2"/></svg>';lane.append(span,m);els.push([span,m]);}
       lane._trans={sig,pps:P,els};}
     // 在轨道空白处拖：框选（同剪映）；不拖只点：播放头跳过去、取消选中
-    boxSelect(e){const r0=this.content.getBoundingClientRect(),x0=e.clientX-r0.left,y0=e.clientY-r0.top;const add=e.ctrlKey||e.shiftKey;const base=add?new Set(this.sel):new Set();let box=null;
+    boxSelect(e){const r0=this.content.getBoundingClientRect(),x0=e.clientX-r0.left,y0=e.clientY-r0.top;const add=mod(e)||e.shiftKey;const base=add?new Set(this.sel):new Set();let box=null;
       const tgt=this.scroll;tgt.setPointerCapture(e.pointerId);
       const mv=ev=>{const r=this.content.getBoundingClientRect(),x=ev.clientX-r.left,y=ev.clientY-r.top;if(!box&&Math.abs(x-x0)<4&&Math.abs(y-y0)<4)return;
         if(!box){box=el('div','ct-box');this.content.append(box);}const L=Math.min(x,x0),T=Math.min(y,y0),W=Math.abs(x-x0),H=Math.abs(y-y0);Object.assign(box.style,{left:L+'px',top:T+'px',width:W+'px',height:H+'px'});

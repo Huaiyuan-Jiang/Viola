@@ -393,7 +393,7 @@ class Bridge:
         try:
             self.proc.wait(3)
         except subprocess.TimeoutExpired:
-            if os.name == 'nt':
+            if os.name == 'nt':   # 苹果上它起过的由外面的 keep.py 收，这一位一退就收
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)], capture_output=True, creationflags=HIDE, timeout=15)
             self.proc.kill()
 

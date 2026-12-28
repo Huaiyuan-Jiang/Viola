@@ -137,12 +137,65 @@ PROBE_LOG = 'asr-probe.log'
 PROBE_LOG_MAX = 64 * 1024
 PARTIAL_DAYS = 3   # 半截的下载放多久不要了
 
+# 苹果版：同样几样东西的苹果那一份，摆法换成苹果的（命令没有 .exe；npm 装的在 <程序>/bin 下面）。校验值都写死：
+# OpenCode、DeepSeek Harness、MiniMax Code 取自 npm 官方和 npmmirror 两边登记的 integrity（一致）；Node.js 取自官网的 SHASUMS256.txt；
+# SQLite 是 better-sqlite3 官方发布页的那份，发布页和 npmmirror 两边下下来核过一致（MiniMax 给 Windows 用的也是同一批文件）；
+# ffmpeg 和安装包里自带的是同一批文件（tools/make_release_mac.py）；转写的运行库取自 PyPI。CodeBuddy 照旧现取官网的 checksums.txt 核对
+MAC = sys.platform == 'darwin'
+POSIX = os.name != 'nt'
+MAC_ARM = MAC and platform.machine() == 'arm64'   # 别的系统不问：Windows 上问一次要几十毫秒
+if MAC:
+    UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+    _arch = 'arm64' if MAC_ARM else 'x64'
+    _node = f'node-v24.23.0-darwin-{_arch}.tar.gz'
+    NODE = dict(version='24.23.0', name=_node, abi='137', size=53173205 if MAC_ARM else 54567909,
+                sha256='fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6' if MAC_ARM else 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666',
+                urls=('https://registry.npmmirror.com/-/binary/node/v24.23.0/' + _node, 'https://nodejs.org/dist/v24.23.0/' + _node))
+    OPENCODE = dict(package='opencode-darwin-' + _arch, version='1.19.6', size=64025014 if MAC_ARM else 68832741,
+                    integrity='sha512-GZjEsOTlr/e8fUF+lsFtTJGNIyHfUZcN9+iN6uXAbsH6t1PJABZrWE+5Lu2raX7g/EUXXCCB9NJ9L0AyMcWkKA==' if MAC_ARM else
+                    'sha512-70AIcsjh9ywsh+cuRmSkMziKm/doJ0u9J/5BvU/ZCBpRYPWlKupGNWFRNua3xfjMqSjGuAmbQI2HjFpN+1OPyg==')
+    _sqlite = f'v12.11.1/better-sqlite3-v12.11.1-node-v137-darwin-{_arch}.tar.gz'
+    SQLITE = dict(version='12.11.1', size=977042 if MAC_ARM else 1022094,
+                  sha256='6eaefc8a9c088fea873365f7db2c0f89be6ea021ede62f6a71832f5130826a93' if MAC_ARM else 'f9fe570a2ef7d6069196dd595f49bc8592574963dd1f249dcaa8878626773fc9',
+                  url=('https://registry.npmmirror.com/-/binary/better-sqlite3/' + _sqlite, 'https://github.com/WiseLibs/better-sqlite3/releases/download/' + _sqlite))
+    CODEBUDDY = dict(CODEBUDDY, archive='codebuddy-code_Darwin_' + ('arm64' if MAC_ARM else 'x86_64') + '.tar.gz')
+    # 一个压缩包里两个程序。原先 ffmpeg-static 的苹果版编译时带了 --enable-nonfree，不用
+    FFMPEG_BASES = ('https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/',)
+    FFMPEG = {'ffmpeg.tar.xz': ('jellyfin-ffmpeg_8.1.3-2_portable_macarm64-gpl.tar.xz', 'd898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f', 32904768, None)
+              if MAC_ARM else ('jellyfin-ffmpeg_8.1.3-2_portable_mac64-gpl.tar.xz', 'd394180f1155f84857544a48a99869f5741ccc50c5a1f73d2797429a2b326448', 38099916, None)}
+    FFMPEG_NOTES = ('licenses/GPL-3.0.txt', 'licenses/ffmpeg-苹果版说明.txt')   # 和程序放在一起
+    _wheel = 'f1/36/0c887684a033f6de0a5e3c0e7a244330fd1fb1a89a9917da70aff4ff6e59/sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl'
+    ASR = dict(ASR, wheel=dict(name=_wheel.rsplit('/', 1)[1], size=9871853, sha256='ca19ab0ae8c78b9a0a987ebd1aa69b73e3b7490733646e831db46260dab85316',
+                               urls=tuple(m + _wheel for m in ('https://mirrors.aliyun.com/pypi/packages/', 'https://mirrors.cloud.tencent.com/pypi/packages/',
+                                                               'https://pypi.tuna.tsinghua.edu.cn/packages/', 'https://files.pythonhosted.org/packages/'))),
+               inner={'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                      'libonnxruntime.dylib': ('sherpa_onnx/lib/libonnxruntime.dylib', 'b0613d0ae53199a83b05fa48e169211498e9d40d54beaa372068ebe5ec5b0929'),
+                      'libsherpa-onnx-c-api.dylib': ('sherpa_onnx/lib/libsherpa-onnx-c-api.dylib', '0a7562cab532282d3dda62d36fdb42b3fc472ac842b97a05e5f068d3fa8ee8fd')})
+# 苹果上还装不了的两种情形，给用户看的话
+MAC_WORDS = dict(intel='{title}目前只有苹果芯片的版本，这台电脑是英特尔芯片，所以没有下载。不装也能开工，小薇会另找办法转文字。',
+                 notyet='苹果版还不能在这里装{title}，所以没有下载。不装也能开工，小薇会另找办法转文字。')
+# 苹果上没装成时接在原因后面：各家官网写的那一条，粘到「终端」里就能自己装，装好回来点「再找一次」就认得到
+MAC_SELF = '也可以自己装：打开「终端」，粘贴 {command} 按回车，装好后回来再找一次。'
+# 没装过 Node.js 的苹果电脑上没有 npm：有官方安装脚本的都写脚本（三家的脚本都不要 Node.js），DeepSeek Harness 只有 npm 一种，多说一句先装 Node.js
+MAC_COMMANDS = {'opencode': 'curl -fsSL https://opencode.ai/install | bash', 'codebuddy': 'curl -fsSL https://www.codebuddy.cn/cli/install.sh | bash',
+                'dsh': 'npm install -g @deepseek-ai/dsh', 'mcode': 'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash'}
+MAC_NODE = '这条命令要先有 Node.js，没有就先到 nodejs.org 下载安装。'
+# 上面几句话里提杀毒软件的，苹果上换成系统（和 shell/ui/os-mac.js 的说法一样；新界面拿到原因就直接显示，不再过那一层）
+MAC_SAY = (('被系统或杀毒软件', '被系统'), ('被杀毒软件或者系统', '被系统'), ('被杀毒软件或系统', '被系统'), ('可能被杀毒软件', '可能被系统'),
+           ('请先到杀毒软件里放行', '也可能是文件夹写不进去或程序没跑起来；可以打开「系统设置」，点「隐私与安全性」往下看，有「仍要打开」就点，没有就退出小薇重新打开'))
+# 新界面只显示这里给的原因，不给就只剩「没做成：」。苹果上没有别的话可说时用完整界面（shell/ui/onboard.js 的 INSTALL_WHY）的那几句
+MAC_WHY = dict(offline='连不上网，下载停了。', download='下载断了。', blocked='被系统拦下了。', busy='软件正在后台装它，过几分钟再回来看。', unknown='没装上，原因不明。')
+MAC_LOCKED = '小薇自己的文件夹写不进去，装不了{title}。文件夹在 {where}。'
+FF, FP = ('ffmpeg', 'ffprobe') if POSIX else ('ffmpeg.exe', 'ffprobe.exe')
+
 TITLES = {'opencode': 'OpenCode', 'codebuddy': 'CodeBuddy Code', 'dsh': 'DeepSeek Harness', 'mcode': 'MiniMax Code',
           'ffmpeg': '视频处理工具 ffmpeg', 'asr': '本地转写工具'}
 # 大约要占多少空间（兆，下载加解开，留了余量）：不够时一开始就说，不下到一半才发现
 NEEDS_MB = {'opencode': 500, 'codebuddy': 450, 'dsh': 450, 'mcode': 1200, 'ffmpeg': 300, 'asr': 450}
 # 大约要下载多少（兆），给引导页「约多少兆」
 SIZE_MB = {'opencode': 77, 'codebuddy': 99, 'dsh': 60, 'mcode': 180, 'ffmpeg': 57, 'asr': 240}
+if MAC:
+    SIZE_MB = {'opencode': 62, 'codebuddy': 84, 'dsh': 75, 'mcode': 195, 'ffmpeg': 32 if MAC_ARM else 37, 'asr': 240}
 NPM_WAIT = 20 * 60
 TRIES = 5   # 一个地址断了接着下最多试几次
 SLOW_BPS, SLOW_SECONDS, SLOW_MIN = 100 * 1024, 20, 8 * 1024 * 1024   # 大文件有备用地址时，连着 20 秒平均每秒不到 100 KB 就换下一个地址（连得上但一直爬的镜像）；下到的半截带着接着下
@@ -199,6 +252,8 @@ AV_TEXT = re.compile(r'WinError (?:5|32|225|1260)\b|Access is denied|拒绝访�
 
 def native_arm64():
     """这台电脑的处理器是不是 ARM64（x64 的 Python 在 ARM 的 Windows 上是转译跑的，platform.machine() 会说 AMD64，所以先问系统本身）。"""
+    if POSIX:   # 只管 Windows：苹果芯片有自己的那一份（asr 里另判）
+        return False
     try:
         import ctypes
         k = ctypes.windll.kernel32
@@ -374,6 +429,8 @@ class Job:
 
     # ---- 空间、临时文件夹、换名 ----
     def no_space(self):
+        if POSIX:
+            return f'硬盘空间不够，装 {self.title} 要大约 {NEEDS_MB[self.program]} 兆。'
         drive = (Path(self.root).drive or str(self.root)).rstrip(':')
         return f'{drive} 盘空间不够，装 {self.title} 要大约 {NEEDS_MB[self.program]} 兆。'
 
@@ -498,11 +555,17 @@ class Job:
         self.say(stage='install')
         self.verify(archive, sha256=want)
         built = self.staging / 'codebuddy'
-        unzip(archive, built, self.stop)
+        (untar if POSIX else unzip)(archive, built, self.stop)
         drop(archive)
-        exe = built / 'codebuddy.exe'
+        exe = built / ('codebuddy' if POSIX else 'codebuddy.exe')
+        if POSIX and not exe.is_file():   # 包里套了一层文件夹，或者放在 bin 里：在最外面放一个指过去的链接，软件只认这一处
+            inner = next((p for p in sorted(built.glob('**/codebuddy'), key=lambda p: len(p.parts)) if p.is_file()), None)
+            if inner:
+                exe.symlink_to(inner.relative_to(built))
         if not exe.is_file():
             raise Failed('download', 'CodeBuddy Code 的安装包里少了程序，没有装。')
+        if POSIX:
+            os.chmod(exe, 0o755)
         got = self.try_run([str(exe)])
         self.place(built, 'codebuddy')
         return got or version
@@ -524,18 +587,21 @@ class Job:
         built = self.staging / 'opencode'
         built.mkdir()
         with tarfile.open(tgz, 'r:gz') as t:
-            member = t.getmember('package/bin/opencode.exe')
-            with t.extractfile(member) as src, open(built / 'opencode.exe', 'wb') as dst:
+            exe = 'opencode' if POSIX else 'opencode.exe'
+            member = t.getmember('package/bin/' + exe)
+            with t.extractfile(member) as src, open(built / exe, 'wb') as dst:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
+        if POSIX:
+            os.chmod(built / exe, 0o755)
         drop(tgz)
-        got = self.try_run([str(built / 'opencode.exe')])
+        got = self.try_run([str(built / exe)])
         self.place(built, 'opencode')
         return got or OPENCODE['version']
 
     def node_ready(self):
         """programs/node 里已经是这个版本的 Node 了吗（上一个要 Node 的程序装过）。"""
-        have = self.root / 'node' / 'node.exe'
-        if not have.is_file() or not (have.parent / 'node_modules' / 'npm' / 'bin' / 'npm-cli.js').is_file():
+        have = self.root / 'node' / NODE_EXE
+        if not have.is_file() or not npm_cli(have).is_file():
             return False
         try:
             code, out = self.run([str(have), '-v'], wait=60)
@@ -545,14 +611,14 @@ class Job:
 
     def node(self):
         """便携 Node：没有就下（固定版本、哈希写死），装到 programs/node。回 node.exe 的路径。"""
-        have = self.root / 'node' / 'node.exe'
+        have = self.root / 'node' / NODE_EXE
         archive = self.fetch(NODE['urls'], self.staging / NODE['name'], size=NODE['size'])
         self.verify(archive, sha256=NODE['sha256'])
         unpacked = self.staging / 'node-unpacked'
-        unzip(archive, unpacked, self.stop)
+        (untar if POSIX else unzip)(archive, unpacked, self.stop)
         drop(archive)
-        inner = unpacked / NODE['name'][:-4]
-        if not (inner / 'node.exe').is_file() or not (inner / 'node_modules' / 'npm' / 'bin' / 'npm-cli.js').is_file():
+        inner = unpacked / NODE['name'].removesuffix('.tar.gz').removesuffix('.zip')
+        if not (inner / NODE_EXE).is_file() or not npm_cli(inner / NODE_EXE).is_file():
             raise Failed('download', f'{self.title} 要用的一个组件缺了东西，没有装。')
         self.place(inner, 'node')
         remove(unpacked)
@@ -569,7 +635,7 @@ class Job:
         return env
 
     def npm_install(self, node, tgz, prefix, *more):
-        npm = node.parent / 'node_modules' / 'npm' / 'bin' / 'npm-cli.js'
+        npm = npm_cli(node)
         argv = [str(node), str(npm), 'install', '--global', '--prefix', str(prefix), str(tgz), '--registry', NPMMIRROR,
                 '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel', 'error', *more]
         code, out = self.run(argv, wait=NPM_WAIT, env=self.npm_env(), cwd=str(self.staging))
@@ -587,7 +653,7 @@ class Job:
         have = self.node_ready()
         self.total += (0 if have else NODE['size']) + (spec['size'] or 0) + (SQLITE['size'] if extra else 0)   # 要下的都先算进总数，进度条不往回跳
         self.progress(force=True)
-        node = self.root / 'node' / 'node.exe' if have else self.node()
+        node = self.root / 'node' / NODE_EXE if have else self.node()
         tgz = self.npm_tarball(spec)
         native = self.sqlite_archive() if extra else None   # 自己要下的都在「正在安装」之前下完
         self.say(stage='install')
@@ -595,13 +661,17 @@ class Job:
         built.mkdir()
         self.npm_install(node, tgz, built, *(['--include=optional'] if extra else []))
         drop(tgz)
+        beside = built / ('bin/node' if POSIX else 'node.exe')
+        beside.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.link(node, built / 'node.exe')
+            os.link(node, beside)
         except OSError:
-            shutil.copy2(node, built / 'node.exe')
+            shutil.copy2(node, beside)
         if extra:
             extra(built, node, native)
         shim = built / (name + '.cmd')
+        if POSIX:
+            shim = self.wrap(built, spec['package'], name)
         if not shim.is_file():
             raise Failed('unknown', f'{self.title} 没装完整。')
         from core.bases.base import command, Stop
@@ -617,6 +687,19 @@ class Job:
         self.retire('node')   # 用现在这份 Node 装成了，以前挪开的 Node 也用不着了
         return got
 
+    def wrap(self, built, package, name):
+        """苹果：npm 放的命令是个链接，指到「#!/usr/bin/env node」的脚本，会用上 PATH 里排在前面的、可能太旧的 Node.js。换成一小段脚本，只用旁边这一份。"""
+        shim, folder = built / 'bin' / name, built / 'lib' / 'node_modules' / package
+        try:
+            bins = json.loads((folder / 'package.json').read_text(encoding='utf-8')).get('bin')
+            script = bins if isinstance(bins, str) else bins[name]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Failed('unknown', f'{self.title} 没装完整。') from None
+        shim.unlink(missing_ok=True)
+        shim.write_text(f'#!/bin/sh\nhere=$(cd "$(dirname "$0")" && pwd)\nexec "$here/node" "$here/../lib/node_modules/{package}/{script}" "$@"\n', encoding='utf-8', newline='\n')
+        os.chmod(shim, 0o755)
+        return shim
+
     def sqlite_archive(self):
         """MiniMax Code 的 SQLite 原生文件：照它官方安装器，从 MiniMax 的 CDN 下对应这个 Node 版本的那一份，按写死的 SHA256 核对。"""
         archive = self.fetch(SQLITE['url'], self.staging / 'sqlite.tgz', size=SQLITE['size'])
@@ -628,7 +711,8 @@ class Job:
         code, out = self.run([str(node), '-p', 'process.versions.modules'], wait=60)
         if code != 0 or out.strip() != NODE['abi']:
             raise Failed('unknown', 'MiniMax Code 要的一个组件和这台电脑对不上，没有装。')
-        found = [built / 'node_modules' / '@minimax-ai' / 'code' / 'node_modules' / 'better-sqlite3', built / 'node_modules' / 'better-sqlite3']
+        top = built / 'lib' if POSIX else built
+        found = [top / 'node_modules' / '@minimax-ai' / 'code' / 'node_modules' / 'better-sqlite3', top / 'node_modules' / 'better-sqlite3']
         target = next((p for p in found if (p / 'package.json').is_file() and json.loads((p / 'package.json').read_text(encoding='utf-8')).get('version') == SQLITE['version']), None)
         if target is None:
             raise Failed('unknown', 'MiniMax Code 要的一个组件和这台电脑对不上，没有装。')
@@ -659,15 +743,26 @@ class Job:
             self.verify(got[name], sha256=sha)
         self.say(stage='install')
         for name, (remote, sha, size, inner) in FFMPEG.items():
-            if inner:
+            if remote.endswith('.tar.xz'):   # 苹果的：压缩包对过校验值，只取里面那两个程序
+                with tarfile.open(got[name], 'r:xz') as pack:
+                    for member in pack:
+                        tool = Path(member.name).name
+                        if member.isfile() and tool in (FF, FP):
+                            with pack.extractfile(member) as src, open(built / tool, 'wb') as dst:
+                                shutil.copyfileobj(src, dst, 1024 * 1024)
+                            os.chmod(built / tool, 0o755)
+                for note in FFMPEG_NOTES:
+                    if (ROOT / note).is_file():
+                        shutil.copyfile(ROOT / note, built / Path(note).name)
+            elif inner:
                 with gzip.open(got[name], 'rb') as src, open(built / name, 'wb') as dst:
                     shutil.copyfileobj(src, dst, 1024 * 1024)
                 self.verify(built / name, sha256=inner)
             else:
                 shutil.copyfile(got[name], built / name)
             drop(got[name])
-        version = self.try_run([str(built / 'ffmpeg.exe')], flag='-version')
-        self.try_run([str(built / 'ffprobe.exe')], flag='-version')
+        version = self.try_run([str(built / FF)], flag='-version')
+        self.try_run([str(built / FP)], flag='-version')
         self.place(built, 'ffmpeg')
         return version
 
@@ -676,6 +771,12 @@ class Job:
         """本机转写：运行库从 PyPI 的轮子里取三个文件，模型和停顿检测各下各的，全部按写死的 SHA256 核对；装好前拿一小段声音真转一次。"""
         spec = ASR
         partial = self.root / '.partial' / 'asr'
+        if POSIX:
+            script = ROOT / 'plugins' / 'material' / 'local_asr.py'
+            if not MAC or not script.is_file() or 'dylib' not in script.read_text(encoding='utf-8'):   # 转写那一头还只认 Windows 的运行库：不白下 240 兆
+                raise Failed('unsupported', MAC_WORDS['notyet'].replace('{title}', self.title))
+            if not MAC_ARM:
+                raise Failed('unsupported', MAC_WORDS['intel'].replace('{title}', self.title))
         # ARM 处理器的 Windows：有 ARM64 那一份就装那一份；没有就一个字节都不下，明说这台装不了、不装也能开工
         if native_arm64():
             if not spec.get('arm64'):
@@ -757,7 +858,7 @@ class Job:
         kind, ffmpeg = self.probe_once(argv, env, key, out, have_ffmpeg)
         # 用的不是软件自己装的 ffmpeg（用户电脑上另有一份排在 PATH 前面），而且抽不出声音或转出来的字不对：换软件自己那一份再试一次
         mine = self.root / 'ffmpeg'
-        if kind in ('probeMedia', 'probeMismatch', 'probeEmpty') and (mine / 'ffmpeg.exe').is_file() and ffmpeg and Path(ffmpeg).parent != mine:
+        if kind in ('probeMedia', 'probeMismatch', 'probeEmpty') and (mine / FF).is_file() and ffmpeg and Path(ffmpeg).parent != mine:
             env[key] = os.pathsep.join([str(mine), env.get(key, '')])
             kind, ffmpeg = self.probe_once(argv, env, key, out, have_ffmpeg)
         if kind:
@@ -848,8 +949,17 @@ class Job:
     def only_one(self):
         """同一个程序同一时刻只装一份（系统持有的锁，进程没了锁就放开）：软件自己在后台准备本机转写，和引导页点「装」同时来时，
         两份往同一个半截文件里写会写坏它。拿不到回 False。"""
-        if os.name != 'nt':
-            return True
+        if POSIX:
+            import fcntl
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                self.lock = open(self.root / f'.lock-{self.program}', 'a+b')
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError as e:
+                self.free()
+                self.shut = not isinstance(e, BlockingIOError)   # 不是别人正拿着锁，是这个文件夹根本写不进去
+                return False
         import msvcrt
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -869,7 +979,8 @@ class Job:
 
     def go(self):
         if not self.only_one():
-            self.say(stage='failed', code='busy', why='')
+            shut = MAC and getattr(self, 'shut', False)
+            self.say(stage='failed', code='blocked' if shut else 'busy', why=MAC_LOCKED.replace('{title}', ' ' + self.title).replace('{where}', str(self.root).replace(str(Path.home()), '~')) if shut else self.by_hand('busy', ''))
             return 1
         try:
             self.say(stage='download', received=0, total=None)
@@ -892,17 +1003,25 @@ class Job:
             if self.stop.is_set():
                 self.say(stage='failed', code='cancelled', why='')
             else:
-                self.say(stage='failed', code=e.code, why=e.why)
+                self.say(stage='failed', code=e.code, why=self.by_hand(e.code, e.why))
             return 1
         except OSError as e:
             code = 'disk' if disk_full(e) else 'blocked' if blocked_error(e) else 'unknown'
-            self.say(stage='failed', code=code, why=self.no_space() if code == 'disk' else '')
+            self.say(stage='failed', code=code, why=self.by_hand(code, self.no_space() if code == 'disk' else ''))
             return 1
         except Exception:   # noqa: BLE001  别的都算原因不明；不把程序原文交给用户
-            self.say(stage='failed', code='unknown', why='')
+            self.say(stage='failed', code='unknown', why=self.by_hand('unknown', ''))
             return 1
         finally:
             self.clean()
+
+    def by_hand(self, code, why):
+        """苹果：代装没成的那几家，原因后面接上自己装的那一条命令（没网、没空间时自己装也一样不成，不说）。"""
+        command = MAC_COMMANDS.get(self.program) if MAC and code not in ('offline', 'disk', 'busy') else None
+        for a, b in MAC_SAY if MAC else ():
+            why = why.replace(a, b)
+        why = why or (MAC_WHY.get(code, '') if MAC else '')
+        return why + MAC_SELF.replace('{command}', command) + (MAC_NODE if command.startswith('npm ') else '') if command else why
 
     def clean(self):
         if self.staging is not None:
@@ -932,6 +1051,28 @@ def long(path):
     """Windows 上加长路径前缀，超过 260 个字的深路径（node_modules 里常有）也能解开、删掉。"""
     path = str(Path(path).resolve())
     return EXTENDED + path if os.name == 'nt' and not path.startswith('\\\\') else path
+
+
+NODE_EXE = 'bin/node' if POSIX else 'node.exe'
+
+
+def npm_cli(node):
+    """便携 Node 自带的 npm：Windows 的压缩包在 node.exe 旁边，苹果的在上一层的 lib 里。"""
+    top = Path(node).parent.parent / 'lib' if POSIX else Path(node).parent
+    return top / 'node_modules' / 'npm' / 'bin' / 'npm-cli.js'
+
+
+def untar(archive, dest, stop):
+    """解开 .tar.gz（苹果版的包）：filter='data' 挡住写到外面去的路径和链接，留着能不能执行。"""
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive, 'r:gz') as t:
+            for member in t:
+                if stop.is_set():
+                    raise Cancelled()
+                t.extract(member, dest, filter='data')
+    except tarfile.TarError:
+        raise Failed('download', '下载下来的文件和官方公布的对不上，软件没有用它。') from None
 
 
 def unzip(archive, dest, stop):

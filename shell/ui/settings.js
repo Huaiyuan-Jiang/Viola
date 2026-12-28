@@ -33,7 +33,8 @@
   applyView(readView());
 
   // ── 小工具 ──
-  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  var MAC = root.CreatorMac || null, osSay = MAC ? MAC.say : function (s) { return s; };   // 苹果上「Windows」「开始菜单」这类说法换成苹果的（ui/os-mac.js），设置里的字都经 el 出来
+  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = osSay(text); return e; }
   function button(cls, text, on) { var b = el('button', cls, text); b.type = 'button'; if (on) b.onclick = on; return b; }
   // 主进程回来的话：去掉 Electron 加的前缀；带记号（\x1e）的只要记号前面那句人话，后面的原文不摆
   function plain(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '').split('\x1e')[0]; }
@@ -80,6 +81,7 @@
   }
   // 一行：{key, name, desc, control, below, words}。desc 可以是几句（数组），below 是放在这一行下面整行宽的东西（比如一张小列表）
   function rowEl(r) {
+    var no = MAC && MAC.cannot(r.key); if (no) r = {key: r.key, name: r.name, words: r.words, desc: no};   // 苹果上做不了的：收起控件，只说一句
     var row = el('div', 'set-row'); row.dataset.key = r.key || '';
     var mid = el('div', 'set-mid'); mid.append(el('div', 'set-name', r.name));
     [].concat(r.desc || []).forEach(function (d) { if (d) mid.append(typeof d === 'string' ? el('div', 'set-desc', d) : d); });
@@ -102,7 +104,7 @@
     var modes = H.notifyModes ? H.notifyModes() : [['all', '都提醒'], ['ask', '只提醒等你回复的'], ['off', '不提醒']];
     var tried = el('div', 'set-desc set-said hidden');
     var test = button('btn sm', '试发一条', async function () {
-      try { var st = await api.notify('test'); tried.textContent = st && st.problem && st.problem.kind === 'unsupported' ? '这台电脑的系统不支持通知，发不出去。' : '已经交给系统发了一条。没看到的话，看看 Windows 的通知设置。'; }
+      try { var st = await api.notify('test'); tried.textContent = st && st.problem && st.problem.kind === 'unsupported' ? '这台电脑的系统不支持通知，发不出去。' : osSay('已经交给系统发了一条。没看到的话，看看 Windows 的通知设置。'); }
       catch (e) { tried.textContent = '没发出去：' + plain(e); }
       tried.classList.remove('hidden');
     });
@@ -138,6 +140,7 @@
   // 本机路径只给短的写法：用户目录下的写成「label/最后一两层」，别处的只留最后两层；完整路径交给悬停提示
   function shortPath(p, label) {
     var s = String(p || '').trim(); if (!s) return '';
+    if (MAC) return MAC.where(s);   // 苹果上照访达的叫法写：影片/小薇项目
     var parts = s.split(/[\\/]+/).filter(Boolean), tail = parts.slice(-2).join('/');
     if (/^[A-Za-z]:[\\/]+(Users|Documents and Settings)[\\/]/i.test(s) || /^\/(home|Users)\//.test(s)) return (label || '用户目录') + '/' + (parts.length > 1 ? parts[parts.length - 1] : tail);
     return parts.length > 2 ? '…/' + tail : parts.join('/');
@@ -188,7 +191,7 @@
     return {key: 'transcribe-local', name: ASRW.name, words: '本机转写 转写 听写 字幕 录音 离线 下载 安装 ' + ASRW.name, desc: desc, control: ctl};
   }
   // 装的时候进度走得快：只改进度那两处，别整页重画；装好了、没装上、开始了再整页重画一次
-  var asrWatch = null;
+  var asrWatch = null, asrDrawing = false;
   function watchAsr() {
     var Onb = root.CreatorOnboard;
     if (asrWatch || !Onb || !Onb.asr) return;
@@ -199,6 +202,13 @@
         var pct = Onb.asr.percent(job), fill = tk.querySelector('.ob-fill');
         line.textContent = Onb.asr.line(job);
         if (pct != null && fill) { fill.style.width = pct + '%'; tk.classList.remove('busy'); tk.setAttribute('aria-valuenow', String(pct)); }
+        return;
+      }
+      // 苹果上：「通用」画一遍要零点几秒，进度一秒来四次。每来一次都从头画，前一遍总被后一遍顶掉，下完以前进度一直摆不出来。已经在画就等它画完，不再叫一遍
+      if (kind === 'progress' && root.CreatorMac) {
+        if (asrDrawing) return;
+        var drawn = function () { asrDrawing = false; };
+        asrDrawing = true; draw().then(drawn, drawn);
         return;
       }
       draw();
@@ -718,6 +728,7 @@
       // 内置动画第一次用时下载的开源组件（shell/anim_engine.py）：Apache-2.0 的声明、GPL-3.0 的全文和对应版本的源码地址都在 shell/anim_licenses
       {key: 'anim-licenses', name: '开源组件', words: '开源 许可 动画 HyperFrames Sculta Apache GPL 源码',
         desc: ['做动画使用了开源工具 HyperFrames（Apache-2.0 协议）和 Sculta（GPL-3.0 协议），会在第一次做动画时自动下载。', '许可全文和源码地址在软件文件夹的「shell/anim_licenses」里，完整清单在「第三方许可.md」里。']}]}];
+    if (MAC) out[0].rows = out[0].rows.filter(function (r) { return r.key !== 'fonts'; });   // 苹果上用的是系统字体，没用 MiSans
     // 热更新那一节（ui/update-settings.js）：没加载上、读不出来都当没有
     var more = root.UpdateSettings; if (more && typeof more.sections === 'function') { try { var x = await more.sections(H.api); if (x && x.note) out[0].rows[0].desc.push(x.note); if (x && x.sections) out = out.concat(x.sections); } catch (e) {} }
     return out;

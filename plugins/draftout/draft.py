@@ -15,6 +15,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import uuid
 import zlib
@@ -43,6 +44,7 @@ GUID = '0E685133-18CE-45ED-8CB8-2904A212EC80'   # 剪映所有草稿通用的占
 PLACEHOLDER = f'##_draftpath_placeholder_{GUID}_##'
 NS = uuid.UUID('6f1d1c64-63e2-4b38-9f4e-1d5b0c7a2e11')
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+MAC_ALSO = ('draft_info.json',) if sys.platform == 'darwin' else ()   # 苹果版的剪映、CapCut 认的是 draft_info.json，Windows 版认 draft_content.json：在苹果上导的两个都放，内容一样
 PHOTO_DURATION = 10_800_000_000
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.flv', '.ts', '.mts', '.wmv'}
 AUDIO_EXT = {'.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aif', '.aiff'}
@@ -867,10 +869,10 @@ class Writer:
         text = json.dumps(content, ensure_ascii=False)
         tid = self.tid
         w = lambda rel, s: (self.out / rel).write_bytes(s.encode('utf-8'))
-        for rel in ('draft_content.json', 'draft_content.json.bak', 'template-2.tmp'):
+        for rel in ('draft_content.json', 'draft_content.json.bak', 'template-2.tmp', *MAC_ALSO):
             w(rel, text)
         (self.out / 'Timelines' / tid).mkdir(parents=True, exist_ok=True)
-        for rel in ('draft_content.json', 'draft_content.json.bak', 'template.json', 'template-2.tmp'):
+        for rel in ('draft_content.json', 'draft_content.json.bak', 'template.json', 'template-2.tmp', *MAC_ALSO):
             w(f'Timelines/{tid}/{rel}', text)
         nowus = now * US
         w('Timelines/project.json', json.dumps({'config': {'color_space': -1, 'mixed_track_mode_on': False, 'render_index_track_mode_on': False,

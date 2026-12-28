@@ -55,6 +55,14 @@ def _advapi():
     return api
 
 
+def _onmac():
+    """苹果：存进登录钥匙串（core/onmac.py：服务名就是条目名、账户 xiaowei、值按 UTF-8），plugins/mcp/config.py 的 read_secret 照同样的写法读。"""
+    if sys.platform != 'darwin':
+        return None
+    from core import onmac
+    return onmac
+
+
 def _own(target):
     if not str(target).startswith(config.PREFIX) or len(target) > 256:
         raise config.Problem(f'密钥条目名要以 {config.PREFIX} 开头：{target}')
@@ -65,7 +73,13 @@ def write_secret(target, value):
     _own(target)
     blob = str(value).encode('utf-16-le')
     if len(blob) > 2560:
-        raise config.Problem('这个密钥太长了（Windows 凭据管理器一条最多 1280 个字）。')
+        raise config.Problem(f'这个密钥太长了（{"" if sys.platform == "darwin" else "Windows 凭据管理器"}一条最多 1280 个字）。')
+    if mac := _onmac():
+        try:
+            mac.keychain_set(target, str(value))
+        except OSError as error:
+            raise config.Problem(error.strerror or f'存进钥匙串失败：{error}') from None   # onmac 给的已经是整句
+        return
     buffer = (ctypes.c_ubyte * max(1, len(blob))).from_buffer_copy(blob or b'\0')
     cred = config._Credential(Type=1, TargetName=target, CredentialBlobSize=len(blob), CredentialBlob=ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)),
                               Persist=2, UserName='viola')
@@ -76,6 +90,12 @@ def write_secret(target, value):
 def delete_secret(target):
     """删一条；本来就没有也算删好了。"""
     _own(target)
+    if mac := _onmac():
+        try:
+            mac.keychain_delete(target)
+        except OSError as error:
+            raise config.Problem(error.strerror or f'从钥匙串删除失败：{error}') from None
+        return
     if not _advapi().CredDeleteW(target, 1, 0) and ctypes.get_last_error() != 1168:   # ERROR_NOT_FOUND
         raise config.Problem(f'从凭据管理器删除失败（错误 {ctypes.get_last_error()}）。')
 

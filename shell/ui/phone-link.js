@@ -38,7 +38,7 @@
     if (r.svg && typeof Blob === 'function' && URL.createObjectURL) return URL.createObjectURL(new Blob([r.svg], {type: 'image/svg+xml'}));
     return r.qr;
   }
-  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = root.CreatorMac ? root.CreatorMac.say(text) : text; return n; }
   function plain(e) { return String(e && e.message || e || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '').split('\x1e')[0]; }
 
   // 「打开小薇就允许手机连」：默认关（手机能连进来是作者自己点开才算，remote-ipc.cjs 的 phoneAuto），只管以后打开软件时开不开远控服务

@@ -10,9 +10,10 @@ or any bullet that names a file type), each sorted into kinds by its words; the 
 opened). Nothing here follows a link or a junction, nothing is read but names and sizes, and the walk is bounded."""
 import os
 import re
+import sys
 from pathlib import Path
 
-SKIP_TOP = {'.creator', '素材', '时间线'}   # the owner's material and the work in progress are not hand-overs
+SKIP_TOP = {'.creator', '素材', '时间线', *(['原片备份'] if sys.platform == 'darwin' else [])}   # the owner's material and the work in progress are not hand-overs
 MOST_FILES = 5000
 MOST_DEPTH = 6
 VIDEO = ('.mp4', '.mov', '.mkv', '.webm')

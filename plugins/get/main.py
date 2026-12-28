@@ -10,12 +10,15 @@
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from . import macproc
 
 SOFTWARE = Path(__file__).resolve().parents[2]
 LIST = SOFTWARE / 'shell' / 'installables.json'
@@ -36,14 +39,26 @@ SAYS = {   # 安装器的失败代码 -> 给成员的话（{t} 是那一样的�
     'unknown': '{t}没装上。{why}照实告诉用户这一步暂时做不了。',
     'unsupported': '{why}照实告诉用户这一步在这台电脑上暂时用不了。',
 }
+if macproc.IS_MAC:
+    SAYS['blocked'] = '装{t}没成功，可能是文件夹写不进去、程序没跑起来，或被系统拦了。请用户打开「系统设置」，点「隐私与安全性」往下看，有「仍要打开」就点，点好后说一声，再运行 get {n}；没有就退出小薇重新打开再试，还不行就把这句话发给我们，或先不用这个功能。'
 
 
 def catalog():
     try:
         data = json.loads(LIST.read_text(encoding='utf-8'))
-        return {k: v for k, v in (data.get('items') or {}).items() if isinstance(v, dict) and v.get('title')}
+        items = {k: v for k, v in (data.get('items') or {}).items() if isinstance(v, dict) and v.get('title')}
     except (OSError, ValueError, AttributeError):
         return {}
+    return {k: for_mac(v) for k, v in items.items()} if macproc.IS_MAC else items
+
+
+def for_mac(spec):
+    """苹果电脑上的这一项：登记里写了 mac（和这一项同样的字段，只写不一样的）就用它盖上去；没写、而文件是 Windows 专用的，标成装不了，一个字节都不下。"""
+    if isinstance(spec.get('mac'), dict):
+        got = {**spec, **spec['mac']}
+        return dict(got, no_mac='目前只有苹果芯片的版本，这台电脑是英特尔芯片') if got.get('chip') == 'arm64' and platform.machine() != 'arm64' else got
+    names = [str(f.get('name') or '') for f in spec.get('files') or () if isinstance(f, dict)]
+    return dict(spec, no_mac='还没有苹果电脑能用的版本') if any(n.lower().endswith(('.exe', '.dll', '.msi')) or 'win_' in n.lower() or 'win32' in n.lower() for n in names) else spec
 
 
 def programs(env=None):
@@ -70,7 +85,7 @@ def find(name, items):
 
 def listing(items):
     rows = [f'- {spec["title"]}（get {(spec.get("names") or [key])[0]}）：{spec.get("for", "")}；'
-            + ('已经装好' if ready(spec) else f'没装，约 {spec.get("mb", "?")} MB') for key, spec in items.items()]
+            + ('已经装好' if ready(spec) else spec['no_mac'] + '，装不了' if spec.get('no_mac') else f'没装，约 {spec.get("mb", "?")} MB') for key, spec in items.items()]
     return '这些都能从官方装好。缺哪样就运行 get 名字，照它给的话问过用户再装，装好接着做：\n' + '\n'.join(rows) + '\n' + HANDS_OFF
 
 
@@ -92,6 +107,8 @@ def alive(pid):
         ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
         ctypes.windll.kernel32.CloseHandle(handle)
         return code.value == 259   # STILL_ACTIVE
+    if macproc.IS_MAC:
+        return macproc.alive(pid)
     try:
         os.kill(int(pid), 0)
         return True
@@ -118,6 +135,12 @@ def last(log):
 def start(key, place):
     """在后台起安装器，输出写进 place 里一份新的 <编号>-<时刻>.log（上一份可能还被没退干净的安装器占着）。回 (进程号, 日志)，起不来回 (None, 日志)。"""
     log = place / f'{key}-{time.time_ns()}.log'
+    if macproc.IS_MAC:
+        try:
+            return macproc.detach([*COMMAND, key] if COMMAND else [sys.executable, '-B', '-m', INSTALLER, key, '--cli'], cwd=str(SOFTWARE), out=log,
+                                  env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')), log
+        except OSError:
+            return None, log
     flags = HIDE | getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
     for extra in (BREAKAWAY, 0):   # 外面那一层不许脱离时头一种会被拒：第二种照样起，只是这一轮收的时候会跟着收，下次 get 会接着下
         try:
@@ -208,6 +231,8 @@ def run(args, ctx):
     then = f'现在接着做刚才那一步{("：" + then) if then else ""}。'
     if ready(spec):
         return f'{spec["title"]}已经装好了，不用再装。{then}', 0
+    if spec.get('no_mac'):
+        return f'{spec["title"]}{spec["no_mac"]}{"，装不了" if spec.get("chip") == "arm64" else ""}，什么都没下。跳过要用它的那一步，在回话里照实告诉用户这一步在这台电脑上暂时做不了；' + HANDS_OFF, 1
     if programs() is None:
         return f'软件没告诉这条命令代装程序放在哪，装不了{spec["title"]}。请用户从小薇里重新打开这个项目再试；' + HANDS_OFF, 1
     place = folder(ctx)

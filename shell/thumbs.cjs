@@ -34,6 +34,19 @@ function resolveInside(folder,rel){
   return {file:real,key:crypto.createHash('sha1').update(real+'|'+st.size+'|'+st.mtimeMs).digest('hex').slice(0,32)};
 }
 
+// 苹果：不起辅助进程（.app 里再起一份自己，会把整个软件再开一遍），直接在主进程里叫包里的 ffmpeg 抽一张小图，它在别的进程里算，窗口不卡。
+// 系统自带的缩略图认不出 mkv、webm，会给一张文件图标，还会把画面拉成方的，所以只在 ffmpeg 读不了的图片（部分 HEIC）上用它兜底。同时最多三个
+const mac={now:0,line:[]};
+async function macThumb(file,size){
+  if(mac.now>=3)await new Promise(ok=>mac.line.push(ok));
+  mac.now++;
+  try{const video=VIDEO.has(ext(file)),png=await require('./thumb-frame.cjs').frame(file,size,{still:!video});if(png||video)return png;
+    let t;const img=await Promise.race([require('electron').nativeImage.createThumbnailFromPath(file,{width:size,height:size}),new Promise(ok=>{t=setTimeout(()=>ok(null),6000);})]).finally(()=>clearTimeout(t));
+    return img&&!img.isEmpty()?img.toPNG():null;}
+  catch{return null;}
+  finally{mac.now--;const next=mac.line.shift();if(next)next();}
+}
+
 class Thumbs{
   constructor({exe=process.execPath,helper=path.join(__dirname,'thumb-helper.cjs'),flags=[],profile,size=64,max=400,timeoutMs=15000,idleMs=60000}={}){
     Object.assign(this,{exe,flags,helper,profile,size,max,timeoutMs,idleMs});
@@ -55,6 +68,7 @@ class Thumbs{
   // 起辅助进程：先开一个只有这次用的命名管道，辅助进程连上来以后请求和回答都走它。
   start(){
     if(this.link)return this.link;
+    if(process.platform==='darwin')return this.link=Promise.resolve(null);   // 不用辅助进程，见 macThumb
     const name=String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex');
     const server=net.createServer();let child=null;
     this.link=new Promise((ready,failed)=>{
@@ -74,6 +88,7 @@ class Thumbs{
   }
   async ask(file,size){
     if(this.closed)return null;
+    if(process.platform==='darwin')return macThumb(file,size||this.size);
     clearTimeout(this.idleTimer);this.idleTimer=null;
     let sock;try{sock=await this.start();}catch{return null;}
     const id=this.nextId++;
@@ -84,7 +99,7 @@ class Thumbs{
   idle(){if(this.waiting.size||!this.link||!Number.isFinite(this.idleMs))return;clearTimeout(this.idleTimer);const link=this.link;
     this.idleTimer=setTimeout(()=>{if(this.link===link&&!this.waiting.size)link.then(sock=>sock.end(),()=>{});},this.idleMs);}
   // 窗口关时调：只结束自己起的那一个辅助进程（手上有它的句柄），不按名字找。
-  close(){this.closed=true;clearTimeout(this.idleTimer);const child=this.child;this.child=null;this.link=null;
+  close(){this.closed=true;clearTimeout(this.idleTimer);if(process.platform==='darwin')require('./thumb-frame.cjs').stopAll();const child=this.child;this.child=null;this.link=null;
     if(child&&child.exitCode===null){try{child.kill();}catch{}}
     for(const [,w] of this.waiting){clearTimeout(w.timer);w.done(null);}this.waiting.clear();}
 }

@@ -74,11 +74,11 @@ function fileStore(file) {
 
 // 这个文件夹现在是哪个项目：路径一样不等于是同一个项目。排着的话存下来、软件关了以后，用户可能把项目挪走、在原处放了另一个项目或空文件夹。
 // 认法：文件夹和它的 .creator 的文件编号，加 .creator 建出来的时间。挪走再放回、复制一份回来都算不是同一个（宁可让用户再发一遍，不交错项目）。
-// 没有 .creator（空文件夹、不是项目）、读不到：null，和谁都对不上
+// 没有 .creator（空文件夹、不是项目）、读不到：null，和谁都对不上。苹果的盘号每次开机都可能换，不算进去
 function projectId(folder) {
   try {
     const a = fs.statSync(folder, {bigint: true}), c = fs.statSync(path.join(folder, '.creator'), {bigint: true});
-    return a.isDirectory() && c.isDirectory() ? [a.dev, a.ino, c.ino, c.birthtimeNs].join(':') : null;
+    return a.isDirectory() && c.isDirectory() ? [process.platform === 'darwin' ? 0 : a.dev, a.ino, c.ino, c.birthtimeNs].join(':') : null;
   } catch (e) { return null; }
 }
 const NOT_SAME = '这个文件夹里已经不是排队时的那个项目了（挪走或换过），排着的话没有交出去。';
@@ -87,7 +87,7 @@ class Gate {
   // pool：bridges.cjs 的 Bridges（entry、byKey）；send(method, fields)：不经过上限直接交给那个项目的桥接
   // store：排着的话存在哪（fileStore），退出、意外退出再打开还在，照样排着、轮到了照样交。held：先别交（main.cjs 等页面画好再 start）
   // identify：文件夹 → 项目身份（projectId；测试换成假的）
-  constructor({pool, send, limit = () => limitFor().limit, freeMem = () => os.freemem(), now = () => Date.now(), every = DRAIN_MS, store = null, held = false, identify = projectId}) {
+  constructor({pool, send, limit = () => limitFor().limit, freeMem = require('./free-mem.cjs').freeMem, now = () => Date.now(), every = DRAIN_MS, store = null, held = false, identify = projectId}) {
     this.pool = pool; this.send = send; this.limit = limit; this.freeMem = freeMem; this.now = now; this.every = every; this.store = store; this.held = held; this.identify = identify;
     this.queue = [];             // [{key, folder, id, method, fields, at}]（id：排队时的项目身份，交之前核对）
     this.sending = [];           // 从队里拿出来、正在交的那几句：交完（桥接回了话）才从存的文件里去掉，交到一半软件没了，下次还在

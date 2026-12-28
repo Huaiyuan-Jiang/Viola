@@ -12,6 +12,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
@@ -681,7 +682,8 @@ def loss_details(plan, files):
 def export_history(dest, source, stem, files):
     """时间线改名后原处可以新建另一集。用真实文件编号认来源，另记同目录旧工程的风险。"""
     info = source.stat()
-    identity = (os.path.normcase(str(source)), info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', 0))
+    identity = (os.path.normcase(str(source)), 0 if sys.platform == 'darwin' else info.st_dev, info.st_ino,   # 苹果的盘号每次开机都可能换
+                getattr(info, 'st_birthtime_ns', 0))
     key = hashlib.sha256(repr(identity).encode('utf-8')).hexdigest()[:16]
     evidence = {}
     history = []

@@ -13,7 +13,7 @@ let cpu=false;
 async function probe(){if(encoders)return encoders;const p=await require('./export.cjs').pick(()=>false);cpu=!!(p&&p.ffmpeg&&p.cpu);encoders=p&&p.ffmpeg?p.encoders.slice():[];return encoders;}
 // 连处理器编码也没有、做不了倒放时给用户看的原因（页面拼成「倒放没做成：原因」）
 const NOENC='这台电脑现在做不了倒放。可以请Viola换成完整版 ffmpeg 后退出软件重开再试，或先取消这段倒放。';
-function quality(enc){if(enc==='h264_mf')return ['-hw_encoding','1','-b:v','20M'];if(enc!=='libx264'&&!/nvenc|qsv|amf/.test(enc))return ['-b:v','20M'];if(/nvenc/.test(enc))return ['-rc','vbr','-cq','18','-b:v','0','-preset','p5'];if(/qsv/.test(enc))return ['-global_quality','18','-preset','slow'];if(/amf/.test(enc))return ['-rc','cqp','-qp_i','18','-qp_p','20'];return ['-crf','17','-preset','medium'];}
+function quality(enc){if(enc==='h264_mf')return ['-hw_encoding','1','-b:v','20M'];if(enc==='h264_videotoolbox')return ['-b:v','20M',...media.VT_FREE];if(enc!=='libx264'&&!/nvenc|qsv|amf/.test(enc))return ['-b:v','20M'];if(/nvenc/.test(enc))return ['-rc','vbr','-cq','18','-b:v','0','-preset','p5'];if(/qsv/.test(enc))return ['-global_quality','18','-preset','slow'];if(/amf/.test(enc))return ['-rc','cqp','-qp_i','18','-qp_p','20'];return ['-crf','17','-preset','medium'];}
 // 倒出来每秒放几帧。帧率会变的（录屏、手机）平均下来很低，照平均的做会一卡一卡的，用标称的那个；标称的高得离谱的，往上取一档平常的。隔行的标称正好是平均的两倍，照平均的
 function paceOf(avg,top){if(!(top>avg*1.02)||Math.abs(top/avg-2)<.01)return avg;return top<=60.5?top:[24,25,30,50,60].find(x=>x>=avg*.98)||avg;}
 async function info(abs){if(!ffprobe())throw Error(require('./export.cjs').NO_FFPROBE.split('【称呼】').join('Viola'));const r=await media.run(['-v','error','-show_entries','stream=codec_type,avg_frame_rate,r_frame_rate:format=duration,format_name','-of','json',abs],{exe:ffprobe()}).promise;
@@ -24,7 +24,7 @@ const WHY={src:'【素材】读不完整，可能坏了或格式不支持。换�
   busy:'别的软件占着文件，常见是网盘同步或杀毒软件。等一下或退出它，把「倒放」关了再开。',full:'磁盘满了，倒放需要和这段素材差不多的空间。腾出空间后，把「倒放」关了再开。',
   gpu:'显卡处理画面出错了。退出游戏、录屏等占显卡的软件再试，不行就重启电脑。',other:'没查出原因。把「倒放」关了再开试试，还不行就给片段换份素材，或先取消倒放。'};
 function explain(e,rel){if(!e||typeof e!=='object')return e;let k=null;
-  if(e.ff!=null){const t=String(e.ff);k=/No space left|ENOSPC/i.test(t)?'full':/Permission denied|Read-only file system|Access is denied/i.test(t)?'ro':/nvenc|_qsv|_amf|OpenEncodeSession|No capable devices|CUDA|hwaccel|hardware|encoder/i.test(t)?'gpu'
+  if(e.ff!=null){const t=String(e.ff);k=/No space left|ENOSPC/i.test(t)?'full':/Permission denied|Read-only file system|Access is denied/i.test(t)?'ro':/nvenc|_qsv|_amf|videotoolbox|OpenEncodeSession|No capable devices|CUDA|hwaccel|hardware|encoder/i.test(t)?'gpu'
     :/Invalid data|moov atom|corrupt|decod|Invalid NAL|End of file|could not find|Header missing|Error opening input|non-existing PPS|missing picture/i.test(t)?'src':'other';}
   else if(e.code==='ENOSPC')k='full';else if(e.code==='EBUSY')k='busy';else if(e.code==='EACCES'||e.code==='EROFS')k='ro';else if(e.code==='EPERM')k=e.step==='rename'?'busy':'ro';
   else if(e.code&&e.code!=='NOENC'&&/^E[A-Z]+$/.test(String(e.code)))k='other';

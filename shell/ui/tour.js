@@ -73,7 +73,7 @@
       body: '每家 AI 的套餐还剩多少、账户里还有多少钱，点「额度」看。'}];
 
   let T = null;   // 正在放的这一次：{at, opts, back, el...}
-  function h(tag, cls, text) { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function h(tag, cls, text) { const n = doc.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = root.CreatorMac ? root.CreatorMac.say(text) : text; return n; }
   function btn(cls, text, on) { const b = h('button', cls, text); b.type = 'button'; if (on) b.onclick = on; return b; }
 
   // 看完没看完记在本机（看到最后一步按「看完了」才算）：首页那一行「新手教程」看完就不再出（renderer.js 的 drawTourTip）。

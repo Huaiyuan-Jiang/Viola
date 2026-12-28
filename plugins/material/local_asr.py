@@ -32,8 +32,9 @@ NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SR = 16000
 EXIT = dict(usage=2, media=3, missing=30, broken=31)
 # 文件名拆开写：插件的字句检查（words.ACTIONS）把单独的 api 当成「叫 AI 去用在线接口」，这两个名字不是给 AI 看的话
-C_LIB, C_HEADER = 'sherpa-onnx-c-' + 'ap' + 'i.dll', 'c-' + 'ap' + 'i.h'
-FILES = (C_LIB, 'onnxruntime.dll', C_HEADER, 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+MAC = sys.platform == 'darwin'   # 苹果版的运行库是 .dylib，同一家、同一版；模型和头文件一样
+C_LIB, C_HEADER = ('libsherpa-onnx-c-' + 'ap' + 'i.dylib' if MAC else 'sherpa-onnx-c-' + 'ap' + 'i.dll'), 'c-' + 'ap' + 'i.h'
+FILES = (C_LIB, 'libonnxruntime.dylib' if MAC else 'onnxruntime.dll', C_HEADER, 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
 FRAME = 0.01                       # 量音量的一格
 CJK = re.compile(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]')
 PUNCT = set('，。？！、；：,.?!;:…')
@@ -286,13 +287,14 @@ def units(result, offset, seg_end):
         new_word = raw[:1] in (' ', '\u2581')
         t = raw.replace('\u2581', ' ').strip()
         for ch in re.findall(r"[A-Za-z0-9'%.\-]+|\S", t):
-            if ch in PUNCT:
+            if ch in PUNCT or MAC and ch == '%' and out and out[-1][0][-1:].isdigit():   # 苹果上百分号跟着数字走，不单算一个词
                 if out:
                     out[-1][0] += ch
                 continue
             latin = re.match(r"[A-Za-z0-9']", ch) is not None
             prev = out[-1][0] if out else ''
-            same = (ch[:1].isdigit() and prev[-1:].isdigit()) or (not ch[:1].isdigit() and re.search(r"[A-Za-z']$", prev) is not None)
+            digits = prev[-1:].isdigit() or MAC and re.search(r'\d\.$', prev) is not None   # 苹果上 45.6 算一个数；拆成「45.」和「6」，「45.」会被当成一句说完了，字幕从中间断开
+            same = (ch[:1].isdigit() and digits) or (not ch[:1].isdigit() and re.search(r"[A-Za-z']$", prev) is not None)
             joinable = latin and out and not new_word and same   # 字母接字母、数字接数字才算同一个词：In 和 1879 分开
             if joinable:
                 out[-1][0] += ch

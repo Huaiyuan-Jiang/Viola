@@ -4,6 +4,7 @@
 (function(root){
   'use strict';
   const M=root.CutModel;
+  const shown=root.CreatorMac?root.CreatorMac.keys:s=>s;   // 界面上的按键写法，苹果上换成 ⌥ ⌘
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
   const db=v=>v<=0.0001?'静音':(20*Math.log10(v)>=0?'+':'')+(20*Math.log10(v)).toFixed(1)+'dB';
   const RATIOS=[['16:9',16,9],['9:16',9,16],['1:1',1,1],['4:3',4,3],['3:4',3,4],['21:9',21,9]];
@@ -44,7 +45,7 @@
         this.shortcuts(body,root.CutLive.w('attrTitle'),[['saved',root.CutLive.w('attrMenu')+'…',root.CutLive.w('attrScope')]]);
       if(cur==='动画'&&kind==='video')this.shortcuts(body,'整条画面轨',[['trackMotion','整轨推拉…','给同一条轨上的图片和定格批量加动画']]);
       if(hits.some(f=>f.clip.keys)&&['画面','位置','音频','动画'].includes(cur)){
-        this.shortcuts(body,'关键帧',[['prev','上一颗','Alt + 左方向键'],['next','下一颗','Alt + 右方向键']]);
+        this.shortcuts(body,'关键帧',[['prev','上一颗',shown('Alt + 左方向键')],['next','下一颗',shown('Alt + 右方向键')]]);
         if(cur==='动画'||kind==='audio')this.shortcuts(body,'全部关键帧的曲线',[['linear','匀速'],['ease','两头慢'],['accelerate','先慢后快'],['decelerate','先快后慢']]);
       }
       if(cur==='画面'&&kind==='video'&&hits.length===1){
@@ -412,7 +413,7 @@
       const s2=this.section(body,'样式');
       // 字体：几种常见的系统字体（导出时文字用同一个函数画，字体和预览一样）；草稿里带来的别的字体名原样留着
       const fr=el('div','ci-row');const sel=el('select','ci-select');sel.setAttribute('aria-label','字体');
-      const FONTS=[['','系统默认'],['Microsoft YaHei','微软雅黑'],['SimHei','黑体'],['DengXian','等线'],['SimSun','宋体'],['KaiTi','楷体'],['FangSong','仿宋']];
+      const FONTS=root.CreatorMac?root.CreatorMac.FONTS.slice():[['','系统默认'],['Microsoft YaHei','微软雅黑'],['SimHei','黑体'],['DengXian','等线'],['SimSun','宋体'],['KaiTi','楷体'],['FangSong','仿宋']];
       if(c.font&&!FONTS.some(f=>f[0]===c.font))FONTS.push([c.font,c.font]);for(const [v,t] of FONTS){const op=el('option','',t);op.value=v;op.selected=c.font===v;op.style.fontFamily=v||'inherit';sel.append(op);}
       sel.addEventListener('change',()=>this.o.commit(this.set({font:sel.value}),'换了字体'));sel.addEventListener('keydown',e=>e.stopPropagation());fr.append(el('span','ci-lab','字体'),sel);s2.append(fr);
       this.slider(s2,'字号',{min:1,max:60,step:0.1,value:Math.round(c.size*10)/10,fmt:v=>String(Math.round(v*10)/10),apply:v=>this.set({size:v})});

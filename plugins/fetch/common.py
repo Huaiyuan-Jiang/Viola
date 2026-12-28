@@ -1,4 +1,5 @@
 """fetch 各模块共用的小东西：错误类型、素材目录的安全检查、来源记录。"""
+import errno
 import hashlib
 import json
 import os
@@ -32,6 +33,25 @@ def checked_folder(work, relative, create=True):
     if Path(os.path.realpath(folder)) != Path(os.path.realpath(root)) / folder.relative_to(root):
         raise Bad('素材目录不在工作目录内。')
     return folder
+
+
+def put_new(part, target):
+    """苹果上把写完整的临时文件放到正式名字，已经有了就报 FileExistsError，不覆盖。盘不支持硬链接（移动硬盘常用的 exFAT）时先占住名字再换上去。
+    写完临时文件可能还在，由调用的人收。"""
+    try:
+        os.link(part, target)
+        return
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if isinstance(error, PermissionError) and error.errno != errno.EPERM:
+            raise
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    try:
+        os.replace(part, target)
+    except BaseException:
+        os.unlink(target)
+        raise
 
 
 def safe_url(url):

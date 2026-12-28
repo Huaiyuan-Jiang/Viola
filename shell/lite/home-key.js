@@ -1,6 +1,6 @@
 // Key 只放在这个对话框的密码框里。首页和接入页会随时重画，不把它放进页面状态或 HTML。
 'use strict';
-Object.assign(window.LITE_TEXT, {
+Object.assign(window.LITE_TEXT, (window.CreatorMac ? window.CreatorMac.all : x => x)({   // 苹果上的说法不一样（ui/os-mac.js）
   "home.key.title": "填 DeepSeek API Key",
   "home.key.what": "API Key 是一串字母和数字，相当于你 DeepSeek 账号的钥匙。填进来，小薇才能用你的账号请 DeepSeek 干活。",
   "home.key.how": "去 DeepSeek 官网注册，先充值，再新建一个 Key，复制回来粘贴在下面。钱直接付给 DeepSeek，小薇不经手。",
@@ -38,7 +38,7 @@ Object.assign(window.LITE_TEXT, {
   "home.key.saveFailed": "API Key 没存下来，再试一次。",
   "home.key.cancelled": "已取消安装 DeepSeek Harness。",
   "home.key.cancelFailed": "没能确认安装是否停止。小薇不会继续保存 API Key。",
-});
+}));
 
 window.openHomeKey = function ({C, t, esc, lock, connected, cancelShared}) {
   const dialog = document.createElement('dialog');

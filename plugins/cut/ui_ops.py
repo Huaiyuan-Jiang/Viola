@@ -2,6 +2,9 @@
 
 - 锁轨：cut track 集名 lock|unlock 轨（和剪辑页轨头上的锁一样，只改轨上的 locked）。锁住以后 cut 命令改不了这条轨，联动、磁吸也不带它挪。
 """
+import re
+import sys
+
 from . import ops
 
 
@@ -304,6 +307,11 @@ def cmd_shortcuts(work, me, argv):
 
 
 ops.COMMANDS['shortcuts'] = cmd_shortcuts
+if sys.platform == 'darwin':   # 键名存的、列的都写 Ctrl、Alt，苹果键盘上按的是另外两个（shell/cut/shortcuts.js 显示给用户的是 ⌘、⌥）
+    def mac_shortcuts(work, me, argv):
+        text, code = cmd_shortcuts(work, me, argv)
+        return text + ('\n这台是苹果电脑：上面写的 Ctrl 按 Command（⌘），Alt 按 Option（⌥），跟用户说的时候照这样写。' if re.search(r'Ctrl|Alt', text) else ''), code
+    ops.COMMANDS['shortcuts'] = mac_shortcuts
 ops.USAGE['shortcuts'] = 'cut shortcuts [关键词]（剪辑页的快捷键和 AI 做同一件事的命令；用户问「怎么按」时查）；cut shortcuts --use pr|默认 [--yes]（把用户剪辑页的快捷键一下换成 Premiere Pro 的键位，或换回默认；剪辑页要开着）'
 ops.EXAMPLE['shortcuts'] = 'cut shortcuts 分割'
 

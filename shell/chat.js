@@ -574,7 +574,7 @@
   // 单独写出来的完整本机路径只留最后的文件名。网址不动。
   const LOCAL_LINK=/\[([^\[\]\n]+)\]\(<?(?:file:\/\/\/?)?[A-Za-z]:[\\/](?:[^)\n\]]|\](?!\())*?>?\)/g;   // 名字里不带「[」、地址里不跨过下一个「](」：一行满是「[」或「[x](C:/」时每处都往后找到行尾，十万个要算好几秒
   const LOCAL_PATH=/(?<![A-Za-z0-9])(?:file:\/\/\/?)?[A-Za-z]:[\\/](?:[^\s<>"'`|*?()（）\]\[，。、；：]*[\\/])*([^\s<>"'`|*?()（）\]\[\\/，。、；：]+)/g;
-  function localLinks(text){return String(text==null?'':text).replace(LOCAL_LINK,'$1').replace(LOCAL_PATH,'$1');}
+  function localLinks(text){const t=String(text==null?'':text).replace(LOCAL_LINK,'$1').replace(LOCAL_PATH,'$1');return root?.CreatorMac?root.CreatorMac.localPaths(t):t;}   // 苹果上的本机路径写法不一样，见 ui/os-mac.js
   // 三个点旁边、工牌上那一句：去掉本机路径、软件自己的 .creator 里的路径（「在看画面 .creator/scratch/…」）和 Markdown 记号，太长截断
   // 前面的空白只从一串空白的开头起算：一大串空格里每个位置都当起点，十万个空格要算好几秒
   const CREATOR_PATH=/(?<![ \t])[ \t]*(?:\.[\\/])?\.creator[\\/][^\s，。；]*/g;
@@ -583,7 +583,7 @@
   function plainDoing(text,max){if(foreignAside(text))return '';const t=localLinks(text).replace(/!?\[([^\]\n]*)\]\([^)\n]*\)?/g,'$1').replace(CREATOR_PATH,'').replace(/[*`#>]+/g,'').replace(/(^|[^A-Za-z0-9\u4e00-\u9fff])_+|_+(?=$|[^A-Za-z0-9\u4e00-\u9fff])/g,'$1').replace(/\s+/g,' ').trim(),a=Array.from(t),n=max||40;return a.length>n?a.slice(0,n).join('')+'…':t;}
   // 只收自己与成员已经说过的话，不收动态、附件、内部卡片代码和成员之间的消息。
   // items 包含未展开的早期记录。每次点击取一份独立文本，后续轮询不改变这份内容。
-  const copyWords = {
+  const copyWords = (root?.CreatorMac ? root.CreatorMac.all : w => w)({
     "copyAll": "复制完整对话",
     "copyHint": "复制全部已记录的文字，包括屏幕外的早期消息，不含 AI 成员私下交流和文件本身。只想复制一段，可以选中后按 Ctrl+C。",
     "copySelection": "复制选中内容",
@@ -594,7 +594,7 @@
     "me": "我",
     "viola": "Viola",
     "member": "成员"
-  };
+  });
   function transcript(items) {
     const rows = [];
     for (const m of items || []) {

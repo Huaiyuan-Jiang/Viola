@@ -21,6 +21,7 @@ from itertools import accumulate
 from pathlib import Path
 
 from . import beat_table, filters, fx, looks, looks_find, ops, presets, sticker_cmd, sticker_draw, tpl_lib, tpl_music, tpl_pick, user_store
+from .new_files import link_new
 from .ops import Bad, r6
 
 SIDE = '.creator/cut/模板'
@@ -1019,7 +1020,7 @@ def ensure_mine_lut(work, spec):
             try:
                 tmp.write_bytes(data)
                 try:
-                    (os.rename if os.name == 'nt' else os.link)(tmp, dest)
+                    (os.rename if os.name == 'nt' else link_new)(tmp, dest)
                 except FileExistsError:
                     if dest.read_bytes() != data:
                         raise Bad('同名滤镜已被修改，没有覆盖。') from None

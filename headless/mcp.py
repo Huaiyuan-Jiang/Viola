@@ -688,7 +688,7 @@ def projects_root():
         pass
     if os.environ.get('CREATOR_PROJECTS_DIR'):
         return Path(os.environ['CREATOR_PROJECTS_DIR'])
-    docs = Path.home() / 'Documents'
+    docs = Path.home() / ('Movies' if sys.platform == 'darwin' else 'Documents')   # on a Mac the window uses 影片 (projectsHome in shell/main.cjs)
     parent = docs if docs.is_dir() else Path.home()
     names = re.search(r"ROOT_NAME='([^']+)',OLD_ROOT_NAME='([^']+)'", (link.ROOT / 'shell' / 'projects.cjs').read_text(encoding='utf-8'))   # said once, there
     fresh, old = (parent / n for n in names.groups())

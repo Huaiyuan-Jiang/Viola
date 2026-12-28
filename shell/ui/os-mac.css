@@ -1,0 +1,36 @@
+/* 只在苹果电脑上加载（theme-boot.js）：苹果的字体、标题栏给左上角三个圆点让位置。
+   选择器都带 html[data-os=mac]，排在别的样式表前面也压得过它们。 */
+
+/* 代码和时间码写死的几种 Windows 等宽字体，换成苹果自带的 Menlo */
+@font-face { font-family: "Cascadia Mono"; src: local("Menlo-Regular"), local("Menlo"); font-weight: 400; }
+@font-face { font-family: "Cascadia Mono"; src: local("Menlo-Bold"), local("Menlo Bold"); font-weight: 700; }
+@font-face { font-family: Consolas; src: local("Menlo-Regular"), local("Menlo"); font-weight: 400; }
+@font-face { font-family: Consolas; src: local("Menlo-Bold"), local("Menlo Bold"); font-weight: 700; }
+
+html[data-os=mac] {
+  --mac-ui: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+  --font: var(--mac-ui); --font-display: var(--mac-ui); --font-small: var(--mac-ui); --fontOld: var(--mac-ui);
+  --mono: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace;
+}
+html[data-os=mac] body, html[data-os=mac] .lite-switch { font-family: var(--mac-ui); }
+/* 苹果的界面字体数字宽窄不一，时间码、进度一跳字就晃；Windows 的本来就等宽 */
+html[data-os=mac] * { font-variant-numeric: tabular-nums; }
+
+/* 按键上的 ⌘ ⌥ ⇧ ⌫ 用界面字体画；等宽字里它们又小又糊，看不清是哪个键 */
+html[data-os=mac] kbd { font-family: var(--mac-ui); }
+html[data-os=mac] .cut-chords kbd { font-size: 13px; }
+
+/* 从顶上弹出来的大窗（项目总览这些）在小窗口里会顶到三个圆点下面：上下各留出一条标题栏 */
+html[data-os=mac] .su-dialog { max-height: calc(100vh - 84px); }
+
+/* 剪辑页「按秒看画面」：换一种取图方式时该藏的格子没藏住（cut.css 的 .cut-find .ci-text 写了 display:block） */
+html[data-os=mac] .cut-find .ci-text[hidden] { display: none; }
+
+/* 完整界面项目页顶上的黄色提醒（ui/put-back.js）：页面是两栏的格子，它占掉了对话那一格，把对话挤成窄条。让它自己占顶上一整行 */
+html[data-os=mac] .talk:has(> .put-back-banner) { grid-template-rows: auto minmax(0, 1fr); }
+html[data-os=mac] .talk > .put-back-banner { grid-column: 1 / -1; }
+
+/* 标题栏：左边让出系统三个圆点，自己画的最小化、最大化、关闭收起来 */
+html[data-os=mac] .titlebar .tb-left { padding-left: var(--os-lights, 78px); }
+html[data-os=mac] .titlebar .caps, html[data-os=mac] .titlebar .winbtn { display: none; }
+html[data-os=mac] .titlebar { padding-right: 10px; }

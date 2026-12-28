@@ -17,6 +17,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -35,15 +36,20 @@ if str(ROOT) not in sys.path:
 from shell.program_finder import programs_dir  # noqa: E402
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+MAC = sys.platform == 'darwin'
 MANIFEST = ROOT / 'shell' / 'anim_deps.json'
 OFFLINE = ROOT / 'shell' / 'anim_offline.cjs'   # 渲染时先加载它：不联网
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 RECORD = '.verified.json'
 BINARY = ('.exe', '.dll', '.node', '.wasm')   # 每次运行前都重算 sha256 的文件
 CODE = BINARY + ('.js', '.mjs', '.cjs', '.json')   # 装好以后多出来就不认的文件（Node 会先找到多出来的 .js）
+if MAC:   # 苹果的程序没有后缀；访达会往文件夹里放 .DS_Store 这类，没后缀的多出来不算
+    CODE, BINARY = CODE + ('.dylib',), BINARY + ('.dylib', '')
 OK, BAD_ARGS, NOT_READY, NO_ENCODER, NO_BROWSER, RENDER_FAILED, CANCELLED, MISMATCH, WEB_REFS, NO_SCULTA, SCULTA_SCRIPT = 0, 2, 10, 11, 12, 13, 14, 15, 16, 20, 21
 ENCODERS = ('nvenc', 'qsv', 'amf')   # 和 HyperFrames 自己探的先后一样（它还会探 videotoolbox、vaapi，Windows 上没有）
-ENCODER_TITLE = dict(nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
+if MAC:
+    ENCODERS = ('videotoolbox',)   # 苹果只有系统自带的这一种，HyperFrames 自己也会探它
+ENCODER_TITLE = dict(videotoolbox='苹果的视频编码', nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
 QUALITY = ('draft', 'standard', 'high')
 STALL = 900   # 渲染这么多秒没有任何进展就当卡死，停掉（电脑上别的渲染排队时 ffmpeg 可能被冻住好几分钟，5 分钟太短）
 CPU_RETRIES = 2   # HyperFrames 自己探显卡编码偶尔超时、要退回处理器编码时，停掉重来几次
@@ -64,11 +70,28 @@ def store(env=None):
 
 
 def manifest():
-    return json.loads(MANIFEST.read_text(encoding='utf-8'))
+    m = json.loads(MANIFEST.read_text(encoding='utf-8'))
+    return for_mac(m, platform.machine()) if MAC else m
+
+
+def for_mac(m, machine):
+    """苹果版：带程序的那两样换成苹果的（清单里 mac 那一栏）：esbuild 换成这种芯片的那个包，备用浏览器换成苹果的那一份。别的包各系统通用。"""
+    own = m['mac']['arm64' if machine == 'arm64' else 'x64']
+    tools = m['hyperframes']
+    packages = [own['esbuild'] if p['name'] == '@esbuild/win32-x64' else p for p in tools['packages']]
+    return dict(m, hyperframes=dict(tools, packages=packages), browser=own['browser'])
+
+
+def mac_words(text):
+    """苹果版：话里的 Edge、显卡驱动换成苹果上说得通的。"""
+    if not MAC or not isinstance(text, str):
+        return text
+    return (text.replace('电脑上没找到 Edge 浏览器', '电脑上没找到 Chrome 浏览器').replace('Edge 浏览器', 'Chrome 浏览器').replace('约 123 兆', '约 105 兆' if platform.machine() == 'arm64' else '约 112 兆')
+            .replace('这台电脑的显卡无法开启视频编码', '这台电脑没能开启系统自带的视频编码').replace('建议更新显卡驱动后再试', '建议重启电脑后再试'))
 
 
 def say_json(**fields):
-    sys.stdout.write(json.dumps(fields, ensure_ascii=False) + '\n')
+    sys.stdout.write(mac_words(json.dumps(fields, ensure_ascii=False)) + '\n')
     sys.stdout.flush()
 
 
@@ -151,11 +174,24 @@ def electron():
             return Path(app[0])
     except ValueError:
         pass
+    if MAC:   # 装好的 .app：程序文件夹在 Contents/Resources/app，主程序在 Contents/MacOS；从检出里跑的用 npm 装的那份 Electron
+        for folder in (ROOT.parents[1] / 'MacOS', ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / 'Electron.app' / 'Contents' / 'MacOS'):
+            exe = next((p for p in sorted(folder.glob('*')) if p.is_file() and os.access(p, os.X_OK)), None) if folder.is_dir() else None
+            if exe:
+                return exe
+        return None
     exe = ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / 'electron.exe'
     return exe if exe.is_file() else None
 
 
 def edge():
+    if MAC:   # 苹果不带 Edge：有 Chrome、Edge 这类就用（同一个内核），都没有就下备用浏览器
+        for name in ('Google Chrome', 'Microsoft Edge', 'Chromium'):
+            for folder in (Path('/Applications'), Path.home() / 'Applications'):
+                exe = folder / f'{name}.app' / 'Contents' / 'MacOS' / name
+                if exe.is_file():
+                    return exe
+        return None
     for base in (os.environ.get('ProgramFiles(x86)'), os.environ.get('ProgramFiles'), os.environ.get('LOCALAPPDATA')):
         if base:
             exe = Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe'
@@ -167,8 +203,9 @@ def edge():
 def ffmpeg_pair():
     """软件自己代装的 ffmpeg（onboard 按写死的 SHA256 装的）优先，没有再用 PATH 上的。"""
     own = programs_dir() / 'ffmpeg'
-    if (own / 'ffmpeg.exe').is_file() and (own / 'ffprobe.exe').is_file():
-        return own / 'ffmpeg.exe', own / 'ffprobe.exe'
+    ext = '' if MAC else '.exe'
+    if (own / ('ffmpeg' + ext)).is_file() and (own / ('ffprobe' + ext)).is_file():
+        return own / ('ffmpeg' + ext), own / ('ffprobe' + ext)
     ff, fp = shutil.which('ffmpeg'), shutil.which('ffprobe')
     return (Path(ff), Path(fp)) if ff and fp else (None, None)
 
@@ -185,7 +222,7 @@ class Job:
     """Windows 作业对象：放进来的进程，连同它以后起的子孙（Node、浏览器、ffmpeg），在本进程退出时由系统一起停掉，
     包括本进程被插件 p.kill() 强杀、来不及收拾的时候（Windows 杀父进程不会连带杀子进程）。建不成就什么也不做，退回只靠 kill_tree。"""
     def __init__(self):
-        self.handle = None
+        self.handle, self.watchers = None, []
         if os.name != 'nt':
             return
         try:
@@ -219,6 +256,9 @@ class Job:
 
     def add(self, proc):
         """刚起的进程放进来（它还没来得及起浏览器之类的子进程）。放不进去不报错，照样有 kill_tree 兜底。"""
+        if MAC:   # 没有作业对象：旁边守一个小进程，本进程没了它就把这一个连同它起的都停掉（shell/process_support.py 的 watch_job）
+            from shell.process_support import watch_job
+            self.watchers.append(watch_job(proc.pid))
         if self.handle:
             try:
                 self.k.AssignProcessToJobObject(self.handle, int(proc._handle))
@@ -268,7 +308,7 @@ def probe_encoder(ffmpeg, width=1280, height=720):
                 '-frames:v', '1', '-an', '-pix_fmt', 'yuv420p', '-c:v', f'h264_{enc}']
         if enc == 'amf':
             argv += ['-rc', 'cqp', '-qp_i', '28', '-qp_p', '28']
-        argv += ['-bf', '0', '-f', 'null', '-']
+        argv += ['-b:v', '4M', '-f', 'null', '-'] if enc == 'videotoolbox' else ['-bf', '0', '-f', 'null', '-']
         code, _, _ = run_quiet(argv, PROBE_WAIT)
         if code == 0:
             return enc
@@ -568,6 +608,8 @@ class Downloader:
                             self.check_cancel()
                             h.update(chunk)
                             out.write(chunk)
+                    if MAC and (info.external_attr >> 16) & 0o111:
+                        target.chmod(0o755)
                     hashes[target.relative_to(staging.resolve()).as_posix()] = h.hexdigest()
             record(staging, part, hashes)
             self.place(key, staging, final)
@@ -599,6 +641,8 @@ def extract_npm(tgz, dest, check_cancel=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             data = tf.extractfile(member).read()
             target.write_bytes(data)
+            if MAC and (member.mode & 0o111 or target.parent.name == 'bin'):   # 能执行的留着能执行
+                target.chmod(0o755)
             hashes[target.relative_to(base).as_posix()] = hashlib.sha256(data).hexdigest()
     return hashes
 
@@ -688,7 +732,19 @@ def node_env(extra=None):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('NODE_', 'NPM_'))}
     env['ELECTRON_RUN_AS_NODE'] = '1'
     env.update(extra or {})
+    if MAC and extra and extra.get('TMP'):   # 苹果的程序只认 TMPDIR
+        env['TMPDIR'] = short_tmp()
     return env
+
+
+def short_tmp():
+    """苹果：浏览器在临时文件夹里建一个套接字，整条路径不能超过 104 个字节，工程里的 .hf/tmp（常带中文、很深）放不下。用 /tmp 下很短的一个，退出时删。"""
+    folder = Path('/tmp') / f'xw{os.getpid()}'
+    if not folder.is_dir():
+        import atexit
+        folder.mkdir(mode=0o700)   # 只给浏览器放套接字，里面的东西不挪出去
+        atexit.register(shutil.rmtree, folder, True)
+    return str(folder)
 
 
 def ready_or_say(m, key):
@@ -701,6 +757,10 @@ def ready_or_say(m, key):
 
 
 def kill_tree(pid):
+    if pid and MAC:
+        from core import onmac
+        onmac.kill_tree(int(pid), wait=1.0)
+        return
     if pid:
         run_quiet(['taskkill', '/PID', str(int(pid)), '/T', '/F'], 20)
 
@@ -1092,6 +1152,11 @@ def sweep_stale(hf):
                    "$d = $env:VIOLA_STALE_DIRS -split '\\|'; Get-CimInstance Win32_Process | Where-Object { $c = $_.CommandLine; $_.ProcessId -ne $PID -and $c -and "
                    "($d | Where-Object { $_ -and $c.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) } | "
                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], 30, env=env)
+    elif MAC:
+        for line in run_quiet(['/bin/ps', '-axww', '-o', 'pid=,command='], 20)[1].splitlines():
+            pid, _, said = line.strip().partition(' ')
+            if pid.isdigit() and int(pid) != os.getpid() and any(str(p) + os.sep in said for p in stale):
+                kill_tree(int(pid))
     for p in stale:
         wipe(p)
 
@@ -1117,6 +1182,7 @@ def cmd_render(args):
     started, began = time.monotonic(), time.time()
 
     def finish(code, why='', encoder=None, frames=None):   # keyframes：这次按要求在切点放了 IDR（插件据此决定能不能 split）；frames：成片几帧
+        why = mac_words(why)
         write_json(side['result'], dict(ok=code == OK, code=code, out=str(out) if code == OK else None,
                                         seconds=round(time.monotonic() - started, 1), encoder=encoder, why=why, frames=frames,
                                         keyframes=bool(code == OK and args.keyframes_at and (encoder == 'nvenc' or args.alpha))))   # ProRes 每帧都是关键帧
@@ -1363,7 +1429,7 @@ def detach(args, side):
     flags = HIDE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
     Path(args.output).resolve().parent.mkdir(parents=True, exist_ok=True)
     write_json(side['progress'], dict(stage='setup', pct=0, done=0, total=0, say='正在准备渲染'))   # 先写：后台很快失败写的 failed 不会被这句盖掉
-    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True, start_new_session=MAC)
     say_json(pid=p.pid, progress=str(side['progress']), result=str(side['result']))
     return OK
 

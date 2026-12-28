@@ -1,4 +1,5 @@
 import os
+import sys
 
 # the window's key for its receipts (core/gate/facts.py), handed down in the environment of the window's own processes only;
 # out of this process's environment as soon as any of core loads, before anything it starts could be given a copy.
@@ -10,3 +11,6 @@ BROWSER = os.environ.pop('CREATOR_BROWSER', '')   # the built-in browser's pipe 
 # a .pth or usercustomize in the user's own Python folder (%APPDATA%/Python/Python313/site-packages, a member can write it)
 # runs in every Python started with the user site on; the bundled runtime has no ._pth, so it is on. Nothing core starts reads it.
 os.environ['PYTHONNOUSERSITE'] = '1'
+
+if sys.platform == 'darwin':   # 从终端、从别的 AI 那边起来的没有窗口替它补 LOCALAPPDATA、APPDATA：这里补成同一处，拼路径的代码都不用改
+    from . import onmac  # noqa: F401

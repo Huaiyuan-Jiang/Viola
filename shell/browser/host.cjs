@@ -14,7 +14,9 @@ const {firstShow} = require('../first-show.cjs');
 
 const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
-const PIPE = '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex');
+const MAC = process.platform === 'darwin';
+// Windows 用命名管道；苹果上没有，用用户自己临时文件夹里的本机套接字文件（路径最长 104 个字符，太长就放 /tmp），关掉时系统自己删
+const PIPE = MAC ? sockPath() : '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex');
 const KEY = crypto.randomBytes(32).toString('hex');
 const ENV = 'CREATOR_BROWSER';
 const KEEP_DAYS = 30;               // 网站只给了「关掉浏览器就失效」的登录（会话 Cookie）时，替它存这么多天，关掉软件再开还在
@@ -24,6 +26,10 @@ const BAR = 48, BANNER = 36, CARD = 132, CARD_DONE = 52, WARN = 44;   // WARN：
 
 const MAX_REQ = 256 * 1024;
 
+function sockPath(tmp = require('node:os').tmpdir()) {
+  const name = 'viola-browser-' + crypto.randomBytes(8).toString('hex') + '.sock', p = path.posix.join(tmp, name);
+  return Buffer.byteLength(p) < 100 ? p : '/tmp/' + name;
+}
 // 交给桥接的环境：多带管道名和钥匙。只给软件自己的桥接用（transport.cjs），别的程序不给
 function withPipe(env) { return {...env, [ENV]: PIPE + '|' + KEY}; }
 
@@ -75,7 +81,7 @@ function mark(text) {
   return tight ? crypto.createHash('sha256').update(tight).digest('hex') : '';
 }
 
-function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notification, shell, checking, keepHidden, isTrusted}) {
+function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notification, shell, checking, keepHidden, isTrusted, leaving = () => true}) {
   const rules = rulesOf();
   let win = null, opened = null, view = null, drive = null, quitting = false;
   // shown：用户叫出来过几次；summoned：成员开始用浏览器时自己弹出来过几次（自查时窗口不露出来，自查看这两个数）
@@ -126,6 +132,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
   // 退出前等登录信息写完盘再退，最多等 3 秒
   let flushed = false;
   app.on('before-quit', e => {
+    if (!leaving()) return;   // 苹果上用户按 Command+Q、还没定下来要退（main.cjs 先问一句）：这里先不收尾
     quitting = true;
     if (flushed) return;
     e.preventDefault();
@@ -149,11 +156,11 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
   }
   function make() {
     if (win && !win.isDestroyed()) return;
-    win = new BrowserWindow({width: 1180, height: 820, minWidth: 640, minHeight: 480, show: false, title: '浏览器', autoHideMenuBar: true, icon: ICON,
+    win = new BrowserWindow({width: 1180, height: 820, minWidth: 640, minHeight: 480, show: false, title: '浏览器', autoHideMenuBar: true, ...(MAC ? {} : {icon: ICON}),   // 苹果上窗口没有图标，也读不了 .ico
       webPreferences: {preload: path.join(__dirname, 'preload-bar.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: false}});
     if (keepHidden) keepHidden(win, 'browser');
     opened = firstShow(win, {quiet: checking, late: 5000});   // 上面那条工具栏画好了才露出来，不闪一下空窗口
-    win.setMenu(null);
+    if (!MAC) win.setMenu(null);   // 苹果的菜单是整个软件一条，不挂在窗口上
     win.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
     win.webContents.on('will-navigate', e => e.preventDefault());
     view = new WebContentsView({webPreferences: {partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: false}});
@@ -525,7 +532,7 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     });
   });
   server.on('error', () => {});
-  server.listen(PIPE);
+  server.listen(PIPE, () => { if (MAC) try { fs.chmodSync(PIPE, 0o600); } catch (e) { /* 临时文件夹本来就只有自己进得去 */ } });
   app.on('will-quit', () => { try { server.close(); } catch (e) { /* 已经关了 */ } });
 
   return {show, summon, make, session: ses, view: () => view, win: () => win, state: () => ({...st, pending: !!pending}), pipe: PIPE + '|' + KEY};

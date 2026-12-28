@@ -32,6 +32,7 @@ from shell.onboard_programs import programs_dir, HIDE  # noqa: E402
 
 LIST = Path(__file__).with_name('installables.json')
 MARK = '版本.json'
+MAC_CHIP = '{title}目前只有苹果芯片的版本，这台电脑是英特尔芯片，装不了，所以没有下载。'
 LINE_UP = 2 * 3600   # 别处正在装同一样时最多等这么久（秒）
 
 
@@ -40,6 +41,8 @@ def items(path=None):
     try:
         data = json.loads(Path(path or LIST).read_text(encoding='utf-8'))
         got = data.get('items') if isinstance(data, dict) else None
+        if base.MAC:   # 登记里带 mac 一栏的，苹果上用那一栏的文件，装好了要有哪几个文件也照那一栏
+            got = {k: dict(v, **v['mac']) if isinstance(v, dict) and isinstance(v.get('mac'), dict) else v for k, v in (got or {}).items()}
         return {k: v for k, v in (got or {}).items() if isinstance(v, dict) and v.get('title') and v.get('kind') == 'files'}
     except (OSError, ValueError):
         return {}
@@ -79,6 +82,8 @@ class Job(base.Job):
         return int(sum(f['size'] for f in self.spec['files']) * 2.5 // (1024 * 1024)) + 20   # 下载的加解开的，留点余量
 
     def no_space(self):
+        if base.POSIX:
+            return f'硬盘空间不够，装 {self.title} 要大约 {self.need_mb()} 兆。'
         drive = (Path(self.root).drive or str(self.root)).rstrip(':')
         return f'{drive} 盘空间不够，装{self.title}要大约 {self.need_mb()} 兆。'
 
@@ -109,13 +114,14 @@ class Job(base.Job):
 
     def only_one(self):
         """同一样同一时刻只装一份（进程没了锁就放开）。锁被占着回 False；文件夹写不进去是另一回事，照原样抛出去。"""
-        if os.name != 'nt':
-            return True
-        import msvcrt
+        if base.POSIX:
+            import fcntl
+        else:
+            import msvcrt
         self.lock = open(self.partial() / '.lock', 'a+b')
         try:
             self.lock.seek(0)
-            msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB) if base.POSIX else msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
             return True
         except OSError:
             self.free()
@@ -197,6 +203,8 @@ class Job(base.Job):
             if ready(self.program, self.root, self.spec):   # 别的项目刚装好（等过没等过都看一眼），不用再装，也不把好的那份换掉
                 self.say(stage='done', version='')
                 return 0
+            if base.MAC and self.spec.get('chip') == 'arm64' and not base.MAC_ARM:
+                raise base.Failed('unsupported', MAC_CHIP.replace('{title}', self.title))
             self.say(stage='download', received=0, total=None)
             self.room()
             self.begin()

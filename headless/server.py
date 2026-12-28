@@ -20,6 +20,7 @@ import re
 import secrets
 import socket
 import stat
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -346,7 +347,7 @@ def _reparse_on_the_way(path):
     here = Path(os.path.abspath(path)).parent
     chain = [here, *here.parents]
     for folder in reversed(chain):
-        if os.path.lexists(folder) and linked(folder):
+        if os.path.lexists(folder) and linked(folder) and not (sys.platform == 'darwin' and str(folder) in ('/tmp', '/var', '/etc')):   # 苹果系统自己的三个链接，只有系统改得了
             return folder
     return None
 
@@ -625,7 +626,7 @@ def _server_class(host):
     class _Server(ThreadingHTTPServer):
         daemon_threads = True
         block_on_close = False   # server_close never waits on a stalled client; open connections are closed instead
-        allow_reuse_address = False
+        allow_reuse_address = sys.platform == 'darwin'   # 苹果上关掉再开，端口要等一分钟才让用；Windows 上开着它会和别人抢同一个端口
         address_family = family
 
         def __init__(self, *args, **kwargs):

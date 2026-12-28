@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # agy 每次被调用，离它上次检查更新过了 15 分钟，就自己起一个后台更新进程；那个进程开新控制台、被系统的默认终端接过去，桌面上闪一下终端窗口
@@ -70,6 +72,14 @@ DESKTOP = {
 # 软件自己代装时放的位置（programs_dir() 下面）：和 onboard_install.py 的摆法一致
 OWN = {'opencode': ('opencode', 'opencode.exe'), 'codebuddy': ('codebuddy', 'codebuddy.exe'),
        'dsh': ('dsh', 'dsh.cmd'), 'mcode': ('mcode', 'mcode.cmd')}
+POSIX = os.name != 'nt'   # 苹果版：npm 装的命令在 <程序>/bin 里，没有后缀
+if POSIX:
+    OWN = {'opencode': ('opencode', 'opencode'), 'codebuddy': ('codebuddy', 'codebuddy'), 'dsh': ('dsh', 'bin/dsh'), 'mcode': ('mcode', 'bin/mcode')}
+PATH_DIRS = ('opencode', 'codebuddy', 'dsh/bin', 'mcode/bin', 'ffmpeg') if POSIX else ('opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg')
+# 苹果上接不了的桌面软件只看「应用程序」里有没有这个名字的 App（系统的和用户自己的两处），不打开它
+MAC_APPS = {'zcode': ('ZCode',), 'chatgpt': ('ChatGPT', 'Codex'), 'claude-desktop': ('Claude',), 'minimax-desktop': ('MiniMax Code', 'MiniMax'),
+            'antigravity-ide': ('Antigravity', 'Antigravity IDE'), 'cursor-ide': ('Cursor',), 'kiro-ide': ('Kiro',), 'qoder-ide': ('Qoder',),
+            'windsurf': ('Windsurf',), 'trae': ('Trae', 'Trae CN', 'TRAE SOLO', 'TRAE SOLO CN'), 'ms-copilot': ('Microsoft Copilot', 'Copilot')}
 
 
 def programs_dir(env=None):
@@ -81,6 +91,8 @@ def programs_dir(env=None):
 
 # 本机转写要的文件（和 plugins/material/local_asr.py 的 FILES 同一份，tests 对过）：软件代装在 programs/asr，CREATOR_LOCAL_ASR_DIR 可以换地方
 ASR_FILES = ('sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+if sys.platform == 'darwin':
+    ASR_FILES = ('libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib', *ASR_FILES[2:])
 
 
 def asr_dir(env=None):
@@ -104,7 +116,7 @@ def path_dirs(env=None):
         found = json.loads((program_finder.user_dir(env) / program_finder.RECORD).read_text(encoding='utf-8')).get('dirs') or []
     except (OSError, ValueError, AttributeError):
         found = []
-    return [str(root / folder) for folder in ('opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg')] + [d for d in found if isinstance(d, str) and os.path.isabs(d) and os.path.isdir(d)
+    return [str(root / folder) for folder in PATH_DIRS] + [d for d in found if isinstance(d, str) and os.path.isabs(d) and os.path.isdir(d)
                                                                                                          and not program_finder.has_windowed(d)]
 
 
@@ -151,6 +163,15 @@ def quiet_env(argv):
     return QUIET.get(Path(first).stem.lower())
 
 
+def beside(env, program):
+    """苹果：npm 装的命令是一个「#!/usr/bin/env node」的脚本，要在 PATH 上找得到 node；nvm、代装的那种，node 就在它旁边。它所在的文件夹补在这一次的 PATH 最后。"""
+    folder = os.path.dirname(str(program))
+    have = str(env.get('PATH') or '').split(os.pathsep)
+    if os.path.isabs(folder) and folder not in have:
+        env['PATH'] = os.pathsep.join([*(d for d in have if d), folder])
+    return env
+
+
 def ask(argv, wait=None):
     """跑一条不连模型的查询，回 (退出码, 输出) 或 None（起不来、等太久）。不弹窗口，不读标准输入，在系统临时文件夹里跑。
     它和它起的子进程绑在一起（核心的 spawn，Windows 的作业对象）：等太久时一起结束，不会因为孙进程还占着输出就一直等。"""
@@ -162,6 +183,8 @@ def ask(argv, wait=None):
     try:
         kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, cwd=os.environ.get('TEMP') or None,
                   env={**os.environ, **extra} if extra else None)
+        if POSIX:
+            kw.update(cwd=tempfile.gettempdir(), env=beside({**os.environ, **(extra or {})}, argv[0]))
         proc = spawn(argv, **kw) if spawn else subprocess.Popen(argv, **kw)
     except (OSError, ValueError):
         return None
@@ -301,9 +324,16 @@ def look(pid):
 
 
 def _uninstall_names():
-    """HKCU、HKLM 卸载项里的显示名（只读）。"""
-    if os.name != 'nt':
-        return []
+    """HKCU、HKLM 卸载项里的显示名（只读）。苹果没有卸载项：看「应用程序」里有哪些 App，回它们的名字。"""
+    if POSIX:
+        from shell import program_finder
+        names = []
+        for folder in () if program_finder.fake_only() else (Path('/Applications'), Path.home() / 'Applications'):
+            try:
+                names += [p.stem for p in folder.iterdir() if p.suffix == '.app']
+            except OSError:
+                continue
+        return names
     import winreg
     names = []
     for hive, flags in ((winreg.HKEY_CURRENT_USER, 0), (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY), (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY)):
@@ -332,9 +362,10 @@ def desktop(pid, names=None):
     info = DESKTOP[pid]
     names = _uninstall_names() if names is None else names
     marked = any(m in n.lower() and not any(u in n.lower() for u in info.get('unmarks', ())) for n in names for m in info['marks'])
+    marked = marked or POSIX and any(n in MAC_APPS.get(pid, ()) for n in names)
     folder = False
-    for place in info['dirs']:
-        if program_finder.fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA)\}', place):
+    for place in info['dirs'] if not POSIX else ('{HOME}/.vscode/extensions/github.copilot*',) if pid == 'vscode-copilot' else ():
+        if program_finder.fake_only() and not re.match(r'\{(USERPROFILE|LOCALAPPDATA|APPDATA)\}' if not POSIX else r'\{HOME\}', place):
             continue   # 测试里不看系统级的文件夹（Program Files 这类），免得认到这台电脑真装的
         path = _expand(place)
         if path is None:

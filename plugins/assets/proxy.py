@@ -14,11 +14,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 FOLDER = '.creator/scratch/代理片'
-ENCODERS = ('h264_nvenc', 'h264_qsv', 'h264_amf')   # 和 media.cjs 的 PROXY_ENCODERS 同一个顺序
+ENCODERS = ('h264_videotoolbox',) if sys.platform == 'darwin' else ('h264_nvenc', 'h264_qsv', 'h264_amf')   # 和 media.cjs 的 PROXY_ENCODERS 同一个顺序；苹果电脑上只有系统自己的 videotoolbox
 VIDEO = {'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.wmv', '.flv', '.ts', '.mts', '.m2ts', '.3gp', '.mpg', '.mpeg'}
 SKIP = {'.creator', '.git', 'node_modules', '__pycache__', '时间线', '导出'}
 BIG = 1920 * 1088     # 比这个像素数大的算「大于 1080p」
@@ -27,6 +28,7 @@ TRY = 15              # 试一个显卡编码器最多等多少秒
 SPARE = 8             # 转一份片子前至少还剩这么多秒才开始，不够就留到下次
 MOST_FILES = 200
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+LOST = re.compile(rb'(?i)hardware accelerator failed to decode|vt decoder cb')   # 苹果的显卡解码丢了帧，退出码照样是 0，只在报错里说一句（同 media.cjs 的 LOST）
 USAGE = """  assets proxy 视频… | --all    给大视频出 540p 的小副本（HEVC、AV1、大于 1080p 的才出，规则和剪辑页预览副本一样）；--all 是项目里所有视频
                                  副本放 .creator/scratch/代理片/，回话给每份多大、省了多少；只给看画面用，时间线和导出照用原片"""
 
@@ -98,13 +100,14 @@ def verdict(info):
 
 def args_for(enc, how, src, out):
     """和 media.cjs 的 proxyArgs 一样的参数。how：cuda（N 卡全程在显卡上）、plain，或 cpu（AV1 只用处理器解，编码照旧用显卡）。"""
-    tail = ['-map', '0:v:0', '-map', '0:a:0?', '-g', '15', '-bf', '0', '-b:v', '1500k', '-maxrate', '3000k', '-bufsize', '3000k',
+    cap = ['-qmin', '-1', '-qmax', '-1'] if enc == 'h264_videotoolbox' else ['-maxrate', '3000k', '-bufsize', '3000k']   # 苹果只给平均码率，缘由见 media.cjs 的 VT_FREE
+    tail = ['-map', '0:v:0', '-map', '0:a:0?', '-g', '15', '-bf', '0', '-b:v', '1500k', *cap,
             '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', '-y', str(out)]
     head = ['-hide_banner', '-nostdin', '-loglevel', 'error']
     if how == 'cuda':
         return [*head, '-threads', '1', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '2', '-dts_delta_threshold', '1000000', '-i', str(src), '-filter_threads', '1',
                 '-vf', 'scale_cuda=-2:540:format=nv12', '-c:v', enc, '-preset', 'p1', '-rc-lookahead', '0', '-surfaces', '4', '-delay', '0', *tail]
-    return [*head, *([] if how == 'cpu' else ['-hwaccel', 'd3d11va']), '-dts_delta_threshold', '1000000', '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
+    return [*head, *([] if how == 'cpu' else ['-hwaccel', 'videotoolbox' if sys.platform == 'darwin' else 'd3d11va']), '-dts_delta_threshold', '1000000', '-i', str(src), '-vf', 'scale=-2:540,format=nv12', '-c:v', enc, *tail]
 
 
 def try_encoder(ffmpeg, enc, timeout=TRY):
@@ -123,6 +126,8 @@ def videos_in(work):
     found = []
     for folder, dirs, files in os.walk(work):
         dirs[:] = [d for d in dirs if d not in SKIP and not d.startswith('.')]
+        if sys.platform == 'darwin' and Path(folder) == Path(work):
+            dirs[:] = [d for d in dirs if d != '原片备份']   # 软件替用户留的旧样子（core/gate/originals.py），不当素材
         for name in files:
             if Path(name).suffix.lower() in VIDEO:
                 found.append((Path(folder) / name).relative_to(work).as_posix())
@@ -131,6 +136,10 @@ def videos_in(work):
 
 def ways(enc, info):
     """先后试哪几种解码。AV1 只用处理器解：没有再编码、只剪短过的，自带的 ffmpeg 6.1.1 用显卡会解出一片绿或剪掉的画面（见 shell/cut/export.cjs 的 HW_CODECS）。"""
+    if sys.platform == 'darwin' and info['codec'] == 'prores':   # 没有专门硬件的苹果电脑，系统解 ProRes 会一直等，不报错也不退（见 shell/cut/media.cjs 的 SOFT）
+        return ['cpu']
+    if sys.platform == 'darwin' and info['codec'] != 'av1':   # 系统的硬件解码认不了的，再用处理器解一遍（编码照旧用硬件）
+        return ['plain', 'cpu']
     return ['cpu'] if info['codec'] == 'av1' else ['cuda', 'plain'] if enc == 'h264_nvenc' and not info['turned'] else ['plain']
 
 
@@ -229,7 +238,7 @@ def run(rest, work, ctx=None):
                         tmp.unlink(missing_ok=True)
                         timed_out = True
                         break
-                    if done.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                    if done.returncode == 0 and not (sys.platform == 'darwin' and how == 'plain' and LOST.search(done.stderr or b'')) and tmp.is_file() and tmp.stat().st_size > 0:
                         os.replace(tmp, out)
                         enc_used, took = enc, time.time() - s0
                         break
@@ -247,10 +256,14 @@ def run(rest, work, ctx=None):
         if not made and not left and not any(v for v in tested.values()) and tested:
             if busy:
                 return ('这次没出小副本：试显卡编码时等了一阵没有结果（机器很忙，转码在排队时会这样），不能说它用不了。过一会儿再敲同一条命令。'), 1
+            if sys.platform == 'darwin':
+                return ('没有出小副本：这台苹果电脑上系统的硬件编码（VideoToolbox）起不来。小副本只许用硬件编码，不用处理器编码，所以这次不出，'
+                        '这条路现在走不通，先照用原片，看画面会慢一些；过一会儿同一条命令也许就能出。'), 1
             return ('没有出小副本：这台电脑上显卡编码（NVENC、QSV、AMF）一个都用不了（笔记本关了独显、或显卡驱动不在时会这样）。'
                     '小副本只许用显卡编码，不用处理器编码，所以这次不出；这条路本机现在走不通，先照用原片，看画面会慢一些；用户那边显卡编码可用时，同一条命令就能出。'), 1
     for rel in failed_files:
-        skipped.append(f'- {rel}：显卡编码都没转成（片子可能有特殊格式），没出副本，原片照用。')
+        skipped.append(f'- {rel}：硬件编码没转成（片子可能有特殊格式），没出小副本，原片照用。' if sys.platform == 'darwin' else
+                       f'- {rel}：显卡编码都没转成（片子可能有特殊格式），没出副本，原片照用。')
     for rel, out, info, a, b, took, enc in made:
         saved_from += a
         saved_to += b
@@ -265,7 +278,7 @@ def run(rest, work, ctx=None):
         parts = [f'{n} 份{w}' for n, w in ((fine, '本来就不卡（H.264 且不大于 1080p）'), (odd_start, '起点不是 0（换成副本时间会差开头）'), (unreadable, '读不了')) if n]
         head.append('这次一份小副本也没出：' + '、'.join(parts) + '。')
     elif failed_files and not left:
-        head.append('这次一份小副本也没出：显卡编码试过了能用，但每一份都没转成。')
+        head.append('这次一份小副本也没出：硬件编码试过了能用，但每一份都没转成。' if sys.platform == 'darwin' else '这次一份小副本也没出：显卡编码试过了能用，但每一份都没转成。')
     text = '\n'.join(head + lines + skipped)
     if left or unchecked:
         text += ('\n这次没来得及做（前台一条命令最多花 90 秒），再敲同一条命令接着做，做好的会跳过：\n'

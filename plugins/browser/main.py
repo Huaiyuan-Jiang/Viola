@@ -6,12 +6,15 @@
 成员带 --user-said 引用用户的原话时，这里拿 ctx['heard']() 核对，对得上才让窗口点。
 """
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -295,9 +298,22 @@ def ask(line, req, timeout=WAIT_S):
     mac = hmac.new(key.encode('utf-8'), body.encode('utf-8'), hashlib.sha256).hexdigest()
     got = {}
 
+    @contextlib.contextmanager
+    def reach():
+        if sys.platform != 'darwin':
+            with open(pipe, 'r+b', buffering=0) as f:
+                yield f
+            return
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:   # 苹果上没有命名管道，窗口开的是本机套接字
+            s.settimeout(timeout)
+            s.connect(pipe)
+            with s.makefile('rwb', buffering=0) as f:
+                f.write = s.sendall   # 套接字一次只收得下一截，要写到完
+                yield f
+
     def talk():
         try:
-            with open(pipe, 'r+b', buffering=0) as f:
+            with reach() as f:
                 f.write((json.dumps({'body': body, 'mac': mac}) + '\n').encode('utf-8'))
                 buf = b''
                 while not buf.endswith(b'\n'):

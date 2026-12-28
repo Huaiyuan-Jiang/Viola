@@ -589,7 +589,9 @@
     });
     var end = function (e) { if (!view.drag) return; view.drag = null; try { screen.releasePointerCapture(e.pointerId); } catch (x) { /* 没抓住就没得放 */ } };
     screen.addEventListener('pointerup', end); screen.addEventListener('pointercancel', end);
-    screen.addEventListener('wheel', function (e) { if (!cur) return; e.preventDefault(); var p = local(e); zoomBy(e.deltaY < 0 ? 1.25 : 1 / 1.25, p[0], p[1]); }, {passive: false});
+    screen.addEventListener('wheel', function (e) { if (!cur) return; e.preventDefault(); var p = local(e);
+      if (root.CreatorMac) return zoomBy(Math.min(1.25, Math.max(.8, Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .002)))), p[0], p[1]);   // 苹果触控板一滑来几十下小的，照滑了多少放，不一下一格
+      zoomBy(e.deltaY < 0 ? 1.25 : 1 / 1.25, p[0], p[1]); }, {passive: false});
   }
   // 放这一段：成片出声，原片静音跟着；放完停在最后一帧，两边对齐到同一帧
   function togglePlay() { if (view.playing) stop(); else play(); }

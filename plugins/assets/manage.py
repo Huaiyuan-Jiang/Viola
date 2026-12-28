@@ -9,7 +9,9 @@ import json
 import os
 import re
 import stat
+import sys
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,8 +96,13 @@ def _same_place(a, b):
         return False
 
 
+def _form(text):
+    """苹果上 é、が 这类字在文件名里常是拆开存的，打出来的是合着的，比之前先收成一种。别的系统照原样。"""
+    return unicodedata.normalize('NFC', text) if sys.platform == 'darwin' else text
+
+
 def _key(rel):
-    return rel.replace('\\', '/').casefold()
+    return _form(rel).replace('\\', '/').casefold()
 
 
 def _book(work):
@@ -228,6 +235,8 @@ def _drafts(work):
     out, seen = [], 0
     for top, dirs, names in os.walk(work):
         dirs[:] = [d for d in dirs if not d.startswith('.') and not _linked(Path(top) / d)]
+        if sys.platform == 'darwin' and Path(top) == Path(work):
+            dirs[:] = [d for d in dirs if d != '原片备份']   # 软件替用户留的旧样子（core/gate/originals.py），不是在用的草稿
         seen += len(dirs) + len(names)
         if seen > WALK_MOST:
             break
@@ -641,7 +650,7 @@ SPENT = '.creator/删素材用过的确认.json'   # 用过的确认：一条确
 
 def _name(path):
     """比的时候用的写法：/ 分隔、不分大小写、顿号两边的空格不算。"""
-    return '、'.join(x.strip() for x in path.replace('\\', '/').strip().strip('/').casefold().split('、'))
+    return '、'.join(x.strip() for x in _form(path).replace('\\', '/').strip().strip('/').casefold().split('、'))
 
 
 def _asked(first):

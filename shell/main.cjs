@@ -94,6 +94,9 @@ if(process.platform==='win32'){
   app.setToastActivatorCLSID('{1269316D-9245-4F4F-943F-FEE3024E04AE}');
   app.setAppUserModelId(name);
 }
+// macOS：.app 里没有 Windows 那个启动器，包里自带的 Python 和 ffmpeg 在这里接上（见 mac-runtime.cjs）。Windows 不走这一行
+if(process.platform==='darwin')require('./mac-runtime.cjs').prepare(process.env,path.join(__dirname,'..'));
+if(process.platform==='darwin')app.setName('小薇');   // 菜单、钥匙串、通知里都是这个名字，不是包名
 // 核心自己的用户目录（用户自己的新项目默认一组存在那里，核心认 CREATOR_USER_DIR）：窗口用了单独的用户目录（自查、截图、CREATOR_USER_DATA）时，
 // 核心的也放进这个用户目录里的「核心」，两样都不碰真的 %APPDATA%；外面已经指定了 CREATOR_USER_DIR 就照外面的。平时（没指定单独的用户目录）照核心自己的默认。
 // 自查时外面带进来的 CREATOR_USER_DIR 只认这次自查自己的文件夹里的（smoke 的 CREATOR_CHECK_DIR、单独的用户目录），别处的（比如真的核心用户目录）一律换掉（prefs.cjs 的 checkCoreDir）
@@ -125,6 +128,9 @@ if(!first)app.quit();
 let relaunched=false;
 let browserHost=null;   // 内置浏览器（browser/host.cjs 的 register 交回的），窗口自查要用它扮用户在浏览器里登录
 app.on('second-instance',()=>{if(closing){if(!smoke&&!hiddenCheck&&!relaunched){relaunched=true;app.relaunch();}return;}if(opened)opened.raise();});   // 页面还没画好时不把空窗口叫出来（first-show.cjs）
+// 苹果上点程序坞的图标：主窗口收起来了、最小化了就拿出来，和 Windows 上再双击一次一样（正在关的也关完再开一份）。已经看得见的，系统自己会拿到前面
+if(process.platform==='darwin')app.on('activate',(_e,seen)=>{if(!closing&&seen&&win&&!win.isDestroyed()&&win.isVisible())return;app.emit('second-instance');});
+if(process.platform==='darwin')app.on('open-file',e=>{e.preventDefault();if(opened)opened.raise();});   // 往图标上拖文件：软件不从这里开项目，只把窗口拿出来
 let talkWin=null,talkShow=null;
 // 自查模式（smoke 或 hiddenCheck）里任何窗口都不许露出来：show、showInactive、focus、restore、maximize、minimize（最小化也会让隐藏窗口出现在任务栏）、moveTop、setFullScreen 一律不执行，只记一笔，
 // 验收最后要求这本账是空的。不靠起进程时的 windowsHide（它只吞掉第一次显示，第二次照样露）。
@@ -162,7 +168,9 @@ function saveShellSettings(v){shellStore.save(v);}
 function updateShellSettings(change){shellStore.update(change);}
 // 「文档」在哪：系统要不到时（用户文件夹不全、被策略挡着，自查的假用户目录里也是这样）回 null，新项目照样放用户文件夹下、新建框照样能开，不让 getPath 抛错把框挡掉
 const docsDir=()=>{try{return app.getPath('documents');}catch(e){return null;}};
-const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(docsDir(),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
+// 新项目放在哪个文件夹下：苹果上用「影片」（剪辑软件都放那里）。「文稿」归系统管着，第一次进去要弹框问用户，点了不允许就建不了项目，开了 iCloud 的还会把素材都传上去
+const projectsHome=()=>{if(process.platform!=='darwin')return docsDir();try{return app.getPath('videos');}catch(e){return null;}};
+const defaultProjectsDir=()=>process.env.CREATOR_PROJECTS_DIR||require('./projects.cjs').defaultRoot(projectsHome(),app.getPath('home'));   // 「文档」在同步盘里时放用户文件夹下
 function resetProjectsDir(){updateShellSettings(s=>{delete s.projectsDir;});}
 function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='string'&&path.isAbsolute(s)?s:defaultProjectsDir();}
 // 窗口原生底色（还没画出页面那一下看到的颜色）：页面每次定深浅色都告诉主进程（creator:window-theme），记在 shell-settings.json，下次开窗口照它；
@@ -170,7 +178,7 @@ function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='st
 const WIN_BG={dark:'#181818',light:'#f3f3f6'};
 // 软件图标（小薇头像，紫底）：窗口、任务栏、托盘都用它；启动器 exe 编译时也带上同一个（make_launcher.py）
 // viola-2.ico 和 viola.ico 是同一张图。Windows 按路径记住图标，同一个文件名换了内容，任务栏还画旧的；以后再换图，这里的文件名也要跟着换
-const APP_ICON=path.join(__dirname,'icon','viola-2.ico');
+const APP_ICON=path.join(__dirname,'icon',process.platform==='darwin'?'mark-54.png':'viola-2.ico');   // 苹果上读不了 .ico
 // 任务栏上的图标：窗口设了 icon 仍会被按程序标识归组、显示 electron.exe 自带的原子图标。给窗口写上任务栏用的图标和重开命令，任务栏就用小薇的图标
 // 重开命令是固定到任务栏以后再点它时起的：发布包里（shell 在「程序文件…」里、上一层有启动器）写启动器，它先把自带的 Python 交给 Electron
 // （CREATOR_PYTHON、PATH）；直接起 electron.exe 就没有这些，干净电脑上后台起不来。从源码检出时照旧起 Electron
@@ -208,7 +216,7 @@ async function refreshRecents(first){
 function openTalk(){
   if(talkWin&&!talkWin.isDestroyed()){if(smoke||hiddenCheck)return;if(!talkShow.stuck())return talkShow.raise();talkWin.destroy();}   // 很久都没画出来的那一个扔掉，重开一个
   // 先不显示、底色按深浅色定好，页面画好第一帧（ready-to-show）才显示：深色时不先闪一下白底
-  talkWin=new BrowserWindow({width:760,height:820,minWidth:520,minHeight:480,frame:false,show:false,backgroundColor:WIN_BG[winTheme()],icon:APP_ICON,title:'AI 之间的对话',
+  talkWin=new BrowserWindow({width:760,height:820,minWidth:520,minHeight:480,frame:false,show:false,backgroundColor:WIN_BG[winTheme()],icon:APP_ICON,title:'AI 之间的对话',...require('./mac-window.cjs').frame,
     webPreferences:{preload:path.join(__dirname,'preload-ai-talk.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
   taskbarIcon(talkWin);
   keepHidden(talkWin,'ai-talk');
@@ -216,6 +224,15 @@ function openTalk(){
   talkWin.webContents.setWindowOpenHandler(()=>({action:'deny'}));talkWin.webContents.on('will-navigate',e=>e.preventDefault());
   w.on('closed',()=>{if(talkWin===w)talkWin=null;});
   return talkWin.loadFile('ai-talk.html');
+}
+// 苹果：屏幕顶上的菜单（没有「编辑」这一栏，拷贝、粘贴、全选的快捷键全部失灵）、「关于」里的字。苹果版不自动更新（换了文件签名就坏了），
+// 更新那个频道照样要有人答，回「没有更新地址」：页面写要重新下载，不摆开关和按钮
+function macSetup(){
+  const M=require('./mac-window.cjs');let version='';try{version=String(JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8')).version||'');}catch{}
+  app.setAboutPanelOptions({applicationName:'小薇',applicationVersion:version,version:'',copyright:''});
+  M.watchFull(app);M.nameDialogs(dialog);Menu.setApplicationMenu(Menu.buildFromTemplate(M.menu({open:()=>opened&&opened.raise(),
+    settings:()=>{if(!opened||!win||win.isDestroyed())return;opened.raise();front().executeJavaScript(M.SETTINGS_KEY).catch(()=>{});},showData:()=>{if(!blockedInCheck('showItemInFolder:data'))shell.showItemInFolder(app.getPath('userData'));}})));
+  try{ipcMain.handle('creator:update',()=>({version,updatedAt:0,hasSource:false,auto:false,autoUnreadable:false,canRollback:false,rollbackTo:version,state:'no-source'}));}catch{}   // 从 boot.cjs 进来的（在苹果上跑源码），它自己已经登记了
 }
 // 选中和第一份快照在桥接里是一件事：快速连开两个项目，打开 A 拿回来的一定是 A 的快照
 // 每个项目各用一个桥接（bridges.cjs）：切到别的项目时，这个项目里在干活的 AI 接着干
@@ -227,6 +244,7 @@ const TICK_MS=30000;   // 主进程替页面看定时、收尾的间隔
 function pushTranscribe(mode){if(mode!=='timed'&&mode!=='text')return Promise.resolve(null);const job=t=>t.call('transcribeMode',{mode});job.kind='transcribe';return bridge.pool.everyone(job).catch(e=>{console.error(e);return null;});}
 app.whenReady().then(async()=>{
   if(!first)return;
+  if(process.platform==='darwin'&&!smoke&&!hiddenCheck&&!check.userData&&!require('./mac-place.cjs').ask({app,dialog,Menu}))return app.exit(0);   // 没拖进「应用程序」就打开的，先提醒一句
   // 下面所有 ipcMain.handle 出的 Node 磁盘错（EPERM、EBUSY 这类）不把英文原文和本机路径交给页面（ipc-errors.cjs）；要在第一个 handle 之前包上
   require('./ipc-errors.cjs').wrap(ipcMain);
   // 主窗口的页面画好第一帧才露出来；以前屏幕上一直是「正在打开」的小卡片（loading.cjs），再双击叫出来的也是它。
@@ -238,13 +256,15 @@ app.whenReady().then(async()=>{
   let openingTheme;
   const startupTheme=()=>openingTheme??=winTheme();
   let card=null;if(!smoke&&!hiddenCheck)try{card=require('./loading.cjs').openCard({BrowserWindow,screen:require('electron').screen,light:startupTheme()==='light',background:WIN_BG[startupTheme()],icon:APP_ICON,title:'小薇',dress:taskbarIcon,isClosing});}catch(e){console.error('加载画面没开起来：',e);}   // 开不起来不挡软件打开
+  const over=()=>process.platform==='darwin'?require('./mac-window.cjs').sheet([win,card&&card.win]):[];   // 苹果上提示框要挂在一个窗口上（见 mac-window.cjs）
   opened=firstShow(null,{quiet:smoke||hiddenCheck,auto:true,filled:true,late:LATE_MS,card,isClosing,page:()=>front(),
     gpu:()=>{if(process.argv.includes(NO_GPU))return '';const g=app.getAppMetrics().filter(m=>m.type==='GPU');return !g.length?'none':g.some(m=>!died(m.pid))?'alive':'dead';},   // 显卡进程没了、又没有再起的，child-process-gone 不一定报，进程表上也会一直留着它，要再核一下还活没活。带 --disable-gpu 的不靠它画，不问
-    ask:(signal,kind)=>blockedInCheck('showMessageBox')?null:dialog.showMessageBox({type:'info',title:'小薇',defaultId:0,noLink:true,...ASK_BOX[kind],signal}),quit:leave,
+    ask:(signal,kind)=>blockedInCheck('showMessageBox')?null:dialog.showMessageBox(...over(),{type:'info',title:'小薇',defaultId:0,noLink:true,...ASK_BOX[kind],signal}),quit:leave,
     restart:kind=>{relaunched=true;app.relaunch(kind==='late'?{args:[...plainArgs(),NO_GPU]}:undefined);leave();},
     // 露出来以后页面进程没了：只重画页面，后台的活不停。新界面自己会换回旧界面（lite-host.cjs），不用这里动手
     redraw:auto=>{if(auto&&liteHost&&liteHost.current!=='classic')return;if(liteHost)liteHost.redraw();else win.webContents.reload();}});
   app.on('child-process-gone',(_e,d)=>{if(d&&d.type==='GPU'&&d.reason!=='clean-exit')opened.lose(false);});
+  if(process.platform==='darwin')macSetup();
   const pack=servePack();
   const tally=require('./tally.cjs');tally.start({app,checking:smoke||hiddenCheck||!!check.userData,python:process.env.CREATOR_PYTHON||'python',front});tally.listen(ipcMain);   // 匿名用量统计：在各处登记频道以前接上，做完一件事在旁边记一笔（tally.cjs）
   require('./telemetry-ipc.cjs').register({ipcMain,app,BrowserWindow,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_TELEMETRY_SHOW!=='1'});tally.opened();tally.watch(app);   // 统计的开关先对好，再起后台。CREATOR_TELEMETRY_SHOW=1 时自查里也照常弹说明框，只给隐身桌面里走真窗口用
@@ -273,14 +293,14 @@ app.whenReady().then(async()=>{
   const P=require('./parallel.cjs');pool.gate=new P.Gate({pool,send:(m,f)=>pool.direct(m,f),store:P.fileStore(path.join(app.getPath('userData'),P.QUEUE_FILE)),held:true});
   bridge=proxy(pool);setInterval(()=>{pool.reap().catch(e=>console.error(e));},15000);
   // 别家 AI 软件配置里那条命令（固定入口）每次打开都指向这一份小薇（agent-link.cjs）
-  try{AgentLink.start({checking:smoke||hiddenCheck||!!check.userData});}catch(e){console.error('接入入口没刷新：',e);}   // 出错不挡软件打开
+  try{AgentLink.start({checking:smoke||hiddenCheck||!!check.userData||process.platform==='darwin'&&require('./mac-place.cjs').misplaced(process.execPath)});}catch(e){console.error('接入入口没刷新：',e);}   // 出错不挡软件打开
   // 手机远控的服务进程由这个窗口起时，手机对项目说的话交给窗口里那个项目的桥接办，不和窗口抢项目锁（window-relay.cjs、remote/handoff.py）
   try{const relay=require('./window-relay.cjs').start({pool,isClosing:()=>closing||quitting});require('./remote-ipc.cjs').serveEnv(relay.serveEnv);}catch(e){console.error('窗口转交没开起来，手机的话由远控服务自己做：',e);}   // 开不起来不挡软件打开
   // 软件一起来就开上次的项目、读首页三张卡（startBoot 在下面）：和建窗口、页面加载同时做，不等页面来要
   let early=startBoot();early.catch(()=>{});
   // 正常打开时窗口不比屏幕能用的地方大（小屏幕上 900 高会伸到任务栏下面去，只有真显示时才看得见，自查一直用固定尺寸）
   const work=(!smoke&&!hiddenCheck)?require('electron').screen.getPrimaryDisplay().workAreaSize:{width:Infinity,height:Infinity};
-  win=new BrowserWindow({width:Math.min(1280,work.width),height:Math.min(900,work.height),minWidth:Math.min(960,work.width),minHeight:Math.min(650,work.height),frame:false,show:false,backgroundColor:WIN_BG[startupTheme()],icon:APP_ICON,title:'小薇',webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
+  win=new BrowserWindow({width:Math.min(1280,work.width),height:Math.min(900,work.height),minWidth:Math.min(960,work.width),minHeight:Math.min(650,work.height),frame:false,show:false,backgroundColor:WIN_BG[startupTheme()],icon:APP_ICON,title:'小薇',...require('./mac-window.cjs').frame,webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:!smoke&&!hiddenCheck}});
   keepHidden(win,'main');
   taskbarIcon(win);
   opened.attach(win);
@@ -322,7 +342,7 @@ app.whenReady().then(async()=>{
   // 设置里的开关和档位（prefs.cjs）：时间线开关、AI 干活时说多少
   require('./prefs.cjs').register({ipcMain,app,BrowserWindow});
   const isTrusted=e=>(e.sender===win.webContents||!!second&&second.owns(e.sender))&&e.senderFrame===e.sender.mainFrame;
-  browserHost=require('./browser/host.cjs').register({app,ipcMain,BrowserWindow,WebContentsView:require('electron').WebContentsView,session:require('electron').session,Notification,shell,checking:smoke||hiddenCheck||!!check.userData,keepHidden,isTrusted});   // 内置浏览器：单独的窗口、记住登录、成员经 plugins/browser 操作，见 browser/host.cjs
+  browserHost=require('./browser/host.cjs').register({app,ipcMain,BrowserWindow,WebContentsView:require('electron').WebContentsView,session:require('electron').session,Notification,shell,checking:smoke||hiddenCheck||!!check.userData,keepHidden,isTrusted,leaving:()=>process.platform!=='darwin'||closing||quitting});   // 内置浏览器：单独的窗口、记住登录、成员经 plugins/browser 操作，见 browser/host.cjs
   require('./mcp-ipc.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:mcp')?Promise.resolve():shell.openExternal(url)});   // 外部工具（MCP）设置、OAuth 浏览器登录和打开项目时查别家配置，见 mcp-ipc.cjs
   require('./into-others-ipc.cjs').register({ipcMain,isTrusted});   // 把小薇装进别家 AI（第一次打开那一步、设置页），见 into-others-ipc.cjs
   require('./open-link.cjs').register({ipcMain,isTrusted,openExternal:url=>blockedInCheck('openExternal:link')?Promise.resolve():shell.openExternal(url)});   // 对话里成员写的链接：只开 http、https，交给系统浏览器（open-link.cjs）
@@ -440,7 +460,7 @@ app.whenReady().then(async()=>{
     link:(folder,from)=>sourcesHost.link(folder,from)});
   ipcMain.handle('creator:select',async e=>{
     if(!isTrusted(e))return null;
-    if(blockedInCheck('showOpenDialog'))return null;picker.clear();const picked=await dialog.showOpenDialog(win,{title:'选择已有项目或放素材的文件夹',properties:['openDirectory']});   // 守卫和对话框写在同一行（窗口测试按行查）
+    if(blockedInCheck('showOpenDialog'))return null;picker.clear();const picked=await dialog.showOpenDialog(win,{title:'选择已有项目或放素材的文件夹',message:'选择已有项目或放素材的文件夹',properties:['openDirectory']});   // 守卫和对话框写在同一行（窗口测试按行查）
     if(picked.canceled||!picked.filePaths.length||!isTrusted(e))return null;
     const folderChoice=picker.prepare(picked.filePaths[0]);
     if(folderChoice)return {folderChoice};
@@ -464,7 +484,7 @@ app.whenReady().then(async()=>{
     earlier:(folder,files)=>bridge.call('cutEarlier',{folder,files}),
     handoff:async(folder,file,hash,only)=>bridge.call('cutHandoff',{folder,file,hash,only,...await require('./cut/mended-out.cjs').forWindow(folder,file,hash)}),   // 后期页处理好的画面先换上，换不上的在这里停下
     // 剪辑页预览全屏：把窗口设成全屏或退出，回窗口现在是不是全屏。自查模式里 win.setFullScreen 被换成只记一笔（keepHidden），窗口不会露出来
-    fullScreen:on=>{if(!win||win.isDestroyed())return false;win.setFullScreen(!!on);return win.isFullScreen();}});
+    fullScreen:on=>{if(!win||win.isDestroyed())return false;win.setFullScreen(!!on);return process.platform==='darwin'?!!on:win.isFullScreen();}});   // 苹果上全屏有动画，这一刻问还是旧的样子
   const filesHost=require('./files/ipc.cjs').register({userData:app.getPath('userData'),
     onProject:(fn,release)=>ipcMain.handle('creator:files',(e,op,o,tag)=>{
       if(!isTrusted(e))throw Error('这个页面不能操作项目文件。');
@@ -532,9 +552,9 @@ app.whenReady().then(async()=>{
   // 头一回（没有上次）从用户的「视频」文件夹开始（要加的素材多半在那里）。不用项目文件夹：要加的素材本来就在项目外面
   const isDir=d=>{try{return typeof d==='string'&&path.isAbsolute(d)&&fs.statSync(d).isDirectory();}catch{return false;}};
   // 素材常常不在「视频」里：没有上次时，桌面、下载、视频、文档、音乐、图片里挑最外层最近放进素材的那个（files/start-dir.cjs），都没有才用「视频」
-  const mediaStart=()=>{const d=shellSettings().mediaDir;if(isDir(d))return d;const at=k=>{try{const v=app.getPath(k);return isDir(v)?v:null;}catch{return null;}};
+  const mediaStart=()=>{const d=shellSettings().mediaDir;if(isDir(d))return d;if(process.platform==='darwin')return undefined;const at=k=>{try{const v=app.getPath(k);return isDir(v)?v:null;}catch{return null;}};
     return require('./files/start-dir.cjs').pick(['desktop','downloads','videos','documents','music','pictures'].map(at),MEDIA_EXT,at('videos')||undefined);};
-  onProject('creator:pick-media',async f=>{if(blockedInCheck('showOpenDialog:media'))return [];const picked=await dialog.showOpenDialog(win,{title:'选择要添加的素材',defaultPath:mediaStart(),properties:['openFile','multiSelections'],filters:[{name:'录音、视频、图片、文稿、字幕',extensions:MEDIA_EXT},{name:'所有文件',extensions:['*']}]});
+  onProject('creator:pick-media',async f=>{if(blockedInCheck('showOpenDialog:media'))return [];const picked=await dialog.showOpenDialog(win,{title:'选择要添加的素材',defaultPath:mediaStart(),properties:['openFile','multiSelections'],filters:[{name:'录音、视频、图片、文稿、字幕',extensions:MEDIA_EXT},{name:'所有文件',extensions:['*']}],message:'选择要添加的素材'});
     if(!picked.canceled&&picked.filePaths.length)try{updateShellSettings(s=>{s.mediaDir=path.dirname(picked.filePaths[0]);});}catch{}
     return picked.canceled?[]:picked.filePaths;});
   onProject('creator:bring',async(f,e)=>{const job=dropped;dropped=null;
@@ -560,11 +580,11 @@ app.whenReady().then(async()=>{
   const pickedRoots=new Set();
   ipcMain.handle('creator:projects-dir',async(_,op)=>{
     if(op==='pick-once'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;
-      const root=picked.filePaths[0];pickedRoots.add(root);return {root,shown:shownRoot(root,docsDir()),custom:true,once:true,suggest:suggestName(root)};}
+      const root=picked.filePaths[0];pickedRoots.add(root);return {root,shown:shownRoot(root,projectsHome()),custom:true,once:true,suggest:suggestName(root)};}
     if(op==='pick'){if(blockedInCheck('showOpenDialog:projects-dir'))return null;const picked=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],defaultPath:projectsDir()});if(picked.canceled)return null;updateShellSettings(s=>{s.projectsDir=picked.filePaths[0];});}
     else if(op==='reset')resetProjectsDir();
     else if(op!=='get')throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
-    const root=projectsDir();return {root,shown:shownRoot(root,docsDir()),custom:root!==defaultProjectsDir(),suggest:suggestName(root)};});
+    const root=projectsDir();return {root,shown:shownRoot(root,projectsHome()),custom:root!==defaultProjectsDir(),suggest:suggestName(root)};});
   // 建的几步在 projects.cjs 的 createProject（哪一步没成都照实说，tests/projects.test.cjs）；madeFolders 记着这个窗口建了还没建完的文件夹
   // 命名（setup）带上刚选中的那个文件夹，桥接已经换到别的项目就不做
   ipcMain.handle('creator:new-project',(_,name,once,keep)=>{const root=typeof once==='string'&&pickedRoots.has(once)?once:projectsDir();
@@ -684,19 +704,21 @@ app.whenReady().then(async()=>{
     if(deciding||closing||restart&&cutHost.exporting?.())return false;
     deciding=true;
     try{
-      const {mayLeave}=require('./second-page.cjs');
-      for(const page of [win.webContents,second?.page])if(!await mayLeave(page,true))return false;
+      const {mayLeave}=require('./second-page.cjs'),pages=[win.webContents,second?.page];
+      if(process.platform==='darwin'){const M=require('./mac-window.cjs');if(await M.stuck(pages)){if(!await M.stuckAsk(dialog,win))return false;stop();return true;}
+        if(!win.isVisible())for(const page of pages)if(!await mayLeave(page,false)){showWin();break;}}   // 窗口收着时先不带问地试；有要问的，把窗口拿出来再问
+      for(const page of pages)if(!await mayLeave(page,true))return false;
       if((restart||!quitting)&&cutHost.exporting?.())return false;   // 等页面回话时也可能开始导出
       // relaunch 一旦安排就撤不回。两个页面都同意退出后，才能为这次更新安排重启。
       if(restart&&!relaunched){app.relaunch();relaunched=true;}
-      win.setEnabled(false);
+      if(!require('./mac-window.cjs').MAC)win.setEnabled(false);   // 苹果上这一句会在窗口上盖一块空板子，马上就藏起来了，不用
       stop();
       return true;
     }catch(e){console.error(e);return false;}
     finally{deciding=false;if(!closing){quitting=false;showWin();}}
   };
   app.on('creator:restart-for-update',done=>done(shutDown(true)));
-  const stop=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();tally.close({restarting:relaunched});win.hide();for(const wc of require('electron').webContents.getAllWebContents())wc.setAudioMuted(true);if(!smoke&&!hiddenCheck)setTimeout(()=>app.exit(exitCode),45000);anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();const canvasDone=ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>canvasDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).then(()=>ui4aHost.close()).catch(e=>console.error(e)).finally(()=>{if(second)second.dispose();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const stop=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();tally.close({restarting:relaunched});if(process.platform==='darwin')require('./mac-window.cjs').hide(win);else win.hide();for(const wc of require('electron').webContents.getAllWebContents())wc.setAudioMuted(true);if(!smoke&&!hiddenCheck)setTimeout(()=>app.exit(exitCode),45000);anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();const canvasDone=ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>canvasDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).then(()=>ui4aHost.close()).catch(e=>console.error(e)).finally(()=>{if(second)second.dispose();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
@@ -704,24 +726,41 @@ app.whenReady().then(async()=>{
     let timer;return Promise.race([bridge.pool.busy(SENDS),new Promise(ok=>{timer=setTimeout(()=>ok(true),3000);})]).finally(()=>clearTimeout(timer));};
   const toTray=async()=>{if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();win.hide();
     try{await tray.show();}catch(e){console.error(e);if(cutHost.exporting?.())return showWin();quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
-    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:cutHost.exporting?.()?'还在导出，重新打开软件就能看到进度。':'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
+    stillOpen();};
+  const stillOpen=()=>{const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:cutHost.exporting?.()?'还在导出，重新打开软件就能看到进度。':'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
   win.on('close',e=>{e.preventDefault();if(closing)return;if(quitting)return shutDown();if(deciding)return;deciding=true;
     stillWorking().then(busy=>{deciding=false;if(closing)return;if(busy&&!quitting)toTray();else shutDown();});});
-  win.on('show',()=>{if(tray)tray.hide();});
+  win.on('show',()=>{if(!tray)return;if(process.platform==='darwin')setImmediate(()=>{if(!closing&&win.isVisible())tray.hide();});else tray.hide();});   // 苹果上菜单栏图标的菜单还没收完，等这一下过去再拆
   // 托盘里点退出：没活就退；还有活先把窗口拿出来，在页面上问一句（停下并退出、不退出），页面答了再经 creator:quit 真退出
   // 问的时候把为什么还不能直接退告诉页面（原来一律说「别的项目里还有 AI 在干活」）：folders 是哪几个项目里还有活，copying 是还有文件在往项目里复制，
   // unsure 是 3 秒没问到（电脑忙），和 stillWorking 同一套算法
   const whatsWorking=()=>{if(bridge.dead)return Promise.resolve(null);const copying=bringing?bringing.folder||'':liteHost?liteHost.copyingFolder():null;
     const queued=bridge.pool.gate.folders();   // 排着等开工的项目也说出来：退出了排着的话就交不出去了
     let timer;return Promise.race([bridge.pool.busyFolders(SENDS).then(folders=>({folders:folders.concat(queued.filter(q=>!folders.some(f=>keyOf(f)===keyOf(q)))),copying,unsure:false})),new Promise(ok=>{timer=setTimeout(()=>ok({folders:[],copying,unsure:true}),3000);})]).finally(()=>clearTimeout(timer));};
+  // 苹果上 Command+Q 是平常的退出路，问话画在页面里有几种画面看不到（接 AI 那一页、审片页盖满时、页面卡死），看着像没反应：改用系统的提示框。连按只弹一个
+  let quitBox=false;
+  const macQuit=async w=>{if(quitBox)return;quitBox=true;
+    try{showWin();if(await require('./mac-window.cjs').quitAsk(dialog,win,w))realQuit();}catch(e){console.error(e);}finally{quitBox=false;}};
   const askQuit=()=>whatsWorking().then(w=>{
     if(cutHost.exporting?.())w={folders:[],copying:null,...w,exporting:true};
+    if(process.platform==='darwin'&&w&&(w.folders.length||w.copying!==null||w.unsure||w.exporting))return macQuit(w);
     if(!w||!w.folders.length&&w.copying===null&&!w.unsure&&!w.exporting)return realQuit();showWin();front().send('creator:quit-ask',w);
   });
   const showWin=()=>opened.raise();   // 自查时窗口一直不露出来（同 openTalk）
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
-    icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
+    icon:()=>{if(process.platform==='darwin')return require('./mac-window.cjs').trayIcon(nativeImage);const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
   ipcMain.handle('creator:quit',()=>{realQuit();});
+  // 苹果的习惯：左上角红点、Command+W 只把窗口收起来，软件留在程序坞里，点图标就回来；要退走 Command+Q、菜单或程序坞的「退出」。还有活时菜单栏上也放一个图标，头一回说一声。
+  // 上面那个关窗口的处理照样会跑（它先拦下关闭），这里占着 deciding，它就不往下做
+  if(process.platform==='darwin'){const away=async()=>{for(const p of [win.webContents,second?.page])require('./mac-window.cjs').hush(p);await require('./mac-window.cjs').hide(win);if(!await stillWorking()||closing||win.isVisible())return;try{await tray.show();}catch(e){console.error(e);}stillOpen();};
+    win.prependListener('close',()=>{if(closing||quitting||deciding)return;deciding=true;setImmediate(()=>{deciding=false;});away().catch(e=>console.error(e));});}
+  // 苹果会让看不见窗口的软件打盹（计时器变得很慢），电脑没人动也会睡过去：有活在跑时告诉系统别打盹，做完就放开。屏幕照样可以黑
+  if(process.platform==='darwin'){const {powerSaveBlocker}=require('electron');let awake=null;
+    setInterval(()=>{if(closing)return;stillWorking().then(busy=>{if(busy&&awake===null)awake=powerSaveBlocker.start('prevent-app-suspension');else if(!busy&&awake!==null){powerSaveBlocker.stop(awake);awake=null;}}).catch(()=>{});},TICK_MS);}
+  // 苹果上 Command+Q、程序坞里点「退出」、注销都是系统叫软件退：还有活先问一句（和托盘里点退出一样），没活照常收尾。画面没出来、正在退、安排好了重开的不拦。
+  // 下面那一行也会听到这一次，先记成了真退出，拦下来以后要改回来
+  if(process.platform==='darwin'){let again=false;const re=app.relaunch.bind(app);app.relaunch=o=>{again=true;return re(o);};
+    app.on('before-quit',e=>{if(again){again=false;return;}if(closing||quitting||!opened.painted())return;e.preventDefault();Promise.resolve().then(()=>{quitting=false;askQuit();});});}
   win.on('session-end',()=>{quitting=true;});app.on('before-quit',()=>{quitting=true;});win.on('session-end',()=>tally.close({restarting:true}));
   win.on('session-end',()=>{ui4aHost.close().catch(e=>console.error(e));});   // 关机、注销等不到收尾：画布没写完的当场先记下，下次打开补写
   if(probe)probe.mark('windowCreated');

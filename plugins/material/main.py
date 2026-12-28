@@ -466,7 +466,7 @@ def own_file(work, target, root):
     """成员给的文件只认工作目录里的真实文件：路径（含 ..、绝对路径）落到工作目录外、路上任何一层是符号链接或目录联接、
     真实位置跑出工作目录、落进 .creator（scratch 和 material 自己的结果文件夹除外）都不转。交回解析后的路径；不行抛 Refuse。"""
     given = Path(target)
-    if '\x00' in target or any(':' in part for part in given.parts[1 if given.drive else 0:]):   # 盘符以外的冒号是 NTFS 的流名
+    if '\x00' in target or sys.platform != 'darwin' and any(':' in part for part in given.parts[1 if given.drive else 0:]):   # 盘符以外的冒号是 NTFS 的流名；苹果上文件名里可以有冒号
         raise convert.Refuse(OUTSIDE.format(target))
     joined = Path(os.path.normpath(work / given))
     if not joined.is_relative_to(work):
@@ -2737,7 +2737,15 @@ def _put(path, text, *, create=False):
                     if create:
                         if os.name == 'nt':
                             return temp.rename(path)
-                        os.link(temp, path)
+                        try:
+                            os.link(temp, path)
+                        except FileExistsError:
+                            raise
+                        except OSError:   # 苹果上 exFAT 的移动硬盘、网络盘做不了硬链接：先占住名字，再把写好的换上去
+                            if sys.platform != 'darwin':
+                                raise
+                            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+                            return temp.replace(path)
                         return temp.unlink()
                     return temp.replace(path)
                 except PermissionError:
@@ -2797,6 +2805,9 @@ def _load(path):
 
 def _born(pid):
     """进程的创建时间，用来防进程号被别人复用。只查询，不发信号。"""
+    if sys.platform == 'darwin':
+        from .macproc import born
+        return born(pid)
     if sys.platform != 'win32':
         return None
     import ctypes
@@ -2822,7 +2833,7 @@ def _alive(request):
     pid = request.get('pid')
     if not pid:
         return False
-    if sys.platform == 'win32':
+    if sys.platform in ('win32', 'darwin'):   # 只问进程号在不在的话，已经退出、没收尸的也算在，等的人会一直等
         return request.get('born') is not None and _born(pid) == request['born']
     try:
         import os

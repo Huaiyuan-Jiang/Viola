@@ -117,7 +117,7 @@ function create({root,bridge,closing,recents,run=worker,clock=Date.now}) {
     if (await io.realpath(dir)!==dir) throw Error();
     const stat=await io.stat(dir,{bigint:true});
     if (!stat.isDirectory()) throw Error();
-    return [stat.dev,stat.ino,stat.birthtimeNs].join(':');
+    return [process.platform==='darwin'?0:stat.dev,stat.ino,stat.birthtimeNs].join(':');   // 苹果的盘号每次开机都可能换
   }
   async function save(folder,data) {
     // 同一路径换成别的项目时，不把上一个项目的指令交过去。

@@ -1,7 +1,7 @@
 """外部工具（MCP）的配置、密钥和禁表：桥接插件和本机启动器（tools/mcp_launch.py）共用这一份。
 
 只读：用户目录的 外部工具.json、外部工具_放行.json，项目里的 .creator/project.json，软件自带的 presets/mcp_deny.json 和 mcp_catalog.json，
-Windows 凭据管理器里软件自己存的条目。这里不写任何文件，也不写凭据管理器（写入在外壳和启动器里做）。
+Windows 凭据管理器（苹果电脑上是登录钥匙串）里软件自己存的条目。这里不写任何文件，也不写凭据管理器（写入在外壳和启动器里做）。
 用户目录只认环境变量 CREATOR_USER_DIR：桌面软件和启动器都会设它。
 """
 import ctypes
@@ -9,6 +9,7 @@ import fnmatch
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from . import rpc
@@ -168,10 +169,40 @@ def _advapi():
     return api
 
 
+KEYCHAIN_ACCOUNT = b'xiaowei'   # 钥匙串里软件自己的条目都记在这个账户名下（和 core/onmac.py 的 ACCOUNT 一样），服务名就是条目名
+
+
+def _keychain(target):
+    """苹果的登录钥匙串里的一条：(值, 错误码)，没有这一条是 (None, -25300)。存法和 core/onmac.py 的 keychain_get 一样，值是 UTF-8。
+    钥匙串锁着、不给看时直接回错误码，不弹没人看见的密码框，成员的命令不会卡在那里。"""
+    sec = ctypes.CDLL('/System/Library/Frameworks/Security.framework/Security')
+    ptr, u32, name = ctypes.c_void_p, ctypes.c_uint32, str(target).encode('utf-8')
+    sec.SecKeychainSetUserInteractionAllowed.argtypes = [ctypes.c_ubyte]
+    sec.SecKeychainFindGenericPassword.argtypes = [ptr, u32, ctypes.c_char_p, u32, ctypes.c_char_p, ctypes.POINTER(u32), ctypes.POINTER(ptr), ptr]
+    sec.SecKeychainFindGenericPassword.restype = ctypes.c_int32
+    sec.SecKeychainItemFreeContent.argtypes = [ptr, ptr]
+    sec.SecKeychainSetUserInteractionAllowed(0)
+    size, data = u32(), ptr()
+    code = sec.SecKeychainFindGenericPassword(None, len(name), name, len(KEYCHAIN_ACCOUNT), KEYCHAIN_ACCOUNT, ctypes.byref(size), ctypes.byref(data), None)
+    if code:
+        return None, code
+    try:
+        return ctypes.string_at(data, size.value).decode('utf-8') if data and size.value else '', 0
+    finally:
+        sec.SecKeychainItemFreeContent(None, data)
+
+
 def read_secret(target):
     """凭据管理器里软件自己的一条（类型 GENERIC），值按 UTF-16 存。只认 creator-mcp/ 开头的条目名。"""
     if not str(target).startswith(PREFIX):
         raise Problem(f'密钥条目名 {target} 不是软件存的，不读。')
+    if sys.platform == 'darwin':
+        value, code = _keychain(target)
+        if code == -25300:
+            raise Problem(f'钥匙串里没有 {target} 这一条密钥。请打开小薇的「设置」，点「外部工具」，重新填一次。')
+        if code:
+            raise Problem(f'钥匙串不让读 {target} 这一条密钥（错误 {code}）。请用户解锁登录钥匙串再试，还不行就打开小薇的「设置」，点「外部工具」，重新填一次。')
+        return value
     api, found = _advapi(), ctypes.POINTER(_Credential)()
     if not api.CredReadW(target, 1, 0, ctypes.byref(found)):
         raise Problem(f'凭据管理器里没有 {target} 这一条密钥，去软件的「设置 → 外部工具（MCP）」里重新填一次。')
@@ -187,7 +218,7 @@ def chunk_count(value):
         count = value[len(CHUNKED):]
         if count.isascii() and count.isdecimal() and len(count) <= 3 and 1 <= int(count) <= 999:
             return int(count)
-        raise Problem('凭据管理器中的分片索引无效。')
+        raise Problem('钥匙串里这条长密钥的数据对不上，读不出来。' if sys.platform == 'darwin' else '凭据管理器中的分片索引无效。')
     return 0
 
 

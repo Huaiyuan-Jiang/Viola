@@ -23,7 +23,7 @@ function scan(folder,o){
     if(names.has('draft_content.json')&&(names.has('draft_meta_info.json')||/(^|\/)Timelines\/[^/]+$/.test(rel)))drafts.push(rel);
     if(rel===DIR)for(const i of items)if(i.file&&/\.json$/i.test(i.name))files.push(DIR+'/'+i.name);
     if(depth>=maxDepth)continue;
-    for(const i of items)if(i.dir&&!i.name.startsWith('.')&&!SKIP.has(i.name)&&!(rel===DIR&&i.name==='备份'))queue.push([rel?rel+'/'+i.name:i.name,depth+1]);}
+    for(const i of items)if(i.dir&&!i.name.startsWith('.')&&!SKIP.has(i.name)&&!(rel===DIR&&i.name==='备份')&&!(process.platform==='darwin'&&!rel&&i.name==='原片备份'))queue.push([rel?rel+'/'+i.name:i.name,depth+1]);}
   return {drafts,files,truncated:queue.length>0};
 }
 // 一份 JSON 是不是时间线：格式标记对、有轨道数组。{}、半份、别的 JSON 都不算（不会被当成一份空时间线）
@@ -116,7 +116,10 @@ const written=new Map(),created=new Map(),mine=new Set(),tried=new Map();
 // tried：这个页面这一集「写过的内容指纹」，不管请求回没回来。请求超时报错了、后台事后才写成功，磁盘上就是自己写的那份，重存时不能当成别人改的。
 const triedHas=(k,h)=>!!h&&!!tried.get(k)&&tried.get(k).has(h);
 function tryMark(k,h){let set=tried.get(k);if(!set)tried.set(k,set=new Set());set.add(h);if(set.size>50)set.delete(set.values().next().value);if(tried.size>2000)tried.clear();}
+// 苹果上外接盘一拔，整个 /Volumes/那块盘 就没了（Windows 是盘符没了，照旧）：下面几层各报各的，页面上成了「暂时不清楚原因」，先在这里说清
+const AWAY='现在找不到这个项目的文件夹，如果它在外接盘上，请把盘接回来';
 function save(folder,o,writeTimeline){
+  if(process.platform==='darwin'&&!fs.existsSync(folder))throw Error(AWAY);
   o=o&&typeof o==='object'?o:{};const n=M.normalize(o.doc).doc;
   let rel=typeof o.file==='string'&&o.file?o.file:null;const key=typeof o.key==='string'&&o.key?folder+'|'+o.key:null;
   if(!rel&&key&&created.has(key))rel=created.get(key);

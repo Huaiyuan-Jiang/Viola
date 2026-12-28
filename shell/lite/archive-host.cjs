@@ -425,11 +425,27 @@ function create(deps) {
   // want：确认屏上给用户看的是哪种（whole / records）。现在算出来不是那一种（确认屏开着时文件夹变了）：不删，让页面重新给确认
   // 收进归档时排着、没交出去的话（parallel.cjs 记成没交成的）：项目删了就一起清掉，同一个路径以后再打开不会冒出来
   function forget(folder) { if (deps.forget) { try { deps.forget(folder); } catch (e) { log('archive forget', String(e && e.message || e)); } } }
+  // 苹果上，留的底（core/gate/originals.py 的 KEPT）里还有文件的，整个挪进项目里看得见的「原片备份」。挪不动就抛错，后面不删
+  function rescue(folder) {
+    const kept = path.join(folder, HOME, '原片留底'), any = d => f.readdirSync(d, {withFileTypes: true}).some(e => e.isDirectory() ? any(path.join(d, e.name)) : true);
+    let some = false;
+    try { some = any(kept); } catch (e) { if (!e || e.code !== 'ENOENT') throw Error('没能删：里面还有软件替你留着的原片，读不出来。什么都没动。'); }
+    if (!some) return;
+    const to = path.join(folder, '原片备份', '上次没关好_' + new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-'));
+    try {
+      f.mkdirSync(path.dirname(to), {recursive: true}); f.renameSync(kept, to);
+      if (process.platform === 'darwin') require('node:child_process').execFileSync('/usr/bin/chflags', ['-R', 'nouchg', to], {timeout: 30000});   // 底是锁着的，解开用户才动得了
+    } catch (e) { throw Error('没能删：里面还有软件替你留着的原片，没能挪出来（' + String(e && e.message || e) + '）。别的什么都没动。'); }
+  }
   // want：确认屏上给用户看的是哪种；wantId：确认屏算的时候那个文件夹的身份（自动删带收进来时记的）。
   // 现在算出来不一样（确认屏开着时文件夹变了、换了同盘符的另一块盘）：不删，让页面重新给确认。收进来时记过身份的，和现在不一样也不删
   async function remove(folder, want, wantId) {
     const s = book().read(true), item = s.items.find(i => same(i.folder, folder));
     if (!item) throw Error('只能删归档里的项目，先把它收进归档。');
+    if (deps.mac === undefined ? process.platform === 'darwin' : deps.mac) {   // 上次没关好、还没放回去的原片的底在软件的文件夹里，删记录会一起删掉：先挪到外面
+      if (await deps.busy(item.folder)) return {ok: false, busy: true};
+      rescue(item.folder);
+    }
     const mode = kindOf(item.folder, {f, slack: deps.slack});
     if (want !== undefined && want !== mode) return {ok: false, changed: true, mode};   // 页面一定带上；自动删带提醒时那一种
     if (mode === 'gone' || mode === 'notProject') {   // 文件夹不在了、或者已经不是项目了：盘上什么都不动，只从归档里去掉

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from .base import HIDE, LOGIN, Base, Stop, command, plainly, user_dir, which
@@ -46,7 +47,7 @@ class Mcode(Base):
         return dict(lines=0, said=False, acted=False, shown=set(), error=None, status=None, ended=False, tokens=0)
 
     def exe(self):   # CREATOR_MCODE: the user's own path to it when it is not on PATH (and a stand-in for tests)
-        return os.environ.get('CREATOR_MCODE') or which('mcode') or next((str(p) for p in [Path.home() / '.minimax-code' / 'mcode.cmd'] if p.is_file()), None)
+        return os.environ.get('CREATOR_MCODE') or which('mcode') or next((str(p) for p in [Path.home() / '.minimax-code' / 'mcode.cmd', *([Path.home() / '.minimax-code' / 'bin' / 'mcode', Path.home() / '.minimax-code' / 'mcode'] if sys.platform == 'darwin' else [])] if p.is_file()), None)
 
     def home(self):
         return Path(os.environ.get('MINIMAX_DATA_DIR') or Path.home() / '.minimax')

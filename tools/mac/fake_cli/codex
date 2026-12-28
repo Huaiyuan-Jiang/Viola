@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""假的 Codex：自动验收把它放进 PATH，看软件能不能找到它、拿它开工、把话收回来。不联网、不起真模型、不花钱。
+
+照 core/bases/codex.py 真正用到的几种叫法答话：
+  codex --version
+  codex login status
+  codex debug models
+  codex features list
+  codex exec [resume 对话编号] --json … -m 模型 -c 键=值 … -        （话从标准输入来，读到头为止）
+每一轮：thread.started、turn.started，先问一遍软件给的把关程序（-c hooks.PreToolUse=…），放行了才在当前文件夹真写一个文件，回 file_change、
+agent_message、turn.completed。对话记录照真的那样写在 CODEX_HOME（没有就 ~/.codex）的 sessions/年/月/日/ 下面，软件从那里读用量，接着说时也看它在不在。
+
+用到的环境变量（都可以不给）：FAKE_CLI_LOG 每次被叫时追加一行 JSON 的文件；FAKE_CLI_FILE 写哪个文件（相对当前文件夹，默认 假成员写的.txt）；
+FAKE_CLI_SAY 最后那句话；FAKE_CLI_SLEEP 干活中间停几秒，试「让它停下」时用；FAKE_CLI_BASH 另外再跑一条命令；FAKE_CLI_LOGGED_OUT=1 装作没登录。
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+VERSION = '0.177.3'
+ARGS = sys.argv[1:]
+MODELS = [dict(slug='gpt-fake', display_name='GPT Fake', visibility='list', default_reasoning_level='medium', input_modalities=['text', 'image'],
+               supported_reasoning_levels=[dict(effort=e, description=e) for e in ('low', 'medium', 'high', 'xhigh')])]
+
+
+def after(flag, default=None):
+    return ARGS[ARGS.index(flag) + 1] if flag in ARGS and ARGS.index(flag) + 1 < len(ARGS) else default
+
+
+def log(**row):
+    path = os.environ.get('FAKE_CLI_LOG')
+    if path:
+        try:
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(dict(at=time.time(), who='codex', pid=os.getpid(), cwd=os.getcwd(), **row), ensure_ascii=False) + '\n')
+        except OSError:
+            pass
+
+
+def out(**msg):
+    sys.stdout.buffer.write((json.dumps(msg, ensure_ascii=False) + '\n').encode('utf-8'))
+    sys.stdout.buffer.flush()
+
+
+def hooks():
+    """软件给的把关命令：-c hooks.PreToolUse=[…] 里 command 那个 TOML 字符串（转义写法和 JSON 的一样，这里不用另外的读法）。"""
+    found = []
+    for i, a in enumerate(ARGS[:-1]):
+        if a == '-c' and ARGS[i + 1].startswith('hooks.PreToolUse='):
+            for text in re.findall(r'(?<![A-Za-z])command=("(?:[^"\\]|\\.)*")', ARGS[i + 1]):
+                try:
+                    found.append(json.loads(text))
+                except ValueError:
+                    pass
+    return found
+
+
+def allowed(thread, name, args):
+    """照真的那样：每条把关命令交给 sh 跑，动作从标准输入给；退出码 2 是不让做，原因在标准错误里。回不让做的原因，或 ''。"""
+    ask = json.dumps(dict(session_id=thread, cwd=os.getcwd(), hook_event_name='PreToolUse', tool_name=name, tool_input=args), ensure_ascii=False)
+    for command in hooks():
+        done = subprocess.run(command, shell=True, input=ask.encode('utf-8'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        why = done.stderr.decode('utf-8', 'replace').strip()
+        log(hook=name, code=done.returncode, why=why[:300])
+        if done.returncode == 2:
+            return why or '把关的程序没让做'
+    return ''
+
+
+def home():
+    return os.environ.get('CODEX_HOME') or os.path.join(os.path.expanduser('~'), '.codex')
+
+
+class Record:
+    """这段对话在 sessions 里的那个文件：接着说的还写原来那个。"""
+    def __init__(self, thread):
+        old = sorted(glob.glob(os.path.join(home(), 'sessions', '*', '*', '*', f'rollout-*{thread}.jsonl')))
+        folder = os.path.join(home(), 'sessions', *time.strftime('%Y %m %d').split())
+        self.path = old[-1] if old else os.path.join(folder, f'rollout-{time.strftime("%Y-%m-%dT%H-%M-%S")}-{thread}.jsonl')
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        if not old:
+            self.add('session_meta', dict(id=thread, cwd=os.getcwd(), cli_version=VERSION, originator='codex_exec'))
+
+    def add(self, kind, payload):
+        with open(self.path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(dict(timestamp=time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()), type=kind, payload=payload), ensure_ascii=False) + '\n')
+
+
+def turn(thread, prompt, model):
+    log(turn=thread, model=model, prompt_chars=len(prompt), resumed='resume' in ARGS, python=sys.executable)
+    record = Record(thread)
+    out(type='thread.started', thread_id=thread)
+    out(type='turn.started')
+    out(type='item.completed', item=dict(id='item_0', type='agent_message', text='收到，我先写一个文件。'))
+    if os.environ.get('FAKE_CLI_SLEEP'):
+        time.sleep(float(os.environ['FAKE_CLI_SLEEP']))
+    name = os.environ.get('FAKE_CLI_FILE') or '假成员写的.txt'
+    target = os.path.join(os.getcwd(), name)
+    text = f'假的 Codex 写的，{time.strftime("%Y-%m-%d %H:%M:%S")}\n对话：{thread}\n收到的话有 {len(prompt)} 个字\n'
+    patch = '*** Begin Patch\n*** Add File: ' + name + '\n' + ''.join('+' + line + '\n' for line in text.splitlines()) + '*** End Patch\n'
+    why = allowed(thread, 'apply_patch', dict(command=patch))
+    if not why:
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'w', encoding='utf-8') as f:
+                f.write(text)
+        except OSError as error:
+            why = f'{type(error).__name__}: {error}'
+    out(type='item.completed', item=dict(id='item_1', type='file_change', changes=[dict(path=target, kind='add')], status='failed' if why else 'completed', **({'error': why} if why else {})))
+    if os.environ.get('FAKE_CLI_BASH'):
+        command = os.environ['FAKE_CLI_BASH']
+        item = dict(id='item_2', type='command_execution', command=command, aggregated_output='', exit_code=None, status='in_progress')
+        out(type='item.started', item=item)
+        no = allowed(thread, 'Bash', dict(command=command))
+        if no:
+            item.update(aggregated_output=no, exit_code=1, status='failed')
+        else:
+            done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
+            item.update(aggregated_output=done.stdout.decode('utf-8', 'replace'), exit_code=done.returncode, status='completed' if done.returncode == 0 else 'failed')
+        out(type='item.completed', item=item)
+    usage = dict(input_tokens=370, cached_input_tokens=0, output_tokens=47, reasoning_output_tokens=0, total_tokens=417)
+    limits = dict(primary=dict(used_percent=1.0, window_minutes=300, resets_at=int(time.time()) + 3600), secondary=None, credits=dict(has_credits=False, unlimited=False, balance=None), plan_type='plus')
+    record.add('event_msg', dict(type='token_count', info=dict(last_token_usage=usage, total_token_usage=usage), rate_limits=limits))
+    out(type='item.completed', item=dict(id='item_3', type='agent_message', text=os.environ.get('FAKE_CLI_SAY') or ('文件没写成。' if why else '写好了：' + os.path.basename(target))))
+    out(type='turn.completed', usage=dict(input_tokens=370, cached_input_tokens=0, output_tokens=47))
+
+
+def main():
+    log(args=[a if len(a) < 200 else a[:200] + '…' for a in ARGS])
+    if '--version' in ARGS or '-V' in ARGS:
+        print('codex-cli ' + VERSION)
+        return 0
+    if ARGS[:2] == ['login', 'status']:
+        logged = os.environ.get('FAKE_CLI_LOGGED_OUT') != '1'
+        sys.stderr.write('Logged in using ChatGPT\n' if logged else 'Not logged in\n')
+        return 0 if logged else 1
+    if ARGS[:2] == ['debug', 'models']:
+        print(json.dumps(dict(models=MODELS)))
+        return 0
+    if ARGS[:2] == ['features', 'list']:
+        print('hooks  stable  true\nfast_mode  stable  true\nultrafast_mode  stable  true')
+        return 0
+    if ARGS[:1] == ['exec']:
+        thread = ARGS[2] if ARGS[1:2] == ['resume'] and len(ARGS) > 2 else str(uuid.uuid4())
+        turn(thread, sys.stdin.buffer.read().decode('utf-8', 'replace'), after('-m', 'gpt-fake'))
+        return 0
+    sys.stderr.write('这是自动验收用的假 Codex，只认软件在后台叫它的那几种用法。\n')
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        os._exit(1)

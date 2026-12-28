@@ -50,6 +50,9 @@ def write_state(folder, **fields):
 
 def process_start(pid):
     """Windows 的进程创建时间在同一进程的整个生命周期内不变。"""
+    if sys.platform == 'darwin' and isinstance(pid, int) and pid > 0:
+        from .macproc import born
+        return born(pid)
     if os.name != 'nt' or not isinstance(pid, int) or not 0 < pid <= 0xffffffff:
         return None
     import ctypes
@@ -72,7 +75,7 @@ def running(st):
     pid = st.get('pid')
     if not alive(pid):
         return False
-    return os.name != 'nt' or bool(st.get('created') and process_start(pid) == st['created'])
+    return os.name != 'nt' and sys.platform != 'darwin' or bool(st.get('created') and process_start(pid) == st['created'])
 
 
 def alive(pid):
@@ -88,6 +91,8 @@ def alive(pid):
         ok = k.GetExitCodeProcess(h, ctypes.byref(code))
         k.CloseHandle(h)
         return bool(ok) and code.value == 259   # STILL_ACTIVE
+    if sys.platform == 'darwin':
+        return process_start(pid) is not None
     try:
         os.kill(pid, 0)
         return True
@@ -134,6 +139,9 @@ def kill(pid, tree=False):
     """按进程号停；tree=True 连它起的子进程（渲染程序、浏览器、ffmpeg）一起停。"""
     if not alive(pid):
         return
+    if sys.platform == 'darwin' and tree:
+        from .macproc import kill_tree
+        return kill_tree(pid)
     if os.name == 'nt':
         if tree:
             known = {pid: process_start(pid)}
@@ -513,7 +521,7 @@ def wait(work, name, folder, ctx, limit=None, prep=False, proc=None):
                 time.sleep(0.5)
             # 项目记录可能来自断电前，进程号已经复用。只停自己手上的子进程，或者创建时间和记录对得上的那一个，连它起的渲染程序和浏览器一起。
             ours = proc is not None and proc.pid == st.get('pid') and proc.poll() is None
-            if os.name == 'nt' and (ours or running(st)):
+            if (os.name == 'nt' or sys.platform == 'darwin') and (ours or running(st)):
                 kill(st['pid'], tree=True)
             elif ours:
                 proc.kill()
@@ -728,6 +736,8 @@ def prepare(work, ctx, download=False, browser=False, wait_only=False):
     if wait_only:
         return ('动画工具下好了。' if st.get('state') == 'done' else f'没在下载动画工具。{st.get("why") or ""}'.strip()), 0 if st.get('state') == 'done' else 1
     ready = engine.ready()
+    if sys.platform == 'darwin' and engine.entry() is None:   # 别说成「都下好了」，也不去下 Windows 用的那些
+        return f'{engine.NOT_SHIPPED}，什么都没下，这台电脑现在做不了动画。照实告诉用户，这一版先不加动画，别的照常做。', 1
     missing = [x for x in ready.get('missing') or [] if isinstance(x, dict)]
     if browser:
         missing = [x for x in missing if x.get('what') == 'browser'] or [{'what': 'browser', 'mb': ready.get('browser_mb')}]

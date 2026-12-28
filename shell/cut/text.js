@@ -3,7 +3,11 @@
 (function(root){
   'use strict';
   const M=root.CutModel||(typeof require==='function'?require('./model.js'):null);
-  const FALLBACK='"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",sans-serif';
+  const MAC=typeof navigator!=='undefined'&&/Mac/.test(navigator.platform||'');
+  // 苹果的苹方是按需下载的，没下的电脑靠后面那两种自带的
+  const FALLBACK='"Microsoft YaHei","PingFang SC",'+(MAC?'"Hiragino Sans GB","Songti SC",':'')+'"Noto Sans CJK SC","Source Han Sans SC",sans-serif';
+  // 花字样式里写的是 Windows 的字体名，苹果上换成自带的同一类；别的系统上是空表，画出来和原来一样
+  const SAME=MAC?{KaiTi:'Kaiti SC',SimSun:'Songti SC',FangSong:'STFangsong',SimHei:'Heiti SC'}:{};
   function rgba(hex,a){const n=parseInt(String(hex||'#000000').slice(1),16);return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+a+')';}
   // 断行：中日韩文字一个字一断，英文按词断；原文里的换行照留
   function wrap(ctx,text,max){const out=[];
@@ -14,7 +18,7 @@
     return out;}
   // 一条文字在锚点（片段 x、y 指的那一点）周围怎么排：字号 px、断好的行、最宽一行、背景块、描边粗细，以及画出来最远伸到锚点外多少（半宽、半高）
   function measure(ctx,c,px,W,k,H){
-    ctx.font=(c.italic?'italic ':'')+(c.bold?'bold ':'')+px.toFixed(2)+'px '+(c.font?'"'+c.font.replace(/"/g,'')+'",':'')+FALLBACK;
+    ctx.font=(c.italic?'italic ':'')+(c.bold?'bold ':'')+px.toFixed(2)+'px '+(c.font?'"'+c.font.replace(/"/g,'')+'",'+(SAME[c.font]?'"'+SAME[c.font]+'",':''):'')+FALLBACK;
     // 字间距、行间距按字号的几倍；没写就是 0，排出来和原来一模一样
     const ls=(c.letter_spacing||0)*px;if('letterSpacing' in ctx)ctx.letterSpacing=ls.toFixed(2)+'px';
     const lh=px*Math.max(0.5,1.25+(c.line_spacing||0));

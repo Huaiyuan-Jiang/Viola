@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -175,7 +176,8 @@ def owner_key(work, title, cfg):
     # 只保存摘要。目录在原路径删掉重建后，也不能把新项目当成原来的客户。
     path = Path(work).resolve()
     info = path.stat()
-    identity = [os.path.normcase(str(path)), info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', 0),
+    identity = [os.path.normcase(str(path)), 0 if sys.platform == 'darwin' else info.st_dev, info.st_ino,   # 苹果的盘号每次开机都可能换
+                getattr(info, 'st_birthtime_ns', 0),
                 title, cfg['folder']]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
@@ -219,6 +221,8 @@ def encode_preview(src, dst, height):
     """先挨个试显卡编码（N 卡、核显、A 卡），都起不来退回处理器（没有独立显卡的电脑也要出得了片），码率和显卡出的一样。核显关掉 B 帧，缘由见 clips/main.py。"""
     tries = (('h264_nvenc', ['-preset', 'p4', '-b:v', '1500k']), ('h264_qsv', ['-global_quality', '30', '-preset', 'slow', '-bf', '0']),
              ('h264_amf', ['-quality', 'balanced', '-b:v', '1500k']), ('libx264', ['-preset', 'medium', '-b:v', '1500k', '-maxrate', '2000k', '-bufsize', '3000k']))
+    if sys.platform == 'darwin':   # Mac：再试系统的硬件编码 videotoolbox，试不过照旧退回处理器
+        tries = tries[:3] + (('h264_videotoolbox', ['-b:v', '1500k']),) + tries[3:]
     last = ''
     for enc, extra in tries:
         cmd = ['ffmpeg', '-v', 'error', '-y', '-dts_delta_threshold', '1000000', '-i', str(src), '-vf', f'scale=-2:{height}', '-c:v', enc, *extra, '-pix_fmt', 'yuv420p',

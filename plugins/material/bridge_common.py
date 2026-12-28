@@ -234,6 +234,11 @@ class _Tree:
         if self.job:
             self.k.CloseHandle(self.job)   # 命令留下还在跑的进程，到这里一起结束
             self.job = None
+        elif sys.platform == 'darwin' and self.proc.returncode is not None:   # 苹果上也一样：命令退出了，它留在同一个进程组里的一起结束
+            try:
+                os.killpg(self.proc.pid, 9)
+            except OSError:
+                pass
 
 
 def run_tree(argv, timeout, cwd=None, env=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, log_stdout=False, waits=None):

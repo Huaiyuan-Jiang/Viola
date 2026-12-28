@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 import urllib.error
@@ -86,6 +87,9 @@ def key_text(path):
     try:
         return raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8-sig')
     except UnicodeDecodeError:
+        if sys.platform == 'darwin':
+            at = f'~/Library/Application Support/小薇/{path.parent.name}/{path.name}'   # 用户文件夹在苹果上的位置（core/onmac.py）
+            raise Bad(f'密钥文件 {at} 读不出来（编码不对，或存成了带格式的文档）。这个位置在访达里平时看不见，请用户在访达里按 Shift（⇧）+ Command（⌘）+ G，把路径粘进去按回车找到它，用「文本编辑」打开。如果顶部菜单「格式」里有「制作纯文本」就先点一下，清空内容后把密钥重新粘贴进去；再点顶部菜单「文件」，按住 Option（⌥）就会出现「存储为…」，点它，把「纯文本编码」选成「Unicode (UTF-8)」，存储并替换原文件，再试一次。') from None
         raise Bad(f'用户文件夹里的 {path.parent.name}/{path.name} 不是能读的文字（编码不对）。请用户用记事本打开它，'
                   '把密钥重新粘贴进去，另存时编码选 UTF-8，再试一次。') from None
 
@@ -155,6 +159,24 @@ def regular(target):
     return True
 
 
+def link_new(src, dst):
+    """用一个还没有的名字放好 src，名字已经有了就不写。苹果上 exFAT 的移动硬盘、网络盘做不了硬链接：先占住名字，再把 src 换上去（src 就不在了）。
+    不在正式名字上慢慢抄，抄到一半断了会留半截。"""
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError:
+        if sys.platform != 'darwin':
+            raise
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        try:
+            os.replace(src, dst)
+        except BaseException:
+            os.unlink(dst)
+            raise
+
+
 def publish(work, target, data, *, exclusive=False):
     folder = checked_folder(work, OUT, create=False)
     fd, name = tempfile.mkstemp(prefix='.freesound-', dir=folder)
@@ -173,7 +195,7 @@ def publish(work, target, data, *, exclusive=False):
             raise Bad('音效暂存文件有变动，已保留。')
         if exclusive:
             # Windows 的 rename 遇到同名文件会失败，其他平台用硬链接独占创建。
-            (os.rename if os.name == 'nt' else os.link)(temp, target)
+            (os.rename if os.name == 'nt' else link_new)(temp, target)
         else:
             os.replace(temp, target)
     finally:

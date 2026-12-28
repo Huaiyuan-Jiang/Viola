@@ -19,6 +19,9 @@ let giveUp=null;    // 成片已经放好、正在量的时候有值：叫它就
 let halted=false;   // 要停了：不再起新的一版、新的一趟
 const NO_COPY='没能另存一份来量',SWAPPED='量的记录和现在这条成片对不上';
 const STALL=15*60*1000;   // 比 clock.cjs 查一份素材最多等的长。这么久进度一点没往前走就当卡死了：停下自己起的 ffmpeg 和倒放，照实写没出成，退出
+// 苹果笔记本合上盖子就睡，出片跟着停，醒来钟已经走了几十分钟：那一段不是卡死，不能一醒就把出到一半的片子停掉。
+// 每 30 秒看一次的这一下晚了多少，就是睡了多久，从「多久没进度」里扣掉。别的系统照旧
+const LOOK=30000,asleep=(now,was,mac=process.platform==='darwin')=>mac&&now-was>2*LOOK?now-was-LOOK:0;
 
 function checkRequest(req,file){
   if(req.variants===undefined&&req.ranges===undefined)return null;
@@ -35,8 +38,11 @@ function checkRequest(req,file){
   return guard;
 }
 
+// 苹果上每起一次软件的程序，程序坞里都会多跳出一个图标，还可能把用户正在用的窗口抢到后面。后台出片、画字的这几个只在后面干活，不进程序坞
+function behind(app){if(process.platform==='darwin')try{app.setActivationPolicy('accessory');}catch{}}
 function start(){
   const {app,BrowserWindow}=require('electron');
+  behind(app);
   let req=null;try{req=JSON.parse(fs.readFileSync(process.env.CREATOR_CUT_REQUEST||'','utf8').replace(/^﻿/,''));}catch(e){process.stderr.write('读不了出片请求：'+(e&&e.message)+'\n');app.exit(2);return;}
   let guard;
   try{guard=checkRequest(req,process.env.CREATOR_CUT_REQUEST);}catch{app.exit(2);return;}
@@ -54,9 +60,10 @@ function start(){
   const end=(r,code)=>{if(ending)return;ending=true;halted=true;require('../tally.cjs').unmade(r);const X=require('./export.cjs');const stops=[X.stopAll(),require('./reverse.cjs').stopAll(),X.stopReads(true)].map(p=>Promise.resolve(p).catch(()=>{}));
     // 最多等 LIMIT.quitMs（20 秒，比插件等它收拾的 GRACE 短）。起过的 ffmpeg 没全退就不写「已停止」：插件那边看不到停好的结果，会照进程的样子说没核实，它还会把这棵进程树结束掉
     Promise.race([Promise.all(stops).then(x=>x[2]!==false),new Promise(ok=>setTimeout(()=>ok(false),X.LIMIT.quitMs))]).then(quit=>{X.dropCopies();if(quit||r.state!=='stopped')write(r,50);app.exit(code);});};
-  const watch=setInterval(()=>{if(Date.now()-lastProgress>STALL){
+  let looked=Date.now();
+  const watch=setInterval(()=>{const now=Date.now();lastProgress+=asleep(now,looked);looked=now;if(Date.now()-lastProgress>STALL){
     if(giveUp){giveUp();lastProgress=Date.now();return;}   // 成片已经在了，不能再判成没出成
-    clearInterval(watch);end({state:'failed',ok:false,why:'出片卡住了，15 分钟一点进展都没有，停下了，没有导出完。'},1);}},30000);
+    clearInterval(watch);end({state:'failed',ok:false,why:'出片卡住了，15 分钟一点进展都没有，停下了，没有导出完。'},1);}},LOOK);
   // 插件要停这次出片时先在请求旁边放一个 stop 文件：这边自己停掉 ffmpeg、删掉 导出/ 里的临时文件夹、写结果再退出；插件等不到才强行结束（plugins/cut/main.py 的 stop）
   const stopFile=req.stop?String(req.stop):'';
   const asked=setInterval(()=>{if(stopFile&&fs.existsSync(stopFile)){clearInterval(asked);clearInterval(watch);end({state:'stopped',ok:false,why:'出片被停下了。'},1);}},300);
@@ -82,6 +89,8 @@ async function drawTexts(BrowserWindow,flat,W,H,opts){
   const gone=new Promise((_,no)=>{win.webContents.once('render-process-gone',(e,d)=>no(Error('画字的窗口没了（'+(d&&d.reason)+'）')));
     setTimeout(()=>no(Error('画字画了 5 分钟还没画完')),5*60*1000).unref();});
   try{await Promise.race([win.loadFile(path.join(__dirname,'headless.html')),gone]);
+    // 苹果：点名的字体这台电脑上没有时，系统按网页的语言挑顶上的字体。剪辑页写的是中文，这一页没写，不补上汉字可能换成日文字形，和预览不一样
+    if(process.platform==='darwin')await win.webContents.executeJavaScript("document.documentElement.lang='zh-CN';0");
     const got=await Promise.race([win.webContents.executeJavaScript(`cutTexts(${JSON.stringify(flat)},${w},${h})`),gone]);
     return (Array.isArray(got)?got:[]).map(t=>({id:t.id,png:new Uint8Array(Buffer.from(String(t.png||''),'base64')),scale:t.scale}));}
   finally{if(!win.isDestroyed())win.destroy();}}
@@ -218,4 +227,4 @@ async function run(req,write,BrowserWindow){
   return main;
 }
 
-module.exports={start,run,writer,checkedSize,drawTexts};
+module.exports={start,run,writer,checkedSize,drawTexts,behind,asleep};

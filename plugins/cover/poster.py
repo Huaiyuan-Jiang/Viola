@@ -1,5 +1,6 @@
 """图文海报。文字和素材由项目提供，按 A4 印刷尺寸排版。"""
 import json
+import sys
 
 from . import traced
 from .common import Bad, IMAGE_EXTS, find_font, inside
@@ -136,9 +137,13 @@ def text_block(font, lines, size, width, key):
     """按实测字形排版。标题和正文可折行，短标签等保持一行。"""
     # 单段标题先尝试整行放下，过小才折行。用户给了多行就保留分行。
     wrap = key == '说明'
+    index = 0
+    if sys.platform == 'darwin':   # 苹果的字体合集头一个不一定是简体、粗的
+        from .render import _font_index
+        index = _font_index(font)
     minimum = max(38, size // 2) if key == '标题' and len(lines) == 1 else 38
     while True:
-        face = ImageFont.truetype(font, size)
+        face = ImageFont.truetype(font, size, index=index)
         if key == '标题' and len(lines) == 1 and size == minimum:
             wrap = True
         fitted = []

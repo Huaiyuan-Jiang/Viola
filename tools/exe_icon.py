@@ -64,8 +64,9 @@ def _k32():
     return k
 
 
-NAMES_CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
-LANGS_CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD, ctypes.c_void_p)
+CALLBACK = getattr(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE)   # 别的系统上没有前一个：只为读得进这份文件，图标还是只在 Windows 上换
+NAMES_CB = CALLBACK(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+LANGS_CB = CALLBACK(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD, ctypes.c_void_p)
 
 
 def _name(value):

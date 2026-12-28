@@ -1,6 +1,8 @@
 """画字：把一段字排成几行（英文按词、中文按字换行，字不会越过左右安全边距），再画成带透明底的一层。
 每样东西先画成一层（透明底、不预乘），再一层层叠，所以边上没有黑边。"""
 import math
+import re
+import sys
 
 from .common import Bad, font_file
 from .style import scaled, variant
@@ -48,6 +50,24 @@ def box_layer(w, h, hexcolor, alpha, radius):
     return out
 
 
+def face(path, bold=False):
+    """字体合集（.ttc）里用第几个。苹果自带的多半是合集，头一个常是繁体或者细的：先挑简体，再照要不要粗挑。别的系统照旧用头一个。"""
+    if sys.platform != 'darwin' or path.suffix.lower() != '.ttc':
+        return 0
+    best, most = 0, None
+    for i in range(40):
+        try:
+            family, style = (x or '' for x in ImageFont.truetype(str(path), 12, index=i).getname())
+        except OSError:
+            break
+        heavy = 2 if re.search(r'bold|heavy|black|\bW[6-9]\b', style, re.I) else 1 if re.search('medium', style, re.I) else 0
+        plain = 2 if re.fullmatch(r'regular|roman|book|W3', style, re.I) else 1 if not heavy else 0
+        score = (bool(re.search(r'(?:^|\s)(?:SC|CN|GB)(?:\s|$)', family)), not family.startswith('.'), heavy if bold else plain)
+        if most is None or score > most:
+            best, most = i, score
+    return best
+
+
 class Painter:
     """字体和已经画好的字块都缓存在这里。"""
 
@@ -64,7 +84,7 @@ class Painter:
         if key not in self._fonts:
             path = font_file(self.work, given, bold=key[1])
             try:
-                self._fonts[key] = ImageFont.truetype(str(path), key[2], index=0)
+                self._fonts[key] = ImageFont.truetype(str(path), key[2], index=face(path, bold))
             except OSError:
                 raise Bad(f'字体文件 {path.name} 打不开（不是字体，或者坏了）。换一个字体文件。')
         return self._fonts[key]

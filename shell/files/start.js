@@ -44,7 +44,7 @@
       var q = queue.shift(), r; looked++;
       try { r = await api.files('list', {folder: folder, rel: q[0], auto: true}); } catch (e) { continue; }
       (r.items || []).forEach(function (it) {
-        if (it.dir) { if (q[1] < 2 && !SKIP[it.name]) queue.push([it.path, q[1] + 1]); return; }
+        if (it.dir) { if (q[1] < 2 && !SKIP[it.name] && !(root.CreatorMac && !q[0] && it.name === '原片备份')) queue.push([it.path, q[1] + 1]); return; }
         var k = kindOf(it.name); if (!k) return;
         c[k]++; var top = it.path.indexOf('/') > 0 ? it.path.split('/')[0] : ''; where[top] = (where[top] || 0) + 1;
       });

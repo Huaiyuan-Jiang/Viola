@@ -16,6 +16,7 @@ HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 APP = Path(__file__).resolve().parents[2]   # 软件的程序文件夹（plugins 的上一层）
 SHIPPED = ('shell/anim_engine.py',)
 NEED, NO_GPU, NO_BROWSER = 10, 11, 12
+NOT_SHIPPED = '小薇里还没有苹果电脑用的动画渲染组件' if sys.platform == 'darwin' else '这一版软件还没带渲染组件'
 WHY = {2: '渲染程序没听懂参数', 10: '渲染组件还没下载', 11: '这台电脑没有能用的显卡编码（软件不用处理器编码出动画）', 12: '渲染用的浏览器起不来',
        13: '渲染失败', 14: '渲染被取消了', 15: '下载好的渲染组件校验对不上，没有运行，要重新下载'}
 
@@ -28,12 +29,22 @@ class Mismatch(Failed):
     """要接的几段编码参数对不上（软件 concat 退出码 15），不能只复制码流接。"""
 
 
+def for_here(p):
+    """苹果电脑上：渲染程序里还没写苹果那一份（全文没提 darwin）就当没带。不然它会先下几百兆 Windows 的组件，下完也渲不了。"""
+    if sys.platform != 'darwin':
+        return True
+    try:
+        return 'darwin' in Path(p).read_text(encoding='utf-8')
+    except (OSError, ValueError):
+        return False
+
+
 def entry():
     given = os.environ.get('CREATOR_ANIM_ENGINE')
     if given:
         return Path(given) if Path(given).is_file() else None
     for rel in SHIPPED:
-        if (APP / rel).is_file():
+        if (APP / rel).is_file() and for_here(APP / rel):
             return APP / rel
     return None
 
@@ -68,7 +79,7 @@ def ready():
     都带 missing：还缺的（[{what, mb, broken}]，能渲时也可能缺 3D 建模工具），anim prepare 照它单独下；browser_mb 是备用浏览器多大（软件给了才有）。"""
     cmd = argv('check')
     if cmd is None:
-        return {'ok': False, 'why': '这一版软件还没带渲染组件'}
+        return {'ok': False, 'why': NOT_SHIPPED}
     try:
         got = subprocess.run(cmd, capture_output=True, timeout=60, creationflags=HIDE, stdin=subprocess.DEVNULL, env=env())
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -121,7 +132,7 @@ def prepare(progress, stopping=lambda: False, only=None):
     """下载渲染组件（软件核 sha256，对不上不运行）。progress(阶段, 百分比, got=, total=, what=)。only='browser' 只下备用浏览器。失败抛 Failed。"""
     cmd = argv('prepare', *(['--only', only] if only else []))
     if cmd is None:
-        raise Failed('这一版软件还没带渲染组件')
+        raise Failed(NOT_SHIPPED)
     last = {}
     try:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.PIPE, creationflags=HIDE, env=env()) as proc:

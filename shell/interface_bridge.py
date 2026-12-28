@@ -13,9 +13,10 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
-from process_support import ROOT, FLAGS, contain_process, close_job, load, save, rows
+from process_support import ROOT, FLAGS, contain_process, close_job, load, not_allowed, save, rows, watch_job
 # 窗口回执的钥匙（见 user_wrote.cjs）：从本进程的环境里拿掉，只交给核心的进程（core_env），桥接起的别的程序拿不到
 WINDOW_KEY = os.environ.pop('CREATOR_WINDOW_KEY', '')
 SPEND_KEY = os.environ.pop('CREATOR_SPEND_KEY', '')
@@ -692,7 +693,7 @@ class Bridge:
             path.parent.mkdir(parents=True, exist_ok=True)
             meta_path(target, 'shell', 'owner.lock')   # 建的工夫被换成联接：再核一次
             handle = path.open('a+b')
-        except PermissionError: raise ValueError(NO_RIGHT) from None
+        except PermissionError as error: raise ValueError(not_allowed(error, target) or NO_RIGHT) from None
         # 打开的就是项目里那一个文件（不是开的一瞬间被换成指到外面的）：先比对再写那一个字节
         try: same = os.path.samestat(os.fstat(handle.fileno()), os.stat(meta_path(target, 'shell', 'owner.lock')))
         except (OSError, ValueError): same = False
@@ -721,7 +722,7 @@ class Bridge:
         for run in starts.keys()-ends:
             self.note('shell.end', run=run, status='interrupted', why='软件上次意外关了，那件活不确定做完没有。')
             # This marker belongs to the dead bridge protected by its kill-on-close job.
-            if starts[run].get('mayOwnDesk', True):
+            if starts[run].get('mayOwnDesk', True) or sys.platform == 'darwin' and starts[run].get('pid') == self.desk_pid():   # 苹果：接着起台子的那条也认（took_over），不然要等它的心跳过期，三十秒打不开项目
                 meta_path(target, 'kit', 'box', 'alive').unlink(missing_ok=True)
         self.emit(dict(type='reset', folder=str(target)))
         self.poll()
@@ -1069,10 +1070,11 @@ class Bridge:
                 except OSError: continue
             self.found = [self.folder, now, names, cut, now, top]
         self.found[4] = now
-        q = str(query or '').strip().casefold()
+        one = (lambda s: unicodedata.normalize('NFC', s)) if sys.platform == 'darwin' else str   # 苹果：é、が、한 这类字在文件名里常是拆开存的，用户打出来的是合着的，先收成一种再比
+        q = one(str(query or '')).strip().casefold()
         def rank(item):
             path, name, is_dir = item
-            n, p = name.casefold(), path.casefold()
+            n, p = one(name).casefold(), one(path).casefold()
             return 0 if n.startswith(q) else 1 if q in n else 2 if q in p else 9
         hits = sorted((i for i in self.found[2] if rank(i) < 9), key=lambda i:(rank(i), i[2], len(i[0]), i[0].casefold()))[:max(1, min(int(limit), 100))]
         return dict(items=[dict(path=p, name=n, dir=d) for p, n, d in hits], partial=self.found[3])
@@ -1687,6 +1689,8 @@ class Bridge:
                 guard = contain_process(int(proc._handle))
                 resume = ctypes.WinDLL('ntdll').NtResumeProcess; resume.argtypes=[ctypes.c_void_p]
                 if resume(int(proc._handle)) != 0: raise RuntimeError('没能启动 AI，请再发一次消息。')
+            else:
+                guard = watch_job(proc.pid)
         except Exception:
             if proc: proc.kill(); proc.wait()
             close_job(guard); output.close(); raise
@@ -1848,12 +1852,28 @@ class Bridge:
             self._telemetry.forget(self.home)
             self._telemetry = None
 
+    def desk_pid(self):
+        """台子的进程号（核心写在 kit/box/alive 里的），没有或读不出是 None。"""
+        try: pid = load(self.home/'kit'/'box'/'alive')
+        except (OSError, ValueError): return None
+        return pid if type(pid) is int else None
+
+    def took_over(self):
+        """苹果：上一个台子正收着时交进去的那句，会自己接着起台子（core/desk/project.py 的 send），交的那一刻记的却是「交给别人的台子」。
+        不认回来，退出时就没人叫它停：干等十秒、整个被强制收掉，原片来不及放回。认法是台子写下的进程号就是这条命令的。
+        Windows 照旧：那边原片锁着删不掉，作业对象会一起收。"""
+        if sys.platform != 'darwin' or all(r['mayOwnDesk'] for r in self.runs.values()): return
+        pid = self.desk_pid()
+        for item in self.runs.values():
+            if pid is not None and item['proc'].pid == pid: item['mayOwnDesk'] = True
+
     def poll(self):
         self.worker.idle()
         if not self.folder: return
         if self.lock is not None and not self.lock.closed:
             self._telemetry = telemetry.kick(self.home, self.lock)
         self.timer_tick()
+        self.took_over()
         for run, item in list(self.runs.items()):
             if item.get('handing'): continue
             proc = item['proc']
@@ -1916,6 +1936,7 @@ class Bridge:
             deadline=time.monotonic()+10
             while self.runs and time.monotonic()<deadline:
                 self.poll()
+                if sys.platform == 'darwin': owns = owns or any(r['mayOwnDesk'] for r in self.runs.values())   # 刚接着起的台子，这会儿才认出来
                 with self.unlocked(): time.sleep(.03)
                 # Core may wake a queued ask as a new job after cancelling the previous one.
                 # Closing the window means stopping that owned desk too, still via core.

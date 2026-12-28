@@ -18,7 +18,7 @@ const kindOf=n=>{const e=ext(n);return VIDEO.has(e)?'video':AUDIO.has(e)?'audio'
 let chosen=null;
 // 起程序只用绝对路径：导出、混音这几步用项目里的临时文件夹当当前文件夹，Node 起裸名字时先找当前文件夹，成员往那里放一个
 // ffmpeg.exe 就会以窗口的身份、在低完整性之外被起来。裸名字只在 PATH 里写成绝对路径的文件夹中找（跳过 .、相对路径，也就跳过了当前文件夹），找不到回 null
-const WIN=process.platform==='win32';
+const WIN=process.platform==='win32',MAC=process.platform==='darwin';
 const absExe=(name,env=process.env)=>require('../abs-exe.cjs').absExe(name,env,WIN);   // 找法在 shell/abs-exe.cjs，小图辅助进程也用它
 // 给子进程的环境：带上 NoDefaultCurrentDirectoryInExePath=1，只在那个子进程自己再起程序时起作用；Node 起程序只看本进程的这个变量，
 // 所以挡住「先找当前文件夹」的是上面的 absExe 和 main.cjs 开头那一行
@@ -57,7 +57,8 @@ const RUNNER=`const {workerData:w,parentPort}=require('node:worker_threads');con
 let c;try{c=spawn(w.exe,w.args,{windowsHide:true,stdio:[w.stdin?'pipe':'ignore','pipe','pipe'],cwd:w.cwd||undefined,env:w.env});}catch(e){parentPort.postMessage({error:String(e)});}
 if(c){
 // 主线程只发停止请求。用 spawn 返回的对象，进程退出到管道关闭之间也不重用号码。
-const stop=message=>{if(message==="stop"&&c.exitCode===null&&c.signalCode===null&&!c.killed)c.kill();};
+// hard（苹果）：普通的停止信号 ffmpeg 会先把片子收尾写完才退，大文件要好几秒，读网络盘卡住时干脆不退。这里要的是马上停，半份反正都删，和 Windows 上一样直接结束
+const stop=message=>{if(message==="stop"&&c.exitCode===null&&c.signalCode===null&&!c.killed)w.hard?c.kill('SIGKILL'):c.kill();};
 parentPort.once('message',stop);
 parentPort.unref();
 c.on('spawn',()=>parentPort.postMessage({pid:c.pid}));c.on('error',e=>parentPort.postMessage({error:String(e)}));
@@ -69,20 +70,36 @@ c.stdout.on('data',b=>{
 c.stderr.on('data',b=>{const s=tail+b.toString('utf8');const parts=s.split(/\\r|\\n/);tail=parts.pop();if(w.mode==='lines'){for(const l of parts)if(l)parentPort.postMessage({line:l});}else if(parts.length)parentPort.postMessage({last:parts.filter(Boolean).slice(-3).join('\\n')});});
 c.on('close',code=>{parentPort.off('message',stop);if(cnt)peaks.push(Math.min(255,Math.round(Math.sqrt(acc/32768)*255)));parentPort.postMessage({done:true,code,out:w.mode==='peaks'?Buffer.from(peaks):Buffer.concat(out,size),tail});});}`;
 const running=new Set();
+// 苹果：窗口被盖住、最小化时系统会把整个软件放慢（App Nap），久不碰电脑还会睡着，导出、转码会停在半路。有 ffmpeg 在跑就跟系统说一声别停，都做完过几秒收回。
+// 不在 Electron 里跑（测试）、软件还没准备好时不管
+let held=null,holding=0;
+function keepAwake(work){let app,blocker;try{({app,powerSaveBlocker:blocker}=require('electron'));}catch{}
+  if(!app||!blocker||!app.isReady())return;
+  holding++;if(held===null)held=blocker.start('prevent-app-suspension');
+  const done=()=>{setTimeout(()=>{if(--holding===0){blocker.stop(held);held=null;}},5000).unref();};work.then(done,done);}
+// 苹果：软件被强制结束时 ffmpeg 不会跟着没（它不理会管子断了），接着占处理器、往临时文件里写到编完。旁边守一个 sh，它的标准输入接在软件手里：
+// 软件没了那一头就断，它把这个 ffmpeg 结束掉；平常做完先给它一个回车，它什么都不停就退。只守跑过两秒的，取小图、读信息这类一眨眼的不用
+function guardOf(pid){let c=null;const late=setTimeout(()=>{try{c=require('node:child_process').spawn('/bin/sh',['-c','read x||kill -9 '+Number(pid)],{stdio:['pipe','ignore','ignore'],detached:true});
+    c.on('error',()=>{});c.stdin.on('error',()=>{});c.stdin.unref?.();c.unref();}catch{c=null;}},2000);late.unref?.();
+  return ()=>{clearTimeout(late);if(c)try{c.stdin.end('\n');}catch{}c=null;};}
+// 苹果的显卡解码从中间读起时，遇到不是从头完整的那种关键帧会整帧解不出来：ffmpeg 只报一句错、丢掉那一帧，退出码照样是 0。结果里记 lost，要画面准的地方看到就用处理器重解
+const LOST=/hardware accelerator failed to decode|vt decoder cb/i;
 // 进程号只用于记录。停止请求可在进程号回传前排队，重复点击只发一次。
-function run(args,o){o=o||{};let killed=false,worker;
+function run(args,o){o=o||{};let killed=false,lost=false,worker;
   const job={kill(){if(killed||!running.has(job))return;killed=true;worker.postMessage('stop');}};
   // 起哪个程序：给了 exe 就只认它（给了空的不拿 ffmpeg 顶上），没给是 ffmpeg；都要找成绝对路径，找不到不起，回「没找到」（code NOFFMPEG）
   const exe=absExe('exe' in o?o.exe:ffmpeg());
   if(!exe){job.promise=Promise.reject(Object.assign(Error('没找到 ffmpeg。'),{code:'NOFFMPEG'}));return job;}
   job.promise=new Promise((ok,bad)=>{let last='';
-    worker=new Worker(RUNNER,{eval:true,workerData:{exe,args,mode:o.mode||'buffer',max:o.max,cwd:o.cwd,env:childEnv()}});
+    worker=new Worker(RUNNER,{eval:true,workerData:{exe,args,mode:o.mode||'buffer',max:o.max,cwd:o.cwd,env:childEnv(),hard:MAC}});
     running.add(job);
-    worker.on('message',m=>{if(m.pid){if(o.onPid)o.onPid(m.pid);}
+    worker.on('message',m=>{if(MAC&&LOST.test(m.line||m.last||m.tail||''))lost=true;
+      if(m.pid){if(MAC){const free=guardOf(m.pid);job.promise.then(free,free);}if(o.onPid)o.onPid(m.pid);}
       else if(m.line!=null){last=m.line;if(o.onLine)o.onLine(m.line);}else if(m.last)last=m.last;
       else if(m.error){running.delete(job);bad(Object.assign(Error(/ENOENT/.test(m.error)?'没找到 ffmpeg。':m.error),{code:/ENOENT/.test(m.error)?'NOFFMPEG':'SPAWN'}));}
-      else if(m.done){running.delete(job);ok({code:m.code,out:Buffer.from(m.out),last:m.tail||last,killed});}});
+      else if(m.done){running.delete(job);ok({code:m.code,out:Buffer.from(m.out),last:m.tail||last,killed,...(lost?{lost}:{})});}});
     worker.on('error',e=>{running.delete(job);bad(e);});});
+  if(MAC)keepAwake(job.promise);
   return job;}
 // 缓存照常读。原片播放期间不再起后台解码，已经启动的工作收完这一趟。
 // 页面每两秒续一次。页面意外退出时，最多六秒就能继续。
@@ -127,11 +144,13 @@ const byClock=abs=>/^(ts|mts|m2ts|mpg|mpeg)$/.test(ext(abs))?['gap']:[];
 // 是不是 AV1：只用处理器解（缘由见 export.cjs 的 HW_CODECS），以前用显卡取坏的小图也不再认。直接看文件里写的编码，不起 ffmpeg，现成的小图照样马上出：
 // mkv、webm 写在文件开头；mp4、mov 写在 moov 开头，moov 常在文件末尾，一节节跳过去。看不出来的当不是。一份文件看一次，记着，读出错的不记
 // 内容还在网盘上没下到本机的，读一下可能要等很久：不在主线程上读，同时最多读两份，2 秒没读回来这一次就当不是，读回来再记住
+// 苹果：ProRes 交给系统解码，没有专门硬件的电脑上 ffmpeg 会一直等，不报错也不退，小图条和预览小片就永远停在「正在准备」。处理器解它很轻，也归进来
+const SOFT=MAC?/av01|V_AV1|ap(?:c[nhso]|4[hx])/:/av01|V_AV1/;
 const av1Files=new Map(),reads=[Promise.resolve(),Promise.resolve()];let turn=0;
 function isAv1(hit){const k=[hit.abs,hit.st.size,hit.st.mtimeMs].join('|');
   if(!av1Files.has(k)){if(av1Files.size>=CACHE_MAX)av1Files.delete(av1Files.keys().next().value);const n=turn++%2,p=reads[n]=reads[n].then(()=>readAv1(hit));av1Files.set(k,p);p.then(v=>{if(v===null)av1Files.delete(k);});}
   return new Promise(ok=>{const t=setTimeout(ok,2000);av1Files.get(k).then(v=>{clearTimeout(t);ok(v);});});}
-async function readAv1(hit){let fd;try{fd=await fs.promises.open(hit.abs,'r');const b=Buffer.alloc(65536),look=async at=>/av01|V_AV1/.test(b.latin1Slice(0,(await fd.read(b,0,b.length,at)).bytesRead));
+async function readAv1(hit){let fd;try{fd=await fs.promises.open(hit.abs,'r');const b=Buffer.alloc(65536),look=async at=>SOFT.test(b.latin1Slice(0,(await fd.read(b,0,b.length,at)).bytesRead));
     if(await look(0))return true;
     for(let at=0,n=0;n<200&&at+16<=hit.st.size;n++){await fd.read(b,0,16,at);const small=b.readUInt32BE(0),size=small===1?Number(b.readBigUInt64BE(8)):small;
       if(b.latin1Slice(4,8)==='moov')return await look(at);if(size<8)return false;at+=size;}
@@ -153,7 +172,7 @@ async function strip(folder,rel,o){if(noFfmpeg())return Promise.resolve(null);co
   const go=hw=>run(['-hide_banner','-nostdin','-loglevel','error','-threads','2',...hw,...keyOnly,'-dts_delta_threshold','1000000','-ss',String(from),'-t',String(to-from),'-i',hit.abs,
     '-vf','tpad=stop_mode=clone:stop_duration='+(to-from).toFixed(3)+',fps='+(count/(to-from))+',scale=-2:'+h+',tile='+count+'x1','-frames:v','1','-q:v','6','-f','image2pipe','-c:v','mjpeg','-'],{max:16e6}).promise;
   const ok=r=>r.code===0&&r.out.length>0;
-  return queued(async()=>{const hw=av1?[]:hwDec();const r=await start(()=>go(hw));if(ok(r)||!hw.length||r.killed)return r;const again=await start(()=>go([]));if(ok(again))hwOff=true;return again;})
+  return queued(async()=>{const hw=av1?[]:hwDec();const r=await start(()=>go(hw));if(ok(r)&&!r.lost||!hw.length||r.killed)return r;const again=await start(()=>go([]));if(ok(again)&&!r.lost)hwOff=true;return again;})
     .then(r=>ok(r)?(remember(cached,r.out),diskPut(key+'.jpg',r.out),result):null);}
 // 显卡解码：Windows 用 d3d11va（N 卡、A 卡、核显都有），苹果用 videotoolbox，别的系统照旧 CPU；CREATOR_CUT_HWDEC=0 关掉。这次运行里显卡起不来过一次就不再试
 let hwOff=false;
@@ -216,8 +235,12 @@ function prune(dir,max,re){try{const all=fs.readdirSync(dir).filter(n=>re.test(n
 // 只用显卡编码（N 卡全程在显卡上：cuda 解码、缩小、h264_nvenc；别的显卡 d3d11va 解码，h264_qsv 或 h264_amf 编码），都转不了就照旧放原片，不用处理器编码。
 // 起点不是 0 的片源不转（换成副本以后时间会差开头那一截）。一次只转一份，放用户目录的 cut-proxy，按真实路径、大小、修改时间认；总量超过 2 GB 删最久没用的。
 let proxyDir=null,proxyChain=Promise.resolve(),proxyEnc,proxyFails=0;const proxyJobs=new Map(),proxyOk=new Map();const PROXY_MAX=2*1024**3;
-const PROXY_ENCODERS=['h264_nvenc','h264_qsv','h264_amf'];
-function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','-g','15','-bf','0','-b:v','1500k','-maxrate','3000k','-bufsize','3000k','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];
+const PROXY_ENCODERS=MAC?['h264_videotoolbox']:['h264_nvenc','h264_qsv','h264_amf'];   // Mac 上只有系统的硬件编码 videotoolbox，别的几家不白试
+// videotoolbox 只给平均码率：-maxrate 是按每秒的数据量卡死，系统嫌超了可以丢帧，ffmpeg 对丢掉的帧一声不吭，别家也报过大码率时卡住；-bufsize 它不看。
+// -qmin、-qmax 写成 -1 是不管：ffmpeg 6.1 会把通用的默认值 2 到 31 当真，码率就不听话了
+const VT_FREE=['-qmin','-1','-qmax','-1'];
+const capFor=(enc,max,buf)=>enc==='h264_videotoolbox'?VT_FREE:['-maxrate',max,'-bufsize',buf];
+function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','-g','15','-bf','0','-b:v','1500k',...capFor(enc,'3000k','3000k'),'-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];
   const head=['-hide_banner','-nostdin','-loglevel','error','-dts_delta_threshold','1000000'];   // 最后那个数：中间断过十几秒的 ts 照原来的时刻转，和导出对得上（export.cjs 的 GAP）
   // 一个线程、少留几帧（-extra_hw_frames、-surfaces、不往前看）：峰值内存小一截，CPU 时间也不多花
   if(how==='cuda')return [...head,'-threads','1','-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','2','-i',abs,'-filter_threads','1','-vf','scale_cuda=-2:540:format=nv12',
@@ -226,7 +249,7 @@ function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','
 // 高 720 以上又没标颜色矩阵（或 BT.709 只标了一半）的，浏览器照 BT.709 读；缩成 540p 以后它会改照 BT.601 猜，颜色就变了：把 BT.709 写进副本
 const plainTag=info=>{const v=/Stream #[^\n]*?Video: ([^\n]*?), (\d{2,5})x(\d{2,5})/.exec(info);return v&&Number(v[3])>=720&&!/bt709|bt470bg|smpte170m|bt2020|fcc|smpte240m|smpte2084|arib-std-b67/.test(v[1].replace(/bt709\/\S*unknown\S*/,''))?['-bsf:v','h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1']:[];};
 // 先后试哪几种解码。AV1 只用处理器解（缘由见 export.cjs 的 HW_CODECS），编码照旧用显卡
-const proxyWays=(enc,info)=>/Stream #[^\n]*?Video: av1\b/i.test(info)?['cpu']:enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain'];
+const proxyWays=(enc,info)=>/Stream #[^\n]*?Video: av1\b/i.test(info)||MAC&&/Stream #[^\n]*?Video: prores\b/i.test(info)?['cpu']:enc==='h264_nvenc'&&!turned(info)?['cuda','plain']:['plain'];
 // 要不要转：不是 H.264（或比 1080p 大）、起点是 0
 // must：播放器说原片没有画面。不管什么编码、多大都转；起点不是 0 的也转（原片反正放不了，副本从头算起，和导出对得上）
 function wantProxy(info,must){const v=/Stream #[^\n]*?Video: (\w+)[^\n]*?, (\d{2,5})x(\d{2,5})/.exec(info);if(!v)return false;const s=/start: (-?[\d.]+)/.exec(info);if(!must&&s&&Math.abs(Number(s[1]))>0.001)return false;
@@ -251,11 +274,11 @@ async function makeProxy(abs,file,start,same,must,given){const info=given||await
   // 断线重连后时刻退到比开头还早的 ts，会被读成隔着一天多（clock.cjs 的 FAR）：照文件的时刻转要转半个多小时，后面排着的也都等着。这一种让 ffmpeg 自己接上，几秒就好；说不准的那一截本来就不让打码、不让出片
   const skip=total>47000&&(await start(()=>require('./clock.cjs').jump({abs,st:fs.statSync(abs)})))?.far;if(must)must.say(0,total);
   const onLine=l=>{const m=/^out_time_us=(\d+)/.exec(l);if(m&&total)must.say(got=Math.min(99,Math.floor(m[1]/1e4/total)));};
-  for(const enc of must?[...new Set([proxyEnc,...PROXY_ENCODERS,'libx264'].filter(Boolean))]:proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of [...new Set([...proxyWays(enc,info),...(must?['cpu']:[])])]){
+  for(const enc of must?[...new Set([proxyEnc,...PROXY_ENCODERS,'libx264'].filter(Boolean))]:proxyEnc?[proxyEnc]:PROXY_ENCODERS)for(const how of [...new Set([...proxyWays(enc,info),...(must||MAC?['cpu']:[])])]){
     if(must&&must.stopped)return null;got=0;const all=proxyArgs(enc,how,abs,tmp),g=all.indexOf('-dts_delta_threshold'),a=skip&&g>=0?all.toSpliced(g,2):all,args=[...(must?['-progress','pipe:2','-nostats']:[]),...a.slice(0,-2),...plainTag(info),...a.slice(-2)];
     const r=await start(()=>{const j=module.exports.run(args,must?{mode:'lines',onLine,max:1e6}:{max:1e6});if(must){must.run=j;if(must.stopped)j.kill();}return j.promise;});
-    if(r.code===0&&sizeOf(tmp)>0&&same()){fs.renameSync(tmp,file);if(enc!=='libx264')proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
-    try{fs.unlinkSync(tmp);}catch{}if(r.killed||!same())return null;if(got>=5&&++late>=2)return false;}
+    if(r.code===0&&!r.lost&&sizeOf(tmp)>0&&same()){fs.renameSync(tmp,file);if(enc!=='libx264')proxyEnc=enc;prune(proxyDir,PROXY_MAX,/\.mp4$/);return true;}
+    try{fs.unlinkSync(tmp);}catch{}if(r.killed||!same())return null;if(r.lost)got=0;if(got>=5&&++late>=2)return false;}
   if(must)return false;
   if(!proxyEnc&&++proxyFails>=2)proxyEnc=null;   // 两份片子换遍显卡编码器都转不成：这次运行不再转（不用处理器编码）
   return false;}
@@ -316,7 +339,7 @@ function alphaArgs(enc,a,abs,out){const s=alphaSize(a);
   return ['-hide_banner','-nostdin','-loglevel','error','-threads','2','-i',abs,'-filter_complex',
     `[0:v:0]scale=${s.w}:${s.h}:flags=bicubic${a.matrix?':in_color_matrix='+a.matrix:''},format=gbrap,premultiply=inplace=1,split[a][b];[a]format=gbrp[c];[b]alphaextract,format=gbrp[d];`+
     `[c][d]${s.stack==='v'?'vstack':'hstack'}=shortest=1,setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=nv12[v]`,
-    '-map','[v]','-map','0:a:0?','-c:v',enc,...(enc==='libx264'?['-preset','ultrafast']:[]),'-g','12','-bf','0','-b:v','12M','-maxrate','24M','-bufsize','24M','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
+    '-map','[v]','-map','0:a:0?','-c:v',enc,...(enc==='libx264'?['-preset','ultrafast']:[]),'-g','12','-bf','0','-b:v','12M',...capFor(enc,'24M','24M'),'-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
     '-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];}
 async function makeAlpha(abs,file,a,start,same){fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
   for(const enc of [...new Set([proxyEnc,...PROXY_ENCODERS,'libx264'].filter(Boolean))]){const r=await start(()=>timed(alphaArgs(enc,a,abs,tmp)));
@@ -378,7 +401,7 @@ function list(folder,ls){
       if(i.name.startsWith('.'))continue;
       const r=rel?rel+'/'+i.name:i.name;
       if(i.dir){
-        if(depth<6&&r!=='时间线'&&i.name!=='node_modules')queue.push([r,depth+1]);
+        if(depth<6&&r!=='时间线'&&i.name!=='node_modules'&&!(MAC&&r==='原片备份'))queue.push([r,depth+1]);
         continue;
       }
       const kind=kindOf(i.name)||(/\.(srt|vtt)$/i.test(i.name)?'subtitle':null);
@@ -392,4 +415,4 @@ function list(folder,ls){
   return out;
 }
 const url=(folder,rel)=>'creator-cut://m/'+tags.key(folder)+'/'+String(rel).split('/').map(encodeURIComponent).join('/');
-module.exports={absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,holes,loose,wave,proxy,_wantProxy:wantProxy,_turned:turned,_proxyWays:proxyWays,_proxyArgs:proxyArgs,alphaCopy,mustProxy,keepProxies,_plainTag:plainTag,tagCopy,stampOf,dropCopy,_copyName:copyName,_alphaOf:alphaOf,_alphaSize:alphaSize,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};
+module.exports={VT_FREE,absExe,childEnv,ffprobe,ffmpegs,useFfmpeg,ownFfmpeg,run,killAll,preview,strip,holes,loose,wave,proxy,_wantProxy:wantProxy,_turned:turned,_proxyWays:proxyWays,_proxyArgs:proxyArgs,alphaCopy,mustProxy,keepProxies,_plainTag:plainTag,tagCopy,stampOf,dropCopy,_copyName:copyName,_alphaOf:alphaOf,_alphaSize:alphaSize,setCacheDir,serve,list,readSubtitle,kindOf,url,ffmpeg,VIDEO,AUDIO,IMAGE};

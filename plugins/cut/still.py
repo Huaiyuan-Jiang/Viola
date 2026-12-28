@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -148,7 +149,7 @@ def render(work, doc, points, ctx):
             told += [x for x in bare if x not in told]
     validate(work, doc)
     with tempfile.TemporaryDirectory(prefix='cut-still-') as temp:
-        box = word_files.root(Path(temp).absolute())
+        box = word_files.root(Path(os.path.realpath(temp) if sys.platform == 'darwin' else temp).absolute())   # 苹果的临时文件夹在 /var 底下，/var 本身是个链接，下面逐层核对时会被当成链接拒掉
         request = dict(folder=str(work), doc=doc, times=points, film=ctx.get('film'), full=bool(ctx.get('full')))
         reply = ask_editor(box, request, ctx)
         w, h = reply['W'], reply['H']

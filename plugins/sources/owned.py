@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import os
 import stat
+import sys
 from pathlib import Path
 
 from .cleanup import can_remove, locked
@@ -21,6 +22,25 @@ def fingerprint(path):
 
 def identity(st):
     return [st.st_dev, st.st_ino] if st.st_ino and stat.S_ISREG(st.st_mode) else None
+
+
+def alike(a, b):
+    """两个 [卷号, 文件号] 说的是不是同一个文件。苹果的卷号每次开机、每次插上硬盘都可能换一个，记在账里的只认文件号；内容另外核对。"""
+    return a[1] == b[1] if sys.platform == 'darwin' and a and b else a == b
+
+
+def _drop_name(path, held):
+    """苹果上只去掉这一个名字：去掉以后这份数据要是一个名字都不剩（原名恰好在这一瞬间被别的程序删了），照手里开着的写回来，算没删成。"""
+    mode = os.fstat(held.fileno()).st_mode
+    path.unlink()
+    if os.fstat(held.fileno()).st_nlink:
+        return True
+    held.seek(0)
+    with open(path, 'xb') as f:
+        while chunk := held.read(8 * 2 ** 20):
+            f.write(chunk)
+    os.chmod(path, stat.S_IMODE(mode))
+    return False
 
 
 def set_info(f, kind, info):
@@ -66,7 +86,8 @@ def discard(path, expected, sha, source, source_id, *, link=False, restore=False
     path, source = Path(path), Path(source)
     if not expected or not (sha or link) or not source_id or not source.is_absolute() or path == source:
         return False
-    if link and os.name != 'nt':
+    mac = sys.platform == 'darwin'
+    if link and os.name != 'nt' and not mac:
         return False  # 普通打开不能阻止其他进程删掉原名。
     with contextlib.ExitStack() as stack:
         # Windows 对两个名字分别检查删除共享。先锁原名，最后才释放，覆盖项目句柄关闭时的删除。
@@ -77,12 +98,17 @@ def discard(path, expected, sha, source, source_id, *, link=False, restore=False
         except FileNotFoundError:
             return False
         now = identity(os.fstat(other.fileno()))
-        if not now or now != source_id or (now == expected) != link:
+        if not now or not alike(now, source_id) or not mac and (now == expected) != link:
             return False
         with locked(path, True) as target:
             st = os.fstat(target.fileno())
-            if identity(st) != expected or (link and st.st_nlink < 2):
+            here = identity(st)
+            if not alike(here, expected) or (link and st.st_nlink < 2):
                 return False
+            if mac:
+                if (now == here) != link:   # 两个都是现在量的，卷号也要对上：文件号碰巧一样的另一个盘上的文件不算
+                    return False
+                expected = here
             if link:
                 if identity(path.lstat()) != expected:
                     return False
@@ -99,7 +125,11 @@ def discard(path, expected, sha, source, source_id, *, link=False, restore=False
                     if on_restore:
                         on_restore(path)
             else:
-                path.unlink()
+                if mac and link:
+                    if not _drop_name(path, target):
+                        return False
+                else:
+                    path.unlink()
                 if link and restore and os.fstat(target.fileno()).st_nlink == 1:
                     os.fchmod(target.fileno(), st.st_mode | stat.S_IWUSR)
         if again:   # 老办法删之前去掉了只读，原片还锁着，从原名上放回去

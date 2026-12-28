@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unicodedata
 from dataclasses import dataclass
 from fractions import Fraction
@@ -15,6 +16,7 @@ from . import masked, traced
 from .common import masked_along, select_cmd, HIDE, Bad, arg_error, inside, own_folder, probe
 
 SCRIPT = Path(__file__).with_name('find.ps1')
+MAC_SCRIPT, OSASCRIPT = Path(__file__).with_name('find_mac.js'), '/usr/bin/osascript'   # 苹果上用系统自带的 Vision 认
 STILL = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
 USAGE = ('gfx find 素材 ["要找的字" …] [--frame 帧号，图片不用写]：认出图上的字，按标点补全所在短语，给出原文、前后文和比例框（x,y,w,h），给一条能照抄的 gfx mark；'
          '不写字就列出整张图认出的每一行和位置。画红框时也可以直接写 gfx mark 素材 --find "原文短句"，跨行也连写。'
@@ -67,7 +69,8 @@ def showing(path, info, frame):
 
 def read(work, rel, path, info, frame):
     """认这一帧上的字：{width, height, lines: [{text, words: [{text, x, y, w, h}]}], told 遮挡没做满、没过检查时要先说的话}，坐标是素材画面的像素。认过的同一帧不再认。"""
-    shell = powershell()
+    mac = sys.platform == 'darwin'
+    shell = OSASCRIPT if mac else powershell()
     if not shell:
         raise Bad('位置未核，认字要用 Windows 自带的文字识别，这台电脑上没有。照旧用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     folder = own_folder(work, '.creator/scratch/gfx/认字')
@@ -102,9 +105,10 @@ def read(work, rel, path, info, frame):
         raise Bad('取这一帧没成功，看看 --frame 写对没有。')
     out = folder / f'{key}.raw.json'
     try:
-        done = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT), '-Img', str(png), '-Out', str(out)],
+        done = subprocess.run([shell, '-l', 'JavaScript', str(MAC_SCRIPT), str(png), str(w * up), str(h * up)] if mac else
+                              [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT), '-Img', str(png), '-Out', str(out)],
                               capture_output=True, timeout=90, creationflags=HIDE)
-        raw = json.loads(out.read_text(encoding='utf-8-sig')) if out.is_file() else {}
+        raw = json.loads(done.stdout) if mac else json.loads(out.read_text(encoding='utf-8-sig')) if out.is_file() else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         raw = {}
     finally:
@@ -115,6 +119,8 @@ def read(work, rel, path, info, frame):
                 pass
     if raw.get('error') == 'nolang':
         raise Bad('这台电脑的 Windows 没装能认字的语言包（设置 → 时间和语言 → 语言，装中文的「光学字符识别」）。先用 gfx mark 素材 --grid 读坐标。')
+    if mac and (raw.get('error') or 'lines' not in raw):
+        raise Bad('位置未核，苹果系统自带的文字识别这次没认出来。先用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     if raw.get('error') or 'lines' not in raw:
         raise Bad('位置未核，Windows 自带的文字识别这次没认出来。先用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     lines = []

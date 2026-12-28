@@ -1,0 +1,29 @@
+苹果版小薇随包带的 ffmpeg 和 ffprobe
+
+程序：FFmpeg 8.1.3，jellyfin-ffmpeg 项目 v8.1.3-2 的 macOS 便携版，原样带上，没有改动。
+许可：GNU GPL 第 3 版，全文在同一个文件夹的 GPL-3.0.txt。软件只用命令行调用它，不和它链接。
+下载自：https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2
+  苹果芯片：jellyfin-ffmpeg_8.1.3-2_portable_macarm64-gpl.tar.xz
+    SHA256 d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f
+  Intel：jellyfin-ffmpeg_8.1.3-2_portable_mac64-gpl.tar.xz
+    SHA256 d394180f1155f84857544a48a99869f5741ccc50c5a1f73d2797429a2b326448
+
+对应的源代码（不收费，任何人都能下载）
+  FFmpeg 连同 jellyfin-ffmpeg 的全部改动和编译脚本：
+    https://github.com/jellyfin/jellyfin-ffmpeg/archive/refs/tags/v8.1.3-2.tar.gz
+    网页看：https://github.com/jellyfin/jellyfin-ffmpeg/tree/v8.1.3-2
+  编进去的每个库从哪个仓库、哪个提交来，写在上面源代码的 builder/scripts.d/ 和 builder/images/macos/ 里。
+  编译设置在 builder/variants/ 和 builder/buildmac.sh 里，打开程序运行 ffmpeg -version 也看得到。
+
+编进去的库和它们的许可
+  GPL-2.0-or-later：x264、x265、zvbi
+  LGPL：GMP（LGPL-3.0-or-later 或 GPL-2.0-or-later）、LAME（LGPL-2.0-or-later）、FriBidi、libbluray、libudfread、Chromaprint（LGPL-2.1-or-later）
+  Apache-2.0：OpenSSL 3、OpenCL 加载器
+  MPL-2.0：SRT
+  BSD、MIT、ISC 这类宽松许可：libass、HarfBuzz、Fontconfig、libxml2、libunibreak、libpng、Brotli、XZ、zimg、dav1d、SVT-AV1、libvpx、libwebp、Opus、Ogg、Vorbis、Theora、libopenmpt
+  FreeType：FreeType License 或 GPL-2.0
+  编译设置里有 --enable-gpl、--enable-version3，没有 --enable-nonfree，也没有 fdk-aac。
+
+英文摘要（English summary）
+  This folder contains unmodified ffmpeg and ffprobe binaries from jellyfin-ffmpeg v8.1.3-2, licensed under the GNU General Public License version 3 (see GPL-3.0.txt).
+  The complete corresponding source code is available at no charge from https://github.com/jellyfin/jellyfin-ffmpeg/tree/v8.1.3-2

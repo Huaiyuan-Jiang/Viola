@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +28,8 @@ HANDLE = 0.5         # 两头各多烘这么多秒（素材够的话）：叠化
 ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-rc', 'vbr', '-cq', '18', '-b:v', '0']),
             ('h264_qsv', ['-global_quality', '18', '-preset', 'slow']),
             ('h264_amf', ['-quality', 'quality', '-rc', 'cqp', '-qp_i', '18', '-qp_p', '18']))
+if sys.platform == 'darwin':
+    ENCODERS = (('h264_videotoolbox', ['-q:v', '70']),)
 CPU = ('libx264', ['-preset', 'medium', '-crf', '18'])
 USAGE = 'cut smooth 集名 片段编号或画面轨… [--fps 60] [--cpu]'
 EXAMPLE = 'cut smooth 第1集 c_ab12'

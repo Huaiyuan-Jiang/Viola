@@ -5,9 +5,13 @@
 // core/gate/facts.py 的 shell_dirs、remote/auth.py 的 state_dir 认同样的两处。
 const fs = require('node:fs'), path = require('node:path');
 
-function place(old, localAppData) {
+// Mac 上没有 LOCALAPPDATA：用 ~/Library/Application Support（和 Electron 自己放 creator-shell 的地方同一层），core/gate/facts.py、remote/auth.py 认同一处
+function place(old, localAppData, platform = process.platform, home = require('node:os').homedir()) {
+  if (!localAppData && platform === 'darwin') localAppData = path.join(home, 'Library', 'Application Support');
   if (!localAppData) return old;
   const mine = path.join(localAppData, '小薇', '窗口');
+  // 苹果上包名就叫小薇时，Electron 默认的位置是新位置外面那一层（~/Library/Application Support/小薇，核心的设置也在里面），不是老数据：不搬，直接用新位置
+  if (platform === 'darwin' && !path.relative(old, mine).startsWith('..')) return mine;
   if (!fs.existsSync(mine) && fs.existsSync(old)) {
     try { fs.mkdirSync(path.dirname(mine), {recursive: true}); fs.renameSync(old, mine); } catch (e) { /* 搬不动：下面照旧用老位置 */ }
   }

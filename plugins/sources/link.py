@@ -10,13 +10,16 @@
 只用标准库，不引用 core，也不引用别的插件。
 """
 import contextlib
+import errno
 import hashlib
 import json
 import os
 import tempfile
 import shutil
 import stat
+import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -35,6 +38,11 @@ KEEP_FREE = 2 * 2 ** 30    # 复制完，项目所在的盘上至少还留 2 GB
 TEMP = '.复制中'            # 复制到一半的文件：.<名字>.复制中，复制完才换成正式的名字
 CHUNK = 8 * 2 ** 20
 ROOT_CONFIG_FOLDERS = {'windows', 'program files', 'program files (x86)', 'programdata'}   # 直接在盘根下的这几个，和任何一层的 AppData，下面的文件夹不接
+
+
+def one_name(rel):
+    """比名字用：苹果上 é、が、한 这类字在磁盘上常是拆开存的，人和 AI 打出来的是合着的，先收成一种。别的系统照原样。"""
+    return unicodedata.normalize('NFC', rel) if sys.platform == 'darwin' else rel
 
 
 class Bad(Exception):
@@ -194,19 +202,25 @@ def config_folder(real):
     """这个真实路径是不是系统或软件的配置文件夹：AppData 在哪一层都算；路径里有点开头或 $ 开头的一层也算；Windows、Program Files、ProgramData 这类只有直接在盘根下才算
     （数据盘里 素材库/Windows/录屏 这种题材文件夹不拦）。只看路径，不读环境变量。"""
     names = [part.lower() for part in Path(real).parts[1:]]   # 去掉盘符
+    if sys.platform == 'darwin' and names:   # 苹果：系统的几个文件夹、程序文件夹、用户的「资源库」。iCloud 云盘和别家网盘的文件夹就在「资源库」里，那两处照接
+        mine = names[2:] if names[0] == 'users' else []
+        if (names[0] in ('system', 'library', 'private', 'usr', 'bin', 'sbin', 'etc', 'dev', 'cores', 'applications')
+                or mine[:1] == ['library'] and mine[1:2] not in (['mobile documents'], ['cloudstorage'])):
+            return True
     return 'appdata' in names or bool(names and names[0] in ROOT_CONFIG_FOLDERS) or any(n.startswith(('.', '$')) for n in names)   # 点开头、$ 开头的（.claude、.config、回收站）也是软件自己的位置，扫描时本来就不进，直接指到它们也不接
 
 
 def _source(work, given):
     src = Path(str(given or '').strip().strip('"'))
     if not str(given or '').strip():
-        raise Bad('要写片源文件夹的完整路径（从盘符写起），比如 sources add "片源所在的盘/文件夹/某部电影"。')
+        raise Bad('要写片源文件夹的完整路径（从 / 写起），比如 sources add "/Volumes/片源所在的盘/文件夹/某部电影"。' if sys.platform == 'darwin'
+                  else '要写片源文件夹的完整路径（从盘符写起），比如 sources add "片源所在的盘/文件夹/某部电影"。')
     if not src.is_absolute():
-        raise Bad(f'片源文件夹要写完整的路径（从盘符写起），你写的是 {given}。')
+        raise Bad(f'片源文件夹要写完整的路径（从{" / " if sys.platform == "darwin" else "盘符"}写起），你写的是 {given}。')
     if not src.is_dir():
         raise Bad(f'没有找到文件夹 {given}。确认路径写对了；要接的是一个文件夹，不是单个文件。')
     real = _real(src)
-    if real.parent == real:
+    if real.parent == real or sys.platform == 'darwin' and str(real.parent) in ('/Volumes', '/System/Volumes'):
         raise Bad('不接整个盘，请指到放片源的那个文件夹。')
     if config_folder(real) and not _within(_real(Path(tempfile.gettempdir())), real):   # 系统临时文件夹不算配置目录
         raise Bad(f'{given} 在系统或软件的配置文件夹里，不接。片源请放在专门的片源文件夹里。')
@@ -289,7 +303,7 @@ def _own_into(work):
 
 
 def _matches(e, st, path=None):
-    if not st.st_ino or st.st_ino != e.get('ino') or st.st_dev != e.get('dev'):
+    if not st.st_ino or st.st_ino != e.get('ino') or st.st_dev != e.get('dev') and sys.platform != 'darwin':   # 苹果的卷号见 owned.alike
         return False
     return e.get('how') == 'link' or (e.get('how') == 'copy' and
         st.st_size == e.get('size') and st.st_mtime_ns == e.get('mtime')
@@ -311,7 +325,7 @@ def plan(work, given, name=None):
         target = work / into / rel
         if target.exists():
             how = 'have' if _same(target, path) or any(f.get('rel') == f'{into}/{rel}' and f.get('how') == 'copy' and f.get('size') == st.st_size
-                                                         and st.st_ino and f.get('origin') == [st.st_dev, st.st_ino]
+                                                         and st.st_ino and owned.alike(f.get('origin'), [st.st_dev, st.st_ino])
                                                          and f.get('mtime') == st.st_mtime_ns and _matches(f, target.lstat(), target)
                                                          and f['sha'] == owned.fingerprint(path) for f in book['files']) else 'clash'
         else:
@@ -335,6 +349,25 @@ class SavedCopy(OSError):
         if not self.tmp:   # 原件还在，自己写的那份已经收掉
             return '改名没成功，可能正被别的程序占着，没有留下多余的文件。过一会儿同一条命令再跑一次'
         return f'改名没成功，请查看保留的文件 {self.tmp.relative_to(work).as_posix()}'
+
+
+def _put_new(tmp, dst):
+    """苹果上把写完整的临时文件放到 dst，已经有了就报 FileExistsError，不覆盖。盘不支持硬链接（移动硬盘常用的 exFAT）时先占住名字再换上去。"""
+    try:
+        os.link(tmp, dst)
+        tmp.unlink()
+        return
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if isinstance(error, PermissionError) and error.errno != errno.EPERM:
+            raise
+    os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    try:
+        os.replace(tmp, dst)
+    except BaseException:
+        os.unlink(dst)
+        raise
 
 
 def _copy(src, dst, step):
@@ -373,6 +406,9 @@ def _copy(src, dst, step):
             os.rename(tmp, dst)
             with contextlib.suppress(OSError):   # U 盘常用的格式改成更长的名字会换文件号，记改好以后的。内容另有校验值，中间被换掉也认得出
                 copied = os.lstat(dst)
+        elif sys.platform == 'darwin':
+            _put_new(tmp, dst)
+            copied = dst.stat()   # exFAT 上换了名字，文件号也会跟着换
         else:
             os.link(tmp, dst)
             tmp.unlink()
@@ -414,9 +450,30 @@ def _other_names(src):
         api.FindClose(handle)
 
 
+def _mark(path, on=None):
+    """苹果上查不到一份数据还有哪些别的名字，看不了别的项目的账：本来可写的原片，接的时候在它上面记一笔（扩展属性，不动内容和修改时间），
+    别的项目再接时照着认。on 是真假就记上、去掉，不给就看有没有。记不上的照旧当它本来就是只读的。"""
+    import ctypes
+    text, size, flag = ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int
+    try:
+        lib, name, key = ctypes.CDLL(None), os.fsencode(path), b'viola.sources.writable'
+        if on is None:
+            lib.getxattr.argtypes, lib.getxattr.restype = (text, text, ctypes.c_void_p, size, ctypes.c_uint32, flag), ctypes.c_ssize_t
+            return lib.getxattr(name, key, None, 0, 0, 0) >= 0
+        if on:
+            lib.setxattr.argtypes = (text, text, ctypes.c_void_p, size, ctypes.c_uint32, flag)
+            return lib.setxattr(name, key, b'1', 1, 0, 0) == 0
+        lib.removexattr.argtypes = (text, text, flag)
+        return lib.removexattr(name, key, 0) == 0
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):   # 这一笔只是帮忙，不能耽误接片源
+        return False
+
+
 def _original_readonly(src, st, projects):
     if not readonly(st) or st.st_nlink == 1:
         return readonly(st)
+    if sys.platform == 'darwin':
+        return not _mark(src)
     # 只继承其他项目核对过的原始属性，旧账或无法核实时保留只读。
     if os.name == 'nt':
         for name in list(_other_names(src)):
@@ -463,6 +520,8 @@ def add(work, given, name=None, copy=False, progress=None, stop=None):
             except OSError as error:   # 这个盘不支持硬链接（FAT、exFAT、网络盘），或者没有权限：改成要复制
                 f['how'], f['why'] = 'copy', why(error)
                 continue
+            if sys.platform == 'darwin' and not readonly(before):   # 设成只读以后就记不上了
+                _mark(target, True)
             try:
                 set_readonly(target, True)
             except OSError as error:   # 设不上只读就不留这个链接：没有保护的链接，写一下就改到原片
@@ -545,7 +604,7 @@ def listing(work):
 def is_linked(work, rel):
     """项目里这个相对路径是不是接进来的片源（硬链接）。"""
     rel = str(rel).replace('\\', '/').strip('/')
-    return any(e.get('rel') == rel and e.get('how') == 'link' for e in read_book(_project(work))['files'])
+    return any(one_name(e.get('rel') or '') == one_name(rel) and e.get('how') == 'link' for e in read_book(_project(work))['files'])
 
 
 def remove(work, rel):
@@ -555,7 +614,8 @@ def remove(work, rel):
     rel = str(rel or '').replace('\\', '/').strip().strip('/')
     book = read_book(work)
     start = json.loads(json.dumps(book))
-    hits = [e for e in book['files'] if e['rel'] == rel or e['rel'].startswith(rel + '/')] if rel else []
+    want = one_name(rel)
+    hits = [e for e in book['files'] if one_name(e['rel']) == want or one_name(e['rel']).startswith(want + '/')] if rel else []
     if not hits:
         raise Bad(f'{rel or "（没写）"} 不是接进来的片源，没有删。只能取消 {INTO}/ 下面接进来的文件或文件夹，sources list 看有哪些。')
     removed, kept, busy, stuck, legacy_restored = [], [], [], [], []
@@ -584,7 +644,7 @@ def remove(work, rel):
             # 旧版遇到已有硬链接的只读原片也记 False。只在锁内确实恢复可写后提醒。
             restore = (legacy or e.get('original_known') is True) and e.get('was_readonly') is False
             try:
-                if (not _within(work / INTO, _real(path)) or owned.identity(st) != ident
+                if (not _within(work / INTO, _real(path)) or not owned.alike(owned.identity(st), ident)
                         or not hard and (e.get('how') != 'copy' or st.st_size != e.get('size') or st.st_mtime_ns != e.get('mtime'))
                         or (hard and st.st_nlink < 2) or _within(work, _real(e['src']))
                         or not owned.discard(path, ident, e.get('sha'), e['src'], ident if hard else e.get('origin'),
@@ -595,6 +655,10 @@ def remove(work, rel):
                         continue
                 else:
                     removed.append(e['rel'])
+                    if sys.platform == 'darwin' and hard and restore:   # 最后一个项目也放手了，记的那一笔跟着去掉
+                        with contextlib.suppress(OSError):
+                            if os.stat(e['src']).st_nlink == 1:
+                                _mark(e['src'], False)
             except OSError as error:   # 两种删除办法这个盘都不认的，再试也一样，另说
                 (stuck if getattr(error, 'winerror', None) in owned.NO_EX else busy).append(e['rel'])
                 continue

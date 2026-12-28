@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {killTree} = require('./kill-tree.cjs');   // 不是 Windows 时用
 const {withKey} = require('./user_wrote.cjs');
 
 const PREFIX = 'creator:remote:';
@@ -61,7 +62,7 @@ const OPS = {
   'peer-test': id => [['peer', 'test', nodeId(id)]],
 };
 
-// 按进程树强杀：Windows 用 taskkill /T /F（连它的子进程，比如 cloudflared 一起收掉），别的系统直接 SIGKILL
+// 按进程树强杀：Windows 用 taskkill /T /F（连它的子进程，比如 cloudflared 一起收掉），别的系统照进程表连它的子孙一起 SIGKILL（kill-tree.cjs）
 function defaultKillTree(proc) {
   return new Promise(resolve => {
     if (process.platform === 'win32' && proc.pid) {
@@ -72,7 +73,7 @@ function defaultKillTree(proc) {
         k.on('error', () => { try { proc.kill(); } catch { /* 已经结束 */ } end(); });
         k.on('close', end);
       } catch { try { proc.kill(); } catch { /* 已经结束 */ } end(); }
-    } else { try { proc.kill('SIGKILL'); } catch { /* 已经结束 */ } resolve(); }
+    } else { killTree(proc.pid); try { proc.kill('SIGKILL'); } catch { /* 已经结束 */ } resolve(); }
   });
 }
 

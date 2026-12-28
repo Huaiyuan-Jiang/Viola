@@ -361,7 +361,8 @@ class Dsh(Base):
     def package(self, name):
         """The folder of a dsh plugin package, or None."""
         pkg = '/'.join(name.split('/')[:2])
-        for root in (Path(which('dsh') or 'dsh').parent / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
+        beside = Path(which('dsh') or 'dsh').parent   # npm puts the packages beside the command on Windows, in ../lib elsewhere
+        for root in ((beside if WINDOWS else beside.parent / 'lib') / 'node_modules/@deepseek-ai/dsh/node_modules', self.home('DSH_HOME', '.dsh') / 'profiles/headless/node_modules'):
             if (root / pkg).is_dir():
                 return root / pkg
         return None

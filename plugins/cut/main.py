@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -587,6 +588,9 @@ def alive(pid):
         ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
         kernel.CloseHandle(handle)
         return bool(ok) and code.value == 259   # 还在跑
+    if sys.platform == 'darwin':   # 退了还没人收的不算在跑
+        from . import mac_process
+        return mac_process.alive(pid)
     try:
         os.kill(int(pid), 0)
         return True
@@ -599,6 +603,9 @@ def kill(pid):
     try:
         if os.name == 'nt':
             subprocess.run(['taskkill', '/PID', str(int(pid)), '/T', '/F'], capture_output=True, creationflags=HIDE, timeout=30)
+        elif sys.platform == 'darwin':
+            from . import mac_process
+            mac_process.stop(pid)
         else:
             os.kill(int(pid), 15)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -660,6 +667,10 @@ def stop(work, box, pid, proc=None):
 
 def started(pid):
     """进程是什么时候起的（毫秒，和 Date.now() 同一个钟）；读不到回 None。用来认出进程号已经给了后来的程序。"""
+    if sys.platform == 'darwin':
+        from . import mac_process
+        got = mac_process.info(pid)
+        return got[1] if got else None
     if os.name != 'nt':
         return None
     import ctypes
@@ -679,6 +690,9 @@ def started(pid):
 
 def image(pid):
     """进程的程序文件名（小写，只要文件名）；读不到回空串。"""
+    if sys.platform == 'darwin':
+        from . import mac_process
+        return mac_process.name(pid)
     if os.name != 'nt':
         return ''
     import ctypes
@@ -2957,6 +2971,8 @@ def figures_landed(work, target, ctx):
 
 
 def run_now(args, ctx):
+    if sys.platform == 'darwin' and (ctx or {}).get('work') and os.path.realpath(ctx['work']) != str(ctx['work']):
+        ctx['work'] = os.path.realpath(ctx['work'])   # 网盘同步的文件夹在苹果上多半是个链接（~/Dropbox 这类），项目放在里面也要能剪：先换成真正的位置，项目里面照旧一个链接都不认
     if args[:1] == ['--reply']:
         from .handover import draft
         return draft(args[1:], ctx)

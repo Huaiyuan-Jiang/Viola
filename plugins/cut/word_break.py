@@ -2,13 +2,17 @@
 
 import ctypes
 from functools import lru_cache
+import sys
 
 
 @lru_cache(maxsize=1)
 def library():
-    # 仅从 Windows 系统目录载入，不能从项目目录搜索动态库。
+    # 仅从系统目录载入，不能从项目目录搜索动态库。苹果的在系统共享缓存里，盘上看不到这个文件，照这个路径能打开。
     try:
-        dll = ctypes.CDLL('icu.dll', winmode=0x800) if hasattr(ctypes, 'WinDLL') else None
+        if sys.platform == 'darwin':
+            dll = ctypes.CDLL('/usr/lib/libicucore.dylib')
+        else:
+            dll = ctypes.CDLL('icu.dll', winmode=0x800) if hasattr(ctypes, 'WinDLL') else None
         if dll is None:
             return None
         ptr = ctypes.c_void_p

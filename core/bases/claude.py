@@ -2,7 +2,9 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -99,7 +101,12 @@ class Claude(Base):
         return lowbox.home('claude') or Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 
     def env(self):
-        return dict({k: None for k in NESTED + PAID + (() if self.elsewhere() else STOPS_THINKING)}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1')
+        return dict({k: None for k in NESTED + PAID + (() if self.elsewhere() else STOPS_THINKING)}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL='1', CLAUDE_CODE_DISABLE_FAST_MODE='1', **self.own_python())
+
+    def own_python(self):
+        """苹果：它跑命令前照用户的登录 shell 重排 PATH，系统那个 python3（没装开发工具时只会弹窗叫人安装）就排到软件自带的前面了。
+        CLAUDE_ENV_FILE 是它自己的开关：每条命令之前先读这个文件，把自带的放回最前。文件由 prepare() 写。"""
+        return {'CLAUDE_ENV_FILE': str(self.extra.with_name('claude_path.sh'))} if sys.platform == 'darwin' and self.extra else {}
 
     def auth(self, work=None):
         """`claude auth status` with the environment and in the folder its turns get, so a key from its settings there counts too.
@@ -154,6 +161,9 @@ class Claude(Base):
     def prepare(self, record):
         self.extra = Path(record) / 'claude_append.txt'   # a file: a .cmd stand-in for the program would mangle these words on a command line
         self.extra.write_text('\n\n'.join(p for p in (HERE, self.persona) if p), encoding='utf-8')
+        if sys.platform == 'darwin':   # see own_python: a file of the user's own is read first
+            theirs = shlex.quote(os.environ.get('CLAUDE_ENV_FILE') or '')
+            self.extra.with_name('claude_path.sh').write_text(f'[ -f {theirs} ] && . {theirs}\nexport PATH={shlex.quote(str(Path(sys.executable).parent))}:"$PATH"\n', encoding='utf-8')
 
     def before(self, work):
         """Every turn, in its folder: a key added since, or a project setting there, must not start billing; nor an extra-usage switch near the end."""

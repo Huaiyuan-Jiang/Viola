@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
 import time
 
 from .source import Rules, Unreadable, shim_parity
@@ -112,7 +113,7 @@ class LocalGuard:
                         untracked.append({**p, 'kind': kind, 'cwd': p.get('cwd') if self.snapshot is not None else machine.cwd(p['pid'])})
                 except (ValueError, KeyError):
                     pass
-        hardware = {'status': 'not_requested', 'next': '加 --probe 才会实际测试一帧 NVENC 和 QSV。'}
+        hardware = {'status': 'not_requested', 'next': '加 --probe 才会实际测试一帧系统的硬件编码（VideoToolbox）。' if sys.platform == 'darwin' else '加 --probe 才会实际测试一帧 NVENC 和 QSV。'}
         if probe:
             if self.errors or not self.guard or not self.queue or not self.cfg.get('ffmpeg'):
                 hardware = {'status': 'unknown', 'reason': '未确认入口或规则，未执行探测。'}
@@ -280,7 +281,7 @@ def compact(result, action):
         if q.get('stale_records'):
             lines.append(f"另有 {len(q['stale_records'])} 条账本身份不符，未计入排队；现场可能正在变化。")
         h = result.get('hardware', {})
-        if 'h264_nvenc' in h:
+        if 'h264_nvenc' in h or 'h264_videotoolbox' in h:
             lines.append('单帧硬件实测：' + '；'.join(k + ' ' + v['status'] for k, v in h.items()) + '。')
         else:
             lines.append(h.get('reason', h.get('next', '未探测硬件。')))

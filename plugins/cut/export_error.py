@@ -1,6 +1,7 @@
 """导出失败只回传可辨认的错误类别和结构化证据。"""
+import sys
 
-ENCODERS = ('h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264')
+ENCODERS = ('h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox', 'libx264')   # videotoolbox：Mac 上剪辑页导出也会用
 REASONS = {
     '没找到 ffmpeg，导不了成片。': '导出器没有找到可用的 ffmpeg。请检查软件安装。',
     '这台电脑没有能用的显卡编码，ffmpeg 里也没有处理器编码 libx264，导不了成片。':
@@ -24,10 +25,14 @@ def exit_note(code):
 AGAIN = '你的素材和时间线都还在，没有被改动。请先完全退出软件，重新打开后再导出一次；如果还是不行，请点软件右下角的「反馈」，把这段话发给开发团队。'
 NOT_UP = '这次没能导出成片，因为导出程序刚启动就退出了，退出码是 {code}。' + AGAIN
 NO_LAUNCH = '这次没能导出成片，因为 Windows 没能打开导出程序（{why}）。' + AGAIN
+if sys.platform == 'darwin':
+    NO_LAUNCH = NO_LAUNCH.replace(' Windows ', '苹果系统')
 
 
 def code_said(code):
     """退出码说给人听。Windows 自己的错误码（很大或是负数）再写一遍十六进制，查得到是什么。"""
+    if sys.platform == 'darwin':   # 负数是被系统信号结束的
+        return f'{code}'
     return f'{code}' + (f'（0x{code % 2**32:08X}）' if not 0 <= code < 2**31 else '')
 
 

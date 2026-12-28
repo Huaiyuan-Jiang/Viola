@@ -15,7 +15,7 @@ from urllib.parse import unquote
 
 from .. import events
 from ..events import owner_key
-from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kill_tree, launch_pattern, programs_dir, user_dir
+from ..bases.base import LAUNCH, Awake, Stop, allowed, bind, kept, kill_tree, launch_pattern, programs_dir, user_dir
 from ..for_model import kit as model_kit
 from ..gate import check, facts, originals
 from . import listening, memory
@@ -197,6 +197,11 @@ class Desk:
         for name in {m['sender'] for m in self.msgs if m['ask'] and not m['done']} - {*self.seats, 'owner', 'desk'}:   # asked by one gone (removed, a helper the software closed on)
             self.forget(name)
         self.open = True
+        try:   # macOS only: the software was cut off last time; the originals are put back as the project opens, not when a member next starts
+            if back := originals.recover(self.work):
+                self.emit(self.home, 'originals.moved', sender='desk', audience='owner', text=back[0], **back[1])
+        except Exception:   # noqa: BLE001  the project opens all the same; originals_for looks again
+            pass
         # who sent a request is known by a key only the software hands out: each seat's in its harness's environment (never on disk in
         # the folder), the user's in the user's own folder; what a request says about its sender is never believed
         self.spend_key = priced.spend_key() or secrets.token_hex(32)   # marks the user's own yes to spending: in memory alone
@@ -265,11 +270,17 @@ class Desk:
                 except OSError as error:
                     log.close()
                     raise model_kit.Bad(f'这条命令起不来：{error}。') from None
+        if sys.platform == 'darwin' and argv is command:   # 苹果没有作业对象：成员自己的命令由 keep.py 看着，停的时候它起过的一起收
+            try:
+                argv = command = kept(command, env=env, cwd=cwd)
+            except OSError as error:
+                raise model_kit.Bad(f'这条命令起不来：{error}。程序名和每个参数分开写，不要给整条命令加引号。') from None
         if argv is not command and priced.checks(model_kit.plugins(self.plugins).get(command[0].lstrip('@')) or {}):   # the plugin's own waiter, never a member's command
             env = dict(env, CREATOR_SPEND_KEY=self.spend_key)
         got = model_kit.background(argv, cwd, env, checks) if checks is not None and argv is not command else model_kit.background(argv, cwd, env)
         if argv is command:   # a member's own command: in a job of its own, as its harness is, so the guard around the desk (which lets a plugin's keeper break away) does not let this one
             bind(got[0])
+            got[0].kept = sys.platform == 'darwin'   # kill_tree 认这个：先叫 keep.py 收
         return got
 
     def launcher(self, seat):
@@ -596,7 +607,7 @@ class Desk:
             kept = os.path.normcase(str(real)) == own[4] and real.is_relative_to(self.work)
         except (OSError, RuntimeError):
             st, kept = None, False
-        if kept and own[:4] == [st.st_dev, st.st_ino, kit_st.st_dev, kit_st.st_ino]:
+        if kept and [own[1], own[3]] == [st.st_ino, kit_st.st_ino] and (sys.platform == 'darwin' or [own[0], own[2]] == [st.st_dev, kit_st.st_dev]):   # a Mac may number its volumes anew at every start
             shutil.rmtree(folder, ignore_errors=True)
         self.forget(name)
         self.emit(self.home, 'seat.retire', sender=info['retiring']['by'], seat=name, title=self.retired_temp[name], reason=info['retiring']['reason'], temp=True, named=bool(info.get('named')))
@@ -1429,11 +1440,13 @@ class Desk:
         except Exception as error:   # noqa: BLE001  the watch never stops the work; that it is not on is said
             self.unwatched(seat, record, '这一轮软件出了点状况，没能锁住项目里的原片。这轮里软件拦不住对原片的改动，结束后顺手确认一下原片是不是都好好的就行。', error)
             return None
+        if left := guard.pop('left', None):   # macOS only: the software was cut off last time; what it kept of the originals then was put back or set aside
+            self.emit(self.home, 'originals.moved', sender='desk', audience='owner', text=originals.after_crash(left), seat=seat, **left)
         with self.lock:   # looked at and said in one step, as seats start side by side; out of the try: a log that cannot be written is not told as originals left unheld
             entries = list(guard['files'].values())
             missing = [e['rel'] for e in entries if not e.get('handle')]
             if missing or guard.get('partial'):
-                note = ('有原片未能锁住：' + '、'.join(missing[:6]) + (' 等' if len(missing) > 6 else '') + '。') if missing else ''
+                note = originals.UNHELD.format(names='、'.join(missing[:6]) + (' 等' if len(missing) > 6 else '')) if missing else ''
                 if guard.get('partial'):
                     note += '原片清单未读全，其他文件也可能没锁住。'
                 if guard.get('warned') != note:

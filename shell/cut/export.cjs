@@ -95,7 +95,7 @@ function encoderArgs(enc,quality,fr,rate){const g=String(Math.max(1,Math.round(f
   if(enc==='h264_nvenc')return ['-c:v',enc,'-preset','p5','-tune','hq','-rc','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
   if(enc==='h264_qsv')return ['-c:v',enc,'-preset',quality==='high'?'slow':'medium','-b:v',R,'-maxrate',R,'-bufsize',B,'-look_ahead','0','-profile:v','high',...tags];
   if(enc==='h264_amf')return ['-c:v',enc,'-quality',quality==='high'?'quality':'balanced','-rc','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
-  if(enc==='h264_videotoolbox')return ['-c:v',enc,'-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
+  if(enc==='h264_videotoolbox')return ['-c:v',enc,'-b:v',R,...media.VT_FREE,'-profile:v','high',...tags];   // 苹果：只给平均码率，不给上限，缘由见 media.cjs 的 VT_FREE
   if(enc==='h264_mf')return ['-c:v',enc,'-hw_encoding','1','-rate_control','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,...tags];
   if(enc!=='libx264')return ['-c:v',enc,'-b:v',R,'-maxrate',R,'-bufsize',B,...tags];   // -encoders 里报的别的硬件编码：只给码率和颜色标记
   return ['-c:v','libx264','-preset',quality==='high'?'slow':'medium','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];}
@@ -799,12 +799,12 @@ async function retryNow(){if(cur)return probe();const before=reason();retry();
     if(!started)installing=false;}
   return probe();}
 function _reset(){retry();installing=false;installer=null;hwOff=tornBefore=readsOff=false;reads.clear();}
-// 显卡解码用哪个接口：用 N 卡编码（h264_nvenc）时用 cuda，别的 Windows 电脑用 d3d11va（A 卡、核显也有），苹果用 videotoolbox，别的系统照旧处理器解；
+// 显卡解码用哪个接口：用 N 卡编码（h264_nvenc）时用 cuda，别的 Windows 电脑用 d3d11va（A 卡、核显也有），苹果用 videotoolbox（编码也是它在干的时候才用：英特尔虚拟机上编码起不来，解码不报错，画面右半边的颜色却是花的），别的系统照旧处理器解；
 // CREATOR_CUT_HWDEC=0 关掉，写成下面认得的接口名就用那一个（几块显卡时指定、测试里造「起不来」）。这次运行里显卡解码起不来过一次（那一段已经换处理器解码重做），以后就不再试。
 // 量过（2160×1080 HEVC 剪成 30 秒）：画面那条 ffmpeg 处理器解码 23.9 到 29.0 秒，cuda 6.1 到 10.1 秒，d3d11va 8.0 到 13.0 秒，三种逐帧画面和编出来的码流都一样
 let hwOff=false,tornBefore=false;const HW_API=['cuda','d3d11va','dxva2','qsv','vaapi','vulkan','videotoolbox'];
 const hwDec=enc=>{const e=String(process.env.CREATOR_CUT_HWDEC||'');if(hwOff||e==='0')return null;if(HW_API.includes(e))return ['-hwaccel',e];
-  return enc==='h264_nvenc'?['-hwaccel','cuda']:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'?['-hwaccel','videotoolbox']:null;};
+  return enc==='h264_nvenc'?['-hwaccel','cuda']:process.platform==='win32'?['-hwaccel','d3d11va']:process.platform==='darwin'&&/_videotoolbox$/.test(enc)?['-hwaccel','videotoolbox']:null;};
 const noHw=args=>{const a=[];for(let i=0;i<args.length;i++){if(args[i]==='-hwaccel'){i++;continue;}a.push(args[i]);}return a;};
 
 // ---- 素材 ----
@@ -820,6 +820,9 @@ const mcache=new Map();
 async function leapsOf(exe,abs,index,begin,duration,j){if(j&&j.stopped)return null;const step=Math.max(2,Math.ceil(duration/400)),at=Array.from({length:Math.max(1,Math.ceil(duration/step))},(_,i)=>i*step);
   let off;try{const job=media.run(['-v','error','-select_streams',String(index),'-read_intervals',at.map(t=>(t+begin).toFixed(6)+'%+#1').join(','),'-show_entries','packet=pts_time','-of','csv=p=0',abs],{exe,max:1e6});if(j)off=track(j,job);const r=await job.promise;
     if(r.code!==0||r.killed)return null;const on=r.out.toString('utf8').split(/\s+/).filter(Boolean).map(l=>parseFloat(l)-begin);return on.length&&on.length<=at.length&&on.every(Number.isFinite)?on.map((x,i)=>[at[i],x]):undefined;}catch{return null;}finally{if(off)off();}}
+// 苹果包里的 ffmpeg 8 解照片时照 EXIF 里的方向转正，ffprobe 报的宽高却是没转的（手机竖着拍的照片都这样），照没转的摆就压扁了：问第一帧要转多少
+async function photoTurn(exe,abs){try{const r=await media.run(['-v','error','-select_streams','v:0','-read_intervals','%+#1','-show_entries','frame_side_data=rotation','-of','json',abs],{exe,max:1e6}).promise;
+  for(const f of JSON.parse(r.out.toString('utf8')).frames||[])for(const sd of f.side_data_list||[])if(typeof sd.rotation==='number')return sd.rotation;}catch{}return 0;}
 // ts、mpg：whole.ask 里那几个时刻，前面最近的完整帧各在哪，记下该从第几秒读起（它的解码时刻再往前 1 秒；ts 跳转认的是解码时刻，帧率低、带 B 帧时比画面的时刻早不少）。
 // 先看前面 3 秒，没有再看 13、26、52 秒……每回只读还没读过的那一截，所有时刻一次问完；一直到开头都没有、没问成的记 0，从头读。按停杀掉的不记
 async function wholesOf(m,j){const w=m.whole,exe=media.ffprobe(),zero=m.early?m.early.at:0;let left=[...w.ask].map(k=>({k,s:+k,lo:+k}));w.ask.clear();
@@ -853,6 +856,7 @@ async function probeMedia(hit,j0){const key=hit.abs+'|'+hit.st.size+'|'+hit.st.m
   const ss=Array.isArray(j.streams)?j.streams:[];const v=ss.find(s=>s.codec_type==='video'&&!(s.disposition&&s.disposition.attached_pic));const a=ss.find(s=>s.codec_type==='audio');
   const kind=media.kindOf(hit.abs);let pw=v?+v.width||0:0,ph=v?+v.height||0:0;
   let rot=0;for(const sd of (v&&v.side_data_list)||[])if(typeof sd.rotation==='number')rot=sd.rotation;if(!rot&&v&&v.tags&&v.tags.rotate)rot=+v.tags.rotate||0;
+  if(process.platform==='darwin'&&kind==='image'&&v)rot=await photoTurn(exe,hit.abs);
   const sarM=/^(\d+):(\d+)$/.exec(v&&v.sample_aspect_ratio||'');const sar=sarM&&+sarM[1]>0&&+sarM[2]>0?sarM[1]/sarM[2]:1;
   let dw=pw*sar,dh=ph;if(Math.abs(rot)%180===90){[pw,ph]=[ph,pw];[dw,dh]=[dh,dw];}
   const cs=v&&v.color_space||'';const yuv=v&&/^yuv|^nv|^p0/.test(v.pix_fmt||'');
@@ -910,7 +914,7 @@ function pngSize(b){if(!b||b.length<24||b.readUInt32BE(0)!==0x89504e47||b.readUI
 // ---- 跑起来 ----
 let cur=null;// 正在导出的那一个（同一时刻只许一个）
 // 试看片（插件出片带 --draft）放在这件活的草稿区：只认项目里 .creator/scratch/ 下面的文件夹（剪辑页不会给这一项），按真实路径核过还在那里面
-function draftDirOf(folder,dir){const b=fs.realpathSync.native(folder),box=path.join(b,'.creator','scratch'),want=path.resolve(String(dir||''));
+function draftDirOf(folder,dir){const b=fs.realpathSync.native(folder),box=path.join(b,'.creator','scratch'),want=path.resolve(require('./export-options.cjs').own(String(dir||'')));
   if(!inside.within(box,want))throw Error('试看片只能放在项目的草稿区（.creator/scratch）里。');fs.mkdirSync(want,{recursive:true});
   const real=fs.realpathSync.native(want);if(!inside.within(fs.realpathSync.native(box),real))throw Error(inside.OUT);return real;}
 function dirOf(folder,rel){const abs=inside.target(folder,rel);const dir=path.dirname(abs);fs.mkdirSync(dir,{recursive:true});
@@ -1027,9 +1031,9 @@ function notePid(j,pid,live){
 function track(j,r){(j.runs||(j.runs=new Set())).add(r);j.run=r;const off=()=>{j.runs.delete(r);if(j.run===r)j.run=null;};return off;}
 function checkedRun(j,args,options){
   if(j.strict){
-    const tmp=j.guard.temp(j.tmp);
+    const tmp=j.guard.temp(j.tmp),home=process.platform==='darwin'?fs.realpathSync.native(j.folder):j.folder;   // 苹果：素材给的是真实路径，/tmp、/var 这类写法要先换成真的才算得出相对路径
     for(const arg of args){
-      if(path.isAbsolute(arg))j.guard.source(path.relative(j.folder,arg).split(path.sep).join('/'));
+      if(path.isAbsolute(arg))j.guard.source(path.relative(home,arg).split(path.sep).join('/'));
       else if(/^[a-z0-9_]+\.(?:png|wav|m4a|mp3|txt|ffconcat|mp4|mov)$/i.test(arg)){
         const st=fs.lstatSync(path.join(tmp,arg),{throwIfNoEntry:false});
         if(st&&(!st.isFile()||st.nlink!==1))throw Error(inside.OUT);
@@ -1107,11 +1111,13 @@ function broke(enc,e){const text=String(e&&(e.detail??e.ff??e.last)||''),code=e&
   if(/video encoding failed|Error (?:submitting (?:a )?(?:video )?frame to the encoder|encoding a frame)|OpenEncodeSession|EncodePicture/i.test(text))return true;
   if(/Error (?:writing|muxing|closing file|opening (?:input|output))|filter|before EOF|Error (?:while )?decoding|Invalid NAL|moov atom|not divisible/i.test(text))return false;
   return new RegExp('\\[(?:vost#\\S*/)?'+name+' @ [^\\n]*(?:error|fail|invalid)','i').test(text)||!text.trim()&&(code>=0xC0000000&&code<0xD0000000&&code!==0xC000013A&&code!==0xC0000142||[-4,-6,-7,-8,-11].includes(code));}
+// 苹果：试编只编一小张，真出片时系统的编码器还可能不接（画幅太大、竖着的 4K、正被别的软件占着），说法和显卡的不一样，也有不报错、少出几帧的
+const balked=(enc,e)=>enc==='h264_videotoolbox'&&(e?.message==='帧数不对'||encoderBroke(e?.detail||e?.message));
 // 断了以后换哪一种：同一份 ffmpeg 里挨个试没断过的显卡编码，都不行用处理器；没有别的了回 null
 async function following(gone,p=lastProbe&&lastProbe.p){if(!p||!p.ffmpeg)return null;
   for(const e of wanted(p))if(!gone.includes(e)&&await tryEncoder(e,p)==='ok')return e;
   return p.cpu&&!gone.includes('libx264')?'libx264':null;}
-const encoderBroke=d=>/nvenc|qsv|amf|libx264|encoder/i.test(String(d||''))&&/init|open|fail|error/i.test(String(d||''));
+const encoderBroke=d=>/nvenc|qsv|amf|videotoolbox|libx264|encoder/i.test(String(d||''))&&/init|open|fail|error/i.test(String(d||''));
 function why(e,stage){const d=String(e&&(e.detail||e.message)||'');
   if(/No space left|ENOSPC|not enough space/i.test(d))return '磁盘空间不够，没有导出完。';
   if(encoderBroke(d))return '编码器出错了，没有导出完。可以重启软件，或者换一档画质再试。';
@@ -1127,7 +1133,7 @@ async function setLoudness(j,pl,m,T){m={...m,to:pl.loud.target,flat:-Infinity};l
     how=nextGain(m,how,got,n);}
   // 内容顶住了、到不了目标：把要先调低的几处交出去
   if(last.short&&tops)j.loud.spots=hold(tops,{...m,got:j.loud.got??-Infinity},last.ceil-0.3,pl.range?pl.range.from:0);}
-async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};const pl=j.plan,T=n=>path.join(j.guard?j.guard.temp(j.tmp):j.tmp,n);let result=null;
+async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};let pl=j.plan;const T=n=>path.join(j.guard?j.guard.temp(j.tmp):j.tmp,n);let result=null;
   const tick=setInterval(()=>send('export-progress',progress(j)),500);if(tick.unref)tick.unref();send('export-progress',progress(j));
   // 先做声音（混音、调响度、量静音和响度），再做画面（一段段编码、顺手量黑屏）。两边同时做时，限制并发的环境里会冻住其中一个 ffmpeg，
   // 忙的时候反而更慢，没有稳定的好处，所以一先一后；省下的是出完片再整片解码一遍量黑屏、静音的那一步
@@ -1144,7 +1150,7 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
     const src=['-f','concat','-safe','0','-i','a.ffconcat'];t0=Date.now();
     j.heard=await listen(j,['-hide_banner','-nostdin','-nostats',...src,'-vn','-af',LISTEN(),'-f','null','-']);j.heardSec=(Date.now()-t0)/1000;};
   const picture=async()=>{for(;;)try{return await shoot();}catch(e){
-    if(e===STOP||j.stopped||!j.swap||!broke(j.encoder,e))throw e;
+    if(e===STOP||j.stopped||!j.swap||!broke(j.encoder,e)&&!balked(j.encoder,e))throw e;
     if(j.ffmpegId)forget(j.ffmpegId,j.encoder);if(!await j.swap())throw e;j.framesDone=0;j.cur=0;}};
   const shoot=async()=>{j.stage='video';
     for(const v of pl.video){if(j.stopped||j.failed)throw STOP;
@@ -1152,7 +1158,7 @@ async function runJob(j,ctx){const send=(t,d)=>{try{ctx.send(t,d);}catch{}};cons
       // 只有一段画面：这一条直接出成片（带上做好的声音），后面不再合成
       const args=pl.direct?pl.direct(j.loud?['-i',pl.loud.file]:['-f','concat','-safe','0','-i','a.ffconcat'],!!j.loud):v.args;
       const torn=()=>v.hw&&v.taps.some(x=>fs.statSync(T(x.file),{throwIfNoEntry:false})?.size>0);
-      try{await go(args);if(torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn||broke(j.encoder,e))throw e;
+      try{const x=await go(args);if(v.hw&&x.lost||torn())throw Object.assign(Error('显卡解出来的画面缺了一块'),{torn:true});}catch(e){if(e===STOP||j.stopped||!v.hw||pl.branches&&!e.torn||broke(j.encoder,e))throw e;
         // 显卡解码起不来（驱动坏了、显卡被别的程序占满、被关掉），或者解出来的画面缺了一块：这一段换处理器解码重做一遍，编码照旧用显卡；滤镜图里的 format 在处理器解码时什么都不做，
         // 出的画面和显卡解的一样。起不来的，以后这次运行不再试显卡解码；缺一块的可能只是碰巧那一下，下次照旧用显卡（每次都有旁路看着），再缺一次才不试了。结果里 decoder 照实写 cpu
         if(!e.torn||tornBefore)hwOff=true;else tornBefore=true;j.cpuDecoded=true;got=-1;j.cur=0;fs.writeFileSync(T(v.name+'.txt'),noTap(v.script,v.taps));await go(noHw(args));}

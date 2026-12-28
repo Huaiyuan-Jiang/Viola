@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
   var doc = root.document;
-  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = root.CreatorMac ? root.CreatorMac.say(text) : text; return e; }
   function button(cls, text, on) { var b = el('button', cls, text); b.type = 'button'; b.onclick = on; return b; }
   function message(node, text) { node.textContent = text; node.classList.remove('hidden'); }
   function open(api, feedback) {

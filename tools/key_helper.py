@@ -14,6 +14,20 @@ SAFE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
 GENERIC, LOCAL_MACHINE, NOT_FOUND, MAX_BYTES = 1, 2, 1168, 2560
 
 
+def _onmac():
+    """macOS: the login keychain, through core/onmac.py. Loaded by its path: the apiKeyHelper runs isolated (-I), where nothing of the software is importable."""
+    if _onmac.module is None:
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('creator_onmac', Path(__file__).resolve().parents[1] / 'core' / 'onmac.py')
+        _onmac.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_onmac.module)
+    return _onmac.module
+
+
+_onmac.module = None
+
+
 class Credential(c.Structure):
     _fields_ = [
         ('Flags', w.DWORD), ('Type', w.DWORD), ('TargetName', w.LPWSTR),
@@ -70,6 +84,9 @@ class Vault:
         if self.memory is not None:
             self.memory[target] = key
             return
+        if sys.platform == 'darwin':
+            _onmac().keychain_set(target, key)
+            return
         raw = key.encode('ascii')
         buffer = (c.c_ubyte * len(raw)).from_buffer_copy(raw)
         record = Credential(Type=GENERIC, TargetName=target, CredentialBlobSize=len(raw),
@@ -84,6 +101,9 @@ class Vault:
         target = self.target(slot)
         if self.memory is not None:
             return target in self.memory if exists else self.memory.get(target)
+        if sys.platform == 'darwin':
+            found = _onmac().keychain_get(target)
+            return found is not None if exists else found
         api, record = self._api(), c.POINTER(Credential)()
         if not api.CredReadW(target, GENERIC, 0, c.byref(record)):
             if c.get_last_error() == NOT_FOUND:
@@ -106,6 +126,8 @@ class Vault:
         target = self.target(slot)
         if self.memory is not None:
             return self.memory.pop(target, None) is not None
+        if sys.platform == 'darwin':
+            return _onmac().keychain_delete(target)
         if self._api().CredDeleteW(target, GENERIC, 0):
             return True
         if c.get_last_error() == NOT_FOUND:

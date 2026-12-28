@@ -12,7 +12,8 @@ def engine():
 
 
 def sculta_argv():
+    from ..engine import for_here
     e = engine()
-    if e is None:
+    if e is None or not os.environ.get('CREATOR_ANIM_ENGINE', '').strip() and not for_here(e):
         return None
     return [sys.executable, '-B', str(e), 'sculta']

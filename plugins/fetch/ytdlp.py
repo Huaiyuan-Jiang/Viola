@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import net
-from .common import OUT, Bad, checked_folder, safe_url, write_record
+from .common import OUT, Bad, checked_folder, put_new, safe_url, write_record
 from .temp_folder import TempFolder
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -184,7 +184,7 @@ def _download(url, work, temporary, audio, timeout, approved):
             raise Bad('下载结果不是素材目录里的普通文件。')
         target = checked_folder(top, OUT, create=False) / source.name
         try:
-            publish = os.rename if os.name == 'nt' else os.link
+            publish = os.rename if os.name == 'nt' else put_new if sys.platform == 'darwin' else os.link
             publish(source, target)
         except FileExistsError:
             raise Bad(f'{target.name} 已存在，保留原文件。') from None

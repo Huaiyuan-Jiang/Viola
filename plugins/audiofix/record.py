@@ -3,6 +3,7 @@
 录完量峰值和响度：整段几乎是静音（虚拟声卡、麦克风被关、系统没给权限）就照实说、不留文件。"""
 import re
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -21,8 +22,22 @@ HOW = ('录旁白：先用 tell owner 跟用户说一声「要开始录了，对
        '录好的放 素材/录音/，回话给长度、响度、峰值和放进时间线的命令；录到的是静音（虚拟声卡、麦克风被关、系统没给权限）会照实说。')
 
 
+def mac_devices():
+    """苹果上 ffmpeg 用 avfoundation 列：「AVFoundation audio devices:」这一行往后的才是麦克风，每行末尾是 [序号] 名字。"""
+    done = ff.call([ff.find_tool('ffmpeg'), '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', ''], 20)
+    out, sound = [], False
+    for raw in done.stderr.decode('utf-8', 'replace').splitlines():
+        if 'AVFoundation' in raw and 'devices:' in raw:
+            sound = 'audio devices:' in raw
+        elif sound and (m := re.search(r'\] \[(\d+)\] (.+?)\s*$', raw)):
+            out.append((m[2], m[1]))
+    return out
+
+
 def devices():
     """[(名字, 备用名)]：DirectShow 里的音频输入设备。"""
+    if sys.platform == 'darwin':
+        return mac_devices()
     done = ff.call([ff.find_tool('ffmpeg'), '-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], 20)
     text = done.stderr.decode('utf-8', 'replace')
     out, last = [], None
@@ -47,6 +62,66 @@ def opens(device):
 
 NO_MIC = ('没有麦克风就请用户用手机录好，把文件拖进对话；或者插上耳机麦克风、USB 麦克风再录。'
           '笔记本自带的麦克风要在 Windows 设置 → 隐私和安全性 → 麦克风 里允许桌面应用使用。')
+if sys.platform == 'darwin':
+    NO_MIC = ('没有麦克风就请用户用手机录好，把文件拖进对话，或者插上耳机麦克风、USB 麦克风再录。'
+              '如果是笔记本自带的麦克风，打开「系统设置」，点「隐私与安全性」，再点「麦克风」，把「小薇」右边的开关打开，然后退出小薇，重新打开再录。')
+
+
+# 苹果上让不让用麦克风是系统记着的：0 还没问过，1、2 不让，3 让。每次另起一个进程去问，同一个进程里问到的可能是旧的
+_MIC = ('import ctypes as c;c.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");o=c.CDLL("/usr/lib/libobjc.A.dylib")\n'
+        'for f in (o.objc_getClass,o.sel_registerName):f.restype,f.argtypes=c.c_void_p,[c.c_char_p]\n'
+        'def send(back,*kinds):return c.CFUNCTYPE(back,c.c_void_p,c.c_void_p,*kinds)(("objc_msgSend",o))\n'
+        'w=send(c.c_void_p,c.c_char_p)(o.objc_getClass(b"NSString"),o.sel_registerName(b"stringWithUTF8String:"),b"soun")\n'
+        'print(send(c.c_long,c.c_void_p)(o.objc_getClass(b"AVCaptureDevice"),o.sel_registerName(b"authorizationStatusForMediaType:"),w))')
+# 系统「声音」设置里选的那个麦克风叫什么
+_MAIN = _MIC.rsplit('\n', 1)[0] + ('\nd=send(c.c_void_p,c.c_void_p)(o.objc_getClass(b"AVCaptureDevice"),o.sel_registerName(b"defaultDeviceWithMediaType:"),w)\n'
+                                   'n=d and send(c.c_void_p)(d,o.sel_registerName(b"localizedName"))\n'
+                                   'import sys;sys.stdout.buffer.write((n and send(c.c_char_p)(n,o.sel_registerName(b"UTF8String"))) or b"")')
+MIC_ASK = 60   # 系统弹框问的时候，最多等用户这么多秒
+MIC_NO = ('系统没让小薇用麦克风，录不了。请用户打开「系统设置」，点「隐私与安全性」，再点「麦克风」，把「小薇」右边的开关打开，然后退出小薇，重新打开再录。'
+          '不想打开也行：用手机录好，把文件拖进对话。')
+MIC_AGAIN = '系统让小薇用麦克风了，不过等用户点那个框花了些时间，还没开始录。告诉用户要开始了，再运行一次刚才的命令。'
+MIC_WAIT = f'系统弹了一个框，问让不让小薇用麦克风，等了 {MIC_ASK} 秒没有人点，还没开始录。请用户在那个框里点「允许」，再录一次。'
+
+
+def mac_mic():
+    """'yes' 让用，'no' 不让，'ask' 还没问过，'' 查不出来（照原来的录）。"""
+    try:
+        done = ff.call([sys.executable, '-I', '-B', '-c', _MIC], 15)
+    except (OSError, Bad):
+        return ''
+    return {'0': 'ask', '1': 'no', '2': 'no', '3': 'yes'}.get(done.stdout.decode('ascii', 'replace').strip(), '')
+
+
+def first_choice(good):
+    """没指定用哪个时用哪个：苹果上是系统「声音」里选的那个，列表里排第一的常是虚拟声卡，打得开、录到的全是静音；问不出来就照旧用第一个。"""
+    if sys.platform == 'darwin' and len(good) > 1:
+        try:
+            name = ff.call([sys.executable, '-I', '-B', '-c', _MAIN], 15).stdout.decode('utf-8', 'replace').strip()
+        except (OSError, Bad):
+            name = ''
+        if name in good:
+            return name
+    return good[0]
+
+
+def mac_allowed(room):
+    """苹果上录以前先看系统让不让。没问过就先碰一下麦克风，系统会弹框，等用户点完再开始，不把等的这一会儿当成没听到说话。
+    让录回空，不然回给用户的话。room：等框最多能占几秒，等得更久这一次调用就录不完了，请 AI 再来一次（None 是在后台录，不限）。"""
+    state, began, asked = mac_mic(), time.monotonic(), False
+    if state == 'ask' and (found := devices()):
+        asked = True
+        touch = subprocess.Popen([ff.find_tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'quiet', *source_args(found[0][0]), '-t', '0.3', '-f', 'null', '-'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        try:
+            while (state := mac_mic()) == 'ask' and time.monotonic() - began < MIC_ASK:
+                time.sleep(0.5)
+        finally:
+            touch.kill()
+            touch.wait()
+    if state == 'yes' and asked and room is not None and time.monotonic() - began > room:
+        return MIC_AGAIN
+    return {'no': MIC_NO, 'ask': MIC_WAIT if asked else ''}.get(state, '')
 
 
 def usable():
@@ -62,7 +137,7 @@ def listing():
     text = '这台电脑列出的录音设备：' + '；'.join(f'「{n}」' + ('能录' if ok else '打不开（不是能用的真麦克风，多半是虚拟声卡，或者驱动、权限有问题）') for n, ok in found) + '。'
     if not good:
         return text + '一个能录的都没有。' + NO_MIC, 1
-    return text + f'录的时候不写 --device 就用「{good[0]}」，指定写 --device "名字"。', 0
+    return text + f'录的时候不写 --device 就用「{first_choice(good)}」，指定写 --device "名字"。', 0
 
 
 def unique(work, stem):
@@ -76,6 +151,9 @@ def unique(work, stem):
 
 def source_args(device):
     """ffmpeg 读麦克风的输入参数（测试里换成假的声音）。"""
+    if sys.platform == 'darwin':   # 名字里可能有冒号，照序号给；设备拔了、换了，就照名字
+        at = next((n for name, n in devices() if name == device), device)
+        return ['-f', 'avfoundation', '-i', f':{at}']
     return ['-f', 'dshow', '-audio_buffer_size', '50', '-i', f'audio={device}']
 
 
@@ -130,6 +208,10 @@ def capture(device, seconds, stop_after, wait, clock=time.monotonic):
 
 def plain_error(err, device):
     low = err.lower()
+    if sys.platform == 'darwin':
+        if 'audio device not found' in low or 'invalid audio device' in low:
+            return f'找不到叫「{device}」的麦克风。用 audiofix record --list 看这台电脑有哪些。'
+        return f'麦克风打不开（{ff.tail(err)}）。' + NO_MIC
     if 'could not find audio only device' in low or 'could not find' in low and 'device' in low:
         if any(n == device for n, _ in devices()):
             return f'「{device}」在设备列表里，但打不开，不是能录音的真麦克风（多半是虚拟声卡）。' + NO_MIC
@@ -152,6 +234,8 @@ def save(path, x):
 def run(a, work, ctx):
     if np is None:
         raise Bad('这台电脑的 Python 没装 numpy，录不了（要边录边量）。')
+    if sys.platform == 'darwin' and (no := mac_allowed(None if a.list or ctx.get('later') else max(5, FOREGROUND + 10 - a.seconds))):
+        return no, 1
     if a.list:
         return listing()
     for k, lo, hi in (('seconds', 2, 3600), ('stop_after', 0.5, 30), ('wait', 2, 120)):
@@ -166,13 +250,13 @@ def run(a, work, ctx):
         good = [n for n, ok in usable() if ok]
         if not good:
             return listing()[0], 1
-        device = good[0]
+        device = first_choice(good)
     x, why, started = capture(device, a.seconds, a.stop_after, a.wait)
     total = len(x) / SR
     peak = 20 * np.log10(max(float(np.abs(x.astype(np.int32)).max(initial=0)) / 32768, 1e-9))
     if started is None or peak < SILENT_DB:
         return (f'用「{device}」录了 {total:.1f} 秒，{why or "停了"}，录到的几乎是静音（峰值 {peak:.0f} dBFS），没有留文件。'
-                '常见原因：这是虚拟声卡不是真麦克风；麦克风静音了或音量调到 0；Windows 隐私设置没允许桌面应用用麦克风。'
+                '常见原因：这是虚拟声卡不是真麦克风；麦克风静音了或音量调到 0；' + ('「系统设置」的「隐私与安全性」里，没打开小薇的「麦克风」权限。' if sys.platform == 'darwin' else 'Windows 隐私设置没允许桌面应用用麦克风。') +
                 '用 audiofix record --list 看有哪些设备，换 --device 再录；没有麦克风就请用户用手机录好，把文件拖进对话。'), 1
     begin = max(0, int((started - 0.3) * SR))
     end = len(x)

@@ -13,6 +13,7 @@ import queue
 import re
 import socket
 import stat
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -286,7 +287,7 @@ class RemoteDaemon:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
-            allow_reuse_address = False
+            allow_reuse_address = sys.platform == 'darwin'   # 苹果上关掉再开，端口要等一分钟才让用；Windows 上开着它会和别人抢同一个端口
             address_family = family
             request_queue_size = 64
 

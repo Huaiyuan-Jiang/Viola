@@ -14,7 +14,7 @@ const IDLE_CLOSE_MS = 20000;   // 不在眼前、手上没活这么久，就关�
 const SPARE_CLOSE_MS = 5 * 60000;   // 先备好的那个后台这么久没用上就关掉
 const GONE = '这个项目已经不在开着的项目里了，回到那个项目再试一次。';
 
-const keyOf = folder => { const p = path.resolve(String(folder || '')); return process.platform === 'win32' ? p.toLowerCase() : p; };
+const keyOf = folder => { const p = path.resolve(String(folder || '')); return process.platform === 'win32' ? p.toLowerCase() : process.platform === 'darwin' ? p.normalize('NFC') : p; };   // 苹果：老格式的盘把 é、が 拆开存，真实路径和页面给的写法不一样，不收成一种会当成两个项目，第二次就打不开
 // 打开、选中时按真实路径找桥接：同一个项目经目录联接、别的写法再开一次，用的还是开着的那一个。原来按页面给的写法找，找不到就另起一个，
 // 真桥接认真实路径、项目锁在头一个桥接手里，回「另一个窗口正在使用这个项目」。读不到真实路径（不在了）照原写法，桥接自己会说找不到
 const realKey = folder => { try { return keyOf(fs.realpathSync.native(String(folder || ''))); } catch { return keyOf(folder); } };
@@ -54,7 +54,7 @@ class Bridges {
     spare.ready.catch(() => { if (this.spare !== spare) return; this.spare = null; if (!t.dead) t.close().catch(() => {}); });   // 已经给项目用上的不收
     return spare.ready;
   }
-  freemem() { return require('node:os').freemem(); }
+  freemem() { return require('./free-mem.cjs').freeMem(); }
   // 拿一个桥接来管这个项目：有备着的用备着的，没有就当场起。备到一半的也用：它已经起了一阵，比再起一个快，也不用两个一起起、慢的电脑上互相拖
   take(folder) {
     const s = this.spare; this.spare = null;

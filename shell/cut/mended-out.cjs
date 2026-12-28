@@ -175,6 +175,7 @@ async function board(folder,n,d,spans,told){const look={};let swapped=0;
     look[spot(c)]={media:await still(folder,{media:hit.media,in:t0,lim:hit.post&&!spans.has(hit.media)?[-Infinity,hit.freeze?Infinity:b]:fence(spans.get(hit.media)||[],hit.in,b)},null,480),at:0};}
   return {ok:true,changed:false,look,swapped,...told,bare:[]};}
 async function start(){let req=null,r=null;
+  if(process.platform==='darwin')try{require('./headless.cjs').behind(require('electron').app);}catch{}
   try{req=JSON.parse(fs.readFileSync(process.env.CREATOR_CUT_MENDED,'utf8'));}catch{return 2;}
   try{r=await mend(req);}catch(e){r=e&&e.code==='CUT'?{cut:e.message}:{error:String(e&&e.message||e).slice(0,400)};}
   try{fs.writeFileSync(req.result+'.tmp',JSON.stringify(r));fs.renameSync(req.result+'.tmp',req.result);}catch{return 2;}

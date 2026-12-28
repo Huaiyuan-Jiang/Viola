@@ -208,6 +208,10 @@ def canvas_from(work, ep, size, fps):
 
 DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc'),
                  'bold': ('msyhbd.ttc', 'PingFang.ttc', 'NotoSansCJK-Bold.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc')}
+if sys.platform == 'darwin':   # 冬青黑体每台都有、打得开；苹方在新系统上不一定有，排在后面
+    DEFAULT_FONTS = {'regular': ('Hiragino Sans GB.ttc', 'STHeiti Light.ttc', 'PingFang.ttc', 'Songti.ttc', 'Arial Unicode.ttf'),
+                     'bold': ('Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'PingFang.ttc', 'Songti.ttc', 'Arial Unicode.ttf')}
+FONT_EXAMPLE = 'Songti.ttc' if sys.platform == 'darwin' else 'msyh.ttc'
 
 
 def system_fonts():
@@ -216,7 +220,8 @@ def system_fonts():
     if sys.platform == 'win32':
         out.append(Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), *([Path(os.environ['CREATOR_USER_FONTS'])] if os.environ.get('CREATOR_USER_FONTS') else [])]   # 用户自己装的字体在哪由核心告诉（core/onmac.py 的 for_plugins）
+        out += sorted(Path('/System/Library/AssetsV2').glob('com_apple_MobileAsset_Font*'))   # 苹方、楷体这些系统按需下载的，新系统放在这里，不一定有
     else:
         out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
     return [p for p in out if p.is_dir()]
@@ -236,7 +241,7 @@ def font_file(work, given, bold=False):
             for p in (folder / Path(raw).name, *folder.rglob(Path(raw).name)):
                 if p.is_file():
                     return p
-        raise Bad(f'找不到字体文件 {given}。写项目里的相对路径（先把字体文件复制进项目），或系统字体文件夹里的文件名（比如 msyh.ttc）。字体文件不放进软件。')
+        raise Bad(f'找不到字体文件 {given}。写项目里的相对路径（先把字体文件复制进项目），或系统字体文件夹里的文件名（比如 {FONT_EXAMPLE}）。字体文件不放进软件。')
     for name in DEFAULT_FONTS['bold' if bold else 'regular']:
         for folder in system_fonts():
             p = folder / name
@@ -327,8 +332,16 @@ class Mov:
                 if os.name == 'nt':
                     self.part.rename(target)
                 else:
-                    os.link(self.part, target)
-                    self.part.unlink()
+                    try:
+                        os.link(self.part, target)
+                    except FileExistsError:
+                        raise
+                    except OSError:   # 苹果上 exFAT 的移动硬盘、网络盘做不了硬链接：先占住名字，再把写好的换上去
+                        if sys.platform != 'darwin':
+                            raise
+                        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+                        self.part.replace(target)
+                    self.part.unlink(missing_ok=sys.platform == 'darwin')
                 self.path = target
                 break
             except FileExistsError:

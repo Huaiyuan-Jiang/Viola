@@ -27,7 +27,8 @@ class Bad(media.LookError):
 
 
 def font(size):
-    for name in ('msyh.ttc', 'msyhbd.ttc', 'simhei.ttf', 'NotoSansCJK-Regular.ttc', 'PingFang.ttc'):
+    for name in ('msyh.ttc', 'msyhbd.ttc', 'simhei.ttf', 'NotoSansCJK-Regular.ttc', 'PingFang.ttc',
+                 '/System/Library/Fonts/Hiragino Sans GB.ttc', '/System/Library/Fonts/STHeiti Light.ttc'):   # 苹方是按需下载的，苹果上靠后面这两种自带的
         try:
             return ImageFont.truetype(name, size)
         except OSError:

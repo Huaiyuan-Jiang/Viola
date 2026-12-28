@@ -11,7 +11,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-SKIP_TOP = {'.creator', '素材', '时间线'}   # 用户的素材和做到一半的东西不算交出去的
+SKIP_TOP = {'.creator', '素材', '时间线', *(['原片备份'] if sys.platform == 'darwin' else [])}   # 用户的素材和做到一半的东西不算交出去的
 MOST_FILES, MOST_DEPTH = 5000, 6
 VIDEO = ('.mp4', '.mov', '.mkv', '.webm')
 IMAGE = ('.png', '.jpg', '.jpeg', '.webp')

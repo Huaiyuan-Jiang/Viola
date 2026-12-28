@@ -296,6 +296,7 @@ function reply(out) {
 // 结束这条命令和它起的子进程（都是软件自己起的；Windows 上只 kill 父进程，它起的子命令行还会留着）
 function killTree(child) {
   if (process.platform === 'win32' && child.pid) { try { cp.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true}); return; } catch (e) { /* 退回 kill */ } }
+  if (process.platform === 'darwin') require('./kill-tree.cjs').killTree(child.pid);
   try { child.kill(); } catch (e) { /* 已经结束 */ }
 }
 // 交出去一次（随包脚本或设置里的命令）。回 {to, state, code, id, shotDropped, tooBig, why, reason?}，state 是

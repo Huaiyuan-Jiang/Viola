@@ -21,6 +21,8 @@
   "/lib",
   "/System",
   "/Library",
+  "/Applications",
+  "~/Library/Caches",
   "/dev",
   "/proc",
   "/var",

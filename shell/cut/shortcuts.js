@@ -1,6 +1,7 @@
 // 每个操作有固定编号，主键和备用键都能单独改。个人设置只保存在本机。
 (function(root){
   'use strict';
+  const MAC=root&&root.CreatorMac||null;   // 只有苹果上有（ui/os-mac.js）：存的键名还写 Ctrl，按的是 Command，显示成 ⌘
   const groups=[
     ['片段剪辑',[
       ['split','在播放头处分割','Ctrl+B','分割'],['left','剪掉左侧','Q','向左裁剪'],['right','剪掉右侧','W','向右裁剪'],
@@ -26,6 +27,8 @@
       ['fit','时间线适配窗口','Shift+Z','缩放 适应 把整条时间线放进一屏'],['export','导出视频','Ctrl+E','导出'],['help','查看快捷键','?','帮助 打开快捷键']]]
   ];
   const rows=groups.flatMap(([,items])=>items);
+  // 苹果键盘上的删除键就是 Backspace，笔记本没有 Delete：主键换成它
+  if(MAC)for(const r of rows){if(r[0]==='del')r[2]='Backspace / Delete';if(r[0]==='ripple')r[2]='Shift+Backspace / Ctrl+Shift+D';}
   const defaults=Object.fromEntries(rows.map(([id,,keys])=>[id,keys]));
   const storageKey='cut.shortcuts.v1';
   // 成套换键：只写和默认不一样的。Pr 是 Premiere Pro 在 Windows 上的默认键位（对着 Adobe 帮助核过这几个，加上没改的 Q、W、Ctrl+D、M；别的没逐个核）。
@@ -34,6 +37,7 @@
     default:{},
     pr:{split:'Ctrl+K',ripple:'Shift+Delete / Shift+Backspace',clear:'Ctrl+Shift+X',snap:'S',zoomIn:'=',zoomOut:'-',fit:'\\',export:'Ctrl+M',help:'Ctrl+Alt+K'}
   };
+  if(MAC)presets.pr.ripple='Shift+Backspace / Shift+Delete';
   const presetNames={default:'默认键位',pr:'Pr 键位'};
   const mapOf=name=>Object.hasOwn(presets,name)?{...defaults,...presets[name]}:null;
   // 这份键表是哪一套：default、pr，都不是就是 custom（用户自己改过）
@@ -43,13 +47,14 @@
   const reserved=new Set(['Ctrl+,','Ctrl+Alt+,','F5','Ctrl+F5','Shift+F5','Ctrl+Shift+Delete','Ctrl+R','Ctrl+Shift+R','Ctrl+W','Ctrl+Shift+W','Ctrl+Q',
     'Ctrl+T','Ctrl+Shift+T','Ctrl+N','Ctrl+Shift+N','Ctrl+Shift+I','Ctrl+Shift+J','Ctrl+Shift+C',
     'Ctrl+Alt+Delete','Alt+空格','Alt+F4','Ctrl+F4','Shift+F10','Ctrl+空格','Ctrl+Shift+空格']);
+  if(MAC)for(const k of ['Ctrl+H','Ctrl+Alt+H','Ctrl+Shift+3','Ctrl+Shift+4','Ctrl+Shift+5'])reserved.add(k);   // 苹果系统自己占着：隐藏窗口、截图
   function composing(e){
-    return e.isComposing||e.keyCode===229||['Process','Dead','Unidentified','Compose'].includes(e.key);
+    return e.isComposing||e.keyCode===229||!(MAC&&e.altKey&&e.key==='Dead')&&['Process','Dead','Unidentified','Compose'].includes(e.key);   // 苹果上 Option+E 这几个报 Dead，不是在打字
   }
   function chord(e){
-    if(composing(e)||e.getModifierState?.('AltGraph')||e.metaKey&&e.ctrlKey)return '';
-    const ctrl=e.ctrlKey||e.metaKey, alt=e.altKey;
-    let key=e.key,shift=e.shiftKey;
+    if(composing(e)||e.getModifierState?.('AltGraph')||e.metaKey&&e.ctrlKey||MAC&&e.ctrlKey)return '';
+    const ctrl=MAC?MAC.mod(e):e.ctrlKey||e.metaKey, alt=e.altKey;
+    let key=MAC&&alt&&MAC.plainKey(e.code)||e.key,shift=e.shiftKey;
     if(typeof key!=='string'||!key)return '';
     if(!ctrl&&!alt&&(key==='?'||key==='/'&&shift))return '?';
     if(ctrl&&!alt&&['+','=','-','_'].includes(key))return ['+','='].includes(key)?'Ctrl+=':'Ctrl+-';
@@ -65,7 +70,7 @@
     if(typeof key!=='string'||!key||reserved.has(key))return false;
     const raw=key.split('+').pop();
     const name=Object.keys(special).find(k=>special[k]===raw)||raw;
-    return chord({key:name,ctrlKey:key.includes('Ctrl+'),altKey:key.includes('Alt+'),shiftKey:key.includes('Shift+')})===key;
+    return chord({key:name,[MAC?'metaKey':'ctrlKey']:key.includes('Ctrl+'),altKey:key.includes('Alt+'),shiftKey:key.includes('Shift+')})===key;
   }
   function indexOfKeys(map){
     const index=new Map();
@@ -91,10 +96,12 @@
     return {...defaults};
   }
   const labels={'空格':'空格键','左':'左方向键','右':'右方向键','上':'上方向键','下':'下方向键'};
-  const display=key=>key.replace(/空格|左|右|上|下/g,k=>labels[k]);
-  const fold=t=>t.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
+  const display=key=>{const t=key.replace(/空格|左|右|上|下/g,k=>labels[k]);return MAC?MAC.key(t):t;};
+  const fold0=t=>t.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
     .replace(/\bspace\b/g,'空格').replaceAll('ctrl++','ctrl+=').replace(/^shift\+\/$/,'?')
     .replaceAll('arrowleft','左').replaceAll('arrowright','右').replaceAll('arrowup','上').replaceAll('arrowdown','下');
+  // 苹果上写 cmd、command、ctrl、⌘ 都当同一个键找
+  const fold=!MAC?fold0:t=>fold0(t).replace(/command|cmd|ctrl/g,'⌘').replace(/option|opt|alt/g,'⌥').replace(/shift/g,'⇧').replace(/([⌘⌥⇧])\+/g,'$1');
   function matches(query,group,[id,name,,hint=''],map){
     const needle=fold(query);
     return [group,name,hint].some(t=>fold(t).includes(needle))||map[id].split(' / ').some(key=>fold(key).includes(needle)||fold(display(key)).includes(needle));
@@ -142,7 +149,9 @@
         for(const n of Object.keys(presets))if(diff(mapOf(n)).length<diff(mapOf(near)).length)near=n;
         const m=mapOf(near);out.near=near;out.own=Object.fromEntries(diff(m).map(([id])=>[id,[m[id],current[id]]]));}
       return out;}
-    return {label:id=>current[id],lookup:e=>index.get(chord(e)),edit,use,status,hold};
+    // 苹果上两个删除键当一个用：按的那个没绑，就照另一个找
+    const swap=k=>k.endsWith('Backspace')?k.slice(0,-9)+'Delete':k.endsWith('Delete')?k.slice(0,-6)+'Backspace':k;
+    return {label:id=>current[id],lookup:e=>{const k=chord(e);return index.get(k)||(MAC?index.get(swap(k)):undefined);},edit,use,status,hold};
   }
   function show(model,host,el,btn,onSave){
     const draft=model.edit();
@@ -234,7 +243,7 @@
   if(typeof module!=='undefined'&&module.exports)module.exports={create,groups,defaults,presets,presetNames,presetOf,mapOf,chord,composing,matches,show};
   if(root){
     const model=create(()=>root.localStorage);
-    root.CutShortcuts=Object.freeze({label:model.label,lookup:model.lookup,composing,use:model.use,status:model.status,presets:Object.keys(presets),
+    root.CutShortcuts=Object.freeze({label:MAC?id=>String(model.label(id)||'').split(' / ').map(display).join(' / '):model.label,lookup:model.lookup,composing,use:model.use,status:model.status,presets:Object.keys(presets),
       show:(...args)=>show(model,...args)});
   }
 })(typeof window==='undefined'?null:window);

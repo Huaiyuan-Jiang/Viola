@@ -49,7 +49,7 @@ async function mayLeave(page, ask = false, dialogs, accepted = []) {
 
 class SecondPage {
   // win：主窗口；make()：建一个和主窗口同样设置的视图；load(webContents)：加载那一页；changed(front)：前面换成了哪一页（主进程照它把消息发给谁、放谁的素材）
-  constructor({win, make, load, changed = () => {}, log = () => {}, freemem = () => require('node:os').freemem()}) {
+  constructor({win, make, load, changed = () => {}, log = () => {}, freemem = require('./free-mem.cjs').freeMem}) {
     Object.assign(this, {win, make, load, changed, log, freemem});
     this.view = null; this.ready = null; this.shown = false; this.failed = 0;
     this.fit = this.fit.bind(this); this.watch = null;

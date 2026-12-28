@@ -3,6 +3,7 @@
 片源是蓝光电影的 mkv 时，draftout --pack 打出来剪映 11.5
 及以前读不出；这里先把用到的镜头转好，草稿不用再重出。"""
 import copy
+import errno
 import functools
 import hashlib
 import json
@@ -10,6 +11,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from . import masked, moved
@@ -21,6 +23,8 @@ FOLDER = '时间线/处理过的素材/剪映用'   # 转好的放这里：项�
 PAD = 0.25   # 前后各多留几秒，剪映里还能微调
 ENCODERS = (('h264_nvenc', ['-preset', 'p5', '-cq', '19']), ('h264_qsv', ['-global_quality', '20', '-bf', '0']), ('h264_amf', ['-quality', 'quality']),
             ('libx264', ['-preset', 'medium', '-crf', '19']))   # 先挨个试显卡编码，都起不来退回处理器（没有独立显卡的电脑也要出得了片）。核显关掉 B 帧，缘由见 clips/main.py
+if sys.platform == 'darwin':   # Mac：处理器之前再试系统的硬件编码 videotoolbox（按码率，Intel 和苹果芯片都认）
+    ENCODERS = ENCODERS[:3] + (('h264_videotoolbox', ['-b:v', '12M']),) + ENCODERS[3:]
 CPU_SECONDS = []   # 这一次打包里改用处理器转的那几段各多长（秒）：回话里明说一句
 
 
@@ -184,8 +188,13 @@ def publish(src, path):
             if os.name == 'nt':
                 os.rename(src, dst)  # Windows：目标已存在时失败。
             else:
-                os.link(src, dst)
-                src.unlink()
+                try:
+                    os.link(src, dst)
+                    src.unlink()
+                except OSError as e:
+                    if sys.platform != 'darwin' or e.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM, errno.EINVAL):
+                        raise
+                    os.rename(src, dst)   # 移动硬盘（exFAT）、网络盘不支持硬链接：刚看过这个名字空着，直接改名
             return dst
         except FileExistsError:
             continue

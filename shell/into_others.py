@@ -688,16 +688,24 @@ def swap(path, old_raw, new_raw):
     Windows 上「比对」和「写」都在一个只许别人读的句柄里做，这期间别的程序写不进这个文件。
     开始写以后出了错：用同一个句柄把原文写回去（原来没有的就清空后删掉）、读回来核对，再抛 WriteFailed。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name != 'nt':   # 别的系统（开发机）：同目录临时文件刷盘后原子替换，不会写一半
+    if os.name != 'nt':   # 苹果和别的系统：同目录临时文件刷盘后原子替换，不会写一半
+        path = Path(os.path.realpath(path))   # 设置文件是个链接的（用户把配置放在自己的仓库里）：改它指的那一份，链接留着
         now = path.read_bytes() if path.exists() else None
         if now != old_raw:
             return False
         tmp = path.with_name(f'.{path.name}.{APP}-{os.getpid()}.tmp')
-        with open(tmp, 'wb') as f:
-            f.write(new_raw)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(fd, 'wb') as f:
+                f.write(new_raw)
+                f.flush()
+                os.fsync(f.fileno())
+            if old_raw is not None:
+                os.chmod(tmp, path.stat().st_mode & 0o7777)   # 原来只有自己读得了的，换完还是
+            os.replace(tmp, path)
+        except OSError as error:
+            tmp.unlink(missing_ok=True)
+            raise Refuse(REFUSE['refuse.locked']) from error
         return True
     for n in range(6):
         handle = _exclusive(path, old_raw is None)

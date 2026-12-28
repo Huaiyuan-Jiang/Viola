@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -200,7 +201,8 @@ def say(a, work, user_dir, client, scratch='', heard='', job=None):
     try:
         text = Path(inside(work, a.file, '文字文件')).read_text(encoding='utf-8-sig') if a.file else a.text
     except UnicodeDecodeError:
-        raise Bad('文字文件不是 UTF-8 的文字（也许是 GBK 或别的编码），读不了，没有发。用记事本打开，另存为 UTF-8 再试。') from None
+        raise Bad('文字文件不是 UTF-8 编码（可能是 GBK 或别的编码），读不了，没有发。用「文本编辑」打开它，如果顶部菜单「格式」里有「制作纯文本」就先点一下，再按 UTF-8 编码重新保存后重试。' if sys.platform == 'darwin' else
+                  '文字文件不是 UTF-8 的文字（也许是 GBK 或别的编码），读不了，没有发。用记事本打开，另存为 UTF-8 再试。') from None
     text = text.strip()
     if not text:
         raise Bad('没有要发的字。把文字写在命令里，或用 --file 指一个文字文件。')

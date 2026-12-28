@@ -55,7 +55,8 @@ def labels(index, asked, row):
 
 def font():
     for path in ('C:/Windows/Fonts/msyh.ttc','C:/Windows/Fonts/simhei.ttf',
-                 '/System/Library/Fonts/PingFang.ttc','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'):
+                 '/System/Library/Fonts/PingFang.ttc','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+                 '/System/Library/Fonts/Hiragino Sans GB.ttc','/System/Library/Fonts/STHeiti Light.ttc'):
         try:
             return ImageFont.truetype(path, 17)
         except OSError:
