@@ -36,6 +36,8 @@ const KEYS = {
   telemetryNoticeButton: {default: null, values: [null, 'dismiss', 'agree'], keep: true},
   // 剪辑页预览用小份副本（可以打开的功能）：默认关，关着时剪辑页和没有这一项时一模一样（shell/cut/host.cjs 的 proxyOn）
   cutProxy: {default: false, values: [true, false]},
+  // 双击 .viola（小薇工程文件）用小薇打开：开着时每次打开软件登记到当前 Windows 用户名下，关掉就把自己登记的删掉（shell/file-type.cjs，只有正式包登记）
+  openFile: {default: true, values: [true, false]},
   // 新界面打开软件时先到哪：home 首页（能看到所有项目的进度），recent 直接回最近的项目对话。只管新界面打开软件那一下（lite/lite.js），旧界面不看它
   liteStart: {default: 'home', values: ['home', 'recent']}
 };

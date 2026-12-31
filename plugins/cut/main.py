@@ -2914,6 +2914,8 @@ def overview():
         from .still import USAGE as still_usage
         lines.extend('- ' + line for line in still_usage.values())
         lines.append('- cut review [编号或集名] --verdict pass|fix|unsure 写审片结论。用 cut review -h 看写法。')
+        from .project_cmd import USAGE as project_usage
+        lines.append('- ' + project_usage)
         lines.append('- cut history list [集名] 查看各集或某一集的存档。用 cut history --help 查看恢复、比较和分出新版本的方法。')
         names = list(dict.fromkeys(m.group(1) for line in lines[1:] if (m := re.match(r'^- (?:\S+用 )?cut ([a-z][\w-]*)', line))))
         lines.insert(1, '全部子命令（先看这一行，下面一条一行细写）：' + ' '.join(names + [m for m in MINE if m not in names]))   # 输出被截短时也看得到每一个名字（免得成员漏看某个子命令）
@@ -2970,6 +2972,9 @@ def run_now(args, ctx):
                  (args[0] == 'review' and any(x == '--since' or x.startswith('--since=') for x in args[1:]))):
         from .still import command
         return command(args, ctx)
+    if args[:1] == ['project']:   # 小薇工程文件：发给别人接着剪、收回对方改好的
+        from .project_cmd import command
+        return command(args[1:], ctx)
     if args and args[0] == 'history':
         try:
             from .history import command as history_command
@@ -3000,11 +3005,19 @@ def run_now(args, ctx):
     scratch = str(ctx.get('scratch') or '.creator/scratch')
     try:
         if args[0] == 'wait':
+            from . import project_cmd
             a = parser().parse_args(args)
             if a.stop:
                 if not a.job:
                     raise Bad('停止导出需要八位编号，请先用 cut wait 查看。')
+                if project_cmd.mine(Path(ctx['work']).resolve(), scratch, a.job):
+                    return project_cmd.wait(Path(ctx['work']).resolve(), scratch, a.job, ctx, stop=True)
                 return request_stop(ctx, scratch, a.job)
+            if project_cmd.mine(Path(ctx['work']).resolve(), scratch, a.job):
+                return project_cmd.wait(Path(ctx['work']).resolve(), scratch, a.job, ctx)
+            if not a.job and (going := project_cmd.listing(Path(ctx['work']).resolve(), scratch)):
+                text, code = wait(Path(ctx['work']).absolute(), scratch, a.job)
+                return '\n'.join([*going, text]), code
             return wait(Path(ctx['work']).absolute(), scratch, a.job, stopping=ctx.get('stopping'))
         if args[0] == 'export':
             from . import export_status as status

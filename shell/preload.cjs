@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('creator',{
   zoom:f=>{const n=Number(f);if(n>=0.5&&n<=2)webFrame.setZoomFactor(n);return webFrame.getZoomFactor();},
   // 两套界面（shell/lite/lite-host.cjs）：ui() 现在是哪套、setUi('classic'|'lite') 换、ready() 新界面画好了、fail(原因) 新界面自己坏了（会退回旧界面）、
   // say({text,paths,folder}) 说一句话或拖进文件：没有项目就自己建一个再交给 Viola；answer/to：这句是回答那个项目里等着的哪号问题、谁问的
-  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),to==='home'?'home':undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),projectId:folder=>inv('lite:project-id',folder),say:o=>inv('lite:say',o&&typeof o==='object'?{projectId:o.projectId,text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
+  lite:{ui:()=>inv('lite:ui'),setUi:(ui,to)=>inv('lite:set-ui',String(ui||''),['home','update'].includes(to)?to:undefined),ready:()=>inv('lite:ready'),fail:why=>inv('lite:fail',String(why||'')),projectId:folder=>inv('lite:project-id',folder),say:o=>inv('lite:say',o&&typeof o==='object'?{projectId:o.projectId,text:o.text,paths:o.paths,folder:o.folder,copy:o.copy,answer:o.answer,to:o.to,preset:o.preset,mode:o.mode}:{}),
     cancelCopy:()=>inv('lite:cancel-copy'),warm:()=>inv('lite:warm'),onCopyProgress:fn=>{const h=(_,p)=>fn(p);ipcRenderer.on('lite:copy-progress',h);return()=>ipcRenderer.removeListener('lite:copy-progress',h);},
     prepareCut:folder=>inv('lite:prepare',{folder}),onCovered:fn=>{ipcRenderer.on('lite:covered',(_,m)=>fn(m&&typeof m==='object'?m:{}));},   // 剪辑页那一页备好（second-page.cjs）；被它盖住、露出来
     openClassic:o=>inv('lite:open-classic',o&&typeof o==='object'?{page:o.page,folder:o.folder}:{}),workKind:folder=>inv('lite:work-kind',{folder}),cover:folder=>inv('lite:cover',{folder}),
@@ -90,6 +90,11 @@ contextBridge.exposeInMainWorld('creator',{
   bring:()=>P('creator:bring'),
   bringStop:()=>inv('creator:bring-stop'),
   onBringProgress:listener=>{const handler=(_,p)=>listener(p);ipcRenderer.on('creator:bring-progress',handler);return()=>ipcRenderer.removeListener('creator:bring-progress',handler);},
+  // 小薇工程文件（open-project.cjs 开头写着每个操作收什么、回什么）。拖进来的 File 在这里换成路径交给主进程，页面只拿到一次性的号
+  projectFile:{pick:()=>inv('creator:project-file','pick'),drop:file=>{let p='';try{p=webUtils.getPathForFile(file);}catch{}return inv('creator:project-file','drop',p);},
+    inspect:id=>inv('creator:project-file','inspect',String(id||'')),open:id=>inv('creator:project-file','open',String(id||'')),
+    stop:(id,o)=>inv('creator:project-file','stop',String(id||''),{again:!!o&&o.again===true}),type:quick=>inv('creator:project-file','type',quick===true),
+    onEvent:listener=>{const handler=(_,m)=>listener(m);ipcRenderer.on('creator:project-file-event',handler);return()=>ipcRenderer.removeListener('creator:project-file-event',handler);}},
   // 片源文件夹接进项目（sources-ipc.cjs）：sources('pick'|'plan'|'add'|'stop'|'list'|'remove',{from,name,copy,rel})；add 的复制进度经 onSourcesProgress
   sources:(op,o)=>P('creator:sources',String(op||''),o&&typeof o==='object'?o:{}),
   onSourcesProgress:listener=>{const handler=(_,p)=>listener(p);ipcRenderer.on('creator:sources-progress',handler);return()=>ipcRenderer.removeListener('creator:sources-progress',handler);},

@@ -48,14 +48,14 @@ async function mayLeave(page, ask = false, dialogs, accepted = []) {
 }
 
 class SecondPage {
-  // win：主窗口；make()：建一个和主窗口同样设置的视图；load(webContents)：加载那一页；changed(front)：前面换成了哪一页（主进程照它把消息发给谁、放谁的素材）
-  constructor({win, make, load, changed = () => {}, log = () => {}, freemem = () => require('node:os').freemem()}) {
-    Object.assign(this, {win, make, load, changed, log, freemem});
+  // win：主窗口；make()：建一个和主窗口同样设置的视图；load(webContents)：加载那一页；changed(front)：前面换成了哪一页（主进程照它把消息发给谁、放谁的素材）；busy()：正有从那一页起的导出，收走就看不到进度、也没有地方停
+  constructor({win, make, load, changed = () => {}, busy = () => false, log = () => {}, freemem = () => require('node:os').freemem()}) {
+    Object.assign(this, {win, make, load, changed, busy, log, freemem});
     this.view = null; this.ready = null; this.shown = false; this.failed = 0;
     this.fit = this.fit.bind(this); this.watch = null;
   }
   // 藏着的时候隔一阵看一眼：留够了时候、或者电脑内存真的紧了，就把这一页让出来，下次要进去再加载。至少藏了一分钟才收，离开时发出去的存盘早就存完了
-  spare() { clearInterval(this.watch); let hid = 0; this.watch = setInterval(() => { hid += 60000; if (this.shown || !this.view) { clearInterval(this.watch); this.watch = null; } else if (this.freemem() < ROOM / 2) this.drop(); else if (hid >= KEEP && this.ready) this.rest(); }, 60000); if (this.watch.unref) this.watch.unref(); }
+  spare() { clearInterval(this.watch); let hid = 0; this.watch = setInterval(() => { hid += 60000; if (this.shown || !this.view) { clearInterval(this.watch); this.watch = null; } else if (this.busy()) hid = 0; else if (this.freemem() < ROOM / 2) this.drop(); else if (hid >= KEEP && this.ready) this.rest(); }, 60000); if (this.watch.unref) this.watch.unref(); }
   get page() { const v = this.view; return v && v.webContents && !v.webContents.isDestroyed() ? v.webContents : null; }
   owns(sender) { return !!sender && sender === this.page; }
   // 备好：建视图、加载。回加载好没有；正在备就等那一次

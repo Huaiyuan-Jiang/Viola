@@ -79,7 +79,13 @@ class Lock:
     def __enter__(self):
         end = time.monotonic() + self.wait
         while True:
-            f = open(self.path, 'a+b')
+            try:
+                f = open(self.path, 'a+b')
+            except PermissionError:   # 软件那一半（shell/cut/project-take.cjs）锁着这一集时，锁文件一时打不开：和锁不上一样，等
+                if time.monotonic() >= end:
+                    raise Busy() from None
+                time.sleep(0.02)
+                continue
             try:
                 f.seek(0)
                 if msvcrt:

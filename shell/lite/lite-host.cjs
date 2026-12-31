@@ -107,6 +107,7 @@ function install(deps) {
   // switching：正在换页（离开旧页面前先等剪辑页、白模页存盘，再加载）。这时再来的换页请求（双击小房子、点了「返回」又点小房子）不再换一次，
   // 只有点了小房子时把要回的地方改成首页。jumpSeq：每次跳进剪辑页、白模页领一个号，用户换页、再跳一次都会把号往前推；跳页等旧页面回话回来时号对不上，这次就作废
   let switching = null, jumpSeq = 0;
+  let loaded = 0, entering = 0;   // loaded：哪一次加载（token）已经完了；entering：正在进剪辑页、白模页。双击进来的工程文件要等页面停稳了才交给它（steady）
   // 备在后面的那一页（second-page.cjs）：没有、用不了时是 null，照原来整页换
   const second = () => { const s = deps.second && deps.second(); return s && deps.secondOff !== true ? s : null; };
   let look = null;   // 备着的那一页加载时的长相设置（LOOK_JS）
@@ -118,13 +119,13 @@ function install(deps) {
   const face = () => { if (deps.coreDir) mode.tellCore(deps.coreDir(), current === 'lite' || current === 'classic' && jump ? 'lite' : 'classic'); };
   function clearTimer() { if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; } }
 
-  async function load(ui, accepted) {
+  async function load(ui, accepted, query) {
     const w = alive(); if (!w) return;
     if (current === 'classic' && !await mayLeave(w.webContents, false, undefined, accepted)) return;
     const mine = ++token; clearTimer();
     current = ui; history.push({ui, at: Date.now()}); face(); if (ui === 'lite') liteLoads++;
     // 自查窗口里给新界面带 ?check=1：页面只在这时挂自查用的 window.liteDebug
-    try { await w.loadFile(path.join(dir, PAGES[ui]), ui === 'lite' && deps.checking ? {query: {check: '1'}} : undefined); }
+    try { await w.loadFile(path.join(dir, PAGES[ui]), ui === 'lite' && deps.checking ? {query: {check: '1'}} : ui === 'classic' && query ? {query} : undefined); }
     catch (e) {
       if (mine !== token) return;   // 加载被别的事打断了（比如 did-fail-load 已经退回旧界面），这次的拒绝不再往外抛
       if (ui !== 'classic') return fallback('页面没能打开：' + clean(e));
@@ -132,6 +133,7 @@ function install(deps) {
       throw e;
     }
     if (mine !== token) return;
+    loaded = mine;
     // 页面在 loadFile 还没回来时就说了「画好了」（脚本一跑就报）：这一次不再起 15 秒的表
     if (ui === 'lite' && readyAt !== mine) readyTimer = setTimeout(() => { if (current === 'lite' && mine === token) fallback('新界面 ' + (READY_MS / 1000) + ' 秒内没画好'); }, READY_MS);
     if (readyTimer && readyTimer.unref) readyTimer.unref();
@@ -148,13 +150,15 @@ function install(deps) {
     mode.recordFallback(userData(), why); log('lite fallback', why); jump = false; armed = false; back = null;
     const w = alive(); if (!w) return;
     const mine = ++token; clearTimer(); current = 'classic'; history.push({ui: 'classic', at: Date.now(), fallback: String(why).slice(0, 200)}); face();
-    try { await w.loadFile(path.join(dir, PAGES.classic)); }
+    try { await w.loadFile(path.join(dir, PAGES.classic)); if (mine === token) loaded = mine; }
     catch (e) { log('fallback load failed', clean(e)); }
   }
   // 画面没了、用户点了「恢复画面」（main.cjs）：眼前这套整页再加载一次，不换界面，后台不动。眼前是盖在上面的剪辑页、白模页：收起来回新界面，和点「回到对话」一样
   const redraw = () => { const s = second(); if (s && s.shown) { switchTo('lite'); return; } load(current || 'classic').catch(e => log('redraw failed', clean(e))); };
   async function start() {
-    const ui = mode.decide({ud: userData(), env: process.env, checking: !!deps.checking});
+    let ui = mode.decide({ud: userData(), env: process.env, checking: !!deps.checking});
+    // 全新的用户是双击工程文件打开软件的：先不问用哪套界面，直接开新界面，好马上看到那个文件。记下来，不然下次会因为已经有项目被当成老用户
+    if (ui === 'choose' && deps.fileWaiting && deps.fileWaiting()) { ui = 'lite'; try { mode.write(userData(), ui, 'file'); } catch (e) { log('ui mode', clean(e)); } }
     const w = alive();
     if (w) {
       // 旧页面每次加载完（含用户在旧界面里按刷新）都插一次「新界面」小按钮
@@ -189,7 +193,7 @@ function install(deps) {
     Promise.race([w.webContents.executeJavaScript("(()=>{const b=document.getElementById('classicBtn');if(!b||!b.onclick)return false;b.click();return true;})()"), new Promise(r => { left = setTimeout(() => r(false), 1000); })])
       .catch(() => false).then(ok => { clearTimeout(left); if (!ok && current === 'lite') switchTo('classic'); });
   }
-  // to：从新界面跳进来的人回新界面时去哪：'home' 是点了旧界面标题栏里的小房子，别的（「回到对话」、剪辑页白模页的返回）回刚才那个项目
+  // to：从新界面跳进来的人回新界面时去哪：'home' 是点了旧界面标题栏里的小房子，'update' 是剪辑页里点了「先更新」（回那个项目，再打开更新那一页），别的（「回到对话」、剪辑页白模页的返回）回刚才那个项目
   // 备好后面那一页：加载、插上「回到对话」那几颗按钮和外框样式，都只做一次
   async function behind() {
     const s = second(); if (!s) return null;
@@ -208,10 +212,11 @@ function install(deps) {
     // 盖着的工夫下面的新界面崩了：露出来是一片空白。改走整页重新加载那条路；剪辑页没存的照样叫它存
     const below = alive(); if (below && below.webContents.isCrashed && below.webContents.isCrashed()) { const p = s.page; if (p && !p.isDestroyed()) p.executeJavaScript(LEAVE_JS).catch(() => {}); s.hide(); return false; }
     const wc = s.page, where = back || {folder: null, to: 'chat'}; jump = false; armed = false; back = null; jumpSeq++; current = 'lite'; face();
-    tellLite({on: false, to: to === 'home' ? 'home' : 'chat', folder: where.folder, error: error || null}); s.hide();
+    tellLite({on: false, to: wayBack(to), folder: where.folder, error: error || null}); s.hide();
     if (wc && !wc.isDestroyed()) wc.executeJavaScript(DISARM_JS).then(() => wc.executeJavaScript(LEAVE_JS)).catch(() => {});
     return true;
   }
+  const wayBack = to => ['home', 'update'].includes(to) ? to : 'chat';
   async function switchTo(ui, to) {
     if (!mode.UIS.includes(ui)) throw Error('没有这套界面。');
     if (ui === 'lite' && uncover(to)) { mode.write(userData(), ui, 'user'); return {ok: true, ui}; }
@@ -219,7 +224,7 @@ function install(deps) {
     if (current === 'classic' && !await mayLeave(alive()?.webContents, 'switch', undefined, accepted)) return {ok: false};
     if (ui === 'classic') { const s = second(); if (s) { if (await s.drop('switch') === false) return {ok: false}; look = null; } }   // 真的换到旧界面：主窗口自己加载它，备着的那一页不留
     if (switching) { if (switching === 'lite' && ui === 'lite' && to === 'home' && back) back.to = 'home'; return {ok: true, ui: switching}; }
-    if (ui === 'lite' && jump && back) back.to = to === 'home' ? 'home' : 'chat'; else back = null;
+    if (ui === 'lite' && jump && back) back.to = wayBack(to); else back = null;
     mode.write(userData(), ui, 'user'); jump = false; armed = false; jumpSeq++; switching = ui;
     // 先回话再换页：发话的那个页面马上就没了，回话要在它没了之前发出去
     setImmediate(async () => {
@@ -238,38 +243,59 @@ function install(deps) {
     if (deps.recentHas && deps.recentHas(folder)) return folder;
     throw Error('这个项目不在最近的项目里了，先选一个项目。');
   }
-  function openClassic(o) {
+  // enter：reply 马上回给页面；landed 等真的进去了（或没进去）才回 {ok, why}。query 是整页换时给旧界面那一页带的
+  function openClassic(o) { return enter(o).reply; }
+  function enter(o, query) {
     o = o && typeof o === 'object' ? o : {};
     if (o.page !== 'home' && !Object.hasOwn(PAGE_BUTTON, o.page)) throw Error('只能进主页（home）、剪辑页（cut）或白模页（previs）。');
     const folder = o.page === 'home' ? null : knownFolder(o.folder);
-    const mine = ++jumpSeq, gone = () => mine !== jumpSeq;
-    setImmediate(async () => {
+    const mine = ++jumpSeq, gone = () => mine !== jumpSeq, no = why => ({ok: false, why});
+    entering++;
+    const landed = new Promise(r => setImmediate(r)).then(async () => {
       if (folder && current === 'lite') {
-        const s = await prepare(); if (gone()) return;
+        const s = await prepare(); if (gone()) return no('去了别处');
         if (s && s.page) {
           jump = true; armed = false; back = {folder, to: 'chat'}; current = 'classic'; face();
           tellLite({on: true}); const wc = s.page;
           if (s.show()) {
             let r; try { r = await wc.executeJavaScript(gotoJs(o.page, folder)); } catch (e) { r = {ok: false, why: clean(e)}; }
-            if (gone()) return;
-            if (!r || r.ok !== true) { uncover('chat', (r && r.why) || '没能进去'); return; }
-            armed = true; await wc.executeJavaScript(ARM_JS).catch(() => {}); return;
+            if (gone()) return no('去了别处');
+            if (!r || r.ok !== true) { const why = (r && r.why) || '没能进去'; uncover('chat', why); return no(why); }
+            armed = true; await wc.executeJavaScript(ARM_JS).catch(() => {}); return {ok: true};
           }
           jump = false; back = null; current = 'lite'; face(); tellLite({on: false, to: 'chat', folder});   // 没露出来：照原来的办法
         }
       }
       try {
-        if (gone()) return;
-        jump = true; armed = false; back = folder ? {folder, to: 'chat'} : null; await load('classic');
-        const w = alive(); if (gone() || !w || current !== 'classic') return;
+        if (gone()) return no('去了别处');
+        jump = true; armed = false; back = folder ? {folder, to: 'chat'} : null; await load('classic', undefined, query);
+        const w = alive(); if (gone() || !w || current !== 'classic') return no('去了别处');
         const r = await w.webContents.executeJavaScript(o.page === 'home' ? HOME_JS : gotoJs(o.page, folder));
-        if (gone()) return;   // 等旧页面的这一两秒里用户点了小房子、「回到对话」，或又跳了一次：这次作废，不报错、不再换页
-        if (!r || r.ok !== true) { jumpError = (r && r.why) || '没能进去'; jump = false; await load('lite'); return; }   // 进不去：回到新界面，页面从 creator.lite.ui() 里拿到原因（back 留着，回那个项目）
+        if (gone()) return no('去了别处');   // 等旧页面的这一两秒里用户点了小房子、「回到对话」，或又跳了一次：这次作废，不报错、不再换页
+        if (!r || r.ok !== true) { const why = jumpError = (r && r.why) || '没能进去'; jump = false; await load('lite'); return no(why); }   // 进不去：回到新界面，页面从 creator.lite.ui() 里拿到原因（back 留着，回那个项目）
         if (folder && jump && current === 'classic') { armed = true; await w.webContents.executeJavaScript(ARM_JS); }
-      } catch (e) { if (gone()) return; log('open classic failed', clean(e)); jumpError = '没能进去：' + clean(e); jump = false; try { await load('lite'); } catch {} }
-    });
-    return {ok: true, page: o.page};
+        return {ok: true};
+      } catch (e) { if (gone()) return no('去了别处'); log('open classic failed', clean(e)); jumpError = '没能进去：' + clean(e); jump = false; try { await load('lite'); } catch {} return no(clean(e)); }
+    }).catch(e => no(clean(e))).finally(() => { entering--; });
+    return {reply: {ok: true, page: o.page}, landed};
   }
+  // 打开工程文件建好新项目以后，停在它的剪辑页（open-project.cjs）。人在哪套界面就留在哪套：新界面里和点「剪辑」一样，回来是新项目的对话页；
+  // 旧界面、或者已经在盖着新界面的剪辑页里，就在那一页里换过去。整页换时带 behind：不开上次的项目、不弹第一次打开的引导（还没接 AI 的人会被它挡住）
+  async function toCut(folder) {
+    if (current === 'lite') return enter({page: 'cut', folder}, {behind: '1'}).landed;
+    const s = second(), w = alive(), wc = current !== 'classic' ? null : s && s.shown ? s.page : w && w.webContents;
+    if (!wc) return {ok: false, why: '页面还没好'};
+    const mine = ++jumpSeq; entering++;
+    try {
+      folder = knownFolder(folder);
+      if (jump) { armed = false; back = {folder, to: 'chat'}; await wc.executeJavaScript(DISARM_JS); }   // 换项目时会路过对话页，先别当成用户要回新界面
+      const r = await wc.executeJavaScript(gotoJs('cut', folder));
+      if (mine !== jumpSeq) return {ok: false, why: '去了别处'};
+      if (jump) { armed = true; await wc.executeJavaScript(ARM_JS); }
+      return r && r.ok === true ? {ok: true} : {ok: false, why: (r && r.why) || '没能进去'};
+    } catch (e) { return {ok: false, why: clean(e)}; } finally { entering--; }
+  }
+  const steady = () => loaded === token && !switching && !entering && (current === 'classic' || current === 'lite' && readyAt === token);
   function kindOf(o) { try { return workKind.kind(knownFolder(o && o.folder)); } catch { return null; } }
   // 左栏项目的小图：「加进来的素材」里最早放进去的那张图、那段视频的画面（只看这个文件夹和它下面一层）；素材里没有带画面的（比如只有一段口播），
   // 用「导出」里最新的那条片子；都没有就给 null，页面照旧留空白。小图走文件面板同一个取图进程（thumbs.cjs），只放内存
@@ -498,7 +524,7 @@ function install(deps) {
   const shelf = deps.recentsHook ? require('./archive-host.cjs').install({ipcMain, isTrusted, userData, recents: deps.recentsHook, madeFolders, log, busy: busyIn, release: f => bridge.pool.drop ? bridge.pool.drop(f) : false,
     forget: f => bridge.pool.gate ? bridge.pool.gate.drop(f) : null,   // 删掉的项目：排队里记着没交成的话一起清掉
     now: archiveNow, checkOps: checking}) : null;
-  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, redraw, switchTo, fallback, say, openClassic, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; },
+  return {shelf, copyingFolder: () => copying ? copying.folder || '' : null, abortCopy: () => { if (copying) copying.abort(); }, start, redraw, switchTo, fallback, say, openClassic, toCut, steady, aiUse, aiCurrent, kindOf, cover, history, get current() { return current; },
     get inLite() { return current === 'lite' || current === 'classic' && jump; }};   // 新界面，或者从它那里进的剪辑页、白模页
 }
 module.exports = {install, PAGES, CHIP_JS, CHIP_CSS, FRAME_CSS, ARM_JS, CHIP_CSS, READY_MS, gotoJs, chipJs, LEAVE_JS, COPY_CONFIRM_BYTES};

@@ -23,7 +23,7 @@
   // ---- 读文件时整理：认不出的丢掉，记进 bad ----
   function cleanHsl(v){if(!v||typeof v!=='object'||Array.isArray(v))return null;const out={};
     for(const b of BANDS){const x=v[b];if(!x||typeof x!=='object')continue;const o={};
-      for(const k of ['h','s','l']){const n=clamp(num(x[k],0),-1,1);if(n)o[k]=r6(n);}
+      for(const k of ['h','s','l']){const n=r6(clamp(num(x[k],0),-1,1));if(n)o[k]=n;}
       if(Object.keys(o).length)out[b]=o;}
     return Object.keys(out).length?out:null;}
   function cleanCurve(a){if(!Array.isArray(a)||a.length<2||a.length>16)return null;const pts=[];
@@ -35,16 +35,16 @@
     for(const ch of CHANNELS){const c=cleanCurve(v[ch]);if(c)out[ch]=c;}return Object.keys(out).length?out:null;}
   function cleanWheels(v){if(!v||typeof v!=='object'||Array.isArray(v))return null;const out={};
     for(const w of WHEELS){const x=v[w];if(!x||typeof x!=='object')continue;
-      const hue=((num(x.hue,0)%360)+360)%360,amount=clamp(num(x.amount,0),0,1),luma=clamp(num(x.luma,0),-1,1);
-      if(amount||luma)out[w]={hue:r6(hue),amount:r6(amount),luma:r6(luma)};}
+      const hue=r6(((num(x.hue,0)%360)+360)%360)%360,amount=r6(clamp(num(x.amount,0),0,1)),luma=r6(clamp(num(x.luma,0),-1,1));
+      if(amount||luma)out[w]={hue,amount,luma};}
     return Object.keys(out).length?out:null;}
   const LUT_RE=/^[^\\:*?"<>|\x00-\x1f]+\.cube$/i;
   function cleanLut(v){return typeof v==='string'&&LUT_RE.test(v)&&!v.startsWith('/')&&!v.split('/').includes('..')?v:null;}
   // 片段上的调色字段整理成软件认的样子（model.js 的 normalize 调）
   function clean(c){const out={};
-    for(const [k,[a,b]] of Object.entries(NUMS)){if(k==='lut_mix')continue;const v=clamp(num(c[k],0),a,b);if(v)out[k]=r6(v);}
+    for(const [k,[a,b]] of Object.entries(NUMS)){if(k==='lut_mix')continue;const v=r6(clamp(num(c[k],0),a,b));if(v)out[k]=v;}
     const h=cleanHsl(c.hsl);if(h)out.hsl=h;const cu=cleanCurves(c.curves);if(cu)out.curves=cu;const w=cleanWheels(c.wheels);if(w)out.wheels=w;
-    const l=cleanLut(c.lut);if(l){out.lut=l;const m=clamp(num(c.lut_mix,1),0,1);if(m!==1)out.lut_mix=r6(m);}
+    const l=cleanLut(c.lut);if(l){out.lut=l;const m=r6(clamp(num(c.lut_mix,1),0,1));if(m!==1)out.lut_mix=m;}
     return out;}
   const hasKeys=c=>!!(c.keys&&KEYS.some(p=>c.keys[p]&&c.keys[p].length));
   // 这一段要不要走调色这条路（走了以后亮度、对比度、饱和度也算在表里，浏览器的 filter 不再用）

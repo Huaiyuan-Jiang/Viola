@@ -31,7 +31,9 @@ function projectName(v){const s=typeof v==='string'?v.trim():'';
 const LONG=240;   // Windows 老程序认的路径上限是 260，项目里还要放文件，留出余地
 function reason(e){return String(e&&e.message||e).replace(/^Error invoking remote method '[^']*': /,'').replace(/^(Error: )+/,'');}
 function diskWhy(e){const c=e&&e.code;return c==='EACCES'||c==='EPERM'?'没有权限在这里建文件夹。':c==='ENOSPC'?'磁盘满了。':c==='ENAMETOOLONG'?'路径太长了。':c==='ENOENT'?'这个位置找不到了（盘拔掉了，或者文件夹被删了）。':reason(e);}
-async function createProject({name,root,made,fs:f=fs,select,setup,open}){
+// ready：文件夹是现成的（刚解开的工程文件，open-project.cjs），不用起名字、建文件夹，直接从「选中它」走起
+async function createProject({name,root,made,fs:f=fs,select,setup,open,ready}){
+  if(ready)return carry({n:path.basename(ready),folder:ready,made,f,select,setup,open,done:'工程文件解开了',again:'再按一次「打开」接着来。'});
   let n;try{n=projectName(name);}catch(e){return {failed:reason(e),retry:false};}
   const folder=path.join(root,n);
   if(folder.length>LONG)return {failed:'放项目的位置加上名字太长了（'+folder.length+' 个字符，最多 '+LONG+'）。名字短一点，或者在「设置」里换一个路径短一点的位置。',retry:false};
@@ -43,8 +45,12 @@ async function createProject({name,root,made,fs:f=fs,select,setup,open}){
     try{f.mkdirSync(folder);}catch(e){return {failed:'没能建项目文件夹（'+folder+'）：'+diskWhy(e)+' 什么都还没建。',retry:true};}
     made.add(folder);
   }
+  return carry({n,folder,made,f,select,setup,open,done:'文件夹建好了',again:'再按一次「创建」接着来，不用换名字。'});
+}
+// 文件夹有了以后的几步，两条路都走这里
+async function carry({n,folder,made,f,select,setup,open,done,again}){
   // 后面的步骤没成：只说文件夹建好了、项目没打开、再按一次接着来；原因是人话就接上，程序原文（\x1e 后面的）不摆。按钮名和框里的一样（team-ui.js 的新建项目框里叫「创建」）
-  const kept=e=>{const t=reason(e),raw=t.indexOf('\x1e');return '文件夹建好了，但项目没打开。'+(raw<0&&t?'原因：'+t+' ':'')+'再按一次「创建」接着来，不用换名字。';};
+  const kept=e=>{const t=reason(e),raw=t.indexOf('\x1e');return done+'，但项目没打开。'+(raw<0&&t?'原因：'+t+' ':'')+again;};
   try{await select(folder,n);}catch(e){return {failed:kept(e),retry:true};}   // 名字一起带上：核心建项目时就写好，省掉再起一个进程改名
   let setupError=null;
   try{await setup(n,folder);}catch(e){setupError='项目「'+n+'」建好了，但默认的成员还没排上：'+reason(e)+' 你第一次发话时，软件会再排一次。';}

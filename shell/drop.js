@@ -2,7 +2,7 @@
    项目文件夹里的文件：直接在说话框里写 @「相对路径」，和点文件栏一样。
    项目外的文件：AI 读不到（核心会告诉它不要读项目外的文件），说话框上面出一条，写清复制到哪、多大、盘上还剩多少，用户点了才复制；
    复制时显示进度、能停下；复制完才把 @「拖进来的文件/…」放进说话框，并留一句复制到了哪里，发出去或点叉才收起。
-   首页不接拖放（拖到首页不出任何东西）。不按扩展名挑文件：什么文件都一样处理。
+   首页不接拖放（拖到首页不出任何东西）。不按扩展名挑文件：什么文件都一样处理。只有小薇工程文件（.viola）例外：拖到哪一页都出打开它的那张卡（open-project-ui.js），不当素材。
    说话框上面那一条跟着项目走：换项目时 renderer 叫 Drop.forget(新项目)，没开始复制的问话、别的提示都收起；
    正在复制的那一次照样复制完，但「正在复制…」只挂在它那个项目上，回到那个项目再接着显示；发送键只看眼前这个项目的复制和存图。 */
 (function (root) {
@@ -136,6 +136,7 @@
   function pasted(e) {
     var files = e.clipboardData ? Array.prototype.slice.call(e.clipboardData.files || []) : [];
     if (!files.length || !isProject()) return chain;
+    if (root.ProjectOpen && root.ProjectOpen.drop(files)) { e.preventDefault(); return chain; }
     var paths = api.pathsOf(files);
     if (paths.length) {
       e.preventDefault();
@@ -178,9 +179,10 @@
     function leave() { depth = 0; page.classList.remove('dropping'); if (destination) destination.page.classList.remove('dropping'); }
     window.addEventListener('dragenter', function (e) { if (!hasFiles(e)) return; e.preventDefault(); if (acceptsFiles() && !isBusy() && ++depth === 1) (destination ? destination.page : page).classList.add('dropping'); });
     window.addEventListener('dragleave', function (e) { if (!hasFiles(e)) return; if (--depth <= 0) leave(); });
-    window.addEventListener('dragover', function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = acceptsFiles() && !isBusy() ? 'copy' : 'none'; });
+    window.addEventListener('dragover', function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = acceptsFiles() && !isBusy() || root.ProjectOpen && root.ProjectOpen.maybe(e) ? 'copy' : 'none'; });
     window.addEventListener('drop', function (e) {
       if (!hasFiles(e)) return; e.preventDefault(); leave();
+      if (root.ProjectOpen && root.ProjectOpen.drop(e.dataTransfer.files)) return;
       if (!acceptsFiles() || isBusy()) return;
       var dropped = Array.prototype.slice.call(e.dataTransfer.files), paths = api.pathsOf(dropped);
       if (dropped.length && !paths.length) { show(['拖进来的不是电脑上的文件，没法交给 AI。'], [closer()]); return; }   // 比如从网页拖的图

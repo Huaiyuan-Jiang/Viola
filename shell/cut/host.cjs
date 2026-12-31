@@ -4,7 +4,7 @@ const fs=require('node:fs');const path=require('node:path');const store=require(
 // 导出（export.cjs）和读后期成品（post.cjs）用到才加载；文件不在当没装，文件在但写坏了照实报错
 const load=name=>{try{return require(name);}catch(e){if(e&&e.code==='MODULE_NOT_FOUND'&&String(e.message).includes(name.slice(2)))return null;throw e;}};
 let exporter=null;
-const guard=require('../files/guard.cjs');
+const guard=require('../files/guard.cjs');const {plain}=require('../ipc-errors.cjs');
 // 成片写入和旧版归档都可以不改时间线。平时只看这几个目录，变了才重列项目素材。
 function outputStamp(folder){
   return JSON.stringify(['导出','导出/旧版','成片','成片/旧版'].map(rel=>{
@@ -27,10 +27,30 @@ function register({onProject,protocol,showing,checking,preset,handoff,earlier,re
   const backups=new Map();
   const serial=fn=>{const job=chain.then(fn);chain=job.catch(()=>{});return job;};
   const lsAny=(f,rel)=>rel?inside.list(f,rel):require('node:fs').readdirSync(require('node:fs').realpathSync.native(f),{withFileTypes:true}).map(d=>({name:d.name,dir:d.isDirectory(),file:d.isFile()}));
+  // 导出小薇工程文件（project-pack.cjs）：project-plan 先看一眼，project-pack 做，project-stop 停。一次只做一件；换了项目、关窗口就停下，做到一半的它自己收走。
+  // 没做成的不抛，回 {error, code, rows}：抛过去页面只收得到一句话
+  // 收回改好的工程（project-take.cjs）：project-look-back 先看是哪一集，project-take 收。页面只给一次性的号，路径在 open-project.cjs 那里换
+  let packer=null,looking=null,taking=null,ended=null;
+  const endProject=()=>{if(looking)looking.abort();if(taking)taking.ctl.abort();return ended=Promise.all([packer&&packer.stop(),taking&&taking.over]).then(l=>l.some(Boolean),()=>false);};
+  // 系统和程序自己报的错（英文、带本机路径）不给用户看，换成能看懂的一句，原话只进日志；软件自己说的话照原样
+  const unmade=x=>{if(!(x&&x.name==='Error'&&plain(x)===x)){console.error('工程文件：',x);x=require('./project-file.cjs').plainError(x);}
+    return {error:x.message,code:x.code||'',...(x.rows?{rows:x.rows}:{})};};
+  async function takeBack(f,op,o,e){const T=load('./project-take.cjs'),opener=load('../open-project.cjs');if(!T||!opener)throw Error('收回小薇工程还没装好。');await ended;
+    const file=opener.pathOf(String(o.id||''));if(!file)return {error:'刚才选的文件已经过期了，请重新选一次。',code:'EXPIRED'};if(taking)return {error:'上一份还在收，等它做完再来。',code:'BUSY'};
+    if(op==='project-look-back')return T.look(f,file).catch(unmade);
+    let done;const mine=taking={ctl:new AbortController(),over:new Promise(ok=>{done=ok;})};
+    try{return await T.take(f,file,{signal:mine.ctl.signal,onProgress:(p,all)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event','project-progress',p&&typeof p==='object'?p:{done:p,total:all},f);}});}
+    catch(x){return unmade(x);}finally{taking=null;done(true);}}
+  async function project(f,op,o,e){packer=packer||load('./project-pack.cjs');if(!packer)throw Error('导出小薇工程还没装好。');await ended;
+    if(!/^[a-f0-9]{40}$/.test(String(o.hash)))throw Error('请先存好这一集，再导出。');
+    const opts={file:String(o.file||''),hash:String(o.hash),mode:o.mode==='whole'?'whole':'used',margin:o.margin===0?0:3,hidden:o.hidden===true,silent:o.silent===true,window:true};
+    try{if(op==='project-pack')return await packer.pack(f,{...opts,onProgress:p=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event','project-progress',p,f);}});
+      if(looking)looking.abort();const mine=looking=new AbortController();try{return await packer.plan(f,{...opts,signal:mine.signal});}finally{if(looking===mine)looking=null;}}
+    catch(x){return {...unmade(x),...(packer.busy()?{running:true}:{})};}}   // running：前一次导出还在做
   onProject(async(f,op,o,e)=>{
     o=o&&typeof o==='object'?o:{};
     if(o.folder!==f)throw Error('项目已经换了，回到那个项目再看时间线。');
-    if(f!==lastProject){lastProject=f;media.keepProxies(f);}   // 换了项目：上一个项目还在转的预览小片停掉
+    if(f!==lastProject){lastProject=f;media.keepProxies(f);endProject();}   // 换了项目：上一个项目还在转的预览小片、还在做的工程文件停掉
     if(checking&&process.env.CREATOR_CUT_NO_FFMPEG==='1'){
       if(op==='export-probe')return {ffmpeg:false,encoders:[],encoder:null,cpuOnly:false,cpu:false};
       if(op==='reverse'||op.startsWith('export'))throw Error('这次自查不调用 ffmpeg。');
@@ -57,7 +77,9 @@ function register({onProject,protocol,showing,checking,preset,handoff,earlier,re
     });
     if(op==='preset')return preset(f,o.edit);
     if(op==='episodes')return store.episodes(f);
-    if(op==='open')return serial(()=>store.open(f,String(o.id||''),writeTimeline));
+    // 打开别人的工程文件来的项目：软件更新以后，当时认不出、收起来的几样这时放回去（open-project.cjs）
+    if(op==='open')return serial(async()=>{const id=String(o.id||''),got=await store.open(f,id,writeTimeline);
+      return writeTimeline?require('../open-project.cjs').openedAfterUpdate(f,got,{write:writeTimeline,reopen:()=>store.open(f,id)}):got;});
     if(op==='save')return serial(()=>{const doc=typeof o.text==='string'?JSON.parse(o.text):o.doc;require('../tally.cjs').edits(doc);return store.save(f,{file:o.file,doc,base:o.base,key:typeof o.key==='string'?o.key.slice(0,300):'',backupDisk:o.backupDisk===true},writeTimeline);});
     if(op==='backup')return serial(()=>{
       const key=typeof o.key==='string'&&o.key.length<=100?f+'\0'+o.key:null;
@@ -145,13 +167,16 @@ function register({onProject,protocol,showing,checking,preset,handoff,earlier,re
     if(op==='post-short'){const less=(Array.isArray(o.less)?o.less:[]).filter(x=>Array.isArray(x)&&/^(少一处|没做满)\|/.test(String(x[0])));return load('./post.cjs').rawKeep(f,less);}   // 用户点了「就这样用」：只记话里说过的那几秒
     if(op==='post-raw'){load('./post.cjs').rawKeep(f,Array.isArray(o.segs)?o.segs.slice(0,500):[]);return true;}
     if(op==='post'){const post=load('./post.cjs');return post?post.scan(f):{pieces:[],problems:[]};}
+    if(op==='project-stop')return endProject();
+    if(op==='project-plan'||op==='project-pack')return project(f,op,o,e);
+    if(op==='project-look-back'||op==='project-take')return takeBack(f,op,o,e);
     if(op.startsWith('export')){exporter=exporter||load('./export.cjs');if(!exporter)throw Error('导出还没装好。');return exporter.handle(op,o,{folder:f,editor:true,send:(type,data)=>{if(!e.sender.isDestroyed())e.sender.send('creator:cut-event',type,data,f);},serial});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');
   });
-  return {exporting:()=>!!exporter?.current?.(),close(){
-    media.killAll();const stopped=exporter?.stopAll?.();
+  return {exporting:()=>!!exporter?.current?.()||!!packer?.busy()||!!taking,close(){
+    const packed=endProject();media.killAll();const stopped=exporter?.stopAll?.();
     const r=load('./reverse.cjs');if(r)r.stopAll();
-    return Promise.all([chain,stopped]);
+    return Promise.all([chain,stopped,packed]);
   }};
 }
 module.exports={register,SCHEME:{scheme:'creator-cut',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}};

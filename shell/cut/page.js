@@ -76,7 +76,7 @@
     const apply=S.apply=on=>{S.on=on;if(o.button)o.button.classList.toggle('hidden',!on);if(!on&&S.visible&&o.back)o.back();};
     root.CutFlag.read(S.api).then(apply);root.CutFlag.watch(S.api,apply);
     if(o.button)o.button.onclick=()=>open();
-    S.api.onCut&&S.api.onCut((type,data,folder)=>{if(type==='preview-copy')return copyAt(data,folder);if(root.CutExport)root.CutExport.event(type,data,folder);});
+    S.api.onCut&&S.api.onCut((type,data,folder)=>{if(type==='preview-copy')return copyAt(data,folder);if(type==='project-progress')return root.CutProject?.event(data,folder);if(root.CutExport)root.CutExport.event(type,data,folder);});
     document.addEventListener('keydown',keydown,true);
   }
   function build(){if(S.built)return;S.built=true;const h=S.host;h.classList.add('cut');h.replaceChildren();
@@ -106,12 +106,7 @@
       S.player.pause();
       root.CutExport.handoff({host:S.host,api:S.api,folder,file,hash,name:doc.name,said,viola:violaName,setRaw,confirmMoved,flush,again:openHandoff,later:rows=>tellOlder(folder,rows),here:()=>S.visible&&o.folder()===folder&&S.folder===folder&&S.ep===ep,openPost:id=>root.PostUI&&root.PostUI.open(folder,id),
         current:()=>S.visible&&o.folder()===folder&&S.folder===folder&&S.gen===gen&&S.ep===ep&&S.doc===doc&&S.file===file&&S.hash===hash,
-        blocked:()=>{
-          if(S.conflict)return '两边同时有改动，请先选定要保留的版本。';
-          if(ro())return '还有人在剪辑这一集，等对方完成后再生成。';
-          if(saving()||S.liveBase||!file||!hash||R.saved.classList.contains('bad'))return '时间线还没保存好，先保存再生成。';
-          if([file,ep?.id].some(k=>k&&localStorage.getItem(stashKey(folder,k))))return '时间线还没保存好，先保存再生成。';
-        }});
+        blocked:()=>({conflict:'两边同时有改动，请先选定要保留的版本。',cutting:'还有人在剪辑这一集，等对方完成后再生成。',unsaved:'时间线还没保存好，先保存再生成。'})[unsettled()]});
     };
     handoff.onclick=()=>openHandoff('');
     const delivery=outRow('整片自查与审片','查看已有整片自查记录、定位问题并写审片意见，不能在这里发起自查。');
@@ -141,13 +136,15 @@
     const outNames=[handoff,delivery,status].map(b=>b.textContent).join('、');
     R.moreBtn=btn('cut-export cut-export-more','',outNames);R.moreBtn.innerHTML=I.chev;R.moreBtn.setAttribute('aria-haspopup','menu');R.moreBtn.setAttribute('aria-expanded','false');
     R.outMenu=el('div','cut-menu cut-out-menu hidden');R.outMenu.setAttribute('role','menu');R.outMenu.append(handoff,delivery,status);
-    R.moreBtn.onclick=e=>{e.stopPropagation();hideTop(R.epMenu,R.epBtn);const open=R.outMenu.classList.toggle('hidden');R.moreBtn.setAttribute('aria-expanded',String(!open));if(!open&&e.detail===0)handoff.focus();};
+    R.moreBtn.onclick=e=>{e.stopPropagation();hideTops(R.outMenu);const open=R.outMenu.classList.toggle('hidden');R.moreBtn.setAttribute('aria-expanded',String(!open));if(!open&&e.detail===0)handoff.focus();};
     R.outMenu.addEventListener('click',()=>hideTop(R.outMenu,R.moreBtn));
     const out=el('div','cut-out');out.append(R.exportBtn,R.moreBtn,R.outMenu);
     right.append(R.keysBtn,R.liveBtn,out);
-    top.append(R.back,mid,right,R.epMenu);
+    // 「文件」：打开、导出、收回小薇工程（project-ui.js）
+    const file=root.CutProject?.menu(projectCtx,{icon:I.chev,others:()=>hideTops(R.fileMenu),hide:hideTop});if(file){R.fileBtn=file.button;R.fileMenu=file.list;}
+    top.append(R.back,...(file?[file.box]:[]),mid,right,R.epMenu);
     // 焦点离开了下拉和它的按钮（一直按 Tab 走出去）：收起来
-    h.addEventListener?.('focusin',e=>{for(const [m,b] of [[R.epMenu,R.epBtn],[R.outMenu,R.moreBtn]])if(m&&b&&!m.contains(e.target)&&!b.contains(e.target))hideTop(m,b);});
+    h.addEventListener?.('focusin',e=>{for(const [m,b] of topMenus())if(m&&b&&!m.contains(e.target)&&!b.contains(e.target))hideTop(m,b);});
     // 提示条（AI 改了、冲突、素材找不到）
     R.bar=el('div','cut-bar hidden');R.bar.setAttribute('role','status');
     // 有成员在剪这一集时的那一条（只读、谁在剪、让它停下、跟着看）
@@ -240,7 +237,7 @@
     if(root.CutLive)buildLivePane();
     R.dock.start();
     drawTools();
-    document.addEventListener('click',e=>{if(!R.epMenu.contains(e.target)&&!R.epBtn.contains(e.target))hideTop(R.epMenu,R.epBtn);if(!R.outMenu.contains(e.target)&&!R.moreBtn.contains(e.target))hideTop(R.outMenu,R.moreBtn);});
+    document.addEventListener('click',e=>{for(const [m,b] of topMenus())if(m&&!m.contains(e.target)&&!b.contains(e.target))hideTop(m,b);});
   }
   function focusTl(){S.tracks&&S.tracks.scroll.focus({preventScroll:true});}
   // 素材地址带上项目的记号，主进程只认当前项目的；换项目以后旧地址读不到别的项目的同名文件
@@ -2547,7 +2544,9 @@
     chatLatest();}
   // ---- 分集 ----
   function hideTop(m,b){if(!m||m.classList.contains('hidden'))return;m.classList.add('hidden');b.setAttribute('aria-expanded','false');}
-  function toggleEpMenu(){hideTop(R.outMenu,R.moreBtn);const hidden=R.epMenu.classList.contains('hidden');if(hidden){drawEpMenu();refreshEps();}R.epMenu.classList.toggle('hidden',!hidden);R.epBtn.setAttribute('aria-expanded',String(hidden));}
+  const topMenus=()=>[[R.epMenu,R.epBtn],[R.outMenu,R.moreBtn],[R.fileMenu,R.fileBtn]];   // 顶栏的三个下拉：换集、导出旁边的、文件。一次只开一个
+  function hideTops(keep){for(const [m,b] of topMenus())if(m!==keep)hideTop(m,b);}
+  function toggleEpMenu(){hideTops(R.epMenu);const hidden=R.epMenu.classList.contains('hidden');if(hidden){drawEpMenu();refreshEps();}R.epMenu.classList.toggle('hidden',!hidden);R.epBtn.setAttribute('aria-expanded',String(hidden));}
   function drawEpMenu(){const m=R.epMenu,on=m.contains?.(document.activeElement)?document.activeElement:null,was=on&&(on.dataset.ep||on.textContent),open=!!on&&!!m.querySelector('details[open]');   // 后台的清单晚一点到、整个重画：焦点放回原来那一集
     m.replaceChildren();m.append(el('div','cut-menu-h','这个项目里的几集'));
     const main=S.eps.filter(e=>!e.backup),other=S.eps.filter(e=>e.backup);
@@ -2816,6 +2815,15 @@
     const folder=S.folder,gen=S.gen;
     root.CutExport.open({reviewIn:S.reviewIn,reviewOut:S.reviewOut,host:S.host,api:S.api,folder,doc:S.doc,viola:violaName,hasProject:()=>S.visible&&o.folder()===folder,isCurrent:()=>S.visible&&o.folder()===folder&&S.gen===gen,current:()=>S.doc,flush,posts:()=>S.posts,reverseWhy:()=>S.reversing?null:S.reverseWhy,remake:async pending=>{await makeReversed(pending);await flush();return S.doc;},mediaDur:rel=>mediaDuration(rel),toast,
       setRaw,confirmMoved,openPost:id=>root.PostUI&&root.PostUI.open(folder,id)});}
+  // 这一集现在为什么还不能拿文件去导工程：两边都改了、有人在剪、还没存好。能拿时回空的
+  function unsettled(){if(S.conflict)return 'conflict';if(ro())return 'cutting';
+    return saving()||S.liveBase||!S.file||!S.hash||R.saved.classList.contains('bad')||[S.file,S.ep?.id].some(k=>k&&localStorage.getItem(stashKey(S.folder,k)))?'unsaved':'';}
+  // 「文件」菜单里几件事要用的（project-ui.js），点的时候现取
+  function projectCtx(){const {folder}=S,here=()=>S.visible&&o.folder()===folder&&S.folder===folder;S.player.pause();
+    return {host:S.host,api:S.api,folder,from:R.fileBtn,toast,here,empty:()=>!S.doc||!M.duration(S.doc),show:id=>open(id),openPost:id=>root.PostUI&&root.PostUI.open(folder,id),
+      seek:t=>{S.player.pause();S.player.seek(snapFrame(t));S.tracks.setTime(t,true);focusTl();},
+      // 改过的先等它存好；AI 交的草稿还没有时间线文件，这时存一份。还动不了的回 why
+      ready:async()=>{await flush();if(!here()||!S.doc)return {};if(!S.file&&!ro())await save();return {file:S.file,hash:S.hash,why:unsettled()};}};}
   // ---- 快捷键（只在时间线页开着、没在打字时） ----
   const keyActions={
     split,left:()=>trim('left'),right:()=>trim('right'),del,ripple:rippleDelete,
@@ -2854,8 +2862,8 @@
     if(e.key==='Escape'&&S.full&&R.pq&&e.target===R.pq&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.defaultPrevented){setFull(false);e.preventDefault();e.stopPropagation();return;}
     if(!S.visible||!S.doc||!keys||S.host?.classList?.contains?.('cut-opening')||e.defaultPrevented||keys.composing(e)||typing(e)||modalVisible())return;
     const k=e.key,sh=e.shiftKey;
-    // 顶栏的两个下拉（换集、导出旁边的）开着：上下键在里面走，Esc 收起、焦点回按钮，别的键不当成剪辑的快捷键
-    const drop=[[R.epMenu,R.epBtn],[R.outMenu,R.moreBtn]].find(([m])=>m&&!m.classList.contains('hidden'));
+    // 顶栏的下拉（换集、导出旁边的、文件）开着：上下键在里面走，Esc 收起、焦点回按钮，别的键不当成剪辑的快捷键
+    const drop=topMenus().find(([m])=>m&&!m.classList.contains('hidden'));
     if(drop&&(e.ctrlKey||e.metaKey||e.altKey)&&drop.some(x=>x.contains?.(e.target)))return;   // 焦点在菜单里：带 Ctrl 的也不落到底下的片段上
     if(drop&&!e.ctrlKey&&!e.metaKey&&!e.altKey){const [m,b]=drop;
       if(k==='Escape'){hideTop(m,b);b.focus();e.preventDefault();e.stopPropagation();return;}
@@ -2864,7 +2872,7 @@
       if(k==='Tab'||k==='Enter'||k===' ')return;
       if(m.contains(e.target)||b.contains(e.target))return;   // 焦点在菜单里：Delete、字母键都不落到底下选中的片段上
     }
-    if((k===' '||k==='Enter')&&[R.epBtn,R.moreBtn].some(b=>b&&b===e.target))return;   // 走到带下拉的按钮上按空格、回车是打开它
+    if((k===' '||k==='Enter')&&topMenus().some(([,b])=>b&&b===e.target))return;   // 走到带下拉的按钮上按空格、回车是打开它
     const inMenu=!!S.menu?.contains?.(e.target);   // 焦点在右键菜单、回看菜单里：删除这些改片子的键不落到底下选中的片段上
     if(S.menu?.classList.contains('cut-review-menu')){
       if(k==='Escape'){closeMenu();R.review.focus();e.preventDefault();e.stopPropagation();return;}
@@ -3393,9 +3401,9 @@
       });
       return false;
     }
-    if(S.full)setFull(false);if(soundPart)soundPart.stop();S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}}
+    if(S.full)setFull(false);if(soundPart)soundPart.stop();S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);root.CutProject?.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
-  function forget(folder){if(S.folder===folder)return;if(blockedLeave())return false;if(root.CutExport)root.CutExport.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
+  function forget(folder){if(S.folder===folder)return;if(blockedLeave())return false;if(root.CutExport)root.CutExport.leave(S.folder);root.CutProject?.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
     if(R.chatInput){
       const drafts=S.chatDrafts||(S.chatDrafts=new Map());
       if(S.folder&&R.chatInput.value)drafts.set(S.folder,R.chatInput.value);

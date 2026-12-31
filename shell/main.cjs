@@ -13,6 +13,10 @@ if(process.argv.includes('--creator-cut-still')){
 if(process.argv.includes('--creator-cut-export')){require('./cut/headless.cjs').start();return;}
 // 导剪映草稿、别的剪辑软件的工程以前，换上处理好的画面（cut/mended-out.cjs）：只算时间线，不开窗口
 if(process.argv.includes('--creator-cut-mended')){require('./quiet.cjs').quiet(app,{always:true});app.setPath('userData',require('node:path').join(require('node:path').dirname(String(process.env.CREATOR_CUT_MENDED||'.')),'profile'));require('./cut/mended-out.cjs').start().then(code=>app.exit(code),()=>app.exit(1));return;}
+// 导出、收回小薇工程文件（cut/project-pack.cjs）：成员替用户发的时候走这里，不开窗口
+if(process.argv.includes('--creator-cut-project')){require('./quiet.cjs').quiet(app,{always:true});app.setPath('userData',require('node:path').join(require('node:path').dirname(String(process.env.CREATOR_CUT_PROJECT||'.')),'profile'));require('./cut/project-pack.cjs').start().then(code=>app.exit(code),()=>app.exit(1));return;}
+// 双击 .viola（file-type.cjs 登记的就是这个参数）：把路径交给主窗口、去起启动器，然后退出，不开窗口、不碰「只开一个」的锁
+if(process.argv.includes('--creator-cut-open-file')){require('./open-project.cjs').start({app,dialog});return;}
 const {readPack,packAsset,configuredPack,effectivePack,configuredEffects,BUILT_IN}=require('./pack.cjs');const live=require('./live.cjs');const {Thumbs}=require('./thumbs.cjs');
 const preview=require('./preview.cjs');const filesPlay=require('./files/play.cjs');   // 资源管理器：放不了的格式转一份再放（files/）
 const ui4a=require('./ui4a-host.cjs');
@@ -123,8 +127,9 @@ if(!first)app.quit();
 // 这边正在关（停活、关后台要几秒）时又双击了一次：新开的那份拿不到锁自己退了，这边关完也退，用户那一下就没了。这时记下关完再开一份
 // （双击好几下只开一份：relaunch 调几次关完就起几份）
 let relaunched=false;
+let projectFiles=null;   // 打开小薇工程文件的那一头（open-project.cjs）
 let browserHost=null;   // 内置浏览器（browser/host.cjs 的 register 交回的），窗口自查要用它扮用户在浏览器里登录
-app.on('second-instance',()=>{if(closing){if(!smoke&&!hiddenCheck&&!relaunched){relaunched=true;app.relaunch();}return;}if(opened)opened.raise();});   // 页面还没画好时不把空窗口叫出来（first-show.cjs）
+app.on('second-instance',()=>{if(closing){if(!smoke&&!hiddenCheck&&!relaunched){relaunched=true;app.relaunch();}return;}if(opened)opened.raise();if(projectFiles)projectFiles.poke();});   // 页面还没画好时不把空窗口叫出来（first-show.cjs）；双击的可能是工程文件，去看一眼（open-project.cjs）
 let talkWin=null,talkShow=null;
 // 自查模式（smoke 或 hiddenCheck）里任何窗口都不许露出来：show、showInactive、focus、restore、maximize、minimize（最小化也会让隐藏窗口出现在任务栏）、moveTop、setFullScreen 一律不执行，只记一笔，
 // 验收最后要求这本账是空的。不靠起进程时的 windowsHide（它只吞掉第一次显示，第二次照样露）。
@@ -681,7 +686,7 @@ app.whenReady().then(async()=>{
   let liteHost=null;   // 新界面（shell/lite）的主进程一半，在下面 loadFile 前装上；它在复制拖进来的素材时，退出保护也要算上
   // destroy 不触发 beforeunload。先等剪辑页回话，新版界面背后还可能有一页。
   const shutDown=async(restart=false)=>{
-    if(deciding||closing||restart&&cutHost.exporting?.())return false;
+    if(deciding||closing||restart&&(cutHost.exporting?.()||projectFiles.busy()))return false;
     deciding=true;
     try{
       const {mayLeave}=require('./second-page.cjs');
@@ -696,15 +701,15 @@ app.whenReady().then(async()=>{
     finally{deciding=false;if(!closing){quitting=false;showWin();}}
   };
   app.on('creator:restart-for-update',done=>done(shutDown(true)));
-  const stop=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();tally.close({restarting:relaunched});win.hide();for(const wc of require('electron').webContents.getAllWebContents())wc.setAudioMuted(true);if(!smoke&&!hiddenCheck)setTimeout(()=>app.exit(exitCode),45000);anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();const canvasDone=ui4aHost.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>canvasDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).then(()=>ui4aHost.close()).catch(e=>console.error(e)).finally(()=>{if(second)second.dispose();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
+  const stop=()=>{closing=true;fbRetry.stop();const onboardDone=onboard.shutdown();tally.close({restarting:relaunched});win.hide();for(const wc of require('electron').webContents.getAllWebContents())wc.setAudioMuted(true);if(!smoke&&!hiddenCheck)setTimeout(()=>app.exit(exitCode),45000);anim.shutdown();bridge.pool.gate.close();if(liteHost)liteHost.abortCopy();const cutDone=cutHost.close();filesHost.close();previsHost.close();postHost.close();sourcesHost.close();const canvasDone=ui4aHost.close(),fileDone=projectFiles.close();if(tray)tray.hide();if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();thumbs.close();(bringing?(bringing.abort(),bringJob.catch(()=>{})):Promise.resolve()).then(()=>fileDone).then(()=>remote.shutdown()).then(()=>onboardDone).catch(e=>console.error(e)).then(()=>cutDone).then(()=>canvasDone).then(()=>bridge.close()).catch(e=>{console.error(e);exitCode=1;}).then(()=>ui4aHost.close()).catch(e=>console.error(e)).finally(()=>{if(second)second.dispose();win.destroy();if(smoke)app.exit(exitCode);else app.quit();});};
   // 还有没有活在跑：问桥接（读的道，不等快照）；页面刚交出去还没回话的话、还在复制的文件也算。后台已经停了算没有；3 秒问不到算有（宁可收进托盘，不把活停掉）。
   const SENDS=new Set(['ask','tell','answer','resume']);
   // 每个项目各一个桥接（bridges.cjs）：哪个项目里还有活都算
-  const stillWorking=()=>{if(cutHost.exporting?.())return Promise.resolve(true);if(bridge.dead)return Promise.resolve(false);if(bringing||(liteHost&&liteHost.copyingFolder()!==null)||bridge.pool.gate.queue.length)return Promise.resolve(true);   // 有话排着等开工也算：收进托盘，轮到了照样交
+  const stillWorking=()=>{if(cutHost.exporting?.()||projectFiles?.busy())return Promise.resolve(true);if(bridge.dead)return Promise.resolve(false);if(bringing||(liteHost&&liteHost.copyingFolder()!==null)||bridge.pool.gate.queue.length)return Promise.resolve(true);   // 有话排着等开工也算：收进托盘，轮到了照样交
     let timer;return Promise.race([bridge.pool.busy(SENDS),new Promise(ok=>{timer=setTimeout(()=>ok(true),3000);})]).finally(()=>clearTimeout(timer));};
   const toTray=async()=>{if(talkWin&&!talkWin.isDestroyed())talkWin.destroy();win.hide();
-    try{await tray.show();}catch(e){console.error(e);if(cutHost.exporting?.())return showWin();quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
-    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:cutHost.exporting?.()?'还在导出，重新打开软件就能看到进度。':'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
+    try{await tray.show();}catch(e){console.error(e);if(cutHost.exporting?.()||projectFiles?.busy())return showWin();quitting=true;return shutDown();}   // 托盘放不上：窗口藏起来就找不回来了，照原来退出
+    const s=shellSettings();if(!s.trayTold){notifier.say({title:'小薇还开着',body:cutHost.exporting?.()?'还在导出，重新打开软件就能看到进度。':projectFiles?.busy()?'还在打开小薇工程文件，重新打开软件就能看到。':'AI 还在干活，窗口先收起来了。再打开一次软件就能回来。',target:null});try{updateShellSettings(o=>{o.trayTold=true;});}catch{}}};
   win.on('close',e=>{e.preventDefault();if(closing)return;if(quitting)return shutDown();if(deciding)return;deciding=true;
     stillWorking().then(busy=>{deciding=false;if(closing)return;if(busy&&!quitting)toTray();else shutDown();});});
   win.on('show',()=>{if(tray)tray.hide();});
@@ -730,13 +735,21 @@ app.whenReady().then(async()=>{
   if(!smoke&&!hiddenCheck&&process.env.CREATOR_ONE_PAGE!=='1')second=new (require('./second-page.cjs').SecondPage)({win,log:(...a)=>console.error('[界面]',...a),
     make:()=>{const {WebContentsView}=require('electron'),v=new WebContentsView({webPreferences:{spellcheck:false,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
       v.setBackgroundColor(WIN_BG[winTheme()]);v.webContents.setWindowOpenHandler(()=>({action:'deny'}));v.webContents.on('will-navigate',e=>e.preventDefault());ui4aHost.guard(v.webContents);return v;},
-    load:wc=>wc.loadFile(path.join(__dirname,'index.html'),{query:{behind:'1'}}),
-    changed:p=>{if(p.isDestroyed())return;seeing(...(told.view.get(p.id)||['',null]));paints(told.show.get(p.id)||null);}});
+    load:wc=>wc.loadFile(path.join(__dirname,'index.html'),{query:{behind:'1'}}),busy:()=>!!cutHost.exporting?.(),
+    changed:p=>{if(projectFiles)projectFiles.poke();if(p.isDestroyed())return;seeing(...(told.view.get(p.id)||['',null]));paints(told.show.get(p.id)||null);}});
   liteHost=require('./lite/lite-host.cjs').install({ipcMain,second:()=>second,win:()=>win,userData:()=>app.getPath('userData'),coreDir:()=>require('./prefs.cjs').coreDir(),checking:smoke||hiddenCheck||!!check.userData,isTrusted,dir:__dirname,
-    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,recentHas:f=>recents.some(p=>p.folder===f),isShowing:f=>!!pageFolder&&keyOf(pageFolder)===keyOf(f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
+    takeHomeModel:onboard.takeHomeModel,bridge,open,projectSteps,projectsDir,madeFolders,bring,createProject,thumbs,fileWaiting:()=>projectFiles.waiting(),recentHas:f=>recents.some(p=>p.folder===f),isShowing:f=>!!pageFolder&&keyOf(pageFolder)===keyOf(f),recentsHook:{get:()=>recents,set:v=>{recents=v;saveRecents();}},injectSwitch:!(smoke||hiddenCheck||!!check.userData)||!!process.env.CREATOR_UI,log:(...a)=>console.error('[界面]',...a)});
+  // 小薇工程文件（open-project.cjs）：选、拖、双击进来的都从这里看一眼、解成新项目、停在那一集的剪辑页。正在换页、关软件时双击进来的先等着，正在导出时说一句再等
+  projectFiles=require('./open-project.cjs').register({ipcMain,isTrusted,dialog,win:()=>win,front,userData:app.getPath('userData'),projectsDir,shownRoot:root=>shownRoot(root,docsDir()),
+    createProject,steps:projectSteps,made:madeFolders,toCut:folder=>liteHost.toCut(folder),raise:()=>opened.raise(),blocked:blockedInCheck,type:quick=>fileType.status({shell:app.getAppPath(),quick}),
+    hold:()=>closing||quitting||deciding?'closing':cutHost.exporting?.()?'export':liteHost.steady()?'':'page'});
+  // 双击 .viola 用小薇打开：窗口出来以后登记，设置里一改马上照着改。只有正式包会动注册表（file-type.cjs 的 formal）
+  const fileType=require('./file-type.cjs'),linkFiles=on=>fileType.sync({on,shell:app.getAppPath()}).catch(e=>console.error('没能登记双击打开：',e));
+  require('./prefs.cjs').events.on('change',(key,on)=>{if(key==='openFile')linkFiles(on);});
+  {const t=setTimeout(()=>{if(!closing)linkFiles(require('./prefs.cjs').get(app.getPath('userData'),'openFile'));},5000);if(t.unref)t.unref();}
   // 首页小组件（lite/widgets-host.cjs）：读用户文件夹（核心的用户目录）里 小组件/ 的、装载前再查一遍，拦小组件框的导航；要在页面加载前装上
   require('./lite/widgets-host.cjs').install({ipcMain,isTrusted,protocol,win:()=>win,userDir:()=>require('./prefs.cjs').coreDir()});
-  try{await liteHost.start();}finally{if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();
+  try{await liteHost.start();}finally{projectFiles.poke();if(process.env.CREATOR_QUEUE_HOLD!=='1')pool.gate.start();
     if(!smoke){const t=setTimeout(()=>{if(closing)return;Promise.resolve(pool.prepare({hold:120000,room:4})).catch(()=>{});},2500);if(t.unref)t.unref();}}   // 刚打开软件多半马上要点开一个项目：内存宽裕就先备一个桥接，两分钟没用上就放掉（bridges.cjs 的 prepare）   // 排着的话页面画好再交（起不来也照样交）；CREATOR_QUEUE_HOLD=1 只给自查：先看读回来的还在，再由自查自己 start
   flushNotices();
   if(probe){probe.mark('pageLoaded');setTimeout(()=>{clearInterval(probe.clock);try{fs.writeFileSync(process.env.CREATOR_LOOP_PROBE,JSON.stringify({marks:probe.marks,gapsOver30:probe.gaps,max:Math.max(0,...probe.gaps.map(g=>g[1]))}));}catch(e){console.error(e);}},5000);}

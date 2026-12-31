@@ -11,7 +11,7 @@
   const EPS=1e-6;
   const num=(v,d)=>typeof v==='number'&&Number.isFinite(v)?v:d;
   const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-  const r6=v=>Math.round(v*1e6)/1e6;
+  const r6=v=>Math.abs(v)<4e9||!Number.isFinite(v*1e6)?Math.round(v*1e6)/1e6:v;   // 四十亿以上本来就存不下六位小数，再四舍五入每次都会飘一点
   const str=(v,d)=>typeof v==='string'?v:d;
   const bool=v=>v===true;
   let seq=0;
@@ -54,9 +54,9 @@
   KEYABLE.video.push(...Object.keys(MASK_KEYS));Object.assign(KEYRANGE,MASK_KEYS);
   // 花字的额外画法，文字片段的 fx，都可以不写：fill2 字从上到下渐变到的颜色；stroke2、stroke2_width 描边外面再一圈；depth、depth_color 往右下的立体厚度；glow、glow_size 发光。画法在 text.js 的 fxUnder。
   function fxOf(f){if(!f||typeof f!=='object')return null;const o={};for(const k of ['fill2','stroke2','depth_color','glow']){const v=color(f[k],null);if(v)o[k]=v;}
-    for(const k of ['stroke2_width','depth','glow_size']){const v=clamp(num(f[k],0),0,1);if(v>0)o[k]=r6(v);}
+    for(const k of ['stroke2_width','depth','glow_size']){const v=r6(clamp(num(f[k],0),0,1));if(v>0)o[k]=v;}
     // 关键词高亮：hl 是要突出的词，几个用 | 分开；hl_color 词的颜色，hl_bg 词后面荧光笔的颜色，hl_line 为 true 时词下面画一道线（颜色用 hl_bg，没有就用 hl_color）
-    if(typeof f.hl==='string'&&f.hl.trim()){o.hl=Array.from(f.hl).slice(0,200).join('');for(const k of ['hl_color','hl_bg']){const v=color(f[k],null);if(v)o[k]=v;}if(f.hl_line===true)o.hl_line=true;}
+    const hl=typeof f.hl==='string'?Array.from(f.hl).slice(0,200).join(''):'';if(hl.trim()){o.hl=hl;for(const k of ['hl_color','hl_bg']){const v=color(f[k],null);if(v)o[k]=v;}if(f.hl_line===true)o.hl_line=true;}
     return Object.keys(o).length?o:null;}
   const overlaps=k=>k==='dissolve'||!!MOVES[k]||!!(FX&&FX.isTrans(k));
   function moveIn(p,k,side,at,d,own){const m=MOVES[k];if(!m)return;const ks=p.keys||{};
@@ -72,18 +72,18 @@
       for(const e of a){n++;if(!Array.isArray(e)||typeof e[0]!=='number'||typeof e[1]!=='number'||!Number.isFinite(e[0])||!Number.isFinite(e[1]))continue;
         if(e.length!==2&&e.length!==3&&e.length!==5){bad((who||'一个片段')+'的 '+p+' 第 '+n+' 个关键帧不是 2、3、5 个数');continue;}
         if(e.length>=3&&!curveOk(e[2])&&!handles(e[2])){bad((who||'一个片段')+'的 '+p+' 第 '+n+' 个关键帧的曲线「'+String(e[2]).slice(0,20)+'」认不出');continue;}
-        if(e.length===5&&!(typeof e[3]==='number'&&typeof e[4]==='number'&&e[3]>=0&&e[3]<e[4]&&e[4]<=1)){bad((who||'一个片段')+'的 '+p+' 第 '+n+' 个关键帧的那一截（p0、p1）不对');continue;}
+        const p0=r6(e[3]),p1=r6(e[4]);if(e.length===5&&!(typeof e[3]==='number'&&typeof e[4]==='number'&&p0>=0&&p0<p1&&p1<=1)){bad((who||'一个片段')+'的 '+p+' 第 '+n+' 个关键帧的那一截（p0、p1）不对');continue;}
         const t=r6(clamp(e[0],0,dur));const row=[t,clamp(e[1],...KEYRANGE[p])];
-        if(e.length>=3&&e[2]!=='linear'){row.push(e[2]);if(e.length===5&&!(e[3]===0&&e[4]===1))row.push(r6(e[3]),r6(e[4]));}
+        if(e.length>=3&&e[2]!=='linear'){row.push(e[2]);if(e.length===5&&!(p0===0&&p1===1))row.push(p0,p1);}
         seen.set(t,row);}
       if(seen.size){const list=[...seen.values()].sort((x,y)=>x[0]-y[0]);const last=list[list.length-1];if(last.length>2)list[list.length-1]=[last[0],last[1]];out[p]=list;}}
     return Object.keys(out).length?out:null;}
   // 淡入淡出、渐显渐隐的曲线和那一截：linear 不写；写错的照实报，不用
   function cleanRamp(c,out,lenKey,curveKey,partKey,head,who){if(!(out[lenKey]>0))return;const v=c[curveKey];
     if(v!==undefined&&v!==null&&!curveOk(v)){bad((who||'一个片段')+'的 '+curveKey+'「'+String(v).slice(0,20)+'」认不出');return;}
-    if(!v||v==='linear')return;out[curveKey]=v;const pv=c[partKey];if(pv===undefined||pv===null)return;
-    if(typeof pv!=='number'||!Number.isFinite(pv)||(head?!(pv>=0&&pv<1):!(pv>0&&pv<=1))){bad((who||'一个片段')+'的 '+partKey+' 不对');return;}
-    if(head?pv>0:pv<1)out[partKey]=r6(pv);}
+    if(!v||v==='linear')return;out[curveKey]=v;if(c[partKey]===undefined||c[partKey]===null)return;const pv=typeof c[partKey]==='number'?r6(c[partKey]):NaN;
+    if(!Number.isFinite(pv)||(head?!(pv>=0&&pv<1):!(pv>0&&pv<=1))){bad((who||'一个片段')+'的 '+partKey+' 不对');return;}
+    if(head?pv>0:pv<1)out[partKey]=pv;}
   // 蒙版形状：ellipse 椭圆、rect 矩形、linear 线性（一条线分两半，留线上面那一半）、mirror 镜面（一条横带，带宽是 h）。angle 是蒙版自己转几度（顺时针为正，不写是 0）
   const MASKS=['ellipse','rect','linear','mirror'];
   // 混合模式：这一段怎么和下面已经画好的画面混。正片叠底、滤色、叠加、柔光、强光、变亮、变暗、颜色加深、颜色减淡、线性加深（算式照 W3C 合成规范，剪辑页用画布自带的，导出照同一套算式）
@@ -115,13 +115,13 @@
     // 大得离谱的数（超过 1e302）四舍五入时会变成无穷大，存盘时写成 null：当写坏了的片段，照实丢掉并报
     if(!(out.duration>EPS)||!Number.isFinite(out.start+out.duration))return null;
     if(c.hidden===true)out.hidden=true;
-    if(kind==='video'&&typeof c.shot==='string'&&c.shot.trim())out.shot=Array.from(c.shot.trim().replace(/[\x00-\x1f]/g,' ')).slice(0,200).join('');
+    if(kind==='video'&&typeof c.shot==='string'){const s=Array.from(c.shot.replace(/[\x00-\x1f]/g,' ').trim()).slice(0,200).join('').trim();if(s)out.shot=s;}
     if(typeof c.group==='string'&&c.group)out.group=c.group.slice(0,40);
     if(LABELS[c.label])out.label=c.label;   // 颜色标签
     if(kind==='video'&&typeof c.compound==='string'&&c.compound)out.compound=c.compound.slice(0,80);   // 复合片段里面那一集的名字
     // 渐显渐隐可以比片段长（切开以后的前半截走不到头）；from、to 是切开以后接着原来那条线走的起点、终点（0 到 1）
-    const lvl=(k)=>{const v=clamp(num(c[k],0),0,1);if(v>0)out[k]=r6(v);};
-    const extra=()=>{const ai=clamp(num(c.alpha_in,0),...LIMITS.fade),ao=clamp(num(c.alpha_out,0),...LIMITS.fade);if(ai>0){out.alpha_in=r6(ai);lvl('alpha_in_from');}if(ao>0){out.alpha_out=r6(ao);lvl('alpha_out_to');}
+    const lvl=(k)=>{const v=r6(clamp(num(c[k],0),0,1));if(v>0)out[k]=v;};
+    const extra=()=>{const ai=r6(clamp(num(c.alpha_in,0),...LIMITS.fade)),ao=r6(clamp(num(c.alpha_out,0),...LIMITS.fade));if(ai>0){out.alpha_in=ai;lvl('alpha_in_from');}if(ao>0){out.alpha_out=ao;lvl('alpha_out_to');}
       const who=out.media?'《'+String(out.media).split('/').pop()+'》':kind==='text'?'文字「'+String(c.text||'').slice(0,12)+'」':'';
       cleanRamp(c,out,'alpha_in','alpha_in_curve','alpha_in_part',true,who);cleanRamp(c,out,'alpha_out','alpha_out_curve','alpha_out_part',false,who);
       if(kind!=='text'){cleanRamp(c,out,'fade_in','fade_in_curve','fade_in_part',true,who);cleanRamp(c,out,'fade_out','fade_out_curve','fade_out_part',false,who);}
@@ -136,14 +136,14 @@
     out.media=str(c.media,'');
     // 调节片段：画面轨上没有素材，管这一段时间里它下面所有画面的调色（grade.js）
     if(kind==='video'&&!out.media&&c.adjust===true&&GR){Object.assign(out,{adjust:true,in:0,speed:1,volume:0,fade_in:0,fade_out:0,freeze:true});
-      for(const k of ['brightness','contrast','saturation']){const v=clamp(num(c[k],0),-1,1);if(v)out[k]=r6(v);}Object.assign(out,GR.clean(c));extra();return out;}
+      for(const k of ['brightness','contrast','saturation']){const v=r6(clamp(num(c[k],0),-1,1));if(v)out[k]=v;}Object.assign(out,GR.clean(c));extra();return out;}
     const curve=c.speed_curve;
     if(curve&&Array.isArray(curve.points)&&curve.points.length===5&&curve.points.every(v=>Number.isFinite(v)&&v>=.25&&v<=4)
         &&Number.isInteger(curve.index)&&Number.isInteger(curve.count)&&curve.index>=0&&curve.index<curve.count&&curve.count<=34)
       out.speed_curve={mode:str(curve.mode,'custom'),points:curve.points.slice(),index:curve.index,count:curve.count};
     const src=c.shot_source;
     if(kind==='video'&&out.media&&src&&src.media===out.media&&typeof src.shot==='string'&&
-        Number.isFinite(src.in)&&src.in>=0&&Number.isFinite(src.duration)&&src.duration>0){
+        Number.isFinite(src.in)&&src.in>=0&&Number.isFinite(src.duration)&&r6(src.duration)>0){
       out.shot_source={media:out.media,shot:Array.from(src.shot).slice(0,200).join(''),in:r6(src.in),duration:r6(src.duration)};
     }
     // 纯色片段（画面轨上，没有素材，整块画布一个颜色）
@@ -155,17 +155,17 @@
       fade_in:clamp(num(c.fade_in,0),...LIMITS.fade),fade_out:clamp(num(c.fade_out,0),...LIMITS.fade)});
     if(out.fade_in>0)lvl('fade_in_from');if(out.fade_out>0)lvl('fade_out_to');
     if(c.keep_pitch===false)out.keep_pitch=false;   // 变速时跟着变调；不写是不变调
-    if(typeof c.pitch==='number'&&Number.isFinite(c.pitch)&&Math.abs(c.pitch)>1e-6)out.pitch=r6(clamp(c.pitch,-12,12));   // 升降几个半音
+    const pitch=r6(clamp(num(c.pitch,0),-12,12));if(pitch)out.pitch=pitch;   // 升降几个半音
     if(kind==='video'){Object.assign(out,{x:num(c.x,0),y:num(c.y,0),scale:clamp(num(c.scale,1),...LIMITS.scale),rotation:num(c.rotation,0),opacity:clamp(num(c.opacity,1),0,1),
       flip_h:bool(c.flip_h),flip_v:bool(c.flip_v)});
       const mask=maskOf(c);if(mask)out.mask=mask;
       if(BLENDS.includes(c.blend))out.blend=c.blend;   // 混合模式（不写就是正常叠上去）
       const cr=c.crop&&typeof c.crop==='object'?c.crop:null;
-      if(cr){let l=clamp(num(cr.l,0),0,0.95),r=clamp(num(cr.r,0),0,0.95),t=clamp(num(cr.t,0),0,0.95),b=clamp(num(cr.b,0),0,0.95);if(l+r>0.95)r=Math.max(0,0.95-l);if(t+b>0.95)b=Math.max(0,0.95-t);
+      if(cr){let [l,r,t,b]=['l','r','t','b'].map(k=>r6(clamp(num(cr[k],0),0,0.95)));if(l+r>0.95)r=Math.max(0,0.95-l);if(t+b>0.95)b=Math.max(0,0.95-t);
         if(l||r||t||b)out.crop={l:r6(l),t:r6(t),r:r6(r),b:r6(b)};}
-      for(const k of ['brightness','contrast','saturation']){const v=clamp(num(c[k],0),-1,1);if(v)out[k]=r6(v);}
+      for(const k of ['brightness','contrast','saturation']){const v=r6(clamp(num(c[k],0),-1,1));if(v)out[k]=v;}
       if(GR)Object.assign(out,GR.clean(c));
-      {const bl=clamp(num(c.blur,0),0,1);if(bl>0&&!solid)out.blur=r6(bl);}   // 模糊
+      {const bl=r6(clamp(num(c.blur,0),0,1));if(bl>0&&!solid)out.blur=bl;}   // 模糊
       if(FX){const e=FX.cleanEffects(c.effects,bad);if(e)out.effects=e;}   // 画面特效（fx.js）
       if(c.reverse===true&&!solid&&c.freeze!==true)out.reverse=true;
       if(c.transition&&typeof c.transition==='object'&&TRANS.includes(c.transition.kind))out.transition={kind:c.transition.kind,duration:r6(clamp(num(c.transition.duration,0.5),0.1,5))};}
@@ -179,6 +179,7 @@
   // 页面定下来的一份（换上去给人看的）：从这以后这些片段对象不再改，只会换新的。定了的才记它的文字、才不用重洗
   const settled=new WeakSet(),washed=new WeakMap();
   function keep(doc){if(doc&&Array.isArray(doc.tracks))for(const t of doc.tracks)for(const c of t.clips)settled.add(c);return doc;}
+  // 整理过的再整理一遍，一个字都不会变（工程文件拿整理前后的比，数这一版认不出什么）：所以先四舍五入，再判断要不要留、在不在范围里
   function normalize(doc){const outer=BAD;BAD=[];try{return normalize0(doc);}finally{BAD=outer;}}
   function normalize0(doc){
     const d=doc&&typeof doc==='object'?doc:{};const dropped=BAD;
@@ -199,7 +200,7 @@
     if(Array.isArray(d.saved_presets))out.saved_presets=clone(d.saved_presets);
     if(d.media&&typeof d.media==='object')for(const [k,v] of Object.entries(d.media))if(v&&typeof v==='object')out.media[k]={kind:['video','audio','image'].includes(v.kind)?v.kind:'video',width:num(v.width,0),height:num(v.height,0),duration:num(v.duration,0),has_audio:v.has_audio!==false};
     // 倒放用的倒着放的副本（软件自己做的，在 时间线/倒放/ 里）：[{from, len, file}]，管素材里 from 起 len 秒这一段
-    for(const [k,v] of Object.entries(out.media)){const r=d.media[k]&&d.media[k].reversed;if(Array.isArray(r)){const ok=r.filter(x=>x&&typeof x.file==='string'&&typeof x.from==='number'&&typeof x.len==='number'&&x.len>0).map(x=>({from:r6(x.from),len:r6(x.len),file:x.file,...(typeof x.want==='number'&&x.want>x.len?{want:r6(x.want)}:{}),...(typeof x.of==='string'?{of:x.of.slice(0,64)}:{}),...(x.tight===true||x.tight===TIGHT?{tight:x.tight}:{})}));if(ok.length)v.reversed=ok;}}
+    for(const [k,v] of Object.entries(out.media)){const r=d.media[k]&&d.media[k].reversed;if(Array.isArray(r)){const ok=r.filter(x=>x&&typeof x.file==='string'&&typeof x.from==='number'&&typeof x.len==='number'&&r6(x.len)>0).map(x=>({from:r6(x.from),len:r6(x.len),file:x.file,...(typeof x.want==='number'&&r6(x.want)>r6(x.len)?{want:r6(x.want)}:{}),...(typeof x.of==='string'?{of:x.of.slice(0,64)}:{}),...(x.tight===true||x.tight===TIGHT?{tight:x.tight}:{})}));if(ok.length)v.reversed=ok;}}
     // 片段 id 在整份文档里也不能重：手写或复制出来的两个片段同一个 id 时，选中、改、拖会认错，后一个换一个新的
     const ids=new Set(),cids=new Set();
     for(const t of Array.isArray(d.tracks)?d.tracks:[]){
@@ -211,10 +212,10 @@
       const clips=[];for(const c of Array.isArray(t.clips)?t.clips:[]){const own=settled.has(c);let k=own&&washed.get(c)===t.kind?c:cleanClip(t.kind,c);if(own&&k&&k!==c&&JSON.stringify(k)===clipText(c))k=c;   // 洗完一个字没变：还用原来那个，别的地方认得出它没动过
         if(k){if(cids.has(k.id)){k=Object.assign({},k);while(cids.has(k.id))k.id=uid(t.kind[0]);}washed.set(k,t.kind);cids.add(k.id);clips.push(k);}else dropped.push('一个认不出的片段');}
       clips.sort((a,b)=>a.start-b.start);
-      // 同一条轨上叠在一起的：后一个挪到新的一条轨上，不悄悄丢
-      const keep=[],extra=[];let end=-1;for(const c of clips){if(c.start<end-EPS)extra.push(c);else{keep.push(c);end=c.start+c.duration;}}
-      track.clips=keep;out.tracks.push(track);
-      if(extra.length){const more=normalize({tracks:[{...track,main:false,clips:extra}]}).doc.tracks;for(const m of more){m.id=uid('t');delete m.main;out.tracks.push(m);}}
+      // 同一条轨上叠在一起的：后一个挪到新的一条轨上，不悄悄丢。每一段放进头一条放得下的，上面已经整理好的不再整理：一层层重新整理，叠几层就要把所有关键帧洗几遍
+      const rows=[];for(const c of clips){const row=rows.find(r=>c.start>=r.end-EPS);if(row){row.clips.push(c);row.end=c.start+c.duration;}else rows.push({clips:[c],end:c.start+c.duration});}
+      track.clips=rows.length?rows[0].clips:[];out.tracks.push(track);
+      for(const r of rows.slice(1)){const more={...track,id:uid('t'),clips:r.clips};delete more.main;out.tracks.push(more);}   // 藏起来、静音、锁着的，挪出去的也一样
     }
     // 只限制闲置副本。在用片段可能在后期换片时切成几截，保留相交的原片和处理版。
     if(Object.values(out.media).some(m=>m.reversed?.length>20)){
@@ -240,7 +241,7 @@
     const vids=out.tracks.filter(t=>t.kind==='video');
     if(vids.length&&!vids.some(t=>t.main))vids[0].main=true;
     let mains=0;for(const t of vids)if(t.main&&mains++)delete t.main;
-    for(const v of Array.isArray(d.post_off)?d.post_off:[])if(typeof v==='string'&&v&&!out.post_off.includes(v))out.post_off.push(v.slice(0,200));
+    for(const v of Array.isArray(d.post_off)?d.post_off:[])if(typeof v==='string'&&v&&!out.post_off.includes(v.slice(0,200)))out.post_off.push(v.slice(0,200));
     for(const m of Array.isArray(d.markers)?d.markers:[])if(m&&typeof m.t==='number'&&m.t>=0&&Number.isFinite(r6(m.t)))out.markers.push({t:r6(m.t),label:str(m.label,'')});
     for(const c of Array.isArray(d.changes)?d.changes.slice(-50):[])if(c&&typeof c.what==='string')out.changes.push({at:str(c.at,''),by:str(c.by,''),what:c.what.slice(0,300)});
     return {doc:out,dropped};

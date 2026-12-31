@@ -69,6 +69,7 @@
 .eps > .ep.pair > button:hover { background: var(--subtle-hover); }
 .eps > .ep.pair > .pair-new:hover { background: var(--accent-soft-2); }
 .eps > .ep.pair > .pair-open { border-top: 1px dashed var(--ctl-strong); }
+.eps > .ep.pair > .pair-viola { flex: none; padding: 7px 10px; font-size: 13px; line-height: 18px; color: var(--t2); }
 .eps > .ep.pair .oi { width: 36px; height: 36px; }
 .eps > .ep.pair .pair-sub { font-size: 12px; line-height: 17px; font-weight: 400; color: var(--t2); }
 /* 说话框和上面的项目卡左右对齐 */

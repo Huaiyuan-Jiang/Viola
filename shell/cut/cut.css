@@ -839,6 +839,32 @@ body.on-cut-page #ob-hint{display:none}
 .cut .cut-out-row{white-space:normal;font-weight:600;gap:1px;color:var(--c-text)}
 .cut .cut-out-row::after{content:attr(data-sub);font-weight:400;font-size:11.5px;line-height:1.5;color:var(--c-dim)}
 .cut .cut-out-row:focus-visible{outline:2px solid var(--c-accent-text);outline-offset:-2px}
+/* 「文件」菜单、导出和收回小薇工程的框（project-ui.js） */
+.cut .cut-file{position:relative;flex:none}
+.cut .cut-file-btn svg{width:14px;height:14px;transition:transform .15s}.cut .cut-file-btn[aria-expanded="true"]{background:var(--c-hover);color:var(--c-text)}.cut .cut-file-btn[aria-expanded="true"] svg{transform:rotate(180deg)}
+.cut .cut-file-menu{left:0;right:auto}
+.cut .cut-pf{box-sizing:border-box;width:min(520px,92vw);max-width:none;font-size:13px;line-height:1.65}
+.cut .cut-pf-body{max-height:calc(92vh - 150px);overflow:auto;scrollbar-gutter:stable;margin-right:-8px;padding-right:4px}
+.cut .cut-pf-body>*+*{margin-top:10px}.cut .cut-pf-body>:empty{display:none}
+.cut .cut-pf p{margin:0;overflow-wrap:anywhere;text-wrap:pretty}
+.cut .cut-pf-body>p{color:var(--c-dim)}.cut .cut-pf-body>.cut-pf-lead{color:var(--c-text);font-size:14px}.cut .cut-pf-body>p.cut-ex-warn{color:var(--c-text)}.cut .cut-pf-body>p.cut-ex-state.bad{color:var(--c-bad)}
+.cut .cut-pf .cut-ex-warn{margin-bottom:0}
+.cut .cut-pf-held,.cut .cut-pf-lost{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.cut .cut-pf-list{display:flex;flex-wrap:wrap;gap:6px 14px;max-height:168px;overflow:auto;overflow-wrap:anywhere}
+.cut .cut-pf-list>p{flex:0 0 100%}
+.cut .cut-pf-it{display:inline-flex;align-items:baseline;gap:6px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.cut .cut-pf-at{flex:none;padding:0 7px;border:0;border-radius:6px;background:var(--c-accent-soft);color:var(--c-accent-text);font-variant-numeric:tabular-nums;line-height:22px;cursor:pointer}
+.cut .cut-pf-at:hover{text-decoration:underline}
+.cut .cut-pf-held .cut-pf-at{background:var(--c-panel2)}
+.cut .cut-pf-fold>summary{cursor:pointer;color:var(--c-text)}.cut .cut-pf-fold>.cut-pf-list{margin:6px 0 2px 16px;color:var(--c-dim)}
+.cut .cut-pf-fold.quiet>summary{color:var(--c-dim)}
+.cut .cut-pf :is(summary,button,input):focus-visible{outline:2px solid var(--c-accent-text);outline-offset:1px;border-radius:6px}
+.cut .cut-pf-words{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0}.cut .cut-pf-words dd{margin:0;color:var(--c-text)}
+.cut .cut-pf-opts{flex:1;min-width:0}
+/* 选项全摆出来，只滚外面那一层：里面再套一条，两条滚动条并排，下面的选项像是没有了 */
+.cut .cut-pf-list:has(>.cut-pf-opts){max-height:none;overflow:visible}
+.cut .cut-pf-opts .cut-group{align-items:flex-start;padding:5px 0;color:var(--c-text)}.cut .cut-pf-opts input{flex:none;margin:4px 0 0}.cut .cut-pf-opts input:disabled+span{opacity:.5}
+.cut .cut-pf-opts small{display:block;font-size:12px;line-height:1.5;color:var(--c-dim)}
 @media (max-width:1100px){
   .cut .cut-top .cut-tb:not(.su-history):not(:has(>.cut-live-btn-name))>span{display:none}
   .cut .cut-top .cut-tb{padding:0;width:30px;justify-content:center}

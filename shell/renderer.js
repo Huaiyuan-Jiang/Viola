@@ -292,7 +292,10 @@ function drawRecents(){
   const other=el('button','pair-open');other.type='button';other.id='other';other.innerHTML='<span class="oi">'+icon('folder_open_20_regular')+'</span><span>打开文件夹</span>';other.onclick=choose;
   // 两半挤在一个虚线框里像同一张项目卡，看不出下半块是打开项目还是导入素材。拆成两块各自带边框的按钮，各写一句做什么
   fresh.append(el('span','pair-sub','软件替你建好文件夹'));other.append(el('span','pair-sub','把已有的文件夹当项目打开，放着素材的也行'));
-  for(const b of [fresh,other])b.querySelector('svg').classList.add('i','s20');pair.append(fresh,other);host.append(pair);
+  for(const b of [fresh,other])b.querySelector('svg').classList.add('i','s20');
+  // 别人发来的小薇工程文件：一行小按钮，点了选文件，也可以直接拖进窗口
+  const P=window.ProjectOpen,viola=el('button','pair-viola',P&&P.t('open')||'');viola.type='button';viola.id='open-viola';viola.title=P&&P.t('openTip')||'';viola.onclick=()=>P.pick(viola);
+  pair.append(fresh,other,viola);host.append(pair);
   drawHomeTarget();drawNav();
 }
 
@@ -1483,6 +1486,10 @@ if(window.FilesAttach)FilesAttach.attach({prompt:$('prompt'),form:$('composer')}
 GenUI.About.attach({api:creator,fail:errorNote,box:$('side-about'),mention:rel=>FilesPanel.insert(rel),toggle:on=>{if(on)logSeat=null;$('side-about').classList.toggle('hidden',!on);drawLog();if(!on)$('files').focus();}});
 // 把文件拖进对话（drop.js）：只在项目页接，首页拖进来什么都不出。
 Drop.attach({api:creator,bar:$('bring'),page:$('project-page'),form:$('composer'),insert:(p,o)=>FilesPanel.insert(p,o),isProject:()=>currentPage==='project'&&!!snapshot,folder:()=>snapshot?.folder||null,changed:()=>controls()});
+// 打开小薇工程文件的那张卡（open-project-ui.js）：首页、剪辑页的「文件」、拖进窗口、双击文件都走它。解好以后主进程自己换到剪辑页，这里只重读最近的项目
+if(window.ProjectOpen)ProjectOpen.attach({api:creator,btn:{main:'btn accent',side:'btn'},tell:(text,bad)=>{if(bad||!window.CreatorTour)errorNote(Error(text));else CreatorTour.hint(text);},
+  // 从新界面进的剪辑页（lite-host.cjs 的 ARM_JS）：这边的设置页一露出来就换回新界面，所以直接回去，更新那一页开在那边
+  update:async()=>{if(window.__liteBack)return creator.lite.setUi('lite','update');const back=currentPage;page('settings');await CreatorSettings.show('about',back);},opened:async()=>{recents=await creator.recents();drawRecents();}});
 // 右边栏可以拖宽（文件名长时拉开看全），双击恢复；宽度只记在这台电脑上。
 (function sideGrip(){const grip=$('side-grip'),page=$('project-page'),KEY='creator.sideWidth',set=w=>{if(w)page.style.setProperty('--side-w',Math.round(Math.min(640,Math.max(220,w)))+'px');else page.style.removeProperty('--side-w');};
   try{set(Number(localStorage.getItem(KEY))||0);}catch(e){}

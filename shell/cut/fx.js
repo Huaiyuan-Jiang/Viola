@@ -125,8 +125,8 @@
   const tplEffects=n=>TEMPLATES[n]?TEMPLATES[n][2].map(([kind,amount,len])=>Object.assign({kind},amount===0.5?{}:{amount},len?{len}:{})):[];
   function cleanEffects(v,bad){if(!Array.isArray(v))return null;const out=[];
     for(const e of v.slice(0,8)){if(!e||typeof e!=='object'||!FX_INFO[e.kind]){if(bad)bad('特效「'+String(e&&e.kind).slice(0,20)+'」认不出，没用');continue;}
-      const o={kind:e.kind};const a=typeof e.amount==='number'&&Number.isFinite(e.amount)?clamp(e.amount,0,1):0.5;if(a!==0.5)o.amount=r6(a);
-      if(typeof e.from==='number'&&e.from&&Number.isFinite(e.from))o.from=r6(clamp(e.from,-3600,3600));   /* 负的：这一段是分割出来的，特效在它开头之前就开始了，接着原来的进度走 */if(typeof e.len==='number'&&e.len>0&&Number.isFinite(e.len))o.len=r6(clamp(e.len,0.05,3600));if(e.whole===true)o.whole=true;if(typeof e.seed==='string'&&e.seed)o.seed=e.seed.slice(0,120);out.push(o);}
+      const o={kind:e.kind};const a=typeof e.amount==='number'&&Number.isFinite(e.amount)?r6(clamp(e.amount,0,1)):0.5;if(a!==0.5)o.amount=a;
+      if(typeof e.from==='number'&&Number.isFinite(e.from)&&r6(e.from))o.from=r6(clamp(e.from,-3600,3600));   /* 负的：这一段是分割出来的，特效在它开头之前就开始了，接着原来的进度走 */if(typeof e.len==='number'&&e.len>0&&Number.isFinite(e.len))o.len=r6(clamp(e.len,0.05,3600));if(e.whole===true)o.whole=true;if(typeof e.seed==='string'&&e.seed)o.seed=e.seed.slice(0,120);out.push(o);}
     return out.length?out:null;}
   // 照种子出的 0 到 1 的随机数（同一段每次展开一样）
   function rng(seed){let s=0;for(const ch of String(seed))s=(s*31+ch.charCodeAt(0))|0;s=s||1;return ()=>{s^=s<<13;s^=s>>>17;s^=s<<5;return ((s>>>0)%100000)/100000;};}

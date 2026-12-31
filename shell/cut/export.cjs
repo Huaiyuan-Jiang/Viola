@@ -838,11 +838,16 @@ async function aimed(infos,make,j){const out=make(),todo=[...new Set(infos)].fil
 // 单独读一处用这个，不直接叫 readIn
 const readAt=(m,S0,len,lost)=>aimed([m],()=>readIn(m,S0,len,lost));
 // 读一份素材的大小、长度、有没有声音（按文件的大小和修改时间记住；落点没问成的不记，下次再问）
+// 读素材只开本机这一个文件，只认下面这张表上的封装。认的是内容，不是后缀：写错后缀的真素材照样读得出。
+// 表上是画面、声音、图片的封装
+const BOXES=['mov,matroska,webm,avi,asf,asf_o,flv,live_flv,kux,mpegts,mpeg,mpegvideo,mxf,gxf,nut,ivf,yuv4mpegpipe,h261,h263,h264,hevc,vvc,av1,obu,avs2,avs3,cavsvideo,dirac,dnxhd,m4v,vc1,vc1test,mjpeg,mjpeg_2000,ingenient,dv,wtv,rm,ivr,nsv,nuv,dhav,swf',
+  'ogg,mp3,wav,w64,aac,ac3,ac4,eac3,dts,dtshd,truehd,mlp,flac,ape,wv,tta,tak,aiff,au,caf,amr,amrnb,amrwb,mpc,mpc8,loas,dsf,oma,voc,xwma,aea,iamf,sbc,gsm',
+  'image2,gif,apng,webp_anim,jpegxl_anim,ico',...'png jpeg jpegls jpegxl jpegxs j2k bmp webp gif tiff psd dds dpx exr hdr pam pbm pgm pgmyuv ppm pfm phm pcx qoi sgi sunrast xbm xpm xwd photocd pictor'.split(' ').map(x=>x+'_pipe')].join(',');
 async function probeMedia(hit,j0){const key=hit.abs+'|'+hit.st.size+'|'+hit.st.mtimeMs;if(mcache.has(key))return mcache.get(key);
   const exe=media.ffprobe();if(!exe)throw noProbeError();
   let r,off,timer;
   try{
-    const probe=media.run(['-v','error','-print_format','json','-show_streams','-show_format',hit.abs],{exe,max:8e6});
+    const probe=media.run(['-v','error','-protocol_whitelist','file','-format_whitelist',BOXES,'-print_format','json','-show_streams','-show_format',hit.abs],{exe,max:8e6});
     if(j0)off=track(j0,probe);
     timer=setTimeout(()=>probe.kill(),60000);
     r=await probe.promise;

@@ -162,4 +162,4 @@ function line(r,member){const at=`第 ${r.from} 秒到 ${r.to} 秒的「${r.file
     :`${at}${WANT[kind]}（${no}「${n}」），可是没有做成，这次导出的画面里完全没有遮，要遮的东西会露出来。`,off=r.off;
   return head+(member?`交片时照实告诉用户。${own?`要改到，就把 ${no} 的 做.py 重新运行成，再做一次 post check`:`${r.old.length?'要改到':'要遮着'}，就照原来的要求把它重新做成，命令里加上 --redo ${no}`}，换上以后再导出。用户${r.old.length?'觉得上一次的就行':'不要遮了'}，要他自己到后期页给它点「${off}」，你转述的不算。`
     :`${r.old.length?'要改到':'要遮着'}，就请 【称呼】 把它重新做一次；${r.old.length?'上一次的就行':'不用遮了'}，就到后期页给它点「${off}」，以后不再提醒。`);}
-module.exports={of,asked,undone,asks,shows,line,key,going,tagOf,worked,broken,specs,hides,WANT,HIDES};
+module.exports={of,asked,undone,asks,jobOf,holds,shows,line,key,going,tagOf,worked,broken,specs,hides,WANT,HIDES};

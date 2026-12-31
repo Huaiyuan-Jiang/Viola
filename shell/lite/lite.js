@@ -529,7 +529,7 @@
       return '<button class="rchip" data-proj="' + esc(r.folder) + '" data-tip="' + esc(r.name) + '">' + tileOf(r) + '<span class="nm">' + esc(r.name) + '</span>' + (r.from ? '<span class="src">' + esc(fromText(r)) + '</span>' : '') + '</button>';
     }).join('');
     return (window.LiteHome ? '<div class="hm-top" id="hmTop"></div><div class="hm-below" id="hmBelow"></div>' : '') +
-      '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button>' +
+      '<div class="hacts"><button class="btn soft sm" id="homeOpen" data-act="openfolder" data-tip-k="home.openTip">' + I.folder + esc(t('home.open')) + '</button><button class="btn soft sm" id="homeViola" data-act="openviola" data-tip-k="vp.openTip">' + esc(t('vp.open')) + '</button>' +
       homeKeyButton() + (rec ? '<span class="rl">' + esc(t('home.recent')) + '</span><div class="recent" id="homeRecent">' + rec + '</div>' : '') + '</div>' +
       (ai.note && !ai.noteBad ? '<div class="note">' + I.check + '<span>' + esc(ai.note) + '</span><button class="link" data-act="aisheet">' + esc(t('ai.change')) + '</button></div>' : '');
   }
@@ -1155,6 +1155,7 @@
     if (m.error) show(t('lite.jumpFail') + m.error);
     if (m.to === 'home') { if (folder) use(null); } else if (m.folder && m.folder !== folder) use(m.folder);
     slowAt = 0; lastSig = ''; tick(); slow(); $('say').focus({preventScroll: true});
+    if (m.to === 'update') openSettings('about');   // 剪辑页里点了「先更新」
   }
   // 在一个项目里停了一会儿：让主进程把剪辑页那一页备好，点「剪辑」就不用等
   function readyCut() { clearTimeout(readyFor); if (!folder || !L.prepareCut) return; var f = folder; readyFor = setTimeout(function () { if (f === folder && !covered && !document.hidden) L.prepareCut(f).catch(function () {}); }, 1500); }
@@ -1479,6 +1480,7 @@
   function waiting() { return staging().filter(function (x) { return !x.off; }); }   // 输入框上面看得见的：正在交的那几个已经收走了
   function fileName(p) { return String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop(); }
   function stageFiles(list) {   // list：选好的、拖进来的那几个 File；同一个文件加两回只放一个
+    if (window.ProjectOpen && window.ProjectOpen.drop(list)) return;   // 小薇工程文件：走打开那张卡，不当素材（../open-project-ui.js）
     var k = folder || '', had = stageBy[k] = stageBy[k] || [], raw = Array.prototype.slice.call(list || []), paths = C.pathsOf(raw), same = paths.length === raw.length;
     paths.forEach(function (p, i) {
       if (had.some(function (x) { return x.path === p; })) return;
@@ -1642,7 +1644,7 @@
     reveal: function (b) { C.preview('reveal', {folder: (snap && snap.folder) || folder, rel: b.dataset.rel}).catch(function (e) { show(why(e)); }); },
     pickfiles: function () { pickFiles(); },
     unstage: function (b) { var x = waiting()[+b.dataset.i]; if (x && !sending) { unstage([x]); paint(); $('say').focus(); } },
-    openfolder: function () { openFolder(); },
+    openfolder: function () { openFolder(); }, openviola: function (b) { window.ProjectOpen.pick(b); },
     teamopen: function () { teamOpen = true; paint(); }, teamclose: function () { teamOpen = false; paint(); },
     member: function (b) { if (window.LiteMembers) window.LiteMembers.open(b.dataset.seat, b); },
     pickai: function (b) { if (b.dataset.v !== 'custom') { ai.form.key = ''; if ($('customKey')) $('customKey').value = ''; } ai.pick = b.dataset.v; ai.note = ''; ai.whyOpen = false; paint(); },   // 换了一家：「其他」里填了一半的 Key 不留
@@ -1802,13 +1804,16 @@
   $('classicHintOk').onclick = hintDone;
   // 反馈：用旧界面那个右下角按钮和面板（feedback-ui.js），发送走同一条 creator.feedback
   if (window.CreatorFeedback) window.CreatorFeedback.attach({api: C, current: function () { return {page: 'lite', folder: folder || null, name: snap && snap.project && snap.project.name || null, transcript: null}; }});
+  // 打开小薇工程的那张卡，和旧界面同一份。解好以后主进程自己换到剪辑页，这里只把左栏的项目重读一遍
+  if (window.ProjectOpen) window.ProjectOpen.attach({api: C, tell: function (s) { show(s); }, update: function () { openSettings('about'); }, opened: function () { readRecents().then(paint); },
+    btn: {main: 'btn lime sm', side: 'btn soft sm'}});
   $('cut-go').onclick = function () { ACT.goedit(); };
   $('previs-go').onclick = function () { ACT.gopv(); };
   Array.prototype.forEach.call(document.querySelectorAll('[data-window]'), function (b) { b.onclick = function () { C.windowControl(b.getAttribute('data-window')); }; });
   // 接 AI 那一页没有输入框，拖进来的文件没处放：不收，也不亮那层提示
   document.addEventListener('dragover', function (e) { e.preventDefault(); if (mode() !== 'connect') $('drag').classList.add('show'); });
   document.addEventListener('dragleave', function (e) { if (!e.relatedTarget) $('drag').classList.remove('show'); });
-  document.addEventListener('drop', function (e) { e.preventDefault(); $('drag').classList.remove('show'); if (mode() !== 'connect') stageFiles(e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : []); });
+  document.addEventListener('drop', function (e) { e.preventDefault(); $('drag').classList.remove('show'); var list = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : []; if (mode() !== 'connect') stageFiles(list); else if (window.ProjectOpen) window.ProjectOpen.drop(list); });   // 别人发来的工程不接 AI 也能打开
   // 托盘里点退出、还有活在干：设置开着就先收起（不然退出确认被盖在下面），焦点放在「先不退」上，一按回车不会误退
   C.onQuitAsk(function (w) {
     quitAsk = w || {}; if (window.LiteSettings && window.LiteSettings.isOpen()) window.LiteSettings.close();
@@ -1895,7 +1900,7 @@
     if (u.jumpError) show(t('lite.jumpFail') + u.jumpError);
     started = true;
     window.liteReady = true;
-    paint(); $('say').focus(); if (window.FilmChat) FilmChat.goto();   // 从剪辑页点了提醒、这一页是重新加载的：接着带过去
+    paint(); $('say').focus(); if (window.FilmChat) FilmChat.goto(); if (back && back.to === 'update') openSettings('about');   // 从剪辑页点了提醒、这一页是重新加载的：接着带过去
     setInterval(function () { tick(); slow(); }, 1000);
     setInterval(sayTick, 110);
     // 更新：先读一次现在的状态（后台定时检查下好了新版，按钮就亮），之后每分钟再读；额度：打开几秒后查一次，之后每 10 分钟（和旧界面一样）

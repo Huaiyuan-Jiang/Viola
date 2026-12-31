@@ -192,5 +192,5 @@ const NOT_CUT='后期页处理过的几段没能做成剪辑工程里能用的�
 async function left(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return G.unmet(folder,shown(M.normalize(doc).doc,pieces),{exporting:true});}
 // 打开「导出剪辑工程」时只提醒的那几句：遮过的几秒没带着、又没点过「用」
 async function loose(folder,file,hash){const doc=await saved(folder,file,hash);if(!doc)return [];const {pieces}=await post.scan(folder);return require('./post-loose.cjs').tell(folder,shown(M.normalize(doc).doc,pieces),{});}
-module.exports={frameAt,packets,mend,start,forWindow,left,loose,DIR};
+module.exports={frameAt,packets,mend,start,forWindow,left,loose,DIR,about,reader,shown1,shown,saved,fence};
 if(require.main===module)start().then(c=>process.exit(c));

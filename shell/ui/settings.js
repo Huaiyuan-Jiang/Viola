@@ -658,8 +658,23 @@
     if (proxy !== null) rows.push({key: 'cut-proxy', name: '预览副本', words: '预览 副本 代理 内存 卡 省内存 清晰 糊 剪辑 播放',
       desc: '在后台给吃资源的视频素材生成 540p 副本，剪辑预览更省内存，画面稍糊。导出成片仍用原素材，默认关。',
       control: seg('预览副本', [['on', '开'], ['off', '关']], proxy ? 'on' : 'off', function (v) { setPref('cutProxy', v === 'on'); })});
+    var file = await fileRow(); if (file) rows.push(file);
     var gpu = gpuRow(); if (gpu) rows.push(gpu);
     return {title: '项目页', rows: rows};
+  }
+  // 双击 .viola 用小薇打开（prefs.cjs 的 openFile，默认开）。只有正式包能登记，从源码打开的不摆这一行。现在归谁要读注册表，慢一点，先画出来再补
+  var FILE_TYPE = {name: '双击打开小薇工程文件', about: '双击 .viola 文件，直接用小薇打开。关掉以后，仍然可以在首页点「打开小薇工程」，或在剪辑页的「文件」里打开。',
+    copy: '现在双击会用这台电脑上的另一份小薇打开。退出后重新打开这一份，就会换过来。',
+    app: '现在 .viola 文件由别的软件打开，小薇没有改动它。想换成小薇，请在文件上点右键，选「打开方式」。',
+    unknown: '没能设好，这台电脑可能不让软件改这项设置。仍然可以在首页点「打开小薇工程」，或在剪辑页的「文件」里打开。'};
+  async function fileRow() {
+    var api = H.api || {}, on = api.projectFile ? await pref('openFile') : null, can = null;
+    if (on !== null) try { can = await api.projectFile.type(true); } catch (e) { can = null; }
+    if (!can || !can.can) return null;
+    var now = el('div', 'set-desc');
+    api.projectFile.type().then(function (r) { now.textContent = on && r && FILE_TYPE[r.by] || ''; }, function () {});
+    return {key: 'open-file', name: FILE_TYPE.name, words: '双击 打开 工程 文件 viola 关联 打开方式 默认程序 登记', desc: [FILE_TYPE.about, now],
+      control: seg(FILE_TYPE.name, [['on', '开'], ['off', '关']], on ? 'on' : 'off', function (v) { setPref('openFile', v === 'on'); })};
   }
   // 导出成片能不能用显卡：打开设置不起 ffmpeg，只读上次检测的结果；点按钮清掉试过的重新检测（用户的 ffmpeg 不带显卡编码、
   // 软件自带的那份没装时先装）。显卡用不上的那句由主进程按原因给（cut/export.cjs 的 ENC_WORDS），和剪辑页导出框同一句（显卡的几个名字是【编码方式】的值）
@@ -732,7 +747,7 @@
     browser: {title: '浏览器', build: function () { return window.CreatorBrowserSettings.build(H.api); }, summary: '登录过的网站、AI 发布前问你', when: function () { return !!window.CreatorBrowserSettings && !!H.api && typeof H.api.browser === 'function'; }},   // 内置浏览器（ui/browser-settings.js）
     devices: {title: '设备', none: true},
     scheduled: {title: '定时任务', none: true},
-    projects: {title: '项目', build: projects, summary: '新项目放在哪、时间线、预览副本'},
+    projects: {title: '项目', build: projects, summary: '新项目放在哪、时间线、预览副本、双击打开'},
     labs: {title: '实验功能', none: true},
     about: {title: '关于', build: about, summary: '软件版本号'},
     archive: {title: '归档', none: true}};
@@ -816,7 +831,7 @@
     acts.append(rs, cl); bar.append(acts);
     return bar;
   }
-  var RESET_WHAT = '深浅色、配色、界面大小、对话宽度、时间格式、消息动效、头像动不动、头像包、系统通知、新项目放在哪、干活途中同步进度、' + PARALLEL.reset + '、时间线、预览副本';
+  var RESET_WHAT = '深浅色、配色、界面大小、对话宽度、时间格式、消息动效、头像动不动、头像包、系统通知、新项目放在哪、干活途中同步进度、' + PARALLEL.reset + '、时间线、预览副本、双击打开小薇工程文件';
   function confirmBar() {
     var b = el('div', 'set-confirm'); b.setAttribute('role', 'alert');
     var t = el('div', 'set-mid'); t.append(el('div', 'set-name', '恢复成刚装好时的样子？'), el('div', 'set-desc', '会改回去的：' + RESET_WHAT + '。'), el('div', 'set-desc', '新项目默认有哪几位成员、匿名用量统计开不开都不变。'));

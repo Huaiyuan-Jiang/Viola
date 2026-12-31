@@ -161,7 +161,7 @@ EXAMPLE = {
     'motion': 'cut motion 第1集 --track v1',
     'swap': 'cut swap 第1集 c_ab12 素材/另一段.mp4 --in 12',
     'note': 'cut note 第1集 "在看开头 10 秒" --why "找能当开头的一句"', 'mix': 'cut mix 第1集', 'even': 'cut even 第1集',
-    'export': 'cut export 第1集 --name 成片', 'wait': 'cut wait 编号', 'keep': 'cut keep 第1集', 'format': 'cut format',
+    'export': 'cut export 第1集 --name 成片', 'project': 'cut project 第1集', 'wait': 'cut wait 编号', 'keep': 'cut keep 第1集', 'format': 'cut format',
 }
 # 常见的错叫法 → 该用的子命令
 ALIAS = {
@@ -179,6 +179,7 @@ ALIAS = {
     'create': 'new', 'init': 'new', 'open': 'new', 'make': 'new', 'plan': 'new',
     'render': 'export', 'output': 'export', 'save': 'export', 'finish': 'export', 'deliver': 'export', 'publish': 'export',
     'log': 'note', 'comment': 'note', 'memo': 'note',
+    'package': 'project', 'pack': 'project', 'viola': 'project', '工程': 'project', '工程文件': 'project',
 }
 
 # 能用 cut set（和 add、text 后面的 键=值）改的属性，照 shell/cut/时间线格式.md；取值范围照 shell/cut/model.js
@@ -1911,6 +1912,8 @@ def cmd_show(work, me, argv):
     a = p.parse_args(argv)
     name, rel, path = episode(work, a.episode)
     doc = load_doc(path, rel)
+    from .project_cmd import from_others
+    others_wrote = from_others(work, rel)
     want = ','.join(x for x in (a.only, a.track) if x)
     hit = next(((t, c) for t in doc['tracks'] if isinstance(t, dict) for c in t.get('clips') or [] if isinstance(c, dict) and c.get('id') == want), None)
     if hit:   # cut show 集名 c_xxxx：这一段的全部字段，不用自己读时间线文件
@@ -1918,7 +1921,7 @@ def cmd_show(work, me, argv):
         note = FRAME_NOTE if show_video_in(doc, t, c) else ''
         if isinstance(c.get('speed_curve'), dict):
             note += f'这是速度曲线中的一段。用 cut ramp "{name}" {want} 加上模式重调整条曲线。'
-        return (f'{c["id"]} 在 {label(t)} 的 {sec(c.get("start", 0))} 到 {sec(c.get("start", 0) + c.get("duration", 0))} 秒。{note}时间线文件里这一段的全部字段：\n'
+        return (others_wrote + '\n' * bool(others_wrote) + f'{c["id"]} 在 {label(t)} 的 {sec(c.get("start", 0))} 到 {sec(c.get("start", 0) + c.get("duration", 0))} 秒。{note}时间线文件里这一段的全部字段：\n'
                 + json.dumps(c, ensure_ascii=False, indent=1)), 0
     only = shown_tracks(doc, want)
     cv = doc.get('canvas') or {}
@@ -1989,7 +1992,7 @@ def cmd_show(work, me, argv):
             if s != me_seat and isinstance(i, dict) and live.running(work, i.get('job'), s)]
     if busy:
         lines.append('正在剪这一集的同伴：' + '；'.join(busy) + '。别人用着的轨不要动。')
-    return '\n'.join(lines), 0
+    return '\n'.join([others_wrote] * bool(others_wrote) + lines), 0
 
 
 def used_span(c, how):

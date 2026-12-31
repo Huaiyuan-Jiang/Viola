@@ -1,0 +1,21 @@
+/* 打开小薇工程的那张卡（open-project-ui.js）。两套界面共用，颜色只用两边都有的配色变量（ui/palettes.css）；按钮用各自界面现成的样式 */
+.vp-card { box-sizing: border-box; width: min(480px, 92vw); max-height: calc(100vh - 72px); overflow: auto; padding: 22px 24px 20px; border: 1px solid var(--g6); border-radius: 18px;
+  background: var(--card-solid); color: rgb(var(--ink)); box-shadow: 0 24px 64px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.12); font-size: 14px; line-height: 22px; }
+.vp-card::backdrop { background: rgba(0,0,0,.45); }
+.vp-card h2 { margin: 0 0 12px; font-size: 18px; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }
+.vp-card p { margin: 0 0 12px; overflow-wrap: anywhere; text-wrap: pretty; }
+.vp-lead, .vp-note, .vp-state { color: var(--t2); }
+.vp-note { font-size: 13px; line-height: 20px; }
+.vp-state:empty { display: none; }
+.vp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: var(--g3); }
+.vp-facts dt { color: var(--t2); }
+.vp-facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.vp-warn { margin: 0 0 14px; padding: 10px 14px; border-radius: 12px; background: var(--vp-warn-bg); color: var(--vp-warn-ink); }
+p.vp-warn { margin-bottom: 14px; }
+.vp-warn p { margin: 0; }
+.vp-warn .vp-how { margin-top: 4px; font-size: 13px; line-height: 20px; }
+.vp-card { --vp-warn-bg: var(--caution-bg, var(--warnBg)); --vp-warn-ink: var(--caution-text, var(--warnInk)); }
+.vp-bar { height: 8px; margin: 18px 0 10px; border-radius: 4px; background: var(--g4); overflow: hidden; }
+.vp-bar i { display: block; width: 0; height: 100%; border-radius: 4px; background: var(--accent); transition: width .3s; }
+.vp-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.vp-acts button:disabled { opacity: .5; }
