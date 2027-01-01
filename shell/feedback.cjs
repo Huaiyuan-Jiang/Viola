@@ -61,13 +61,30 @@ function auto(file, {pkg = PKG, env = process.env, f = fs, checking: chk} = {}) 
   return {mode: 'auto', file, name: '', command, timeout: AUTO_TIMEOUT, blocked: inCheck && !isLocal(endpoint)};
 }
 
+// 发反馈认主进程记着的那一份设置。
+const mine = new Map();   // 设置文件 → 记着的原文，没有这个文件是 null
+function diskText(file, f) { try { return f.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } }
+function sends(raw) {
+  if (raw === null) return true;
+  let v; try { v = JSON.parse(raw.replace(/^﻿/, '')); } catch (e) { return false; }
+  return !!v && v.mode !== 'local' && Array.isArray(v.command);
+}
+function remember(userData, f = fs) { const file = settingsPath(userData); try { mine.set(file, diskText(file, f)); } catch (e) { /* 下次 refresh 再记 */ } }
+// 问 working() 的前后各读一遍，一样才记
+async function refresh(userData, working, f = fs) {
+  const file = settingsPath(userData);
+  try { const before = diskText(file, f); if (!await working() && diskText(file, f) === before) mine.set(file, before); } catch (e) { /* 读不到、问不到：照记着的 */ }
+}
+function takeFromDisk() { for (const file of mine.keys()) try { mine.set(file, diskText(file, fs)); } catch (e) { /* 照原来记着的 */ } }
+
 // 读设置：{mode:'auto', command, timeout, blocked} 没写；{mode:'local'} 写了只存本机；{mode:'command', name, command, timeout} 自己写了命令；
 // {mode:'bad', why} 写坏了（照样只存在本机）。o 给测试用：pkg 包目录、env 环境变量、checking 是不是测试模式
 function readSettings(userData, f = fs, o = {}, selected) {
   let raw;
   const file = settingsPath(userData);
-  try { raw = f.readFileSync(file, 'utf8'); } catch (e) {
-    if (e.code !== 'ENOENT') return {mode: 'bad', file, temporary: true};
+  try { raw = diskText(file, f); } catch (e) { return {mode: 'bad', file, temporary: true}; }
+  if (mine.has(file) && sends(raw)) raw = mine.get(file);
+  if (raw === null) {
     if (selected && selected.mode === 'auto') return selected;
     return auto(file, Object.assign({f}, o));
   }
@@ -651,7 +668,7 @@ function resendAuto(userData, settings, opts = {}) {
 // 自动重试调度器（主进程持有）：按每条反馈各自的 nextRetryAt 调度（2 分钟 → 10 分钟 → 30 分钟，最多 3 次），新增失败不重置旧条等待时间；
 // 遇错后整队列冷却一档避免刷服务器，但不会饿死其他待发条；遇 429 暂停自动重试；软件启动时 1 分钟后试一次到期项；退出时 stop() 停表并阻断后续启动
 function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUTO_RETRY_DELAYS, startupDelay = STARTUP_RETRY_DELAY,
-  setTimer = setTimeout, clearTimer = clearTimeout, now = () => new Date(), onResult = null, f = fs}) {
+  setTimer = setTimeout, clearTimer = clearTimeout, now = () => new Date(), onResult = null, f = fs, refresh: freshen = async () => {}}) {
   let timer = null, stopped = false, running = false, activeRun = null, cooldownUntil = 0, rateLimitedUntil = 0;
   const ud = () => (typeof userData === 'function' ? userData() : userData);
   const cancel = () => { if (timer !== null) { clearTimer(timer); timer = null; } };
@@ -686,6 +703,9 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
   const run = async () => {
     if (stopped || running) return;
     if (now().getTime() < rateLimitedUntil) { armNext(); return; }
+    running = true;
+    await freshen();
+    running = false;
     const s = activeSettings();
     // temporary：这一次没读到，不等于改了。隔一档再看
     if (s && s.temporary) { later(); return; }
@@ -742,5 +762,5 @@ function createAutoRetry({userData, readSettings, deliverOpts = {}, delays = AUT
   };
 }
 
-module.exports = {destination, submission, TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, resendAuto, pending, unsure, again, drop, scanAuto, pendingAuto, canAutoRetry, isAutoRetryableResult, createAutoRetry, said, reply, notIncluded, pack, preview, makeRedact,
+module.exports = {remember, refresh, takeFromDisk, destination, submission,TRANSCRIPT, asrProbeLog, ASR_PROBE, finderLog, FINDER, root, settingsPath, readSettings, view, checking, endpointOf, isLocal, save, deliver, resend, resendAuto, pending, unsure, again, drop, scanAuto, pendingAuto, canAutoRetry, isAutoRetryableResult, createAutoRetry, said, reply, notIncluded, pack, preview, makeRedact,
   RECORD, WORDS, SHOT, MAX_WORDS, AUTO_TIMEOUT, AUTO_RETRY_DELAYS, STARTUP_RETRY_DELAY, MAX_AUTO_TRIES, MAX_AUTO_PER_ROUND, RATE_LIMIT_PAUSE_MS, AUTO_RETRY_REASONS};

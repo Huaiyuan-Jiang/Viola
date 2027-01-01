@@ -122,7 +122,7 @@ Use these two blocks, not `curl.exe` or `tar`: those fail when the path has Chin
 Each command you run may be a new shell, so put these in front of every block below. Fill in the first two.
 
 ```powershell
-$dir = "$HOME\Viola-0.1.37"   # the folder from step 2
+$dir = "$HOME\Viola-0.1.38"   # the folder from step 2
 $me  = 'codex'                # claude | codex | opencode | dsh
 $ErrorActionPreference = 'Continue'
 $utf8 = New-Object Text.UTF8Encoding $false; $OutputEncoding = $utf8; try { [Console]::OutputEncoding = $utf8; [Console]::InputEncoding = $utf8 } catch {}   # both: without InputEncoding a pipe may add a byte order mark and step 4 fails

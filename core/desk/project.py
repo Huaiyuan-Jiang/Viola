@@ -538,7 +538,7 @@ def apply(desk, project, op, seat=None, base=None, model=None, title=None, trade
         nonlocal seat
         seats, info, news = project['seats'], project['seats'].get(seat, {}), ''
         if op == 'rename':
-            project['name'] = named(name)
+            project['name'] = named(name) if name != '' else None   # 空的：去掉自己起的名字，回到文件夹名
             return dict(name=project['name'])
         if op != 'add' and seat not in seats:
             raise No('项目里没有这一位，可能刚被去掉了。', 'no_such_seat')

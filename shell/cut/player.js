@@ -29,7 +29,7 @@
   function joined(player,el,s,L,k){
     const w=Math.max(1,Math.min(2048,Math.round(L.w*k))),h=Math.max(1,Math.min(2048,Math.round(L.h*k))),b=L.crop;
     const pair=player.joinPair||(player.joinPair=[0,1].map(()=>document.createElement('canvas')));
-    const vw=el.videoWidth/(s.stack==='h'?2:1),vh=el.videoHeight/(s.stack==='v'?2:1),fx=vw/s.w,fy=vh/s.h;
+    const vw=(el.videoWidth||el.displayWidth)/(s.stack==='h'?2:1),vh=(el.videoHeight||el.displayHeight)/(s.stack==='v'?2:1),fx=vw/s.w,fy=vh/s.h;   // 取下来的帧没有 videoWidth，叫 displayWidth
     const [face,cut]=pair.map((cv,i)=>{if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
       const g=cv.getContext('2d',{willReadFrequently:true});g.clearRect(0,0,w,h);g.imageSmoothingQuality='high';
       g.drawImage(el,b.sx*fx+(i&&s.stack==='h'?vw:0),b.sy*fy+(i&&s.stack==='v'?vh:0),b.sw*fx,b.sh*fy,0,0,w,h);return g;});
@@ -81,6 +81,7 @@
       this.canvas=canvas;this.ctx=canvas.getContext('2d');this.url=o.url;this.readLut=o.readLut;this.lutFolder=o.lutFolder;this.warn=o.warn;this.slack=o.slack||null;this.zero=o.zero||null;this.unproxy=o.unproxy||null;this.rescue=o.rescue||null;this.note=o.note||null;this.joint=o.joint||null;this.onTime=o.onTime||(()=>{});this.onState=o.onState||(()=>{});
       this.src=null;this.doc=null;this.posts=[];this.mediaDur=o.mediaDur||null;this.t=0;this.playing=false;this.rate=1;this.range=null;this.wall0=0;this.t0=0;this.pool=new Map();this.images=new Map();this.audio=null;this.raf=0;this.dirty=true;this.missing=new Set();this.volume=1;
       this.scrubbing=false;this.scrubSample=null;
+      this.dragFrom=null;this.again=null;   // 放着的时候拖播放头：按下时在哪；松手要接着按几倍放
       this.loop=()=>{this.raf=0;if(this.released)return;this.tick();if(!this.released&&(this.playing||this.dirty||this.waiting()))this.raf=requestAnimationFrame(this.loop);};
     }
     ctxAudio(){if(!this.audio){try{this.audio=new AudioContext();this.master=this.audio.createGain();this.master.gain.value=this.volume;this.master.connect(this.audio.destination);}catch{this.audio=null;}}return this.audio;}
@@ -137,7 +138,7 @@
       }
     }
     // 离开剪辑页：画面、声音元素都放掉（每个都占着一个解码器），回来时按需重建
-    release(){this.released=true;this.scrubbing=false;this.scrubSample=null;this.pause();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;for(const [id,p] of this.pool)this.drop(id,p);}
+    release(){this.released=true;this.scrubbing=false;this.scrubSample=this.dragFrom=null;this.pause();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;for(const [id,p] of this.pool)this.drop(id,p);}
     resume(){if(this.released){this.released=false;this.kick();}}
     drop(id,p){p.dropped=true;try{p.el.pause();p.el.removeAttribute('src');p.el.load();}catch{}try{p.gain&&p.gain.disconnect();p.src&&p.src.disconnect();}catch{}this.pool.delete(id);}
     kick(){if(this.released)return;this.dirty=true;if(!this.raf)this.raf=requestAnimationFrame(this.loop);}
@@ -214,7 +215,7 @@
       if(!this.doc||!this.duration||![1,2,4,-1,-2,-4].includes(rate))return;
       if(range&&!(range.start>=0&&range.start<range.end&&range.end<=this.duration))return;
       if(this.playing)this.pause();
-      this.scrubbing=false;this.scrubSample=null;
+      this.scrubbing=false;this.scrubSample=null;this.dragFrom=null;this.again=null;
       this.warnedAudio=false;this.range=range;this.rate=rate;this.lastFrame=null;this.lead=this.run=0;this.drawn=performance.now();this.slow=false;
       const {start,end}=range||{start:0,end:this.duration};
       if(range||this.t>=end||this.t<=start)this.t=rate>0?start:Math.max(start,end-1/this.doc.canvas.fps);
@@ -226,6 +227,7 @@
       this.play(dir*(same?Math.min(4,Math.abs(this.rate)*2):1));
     }
     pause(){
+      this.again=null;
       if(!this.playing)return;
       this.t=this.time;this.playing=false;this.starting=false;this.held=false;this.firstMotion=null;this.join=null;this.range=null;this.rate=1;
       for(const [id,p] of this.pool)if(p.swapOnPause)this.drop(id,p);else p.el.pause();
@@ -235,14 +237,21 @@
     seek(t,drag=false){
       this.applyPending();
       t=Math.max(0,Math.min(this.duration||0,t));if(this.range)this.pause();
-      if(this.playing)this.anchor(t);
+      if(this.playing){
+        // 按住刻度尺真的拖起来了：停下来跟手（每挪一下都从头起播的话，上一次定位总被打断，画面整段停着），松手接着放
+        if(drag&&this.dragFrom!=null&&t!==this.dragFrom){const rate=this.rate;this.pause();this.again=rate;}
+        else this.anchor(t);
+      }
+      this.dragFrom=drag?this.dragFrom??t:null;
       this.scrubbing=drag&&!this.playing;
       if(!this.scrubbing)this.scrubSample=null;
       this.t=t;this.kick();this.onTime(t);
     }
     endScrub(){
-      if(!this.scrubbing)return;
-      this.scrubbing=false;this.scrubSample=null;this.kick();
+      const rate=this.again;this.again=this.dragFrom=null;
+      if(this.scrubbing){this.scrubbing=false;this.scrubSample=null;this.kick();}
+      // 拖到头的就停在那里，不从另一头重放
+      if(rate&&(rate>0?this.t<this.duration-M.EPS:this.t>0))this.play(rate);
     }
     setVolume(v){this.volume=v;if(this.master)this.master.gain.value=v;}
     // 某个片段的素材元素：没有就建一个（静音的画面片段也走声音这条路，音量是 0）
@@ -254,7 +263,7 @@
       const url=this.url(c.media,kind);
       if(track&&kind==='video'&&this.rate>0){
         for(const [id,old] of this.pool){
-          if(old.track!==track||(old.until>t&&old.start-t<PRELOAD)||old.media!==c.media||old.kind!==kind||old.url!==url||
+          if(old.track!==track||(!this.scrubbing&&old.until>t&&old.start-t<PRELOAD)||old.media!==c.media||old.kind!==kind||old.url!==url||
              !old.ready||old.error||old.seeking||!old.el.paused||old.el.seeking||old.el.ended||old.el.readyState<2)continue;
           const lead=this.wrapped&&at==null;   // 循环回头的这一段要往前让一点，留给 sync 去定
           if(at==null)at=M.sourceTime(c,t);
@@ -371,8 +380,16 @@
     }
     // 素材比片段短，这一刻已经放完了：没有东西可等
     spent(p,c,t){return M.sourceTime(c,t)>=p.el.duration-.05;}
-    // 放着的 <video> 走到这一段外头去了（它自己的钟快了一点，已经放到出点以后）：那一帧是剪掉的，不画
-    astray(p,c){if(!this.playing||this.rate<0||c.freeze||p.kind==='audio')return false;const at=p.el.currentTime-this.lag(p);return at<c.in-1e-6||at>=c.in+c.duration*c.speed-2e-6;}
+    // 把 <video> 手里这一帧连同它自己的时刻一起取下来，画的就是这一张。电脑一卡，currentTime 和真正给出来的画面对不上：钟还没走到打码的开头，
+    // 画面已经冲进去好几帧。所以认画面自己的时刻，不认 currentTime。拿不到回 null；没有 VideoFrame 的环境回 undefined，照旧画元素
+    grab(p){if(!root.VideoFrame)return undefined;if(p.el.readyState<2)return null;try{return new root.VideoFrame(p.el);}catch{return null;}}
+    // 这一帧是不是到了这一段的出点以后：那是剪掉的，或者该换成打好码的那一份了，不画。定格的停在入点，没有放过头这回事：
+    // 定好位拿到的就是那一帧（素材第一帧来得比入点晚的，给的是第一帧），还在定位的才看它是不是入点以后的旧画面
+    beyond(p,c,f){const s=this.slack?+this.slack(c.media)||0:0,at=f.timestamp/1e6-this.lag(p);return c.freeze?p.seeking&&at>c.in+TEPS+s:at>=c.in+c.duration*c.speed-TEPS-s;}
+    astray(p,c,f){if(p.kind==='audio')return false;if(f&&this.beyond(p,c,f))return true;
+      if(!this.playing||this.rate<0||c.freeze)return false;const at=p.el.currentTime-this.lag(p);return at<c.in-1e-6||!f&&at>=c.in+c.duration*c.speed-2e-6;}
+    // 还在定位、手里是旧的那一帧：它明明白白落在这一段里才算能画
+    inside(p,c,f){return !!f&&!this.beyond(p,c,f)&&f.timestamp/1e6-this.lag(p)>=c.in-1e-6;}
     // 让素材元素对上时间 t：放着的跟着放，停着的跳到那一帧
     sync(p,c,t,track){const want=M.sourceTime(c,t);const el=p.el;
       if(!p.gain&&this.playing&&this.rate>0&&!this.warnedAudio){
@@ -423,15 +440,11 @@
       else if(this.wrapped&&!(this.join&&(!this.join.moving||performance.now()<this.join.due+DRIFT*500)))this.join=this.layered()?this.meet(t):null;
       if(this.away&&this.join)this.join=this.meet(t);   // 切走以前约的不算数，从这一刻重约
       this.lastFrame=t;
-      // 拖动时指针先走。定位完成后先画出这一帧，再按最新位置发下一次定位。
+      // 拖动时指针先走。定位完成后先画出这一帧，再按最新位置发下一次定位（拖过了片段边也一样，不然快拖时每次定位都被打断）。
       // 多轨和字幕都取同一个时间。松手后只等最终位置，跳过尚未完成的中间画面。
       if(this.scrubSample!=null&&this.scrubSample!==t){
-        const at=this.scrubSample;
-        const same=this.doc.tracks.every(track=>track.kind!=='video'||track.hidden||M.clipAt(track,at)===M.clipAt(track,t));
-        if(same){
-          this.dirty=false;this.draw(at);
-          if(this.dirty)return;
-        }
+        this.dirty=false;this.draw(this.scrubSample);
+        if(this.dirty)return;
         this.scrubSample=null;
       }
       const used=new Set(),start=this.starting?[]:null,join=this.join,pics=[],fresh=[];
@@ -446,7 +459,7 @@
             const idle=p.el.paused;this.sync(p,c,t,track);
             if(idle&&!p.el.paused&&p.kind==='video'&&!track.hidden)fresh.push([p,p.el.currentTime]);}}}
         // 下一个片段提前建好、跳到入点，切过去时不卡
-        const next=preloadClip(track.clips,at);
+        const next=this.scrubbing?null:preloadClip(track.clips,at);   // 拖着的时候落点一直在变，预载只会抢解码
         if(next&&!next.hidden&&!(track.kind==='video'&&this.isImage(next))){const p=this.elFor(next,track.kind,track,at,next.in);used.add(next.id);if(!p.el.paused)p.el.pause();if(p.gain)p.gain.gain.value=0;
           const goal=this.spot(p,next,next.in);   // 预载就定到入点那一帧，切过去不用再定一次
           if(!p.seeking&&!this.near(p,next,goal)){this.go(p,goal);p.aimed=this.playing||p.kind==='audio'?null:goal;}}}
@@ -480,27 +493,41 @@
     // 时钟收着的时候：画面到了就先画上，没到就留着上一张，记着还没画到这一刻
     show(t,cursor){this.dirty=this.late(t);if(!this.dirty)this.draw(t);this.onTime(cursor);}
     // 画 t 这一刻：画布像素大小由外面定，按比例缩放时间线画布的坐标
-    // 正在跳到新位置、还没拿到那一帧的素材：预览先留着上一帧不重画（剪映也是这样），最多留 1 秒
-    late(t){let wait=false;for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden||this.isImage(c))continue;
-        const p=this.pool.get(c.id);if(p&&!p.error&&(p.seeking||p.el.readyState<2||this.astray(p,c)))wait=true;}
+    // 正在跳到新位置、还没拿到那一帧的素材：预览先留着上一帧不重画（剪映也是这样）。
+    // got 给了就把每层这一刻取下来的帧放进去：{f 那一帧, no 不能画}，查的和画的是同一张。用完要 letGo
+    late(t,got){let wait=false;this.unsure=false;for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden||this.isImage(c))continue;
+        const p=this.pool.get(c.id);if(!p){if(got)got.set(c.id,{f:null,no:true});continue;}if(p.error)continue;
+        const f=this.grab(p),blank=f===null&&(p.el.readyState<2||p.el.videoWidth>0),slow=p.seeking||p.el.readyState<2||blank||this.astray(p,c,f),no=slow&&!this.inside(p,c,f)&&(f!==undefined||p.el.readyState<2||this.astray(p,c));
+        if(slow)wait=true;if(no)this.unsure=true;
+        if(got)got.set(c.id,{f,no});else if(f)f.close();}
       return wait;}
-    holding(t){const now=performance.now();if(!this.late(t)){this.holdSince=0;return false;}if(!this.holdSince)this.holdSince=now;return now-this.holdSince<1000;}
+    letGo(got){for(const x of got.values())if(x.f)x.f.close();got.clear();}
+    // 要不要接着留上一帧。手里那一帧属于这一段的，最多留 1 秒；不属于的（剪掉的、该打码的）多等一会儿，到 5 秒还没好，那一层和它下面的就空着，也不拿出来画。
+    // 等了多久按画的次数逐次累加，一次最多算 0.1 秒：整个软件被卡住几秒，醒来不能当成已经等过了
+    holding(t,got){const now=performance.now();if(!this.late(t,got)){this.holdSince=0;return false;}if(!this.holdSince){this.holdSince=now;this.waited=0;}else this.waited+=Math.min(100,now-this.heldAt);this.heldAt=now;return this.waited<(this.unsure?5000:1000);}
     // 预览是不是已经画好 t 这一刻（素材都到位了），验收用
     settled(){if(!this.doc)return false;if(this.playing)return true;return !this.holding(this.displayTime(this.t))&&!this.dirty;}
     draw(t,ctx,size){
       if(this.luts)for(const e of this.luts.values())e.visible=false;
-      if(!ctx&&this.holding(t)){this.dirty=true;return;}
+      const got=new Map();
+      try{if(ctx)this.late(t,got);else if(this.holding(t,got)){this.dirty=true;return;}
+        this.paint(t,ctx,size,got);}finally{this.letGo(got);}
+    }
+    paint(t,ctx,size,got){
       ctx=ctx||this.ctx;const W=this.doc.canvas.width,H=this.doc.canvas.height;const cw=size?size.w:this.canvas.width,ch=size?size.h:this.canvas.height,k=cw/W;
       ctx.save();ctx.fillStyle=this.doc.canvas.background||'#000';ctx.fillRect(0,0,cw,ch);
       this.frameImages=this.frameSet||(this.frameSet=new Set());this.frameImages.clear();
-      if(this.doc.canvas.fill)this.drawFill(ctx,t,W,H,k);
+      // 有一层还没有能画的：它盖着的那几层也不画，不然底下的原画面就露出来了
+      let floor=-1;this.doc.tracks.forEach((track,i)=>{if(track.kind!=='video'||track.hidden)return;const c=M.clipAt(track,t);if(c&&!c.hidden&&got.get(c.id)?.no)floor=i;});
+      if(this.doc.canvas.fill&&floor<0)this.drawFill(ctx,t,W,H,k,got);
       let say=null,shown=false;   // say：有一段没画面、该说一声；别的画面轨画出东西了就只留片段上的角标，不盖住它
-      for(const track of this.doc.tracks){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden)continue;
+      for(const [i,track] of this.doc.tracks.entries()){if(track.kind!=='video'||track.hidden)continue;const c=M.clipAt(track,t);if(!c||c.hidden)continue;
+        if(i<=floor){if(got.get(c.id)?.no&&!say&&ctx===this.ctx&&this.note)say=this.note(c.media);continue;}
         if(c.adjust){if(root.CutGrade)root.CutGrade.adjustCanvas(this,c,ctx,cw,ch,t,this.doc.canvas.fps,M.interp);continue;}   // 调节片段：调它下面已经画好的
         let src=null,joint=null,mw=0,mh=0;
         if(c.solid){mw=W;mh=H;}
         else if(this.isImage(c)){const im=this.imageFor(c.media);if(im.complete&&im.naturalWidth){src=im;mw=im.naturalWidth;mh=im.naturalHeight;}}
-        else{const p=this.pool.get(c.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
+        else{const p=this.pool.get(c.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=got.get(c.id)?.f||p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
         if(!src&&!c.solid){if(!say&&ctx===this.ctx&&this.note)say=this.note(c.media);continue;}let L=M.layout(c,mw,mh,W,H,t);if(!(L.opacity>0))continue;
         if(joint){const j=joined(this,src,joint,L,k);src=j.canvas;L={...L,crop:j.crop};}
         const d=M.maskKeyed(c)?{...c,mask:M.maskAt(c,t)}:c;   // 蒙版打了关键帧：按这一刻的蒙版画
@@ -528,11 +555,11 @@
     // 这一段暂时没有画面：说清在做什么，不只给一块黑
     tell(g,say,w,h){const size=Math.max(12,Math.round(Math.min(w,h)*.045));g.save();g.fillStyle='#1b1d22';g.fillRect(0,0,w,h);g.fillStyle='#d5d8de';g.font=size+'px "Microsoft YaHei","PingFang SC",sans-serif';g.textAlign='center';g.textBaseline='middle';
       say.split('\n').forEach((line,i,all)=>g.fillText(line,w/2,h/2+(i-(all.length-1)/2)*size*1.6,w*.92));g.restore();}
-    drawFill(ctx,t,W,H,k){const f=this.doc.canvas.fill;let c,src=null,joint=null,mw=0,mh=0;
+    drawFill(ctx,t,W,H,k,got){const f=this.doc.canvas.fill;let c,src=null,joint=null,mw=0,mh=0;
       if(f.kind==='image'){const im=this.imageFor(f.media);if(!(im.complete&&im.naturalWidth))return;src=im;mw=im.naturalWidth;mh=im.naturalHeight;c={scale:M.fillScale(mw,mh,W,H,1)};}
       else{const tr=this.doc.tracks.find(x=>x.kind==='video'&&x.main)||this.doc.tracks.find(x=>x.kind==='video');if(!tr||tr.hidden)return;const o=M.clipAt(tr,t);if(!o||o.hidden||o.solid)return;
         if(this.isImage(o)){const im=this.imageFor(o.media);if(im.complete&&im.naturalWidth){src=im;mw=im.naturalWidth;mh=im.naturalHeight;}}
-        else{const p=this.pool.get(o.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
+        else{const p=this.pool.get(o.id);if(p&&p.el.readyState>=2&&p.el.videoWidth){src=got.get(o.id)?.f||p.el;joint=p.joint;mw=joint?joint.w:p.el.videoWidth;mh=joint?joint.h:p.el.videoHeight;}}
         if(!src)return;const box=M.cropBox(o,mw,mh);c={crop:o.crop,flip_h:o.flip_h,flip_v:o.flip_v,scale:M.fillScale(box.sw,box.sh,W,H,M.FILL_OVER)};}
       let L=M.layout(c,mw,mh,W,H);if(joint){const j=joined(this,src,joint,L,k);src=j.canvas;L={...L,crop:j.crop};}ctx.save();if(f.kind==='blur')ctx.filter=`blur(${f.amount*H*k}px)`;drawLayer(ctx,c,src,L,k);ctx.restore();}
     // 换项目：素材元素、图片、读不出的记录全清掉（同名素材在两个项目里是两个文件）

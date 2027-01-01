@@ -150,6 +150,16 @@ module.exports = function filmReview({ask, tell, later = async () => null, run =
     }
     return out;
   }
+  // 项目里的成片和各有几条没交。at 是点页面顶上的「审片」该进哪一条：有没交的意见，进那一条（和对话里那张卡的「接着审片」一个算法：同一条片子只认最新那一版），不然进最新那条
+  async function list(folder) {
+    let known = []; try { known = book.read(folder).films; } catch {}
+    const found = await films.all(folder, known), seen = new Set(), out = []; let at = null;
+    for (const x of await cards(folder, found.map(f => f.rel))) {
+      if (x.gone) continue; const newest = !seen.has(x.key); seen.add(x.key);
+      if (!at && newest && x.drafts) at = x.rel; out.push({rel: x.rel, drafts: newest ? x.drafts : 0});
+    }
+    return {films: out, at: at || (out.length ? out[0].rel : null)};
+  }
   // 交出去的那几轮：对话里那一句照编号找到自己那一轮，画成单子。
   // 页面拿到的只有给用户看的短的那句，核心也不回编号；整段话和它是第几号，都在核心自己的记录里，照里头写的审片单找
   const heard = new Map();
@@ -282,5 +292,5 @@ module.exports = function filmReview({ask, tell, later = async () => null, run =
       return {final: on, told};
     });
   }
-  return {begin, ended, open, cards, rounds, out, save, edit, picture, remove, send, settle, back, fell, showing: o => pops.showing(o), hold: pops.hold, done: pops.done, gone: pops.gone};
+  return {begin, ended, open, cards, list, rounds, out, save, edit, picture, remove, send, settle, back, fell, showing: o => pops.showing(o), hold: pops.hold, done: pops.done, gone: pops.gone};
 };

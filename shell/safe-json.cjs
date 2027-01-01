@@ -74,24 +74,47 @@ function readJson(file, check, {quarantine = false, f = fs, delays = RETRY_MS} =
 
 function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
-function shellSettingsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS} = {}) {
+// 要留回执的文件，软件上次读到或写下的那一份，改的时候在这一份上改
+const OWN = new Map();
+function shellSettingsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS, vouch} = {}) {
   let notified = '';
   function sayOnce(msg) { if (msg && msg !== notified) { notified = msg; if (onNotice) onNotice(msg); } }
+  const first = (file, v) => { if (vouch && !OWN.has(file)) OWN.set(file, JSON.stringify(v)); return v; };
   function read(strict = false) {
     const file = fileFn();
     const got = readJson(file, isPlainObject, {quarantine: true, f, delays});
-    if (got.state === 'ok') return got.value;
-    if (got.state === 'missing') return {};
+    if (got.state === 'ok') return first(file, got.value);
+    if (got.state === 'missing') return first(file, {});
     if (got.state === 'corrupt') {
       sayOnce(`窗口设置文件（${file}）已损坏，已备份到 ${got.backup} 并按默认设置恢复，现在可以继续保存。`);
-      return {};
+      return first(file, {});
     }
     if (strict) throw Error(`窗口设置文件（${file}）现在读不到或被其他程序占着，这次没有改。等几秒再试。`);
     return {};
   }
-  function save(v) { writeAtomic(fileFn(), JSON.stringify(v), f, delays); }
-  function update(change) { const s = read(true); if (change(s) === false) return; save(s); }
-  return {read, save, update};
+  function save(v) {
+    const file = fileFn(), text = JSON.stringify(v);
+    if (vouch) vouch(file, text);   // 先留回执再写
+    writeAtomic(file, text, f, delays);
+    if (vouch) OWN.set(file, text);
+  }
+  function update(change) {
+    let s = read(true); const own = vouch && OWN.get(fileFn());
+    if (own) s = JSON.parse(own);
+    if (change(s) === false) return;
+    save(s);
+  }
+  const own = () => JSON.parse(OWN.get(fileFn()) || '{}');   // 上面记着的那一份
+  return {read, save, update, own};
+}
+
+// 窗口自己的 shell-settings.json：软件写它要留回执（user_wrote.cjs）
+function windowSettingsStore(fileFn, opts = {}) {
+  return shellSettingsStore(fileFn, {...opts, vouch: (file, text) => require('./user_wrote.cjs').vouch(require('./prefs.cjs').coreDir(), file, text)});
+}
+// 用户点了「采用改过的版本」以后：盘上这一份才是用户要的
+function takeFromDisk() {
+  for (const file of [...OWN.keys()]) { const got = readJson(file, isPlainObject, {delays: []}); if (got.state === 'ok') OWN.set(file, JSON.stringify(got.value)); else if (got.state === 'missing') OWN.set(file, '{}'); }
 }
 
 function recentsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS} = {}) {
@@ -142,4 +165,4 @@ function recentsStore(fileFn, {onNotice, f = fs, delays = RETRY_MS} = {}) {
   return {load, save, seed, isLoaded: () => loaded};
 }
 
-module.exports = {RETRY_CODES, patiently, writeAtomic, readJson, isPlainObject, shellSettingsStore, recentsStore};
+module.exports = {RETRY_CODES, patiently, writeAtomic, readJson, isPlainObject, shellSettingsStore, windowSettingsStore, takeFromDisk, recentsStore};

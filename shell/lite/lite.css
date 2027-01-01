@@ -148,6 +148,7 @@ html.covered .win { content-visibility: hidden; }   /* 剪辑页盖在上面时�
 .pickdlg .popt { width: 100%; margin-bottom: 10px; }
 .pickdlg .acts { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
 .pickdlg .acts .st { flex: 1; font-size: 13px; color: var(--ink2); }
+.rendlg .rn-in { width: 100%; box-sizing: border-box; height: 38px; margin: 6px 0 8px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--surface2); color: var(--text); font: inherit; }
 @media (max-height: 680px) { .stage.ishome .home .widgets { height: 92px; } .home h1 { font-size: 44px; } .stage.ishome { padding-top: 8px; padding-bottom: 14px; } .stage.ishome .home h1 { padding-top: 8px; margin-bottom: 14px; } }
 
 /* ---------- centre trays (empty / connect / choose) ---------- */

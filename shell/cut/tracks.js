@@ -30,7 +30,7 @@
       this.content=el('div','ct-content');this.content.append(this.top,this.rows,this.head,this.snapLine);
       this.scroll.append(this.content);host.append(this.scroll,this.empty);
       // 整条收进一屏时横向钉在 0（缩放动画自己挪的那几帧除外）
-      let pending=false;this.scroll.addEventListener('scroll',()=>{this.sx=this.scroll.scrollLeft;if(this.whole&&!this.zoomAnim&&this.sx)this.scroll.scrollLeft=this.sx=0;if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(this.painted!==this.scroll.scrollLeft+'|'+this.pps)this.paint();});});   // 缩放自己已经按新位置画过一遍了，跟着来的这次滚动不再画第二遍
+      let pending=false;this.scroll.addEventListener('scroll',()=>{this.sx=this.scroll.scrollLeft;if(this.whole&&!this.zoomAnim&&this.sx)this.scroll.scrollLeft=this.sx=0;this.o.viewed?.();if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(this.painted!==this.scroll.scrollLeft+'|'+this.pps)this.paint();});});   // 缩放自己已经按新位置画过一遍了，跟着来的这次滚动不再画第二遍
       new ResizeObserver(()=>this.resized()).observe(this.scroll);
       // 刻度是画布像素。切换配色不会改变时间线的宽度，需要另行重画。
       if(root.MutationObserver){
@@ -115,7 +115,8 @@
       this.empty.classList.toggle('hidden',this.doc.tracks.some(t=>t.clips.length));
       this.fitReadOnly(this.viewH());this.setWidth(this.width());this.paint(false,false,true);this.placeHead();if(this.o.laid)this.o.laid();}
     // 播放时每帧都调：不读排版（刚改过播放头、时间码，这时读滚动位置和宽度会让整条时间线当场重排一次，长时间线上每帧十几毫秒），用滚动事件和尺寸变化时记下的
-    setTime(t,follow){this.t=t;this.placeHead();if(follow&&!this.whole){const x=t*this.pps,v=this.sx??(this.sx=this.scroll.scrollLeft),w=(this.vw||(this.vw=this.scroll.clientWidth))-HEAD;if(w>0&&(x<v||x>v+w-40)){const to=Math.max(0,x-w*0.15);if(this.sxEnd!=null&&to>=this.sxEnd&&v>=this.sxEnd-1)return;
+    // follow：'play' 是放着时跟着走。用户自己横着滚开了（byHand）就不拽回去，等播放头回到看得见的地方再跟；true 是点了跳转，照跳
+    setTime(t,follow){this.t=t;this.placeHead();if(follow&&!this.whole&&!this.barHeld){const x=t*this.pps,v=this.sx??(this.sx=this.scroll.scrollLeft),w=(this.vw||(this.vw=this.scroll.clientWidth))-HEAD;if(this.byHand){if(follow==='play'&&(x<v||x>v+w-40))return;this.byHand=false;}if(w>0&&(x<v||x>v+w-40)){const to=Math.max(0,x-w*0.15);if(this.sxEnd!=null&&to>=this.sxEnd&&v>=this.sxEnd-1)return;
         // 跳的那一帧读回浏览器夹过的值（滚到头时浏览器不动、也不发滚动事件）；夹住了就记下尽头，之后不再每帧去推
         this.scroll.scrollLeft=to;const got=this.sx=this.scroll.scrollLeft;this.sxEnd=got<to-1?got:null;}}}
     // 已经比最小档还小（刚从整条模式出来）时下限就是现在这档：不会因为往小缩反而被放大
@@ -197,9 +198,9 @@
           // 从左侧进入视口或换档的片段仍要按轨内顺序叠放。
           if(order)order.push(node);
           const on=this.sel.has(c.id);if(on!==!!node._sel){node._sel=on;node.classList.toggle('sel',on);}   // 几百个片段每帧都改 class 也要花时间，没变的不碰
-          if(track.kind==='audio'){
+          if(node._wave||track.kind==='audio'){
             if(this.waves.get(c.media))waves.push([node,c,R]);
-            else this.waveDraw(node,c);
+            else if(this.waves.get(c.media)!==false)this.waveDraw(node,c);   // 没有声音的素材：不再看
           }}
         for(const [id,node] of drawn)if(!want.has(id)){node.remove();drawn.delete(id);}
         // 先移走离开视口的片段，免得最左边多出一个旧节点就让整排片段重新插入。
@@ -231,6 +232,9 @@
         if(track.kind==='video'&&c.volume===0&&!this.isImage(c))n.classList.add('quiet');
         if(missing)label.prepend(el('b','ct-badge bad',missing));else this.noteOn(label,c,track);if(c.compound)label.prepend(el('b','ct-badge','复合'));}
       n.title=label.textContent+'\n'+(c.shot&&c.media?base(c.media)+'\n':'')+M.timecode(c.start,this.doc.canvas.fps)+' 起，长 '+c.duration.toFixed(2)+' 秒';
+      // 出声的片段画波形：声音轨的全部；画面轨上放视频原声的（定格、图片、纯色、调节没有声音），画在底下一条，关了声音的画平
+      const film=track.kind==='video'&&!!c.media&&!missing&&!c.freeze&&!c.solid&&!c.adjust&&!this.isImage(c);
+      if(film||track.kind==='audio'){n._wave=true;n._band=film;n._hush=!!(track.muted||c.hidden);}
       n.append(label,el('i','ct-h l'),el('i','ct-h r'));
       if(c.label&&M.LABELS&&M.LABELS[c.label]){const tag=el('i','ct-tag');tag.style.cssText='position:absolute;left:0;right:0;top:0;height:3px;pointer-events:none;background:'+M.LABELS[c.label];n.append(tag);}   // 颜色标签
       // 关键帧：片段底下一排小菱形（同剪映）
@@ -303,21 +307,31 @@
       for(let i=0;i<=N;i++){const t=c.start+c.duration*Math.min(i/N,1-1e-6);const v=M.gainAt(c,t);const d=v<=0.0001?-40:Math.max(-40,Math.min(12,20*Math.log10(v)));pts.push((i/N*1000).toFixed(1)+','+((12-d)/52*100).toFixed(2));}
       const NS='http://www.w3.org/2000/svg';const svg=document.createElementNS(NS,'svg');svg.setAttribute('class','ct-env');svg.setAttribute('viewBox','0 0 1000 100');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
       const pl=document.createElementNS(NS,'polyline');pl.setAttribute('points',pts.join(' '));pl.setAttribute('vector-effect','non-scaling-stroke');svg.append(pl);return svg;}
+    // 波形一份份回来：攒到下一帧一起画，几十份素材不至于把整条画几十遍
+    wavesIn(){if(!root.requestAnimationFrame)return this.paint();if(!this.waveFrame)this.waveFrame=root.requestAnimationFrame(()=>{this.waveFrame=0;this.paint();});}
     waveDraw(n,c,view){
-      const cv=n.querySelector('canvas.ct-wave');if(!cv)return;const w=this.waves.get(c.media);
+      let cv=n.querySelector('canvas.ct-wave');if(!cv&&!n._band)return;const P=this.pps,G=n._geo||c,cw=G.duration*P;
+      if(n._band&&cw<8){if(cv&&n._wk!=='窄'){n._wk='窄';cv.width=0;}return;}   // 画面片段窄到看不出高低的不画，也不去取
+      const w=this.waves.get(c.media);
       if(w===undefined){if(view)return;const epoch=this.mediaEpoch;this.waves.set(c.media,null);
-        this.o.wave(c.media).then(r=>{if(epoch===this.mediaEpoch){this.waves.set(c.media,r||false);this.paint();}},()=>{if(epoch===this.mediaEpoch)this.waves.set(c.media,false);});return;}
+        this.o.wave(c.media).then(r=>{if(epoch===this.mediaEpoch){this.waves.set(c.media,r||false);if(r)this.wavesIn();}},()=>{if(epoch===this.mediaEpoch)this.waves.set(c.media,false);});return;}
       if(!w)return;
+      if(!cv){cv=el('canvas','ct-wave');n.insertBefore(cv,n.children[1]||null);}   // 画面片段要画了才建画布：压在小图上、把手和关键帧下面
       // 画布只盖住片段看得见的那一截，长音频也不建很宽的画布；改长短动画里片段临时占新旧两段合起来那么长，波形也画满那一段
-      const P=this.pps,G=n._geo||c,sh=G.start-c.start,left=G.start*P,cw=G.duration*P,vx=view?view.x:this.scroll.scrollLeft,vw=(view?view.w:this.scroll.clientWidth)-HEAD;
-      const x0=Math.max(0,vx-left),x1=Math.min(cw,vx+vw-left),H=view&&n._wh||n.clientHeight||40,key=[P,x0,x1,H,sh,c.in,c.speed,c.volume].join('|');n._wh=H;
+      const sh=G.start-c.start,left=G.start*P,vx=view?view.x:this.scroll.scrollLeft,vw=(view?view.w:this.scroll.clientWidth)-HEAD;
+      const x0=Math.max(0,vx-left),x1=Math.min(cw,vx+vw-left),H=view&&n._wh||n.clientHeight||40,key=[P,x0,x1,H,sh,c.in,c.speed,c.volume,n._hush].join('|');n._wh=H;
       if(n._wk===key&&n._wv===w)return;n._wk=key;n._wv=w;if(x1<=x0){cv.width=0;return;}
+      // 画面片段只占底下一条，小图还看得见
+      const h=n._band?Math.round(Math.max(12,Math.min(26,H*0.4))):H,base=n._band?h-1:h-4,range=Math.max(4,n._band?h-3:h-16);
       // 画布宽度按 128 像素一档取整：缩放动画每帧可见宽度都在变，每帧改画布尺寸就要重新分配一块画布，档位没变就只清掉重画
-      const W=Math.ceil(x1-x0),B=Math.ceil(W/128)*128;cv.style.left=x0+'px';if(cv.width!==B||cv.height!==H){cv.width=B;cv.height=H;cv.style.width=B+'px';}
-      const g=cv.getContext('2d');g.clearRect(0,0,B,H);g.fillStyle='rgba(120,240,214,.85)';
-      const vol=Math.min(1.6,c.volume);
-      for(let x=0;x<W;x++){const t0=c.in+((x0+x)/P+sh)*c.speed,t1=c.in+((x0+x+1)/P+sh)*c.speed;let i0=Math.max(0,Math.floor(t0*w.rate)),i1=Math.max(i0+1,Math.ceil(t1*w.rate));let m=0;for(let i=i0;i<i1&&i<w.peaks.length;i++)if(w.peaks[i]>m)m=w.peaks[i];
-        const hh=Math.max(1,(m/255)*(H-16)*vol);g.fillRect(x,H-4-hh,1,hh);}
+      const W=Math.ceil(x1-x0),B=Math.ceil(W/128)*128;cv.style.left=x0+'px';if(cv.width!==B||cv.height!==h){cv.width=B;cv.height=h;cv.style.width=B+'px';}
+      const g=cv.getContext('2d');g.clearRect(0,0,B,h);if(n._band){g.fillStyle='rgba(0,0,0,.55)';g.fillRect(0,0,W,h);}g.fillStyle='rgba(120,240,214,.85)';
+      // 打了音量关键帧、淡入淡出的，每一列按那一刻的音量；倒放的从素材后头画起
+      const shaped=!!(c.keys&&c.keys.volume)||c.fade_in>0||c.fade_out>0,flat=Math.min(1.6,c.volume),end=c.start+c.duration;
+      for(let x=0;x<W;x++){const r0=(x0+x)/P+sh,r1=(x0+x+1)/P+sh,t0=c.in+(c.reverse?c.duration-r1:r0)*c.speed,t1=c.in+(c.reverse?c.duration-r0:r1)*c.speed;
+        const vol=n._hush?0:shaped?Math.min(1.6,M.gainAt(c,Math.max(c.start,Math.min(end-1e-3,c.start+r0)))):flat;
+        let i0=Math.max(0,Math.floor(t0*w.rate)),i1=Math.max(i0+1,Math.ceil(t1*w.rate));let m=0;for(let i=i0;i<i1&&i<w.peaks.length;i++)if(w.peaks[i]>m)m=w.peaks[i];
+        const hh=Math.max(1,Math.min(base,(m/255)*range*vol));g.fillRect(x,base-hh,1,hh);}
     }
     // view：调用的地方已经读好的视口 {x:滚动位置,w:宽}（改过 DOM 以后再读会让整条时间线当场重排）
     drawRuler(view){
@@ -370,9 +384,14 @@
     placeHead(){this.head.style.transform='translateX('+(HEAD+this.t*this.pps)+'px)';}
     // 鼠标位置换成时间（秒）
     timeAt(clientX){const r=this.scroll.getBoundingClientRect();return Math.max(0,(clientX-r.left-HEAD+this.scroll.scrollLeft)/this.pps);}
-    wheel(e){if(e.ctrlKey||e.altKey){e.preventDefault();this.userZoom(this.pps*Math.pow(1.0018,-e.deltaY),this.timeAt(e.clientX));}else if(e.shiftKey){e.preventDefault();if(!this.whole)this.scroll.scrollLeft+=e.deltaY;this.sx=null;}}
+    wheel(e){if(e.ctrlKey||e.altKey){e.preventDefault();this.userZoom(this.pps*Math.pow(1.0018,-e.deltaY),this.timeAt(e.clientX));}else if(e.shiftKey){e.preventDefault();if(!this.whole){this.scroll.scrollLeft+=e.deltaY;this.byHand=true;}this.sx=null;}else if(e.deltaX)this.byHand=true;}
     rowAt(clientY){for(const r of this.rowEls.values()){const b=r.row.getBoundingClientRect();if(clientY>=b.top&&clientY<b.bottom)return r;}return null;}
+    // 按住横向滚动条的整段时间都不跟播放头。浏览器拖完滚动条不一定发 pointerup，没按着键的移动也算松开
+    holdBar(){this.byHand=this.barHeld=true;const view=this.scroll.ownerDocument.defaultView,names=['pointerup','pointercancel','mouseup','pointermove','blur'];
+      const free=ev=>{if(ev.type==='pointermove'&&ev.buttons)return;this.barHeld=false;for(const n of names)view.removeEventListener(n,free,true);};
+      for(const n of names)view.addEventListener(n,free,true);}
     down(e){
+      if(e.target===this.scroll&&e.offsetY>=this.scroll.clientHeight)this.holdBar();   // 按在横向滚动条上
       if(e.button!==0||this.drag)return;this.scroll.focus({preventScroll:true});
       const clipEl=e.target.closest('.ct-clip'),inHead=e.target.closest('.ct-head,.ct-corner');if(inHead)return;
       const tr=e.target.closest('.ct-trans');if(tr){this.sel.clear();this.paint();this.o.selectTrans(tr.dataset.id);return;}
@@ -507,8 +526,12 @@
     flash(id,color){const until=Date.now()+900;this.flashes.set(id,{color,until});if(this.flashes.size>200)for(const [k,v] of this.flashes)if(v.until<Date.now())this.flashes.delete(k);
       for(const {drawn} of (this.rowEls||new Map()).values()){const n=drawn.get(id);if(n){n.classList.remove('flash');void n.offsetWidth;n.style.setProperty('--flash',color);n.classList.add('flash');}}}
     // 实时剪辑「跟着看」：把某一秒、某条轨滚进看得见的地方（已经看得见就不动；整条模式下不横向滚）
-    reveal(t,trackId){const x=t*this.pps,v=this.scroll.scrollLeft,w=this.scroll.clientWidth-HEAD;if(!this.whole&&(x<v+20||x>v+w-60))this.scroll.scrollLeft=Math.max(0,x-w*0.3);this.sx=null;
+    // t 给 null：只上下滚到那条轨，横向不动
+    reveal(t,trackId){const x=t*this.pps,v=this.scroll.scrollLeft,w=this.scroll.clientWidth-HEAD;if(t!=null&&!this.whole&&(x<v+20||x>v+w-60))this.scroll.scrollLeft=Math.max(0,x-w*0.3);this.sx=null;
       const r=trackId&&this.rowEls&&this.rowEls.get(trackId);if(r){const sb=this.scroll.getBoundingClientRect(),rb=r.row.getBoundingClientRect();if(rb.top<sb.top+RULER||rb.bottom>sb.bottom)this.scroll.scrollTop+=rb.top-sb.top-RULER-(sb.height-RULER-rb.height)/2;}}
+    // 现在看到哪：页面记下来，同一集重开时用 restore 放回去。藏着时量不到
+    view(){return this.doc&&this.scroll.clientHeight?{pps:this.pps,left:this.scroll.scrollLeft,top:this.scroll.scrollTop,whole:!!this.whole}:null;}
+    restore(v){if(!this.whole&&v.pps){this.setZoom(v.pps,0);this.scroll.scrollLeft=v.left;}this.scroll.scrollTop=v.top;this.sx=null;this.paint();}
     // 换项目：片段小图、波形的缓存按素材路径记的，清掉
     reset(){this.mediaEpoch={};this.strips.clear();this.waves.clear();this.stripIdx.clear();}
     select(ids){this.sel=new Set(ids);this.transSel=null;this.paint();}
@@ -594,7 +617,7 @@
       this.setWidth(this.whole?cw+Math.max(0,s):this.width());if(sl!=null&&sc.scrollLeft!==sl)sc.scrollLeft=sl;this.sx=null;
       const view={x:s,w:cw},v0=s/P,v1=(s+cw)/P,pad=(v1-v0)*0.5;
       for(const {lane,track,drawn} of this.rowEls.values()){
-        for(const c of track.clips){const n=drawn.get(c.id);if(!n||this.drag&&this.drag.node===n)continue;this.fitNode(n,c);if(track.kind==='audio')this.waveDraw(n,c,view);}
+        for(const c of track.clips){const n=drawn.get(c.id);if(!n||this.drag&&this.drag.node===n)continue;this.fitNode(n,c);if(n._wave||track.kind==='audio')this.waveDraw(n,c,view);}
         this.transDraw(lane,track,v0-pad,v1+pad);}
       for(const e of this.floaters){if(!e.isConnected){this.floaters.delete(e);continue;}if(e._span){e.style.left=e._span.start*P+'px';e.style.width=Math.max(2,e._span.duration*P)+'px';}else e.style.left=e._at*P+'px';}
       this.drawRuler(view);this.placeHead();if(this.o.laid)this.o.laid();}
@@ -625,13 +648,13 @@
     animTrim(id,before,o){const f=this.doc&&M.find(this.doc,id),n=this.nodeOf(id);if(!f||!n||!before||this.reduced())return Promise.resolve();
       const c=f.clip,b0=before.start,b1=b0+before.duration,a0=c.start,a1=a0+c.duration,u0=Math.min(a0,b0),U=Math.max(a1,b1)-u0;if(!(U>0))return Promise.resolve();
       const ins=(s,e)=>'inset(0 '+pc((u0+U-e)/U*100)+' 0 '+pc((s-u0)/U*100)+' round 6px)',ms=380/speedOf(o),P=this.pps,tok={};
-      n._geo={start:u0,duration:U};n._geoTok=tok;this.fitNode(n,c);if(f.track.kind==='audio')this.waveDraw(n,c);
+      n._geo={start:u0,duration:U};n._geoTok=tok;this.fitNode(n,c);if(n._wave||f.track.kind==='audio')this.waveDraw(n,c);
       const runs=[this.anim(n,{clipPath:[ins(b0,b1),ins(a0,a1)]},ms,'ease-in-out','forwards')];
       // 动的是左头时片段名跟着左头走
       const lb=n.querySelector('.ct-label');if(lb&&Math.abs(a0-b0)>1e-6)runs.push(this.anim(lb,{translate:[(b0-u0)*P+'px 0px',(a0-u0)*P+'px 0px']},ms,'ease-in-out','forwards'));
       // 放完在同一刻摆回新的样子、撤掉裁切，中间不会露出一帧没裁的长条
       return Promise.all(runs).then(as=>{for(const a of as)a.cancel();if(n._geoTok!==tok)return;n._geo=null;const g=n.isConnected&&this.doc&&M.find(this.doc,id);
-        if(g){this.fitNode(n,g.clip);if(g.track.kind==='audio')this.waveDraw(n,g.clip);}});}
+        if(g){this.fitNode(n,g.clip);if(n._wave||g.track.kind==='audio')this.waveDraw(n,g.clip);}});}
     // 挪（含换轨）：节点从改之前的位置滑到现在的位置；beforeRect 是改之前用 clipRect 量的
     animMove(id,beforeRect,o){const n=this.nodeOf(id);if(!n||!beforeRect||this.reduced())return Promise.resolve();const r=n.getBoundingClientRect();
       const dx=beforeRect.left-r.left,dy=beforeRect.top+(beforeRect.height||0)/2-(r.top+r.height/2);if(Math.abs(dx)<0.5&&Math.abs(dy)<0.5)return Promise.resolve();

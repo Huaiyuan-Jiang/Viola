@@ -78,6 +78,8 @@
     if(o.button)o.button.onclick=()=>open();
     S.api.onCut&&S.api.onCut((type,data,folder)=>{if(type==='preview-copy')return copyAt(data,folder);if(type==='project-progress')return root.CutProject?.event(data,folder);if(root.CutExport)root.CutExport.event(type,data,folder);});
     document.addEventListener('keydown',keydown,true);
+    // 点到选不了字的地方（时间线、按钮）：原来选着的字放掉，接着按 Ctrl+C 复制的就是片段
+    S.host?.addEventListener?.('pointerdown',e=>{if(e.button===0&&pickedText()&&root.getComputedStyle?.(e.target).userSelect==='none')root.getSelection().removeAllRanges();},true);
   }
   function build(){if(S.built)return;S.built=true;const h=S.host;h.classList.add('cut');h.replaceChildren();
     // 顶栏
@@ -215,14 +217,14 @@
     for(const k of ['pointerdown','wheel','keydown'])h.addEventListener(k,()=>{S.follow=false;},{capture:true,passive:true});
     R.upper=upper;dragGrip();
     // 各块
-    S.player=new root.CutPlayer(R.canvas,{url:playUrl,lutFolder:()=>S.folder,readLut:(rel,stamp)=>S.api.cut('lut',{folder:S.folder,rel,stamp}),warn:msg=>toast(msg,false,true),slack:frameSlack,zero:fileZero,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),note:rel=>copyNote(rel,true),joint:rel=>{const c=(alphas.get(rel)||{}).copy;return c&&c.stack?c:null;},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing);inspectTime();},onState:p=>{if(p&&soundPart)soundPart.stop();previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
+    S.player=new root.CutPlayer(R.canvas,{url:playUrl,lutFolder:()=>S.folder,readLut:(rel,stamp)=>S.api.cut('lut',{folder:S.folder,rel,stamp}),warn:msg=>toast(msg,false,true),slack:frameSlack,zero:fileZero,unproxy:rel=>{if(typeof proxies.get(rel)==='string')S.api.cut('proxy',{folder:S.folder,rel,bad:true}).catch(()=>{});asked.delete(rel);proxies.set(rel,false);if(alphas.has(rel))alphaPreview(rel,true,true);if(S.player)S.player.swap(rel);},rescue:rel=>alphaPreview(rel),note:rel=>copyNote(rel,true),joint:rel=>{const c=(alphas.get(rel)||{}).copy;return c&&c.stack?c:null;},mediaDur:rel=>mediaDuration(rel),onTime:t=>{drawTime(t);S.tracks&&S.tracks.setTime(t,S.player&&S.player.playing&&'play');inspectTime();},onState:p=>{if(p&&soundPart)soundPart.stop();if(p&&S.tracks)S.tracks.byHand=false;previewPriority(p);reviewLabel();R.play.innerHTML=p?I.pause:I.play;keyHint(R.play,'play',p?'暂停':'播放');}});
     S.tracks=new root.CutTracks(R.tl,{seek:(t,drag)=>S.player.seek(snapFrame(t),drag),endScrub:()=>S.player.endScrub(),select:ids=>picked(ids),change:(d,label)=>commit(d,label),posts:()=>S.posts,selectTrans:id=>{S.sel=[];S.trans=id;S.tracks.selectTrans(id);setSide('props');drawTools();},
       move:moveSelected,marker:editMarker,visibility:trackVisibility,rename:editTrack,renameHint:W0('trackRenameHint'),
       keyTime:t=>{S.player.pause();S.player.seek(t);},
       keyMove:(id,old,target)=>{if(S.sel.length===1&&S.sel[0]===id)effect('keymove',{old,new:target});},
       context:(x,y,id,t)=>contextMenu(x,y,id,t),dropTrans:(kind,t,trackId)=>dropTrans(kind,t,trackId),
       magnet:()=>S.magnet,snapOn:()=>S.snap,mediaDur:rel=>mediaDuration(rel),strip:(rel,p)=>S.api.cut('strip',Object.assign({folder:S.folder,rel},p)),wave:rel=>S.api.cut('wave',{folder:S.folder,rel}),
-      url:mediaUrl,missing:rel=>S.bad.get(rel)||null,note:rel=>copyNote(rel),dropMedia:(item,t,trackId)=>addMedia(item,t,trackId),zoomed:pps=>{const min=S.tracks.minPps();R.zoom.value=String(Math.round(1000*Math.log(pps/min)/Math.log(600/min)));},
+      url:mediaUrl,missing:rel=>S.bad.get(rel)||null,note:rel=>copyNote(rel),dropMedia:(item,t,trackId)=>addMedia(item,t,trackId),viewed:viewMoved,zoomed:pps=>{viewMoved();const min=S.tracks.minPps();R.zoom.value=String(Math.round(1000*Math.log(pps/min)/Math.log(600/min)));},
       readonly:()=>ro(),wholeChanged:()=>{if(ro())drawLock();},laid:()=>{drawFilmMarks();refreshPins();}});
     S.tracks.scroll.addEventListener('scroll',refreshPins,{passive:true});
     // 用户自己滚轨道、拖播放头：先不跟着看（锁着时那条上有「跟着看」能再跟上）
@@ -366,7 +368,9 @@
     try{const r=await S.api.cut('episodes',{folder});if(!active()||gen!==S.gen)return;S.eps=episodes(r.items);}
     catch(e){if(!active()||gen!==S.gen)return;S.eps=episodes();say('bad','读不到这个项目里有哪几集：'+plain(e));}
     drawEpMenu();
-    const want=id||(S.ep&&S.eps.some(x=>x.id===S.ep.id)&&S.ep.id)||(S.eps.find(x=>!x.backup)||S.eps[0]||{}).id;
+    // 整页重载过（S.ep 没了）：回到上次看的那一集，不是按文件名排第一的那集
+    const kept=readStash(VIEW),last=kept?.folder===folder&&S.eps.find(x=>x.id===kept.id||kept.eid&&x.episode_id===kept.eid);
+    const want=id||(S.ep&&S.eps.some(x=>x.id===S.ep.id)&&S.ep.id)||(last||S.eps.find(x=>!x.backup)||S.eps[0]||{}).id;
     if(original!==S.doc||S.liveBase)return;
     if(want)await load(want);
     else{await flush();if(!active()||gen!==S.gen||original!==S.doc||blockedLeave())return;showEmpty();}
@@ -375,7 +379,7 @@
     if(!active())return;
     loadMedia();drawLivePane();drawChat(true);S.postKey='';loadPosts(true);
     }finally{
-      if(S.visit===visit){S.host.classList.remove('cut-opening');R.loading.classList.add('hidden');}
+      if(S.visit===visit){S.host.classList.remove('cut-opening');R.loading.classList.add('hidden');if(S.visible)S.viewEp=S.ep;}
     }
   }
   // 项目里Viola叫什么就写什么（页里和它说话那一栏也是这个名字）
@@ -490,6 +494,7 @@
       try{lr=await S.api.cut('live',{folder,file:r.file,offset:null,jobs});}catch{lr=null;}
       if(!current())return;
     }
+    keepView();
     beginEpisode(Object.assign({id,name:r.doc.name,kind:r.file?'file':'draft'},S.eps.find(x=>x.id===id)),r);
     if(!sameLive)liveReset();
     let preCut=[];
@@ -500,7 +505,10 @@
       L.key=preCut.map(c=>{const sr=wrows.find(s=>s&&s.seat===c.seat);return c.seat+':'+c.job+':'+c.title+':'+(sr&&sr.code)+':'+((sr&&sr.waiting_on)||[]).join(',');}).join('|');
       if(preCut.length){L.cut=preCut;L.hold=true;L.jobs=new Map();L.ends=new Map();L.ended='';for(const c of preCut)if(c.job!=null)L.jobs.set(c.seat,c.job);rememberCutEnds(seatRows());}
     }
-    setDoc(r.doc,true);S.player.seek(0);if(preCut.length){lockStart();drawLock();}else S.tracks.fit();
+    const view=keptView();
+    setDoc(r.doc,true,!!view?.pps);S.player.seek(0);if(preCut.length){lockStart();drawLock();}else if(!view?.pps)S.tracks.fit();   // 只在整条一屏时看过的那一集没记下比例，照样要铺
+    S.tracks.restore?.(view||{top:0});   // 没记过的那一集从头
+    S.viewEp=S.ep;
     R.epName.textContent=S.doc.name;drawSaved();
     const notes=[];if(r.outside&&r.outside.length)notes.push(r.outside.length+' 个素材在项目文件夹外面，播不了，也导不出来。把它们复制进项目文件夹再打开这一集就好');
     if(r.skipped&&r.skipped.length)notes.push('剪映草稿里的'+r.skipped.map(s=>s.what).join('、')+'这里还不支持，没带过来，画面可能和成片有出入');
@@ -511,6 +519,13 @@
     offerStash([r.file,id]);
     makeReversed();
   }
+  // 时间线看到哪了，只记最后看的那一集（换一集从头）。记在本机存储：回对话久了整页会重载。viewEp：位置已经摆好、可以记的那一集
+  const VIEW='cut-view';
+  function keepView(){clearTimeout(S.viewTimer);const v=S.visible&&S.ep&&S.viewEp===S.ep&&S.tracks?.view?.();if(!v)return;
+    const old=v.whole?keptView():null;   // 整条一屏时横向和比例是软件定的，留用户原来的
+    try{localStorage.setItem(VIEW,JSON.stringify({folder:S.folder,id:S.ep.id,eid:S.ep.episode_id,pps:v.whole?old?.pps:v.pps,left:v.whole?old?.left:v.left,top:v.top}));}catch{}}
+  function viewMoved(){clearTimeout(S.viewTimer);S.viewTimer=setTimeout(keepView,150);}
+  function keptView(){const v=readStash(VIEW),ep=S.ep;return v&&v.folder===S.folder&&(v.eid&&ep.episode_id?v.eid===ep.episode_id:v.id===ep.id)?v:null;}
   // 每次打开或恢复一集都单独计数。n 是最新一笔，saved 是写进项目或项目备份的进度，local 是临时副本的进度。
   const stashKey=(folder,k)=>'cut-unsaved|'+folder+'|'+k;
   const newKey=ep=>ep?.kind==='new'&&!ep.id&&ep.name?'new|'+ep.name:null;
@@ -603,8 +618,8 @@
     if(c?.mineFile)toast('「'+S.doc.name+'」两边都改了你还没选，你那一份存在「'+c.mineFile+'」');
   }
 
-  function setDoc(d,reset){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=M.keep(d);S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);dropCopies(d);S.player.setDoc(d);S.tracks.setDoc(d,reset?null:{patch:true});reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
-    R.ratio.textContent=d.canvas.width+'×'+d.canvas.height;drawSide();drawTools();if(reset)S.tracks.fit();drawPreview();}
+  function setDoc(d,reset,keepPlace){if(reset){S.player.pause();S.reviewIn=S.reviewOut=null;if(S.menu)closeMenu();}S.doc=M.keep(d);S.maxRev=Math.max(S.maxRev||0,d&&d.revision||0);dropCopies(d);S.player.setDoc(d);S.tracks.setDoc(d,reset?null:{patch:true});reviewBounds();fitCanvas();R.tcAll.textContent=M.timecode(M.duration(d),d.canvas.fps);
+    R.ratio.textContent=d.canvas.width+'×'+d.canvas.height;drawSide();drawTools();if(reset&&!keepPlace)S.tracks.fit();drawPreview();}
   // ---- 改动：live 只换样子；commit 记一步撤销、马上存盘 ----
   function live(d){if(ro()){nudge();return;}if(!S.liveBase)S.liveBase=S.doc;S.doc=M.keep(d);S.player.setDoc(d);S.tracks.setDoc(d,{patch:true});}
   function sameContent(a,b){const k=x=>M.docText(Object.assign({},x,{revision:0,updated_at:'',updated_by:'',changes:[],last_edit:undefined,episode_id:undefined}));return k(a)===k(b);}
@@ -951,7 +966,7 @@
       return timelineEdit(edit,(snapshot,{track})=>{
         const tracks=old?snapshot.tracks.map(t=>t.id===id?track:t):[...snapshot.tracks,track];
         commit({...snapshot,tracks},title,true);
-        S.tracks.reveal(T(),track.id);
+        if(!old)S.tracks.reveal(null,track.id);
       });
     };
     input.oninput=()=>{warn.textContent='';};
@@ -2856,6 +2871,8 @@
     }
     return false;
   }
+  // 页面上选着字（和 Viola 说话里的话、报错说明）时，Ctrl+C 是复制字，不当成复制片段
+  const pickedText=()=>{const s=root.getSelection?.();return !!s&&!s.isCollapsed&&String(s)!=='';};
   function keydown(e){
     const keys=root.CutShortcuts;
     // 用 Tab 走到画质下拉上时，Esc 也要能退出全屏（下拉收着时它自己不用 Esc）
@@ -2887,6 +2904,7 @@
       else return;
       e.preventDefault();e.stopPropagation();return;
     }
+    if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&String(k).toLowerCase()==='c'&&pickedText())return;
     const id=keys.lookup(e);
     if(!id)return;
     e.preventDefault();e.stopPropagation();
@@ -3401,7 +3419,7 @@
       });
       return false;
     }
-    if(S.full)setFull(false);if(soundPart)soundPart.stop();S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);root.CutProject?.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}}
+    if(S.full)setFull(false);keepView();S.viewEp=null;if(soundPart)soundPart.stop();S.host?.querySelector?.('dialog.cut-words[open]')?.close();S.visible=false;S.follow=false;S.lv.stage?.reset?.();S.lv.off=null;if(R.dropTarget)root.Drop.cutTarget(null);pulse(false);if(root.CutExport)root.CutExport.leave(S.folder);root.CutProject?.leave(S.folder);if(S.player){if(S.player.release)S.player.release();else S.player.pause();}}
   // 换了项目：清掉上一个项目的一切。复制下的片段也清掉：素材路径是按项目算的，贴进别的项目会指到那里同名的另一个文件
   function forget(folder){if(S.folder===folder)return;if(blockedLeave())return false;if(root.CutExport)root.CutExport.leave(S.folder);root.CutProject?.leave(S.folder);settle();S.gen++;clearTimeout(S.retry);if(S.player&&S.player.reset)S.player.reset();if(S.tracks&&S.tracks.reset)S.tracks.reset();
     if(R.chatInput){

@@ -38,7 +38,7 @@ function jump(hit){const sure=media.loose(hit.abs);if(!sure&&other(hit.abs))retu
   if(known.has(name))return known.get(name);
   const job=(async()=>{const file=path.join(dir(),name);
     try{const got=JSON.parse(fs.readFileSync(file,'utf8'));if(got&&(got.from===null||Number.isFinite(got.from)))return got.far?{from:got.from,far:true}:{from:got.from};}catch{}
-    const ask=async(...more)=>{const run=media.run(['-v','error',...more,'-of','csv',hit.abs],{exe:media.ffprobe(),max:512e6}),late=setTimeout(()=>run.kill(),SLOW);
+    const ask=async(...more)=>{const run=media.run(['-v','error','-protocol_whitelist','file','-format_whitelist',require('./export.cjs').BOXES,...more,'-of','csv',hit.abs],{exe:media.ffprobe(),max:512e6}),late=setTimeout(()=>run.kill(),SLOW);
       let r=null;try{r=await run.promise;}catch{}finally{clearTimeout(late);}return r&&r.code===0&&!r.killed?r.out.toString('latin1'):null;};
     let got={from:null},low=null;const kind=sure?'mpeg':await ask('-show_entries','format=format_name');if(kind===null)return null;
     if(['mpeg','mpegts'].includes(kind.trim().split(',').pop())){

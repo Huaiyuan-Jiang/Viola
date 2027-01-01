@@ -800,7 +800,8 @@ class Bridge:
                     now = self.state(folder)
                     if now: self.recent_seen[str(home)] = (mark, now)
                 now = quota_only(now)
-                out.append(dict(folder=folder, **self.asked_elsewhere(folder, now), state=now, names=now['names'] if now else {}, helpers=helpers_of(home, self.helpers_seen),
+                named = dict(name=now['project'].get('name') or Path(folder).name) if now else {}   # 左栏没开着的项目也跟着改名
+                out.append(dict(folder=folder, **named, **self.asked_elsewhere(folder, now), state=now, names=now['names'] if now else {}, helpers=helpers_of(home, self.helpers_seen),
                                 project=now['project'] if now else None,
                                 for_owner=now['for_owner'] if now else [],
                                 pendingOwnerCount=len(now['for_owner']) if now else 0))
@@ -1208,7 +1209,7 @@ class Bridge:
         last = self.cached_snapshot or {}
         total = len(history['arrival'])
         value = dict(historyId=history['id'], eventTotal=total, names=last.get('names') or {}, seats=last.get('seats') or [],
-                     projectName=self.folder.name, folder=str(self.folder), revision=f"{history['id']}:{total}:{json.dumps(last.get('names') or {}, sort_keys=True)}")
+                     projectName=last.get('name') or self.folder.name, folder=str(self.folder), revision=f"{history['id']}:{total}:{json.dumps(last.get('names') or {}, sort_keys=True)}")
         only_new(value, history, known)
         return value
 
@@ -1503,6 +1504,20 @@ class Bridge:
         if not isinstance(rel, str) or not rel.strip('/\\ '): raise ValueError('要说是哪个文件。')
         self.inside(rel)
         return dict(self.core_py('lineage', str(here), rel), ok=True)
+
+    def rename(self, folder, name):
+        """左栏的「改名」：只改小薇里显示的名字（项目设置里的 name），磁盘上的文件夹不动。空的就去掉自己起的名字，显示文件夹名。
+        和现在选中哪个项目无关。"""
+        try: target = Path(str(folder)).resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError): raise ValueError(GONE_FOLDER) from None
+        name = str(name or '').strip()
+        if not (target/'.creator'/'project.json').exists():
+            if not name: return dict(name=target.name)
+            # 打开过文件夹、还没说过话的项目：先照默认建好，名字一起写上
+            try: self.query('project', target, *([] if self.real else ['--base', 'fake']), f'--name={name}', timeout=60)
+            except Exception as error: raise ValueError(people(error) or '名字没改成，请再试一次。') from None
+        elif self.core_new('rename', '--json', '--', target, name) is None: raise ValueError('当前版本还不能改名，更新小薇后就能改了。')
+        return dict(name=name or target.name)
 
     def recents_summary(self, folders):
         """首页每个最近项目一行：叫什么、整体怎么样、有几个问题在等用户、有没有因为额度停着、几位在干活。走 recent_states 的缓存，

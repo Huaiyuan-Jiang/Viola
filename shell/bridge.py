@@ -56,7 +56,7 @@ def told(error):
 STOP_LANE = {'cancel'}
 LOOK_LANE = {'cutEarlier'}
 # 新项目默认一组、问核心有哪些命令（caps、defaults、defaultsSet、defaultsReset）和 bases 一样要起核心进程、慢电脑上几十秒：放慢的道，不堵首页读最近项目那条读的道
-SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'modePlugins', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset'}
+SLOW_LANE = {'ask', 'tell', 'answer', 'resume', 'setup', 'modePlugins', 'seat', 'bases', 'select', 'open', 'presetApply', 'caps', 'defaults', 'defaultsSet', 'defaultsReset', 'rename'}
 
 
 SWITCHED = '项目已切换，消息未发送。'
@@ -146,6 +146,7 @@ def call(bridge, request):
     elif method == 'waive': result = bridge.waive(request.get('name'), request.get('reason') or '', **({'scope': request['scope']} if 'scope' in request else {}))
     elif method == 'state': result = bridge.state(request.get('folder'))
     elif method == 'recentStates': result = bridge.recent_states(request['folders'])
+    elif method == 'rename': result = bridge.rename(request.get('folder'), request.get('name'))
     elif method == 'planPeek': result = bridge.plan_peek(request['folders'])
     elif method == 'timeline': result = bridge.timeline(request.get('after'))
     elif method == 'list': result = bridge.list(request.get('path',''), request.get('offset',0), request.get('limit',1000))

@@ -147,6 +147,7 @@ contextBridge.exposeInMainWorld('creator',{
   nearProject:folder=>ipcRenderer.send('creator:near-project',String(folder||'')),   // 鼠标停到一个项目上了（main.cjs 备桥接）
   openRecent:(folder,known)=>inv('creator:open-recent',folder,known&&typeof known==='object'?{history:known.history,count:known.count}:undefined),   // known：页面手上已经有的对话（同 snapshot），后台只给新来的
   forgetRecent:folder=>inv('creator:forget-recent',folder),
+  renameProject:(folder,name)=>inv('creator:rename-project',folder,String(name||'')),
   snapshot:(force,known)=>P('creator:snapshot',force,known),
   ackSends:(folder,ids)=>P('creator:ack-sends',folder,ids),
   // more.shown：对话里只显示这一句短话，AI 照样收到整段（按钮替用户发的长请求用）；第四个参数不是这样的对象就当没有

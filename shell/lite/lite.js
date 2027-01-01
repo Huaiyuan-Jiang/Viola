@@ -484,7 +484,7 @@
     $('dock').style.display = m === 'connect' ? 'none' : '';
     $('head').style.display = m === 'connect' ? 'none' : '';
     $('headT').textContent = folder ? (snap && snap.project && snap.project.name) || base(folder) : '';
-    ['cut-go', 'previs-go'].forEach(function (id) { $(id).disabled = !folder; $(id).classList.toggle('off', !folder); $(id).dataset.tipK = folder ? (id === 'cut-go' ? 'work.cutTip' : 'work.previsTip') : 'work.noProj'; });
+    ['film-go', 'cut-go', 'previs-go'].forEach(function (id) { $(id).disabled = !folder; $(id).classList.toggle('off', !folder); $(id).dataset.tipK = folder ? (id === 'film-go' ? 'work.filmTip' : id === 'cut-go' ? 'work.cutTip' : 'work.previsTip') : 'work.noProj'; });
     $('cut-go').classList.toggle('busy', !!(workHit && workHit.kind === 'cut' && working));
     $('previs-go').classList.toggle('busy', !!(workHit && workHit.kind === 'previs' && working));
     if (m === 'connect') { if (body.dataset.mode !== 'connect' || body._sig !== aiSig()) { var kv = $('keyIn') && $('keyIn').value, kp = body._pick; formKeep(); body.innerHTML = connectHTML(); body._sig = aiSig(); formBack(); body._pick = ai.pick; if (kv && $('keyIn') && kp === ai.pick) $('keyIn').value = kv; } body.dataset.mode = 'connect'; }   // 别家装好、清单刷新时整页重画：还在同一家就把刚贴还没存的 Key 放回去（只在这个页面的内存里）
@@ -1247,7 +1247,7 @@
       if (mine !== goes) return;
       opening = null;
       if (folder !== (had ? f : was)) return;   // 没等它开好就去了别处：不拉回来，不然接着打的字会进它的框
-      if (!had) { use(f, false, s); return; }
+      if (!had) return use(f, false, s);   // 要核对身份时 use 晚一步才换过去：交回去，审片带人过去要等它换完（film-review/chat.js 的 goto）
       if (s) take(s); slowAt = 0; tick(); slow();
     }, function (err) { if (mine === goes) { opening = null; if (had && folder === f) use(was); } show(why(err)); });
   }
@@ -1256,7 +1256,7 @@
     if (f && keepSay && !verified) forgetProject(f);
     if (f && !verified && L.projectId) {
       var request = ++goes;
-      L.projectId(f).then(function (id) {
+      return L.projectId(f).then(function (id) {
         if (request !== goes) return;
         if (!id) { show(t('lite.changedProject')); return; }
         if (projectIds[f] !== id) {
@@ -1264,9 +1264,8 @@
           forgetProject(f);
         }
         projectIds[f] = id; saveDrafts();
-        use(f, keepSay, first, true);
+        return use(f, keepSay, first, true);
       }, function () { show(t('lite.changedProject')); });
-      return;
     }
     if (connectOpen && f) { leaveConnect(); if (f === folder) paint(); }
     if (f === folder) return;
@@ -1807,6 +1806,7 @@
   // 打开小薇工程的那张卡，和旧界面同一份。解好以后主进程自己换到剪辑页，这里只把左栏的项目重读一遍
   if (window.ProjectOpen) window.ProjectOpen.attach({api: C, tell: function (s) { show(s); }, update: function () { openSettings('about'); }, opened: function () { readRecents().then(paint); },
     btn: {main: 'btn lime sm', side: 'btn soft sm'}});
+  $('film-go').onclick = function () { if (window.FilmChat) FilmChat.review(); };
   $('cut-go').onclick = function () { ACT.goedit(); };
   $('previs-go').onclick = function () { ACT.gopv(); };
   Array.prototype.forEach.call(document.querySelectorAll('[data-window]'), function (b) { b.onclick = function () { C.windowControl(b.getAttribute('data-window')); }; });
@@ -1854,7 +1854,13 @@
     awaiting = awaiting.filter(function (x) { return x.folder !== f; });
     keepStage(); keepWait(); saveDrafts();
   }
-  window.LiteShelf = {forget:forgetProject, t: function (k, v) { return t('arch.' + k, v); }, folder: function () { return folder; }, leave: function () { use(null); }, open: function (f) { go(f); }, reload: function () { slowAt = 0; return readRecents().then(paintRail); }};
+  window.LiteShelf = {forget:forgetProject, t: function (k, v) { return t('arch.' + k, v); }, folder: function () { return folder; }, leave: function () { use(null); }, open: function (f) { go(f); }, reload: function () { slowAt = 0; return readRecents().then(paintRail); },
+    // 左栏改名（rename.js）：标题、左栏、首页马上换上新名字，不等下一轮读后台
+    word: function (k) { return t(k); }, nameOf: function (f) { var r = recents.filter(function (x) { return x.folder === f; })[0]; return r ? r.name : base(f); },
+    renamed: function (f, name) {
+      if (f === folder && snap && snap.project) snap.project = Object.assign({}, snap.project, {name: name});
+      return readRecents().then(function () { lastSig = ''; paint(); tick(); });
+    }};
 
   // 成员面板（members.js）取数据的口子：成员、清单、项目、换完以后重读
   if (window.LiteMembers) window.LiteMembers.attach({api: function () { return C; }, t: t, esc: esc, seats: seatsList, nameOf: nameOf, face: function (seat) { return face(seat, 'idle'); },

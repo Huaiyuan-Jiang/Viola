@@ -161,7 +161,7 @@ const settingsFile=()=>path.join(app.getPath('userData'),'shell-settings.json');
 const corruptNotices=[];let pageNotified=false;
 function queueNotice(message){console.warn('[设置恢复]',message);if(pageNotified&&win&&!win.isDestroyed()){try{front().send('creator:event',{type:'notice',message});return;}catch{}}if(!corruptNotices.includes(message))corruptNotices.push(message);}
 function flushNotices(){pageNotified=true;if(!win||win.isDestroyed())return;while(corruptNotices.length){const message=corruptNotices.shift();try{front().send('creator:event',{type:'notice',message});}catch{}}}
-const shellStore=safeJson.shellSettingsStore(settingsFile,{onNotice:queueNotice});
+const shellStore=safeJson.windowSettingsStore(settingsFile,{onNotice:queueNotice});
 function shellSettings(strict=false){return shellStore.read(strict);}
 function saveShellSettings(v){shellStore.save(v);}
 function updateShellSettings(change){shellStore.update(change);}
@@ -458,6 +458,11 @@ app.whenReady().then(async()=>{
   ipcMain.on('creator:near-project',(e,folder)=>{if(!isTrusted(e)||closing||smoke||!recents.some(p=>p.folder===folder))return;const has=pool.entry(folder);if(has&&!has.transport.dead)return;Promise.resolve(pool.prepare()).catch(()=>{});});
   // 从最近的项目里去掉一个（文件夹不在了的项目原来去不掉，只能等别的项目把它挤掉）。只改列表，不碰文件夹
   ipcMain.handle('creator:forget-recent',(_,folder)=>{recents=recents.filter(p=>p.folder!==folder);saveRecents();return recents;});
+  // 左栏「改名」：名字写进项目设置（interface_bridge.py 的 rename），最近项目里那一条马上跟着换，不等下一轮轮查
+  ipcMain.handle('creator:rename-project',async(e,folder,name)=>{if(!isTrusted(e))throw Error('不认识的来路。');if(!recents.some(p=>p.folder===folder))throw Error('名字没改成，这个项目不在最近列表里了。请点首页的「打开文件夹」重新打开，再改名。');
+    const r=await bridge.call('rename',{folder,name:String(name||'')});
+    recents=recents.map(p=>p.folder===folder?{...p,name:r.name,...(p.project?{project:{...p.project,name:r.name}}:{})}:p);
+    try{saveRecents();}catch(err){console.error('保存最近项目失败：',err);}return r;});
   // 跟项目有关的请求（几个项目可能同时开着）：页面把它当时显示的项目带在参数最后（preload 的 P），这里只交给那个项目，不看主进程现在开着哪个。
   // 切项目的间隙（主进程已经开了 B、页面还显示着 A）里在 A 上按的，交给 A；那个项目已经不在开着的项目里了就不做（不退给眼前这个）。
   const inProject=tag=>{if(typeof tag!=='string')throw Error('先选项目文件夹。');const e=bridge.pool.entry(tag);if(!e)throw Error(GONE);return e.folder;};
@@ -578,6 +583,8 @@ app.whenReady().then(async()=>{
   // 反馈：prepare 在按下按钮、框还没画时拍窗口，审片单上的截图盖掉（film-review/shot.cjs）；send 存进用户目录的「反馈」，再按用户自己的设置交给外部命令；
   // resend 补发没发到的；open 打开放反馈的文件夹。发到哪只读用户目录里的 反馈设置.json，不读项目文件夹里的任何东西。
   const feedback=require('./feedback.cjs');let fbShot=null;
+  // 反馈设置认主进程记着的那一份（feedback.cjs），用以前更新一遍
+  feedback.remember(app.getPath('userData'));const fbFresh=()=>feedback.refresh(app.getPath('userData'),stillWorking);
   const fbVersion=()=>{let pkg={};try{pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8'));}catch(e){}
     let mark=null;try{mark=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(__dirname,'..','指纹.txt'))).digest('hex').slice(0,16);}catch(e){}
     // 发布包没有 指纹.txt，就用 版本.txt 里的提交号（前 12 位），修的人才分得清是哪个包
@@ -591,7 +598,7 @@ app.whenReady().then(async()=>{
   const fbProbe=()=>feedback.asrProbeLog(require('./onboard-ipc.cjs').programsDir());
   const fbFinder=()=>feedback.finderLog(require('./onboard-ipc.cjs').coreUserDir());   // 认程序时找到什么、在哪找过，也跟着「最近的报错」带   // 本地转写的试转记录，勾了「最近的报错」才带；页面给的同名字段一概不认
   const fbRead=ud=>feedback.readSettings(ud,fs,{checking:feedback.checking(process.env)||smoke||hiddenCheck||!!check.userData});
-  const fbRetry=feedback.createAutoRetry({userData:()=>app.getPath('userData'),readSettings:()=>fbRead(app.getPath('userData')),
+  const fbRetry=feedback.createAutoRetry({userData:()=>app.getPath('userData'),readSettings:()=>fbRead(app.getPath('userData')),refresh:fbFresh,
     onResult:info=>{if(win&&!win.isDestroyed())front().send('creator:feedback-auto',info);}});
   fbRetry.startup();
   ipcMain.handle('creator:feedback',async(_,op,o)=>{
@@ -599,7 +606,7 @@ app.whenReady().then(async()=>{
     if(op==='prepare'){let png=null,small=null;
       try{const img=await require('./film-review/shot.cjs')(front(),nativeImage);png=img.toPNG();const w=Math.min(360,img.getSize().width);const t=img.resize({width:w});const sz=t.getSize();
         const bgra=t.toBitmap();for(let i=0;i<bgra.length;i+=4){const b=bgra[i];bgra[i]=bgra[i+2];bgra[i+2]=b;}small={width:sz.width,height:sz.height,rgba:bgra};}catch(e){png=null;small=null;}
-      const settings=fbRead(ud);
+      await fbFresh();const settings=fbRead(ud);
       fbShot={png,at:Date.now(),id:require('node:crypto').randomUUID(),mode:settings.mode,unreadable:settings.temporary===true,target:feedback.destination(settings),
         version:Object.assign(fbVersion(),{at:new Date().toISOString()}),asrProbe:fbProbe(),finder:fbFinder()};
       return {draft:fbShot.id,settings:feedback.view(settings),version:fbShot.version,thumb:small,pending:feedback.pending(ud).length,unsure:feedback.unsure(ud,undefined,settings),root:feedback.root(ud)};}
@@ -610,7 +617,7 @@ app.whenReady().then(async()=>{
       // 附件怎么装在 feedback.cjs 的 pack：文字附件都先脱敏，用户去掉了「项目」时没带上的原因不带报错原文
       const parts=feedback.pack({include:inc,context:c,version:draft?.version||fbVersion(),redact,
         shot:draft?.png});
-      const settings=feedback.submission(fbShot,o.draft,fbRead(ud));
+      await fbFresh();const settings=feedback.submission(fbShot,o.draft,fbRead(ud));
       const saved=feedback.save({userData:ud,words:o.words,parts,settings});
       const submittedShot=fbShot;
       // 回 state、code、id、shotDropped、tooBig、reason 给页面按状态取字；why 是脚本自己说的话，只给修的人看（feedback.cjs 的 deliver）
@@ -628,11 +635,11 @@ app.whenReady().then(async()=>{
       return {files:feedback.preview({context:c,version:fbShot.version,include:o.include,redact})};}
     // 发到一半断了的那一份：用户点「再发一次」或「不用再发」，软件自己不替他定
     // 还没定发给谁的，页面带回 {id, to}：to 是点的时候摆着的去向，和现在的不一样就不发
-    if(op==='again'){const one=o&&typeof o==='object'?o:{id:o},now=fbRead(ud),r=await feedback.again(ud,one.id,now,{shown:one.to||null});fbRetry.onSend(r,now);return r;}
+    if(op==='again'){await fbFresh();const one=o&&typeof o==='object'?o:{id:o},now=fbRead(ud),r=await feedback.again(ud,one.id,now,{shown:one.to||null});fbRetry.onSend(r,now);return r;}
     if(op==='drop')return feedback.drop(ud,o);
-    if(op==='resend'){const out=await feedback.resend(ud,fbRead(ud));fbRetry.onResend(out);return out;}
+    if(op==='resend'){await fbFresh();const out=await feedback.resend(ud,fbRead(ud));fbRetry.onResend(out);return out;}
     if(op==='open'){if(blockedInCheck('openPath:feedback'))return;fs.mkdirSync(feedback.root(ud),{recursive:true});const e=await shell.openPath(feedback.root(ud));if(e)throw Error('打不开放反馈的文件夹：'+e);return;}
-    if(op==='settings'){const now=fbRead(ud);return Object.assign(feedback.view(now),{root:feedback.root(ud),pending:feedback.pending(ud).length,unsure:feedback.unsure(ud,undefined,now)});}
+    if(op==='settings'){await fbFresh();const now=fbRead(ud);return Object.assign(feedback.view(now),{root:feedback.root(ud),pending:feedback.pending(ud).length,unsure:feedback.unsure(ud,undefined,now)});}
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
   ipcMain.handle('creator:bases',(_,fresh)=>bridge.call('bases',{fresh:fresh===true,folder:showing()}));
   ipcMain.handle('creator:seat',(_,op,o)=>bridge.call('seat',ARGS.seat(op,o)));

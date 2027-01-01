@@ -300,10 +300,11 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     return true;
   });
 
-  // 设置里的开关「对话里说了发就直接发」：默认关，关着时每次发布都出卡等用户点「发出去」。记在窗口自己的 shell-settings.json（成员写不了，见 core/gate 的 SHELL_ONLY）
+  // 设置里的开关「对话里说了发就直接发」：默认关，关着时每次发布都出卡等用户点「发出去」。记在窗口自己的 shell-settings.json（见 core/gate 的 SHELL_ONLY）
   const settingsFile = () => path.join(app.getPath('userData'), 'shell-settings.json');
-  const settings = require('../safe-json.cjs').shellSettingsStore(settingsFile);
-  const trustWords = () => settings.read().browserTrustWords === true;
+  const settings = require('../safe-json.cjs').windowSettingsStore(settingsFile);
+  // 这里要认主进程记着的那一份
+  const trustWords = () => settings.read().browserTrustWords === true && settings.own().browserTrustWords === true;
   function setTrustWords(on) { settings.update(v=>{v.browserTrustWords=!!on;}); }
 
   // 主窗口（左栏入口、设置那一栏）

@@ -20,7 +20,7 @@
     var T = function (k) { var a = [].slice.call(arguments, 1); return root.FilmCards.fill.apply(null, [W[k]].concat(a)); };
 
     var box = document.createElement('section'); box.className = 'fr hide'; box.tabIndex = -1; box.setAttribute('aria-label', T('b32'));
-    box.innerHTML = '<header class="fr-head"><button class="fr-back" data-do="back">' + ICON.left + esc(T('b1')) + '</button><b class="fr-name"></b><span class="fr-sub"></span></header>' +
+    box.innerHTML = '<header class="fr-head"><button class="fr-back" data-do="back">' + ICON.left + esc(T('b1')) + '</button><b class="fr-name"></b><select class="fr-pick hide" aria-label="' + esc(T('b36')) + '"></select><span class="fr-sub"></span></header>' +
       '<div class="fr-left"><div class="fr-stage"><div class="fr-which hide" role="group"></div><div class="fr-pic"><div class="fr-new"></div><div class="fr-old hide"></div><div class="fr-ring hide"></div>' +
       '<span class="fr-side hide" style="left:10px"></span><span class="fr-side hide" style="right:10px"></span><div class="fr-wipe hide"><i></i></div><div class="fr-big">' + ICON.play + '</div></div></div>' +
       '<div><div class="fr-bar"><button class="fr-pp" data-do="pp"></button><span class="fr-tm"></span><span class="fr-no"></span><span class="fr-sp"></span><span class="fr-loop"></span><button class="fr-mk fr-all hide" data-do="all">' + esc(T('b15')) + '</button><button class="fr-mk fr-from" data-do="mark"></button></div>' +
@@ -32,6 +32,24 @@
     var pic = $('.fr-pic'), ringEl = $('.fr-ring'), strip = $('.fr-strip'), th = $('.fr-th'), selEl = $('.fr-sel'), text = $('.fr-text'), dims = $$('.fr-dim'), side = $$('.fr-side');
     $('.fr-which').innerHTML = T('d1').split('／').map(function (w, i) { return '<button data-do="view" data-k="' + ['old', 'new', 'both'][i] + '">' + esc(w.trim()) + '</button>'; }).join('');
     side[0].textContent = T('d1').split('／')[0].trim(); side[1].textContent = T('d1').split('／')[1].trim();
+    var pick = $('.fr-pick');
+    // 这个项目里有两条以上成片：片名换成下拉，能换着看
+    function others() {
+      if (!api.films) return; var rel = S.rel, me = seq;
+      api.films(rel).then(function (list) {
+        if (me !== seq || !S) return; if (!list.some(function (x) { return x.id === rel; })) list.unshift({id: rel, rel: S.page.video, drafts: 0});
+        var short = function (x) { return x.rel.split('/').pop().replace(/\.[^.]+$/, ''); };
+        pick.innerHTML = list.map(function (x) {
+          var twice = list.filter(function (y) { return short(y) === short(x); }).length > 1;
+          return '<option value="' + esc(x.id) + '">' + esc((twice ? x.rel : short(x)) + (x.drafts ? '（' + T('a10', x.drafts) + '）' : '')) + '</option>';
+        }).join(''); pick.value = rel; named(list.length > 1);
+      }, function () {});
+    }
+    function named(many) { pick.classList.toggle('hide', !many); $('.fr-name').classList.toggle('hide', !!many); }
+    pick.addEventListener('change', function () {
+      var to = pick.value; pick.blur(); if (!S || to === S.rel) return;
+      open(to).catch(function (e) { if (!S) return; pick.value = S.rel; S.tip = String(opt.why && opt.why(e) || e.message); hint(); });
+    });
     text.placeholder = T('b7'); text.setAttribute('aria-label', T('b7')); $('.fr-from').title = T('b33'); $('.fr-back').title = T('b34'); $('.fr-new').title = T('c12'); th.title = T('c13');
 
     // ── 时间：全页四舍五入到 0.1 秒，长短照写着的两头相减，不会一处写 8.8 一处写 8.9 ──
@@ -61,7 +79,7 @@
 
     // ── 打开、关上 ──
     // 还不知道片子在不在、项目也还没开好，先盖上：只有片名和「回到对话」
-    function cover(name) { if (S) return; veil = true; box.classList.add('wait'); $('.fr-name').textContent = name; $('.fr-sub').textContent = ''; box.classList.remove('hide'); }
+    function cover(name) { if (S) return; veil = true; named(false); box.classList.add('wait'); $('.fr-name').textContent = name; $('.fr-sub').textContent = ''; box.classList.remove('hide'); }
     function uncover() { if (veil && !S) box.classList.add('hide'); veil = false; }
     async function open(rel) {
       var mine = ++turn; stash(); await flush(); if (mine !== turn) return; var me = ++seq, count = wrote, page = await api.open(rel, {left: halves(rel)}); if (me !== seq) return;
@@ -69,14 +87,14 @@
       drop(); V.old_fps = null; if (!S) from = document.activeElement;
       S = {rel: page.video, page: page, pos: 0, playing: false, view: 'new', wipe: 0.5, sel: null, box: null, pin: null, marking: null, re: null, look: null, tip: '', gone: null, dead: {}, edit: null, seen: false, draft: [], round: null};
       // 片子还没读出来的那一会儿，只写它自己的片名，上一条片子的画面和意见先盖住，不闪一下
-      box.classList.add('wait'); $('.fr-name').textContent = page.film ? page.film.name : page.name; $('.fr-sub').textContent = '';
+      box.classList.add('wait'); named(false); $('.fr-name').textContent = page.film ? page.film.name : page.name; $('.fr-sub').textContent = '';
       box.classList.remove('hide'); text.value = ''; if (opt.under) opt.under.inert = true; box.focus({preventScroll: true});
       // 先收在手里，确认还是这一次打开的才换上：读到一半用户已经换了一条的，读好了就关掉，不顶掉正看着的那条
       var made; try { made = await film(page.url, page.film, page.cuts, '.fr-new'); } catch (e) { if (me === seq) { close(); throw e; } return; }
       if (me !== seq) { putAway(made); return; }
       V.new = made;
       if (page.old && page.last) { V.old_fps = page.old.fps || fps(); try { made = await film(page.old.url, page.old, page.old.cuts, '.fr-old'); } catch (e) { made = null; } if (me !== seq) { if (made) putAway(made); return; } V.old = made; }
-      take(page); box.classList.remove('wait'); size(); if (S.round) see(S.round.notes[0], true); else paint(); faces(); mend();
+      take(page); box.classList.remove('wait'); others(); size(); if (S.round) see(S.round.notes[0], true); else paint(); faces(); mend();
       var w = left[S.rel]; if (w) {
         stop(); S.look = null; S.view = 'new';
         // 同名的已经换成新的一版：字照样在，停在同一秒；圈是照原来那一版的画面画的，不带过来

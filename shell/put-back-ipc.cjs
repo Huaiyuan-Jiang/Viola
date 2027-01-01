@@ -34,7 +34,13 @@ function register({ipcMain, isTrusted, win}) {
   const trusted = event => { if (isTrusted && !isTrusted(event)) throw Error('这个窗口不能做这件事。'); };
   const name = v => { if (typeof v !== 'string' || !NAME.test(v)) throw Error('参数不对。'); return v; };
   ipcMain.handle('creator:putback:list', async event => { trusted(event); return py(['list']); });
-  ipcMain.handle('creator:putback:restore', async (event, v) => { trusted(event); return py(['restore', name(v)]); });
+  ipcMain.handle('creator:putback:restore', async (event, v) => {
+    trusted(event);
+    const done = await py(['restore', name(v)]);
+    if ((done.restored || []).includes('shell-settings.json')) require('./safe-json.cjs').takeFromDisk();   // 不然下一次记深浅色又把采用的盖回去
+    if ((done.restored || []).includes('反馈设置.json')) require('./feedback.cjs').takeFromDisk();
+    return done;
+  });
   ipcMain.handle('creator:putback:dismiss', async (event, v) => { trusted(event); return py(['dismiss', name(v)]); });
   let last = seen();
   const timer = setInterval(() => {

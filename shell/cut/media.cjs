@@ -162,9 +162,11 @@ const hwDec=()=>hwOff||process.env.CREATOR_CUT_HWDEC==='0'?[]:process.platform==
 function loose(abs){const b=Buffer.alloc(2048);let n=0;try{const f=fs.openSync(abs,'r');try{n=fs.readSync(f,b,0,2048,0);}finally{fs.closeSync(f);}}catch{}
   if(n<1024)return /\.(ts|mts|m2ts|m2t|mpg|mpeg|vob)$/i.test(abs);
   return b.readUIntBE(0,3)===1||[188,192,204].some(size=>{for(let k=0;k<size;k++)if([0,1,2,3,4].every(i=>b[k+size*i]===0x47))return true;return false;});}
+// 读素材声音的限定：和导出量素材用同一套读法（export.cjs）
+const boxed=()=>['-protocol_whitelist','file','-format_whitelist',require('./export.cjs').BOXES];
 // 声音中间断过的地方：[[解出来的声音的第几秒, 空了几秒]]。声音解成一整串的时候空着的不会自己出来，后面整截都早了。
 // 和 plugins/material/edges.py 的 holes 同一个算法。没断过的回空的，问不出来回 null
-async function holes(abs){let r;try{r=await run(['-v','error','-select_streams','a:0','-show_entries','packet=pts_time,duration_time','-of','csv=p=0',abs],{exe:ffprobe(),max:256e6}).promise;}catch{return null;}
+async function holes(abs){let r;try{r=await run(['-v','error',...boxed(),'-select_streams','a:0','-show_entries','packet=pts_time,duration_time','-of','csv=p=0',abs],{exe:ffprobe(),max:256e6}).promise;}catch{return null;}
   if(r.code!==0||r.killed)return null;const found=[];let heard=0,last=null;
   for(const row of r.out.toString('latin1').split('\n')){const [at,long]=row.split(',').map(parseFloat);if(!Number.isFinite(at)||!Number.isFinite(long))continue;
     if(last!==null&&at-last>1)found.push([heard,at-last]);heard+=long;last=at+long;}
@@ -175,7 +177,7 @@ function wave(folder,rel){if(noFfmpeg())return Promise.resolve(null);const hit=m
   const key='w|'+hit.abs+'|'+hit.st.size+'|'+hit.st.mtimeMs+(ts?'|gap':'');if(cache.has(key))return Promise.resolve(cache.get(key));
   const wname='w'+require('node:crypto').createHash('sha1').update(key).digest('hex').slice(0,20)+'.bin',disk=diskGet(wname);if(disk)return Promise.resolve(remember(key,{rate:50,peaks:new Uint8Array(disk)}));
   const start=background(folder,rel,hit);
-  return queued(()=>start(async()=>{const empty=ts?await holes(hit.abs):[],r=await run(['-hide_banner','-nostdin','-loglevel','error','-dts_delta_threshold','1000000','-i',hit.abs,'-vn','-ac','1','-ar','8000','-f','s16le','-'],{mode:'peaks'}).promise;
+  return queued(()=>start(async()=>{const empty=ts?await holes(hit.abs):[],r=await run(['-hide_banner','-nostdin','-loglevel','error',...boxed(),'-dts_delta_threshold','1000000','-i',hit.abs,'-vn','-ac','1','-ar','8000','-f','s16le','-'],{mode:'peaks'}).promise;
       let more=0;for(const [at,long] of empty||[]){const i=Math.round(at*50)+more,n=Math.round(long*50);r.out=Buffer.concat([r.out.subarray(0,i),Buffer.alloc(n),r.out.subarray(i)]);more+=n;}   // 空着的那几秒补成平的
       r.unsure=!empty;return r;}))   // 没问出断没断过的，这次照画，不存盘，下次再问
     .then(r=>{if(ts)start(()=>require('./clock.cjs').jump(hit)).catch(()=>{});return r;})   // 顺手查一遍时刻有没有往回跳过，记下来，点导出的时候不用等

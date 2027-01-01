@@ -24,6 +24,7 @@
     R = root.FilmReview({root: document.body, under: o.under, text: W, player: root.FilmPlayer, why: o.why, aside: aside,
       url: function (rel) { return root.CreatorMedia.url('f', rel, at); },
       api: {
+        films: function (n) { var f = of(n).folder; return call('list', {folder: f}).then(function (l) { return l.films.map(function (x) { return {id: name(f, x.rel), rel: x.rel, drafts: x.drafts}; }); }); },
         open: function (n, x) { var f = at = of(n).folder; return ask('open', n, {was: x && x.was, left: (x && x.left || []).filter(function (y) { return of(y.rel).folder === f; }).map(function (y) { return Object.assign({}, y, {rel: of(y.rel).rel}); })}).then(function (p) { p.video = name(f, p.video); (p.lost || []).forEach(function (y) { y.rel = name(f, y.rel); }); return p; }); },
         save: function (n, note) { return ask('save', n, {note: Object.assign({}, note, {from: note.from ? of(note.from).rel : null})}); },
         edit: function (n, id, text) { return ask('edit', n, {id: id, text: text}); }, picture: function (n, id, jpeg) { return ask('picture', n, {id: id, jpeg: jpeg}); }, remove: function (n, ids) { return ask('remove', n, {ids: ids}); },
@@ -33,6 +34,12 @@
     return R;
   }
   function open(rel) { var f = o.folder(); return f ? page().open(name(f, rel)).catch(function (e) { o.show(o.why(e)); again(); }) : Promise.resolve(); }
+  // 页面顶上的「审片」。一条成片都没有就说一句
+  var looking = false;
+  function review() {
+    var f = o && o.folder(); if (!f || looking) return; looking = true;
+    call('list', {folder: f}).then(function (l) { looking = false; if (!same(f, o.folder())) return; if (!l.at) return o.show(W.a15, true); o.clear(); return open(l.at); }, function (e) { looking = false; o.show(o.why(e)); });
+  }
   function leave() { if (!R) return; if (R.isOpen()) R.close(); R.cancel(); }
   // 换项目了。不在的这段时间里可能又出了片子：回来先不摆截图，问到了再说
   function gone() { Object.keys(sheets).forEach(function (k) { sheets[k].old = sheets[k].shut = true; }); leave(); }
@@ -145,6 +152,6 @@
       // 审片页盖在设置上面：按 Ctrl+, 先收起它，再照常打开设置
       window.addEventListener('keydown', function (e) { if ((e.ctrlKey || e.metaKey) && e.key === ',') leave(); }, true);
     },
-    dress: dress, asked: asked, noted: noted, leave: gone, goto: goto, seeing: seeing, covers: covers, open: open, page: function () { return R; }, pops: function () { return pops; }
+    dress: dress, asked: asked, noted: noted, leave: gone, goto: goto, seeing: seeing, covers: covers, open: open, review: review, page: function () { return R; }, pops: function () { return pops; }
   };
 })(window);

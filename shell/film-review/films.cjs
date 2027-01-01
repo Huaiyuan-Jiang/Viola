@@ -32,10 +32,12 @@ function shape(hit, one, extra) {
     seconds: fps && one.frames ? Math.round(one.frames / fps * 1000) / 1000 : null, box: null, episode: null, ...extra};
 }
 
+// 试看、只出声音、只出一段
+const part = ({req, res}) => res.range != null || !!req.ranges || ['draft', 'sound', 'start', 'end'].some(k => req[k] != null && req[k] !== '');
 // 一次出片交出来的整片。不是整片给空
 function whole(folder, rec) {
   const {req, res} = rec;
-  if (res.ok !== true || res.state !== 'done' || res.range != null || ['draft', 'sound', 'start', 'end'].some(k => req[k] != null && req[k] !== '') || req.ranges) return [];
+  if (res.ok !== true || res.state !== 'done' || part(rec)) return [];
   const without = Array.isArray(req.without) && req.without.length > 0;
   // --also 一次出几个画幅，各算一条；--variants 的无字幕、480p 是跟着主版的，不单独提
   const all = [res, ...(Array.isArray(res.more) ? res.more : []).filter(m => m && m.ok === true && m.state === 'done' && !m.variant)], out = [];
@@ -114,4 +116,16 @@ async function since(folder, t) {
   return out;
 }
 
-module.exports = {finished, fits, since, still, where, now, keyOf, face};
+// 页面顶上的「审片」和审片页里换片用：项目里现在有的成片，新的在前。账上记过的（known，放在哪个文件夹都算），加上交片的那几个文件夹里名字像成片的；
+// 出片记录写明是试看、只出了一段的不算
+const SHELF = /^(导出|成片|交付|输出|output|export|exports|final)$/i;
+async function all(folder, known = []) {
+  const parts = new Map(), got = new Map(), add = rel => { const h = now(folder, rel); if (h) got.set(h.rel.toLowerCase(), {rel: h.rel, mtime: h.mtime}); };
+  for (const r of (await record.exportsSince(folder, 0)).sort((a, b) => a.mtime - b.mtime)) for (const one of [r.res, ...(Array.isArray(r.res.more) ? r.res.more : [])]) if (one && typeof one.file === 'string') parts.set(one.file.replace(/\\/g, '/').toLowerCase(), part(r));
+  let top = []; try { top = fs.readdirSync(folder, {withFileTypes: true}); } catch {}
+  for (const d of top) if (d.isDirectory() && SHELF.test(d.name)) for (const x of inside.list(folder, d.name)) { const rel = d.name + '/' + x.name; if (x.file && fits(rel) && !parts.get(rel.toLowerCase())) add(rel); }
+  for (const f of known) { const rel = where(folder, f); if (rel && !ASIDE.test(rel)) add(rel); }
+  return [...got.values()].sort((a, b) => b.mtime - a.mtime);
+}
+
+module.exports = {finished, fits, since, still, where, now, keyOf, face, all};

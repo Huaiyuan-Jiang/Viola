@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 // 只和项目无关、哪个桥接办都一样的：交给 general，不经过当前项目（当前项目的桥接正忙着交话时，这些不用排在后面）
-const GENERAL = new Set(['recentStates', 'planPeek', 'recentsSummary', 'bases', 'caps', 'defaults', 'defaultsSet', 'defaultsReset', 'presets', 'userProfile', 'goalCard', 'mode']);
+const GENERAL = new Set(['recentStates', 'planPeek', 'recentsSummary', 'bases', 'caps', 'defaults', 'defaultsSet', 'defaultsReset', 'presets', 'userProfile', 'goalCard', 'mode', 'rename']);
 const IDLE_CLOSE_MS = 20000;   // 不在眼前、手上没活这么久，就关掉它的桥接（原来 60 秒，改成 20 秒：每个项目的桥接连它的读状态进程约 35 MB，切回来再起一个要半秒上下）
 const SPARE_CLOSE_MS = 5 * 60000;   // 先备好的那个后台这么久没用上就关掉
 const GONE = '这个项目已经不在开着的项目里了，回到那个项目再试一次。';

@@ -4,7 +4,7 @@
 // 用旧界面的人没有审片页：照样记账（换到新界面接得上），不另外叫，通知还是原来那句。
 const films = require('./films.cjs'), hostOf = require('./host.cjs'), W = require('./words.js'), C = require('./cards.js'), {UNCERTAIN} = require('../parallel.cjs');
 
-const PROJECT = new Set(['open', 'save', 'edit', 'picture', 'remove', 'send', 'settle', 'cards', 'rounds', 'out']);   // 跟项目有关的：页面写明是哪个项目，只认开着的
+const PROJECT = new Set(['open', 'save', 'edit', 'picture', 'remove', 'send', 'settle', 'cards', 'list', 'rounds', 'out']);   // 跟项目有关的：页面写明是哪个项目，只认开着的
 const LOOK_MS = 700, POKE_MS = 1500;
 
 // deps：ipcMain、isTrusted、project(文件夹) 认开着的项目（不开着就抛错）、bridge、win()、front() 眼前那一页、lite() 新界面主进程那一半、
@@ -88,7 +88,7 @@ module.exports.install = function (deps) {
     o = o && typeof o === 'object' ? o : {};
     if (PROJECT.has(op)) {
       const f = project(o.folder), rel = typeof o.rel === 'string' ? o.rel : '';
-      if (['open', 'cards', 'rounds', 'send'].includes(op)) await fallen(f);
+      if (['open', 'cards', 'list', 'rounds', 'send'].includes(op)) await fallen(f);
       const ver = x => x && typeof x === 'object' && Number.isFinite(x.size) && Number.isFinite(x.mtime) ? {size: x.size, mtime: x.mtime} : null;
       if (op === 'open') return open(f, rel, {was: ver(o.was), left: (Array.isArray(o.left) ? o.left : []).slice(0, 100).filter(x => ver(x) && typeof x.rel === 'string').map(x => ({rel: x.rel, ...ver(x), ...Object.fromEntries(['t', 'end_t', 'box_t'].filter(k => Number.isFinite(x[k]) && x[k] >= 0).map(k => [k, x[k]]))}))});
       const bytes = x => x instanceof Uint8Array ? x : x instanceof ArrayBuffer ? new Uint8Array(x) : null;
@@ -102,6 +102,7 @@ module.exports.install = function (deps) {
       if (op === 'send') return h.send(f, rel, Array.isArray(o.ids) ? o.ids : [], Number(o.fps) > 0 ? Number(o.fps) : null, was, o.seen !== false);
       if (op === 'settle') return h.settle(f, rel, o.on !== false, was);
       if (op === 'rounds') return h.rounds(f);
+      if (op === 'list') return h.list(f);
       if (op === 'out') return h.out(f);
       const list = await h.cards(f, (Array.isArray(o.rels) ? o.rels : []).filter(x => typeof x === 'string'));
       hurry(f, list); return list;
