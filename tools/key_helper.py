@@ -35,23 +35,35 @@ def _vault_file():
     return base / '插件密钥' / 'route_secrets.json'
 
 
+def _secure_posix_dir(folder):
+    if folder.is_symlink():
+        raise OSError('凭据目录是符号链接，拒绝访问。')
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dir_fd = os.open(folder, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError('凭据目录类型或所有者不安全，拒绝访问。')
+        os.fchmod(dir_fd, 0o700)
+    finally:
+        os.close(dir_fd)
+
+
 @contextlib.contextmanager
 def _posix_lock(path):
     import fcntl
     folder = path.parent
-    if folder.is_symlink():
-        raise OSError('凭据目录是符号链接，拒绝访问。')
-    folder.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(folder, 0o700)
+    _secure_posix_dir(folder)
     lock_path = folder / f'.{path.name}.lock'
     if lock_path.is_symlink():
         raise OSError('凭据锁文件是符号链接，拒绝访问。')
     with _FILE_LOCK:
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
         try:
-            with contextlib.suppress(OSError):
-                os.fchmod(fd, 0o600)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise OSError('凭据锁文件类型或所有者不安全，拒绝访问。')
+            os.fchmod(fd, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
                 yield
@@ -72,11 +84,13 @@ def _posix_read_all(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError('凭据文件不是普通文件。')
+        if st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            raise OSError('凭据文件所有者或权限不安全（要求仅当前用户可读写 0600），拒绝读取。')
         with os.fdopen(fd, 'r', encoding='utf-8') as f:
             fd = -1
             data = json.load(f)
-    except ValueError as error:
-        raise OSError('凭据文件格式已损坏。') from error
+    except ValueError:
+        raise OSError('凭据文件格式已损坏。') from None
     finally:
         if fd >= 0:
             os.close(fd)
@@ -87,11 +101,9 @@ def _posix_read_all(path):
 
 def _posix_write_all(path, data):
     folder = path.parent
-    if folder.is_symlink() or path.is_symlink():
+    if path.is_symlink():
         raise OSError('凭据路径包含符号链接，拒绝写入。')
-    folder.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(folder, 0o700)
+    _secure_posix_dir(folder)
     tmp = folder / f'.{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp'
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     try:

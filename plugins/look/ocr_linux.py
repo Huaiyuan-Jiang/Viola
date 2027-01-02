@@ -1,60 +1,33 @@
-"""Linux 离线文字识别引擎（PP-OCRv5 ONNX）：复用与 scene / skypath 相同的三件套模型。
+"""Linux 离线文字识别引擎（PP-OCRv5 ONNX）。
 
 命令行约定（与 ocr.ps1 / find.ps1 保持一致的输出 JSON 与退出码）：
-  批量目录（look ocr）：python -B ocr_linux.py --dir <目录> --out <输出.json> [--lang ...]
-  单图定位（gfx find）：python -B ocr_linux.py --img <图片> --out <输出.json> [--lang ...]
-  手动下载模型：        python -B ocr_linux.py --download [--model-dir <目录>]
+  批量目录（look ocr）：python -B ocr_linux.py --dir <目录> --out <输出.json> [--lang ...] [--model-dir <目录>]
+  单图定位（gfx find）：python -B ocr_linux.py --img <图片> --out <输出.json> [--lang ...] [--model-dir <目录>]
+
+模型查找顺序（只读，不联网，不自动下载，不读用户主目录）：
+  1. --model-dir 参数指定目录
+  2. 环境变量 CREATOR_OCR_MODEL_DIR
+  3. 环境变量 CREATOR_PROGRAMS_DIR 下的 ocr 子目录（programs/ocr）
 
 退出码：
   0  识别成功
-  3  缺少模型文件（可通过 --download 或 CREATOR_OCR_MODEL_DIR 提供）
+  3  缺少模型文件（可通过 CREATOR_OCR_MODEL_DIR 或放在 programs/ocr 提供）
   4  运行环境不支持（缺少 onnxruntime / cv2 / numpy 等）
 """
 import argparse
-import hashlib
 import json
 import math
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 MODELS = (
-    (
-        'det',
-        'ch_PP-OCRv5_det_mobile.onnx',
-        'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx',
-        '4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae',
-    ),
-    (
-        'cls',
-        'ch_ppocr_mobile_v2.0_cls_mobile.onnx',
-        'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx',
-        'e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c',
-    ),
-    (
-        'rec',
-        'ch_PP-OCRv5_rec_mobile.onnx',
-        'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx',
-        '5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5',
-    ),
+    ('det', 'ch_PP-OCRv5_det_mobile.onnx'),
+    ('cls', 'ch_ppocr_mobile_v2.0_cls_mobile.onnx'),
+    ('rec', 'ch_PP-OCRv5_rec_mobile.onnx'),
 )
-MAX_MODEL_BYTES = 64 * 1024 * 1024
-USER_DIR_NAME = '小薇'
 ASCII_WORD = re.compile(r"[A-Za-z0-9']+|[A-Za-z0-9]")
-
-
-def _data_base(env=None):
-    env = os.environ if env is None else env
-    xdg = env.get('XDG_DATA_HOME')
-    if xdg and os.path.isabs(xdg):
-        return Path(xdg)
-    home = env.get('HOME')
-    if home and os.path.isabs(home):
-        return Path(home) / '.local' / 'share'
-    return Path.home() / '.local' / 'share'
 
 
 def _is_valid_file(path):
@@ -67,7 +40,7 @@ def _is_valid_file(path):
 
 def _models_in(directory):
     d = Path(directory)
-    return {key: d / fname for key, fname, _, _ in MODELS}
+    return {key: d / fname for key, fname in MODELS}
 
 
 def _all_present(paths):
@@ -75,27 +48,21 @@ def _all_present(paths):
 
 
 def candidate_dirs(model_dir=None, env=None):
-    """按优先级返回 OCR 模型搜索目录：
-    1. 显式参数 / 环境变量（CREATOR_OCR_MODEL_DIR / VIOLA_OCR_MODEL_DIR / SCENE_OCR_MODEL_DIR）
-    2. ~/.local/share/小薇/programs/ocr（或 CREATOR_PROGRAMS_DIR/ocr）
-    3. ~/.local/share/scene/models/ocr
-    4. ~/.local/share/skypath/models/ocr
+    """按优先级返回只读 OCR 模型搜索目录（效仿 plugins/material/local_asr.py）：
+    1. --model-dir 显式参数
+    2. 环境变量 CREATOR_OCR_MODEL_DIR
+    3. 环境变量 CREATOR_PROGRAMS_DIR/ocr
     """
     env = os.environ if env is None else env
     dirs = []
     if model_dir:
-        dirs.append(Path(os.path.expanduser(str(model_dir))))
-    for var in ('CREATOR_OCR_MODEL_DIR', 'VIOLA_OCR_MODEL_DIR', 'SCENE_OCR_MODEL_DIR'):
-        val = (env.get(var) or '').strip()
-        if val:
-            dirs.append(Path(os.path.expanduser(val)))
-    base = _data_base(env)
+        dirs.append(Path(str(model_dir)).resolve())
+    val = (env.get('CREATOR_OCR_MODEL_DIR') or '').strip()
+    if val:
+        dirs.append(Path(val).resolve())
     prog = (env.get('CREATOR_PROGRAMS_DIR') or '').strip()
-    if prog and os.path.isabs(prog):
-        dirs.append(Path(prog) / 'ocr')
-    dirs.append(base / USER_DIR_NAME / 'programs' / 'ocr')
-    dirs.append(base / 'scene' / 'models' / 'ocr')
-    dirs.append(base / 'skypath' / 'models' / 'ocr')
+    if prog:
+        dirs.append(Path(prog).resolve() / 'ocr')
     seen, out = set(), []
     for d in dirs:
         key = str(d)
@@ -106,66 +73,13 @@ def candidate_dirs(model_dir=None, env=None):
 
 
 def resolve_models(model_dir=None, env=None):
-    """返回 (paths_dict, ready, target_dir)。找到完整模型时 ready=True；否则返回默认下载目标目录。"""
+    """返回 (paths_dict, ready, found_dir)。找到完整模型时 ready=True；否则返回 (None, False, None)。"""
     env = os.environ if env is None else env
-    candidates = candidate_dirs(model_dir=model_dir, env=env)
-    for d in candidates:
+    for d in candidate_dirs(model_dir=model_dir, env=env):
         paths = _models_in(d)
         if _all_present(paths):
             return paths, True, d
-    # 默认下载目标：显式指定目录，或 ~/.local/share/小薇/programs/ocr（或 CREATOR_PROGRAMS_DIR/ocr）
-    if model_dir:
-        target = Path(os.path.expanduser(str(model_dir)))
-    elif (env.get('CREATOR_OCR_MODEL_DIR') or '').strip():
-        target = Path(os.path.expanduser(env['CREATOR_OCR_MODEL_DIR'].strip()))
-    elif (env.get('CREATOR_PROGRAMS_DIR') or '').strip() and os.path.isabs(env['CREATOR_PROGRAMS_DIR'].strip()):
-        target = Path(env['CREATOR_PROGRAMS_DIR'].strip()) / 'ocr'
-    else:
-        target = _data_base(env) / USER_DIR_NAME / 'programs' / 'ocr'
-    return _models_in(target), False, target
-
-
-def download_models(target_dir=None, env=None):
-    """按 scene 的 ModelScope 地址与 SHA256 原子下载缺失的 PP-OCRv5 模型。"""
-    paths, ready, target = resolve_models(model_dir=target_dir, env=env)
-    if ready:
-        return paths
-    target.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(target, 0o700)
-    except OSError:
-        pass
-    for key, fname, url, expected_sha in MODELS:
-        dest = paths[key]
-        if _is_valid_file(dest):
-            continue
-        tmp = target / f'.{fname}.tmp.{os.getpid()}'
-        try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'Viola-OCR/1.0'})
-            h = hashlib.sha256()
-            total = 0
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-            with os.fdopen(fd, 'wb') as out, urllib.request.urlopen(req, timeout=60) as resp:
-                while True:
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > MAX_MODEL_BYTES:
-                        raise RuntimeError(f'{fname} 超过最大允许大小')
-                    h.update(chunk)
-                    out.write(chunk)
-            actual = h.hexdigest()
-            if actual.lower() != expected_sha.lower():
-                raise RuntimeError(f'{fname} SHA256 不匹配：期望 {expected_sha}，实际 {actual}')
-            os.replace(tmp, dest)
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-    return paths
+    return None, False, None
 
 
 def _import_runtime():
@@ -587,7 +501,6 @@ def main(argv=None):
     ap.add_argument('--out', dest='out', help='输出 JSON 文件路径')
     ap.add_argument('--lang', default='', help='兼容参数（PP-OCRv5 原生支持中英数字）')
     ap.add_argument('--model-dir', dest='model_dir', default=None, help='指定 OCR 模型目录')
-    ap.add_argument('--download', action='store_true', help='若本地缺少模型则从 ModelScope 下载并校验 SHA256')
     a = ap.parse_args(argv)
 
     def fail(code, obj):
@@ -600,14 +513,6 @@ def main(argv=None):
             sys.stderr.write(json.dumps(obj, ensure_ascii=False) + '\n')
         return code
 
-    if a.download:
-        try:
-            paths = download_models(target_dir=a.model_dir)
-            print(json.dumps({'ok': True, 'dir': str(paths['det'].parent)}, ensure_ascii=False))
-            return 0
-        except Exception as exc:
-            return fail(3, {'error': 'download_failed', 'detail': str(exc)})
-
     if not a.out or (bool(a.folder) == bool(a.image)):
         sys.stderr.write('用法：ocr_linux.py (--dir 目录 | --img 图片) --out 输出.json\n')
         return 2
@@ -617,20 +522,13 @@ def main(argv=None):
     except RuntimeError as exc:
         return fail(4, {'error': 'unsupported', 'detail': str(exc)})
 
-    paths, ready, target = resolve_models(model_dir=a.model_dir)
+    paths, ready, _ = resolve_models(model_dir=a.model_dir)
     if not ready:
-        if os.environ.get('CREATOR_OCR_AUTO_DOWNLOAD') in ('1', 'true', 'yes'):
-            try:
-                paths = download_models(target_dir=target)
-                ready = True
-            except Exception as exc:
-                return fail(3, {'error': 'models_missing', 'detail': f'自动下载 OCR 模型失败：{exc}', 'target': str(target)})
-        if not ready:
-            return fail(3, {
-                'error': 'models_missing',
-                'detail': f'缺少离线 OCR 模型（PP-OCRv5 ONNX），请运行 python -B {Path(__file__).name} --download 安装到 {target}',
-                'target': str(target),
-            })
+        needed = '、'.join(fname for _, fname in MODELS)
+        return fail(3, {
+            'error': 'models_missing',
+            'detail': f'缺少离线 OCR 模型（PP-OCRv5 ONNX：{needed}）。请通过环境变量 CREATOR_OCR_MODEL_DIR 指定模型目录，或放到软件程序目录的 programs/ocr 中。',
+        })
 
     try:
         engine = OcrEngine(paths)

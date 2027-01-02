@@ -205,12 +205,30 @@ class OpenCode(Base):
         native = path.parent / 'node_modules' / 'opencode-ai' / 'bin' / 'opencode.exe'
         return native if path.suffix.lower() in ('.cmd', '.bat') and native.is_file() else None
 
+    def _isolated_xdg(self):
+        from . import lowbox
+        moved = lowbox.home('opencode')
+        if not moved:
+            return {}
+        base = moved.parents[1]
+        cfg, data, cache, state = base / 'config', base / 'data', base / 'cache', base / 'state'
+        for d in (cfg / 'opencode', data, cache, state):
+            d.mkdir(parents=True, exist_ok=True)
+        return {
+            'XDG_CONFIG_HOME': str(cfg),
+            'XDG_DATA_HOME': str(data),
+            'XDG_CACHE_HOME': str(cache),
+            'XDG_STATE_HOME': str(state),
+        }
+
     def ask(self, args, timeout=TIMEOUT_S):
         """Run a command that never reaches a model; (stdout, returncode), or None when it cannot run or times out. It runs in the
         system's temporary folder: opencode writes a cache into the .git of the folder it starts in."""
+        xdg = self._isolated_xdg()
+        env = dict(os.environ, **xdg) if xdg else None
         try:
             proc = spawn([*command(self.exe(), self.native(self.exe())), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, creationflags=HIDE, cwd=tempfile.gettempdir())
+                         stderr=subprocess.PIPE, creationflags=HIDE, cwd=tempfile.gettempdir(), env=env)
         except (OSError, Stop):
             return None
         try:
@@ -356,7 +374,11 @@ class OpenCode(Base):
 
     def has_config(self):
         """Did the user write settings for it at all: where they did not, it is not started to read them."""
-        homes = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'opencode', Path.home() / '.opencode'
+        xdg = self._isolated_xdg()
+        if xdg:
+            homes = (Path(xdg['XDG_CONFIG_HOME']) / 'opencode',)
+        else:
+            homes = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'opencode', Path.home() / '.opencode'
         return any(os.environ.get(k) for k in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT')) \
             or any(next(h.glob(g), None) for h in homes for g in ('opencode.json*', 'config.json*', 'agent*', 'mode*'))
 

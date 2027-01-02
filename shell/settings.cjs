@@ -154,7 +154,8 @@ function commandFor(track, file, dir) {
     return {argv};
   }
   let argv;
-  if (ext === '.py') argv = outStyle(raw.toString('utf8')) ? [resolvePython(), '-B', path.join(dir, BRIDGE_OF[track]), '--script', file, '{input}', '{output}'] : [resolvePython(), '-B', file, '{input}', '{output}'];
+  const py = process.platform === 'win32' ? 'python' : resolvePython();
+  if (ext === '.py') argv = outStyle(raw.toString('utf8')) ? [py, '-B', path.join(dir, BRIDGE_OF[track]), '--script', file, '{input}', '{output}'] : [py, '-B', file, '{input}', '{output}'];
   else argv = [file, '{input}', '{output}'];
   if (argv.some(a => PAYGO.test(a))) return {error: '这个程序的名字或位置里带着按量付费的字样，软件不用它。'};
   return {argv};

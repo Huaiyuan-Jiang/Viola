@@ -133,7 +133,7 @@ function encArgs(enc){
   if(enc==='h264_nvenc')return ['-c:v','h264_nvenc','-preset','p4','-rc','vbr','-cq','23','-b:v','0','-maxrate','20M','-bufsize','40M'];
   if(enc==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality','23','-bf','0'];   // 不带 B 帧：有一帧停了很久的录屏，带着会把停住前后那两帧的时刻写错
   if(enc==='h264_amf')return ['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','22','-qp_p','24'];
-  if(enc==='h264_videotoolbox')return ['-c:v','h264_videotoolbox','-q:v','65','-pix_fmt','yuv420p'];
+  if(enc==='h264_videotoolbox')return ['-c:v','h264_videotoolbox','-q:v','65'];
   return ['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','20M','-bufsize','40M'];
 }
 const CPU='libx264';

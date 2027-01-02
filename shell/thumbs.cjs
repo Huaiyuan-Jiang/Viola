@@ -37,7 +37,7 @@ function resolveInside(folder,rel){
 class Thumbs{
   constructor({exe=process.execPath,helper=path.join(__dirname,'thumb-helper.cjs'),flags=[],profile,size=64,max=400,timeoutMs=15000,idleMs=60000}={}){
     Object.assign(this,{exe,flags,helper,profile,size,max,timeoutMs,idleMs});
-    this.cache=new Map();this.waiting=new Map();this.inflight=new Map();this.child=null;this.link=null;this.sockPath=null;this.nextId=1;this.idleTimer=null;this.closed=false;this.started=0;
+    this.cache=new Map();this.waiting=new Map();this.inflight=new Map();this.child=null;this.link=null;this.sockDir=null;this.nextId=1;this.idleTimer=null;this.closed=false;this.started=0;
   }
   // 要一张图：给回可以放进 <img> 的地址，取不到就是 null（同一个文件没改过就不再试）。
   // size：要多大（16 到 256，不给就是文件栏用的默认大小）。资源管理器的大窗口要大一点的（256）；不同大小分开记
@@ -52,19 +52,26 @@ class Thumbs{
   // 协议那边按地址里的名字拿图；只认缓存里有的。
   png(key){const v=/^[0-9a-f]{32}$/.test(key)?this.cache.get(key):null;return v||null;}
   helperPid(){return this.child&&this.child.exitCode===null&&this.child.pid?this.child.pid:null;}
-  // 起辅助进程：Windows 用命名管道，Linux/macOS 用临时目录下的 Unix Domain Socket（重启/退出前清理）。
+  // 起辅助进程：Windows 用命名管道，Linux/macOS 用独占 0700 临时私有目录下的 Unix Domain Socket（重启/退出前清理）。
   start(){
     if(this.link)return this.link;
     const isWin=process.platform==='win32';
-    const sockDir=!isWin&&fs.existsSync('/tmp')?'/tmp':os.tmpdir();
-    const name=isWin
-      ?String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex')
-      :path.join(sockDir,'v-th-'+process.pid+'-'+crypto.randomBytes(4).toString('hex')+'.sock');
-    const cleanSock=()=>{if(!isWin){try{fs.unlinkSync(name);}catch{}}};
-    if(!isWin){if(this.sockPath){try{fs.unlinkSync(this.sockPath);}catch{}}cleanSock();this.sockPath=name;}
+    const baseTmp=!isWin&&fs.existsSync('/tmp')?'/tmp':os.tmpdir();
+    let sockDir=null;
+    const cleanSock=()=>{if(sockDir){try{fs.rmSync(sockDir,{recursive:true,force:true});}catch{}if(this.sockDir===sockDir)this.sockDir=null;sockDir=null;}};
+    let name;
+    if(isWin){
+      name=String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex');
+    }else{
+      if(this.sockDir){try{fs.rmSync(this.sockDir,{recursive:true,force:true});}catch{}this.sockDir=null;}
+      sockDir=fs.mkdtempSync(path.join(baseTmp,'v-th-'));
+      fs.chmodSync(sockDir,0o700);
+      this.sockDir=sockDir;
+      name=path.join(sockDir,'s.sock');
+    }
     const server=net.createServer();let child=null;
     this.link=new Promise((ready,failed)=>{
-      server.once('connection',sock=>{server.close();cleanSock();if(this.sockPath===name)this.sockPath=null;sock.setEncoding('utf8');let buf='';
+      server.once('connection',sock=>{server.close();cleanSock();sock.setEncoding('utf8');let buf='';
         sock.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);let m;try{m=JSON.parse(line);}catch{continue;}
           const w=this.waiting.get(m.id);if(!w)continue;this.waiting.delete(m.id);clearTimeout(w.timer);w.done(m.png?Buffer.from(m.png,'base64'):null);}this.idle();});
         sock.on('error',()=>{});ready(sock);});
@@ -92,7 +99,7 @@ class Thumbs{
     this.idleTimer=setTimeout(()=>{if(this.link===link&&!this.waiting.size)link.then(sock=>sock.end(),()=>{});},this.idleMs);}
   // 窗口关时调：只结束自己起的那一个辅助进程（手上有它的句柄），不按名字找。
   close(){this.closed=true;clearTimeout(this.idleTimer);const child=this.child;this.child=null;this.link=null;
-    if(this.sockPath){try{fs.unlinkSync(this.sockPath);}catch{}this.sockPath=null;}
+    if(this.sockDir){try{fs.rmSync(this.sockDir,{recursive:true,force:true});}catch{}this.sockDir=null;}
     if(child&&child.exitCode===null){try{child.kill();}catch{}}
     for(const [,w] of this.waiting){clearTimeout(w.timer);w.done(null);}this.waiting.clear();}
 }

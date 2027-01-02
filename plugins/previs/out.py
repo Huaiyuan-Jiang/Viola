@@ -198,9 +198,9 @@ def font_path():
     if sys.platform == 'win32':
         roots = [Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts']
     elif sys.platform == 'darwin':
-        roots = [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
+        roots = [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts')]
     else:
-        roots = [Path('/usr/share/fonts'), Path('/usr/local/share/fonts'), Path.home() / '.local' / 'share' / 'fonts']
+        roots = [Path('/usr/share/fonts'), Path('/usr/local/share/fonts')]
     for root in roots:
         for name in FONT_NAMES:
             if (root / name).is_file():

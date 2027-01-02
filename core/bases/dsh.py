@@ -339,7 +339,11 @@ class Dsh(Base):
             node = launch_env(self.exe() if argv is None else argv)   # the desktop app's dsh.cmd: ELECTRON_RUN_AS_NODE=1, or it opens its window
         except Stop:
             node = {}
-        return {'DSH_PERMISSION_MODE': 'danger-full-access', **node}
+        from . import lowbox
+        out = {'DSH_PERMISSION_MODE': 'danger-full-access', **node}
+        if moved := lowbox.home('dsh'):
+            out['DSH_HOME'] = str(moved)
+        return out
 
     def sees_images(self, model):
         """From the profile as it will run: the model's own `input` list, else the installed catalog's, else text only."""

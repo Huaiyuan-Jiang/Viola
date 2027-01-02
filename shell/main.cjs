@@ -235,14 +235,6 @@ const TICK_MS=30000;   // 主进程替页面看定时、收尾的间隔
 function pushTranscribe(mode){if(mode!=='timed'&&mode!=='text')return Promise.resolve(null);const job=t=>t.call('transcribeMode',{mode});job.kind='transcribe';return bridge.pool.everyone(job).catch(e=>{console.error(e);return null;});}
 app.whenReady().then(async()=>{
   if(!first)return;
-  if(process.platform==='darwin'){
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
-      {label:'小薇',submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]},
-      {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'pasteAndMatchStyle'},{role:'delete'},{role:'selectAll'}]},
-      {label:'窗口',submenu:[{role:'minimize'},{role:'zoom'},{type:'separator'},{role:'close'}]},
-    ]));
-    app.on('activate',()=>{if(win&&!win.isDestroyed())showWin();});
-  }
   // 下面所有 ipcMain.handle 出的 Node 磁盘错（EPERM、EBUSY 这类）不把英文原文和本机路径交给页面（ipc-errors.cjs）；要在第一个 handle 之前包上
   require('./ipc-errors.cjs').wrap(ipcMain);
   // 主窗口的页面画好第一帧才露出来；以前屏幕上一直是「正在打开」的小卡片（loading.cjs），再双击叫出来的也是它。
@@ -742,6 +734,14 @@ app.whenReady().then(async()=>{
     if(!w||!w.folders.length&&w.copying===null&&!w.unsure&&!w.exporting)return realQuit();showWin();front().send('creator:quit-ask',w);
   });
   const showWin=()=>opened.raise();   // 自查时窗口一直不露出来（同 openTalk）
+  if(process.platform==='darwin'){
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      {label:'小薇',submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{label:'退出小薇',accelerator:'Command+Q',click:()=>{if(!closing)askQuit();}}]},
+      {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'pasteAndMatchStyle'},{role:'delete'},{role:'selectAll'}]},
+      {label:'窗口',submenu:[{role:'minimize'},{role:'zoom'},{type:'separator'},{role:'close'}]},
+    ]));
+    app.on('activate',()=>{if(win&&!win.isDestroyed())showWin();});
+  }
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
     icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return !img.isEmpty()?img:(process.platform==='win32'?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):nativeImage.createEmpty());}});
   ipcMain.handle('creator:quit',()=>{realQuit();});

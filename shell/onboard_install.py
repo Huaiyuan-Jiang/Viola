@@ -540,8 +540,21 @@ class Job:
         found = re.search(r'\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?', out)
         return found[0] if found else None
 
+    def _require_windows_installer(self):
+        """目前仅 asr 提供了 Linux / macOS 原生轮子；其余程序暂只打包了 Windows 版本，非 Windows 立即报错并给出系统安装指引，不下载 .exe。"""
+        if os.name == 'nt':
+            return
+        if self.program == 'ffmpeg':
+            hint = ('请使用 Homebrew 安装（brew install ffmpeg）后再试。' if sys.platform == 'darwin'
+                    else '请使用系统包管理器安装（如 sudo pacman -S ffmpeg / sudo apt install ffmpeg / sudo dnf install ffmpeg）后再试。')
+            raise Failed('unsupported', f'当前系统暂不支持内置自动下载 {self.title}，{hint}')
+        hint = ('请通过 Homebrew 或官方安装方式自行安装后再接入。' if sys.platform == 'darwin'
+                else '请通过系统包管理器或官方安装方式自行安装后再接入。')
+        raise Failed('unsupported', f'当前系统暂不支持内置自动安装 {self.title}，{hint}')
+
     # ---- 各家 ----
     def codebuddy(self):
+        self._require_windows_installer()
         version = self.text(CODEBUDDY['base'] + 'latest')
         if not re.fullmatch(r'\d+\.\d+\.\d+', version):
             raise Failed('download', 'CodeBuddy Code 官网给的版本号不对，没法装。')
@@ -573,6 +586,7 @@ class Job:
         return dest
 
     def opencode(self):
+        self._require_windows_installer()
         self.total += OPENCODE['size']
         self.progress(force=True)
         tgz = self.npm_tarball(OPENCODE)
@@ -640,6 +654,7 @@ class Job:
 
     def with_node(self, spec, name, extra=None):
         """dsh、mcode：便携 Node 加 npm 装进 programs/<name>（npm 的全局目录摆法），node.exe 放一份在旁边，包装脚本就用它。"""
+        self._require_windows_installer()
         have = self.node_ready()
         self.total += (0 if have else NODE['size']) + (spec['size'] or 0) + (SQLITE['size'] if extra else 0)   # 要下的都先算进总数，进度条不往回跳
         self.progress(force=True)
@@ -704,6 +719,7 @@ class Job:
 
     def ffmpeg(self):
         """ffmpeg、ffprobe 和它们的许可、说明：一个一个下（国内镜像优先），压缩包和解开后的程序都按写死的 SHA256 核对。"""
+        self._require_windows_installer()
         self.total += sum(spec[2] for spec in FFMPEG.values())
         self.progress(force=True)
         built = self.staging / 'ffmpeg'
@@ -952,6 +968,8 @@ class Job:
             self.say(stage='failed', code='busy', why='')
             return 1
         try:
+            if self.program != 'asr':
+                self._require_windows_installer()
             self.say(stage='download', received=0, total=None)
             self.begin()
             self.room()

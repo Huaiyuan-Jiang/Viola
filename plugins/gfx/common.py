@@ -721,10 +721,9 @@ def system_fonts():
     if sys.platform == 'win32':
         out.append(Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts')]
     else:
-        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts'),
-                Path.home() / '.local' / 'share' / 'fonts', Path.home() / '.fonts']
+        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
     return [p for p in out if p.is_dir()]
 
 
@@ -733,7 +732,7 @@ def _fc_match_font(bold=False):
         return None
     pattern = 'sans-serif:lang=zh:weight=bold' if bold else 'sans-serif:lang=zh'
     try:
-        r = subprocess.run(['fc-match', '-f', '%{file}', pattern], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(['fc-match', '-f', '%{file}', pattern], capture_output=True, text=True, timeout=5, creationflags=HIDE)
         cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
         return cand if cand and cand.is_file() else None
     except (OSError, subprocess.SubprocessError):

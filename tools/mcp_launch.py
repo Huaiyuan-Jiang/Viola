@@ -64,25 +64,33 @@ _MCP_FILE_LOCK = threading.Lock()
 
 
 def _posix_mcp_mutate(mutator):
-    import contextlib
     import fcntl
     import secrets
+    import stat
     path = config.secret_store_path()
     folder = path.parent
     if folder.is_symlink() or path.is_symlink():
         raise config.Problem('外部工具密钥目录包含符号链接，拒绝写入。')
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(folder, 0o700)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dir_fd = os.open(folder, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            dst = os.fstat(dir_fd)
+            if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != os.getuid():
+                raise config.Problem('外部工具密钥目录类型或所有者不安全，拒绝写入。')
+            os.fchmod(dir_fd, 0o700)
+        finally:
+            os.close(dir_fd)
         lock_path = folder / f'.{path.name}.lock'
         if lock_path.is_symlink():
             raise config.Problem('外部工具密钥锁文件是符号链接，拒绝写入。')
         with _MCP_FILE_LOCK:
             lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
             try:
-                with contextlib.suppress(OSError):
-                    os.fchmod(lfd, 0o600)
+                lst = os.fstat(lfd)
+                if not stat.S_ISREG(lst.st_mode) or lst.st_uid != os.getuid():
+                    raise config.Problem('外部工具密钥锁文件类型或所有者不安全，拒绝写入。')
+                os.fchmod(lfd, 0o600)
                 fcntl.flock(lfd, fcntl.LOCK_EX)
                 try:
                     data = config._read_posix_secrets()

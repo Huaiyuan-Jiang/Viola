@@ -117,7 +117,7 @@ def read(work, rel, path, info, frame):
         if os.name == 'nt':
             ocr_cmd = [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT), '-Img', str(png), '-Out', str(out)]
         elif sys.platform == 'darwin' and MACOS_SCRIPT.is_file():
-            ocr_cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--img', str(png), '--out', str(out)]
+            ocr_cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--img', str(png), '--out', str(out), '--cache-dir', str(folder / '.vision_ocr_cache')]
         else:
             ocr_cmd = [sys.executable, '-B', str(LINUX_SCRIPT), '--img', str(png), '--out', str(out)]
         done = subprocess.run(ocr_cmd,

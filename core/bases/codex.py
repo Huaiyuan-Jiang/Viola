@@ -86,7 +86,11 @@ class Codex(Base):
         return lowbox.home('codex') or Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
 
     def env(self):
-        return {k: None for k in PAID}
+        from . import lowbox
+        out = {k: None for k in PAID}
+        if moved := lowbox.home('codex'):
+            out['CODEX_HOME'] = str(moved)
+        return out
 
     def config(self):
         """The few settings of config.toml the software needs (never its servers' environments): missing is empty, unreadable stops the work."""

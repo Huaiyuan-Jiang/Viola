@@ -2,12 +2,10 @@
 // 背后是 shell/import_mcp.py（读写用户目录里的两份文件、凭据管理器）和 shell/mcp_project_guard.py（项目里有没有别家的配置）。
 // 窗口切到一个项目时（creator:showing）顺手查一次别家的配置，把结果发 creator:mcp:foreign 给这个窗口，有的话 ui/mcp-settings.js 在对话顶部提示。
 const path = require('node:path');
-const os = require('node:os');
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
 const {withKey} = require('./user_wrote.cjs');
 
-const NAME = '小薇';
 const OPS = {   // 渲染进程能调的：通道名 -> (参数) => [import_mcp.py 的参数, 标准输入]
   status: () => [['status']],
   catalog: () => [['catalog']],
@@ -34,7 +32,7 @@ const PAGES = {node: 'https://nodejs.org/zh-cn/download', uv: 'https://docs.astr
 function text(v) { if (typeof v !== 'string' || !v || v.length > 1000) throw Error('参数不对。'); return v; }
 function list(v) { if (!Array.isArray(v) || v.length > 200) throw Error('参数不对。'); return v.map(text); }
 function toolName(v) { if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(v) || /\s/.test(v)) throw Error('参数不对。'); return v; }
-function userDir() { return process.env.CREATOR_USER_DIR || path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), NAME); }
+function userDir() { return require('./prefs.cjs').coreDir(); }
 
 // 跑一个 Python 小脚本，回它打印的那一行 JSON；不弹窗口，超时就结束它
 function py(script, args, input, timeout = 30000, onAuthorize) {

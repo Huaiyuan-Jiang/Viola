@@ -377,10 +377,9 @@ def system_fonts():
         root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/'
         out.append(Path(root) / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts')]
     else:
-        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts'),
-                Path.home() / '.local' / 'share' / 'fonts', Path.home() / '.fonts']
+        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
     return [p for p in out if p.is_dir()]
 
 
@@ -436,7 +435,7 @@ def find_font(work, given=''):
                 if hit:
                     return hit
         try:
-            r = subprocess.run(['fc-match', '-f', '%{file}', 'sans-serif:lang=zh:weight=bold'], capture_output=True, text=True, timeout=5)
+            r = subprocess.run(['fc-match', '-f', '%{file}', 'sans-serif:lang=zh:weight=bold'], capture_output=True, text=True, timeout=5, creationflags=HIDE)
             cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
             if cand and cand.is_file():
                 return cand

@@ -328,7 +328,8 @@ def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, backgro
                     cmd = [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
                            '-Dir', str(sub), '-Out', str(result)] + (['-Lang', a.lang] if a.lang else [])
                 elif sys.platform == 'darwin' and MACOS_SCRIPT.is_file():
-                    cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--dir', str(sub), '--out', str(result)] + (['--lang', a.lang] if a.lang else [])
+                    vision_cache = main.own_folder(work, ctx['scratch']) / '.vision_ocr_cache'
+                    cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--dir', str(sub), '--out', str(result), '--cache-dir', str(vision_cache)] + (['--lang', a.lang] if a.lang else [])
                 else:
                     cmd = [sys.executable, '-B', str(LINUX_SCRIPT), '--dir', str(sub), '--out', str(result)] + (['--lang', a.lang] if a.lang else [])
                 code, _, err = media.run(cmd, timeout=3600)

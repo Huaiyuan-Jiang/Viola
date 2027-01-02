@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 ROOTS = ('素材', '加进来的素材', '拖进来的文件')   # 用户放原片的地方：素材/，窗口「添加素材」和拖进对话的（老项目叫 拖进来的文件）
+CAN_HOLD = (os.name == 'nt')   # 仅 Windows 支持通过独占共享方式（只留 FILE_SHARE_READ）在文件句柄层锁住原片；非 Windows 依靠进程内审计钩子与轮前后快照核对
 MOST = 20000   # 一个项目最多看守这么多个文件，素材/ 先列
 OWN = ('素材/音效',)   # 软件替成员放的（sfx 下的音效和署名表），不是用户的原片
 SKIP = ('.lock', '.tmp', '.part', '.crdownload', '.qkdownloading', '.复制中')   # 别的程序写到一半的
@@ -327,6 +328,10 @@ def _names(items, most=4):
 def for_user(said, name=''):
     """给用户看的一句（原样显示）。"""
     parts = [f'{_names(said["gone"])} 被删掉或挪走了'] * bool(said.get('gone')) + [f'{_names(said["changed"])} 被改动了'] * bool(said.get('changed'))
-    text = (f'{name or "成员"}刚才干活时，有原片被别的软件占着没能锁住：' + '，'.join(parts) + '。请确认一下是不是你自己动的，不是的话从备份里放回原片就行。') if parts else ''
+    if parts:
+        lead = f'{name or "成员"}刚才干活时，有原片被别的软件占着没能锁住：' if CAN_HOLD else f'{name or "成员"}刚才干活期间，检测到原片有变化：'
+        text = lead + '，'.join(parts) + '。请确认一下是不是你自己动的，不是的话从备份里放回原片就行。'
+    else:
+        text = ''
     lost = f'{_names(said["unreachable"])} 所在的文件夹或盘刚才找不到了，没法核对原片。请检查一下 U 盘、硬盘有没有断开，或者文件夹是不是被挪走了。'
     return ''.join(x for x in (text, lost if said.get('unreachable') else '') if x)

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -741,7 +742,7 @@ class Low(subprocess.Popen):
 # ---- Linux Bubblewrap (bwrap) sandbox ------------------------------------------------------------------------------------------------
 
 def _runtime_mount_args(network=True):
-    """空根白名单下的最小系统运行时只读挂载参数（参考 half-pi exec_unix.rs）。"""
+    """空根白名单下的最小系统运行时只读挂载参数。"""
     out = []
     for p in BWRAP_RUNTIME:
         if not network and p == '/etc/resolv.conf':
@@ -986,11 +987,12 @@ def _linux_prepare_member_home(name, own):
 def _linux_sensitive_paths(home_real):
     """返回 (explicit_paths, default_paths)：必须对沙箱不可见的敏感目录。
     注：~/.local/share/小薇 下的 programs（只读工具）和 低完整性（隔离成员自己的 tmp/配置）除外，
-    其余（如 ~/.config/小薇、~/.local/share/小薇/窗口 浏览器登录态、创作者偏好）均严格隔离。"""
+    其余（如 ~/.config/小薇、~/.local/share/小薇/窗口 浏览器登录态、接入入口目录、创作者偏好）均严格隔离。"""
     explicit = list(user_places())
     explicit.extend([
         home_real / '.config' / '小薇',
         home_real / '.local' / 'share' / '小薇' / '窗口',
+        programs_dir().parent / '接入',
     ])
     xdg_cfg = os.environ.get('XDG_CONFIG_HOME')
     if xdg_cfg and os.path.isabs(xdg_cfg):
@@ -1008,7 +1010,7 @@ def _linux_sensitive_paths(home_real):
 
 
 def _linux_mask_args(work_real, cwd_real, mounted_roots, home_real):
-    """绑定后再遮蔽（参考 half-pi mask_paths）：显式敏感区与工作区重叠直接拒绝；已挂树下的敏感路径用 tmpfs / /dev/null 遮蔽。"""
+    """绑定后再遮蔽：敏感区与工作区重叠直接拒绝或强制遮蔽；已挂树下的敏感路径用 tmpfs / /dev/null 遮蔽。"""
     explicit, defaults = _linux_sensitive_paths(home_real)
     candidates = [(p, True) for p in explicit] + [(p, False) for p in defaults]
     masks = []
@@ -1018,14 +1020,20 @@ def _linux_mask_args(work_real, cwd_real, mounted_roots, home_real):
             canon = Path(os.path.realpath(raw_p)) if exists else Path(os.path.abspath(raw_p))
         except OSError:
             continue
-        overlap_work = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon) or canon.is_relative_to(work_real)
-        if is_explicit and overlap_work:
+        inside_sens = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon)
+        contains_sens = canon.is_relative_to(work_real)
+        if inside_sens:
             raise Blocked(0, OVER.format(path=work_real))
-        if overlap_work or str(canon) in BWRAP_SYSTEM_ROOTS:
+        if is_explicit and contains_sens:
+            raise Blocked(0, OVER.format(path=work_real))
+        if str(canon) in BWRAP_SYSTEM_ROOTS:
             continue
+        if contains_sens and not exists:
+            # 工作区包含默认敏感目录（如 ~/.ssh）的规划位置但目录尚不存在：拒绝而非放任沙箱内创建
+            raise Blocked(0, OVER.format(path=work_real))
         if not exists:
             continue
-        # 仅当该敏感路径位于某个已挂载根之下时才需要显式遮蔽（未挂载路径在空根下本就不可见）
+        # 仅当该敏感路径位于某个已挂载根之下（包含工作区为敏感目录祖先的情形）时显式遮蔽
         if any(canon.is_relative_to(root) for root in mounted_roots):
             masks.append(canon)
     masks.sort(key=lambda p: len(p.parts))
@@ -1137,7 +1145,7 @@ def _spawn_linux(name, args, work=None, **kw):
 # ---- macOS Seatbelt (/usr/bin/sandbox-exec) sandbox ---------------------------------------------------------------------------------
 
 def _canonical_or_raw(path):
-    """解析路径（若目标尚不存在，规范解析最近已存在的祖先目录再拼接尾段），对应 half-pi seatbelt.rs canonical_or_raw。"""
+    """解析路径（若目标尚不存在，规范解析最近已存在的祖先目录再拼接尾段）。"""
     p = Path(path)
     try:
         if p.exists():
@@ -1231,11 +1239,13 @@ def _macos_sensitive_paths(home_real):
     explicit.extend([
         app_support,
         app_support / '窗口',
+        programs_dir().parent / '接入',
     ])
     defaults = [
         home_real / '.ssh',
         home_real / '.gnupg',
         home_real / '.aws',
+        home_real / 'Library' / 'Keychains',
     ]
     return explicit, defaults
 
@@ -1248,7 +1258,7 @@ def _render_seatbelt_profile(
     write_dir_exceptions,
     write_file_exceptions,
 ):
-    """渲染 macOS Seatbelt Scheme (.sb) 策略文本（参考 half-pi seatbelt.rs，后匹配规则覆盖先匹配规则）。"""
+    """渲染 macOS Seatbelt Scheme (.sb) 策略文本（后匹配规则覆盖先匹配规则）。"""
     lines = [
         '(version 1)',
         '(deny default)',
@@ -1315,35 +1325,49 @@ def _render_seatbelt_profile(
 
 
 def _write_seatbelt_profile(profile_text):
-    """将渲染好的 .sb 策略原子写入按内容哈希命名的私有缓存文件（0700 目录、0600 文件，拒绝符号链接）。"""
+    """将渲染好的 .sb 策略原子写入用户私有目录下的缓存文件（0700 目录、0600 文件，严格校验属主与权限并拒绝符号链接）。"""
     uid = os.getuid() if hasattr(os, 'getuid') else 0
-    base = Path('/tmp') if os.path.isdir('/tmp') else Path(tempfile.gettempdir())
-    cache_dir = base / f'viola-seatbelt-{uid}'
+    cache_dir = own_dir() / 'seatbelt'
     if os.path.islink(cache_dir):
         raise Blocked(0, f'Seatbelt 策略目录是符号链接，拒绝使用：{cache_dir}')
-    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        os.chmod(cache_dir, 0o700)
-    except OSError:
-        pass
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dir_fd = os.open(cache_dir, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            os.fchmod(dir_fd, 0o700)
+            dst = os.fstat(dir_fd)
+        finally:
+            os.close(dir_fd)
+        lst = os.lstat(cache_dir)
+    except OSError as exc:
+        raise Blocked(0, f'无法创建或保护 Seatbelt 策略目录 {cache_dir}：{exc}') from exc
+    if (not stat.S_ISDIR(lst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or lst.st_ino != dst.st_ino or lst.st_dev != dst.st_dev
+            or dst.st_uid != uid or (dst.st_mode & 0o077) != 0):
+        raise Blocked(0, f'Seatbelt 策略目录类型、所有者或权限不安全：{cache_dir}')
     digest = hashlib.sha256(profile_text.encode('utf-8')).hexdigest()[:16]
     target = cache_dir / f'profile-{digest}.sb'
     raw = profile_text.encode('utf-8')
     if os.path.lexists(target):
-        if os.path.islink(target):
-            raise Blocked(0, f'Seatbelt 策略文件是符号链接，拒绝使用：{target}')
         try:
-            if target.read_bytes() == raw:
-                return target
-        except OSError:
-            pass
-    tmp = cache_dir / f'.profile-{digest}.{os.getpid()}.tmp'
+            rfd = os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        except OSError as exc:
+            raise Blocked(0, f'Seatbelt 策略文件不可安全读取（拒绝符号链接）：{target}') from exc
+        try:
+            st = os.fstat(rfd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o077) != 0:
+                raise Blocked(0, f'Seatbelt 策略文件类型、所有者或权限不安全：{target}')
+            with os.fdopen(rfd, 'rb') as fh:
+                rfd = -1
+                if fh.read() == raw:
+                    return target
+        finally:
+            if rfd >= 0:
+                os.close(rfd)
+    tmp = cache_dir / f'.profile-{digest}.{os.getpid()}.{secrets.token_hex(6)}.tmp'
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     try:
-        try:
-            os.fchmod(fd, 0o600)
-        except OSError:
-            pass
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'wb') as fh:
             fd = -1
             fh.write(raw)
@@ -1410,10 +1434,13 @@ def _spawn_macos(name, args, work=None, **kw):
     denied_dirs = []
     for raw_p, is_explicit in [(p, True) for p in explicit_sens] + [(p, False) for p in default_sens]:
         canon = _canonical_or_raw(raw_p)
-        overlap_work = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon) or canon.is_relative_to(work_real)
-        if is_explicit and overlap_work:
+        inside_sens = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon)
+        contains_sens = canon.is_relative_to(work_real)
+        if inside_sens:
             raise Blocked(0, OVER.format(path=work_real))
-        if overlap_work or str(canon) in ('/', '/tmp', '/private/tmp', '/Users', str(home_real)):
+        if is_explicit and contains_sens:
+            raise Blocked(0, OVER.format(path=work_real))
+        if str(canon) in ('/', '/tmp', '/private/tmp', '/Users', str(home_real)):
             continue
         denied_dirs.append(canon)
 

@@ -39,7 +39,7 @@ MANIFEST = ROOT / 'shell' / 'anim_deps.json'
 OFFLINE = ROOT / 'shell' / 'anim_offline.cjs'   # 渲染时先加载它：不联网
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 RECORD = '.verified.json'
-BINARY = ('.exe', '.dll', '.node', '.wasm')   # 每次运行前都重算 sha256 的文件
+BINARY = ('.exe', '.dll', '.node', '.wasm', '.so', '.dylib')   # 每次运行前都重算 sha256 的文件
 CODE = BINARY + ('.js', '.mjs', '.cjs', '.json')   # 装好以后多出来就不认的文件（Node 会先找到多出来的 .js）
 OK, BAD_ARGS, NOT_READY, NO_ENCODER, NO_BROWSER, RENDER_FAILED, CANCELLED, MISMATCH, WEB_REFS, NO_SCULTA, SCULTA_SCRIPT = 0, 2, 10, 11, 12, 13, 14, 15, 16, 20, 21
 ENCODERS = ('videotoolbox', 'nvenc', 'qsv', 'amf') if sys.platform == 'darwin' else ('nvenc', 'qsv', 'amf')
@@ -275,7 +275,7 @@ SCULTA_SLOW = '建模超过 {n} 秒还没完成，已停止。模型太复杂时
 def run_tree(argv, timeout, env=None, cwd=None):
     """像 run_quiet，但超时时连子孙进程一起停（Sculta 的 Node 会起 WASM 计算，只停 Node 那一层不够）。"""
     try:
-        p = job().add(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd, creationflags=HIDE))
+        p = job().add(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd, creationflags=HIDE, start_new_session=(os.name != 'nt')))
     except OSError as error:
         return None, '', str(error)
     try:
@@ -844,7 +844,7 @@ def cmd_probe(args):
     try:
         child = job().add(subprocess.Popen([str(node), '--require', str(OFFLINE), str(PROBE), str(index), str(browser), str(pptr), str(out)],
                                            cwd=str(project), env=node_env({'TEMP': str(scratch), 'TMP': str(scratch)}), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, creationflags=HIDE))
+                                           stderr=subprocess.DEVNULL, creationflags=HIDE, start_new_session=(os.name != 'nt')))
         try:
             child.wait(PROBE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1274,7 +1274,7 @@ def cmd_render(args):
         while True:
             try:
                 child = job().add(subprocess.Popen(argv, cwd=str(project), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                                   stderr=subprocess.STDOUT, creationflags=HIDE))
+                                                   stderr=subprocess.STDOUT, creationflags=HIDE, start_new_session=(os.name != 'nt')))
             except OSError as error:
                 return finish(RENDER_FAILED, f'渲染程序无法启动，请重试：{error}')
             write_json(side['pid'], dict(engine=os.getpid(), child=child.pid))
@@ -1411,7 +1411,7 @@ def detach(args, side):
     flags = HIDE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
     Path(args.output).resolve().parent.mkdir(parents=True, exist_ok=True)
     write_json(side['progress'], dict(stage='setup', pct=0, done=0, total=0, say='正在准备渲染'))   # 先写：后台很快失败写的 failed 不会被这句盖掉
-    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True, start_new_session=(os.name != 'nt'))
     say_json(pid=p.pid, progress=str(side['progress']), result=str(side['result']))
     return OK
 

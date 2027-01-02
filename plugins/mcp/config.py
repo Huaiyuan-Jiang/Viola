@@ -188,11 +188,13 @@ def _read_posix_secrets():
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Problem('外部工具密钥文件不是普通文件。')
+        if st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            raise Problem('外部工具密钥文件所有者或权限不安全（要求仅当前用户可读写 0600），拒绝读取。')
         with os.fdopen(fd, 'r', encoding='utf-8') as f:
             fd = -1
             data = json.load(f)
-    except ValueError as error:
-        raise Problem('外部工具密钥文件已损坏，请到「设置 → 外部工具（MCP）」里重新填写。') from error
+    except ValueError:
+        raise Problem('外部工具密钥文件已损坏，请到「设置 → 外部工具（MCP）」里重新填写。') from None
     finally:
         if fd >= 0:
             os.close(fd)

@@ -1,20 +1,22 @@
 """macOS 原生 Apple Vision 离线文字识别引擎（Vision.VNRecognizeTextRequest + CoreGraphics）。
 
-零模型下载、零第三方依赖，调用系统自带 /usr/bin/swiftc（首次编译缓存到临时目录，后续直接运行编译产物；若 swiftc 不可用则回退 swift 或 ocr_linux.py）。
+零模型下载、零第三方依赖，调用系统自带 /usr/bin/swiftc（首次编译缓存到工作目录内的草稿缓存子目录，后续直接运行编译产物；若 swiftc 不可用则回退 swift 或 ocr_linux.py）。
 
 命令行约定（与 ocr.ps1 / find.ps1 / ocr_linux.py 保持 100% 一致的输出 JSON 与退出码）：
-  批量目录（look ocr）：python -B ocr_macos.py --dir <目录> --out <输出.json> [--lang ...]
-  单图定位（gfx find）：python -B ocr_macos.py --img <图片> --out <输出.json> [--lang ...]
+  批量目录（look ocr）：python -B ocr_macos.py --dir <目录> --out <输出.json> [--lang ...] [--cache-dir <目录>]
+  单图定位（gfx find）：python -B ocr_macos.py --img <图片> --out <输出.json> [--lang ...] [--cache-dir <目录>]
 """
 import argparse
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 SWIFT_SOURCE = r'''
 import Foundation
@@ -244,42 +246,43 @@ do {
 '''
 
 
-def _cache_dir():
-    base = Path.home() / 'Library' / 'Caches' / 'viola-vision-ocr'
-    try:
-        base.mkdir(parents=True, exist_ok=True)
-        return base
-    except OSError:
-        fallback = Path(tempfile.gettempdir()) / f'viola-vision-ocr-{os.getuid()}'
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+def _cache_dir(out_path, cache_dir=None):
+    base = Path(cache_dir).resolve() if cache_dir else Path(out_path).resolve().parent / '.vision_ocr_cache'
+    base.mkdir(parents=True, exist_ok=True)
+    return base
 
 
 def _source_hash():
     return hashlib.sha256(SWIFT_SOURCE.encode('utf-8')).hexdigest()[:16]
 
 
-def _ensure_helper():
-    """编译并缓存 Swift Apple Vision 原生可执行文件；不可编译时回退 swift 解释执行。"""
+def _ensure_helper(cache):
+    """编译并缓存 Swift Apple Vision 原生可执行文件（仅在工作目录内缓存）；不可编译时回退 swift 解释执行。"""
     digest = _source_hash()
-    cache = _cache_dir()
     bin_path = cache / f'vision-ocr-{digest}'
     if bin_path.is_file() and os.access(bin_path, os.X_OK):
         return [str(bin_path)]
     src_path = cache / f'vision-ocr-{digest}.swift'
     if not src_path.is_file() or src_path.read_text(encoding='utf-8') != SWIFT_SOURCE:
-        tmp_src = cache / f'.vision-ocr-{digest}.{os.getpid()}.swift'
-        tmp_src.write_text(SWIFT_SOURCE, encoding='utf-8')
-        os.replace(tmp_src, src_path)
+        tmp_src = cache / f'.vision-ocr-{digest}.{os.getpid()}.{secrets.token_hex(6)}.swift'
+        try:
+            tmp_src.write_text(SWIFT_SOURCE, encoding='utf-8')
+            os.replace(tmp_src, src_path)
+        finally:
+            try:
+                tmp_src.unlink(missing_ok=True)
+            except OSError:
+                pass
     swiftc = shutil.which('swiftc') or ('/usr/bin/swiftc' if os.path.isfile('/usr/bin/swiftc') else None)
     if swiftc:
-        tmp_bin = cache / f'.vision-ocr-{digest}.{os.getpid()}.bin'
+        tmp_bin = cache / f'.vision-ocr-{digest}.{os.getpid()}.{secrets.token_hex(6)}.bin'
         try:
             res = subprocess.run(
                 [swiftc, '-O', str(src_path), '-o', str(tmp_bin)],
                 capture_output=True,
                 text=True,
                 timeout=120,
+                creationflags=HIDE,
             )
             if res.returncode == 0 and tmp_bin.is_file():
                 os.chmod(tmp_bin, 0o755)
@@ -298,11 +301,18 @@ def _ensure_helper():
     return None
 
 
-def _fallback_linux(argv):
+def _fallback_linux(args):
     linux_script = Path(__file__).resolve().with_name('ocr_linux.py')
     if not linux_script.is_file():
         return None
-    res = subprocess.run([sys.executable, '-B', str(linux_script), *argv])
+    cmd = [sys.executable, '-B', str(linux_script), '--out', args.out]
+    if args.img:
+        cmd += ['--img', args.img]
+    elif args.dir:
+        cmd += ['--dir', args.dir]
+    if args.lang:
+        cmd += ['--lang', args.lang]
+    res = subprocess.run(cmd, creationflags=HIDE)
     return res.returncode
 
 
@@ -321,18 +331,23 @@ def main(argv=None):
     ap.add_argument('--img')
     ap.add_argument('--out', required=True)
     ap.add_argument('--lang', default='')
+    ap.add_argument('--cache-dir', dest='cache_dir', default=None)
     args = ap.parse_args(argv)
 
     if sys.platform != 'darwin':
-        rc = _fallback_linux(argv)
+        rc = _fallback_linux(args)
         if rc is not None:
             return rc
         _write_error(args.out, 'unsupported', 'ocr_macos.py 仅支持 macOS')
         return 4
 
-    helper = _ensure_helper()
+    try:
+        cache = _cache_dir(args.out, args.cache_dir)
+        helper = _ensure_helper(cache)
+    except OSError:
+        helper = None
     if not helper:
-        rc = _fallback_linux(argv)
+        rc = _fallback_linux(args)
         if rc is not None:
             return rc
         _write_error(args.out, 'unsupported', '系统未找到 Swift 工具链（/usr/bin/swiftc 或 swift），无法调用 Apple Vision OCR。')
@@ -350,16 +365,16 @@ def main(argv=None):
         cmd += ['--lang', args.lang]
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, creationflags=HIDE)
     except (OSError, subprocess.SubprocessError) as exc:
-        rc = _fallback_linux(argv)
+        rc = _fallback_linux(args)
         if rc is not None:
             return rc
         _write_error(args.out, 'vision_failed', f'调用 Apple Vision OCR 失败：{exc}')
         return 1
 
     if res.returncode != 0 and not Path(args.out).is_file():
-        rc = _fallback_linux(argv)
+        rc = _fallback_linux(args)
         if rc is not None:
             return rc
         _write_error(args.out, 'vision_failed', (res.stderr or res.stdout or 'Apple Vision OCR 返回非零退出码').strip()[:300])

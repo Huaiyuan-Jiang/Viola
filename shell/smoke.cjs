@@ -23,7 +23,7 @@ const phaseEnv={main:{},restore:{},avatars:{CREATOR_CHECK_DIR:avatarsDir}};
 const next={main:'restore',restore:'avatars'};
 function launch(phase){
   const child=spawn(require('electron'),['.','--mute-audio'],{cwd:__dirname,env:{...env,...phaseEnv[phase],CREATOR_START_MS:String(Date.now()),CREATOR_CHECK_PHASE:phase},stdio:'inherit'});
-  const timeout=setTimeout(()=>{console.error('窗口验收超时，只结束本启动器创建的 PID',child.pid);if(child.exitCode===null)spawnSync('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true});process.exitCode=1;},240000);
+  const timeout=setTimeout(()=>{console.error('窗口验收超时，只结束本启动器创建的 PID',child.pid);if(child.exitCode===null){if(process.platform==='win32')spawnSync('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true});else try{child.kill('SIGKILL');}catch{}}process.exitCode=1;},240000);
   child.on('exit',code=>{clearTimeout(timeout);process.exitCode=code||0;console.log('窗口验证',phase,'退出码',code);if(!copyArtifacts())return;if(code===0){const checked=spawnSync(require('./python-bin.cjs').resolvePython(),['-B','check_pids.py',resultFile],{cwd:__dirname,stdio:'inherit',windowsHide:true});if(checked.status!==0)process.exitCode=1;else if(next[phase])launch(next[phase]);else copyArtifacts();}});
 }
 launch('main');

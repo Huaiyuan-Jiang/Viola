@@ -219,7 +219,7 @@ function prune(dir,max,re){try{const all=fs.readdirSync(dir).filter(n=>re.test(n
 // 起点不是 0 的片源不转（换成副本以后时间会差开头那一截）。一次只转一份，放用户目录的 cut-proxy，按真实路径、大小、修改时间认；总量超过 2 GB 删最久没用的。
 let proxyDir=null,proxyChain=Promise.resolve(),proxyEnc,proxyFails=0;const proxyJobs=new Map(),proxyOk=new Map();const PROXY_MAX=2*1024**3;
 const PROXY_ENCODERS=process.platform==='darwin'?['h264_videotoolbox']:['h264_nvenc','h264_qsv','h264_amf'];
-function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','-g','15','-bf','0','-b:v','1500k','-maxrate','3000k','-bufsize','3000k','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];
+function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','-g','15',...(enc==='h264_videotoolbox'?[]:['-bf','0']),'-b:v','1500k','-maxrate','3000k','-bufsize','3000k','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];
   const head=['-hide_banner','-nostdin','-loglevel','error','-dts_delta_threshold','1000000'];   // 最后那个数：中间断过十几秒的 ts 照原来的时刻转，和导出对得上（export.cjs 的 GAP）
   // 一个线程、少留几帧（-extra_hw_frames、-surfaces、不往前看）：峰值内存小一截，CPU 时间也不多花
   if(how==='cuda')return [...head,'-threads','1','-hwaccel','cuda','-hwaccel_output_format','cuda','-extra_hw_frames','2','-i',abs,'-filter_threads','1','-vf','scale_cuda=-2:540:format=nv12',
@@ -318,7 +318,7 @@ function alphaArgs(enc,a,abs,out){const s=alphaSize(a);
   return ['-hide_banner','-nostdin','-loglevel','error','-threads','2','-i',abs,'-filter_complex',
     `[0:v:0]scale=${s.w}:${s.h}:flags=bicubic${a.matrix?':in_color_matrix='+a.matrix:''},format=gbrap,premultiply=inplace=1,split[a][b];[a]format=gbrp[c];[b]alphaextract,format=gbrp[d];`+
     `[c][d]${s.stack==='v'?'vstack':'hstack'}=shortest=1,setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=nv12[v]`,
-    '-map','[v]','-map','0:a:0?','-c:v',enc,...(enc==='libx264'?['-preset','ultrafast']:[]),'-g','12','-bf','0','-b:v','12M','-maxrate','24M','-bufsize','24M','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
+    '-map','[v]','-map','0:a:0?','-c:v',enc,...(enc==='libx264'?['-preset','ultrafast']:[]),'-g','12',...(enc==='h264_videotoolbox'?[]:['-bf','0']),'-b:v','12M','-maxrate','24M','-bufsize','24M','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-color_range','tv',
     '-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];}
 async function makeAlpha(abs,file,a,start,same){fs.mkdirSync(proxyDir,{recursive:true});const tmp=file+'.part';
   for(const enc of [...new Set([proxyEnc,...PROXY_ENCODERS,'libx264'].filter(Boolean))]){const r=await start(()=>timed(alphaArgs(enc,a,abs,tmp)));

@@ -149,7 +149,7 @@ def find_font(work, wanted='', bold=False):
     for var in ('WINDIR', 'SystemRoot'):
         if os.environ.get(var):
             dirs.append(Path(os.environ[var]) / 'Fonts')
-    dirs += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts', Path('/usr/share/fonts'), Path('/usr/local/share/fonts'), Path.home() / '.local' / 'share' / 'fonts']
+    dirs += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path('/usr/share/fonts'), Path('/usr/local/share/fonts')]
     if wanted:   # 只认一个文件名，在上面这几个字体文件夹里找：写路径的（绝对路径、..、斜杠）不去读，免得借它读项目外面和 .creator 里的文件
         if wanted != Path(wanted).name or '\\' in wanted or '/' in wanted or wanted in ('.', '..') or ':' in wanted:
             return None
@@ -175,7 +175,7 @@ def find_font(work, wanted='', bold=False):
                         return hit
         try:
             pat = 'sans-serif:lang=zh:weight=bold' if bold else 'sans-serif:lang=zh'
-            r = subprocess.run(['fc-match', '-f', '%{file}', pat], capture_output=True, text=True, timeout=5)
+            r = subprocess.run(['fc-match', '-f', '%{file}', pat], capture_output=True, text=True, timeout=5, creationflags=HIDE)
             cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
             if cand and cand.is_file():
                 return cand
