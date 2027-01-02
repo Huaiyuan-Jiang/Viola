@@ -56,9 +56,10 @@ class Thumbs{
   start(){
     if(this.link)return this.link;
     const isWin=process.platform==='win32';
+    const sockDir=!isWin&&fs.existsSync('/tmp')?'/tmp':os.tmpdir();
     const name=isWin
       ?String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex')
-      :path.join(os.tmpdir(),'creator-thumb-'+process.pid+'-'+crypto.randomBytes(8).toString('hex')+'.sock');
+      :path.join(sockDir,'v-th-'+process.pid+'-'+crypto.randomBytes(4).toString('hex')+'.sock');
     const cleanSock=()=>{if(!isWin){try{fs.unlinkSync(name);}catch{}}};
     if(!isWin){if(this.sockPath){try{fs.unlinkSync(this.sockPath);}catch{}}cleanSock();this.sockPath=name;}
     const server=net.createServer();let child=null;

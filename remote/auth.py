@@ -39,7 +39,7 @@ def state_dir():
     given = os.environ.get('CREATOR_REMOTE_STATE_DIR')
     if given:
         return Path(given)
-    old = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'creator-shell'
+    old = Path(os.environ.get('APPDATA') or (Path.home() / 'Library' / 'Application Support' if sys.platform == 'darwin' else os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')) / 'creator-shell'
     if os.name == 'nt':
         mine = Path(os.environ['LOCALAPPDATA']) / '小薇' / '窗口' if os.environ.get('LOCALAPPDATA') else old
     elif sys.platform == 'darwin':

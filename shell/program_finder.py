@@ -68,12 +68,18 @@ def fake_only():
 
 
 def user_dir(env=None):
-    """核心的用户目录：CREATOR_USER_DIR，没有就 %APPDATA%\\小薇（Linux 为 XDG_CONFIG_HOME/小薇 或 ~/.config/小薇）。
+    """核心的用户目录：CREATOR_USER_DIR，没有就 %APPDATA%\\小薇（macOS 为 ~/Library/Application Support/小薇，Linux 为 XDG_CONFIG_HOME/小薇 或 ~/.config/小薇）。
     找程序的两份记录放这里：成员改不了（base.user_places 围着它）。"""
     env = os.environ if env is None else env
     if env.get('CREATOR_USER_DIR'):
         return Path(env['CREATOR_USER_DIR'])
-    return Path(env.get('APPDATA') or env.get('XDG_CONFIG_HOME') or Path.home() / '.config') / APP
+    if env.get('APPDATA'):
+        base = Path(env['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / APP
 
 
 def programs_dir(env=None):
@@ -264,6 +270,9 @@ def _manager_dirs(key):
             if root and Path(root).is_dir():
                 found += sorted((p / 'installation' / 'bin' for p in Path(root).glob('node-versions/*') if (p / 'installation' / 'bin').is_dir()), reverse=True)
         if not fake_only():
+            if sys.platform == 'darwin':
+                add('/opt/homebrew/bin')
+                add('/opt/homebrew/sbin')
             add('/usr/local/bin')
             add('/usr/bin')
     add(local, 'Programs')

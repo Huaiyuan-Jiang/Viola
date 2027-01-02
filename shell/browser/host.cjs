@@ -15,9 +15,10 @@ const {firstShow} = require('../first-show.cjs');
 
 const ICON = path.join(__dirname, '..', 'icon', process.platform === 'win32' ? 'viola.ico' : 'mark-54.png');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
+const SOCK_DIR = process.platform !== 'win32' && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
 const PIPE = process.platform === 'win32'
   ? '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex')
-  : path.join(os.tmpdir(), 'viola-browser-' + process.pid + '-' + crypto.randomBytes(8).toString('hex') + '.sock');
+  : path.join(SOCK_DIR, 'v-br-' + process.pid + '-' + crypto.randomBytes(4).toString('hex') + '.sock');
 const KEY = crypto.randomBytes(32).toString('hex');
 const ENV = 'CREATOR_BROWSER';
 const KEEP_DAYS = 30;               // 网站只给了「关掉浏览器就失效」的登录（会话 Cookie）时，替它存这么多天，关掉软件再开还在

@@ -80,7 +80,11 @@ FOREIGN = ('.mcp.json', '.gemini', 'opencode.json', 'opencode.jsonc', '.codex') 
 
 def _config_base(env=None):
     env = os.environ if env is None else env
-    return Path(env.get('APPDATA') or env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    if env.get('APPDATA'):
+        return Path(env['APPDATA'])
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support'
+    return Path(env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
 
 
 def _local_data_base(env=None):
@@ -685,7 +689,7 @@ def spawn(args, member=None, **kw):
         kw['env'] = dict(os.environ if kw.get('env') is None else kw['env'], **launch_env(args))
     if os.name != 'nt':
         kw.pop('creationflags', None)
-        if member and sys.platform.startswith('linux'):
+        if member and (sys.platform.startswith('linux') or sys.platform == 'darwin'):
             from . import lowbox
             if lowbox.on():
                 return lowbox.spawn(member, args, work=kw.get('cwd'), **kw)

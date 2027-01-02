@@ -20,7 +20,8 @@ DIR = '时间线'
 STYLE_FILE = '时间线/图形样式.json'
 WAIT = int(os.environ.get('GFX_WAIT') or 110)   # 一条 ffmpeg 最多等多久（秒）；插件一次调用要在两分钟内回话
 FRAME_LIMIT = 2400            # 一次逐帧演示、并排最多取这么多帧（约 100 秒），再多拆开做
-ENCODERS = ('h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox')   # 先挨个试这台电脑上的显卡编码
+ENCODERS = (('h264_videotoolbox', 'h264_nvenc', 'h264_qsv', 'h264_amf') if sys.platform == 'darwin'
+            else ('h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox'))   # 先挨个试这台电脑上的显卡编码
 CPU = 'libx264'   # 显卡编码都起不来时退回处理器（没有独立显卡的电脑也要出得了片），画质档、分辨率、帧率和显卡出的一样
 
 
@@ -720,7 +721,7 @@ def system_fonts():
     if sys.platform == 'win32':
         out.append(Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
     else:
         out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts'),
                 Path.home() / '.local' / 'share' / 'fonts', Path.home() / '.fonts']
@@ -739,8 +740,8 @@ def _fc_match_font(bold=False):
         return None
 
 
-DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc'),
-                 'bold': ('msyhbd.ttc', 'PingFang.ttc', 'NotoSansCJK-Bold.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc')}
+DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf'),
+                 'bold': ('msyhbd.ttc', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf', 'NotoSansCJK-Bold.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf')}
 
 
 def font_file(work, given, bold=False):

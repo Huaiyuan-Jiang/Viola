@@ -20,12 +20,17 @@ _FILE_LOCK = threading.Lock()
 
 
 def _vault_file():
-    """POSIX private credential file path under the user's config dir (respects CREATOR_USER_DIR and XDG_CONFIG_HOME)."""
+    """POSIX private credential file path under the user's config dir (respects CREATOR_USER_DIR, macOS Application Support, and XDG_CONFIG_HOME)."""
     given = os.environ.get('CREATOR_USER_DIR')
     if given:
         base = Path(given)
     else:
-        cfg = os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
+        if os.environ.get('APPDATA'):
+            cfg = os.environ['APPDATA']
+        elif sys.platform == 'darwin':
+            cfg = str(Path.home() / 'Library' / 'Application Support')
+        else:
+            cfg = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
         base = Path(cfg) / '小薇'
     return base / '插件密钥' / 'route_secrets.json'
 

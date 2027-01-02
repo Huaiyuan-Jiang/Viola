@@ -67,7 +67,7 @@ function folders(env = process.env) {
   if (env.CREATOR_KEEP_OLD_FOLDERS || env.CREATOR_FAKE_ONLY) return false;
   if (!fs.existsSync(RELEASED) && !env.CREATOR_MOVE_OLD_FOLDERS) return false;
   const moved = [];
-  if (!env.CREATOR_USER_DIR) moved.push(move(env.APPDATA || env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')));
+  if (!env.CREATOR_USER_DIR) moved.push(move(env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')))));
   if (!env.CREATOR_PROGRAMS_DIR && !env.CREATOR_USER_DATA) {
     const localBase = env.LOCALAPPDATA || (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local')
       : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')

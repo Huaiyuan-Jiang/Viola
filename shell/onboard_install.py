@@ -96,6 +96,8 @@ def _pypi_urls(rel_path):
 WHEEL_PATH = '86/60/267823e104a5856b38601784ae6ca388cd00f219b49c8e78de380ceb63b0/sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl'
 LINUX_WHEEL_X86_64 = '44/a8/339ae6e5edd700c0e3a5a5dbfa64136d186bf1c1c795295fab0df2b57bf7/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_x86_64.whl'
 LINUX_WHEEL_AARCH64 = 'c0/20/cff1fd963b27df73e7ebb7c40a5640d6932361b9223df6de72dffa637f44/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_aarch64.whl'
+MACOS_WHEEL_ARM64 = 'f1/36/0c887684a033f6de0a5e3c0e7a244330fd1fb1a89a9917da70aff4ff6e59/sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl'
+MACOS_WHEEL_X86_64 = 'ac/41/adb2da4fc7c89da4e6dd93a6538a3612aa169af27972db0870e711e68e42/sherpa_onnx_core-2.0.3-py3-none-macosx_10_15_x86_64.whl'
 ASR_SENSE = 'https://modelscope.cn/api/v1/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/repo?Revision=master&FilePath='
 ASR_HF = 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
 ASR_VAD = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx'
@@ -128,6 +130,28 @@ ASR = dict(
                 'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
                 'libonnxruntime.so': ('sherpa_onnx/lib/libonnxruntime.so', 'cfc800d4438f15e8d9017521326776ca7117d8783cb847ccccc2fc61ac4d540f'),
                 'libsherpa-onnx-c-api.so': ('sherpa_onnx/lib/libsherpa-onnx-c-api.so', '3aa964fa128df4a6cf23a48d03802c7f216c3ecdb6c27fe92b5f6c183dd0c3cc'),
+            },
+        ),
+    },
+    macos={
+        'arm64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl', size=9871853,
+                       sha256='ca19ab0ae8c78b9a0a987ebd1aa69b73e3b7490733646e831db46260dab85316',
+                       urls=_pypi_urls(MACOS_WHEEL_ARM64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.dylib': ('sherpa_onnx/lib/libonnxruntime.dylib', 'b0613d0ae53199a83b05fa48e169211498e9d40d54beaa372068ebe5ec5b0929'),
+                'libsherpa-onnx-c-api.dylib': ('sherpa_onnx/lib/libsherpa-onnx-c-api.dylib', '0a7562cab532282d3dda62d36fdb42b3fc472ac842b97a05e5f068d3fa8ee8fd'),
+            },
+        ),
+        'x86_64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-macosx_10_15_x86_64.whl', size=11231624,
+                       sha256='6a86b5dc271aca8aa69e8311cb6f1c0726cb6c0f94f1547b14e3eb9f9375c9fb',
+                       urls=_pypi_urls(MACOS_WHEEL_X86_64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.dylib': ('sherpa_onnx/lib/libonnxruntime.dylib', '2bf27180c09e6fd3f407c9ab25205ebf1ff95f2d53bfa35e35409b5849e0ac70'),
+                'libsherpa-onnx-c-api.dylib': ('sherpa_onnx/lib/libsherpa-onnx-c-api.dylib', 'e00ef7d7a9a2cf267845a909f8511e4e44683448b55e0b33c2fff34a64382df6'),
             },
         ),
     },
@@ -719,6 +743,13 @@ class Job:
             entry = (spec.get('linux') or {}).get(key)
             if not entry:
                 raise Failed('unsupported', f'当前 Linux 架构（{platform.machine()}）暂不支持自动安装{self.title}。')
+            return dict(spec, wheel=entry['wheel'], inner=entry['inner'])
+        if sys.platform == 'darwin':
+            arch = platform.machine().lower()
+            key = 'arm64' if arch in ('arm64', 'aarch64') else 'x86_64' if arch in ('x86_64', 'amd64') else arch
+            entry = (spec.get('macos') or {}).get(key)
+            if not entry:
+                raise Failed('unsupported', f'当前 macOS 架构（{platform.machine()}）暂不支持自动安装{self.title}。')
             return dict(spec, wheel=entry['wheel'], inner=entry['inner'])
         raise Failed('unsupported', f'当前系统（{sys.platform}）暂不支持自动安装{self.title}。')
 

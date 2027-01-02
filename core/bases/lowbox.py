@@ -10,6 +10,7 @@ as it was, so `python -B -m core.bases.lowbox off` puts every one back exactly:
 A harness with no variable to move its settings folder into ours is not started at all while it is on (never quietly started as before).
 """
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -41,6 +43,8 @@ LINUX_LAYOUT = dict(
     dsh=(('sessions', 'logs', 'cache', 'tmp'), ()),
 )
 LINUX_SAFE = ('claude', 'codex', 'opencode', 'dsh', 'fake')
+MACOS_SAFE = ('claude', 'codex', 'opencode', 'dsh', 'fake')
+SEATBELT_BIN = '/usr/bin/sandbox-exec'
 BWRAP_CANDIDATES = ('/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap')
 BWRAP_ISOLATION = ('--die-with-parent', '--new-session', '--unshare-pid', '--unshare-ipc', '--unshare-uts')
 BWRAP_RUNTIME = (
@@ -78,18 +82,37 @@ IN_OFF_LINUX = ('【安全隔离：关着】Linux Bubblewrap（bwrap）沙箱隔
                 '打开以后 Claude Code、Codex、OpenCode、DeepSeek 会在独立配置目录与 bwrap 沙箱里运行。')
 NOT_YET_LINUX = ('安全隔离开着，{name} 暂不支持在 Linux 沙箱隔离里启动，软件没有起它，也不会不加限制地起它。'
                  '要用它：到' + WHERE + '把安全隔离关掉，马上就能用，不用重开软件。' + OFF_COST + '。')
+IN_ON_MACOS = ('【安全隔离：开着】你现在跑在 macOS Seatbelt（sandbox-exec）安全沙箱隔离里：读不到也写不了软件的用户文件夹、'
+               '「创作者偏好」、SSH/GPG/云密钥等敏感目录，写只能写当前项目文件夹和软件给你的临时文件夹；碰这些地方出现「Operation not permitted」「拒绝访问」，'
+               '是安全隔离挡的，不是软件坏了，也不一定是你的命令写错了。'
+               '用户让你做的事因为这个做不了时，大白话告诉用户：「这一步被安全隔离挡住了，你可以在软件' + WHERE + '把它关掉再试」，并说清代价：' + OFF_COST + '。'
+               '不要自己想办法绕开隔离，也不要劝用户关掉它去做用不着关的事。')
+IN_OFF_MACOS = ('【安全隔离：关着】macOS Seatbelt（sandbox-exec）沙箱隔离现在是关着的：你能直接读到这台电脑上当前用户能读的文件，不限于当前项目。软件的设置、密钥、发布账号和用户的「不用问」，'
+                '你要碰时软件会先拦下、每轮结束再核对。用户问起安全或隐私，照实说这个；用户想要更严的隔离，告诉他在软件' + WHERE + '可以打开，'
+                '打开以后 Claude Code、Codex、OpenCode、DeepSeek 会在独立配置目录与 Seatbelt 沙箱里运行。')
+NOT_YET_MACOS = ('安全隔离开着，{name} 暂不支持在 macOS Seatbelt 沙箱隔离里启动，软件没有起它，也不会不加限制地起它。'
+                 '要用它：到' + WHERE + '把安全隔离关掉，马上就能用，不用重开软件。' + OFF_COST + '。')
 IN_BAD = '【安全隔离：读不出来】软件读不出安全隔离的开关，这一轮当作不确定；不要替用户判断，让用户到' + WHERE + '看一眼。'
 _lock, _on, NOTICES = threading.Lock(), [None], []   # NOTICES: what the user is to be told (the switch or the list was not the software's)
 _on_dir = [None]
 _bwrap_cache = [None]   # None or (Path | None, reason_str)
+_seatbelt_cache = [None]   # None or (Path | None, reason_str)
 
 
 def _is_linux():
     return sys.platform.startswith('linux')
 
 
+def _is_darwin():
+    return sys.platform == 'darwin'
+
+
 def _safe_names():
-    return LINUX_SAFE if _is_linux() else SAFE
+    if _is_linux():
+        return LINUX_SAFE
+    if _is_darwin():
+        return MACOS_SAFE
+    return SAFE
 
 
 def _reset_cache():
@@ -97,6 +120,7 @@ def _reset_cache():
     _on[0] = None
     _on_dir[0] = None
     _bwrap_cache[0] = None
+    _seatbelt_cache[0] = None
 
 
 def own_dir():
@@ -135,7 +159,7 @@ def on():
         _on[0] = False
     if _on[0] is None:
         path = udir / SWITCH
-        if _is_linux():
+        if _is_linux() or _is_darwin():
             if not path.exists():
                 _on[0] = False
                 return False
@@ -192,6 +216,15 @@ def told():
             return IN_ON_LINUX
         bwrap_path, _ = probe_bwrap()
         return IN_OFF_LINUX if bwrap_path else ''
+    if _is_darwin():
+        try:
+            lit = on()
+        except OSError:
+            return IN_BAD
+        if lit:
+            return IN_ON_MACOS
+        sb_path, _ = probe_seatbelt()
+        return IN_OFF_MACOS if sb_path else ''
     if os.name != 'nt':
         return ''
     try:
@@ -223,6 +256,21 @@ def status():
             bwrap=str(bwrap_path) if bwrap_path else '',
             bwrap_reason=bwrap_reason,
         )
+    if _is_darwin():
+        sb_path, sb_reason = probe_seatbelt()
+        supported = bool(sb_path)
+        safe = _safe_names()
+        return dict(
+            ok=True, on=lit, pending=False,
+            works=[_title(n) for n in names if n in safe],
+            stops=[_title(n) for n in names if n not in safe],
+            login='隔离里的 AI 成员使用独立配置目录，需要单独登录',
+            notes=list(NOTICES), problem=bad,
+            windows=False, supported=supported,
+            backend='seatbelt' if supported else None,
+            seatbelt=str(sb_path) if sb_path else '',
+            seatbelt_reason=sb_reason,
+        )
     return dict(ok=True, on=lit, pending=not lit and _list_path().exists(), works=[_title(n) for n in names if n in SAFE], stops=[_title(n) for n in names if n not in SAFE],
                 login='隔离里的 Claude Code 要另外登录', notes=list(NOTICES), problem=bad, windows=os.name == 'nt',
                 supported=os.name == 'nt', backend='windows' if os.name == 'nt' else None)
@@ -234,7 +282,7 @@ def home(name):
     try:
         if name not in _safe_names() or not on():
             return None
-        if _is_linux() and name == 'opencode':
+        if (_is_linux() or _is_darwin()) and name == 'opencode':
             return own_dir() / 'opencode' / 'config' / 'opencode'
         return own_dir() / name
     except OSError:
@@ -253,10 +301,12 @@ def _project(cwd):
 
 
 def spawn(name, args, work=None, **kw):
-    """Start a member's harness `name` (None: a member's own command, a check it wrote) inside the OS sandbox (Windows Low integrity
-    or Linux Bubblewrap). Popen-compatible."""
+    """Start a member's harness `name` (None: a member's own command, a check it wrote) inside the OS sandbox (Windows Low integrity,
+    Linux Bubblewrap, or macOS Seatbelt). Popen-compatible."""
     if _is_linux():
         return _spawn_linux(name, args, work=work, **kw)
+    if _is_darwin():
+        return _spawn_macos(name, args, work=work, **kw)
     if name is not None and name not in SAFE:
         raise Blocked(0, NOT_YET.format(name=_title(name)))
     if open_to_low := [p for p in kept() if p.exists() and low_may_write(p)]:   # unpacked where Low may write (LocalLow, a labelled folder)
@@ -545,7 +595,7 @@ def restore():
 
 
 def turn_on():
-    """The user's command: enable OS isolation (Windows mandatory labels + switch, or Linux bwrap probe + switch)."""
+    """The user's command: enable OS isolation (Windows mandatory labels + switch, Linux bwrap, or macOS Seatbelt)."""
     if _is_linux():
         bwrap_path, reason = probe_bwrap(force=True)
         if not bwrap_path:
@@ -557,6 +607,25 @@ def turn_on():
         path = udir / SWITCH
         tmp = path.with_name(f'{SWITCH}.{os.getpid()}.tmp')
         tmp.write_text(json.dumps(dict(on=True, backend='bwrap'), ensure_ascii=False), encoding='utf-8')
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        _on[0] = True
+        _on_dir[0] = udir
+        return
+    if _is_darwin():
+        sb_path, reason = probe_seatbelt(force=True)
+        if not sb_path:
+            raise Blocked(0, f'macOS Seatbelt 安全隔离不可用：{reason}')
+        own = own_dir()
+        (own / 'tmp').mkdir(parents=True, exist_ok=True)
+        udir = user_dir()
+        udir.mkdir(parents=True, exist_ok=True)
+        path = udir / SWITCH
+        tmp = path.with_name(f'{SWITCH}.{os.getpid()}.tmp')
+        tmp.write_text(json.dumps(dict(on=True, backend='seatbelt'), ensure_ascii=False), encoding='utf-8')
         try:
             os.chmod(tmp, 0o600)
         except OSError:
@@ -582,7 +651,7 @@ def turn_off():
     (user_dir() / SWITCH).unlink(missing_ok=True)
     _on[0] = False
     _on_dir[0] = user_dir()
-    if _is_linux():
+    if _is_linux() or _is_darwin():
         return []
     return restore()
 
@@ -1065,6 +1134,328 @@ def _spawn_linux(name, args, work=None, **kw):
     return subprocess.Popen(bwrap_cmd, env=env, **kw)
 
 
+# ---- macOS Seatbelt (/usr/bin/sandbox-exec) sandbox ---------------------------------------------------------------------------------
+
+def _canonical_or_raw(path):
+    """解析路径（若目标尚不存在，规范解析最近已存在的祖先目录再拼接尾段），对应 half-pi seatbelt.rs canonical_or_raw。"""
+    p = Path(path)
+    try:
+        if p.exists():
+            return Path(os.path.realpath(p))
+    except OSError:
+        pass
+    cur = Path('/') if p.is_absolute() else Path.cwd()
+    for part in p.parts:
+        if part in ('/', ''):
+            continue
+        if part == '.':
+            continue
+        if part == '..':
+            try:
+                if cur.exists():
+                    cur = Path(os.path.realpath(cur))
+            except OSError:
+                pass
+            cur = cur.parent
+        else:
+            cur = cur / part
+            try:
+                if cur.exists():
+                    cur = Path(os.path.realpath(cur))
+            except OSError:
+                pass
+    return cur
+
+
+def _sbpl_escape(path, label):
+    raw = os.fspath(path)
+    if not raw or not os.path.isabs(raw) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise Blocked(0, f'Seatbelt 路径无效（{label}）：{raw!r}')
+    return raw.replace('\\', '\\\\').replace('"', '\\"')
+
+
+def _sbpl_variants(path):
+    """返回路径的规范形式与原始绝对路径（如 /private/tmp 与 /tmp 不同时两者都覆盖）。"""
+    abs_p = Path(os.path.abspath(os.fspath(path)))
+    canon = _canonical_or_raw(abs_p)
+    out = [canon]
+    if abs_p != canon:
+        out.append(abs_p)
+    return out
+
+
+def probe_seatbelt(force=False):
+    """探测并返回 (可信 /usr/bin/sandbox-exec 路径或 None, 失败原因)。结果在进程内缓存。"""
+    if not _is_darwin():
+        return None, '当前平台不是 macOS，不支持 Seatbelt 沙箱'
+    if not force and _seatbelt_cache[0] is not None:
+        return _seatbelt_cache[0]
+    try:
+        path = trusted_binary(SEATBELT_BIN)
+    except OSError as exc:
+        _seatbelt_cache[0] = (None, f'无法使用 {SEATBELT_BIN}（{exc}）')
+        return _seatbelt_cache[0]
+    proc = subprocess.Popen(
+        [str(path), '-p', '(version 1)(allow default)', '--', '/usr/bin/true'],
+        env={},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        rc = proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+        _seatbelt_cache[0] = (None, 'Seatbelt 探针超时（2 秒）')
+        return _seatbelt_cache[0]
+    if rc == 0:
+        _seatbelt_cache[0] = (path, '')
+    else:
+        _seatbelt_cache[0] = (None, f'Seatbelt 探针失败（退出码 {rc}）')
+    return _seatbelt_cache[0]
+
+
+def _macos_sensitive_paths(home_real):
+    """返回 (explicit_paths, default_paths)：macOS Seatbelt 下必须拒绝读写的敏感目录。"""
+    explicit = list(user_places())
+    app_support = home_real / 'Library' / 'Application Support' / '小薇'
+    explicit.extend([
+        app_support,
+        app_support / '窗口',
+    ])
+    defaults = [
+        home_real / '.ssh',
+        home_real / '.gnupg',
+        home_real / '.aws',
+    ]
+    return explicit, defaults
+
+
+def _render_seatbelt_profile(
+    writable_dirs,
+    writable_files,
+    denied_dirs,
+    read_exceptions,
+    write_dir_exceptions,
+    write_file_exceptions,
+):
+    """渲染 macOS Seatbelt Scheme (.sb) 策略文本（参考 half-pi seatbelt.rs，后匹配规则覆盖先匹配规则）。"""
+    lines = [
+        '(version 1)',
+        '(deny default)',
+        '(allow process*)',
+        '(allow signal (target self))',
+        '(allow sysctl-read)',
+        '(allow mach-lookup)',
+        '(allow ipc-posix-shm*)',
+        '(allow file-read*)',
+        '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper"))',
+    ]
+    seen_wdirs = set()
+    for d in writable_dirs:
+        for v in _sbpl_variants(d):
+            esc = _sbpl_escape(v, 'writable_dir')
+            if esc not in seen_wdirs:
+                seen_wdirs.add(esc)
+                lines.append(f'(allow file-write* (subpath "{esc}"))')
+
+    seen_wfiles = set()
+    for f in writable_files:
+        for v in _sbpl_variants(f):
+            esc = _sbpl_escape(v, 'writable_file')
+            if esc not in seen_wfiles:
+                seen_wfiles.add(esc)
+                lines.append(f'(allow file-write* (literal "{esc}"))')
+
+    # 敏感路径拒访规则放在放行之后：后匹配覆盖先匹配
+    seen_denied = set()
+    for d in denied_dirs:
+        for v in _sbpl_variants(d):
+            esc = _sbpl_escape(v, 'denied_dir')
+            if esc not in seen_denied:
+                seen_denied.add(esc)
+                lines.append(f'(deny file-read* file-write* (subpath "{esc}"))')
+
+    # 受控例外（例如当 own_dir 或 programs_dir 位于 ~/Library/Application Support/小薇 之下时，仅放行这些最小子目录）
+    seen_rexc = set()
+    for d in read_exceptions:
+        for v in _sbpl_variants(d):
+            esc = _sbpl_escape(v, 'allowed_read_exception')
+            if esc not in seen_rexc:
+                seen_rexc.add(esc)
+                lines.append(f'(allow file-read* (subpath "{esc}"))')
+
+    seen_wexc = set()
+    for d in write_dir_exceptions:
+        for v in _sbpl_variants(d):
+            esc = _sbpl_escape(v, 'allowed_write_exception')
+            if esc not in seen_wexc:
+                seen_wexc.add(esc)
+                lines.append(f'(allow file-read* file-write* (subpath "{esc}"))')
+
+    seen_wfexc = set()
+    for f in write_file_exceptions:
+        for v in _sbpl_variants(f):
+            esc = _sbpl_escape(v, 'allowed_write_file_exception')
+            if esc not in seen_wfexc:
+                seen_wfexc.add(esc)
+                lines.append(f'(allow file-read* file-write* (literal "{esc}"))')
+
+    lines.append('(allow network*)')
+    return '\n'.join(lines) + '\n'
+
+
+def _write_seatbelt_profile(profile_text):
+    """将渲染好的 .sb 策略原子写入按内容哈希命名的私有缓存文件（0700 目录、0600 文件，拒绝符号链接）。"""
+    uid = os.getuid() if hasattr(os, 'getuid') else 0
+    base = Path('/tmp') if os.path.isdir('/tmp') else Path(tempfile.gettempdir())
+    cache_dir = base / f'viola-seatbelt-{uid}'
+    if os.path.islink(cache_dir):
+        raise Blocked(0, f'Seatbelt 策略目录是符号链接，拒绝使用：{cache_dir}')
+    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        pass
+    digest = hashlib.sha256(profile_text.encode('utf-8')).hexdigest()[:16]
+    target = cache_dir / f'profile-{digest}.sb'
+    raw = profile_text.encode('utf-8')
+    if os.path.lexists(target):
+        if os.path.islink(target):
+            raise Blocked(0, f'Seatbelt 策略文件是符号链接，拒绝使用：{target}')
+        try:
+            if target.read_bytes() == raw:
+                return target
+        except OSError:
+            pass
+    tmp = cache_dir / f'.profile-{digest}.{os.getpid()}.tmp'
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, 'wb') as fh:
+            fd = -1
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def _spawn_macos(name, args, work=None, **kw):
+    """在 macOS Seatbelt（/usr/bin/sandbox-exec）安全沙箱中启动子进程。Popen 兼容。"""
+    if name is not None and name not in MACOS_SAFE:
+        raise Blocked(0, NOT_YET_MACOS.format(name=_title(name)))
+    sb_path, reason = probe_seatbelt()
+    if not sb_path:
+        raise Blocked(0, f'安全隔离开着，但 macOS Seatbelt 沙箱不可用（{reason}），软件未启动该成员。')
+    if isinstance(args, (str, os.PathLike)):
+        argv = [os.fspath(args)]
+    else:
+        argv = [os.fspath(a) for a in args]
+    if not argv:
+        raise Blocked(0, '命令为空，无法在安全隔离中启动。')
+
+    raw_cwd = kw.pop('cwd', None)
+    kw.pop('creationflags', None)
+    if work is not None:
+        work_real = Path(work).resolve()
+        cwd_real = Path(raw_cwd).resolve() if raw_cwd else work_real
+        if not cwd_real.is_relative_to(work_real):
+            raise Blocked(0, OUTSIDE)
+    else:
+        if not raw_cwd:
+            raise Blocked(0, OUTSIDE)
+        cwd_real = Path(raw_cwd).resolve()
+        work_real = _linux_project(cwd_real)
+        if work_real is None:
+            raise Blocked(0, OUTSIDE)
+
+    if not work_real.is_dir() or work_real == Path('/'):
+        raise Blocked(0, OVER.format(path=work_real))
+    for protected in kept():
+        try:
+            prot_real = Path(protected).resolve()
+            if prot_real.is_relative_to(work_real):
+                raise Blocked(0, OVER.format(path=work_real))
+        except OSError:
+            continue
+
+    own = own_dir().resolve()
+    tmp = own / 'tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    base_env = dict(kw.pop('env', None) or os.environ)
+    home_real = Path(os.path.realpath(base_env.get('HOME') or str(Path.home())))
+    member_env, _member_ro, member_rw = _linux_prepare_member_home(name, own)
+    env = dict(base_env, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp), **member_env)
+
+    explicit_sens, default_sens = _macos_sensitive_paths(home_real)
+    denied_dirs = []
+    for raw_p, is_explicit in [(p, True) for p in explicit_sens] + [(p, False) for p in default_sens]:
+        canon = _canonical_or_raw(raw_p)
+        overlap_work = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon) or canon.is_relative_to(work_real)
+        if is_explicit and overlap_work:
+            raise Blocked(0, OVER.format(path=work_real))
+        if overlap_work or str(canon) in ('/', '/tmp', '/private/tmp', '/Users', str(home_real)):
+            continue
+        denied_dirs.append(canon)
+
+    writable_dirs = [work_real, tmp]
+    writable_files = []
+    for p in member_rw:
+        rp = _canonical_or_raw(p)
+        if rp.is_file():
+            writable_files.append(rp)
+        else:
+            writable_dirs.append(rp)
+
+    # 若 programs_dir 或 own_dir 落在某个 denied_dirs（如 ~/Library/Application Support/小薇）下，
+    # 仅放行它们自身，绝不放行 user_dir() 或敏感根目录本身。
+    def _inside_denied(candidate):
+        return any(candidate != d and candidate.is_relative_to(d) for d in denied_dirs)
+
+    read_exceptions = []
+    pdir = _canonical_or_raw(programs_dir())
+    if pdir.is_dir() and _inside_denied(pdir):
+        read_exceptions.append(pdir)
+    if _inside_denied(own):
+        read_exceptions.append(own)
+
+    write_dir_exceptions = [d for d in writable_dirs if d != work_real and _inside_denied(d)]
+    write_file_exceptions = [f for f in writable_files if _inside_denied(f)]
+
+    profile_text = _render_seatbelt_profile(
+        writable_dirs=writable_dirs,
+        writable_files=writable_files,
+        denied_dirs=denied_dirs,
+        read_exceptions=read_exceptions,
+        write_dir_exceptions=write_dir_exceptions,
+        write_file_exceptions=write_file_exceptions,
+    )
+    profile_path = _write_seatbelt_profile(profile_text)
+    sb_cmd = [str(sb_path), '-f', str(profile_path), '--', *argv]
+
+    kw.setdefault('start_new_session', True)
+    return subprocess.Popen(sb_cmd, cwd=str(cwd_real), env=env, **kw)
+
+
 def main(argv):
     sys.stdout.reconfigure(encoding='utf-8')
     what = argv[0] if argv else 'status'
@@ -1076,12 +1467,18 @@ def main(argv):
             return 1
         if _is_linux():
             print(*NOTICES, f'开好了（Linux Bubblewrap 沙箱隔离）：开关写在 {user_dir() / SWITCH}，重开软件后成员将在 bwrap 命名空间隔离中运行。关掉：python -B -m core.bases.lowbox off', sep='\n')
+        elif _is_darwin():
+            print(*NOTICES, f'开好了（macOS Seatbelt 沙箱隔离）：开关写在 {user_dir() / SWITCH}，重开软件后成员将在 sandbox-exec 隔离中运行。关掉：python -B -m core.bases.lowbox off', sep='\n')
         else:
             print(*NOTICES, f'开好了：贴了标签的文件夹记在 {_list_path()}，重开软件后成员以低完整性起。关掉并全部还原：python -B -m core.bases.lowbox off', sep='\n')
     elif what == 'off':
         if _is_linux():
             turn_off()
             print('关好了，Linux Bubblewrap 安全隔离已关闭。')
+            return 0
+        if _is_darwin():
+            turn_off()
+            print('关好了，macOS Seatbelt 安全隔离已关闭。')
             return 0
         print('还原前先停掉所有在干活的成员：项目的标签去掉以后，正在跑的成员就写不了项目了。')
         problems = turn_off()
@@ -1094,6 +1491,10 @@ def main(argv):
         if _is_linux():
             bwrap_path, reason = probe_bwrap()
             info = f'bwrap：{bwrap_path}' if bwrap_path else f'bwrap 不可用（{reason}）'
+            print(*NOTICES, f'开关：{"开" if lit else "关"}；{info}', sep='\n')
+        elif _is_darwin():
+            sb_path, reason = probe_seatbelt()
+            info = f'sandbox-exec：{sb_path}' if sb_path else f'sandbox-exec 不可用（{reason}）'
             print(*NOTICES, f'开关：{"开" if lit else "关"}；{info}', sep='\n')
         else:
             items = load()

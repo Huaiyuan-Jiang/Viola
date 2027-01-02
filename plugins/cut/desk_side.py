@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -313,6 +314,8 @@ HEARS = ('CREATOR_TRANSCRIBE_CMD', 'CREATOR_TRANSCRIBE_TIMED_CMD', 'CREATOR_TRAN
 ASR = (
     ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
     if os.name == 'nt' else
+    ('libsherpa-onnx-c-' + 'ap' + 'i.dylib', 'libonnxruntime.dylib', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+    if sys.platform == 'darwin' else
     ('libsherpa-onnx-c-' + 'ap' + 'i.so', 'libonnxruntime.so', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
 )   # what the software's own local transcription needs (plugins/material/local_asr.py FILES, which this plugin may not import)
 

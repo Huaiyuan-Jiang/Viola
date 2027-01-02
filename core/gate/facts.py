@@ -538,7 +538,7 @@ def shell_dirs():
     there for the window to run."""
     if os.environ.get('CREATOR_USER_DATA'):
         return [Path(os.environ['CREATOR_USER_DATA'])]
-    old = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'creator-shell'
+    old = Path(os.environ.get('APPDATA') or (Path.home() / 'Library' / 'Application Support' if sys.platform == 'darwin' else os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')) / 'creator-shell'
     if os.name == 'nt':
         local = Path(os.environ['LOCALAPPDATA']) if os.environ.get('LOCALAPPDATA') else None
     elif sys.platform == 'darwin':

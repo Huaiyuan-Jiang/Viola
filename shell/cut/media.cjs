@@ -218,7 +218,7 @@ function prune(dir,max,re){try{const all=fs.readdirSync(dir).filter(n=>re.test(n
 // 只用显卡编码（N 卡全程在显卡上：cuda 解码、缩小、h264_nvenc；别的显卡 d3d11va 解码，h264_qsv 或 h264_amf 编码），都转不了就照旧放原片，不用处理器编码。
 // 起点不是 0 的片源不转（换成副本以后时间会差开头那一截）。一次只转一份，放用户目录的 cut-proxy，按真实路径、大小、修改时间认；总量超过 2 GB 删最久没用的。
 let proxyDir=null,proxyChain=Promise.resolve(),proxyEnc,proxyFails=0;const proxyJobs=new Map(),proxyOk=new Map();const PROXY_MAX=2*1024**3;
-const PROXY_ENCODERS=['h264_nvenc','h264_qsv','h264_amf'];
+const PROXY_ENCODERS=process.platform==='darwin'?['h264_videotoolbox']:['h264_nvenc','h264_qsv','h264_amf'];
 function proxyArgs(enc,how,abs,out){const tail=['-map','0:v:0','-map','0:a:0?','-g','15','-bf','0','-b:v','1500k','-maxrate','3000k','-bufsize','3000k','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','-f','mp4','-y',out];
   const head=['-hide_banner','-nostdin','-loglevel','error','-dts_delta_threshold','1000000'];   // 最后那个数：中间断过十几秒的 ts 照原来的时刻转，和导出对得上（export.cjs 的 GAP）
   // 一个线程、少留几帧（-extra_hw_frames、-surfaces、不往前看）：峰值内存小一截，CPU 时间也不多花

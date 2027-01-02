@@ -206,8 +206,8 @@ def canvas_from(work, ep, size, fps):
 
 # ---------- 字体 ----------
 
-DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc'),
-                 'bold': ('msyhbd.ttc', 'PingFang.ttc', 'NotoSansCJK-Bold.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc')}
+DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf'),
+                 'bold': ('msyhbd.ttc', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf', 'NotoSansCJK-Bold.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf')}
 
 
 def system_fonts():
@@ -216,7 +216,7 @@ def system_fonts():
     if sys.platform == 'win32':
         out.append(Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
     else:
         out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts'),
                 Path.home() / '.local' / 'share' / 'fonts', Path.home() / '.fonts']

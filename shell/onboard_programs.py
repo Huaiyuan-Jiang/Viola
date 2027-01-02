@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -86,6 +87,8 @@ def programs_dir(env=None):
 ASR_FILES = (
     ('sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
     if os.name == 'nt' else
+    ('libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+    if sys.platform == 'darwin' else
     ('libsherpa-onnx-c-api.so', 'libonnxruntime.so', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
 )
 

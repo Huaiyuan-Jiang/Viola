@@ -75,7 +75,7 @@ async function look(file,{F=shellFile(),missing=missingFonts,mine=version()}={})
 const FONT_DIRS=(env=process.env)=>process.platform==='win32'
   ?[path.join(env.SystemRoot||env.windir||'C:\\Windows','Fonts'),...(env.LOCALAPPDATA?[path.join(env.LOCALAPPDATA,'Microsoft','Windows','Fonts')]:[])]
   :process.platform==='darwin'
-    ?['/System/Library/Fonts','/Library/Fonts',path.join(os.homedir(),'Library','Fonts')]
+    ?['/System/Library/Fonts','/System/Library/Fonts/Supplemental','/Library/Fonts',path.join(os.homedir(),'Library','Fonts')]
     :['/usr/share/fonts','/usr/local/share/fonts',path.join(os.homedir(),'.local','share','fonts')];
 const ALWAYS=new Set(['serif','sans-serif','monospace','cursive','fantasy','system-ui']);
 const fold=s=>String(s).normalize('NFKC').trim().toLowerCase();

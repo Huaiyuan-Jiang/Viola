@@ -42,8 +42,8 @@ RECORD = '.verified.json'
 BINARY = ('.exe', '.dll', '.node', '.wasm')   # 每次运行前都重算 sha256 的文件
 CODE = BINARY + ('.js', '.mjs', '.cjs', '.json')   # 装好以后多出来就不认的文件（Node 会先找到多出来的 .js）
 OK, BAD_ARGS, NOT_READY, NO_ENCODER, NO_BROWSER, RENDER_FAILED, CANCELLED, MISMATCH, WEB_REFS, NO_SCULTA, SCULTA_SCRIPT = 0, 2, 10, 11, 12, 13, 14, 15, 16, 20, 21
-ENCODERS = ('nvenc', 'qsv', 'amf')   # 和 HyperFrames 自己探的先后一样（它还会探 videotoolbox、vaapi，Windows 上没有）
-ENCODER_TITLE = dict(nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
+ENCODERS = ('videotoolbox', 'nvenc', 'qsv', 'amf') if sys.platform == 'darwin' else ('nvenc', 'qsv', 'amf')
+ENCODER_TITLE = dict(videotoolbox='Apple VideoToolbox 硬件编码', nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
 QUALITY = ('draft', 'standard', 'high')
 STALL = 900   # 渲染这么多秒没有任何进展就当卡死，停掉（电脑上别的渲染排队时 ffmpeg 可能被冻住好几分钟，5 分钟太短）
 CPU_RETRIES = 2   # HyperFrames 自己探显卡编码偶尔超时、要退回处理器编码时，停掉重来几次
@@ -151,9 +151,20 @@ def electron():
             return Path(app[0])
     except ValueError:
         pass
-    name = 'electron.exe' if os.name == 'nt' else 'electron'
-    exe = ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / name
-    return exe if exe.is_file() else None
+    pkg = ROOT / 'shell' / 'node_modules' / 'electron'
+    try:
+        named = (pkg / 'path.txt').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeDecodeError):
+        named = ''
+    fallback = 'electron.exe' if os.name == 'nt' else ('Electron.app/Contents/MacOS/Electron' if sys.platform == 'darwin' else 'electron')
+    for rel in dict.fromkeys(n for n in (named, fallback) if n):
+        p = Path(rel)
+        if p.is_absolute() or '..' in p.parts:
+            continue
+        exe = pkg / 'dist' / p
+        if exe.is_file():
+            return exe
+    return None
 
 
 def edge():
@@ -164,6 +175,18 @@ def edge():
                 if exe.is_file():
                     return exe
         return None
+    if sys.platform == 'darwin':
+        apps = (
+            'Google Chrome.app/Contents/MacOS/Google Chrome',
+            'Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+            'Chromium.app/Contents/MacOS/Chromium',
+            'Brave Browser.app/Contents/MacOS/Brave Browser',
+        )
+        for root in (Path('/Applications'), Path.home() / 'Applications'):
+            for rel in apps:
+                exe = root / rel
+                if exe.is_file() and os.access(exe, os.X_OK):
+                    return exe
     for cand in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'):
         found = shutil.which(cand)
         if found:
@@ -269,14 +292,16 @@ def run_tree(argv, timeout, env=None, cwd=None):
 
 
 def probe_encoder(ffmpeg, width=1280, height=720):
-    """按 HyperFrames 自己的探法（同样的参数）依次试 N 卡、核显、A 卡，回第一个打得开的；都不行回 None。"""
+    """按 HyperFrames 自己的探法（同样的参数）依次试硬件编码器，回第一个打得开的；都不行回 None。"""
     width, height = width + width % 2, height + height % 2
     for enc in ENCODERS:
         argv = [str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', f'color=size={width}x{height}:rate=1:duration=1',
                 '-frames:v', '1', '-an', '-pix_fmt', 'yuv420p', '-c:v', f'h264_{enc}']
         if enc == 'amf':
             argv += ['-rc', 'cqp', '-qp_i', '28', '-qp_p', '28']
-        argv += ['-bf', '0', '-f', 'null', '-']
+        if enc != 'videotoolbox':
+            argv += ['-bf', '0']
+        argv += ['-f', 'null', '-']
         code, _, _ = run_quiet(argv, PROBE_WAIT)
         if code == 0:
             return enc
@@ -709,8 +734,23 @@ def ready_or_say(m, key):
 
 
 def kill_tree(pid):
-    if pid:
+    if not pid:
+        return
+    if os.name == 'nt':
         run_quiet(['taskkill', '/PID', str(int(pid)), '/T', '/F'], 20)
+        return
+    import signal
+    try:
+        pgid = os.getpgid(int(pid))
+        if pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+            return
+    except OSError:
+        pass
+    try:
+        os.kill(int(pid), signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def output_check(ffprobe, path):

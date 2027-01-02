@@ -35,6 +35,7 @@ SAME = 0.6           # 相邻两格的字像到这个程度算同一句（认错
 MIDDLE = (0.3, 0.7)  # 字幕横着居中：一行字的中点不在这一段、又不到半个画面宽的，多半是片头字幕表、招牌这类，不收（--any 全收）
 SCRIPT = Path(__file__).resolve().with_name('ocr.ps1')
 LINUX_SCRIPT = Path(__file__).resolve().with_name('ocr_linux.py')
+MACOS_SCRIPT = Path(__file__).resolve().with_name('ocr_macos.py')
 CJK = re.compile(r'(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])')   # Windows 认中文时字和字之间带空格：去掉中文之间的，英文词之间的留着
 NOISE = re.compile(r'[\s\W_]+', re.U)
 
@@ -267,6 +268,9 @@ def ocr(args, ctx, background=False, deadline=None):
     if os.name == 'nt':
         if not shell or not SCRIPT.is_file():
             missing = '找不到 Windows PowerShell 或认字脚本'
+    elif sys.platform == 'darwin':
+        if not MACOS_SCRIPT.is_file() and not LINUX_SCRIPT.is_file():
+            missing = '找不到 macOS 离线认字脚本（ocr_macos.py）'
     elif not LINUX_SCRIPT.is_file():
         missing = '找不到 Linux 离线认字脚本（ocr_linux.py）'
     folder = main.own_folder(work, str(main.own_folder(work, ctx['scratch']) / ('look_' + uuid.uuid4().hex[:12])))
@@ -323,6 +327,8 @@ def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, backgro
                 if os.name == 'nt':
                     cmd = [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
                            '-Dir', str(sub), '-Out', str(result)] + (['-Lang', a.lang] if a.lang else [])
+                elif sys.platform == 'darwin' and MACOS_SCRIPT.is_file():
+                    cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--dir', str(sub), '--out', str(result)] + (['--lang', a.lang] if a.lang else [])
                 else:
                     cmd = [sys.executable, '-B', str(LINUX_SCRIPT), '--dir', str(sub), '--out', str(result)] + (['--lang', a.lang] if a.lang else [])
                 code, _, err = media.run(cmd, timeout=3600)

@@ -128,7 +128,8 @@ def electron_program(root=None):
         named = (package / 'path.txt').read_text(encoding='utf-8').strip()
     except (OSError, UnicodeDecodeError):
         named = ''
-    for name in dict.fromkeys(n for n in (named, 'electron.exe' if os.name == 'nt' else 'electron') if n):
+    default_name = 'electron.exe' if os.name == 'nt' else ('Electron.app/Contents/MacOS/Electron' if sys.platform == 'darwin' else 'electron')
+    for name in dict.fromkeys(n for n in (named, default_name) if n):
         rel = Path(name)
         if rel.is_absolute() or '..' in rel.parts:
             continue
@@ -162,7 +163,8 @@ def find_cut_app(env=None, root=None):
             return dict(app=app, source='env', ignored=False, missing=[])
     shell = root / 'shell'
     exe = electron_program(root)
-    missing = [] if exe is not None else [str(shell / 'node_modules' / 'electron' / 'dist' / ('electron.exe' if os.name == 'nt' else 'electron'))]
+    default_name = 'electron.exe' if os.name == 'nt' else ('Electron.app/Contents/MacOS/Electron' if sys.platform == 'darwin' else 'electron')
+    missing = [] if exe is not None else [str(shell / 'node_modules' / 'electron' / 'dist' / default_name)]
     missing += [str(p) for p in (shell / 'main.cjs', shell / 'cut' / 'headless.cjs') if not p.is_file()]
     if missing:
         return dict(app=None, source=None, ignored=bool(given), missing=missing)
@@ -350,7 +352,13 @@ def effective_user_dir(user_dir=None, env=None):
         return Path(env['CREATOR_USER_DIR']).resolve()
     from core import old_folders   # the folder under the earlier product name moves here the first time
     old_folders.folders(env)
-    return Path(env.get('APPDATA') or Path.home() / '.config') / USER_DIR_NAME
+    if env.get('APPDATA'):
+        base = Path(env['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / USER_DIR_NAME
 
 
 def fenced_words(message):

@@ -35,6 +35,8 @@ EXIT = dict(usage=2, media=3, missing=30, broken=31)
 C_HEADER = 'c-' + 'ap' + 'i.h'
 if os.name == 'nt':
     C_LIB, ORT_LIB = 'sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll'
+elif sys.platform == 'darwin':
+    C_LIB, ORT_LIB = 'libsherpa-onnx-c-' + 'ap' + 'i.dylib', 'libonnxruntime.dylib'
 else:
     C_LIB, ORT_LIB = 'libsherpa-onnx-c-' + 'ap' + 'i.so', 'libonnxruntime.so'
 FILES = (C_LIB, ORT_LIB, C_HEADER, 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
@@ -148,7 +150,7 @@ class Engine:
         self._ort_lib = None
         try:
             if os.name != 'nt':
-                # Linux 下先以 RTLD_GLOBAL 预加载同目录 libonnxruntime.so，避免受 RPATH/系统路径差异影响
+                # Linux / macOS 下先以 RTLD_GLOBAL 预加载同目录 libonnxruntime，避免受 RPATH / @loader_path 差异影响
                 self._ort_lib = ctypes.CDLL(str(folder / ORT_LIB), mode=ctypes.RTLD_GLOBAL)
             self.lib = ctypes.CDLL(str(folder / C_LIB))
         except OSError as e:

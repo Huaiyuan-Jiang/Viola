@@ -94,7 +94,7 @@ const jobs=new Map();   // 名字 -> {state:'queued'|'running'|'done'|'failed', 
 const JOB_MAX=500;
 let playing=null,overBudget=false;   // 播放器最近取的那份，拖动进度条还会再取
 let chain=Promise.resolve(),encoderOk=null;
-const ENCODERS=['h264_nvenc','h264_qsv','h264_amf'];
+const ENCODERS=process.platform==='darwin'?['h264_videotoolbox']:['h264_nvenc','h264_qsv','h264_amf'];
 function encoders(){const want=process.env.CREATOR_FILES_ENCODER;if(want&&ENCODERS.includes(want))return [want];return encoderOk?[encoderOk,...ENCODERS.filter(x=>x!==encoderOk)]:ENCODERS.slice();}
 const sizeOf=f=>{try{return fs.statSync(f).size;}catch{return 0;}};
 function cachedJob(key){
@@ -133,6 +133,7 @@ function encArgs(enc){
   if(enc==='h264_nvenc')return ['-c:v','h264_nvenc','-preset','p4','-rc','vbr','-cq','23','-b:v','0','-maxrate','20M','-bufsize','40M'];
   if(enc==='h264_qsv')return ['-c:v','h264_qsv','-preset','medium','-global_quality','23','-bf','0'];   // 不带 B 帧：有一帧停了很久的录屏，带着会把停住前后那两帧的时刻写错
   if(enc==='h264_amf')return ['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','22','-qp_p','24'];
+  if(enc==='h264_videotoolbox')return ['-c:v','h264_videotoolbox','-q:v','65','-pix_fmt','yuv420p'];
   return ['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','20M','-bufsize','40M'];
 }
 const CPU='libx264';

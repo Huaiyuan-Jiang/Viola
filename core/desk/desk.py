@@ -254,7 +254,7 @@ class Desk:
         if argv is not command and (defaults := model_kit.SERVICES.get(command[0].lstrip('@'), {}).get('later_defaults')):
             argv.extend(defaults(self.work, self.number_of(seat), command))   # only the installed plugin's waiter
         member = self.seats.get(seat, {}).get('base')
-        if member and argv is command and (os.name == 'nt' or sys.platform.startswith('linux')):   # a plugin, named with its @ or without, is no member's own command
+        if member and argv is command and (os.name == 'nt' or sys.platform.startswith('linux') or sys.platform == 'darwin'):   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox
             if lowbox.on():
                 import tempfile

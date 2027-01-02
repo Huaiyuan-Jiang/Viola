@@ -17,6 +17,7 @@ from .common import masked_along, select_cmd, HIDE, Bad, arg_error, inside, own_
 
 SCRIPT = Path(__file__).with_name('find.ps1')
 LINUX_SCRIPT = Path(__file__).resolve().parents[1] / 'look' / 'ocr_linux.py'
+MACOS_SCRIPT = Path(__file__).resolve().parents[1] / 'look' / 'ocr_macos.py'
 STILL = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff')
 USAGE = ('gfx find 素材 ["要找的字" …] [--frame 帧号，图片不用写]：认出图上的字，按标点补全所在短语，给出原文、前后文和比例框（x,y,w,h），给一条能照抄的 gfx mark；'
          '不写字就列出整张图认出的每一行和位置。画红框时也可以直接写 gfx mark 素材 --find "原文短句"，跨行也连写。'
@@ -73,6 +74,10 @@ def read(work, rel, path, info, frame):
         shell = powershell()
         if not shell:
             raise Bad('位置未核，认字要用 Windows 自带的文字识别，这台电脑上没有。照旧用 gfx mark 素材 --grid 出坐标格子图读坐标。')
+    elif sys.platform == 'darwin':
+        shell = None
+        if not MACOS_SCRIPT.is_file() and not LINUX_SCRIPT.is_file():
+            raise Bad('位置未核，找不到 macOS 文字识别脚本（ocr_macos.py）。照旧用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     else:
         shell = None
         if not LINUX_SCRIPT.is_file():
@@ -111,6 +116,8 @@ def read(work, rel, path, info, frame):
     try:
         if os.name == 'nt':
             ocr_cmd = [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT), '-Img', str(png), '-Out', str(out)]
+        elif sys.platform == 'darwin' and MACOS_SCRIPT.is_file():
+            ocr_cmd = [sys.executable, '-B', str(MACOS_SCRIPT), '--img', str(png), '--out', str(out)]
         else:
             ocr_cmd = [sys.executable, '-B', str(LINUX_SCRIPT), '--img', str(png), '--out', str(out)]
         done = subprocess.run(ocr_cmd,
@@ -130,7 +137,7 @@ def read(work, rel, path, info, frame):
         raise Bad(f'位置未核，{raw.get("detail") or "缺少离线 OCR 模型（PP-OCRv5 ONNX）"}。先用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     if raw.get('error') or 'lines' not in raw:
         detail = f'（{raw.get("detail")}）' if raw.get('detail') else ''
-        engine_name = 'Windows 自带的文字识别' if os.name == 'nt' else 'Linux 离线文字识别'
+        engine_name = 'Windows 自带的文字识别' if os.name == 'nt' else ('macOS Apple Vision 文字识别' if sys.platform == 'darwin' else 'Linux 离线文字识别')
         raise Bad(f'位置未核，{engine_name}这次没认出来{detail}。先用 gfx mark 素材 --grid 出坐标格子图读坐标。')
     lines = []
     for ln in raw.get('lines') or []:

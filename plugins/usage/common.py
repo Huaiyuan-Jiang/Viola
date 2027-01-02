@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 import urllib.request
 
@@ -62,7 +63,17 @@ KEY_NAME = 'DEEPSEEK_API_KEY'
 FOLDER_NAMES = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CREATOR_USER_DIR', 'DSH_HOME')
 
 def user_folder(env=None):
-    return Path((env or {}).get('CREATOR_USER_DIR') or os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home()/'.config')/'小薇')
+    e = env or os.environ
+    given = e.get('CREATOR_USER_DIR') or os.environ.get('CREATOR_USER_DIR')
+    if given:
+        return Path(given)
+    if e.get('APPDATA') or os.environ.get('APPDATA'):
+        base = Path(e.get('APPDATA') or os.environ['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(e.get('XDG_CONFIG_HOME') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / '小薇'
 
 def allowed(may):
     """能看哪几家自己的 Key 和记录，由起这个插件的那一边定（ctx 的 may，软件里只有 core/bases/consent.py 一处在判断）：'*' 是都能看，

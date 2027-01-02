@@ -46,7 +46,9 @@ const PATH_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
 // 核心的用户目录（core/bases/base.py 的 user_dir、shell/program_finder.py 的 user_dir 同一个算法）：找程序的两份记录放这里，成员改不了
 function coreUserDir(env = process.env) {
   if (env.CREATOR_USER_DIR) return env.CREATOR_USER_DIR;
-  return path.join(env.APPDATA || env.XDG_CONFIG_HOME || path.join(require('node:os').homedir(), '.config'), APP);
+  const os = require('node:os');
+  const base = env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')));
+  return path.join(base, APP);
 }
 // 上一遍认程序时在别处找到的 AI 程序所在的文件夹（npm、Scoop、开始菜单的快捷方式指向的……，program_finder.record 的 dirs）：
 // 排在软件代装的那几个后面，不顶掉软件自带的。ffmpeg、Node.js 这些工具不在里面。只收绝对路径、还在的文件夹，读不出来就没有

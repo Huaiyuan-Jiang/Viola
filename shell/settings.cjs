@@ -98,7 +98,9 @@ function serviceOf(env, dir) {
 // （shell/tests/test_onboard_install.py 对过），软件代装在 programs/asr（shell/onboard_install.py），CREATOR_LOCAL_ASR_DIR 可以换地方。文件齐了才算装好。
 const LOCAL_ASR_FILES = process.platform === 'win32'
   ? ['sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx']
-  : ['libsherpa-onnx-c-api.so', 'libonnxruntime.so', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
+  : process.platform === 'darwin'
+    ? ['libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx']
+    : ['libsherpa-onnx-c-api.so', 'libonnxruntime.so', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
 function localOn(env = process.env) {
   const dir = env.CREATOR_LOCAL_ASR_DIR || path.join(require('./onboard-ipc.cjs').programsDir(env), 'asr');
   return LOCAL_ASR_FILES.every(f => { try { return fs.statSync(path.join(dir, ...f.split('/'))).isFile(); } catch { return false; } });
@@ -350,7 +352,7 @@ function programsInfo(dir, f = fs) {
   let names = [];
   try { names = f.readdirSync(dir, {withFileTypes: true}).filter(e => e.isDirectory() && PROGRAM_DIRS.includes(e.name)).map(e => e.name); } catch (e) { names = []; }
   // where：装在哪（这些装了吗、装在哪）。只回带环境变量的写法，不回带用户名的完整路径；改过位置（CREATOR_PROGRAMS_DIR，测试用）时不回
-  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : (process.platform === 'win32' ? '%LOCALAPPDATA%\\小薇\\programs' : (process.env.XDG_DATA_HOME ? '$XDG_DATA_HOME/小薇/programs' : '~/.local/share/小薇/programs'));
+  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : (process.platform === 'win32' ? '%LOCALAPPDATA%\\小薇\\programs' : (process.platform === 'darwin' ? '~/Library/Application Support/小薇/programs' : (process.env.XDG_DATA_HOME ? '$XDG_DATA_HOME/小薇/programs' : '~/.local/share/小薇/programs')));
   return {programs: PROGRAM_DIRS.filter(n => names.includes(n)).map(id => ({id, mb: size(path.join(dir, id))})), where};
 }
 module.exports = {recordingChoice, transcribeMode, isolation, programsInfo, PROGRAM_DIRS, LOCAL_ASR_FILES, localOn, register, readLocal, setEffects, packInfo, choosePack, resetPack, resetDevice, transcribeInfo, setTranscribe, cmdSet, pickTranscribe, clearTranscribe, EFFECTS, TRANSCRIBE};

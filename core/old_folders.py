@@ -103,7 +103,8 @@ def folders(env=None):
         return False   # the computer's installed older version still uses its folders; only a released copy moves them
     moved = []
     if not env.get('CREATOR_USER_DIR'):
-        moved.append(move(env.get('APPDATA') or env.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')))
+        cfg_base = env.get('APPDATA') or (str(Path.home() / 'Library' / 'Application Support') if sys.platform == 'darwin' else env.get('XDG_CONFIG_HOME') or str(Path.home() / '.config'))
+        moved.append(move(cfg_base))
     if not env.get('CREATOR_PROGRAMS_DIR') and not env.get('CREATOR_USER_DATA'):
         if os.name == 'nt':
             local_base = env.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')

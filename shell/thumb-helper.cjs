@@ -21,7 +21,8 @@ app.whenReady().then(()=>{
     const isVideo=VIDEO.has(ext(job.file));
     if(process.platform==='win32'||process.platform==='darwin'){
       try{img=await nativeImage.createThumbnailFromPath(job.file,{width:job.size,height:job.size});}catch(e){why=String(e&&e.message||e).slice(0,200);}
-    }else if(!isVideo){
+    }
+    if((!img||img.isEmpty())&&!isVideo&&process.platform!=='win32'){
       try{
         const raw=nativeImage.createFromPath(job.file);
         if(raw&&!raw.isEmpty()){

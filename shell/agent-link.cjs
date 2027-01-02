@@ -11,7 +11,7 @@ const {resolvePython} = require('./python-bin.cjs');
 
 const SEEN_FILE = '接入已并.json';
 const key = f => path.resolve(String(f)).toLowerCase();
-const coreUserDir = () => process.env.CREATOR_USER_DIR || path.join(process.env.APPDATA || process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), '小薇');   // core/bases/base.py user_dir
+const coreUserDir = () => process.env.CREATOR_USER_DIR || path.join(process.env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'))), '小薇');   // core/bases/base.py user_dir
 const entryDir = () => {
   if (process.env.CREATOR_LINK_DIR) return process.env.CREATOR_LINK_DIR;
   if (process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, '小薇', '接入');

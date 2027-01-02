@@ -40,7 +40,15 @@ GRANTED = ('【用户预先同意、不用再问的事】下面是用户在偏�
 
 def user_dir():
     """和核心的 events._user_folder、窗口的 prefs.coreDir 同一个算法。"""
-    return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / '小薇')
+    if os.environ.get('CREATOR_USER_DIR'):
+        return Path(os.environ['CREATOR_USER_DIR'])
+    if os.environ.get('APPDATA'):
+        base = Path(os.environ['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / '小薇'
 
 
 def documents():

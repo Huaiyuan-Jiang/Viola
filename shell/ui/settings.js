@@ -267,12 +267,19 @@
     ask: '打开以后，AI 成员会在 Linux bwrap 命名空间沙箱与独立配置目录里运行（当前支持：{works}，需要单独登录；{stops}暂不可用）。想切回原样，随时回到这里关掉就行。确定打开吗？',
     openedNote: '已经打开，重开软件后生效。', closedNote: '已经关掉，马上生效。'
   };
+  var ISO_MACOS = {
+    sub: '让 AI 成员碰不到你的设置、密钥和发布账号，由 macOS Seatbelt（sandbox-exec）沙箱挡住。',
+    on: '开着：由 macOS Seatbelt 沙箱直接挡住 AI 碰你的设置、密钥、SSH 凭据和写入项目外文件。当前可用：{works}（隔离里使用独立配置目录，需要单独登录）；{stops}暂不支持隔离。',
+    off: '关着：AI 能读到这台电脑上当前用户能读的文件，不限于当前项目。设置和密钥软件会先拦下、每轮核对，能挡住不小心，挡不住存心绕过。',
+    ask: '打开以后，AI 成员会在 macOS Seatbelt（sandbox-exec）沙箱与独立配置目录里运行（当前支持：{works}，需要单独登录；{stops}暂不可用）。想切回原样，随时回到这里关掉就行。确定打开吗？',
+    openedNote: '已经打开，重开软件后生效。', closedNote: '已经关掉，马上生效。'
+  };
   async function isolationSection() {
     var api = H.api, st = null;
     try { st = await api.settings('isolation-get'); } catch (e) { st = null; }
     if (st && (st.supported === false || (st.supported === undefined && st.windows === false))) return null;
-    var isLinux = !!(st && st.backend === 'bwrap');
-    var copy = isLinux ? ISO_LINUX : ISO;
+    var backend = st && st.backend;
+    var copy = backend === 'bwrap' ? ISO_LINUX : backend === 'seatbelt' ? ISO_MACOS : ISO;
     var bad = !st || st.ok === false || !!st.problem;
     var works = bad || !st.works || !st.works.length ? '受支持的 AI' : st.works.join('、');
     var stops = bad || !st.stops || !st.stops.length ? '其他家的 AI' : st.stops.join('、');
@@ -298,7 +305,7 @@
         try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', r.error || '还原没完成。', true); else rowSay('isolation', copy.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
         draw(); });
     }
-    return {title: ISO.title, sub: copy.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 沙箱 bwrap 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
+    return {title: ISO.title, sub: copy.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 沙箱 bwrap seatbelt sandbox-exec 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
   }
   // 选、清除：主进程做完只回「配好了没有」，有要交代的才带一句话（不回路径）；取消了、照常存好了都不说（按钮旁边的「已选好」已经变了）
   // 没成的话写在这一种的那一行里；做着的时候再点不理；回来时已经换到别的栏目，这句话不带过去
