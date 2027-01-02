@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # agy 每次被调用，离它上次检查更新过了 15 分钟，就自己起一个后台更新进程；那个进程开新控制台、被系统的默认终端接过去，桌面上闪一下终端窗口
@@ -68,8 +70,10 @@ DESKTOP = {
 }
 
 # 软件自己代装时放的位置（programs_dir() 下面）：和 onboard_install.py 的摆法一致
-OWN = {'opencode': ('opencode', 'opencode.exe'), 'codebuddy': ('codebuddy', 'codebuddy.exe'),
-       'dsh': ('dsh', 'dsh.cmd'), 'mcode': ('mcode', 'mcode.cmd')}
+OWN = ({'opencode': ('opencode', 'opencode.exe'), 'codebuddy': ('codebuddy', 'codebuddy.exe'),
+        'dsh': ('dsh', 'dsh.cmd'), 'mcode': ('mcode', 'mcode.cmd')} if os.name == 'nt' else
+       {'opencode': ('opencode', 'opencode'), 'codebuddy': ('codebuddy', 'codebuddy'),
+        'dsh': ('dsh', 'dsh'), 'mcode': ('mcode', 'mcode')})
 
 
 def programs_dir(env=None):
@@ -80,7 +84,13 @@ def programs_dir(env=None):
 
 
 # 本机转写要的文件（和 plugins/material/local_asr.py 的 FILES 同一份，tests 对过）：软件代装在 programs/asr，CREATOR_LOCAL_ASR_DIR 可以换地方
-ASR_FILES = ('sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+ASR_FILES = (
+    ('sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+    if os.name == 'nt' else
+    ('libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+    if sys.platform == 'darwin' else
+    ('libsherpa-onnx-c-api.so', 'libonnxruntime.so', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+)
 
 
 def asr_dir(env=None):
@@ -134,7 +144,7 @@ def argv_of(path):
     try:
         from core.bases.base import command, Stop
     except ImportError:   # 核心不在时（单独测这个文件）：exe 直接起，包装脚本当成起不来
-        return [str(path)] if Path(path).suffix.lower() == '.exe' else None
+        return [str(path)] if (os.name != 'nt' or Path(path).suffix.lower() == '.exe') else None
     try:
         return command(str(path), node=True)   # ask() starts it through the core's spawn, which sets ELECTRON_RUN_AS_NODE for a desktop app's own command line
     except Stop:
@@ -160,7 +170,8 @@ def ask(argv, wait=None):
         spawn, kill_tree, release = None, (lambda p: p.kill()), (lambda p: None)
     extra = quiet_env(argv)
     try:
-        kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE, cwd=os.environ.get('TEMP') or None,
+        kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=HIDE,
+                  cwd=os.environ.get('TEMP') or tempfile.gettempdir(),
                   env={**os.environ, **extra} if extra else None)
         proc = spawn(argv, **kw) if spawn else subprocess.Popen(argv, **kw)
     except (OSError, ValueError):

@@ -9,6 +9,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const {withKey} = require('./user_wrote.cjs');
+const { resolvePython } = require('./python-bin.cjs');
 const https = require('node:https');
 
 const OPS = ['status', 'mark', 'look', 'scan', 'install', 'cancel-install', 'key', 'home-key', 'login', 'open', 'check', 'apply', 'own-key', 'pick', 'where', 'probe', 'try-free', 'custom'];
@@ -30,7 +31,13 @@ const APP = '小薇';   // 和 core/bases/base.py 的 USER_DIR_NAME、shell/onbo
 // 软件自己代装的程序放在哪：和 shell/onboard_programs.py 的 programs_dir 同一个算法（shell/tests 两边对过）
 function programsDir(env = process.env) {
   if (env.CREATOR_PROGRAMS_DIR) return env.CREATOR_PROGRAMS_DIR;
-  const base = env.LOCALAPPDATA || path.join(require('node:os').homedir(), 'AppData', 'Local');
+  const os = require('node:os');
+  let base = env.LOCALAPPDATA;
+  if (!base) {
+    base = process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local')
+      : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
+      : (env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'));
+  }
   return path.join(base, APP, 'programs');
 }
 const PATH_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
@@ -39,7 +46,9 @@ const PATH_DIRS = ['opencode', 'codebuddy', 'dsh', 'mcode', 'ffmpeg'];
 // 核心的用户目录（core/bases/base.py 的 user_dir、shell/program_finder.py 的 user_dir 同一个算法）：找程序的两份记录放这里，成员改不了
 function coreUserDir(env = process.env) {
   if (env.CREATOR_USER_DIR) return env.CREATOR_USER_DIR;
-  return path.join(env.APPDATA || path.join(require('node:os').homedir(), '.config'), APP);
+  const os = require('node:os');
+  const base = env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')));
+  return path.join(base, APP);
 }
 // 上一遍认程序时在别处找到的 AI 程序所在的文件夹（npm、Scoop、开始菜单的快捷方式指向的……，program_finder.record 的 dirs）：
 // 排在软件代装的那几个后面，不顶掉软件自带的。ffmpeg、Node.js 这些工具不在里面。只收绝对路径、还在的文件夹，读不出来就没有
@@ -68,7 +77,7 @@ function windowed(file) {
 }
 // 文件夹里有和 AI 程序同名的桌面软件：不进软件的 PATH（program_finder.has_windowed 同一个算法）
 const AI_NAMES = ['agy', 'cbc', 'claude', 'codebuddy', 'codex', 'dsh', 'mcode', 'opencode'];
-function hasWindowed(dir) { return AI_NAMES.some(n => windowed(path.join(dir, n + '.exe'))); }
+function hasWindowed(dir) { return process.platform === 'win32' && AI_NAMES.some(n => windowed(path.join(dir, n + '.exe'))); }
 function foundDirs(env = process.env) {
   try {
     const r = JSON.parse(fs.readFileSync(path.join(coreUserDir(env), RECORD), 'utf8').replace(/^\uFEFF/, ''));
@@ -93,7 +102,7 @@ function extendPath(env = process.env) {
 // 这台电脑上所有找得到的 ffmpeg，给导出挨个试显卡编码用：先照进程 PATH 从前到后（用户自己的 PATH、再是软件代装的文件夹；
 // 别处找到的 AI 程序文件夹排在最后，里面不会有 ffmpeg），再是找程序那一套在 PATH 以外找到的那一份（核心用户目录 找程序记录.json 里 ffmpeg 那一行）
 // 软件代装的 programs/ffmpeg 那一份永远排最后。回 [{path, from: 'path' | 'found' | 'own'}]，同一个文件只列一次，只看文件在不在，不起它
-function ffmpegCopies(env = process.env, name = 'ffmpeg.exe') {
+function ffmpegCopies(env = process.env, name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') {
   const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
   const own = path.join(programsDir(env), 'ffmpeg', name), seen = new Set(), out = [];
   const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -103,7 +112,7 @@ function ffmpegCopies(env = process.env, name = 'ffmpeg.exe') {
   try {
     const r = JSON.parse(fs.readFileSync(path.join(coreUserDir(env), RECORD), 'utf8').replace(/^\uFEFF/, ''));
     const stem = name.replace(/\.exe$/i, ''), row = r && r.programs && r.programs[stem];
-    if (row && typeof row.path === 'string' && path.isAbsolute(row.path) && /\.exe$/i.test(row.path)) add(row.path, 'found');
+    if (row && typeof row.path === 'string' && path.isAbsolute(row.path) && (process.platform !== 'win32' || /\.exe$/i.test(row.path))) add(row.path, 'found');
   } catch { /* 没有记录就不列这一份 */ }
   if (isFile(own)) out.push({ path: own, from: 'own' });
   return out;
@@ -214,7 +223,7 @@ function hostAllowed(url, domains) {
   } catch { return false; }
 }
 
-function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '..'), python = process.env.CREATOR_PYTHON || 'python',
+function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '..'), python = resolvePython(),
                     openExternal, checking = false, request = pythonRequest, spawnPython = null, online = headOnline, onInstalled = null,
                     pollMs = 5000, choose = null }) {
   if (!path.isAbsolute(userData) || typeof isTrusted !== 'function') throw Error(FAIL);
@@ -328,8 +337,10 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
   }
   // 软件自己要用的工具（处理视频的 ffmpeg、ffprobe）：电脑上没有就在后台装，用户不用做什么；进度和结果照样发给窗口。
   // 只看软件进程的 PATH：别处找到的 ffmpeg 不顶掉软件自带的那份，找程序那一套只把它记下来给设置看
+  const ffBin = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const fpBin = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
   function ensureTools(sender, find = onPath) {
-    if (checking || closed || jobs.has('ffmpeg') || (find('ffmpeg.exe') && find('ffprobe.exe'))) return false;
+    if (checking || closed || jobs.has('ffmpeg') || (find(ffBin) && find(fpBin))) return false;
     jobs.set('ffmpeg', { stage: 'queued', sender });
     queue.push('ffmpeg');
     send(sender, installEvent('ffmpeg', { stage: 'queued' }));
@@ -343,7 +354,7 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     if (checking) return { checking: true };
     if (jobs.has('ffmpeg')) { jobs.get('ffmpeg').sender = sender; return { busy: true }; }
     const own = path.join(programsDir(), 'ffmpeg');
-    if (['ffmpeg.exe', 'ffprobe.exe'].every(n => { try { return fs.statSync(path.join(own, n)).isFile(); } catch { return false; } })) return { already: true };
+    if ([ffBin, fpBin].every(n => { try { return fs.statSync(path.join(own, n)).isFile(); } catch { return false; } })) return { already: true };
     if (closed) return { checking: true };
     jobs.set('ffmpeg', { stage: 'queued', sender });
     queue.push('ffmpeg');
@@ -351,13 +362,16 @@ function register({ ipcMain, isTrusted, userData, root = path.join(__dirname, '.
     next();
     return { queued: true };
   }
-  // 用户自己指程序在哪：系统的选文件窗口（只认 exe、cmd、bat），选了交给 Python 核对、记住；取消了回 {cancelled:true}
+  // 用户自己指程序在哪：系统的选文件窗口（Windows 认 exe/cmd/bat，Linux/macOS 放开无扩展名可执行文件），选了交给 Python 核对、记住；取消了回 {cancelled:true}
   async function pick(sender, program) {
     let chosen = null, win;
     try { win = require('electron').BrowserWindow.fromWebContents(sender) || undefined; } catch { win = undefined; }
     const ask = choose || ((w, o) => require('electron').dialog.showOpenDialog(w, o));
     try {
-      const r = await ask(win, { properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'cmd', 'bat'] }] });
+      const filters = process.platform === 'win32'
+        ? [{ name: 'Programs', extensions: ['exe', 'cmd', 'bat'] }]
+        : [{ name: 'All Files', extensions: ['*'] }];
+      const r = await ask(win, { properties: ['openFile'], filters });
       chosen = r && !r.canceled && Array.isArray(r.filePaths) && typeof r.filePaths[0] === 'string' ? r.filePaths[0] : null;
     } catch { chosen = null; }
     if (!chosen) return { cancelled: true };

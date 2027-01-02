@@ -260,6 +260,11 @@ class Dsh(Base):
         return command(which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
 
     def home(self, variable, folder):
+        if variable == 'DSH_HOME':
+            from . import lowbox
+            moved = lowbox.home('dsh')
+            if moved:
+                return moved
         return Path(os.environ.get(variable) or Path.home() / folder)
 
     def ask(self, args, own=True, **kw):
@@ -334,7 +339,11 @@ class Dsh(Base):
             node = launch_env(self.exe() if argv is None else argv)   # the desktop app's dsh.cmd: ELECTRON_RUN_AS_NODE=1, or it opens its window
         except Stop:
             node = {}
-        return {'DSH_PERMISSION_MODE': 'danger-full-access', **node}
+        from . import lowbox
+        out = {'DSH_PERMISSION_MODE': 'danger-full-access', **node}
+        if moved := lowbox.home('dsh'):
+            out['DSH_HOME'] = str(moved)
+        return out
 
     def sees_images(self, model):
         """From the profile as it will run: the model's own `input` list, else the installed catalog's, else text only."""

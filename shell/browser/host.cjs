@@ -6,15 +6,34 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const {Drive, publishAny} = require('./drive.cjs');
 const card = require('./card.cjs');
 const unmade = require('./unmade.cjs');
 const {firstShow} = require('../first-show.cjs');
 
-const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
+const ICON = path.join(__dirname, '..', 'icon', process.platform === 'win32' ? 'viola.ico' : 'mark-54.png');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
-const PIPE = '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex');
+const BASE_SOCK_DIR = process.platform !== 'win32' && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
+let sockDir = null;
+let PIPE = process.platform === 'win32'
+  ? '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex')
+  : null;
+function cleanupSockDir() {
+  if (sockDir) {
+    try { fs.rmSync(sockDir, {recursive: true, force: true}); } catch {}
+    sockDir = null;
+  }
+}
+function ensurePipe() {
+  if (PIPE) return PIPE;
+  sockDir = fs.mkdtempSync(path.join(BASE_SOCK_DIR, 'v-br-'));
+  fs.chmodSync(sockDir, 0o700);
+  PIPE = path.join(sockDir, 's.sock');
+  process.once('exit', cleanupSockDir);
+  return PIPE;
+}
 const KEY = crypto.randomBytes(32).toString('hex');
 const ENV = 'CREATOR_BROWSER';
 const KEEP_DAYS = 30;               // 网站只给了「关掉浏览器就失效」的登录（会话 Cookie）时，替它存这么多天，关掉软件再开还在
@@ -25,7 +44,7 @@ const BAR = 48, BANNER = 36, CARD = 132, CARD_DONE = 52, WARN = 44;   // WARN：
 const MAX_REQ = 256 * 1024;
 
 // 交给桥接的环境：多带管道名和钥匙。只给软件自己的桥接用（transport.cjs），别的程序不给
-function withPipe(env) { return {...env, [ENV]: PIPE + '|' + KEY}; }
+function withPipe(env) { return {...env, [ENV]: ensurePipe() + '|' + KEY}; }
 
 function rulesOf() {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'presets', 'browser_publish.json'), 'utf8')); }
@@ -525,11 +544,13 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
         .then(r => { try { sock.end(JSON.stringify(r) + '\n'); } catch (e) { /* 插件那头已经走了 */ } });
     });
   });
+  const pipePath = ensurePipe();
   server.on('error', () => {});
-  server.listen(PIPE);
-  app.on('will-quit', () => { try { server.close(); } catch (e) { /* 已经关了 */ } });
+  if (process.platform !== 'win32') { try { fs.unlinkSync(pipePath); } catch {} }
+  server.listen(pipePath, () => { if (process.platform !== 'win32') { try { fs.chmodSync(pipePath, 0o600); } catch {} } });
+  app.on('will-quit', () => { try { server.close(); } catch (e) { /* 已经关了 */ } cleanupSockDir(); });
 
-  return {show, summon, make, session: ses, view: () => view, win: () => win, state: () => ({...st, pending: !!pending}), pipe: PIPE + '|' + KEY};
+  return {show, summon, make, session: ses, view: () => view, win: () => win, state: () => ({...st, pending: !!pending}), pipe: pipePath + '|' + KEY};
 }
 
 module.exports = {register, withPipe, plainAgent, refuse, privateHost, bare, siteOf, PARTITION, ENV};

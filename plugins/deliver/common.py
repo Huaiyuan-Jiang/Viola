@@ -143,13 +143,13 @@ def out_path(work, out, default_rel):
 
 def find_font(work, wanted='', bold=False):
     """项目的 字体/ 或 素材/字体/ 先找，再找系统字体目录。找不到返回 None，由调用方照实说。"""
-    names = (('msyhbd.ttc', 'simhei.ttf', 'Dengb.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC Bold (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc')
-             if bold else ('msyh.ttc', 'simsun.ttc', 'simhei.ttf', 'Deng.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc'))
+    names = (('msyhbd.ttc', 'NotoSansCJK-Bold.ttc', 'simhei.ttf', 'Dengb.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC Bold (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf')
+             if bold else ('msyh.ttc', 'NotoSansCJK-Regular.ttc', 'simsun.ttc', 'simhei.ttf', 'Deng.ttf', 'NotoSansSC-VF.ttf', 'Noto Sans SC (TrueType).otf', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf'))
     dirs = [Path(work) / 'fonts', Path(work) / '字体', Path(work) / '素材' / '字体']
     for var in ('WINDIR', 'SystemRoot'):
         if os.environ.get(var):
             dirs.append(Path(os.environ[var]) / 'Fonts')
-    dirs += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path('/usr/share/fonts')]
+    dirs += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts'), Path('/usr/share/fonts'), Path('/usr/local/share/fonts')]
     if wanted:   # 只认一个文件名，在上面这几个字体文件夹里找：写路径的（绝对路径、..、斜杠）不去读，免得借它读项目外面和 .creator 里的文件
         if wanted != Path(wanted).name or '\\' in wanted or '/' in wanted or wanted in ('.', '..') or ':' in wanted:
             return None
@@ -157,11 +157,30 @@ def find_font(work, wanted='', bold=False):
             p = d / wanted
             if p.is_file() and not _is_link(p):
                 return p
+            if os.name != 'nt' and d.is_dir():
+                hit = next((q for q in d.rglob(wanted) if q.is_file() and not _is_link(q)), None)
+                if hit:
+                    return hit
         return None
     for n in names:
         for d in dirs:
             if d.is_dir() and (d / n).is_file():
                 return d / n
+    if os.name != 'nt':
+        for n in names:
+            for d in dirs:
+                if d.is_dir():
+                    hit = next((q for q in d.rglob(n) if q.is_file()), None)
+                    if hit:
+                        return hit
+        try:
+            pat = 'sans-serif:lang=zh:weight=bold' if bold else 'sans-serif:lang=zh'
+            r = subprocess.run(['fc-match', '-f', '%{file}', pat], capture_output=True, text=True, timeout=5, creationflags=HIDE)
+            cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+            if cand and cand.is_file():
+                return cand
+        except (OSError, subprocess.SubprocessError):
+            pass
     return None
 
 

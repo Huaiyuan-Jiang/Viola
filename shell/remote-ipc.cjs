@@ -81,7 +81,7 @@ function create({app, rootDir, getPython, env, isClosing, spawnFn = spawn, killT
   const refused = () => closing || (typeof isClosing === 'function' && !!isClosing());
   // 启动和关闭排成一条队，同一时刻只做一件；前一件出错不挡后一件
   const serial = fn => { const job = tail.then(fn); tail = job.then(() => {}, () => {}); return job; };
-  const python = () => (typeof getPython === 'function' && getPython()) || process.env.CREATOR_PYTHON || 'python';
+  const python = () => (typeof getPython === 'function' && getPython()) || require('./python-bin.cjs').resolvePython();
   const root = () => rootDir || path.join(__dirname, '..');
   const stateDir = () => { try { return app && typeof app.getPath === 'function' ? app.getPath('userData') : null; } catch { return null; } };
   const baseEnv = () => ({...process.env, ...(env || {}), PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1'});

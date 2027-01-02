@@ -101,13 +101,15 @@ frames、sheet、edges 附带的单帧黑、平色、相邻帧差和静止提示
 - `C:/Windows/Fonts/consola.ttf、C:/Windows/Fonts/arial.ttf`：Windows 的系统字体候选，只读标签字形。
 - `/System/Library/Fonts/Menlo.ttc`：macOS 的系统字体候选，只读标签字形。
 - `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf、/usr/share/fonts/dejavu/DejaVuSansMono.ttf`：Linux 的系统字体候选，只读标签字形。
+- `/usr/bin/swiftc` 或 `/usr/bin/swift`（macOS）：只读调用系统自带 Swift 工具链运行 Apple Vision 离线文字识别，编译缓存放在当前工作目录的草稿区，不写工作目录以外。
+- `CREATOR_OCR_MODEL_DIR` 或 `CREATOR_PROGRAMS_DIR/ocr`（Linux）：只读加载用户或软件预先放置的 PP-OCRv5 ONNX 离线文字识别模型，不联网下载。
 - `插件自身的目录`：后台任务只从自己的安装目录装载模块，不引用核心、旧 look 或其他插件。
 
 本插件不在代码里写死个人目录路径：输入素材和外部程序的位置由参数或配置给出，plugin.json 只写相对的证据位置。上面列的系统字体路径只读，用来画标签。
 
 ## 依赖和测试
 
-只使用 Python 标准库。需要另装 ffmpeg、ffprobe，插件通过外部命令使用它们，不链接其库。FFmpeg 的许可随安装构建为 LGPL 或 GPL，发布者应自行核对其所分发程序的许可。没有 Python 第三方依赖。
+只使用 Python 标准库。需要另装 ffmpeg、ffprobe，插件通过外部命令使用它们，不链接其库。FFmpeg 的许可随安装构建为 LGPL 或 GPL，发布者应自行核对其所分发程序的许可。Linux 离线硬字幕识别（`ocr_linux.py`）可选使用 `onnxruntime`（MIT License）、`opencv-python`（Apache-2.0 License）、`numpy`（BSD-3-Clause License），未安装时返回明确提示并仍保留拼图，Windows 与 macOS 不需要 `onnxruntime`。
 
 ```
 python -B -m unittest plugins.look.test_main

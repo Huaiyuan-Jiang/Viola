@@ -34,6 +34,9 @@ BOLD_ZH_FONTS = (
     'Dengb.ttf',
     'PingFang.ttc',
     'Hiragino Sans GB.ttc',
+    'STHeiti Medium.ttc',
+    'Songti.ttc',
+    'Arial Unicode.ttf',
 )
 
 
@@ -374,7 +377,7 @@ def system_fonts():
         root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/'
         out.append(Path(root) / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
+        out += [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts')]
     else:
         out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
     return [p for p in out if p.is_dir()]
@@ -419,11 +422,25 @@ def find_font(work, given=''):
     if user_fonts:
         return user_fonts[0]
 
+    folders = system_fonts()
     for name in BOLD_ZH_FONTS:
-        for folder in system_fonts():
+        for folder in folders:
             cand = folder / name
             if cand.is_file():
                 return cand
+    if sys.platform not in ('win32', 'darwin'):
+        for name in BOLD_ZH_FONTS:
+            for folder in folders:
+                hit = next((p for p in folder.rglob(name) if p.is_file()), None)
+                if hit:
+                    return hit
+        try:
+            r = subprocess.run(['fc-match', '-f', '%{file}', 'sans-serif:lang=zh:weight=bold'], capture_output=True, text=True, timeout=5, creationflags=HIDE)
+            cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+            if cand and cand.is_file():
+                return cand
+        except (OSError, subprocess.SubprocessError):
+            pass
     raise Bad('这台电脑的系统字体目录里找不到可用的中文粗黑体。请把 .ttf 或 .otf 字体文件放进项目 字体/ 目录，或用 --font / 样式文件指定字体路径。')
 
 

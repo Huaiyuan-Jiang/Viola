@@ -74,3 +74,7 @@ tools/make_anim_deps.py
 
 # 安卓桌面小组件的源码（另外编成 APK 装到手机上，桌面软件用不到）
 mobile/*
+
+# Linux / macOS 源码运行启动脚本（Windows 发布包用不到）
+run-linux.sh
+run-macos.sh

@@ -66,7 +66,9 @@ function valuesOf(raw) { const out = {}; for (const key of Object.keys(KEYS)) ou
 
 // 核心的用户目录：和 core/bases/base.py 的 user_dir 同一个算法（tests/test_progress.py 拿 Python 算出来的对一遍）
 function coreDir(env = process.env) {
-  return env.CREATOR_USER_DIR || path.join(env.APPDATA || path.join(os.homedir(), '.config'), '小薇');
+  if (env.CREATOR_USER_DIR) return env.CREATOR_USER_DIR;
+  const base = env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')));
+  return path.join(base, '小薇');
 }
 function rulesOf(values) { return Object.keys(KEYS).map(key => KEYS[key].rule ? KEYS[key].rule(values[key]) : null).filter(Boolean); }
 // 先写旁边的临时文件再换名：写到一半断电，核心读到的也是完整的旧文件或新文件（核心读不通会停工并说清，见 base.py 的 user_file）

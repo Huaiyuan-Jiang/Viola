@@ -18,9 +18,25 @@ app.whenReady().then(()=>{
   async function next(){
     if(busy)return;const job=queue.shift();if(!job)return;busy=true;
     let img=null,why='empty';
-    try{img=await nativeImage.createThumbnailFromPath(job.file,{width:job.size,height:job.size});}catch(e){why=String(e&&e.message||e).slice(0,200);}
+    const isVideo=VIDEO.has(ext(job.file));
+    if(process.platform==='win32'||process.platform==='darwin'){
+      try{img=await nativeImage.createThumbnailFromPath(job.file,{width:job.size,height:job.size});}catch(e){why=String(e&&e.message||e).slice(0,200);}
+    }
+    if((!img||img.isEmpty())&&!isVideo&&process.platform!=='win32'){
+      try{
+        const raw=nativeImage.createFromPath(job.file);
+        if(raw&&!raw.isEmpty()){
+          const sz=raw.getSize();
+          if(sz.width>0&&sz.height>0){
+            const scale=Math.min(1,job.size/Math.max(sz.width,sz.height));
+            const width=Math.max(1,Math.round(sz.width*scale)),height=Math.max(1,Math.round(sz.height*scale));
+            img=scale<1?raw.resize({width,height}):raw;
+          }else img=raw;
+        }
+      }catch(e){why=String(e&&e.message||e).slice(0,200);}
+    }
     try{
-      if((!img||img.isEmpty())&&VIDEO.has(ext(job.file))&&!ended){const png=await frame(job.file,job.size);const got=png&&nativeImage.createFromBuffer(png);if(got&&!got.isEmpty())img=got;}
+      if((!img||img.isEmpty())&&(isVideo||process.platform!=='win32')&&!ended){const png=await frame(job.file,job.size);const got=png&&nativeImage.createFromBuffer(png);if(got&&!got.isEmpty())img=got;}
       if(!img||img.isEmpty())say({id:job.id,error:why});else say({id:job.id,png:img.toPNG().toString('base64')});}
     catch(e){say({id:job.id,error:String(e&&e.message||e).slice(0,200)});}
     finally{busy=false;setImmediate(()=>{next();quitIfDone();});}

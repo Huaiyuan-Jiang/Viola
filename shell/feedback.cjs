@@ -56,7 +56,7 @@ function isLocal(url) {
 function auto(file, {pkg = PKG, env = process.env, f = fs, checking: chk} = {}) {
   const endpoint = endpointOf({pkg, env, f});
   const inCheck = chk === undefined ? checking(env) : !!chk;
-  const command = [env.CREATOR_PYTHON || 'python', '-B', path.join(pkg, ...SENDER), '{folder}'];
+  const command = [require('./python-bin.cjs').resolvePython(env), '-B', path.join(pkg, ...SENDER), '{folder}'];
   if (endpoint) command.push('--endpoint', endpoint);   // 脚本用的就是这里查过本机不本机的那个地址
   return {mode: 'auto', file, name: '', command, timeout: AUTO_TIMEOUT, blocked: inCheck && !isLocal(endpoint)};
 }

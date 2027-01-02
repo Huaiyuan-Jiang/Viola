@@ -1,7 +1,7 @@
 // 文件面板的缩略图（主进程这边）。只给项目文件夹里的图片和视频取，取法在 thumb-helper.cjs 那个没有窗口的辅助进程里，主进程不卡。
 // 取到的小图只放内存（最多 max 张，旧的先丢），不写进项目文件夹，也不另外写盘；Windows 自己的缩略图缓存会让第二次很快。
 // 辅助进程可以先起好（start()），闲 idleMs 没活就让它退出（idleMs 是 Infinity 时一直留着）；窗口关时 close() 按自己起的那个进程结束它。
-const {Worker}=require('node:worker_threads');const {EventEmitter}=require('node:events');const net=require('node:net');const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
+const {Worker}=require('node:worker_threads');const {EventEmitter}=require('node:events');const net=require('node:net');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const crypto=require('node:crypto');
 const VIDEO=new Set(['mp4','mov','mkv','avi','webm','m4v','wmv','flv','mts','m2ts','ts','mxf','3gp','mpg','mpeg']);
 const IMAGE=new Set(['jpg','jpeg','png','gif','webp','bmp','tif','tiff','heic','heif','avif','jfif']);
 const ext=name=>{const m=/\.([^./\\]+)$/.exec(String(name||''));return m?m[1].toLowerCase():'';};
@@ -37,7 +37,7 @@ function resolveInside(folder,rel){
 class Thumbs{
   constructor({exe=process.execPath,helper=path.join(__dirname,'thumb-helper.cjs'),flags=[],profile,size=64,max=400,timeoutMs=15000,idleMs=60000}={}){
     Object.assign(this,{exe,flags,helper,profile,size,max,timeoutMs,idleMs});
-    this.cache=new Map();this.waiting=new Map();this.inflight=new Map();this.child=null;this.link=null;this.nextId=1;this.idleTimer=null;this.closed=false;this.started=0;
+    this.cache=new Map();this.waiting=new Map();this.inflight=new Map();this.child=null;this.link=null;this.sockDir=null;this.nextId=1;this.idleTimer=null;this.closed=false;this.started=0;
   }
   // 要一张图：给回可以放进 <img> 的地址，取不到就是 null（同一个文件没改过就不再试）。
   // size：要多大（16 到 256，不给就是文件栏用的默认大小）。资源管理器的大窗口要大一点的（256）；不同大小分开记
@@ -52,21 +52,35 @@ class Thumbs{
   // 协议那边按地址里的名字拿图；只认缓存里有的。
   png(key){const v=/^[0-9a-f]{32}$/.test(key)?this.cache.get(key):null;return v||null;}
   helperPid(){return this.child&&this.child.exitCode===null&&this.child.pid?this.child.pid:null;}
-  // 起辅助进程：先开一个只有这次用的命名管道，辅助进程连上来以后请求和回答都走它。
+  // 起辅助进程：Windows 用命名管道，Linux/macOS 用独占 0700 临时私有目录下的 Unix Domain Socket（重启/退出前清理）。
   start(){
     if(this.link)return this.link;
-    const name=String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex');
+    const isWin=process.platform==='win32';
+    const baseTmp=!isWin&&fs.existsSync('/tmp')?'/tmp':os.tmpdir();
+    let sockDir=null;
+    const cleanSock=()=>{if(sockDir){try{fs.rmSync(sockDir,{recursive:true,force:true});}catch{}if(this.sockDir===sockDir)this.sockDir=null;sockDir=null;}};
+    let name;
+    if(isWin){
+      name=String.raw`\\.\pipe\creator-thumb-`+process.pid+'-'+crypto.randomBytes(8).toString('hex');
+    }else{
+      if(this.sockDir){try{fs.rmSync(this.sockDir,{recursive:true,force:true});}catch{}this.sockDir=null;}
+      sockDir=fs.mkdtempSync(path.join(baseTmp,'v-th-'));
+      fs.chmodSync(sockDir,0o700);
+      this.sockDir=sockDir;
+      name=path.join(sockDir,'s.sock');
+    }
     const server=net.createServer();let child=null;
     this.link=new Promise((ready,failed)=>{
-      server.once('connection',sock=>{server.close();sock.setEncoding('utf8');let buf='';
+      server.once('connection',sock=>{server.close();cleanSock();sock.setEncoding('utf8');let buf='';
         sock.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);let m;try{m=JSON.parse(line);}catch{continue;}
           const w=this.waiting.get(m.id);if(!w)continue;this.waiting.delete(m.id);clearTimeout(w.timer);w.done(m.png?Buffer.from(m.png,'base64'):null);}this.idle();});
         sock.on('error',()=>{});ready(sock);});
-      server.on('error',failed);
-      server.listen(name,()=>{const env={...process.env,CREATOR_THUMB_PROFILE:this.profile||'',CREATOR_THUMB_PIPE:name};delete env.ELECTRON_RUN_AS_NODE;
+      server.on('error',e=>{cleanSock();failed(e);});
+      server.listen(name,()=>{if(!isWin){try{fs.chmodSync(name,0o600);}catch{}}
+        const env={...process.env,CREATOR_THUMB_PROFILE:this.profile||'',CREATOR_THUMB_PIPE:name};delete env.ELECTRON_RUN_AS_NODE;
         child=new Helper(this.exe,[...this.flags,this.helper],env);this.child=child;this.started++;
-        child.on('error',e=>{server.close();failed(e);});
-        child.on('exit',()=>{server.close();if(this.child===child){this.child=null;this.link=null;}
+        child.on('error',e=>{server.close();cleanSock();failed(e);});
+        child.on('exit',()=>{server.close();cleanSock();if(this.child===child){this.child=null;this.link=null;}
           for(const [id,w] of this.waiting){this.waiting.delete(id);clearTimeout(w.timer);w.done(null);}failed(Error('缩略图辅助进程退出了'));});});
     });
     this.link.catch(()=>{});
@@ -85,6 +99,7 @@ class Thumbs{
     this.idleTimer=setTimeout(()=>{if(this.link===link&&!this.waiting.size)link.then(sock=>sock.end(),()=>{});},this.idleMs);}
   // 窗口关时调：只结束自己起的那一个辅助进程（手上有它的句柄），不按名字找。
   close(){this.closed=true;clearTimeout(this.idleTimer);const child=this.child;this.child=null;this.link=null;
+    if(this.sockDir){try{fs.rmSync(this.sockDir,{recursive:true,force:true});}catch{}this.sockDir=null;}
     if(child&&child.exitCode===null){try{child.kill();}catch{}}
     for(const [,w] of this.waiting){clearTimeout(w.timer);w.done(null);}this.waiting.clear();}
 }

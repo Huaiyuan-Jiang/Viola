@@ -200,7 +200,7 @@ async function safeSources(base, links, f, remove = false) {
     const id = idOf(f,base);
     if (!id) return false;
     const ok = await new Promise(resolve => {
-      const child = require('node:child_process').execFile(process.env.CREATOR_PYTHON || 'python',
+      const child = require('node:child_process').execFile(require('../python-bin.cjs').resolvePython(),
         ['-X','utf8','-B','-m','shell.archive_copies'], {cwd:path.join(__dirname,'..','..'), windowsHide:true},
         error => resolve(!error));
       child.stdin.on('error', () => resolve(false));

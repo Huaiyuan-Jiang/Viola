@@ -223,6 +223,17 @@ def book():
                     if time.monotonic() > end:
                         raise
                     time.sleep(0.05)
+        else:
+            import fcntl
+            end = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() > end:
+                        raise
+                    time.sleep(0.05)
         path = base / USED
         try:
             rows = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}

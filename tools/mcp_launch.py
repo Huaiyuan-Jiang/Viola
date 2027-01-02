@@ -60,12 +60,81 @@ def _own(target):
         raise config.Problem(f'密钥条目名要以 {config.PREFIX} 开头：{target}')
 
 
+_MCP_FILE_LOCK = threading.Lock()
+
+
+def _posix_mcp_mutate(mutator):
+    import fcntl
+    import secrets
+    import stat
+    path = config.secret_store_path()
+    folder = path.parent
+    if folder.is_symlink() or path.is_symlink():
+        raise config.Problem('外部工具密钥目录包含符号链接，拒绝写入。')
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dir_fd = os.open(folder, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            dst = os.fstat(dir_fd)
+            if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != os.getuid():
+                raise config.Problem('外部工具密钥目录类型或所有者不安全，拒绝写入。')
+            os.fchmod(dir_fd, 0o700)
+        finally:
+            os.close(dir_fd)
+        lock_path = folder / f'.{path.name}.lock'
+        if lock_path.is_symlink():
+            raise config.Problem('外部工具密钥锁文件是符号链接，拒绝写入。')
+        with _MCP_FILE_LOCK:
+            lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            try:
+                lst = os.fstat(lfd)
+                if not stat.S_ISREG(lst.st_mode) or lst.st_uid != os.getuid():
+                    raise config.Problem('外部工具密钥锁文件类型或所有者不安全，拒绝写入。')
+                os.fchmod(lfd, 0o600)
+                fcntl.flock(lfd, fcntl.LOCK_EX)
+                try:
+                    data = config._read_posix_secrets()
+                    changed = mutator(data)
+                    if not changed:
+                        return
+                    tmp = folder / f'.{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp'
+                    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+                    try:
+                        os.fchmod(fd, 0o600)
+                        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                            fd = -1
+                            json.dump(data, f, ensure_ascii=False, indent=1)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp, path)
+                    except BaseException:
+                        if fd >= 0:
+                            os.close(fd)
+                        tmp.unlink(missing_ok=True)
+                        raise
+                finally:
+                    fcntl.flock(lfd, fcntl.LOCK_UN)
+            finally:
+                os.close(lfd)
+    except config.Problem:
+        raise
+    except OSError as error:
+        raise config.Problem(f'外部工具密钥写入失败（{type(error).__name__}）。') from error
+
+
 def write_secret(target, value):
-    """存一条（类型 GENERIC，只给这台电脑上的这个用户），值按 UTF-16 存。"""
+    """存一条（Windows 凭据管理器 GENERIC，非 Windows 存进 0600 私有文件）。"""
     _own(target)
-    blob = str(value).encode('utf-16-le')
+    text = str(value)
+    blob = text.encode('utf-16-le')
     if len(blob) > 2560:
         raise config.Problem('这个密钥太长了（Windows 凭据管理器一条最多 1280 个字）。')
+    if os.name != 'nt':
+        def _put(data):
+            data[target] = text
+            return True
+        _posix_mcp_mutate(_put)
+        return
     buffer = (ctypes.c_ubyte * max(1, len(blob))).from_buffer_copy(blob or b'\0')
     cred = config._Credential(Type=1, TargetName=target, CredentialBlobSize=len(blob), CredentialBlob=ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)),
                               Persist=2, UserName='viola')
@@ -76,6 +145,11 @@ def write_secret(target, value):
 def delete_secret(target):
     """删一条；本来就没有也算删好了。"""
     _own(target)
+    if os.name != 'nt':
+        def _pop(data):
+            return data.pop(target, None) is not None
+        _posix_mcp_mutate(_pop)
+        return
     if not _advapi().CredDeleteW(target, 1, 0) and ctypes.get_last_error() != 1168:   # ERROR_NOT_FOUND
         raise config.Problem(f'从凭据管理器删除失败（错误 {ctypes.get_last_error()}）。')
 

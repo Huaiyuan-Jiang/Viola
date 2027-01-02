@@ -84,7 +84,20 @@ FFMPEG = {   # 放成的名字: (发布页上的文件名, 文件的 SHA256, 大
 }
 
 # 本机转写（plugins/material/local_asr.py 要的文件，装在 programs/asr）。哈希和大小是从清华镜像、ModelScope、GitHub 发布页逐个下下来核过的
+def _pypi_urls(rel_path):
+    return (
+        'https://mirrors.aliyun.com/pypi/packages/' + rel_path,
+        'https://mirrors.cloud.tencent.com/pypi/packages/' + rel_path,
+        'https://pypi.tuna.tsinghua.edu.cn/packages/' + rel_path,
+        'https://files.pythonhosted.org/packages/' + rel_path,
+    )   # 清华镜像对这里的请求回 403
+
+
 WHEEL_PATH = '86/60/267823e104a5856b38601784ae6ca388cd00f219b49c8e78de380ceb63b0/sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl'
+LINUX_WHEEL_X86_64 = '44/a8/339ae6e5edd700c0e3a5a5dbfa64136d186bf1c1c795295fab0df2b57bf7/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_x86_64.whl'
+LINUX_WHEEL_AARCH64 = 'c0/20/cff1fd963b27df73e7ebb7c40a5640d6932361b9223df6de72dffa637f44/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_aarch64.whl'
+MACOS_WHEEL_ARM64 = 'f1/36/0c887684a033f6de0a5e3c0e7a244330fd1fb1a89a9917da70aff4ff6e59/sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl'
+MACOS_WHEEL_X86_64 = 'ac/41/adb2da4fc7c89da4e6dd93a6538a3612aa169af27972db0870e711e68e42/sherpa_onnx_core-2.0.3-py3-none-macosx_10_15_x86_64.whl'
 ASR_SENSE = 'https://modelscope.cn/api/v1/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/repo?Revision=master&FilePath='
 ASR_HF = 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
 ASR_VAD = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx'
@@ -92,12 +105,55 @@ ASR = dict(
     version='2.0.3',
     wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl', size=17216593,
                sha256='798ba3803b6461bac9eca5a7f3927f04e7a54173155e3f0479e6abd89bb4bc59',
-               urls=('https://mirrors.aliyun.com/pypi/packages/' + WHEEL_PATH, 'https://mirrors.cloud.tencent.com/pypi/packages/' + WHEEL_PATH,
-                     'https://pypi.tuna.tsinghua.edu.cn/packages/' + WHEEL_PATH, 'https://files.pythonhosted.org/packages/' + WHEEL_PATH)),   # 清华镜像对这里的请求回 403
+               urls=_pypi_urls(WHEEL_PATH)),
     inner={   # 放成的名字: (轮子里的路径, 解开以后的 SHA256)
         'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', 'eb381cae3813f7eed54fef71f853eacaf214b84682e445519f3853500747bb6d'),
         'onnxruntime.dll': ('sherpa_onnx/lib/onnxruntime.dll', '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25'),
         'sherpa-onnx-c-api.dll': ('sherpa_onnx/lib/sherpa-onnx-c-api.dll', '7e68a48e07aec932f19193e9a6e11edf3b7de6ee80b5275c61ae2e1a59df99f6'),
+    },
+    linux={
+        'x86_64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-manylinux2014_x86_64.whl', size=10943178,
+                       sha256='3c4e54ed9ac03ef8cc9b7340dc18a1203017bdd0e4ecc9923562560006d881e0',
+                       urls=_pypi_urls(LINUX_WHEEL_X86_64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.so': ('sherpa_onnx/lib/libonnxruntime.so', '4b3607aebd1784b26b6f9b20e4bd974c7ab8287043e4d095cb7d2cb40b5e566e'),
+                'libsherpa-onnx-c-api.so': ('sherpa_onnx/lib/libsherpa-onnx-c-api.so', '641cea8ebc697d550212f781852d400a58295b51f4f55ee7854e84a82020fb4e'),
+            },
+        ),
+        'aarch64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-manylinux2014_aarch64.whl', size=13629580,
+                       sha256='6db4c9e70d49ba38f4cd54c121a05bb63b6085b42867216086144e445ac603c1',
+                       urls=_pypi_urls(LINUX_WHEEL_AARCH64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.so': ('sherpa_onnx/lib/libonnxruntime.so', 'cfc800d4438f15e8d9017521326776ca7117d8783cb847ccccc2fc61ac4d540f'),
+                'libsherpa-onnx-c-api.so': ('sherpa_onnx/lib/libsherpa-onnx-c-api.so', '3aa964fa128df4a6cf23a48d03802c7f216c3ecdb6c27fe92b5f6c183dd0c3cc'),
+            },
+        ),
+    },
+    macos={
+        'arm64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl', size=9871853,
+                       sha256='ca19ab0ae8c78b9a0a987ebd1aa69b73e3b7490733646e831db46260dab85316',
+                       urls=_pypi_urls(MACOS_WHEEL_ARM64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.dylib': ('sherpa_onnx/lib/libonnxruntime.dylib', 'b0613d0ae53199a83b05fa48e169211498e9d40d54beaa372068ebe5ec5b0929'),
+                'libsherpa-onnx-c-api.dylib': ('sherpa_onnx/lib/libsherpa-onnx-c-api.dylib', '0a7562cab532282d3dda62d36fdb42b3fc472ac842b97a05e5f068d3fa8ee8fd'),
+            },
+        ),
+        'x86_64': dict(
+            wheel=dict(name='sherpa_onnx_core-2.0.3-py3-none-macosx_10_15_x86_64.whl', size=11231624,
+                       sha256='6a86b5dc271aca8aa69e8311cb6f1c0726cb6c0f94f1547b14e3eb9f9375c9fb',
+                       urls=_pypi_urls(MACOS_WHEEL_X86_64)),
+            inner={
+                'c-api.h': ('sherpa_onnx/include/sherpa-onnx/c-api/c-api.h', '1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd'),
+                'libonnxruntime.dylib': ('sherpa_onnx/lib/libonnxruntime.dylib', '2bf27180c09e6fd3f407c9ab25205ebf1ff95f2d53bfa35e35409b5849e0ac70'),
+                'libsherpa-onnx-c-api.dylib': ('sherpa_onnx/lib/libsherpa-onnx-c-api.dylib', 'e00ef7d7a9a2cf267845a909f8511e4e44683448b55e0b33c2fff34a64382df6'),
+            },
+        ),
     },
     files={   # 放成的相对路径: (大小, SHA256, 地址)
         'sense-voice/model.int8.onnx': (239233841, 'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51',
@@ -484,8 +540,21 @@ class Job:
         found = re.search(r'\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?', out)
         return found[0] if found else None
 
+    def _require_windows_installer(self):
+        """目前仅 asr 提供了 Linux / macOS 原生轮子；其余程序暂只打包了 Windows 版本，非 Windows 立即报错并给出系统安装指引，不下载 .exe。"""
+        if os.name == 'nt':
+            return
+        if self.program == 'ffmpeg':
+            hint = ('请使用 Homebrew 安装（brew install ffmpeg）后再试。' if sys.platform == 'darwin'
+                    else '请使用系统包管理器安装（如 sudo pacman -S ffmpeg / sudo apt install ffmpeg / sudo dnf install ffmpeg）后再试。')
+            raise Failed('unsupported', f'当前系统暂不支持内置自动下载 {self.title}，{hint}')
+        hint = ('请通过 Homebrew 或官方安装方式自行安装后再接入。' if sys.platform == 'darwin'
+                else '请通过系统包管理器或官方安装方式自行安装后再接入。')
+        raise Failed('unsupported', f'当前系统暂不支持内置自动安装 {self.title}，{hint}')
+
     # ---- 各家 ----
     def codebuddy(self):
+        self._require_windows_installer()
         version = self.text(CODEBUDDY['base'] + 'latest')
         if not re.fullmatch(r'\d+\.\d+\.\d+', version):
             raise Failed('download', 'CodeBuddy Code 官网给的版本号不对，没法装。')
@@ -517,6 +586,7 @@ class Job:
         return dest
 
     def opencode(self):
+        self._require_windows_installer()
         self.total += OPENCODE['size']
         self.progress(force=True)
         tgz = self.npm_tarball(OPENCODE)
@@ -584,6 +654,7 @@ class Job:
 
     def with_node(self, spec, name, extra=None):
         """dsh、mcode：便携 Node 加 npm 装进 programs/<name>（npm 的全局目录摆法），node.exe 放一份在旁边，包装脚本就用它。"""
+        self._require_windows_installer()
         have = self.node_ready()
         self.total += (0 if have else NODE['size']) + (spec['size'] or 0) + (SQLITE['size'] if extra else 0)   # 要下的都先算进总数，进度条不往回跳
         self.progress(force=True)
@@ -648,6 +719,7 @@ class Job:
 
     def ffmpeg(self):
         """ffmpeg、ffprobe 和它们的许可、说明：一个一个下（国内镜像优先），压缩包和解开后的程序都按写死的 SHA256 核对。"""
+        self._require_windows_installer()
         self.total += sum(spec[2] for spec in FFMPEG.values())
         self.progress(force=True)
         built = self.staging / 'ffmpeg'
@@ -672,15 +744,35 @@ class Job:
         return version
 
     # ---- 本机转写 ----
+    def _asr_spec(self):
+        spec = ASR
+        if os.name == 'nt':
+            # ARM 处理器的 Windows：有 ARM64 那一份就装那一份；没有就一个字节都不下，明说这台装不了、不装也能开工
+            if native_arm64():
+                if not spec.get('arm64'):
+                    raise Failed('unsupported', ASR_WORDS['arm'](self.title))
+                return dict(spec, wheel=spec['arm64']['wheel'], inner=spec['arm64']['inner'])
+            return spec
+        if sys.platform.startswith('linux'):
+            arch = platform.machine().lower()
+            key = 'x86_64' if arch in ('x86_64', 'amd64') else 'aarch64' if arch in ('aarch64', 'arm64') else arch
+            entry = (spec.get('linux') or {}).get(key)
+            if not entry:
+                raise Failed('unsupported', f'当前 Linux 架构（{platform.machine()}）暂不支持自动安装{self.title}。')
+            return dict(spec, wheel=entry['wheel'], inner=entry['inner'])
+        if sys.platform == 'darwin':
+            arch = platform.machine().lower()
+            key = 'arm64' if arch in ('arm64', 'aarch64') else 'x86_64' if arch in ('x86_64', 'amd64') else arch
+            entry = (spec.get('macos') or {}).get(key)
+            if not entry:
+                raise Failed('unsupported', f'当前 macOS 架构（{platform.machine()}）暂不支持自动安装{self.title}。')
+            return dict(spec, wheel=entry['wheel'], inner=entry['inner'])
+        raise Failed('unsupported', f'当前系统（{sys.platform}）暂不支持自动安装{self.title}。')
+
     def asr(self):
         """本机转写：运行库从 PyPI 的轮子里取三个文件，模型和停顿检测各下各的，全部按写死的 SHA256 核对；装好前拿一小段声音真转一次。"""
-        spec = ASR
+        spec = self._asr_spec()
         partial = self.root / '.partial' / 'asr'
-        # ARM 处理器的 Windows：有 ARM64 那一份就装那一份；没有就一个字节都不下，明说这台装不了、不装也能开工
-        if native_arm64():
-            if not spec.get('arm64'):
-                raise Failed('unsupported', ASR_WORDS['arm'](self.title))
-            spec = dict(spec, wheel=spec['arm64']['wheel'], inner=spec['arm64']['inner'])
         self.total += spec['wheel']['size'] + sum(v[0] for v in spec['files'].values())
         self.progress(force=True)
         try:
@@ -709,7 +801,7 @@ class Job:
                     self.verify(built / name, sha256=sha)
             drop(wheel)
             (built / 'NOTICE.txt').write_text(spec['notice'], encoding='utf-8', newline='\n')
-            got = self.probe(built)
+            got = self.probe(built, spec=spec)
             self.place(built, 'asr')
         except Cancelled:
             remove(partial.parent)   # 用户自己叫停的：半截的也不留
@@ -736,8 +828,9 @@ class Job:
         except OSError:
             pass
 
-    def probe(self, built):
+    def probe(self, built, spec=None):
         """装好前验一遍：拿一小段声音真转一次，转得出话才算数。电脑上找不到 ffmpeg 时转不了，退一步只验程序和模型读得进来。回版本说明。"""
+        spec = spec or self._asr_spec()
         script = ROOT / 'plugins' / 'material' / 'local_asr.py'
         if not script.is_file() or not PROBE_WAV.is_file():
             raise Failed('unknown', ASR_WORDS['incomplete'](self.title))
@@ -753,17 +846,18 @@ class Job:
             code = ('import sys; sys.path.insert(0, sys.argv[1]); import local_asr; from pathlib import Path;'
                     'e = local_asr.Engine(Path(sys.argv[2]), 1); e.close()')
             argv = [sys.executable, '-B', '-c', code, str(script.parent), str(built)]
-        self.guard = {name: built / name for name in ASR['inner'] if (built / name).is_file()}   # 试转前已经在的运行库（被杀毒软件删了就看得出）
+        self.guard = {name: built / name for name in spec['inner'] if (built / name).is_file()}   # 试转前已经在的运行库（被杀毒软件删了就看得出）
         kind, ffmpeg = self.probe_once(argv, env, key, out, have_ffmpeg)
         # 用的不是软件自己装的 ffmpeg（用户电脑上另有一份排在 PATH 前面），而且抽不出声音或转出来的字不对：换软件自己那一份再试一次
         mine = self.root / 'ffmpeg'
-        if kind in ('probeMedia', 'probeMismatch', 'probeEmpty') and (mine / 'ffmpeg.exe').is_file() and ffmpeg and Path(ffmpeg).parent != mine:
+        ff_exe = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+        if kind in ('probeMedia', 'probeMismatch', 'probeEmpty') and (mine / ff_exe).is_file() and ffmpeg and Path(ffmpeg).parent != mine:
             env[key] = os.pathsep.join([str(mine), env.get(key, '')])
             kind, ffmpeg = self.probe_once(argv, env, key, out, have_ffmpeg)
         if kind:
             self.probe_failed(kind)
         self.probe_note(ok=True)
-        return 'sherpa-onnx ' + ASR['version']
+        return 'sherpa-onnx ' + spec['version']
 
     def probe_once(self, argv, env, key, out, have_ffmpeg):
         """跑一次试转，回 (没过的原因或 None, 用的 ffmpeg)；每次都记进试转记录。"""
@@ -848,15 +942,17 @@ class Job:
     def only_one(self):
         """同一个程序同一时刻只装一份（系统持有的锁，进程没了锁就放开）：软件自己在后台准备本机转写，和引导页点「装」同时来时，
         两份往同一个半截文件里写会写坏它。拿不到回 False。"""
-        if os.name != 'nt':
-            return True
-        import msvcrt
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             owner = 'node' if self.program in ('dsh', 'mcode') else self.program
             self.lock = open(self.root / f'.lock-{owner}', 'a+b')
-            self.lock.seek(0)
-            msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == 'nt':
+                import msvcrt
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except OSError:
             self.free()
@@ -872,6 +968,8 @@ class Job:
             self.say(stage='failed', code='busy', why='')
             return 1
         try:
+            if self.program != 'asr':
+                self._require_windows_installer()
             self.say(stage='download', received=0, total=None)
             self.begin()
             self.room()

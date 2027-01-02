@@ -95,7 +95,7 @@ function encoderArgs(enc,quality,fr,rate){const g=String(Math.max(1,Math.round(f
   if(enc==='h264_nvenc')return ['-c:v',enc,'-preset','p5','-tune','hq','-rc','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
   if(enc==='h264_qsv')return ['-c:v',enc,'-preset',quality==='high'?'slow':'medium','-b:v',R,'-maxrate',R,'-bufsize',B,'-look_ahead','0','-profile:v','high',...tags];
   if(enc==='h264_amf')return ['-c:v',enc,'-quality',quality==='high'?'quality':'balanced','-rc','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
-  if(enc==='h264_videotoolbox')return ['-c:v',enc,'-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
+  if(enc==='h264_videotoolbox')return ['-c:v',enc,'-pix_fmt','yuv420p','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];
   if(enc==='h264_mf')return ['-c:v',enc,'-hw_encoding','1','-rate_control','cbr','-b:v',R,'-maxrate',R,'-bufsize',B,...tags];
   if(enc!=='libx264')return ['-c:v',enc,'-b:v',R,'-maxrate',R,'-bufsize',B,...tags];   // -encoders 里报的别的硬件编码：只给码率和颜色标记
   return ['-c:v','libx264','-preset',quality==='high'?'slow':'medium','-b:v',R,'-maxrate',R,'-bufsize',B,'-profile:v','high',...tags];}
@@ -749,7 +749,8 @@ function tryEncoder(enc,b){const key=b.id+'|'+enc;
 // 这份 ffmpeg 要试哪几种：认得的按 CANDIDATES 的先后，-encoders 里报的别的 h264_ 硬件编码排在后面；CREATOR_CUT_ENCODERS 能限制（写 none 就一种都不试）
 function wanted(b){const want=String(process.env.CREATOR_CUT_ENCODERS||'').split(',').map(s=>s.trim()).filter(Boolean);
   const extra=Array.isArray(b&&b.hw)?b.hw.filter(e=>!CANDIDATES.includes(e)).sort():[];
-  const here=CANDIDATES.filter(e=>e==='h264_videotoolbox'?process.platform==='darwin':e==='h264_mf'?process.platform==='win32':true);   // 只有那个系统上才有的，别的系统不列
+  const base=process.platform==='darwin'?['h264_videotoolbox',...CANDIDATES.filter(e=>e!=='h264_videotoolbox')]:CANDIDATES;
+  const here=base.filter(e=>e==='h264_videotoolbox'?process.platform==='darwin':e==='h264_mf'?process.platform==='win32':true);   // 只有那个系统上才有的，别的系统不列
   return [...here,...extra].filter(e=>!want.length||want.includes(e));}
 // 几份 ffmpeg 挨个探：一份里有能用的显卡编码就用这份（media.useFfmpeg），后面的不再试；都没有就用第一份读得出来的（带 libx264 的优先）出处理器编码。
 // first：开始导出时只要一种，第一种能用就停；导出框和设置要知道为什么，每种都试
@@ -1116,7 +1117,7 @@ function broke(enc,e){const text=String(e&&(e.detail??e.ff??e.last)||''),code=e&
 async function following(gone,p=lastProbe&&lastProbe.p){if(!p||!p.ffmpeg)return null;
   for(const e of wanted(p))if(!gone.includes(e)&&await tryEncoder(e,p)==='ok')return e;
   return p.cpu&&!gone.includes('libx264')?'libx264':null;}
-const encoderBroke=d=>/nvenc|qsv|amf|libx264|encoder/i.test(String(d||''))&&/init|open|fail|error/i.test(String(d||''));
+const encoderBroke=d=>/nvenc|qsv|amf|videotoolbox|libx264|encoder/i.test(String(d||''))&&/init|open|fail|error/i.test(String(d||''));
 function why(e,stage){const d=String(e&&(e.detail||e.message)||'');
   if(/No space left|ENOSPC|not enough space/i.test(d))return '磁盘空间不够，没有导出完。';
   if(encoderBroke(d))return '编码器出错了，没有导出完。可以重启软件，或者换一档画质再试。';

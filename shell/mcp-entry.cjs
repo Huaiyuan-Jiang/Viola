@@ -12,7 +12,7 @@ const ROOT = path.join(__dirname, '..');
 const FROM = {'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode',
   cursor: 'Cursor', trae: 'Trae', codebuddy: 'CodeBuddy', dsh: 'DeepSeek Harness', other: '别的 AI'};   // headless/link.py FROM，同一份
 const NAME = 'xiaowei';
-const python = () => process.env.CREATOR_PYTHON || 'python';
+const python = () => require('./python-bin.cjs').resolvePython();
 
 // python -m headless mcp-entry --from X：回一行 JSON
 function entry({from = 'other'} = {}) {

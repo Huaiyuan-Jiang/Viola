@@ -308,23 +308,25 @@ def write_manifest(out, data):
 def alone(work, out):
     """同一个配音文件夹同一时刻只出一份：两个成员给同一份稿子试两个声音，清单和整段会互相盖。进程没了锁就放开。"""
     spare = own(work, out)
-    if os.name != 'nt':
-        yield
-        return
-    import msvcrt
     path = spare.with_name(spare.name + '.lock')
     try:
         with open(path, 'a+b') as lock:
             try:
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                if os.name == 'nt':
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Bad('这份文稿正在配音（另一条命令还没做完）。等它做完再运行；要同时试别的声音，用 --out 换一个文件夹。') from None
             sweep(out, spare)
             yield
     finally:
-        with contextlib.suppress(OSError):   # 别人正开着（拿着锁，或者正来拿）就删不掉，留给他删
-            path.unlink()
+        if os.name == 'nt':
+            with contextlib.suppress(OSError):   # 别人正开着（拿着锁，或者正来拿）就删不掉，留给他删
+                path.unlink()
 
 
 def synthesize(a, work, user_dir, ctx):

@@ -7,11 +7,18 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
 const {keyOf} = require('./post-store.cjs');   // 和 headless/link.py 认项目的办法一样
+const {resolvePython} = require('./python-bin.cjs');
 
 const SEEN_FILE = '接入已并.json';
 const key = f => path.resolve(String(f)).toLowerCase();
-const coreUserDir = () => process.env.CREATOR_USER_DIR || path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), '小薇');   // core/bases/base.py user_dir
-const entryDir = () => process.env.CREATOR_LINK_DIR || (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, '小薇', '接入') : null);   // headless/link.py entry_dir
+const coreUserDir = () => process.env.CREATOR_USER_DIR || path.join(process.env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'))), '小薇');   // core/bases/base.py user_dir
+const entryDir = () => {
+  if (process.env.CREATOR_LINK_DIR) return process.env.CREATOR_LINK_DIR;
+  if (process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, '小薇', '接入');
+  if (process.platform === 'win32') return null;
+  const base = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'));
+  return path.join(base, '小薇', '接入');
+};   // headless/link.py entry_dir
 
 function writeAtomic(file, text) {
   const temp = file + '.' + process.pid + '.tmp';
@@ -20,7 +27,7 @@ function writeAtomic(file, text) {
 }
 
 // 1。checking：检查、截图时为真（不碰真的入口文件夹）
-function start({checking = false, python = () => process.env.CREATOR_PYTHON || 'python', root = path.join(__dirname, '..')}) {
+function start({checking = false, python = () => resolvePython(), root = path.join(__dirname, '..')}) {
   const dir = entryDir();
   if (dir && (!checking || process.env.CREATOR_LINK_DIR) && fs.existsSync(path.join(dir, '指向.txt'))) {
     // 打开 15 秒后在后台做，不挡窗口起来；Python 那头没变就不写
@@ -138,7 +145,7 @@ function merge(recents, {userData, dir, background = false} = {}) {
 
 // 首页那一行的「停下」：停的是按下去那一刻写着的那几件（活的编号）。按下去马上在这里记一笔，不等 Python 起来；正要换到窗口里接着做的，看到这一笔就不接。
 // 真去停、一直看到停住的是 headless/outside_stop.py，一次按一个进程，几个项目互不排队。最多等 60 秒（它的 WAIT），到了还没停住就照实回 stopped:false
-function stop(folder, jobs, {python = () => process.env.CREATOR_PYTHON || 'python', root = path.join(__dirname, '..')} = {}) {
+function stop(folder, jobs, {python = () => resolvePython(), root = path.join(__dirname, '..')} = {}) {
   const at = Date.now() / 1000;
   try {
     const dir = path.join(registerDir(), keyOf(folder) + '.marks');

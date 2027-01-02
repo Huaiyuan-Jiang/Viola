@@ -112,13 +112,15 @@ class Job(base.Job):
 
     def only_one(self):
         """同一样同一时刻只装一份（进程没了锁就放开）。锁被占着回 False；文件夹写不进去是另一回事，照原样抛出去。"""
-        if os.name != 'nt':
-            return True
-        import msvcrt
         self.lock = open(self.partial() / '.lock', 'a+b')
         try:
-            self.lock.seek(0)
-            msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == 'nt':
+                import msvcrt
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except OSError:
             self.free()

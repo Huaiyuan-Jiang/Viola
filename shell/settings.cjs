@@ -5,6 +5,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const {readPack, effectivePack, configuredEffects, BUILT_IN} = require('./pack.cjs');
+const {resolvePython} = require('./python-bin.cjs');
 
 const EFFECTS = ['system', 'on', 'off'];
 const localFile = ud => path.join(ud, 'local.json');
@@ -86,7 +87,7 @@ function serviceOf(env, dir) {
   for (const [vendor, file, title, metered] of SERVICES) {
     if (!fs.existsSync(path.join(dir, file))) continue;
     try {
-      const r = require('node:child_process').spawnSync(env.CREATOR_PYTHON || process.env.CREATOR_PYTHON || 'python', ['-B', '-m', 'tools.transcribe_key', vendor, '--has'],
+      const r = require('node:child_process').spawnSync(resolvePython({...process.env, ...env}), ['-B', '-m', 'tools.transcribe_key', vendor, '--has'],
         {cwd: root, env: {...process.env, ...env}, windowsHide: true, timeout: 8000, stdio: 'ignore'});
       if (r.status === 0) return {title, metered};
     } catch { /* 这一家问不了就问下一家 */ }
@@ -95,7 +96,11 @@ function serviceOf(env, dir) {
 }
 // 本机转写：素材插件没配转写命令时先用它（hear.py：自己的命令、本机转写、MiniMax 套餐）。要的文件和 plugins/material/local_asr.py 的 FILES 同一份
 // （shell/tests/test_onboard_install.py 对过），软件代装在 programs/asr（shell/onboard_install.py），CREATOR_LOCAL_ASR_DIR 可以换地方。文件齐了才算装好。
-const LOCAL_ASR_FILES = ['sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
+const LOCAL_ASR_FILES = process.platform === 'win32'
+  ? ['sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx']
+  : process.platform === 'darwin'
+    ? ['libsherpa-onnx-c-api.dylib', 'libonnxruntime.dylib', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx']
+    : ['libsherpa-onnx-c-api.so', 'libonnxruntime.so', 'c-api.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx'];
 function localOn(env = process.env) {
   const dir = env.CREATOR_LOCAL_ASR_DIR || path.join(require('./onboard-ipc.cjs').programsDir(env), 'asr');
   return LOCAL_ASR_FILES.every(f => { try { return fs.statSync(path.join(dir, ...f.split('/'))).isFile(); } catch { return false; } });
@@ -119,7 +124,7 @@ function transcribeInfo(ud, env = process.env, dir = MATERIAL_DIR) {
 // 查不过不写、旧的原样留着。选中的路径和文件内容一律不回给页面，报错也只用固定的中文说法（系统报错里常带着路径）。
 const PAYGO = /^-{0,2}pay-?go\b|[-_]paygo\b|按量/i;   // 和 plugins/material/hear.py 的 PAYGO 同一条
 const BRIDGE_OF = {timed: 'asr_bridge_timed.py', text: 'asr_bridge_text.py'};
-const PICK_KINDS = ['.json', '.py', '.exe', '.bat', '.cmd'];
+const PICK_KINDS = process.platform === 'win32' ? ['.json', '.py', '.exe', '.bat', '.cmd'] : ['.json', '.py', '.sh', ''];
 const OPENCODE_URL = 'https://opencode.ai/';   // 首页引导卡「安装 OpenCode」打开的官网
 function appVersion() { try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || ''); } catch { return ''; } }
 function trackOf(value) {
@@ -131,10 +136,14 @@ function trackOf(value) {
 function outStyle(text) { return /["']--out["']/.test(text.replace(/#[^\n]*/g, '')); }   // 注释里写着的 --out 不算
 function commandFor(track, file, dir) {
   const ext = path.extname(file).toLowerCase();
-  if (!PICK_KINDS.includes(ext)) return {error: '只能选转写程序（.exe、.bat、.cmd、.py），或者写好的 .json 转写设置。'};
+  const isNativeExec = process.platform === 'win32' ? ext === '.exe' : ext === '';
+  if (!PICK_KINDS.includes(ext)) return {error: process.platform === 'win32' ? '只能选转写程序（.exe、.bat、.cmd、.py），或者写好的 .json 转写设置。' : '只能选可执行转写程序（无扩展名、.sh、.py），或者写好的 .json 转写设置。'};
+  if (process.platform !== 'win32' && ext === '') {
+    try { fs.accessSync(file, fs.constants.X_OK); } catch { return {error: '这个文件没有可执行权限，请选一个可运行的转写程序。'}; }
+  }
   let raw;
   try { raw = fs.readFileSync(file); } catch { return {error: '这个文件读不了，换一个试试。'}; }
-  if (raw.length === 0 || (ext !== '.exe' && !raw.toString('utf8').replace(/^﻿/, '').trim())) return {error: '这个文件是空的，请选一个能运行的转写程序。'};
+  if (raw.length === 0 || (!isNativeExec && !raw.toString('utf8').replace(/^﻿/, '').trim())) return {error: '这个文件是空的，请选一个能运行的转写程序。'};
   if (ext === '.json') {
     const text = raw.toString('utf8');
     if (text.includes('�')) return {error: '这个 .json 文件不是 UTF-8 编码，另存成 UTF-8 再选。'};
@@ -145,7 +154,8 @@ function commandFor(track, file, dir) {
     return {argv};
   }
   let argv;
-  if (ext === '.py') argv = outStyle(raw.toString('utf8')) ? ['python', '-B', path.join(dir, BRIDGE_OF[track]), '--script', file, '{input}', '{output}'] : ['python', '-B', file, '{input}', '{output}'];
+  const py = process.platform === 'win32' ? 'python' : resolvePython();
+  if (ext === '.py') argv = outStyle(raw.toString('utf8')) ? [py, '-B', path.join(dir, BRIDGE_OF[track]), '--script', file, '{input}', '{output}'] : [py, '-B', file, '{input}', '{output}'];
   else argv = [file, '{input}', '{output}'];
   if (argv.some(a => PAYGO.test(a))) return {error: '这个程序的名字或位置里带着按量付费的字样，软件不用它。'};
   return {argv};
@@ -200,7 +210,7 @@ function resetDevice(ud, {notifier, resetProjectsDir}) {
 // onTranscribe(mode)：存好以后马上交给桥接（main.cjs 的 pushTranscribe），之后起的核心、插件进程带 CREATOR_TRANSCRIBE_MODE，不用重开
 // materialDir：转写命令的设置文件放在哪（素材插件文件夹）；测试给一个临时文件夹，真的 plugins/material 不碰
 // 安全隔离（core/bases/lowbox.py）：开关、状态都交给它自己的命令行，这里只起一次、读它回的 json；起不来、超时都照实回一句，不当成「关着」
-function isolation(what, {root, env = process.env, python = process.env.CREATOR_PYTHON || 'python', run = require('node:child_process').spawnSync} = {}) {
+function isolation(what, {root, env = process.env, python = resolvePython({...process.env, ...env}), run = require('node:child_process').spawnSync} = {}) {
   const r = run(python, ['-B', '-m', 'core.bases.lowbox', what, ...(what === 'status' ? ['--json'] : [])],
     {cwd: root, env: {...process.env, ...env, CREATOR_USER_DIR: require('./prefs.cjs').coreDir({...process.env, ...env}), PYTHONIOENCODING: 'utf-8'}, windowsHide: true, timeout: what === 'status' ? 20000 : 120000, encoding: 'utf8'});
   if (r.error || r.status !== 0 && what === 'status') return {ok: false, error: '读不到安全隔离现在开着还是关着。'};
@@ -287,8 +297,10 @@ function register({ipcMain, app, dialog, win, recording, front, blockedInCheck, 
     if (op === 'transcribe-pick') {
       trackOf(value);
       if (blockedInCheck('showOpenDialog:transcribe')) return {ok: true, canceled: true};
-      const picked = await dialog.showOpenDialog(win(), {title: '选择转写程序', properties: ['openFile'],
-        filters: [{name: '转写程序', extensions: PICK_KINDS.map(x => x.slice(1))}]});
+      const filters = process.platform === 'win32'
+        ? [{name: '转写程序', extensions: PICK_KINDS.map(x => x.slice(1))}]
+        : [{name: '所有文件', extensions: ['*']}, {name: '脚本与配置', extensions: ['json', 'py', 'sh']}];
+      const picked = await dialog.showOpenDialog(win(), {title: '选择转写程序', properties: ['openFile'], filters});
       if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return {ok: true, canceled: true};
       return pickTranscribe(ud(), value, picked.filePaths[0], process.env, materialDir);
     }
@@ -341,7 +353,7 @@ function programsInfo(dir, f = fs) {
   let names = [];
   try { names = f.readdirSync(dir, {withFileTypes: true}).filter(e => e.isDirectory() && PROGRAM_DIRS.includes(e.name)).map(e => e.name); } catch (e) { names = []; }
   // where：装在哪（这些装了吗、装在哪）。只回带环境变量的写法，不回带用户名的完整路径；改过位置（CREATOR_PROGRAMS_DIR，测试用）时不回
-  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : '%LOCALAPPDATA%\\小薇\\programs';
+  const where = process.env.CREATOR_PROGRAMS_DIR ? '' : (process.platform === 'win32' ? '%LOCALAPPDATA%\\小薇\\programs' : (process.platform === 'darwin' ? '~/Library/Application Support/小薇/programs' : (process.env.XDG_DATA_HOME ? '$XDG_DATA_HOME/小薇/programs' : '~/.local/share/小薇/programs')));
   return {programs: PROGRAM_DIRS.filter(n => names.includes(n)).map(id => ({id, mb: size(path.join(dir, id))})), where};
 }
 module.exports = {recordingChoice, transcribeMode, isolation, programsInfo, PROGRAM_DIRS, LOCAL_ASR_FILES, localOn, register, readLocal, setEffects, packInfo, choosePack, resetPack, resetDevice, transcribeInfo, setTranscribe, cmdSet, pickTranscribe, clearTranscribe, EFFECTS, TRANSCRIBE};

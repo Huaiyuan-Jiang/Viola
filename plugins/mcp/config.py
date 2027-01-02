@@ -168,10 +168,50 @@ def _advapi():
     return api
 
 
+def secret_store_path():
+    """非 Windows 平台下的外部工具私有凭据文件（0600，放在用户目录的 插件密钥/ 下）。"""
+    return user_dir() / '插件密钥' / 'mcp_secrets.json'
+
+
+def _read_posix_secrets():
+    import stat
+    path = secret_store_path()
+    if path.parent.is_symlink() or path.is_symlink():
+        raise Problem('外部工具密钥文件包含符号链接，拒绝读取。')
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise Problem(f'读不到外部工具密钥文件（{type(error).__name__}）。') from error
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem('外部工具密钥文件不是普通文件。')
+        if st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            raise Problem('外部工具密钥文件所有者或权限不安全（要求仅当前用户可读写 0600），拒绝读取。')
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            fd = -1
+            data = json.load(f)
+    except ValueError:
+        raise Problem('外部工具密钥文件已损坏，请到「设置 → 外部工具（MCP）」里重新填写。') from None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise Problem('外部工具密钥文件格式不对，请到「设置 → 外部工具（MCP）」里重新填写。')
+    return data
+
+
 def read_secret(target):
-    """凭据管理器里软件自己的一条（类型 GENERIC），值按 UTF-16 存。只认 creator-mcp/ 开头的条目名。"""
+    """凭据管理器里软件自己的一条（类型 GENERIC），值按 UTF-16 存；非 Windows 读 0600 私有文件。只认 creator-mcp/ 开头的条目名。"""
     if not str(target).startswith(PREFIX):
         raise Problem(f'密钥条目名 {target} 不是软件存的，不读。')
+    if os.name != 'nt':
+        data = _read_posix_secrets()
+        if target not in data:
+            raise Problem(f'凭据存储里没有 {target} 这一条密钥，去软件的「设置 → 外部工具（MCP）」里重新填一次。')
+        return data[target]
     api, found = _advapi(), ctypes.POINTER(_Credential)()
     if not api.CredReadW(target, 1, 0, ctypes.byref(found)):
         raise Problem(f'凭据管理器里没有 {target} 这一条密钥，去软件的「设置 → 外部工具（MCP）」里重新填一次。')

@@ -21,7 +21,8 @@ from . import scene as sc
 from .scene import Bad
 
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-ENCODERS = ('h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox')   # 先挨个试显卡或核显编码
+ENCODERS = (('h264_videotoolbox', 'h264_nvenc', 'h264_qsv', 'h264_amf') if sys.platform == 'darwin'
+            else ('h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox'))   # 先挨个试显卡或核显编码
 CPU = 'libx264'   # 都起不来退回处理器（没有独立显卡的电脑也要出得了片），画质档、分辨率、帧率和显卡出的一样
 _GOOD = {}
 BUDGET = float(os.environ.get('PREVIS_BUDGET') or 85)   # 一次调用最多出多少秒的活，剩下的下次接着出（插件一次要在两分钟内回话）
@@ -189,7 +190,7 @@ def plan_view(doc, w, h):
     return bytes(img)
 
 
-FONT_NAMES = ('msyh.ttc', 'PingFang.ttc', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc', 'wqy-microhei.ttc')
+FONT_NAMES = ('msyh.ttc', 'PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc', 'Songti.ttc', 'Arial Unicode.ttf', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'wqy-microhei.ttc')
 
 
 def font_path():
@@ -197,7 +198,7 @@ def font_path():
     if sys.platform == 'win32':
         roots = [Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts']
     elif sys.platform == 'darwin':
-        roots = [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
+        roots = [Path('/System/Library/Fonts'), Path('/System/Library/Fonts/Supplemental'), Path('/Library/Fonts')]
     else:
         roots = [Path('/usr/share/fonts'), Path('/usr/local/share/fonts')]
     for root in roots:

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 if os.name == 'nt':
     import msvcrt
@@ -369,7 +370,15 @@ def quota_state(resets_at=None, is_quota=False, now=None):
 def _user_folder():
     from . import old_folders
     old_folders.folders()
-    return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / '小薇')
+    if os.environ.get('CREATOR_USER_DIR'):
+        return Path(os.environ['CREATOR_USER_DIR'])
+    if os.environ.get('APPDATA'):
+        base = Path(os.environ['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / '小薇'
 
 
 def _quota_snapshot(base_name):

@@ -254,7 +254,7 @@ class Desk:
         if argv is not command and (defaults := model_kit.SERVICES.get(command[0].lstrip('@'), {}).get('later_defaults')):
             argv.extend(defaults(self.work, self.number_of(seat), command))   # only the installed plugin's waiter
         member = self.seats.get(seat, {}).get('base')
-        if member and argv is command and os.name == 'nt':   # a plugin, named with its @ or without, is no member's own command
+        if member and argv is command and (os.name == 'nt' or sys.platform.startswith('linux') or sys.platform == 'darwin'):   # a plugin, named with its @ or without, is no member's own command
             from ..bases import lowbox
             if lowbox.on():
                 import tempfile
@@ -1431,16 +1431,16 @@ class Desk:
             return None
         with self.lock:   # looked at and said in one step, as seats start side by side; out of the try: a log that cannot be written is not told as originals left unheld
             entries = list(guard['files'].values())
-            missing = [e['rel'] for e in entries if not e.get('handle')]
+            missing = [e['rel'] for e in entries if not e.get('handle')] if originals.CAN_HOLD else []
             if missing or guard.get('partial'):
                 note = ('有原片未能锁住：' + '、'.join(missing[:6]) + (' 等' if len(missing) > 6 else '') + '。') if missing else ''
                 if guard.get('partial'):
-                    note += '原片清单未读全，其他文件也可能没锁住。'
+                    note += '原片清单未读全，其他文件也可能没锁住。' if originals.CAN_HOLD else '原片清单未读全，其他文件可能未能核对。'
                 if guard.get('warned') != note:
                     self.emit(self.home, 'film.unchecked', sender='desk', audience='owner', text=note, seat=seat,
                               job=int(Path(record).name) if record and Path(record).name.isdigit() else None)
                     guard['warned'] = note
-            elif not self.held_told and entries:   # the first time any is held: why Windows will say Python has them open
+            elif originals.CAN_HOLD and not self.held_told and entries:   # the first time any is held: why Windows will say Python has them open
                 self.emit(self.home, 'originals.held', sender='desk', audience='owner', text=originals.HELD_NOTE, seat=seat, run=os.environ.get('CREATOR_APP_RUN', '')); self.held_told = True   # noqa: E702
         return guard
 

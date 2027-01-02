@@ -33,13 +33,19 @@ GENERIC, LOCAL_MACHINE, NOT_FOUND = 1, 2, 1168
 
 
 def state_dir():
-    """Where the desktop keeps its own files (shell/main.cjs: %LOCALAPPDATA%/小薇/窗口 since the old %APPDATA%/creator-shell
-    while that could not be moved); CREATOR_REMOTE_STATE_DIR overrides it."""
+    """Where the desktop keeps its own files (shell/main.cjs: %LOCALAPPDATA%/小薇/窗口 on Windows, XDG_DATA_HOME/小薇/窗口 on Linux);
+    CREATOR_REMOTE_STATE_DIR overrides it."""
+    import sys
     given = os.environ.get('CREATOR_REMOTE_STATE_DIR')
     if given:
         return Path(given)
-    old = Path(os.environ.get('APPDATA') or Path.home() / '.config') / 'creator-shell'
-    mine = Path(os.environ['LOCALAPPDATA']) / '小薇' / '窗口' if os.environ.get('LOCALAPPDATA') else old
+    old = Path(os.environ.get('APPDATA') or (Path.home() / 'Library' / 'Application Support' if sys.platform == 'darwin' else os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')) / 'creator-shell'
+    if os.name == 'nt':
+        mine = Path(os.environ['LOCALAPPDATA']) / '小薇' / '窗口' if os.environ.get('LOCALAPPDATA') else old
+    elif sys.platform == 'darwin':
+        mine = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'Library' / 'Application Support') / '小薇' / '窗口'
+    else:
+        mine = Path(os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / '小薇' / '窗口'
     return old if old.is_dir() and not mine.is_dir() else mine
 
 

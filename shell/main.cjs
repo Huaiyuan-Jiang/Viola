@@ -3,6 +3,8 @@ const {app,BrowserWindow,ipcMain,dialog,shell,protocol,Notification,Tray,Menu,na
 // 软件起的所有子进程（ffmpeg、Python、底座、插件出片……）都继承这一条：裸名字不再先找当前文件夹（导出用项目里的临时文件夹当当前文件夹，
 // 成员放一个 ffmpeg.exe 就会被起）。Windows、Node（libuv）和 Python 的 shutil.which 都认它。放在最前面，插件出片那条路也带上
 process.env.NoDefaultCurrentDirectoryInExePath='1';
+const {resolvePython}=require('./python-bin.cjs');
+if(!process.env.CREATOR_PYTHON&&process.platform!=='win32')process.env.CREATOR_PYTHON=resolvePython(process.env);
 // 核心那边的插件出片（plugins/cut 的 cut export）：软件自己的程序带 --creator-cut-export 起来时只做这一件事，不开窗口、不抢下面「只开一个」的锁，
 // 用户开着软件时也能导（见 cut/headless.cjs）。放在最前面，后面的一样都不做
 if(process.argv.includes('--creator-cut-still')){
@@ -89,7 +91,8 @@ if(!smoke&&check.userData)app.setPath('userData',check.userData);
 // 要在下面「只开一个」的锁之前：锁也在这个文件夹里
 // 旧产品名下的两个文件夹第一次打开时搬到新名字（old-folders.cjs），要在下面定 userData 之前
 if(!smoke&&!check.userData)require('./old-folders.cjs').folders(process.env);
-if(!smoke&&!check.userData)app.setPath('userData',require('./userdata.cjs').place(app.getPath('userData'),process.env.LOCALAPPDATA));
+const udMod=require('./userdata.cjs');
+if(!smoke&&!check.userData)app.setPath('userData',udMod.place(app.getPath('userData'),udMod.localDataDir(process.env)));
 // 先用老版本的窗口数据目录迁移设置，再设置窗口的名称。Windows 通过同标识的开始菜单快捷方式识别通知。
 // 激活标识必须与发布包一致，否则 Electron 默认每次启动都会生成一个新值。
 if(process.platform==='win32'){
@@ -175,7 +178,7 @@ function projectsDir(){const s=shellSettings().projectsDir;return typeof s==='st
 const WIN_BG={dark:'#181818',light:'#f3f3f6'};
 // 软件图标（小薇头像，紫底）：窗口、任务栏、托盘都用它；启动器 exe 编译时也带上同一个（make_launcher.py）
 // viola-2.ico 和 viola.ico 是同一张图。Windows 按路径记住图标，同一个文件名换了内容，任务栏还画旧的；以后再换图，这里的文件名也要跟着换
-const APP_ICON=path.join(__dirname,'icon','viola-2.ico');
+const APP_ICON=path.join(__dirname,'icon',process.platform==='win32'?'viola-2.ico':'mark-54.png');
 // 任务栏上的图标：窗口设了 icon 仍会被按程序标识归组、显示 electron.exe 自带的原子图标。给窗口写上任务栏用的图标和重开命令，任务栏就用小薇的图标
 // 重开命令是固定到任务栏以后再点它时起的：发布包里（shell 在「程序文件…」里、上一层有启动器）写启动器，它先把自带的 Python 交给 Electron
 // （CREATOR_PYTHON、PATH）；直接起 electron.exe 就没有这些，干净电脑上后台起不来。从源码检出时照旧起 Electron
@@ -251,7 +254,7 @@ app.whenReady().then(async()=>{
     redraw:auto=>{if(auto&&liteHost&&liteHost.current!=='classic')return;if(liteHost)liteHost.redraw();else win.webContents.reload();}});
   app.on('child-process-gone',(_e,d)=>{if(d&&d.type==='GPU'&&d.reason!=='clean-exit')opened.lose(false);});
   const pack=servePack();
-  const tally=require('./tally.cjs');tally.start({app,checking:smoke||hiddenCheck||!!check.userData,python:process.env.CREATOR_PYTHON||'python',front});tally.listen(ipcMain);   // 匿名用量统计：在各处登记频道以前接上，做完一件事在旁边记一笔（tally.cjs）
+  const tally=require('./tally.cjs');tally.start({app,checking:smoke||hiddenCheck||!!check.userData,python:resolvePython(),front});tally.listen(ipcMain);   // 匿名用量统计：在各处登记频道以前接上，做完一件事在旁边记一笔（tally.cjs）
   require('./telemetry-ipc.cjs').register({ipcMain,app,BrowserWindow,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_TELEMETRY_SHOW!=='1'});tally.opened();tally.watch(app);   // 统计的开关先对好，再起后台。CREATOR_TELEMETRY_SHOW=1 时自查里也照常弹说明框，只给隐身桌面里走真窗口用
   // 缩略图辅助进程一启动就起，整个会话留着（代价是一直多占约 100 MiB）。第一次要图时才起会让主进程停顿一下，所以一启动就起。
   // 启动时主进程偶尔停约半秒是 Chromium 自己读显示器颜色配置（不带辅助进程也有），不是这里。
@@ -337,18 +340,18 @@ app.whenReady().then(async()=>{
   require('./memory-watch.cjs').register({dir:require('./prefs.cjs').coreDir(),win:faceWin});   // 记忆文件一变就让页面读确认卡、左栏数字（不轮询），见 memory-watch.cjs
   require('./skills-ipc.cjs').register({ipcMain,isTrusted,userDir:()=>require('./prefs.cjs').coreDir(),showing});   // 内置技能设置，见 skills-ipc.cjs
   require('./routes-ipc.cjs').register({
-    ipcMain, userDir:require('./prefs.cjs').coreDir(), python:process.env.CREATOR_PYTHON||'python',
+    ipcMain, userDir:require('./prefs.cjs').coreDir(), python:resolvePython(),
     isTrusted, openExternal:url=>blockedInCheck('openExternal:routes')?Promise.resolve():shell.openExternal(url),
   });
-  require('./acp-ipc.cjs').register({ipcMain,userDir:require('./prefs.cjs').coreDir(),python:process.env.CREATOR_PYTHON||'python',isTrusted,openExternal:url=>blockedInCheck('openExternal:acp')?Promise.resolve():shell.openExternal(url)});   // 会说 ACP 的 AI 程序：看启动命令、确认、填 Key、试一下，见 acp-ipc.cjs
+  require('./acp-ipc.cjs').register({ipcMain,userDir:require('./prefs.cjs').coreDir(),python:resolvePython(),isTrusted,openExternal:url=>blockedInCheck('openExternal:acp')?Promise.resolve():shell.openExternal(url)});   // 会说 ACP 的 AI 程序：看启动命令、确认、填 Key、试一下，见 acp-ipc.cjs
   // 第一次打开时的引导（onboard-ipc.cjs）：认程序、代下载安装、存 Key、配团队。
   // 自查、截图、启动器检查、无头这些启动不自动弹引导、不下载（CREATOR_ONBOARD_SHOW=1 时照常弹，只给隐身桌面里走真窗口用）；装好一个程序让核心重查一次能选的模型
-  const onboard=require('./onboard-ipc.cjs').register({ipcMain,isTrusted,userData:app.getPath('userData'),python:process.env.CREATOR_PYTHON||'python',
+  const onboard=require('./onboard-ipc.cjs').register({ipcMain,isTrusted,userData:app.getPath('userData'),python:resolvePython(),
     checking:process.env.CREATOR_ONBOARD_SHOW!=='1'&&(['CREATOR_SMOKE','CREATOR_HIDDEN','CREATOR_SHOT','CREATOR_QUIT_AFTER_MS','CREATOR_CHECK_DIR','CREATOR_REAL_CHECK','CREATOR_USER_DATA'].some(k=>process.env[k])||process.env.CREATOR_FAKE_ONLY==='1'),
     openExternal:url=>blockedInCheck('openExternal:onboard')?Promise.resolve():shell.openExternal(url),
     onInstalled:()=>bridge&&bridge.call('bases',{fresh:true}).catch(()=>{})});
   // 内置动画（anim-ipc.cjs）：问能不能做动画、下载并核对动画工具（HyperFrames、Sculta、备用浏览器），进度推回窗口；自查时不下载
-  const anim=require('./anim-ipc.cjs').register({ipcMain,isTrusted,python:process.env.CREATOR_PYTHON||'python',
+  const anim=require('./anim-ipc.cjs').register({ipcMain,isTrusted,python:resolvePython(),
     checking:process.env.CREATOR_ANIM_DOWNLOAD!=='1'&&(['CREATOR_SMOKE','CREATOR_HIDDEN','CREATOR_SHOT','CREATOR_QUIT_AFTER_MS','CREATOR_CHECK_DIR','CREATOR_REAL_CHECK','CREATOR_USER_DATA'].some(k=>process.env[k])||process.env.CREATOR_FAKE_ONLY==='1')});
   // 装东西的进度两页都要知道（剪辑页的导出框、新界面的接入页）
   const toPages={isDestroyed:()=>win.isDestroyed(),send:(...a)=>{for(const p of [win.webContents,second&&second.page])if(p&&!p.isDestroyed())p.send(...a);}};
@@ -370,7 +373,7 @@ app.whenReady().then(async()=>{
     if(op==='status')return cutExport.diagnosis()?cutExport.probeReply(cutExport.diagnosisProbe()):null;
     if(op==='check'||op==='retry')return cutExport.handle(op==='retry'?'export-retry':'export-probe',{},{});
     throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
-  const remote=require('./remote-ipc.cjs');remote.register({ipcMain,app,rootDir:path.join(__dirname,'..'),getPython:()=>process.env.CREATOR_PYTHON||'python',isTrusted,isClosing:()=>closing||quitting,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_REMOTE_AUTO_SHOW!=='1'});   // 手机远控守护进程（设置里的「手机远控」），退出时 shutDown 里一起收掉（一开始退出就不再接受新的启动），见 remote-ipc.cjs
+  const remote=require('./remote-ipc.cjs');remote.register({ipcMain,app,rootDir:path.join(__dirname,'..'),getPython:()=>resolvePython(),isTrusted,isClosing:()=>closing||quitting,checking:(smoke||hiddenCheck||!!check.userData)&&process.env.CREATOR_REMOTE_AUTO_SHOW!=='1'});   // 手机远控守护进程（设置里的「手机远控」），退出时 shutDown 里一起收掉（一开始退出就不再接受新的启动），见 remote-ipc.cjs
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
   // 打开软件先开上次那个项目。文件夹已经不在了（改名、挪走、删掉）就不开，首页卡片和左栏写着「找不到文件夹」，点它再问要不要从列表里去掉，
   // 不在每次启动时挂一条「项目里的文件都还在，再试一次」。别的原因没开成：照实说是上次那个项目没开成；程序原文接在记号后面，页面不显示
@@ -412,7 +415,7 @@ app.whenReady().then(async()=>{
     if(usageRunning)return usageRunning;
     const {usageEnv}=require('./onboard-ipc.cjs');
     const ask=allow=>new Promise((ok,bad)=>{
-      require('node:child_process').execFile(process.env.CREATOR_PYTHON||'python',['-B','-m','shell.usage_host','status','--live',...(mode==='offline'?['--offline']:[])],
+      require('node:child_process').execFile(resolvePython(),['-B','-m','shell.usage_host','status','--live',...(mode==='offline'?['--offline']:[])],
         {cwd:path.join(__dirname,'..'),windowsHide:true,timeout:60000,maxBuffer:4e6,encoding:'utf8',env:usageEnv(allow)},
         (error,out)=>{let value=null;try{value=JSON.parse(out);}catch{}if(value&&value.kind==='need-key'&&!allow)ok(ask(true));else if(value&&value.kind==='status'&&Array.isArray(value.accounts))ok({...value,spawned:true});else bad(Error('这次没查到额度。'));});});
     usageRunning=ask(false).finally(()=>{usageRunning=null;});
@@ -483,7 +486,7 @@ app.whenReady().then(async()=>{
       return fn(inProject(tag),op,o,e);
     })});   // 资源管理器（files/ipc.cjs）：怎么放、转码进度、改名、列一层
   // 出联系表、出预演小片用软件自己的 Python；打开小片、打开文件夹在自查和截图时不真弹窗口
-  const previsHost=require('./previs/host.cjs').register({onProject:fn=>onProject('creator:previs',fn),python:process.env.CREATOR_PYTHON||'python',
+  const previsHost=require('./previs/host.cjs').register({onProject:fn=>onProject('creator:previs',fn),python:resolvePython(),
     openPath:p=>blockedInCheck('openPath:previs')?'':shell.openPath(p),reveal:p=>{if(!blockedInCheck('reveal:previs'))shell.showItemInFolder(p);}});   // 白模预演页（previs/host.cjs）：只读写项目 白模/ 这一层的场景文件
   // studio（密钥卡片、排队、看板、哨兵、用量、存档，它自己的 studio-host.cjs、studio.js、studio.css、plugins/studio）：文件不在时什么都不装；
   // 页面那一半由 studio-loader.js 问 creator:studio-present，studio.js 在才加载，不报找不到文件
@@ -491,7 +494,7 @@ app.whenReady().then(async()=>{
   const studioFile=path.join(__dirname,'studio-host.cjs'),studioHost=fs.existsSync(studioFile)?require(studioFile).install({ipcMain,isTrusted,app,win,bridge,showing,recents:()=>withDown(),
     closing:()=>closing||quitting,checking:smoke||hiddenCheck||!!check.userData,notifier,projectsDir,remember}):null;   // notifier.say 复用系统通知；projectsDir、remember 给后台建的项目进最近项目
   ipcMain.handle('creator:studio-present',e=>isTrusted(e)&&!!studioHost&&fs.existsSync(path.join(__dirname,'studio.js')));
-  const sourcesHost=require('./sources-ipc.cjs').register({ipcMain,isTrusted,onProject:fn=>onProject('creator:sources',fn),dialog,shell,win:()=>win,python:process.env.CREATOR_PYTHON||'python',userDir:()=>require('./prefs.cjs').coreDir(),blockedInCheck});   // 片源文件夹接进项目、用户偏好文件夹，见 sources-ipc.cjs
+  const sourcesHost=require('./sources-ipc.cjs').register({ipcMain,isTrusted,onProject:fn=>onProject('creator:sources',fn),dialog,shell,win:()=>win,python:resolvePython(),userDir:()=>require('./prefs.cjs').coreDir(),blockedInCheck});   // 片源文件夹接进项目、用户偏好文件夹，见 sources-ipc.cjs
   const ui4aHost=ui4a.register({
     onProject:fn=>onProject('creator:ui4a',fn), protocol, showing, userData:app.getPath('userData'),
     sendEvent:value=>{if(win&&!win.isDestroyed())front().send('creator:ui4a-event',value);},
@@ -663,7 +666,7 @@ app.whenReady().then(async()=>{
       throw Error('软件出了问题，这一步没做成：\x1e不认识的操作。');});
     reviewing=job.catch(()=>{});return job;});
   // 后期页（post.cjs）：列后期活、软件自己查成片、记下你点的用或退回；都带页面打开时的项目文件夹
-  const postHost=require('./post.cjs').register({onProject:fn=>onProject('creator:post',fn),stillHere:f=>showing()===f,checking:smoke||hiddenCheck||!!check.userData,root:path.join(__dirname,'..'),python:process.env.CREATOR_PYTHON||'python'});
+  const postHost=require('./post.cjs').register({onProject:fn=>onProject('creator:post',fn),stillHere:f=>showing()===f,checking:smoke||hiddenCheck||!!check.userData,root:path.join(__dirname,'..'),python:resolvePython()});
   // 岗位预设、检查工坊、用户偏好、目标卡、素材来历、最近项目摘要。都带页面当时的项目文件夹，和现在的不一样桥接就不做。
   // presetApply 要等核心加成员，期限在 transport.cjs 的 LIMITS 里（和 seat 一样 100 秒，不落回读的 15 秒）。
   const obj=v=>v&&typeof v==='object'?v:{},str=v=>typeof v==='string'?v:null;
@@ -731,8 +734,16 @@ app.whenReady().then(async()=>{
     if(!w||!w.folders.length&&w.copying===null&&!w.unsure&&!w.exporting)return realQuit();showWin();front().send('creator:quit-ask',w);
   });
   const showWin=()=>opened.raise();   // 自查时窗口一直不露出来（同 openTalk）
+  if(process.platform==='darwin'){
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      {label:'小薇',submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{label:'退出小薇',accelerator:'Command+Q',click:()=>{if(!closing)askQuit();}}]},
+      {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'pasteAndMatchStyle'},{role:'delete'},{role:'selectAll'}]},
+      {label:'窗口',submenu:[{role:'minimize'},{role:'zoom'},{type:'separator'},{role:'close'}]},
+    ]));
+    app.on('activate',()=>{if(win&&!win.isDestroyed())showWin();});
+  }
   tray=require('./tray.cjs')({Tray,Menu,checking:smoke||hiddenCheck||!!check.userData,open:showWin,quit:askQuit,
-    icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return img.isEmpty()?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):img;}});
+    icon:()=>{const img=nativeImage.createFromPath(APP_ICON);return !img.isEmpty()?img:(process.platform==='win32'?app.getFileIcon(process.execPath,{size:'small'}).catch(()=>nativeImage.createEmpty()):nativeImage.createEmpty());}});
   ipcMain.handle('creator:quit',()=>{realQuit();});
   win.on('session-end',()=>{quitting=true;});app.on('before-quit',()=>{quitting=true;});win.on('session-end',()=>tally.close({restarting:true}));
   win.on('session-end',()=>{ui4aHost.close().catch(e=>console.error(e));});   // 关机、注销等不到收尾：画布没写完的当场先记下，下次打开补写

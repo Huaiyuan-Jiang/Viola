@@ -39,11 +39,11 @@ MANIFEST = ROOT / 'shell' / 'anim_deps.json'
 OFFLINE = ROOT / 'shell' / 'anim_offline.cjs'   # 渲染时先加载它：不联网
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 RECORD = '.verified.json'
-BINARY = ('.exe', '.dll', '.node', '.wasm')   # 每次运行前都重算 sha256 的文件
+BINARY = ('.exe', '.dll', '.node', '.wasm', '.so', '.dylib')   # 每次运行前都重算 sha256 的文件
 CODE = BINARY + ('.js', '.mjs', '.cjs', '.json')   # 装好以后多出来就不认的文件（Node 会先找到多出来的 .js）
 OK, BAD_ARGS, NOT_READY, NO_ENCODER, NO_BROWSER, RENDER_FAILED, CANCELLED, MISMATCH, WEB_REFS, NO_SCULTA, SCULTA_SCRIPT = 0, 2, 10, 11, 12, 13, 14, 15, 16, 20, 21
-ENCODERS = ('nvenc', 'qsv', 'amf')   # 和 HyperFrames 自己探的先后一样（它还会探 videotoolbox、vaapi，Windows 上没有）
-ENCODER_TITLE = dict(nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
+ENCODERS = ('videotoolbox', 'nvenc', 'qsv', 'amf') if sys.platform == 'darwin' else ('nvenc', 'qsv', 'amf')
+ENCODER_TITLE = dict(videotoolbox='Apple VideoToolbox 硬件编码', nvenc='英伟达显卡编码', qsv='英特尔核显编码', amf='AMD 显卡编码')
 QUALITY = ('draft', 'standard', 'high')
 STALL = 900   # 渲染这么多秒没有任何进展就当卡死，停掉（电脑上别的渲染排队时 ffmpeg 可能被冻住好几分钟，5 分钟太短）
 CPU_RETRIES = 2   # HyperFrames 自己探显卡编码偶尔超时、要退回处理器编码时，停掉重来几次
@@ -151,24 +151,55 @@ def electron():
             return Path(app[0])
     except ValueError:
         pass
-    exe = ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / 'electron.exe'
-    return exe if exe.is_file() else None
+    pkg = ROOT / 'shell' / 'node_modules' / 'electron'
+    try:
+        named = (pkg / 'path.txt').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeDecodeError):
+        named = ''
+    fallback = 'electron.exe' if os.name == 'nt' else ('Electron.app/Contents/MacOS/Electron' if sys.platform == 'darwin' else 'electron')
+    for rel in dict.fromkeys(n for n in (named, fallback) if n):
+        p = Path(rel)
+        if p.is_absolute() or '..' in p.parts:
+            continue
+        exe = pkg / 'dist' / p
+        if exe.is_file():
+            return exe
+    return None
 
 
 def edge():
-    for base in (os.environ.get('ProgramFiles(x86)'), os.environ.get('ProgramFiles'), os.environ.get('LOCALAPPDATA')):
-        if base:
-            exe = Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe'
-            if exe.is_file():
-                return exe
+    if os.name == 'nt':
+        for base in (os.environ.get('ProgramFiles(x86)'), os.environ.get('ProgramFiles'), os.environ.get('LOCALAPPDATA')):
+            if base:
+                exe = Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe'
+                if exe.is_file():
+                    return exe
+        return None
+    if sys.platform == 'darwin':
+        apps = (
+            'Google Chrome.app/Contents/MacOS/Google Chrome',
+            'Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+            'Chromium.app/Contents/MacOS/Chromium',
+            'Brave Browser.app/Contents/MacOS/Brave Browser',
+        )
+        for root in (Path('/Applications'), Path.home() / 'Applications'):
+            for rel in apps:
+                exe = root / rel
+                if exe.is_file() and os.access(exe, os.X_OK):
+                    return exe
+    for cand in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'):
+        found = shutil.which(cand)
+        if found:
+            return Path(found)
     return None
 
 
 def ffmpeg_pair():
     """软件自己代装的 ffmpeg（onboard 按写死的 SHA256 装的）优先，没有再用 PATH 上的。"""
     own = programs_dir() / 'ffmpeg'
-    if (own / 'ffmpeg.exe').is_file() and (own / 'ffprobe.exe').is_file():
-        return own / 'ffmpeg.exe', own / 'ffprobe.exe'
+    ff_name, fp_name = ('ffmpeg.exe', 'ffprobe.exe') if os.name == 'nt' else ('ffmpeg', 'ffprobe')
+    if (own / ff_name).is_file() and (own / fp_name).is_file():
+        return own / ff_name, own / fp_name
     ff, fp = shutil.which('ffmpeg'), shutil.which('ffprobe')
     return (Path(ff), Path(fp)) if ff and fp else (None, None)
 
@@ -244,7 +275,7 @@ SCULTA_SLOW = '建模超过 {n} 秒还没完成，已停止。模型太复杂时
 def run_tree(argv, timeout, env=None, cwd=None):
     """像 run_quiet，但超时时连子孙进程一起停（Sculta 的 Node 会起 WASM 计算，只停 Node 那一层不够）。"""
     try:
-        p = job().add(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd, creationflags=HIDE))
+        p = job().add(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd, creationflags=HIDE, start_new_session=(os.name != 'nt')))
     except OSError as error:
         return None, '', str(error)
     try:
@@ -261,14 +292,16 @@ def run_tree(argv, timeout, env=None, cwd=None):
 
 
 def probe_encoder(ffmpeg, width=1280, height=720):
-    """按 HyperFrames 自己的探法（同样的参数）依次试 N 卡、核显、A 卡，回第一个打得开的；都不行回 None。"""
+    """按 HyperFrames 自己的探法（同样的参数）依次试硬件编码器，回第一个打得开的；都不行回 None。"""
     width, height = width + width % 2, height + height % 2
     for enc in ENCODERS:
         argv = [str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', f'color=size={width}x{height}:rate=1:duration=1',
                 '-frames:v', '1', '-an', '-pix_fmt', 'yuv420p', '-c:v', f'h264_{enc}']
         if enc == 'amf':
             argv += ['-rc', 'cqp', '-qp_i', '28', '-qp_p', '28']
-        argv += ['-bf', '0', '-f', 'null', '-']
+        if enc != 'videotoolbox':
+            argv += ['-bf', '0']
+        argv += ['-f', 'null', '-']
         code, _, _ = run_quiet(argv, PROBE_WAIT)
         if code == 0:
             return enc
@@ -701,8 +734,23 @@ def ready_or_say(m, key):
 
 
 def kill_tree(pid):
-    if pid:
+    if not pid:
+        return
+    if os.name == 'nt':
         run_quiet(['taskkill', '/PID', str(int(pid)), '/T', '/F'], 20)
+        return
+    import signal
+    try:
+        pgid = os.getpgid(int(pid))
+        if pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+            return
+    except OSError:
+        pass
+    try:
+        os.kill(int(pid), signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def output_check(ffprobe, path):
@@ -796,7 +844,7 @@ def cmd_probe(args):
     try:
         child = job().add(subprocess.Popen([str(node), '--require', str(OFFLINE), str(PROBE), str(index), str(browser), str(pptr), str(out)],
                                            cwd=str(project), env=node_env({'TEMP': str(scratch), 'TMP': str(scratch)}), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, creationflags=HIDE))
+                                           stderr=subprocess.DEVNULL, creationflags=HIDE, start_new_session=(os.name != 'nt')))
         try:
             child.wait(PROBE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -1226,7 +1274,7 @@ def cmd_render(args):
         while True:
             try:
                 child = job().add(subprocess.Popen(argv, cwd=str(project), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                                   stderr=subprocess.STDOUT, creationflags=HIDE))
+                                                   stderr=subprocess.STDOUT, creationflags=HIDE, start_new_session=(os.name != 'nt')))
             except OSError as error:
                 return finish(RENDER_FAILED, f'渲染程序无法启动，请重试：{error}')
             write_json(side['pid'], dict(engine=os.getpid(), child=child.pid))
@@ -1363,7 +1411,7 @@ def detach(args, side):
     flags = HIDE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
     Path(args.output).resolve().parent.mkdir(parents=True, exist_ok=True)
     write_json(side['progress'], dict(stage='setup', pct=0, done=0, total=0, say='正在准备渲染'))   # 先写：后台很快失败写的 failed 不会被这句盖掉
-    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True, start_new_session=(os.name != 'nt'))
     say_json(pid=p.pid, progress=str(side['progress']), result=str(side['result']))
     return OK
 

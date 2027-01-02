@@ -11,7 +11,7 @@ const NAME = /^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]+$/;
 
 function py(args, timeout = 20000) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.CREATOR_PYTHON || 'python', ['-B', path.join(__dirname, 'put_back.py'), ...args],
+    const child = spawn(require('./python-bin.cjs').resolvePython(), ['-B', path.join(__dirname, 'put_back.py'), ...args],
       {windowsHide: true, env: withKey({...process.env, CREATOR_USER_DIR: coreDir(), PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1'})});
     let out = '';
     const timer = setTimeout(() => child.kill(), timeout);

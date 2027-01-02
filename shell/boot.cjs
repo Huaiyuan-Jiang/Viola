@@ -29,7 +29,14 @@ function replaceFile(dest, bytes, tmp) {
   for (let i = 0; ; i++) try { writeSynced(tmp, bytes); fs.renameSync(tmp, dest); return; } catch (e) { try { fs.rmSync(tmp, {force: true}); } catch {} if (i >= 2 || !['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) throw e; nap(150 * (i + 1)); }
 }
 const writeJson = (file, value) => replaceFile(file, JSON.stringify(value, null, 1), file + '.' + process.pid + '.tmp'), putFile = (dest, bytes) => replaceFile(dest, bytes, dest + '.new');
-function stateDir(env = process.env) { return env.CREATOR_UPDATE_DIR || (env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, '小薇', '更新') : null); }
+function stateDir(env = process.env) {
+  if (env.CREATOR_UPDATE_DIR) return env.CREATOR_UPDATE_DIR;
+  if (env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, '小薇', '更新');
+  if (process.platform === 'win32') return null;
+  const os = require('node:os');
+  const base = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : (env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'));
+  return path.join(base, '小薇', '更新');
+}
 const readState = dir => readJson(path.join(dir, STATE_FILE), {});
 const saveState = (dir, s) => writeJson(path.join(dir, STATE_FILE), s);
 const installedSeq = (root = APP_ROOT) => Number(readJson(path.join(root, INSTALLED), {}).seq) || 0;

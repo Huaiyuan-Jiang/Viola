@@ -43,7 +43,7 @@ import time
 APP = '小薇'   # 和 core/bases/base.py 的 USER_DIR_NAME、onboard_programs.APP 同一个名字
 REMEMBERED = '程序位置.json'
 RECORD = '找程序记录.json'
-EXTS = ('.exe', '.cmd', '.bat')
+EXTS = ('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SOURCES = ('own', 'remembered', 'path', 'login', 'places', 'carried', 'managers', 'registry', 'start-menu', 'bundled')
 
@@ -68,12 +68,18 @@ def fake_only():
 
 
 def user_dir(env=None):
-    """核心的用户目录：CREATOR_USER_DIR，没有就 %APPDATA%\\小薇（core/bases/base.py 的 user_dir 同一个算法；onboard-ipc.cjs 的 coreUserDir 也是）。
+    """核心的用户目录：CREATOR_USER_DIR，没有就 %APPDATA%\\小薇（macOS 为 ~/Library/Application Support/小薇，Linux 为 XDG_CONFIG_HOME/小薇 或 ~/.config/小薇）。
     找程序的两份记录放这里：成员改不了（base.user_places 围着它）。"""
     env = os.environ if env is None else env
     if env.get('CREATOR_USER_DIR'):
         return Path(env['CREATOR_USER_DIR'])
-    return Path(env.get('APPDATA') or Path.home() / '.config') / APP
+    if env.get('APPDATA'):
+        base = Path(env['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / APP
 
 
 def programs_dir(env=None):
@@ -82,7 +88,14 @@ def programs_dir(env=None):
     given = env.get('CREATOR_PROGRAMS_DIR')
     if given:
         return Path(given)
-    base = env.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+    if env.get('LOCALAPPDATA'):
+        base = env['LOCALAPPDATA']
+    elif os.name == 'nt':
+        base = str(Path.home() / 'AppData' / 'Local')
+    elif sys.platform == 'darwin':
+        base = str(Path.home() / 'Library' / 'Application Support')
+    else:
+        base = env.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')
     return Path(base) / APP / 'programs'
 
 
@@ -245,6 +258,23 @@ def _manager_dirs(key):
         found += [p for pat in ('*', '*/*', '*/*/bin', '*/bin') for p in pk.glob(pat) if p.is_dir()]
     add(str(home), '.local', 'bin')                       # uv tool、pipx
     add(str(home), '.cargo', 'bin')
+    if os.name != 'nt':
+        add(str(home), '.npm-global', 'bin')
+        add(str(home), '.pnpm-global', 'bin')
+        add(str(home), '.local', 'share', 'pnpm')
+        add(env.get('BUN_INSTALL'), 'bin')
+        nvm_dir = env.get('NVM_DIR') or str(home / '.nvm')
+        if nvm_dir and (Path(nvm_dir) / 'versions' / 'node').is_dir():
+            found += sorted((p / 'bin' for p in (Path(nvm_dir) / 'versions' / 'node').glob('v*') if (p / 'bin').is_dir()), reverse=True)
+        for root in (env.get('FNM_DIR'), str(home / '.local' / 'share' / 'fnm')):
+            if root and Path(root).is_dir():
+                found += sorted((p / 'installation' / 'bin' for p in Path(root).glob('node-versions/*') if (p / 'installation' / 'bin').is_dir()), reverse=True)
+        if not fake_only():
+            if sys.platform == 'darwin':
+                add('/opt/homebrew/bin')
+                add('/opt/homebrew/sbin')
+            add('/usr/local/bin')
+            add('/usr/bin')
     add(local, 'Programs')
     if local and (Path(local) / 'Programs').is_dir():     # 装给当前用户的程序：Programs 下面一层和它的 bin
         found += [p for pat in ('*', '*/bin') for p in (Path(local) / 'Programs').glob(pat) if p.is_dir()]
@@ -371,6 +401,8 @@ def ai_names():
 def has_windowed(folder):
     """这个文件夹里有没有和 AI 程序同名的桌面软件：有就不进软件的 PATH。
     旧版的 找程序记录.json 可能已经记了这种文件夹，读记录时也挡（onboard_programs.path_dirs、onboard-ipc.cjs 的 foundDirs 同一个算法）。"""
+    if os.name != 'nt':
+        return False
     return any(windowed(Path(folder) / (n + '.exe')) for n in ai_names() if (Path(folder) / (n + '.exe')).is_file())
 
 
@@ -399,12 +431,16 @@ def remembered():
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
 
 
+def _is_exec(p):
+    return p.is_file() and (os.name == 'nt' or os.access(p, os.X_OK))
+
+
 def _in_dirs(names, dirs):
     for d in dirs:
         for name in names:
             for ext in EXTS:
                 p = Path(d) / (name + ext)
-                if p.is_file():
+                if _is_exec(p):
                     yield p
 
 
@@ -431,7 +467,7 @@ def on_path(names, value):
         for d in dirs:
             for ext in EXTS:
                 p = Path(d) / (name + ext)
-                if p.is_file():
+                if _is_exec(p):
                     yield p
                     break
 
@@ -606,7 +642,7 @@ def remember(pid, path):
         return dict(ok=False, why=WORDS['missing'])
     if member_reachable(p):
         return dict(ok=False, why=WORDS['unsafe'])
-    if p.suffix.lower() not in EXTS or p.stem.lower() not in {n.lower() for n in spec['names']}:
+    if p.suffix.lower() not in EXTS or p.stem.lower() not in {n.lower() for n in spec['names']} or (os.name != 'nt' and not os.access(p, os.X_OK)):
         return dict(ok=False, why=WORDS['wrong'].replace('【程序名】', spec['title']))
     ok, said = runs(p, spec.get('version') or '--version')
     if not ok:

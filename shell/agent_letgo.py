@@ -23,10 +23,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def window_dir():
+    import sys
     if os.environ.get('CREATOR_USER_DATA'):
         return Path(os.environ['CREATOR_USER_DATA'])
-    old = Path(os.environ.get('APPDATA') or Path.home() / '.config') / 'creator-shell'
-    mine = Path(os.environ['LOCALAPPDATA']) / '小薇' / '窗口' if os.environ.get('LOCALAPPDATA') else old
+    old = Path(os.environ.get('APPDATA') or (Path.home() / 'Library' / 'Application Support' if sys.platform == 'darwin' else os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')) / 'creator-shell'
+    if os.name == 'nt':
+        mine = Path(os.environ['LOCALAPPDATA']) / '小薇' / '窗口' if os.environ.get('LOCALAPPDATA') else old
+    elif sys.platform == 'darwin':
+        mine = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'Library' / 'Application Support') / '小薇' / '窗口'
+    else:
+        mine = Path(os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / '小薇' / '窗口'
     return old if old.is_dir() and not mine.is_dir() else mine   # shell/userdata.cjs place()
 
 
