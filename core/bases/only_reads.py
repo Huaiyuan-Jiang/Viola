@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .base import programs_dir, run_turn
 
-RULES, KEEP_S = 1, 30 * 86400   # one more with every change to how a read-only turn is started: each program is tried again; and how long a room nobody worked in is kept (agy leaves a copy of every film it looked at in there)
+RULES, KEEP_S = 2, 30 * 86400   # one more with every change to how a read-only turn is started: each program is tried again; and how long a room nobody worked in is kept (agy leaves a copy of every film it looked at in there)
 NOT_HELD = '{title} 这一版没有照「只读」的要求来，软件没让它开工，你的文件它没有碰。请先把 {title} 更新到最新，再说一遍；还不行，就先换一位成员来做。'
 UNTRIED = '开工前软件先试了一下 {title} 是不是真的只能看，这次没试出结果，所以没有让它开工。请再说一遍试试；还不行，就先换一位成员。'
 SHUT = '这位成员想看项目文件夹外面的东西，软件没让它看，它也没有别的话要说，这件活先停在这里。这位只读成员只看得到这个项目里的文件，要它看的请先放进项目，再说一遍。'
@@ -46,6 +46,20 @@ def key(name, work):
     if not file.is_file() or not file.read_text(encoding='utf-8').strip():
         file.write_text(secrets.token_hex(6), encoding='utf-8')
     return f'只读 {file.read_text(encoding="utf-8").strip()}'
+
+
+def reader_name(home, session, valid):
+    """A different random name for each conversation. Never guess a missing name on resume."""
+    if session is None:
+        return f'zhikan-{secrets.token_hex(8)}'
+    if isinstance(session, str) and valid.fullmatch(session):
+        try:
+            name = (home / f'reader-{session}').read_text(encoding='ascii')
+            if re.fullmatch(r'zhikan-[0-9a-f]{16}', name):
+                return name
+        except (OSError, UnicodeError):
+            pass
+    return ''
 
 
 def moved(here):

@@ -1,7 +1,7 @@
 /* 新界面首页的四个模式（lite.js 首页大字上下两块）：
    上面 #hmTop：混合、智能剪辑、动画、生成四个模式（一组页签，记住上次选的），下面一句这个模式干什么；
    下面 #hmBelow：这个模式的一组预设卡（带封面），鼠标停住或键盘移到卡上出详细说明（做成什么样、要准备什么、大概多久）；
-   生成模式一家生成平台都没接时，卡片上面一张接入卡（LibTV、即梦、先不接）；首页停 20 秒没动作，卡片轻轻动一下、下面淡淡出一句提示。
+   生成模式一家生成平台都没接时，卡片上面一张接入卡（LibTV、即梦、先不接；接好后只剩一句，自己收，以后不再摆）；首页停 20 秒没动作，卡片轻轻动一下、下面淡淡出一句提示。
    卡号对应软件自带的做法。填入的话可以改，卡号另传，清空输入或离开首页就取消。
    点卡：带预设编号的走说话框旁「预设」同一条路；要素材的先选素材，选好连同那句话一起交给 Viola；要用户补一句的（话以冒号结尾）填进说话框；
    两样都要的，话填进说话框，用户补完按回车时先选素材（lite.js 的 submit 问 takeFiles），选好连同那句话一起发；
@@ -25,16 +25,16 @@
     anim: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
     gen: '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>'
   };
-  var IDLE_MS = 20000, KEY = 'lite-home-mode', IDLE_KEY = 'lite-home-idle-done';
+  var IDLE_MS = 20000, KEY = 'lite-home-mode', IDLE_KEY = 'lite-home-idle-done', DONE_MS = 2500, LINKED_KEY = 'lite-home-gen-linked';
   var focusAssumed = false;   // 只给自查用：看不见的自查窗口永远没有焦点
-  var opt = null, cur = 'mix', idle = {timer: null, shown: false, done: false}, ready = null, later = false, linking = {}, said = '', justDone = false, detailFor = null, hoverTimer = null;
+  var opt = null, cur = 'mix', idle = {timer: null, shown: false, done: false}, ready = null, later = false, linking = {}, said = '', justDone = '', doneTimer = null, linked = false, detailFor = null, hoverTimer = null;
   var pending = null, lastFill = '', wantFiles = '', lastFocus = null, picking = null, pickAt = 0;   // 上一张卡填进说话框的话；等着选素材的那句话；最后停在哪个模式页签或卡上（大字那块重画后放回去）；开着的样式弹层；弹层上一次开或关的时刻
 
   function t(k, v) { return opt.t(k, v); }
   function esc(s) { return opt.esc(s); }
   function $(id) { return document.getElementById(id); }
   // 停着的提示这次打开出过（或用户点过卡）就记在 sessionStorage：去剪辑页再回来首页会重载，不再出第二次；关了软件再开才清
-  function load() { try { var v = localStorage.getItem(KEY); if (MODES.indexOf(v) >= 0) cur = v; } catch (e) {} try { if (sessionStorage.getItem(IDLE_KEY)) idle.done = true; } catch (e) {} }
+  function load() { try { var v = localStorage.getItem(KEY); if (MODES.indexOf(v) >= 0) cur = v; } catch (e) {} try { if (sessionStorage.getItem(IDLE_KEY)) idle.done = true; } catch (e) {} try { if (localStorage.getItem(LINKED_KEY)) linked = true; } catch (e) {} }
   function idleOver() { idle.done = true; try { sessionStorage.setItem(IDLE_KEY, '1'); } catch (e) {} }
   function save() { try { localStorage.setItem(KEY, cur); } catch (e) {} }
   function cardOf(id) { var hit = null; MODES.forEach(function (m) { CARDS[m].forEach(function (c) { if (c.id === id) hit = c; }); }); return hit; }
@@ -79,17 +79,19 @@
     var busy = Object.keys(linking).length > 0;
     function b(id, cls, label) { return '<button type="button" class="btn ' + cls + ' sm" data-hm-link="' + id + '"' + (q ? ' data-q="' + esc(String(q.id)) + '"' : '') + (busy && id !== 'later' ? ' disabled' : '') + '>' + esc(label) + '</button>'; }
     return '<div class="hm-ctext">' + (q ? '' : '<b>' + esc(t('home.gen.title')) + '</b>') + '<span>' + esc(t('home.gen.sub')) + '</span><span class="hm-cnote">' + esc(t('home.gen.subJimeng')) + '</span></div>' +
-      '<div class="hm-cacts">' + b('libtv', 'lime', t('home.gen.libtv')) + b('jimeng', 'soft', t('home.gen.jimeng')) + b('later', 'quiet', t('home.gen.later')) + '</div>' +
+      '<div class="hm-cacts">' + b('libtv', 'soft', t('home.gen.libtv')) + b('jimeng', 'soft', t('home.gen.jimeng')) + b('later', 'quiet', t('home.gen.later')) + '</div>' +
       '<p class="hm-csaid" role="status">' + esc(said) + '</p>';
   }
   function paintConnect() {
     var box = $('hm-connect'); if (!box) return;
-    var show = cur === 'gen' && !later && (justDone || ready && !ready.any);   // 刚接好的那张留着，让人看到「接好了」，换模式再收
+    // 在这张卡上试连成功过就不再摆：清单写「已登录」可能晚一步，以试连为准
+    var show = cur === 'gen' && (!!justDone || !later && !linked && !!ready && !ready.any);
     // 首次查询时先留出提示的位置，避免鼠标正要点卡片时，提示突然挤下来。
-    box.style.visibility = show && ready && ready.waiting ? 'hidden' : '';
+    box.style.visibility = show && !justDone && ready.waiting ? 'hidden' : '';
     box.hidden = !show;
-    if (show) box.innerHTML = connectInner(null);
+    if (show) box.innerHTML = justDone ? '<p class="hm-csaid" role="status">' + esc(justDone) + '</p>' : connectInner(null);
   }
+  function clearDone() { if (!justDone) return; justDone = said = ''; clearTimeout(doneTimer); paintConnect(); }
   function checkReady() {
     // 外部工具里 LibTV、即梦装好并登录了，有一家就算接了（gen 认的是这条路，命令行不算）；问不到就不摆卡（不吓人）
     var mcp = opt.api && opt.api.mcp; if (!mcp) { ready = null; paintConnect(); return; }
@@ -108,7 +110,7 @@
     }
     if (linking[id]) return;
     var mcp = opt.api && opt.api.mcp, f = opt.folder ? opt.folder() : null, name = t('home.gen.' + id).replace(/^接\s*/, '');
-    linking[id] = true; justDone = false; said = t('home.gen.login', {name: name}); paintConnect(); if (opt.repaint) opt.repaint();
+    linking[id] = true; clearDone(); said = t('home.gen.login', {name: name}); paintConnect(); if (opt.repaint) opt.repaint();
     Promise.resolve().then(function () {
       if (!mcp) throw Error('');
       return mcp.call('catalog');
@@ -121,7 +123,9 @@
       if (!r || !r.ok) throw Error(r && (r.error || r.why) || '');
       if (r.probe && !r.probe.ok) throw Error(r.probe.why || r.probe.error || '');   // 登录了但连不通，不说接好了
     }).then(function () {
-      delete linking[id]; said = t('home.gen.done', {name: name}); justDone = true; checkReady();
+      delete linking[id]; said = justDone = t('home.gen.done', {name: name}); linked = true;
+      try { localStorage.setItem(LINKED_KEY, '1'); } catch (e) {}
+      clearTimeout(doneTimer); doneTimer = setTimeout(clearDone, DONE_MS); paintConnect();
       if (q && opt.reply && (!opt.folder || opt.folder() === f)) opt.reply(q, t('home.gen.done.said', {name: name}), t('home.gen.' + id));
       if (opt.repaint) opt.repaint();
     }, function (e) {
@@ -174,7 +178,7 @@
   function wireCovers() { [].forEach.call(document.querySelectorAll('.hm-cv img:not([data-w])'), function (img) { img.dataset.w = '1'; img.addEventListener('error', function () { img.classList.add('gone'); }); if (img.complete && !img.naturalWidth) img.classList.add('gone'); }); }
   function pick(m, focus) {
     if (MODES.indexOf(m) < 0) return;
-    var changed = m !== cur; cur = m; save(); hideDetail(); if (changed) justDone = false;
+    var changed = m !== cur; cur = m; save(); hideDetail(); if (changed) clearDone();
     if (changed) { clearChoice(true); var top = $('hmTop'), below = $('hmBelow'); if (top) top.innerHTML = topHTML(); if (below) below.innerHTML = belowHTML(); paintConnect(); wireCovers(); }
     if (m === 'gen' && changed) checkReady();
     if (focus) { var tab = $('hm-tab-' + m); if (tab) tab.focus(); }
@@ -282,6 +286,7 @@
     ['mousedown', 'click'].forEach(function (ev) { document.addEventListener(ev, function (e) { if (early(e)) { e.preventDefault(); e.stopPropagation(); } }, true); });
     document.addEventListener('keydown', function (e) { if (picking && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePick(true); } }, true);   // 焦点在哪儿都收得掉
     document.addEventListener('click', function (e) {
+      if (justDone && !(e.target.closest && e.target.closest('#hm-connect'))) clearDone();   // 用 click 不用按下：按下就收，下面的卡会上移，这一下就点空了
       var m = e.target.closest && e.target.closest('[data-hm-mode]'); if (m) { pick(m.dataset.hmMode); return; }
       if (picking) {
         var s = e.target.closest && e.target.closest('[data-hm-pick]'); if (s) { picked(s.dataset.hmPick); return; }

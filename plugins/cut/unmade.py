@@ -135,6 +135,12 @@ def _coverage(work, name, out, spec):
     return ''
 
 
+def _unchecked(work, name):
+    """用户还没点过头的这一份，软件有没有查过。没有结果的说差在哪（重新做过的，masked 会先自己补查一遍）。post-undone.cjs 的 unchecked 是同一套。"""
+    why = masked._pending(work, name)
+    return '现在这一版还没检查完，说不准有没有遮住。' if why else ''
+
+
 def _job(work, name, spec, gone, top):
     film, said, tag = Path(work) / masked.HOME / name / '成片.mp4', _said(work, name, top), masked._tag(work, name)
     out = masked._sha(film) if film.is_file() else ''
@@ -150,7 +156,7 @@ def _job(work, name, spec, gone, top):
     # 项目里的决定是副本。遮挡检查明说有问题时，只认用户自己留在用户目录的选择。
     box = raw_kept.home(work, top)
     accepted = state == '用' and covers and box and box.is_dir()
-    problem = _coverage(work, name, out, spec) if out and made is not False and not accepted else ''
+    problem = _coverage(work, name, out, spec) or not state and _unchecked(work, name) if out and made is not False and not accepted else ''
     return dict(name=name, spec=spec, title=str(spec.get('name') or '') or name[4:] or name, kind=masked._hides(spec), tag=tag, made=made, problem=problem, stale=stale, used=state == '用', closed=drop or state == '退回' and covers,
                 redo=old, born=(born if born == born else 0, name), long=float(spec['range']['frames']) * float(spec['range']['frame_dur']), step=float(spec['range']['frame_dur']))
 

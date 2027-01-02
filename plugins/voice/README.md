@@ -38,7 +38,7 @@ ElevenLabs、MiniMax 花用户账号里的额度。成员来用时，稿子送�
 
 ## 本机配音
 
-在这台电脑上念：sherpa-onnx 的运行库加 Kokoro v1.1-zh 模型（中文女声 55 种、男声 45 种、英文女声 3 种），不联网、不花钱、不要 Key，项目里没开 voice 也能用（plugin.json 写了 on_call）。程序和模型不随安装包带（约 165 MB），第一次用时回话叫成员运行 `get 本机配音`，软件从官方地址（PyPI 上 sherpa-onnx 的发布、sherpa-onnx 在 GitHub 的模型发布页）下好、核对 SHA256，装在代装程序文件夹的 `voice-local/` 里，登记在 `shell/installables.json`。
+在这台电脑上念：sherpa-onnx 的运行库加 Kokoro v1.1-zh 模型（中文女声 55 种、男声 45 种、英文女声 3 种），不联网、不花钱、不要 Key，项目里没开 voice 也能用（plugin.json 写了 on_call）。程序和模型不随安装包带（约 150 MB），第一次用时回话叫成员运行 `get 本机配音`，软件从官方地址（运行库从 PyPI 上 sherpa-onnx 的发布下；模型先下小薇自己 GitHub 发布页的那份，下不到或对不上改下 sherpa-onnx 的模型发布页，再不行改下同一作者在 HuggingFace 上钉死那一版的逐个文件）下好、核对 SHA256，装在代装程序文件夹的 `voice-local/` 里，登记在 `shell/installables.json`。
 
 - 音色写 `女声`（zf_001）、`男声`（zm_009），或者 `zf_001`、`zm_009` 这类名字，或者 0 到 102 的编号；`voice 音色` 列出全部。
 - 不用 `--max-chars`，也不查音色表（本机的音色是模型自带的，不是谁的克隆声音）。缓存规矩和别家一样。

@@ -120,23 +120,28 @@ function minus(spans,cuts){for(const [a,b] of cuts)spans=spans.flatMap(([x,y])=>
 // 时间线上看得见的每一截，用的是哪份素材的哪几秒：[{file, from, at 时间线第几秒, long, speed, reverse}]。被上面的画面整个盖住的几秒不算，只看这一次要导出的那几秒
 function shots(doc,opts={}){const G=require('./post-guard.cjs'),top=hidden(doc),lo=Number.isFinite(opts.from)?opts.from:0,hi=Number.isFinite(opts.to)?opts.to:Infinity,out=[];
   for(const p of G.parts(doc,opts)){if(p.silent)continue;for(const [a,b] of minus([[Math.max(p.start,lo),Math.min(p.end,hi)]].filter(([x,y])=>y-x>1e-3),top.filter(o=>o.lane>p.lane).map(o=>[o.a,o.b]))){
-      const speed=p.freeze?0:p.speed;out.push({file:p.media,from:p.freeze?p.lo:p.reverse?p.hi-(b-p.start)*speed:p.lo+(a-p.start)*speed,at:a,long:b-a,speed,...(p.reverse?{reverse:true}:{})});}}
+      const speed=p.freeze?0:p.speed;out.push({file:p.media,from:p.freeze?p.lo:p.reverse?p.hi-(b-p.start)*speed:p.lo+(a-p.start)*speed,at:a,long:b-a,speed,...(p.off.length?{off:p.off,span:p.span}:{}),...(p.reverse?{reverse:true}:{})});}}
   return out;}
 // 回 [{from, to, file, how 怎么样（post-undone.cjs 的 line 上面写着有哪几种）, jobs:[[编号, 名字, 叫什么]], raw 放的就是原片}]，按时间先后；说不出是哪几秒的（blind、bad）在最后，没有 from、to。只看画面
 async function loose(folder,doc,opts={}){if(opts.sound==='wav'||opts.sound==='mp3'||!U.worked(folder))return [];
+  await require('./post-recheck.cjs').renew(folder);   // 遮挡重新做过、还没查的，先补查
   const all=specs(folder);if(!all.some(s=>hides(s.raw)&&s.raw.auto!==true)&&!U.broken(folder,all).length)return [];
   const moved=await require('../post-moved.cjs').settle(folder).catch(()=>[]),decs=post.decisions(folder),b=new F.Book(folder,all),{wants,bad}=await U.asks(folder,all,decs,b);if(!wants.length&&!bad.length)return [];
   const name=no=>{const s=all.find(x=>x.raw.id===no);return s&&String(s.raw.name||'')||no.slice(4)||no;},base=rel=>rel.split('/').pop(),job=m=>[m.id.slice(0,3),m.name,m.kind],carried=new Map(),dark=new Set();let rows=[];
+  // 用户自己在窗口里给这一段选了用原片的（post-guard.cjs 认的是同一份记录）
+  const ok=post.rawOk(folder),rawed=(p,id)=>!!p.off&&p.off.includes(id)&&M.rawAllowed(ok,id,...p.span);
+  // 带着这一处的那份画面，是用户在最后一次要求它以后看过、点了「用」的
+  const nodded=async(x,m)=>{for(const no of x.chain){const d=decs[no],s=no!==m.id&&d&&d.state==='用'&&Date.parse(d.at)>=m.asked&&all.find(y=>!y.away&&(y.raw.id||y.dir)===no);if(s&&await b.sum('后期/'+s.dir+'/成片.mp4')===String(d.output_sha256).toLowerCase())return true;}return false;};
   const known=async x=>{for(const m of wants)for(const low of m.all)if(await b.same(x,low.base))return true;return false;};
   for(const p of shots(doc,opts)){const put=(span,r)=>{const [s,e]=span||[p.at,p.at+p.long],from=Math.max(s,p.at),to=Math.min(e,p.at+p.long);if(to-from>1e-3)rows.push({from,to,media:p.file,raw:false,...r});};
     const found=await b.shot(p),plain=new Map(),raw=async m=>{if(!plain.has(m))plain.set(m,!m.used&&m.base.exact&&found[0].deep===0&&await b.same(found[0],m.base));return plain.get(m);};   // raw：时间线上直接放着它要处理的那份素材，点一下「用这一版」就会换上
     for(const x of found){const k=x.chain.join('|');if(!carried.has(k))carried.set(k,await b.has(x.chain));const off=wants.map(m=>[m,U.shows(m,x,carried.get(k))]).filter(([,how])=>how);if(!off.length)continue;
-      for(const [m,[how,old]] of off){if(m.blind&&x.last)dark.add(m);
+      for(const [m,[how,old]] of off){if(m.blind&&x.last)dark.add(m);const nod=(m.doubt||m.problem)&&(rawed(p,m.id)||await nodded(x,m)),more={...(m.doubt?{doubt:[m.id,m.doubt]}:{}),...(nod?{nod:true}:{})};
         for(const low of m.all){const hits=low.spans.map(([u,v])=>F.touch(x,u,v,m.step)).filter(Boolean);if(!hits.length||!await b.same(x,low.base))continue;
           const seen=m.problem?{file:x.background||base(p.file),problem:m.problem,key:how+'|'+m.id}
             :how==='left'||how==='older'?{file:x.background||base(p.file),raw:how==='left'&&!x.background&&await raw(m),old:how==='older',key:how}
             :{file:x.background||base(/^后期\//.test(p.file)?m.base.rel:p.file),off:m.off,used:m.used,old:old.map(no=>[no.slice(0,3),name(no)]),key:how+'|'+m.id+'|'+old.join(),...(how==='unsure'?{}:{undone:m.id+'|'+old.join()})};
-          for(const on of hits)put(F.place(x,...on),{id:m.id,how,...seen,jobs:[job(m)]});}}
+          for(const on of hits)put(F.place(x,...on),{id:m.id,how,...seen,...more,key:seen.key+(nod?'|看过':''),jobs:[job(m)]});}}
       // 说不清是用什么做的：记过的那一份对不上了、坏了；或者从来没记过（以前的版本导出的、别的软件做的）。没记过的只看软件自己出片、交活的地方，用户自己的素材不说；内容就是哪一件遮挡用的那份素材的，上面已经说准了
       if(x.lost||x.last&&F.CLIP.test(x.rel)&&/^(导出|交付)\//.test(x.rel)&&!await known(x))put(F.place(x),{id:'',how:'lost',file:/^后期\//.test(x.rel)?x.rel.split('/')[1]:base(x.rel),undone:'查不到|'+x.rel,key:'查不到|'+x.rel,lost:true,old:[],jobs:off.map(([m])=>[...job(m),m.made])});}}
   // 用户点过「用」、这一次没换上的，post-guard.cjs 已经停下来说了：同样几秒不说两遍

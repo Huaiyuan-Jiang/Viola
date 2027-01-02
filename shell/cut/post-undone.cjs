@@ -49,13 +49,18 @@ function coverage(folder,s,sha){
   }
   return '';
 }
+// 用户还没点过头的这一份，软件有没有查过（post-recheck.cjs，unmade.py 的 _unchecked）
+const UNCHECKED='现在这一版还没检查完，说不准有没有遮住。';
 async function jobOf(folder,b,s,decs,gone){const id=s.raw.id||s.dir,rel='后期/'+s.dir+'/成片.mp4',h=b.file(rel),film=h?{st:h.st,sha:await b.sum(rel)}:null,tag=tagOf(folder,s),k=key(id,tag);if(film&&!film.sha)throw Error('读不了');
   const d=decs[id]&&(!film||decs[id].output_sha256.toLowerCase()===film.sha)?decs[id]:null,state=d?d.state:'',covers=!!d&&coversOf(folder,s,d,tag);   // 后来又重做过的，那次点的不是现在这一份
   let made=madeOf(folder,s,film,d,covers);if(made===null&&film&&state==='用'&&covers&&d.asked)made=true;   // 记录不在了，可用户是看着现在这一份点的「用」
   const unmade=made===false,dropped=unmade&&gone.has(k),stale=unmade&&!!film&&state!=='退回',back=state==='退回'&&covers,born=Date.parse(s.raw.created);
   // 「就用上一次的」：不再要新的，可上一次的还是要带着
-  const problem=film&&(!unmade||dropped&&stale)&&!(state==='用'&&covers)?coverage(folder,s,film.sha):'';
-  return {s,id,name:String(s.raw.name||'')||id.slice(4)||id,kind:hides(s.raw),tag,key:k,made:dropped&&stale?true:made,problem,unmade,dropped,stale,used:state==='用',closed:dropped&&!stale||back,born:Number.isFinite(born)?born:0,long:s.j.frames*s.j.fd,step:s.j.fd};}
+  const result=film&&!state?require('./post-recheck.cjs').checked(folder,s.dir,film.sha):'';
+  const look=film&&(!unmade||dropped&&stale)&&!(state==='用'&&covers),shown=look?coverage(folder,s,film.sha):'',pending=look&&!shown&&result==='unchecked',problem=shown||(result==='poor'?'现在这一版没通过检查。':pending?UNCHECKED:'');
+  // 用户未确认时，成片缺失或检查尚未通过都要停下。
+  const closed=dropped&&!stale||back,doubt=closed||state==='用'?'':!film?'absent':result==='unchecked'?'unsure':result,ran=runOf(folder,s.dir);
+  return {s,id,doubt,asked:Math.max(born||0,Number(ran&&ran.at)*1000||0),name:String(s.raw.name||'')||id.slice(4)||id,kind:hides(s.raw),tag,key:k,made:dropped&&stale?true:made,problem,pending,unmade,dropped,stale,used:state==='用',closed,born:Number.isFinite(born)?born:0,long:s.j.frames*s.j.fd,step:s.j.fd};}
 
 // ---- 哪一件遮的就是另一件要遮的那一处 ----
 const textOf=(folder,s)=>{const f=scriptAt(folder,s.dir);try{return f?fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n'):'';}catch{return '';}};
@@ -124,7 +129,7 @@ async function asks(folder,all,decs,b,dropped){const bad=broken(folder,all),gone
           const [p,q]=sort([Math.max(x.lo,y.lo),Math.min(x.hi,y.hi)].map(v=>x.at+(v-x.lo)*x.k));left=minus(left,[p,q],1e-6);}}
       const layers=mine.map(x=>{const known=x.exact&&x.k,[u,v]=known?sort([x.at,x.at+(x.hi-x.lo)*x.k]):[0,Infinity],cut=left.map(([p,q])=>[Math.max(p,u),Math.min(q,v)]).filter(([p,q])=>q>p);
         return {base:x,spans:!cut.length?[]:known?cut.map(t=>sort(t.map(v=>x.lo+(v-x.at)/x.k))):[[x.lo,x.hi]]};}).filter(x=>x.spans.length);
-      if(layers.length)wants.push({id:m.id,name:m.name,kind:m.kind,key:m.key,made:m.made,problem:m.problem,unmade:m.unmade,dropped:m.dropped,stale:m.stale,used:m.used,was,by,off:m.stale||was.some(no=>(every.get(no)||{}).used)?OLD:NONE,step:m.step,dir:m.s.dir,
+      if(layers.length)wants.push({id:m.id,doubt:m.doubt,asked:m.asked,name:m.name,kind:m.kind,key:m.key,made:m.made,problem:m.problem,unmade:m.unmade,dropped:m.dropped,stale:m.stale,used:m.used,was,by,off:m.stale||was.some(no=>(every.get(no)||{}).used)?OLD:NONE,step:m.step,dir:m.s.dir,
         base:mine[0],spans:layers[0].base===mine[0]?layers[0].spans:[],all:layers,blind:layers.some(x=>x.base.lost)});
     }catch{bad.push(m.s.dir);}}
   return {wants,bad};}
@@ -162,4 +167,4 @@ function line(r,member){const at=`第 ${r.from} 秒到 ${r.to} 秒的「${r.file
     :`${at}${WANT[kind]}（${no}「${n}」），可是没有做成，这次导出的画面里完全没有遮，要遮的东西会露出来。`,off=r.off;
   return head+(member?`交片时照实告诉用户。${own?`要改到，就把 ${no} 的 做.py 重新运行成，再做一次 post check`:`${r.old.length?'要改到':'要遮着'}，就照原来的要求把它重新做成，命令里加上 --redo ${no}`}，换上以后再导出。用户${r.old.length?'觉得上一次的就行':'不要遮了'}，要他自己到后期页给它点「${off}」，你转述的不算。`
     :`${r.old.length?'要改到':'要遮着'}，就请 【称呼】 把它重新做一次；${r.old.length?'上一次的就行':'不用遮了'}，就到后期页给它点「${off}」，以后不再提醒。`);}
-module.exports={of,asked,undone,asks,jobOf,holds,shows,line,key,going,tagOf,worked,broken,specs,hides,WANT,HIDES};
+module.exports={of,asked,undone,asks,jobOf,holds,shows,line,key,going,tagOf,worked,broken,specs,hides,runOf,NONE,WANT,HIDES};

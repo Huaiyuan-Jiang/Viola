@@ -51,7 +51,7 @@ def _which(work, rel, lo, hi):
         film, choice = folder / '成片.mp4', folder / '你的决定.json'
         said = masked._json(choice) if choice.is_file() else {}
         used = said.get('state') == '用'
-        if not used and not film.is_file():
+        if not used and not film.is_file() and not ((folder / '活.json').is_file() and masked._doubt(work, folder.name, said)):   # 后期 里还有 项目编号.txt 这样的，不是一件活
             continue
         spec = masked._spec(work, folder.name)
         kind = masked._hides(spec)

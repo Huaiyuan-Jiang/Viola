@@ -67,7 +67,7 @@ async function bans(folder,o={}){
   // 了结的是不是最后那一次要求，和出片前的提醒同一套（post-undone.cjs）：没做成的那件，用户点过「不用遮了」的不算；退回以后又要求过、又跑过一次的，那次退回不作数；
   // 最后那一次没做成、成片还是上一次的，用户又没点过「就用上一次的」，当成后来又改过的，不替他换上。露脸、跟丢那一项没过的记着 poor
   const gone=new Set(post.withdrawn(folder)),pages=new (footage().Book)(folder,all);
-  for(const s of all)if(s.hide&&!s.auto&&!s.away&&s.state!=='moved')try{const m=s.ask=await undone().jobOf(folder,pages,s,decs,gone);if(m.problem)s.poor=true;if(m.dropped&&!m.stale)s.back=true;else if(s.back&&!m.closed){s.back=false;if(s.state==='退回')s.state='again';}else if(s.state==='没定'&&m.unmade&&m.stale&&!m.dropped)s.state='again';}catch{s.back=false;}
+  for(const s of all)if(s.hide&&!s.auto&&!s.away&&s.state!=='moved')try{const m=s.ask=await undone().jobOf(folder,pages,s,decs,gone);if(m.problem&&!m.pending)s.poor=true;s.unsure=!!m.pending;if(m.dropped&&!m.stale)s.back=true;else if(s.back&&!m.closed){s.back=false;if(s.state==='退回')s.state='again';}else if(s.state==='没定'&&m.unmade&&m.stale&&!m.dropped)s.state='again';}catch{s.back=false;}
   // 写明重做的、照同样的要求又做了一次的，也要一帧帧核过框真的盖住了前一处（post-undone.cjs 的 holds）：重做时框挪开了、改小了，前一处在它的画面里照样露着。核不出来的不算盖住
   const lays=new Map(),own=m=>{if(!lays.has(m))lays.set(m,pages.layers('后期/'+m.s.dir+'/成片.mp4',0,m.long));return lays.get(m);},byId=new Map();for(const s of all)if(s.ask&&!byId.has(s.id))byId.set(s.id,s);
   const redid=s=>{const got=new Set(),add=x=>{for(const no of x.j.redo){const y=byId.get(no);if(y&&y!==s&&!got.has(y)){got.add(y);add(y);}}};add(s);return got;};
@@ -164,11 +164,13 @@ async function same(B,x,base){if(base.rel&&YOURS(base.rel)&&keyOf(x.rel)===keyOf
 function redone(B,z,no){const s=B.jobs.get(z),old=B.jobs.get(no),was=s&&s.j&&s.j.took[no];if(!s||!s.j)return false;
   const said=s.j.redo.includes(no)&&(obj(was)&&!!old&&!!old.j&&was.spec===old.j.specSha&&!!was.out&&was.out===old.filmSha||!!B.decs[no]&&(B.took[z]||[]).includes(no));
   if(s.auto||!old||!old.j||!old.hide)return said;
-  return !!s.over&&s.over.has(no)&&(said||s.ask.made===true&&!s.poor);}
+  return !!s.over&&s.over.has(no)&&(said||s.ask.made===true&&!s.poor&&!s.unsure);}
 const ask=s=>{const i=obj(s.raw.intent)?{...s.raw.intent}:{};delete i.boxes;return JSON.stringify([String(s.raw.note||''),i]);};
 const alike=(a,b)=>ask(a)===ask(b)&&a.j.srcSha===b.j.srcSha&&b.j.first<=a.j.first+a.j.fd/2&&b.j.first+b.long>=a.j.first+a.long-a.j.fd/2;
 // 画面里（一路上是 chain 这几件）带没带着这一处
-function carries(B,chain,b){if(chain.includes(b.id))return true;const mine=B.jobs.get(b.id);
+function carries(B,chain,b){const mine=B.jobs.get(b.id);
+  // 带着的那一份软件没查成、查出没遮好，用户又没点过头的，不算带着；用户点过「用」的那一件里带着它的照算
+  if(chain.includes(b.id))return !(mine&&mine.state==='没定'&&(mine.poor||mine.unsure))||chain.some(z=>z!==b.id&&(B.jobs.get(z)||{}).state==='用');
   for(const z of chain){const s=B.jobs.get(z);if(!s||!s.j)continue;
     // 软件把几件码合成的底，只贴了各件真做出来的那几帧：没做满的几秒，底里照样露着
     if(redone(B,z,b.id)&&(!s.auto||b.part==='made'))return true;

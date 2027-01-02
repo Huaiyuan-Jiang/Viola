@@ -308,7 +308,12 @@ def safe_rel(rel):
 def check_picture(work, rel, start=0., seconds=None):
     # 交付文件可能包含使用区间以外的画面。已由剪辑页换过片，不能再把原片装进去。
     from .masked import safe
-    _, _, masks = safe(work, rel, start, seconds, '导出剪映安装包', Bad)
+    try:
+        _, _, masks = safe(work, rel, start, seconds, '导出剪映安装包', Bad)
+    except Bad:
+        if hit := [j for j, _, _ in moved.bare(work, rel, start, seconds) if (Path(work) / '后期' / j['name']).is_dir()]:   # 以前做好的那件在改了名的文件夹里、编号又被新的占着：先说那件在哪
+            raise Bad(moved.said(work, rel, hit[0])) from None
+        raise
     if masks:
         raise Bad(f'{Path(rel).name} 还有没遮好的画面。请先换成遮好的那份再导出。')
     if hit := moved.bare(work, rel, start, seconds):

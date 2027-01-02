@@ -8,8 +8,8 @@
 // 不碰 Electron，node 能直接跑：软件自己的程序带 --creator-cut-project 起来，和 node project-pack.cjs，走的都是 start()，请求在环境变量 CREATOR_CUT_PROJECT 指的 JSON 里。
 'use strict';
 const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
-const inside=require('../inside.cjs');const M=require('./model.js');const media=require('./media.cjs');const post=require('./post.cjs');const L=require('./post-loose.cjs');const G=require('./post-guard.cjs');
-const O=require('./mended-out.cjs');const P=require('./project-ids.cjs');const B=require('./project-bans.cjs');const C=require('./project-clean.cjs');
+const inside=require('../inside.cjs');const M=require('./model.js');const media=require('./media.cjs');const post=require('./post.cjs');const L=require('./post-loose.cjs');const G=require('./post-guard.cjs'),GS=require('./post-guard-say.js');
+const O=require('./mended-out.cjs');const P=require('./project-ids.cjs');const B=require('./project-bans.cjs');const C=require('./project-clean.cjs');const R=require('./post-recheck.cjs');
 const exporter=()=>require('./export.cjs'),reverse=()=>require('./reverse.cjs'),box=()=>require('./project-file.cjs'),clock=()=>require('./clock.cjs');
 const load=name=>{try{return require(name);}catch(e){if(e&&e.code==='MODULE_NOT_FOUND'&&String(e.message).includes(path.basename(name)))return null;throw e;}};
 const r6=x=>Math.round(x*1e6)/1e6,r9=x=>Math.round(x*1e9)/1e9,sec=x=>String(Math.round(x*10)/10),fx=x=>Number(x).toFixed(6),base=rel=>String(rel).split('/').pop(),mine=t=>t.kind!=='text';
@@ -33,6 +33,7 @@ const SAY={
   begun:d=>`，可是一直没有做出成片。请成员把它做完；不要了，就把「后期/${d}」移出项目。`,
   again:'，可是后来又重做过、改过。到后期页看一遍，点「用这一版」；不要了就点「退回原片」。',
   poor:'，可是做好的那一份没通过检查，小薇不确定有没有遮住，不能替你决定。请到后期页看一遍，觉得遮好了就点「用这一版」再导出；不要了就点「退回原片」。',
+  unchecked:'，不过现在这一版小薇还没检查完，不确定有没有遮住，不能替你决定。请到后期页看一遍，觉得遮好了就点「用这一版」再导出；不想用就点「退回原片」。',
   moved:'，可是项目搬过地方，还没有确认要不要照用。请先回剪辑页点「导出」，按提示点「都照用」，再来点「导出小薇工程」。',
   time:'，做好的那一份改了时长，小薇没法自动换上。请成员把做好的那一份放到时间线上；不要了就在后期页点「退回原片」。',
   other:'，放着的还是没处理过的画面。请成员把处理好的画面换到时间线上，或者重新做一次；不要这个处理了，就在后期页点「退回原片」。',
@@ -95,8 +96,8 @@ const special=(m,d)=>m.hdr?'hdr':m.alpha||/^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d
 
 // ---- 换上处理好的 ----
 // 哪几件的成片能顶这份素材（按内容认）的哪几秒。点过「用」的和还没点过的遮挡都算；退回了的、点过以后又变了的、改了时长的不算。时间怎么换算和 post.cjs 的 scan 同一套
-// 软件查过这一份成片、没过，用户也没点过「用」：遮没遮住说不准，不替他换上，请他先看一眼（和 plugins/post/masked.py 的 _failed 同一条）
-function failed(folder,s){if(s.state==='用')return false;if(s.poor)return true;for(const dir of ['','.creator/scratch/'])try{const x=JSON.parse(fs.readFileSync(path.join(folder,...(dir+'后期/'+s.dir+'/检查.json').split('/')),'utf8').replace(/^﻿/,''));return !!x&&x.passed===false&&x.output_sha256===s.filmSha;}catch(e){if(e.code!=='ENOENT')return true;}return false;}
+// 软件查过这一份成片、过了的才替他换上。没过、还没有检查结果的，用户又没点过「用」：遮没遮住说不准，请他先看一眼（post-recheck.cjs，和 plugins/post/masked.py 的 _checked 同一条）
+function failed(folder,s){return s.state==='用'?'':s.poor?'poor':R.checked(folder,s.dir,s.filmSha);}
 async function offers(folder,T,rel){const hit=post.fileAt(folder,post.clean(rel)||''),out=[];if(!hit||media.kindOf(rel)!=='video')return out;const sha=await post.hash(folder,hit),S=await post.probe(hit);if(!sha||!S||S.missing||S.bad||!S.video)return out;
   for(const s of T.jobs.values()){if(s.gone||s.away||s.auto||s.layer||!s.filmSha||!(s.state==='用'||s.state==='没定'&&s.hide))continue;
     if(failed(folder,s))continue;const c=[s];while(c[0].j.srcSha!==sha&&c.length<64){const low=T.films.get(c[0].j.srcSha);if(!low||c.includes(low))break;c.unshift(low);}
@@ -126,6 +127,7 @@ const curveOf=(t,c)=>[t.id,c.group||'',c.speed_curve.count].join('|');
 const soundOf=c=>{const o={};for(const k of ['id','start','duration','media','in','speed','volume','keep_pitch','pitch','group','fade_in','fade_out','fade_in_from','fade_out_to','fade_in_curve','fade_out_curve','fade_in_part','fade_out_part','reverse'])if(c[k]!==undefined)o[k]=c[k];if(c.keys&&c.keys.volume)o.keys={volume:c.keys.volume};return o;};
 
 async function ready(folder,o){
+  await Promise.race([R.renew(folder,{again:o.again===true}),stopped(o.signal)]);   // 遮挡重新做过、还没查的，先补查
   const one=await open(folder,o),d=one.doc,signal=o.signal,T=await B.bans(folder,{doc:one.raw}),n={mended:0,hidden:0,silent:0,compounds:0},held=[],said=[];stopIf(signal);
   try{box().checkDoc(Buffer.from(JSON.stringify(d)),[]);}catch(e){throw e&&/^(UNSAFE|BROKEN)$/.test(e.code)?fail('HUGE',SAY.huge,{detail:e.detail}):e;}   // 打开时有上限：对方打不开的，导出时就说
   const total=M.duration(d),off=d.post_off,picked=[];d.post_off=[];
@@ -160,11 +162,11 @@ async function ready(folder,o){
   // 时刻中途往回跳过的 ts、mpg（clock.cjs）：用到了那以后的，和出片一样不出。很大的一份要查一会儿，按停马上停
   if(!held.length)try{await Promise.race([clock().check(folder,O.shown(d,posts)),stopped(signal)]);}catch(e){stopIf(signal);throw fail('CLOCK',e.message);}
   // 点过「用」又换不上的：照出片前那一道再看一遍（重新点、撞了、成片没了，和合成进一份画面里的遮挡）
-  if(!held.length&&fs.existsSync(path.join(folder,'后期')))try{await G.check(folder,O.shown(d,posts),{window:true});}
-    catch(e){if(e&&e.code==='HELD')for(const r of e.rows||[])held.push({...(r.id?{id:r.id}:{}),from:r.from,to:r.to,say:require('./post-guard-say.js').line(r)+SAY.guard});else held.push({from:0,to:total,say:String(e&&e.message||e).replace(/。。/g,'。').slice(0,400)});}
+  if(!held.length&&fs.existsSync(path.join(folder,'后期')))try{await G.check(folder,O.shown(d,posts),{window:true,renewed:true});}
+    catch(e){if(e&&e.code==='HELD')for(const r of e.rows||[])held.push({...(r.id?{id:r.id}:{}),from:r.from,to:r.to,say:GS.line(r)+(r.kind==='absent'||r.kind==='unsure'?'。'+GS.fix(r)+'。':SAY.guard)});else held.push({from:0,to:total,say:String(e&&e.message||e).replace(/。。/g,'。').slice(0,400)});}
   // 再照导出视频时提醒的那一套数一遍（post-undone.cjs，和上面那张表各算各的）：做好了的遮挡，放出来的画面里没带着，那边只提醒，这里停
   if(!held.length&&(T.here.length||T.unread.length)){const loose=await L.loose(folder,d).catch(()=>null);if(!loose)held.push({from:0,to:total,say:L.LOST.split('。')[0]+'。'});   // 没核成的不放行
-    for(const r of loose||[])if(/^(left|older|without)$/.test(r.how))held.push({...(r.id?{id:r.id}:{}),from:r.from,to:r.to,say:plainly(L.line(r,o.window!==true))});}
+    for(const r of loose||[])if(/^(left|older|without)$/.test(r.how)||r.how==='coverage'&&!r.nod)held.push({...(r.id?{id:r.id}:{}),from:r.from,to:r.to,say:plainly(L.line(r,o.window!==true))});}
   stopIf(signal);const good=[];for(const t of d.tracks)for(const c of t.clips)if(c.post||/^后期\//.test(c.media||'')&&!/人物层\.[^/]+$/.test(c.media)){n.mended++;if(!forcedBy.has(c.post))good.push({from:c.start,to:c.start+c.duration});}
   return {...one,doc:d,T,n,held:held.sort((a,b)=>a.from-b.from||a.to-b.to),forced:join(forced,x=>x.job),good:join(good,()=>''),said:[...new Set(said)],split,total,posts};}
 // 挨着的、说的是同一样的并成一条
@@ -174,7 +176,7 @@ function tell(T,rows){const out=[],spots=[];
   for(const r of rows){const s=spots.find(x=>x.clip===r.clip&&x.file===r.file&&r.from<x.to-1e-3&&r.to>x.from+1e-3);if(s){s.list.push(r.h);s.from=Math.min(s.from,r.from);s.to=Math.max(s.to,r.to);}else spots.push({...r,list:[r.h]});}
   for(const s of spots){const odd=s.list.find(h=>h.murky);if(odd){out.push({from:s.from,to:s.to,say:SAY.head(s,[])+SAY[odd.murky]});continue;}
     const bans=[...new Map(s.list.map(h=>[h.ban.id,h.ban])).values()],[h]=s.list,j=T.jobs.get(h.ban.id),film=/^后期\//.test(s.clip?s.clip.media:''),x=h.x||{stale:[],made:''};
-    const fix=x.vague?SAY.vague(s.file):h.ban.film?SAY.film:x.stale.includes(h.ban.id)?SAY.old:!j||j.gone?SAY.gone(h.ban.id):j.away?SAY.away:j.state==='none'?j.dec?SAY.none:SAY.begun(j.dir):j.state==='moved'?SAY.moved:j.state==='again'?SAY.again:!x.made&&j.state==='没定'&&failed(T.folder,j)?SAY.poor:x.made?SAY.made(s.file):bans.length>1?SAY.clash():h.ban.part==='lack'?SAY.lack:j.j.time!=='不变'?SAY.time:film?SAY.other:SAY.other;
+    const fix=x.vague?SAY.vague(s.file):h.ban.film?SAY.film:x.stale.includes(h.ban.id)?SAY.old:!j||j.gone?SAY.gone(h.ban.id):j.away?SAY.away:j.state==='none'?j.dec?SAY.none:SAY.begun(j.dir):j.state==='moved'?SAY.moved:j.state==='again'?SAY.again:!x.made&&j.state==='没定'&&failed(T.folder,j)?SAY[failed(T.folder,j)]:x.made?SAY.made(s.file):bans.length>1?SAY.clash():h.ban.part==='lack'?SAY.lack:j.j.time!=='不变'?SAY.time:film?SAY.other:SAY.other;
     out.push({id:h.ban.id,from:s.from,to:s.to,say:SAY.head(s,bans)+fix});}
   return join(out,x=>x.say.replace(/^第 [\d.]+ 秒到 [\d.]+ 秒/,''));}
 
@@ -305,7 +307,7 @@ async function stop(){const b=busy;if(!b)return false;b.stop();await b.over;retu
 
 async function pack0(folder,o){const mode=o.mode==='whole'?'whole':'used',signal=o.signal,tick=o.onProgress||(()=>{});
   if(mode==='whole'&&o.window!==true)throw fail('WHOLE',SAY.wholeUser,{rows:[]});
-  const S=await ready(folder,o),d=S.doc;if(S.held.length)throw fail('HELD',[B.SAY.held,...S.held.slice(0,3).map(x=>x.say)].join('\n'),{rows:rowsOf(S)});
+  const S=await ready(folder,{...o,again:true}),d=S.doc;if(S.held.length)throw fail('HELD',[B.SAY.held,...S.held.slice(0,3).map(x=>x.say)].join('\n'),{rows:rowsOf(S)});
   if(!d.tracks.some(t=>t.clips.length))throw fail('EMPTY',SAY.empty);
   const late=await lateOf(folder,d,o.window!==true);await dims(folder,d);const notice=covers(d),alone=single(d),W=await windows(folder,S,{...o,mode}),musts=()=>W.list.filter(w=>w.must).map(w=>w.must),asked=()=>{if(musts().length&&o.window!==true&&!G.sentence(String(o.whole_ok||'')))throw fail('WHOLE',[SAY.whole,...musts().map(SAY.wholeRow)].join('\n'),{rows:musts()});};
   asked();const names=[],tags=[],size=weigh(folder,S,W);room(folder,size.bytes*(W.list.some(w=>!w.whole||W.info.get(w.rel).d.tagged)?2.2:1.05));

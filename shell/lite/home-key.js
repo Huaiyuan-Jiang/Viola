@@ -12,7 +12,6 @@ Object.assign(window.LITE_TEXT, {
   "home.key.help": "Key 只存在这台电脑上，只发给 DeepSeek。缺配套的 DeepSeek 程序会自动装上，约 60 MB。",
   "home.key.scope": "以后新建项目会优先用你原来接好的 AI，没有别的可用时才用这把 Key。如果你存过默认团队，只有这次从首页新建的下一个项目会用这把 Key；你原来的默认团队和已有的项目都不会变。",
   "home.key.save": "同意按量收费并接入",
-  "home.key.ready": "DeepSeek 已接入。新项目仍会自动选择 AI。",
   "home.key.next": "已保存。下一个从首页新建的项目会让小薇用这把 Key。关闭软件后恢复原设置。",
   "home.key.balance": "API Key 已保存。DeepSeek 账户余额不足，请到官网充值。",
   "home.key.invalid": "这把 API Key 用不了，请检查是否复制完整。",
@@ -116,7 +115,7 @@ window.openHomeKey = function ({C, t, esc, lock, connected, cancelShared}) {
     input.value = '';
     await C.onboard('mark', {state: 'done'}).catch(() => {});
     close();
-    connected(t(result.next ? 'home.key.next' : 'home.key.ready'), result.code === 'no-balance' ? t('home.key.balance') : '');
+    connected(result.code === 'no-balance' ? t('home.key.balance') : '', result.next ? t('home.key.next') : '');
   }
   async function start() {
     if (attempt) return;

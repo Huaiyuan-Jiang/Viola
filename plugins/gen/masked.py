@@ -16,12 +16,18 @@ import math
 import os
 import re
 import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 HOME = '后期'
 FROM = '.creator/来历'
 HIDES = {'打码': '码会没', '去水印': '水印会回来', '消除': '擦掉的东西会回来', '去掉': '去掉的东西会回来'}
 BIG = 200 << 20   # 比这大的素材不为了记一笔来历整份读一遍：记大小加头、中、尾几段的指纹（_quick），两边都有就照它比
+WAIT = 60   # 成片重做过还没查的，软件自己补查，最多在这里等这么多秒；没查完的接着查，下次来就有结果
 BROKEN = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)   # 活.json 读不出来、少东西、套了几千层
 
 
@@ -33,6 +39,8 @@ def _name(media):
 
 def _sha(path):
     at = Path(path).stat()
+    if abs(time.time_ns() - at.st_mtime_ns) < 3_000_000_000:   # 刚写好的：同一瞬间又换成一样大的，时间看不出来，从头读
+        return _read.__wrapped__(str(path), at.st_size, at.st_mtime_ns)
     return _read(str(path), at.st_size, at.st_mtime_ns)
 
 
@@ -143,7 +151,6 @@ def note_from(work, made, pieces, how, bared=()):
         half = note.with_name(f'.{note.stem}.{uuid.uuid4().hex}.写到一半')   # 先写旁边再换名：断电、盘满了也不会留下半份
         half.write_text(json.dumps(dict(kind='creator.from', version=1, how=how, sha256=sha, size=path.stat().st_size, pieces=rows, **({'bared': list(bared)} if bared else {})), ensure_ascii=False, indent=1), encoding='utf-8')
         # Windows 上同时登记或读取同一份时，文件可能短暂不允许替换。
-        import time
         for delay in (.02, .05, .1, .2, None):
             try:
                 os.replace(half, note)
@@ -259,32 +266,229 @@ def _said(work, name):
         return ''
 
 
-def selected_problem(work, media, start, seconds):
-    """有选用记录时，先按原片和时段认任务，再核对要读的成片。切片和取图共用。"""
+def _withdrawn(work, name):
+    """这一件没做成，用户自己在后期页点了「不用遮了」：记在用户文件夹里，照这一版的要求认。plugins/cut/unmade.py 的 _withdrawn 读的是同一份。"""
+    top = os.environ.get('CREATOR_USER_DIR', '').strip()
+    if not top:
+        return False
+    key = hashlib.sha256(os.path.normcase(str(Path(work).resolve())).encode('utf-8')).hexdigest()[:16]
+    try:
+        rows = json.loads((Path(top) / '后期决定' / key / '用原片.json').read_text(encoding='utf-8'))
+        said = f'没做成|{name}|{_tag(work, name)}'
+        return any(isinstance(x, list) and x and x[0] == said for x in rows)
+    except BROKEN:
+        return False
+
+
+_LINE, _SEEN = threading.Lock(), {}
+AGAIN = 60   # 没查完、没查成的只记这么多秒：同一步里不一遍遍地重试，下一次再用到它照样重新查
+LIMIT = 1800   # 检查程序自己最多跑这么多秒，到了就退出，不会一直占着
+RUN = ('import os, runpy, sys, threading; t = threading.Timer(float(sys.argv.pop(1)), os._exit, [1]); t.daemon = True; t.start(); '
+       'runpy.run_module("plugins.post.checker", run_name="__main__", alter_sys=True)')
+
+
+def _free(out):
+    """没有检查程序正写着这张纸条，就把上一次留下的拿掉。Windows 上正写着的拿不掉；别的系统看空着的那张放了多久。"""
+    try:
+        if os.name != 'nt' and not out.stat().st_size and time.time() - out.stat().st_mtime < LIMIT:
+            return False
+        out.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def _renew(work, name, film):
+    """现在这一份成片（指纹 film）还没查过：软件自己补查一遍（post check 同一套程序），不用谁去点。查完了回空的，没查完、没查成的回一句差在哪。
+    同一份只起一个检查，几个程序一起来问的等同一个；连排队一共等够 WAIT 秒还没完的先回去，检查接着跑。"""
+    root = Path(__file__).resolve().parents[2]
+    if name in os.environ.get('CREATOR_POST_CHECKING', '').split('|') or not (root / 'plugins/post/checker.py').is_file():
+        return '还没查'
+    home = os.path.normcase(str(Path(work).resolve()))
+    out = Path(tempfile.gettempdir()) / f'creator_check_{hashlib.sha256(f"{home}|{name}|{film}".encode()).hexdigest()[:20]}.json'   # 检查程序说的话写在这里，空着的是还在查
+    began, until, proc = time.time(), time.monotonic() + WAIT, None
+    if not _LINE.acquire(timeout=WAIT):
+        return '没查完'
+
+    def over(said):
+        _SEEN[out] = said, time.monotonic()
+        return said
+    try:
+        said, at = _SEEN.get(out, ('', 0.))
+        if said and time.monotonic() - at < AGAIN:
+            if said != '没查完':
+                return said
+            until = 0.   # 刚等过一回：看一眼就回去
+        while True:
+            done, got = proc is not None and proc.poll() is not None, None
+            try:
+                if proc is not None or out.stat().st_mtime > began - .05:   # 以前留下的结果不算
+                    got = json.loads(out.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-1])
+            except (OSError, ValueError, IndexError):   # 还没写、才写到一半
+                pass
+            if got is not None or done:
+                break
+            if proc is None and _free(out):
+                try:
+                    with out.open('x', encoding='utf-8') as f:
+                        proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-c', RUN, str(LIMIT), str(Path(work).resolve()), name, '--json'], cwd=root, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL,
+                                                env=dict(os.environ, PYTHONIOENCODING='utf-8', CREATOR_POST_CHECKING='|'.join(filter(None, (os.environ.get('CREATOR_POST_CHECKING', ''), name)))),
+                                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                except FileExistsError:   # 别的程序抢先了一步，等它的
+                    pass
+                except OSError:
+                    return over('没查成：检查程序起不来')
+            if time.monotonic() >= until:
+                return over('没查完')
+            time.sleep(.2)
+        if isinstance(got, dict) and isinstance(got.get('passed'), bool):
+            _SEEN.pop(out, None)
+            try:
+                if proc:
+                    proc.wait(timeout=3)   # 话说完了还不退出的不等它
+                out.unlink(missing_ok=True)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            return ''
+        return over('没查成：' + (str(got['error']).replace(str(work), '').strip('。')[:200] if isinstance(got, dict) and got.get('error') else '检查程序出错退出了'))
+    finally:
+        _LINE.release()
+
+
+CHANGED = '检查的时候成片又换过'
+
+
+def _checked(work, name):
+    """软件对现在这一份成片的检查：过了回空的；没过回「没过」；还没查、没查完、没查成的回一句差在哪。记录说的不是现在这一份（重新运行过、没跟着搬过来），先自己补查一遍再答。
+    软件自己合的底（auto）不另外检查，照做完时记的那一份认。"""
+    home, draft = Path(work) / HOME / name, Path(work) / '.creator/scratch' / HOME / name
+    now = _sha(home / '成片.mp4')
+    try:
+        if _spec(work, name).get('auto') and _json(draft / '脚本.json')['film'] == now and _run(work, name).get('end') in (None, '成'):
+            return ''
+    except BROKEN:
+        pass
+
+    def read():
+        try:
+            got = _json(next(p for p in (home / '检查.json', draft / '检查.json') if p.is_file()))
+            return {True: '', False: '没过'}.get(got['passed']) if got.get('output_sha256') == now and isinstance(got.get('passed'), bool) else None   # 没写明过没过的，当没查过
+        except (StopIteration, *BROKEN):
+            return None
+    got = read()
+    if got is None:
+        why, film = _renew(work, name, now), home / '成片.mp4'
+        if not film.is_file():
+            return '不在'
+        if _read.__wrapped__(str(film), 0, 0) != now:   # 等结果的工夫被换了：从头读一遍来比
+            return CHANGED
+        got = read()
+        if got is None:
+            return why or '还没查'
+    return got
+
+
+def _pending(work, name):
+    """用户没点过头的这一件，现在这一份成片还没有检查结果：回差在哪一步。有结果的（过没过都算）、用户点过「用」或退回了的回空的。"""
+    if _said(work, name) in (None, '用', '退回'):
+        return ''
+    got = _checked(work, name)
+    return '' if got == '没过' else got
+
+
+def _doubt(work, name, choice):
+    """要遮的这一件，用户没点过「用」，现在能不能说准它遮好了。说得准的回空的；成片不在（还没做出来、停在半路、没跟着搬过来）回「不在」；在，可没有检查结果的回差在哪一步。
+    用户退回了的、点过「不用遮了」的不算。"""
+    film = Path(work) / HOME / name / '成片.mp4'
+    now = _sha(film) if film.is_file() else ''
+    if choice.get('state') == '退回' and (choice['asked'] == _tag(work, name) if choice.get('asked') else not now or choice.get('output_sha256') == now):
+        return ''
+    if not now:
+        return '' if _withdrawn(work, name) else '不在'
+    return _pending(work, name)
+
+
+def _when(text):
+    try:
+        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
+    except (ValueError, OSError, OverflowError):
+        return 0.
+
+
+def _replaced(work, name, spec, source, root):
+    """name 没有成片，可 root 这几秒后来另有一件盖得住：写明重做它的、查过了的；或者用户在那以后看过、点了「用」的。这样就不用停。"""
+    asked, last = _sha(Path(work) / HOME / name / '活.json'), max(_when(spec.get('created')), float(_run(work, name).get('at') or 0))
+    for d in (Path(work) / HOME).glob('*'):
+        try:
+            other = _spec(work, d.name) if d.name != name and (d / '成片.mp4').is_file() else {}
+            if not _hides(other):
+                continue
+            said = _said(work, d.name)
+            if said != '用' and (name not in (other.get('redo') or []) or ((other.get('took') or {}).get(name) or {}).get('spec') != asked or said == '退回' or _pending(work, d.name)):
+                continue
+            if said == '用' and name not in (other.get('redo') or []) and _when(_json(d / '你的决定.json').get('at')) < last:
+                continue
+            new, near = _roots(work, f'{HOME}/{d.name}/成片.mp4', 0., math.inf)[0], float(other['range']['frame_dur']) / 2
+            if _same(work, new, source) and new['lo'] <= max(root['lo'], source['lo']) + near and new['hi'] >= min(root['hi'], source['hi']) - near:
+                return True
+        except BROKEN:
+            continue
+    return False
+
+
+def _stop(name, doubt):
+    """停下时说的话：哪一件，差在哪一步。"""
+    no, film = name.split('_')[0], f'后期/{name}/成片.mp4'
+    if doubt == '不在':
+        return f'{film} 不在，这几秒遮好没有说不准。请先把 {no} 照原来的要求做完；不用遮了，请用户在后期页点「不用遮了」。'
+    if doubt in ('没查完', CHANGED):
+        return f'{film} 重新做过，软件正在检查，还没查完，这几秒先不能用。过一会儿再做这一步，查过了就接着用。'
+    return f'{film} 现在这一份还没有检查结果（{doubt}），这几秒遮好没有说不准。请把 {no} 照原来的要求重新做一次，软件会自己再查。'
+
+
+def selected_problem(work, media, start, seconds, without=()):
+    """先按原片和时段认任务，再核对要读的成片：用户点过「用」的照他点的那一份，还没点过的照软件检查过的那一份（_doubt）。切片和取图共用。
+    without：用户说了不用遮的那几件（切片段的 --without，写了原因），没点过「用」的不再为它停。"""
     roots = None
     for d in (Path(work) / HOME).glob('*'):
-        decision, film = d / '你的决定.json', d / '成片.mp4'
-        if not decision.is_file():
+        decision, film, doubt = d / '你的决定.json', d / '成片.mp4', ''
+        if not decision.is_file() and not (d / '活.json').is_file():
             continue
         try:
             bad = decision.name
-            choice = _json(decision)
-            if choice.get('state') != '用':
+            choice = _json(decision) if decision.is_file() else {}
+            used, bad = choice.get('state') == '用', '活.json'
+            if not used and (d.name in without or not (d / bad).is_file()):
                 continue
-            bad = '活.json'
-            spec = _spec(work, d.name)
+            try:
+                spec = _spec(work, d.name)
+            except BROKEN:
+                run = _run(work, d.name)
+                if not used and 'note' in run and not _hides(dict(note=run['note'], intent=dict(what=run.get('what')))):   # 开跑时记着它不是遮挡
+                    continue
+                raise
             if not (_hides(spec) or spec.get('auto')):
                 continue
             if roots is None:
                 roots = _roots(work, media, start, start + seconds)
             source = _roots(work, f'{HOME}/{d.name}/成片.mp4', 0., math.inf)[0]
-            if not any(d.name in r['chain'] or d.name in r['stale'] or
-                       (r['lo'] < source['hi'] and source['lo'] < r['hi'] and
-                        (r['file'].casefold() == source['file'].casefold() or _same(work, r, source))) for r in roots):
+            held = lambda r: d.name in r['chain'] or d.name in r['stale']   # noqa: E731
+            hit = [r for r in roots if held(r) or (r['lo'] < source['hi'] and source['lo'] < r['hi'] and
+                                                   (r['file'].casefold() == source['file'].casefold() or _same(work, r, source)))]
+            if not hit:
+                continue
+            bad = film.name
+            if not used:
+                doubt = _doubt(work, d.name, choice)
+                if doubt == '不在':   # 软件自己合的底不在不要紧，几件码各自还在
+                    hit = [r for r in hit if held(r) or not spec.get('auto') and not _replaced(work, d.name, spec, source, r)]
+                if doubt and hit:
+                    return _stop(d.name, doubt)
                 continue
             if not film.is_file():
                 return f'后期/{d.name}/成片.mp4 不见了。请恢复已选用的成片，或重新打码并选用。'
-            bad = film.name
             if choice.get('output_sha256') != _sha(film):
                 return f'{d.name}/成片.mp4 和选用时不同。请恢复原成片，或重新打码、核对后再选用。'
         except BROKEN as exc:
@@ -295,10 +499,21 @@ def selected_problem(work, media, start, seconds):
 
 
 def _failed(work, name):
-    """软件查过现在这一份成片、没过，用户也没点过「用」：遮没遮住说不准，用它的时候要说一声。"""
+    """用户没点过「用」，软件查过现在这一份成片、没过，或者还没有检查结果：遮没遮住说不准。"""
+    try:
+        said, spec = _said(work, name), _spec(work, name)
+        if said in (None, '用'):
+            return False
+        return _refused(work, name) if said == '退回' or not (_hides(spec) or spec.get('auto')) else bool(_checked(work, name))
+    except BROKEN:
+        return True
+
+
+def _refused(work, name):
+    """软件查过现在这一份、没过。没查过的不算：退回了的、不是遮挡的用它。"""
     try:
         got = next(_json(p) for p in (Path(work) / HOME / name / '检查.json', Path(work) / '.creator/scratch' / HOME / name / '检查.json') if p.is_file())
-        return got.get('passed') is False and _said(work, name) != '用' and got.get('output_sha256') == _sha(Path(work) / HOME / name / '成片.mp4')
+        return got.get('passed') is False and got.get('output_sha256') == _sha(Path(work) / HOME / name / '成片.mp4')
     except (StopIteration, *BROKEN):
         return False
 
@@ -505,8 +720,11 @@ def compared(work, media, start=0., seconds=1e12, masks=None):
     return None
 
 
-def dressed(work, media, start, seconds, what='补帧', *, strict=False):
-    """要拿这几秒去另外做一份新文件（what 叫什么：补帧、切）：前面打过的码、去过的水印要跟着走。回 (改用哪份素材, 从它的第几秒起, 带着哪几件, 带不了时要说的话)。没遮过的原样交回，一句不说。"""
+def dressed(work, media, start, seconds, what='补帧', *, strict=False, without=()):
+    """要拿这几秒去另外做一份新文件（what 叫什么：补帧、切）：前面打过的码、去过的水印要跟着走。回 (改用哪份素材, 从它的第几秒起, 带着哪几件, 带不了时要说的话)。没遮过的原样交回，一句不说。
+    要遮的那件成片不在、或者还没有检查结果的，不能说一句就交回去，抛 ValueError；without 是用户说了不用遮的那几件，不为它停。"""
+    if not strict and (issue := selected_problem(work, media, start, seconds, without)):   # strict 是 safe 来问的，已经核过
+        raise ValueError(issue)
     try:
         masks = _masks(work)
         roots = _roots(work, media, start, start + seconds) if masks else []
@@ -528,7 +746,7 @@ def dressed(work, media, start, seconds, what='补帧', *, strict=False):
                 if strict and (its['lo'] > at['lo'] + .000001 or its['hi'] < at['hi'] - 2e-6 - float(rng['frames']) * 5e-10):   # 帧长只记九位小数，帧数多了结尾会差几微秒
                     continue
                 began = its['open'] if what != '切' and (at['hi'] <= its['lo'] + near / 1.5 or its['lo'] - its['open'] <= near / 1.5) else its['lo']   # 只看第一帧以前那一截的，或者错开不到一帧的，才拿它的第 0 秒顶上；再长的，后面的画面会整段早一截
-                if not _plain(work, m) or not _same(work, at, its, sure=True) or its['hi'] < at['hi'] - near:
+                if any(_pending(work, x) for x in its['chain'] if _hides(_spec(work, x))) or not _plain(work, m) or not _same(work, at, its, sure=True) or its['hi'] < at['hi'] - near:
                     continue
                 if began > at['lo'] + 0.002:
                     fit = math.ceil((start + began - at['lo']) * 100 - 0.001) / 100   # 前面这一小截没有画面：从第一张画面起取，看带不带得上
@@ -575,6 +793,18 @@ class _Both(Exception):
     """要取画面的是看处理前后的并排，话已经说全了，不用再接「请先核对后期记录」。"""
 
 
+def _films(top):
+    """每一件现在放着的成片：大小和时间。"""
+    out = {}
+    for d in (top / HOME).glob('*'):
+        try:
+            at = (d / '成片.mp4').stat()
+            out[d.name] = at.st_size, at.st_mtime_ns
+        except OSError:
+            pass
+    return out
+
+
 def safe(work, media, start=0., seconds=None, what='取画面', error=ValueError, told=None):
     """返回项目相对路径、该文件内的连续时间（秒）、换用的遮挡编号。不能证明覆盖时抛 error。
     told 给一个列表（回话第一句能把它说出来的地方才给）：遮挡当时没做满、做了可软件检查没过的，照样交回去，要说的话写进 told，不抛。做好了的遮挡带不上，照样抛。
@@ -588,6 +818,7 @@ def safe(work, media, start=0., seconds=None, what='取画面', error=ValueError
             raise ValueError('取画面的时间不明确')
         if not (top / HOME).exists():
             return rel, start, []
+        films = _films(top)
         issue = selected_problem(top, rel, start, seconds if seconds is not None else math.inf)
         if issue:
             raise ValueError(issue)
@@ -621,6 +852,8 @@ def safe(work, media, start=0., seconds=None, what='取画面', error=ValueError
                 raise ValueError(why)
             told.append(why)
         for root in _roots(top, film, at, at + span):
+            if wait := next(((x, y) for x in root['chain'] if (_hides(_spec(top, x)) or _spec(top, x).get('auto')) and (y := _pending(top, x))), None):
+                raise ValueError(_stop(*wait))
             fail = [x for x in root['chain'] if _failed(top, x)]
             if root['stale'] or fail and told is None:
                 raise ValueError(film)
@@ -637,6 +870,9 @@ def safe(work, media, start=0., seconds=None, what='取画面', error=ValueError
                 if m['name'] not in _covered(top, root['chain']) and (
                         root['file'].casefold() == r['file'].casefold() or _same(top, root, r)):
                     raise ValueError(m['name'])
+            now = _films(top)
+            if moved := next((x for x in root['chain'] if films.get(x) != now.get(x)), None):   # 核着的工夫成片没了、换了
+                raise ValueError(_stop(moved, CHANGED if moved in now else '不在'))
         return film, at, names
     except _Both as exc:
         raise error(str(exc)) from None

@@ -6,9 +6,10 @@
 {"stage": "wait"}（别处正在装同一样，在等它）、{"stage": "done", "version"}、{"stage": "failed", "code", "why"}。
 code 是 offline、download、mismatch（和官方公布的对不上）、disk、blocked、cancelled、unknown。
 
-- 登记的每个文件只从登记的地址下（只登记官方来源），断了接着下，进程重开也接着下（半截放 <代装程序>/.get/<编号>）；
+- 登记的每个文件只从登记的地址下（只登记官方来源，个别许可允许的在小薇自己的发布页有一份），断了接着下，进程重开也接着下（半截放 <代装程序>/.get/<编号>）；
   大小和 SHA256 对上才用；轮子（.whl）只取 take 列的几个文件，.tar.bz2、.tar.gz、.zip 解进 unpack 写的文件夹（去掉最外面一层，skip 列的不解），
-  别的文件按 place 放好（可以带子文件夹，比如 references/a.md）。先装进那里的 staging-*，全部核对、试运行（probe）通过才换名到 <代装程序>/<编号>，许可写进 许可.txt。
+  别的文件按 place 放好（可以带子文件夹，比如 references/a.md）。写了 instead 的，原来那个下不到或对不上就改下 instead 列的
+  （同样内容的另一处来源，可以一层接一层），核对一样严。先装进那里的 staging-*，全部核对、试运行（probe）通过才换名到 <代装程序>/<编号>，许可写进 许可.txt。
 - 软件里早有的几个安装器（转写、抠像、人声分离、消除笔、ffmpeg）不归这里：它们各自的命令自己会准备。
 - ready 和 status 给别处看装好没有，不联网、不起进程。
 """
@@ -76,7 +77,9 @@ class Job(base.Job):
         self.shipped = None
 
     def need_mb(self):
-        return int(sum(f['size'] for f in self.spec['files']) * 2.5 // (1024 * 1024)) + 20   # 下载的加解开的，留点余量
+        def most(files):   # 每一样按它和它的备用里最大的算
+            return sum(max(f['size'], most(f.get('instead') or ())) for f in files)
+        return int(most(self.spec['files']) * 2.5 // (1024 * 1024)) + 20   # 下载的加解开的，留点余量
 
     def no_space(self):
         drive = (Path(self.root).drive or str(self.root)).rstrip(':')
@@ -148,9 +151,24 @@ class Job(base.Job):
             raise base.Failed('mismatch') from None
         return dest
 
+    def get_or_instead(self, f):
+        """[(登记的那一项, 路径)]。下不到或对不上，而登记了 instead，就改下那几个，每个照样核对；那几个也不行，报原来那个的原因。"""
+        before = self.received
+        try:
+            return [(f, self.get(f))]
+        except base.Failed as first:
+            if not f.get('instead') or first.code not in ('mismatch', 'download') or self.stop.is_set():
+                raise
+            self.received = before
+            self.total += sum(g['size'] for g in f['instead']) - f['size']
+            try:
+                return [pair for g in f['instead'] for pair in self.get_or_instead(g)]
+            except base.Failed as second:
+                raise (first if second.code in ('mismatch', 'download') else second) from None
+
     def files(self):
         self.total = sum(f['size'] for f in self.spec['files'])
-        got = [(f, self.get(f)) for f in self.spec['files']]
+        got = [pair for f in self.spec['files'] for pair in self.get_or_instead(f)]
         self.say(stage='install')
         built = self.staging / self.program
         built.mkdir()
@@ -168,7 +186,7 @@ class Job(base.Job):
             raise base.Failed('mismatch')   # 登记的文件解出来不全：包和登记的不是同一份
         version = self.try_probe(built)
         (built / '许可.txt').write_text(self.spec.get('notice') or self.spec.get('license') or '', encoding='utf-8')
-        (built / MARK).write_text(json.dumps(dict(version=version, files={f['name']: f['sha256'] for f in self.spec['files']},
+        (built / MARK).write_text(json.dumps(dict(version=version, files={f['name']: f['sha256'] for f, _ in got},
                                                    at=time.strftime('%Y-%m-%d %H:%M')), ensure_ascii=False), encoding='utf-8')
         self.place(built, self.program)
         for _, path in got:

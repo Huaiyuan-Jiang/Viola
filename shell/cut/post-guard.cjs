@@ -491,21 +491,11 @@ async function confirmMasks(folder,doc,opts,handled){
     if(rejected.has(id))return rejected.get(id);
     const s=all.find(s=>(s.raw.id||s.dir)===id);
     if(!s||!L.hides(s.raw))return false;
-    const dir='后期/'+s.dir+'/',d=decs[id];
+    const d=decs[id],sha=await b.sum('后期/'+s.dir+'/成片.mp4');
     let reason=false;
-    const meta=path.join(folder,'.creator');
-    for(const root of [folder,meta]){
-      if(root===meta){try{if(!fs.lstatSync(meta).isDirectory())continue;}catch{continue;}}
-      const rel=(root===meta?'scratch/':'')+dir+'检查.json';
-      if(!post.fileAt(root,rel))continue;
-      const sha=await b.sum(dir+'成片.mp4');
-      if(sha&&d?.state==='用'&&d.output_sha256===sha&&d.spec_sha256===s.j.specSha)break;
-      try{
-        const raw=inside.readCapped(root,rel,1<<20).text;
-        const report=JSON.parse(raw.replace(/^\uFEFF/,''));
-        if(report.passed===false&&report.output_sha256===sha)reason=[id+' 这版没有通过检查',sha,s.j.specSha];
-      }catch{reason=[id+' 的检查记录读不出',sha,s.j.specSha];}
-      if(reason)break;
+    if(sha&&!(d?.state==='用'&&d.output_sha256===sha&&d.spec_sha256===s.j.specSha)){
+      const got=require('./post-recheck.cjs').checked(folder,s.dir,sha);
+      if(got&&!opts.doubts?.has(id))reason=[id+(got==='poor'?' 这版没有通过检查':' 现在这一版还没有检查结果'),sha,s.j.specSha];   // doubts：下面 unsure 已经停下来说了的
     }
     rejected.set(id,reason);
     return reason;
@@ -542,7 +532,7 @@ async function confirmMasks(folder,doc,opts,handled){
         // 只追问原片本身另有的遮挡。用户已选原片时，接在那件成片上、未选用的后续处理不再单问。
         if(!extra&&!m.active&&(m.base.chain.length>1||post.keyOf(m.base.rel)!==post.keyOf(p.media)))continue;
         if(m.active&&(!(x.multi||x.background)||handled.has(handledKey(p,m.id))))continue;
-        if(have.has(m.id)||!L.touch(x,m.base.lo,m.base.hi,m.fd)||!await b.same(x,m.base))continue;
+        if(opts.doubts?.has(m.id)||have.has(m.id)||!L.touch(x,m.base.lo,m.base.hi,m.fd)||!await b.same(x,m.base))continue;
         issues.push((x.background?x.made:x.rel)+' 没有带上 '+m.id);
         versions.push([m.id,await b.sum(m.film),m.spec,decs[m.id]?.at]);
       }
@@ -559,8 +549,21 @@ async function confirmMasks(folder,doc,opts,handled){
   }
   return out;
 }
-async function check(folder,doc,opts){opts=opts||{};const {rows:left,carry,proof}=await look(folder,doc,opts,true);if(!left.length)return [];
-  const ep=String(opts.member&&opts.member.ep||''),held=(rows,more)=>Object.assign(Error((ep?ep+'：':'')+say(rows,!opts.window)+(more||'')),{code:'HELD',rows});if(opts.window||!opts.member)throw held(left);
+// 要遮的那一件用户还没点过头，成片不在、或者现在这一份没查成：这几秒遮没遮住说不准。哪条画面轨都算，写原因也不放行。带着它的那份画面用户看过、点了「用」的不算
+async function unsure(folder,doc,opts){const U=require('./post-undone.cjs'),F=require('./post-footage.cjs');if(opts.sound==='wav'||opts.sound==='mp3'||!U.worked(folder))return [];
+  if(!opts.renewed)await require('./post-recheck.cjs').renew(folder,{again:true});   // 遮挡重新做过、还没查的，先补查
+  const all=U.specs(folder),decs=post.decisions(folder),gone=new Set(post.withdrawn(folder)),b=new F.Book(folder,all);let any=false;
+  for(const s of all)if(!any&&!s.away&&s.raw.auto!==true&&U.hides(s.raw))any=await U.jobOf(folder,b,s,decs,gone).then(m=>!!m.doubt,()=>true);
+  if(!any)return [];
+  const rows=await L.loose(folder,doc,opts).catch(()=>null);if(!rows)throw Error(L.LOST.split('。')[0]+'，所以先没出片。请再导出一次。');
+  return rows.filter(r=>r.doubt&&!r.nod&&Number.isFinite(r.from)).map(r=>{const [id,kind]=r.doubt,[no,name]=r.jobs[0];return {id,ids:[id],...(kind==='poor'?{kind:'unsure',problem:r.problem}:{kind}),stop:true,from:r.from,to:r.to,file:r.file,job:name,me:[no,name],off:r.off||U.NONE};});}
+// 点过「用」、等用户确认的那几件，是遮挡、成片又不在：成员写原因也不放行，用户在窗口里照样能选用原片
+function lostMask(folder){const U=require('./post-undone.cjs'),all=U.specs(folder);return id=>{const s=all.find(x=>(x.raw.id||x.dir)===id),run=s?null:U.runOf(folder,id);
+  return s?s.raw.auto!==true&&!!U.hides(s.raw)&&!post.fileAt(folder,'后期/'+s.dir+'/成片.mp4'):!(run&&'note' in run&&!U.hides({note:run.note,intent:{what:run.what}}));};}
+async function check(folder,doc,opts){opts=opts||{};const stop=await unsure(folder,doc,opts),got=await look(folder,doc,{...opts,doubts:new Set(stop.map(x=>x.id))},true),{carry,proof}=got,lost=lostMask(folder),asked=new Set(opts.member?[]:got.rows.filter(x=>x.kind==='moved').flatMap(x=>x.ids||[x.id])),
+  along=new Set(asked.size&&stop.some(x=>x.kind==='unsure')?(await require('../post-moved.cjs').settle(folder).catch(()=>[])).map(x=>x.id):[]),
+  left=[...stop.filter(x=>!asked.has(x.id)&&!(x.kind==='unsure'&&along.has(x.id))),...got.rows.map(x=>x.kind!=='picture'&&!(opts.sound==='wav'||opts.sound==='mp3')&&(x.ids||[x.id]).some(lost)?{...x,stop:true}:x)];if(!left.length)return [];   // asked：窗口里正等用户点「都照用」的，那一行已经停了；along：同一下会一起确认的，不另叫用户去后期页。没有那个钮的时候照样单独停
+  const ep=String(opts.member&&opts.member.ep||''),held=(rows,more)=>Object.assign(Error((ep?ep+'：':'')+say(rows,!opts.window)+(more||'')),{code:'HELD',rows});if(opts.window||!opts.member)throw held(left);if(left.some(x=>x.stop))throw held(left.filter(x=>x.stop));
   const why=String(opts.member.why||'').replace(/\s+/g,' ').trim(),trial=opts.member.trial?'试看|':'',decs=post.decisions(folder),book=readBook(folder);
   const films=new Map();
   for(const id of new Set(left.flatMap(x=>x.ids||[x.id])))films.set(id,await proof(id));

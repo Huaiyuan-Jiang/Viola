@@ -249,7 +249,7 @@ window.LITE_TEXT = {
 "peek.stuck": "卡住了，看上面的提示",
 "peek.wait": "等你回一句",
 "peek.work": "正在剪",
-"prog.calm": "你可以先去忙别的。关掉窗口我也接着剪，剪好了叫你。",
+"prog.calm": "点右上角叉会缩到右下角小图标接着剪，剪好了会提醒。退出软件、关机或睡眠会停。",
 "prog.doneIn": "做完了，用了 {m} 分钟。",
 "prog.helper": "{name}：{doing}",
 "prog.stepAgain": "{label}（第 {n} 次）",

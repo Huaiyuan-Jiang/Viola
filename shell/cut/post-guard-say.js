@@ -51,6 +51,9 @@ const WHY={
   stacked:x=>[`${one(x.me)}是接着 ${one(x.on)}做的，但 ${x.on[0]} 当时没做满，有几秒还是原画面`,`发出去之前先看一眼这几秒；要补上的话，请让 【称呼】 另外做一件把 ${x.on[0]} 和 ${x.me[0]} 这两处都处理好，旧的两件要一直留着，不要退回`,
     `先照原来的要求把 ${x.on[0]} 重新做一次，命令里加上 --redo ${x.on[0]}；再拿新的 成片.mp4 当素材，把 ${x.me[0]} 那一处也重做一次，命令里加上 --redo ${x.me[0]}。两件都要用户点「用这一版」`],
   left:x=>[`${one(x.me)}已经重做过了，但旧的那件还多盖着这几秒，和 ${one(x.on)}撞在了一起`,ONE,merge(x)],
+  // 用户还没点过头的遮挡，说不准遮没遮住的两种：写原因也不放行
+  absent:x=>[`这几秒要遮挡（${one(x.me)}），可是它的成片不在，可能还没做完，也可能被删掉、挪走了`,`请 【称呼】 把它做完。不用遮了，就到后期页点「${x.off}」`,`把 ${x.me[0]} 照原来的要求做完再出片。用户说不用遮了，就请用户在后期页点「${x.off}」`],
+  unsure:x=>[`这几秒要遮挡（${one(x.me)}），${x.problem?x.problem.replace(/。$/,''):'可是软件还没检查完现在这一版，不确定有没有遮住'}`,'请到后期页看一遍，觉得遮好了就点「用这一版」再导出，不想用就点「退回原片」',`${x.problem?'把':'过一会儿再出一次，软件会自己再查。还是没查成，就把'} ${x.me[0]} 照原来的要求重新做一次，或者请用户到后期页看一遍，觉得遮好了就点「用这一版」`],
   other:()=>['软件没法把处理好的画面对上这一段','请 【称呼】 重新做一次'],
   changed:()=>['这份素材后来换过或改过（比如重新压缩过），和当时处理的那份不一样了','把原来的那份放回来，或者请 【称呼】 照现在这份重新做一次'],
 };
@@ -61,13 +64,15 @@ const RAW='真想用没处理过的原画面，点「这段用原片」。';
 const RAW_SHORT='也可以点「就这样用」，不过成片里这几秒会看得见没处理过的原画面。';
 const RAW_EVERY='都看过了，也可以点「这几处都就这样用」，不过成片里没换上的那几处会是没处理过的样子。';
 const RAW_MEMBER='如果确实有问题，照上面说的把这几秒换成处理过的画面再出。如果看过没问题，或者用户就是要没处理过的原画面，在原来的命令后面加上 --keep-raw "一句原因" 就能照出，同一处不会再退回；这句原因交片时会原样给用户看。不要为了避开这道提醒而删掉这一段、挪开它、换素材或改时长。';
+// 成片不在、没查成的遮挡。点过「用」的，用户自己在窗口里还能选用原片
+const NEVER=left=>'遮没遮住说不准的，写原因也不能照出。'+(left.every(x=>x.kind==='absent'||x.kind==='unsure')?'':'用户就是要没处理过的原画面，请他在剪辑页点「导出」，在拦下来的地方点「这段用原片」。')+'不要为了避开这道提醒而删掉这一段、挪开它、换素材或改时长。';
 // 成员写的原因不像一句话时，接在后面
 const WHY_AGAIN='请把原因写成一句完整的话，说清楚为什么这几秒可以用没处理过的原画面，不要只写「继续」「没问题」这类空话；这句原因会原样给用户看。';
 module.exports=(left,member)=>{
   const n=left.filter(x=>x.raw).length,keep=n?`其中有 ${n} 段记着用原片，点了以后仍照旧用原片，不换成处理好的。`:'';
   const said=x=>{const [why,fix,his]=WHY[x.kind](x);return [why,member&&his||fix];};
-  const own=x=>!!x.accept,shorts=left.filter(x=>x.kind==='picture'||x.kind==='short'||x.kind==='stacked'||x.kind==='pile').length,every=!member&&left.filter(own).length>1,raws=left.filter(x=>!own(x)).length;   // 没做满的不给「这段用原片」：那样连做好的部分也换回去了
-  const when=x=>`第 ${x.from} 秒到 ${x.to} 秒的「${x.file}」`,raw=member?RAW_MEMBER:[...(every?[RAW_EVERY]:shorts?[RAW_SHORT]:[]),...(raws?[RAW]:[])].join('');
+  const own=x=>!!x.accept,shorts=left.filter(x=>x.kind==='picture'||x.kind==='short'||x.kind==='stacked'||x.kind==='pile').length,every=!member&&left.filter(own).length>1,bare=x=>['picture','absent','unsure'].includes(x.kind),raws=left.filter(x=>!own(x)&&x.kind!=='absent'&&x.kind!=='unsure').length;   // 没做满的不给「这段用原片」：那样连做好的部分也换回去了
+  const when=x=>`第 ${x.from} 秒到 ${x.to} 秒的「${x.file}」`,raw=member?left.some(x=>x.stop)?NEVER(left):RAW_MEMBER:[...(every?[RAW_EVERY]:shorts?[RAW_SHORT]:[]),...(raws?[RAW]:[])].join('');
   // 等用户点「都照用」的：软件没把握，不替用户说他选过。seen 是这台电脑上有记录、只是对不上的
   if(left.every(x=>x.kind==='moved')){const seen=left.some(x=>x.seen),why=seen?CLASH:WHY.moved()[0],fix=member?WHY.moved()[2]:'',end='所以先没出片，免得露出没处理过的原画面';
     const text=[left.length===1?`${when(left[0])}在后期页处理过，${seen?'但':''}${why}。${end}。${fix||'确认要用的话，点「都照用」就行'}。`:`下面这几段在后期页处理过，${seen?'但':''}${why}。${end}${fix?'。'+fix:'；确认要用的话，点「都照用」一次全部确认'}：`,
@@ -75,12 +80,12 @@ module.exports=(left,member)=>{
     return text.join(left.length===1?'':'\n').split(' 【称呼】 ').join(member?'成员':' 【称呼】 ');}
   // 用户自己退回的、没单独点过的，前面那半句换掉：他没有选用
   const gave=left.every(x=>x.kind==='gave'||x.kind==='rest');
-  const text=left.length===1?left.map(x=>{const [why,fix]=said(x);return `${when(x)}${gave||x.kind==='picture'?'':'在后期页处理过，你也选了用这一版，这次换不上'}：${why}。所以先没出片，免得露出没处理过的原画面。${fix}。${raw}`;})[0]
-    :[left.some(x=>x.kind==='picture')?'有些画面的遮挡没能核实，请先检查这些片段。':gave?'这次先没出片，免得露出没处理过的原画面：':'有几段在后期页处理过、你也选了用这一版的画面这次换不上，所以先没出片，免得露出没处理过的原画面：',
+  const text=left.length===1?left.map(x=>{const [why,fix]=said(x);return `${when(x)}${gave||bare(x)?'':'在后期页处理过，你也选了用这一版，这次换不上'}：${why}。所以先没出片，免得露出没处理过的原画面。${fix}。${raw}`;})[0]
+    :[left.some(bare)?'有些画面的遮挡没能核实，请先检查这些片段。':gave?'这次先没出片，免得露出没处理过的原画面：':'有几段在后期页处理过、你也选了用这一版的画面这次换不上，所以先没出片，免得露出没处理过的原画面：',
       ...left.slice(0,member?left.length:MOST).map(x=>{const [why,fix]=said(x);return `${when(x)}：${why}。${fix}。`;}),
       ...(!member&&left.length>MOST?[`还有 ${left.length-MOST} 段换不上，先处理好上面这些再导出一次。`]:[]),...(keep?[keep]:[]),raw].join('\n');
   return member?text.split(' 【称呼】 ').join('成员'):text;
 };
-module.exports.WHY_AGAIN=WHY_AGAIN;module.exports.MOST=MOST;
+module.exports.fix=x=>WHY[x.kind](x)[1].split(' 【称呼】 ').join('成员');module.exports.WHY_AGAIN=WHY_AGAIN;module.exports.MOST=MOST;
 // 单说一处：第几秒、为什么
 module.exports.line=x=>`第 ${x.from} 秒到 ${x.to} 秒的「${x.file}」：${WHY[x.kind](x)[0]}`;

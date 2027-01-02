@@ -575,10 +575,10 @@ def along(work, r, without=(), still=False):
     film 整段换成哪份遮好的成片, at 从它的第几秒起, layers 只遮了其中几秒的、一层层铺上去, pieces 记来历用的几截)。without 是用户说不用遮的那几件。
     still：只抽这一帧。"""
     long = r['end'] - r['start']
-    issue = masked.selected_problem(work, r['rel'], r['start'], long)
+    issue = masked.selected_problem(work, r['rel'], r['start'], long, without)
     if issue:
         return dict(names=[], stop=issue, film='', layers=[])
-    film, at, names, said = masked.dressed(work, r['rel'], r['start'], long, '切')
+    film, at, names, said = masked.dressed(work, r['rel'], r['start'], long, '切', without=without)
     masks = masked._masks(work)
     roots = masked._roots(work, r['rel'], r['start'], r['start'] + long) if masks else []
     half = masked._thin(work, roots, masks, without)
@@ -759,7 +759,7 @@ def fitted(ffprobe, work, r, info, without):
     起止写的是秒，常常落在一帧的中间，切镜头的秒数又是四舍五入过的：只按秒算，头尾会多带进一两帧别的镜头，那里的码沾不到半帧就当没有，脸露着也不说。
     所以有码挨着的，先读出头尾那几帧真正的时刻，起止挪到整帧上再认码。头尾一两帧里多出来一件、和别的码凑不到一份画面里的，把那一两帧收掉；收不了的才不切，说清起止写到多少就切得出来。"""
     step = 1 / (info.get('fps') or 25)
-    issue = masked.selected_problem(work, r['rel'], r['start'], r['end'] - r['start'])
+    issue = masked.selected_problem(work, r['rel'], r['start'], r['end'] - r['start'], without)
     if issue:
         return r, dict(names=[], stop=issue, film='', layers=[]), ''
     reach, brief = 4 * step + 1, min(step, QUICK)

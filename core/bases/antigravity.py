@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 from . import only_reads
 from .base import Base, Stop, command, run_turn, user_places, which
 
@@ -34,7 +33,6 @@ def signed_in():   # True/False from whether that entry is there (never what it 
         api.CredFree(found)
         return True
     return None if os.environ.get('GEMINI_API_KEY') or os.environ.get('AGY_ADC_AUTH') else False   # agy run on a key or on ADC keeps no entry: not known
-
 
 HELD, SEES = 'request-review', ('read_file', 'manage_task')   # a read-only turn: the permission mode agy must say it runs in, and all it may use (manage_task only lists and ends its own background work, it comes with every agent)
 READER = '''---
@@ -67,9 +65,7 @@ OLD = re.compile(r'flags? provided but not defined|unknown flag|agent .*not foun
 AWAY = re.compile(r'authentication required|not (?:logged|signed) in', re.I)   # its Google sign-in is found from any home, a key or a Cloud project is named in the settings of the user's own
 KEYED = 'Antigravity 还没用 Google 账号登录，没有开工，请先登录再说一遍。设成只读时用不了 API Key 或 Google Cloud，要是用这两种，先关掉「只读」。'
 
-
 DELEGATED = 'Antigravity 想另外叫一个 AI 帮忙，那一头软件看不到、也算不了额度，这件活停在这里了。再说一遍要做什么，它会换个做法。'
-
 
 class Antigravity(Base):
     name, title = 'antigravity', 'Antigravity'
@@ -129,21 +125,25 @@ class Antigravity(Base):
             raise Stop(f'{why}{self.fix}。' if '登录' in why or '没装' in why else why)   # what to do goes with it: the work log is where the user reads it
     def env(self):   # its turns too (run_turn): every agy the software starts, never the software's own environment
         return dict(NO_UPDATE, **(only_reads.moved(self.room) if self.read_only and self.room else {}))
-    def session_key(self, model):   # a conversation of read-only turns is kept in their own home: neither kind of turn goes on with the other's
-        return only_reads.key(self.name, self.dir) if self.read_only else None
+    def session_key(self, model):   # v2: older read-only sessions kept no agent name, so the desk starts anew with their history
+        return only_reads.key(self.name, self.dir) + ' v2' if self.read_only else None
     def turn(self, *args, **more):
         return only_reads.turn(self, *args, **more) if self.read_only else super().turn(*args, **more)
     def reading(self, room, prompt, session, model, work, emit, limit_s, **more):
-        """agy as an agent made for this one turn, whose one tool reads: under a name nobody can know beforehand, since an agent of the same name in the project
-        would go before it. What agy says of itself first is checked (parse) before anything it does."""
-        self.room, self.reader, self.held, self.barred = Path(room), f'zhikan-{secrets.token_hex(8)}', False, False
+        name = only_reads.reader_name(room, session, SESSION)   # agy resumes as the first agent. A project agent of the same name would take precedence
+        if not name or (Path(work) / '.agents' / 'agents' / f'{name}.md').exists():
+            return dict(session=session, verdict='blocked', detail=only_reads.NOT_HELD.format(title=self.title), reply='')
+        self.room, self.reader, self.held, self.barred = Path(room), name, False, False
         me = self.room / '.gemini' / 'config' / 'agents' / f'{self.reader}.md'   # where agy looks for a user's own agents
         for folder in (me.parent, self.room / 'tmp'):
             folder.mkdir(parents=True, exist_ok=True)
         files, whole = only_reads.listing(work)
         me.write_text(READER.format(name=self.reader, work=work, rest='' if whole else '，只列了一部分', files='\n'.join(f'- {n}（{size} 字节）' for n, size in files) or '（现在一个都没有）'), encoding='utf-8', newline='\n')
         try:
-            return run_turn(self, prompt, session, model, work, emit, limit_s, **more)
+            out = run_turn(self, prompt, session, model, work, emit, limit_s, **more)
+            if session is None and self.held and out['session']:
+                (self.room / f"reader-{out['session']}").write_text(name, encoding='ascii')
+            return out
         finally:
             me.unlink(missing_ok=True)
             self.room, self.reader = None, ''

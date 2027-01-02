@@ -1,5 +1,5 @@
 {
- "说明": "成员用到、软件不随包带的东西（程序、模型，也包括提示词 skill 这类文字包）都登记在这一份里，别处不另做一套。加一样只在这里加一项：get 就列得出、装得上，成员看得到。只登记官方来源（原作者的发布页、PyPI、官方仓库钉死某次提交的原始文件），不登记镜像，也不转存到自己的地方。字段：title 名字；names 是 get 后面认的叫法（第一个是推荐给成员的）；said 是对用户说时的叫法（不带程序名）；for 一句话说干什么用；mb、minutes 是多大、大概多久；license、home 写许可和出处，notice 装好时写进 许可.txt；then 是装好以后接着做的那一步，里面的 {dir} 换成装好的文件夹；ready 列的文件都在（相对代装程序文件夹，写成 <编号>/文件）就算装好，on_path 列的命令在 PATH 上找得到也算；probe 是装完试运行的命令（在装好的文件夹里跑，第一项写 {python} 就用软件自己的 Python，适合 .pyz 这类纯 Python 的程序）。kind 是 files 的由 shell/get_install.py 装：files 每项写 name、size、sha256、urls，再写 take（从 .whl 取哪几个文件）、unpack（压缩包解进这个子文件夹，skip 列的不解）、place（原样放到这个相对路径，可以带子文件夹）三样之一，装在代装程序文件夹的 <编号>/ 下。提示词 skill 也是 kind files：urls 写官方仓库某次提交的原始文件地址，place 写 SKILL.md、references/a.md 这样，then 写「读 {dir}/SKILL.md，照它写提示词」。转写、抠像、人声分离、消除笔、ffmpeg 有各自早先的安装流程，不登记在这里。",
+ "说明": "成员用到、软件不随包带的东西（程序、模型，也包括提示词 skill 这类文字包）都登记在这一份里，别处不另做一套。加一样只在这里加一项：get 就列得出、装得上，成员看得到。只登记官方来源（原作者的发布页、PyPI、官方仓库钉死某次提交的原始文件），不登记镜像；许可写明可以再分发、原作者又会在原地址换文件的，可以在小薇自己的 GitHub 发布页放一份排在前面（附许可原文和来源），原作者那份写进 instead 做备用。字段：title 名字；names 是 get 后面认的叫法（第一个是推荐给成员的）；said 是对用户说时的叫法（不带程序名）；for 一句话说干什么用；mb、minutes 是多大、大概多久；license、home 写许可和出处，notice 装好时写进 许可.txt；then 是装好以后接着做的那一步，里面的 {dir} 换成装好的文件夹；ready 列的文件都在（相对代装程序文件夹，写成 <编号>/文件）就算装好，on_path 列的命令在 PATH 上找得到也算；probe 是装完试运行的命令（在装好的文件夹里跑，第一项写 {python} 就用软件自己的 Python，适合 .pyz 这类纯 Python 的程序）。kind 是 files 的由 shell/get_install.py 装：files 每项写 name、size、sha256、urls，再写 take（从 .whl 取哪几个文件）、unpack（压缩包解进这个子文件夹，skip 列的不解）、place（原样放到这个相对路径，可以带子文件夹）三样之一，装在代装程序文件夹的 <编号>/ 下。再写 instead 的：同样内容的另一处来源（写法和 files 一样，里面还可以有 instead），前面那个下不到或者对不上时改下这些，照样逐个核对大小和 SHA256。换登记的文件时 name 也要换，免得接着旧文件的半截往下下。提示词 skill 也是 kind files：urls 写官方仓库某次提交的原始文件地址，place 写 SKILL.md、references/a.md 这样，then 写「读 {dir}/SKILL.md，照它写提示词」。转写、抠像、人声分离、消除笔、ffmpeg 有各自早先的安装流程，不登记在这里。",
  "items": {
   "voice-local": {
    "title": "本机配音",
@@ -7,10 +7,10 @@
    "then": "voice 合成 文稿 --voice 女声（用户要男声就写男声）",
    "names": ["本机配音", "配音", "朗读", "tts", "voice", "kokoro"],
    "for": "把文稿念成配音（中文男女声 100 种、英文 3 种），装好后在电脑上免费念，断网也能用",
-   "mb": 165,
+   "mb": 150,
    "minutes": "两三分钟，国内一般要半小时左右，断了会接着下、不重来，不耽误用别的功能",
    "license": "sherpa-onnx：Apache-2.0；Kokoro-82M v1.1-zh 模型：Apache-2.0（中文数据由 LongMaoData 授权给模型作者）",
-   "home": "https://github.com/k2-fsa/sherpa-onnx 、https://pypi.org/project/sherpa-onnx-core",
+   "home": "https://github.com/Huaiyuan-Jiang/Viola 、https://github.com/k2-fsa/sherpa-onnx 、https://pypi.org/project/sherpa-onnx-core 、https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1",
    "kind": "files",
    "files": [
     {"name": "sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl", "size": 17216593,
@@ -18,13 +18,40 @@
      "urls": ["https://files.pythonhosted.org/packages/86/60/267823e104a5856b38601784ae6ca388cd00f219b49c8e78de380ceb63b0/sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl"],
      "take": {"sherpa-onnx-c-api.dll": "sherpa_onnx/lib/sherpa-onnx-c-api.dll", "onnxruntime.dll": "sherpa_onnx/lib/onnxruntime.dll",
               "c-api.h": "sherpa_onnx/include/sherpa-onnx/c-api/c-api.h"}},
-    {"name": "kokoro-int8-multi-lang-v1_1.tar.bz2", "size": 147052523,
-     "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
-     "urls": ["https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"],
-     "unpack": "kokoro", "skip": ["espeak-ng-data/", "dict/"]}
+    {"name": "viola-voice-kokoro-v1_1-zh-int8-20261226.tar.bz2", "size": 134376482,
+     "sha256": "3d6ea00419f5d46ae16a6975772f8696beefa3d92a6b371387dec4bbfc0130df",
+     "urls": ["https://github.com/Huaiyuan-Jiang/Viola/releases/download/voice-files-20261226/viola-voice-kokoro-v1_1-zh-int8-20261226.tar.bz2"],
+     "unpack": "kokoro", "instead": [
+     {"name": "kokoro-int8-multi-lang-v1_1-20261226.tar.bz2", "size": 147082503,
+       "sha256": "6ea79a9e7384721688b715d0fd4075a057559ca98e82b17760ead993918c777c",
+       "urls": ["https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"],
+       "unpack": "kokoro", "skip": ["espeak-ng-data/", "dict/", "lexicon-gb-en.txt"],
+       "instead": [
+        {"name": "kokoro-20261226-model.int8.onnx", "size": 114261456, "sha256": "6fecfd4acbca77f759df4236dfd67b029942147cc04c033999e794d950cad467",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/model.int8.onnx"], "place": "kokoro/model.int8.onnx"},
+        {"name": "kokoro-20261226-voices.bin", "size": 53790720, "sha256": "e64a5a581d8c2a350d848f51c3121657cd83aa07ed6109172177345874a7244c",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/voices.bin"], "place": "kokoro/voices.bin"},
+        {"name": "kokoro-20261226-tokens.txt", "size": 1111, "sha256": "931ab2df2400cd65d580a22402024c2347ced8ae9ea300e545144b1aacc48e14",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/tokens.txt"], "place": "kokoro/tokens.txt"},
+        {"name": "kokoro-20261226-lexicon-zh.txt", "size": 2122145, "sha256": "b8a5355d282c26b2e6b739c79dcf9a899f92abd7af3361f4039684b384da9486",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/lexicon-zh.txt"], "place": "kokoro/lexicon-zh.txt"},
+        {"name": "kokoro-20261226-lexicon-us-en.txt", "size": 5956885, "sha256": "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/lexicon-us-en.txt"], "place": "kokoro/lexicon-us-en.txt"},
+        {"name": "kokoro-20261226-date-zh.fst", "size": 59154, "sha256": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/date-zh.fst"], "place": "kokoro/date-zh.fst"},
+        {"name": "kokoro-20261226-number-zh.fst", "size": 64482, "sha256": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/number-zh.fst"], "place": "kokoro/number-zh.fst"},
+        {"name": "kokoro-20261226-phone-zh.fst", "size": 88630, "sha256": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/phone-zh.fst"], "place": "kokoro/phone-zh.fst"},
+        {"name": "kokoro-20261226-LICENSE", "size": 11358, "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/LICENSE"], "place": "kokoro/LICENSE"},
+        {"name": "kokoro-20261226-README.md", "size": 114, "sha256": "e2d39356ea4d67ac15c39a7e5a238ea12b0f6fb8a55bb0c87bc2f659eb1cf7ac",
+         "urls": ["https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/resolve/43751e81af0e17d31305a1c723e295f43175b6ef/README.md"], "place": "kokoro/README.md"}
+       ]}
+     ]}
    ],
    "ready": ["voice-local/sherpa-onnx-c-api.dll", "voice-local/onnxruntime.dll", "voice-local/c-api.h", "voice-local/kokoro/model.int8.onnx", "voice-local/kokoro/voices.bin", "voice-local/kokoro/tokens.txt", "voice-local/kokoro/lexicon-zh.txt"],
-   "notice": "sherpa-onnx runtime 2.0.3 (from PyPI sherpa_onnx_core): Apache License 2.0, https://github.com/k2-fsa/sherpa-onnx\nONNX Runtime: MIT License, https://github.com/microsoft/onnxruntime\nKokoro-82M-v1.1-zh: Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh (packaged by sherpa-onnx as kokoro-int8-multi-lang-v1_1)\n"
+   "notice": "sherpa-onnx runtime 2.0.3 (from PyPI sherpa_onnx_core): Apache License 2.0, https://github.com/k2-fsa/sherpa-onnx\nONNX Runtime: MIT License, https://github.com/microsoft/onnxruntime\nKokoro-82M-v1.1-zh: Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh (packaged by sherpa-onnx as kokoro-int8-multi-lang-v1_1)\nEnglish word list: misaki, Apache License 2.0, https://github.com/hexgrad/misaki\nChinese word list: made with misaki and PaddleSpeech (Apache License 2.0) from pypinyin, pinyin-data and phrase-pinyin-data (MIT License, Copyright (c) 2016-2017 mozillazg, 闲耘), https://github.com/mozillazg/python-pinyin\n"
   },
   "yt-dlp": {
    "title": "视频下载工具 yt-dlp",

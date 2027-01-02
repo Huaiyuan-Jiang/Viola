@@ -335,7 +335,7 @@
       L.innerHTML = strays() + h; var on = L.querySelector('.fr-it.on'); if (on && S.shownIt !== S.look) { S.shownIt = S.look; on.scrollIntoView({block: 'nearest'}); } faded();
       $('.fr-how').textContent = d.length || S.final ? '' : T('b19'); m.textContent = d.length ? T('b16', d.length) : T(S.final ? 'b18' : 'b17'); m.dataset.do = d.length ? 'send' : 'final'; m.disabled = !!S.busy; typed(); if (S.edit) { var e = $('.fr-edit'), w = S.words; if (e && !w) { e.focus(); e.select(); } else if (e && w.on) { e.focus(); e.setSelectionRange(w.a, w.b); } }
     }
-    function faded() { var l = $('.fr-list'); l.classList.toggle('more', l.scrollTop > 4); }
+    function faded() { var l = $('.fr-list'); l.classList.toggle('fr-more', l.scrollTop > 4); }
     function paint(still) { if (!S || !V.new) return; $('.fr-name').textContent = S.page.film ? S.page.film.name : S.page.name; $('.fr-sub').textContent = T(V.new.h > V.new.w ? 'b28' : V.new.h === V.new.w ? 'b29' : 'b27') + '，' + (tenth(V.new.len, V.new) / 10).toFixed(1) + ' ' + T('b22'); bar(); screen(); if (!still) place(); ring(); thumbs(); head(); selbox(); pins(); chip(); hint(); list(); }
 
     // ── 记、改、删、交、定 ──
