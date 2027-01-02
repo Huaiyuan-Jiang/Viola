@@ -369,7 +369,7 @@ def quota_state(resets_at=None, is_quota=False, now=None):
 def _user_folder():
     from . import old_folders
     old_folders.folders()
-    return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / '小薇')
+    return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / '小薇')
 
 
 def _quota_snapshot(base_name):

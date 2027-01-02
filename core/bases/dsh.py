@@ -260,6 +260,11 @@ class Dsh(Base):
         return command(which('dsh') or 'dsh', node=True)   # node: DeepSeek Harness 桌面版's own dsh.cmd runs its app as plain Node (env adds the variable)
 
     def home(self, variable, folder):
+        if variable == 'DSH_HOME':
+            from . import lowbox
+            moved = lowbox.home('dsh')
+            if moved:
+                return moved
         return Path(os.environ.get(variable) or Path.home() / folder)
 
     def ask(self, args, own=True, **kw):

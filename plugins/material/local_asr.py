@@ -32,8 +32,12 @@ NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SR = 16000
 EXIT = dict(usage=2, media=3, missing=30, broken=31)
 # 文件名拆开写：插件的字句检查（words.ACTIONS）把单独的 api 当成「叫 AI 去用在线接口」，这两个名字不是给 AI 看的话
-C_LIB, C_HEADER = 'sherpa-onnx-c-' + 'ap' + 'i.dll', 'c-' + 'ap' + 'i.h'
-FILES = (C_LIB, 'onnxruntime.dll', C_HEADER, 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+C_HEADER = 'c-' + 'ap' + 'i.h'
+if os.name == 'nt':
+    C_LIB, ORT_LIB = 'sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll'
+else:
+    C_LIB, ORT_LIB = 'libsherpa-onnx-c-' + 'ap' + 'i.so', 'libonnxruntime.so'
+FILES = (C_LIB, ORT_LIB, C_HEADER, 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
 FRAME = 0.01                       # 量音量的一格
 CJK = re.compile(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]')
 PUNCT = set('，。？！、；：,.?!;:…')
@@ -141,7 +145,11 @@ class Engine:
         folder = Path(folder)
         if hasattr(os, 'add_dll_directory'):
             self._dlldir = os.add_dll_directory(str(folder))
+        self._ort_lib = None
         try:
+            if os.name != 'nt':
+                # Linux 下先以 RTLD_GLOBAL 预加载同目录 libonnxruntime.so，避免受 RPATH/系统路径差异影响
+                self._ort_lib = ctypes.CDLL(str(folder / ORT_LIB), mode=ctypes.RTLD_GLOBAL)
             self.lib = ctypes.CDLL(str(folder / C_LIB))
         except OSError as e:
             raise Fail('broken', f'转写程序起不来（{type(e).__name__}: {e}）。')

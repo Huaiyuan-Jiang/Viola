@@ -67,7 +67,7 @@ function pythonRequest(root, python, userDir, op, payload, task) {
 const OPS = ['status', 'plan', 'install', 'remove', 'current', 'cancel'];
 
 function register({ ipcMain, isTrusted = () => true, userDir, showing,
-                    root = path.join(__dirname, '..'), python = process.env.CREATOR_PYTHON || 'python',
+                    root = path.join(__dirname, '..'), python = require('./python-bin.cjs').resolvePython(),
                     request = pythonRequest }) {
   const shown = new WeakMap(), tasks = new WeakMap();
   const asFolder = value => typeof value === 'string' && path.isAbsolute(value) ? value : null;

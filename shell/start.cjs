@@ -1,5 +1,7 @@
 const {spawn} = require('node:child_process');
+const {resolvePython} = require('./python-bin.cjs');
 const env={...process.env};
+if(!env.CREATOR_PYTHON && process.platform!=='win32') env.CREATOR_PYTHON = resolvePython(env);
 process.env.electron_config_cache = require('node:path').join(__dirname,'node_modules','.electron-cache');
 delete env.ELECTRON_RUN_AS_NODE;
 // 不能带 windowsHide:true：Windows 会把「隐藏」写进 Electron 的启动信息，Electron 第一次显示主窗口时被系统按隐藏处理。

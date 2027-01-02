@@ -76,7 +76,7 @@ async function publish(tmp, dest) {
   catch (e) {
     if (process.platform !== 'win32' || !['ENOTSUP', 'ENOSYS', 'EPERM', 'EINVAL', 'UNKNOWN'].includes(e.code)) throw e;
     const move = 'import os,sys\ntry: os.rename(*sys.argv[1:])\nexcept FileExistsError: sys.exit(17)';
-    try { await require('node:util').promisify(require('node:child_process').execFile)(process.env.CREATOR_PYTHON || 'python',
+    try { await require('node:util').promisify(require('node:child_process').execFile)(require('./python-bin.cjs').resolvePython(),
       ['-I', '-S', '-B', '-c', move, tmp, dest], {windowsHide: true, timeout: 15000}); }
     catch (err) { if (err.code === 17) err.code = 'EEXIST'; throw err; }
     return;

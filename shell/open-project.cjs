@@ -23,7 +23,7 @@
 // 第一次打开软件、还没接 AI 时也会收到 file：卡片要盖在「接 AI」那一页上面。
 // 主进程里别处要用页面选的那份文件（剪辑页收回改好的工程：project-look-back、project-take），拿号来换：这里导出的 pathOf(id)。号过期了、开过了、收起来了回 null。
 'use strict';
-const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
+const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const crypto=require('node:crypto');
 const P=require('./cut/project-ids.cjs');
 const shellFile=()=>require('./cut/project-file.cjs');
 
@@ -72,7 +72,11 @@ async function look(file,{F=shellFile(),missing=missingFonts,mine=version()}={})
 // ---- 这台电脑缺哪几个字体 ----
 // 直接读字体文件夹里每个字体自己写的家族名，中文名、英文名都在里面（「微软雅黑」和 Microsoft YaHei 是同一个文件写的两个名字）。
 // 注册表里只写着其中一种叫法，照它查会把装着的说成没有，所以不用它。只读每个文件的开头和名字表，几百个字体一两秒，读过的记着
-const FONT_DIRS=(env=process.env)=>[path.join(env.SystemRoot||env.windir||'C:\\Windows','Fonts'),...(env.LOCALAPPDATA?[path.join(env.LOCALAPPDATA,'Microsoft','Windows','Fonts')]:[])];
+const FONT_DIRS=(env=process.env)=>process.platform==='win32'
+  ?[path.join(env.SystemRoot||env.windir||'C:\\Windows','Fonts'),...(env.LOCALAPPDATA?[path.join(env.LOCALAPPDATA,'Microsoft','Windows','Fonts')]:[])]
+  :process.platform==='darwin'
+    ?['/System/Library/Fonts','/Library/Fonts',path.join(os.homedir(),'Library','Fonts')]
+    :['/usr/share/fonts','/usr/local/share/fonts',path.join(os.homedir(),'.local','share','fonts')];
 const ALWAYS=new Set(['serif','sans-serif','monospace','cursive','fantasy','system-ui']);
 const fold=s=>String(s).normalize('NFKC').trim().toLowerCase();
 async function familyNames(file){const out=[];let h;
@@ -199,7 +203,8 @@ function handOver({argv,userData,shell,flag=require('./file-type.cjs').FLAG,spaw
 // main.cjs 顶上带 --creator-cut-open-file 时调。用户目录的算法和平时开软件那两行一样：老位置还没搬过来的先搬，不然先建出新位置，老的就再也搬不过来了
 function start({app,dialog,env=process.env}){
   Promise.resolve().then(()=>{if(!env.CREATOR_USER_DATA)require('./old-folders.cjs').folders(env);
-    const userData=env.CREATOR_USER_DATA||require('./userdata.cjs').place(app.getPath('userData'),env.LOCALAPPDATA);app.setPath('userData',userData);
+    const udMod=require('./userdata.cjs');
+    const userData=env.CREATOR_USER_DATA||udMod.place(app.getPath('userData'),udMod.localDataDir(env));app.setPath('userData',userData);
     return handOver({argv:process.argv,userData,shell:app.getAppPath()});
   }).then(()=>app.exit(0),e=>{console.error(e);dialog.showErrorBox('小薇',e.code==='NO_LAUNCHER'?SAY.NO_LAUNCHER:SAY.FAIL);app.exit(1);});}
 

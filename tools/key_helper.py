@@ -1,17 +1,107 @@
-"""Keep route keys in the current Windows user's Generic Credentials vault."""
+"""Keep route keys in the current user's credential store (Windows Credential Manager, or 0600 XDG file on POSIX)."""
+import contextlib
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 import hmac
+import json
 import os
+from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
 
 SAFE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
 GENERIC, LOCAL_MACHINE, NOT_FOUND, MAX_BYTES = 1, 2, 1168, 2560
+_FILE_LOCK = threading.Lock()
+
+
+def _vault_file():
+    """POSIX private credential file path under the user's config dir (respects CREATOR_USER_DIR and XDG_CONFIG_HOME)."""
+    given = os.environ.get('CREATOR_USER_DIR')
+    if given:
+        base = Path(given)
+    else:
+        cfg = os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
+        base = Path(cfg) / '小薇'
+    return base / '插件密钥' / 'route_secrets.json'
+
+
+@contextlib.contextmanager
+def _posix_lock(path):
+    import fcntl
+    folder = path.parent
+    if folder.is_symlink():
+        raise OSError('凭据目录是符号链接，拒绝访问。')
+    folder.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(folder, 0o700)
+    lock_path = folder / f'.{path.name}.lock'
+    if lock_path.is_symlink():
+        raise OSError('凭据锁文件是符号链接，拒绝访问。')
+    with _FILE_LOCK:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _posix_read_all(path):
+    if path.is_symlink():
+        raise OSError('凭据文件是符号链接，拒绝读取。')
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except FileNotFoundError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError('凭据文件不是普通文件。')
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            fd = -1
+            data = json.load(f)
+    except ValueError as error:
+        raise OSError('凭据文件格式已损坏。') from error
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise OSError('凭据文件内容格式无效。')
+    return data
+
+
+def _posix_write_all(path, data):
+    folder = path.parent
+    if folder.is_symlink() or path.is_symlink():
+        raise OSError('凭据路径包含符号链接，拒绝写入。')
+    folder.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(folder, 0o700)
+    tmp = folder / f'.{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp'
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            fd = -1
+            json.dump(data, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Credential(c.Structure):
@@ -70,6 +160,13 @@ class Vault:
         if self.memory is not None:
             self.memory[target] = key
             return
+        if os.name != 'nt':
+            path = _vault_file()
+            with _posix_lock(path):
+                data = _posix_read_all(path)
+                data[target] = key
+                _posix_write_all(path, data)
+            return
         raw = key.encode('ascii')
         buffer = (c.c_ubyte * len(raw)).from_buffer_copy(raw)
         record = Credential(Type=GENERIC, TargetName=target, CredentialBlobSize=len(raw),
@@ -84,6 +181,13 @@ class Vault:
         target = self.target(slot)
         if self.memory is not None:
             return target in self.memory if exists else self.memory.get(target)
+        if os.name != 'nt':
+            path = _vault_file()
+            if not path.parent.exists():
+                return False if exists else None
+            with _posix_lock(path):
+                data = _posix_read_all(path)
+            return target in data if exists else data.get(target)
         api, record = self._api(), c.POINTER(Credential)()
         if not api.CredReadW(target, GENERIC, 0, c.byref(record)):
             if c.get_last_error() == NOT_FOUND:
@@ -106,6 +210,17 @@ class Vault:
         target = self.target(slot)
         if self.memory is not None:
             return self.memory.pop(target, None) is not None
+        if os.name != 'nt':
+            path = _vault_file()
+            if not path.exists() and not path.is_symlink():
+                return False
+            with _posix_lock(path):
+                data = _posix_read_all(path)
+                if target not in data:
+                    return False
+                del data[target]
+                _posix_write_all(path, data)
+            return True
         if self._api().CredDeleteW(target, GENERIC, 0):
             return True
         if c.get_last_error() == NOT_FOUND:

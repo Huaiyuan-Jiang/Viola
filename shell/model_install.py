@@ -174,10 +174,9 @@ class Job(base.Job):
 
         @contextlib.contextmanager
         def held():
-            if os.name != 'nt' or self.program == 'runtime':   # 单独装运行库时，自己那把锁就是这一把
+            if self.program == 'runtime':   # 单独装运行库时，自己那把锁就是这一把
                 yield
                 return
-            import msvcrt
             self.root.mkdir(parents=True, exist_ok=True)
             if not RUNTIME_THREADS.acquire(timeout=max(30, self.wait * 10)):   # 同一个进程里的两份也排队
                 raise base.Failed('busy', f'另一条命令正在准备{TITLES["runtime"]}，等了一会儿还没好。过一会儿再试。')
@@ -186,8 +185,13 @@ class Job(base.Job):
                 end = time.monotonic() + max(30, self.wait * 10)
                 while True:
                     try:
-                        f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        if os.name == 'nt':
+                            import msvcrt
+                            f.seek(0)
+                            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except OSError:
                         self.check_stop()

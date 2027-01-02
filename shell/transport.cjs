@@ -2,6 +2,7 @@ const {spawn} = require('node:child_process');
 const {EventEmitter} = require('node:events');
 const path = require('node:path');
 const {withKey} = require('./user_wrote.cjs');
+const {resolvePython} = require('./python-bin.cjs');
 // 这一次打开软件的编号：主进程里定一次，每个项目的桥接和它起的核心都带着（桥接闲了会关掉重起，编号不变）。核心靠它让有的话每次打开只说一次
 const APP_RUN = require('node:crypto').randomUUID().replace(/-/g, '');
 // 真底座只在软件自己要的时候开：不传 real 就一定是假底座，环境里带进来的 CREATOR_BASES 也会被去掉。
@@ -73,7 +74,7 @@ class Transport extends EventEmitter {
   constructor({real = false} = {}) {
     const child = arguments[1] || null;
     super(); this.pending = new Map(); this.serial = 0; this.ready = false; this.born = Date.now();
-    this.child = child || spawn(process.env.CREATOR_PYTHON || 'python', ['-B', path.join(__dirname, 'bridge.py')], {
+    this.child = child || spawn(resolvePython(), ['-B', path.join(__dirname, 'bridge.py')], {
       cwd: __dirname, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: bridgeEnv(process.env, real)
     });
     let buffer = ''; let stderr = '';

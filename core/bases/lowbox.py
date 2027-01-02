@@ -13,6 +13,9 @@ import ctypes
 import json
 import os
 import re
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -32,6 +35,22 @@ LAYOUT = dict(claude=(('projects', 'sessions', 'session-env', 'shell-snapshots',
 HOMES = dict(claude='CLAUDE_CONFIG_DIR', codex='CODEX_HOME', gemini='GEMINI_CLI_HOME', codebuddy='CODEBUDDY_CONFIG_DIR',
              dsh='DSH_HOME', fake='FAKE_HOME')   # the variable that moves each harness's own settings folder (core/bases/<name>.py home())
 SAFE = (*LAYOUT, 'fake')   # started at low integrity only where its settings folder is shut at the root; fake: the tests' script
+LINUX_LAYOUT = dict(
+    claude=LAYOUT['claude'],
+    codex=(('sessions', 'log', 'cache', 'tmp', 'skills'), ('history.jsonl', 'auth.json')),
+    dsh=(('sessions', 'logs', 'cache', 'tmp'), ()),
+)
+LINUX_SAFE = ('claude', 'codex', 'opencode', 'dsh', 'fake')
+BWRAP_CANDIDATES = ('/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap')
+BWRAP_ISOLATION = ('--die-with-parent', '--new-session', '--unshare-pid', '--unshare-ipc', '--unshare-uts')
+BWRAP_RUNTIME = (
+    '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32',
+    '/etc/alternatives', '/etc/ssl', '/etc/ca-certificates', '/etc/pki',
+    '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d',
+    '/etc/passwd', '/etc/group', '/etc/nsswitch.conf', '/etc/hosts',
+    '/etc/resolv.conf', '/etc/localtime', '/etc/timezone',
+)
+BWRAP_SYSTEM_ROOTS = frozenset({'/', '/tmp', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32', '/etc', '/usr/bin', '/usr/lib'})
 WHERE = '「设置 → 通用 → 安全隔离」'   # where the user turns it off (shell/ui/settings.js isolationSection)
 OFF_COST = '关掉以后，AI 能读到这台电脑上你的账号能读的其他文件，不限于当前项目；设置、密钥这些软件仍会先拦下、每轮核对'
 NOT_YET = ('安全隔离开着，{name} 在隔离里起不来（它的设置文件夹还没收好，成员能往里写设置，软件自己查登录时会读到），软件没有起它，也不会不加限制地起它。'
@@ -49,8 +68,35 @@ IN_ON = ('【安全隔离：开着】你现在跑在 Windows 的「低完整性�
 IN_OFF = ('【安全隔离：关着】严格的安全隔离现在是关着的：你能直接读到这台电脑上当前 Windows 账号能读的文件，不限于当前项目。软件的设置、密钥、发布账号和用户的「不用问」，'
           '你要碰时软件会先拦下、每轮结束再核对。用户问起安全或隐私，照实说这个；用户想要更严的隔离，告诉他在软件' + WHERE + '可以打开，'
           '打开以后只有 Claude Code 的成员能用，其他家的 AI 成员（DeepSeek、MiniMax、Codex 等）在隔离里起不来，要另外登录。')
+IN_ON_LINUX = ('【安全隔离：开着】你现在跑在 Linux 的 Bubblewrap（bwrap）命名空间沙箱隔离里：根文件系统采用空根白名单挂载，读不到也写不了软件的用户文件夹、'
+               '「创作者偏好」、SSH/GPG/云密钥以及宿主目录里的其他文件，写只能写当前项目文件夹和软件给你的临时文件夹；碰这些地方出现「找不到文件」「只读文件系统」「拒绝访问」，'
+               '是安全隔离挡的，不是软件坏了，也不一定是你的命令写错了。'
+               '用户让你做的事因为这个做不了时，大白话告诉用户：「这一步被安全隔离挡住了，你可以在软件' + WHERE + '把它关掉再试」，并说清代价：' + OFF_COST + '。'
+               '不要自己想办法绕开隔离，也不要劝用户关掉它去做用不着关的事。')
+IN_OFF_LINUX = ('【安全隔离：关着】Linux Bubblewrap（bwrap）沙箱隔离现在是关着的：你能直接读到这台电脑上当前用户能读的文件，不限于当前项目。软件的设置、密钥、发布账号和用户的「不用问」，'
+                '你要碰时软件会先拦下、每轮结束再核对。用户问起安全或隐私，照实说这个；用户想要更严的隔离，告诉他在软件' + WHERE + '可以打开，'
+                '打开以后 Claude Code、Codex、OpenCode、DeepSeek 会在独立配置目录与 bwrap 沙箱里运行。')
+NOT_YET_LINUX = ('安全隔离开着，{name} 暂不支持在 Linux 沙箱隔离里启动，软件没有起它，也不会不加限制地起它。'
+                 '要用它：到' + WHERE + '把安全隔离关掉，马上就能用，不用重开软件。' + OFF_COST + '。')
 IN_BAD = '【安全隔离：读不出来】软件读不出安全隔离的开关，这一轮当作不确定；不要替用户判断，让用户到' + WHERE + '看一眼。'
 _lock, _on, NOTICES = threading.Lock(), [None], []   # NOTICES: what the user is to be told (the switch or the list was not the software's)
+_on_dir = [None]
+_bwrap_cache = [None]   # None or (Path | None, reason_str)
+
+
+def _is_linux():
+    return sys.platform.startswith('linux')
+
+
+def _safe_names():
+    return LINUX_SAFE if _is_linux() else SAFE
+
+
+def _reset_cache():
+    """清空进程内缓存（主要用于测试切换 CREATOR_USER_DIR 时重新读取）。"""
+    _on[0] = None
+    _on_dir[0] = None
+    _bwrap_cache[0] = None
 
 
 def own_dir():
@@ -79,13 +125,28 @@ def mine(text, kind):
 
 
 def on():
-    """Whether members start at low integrity: the user's switch, read once in this process (a change counts from the next start).
-    Only a switch beside the label `on` put on counts (sealed): one written while it was off (by a member) is taken as off and said,
-    never acted on. A switch that is there, sealed, but cannot be read stops the member (OSError), never taken as off."""
-    if _on[0] and not (user_dir() / SWITCH).exists():   # turned off while this process runs (the settings page, `lowbox off`): members start as before at once, no restart
+    """Whether members start in the OS sandbox: the user's switch, read once in this process (a change counts from the next start).
+    Windows: only a switch beside the label `on` put on counts (sealed). Linux: switch file inside user_dir() (hidden from bwrap sandboxes)."""
+    udir = user_dir()
+    if _on_dir[0] != udir:
+        _on[0] = None
+        _on_dir[0] = udir
+    if _on[0] and not (udir / SWITCH).exists():   # turned off while this process runs (the settings page, `lowbox off`): members start as before at once, no restart
         _on[0] = False
     if _on[0] is None:
-        path = user_dir() / SWITCH
+        path = udir / SWITCH
+        if _is_linux():
+            if not path.exists():
+                _on[0] = False
+                return False
+            try:
+                got = user_file(SWITCH, {})
+            except Stop as why:
+                raise OSError(0, str(why)) from why
+            if not isinstance(got, dict) or not isinstance(got.get('on', False), bool):
+                raise OSError(0, BAD.format(path=path))
+            _on[0] = got.get('on', False)
+            return _on[0]
         if os.name != 'nt' or not path.exists():
             _on[0] = False
             return False
@@ -121,8 +182,16 @@ def _title(name):
 
 
 def told():
-    """What a member is told about the isolation when its session starts (desk.opening): on or off, and where the user changes it. Not on
-    Windows only: elsewhere there is no such thing, nothing is said."""
+    """What a member is told about the isolation when its session starts (desk.opening): on or off, and where the user changes it."""
+    if _is_linux():
+        try:
+            lit = on()
+        except OSError:
+            return IN_BAD
+        if lit:
+            return IN_ON_LINUX
+        bwrap_path, _ = probe_bwrap()
+        return IN_OFF_LINUX if bwrap_path else ''
     if os.name != 'nt':
         return ''
     try:
@@ -139,15 +208,35 @@ def status():
         lit, bad = False, str(why)
     from . import ALL
     names = [n for n in ALL if n != 'fake']
+    if _is_linux():
+        bwrap_path, bwrap_reason = probe_bwrap()
+        supported = bool(bwrap_path)
+        safe = _safe_names()
+        return dict(
+            ok=True, on=lit, pending=False,
+            works=[_title(n) for n in names if n in safe],
+            stops=[_title(n) for n in names if n not in safe],
+            login='隔离里的 AI 成员使用独立配置目录，需要单独登录',
+            notes=list(NOTICES), problem=bad,
+            windows=False, supported=supported,
+            backend='bwrap' if supported else None,
+            bwrap=str(bwrap_path) if bwrap_path else '',
+            bwrap_reason=bwrap_reason,
+        )
     return dict(ok=True, on=lit, pending=not lit and _list_path().exists(), works=[_title(n) for n in names if n in SAFE], stops=[_title(n) for n in names if n not in SAFE],
-                login='隔离里的 Claude Code 要另外登录', notes=list(NOTICES), problem=bad, windows=os.name == 'nt')
+                login='隔离里的 Claude Code 要另外登录', notes=list(NOTICES), problem=bad, windows=os.name == 'nt',
+                supported=os.name == 'nt', backend='windows' if os.name == 'nt' else None)
 
 
 def home(name):
-    """Where harness `name` keeps its settings and records while members start at low integrity, for the software's own reads of them
+    """Where harness `name` keeps its settings and records while members start in isolation, for the software's own reads of them
     (records, its login look-up); None when off. The software's own environment is never changed."""
     try:
-        return own_dir() / name if name in SAFE and on() else None
+        if name not in _safe_names() or not on():
+            return None
+        if _is_linux() and name == 'opencode':
+            return own_dir() / 'opencode' / 'config' / 'opencode'
+        return own_dir() / name
     except OSError:
         return None
 
@@ -164,9 +253,10 @@ def _project(cwd):
 
 
 def spawn(name, args, work=None, **kw):
-    """Start a member's harness `name` (None: a member's own command, a check it wrote) at low integrity, labelling what it needs first
-    (see the top). `work`: the project, labelled for members first; without it, the working folder must lie in a project already labelled
-    (a command handed over by a member at work), never a folder the request names. Popen-compatible."""
+    """Start a member's harness `name` (None: a member's own command, a check it wrote) inside the OS sandbox (Windows Low integrity
+    or Linux Bubblewrap). Popen-compatible."""
+    if _is_linux():
+        return _spawn_linux(name, args, work=work, **kw)
     if name is not None and name not in SAFE:
         raise Blocked(0, NOT_YET.format(name=_title(name)))
     if open_to_low := [p for p in kept() if p.exists() and low_may_write(p)]:   # unpacked where Low may write (LocalLow, a labelled folder)
@@ -455,7 +545,26 @@ def restore():
 
 
 def turn_on():
-    """The user's command: label the user's own folders and ours (each in the list first), then write the switch."""
+    """The user's command: enable OS isolation (Windows mandatory labels + switch, or Linux bwrap probe + switch)."""
+    if _is_linux():
+        bwrap_path, reason = probe_bwrap(force=True)
+        if not bwrap_path:
+            raise Blocked(0, f'Linux 安全隔离不可用：{reason}')
+        own = own_dir()
+        (own / 'tmp').mkdir(parents=True, exist_ok=True)
+        udir = user_dir()
+        udir.mkdir(parents=True, exist_ok=True)
+        path = udir / SWITCH
+        tmp = path.with_name(f'{SWITCH}.{os.getpid()}.tmp')
+        tmp.write_text(json.dumps(dict(on=True, backend='bwrap'), ensure_ascii=False), encoding='utf-8')
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        _on[0] = True
+        _on_dir[0] = udir
+        return
     own = own_dir()
     (own / 'tmp').mkdir(parents=True, exist_ok=True)
     user_dir().mkdir(parents=True, exist_ok=True)
@@ -471,6 +580,10 @@ def turn_on():
 def turn_off():
     """The user's command: the switch removed first, then everything in the list put back."""
     (user_dir() / SWITCH).unlink(missing_ok=True)
+    _on[0] = False
+    _on_dir[0] = user_dir()
+    if _is_linux():
+        return []
     return restore()
 
 
@@ -556,13 +669,420 @@ class Low(subprocess.Popen):
             k32.CloseHandle(pi.thread)
 
 
+# ---- Linux Bubblewrap (bwrap) sandbox ------------------------------------------------------------------------------------------------
+
+def _runtime_mount_args(network=True):
+    """空根白名单下的最小系统运行时只读挂载参数（参考 half-pi exec_unix.rs）。"""
+    out = []
+    for p in BWRAP_RUNTIME:
+        if not network and p == '/etc/resolv.conf':
+            continue
+        if os.path.exists(p):
+            out.extend(('--ro-bind', p, p))
+    return out
+
+
+def trusted_binary(candidate):
+    """校验系统 bwrap 可执行文件及所有祖先目录的类型、所有者与写权限（防 PATH/目录投毒）。"""
+    cand = Path(candidate)
+    if not os.path.lexists(cand) or not os.path.exists(cand):
+        raise FileNotFoundError(2, 'not found', str(candidate))
+    real = Path(os.path.realpath(cand))
+    system_owner = os.stat('/').st_uid
+    parts = [real, *real.parents]
+    for part in parts:
+        st = os.lstat(part)
+        expected = stat.S_ISREG(st.st_mode) if part == real else stat.S_ISDIR(st.st_mode)
+        if not expected or (st.st_mode & 0o022) != 0 or st.st_uid not in (0, system_owner):
+            raise PermissionError(f'沙箱程序路径类型、所有者或权限不可信：{part}')
+    return real
+
+
+def try_probe(bwrap_path):
+    """2 秒超时探针：执行最小 bwrap 命名空间隔离验证内核 userns 可用。"""
+    true_bin = '/bin/true' if os.path.exists('/bin/true') else '/usr/bin/true'
+    cmd = [
+        str(bwrap_path), *BWRAP_ISOLATION,
+        *_runtime_mount_args(network=False),
+        '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+        '--', true_bin,
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        env={},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        rc = proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+        raise TimeoutError('bwrap 探针超时（2 秒）') from None
+    return rc == 0
+
+
+def probe_bwrap(force=False):
+    """探测并返回 (可信 bwrap 路径或 None, 失败原因)。结果在进程内缓存。"""
+    if not _is_linux():
+        return None, '当前平台不是 Linux，不支持 Bubblewrap 沙箱'
+    if not force and _bwrap_cache[0] is not None:
+        return _bwrap_cache[0]
+    reason = '系统安装目录中未找到 bwrap（请安装 bubblewrap）'
+    for candidate in BWRAP_CANDIDATES:
+        try:
+            path = trusted_binary(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            reason = f'拒绝使用 {candidate}（{exc}）'
+            continue
+        try:
+            if try_probe(path):
+                _bwrap_cache[0] = (path, '')
+                return _bwrap_cache[0]
+            reason = 'bwrap 探针失败，可能受用户命名空间或容器限制'
+        except (OSError, TimeoutError) as exc:
+            reason = f'无法完成 bwrap 探针（{exc}）'
+    _bwrap_cache[0] = (None, reason)
+    return _bwrap_cache[0]
+
+
+def _linux_project(cwd):
+    """未显式传入 work 时，向上找所属的 Viola 项目目录（含 .creator/project.json）。"""
+    try:
+        cur = Path(cwd).resolve()
+    except OSError:
+        return None
+    for folder in (cur, *cur.parents):
+        if (folder / '.creator' / 'project.json').is_file():
+            return folder
+    return None
+
+
+def _is_broad_user_dir(path, home_real):
+    """绝不把宿主根目录或整个 $HOME/.local/.config 作为只读工具根目录挂进沙箱。"""
+    p = Path(path)
+    broad = {
+        Path('/'), Path('/home'), Path('/root'), Path('/tmp'), Path('/var'), Path('/run'),
+        home_real, home_real / '.local', home_real / '.local' / 'share',
+        home_real / '.config', home_real / '.cache',
+    }
+    return p in broad
+
+
+def _tool_mount_root(exe_path, home_real):
+    """为宿主非系统目录中的可执行文件挑选最小安全的只读挂载根（绝不挂载整个 $HOME）。"""
+    p = Path(exe_path)
+    if not p.exists():
+        return None
+    for sys_root in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32'):
+        try:
+            if p.is_relative_to(Path(sys_root)):
+                return None   # 已由系统运行时挂载覆盖
+        except ValueError:
+            pass
+    parent = p.parent
+    # 若可执行文件位于 .../bin/xxx，向上取一层（例如 ~/.nvm/versions/node/v22.x 或 ~/.local/share/uv/python/cpython-...）
+    if parent.name == 'bin' and not _is_broad_user_dir(parent.parent, home_real):
+        return parent.parent
+    if not _is_broad_user_dir(parent, home_real):
+        return parent
+    return p   # 退化为只挂单个可执行文件本身
+
+
+def _linux_ro_mounts(argv, env, home_real):
+    """收集沙箱内需要的只读挂载（Viola 仓库、.venv、uv Python 安装含符号链接中间层、programs_dir、目标 CLI）。"""
+    mounts = []
+
+    def add(p, resolve=True):
+        if p is None:
+            return
+        try:
+            rp = Path(p).resolve() if resolve else Path(os.path.abspath(p))
+        except OSError:
+            return
+        if not rp.exists() or _is_broad_user_dir(rp, home_real):
+            return
+        for sys_root in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32'):
+            try:
+                if rp.is_relative_to(Path(sys_root)):
+                    return
+            except ValueError:
+                pass
+        mounts.append(rp)
+
+    def add_exe_chain(exe_path):
+        """追踪可执行文件的符号链接链（含 uv 的 cpython-3.13 -> cpython-3.13.18 中间层链接），全部只读挂载。"""
+        cur = Path(os.path.abspath(exe_path))
+        seen = set()
+        for _ in range(16):
+            key = str(cur)
+            if key in seen or not os.path.lexists(cur):
+                break
+            seen.add(key)
+            # 先挂载未 resolve 的路径根（保留中间符号链接路径名），再挂载 resolve 后的真实目标根
+            root_raw = _tool_mount_root(cur, home_real)
+            if root_raw is not None:
+                add(root_raw, resolve=False)
+            if cur.exists():
+                real_p = Path(os.path.realpath(cur))
+                root_real = _tool_mount_root(real_p, home_real)
+                if root_real is not None:
+                    add(root_real, resolve=True)
+            if cur.is_symlink():
+                target = os.readlink(cur)
+                cur = Path(os.path.abspath(target if os.path.isabs(target) else cur.parent / target))
+            else:
+                break
+
+    # Viola 仓库与当前 Python / .venv / uv 真实安装目录
+    add(Path(__file__).resolve().parents[2])
+    add(Path(sys.prefix), resolve=False)
+    add(Path(sys.prefix), resolve=True)
+    add(Path(sys.base_prefix), resolve=False)
+    add(Path(sys.base_prefix), resolve=True)
+    add_exe_chain(sys.executable)
+
+    # 软件代装程序目录（如 programs/opencode、programs/dsh、programs/ffmpeg、programs/asr）
+    pdir = programs_dir()
+    if pdir.is_dir():
+        add(pdir)
+
+    # 被调用的 CLI 及其 symlink 链
+    if argv:
+        first = str(argv[0])
+        resolved = first if os.path.isabs(first) else shutil.which(first, path=env.get('PATH'))
+        if resolved and os.path.lexists(resolved):
+            add_exe_chain(resolved)
+
+    # 排序去重，跳过已被祖先目录覆盖的子路径
+    unique = []
+    for m in sorted(set(mounts), key=lambda x: len(x.parts)):
+        if any(m.is_relative_to(prev) for prev in unique):
+            continue
+        unique.append(m)
+    return unique
+
+
+def _linux_prepare_member_home(name, own):
+    """为指定 AI 成员准备隔离配置目录，返回 (env_updates, ro_binds, rw_binds)。"""
+    if name is None:
+        return {}, [], []
+    if name == 'opencode':
+        base = own / 'opencode'
+        cfg, data, cache, state = base / 'config', base / 'data', base / 'cache', base / 'state'
+        for d in (cfg / 'opencode', data, cache, state):
+            d.mkdir(parents=True, exist_ok=True)
+        env_up = {
+            'XDG_CONFIG_HOME': str(cfg),
+            'XDG_DATA_HOME': str(data),
+            'XDG_CACHE_HOME': str(cache),
+            'XDG_STATE_HOME': str(state),
+        }
+        # config 目录只读挂载（防篡改 opencode.json 关闭约束），data/cache/state 可写
+        return env_up, [cfg], [data, cache, state]
+    mdir = own / name
+    mdir.mkdir(parents=True, exist_ok=True)
+    env_up = {HOMES[name]: str(mdir)}
+    if name in LINUX_LAYOUT:
+        folders, files = LINUX_LAYOUT[name]
+        if name == 'claude':
+            for bad_cfg in ('settings.json', 'settings.local.json'):
+                (mdir / bad_cfg).unlink(missing_ok=True)
+        rw = []
+        for sub in folders:
+            sd = mdir / sub
+            sd.mkdir(parents=True, exist_ok=True)
+            rw.append(sd)
+        for fname in files:
+            fp = mdir / fname
+            if not fp.exists():
+                fp.write_text('{}' if fname.endswith('.json') else '', encoding='utf-8')
+            rw.append(fp)
+        # 根目录只读挂载，仅白名单子目录/状态文件可写
+        return env_up, [mdir], rw
+    return env_up, [], [mdir]
+
+
+def _linux_sensitive_paths(home_real):
+    """返回 (explicit_paths, default_paths)：必须对沙箱不可见的敏感目录。
+    注：~/.local/share/小薇 下的 programs（只读工具）和 低完整性（隔离成员自己的 tmp/配置）除外，
+    其余（如 ~/.config/小薇、~/.local/share/小薇/窗口 浏览器登录态、创作者偏好）均严格隔离。"""
+    explicit = list(user_places())
+    explicit.extend([
+        home_real / '.config' / '小薇',
+        home_real / '.local' / 'share' / '小薇' / '窗口',
+    ])
+    xdg_cfg = os.environ.get('XDG_CONFIG_HOME')
+    if xdg_cfg and os.path.isabs(xdg_cfg):
+        explicit.append(Path(xdg_cfg) / '小薇')
+    xdg_data = os.environ.get('XDG_DATA_HOME')
+    if xdg_data and os.path.isabs(xdg_data):
+        explicit.append(Path(xdg_data) / '小薇' / '窗口')
+    defaults = [
+        Path('/run/user'),
+        home_real / '.ssh',
+        home_real / '.gnupg',
+        home_real / '.aws',
+    ]
+    return explicit, defaults
+
+
+def _linux_mask_args(work_real, cwd_real, mounted_roots, home_real):
+    """绑定后再遮蔽（参考 half-pi mask_paths）：显式敏感区与工作区重叠直接拒绝；已挂树下的敏感路径用 tmpfs / /dev/null 遮蔽。"""
+    explicit, defaults = _linux_sensitive_paths(home_real)
+    candidates = [(p, True) for p in explicit] + [(p, False) for p in defaults]
+    masks = []
+    for raw_p, is_explicit in candidates:
+        try:
+            exists = raw_p.exists() or raw_p.is_symlink()
+            canon = Path(os.path.realpath(raw_p)) if exists else Path(os.path.abspath(raw_p))
+        except OSError:
+            continue
+        overlap_work = work_real.is_relative_to(canon) or cwd_real.is_relative_to(canon) or canon.is_relative_to(work_real)
+        if is_explicit and overlap_work:
+            raise Blocked(0, OVER.format(path=work_real))
+        if overlap_work or str(canon) in BWRAP_SYSTEM_ROOTS:
+            continue
+        if not exists:
+            continue
+        # 仅当该敏感路径位于某个已挂载根之下时才需要显式遮蔽（未挂载路径在空根下本就不可见）
+        if any(canon.is_relative_to(root) for root in mounted_roots):
+            masks.append(canon)
+    masks.sort(key=lambda p: len(p.parts))
+    covered = []
+    out = []
+    for path in masks:
+        if any(path.is_relative_to(parent) for parent in covered):
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            out.extend(('--tmpfs', str(path)))
+        elif stat.S_ISREG(st.st_mode):
+            out.extend(('--ro-bind', '/dev/null', str(path)))
+        else:
+            raise Blocked(0, f'无法隐藏特殊文件：{path}')
+        covered.append(path)
+    return out
+
+
+def _spawn_linux(name, args, work=None, **kw):
+    """在 Linux Bubblewrap 空根白名单命名空间沙箱中启动子进程。Popen 兼容。"""
+    if name is not None and name not in LINUX_SAFE:
+        raise Blocked(0, NOT_YET_LINUX.format(name=_title(name)))
+    bwrap_path, reason = probe_bwrap()
+    if not bwrap_path:
+        raise Blocked(0, f'安全隔离开着，但 Linux bwrap 沙箱不可用（{reason}），软件未启动该成员。')
+    if isinstance(args, (str, os.PathLike)):
+        argv = [os.fspath(args)]
+    else:
+        argv = [os.fspath(a) for a in args]
+    if not argv:
+        raise Blocked(0, '命令为空，无法在安全隔离中启动。')
+
+    raw_cwd = kw.pop('cwd', None)
+    kw.pop('creationflags', None)
+    if work is not None:
+        work_real = Path(work).resolve()
+        cwd_real = Path(raw_cwd).resolve() if raw_cwd else work_real
+        if not cwd_real.is_relative_to(work_real):
+            raise Blocked(0, OUTSIDE)
+    else:
+        if not raw_cwd:
+            raise Blocked(0, OUTSIDE)
+        cwd_real = Path(raw_cwd).resolve()
+        work_real = _linux_project(cwd_real)
+        if work_real is None:
+            raise Blocked(0, OUTSIDE)
+
+    if not work_real.is_dir() or work_real == Path('/'):
+        raise Blocked(0, OVER.format(path=work_real))
+    # 检查工作区是否包住了软件代码、Python 或用户配置目录
+    for protected in kept():
+        try:
+            prot_real = Path(protected).resolve()
+            if prot_real.is_relative_to(work_real):
+                raise Blocked(0, OVER.format(path=work_real))
+        except OSError:
+            continue
+
+    own = own_dir().resolve()
+    tmp = own / 'tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    base_env = dict(kw.pop('env', None) or os.environ)
+    home_real = Path(os.path.realpath(base_env.get('HOME') or str(Path.home())))
+    member_env, member_ro, member_rw = _linux_prepare_member_home(name, own)
+    env = dict(base_env, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp), **member_env)
+
+    ro_mounts = _linux_ro_mounts(argv, env, home_real)
+    # 排除与 work_real 或敏感区冲突的只读挂载
+    explicit_sens, _ = _linux_sensitive_paths(home_real)
+    explicit_real = []
+    for sp in explicit_sens:
+        try:
+            explicit_real.append(Path(os.path.realpath(sp)))
+        except OSError:
+            pass
+    ro_mounts = [m for m in ro_mounts if m != work_real and not any(m.is_relative_to(s) for s in explicit_real)]
+
+    bwrap_cmd = [str(bwrap_path), *BWRAP_ISOLATION]
+    bwrap_cmd.extend(_runtime_mount_args(network=True))
+    bwrap_cmd.extend(('--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'))
+
+    mounted_roots = []
+    for p in ro_mounts:
+        bwrap_cmd.extend(('--ro-bind', str(p), str(p)))
+        mounted_roots.append(p)
+    for p in member_ro:
+        rp = p.resolve()
+        bwrap_cmd.extend(('--ro-bind', str(rp), str(rp)))
+        mounted_roots.append(rp)
+
+    # 可写挂载：当前项目目录、独立临时目录、成员白名单子目录
+    for p in (work_real, tmp, *[x.resolve() for x in member_rw]):
+        bwrap_cmd.extend(('--bind', str(p), str(p)))
+        mounted_roots.append(p)
+
+    # 必须在最后一次绑定之后遮蔽敏感路径
+    bwrap_cmd.extend(_linux_mask_args(work_real, cwd_real, mounted_roots, home_real))
+    bwrap_cmd.extend(('--chdir', str(cwd_real), '--', *argv))
+
+    kw.setdefault('start_new_session', True)
+    return subprocess.Popen(bwrap_cmd, env=env, **kw)
+
+
 def main(argv):
     sys.stdout.reconfigure(encoding='utf-8')
     what = argv[0] if argv else 'status'
     if what == 'on':
-        turn_on()
-        print(*NOTICES, f'开好了：贴了标签的文件夹记在 {_list_path()}，重开软件后成员以低完整性起。关掉并全部还原：python -B -m core.bases.lowbox off', sep='\n')
+        try:
+            turn_on()
+        except (Blocked, OSError) as exc:
+            print(str(exc))
+            return 1
+        if _is_linux():
+            print(*NOTICES, f'开好了（Linux Bubblewrap 沙箱隔离）：开关写在 {user_dir() / SWITCH}，重开软件后成员将在 bwrap 命名空间隔离中运行。关掉：python -B -m core.bases.lowbox off', sep='\n')
+        else:
+            print(*NOTICES, f'开好了：贴了标签的文件夹记在 {_list_path()}，重开软件后成员以低完整性起。关掉并全部还原：python -B -m core.bases.lowbox off', sep='\n')
     elif what == 'off':
+        if _is_linux():
+            turn_off()
+            print('关好了，Linux Bubblewrap 安全隔离已关闭。')
+            return 0
         print('还原前先停掉所有在干活的成员：项目的标签去掉以后，正在跑的成员就写不了项目了。')
         problems = turn_off()
         print('\n'.join(f'{p}：{why}' for p, why in problems) or '关好了，清单里的文件夹都照原样还原了。')
@@ -570,9 +1090,15 @@ def main(argv):
     elif what == 'status' and '--json' in argv:
         print(json.dumps(status(), ensure_ascii=False))
     else:
-        items, lit = load(), on()
-        print(*NOTICES, f'开关：{"开" if lit else "关"}；清单里 {len(items)} 个文件夹', sep='\n')
-        print('\n'.join(f'  {i["state"]}  {i["kind"]}  {i["path"]}' for i in items))
+        lit = on()
+        if _is_linux():
+            bwrap_path, reason = probe_bwrap()
+            info = f'bwrap：{bwrap_path}' if bwrap_path else f'bwrap 不可用（{reason}）'
+            print(*NOTICES, f'开关：{"开" if lit else "关"}；{info}', sep='\n')
+        else:
+            items = load()
+            print(*NOTICES, f'开关：{"开" if lit else "关"}；清单里 {len(items)} 个文件夹', sep='\n')
+            print('\n'.join(f'  {i["state"]}  {i["kind"]}  {i["path"]}' for i in items))
     return 0
 
 

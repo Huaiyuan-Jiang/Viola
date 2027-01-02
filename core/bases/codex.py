@@ -82,7 +82,8 @@ class Codex(Base):
         return os.environ.get('CREATOR_CODEX') or cli('codex')   # last: the one its desktop app carries (base.CARRIED), found again each time
 
     def home(self):
-        return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        from . import lowbox
+        return lowbox.home('codex') or Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
 
     def env(self):
         return {k: None for k in PAID}

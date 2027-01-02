@@ -12,7 +12,7 @@ function valid(text) {
 }
 function worker(folder,op,args) {
   return new Promise(resolve=>{
-    const child = execFile(process.env.CREATOR_PYTHON || 'python',['-B','-m','shell.studio_worker'],{
+    const child = execFile(require('./python-bin.cjs').resolvePython(),['-B','-m','shell.studio_worker'],{
       cwd:path.join(__dirname,'..'),windowsHide:true,timeout:op==='desk' && args.action==='collect'?0:op==='desk' && args.action==='prepare'?1800000:60000,maxBuffer:8*1024*1024,
       env:{...process.env,CREATOR_USER_DIR:require('./prefs.cjs').coreDir(),PYTHONIOENCODING:'utf-8'}
     },(err,out)=>{

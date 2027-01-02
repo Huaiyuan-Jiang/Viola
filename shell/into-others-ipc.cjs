@@ -55,7 +55,7 @@ function run(root, python, args, wait, spec) {
   });
 }
 
-function register({ipcMain, isTrusted, root = path.join(__dirname, '..'), python = process.env.CREATOR_PYTHON || 'python', entry = entryModule}) {
+function register({ipcMain, isTrusted, root = path.join(__dirname, '..'), python = require('./python-bin.cjs').resolvePython(), entry = entryModule}) {
   let chain = Promise.resolve();
   // 装、试：一家一家来，每家先向 mcp-entry 要它那条命令（--from 这一家），交给 into_others.py 写进那家的配置、照写进去的那条试一句
   async function perHost(args) {

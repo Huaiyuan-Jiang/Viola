@@ -254,18 +254,30 @@
     }
     return {title: '转写', sub: '把录音和视频里的讲话变成文字。', rows: rows};
   }
-  // 安全隔离（core/bases/lowbox.py）。开着/关着各是什么后果就写在这一行旁边；打开前再确认一次，因为打开以后多数 AI 成员起不来
+  // 安全隔离（core/bases/lowbox.py）。开着/关着各是什么后果就写在这一行旁边；打开前再确认一次，因为打开以后部分 AI 成员起不来
   var ISO = {title: '安全隔离', sub: '让 AI 成员碰不到你的设置、密钥和发布账号，由 Windows 系统自己挡。',
     on: '开着：系统直接挡住 AI 碰你的设置、密钥和发布账号。现在只有 Claude Code 的成员能用，它要另外登录（软件里没有登录入口）；{stops}起不来。',
     off: '关着：AI 能读到这台电脑上你的账号能读的文件，不限于当前项目。设置和密钥软件会先拦下、每轮核对，能挡住不小心，挡不住存心绕过。',
     ask: '打开以后，{stops}的成员会起不来，Claude Code 也要另外登录，软件里没有登录入口。想用它们，回到这里关掉就行。确定打开吗？',
     openedNote: '已经打开，重开软件后生效。', closedNote: '已经关掉，马上生效。正在干活的成员写不了文件的话，让它再做一次。'};
+  var ISO_LINUX = {
+    sub: '让 AI 成员碰不到你的设置、密钥和发布账号，由 Linux Bubblewrap（bwrap）命名空间沙箱挡住。',
+    on: '开着：由 Linux bwrap 沙箱直接挡住 AI 碰你的设置、密钥、SSH 凭据和项目外文件。当前可用：{works}（隔离里使用独立配置目录，需要单独登录）；{stops}暂不支持隔离。',
+    off: '关着：AI 能读到这台电脑上当前用户能读的文件，不限于当前项目。设置和密钥软件会先拦下、每轮核对，能挡住不小心，挡不住存心绕过。',
+    ask: '打开以后，AI 成员会在 Linux bwrap 命名空间沙箱与独立配置目录里运行（当前支持：{works}，需要单独登录；{stops}暂不可用）。想切回原样，随时回到这里关掉就行。确定打开吗？',
+    openedNote: '已经打开，重开软件后生效。', closedNote: '已经关掉，马上生效。'
+  };
   async function isolationSection() {
     var api = H.api, st = null;
     try { st = await api.settings('isolation-get'); } catch (e) { st = null; }
-    if (st && st.windows === false) return null;
-    var bad = !st || st.ok === false || !!st.problem, stops = bad || !st.stops || !st.stops.length ? '其他家的 AI' : st.stops.join('、');
-    var desc = bad ? [(st && st.error) || '读不到现在的设置。'] : [(st.on ? ISO.on : ISO.off).replace('{stops}', stops)];
+    if (st && (st.supported === false || (st.supported === undefined && st.windows === false))) return null;
+    var isLinux = !!(st && st.backend === 'bwrap');
+    var copy = isLinux ? ISO_LINUX : ISO;
+    var bad = !st || st.ok === false || !!st.problem;
+    var works = bad || !st.works || !st.works.length ? '受支持的 AI' : st.works.join('、');
+    var stops = bad || !st.stops || !st.stops.length ? '其他家的 AI' : st.stops.join('、');
+    var fill = function (tpl) { return tpl.replace('{works}', works).replace('{stops}', stops); };
+    var desc = bad ? [(st && st.error) || '读不到现在的设置。'] : [fill(st.on ? copy.on : copy.off)];
     var ctl = null;
     if (!bad && st.pending && !st.on) {
       desc.push('还有文件夹没还原。请接回硬盘后再试。');
@@ -275,18 +287,18 @@
         draw();
       })];
     } else if (!bad && S.isoAsk && !st.on) {
-      desc = [ISO.ask.replace('{stops}', stops)];
+      desc = [fill(copy.ask)];
       ctl = [button('btn sm', '先不开', function () { S.isoAsk = false; draw(); }), button('btn sm', '确定打开', async function () {
         S.isoAsk = false;
-        try { var r = await api.settings('isolation-set', {on: true}); if (r && r.ok === false) rowSay('isolation', '没打开：' + (r.error || '没存下来。'), true); else rowSay('isolation', ISO.openedNote); } catch (e) { rowFail('isolation', e, '没打开'); }
+        try { var r = await api.settings('isolation-set', {on: true}); if (r && r.ok === false) rowSay('isolation', '没打开：' + (r.error || '没存下来。'), true); else rowSay('isolation', copy.openedNote); } catch (e) { rowFail('isolation', e, '没打开'); }
         draw(); })];
     } else if (!bad) {
       ctl = seg('安全隔离', [['on', '开着'], ['off', '关着']], st.on ? 'on' : 'off', async function (v) {
         if (v === 'on') { S.isoAsk = true; draw(); return; }
-        try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', r.error || '还原没完成。', true); else rowSay('isolation', ISO.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
+        try { var r = await api.settings('isolation-set', {on: false}); if (r && r.ok === false) rowSay('isolation', r.error || '还原没完成。', true); else rowSay('isolation', copy.closedNote); } catch (e) { rowFail('isolation', e, '没关掉'); }
         draw(); });
     }
-    return {title: ISO.title, sub: ISO.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
+    return {title: ISO.title, sub: copy.sub, rows: [{key: 'isolation', name: '安全隔离', words: '安全 隔离 低完整性 沙箱 bwrap 权限 密钥 隐私 起不来 DeepSeek MiniMax', desc: desc, control: ctl}]};
   }
   // 选、清除：主进程做完只回「配好了没有」，有要交代的才带一句话（不回路径）；取消了、照常存好了都不说（按钮旁边的「已选好」已经变了）
   // 没成的话写在这一种的那一行里；做着的时候再点不理；回来时已经换到别的栏目，这句话不带过去

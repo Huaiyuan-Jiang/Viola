@@ -6,15 +6,18 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const {Drive, publishAny} = require('./drive.cjs');
 const card = require('./card.cjs');
 const unmade = require('./unmade.cjs');
 const {firstShow} = require('../first-show.cjs');
 
-const ICON = path.join(__dirname, '..', 'icon', 'viola.ico');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
+const ICON = path.join(__dirname, '..', 'icon', process.platform === 'win32' ? 'viola.ico' : 'mark-54.png');   // 这个窗口用系统的标题栏，左上角和任务栏的图标不写就跟着 electron.exe（热更新换不了它）
 const PARTITION = 'persist:browser';
-const PIPE = '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex');
+const PIPE = process.platform === 'win32'
+  ? '\\\\.\\pipe\\viola-browser-' + crypto.randomBytes(12).toString('hex')
+  : path.join(os.tmpdir(), 'viola-browser-' + process.pid + '-' + crypto.randomBytes(8).toString('hex') + '.sock');
 const KEY = crypto.randomBytes(32).toString('hex');
 const ENV = 'CREATOR_BROWSER';
 const KEEP_DAYS = 30;               // 网站只给了「关掉浏览器就失效」的登录（会话 Cookie）时，替它存这么多天，关掉软件再开还在
@@ -526,8 +529,9 @@ function register({app, ipcMain, BrowserWindow, WebContentsView, session, Notifi
     });
   });
   server.on('error', () => {});
-  server.listen(PIPE);
-  app.on('will-quit', () => { try { server.close(); } catch (e) { /* 已经关了 */ } });
+  if (process.platform !== 'win32') { try { fs.unlinkSync(PIPE); } catch {} }
+  server.listen(PIPE, () => { if (process.platform !== 'win32') { try { fs.chmodSync(PIPE, 0o600); } catch {} } });
+  app.on('will-quit', () => { try { server.close(); } catch (e) { /* 已经关了 */ } if (process.platform !== 'win32') { try { fs.unlinkSync(PIPE); } catch {} } });
 
   return {show, summon, make, session: ses, view: () => view, win: () => win, state: () => ({...st, pending: !!pending}), pipe: PIPE + '|' + KEY};
 }

@@ -297,14 +297,27 @@ def ask(line, req, timeout=WAIT_S):
 
     def talk():
         try:
-            with open(pipe, 'r+b', buffering=0) as f:
-                f.write((json.dumps({'body': body, 'mac': mac}) + '\n').encode('utf-8'))
-                buf = b''
-                while not buf.endswith(b'\n'):
-                    part = f.read(65536)
-                    if not part:
-                        break
-                    buf += part
+            payload = (json.dumps({'body': body, 'mac': mac}) + '\n').encode('utf-8')
+            buf = b''
+            if os.name == 'nt':
+                with open(pipe, 'r+b', buffering=0) as f:
+                    f.write(payload)
+                    while not buf.endswith(b'\n'):
+                        part = f.read(65536)
+                        if not part:
+                            break
+                        buf += part
+            else:
+                import socket
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(timeout)
+                    s.connect(pipe)
+                    s.sendall(payload)
+                    while not buf.endswith(b'\n'):
+                        part = s.recv(65536)
+                        if not part:
+                            break
+                        buf += part
             got['reply'] = json.loads(buf.decode('utf-8'))
         except (OSError, ValueError):
             pass

@@ -52,7 +52,7 @@ function pythonRequest(root, python, userDir, op, payload) {
 }
 
 function register({ ipcMain, userDir, root = path.join(__dirname, '..'),
-                    python = process.env.CREATOR_PYTHON || 'python', isTrusted, openExternal, request = pythonRequest }) {
+                    python = require('./python-bin.cjs').resolvePython(), isTrusted, openExternal, request = pythonRequest }) {
   if (!path.isAbsolute(userDir) || typeof isTrusted !== 'function') throw Error(FAILURE);
   for (const op of OPS) {
     ipcMain.handle('creator:routes:' + op, (event, payload = {}) => {

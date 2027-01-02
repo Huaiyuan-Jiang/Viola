@@ -7,6 +7,7 @@ pointed at the new one. Nothing else in the software knows the old name."""
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 OLD, NEW = '创作者Interface', '小薇'
@@ -102,9 +103,15 @@ def folders(env=None):
         return False   # the computer's installed older version still uses its folders; only a released copy moves them
     moved = []
     if not env.get('CREATOR_USER_DIR'):
-        moved.append(move(env.get('APPDATA') or str(Path.home() / '.config')))
+        moved.append(move(env.get('APPDATA') or env.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')))
     if not env.get('CREATOR_PROGRAMS_DIR') and not env.get('CREATOR_USER_DATA'):
-        moved.append(move(env.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')))
+        if os.name == 'nt':
+            local_base = env.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+        elif sys.platform == 'darwin':
+            local_base = env.get('LOCALAPPDATA') or str(Path.home() / 'Library' / 'Application Support')
+        else:
+            local_base = env.get('LOCALAPPDATA') or env.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')
+        moved.append(move(local_base))
     moved = [m for m in moved if m]
     for _, new in moved:   # a setting in one folder may name the other (the programs under %LOCALAPPDATA%)
         _repoint(new, moved)

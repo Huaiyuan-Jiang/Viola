@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -77,23 +78,39 @@ MOUNTS = '外部工具_挂载.json'   # in that folder, written by the window: {
 FOREIGN = ('.mcp.json', '.gemini', 'opencode.json', 'opencode.jsonc', '.codex')   # other programs' tool settings a project folder may carry in
 
 
+def _config_base(env=None):
+    env = os.environ if env is None else env
+    return Path(env.get('APPDATA') or env.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+
+
+def _local_data_base(env=None):
+    env = os.environ if env is None else env
+    if env.get('LOCALAPPDATA'):
+        return Path(env['LOCALAPPDATA'])
+    if os.name == 'nt':
+        return Path.home() / 'AppData' / 'Local'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support'
+    return Path(env.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+
+
 def user_dir():
     """The user's own folder for this software, outside any project (CREATOR_USER_DIR moves it, for tests and the window's own checks)."""
     old_folders.folders()   # the folder under the earlier product name moves here the first time
-    return Path(os.environ.get('CREATOR_USER_DIR') or Path(os.environ.get('APPDATA') or Path.home() / '.config') / USER_DIR_NAME)
+    return Path(os.environ.get('CREATOR_USER_DIR') or _config_base() / USER_DIR_NAME)
 
 
 def programs_dir():
     """Where the software puts programs it installs for the user (local transcription, under asr): shell/onboard_programs.py programs_dir,
     the same rule. CREATOR_PROGRAMS_DIR moves it; the desk hands it on to plugins by that name, as a plugin may not look for a home folder."""
     old_folders.folders()
-    return Path(os.environ.get('CREATOR_PROGRAMS_DIR') or Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / USER_DIR_NAME / 'programs')
+    return Path(os.environ.get('CREATOR_PROGRAMS_DIR') or _local_data_base() / USER_DIR_NAME / 'programs')
 
 
 def user_places():
     """The folders only the user changes: this software's user folder and the preference folders (gate/facts.py guarded_places names the
     same; a base may not import the gate)."""
-    places = [user_dir(), Path.home() / 'Documents' / '创作者偏好', Path(os.environ.get('CREATOR_USER_DATA') or Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / USER_DIR_NAME / '窗口') / 'Partitions']   # and the built-in browser's logins
+    places = [user_dir(), Path.home() / 'Documents' / '创作者偏好', Path(os.environ.get('CREATOR_USER_DATA') or _local_data_base() / USER_DIR_NAME / '窗口') / 'Partitions']   # and the built-in browser's logins
     try:
         got = user_file('偏好文件夹.json', {})
     except Stop:
@@ -668,6 +685,11 @@ def spawn(args, member=None, **kw):
         kw['env'] = dict(os.environ if kw.get('env') is None else kw['env'], **launch_env(args))
     if os.name != 'nt':
         kw.pop('creationflags', None)
+        if member and sys.platform.startswith('linux'):
+            from . import lowbox
+            if lowbox.on():
+                return lowbox.spawn(member, args, work=kw.get('cwd'), **kw)
+        kw.setdefault('start_new_session', True)
         return subprocess.Popen(args, creationflags=0, **kw)   # 0 is the only value other systems accept
     if member:
         from . import lowbox
@@ -690,7 +712,18 @@ def release(proc):
 def kill_tree(proc):
     """Stop it and everything it started: its whole job object, then by process tree for what was started outside one."""
     if os.name != 'nt':
-        return proc.kill()
+        try:
+            pgid = os.getpgid(proc.pid)
+            if pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+        return
     if getattr(proc, 'job', None):
         _k32()[1].TerminateJobObject(proc.job, 1)
     try:

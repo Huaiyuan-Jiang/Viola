@@ -89,6 +89,11 @@ class Antigravity(Base):
     def exe(self):
         if found := os.environ.get('CREATOR_ANTIGRAVITY') or which('agy'):
             return found
+        if os.name != 'nt':
+            for path in (Path.home() / '.local' / 'bin' / 'agy', Path('/usr/local/bin/agy'), Path('/usr/bin/agy')):
+                if path.is_file() and os.access(path, os.X_OK):
+                    return str(path)
+            return None
         local = os.environ.get('LOCALAPPDATA')
         if local and (path := Path(local) / 'agy' / 'bin' / 'agy.exe').is_file():
             return str(path)

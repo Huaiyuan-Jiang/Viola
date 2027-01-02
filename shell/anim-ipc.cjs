@@ -14,7 +14,7 @@ const ONLY = /^(hyperframes|sculta|browser)(,(hyperframes|sculta|browser))*$/;
 
 function engineArgs(root, args) { return ['-B', path.join(root, 'shell', 'anim_engine.py'), ...args]; }
 
-function register({ ipcMain, isTrusted, root = path.join(__dirname, '..'), python = process.env.CREATOR_PYTHON || 'python', checking = false, spawnPython = null }) {
+function register({ ipcMain, isTrusted, root = path.join(__dirname, '..'), python = require('./python-bin.cjs').resolvePython(), checking = false, spawnPython = null }) {
   if (typeof isTrusted !== 'function') throw Error('内置动画：缺少窗口校验。');
   const run = spawnPython || (args => spawn(python, engineArgs(root, args), {
     cwd: root, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],

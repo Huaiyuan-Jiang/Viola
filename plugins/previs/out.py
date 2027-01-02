@@ -199,7 +199,7 @@ def font_path():
     elif sys.platform == 'darwin':
         roots = [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
     else:
-        roots = [Path('/usr/share/fonts'), Path('/usr/local/share/fonts')]
+        roots = [Path('/usr/share/fonts'), Path('/usr/local/share/fonts'), Path.home() / '.local' / 'share' / 'fonts']
     for root in roots:
         for name in FONT_NAMES:
             if (root / name).is_file():

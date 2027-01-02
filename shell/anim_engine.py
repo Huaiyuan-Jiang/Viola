@@ -151,24 +151,32 @@ def electron():
             return Path(app[0])
     except ValueError:
         pass
-    exe = ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / 'electron.exe'
+    name = 'electron.exe' if os.name == 'nt' else 'electron'
+    exe = ROOT / 'shell' / 'node_modules' / 'electron' / 'dist' / name
     return exe if exe.is_file() else None
 
 
 def edge():
-    for base in (os.environ.get('ProgramFiles(x86)'), os.environ.get('ProgramFiles'), os.environ.get('LOCALAPPDATA')):
-        if base:
-            exe = Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe'
-            if exe.is_file():
-                return exe
+    if os.name == 'nt':
+        for base in (os.environ.get('ProgramFiles(x86)'), os.environ.get('ProgramFiles'), os.environ.get('LOCALAPPDATA')):
+            if base:
+                exe = Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe'
+                if exe.is_file():
+                    return exe
+        return None
+    for cand in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'):
+        found = shutil.which(cand)
+        if found:
+            return Path(found)
     return None
 
 
 def ffmpeg_pair():
     """软件自己代装的 ffmpeg（onboard 按写死的 SHA256 装的）优先，没有再用 PATH 上的。"""
     own = programs_dir() / 'ffmpeg'
-    if (own / 'ffmpeg.exe').is_file() and (own / 'ffprobe.exe').is_file():
-        return own / 'ffmpeg.exe', own / 'ffprobe.exe'
+    ff_name, fp_name = ('ffmpeg.exe', 'ffprobe.exe') if os.name == 'nt' else ('ffmpeg', 'ffprobe')
+    if (own / ff_name).is_file() and (own / fp_name).is_file():
+        return own / ff_name, own / fp_name
     ff, fp = shutil.which('ffmpeg'), shutil.which('ffprobe')
     return (Path(ff), Path(fp)) if ff and fp else (None, None)
 

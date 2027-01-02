@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import time
 import tempfile
 import uuid
@@ -33,6 +34,7 @@ SLOW = 240           # 估计要这么多秒以上（取帧加认字）就转后
 SAME = 0.6           # 相邻两格的字像到这个程度算同一句（认错一两个字的也并起来）
 MIDDLE = (0.3, 0.7)  # 字幕横着居中：一行字的中点不在这一段、又不到半个画面宽的，多半是片头字幕表、招牌这类，不收（--any 全收）
 SCRIPT = Path(__file__).resolve().with_name('ocr.ps1')
+LINUX_SCRIPT = Path(__file__).resolve().with_name('ocr_linux.py')
 CJK = re.compile(r'(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])')   # Windows 认中文时字和字之间带空格：去掉中文之间的，英文词之间的留着
 NOISE = re.compile(r'[\s\W_]+', re.U)
 
@@ -260,10 +262,13 @@ def ocr(args, ctx, background=False, deadline=None):
     if not src.is_file():
         raise media.LookError(f'项目里没有 {a.src}。')
     given = named_table(main, work, a.tsv) if a.tsv else None   # 存到哪先查（项目里、不进 .creator 内部），别认完了才说不能写
-    shell = powershell()
+    shell = powershell() if os.name == 'nt' else None
     missing = ''
-    if not shell or not SCRIPT.is_file():
-        missing = '找不到 Windows PowerShell 或认字脚本'
+    if os.name == 'nt':
+        if not shell or not SCRIPT.is_file():
+            missing = '找不到 Windows PowerShell 或认字脚本'
+    elif not LINUX_SCRIPT.is_file():
+        missing = '找不到 Linux 离线认字脚本（ocr_linux.py）'
     folder = main.own_folder(work, str(main.own_folder(work, ctx['scratch']) / ('look_' + uuid.uuid4().hex[:12])))
     folder.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix='认字用的图_', ignore_cleanup_errors=True) as shots:   # 不挪出去：取的图只给认字用，用完就收
@@ -315,8 +320,12 @@ def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, backgro
                 frames[k] = frames[k].replace(sub / frames[k].name)
             result = folder / f'认字结果_{n:03d}.json'
             try:
-                code, _, err = media.run([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
-                                          '-Dir', str(sub), '-Out', str(result)] + (['-Lang', a.lang] if a.lang else []), timeout=3600)
+                if os.name == 'nt':
+                    cmd = [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
+                           '-Dir', str(sub), '-Out', str(result)] + (['-Lang', a.lang] if a.lang else [])
+                else:
+                    cmd = [sys.executable, '-B', str(LINUX_SCRIPT), '--dir', str(sub), '--out', str(result)] + (['--lang', a.lang] if a.lang else [])
+                code, _, err = media.run(cmd, timeout=3600)
             except media.TimeUp:
                 upto = part[0]
                 if not data['rows']:
@@ -341,6 +350,8 @@ def read_frames(a, ctx, work, src, given, shell, missing, folder, shots, backgro
     if data.get('error') == 'nolang':
         have = '、'.join(data.get('have') or []) or '一种也没有'
         missing = f'缺少 {a.lang or "中文"} 光学字符识别，已安装 {have}'
+    elif data.get('error') == 'models_missing':
+        missing = str(data.get('detail') or '缺少离线 OCR 模型（PP-OCRv5 ONNX）').strip()[:200]
     elif code or data.get('error') or data.get('rows') is None:
         missing = str(data.get('detail') or err or '识别脚本没返回有效结果').strip()[:160]
     if missing:

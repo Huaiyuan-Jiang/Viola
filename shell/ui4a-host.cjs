@@ -79,7 +79,7 @@ const children = new Set();
 function writeBound(project, op, rel, source) {
   checkedPath(project, rel, true);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.CREATOR_PYTHON || 'python', [
+    const child = spawn(require('./python-bin.cjs').resolvePython(), [
       '-I', '-B', path.join(__dirname, 'ui4a_files.py'), op, path.resolve(project), rel,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, timeout: 10_000 });
     children.add(child);

@@ -182,7 +182,7 @@ function register({onProject,python,openPath,reveal}){
     if(op==='mine')return mine(f);
     if(op==='mine-save')return serial(()=>mineSave(f,o));
     if(op==='render'){if(o.base&&open(f,o.name).hash!==o.base)return {failed:true};if(jobs.has(f))return {running:true};const job={child:null,stopped:false};jobs.set(f,job);
-      try{return await render(f,String(o.name||''),String(o.kind||''),job,python||process.env.CREATOR_PYTHON||'python');}
+      try{return await render(f,String(o.name||''),String(o.kind||''),job,python||require('../python-bin.cjs').resolvePython());}
       catch(e){console.error('白模出成品没成：',e&&e.detail||e);return {failed:true,busy:!!(e&&e.busy),reason:e&&FAIL_REASON[e.code]||null};}finally{jobs.delete(f);}}
     // 在系统的文件夹窗口里把做好的图或小片选中给用户看（只认 白模/出图/ 下的）
     if(op==='reveal'){const r=String(o.rel||'');if(!OUTFILE.test(r)||!inside.parts(r))throw Error('这个路径不在项目文件夹里，没有读写它。');const hit=inside.find(f,r);if(!hit)return {gone:true};

@@ -39,7 +39,7 @@ function userDir() { return process.env.CREATOR_USER_DIR || path.join(process.en
 // 跑一个 Python 小脚本，回它打印的那一行 JSON；不弹窗口，超时就结束它
 function py(script, args, input, timeout = 30000, onAuthorize) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.CREATOR_PYTHON || 'python', ['-B', path.join(__dirname, script), ...args],
+    const child = spawn(require('./python-bin.cjs').resolvePython(), ['-B', path.join(__dirname, script), ...args],
       {windowsHide: true, env: withKey({...process.env, CREATOR_USER_DIR: userDir(), PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1'})});   // 外部工具的设置是用户在窗口里改的：带回执钥匙
     let line = '', err = '', opening, browserError;
     let timedOut = false;

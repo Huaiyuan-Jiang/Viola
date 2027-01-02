@@ -720,10 +720,23 @@ def system_fonts():
     if sys.platform == 'win32':
         out.append(Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or 'C:/Windows/') / 'Fonts')
     elif sys.platform == 'darwin':
-        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts')]
+        out += [Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts']
     else:
-        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts')]
+        out += [Path('/', 'usr', 'share', 'fonts'), Path('/', 'usr', 'local', 'share', 'fonts'),
+                Path.home() / '.local' / 'share' / 'fonts', Path.home() / '.fonts']
     return [p for p in out if p.is_dir()]
+
+
+def _fc_match_font(bold=False):
+    if sys.platform in ('win32', 'darwin'):
+        return None
+    pattern = 'sans-serif:lang=zh:weight=bold' if bold else 'sans-serif:lang=zh'
+    try:
+        r = subprocess.run(['fc-match', '-f', '%{file}', pattern], capture_output=True, text=True, timeout=5)
+        cand = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+        return cand if cand and cand.is_file() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 DEFAULT_FONTS = {'regular': ('msyh.ttc', 'PingFang.ttc', 'NotoSansCJK-Regular.ttc', 'NotoSansSC-VF.ttf', 'simhei.ttf', 'Hiragino Sans GB.ttc'),
@@ -746,9 +759,19 @@ def font_file(work, given, bold=False):
                 if p.is_file():
                     return p
         raise Bad(f'找不到字体文件 {given}。写项目里的相对路径（先把字体文件复制进项目），或系统字体文件夹里的文件名（比如 msyh.ttc）。')
-    for name in DEFAULT_FONTS['bold' if bold else 'regular']:
-        for folder in system_fonts():
+    folders = system_fonts()
+    names = DEFAULT_FONTS['bold' if bold else 'regular']
+    for name in names:
+        for folder in folders:
             p = folder / name
             if p.is_file():
                 return p
+    if sys.platform not in ('win32', 'darwin'):
+        for name in names:
+            for folder in folders:
+                hit = next((p for p in folder.rglob(name) if p.is_file()), None)
+                if hit:
+                    return hit
+        if hit := _fc_match_font(bold=bold):
+            return hit
     raise Bad('这台电脑的系统字体文件夹里找不到中文黑体。用 --style 指一个字体文件（项目里的相对路径）。')

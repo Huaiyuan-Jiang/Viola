@@ -1199,6 +1199,9 @@ def save_book(path, before, book):
             import msvcrt
             guard.seek(0)
             msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
         for _ in range(3):
             raw = path.read_bytes() if path.is_file() else None
             broken = None

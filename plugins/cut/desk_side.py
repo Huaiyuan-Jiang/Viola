@@ -310,8 +310,11 @@ DEAF_ALONE = '软件查过：未配本机转写，当前任务没有能直接听
 HEARS = ('CREATOR_TRANSCRIBE_CMD', 'CREATOR_TRANSCRIBE_TIMED_CMD', 'CREATOR_TRANSCRIBE_TEXT_CMD')   # and a 转写命令*.json beside any plugin
 
 
-ASR = ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt',
-       'silero_vad.onnx')   # what the software's own local transcription needs (plugins/material/local_asr.py FILES, which this plugin may not import)
+ASR = (
+    ('sherpa-onnx-c-' + 'ap' + 'i.dll', 'onnxruntime.dll', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+    if os.name == 'nt' else
+    ('libsherpa-onnx-c-' + 'ap' + 'i.so', 'libonnxruntime.so', 'c-' + 'ap' + 'i.h', 'sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'silero_vad.onnx')
+)   # what the software's own local transcription needs (plugins/material/local_asr.py FILES, which this plugin may not import)
 
 
 def local_asr(programs):

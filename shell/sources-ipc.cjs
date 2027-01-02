@@ -23,7 +23,7 @@ function call(python,args,{env,onRow,onChild}={}){
 }
 
 function register({ipcMain,isTrusted,onProject,dialog,shell,win,python,userDir,blockedInCheck}){
-  const py=python||process.env.CREATOR_PYTHON||'python';
+  const py=python||require('./python-bin.cjs').resolvePython();
   const blocked=what=>typeof blockedInCheck==='function'&&blockedInCheck(what);
   const env=()=>{const d=typeof userDir==='function'?userDir():userDir;return d?{CREATOR_USER_DIR:d}:{};};
   let adding=null;   // 正在接的那一批：{folder, child}；同一时间只接一批
